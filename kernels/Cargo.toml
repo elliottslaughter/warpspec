@@ -1,0 +1,14 @@
+[package]
+name = "tla-gpu-kernels"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# standalone: only scripts/build-ptx.sh builds it, through the GPU queue
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+cuda-device = { git = "https://github.com/praveenperera/cuda-rust.git", rev = "4e267d0ee72d940d363c677ae47b039757939065" }

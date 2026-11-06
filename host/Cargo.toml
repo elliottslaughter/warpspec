@@ -1,0 +1,20 @@
+[package]
+name = "tla-gpu-host"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+# the GPU path embeds kernels/ptx/tla_gpu.sm_120.ptx, so build the PTX first
+gpu = ["dep:cudarc"]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+color-eyre = "0.6"
+serde_json = "1"
+cudarc = { version = "0.19.10", optional = true, default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12040"] }
+
+[profile.release]
+debug = 1

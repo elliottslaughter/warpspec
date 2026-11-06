@@ -1,0 +1,221 @@
+//! GPU breadth-first exploration of hand-compiled EWD998, plus a fingerprint-set
+//! insert benchmark
+//!
+//! One thread expands one frontier state. Successors that satisfy the state constraint
+//! go into an open-addressing set of u64 keys (linear probing, 64-bit CAS); a thread
+//! that adds a key checks the invariants on it and appends it to the next frontier
+#![no_std]
+
+use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU64};
+use cuda_device::{kernel, thread, warp};
+
+#[path = "../../model/ewd998.rs"]
+mod ewd998;
+
+use ewd998::{Params, Sink};
+
+// a zeroed table is empty, and tagged keys are never zero
+const TAG: u64 = 1 << 63;
+// a probe sequence this long means the table is effectively full
+const MAX_PROBE: u32 = 1 << 16;
+
+const ERR_INVARIANT: u64 = 1;
+const ERR_FRONTIER_FULL: u64 = 2;
+const ERR_ENCODING: u64 = 4;
+const ERR_TABLE_FULL: u64 = 8;
+
+/// 0 = key was present, 1 = this call added it, 2 = table full
+#[inline(always)]
+unsafe fn insert(table: *mut u64, cap: u64, raw: u64) -> u32 {
+    let key = raw | TAG;
+    let mut i = ewd998::slot_of(raw, cap);
+    let mut probes = 0u32;
+    while probes < MAX_PROBE {
+        // SAFETY: i < cap and the table holds cap slots, only ever accessed atomically
+        let slot = unsafe { DeviceAtomicU64::from_ptr(table.add(i as usize)) };
+        let cur = slot.load(AtomicOrdering::Relaxed);
+        if cur == key {
+            return 0;
+        }
+
+        if cur == 0 {
+            match slot.compare_exchange(0, key, AtomicOrdering::Relaxed, AtomicOrdering::Relaxed) {
+                Ok(_) => return 1,
+                Err(actual) => {
+                    if actual == key {
+                        return 0;
+                    }
+                }
+            }
+        }
+
+        i += 1;
+        if i == cap {
+            i = 0;
+        }
+
+        probes += 1;
+    }
+
+    2
+}
+
+struct GpuSink {
+    table: *mut u64,
+    cap: u64,
+    next: *mut u64,
+    next_len: *mut u64,
+    next_cap: u64,
+    p: Params,
+    gen_all: u64,
+    gen_in: u64,
+    added: u64,
+    err: u64,
+}
+
+impl Sink for GpuSink {
+    #[inline(always)]
+    fn generated(&mut self) {
+        self.gen_all += 1;
+    }
+
+    #[inline(always)]
+    fn emit(&mut self, s: u64) {
+        self.gen_in += 1;
+        let r = unsafe { insert(self.table, self.cap, s) };
+        if r == 2 {
+            self.err |= ERR_TABLE_FULL;
+            return;
+        }
+
+        if r == 0 {
+            return;
+        }
+
+        self.added += 1;
+        if !ewd998::invariants_hold(s, &self.p) {
+            self.err |= ERR_INVARIANT;
+        }
+
+        // SAFETY: next_len is one u64 the host zeroes before each level
+        let k = unsafe { DeviceAtomicU64::from_ptr(self.next_len) }.fetch_add(1, AtomicOrdering::Relaxed);
+        if k < self.next_cap {
+            // SAFETY: k < next_cap, the frontier buffer's length
+            unsafe { *self.next.add(k as usize) = s };
+        } else {
+            self.err |= ERR_FRONTIER_FULL;
+        }
+    }
+
+    #[inline(always)]
+    fn overflow(&mut self) {
+        self.err |= ERR_ENCODING;
+    }
+}
+
+/// Warp-reduces the four counters and adds them into stats[0..4] from lane 0
+///
+/// Every lane of the warp must reach this, so callers guard work with `if`, not `return`
+#[inline(always)]
+unsafe fn flush(stats: *mut u64, mut a: u64, mut b: u64, mut c: u64, mut e: u64) {
+    let mut o = 16;
+    while o > 0 {
+        a += warp::shuffle_xor_u64(a, o);
+        b += warp::shuffle_xor_u64(b, o);
+        c += warp::shuffle_xor_u64(c, o);
+        e |= warp::shuffle_xor_u64(e, o);
+        o >>= 1;
+    }
+
+    if warp::lane_id() == 0 {
+        // SAFETY: stats holds four u64 counters, only ever accessed atomically
+        unsafe {
+            DeviceAtomicU64::from_ptr(stats).fetch_add(a, AtomicOrdering::Relaxed);
+            DeviceAtomicU64::from_ptr(stats.add(1)).fetch_add(b, AtomicOrdering::Relaxed);
+            DeviceAtomicU64::from_ptr(stats.add(2)).fetch_add(c, AtomicOrdering::Relaxed);
+            DeviceAtomicU64::from_ptr(stats.add(3)).fetch_or(e, AtomicOrdering::Relaxed);
+        }
+    }
+}
+
+/// Inserts the initial states (Init) and writes the new ones to `next`
+///
+/// stats: [generated, generated in model, added, error bits]
+#[kernel]
+pub unsafe fn ewd998_seed(
+    n_init: u64,
+    next: *mut u64,
+    next_len: *mut u64,
+    next_cap: u64,
+    table: *mut u64,
+    cap: u64,
+    stats: *mut u64,
+    n: u32,
+    cmax: i32,
+    pmax: u32,
+    qmax: i32,
+) {
+    let tid = thread::index_1d().get() as u64;
+    let p = Params { n, cmax, pmax, qmax };
+    let mut sink = GpuSink { table, cap, next, next_len, next_cap, p, gen_all: 0, gen_in: 0, added: 0, err: 0 };
+    if tid < n_init {
+        sink.generated();
+        sink.emit(ewd998::init_nth(&p, tid));
+    }
+
+    unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
+}
+
+/// Expands every state of `cur` (one BFS level) into `next`
+#[kernel]
+pub unsafe fn ewd998_expand(
+    cur: *const u64,
+    n_cur: u64,
+    next: *mut u64,
+    next_len: *mut u64,
+    next_cap: u64,
+    table: *mut u64,
+    cap: u64,
+    stats: *mut u64,
+    n: u32,
+    cmax: i32,
+    pmax: u32,
+    qmax: i32,
+) {
+    let tid = thread::index_1d().get() as u64;
+    let p = Params { n, cmax, pmax, qmax };
+    let mut sink = GpuSink { table, cap, next, next_len, next_cap, p, gen_all: 0, gen_in: 0, added: 0, err: 0 };
+    if tid < n_cur {
+        // SAFETY: tid < n_cur, the number of states the host wrote to cur
+        let s = unsafe { *cur.add(tid as usize) };
+        ewd998::successors(s, &p, &mut sink);
+    }
+
+    unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
+}
+
+/// Inserts `count` pseudo-random 62-bit keys numbered from `base` (fingerprint stand-ins)
+///
+/// stats: [attempted, -, added, error bits]; re-running a range measures duplicate hits
+#[kernel]
+pub unsafe fn fp_insert_random(table: *mut u64, cap: u64, base: u64, count: u64, stats: *mut u64) {
+    let tid = thread::index_1d().get() as u64;
+    let mut added = 0;
+    let mut err = 0;
+    let mut tried = 0;
+    if tid < count {
+        let mut x = (base + tid).wrapping_add(0x9e37_79b9_7f4a_7c15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^= x >> 31;
+        let r = unsafe { insert(table, cap, x >> 2) };
+        tried = 1;
+        if r == 1 {
+            added = 1;
+        } else if r == 2 {
+            err = ERR_TABLE_FULL;
+        }
+    }
+
+    unsafe { flush(stats, tried, 0, added, err) };
+}

@@ -1,0 +1,399 @@
+//! Drivers for the hand-compiled EWD998 checker: a multi-threaded CPU BFS and a GPU
+//! BFS that share one successor function (model/ewd998.rs), and a GPU fingerprint-set
+//! insert benchmark. Each prints one JSON object
+
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Instant;
+
+use clap::{Parser, Subcommand};
+use color_eyre::eyre::{Result, bail};
+use serde_json::{Value, json};
+
+#[path = "../../model/ewd998.rs"]
+mod ewd998;
+
+use ewd998::{Params, Sink};
+
+#[derive(Parser)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(clap::Args, Clone, Copy)]
+struct ModelArgs {
+    /// Number of nodes (N)
+    #[arg(long, default_value_t = 4)]
+    n: u32,
+    /// StateConstraint bound on counter[i]
+    #[arg(long, default_value_t = 3)]
+    cmax: i32,
+    /// StateConstraint bound on pending[i]
+    #[arg(long, default_value_t = 3)]
+    pmax: u32,
+    /// StateConstraint bound on token.q
+    #[arg(long, default_value_t = 9)]
+    qmax: i32,
+}
+
+impl ModelArgs {
+    fn params(self) -> Result<Params> {
+        if !(1..=ewd998::MAX_N).contains(&self.n) || self.cmax > ewd998::C_MAX_ENC || self.pmax > ewd998::P_MAX_ENC || self.qmax > ewd998::Q_MAX_ENC {
+            bail!("parameters outside the u64 encoding");
+        }
+
+        Ok(Params { n: self.n, cmax: self.cmax, pmax: self.pmax, qmax: self.qmax })
+    }
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Breadth-first search on the CPU with std threads
+    CpuBfs {
+        #[command(flatten)]
+        model: ModelArgs,
+        #[arg(long, default_value_t = 24)]
+        threads: usize,
+        /// Hash-set slots (8 bytes each)
+        #[arg(long, default_value_t = 1 << 29)]
+        slots: u64,
+    },
+    /// Breadth-first search on GPU 0
+    GpuBfs {
+        #[command(flatten)]
+        model: ModelArgs,
+        #[arg(long, default_value_t = 1 << 29)]
+        slots: u64,
+        /// Capacity of each of the two frontier buffers, in states
+        #[arg(long, default_value_t = 1 << 27)]
+        frontier: u64,
+        /// Print one line per level to stderr
+        #[arg(long)]
+        levels: bool,
+    },
+    /// Insert pseudo-random keys into a GPU set in batches until a load factor
+    FpBench {
+        #[arg(long, default_value_t = 1 << 31)]
+        slots: u64,
+        #[arg(long, default_value_t = 1 << 27)]
+        batch: u64,
+        #[arg(long, default_value_t = 0.9)]
+        max_load: f64,
+    },
+}
+
+const ERR_INVARIANT: u64 = 1;
+const ERR_FRONTIER_FULL: u64 = 2;
+const ERR_ENCODING: u64 = 4;
+const ERR_TABLE_FULL: u64 = 8;
+const TAG: u64 = 1 << 63;
+const MAX_PROBE: u32 = 1 << 16;
+
+fn check_err(err: u64) -> Result<()> {
+    let names = [(ERR_INVARIANT, "invariant violated"), (ERR_FRONTIER_FULL, "frontier full"), (ERR_ENCODING, "encoding overflow"), (ERR_TABLE_FULL, "table full")];
+    let hit: Vec<_> = names.iter().filter(|(b, _)| err & b != 0).map(|(_, s)| *s).collect();
+    if !hit.is_empty() {
+        bail!("checker error: {}", hit.join(", "));
+    }
+
+    Ok(())
+}
+
+/// Open-addressing set of tagged u64 keys, the CPU twin of the kernel's set
+struct Table(Box<[AtomicU64]>);
+
+impl Table {
+    fn new(cap: u64) -> Self {
+        // a zeroed boxed slice comes from calloc, so untouched pages stay unmapped
+        let zeros = vec![0u64; cap as usize].into_boxed_slice();
+        // SAFETY: AtomicU64 has the size and alignment of u64, and the box owns the slice
+        let atomics = unsafe { Box::from_raw(Box::into_raw(zeros) as *mut [AtomicU64]) };
+        Self(atomics)
+    }
+
+    /// 0 = present, 1 = added, 2 = full
+    fn insert(&self, raw: u64) -> u32 {
+        let key = raw | TAG;
+        let cap = self.0.len() as u64;
+        let mut i = ewd998::slot_of(raw, cap);
+        for _ in 0..MAX_PROBE {
+            let slot = &self.0[i as usize];
+            let cur = slot.load(Ordering::Relaxed);
+            if cur == key {
+                return 0;
+            }
+
+            if cur == 0 {
+                match slot.compare_exchange(0, key, Ordering::Relaxed, Ordering::Relaxed) {
+                    Ok(_) => return 1,
+                    Err(actual) if actual == key => return 0,
+                    Err(_) => {}
+                }
+            }
+
+            i += 1;
+            if i == cap {
+                i = 0;
+            }
+        }
+
+        2
+    }
+}
+
+struct CpuSink<'a> {
+    table: &'a Table,
+    next: Vec<u64>,
+    p: Params,
+    gen_all: u64,
+    gen_in: u64,
+    added: u64,
+    err: u64,
+}
+
+impl Sink for CpuSink<'_> {
+    fn generated(&mut self) {
+        self.gen_all += 1;
+    }
+
+    fn emit(&mut self, s: u64) {
+        self.gen_in += 1;
+        match self.table.insert(s) {
+            0 => {}
+            1 => {
+                self.added += 1;
+                if !ewd998::invariants_hold(s, &self.p) {
+                    self.err |= ERR_INVARIANT;
+                }
+
+                self.next.push(s);
+            }
+            _ => self.err |= ERR_TABLE_FULL,
+        }
+    }
+
+    fn overflow(&mut self) {
+        self.err |= ERR_ENCODING;
+    }
+}
+
+#[derive(Default)]
+struct Totals {
+    gen_all: u64,
+    gen_in: u64,
+    distinct: u64,
+    depth: u64,
+    widest: u64,
+}
+
+fn summary(mode: &str, p: &Params, t: &Totals, secs: f64, extra: Value) -> Value {
+    json!({
+        "mode": mode, "n": p.n, "cmax": p.cmax, "pmax": p.pmax, "qmax": p.qmax,
+        "init": ewd998::init_count(p), "distinct": t.distinct,
+        "generated_all": t.gen_all, "generated_in_model": t.gen_in,
+        "depth": t.depth, "widest_level": t.widest, "seconds": secs,
+        "distinct_per_s": t.distinct as f64 / secs, "generated_per_s": t.gen_all as f64 / secs,
+        "extra": extra,
+    })
+}
+
+fn cpu_bfs(p: Params, threads: usize, slots: u64) -> Result<Value> {
+    let t_alloc = Instant::now();
+    let table = Table::new(slots);
+    let alloc_s = t_alloc.elapsed().as_secs_f64();
+    let start = Instant::now();
+    let mut tot = Totals::default();
+    let mut seed = CpuSink { table: &table, next: Vec::new(), p, gen_all: 0, gen_in: 0, added: 0, err: 0 };
+    for k in 0..ewd998::init_count(&p) {
+        seed.generated();
+        seed.emit(ewd998::init_nth(&p, k));
+    }
+
+    check_err(seed.err)?;
+    tot.gen_all += seed.gen_all;
+    tot.gen_in += seed.gen_in;
+    tot.distinct += seed.added;
+    let mut cur = seed.next;
+    const CHUNK: usize = 4096;
+    while !cur.is_empty() {
+        tot.depth += 1;
+        tot.widest = tot.widest.max(cur.len() as u64);
+        let idx = AtomicUsize::new(0);
+        let sinks: Vec<CpuSink> = std::thread::scope(|sc| {
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    sc.spawn(|| {
+                        let mut sink = CpuSink { table: &table, next: Vec::new(), p, gen_all: 0, gen_in: 0, added: 0, err: 0 };
+                        loop {
+                            let a = idx.fetch_add(CHUNK, Ordering::Relaxed);
+                            if a >= cur.len() {
+                                break;
+                            }
+
+                            for &s in &cur[a..(a + CHUNK).min(cur.len())] {
+                                ewd998::successors(s, &p, &mut sink);
+                            }
+                        }
+
+                        sink
+                    })
+                })
+                .collect();
+
+            handles.into_iter().map(|h| h.join().expect("worker panicked")).collect()
+        });
+
+        let mut next = Vec::with_capacity(sinks.iter().map(|s| s.next.len()).sum());
+        for s in sinks {
+            check_err(s.err)?;
+            tot.gen_all += s.gen_all;
+            tot.gen_in += s.gen_in;
+            tot.distinct += s.added;
+            next.extend_from_slice(&s.next);
+        }
+
+        cur = next;
+    }
+
+    let secs = start.elapsed().as_secs_f64();
+    Ok(summary("cpu", &p, &tot, secs, json!({"threads": threads, "slots": slots, "alloc_s": alloc_s})))
+}
+
+#[cfg(feature = "gpu")]
+mod gpu {
+    use super::*;
+    use cudarc::driver::{CudaContext, LaunchConfig, PushKernelArg};
+    use cudarc::nvrtc::Ptx;
+
+    const PTX: &str = include_str!("../../kernels/ptx/tla_gpu.sm_120.ptx");
+    const BLOCK: u32 = 256;
+
+    fn cfg(threads: u64) -> LaunchConfig {
+        LaunchConfig { grid_dim: (threads.div_ceil(BLOCK as u64).max(1) as u32, 1, 1), block_dim: (BLOCK, 1, 1), shared_mem_bytes: 0 }
+    }
+
+    pub fn bfs(p: Params, slots: u64, frontier: u64, levels: bool) -> Result<Value> {
+        let t_setup = Instant::now();
+        let ctx = CudaContext::new(0)?;
+        let stream = ctx.default_stream();
+        let module = ctx.load_module(Ptx::from_src(PTX))?;
+        let seed_fn = module.load_function("ewd998_seed")?;
+        let expand_fn = module.load_function("ewd998_expand")?;
+        let mut table = stream.alloc_zeros::<u64>(slots as usize)?;
+        let mut cur = stream.alloc_zeros::<u64>(frontier as usize)?;
+        let mut next = stream.alloc_zeros::<u64>(frontier as usize)?;
+        let mut next_len = stream.alloc_zeros::<u64>(1)?;
+        let mut stats = stream.alloc_zeros::<u64>(4)?;
+        stream.synchronize()?;
+        let setup_s = t_setup.elapsed().as_secs_f64();
+
+        let start = Instant::now();
+        let n_init = ewd998::init_count(&p);
+        {
+            let mut l = stream.launch_builder(&seed_fn);
+            l.arg(&n_init).arg(&mut next).arg(&mut next_len).arg(&frontier).arg(&mut table).arg(&slots).arg(&mut stats);
+            l.arg(&p.n).arg(&p.cmax).arg(&p.pmax).arg(&p.qmax);
+            // SAFETY: argument list matches ewd998_seed; buffers hold the lengths passed
+            unsafe { l.launch(cfg(n_init)) }?;
+        }
+
+        let mut tot = Totals::default();
+        let mut per_level = Vec::new();
+        loop {
+            let n_cur = stream.clone_dtoh(&next_len)?[0];
+            let st = stream.clone_dtoh(&stats)?;
+            check_err(st[3])?;
+            if n_cur > frontier {
+                bail!("frontier overflow: {n_cur} > {frontier}");
+            }
+
+            if n_cur == 0 {
+                tot.gen_all = st[0];
+                tot.gen_in = st[1];
+                tot.distinct = st[2];
+                break;
+            }
+
+            tot.depth += 1;
+            tot.widest = tot.widest.max(n_cur);
+            std::mem::swap(&mut cur, &mut next);
+            stream.memset_zeros(&mut next_len)?;
+            let t_level = Instant::now();
+            let mut l = stream.launch_builder(&expand_fn);
+            l.arg(&cur).arg(&n_cur).arg(&mut next).arg(&mut next_len).arg(&frontier).arg(&mut table).arg(&slots).arg(&mut stats);
+            l.arg(&p.n).arg(&p.cmax).arg(&p.pmax).arg(&p.qmax);
+            // SAFETY: argument list matches ewd998_expand; cur holds n_cur states
+            unsafe { l.launch(cfg(n_cur)) }?;
+            if levels {
+                stream.synchronize()?;
+                let ms = t_level.elapsed().as_secs_f64() * 1e3;
+                eprintln!("level {} states {} ms {:.3}", tot.depth, n_cur, ms);
+                per_level.push(json!([tot.depth, n_cur, ms]));
+            }
+        }
+
+        let secs = start.elapsed().as_secs_f64();
+        let dev = ctx.name()?;
+        Ok(summary("gpu", &p, &tot, secs, json!({"device": dev, "slots": slots, "frontier": frontier, "setup_s": setup_s, "levels": per_level})))
+    }
+
+    pub fn fp_bench(slots: u64, batch: u64, max_load: f64) -> Result<Value> {
+        let ctx = CudaContext::new(0)?;
+        let stream = ctx.default_stream();
+        let module = ctx.load_module(Ptx::from_src(PTX))?;
+        let f = module.load_function("fp_insert_random")?;
+        let t_alloc = Instant::now();
+        let mut table = stream.alloc_zeros::<u64>(slots as usize)?;
+        let mut stats = stream.alloc_zeros::<u64>(4)?;
+        stream.synchronize()?;
+        let alloc_s = t_alloc.elapsed().as_secs_f64();
+        let (free, total) = cudarc::driver::result::mem_get_info()?;
+        let mut rows = Vec::new();
+        let mut base = 0u64;
+        let mut added_total = 0u64;
+        let mut run = |base: u64, count: u64| -> Result<(f64, u64, u64)> {
+            stream.memset_zeros(&mut stats)?;
+            stream.synchronize()?;
+            let t = Instant::now();
+            let mut l = stream.launch_builder(&f);
+            l.arg(&mut table).arg(&slots).arg(&base).arg(&count).arg(&mut stats);
+            // SAFETY: argument list matches fp_insert_random
+            unsafe { l.launch(cfg(count)) }?;
+            stream.synchronize()?;
+            let s = t.elapsed().as_secs_f64();
+            let st = stream.clone_dtoh(&stats)?;
+            Ok((s, st[2], st[3]))
+        };
+
+        while (added_total as f64) < max_load * slots as f64 {
+            let (s, added, err) = run(base, batch)?;
+            added_total += added;
+            rows.push(json!({"phase": "new", "load_after": added_total as f64 / slots as f64, "keys": batch, "added": added, "seconds": s, "mkeys_per_s": batch as f64 / s / 1e6, "err": err}));
+            base += batch;
+            if err != 0 {
+                break;
+            }
+        }
+
+        // every key in the first batch is present now: pure duplicate hits at final load
+        let (s, added, err) = run(0, batch)?;
+        rows.push(json!({"phase": "duplicates", "load_after": added_total as f64 / slots as f64, "keys": batch, "added": added, "seconds": s, "mkeys_per_s": batch as f64 / s / 1e6, "err": err}));
+        Ok(json!({"mode": "fp-bench", "device": ctx.name()?, "slots": slots, "table_gb": slots as f64 * 8.0 / 1e9, "alloc_s": alloc_s, "free_after_alloc_gb": free as f64 / 1e9, "total_gb": total as f64 / 1e9, "rows": rows}))
+    }
+}
+
+fn main() -> Result<()> {
+    color_eyre::install()?;
+    let out = match Cli::parse().cmd {
+        Cmd::CpuBfs { model, threads, slots } => cpu_bfs(model.params()?, threads, slots)?,
+        #[cfg(feature = "gpu")]
+        Cmd::GpuBfs { model, slots, frontier, levels } => gpu::bfs(model.params()?, slots, frontier, levels)?,
+        #[cfg(feature = "gpu")]
+        Cmd::FpBench { slots, batch, max_load } => gpu::fp_bench(slots, batch, max_load)?,
+        #[cfg(not(feature = "gpu"))]
+        Cmd::GpuBfs { .. } | Cmd::FpBench { .. } => bail!("built without the gpu feature"),
+    };
+
+    println!("{out}");
+    Ok(())
+}

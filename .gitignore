@@ -1,0 +1,5 @@
+tools/
+third_party/
+corpus/
+results/**/*.jfr
+jobs/*.log
