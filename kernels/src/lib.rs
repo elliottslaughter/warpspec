@@ -1,5 +1,5 @@
-//! GPU breadth-first exploration of hand-compiled EWD998, plus a fingerprint-set
-//! insert benchmark
+//! GPU breadth-first exploration of hand-compiled EWD998 and LamportMutex, plus a
+//! fingerprint-set insert benchmark
 //!
 //! One thread expands one frontier state. Successors that satisfy the state constraint
 //! go into an open-addressing set of u64 keys (linear probing, 64-bit CAS); a thread
@@ -11,6 +11,9 @@ use cuda_device::{kernel, thread, warp};
 
 #[path = "../../model/ewd998.rs"]
 mod ewd998;
+
+#[path = "../../model/lamport.rs"]
+mod lamport;
 
 use ewd998::{Params, Sink};
 
@@ -218,4 +221,163 @@ pub unsafe fn fp_insert_random(table: *mut u64, cap: u64, base: u64, count: u64,
     }
 
     unsafe { flush(stats, tried, 0, added, err) };
+}
+
+/// 0 = fingerprint was present, 1 = this call added it, 2 = table full
+///
+/// Same probe as `insert`, but the key is a nonzero 64-bit fingerprint, not a tagged state
+#[inline(always)]
+unsafe fn insert_fp(table: *mut u64, cap: u64, fp: u64) -> u32 {
+    let mut i = lamport::slot_of(fp, cap);
+    let mut probes = 0u32;
+    while probes < MAX_PROBE {
+        // SAFETY: i < cap and the table holds cap slots, only ever accessed atomically
+        let slot = unsafe { DeviceAtomicU64::from_ptr(table.add(i as usize)) };
+        let cur = slot.load(AtomicOrdering::Relaxed);
+        if cur == fp {
+            return 0;
+        }
+
+        if cur == 0 {
+            match slot.compare_exchange(0, fp, AtomicOrdering::Relaxed, AtomicOrdering::Relaxed) {
+                Ok(_) => return 1,
+                Err(actual) => {
+                    if actual == fp {
+                        return 0;
+                    }
+                }
+            }
+        }
+
+        i += 1;
+        if i == cap {
+            i = 0;
+        }
+
+        probes += 1;
+    }
+
+    2
+}
+
+struct LmSink {
+    table: *mut u64,
+    cap: u64,
+    next: *mut u64,
+    next_len: *mut u64,
+    next_cap: u64,
+    p: lamport::Params,
+    gen_all: u64,
+    gen_in: u64,
+    added: u64,
+    err: u64,
+}
+
+impl lamport::Sink for LmSink {
+    #[inline(always)]
+    fn generated(&mut self) {
+        self.gen_all += 1;
+    }
+
+    #[inline(always)]
+    fn emit(&mut self, s: &lamport::State) {
+        self.gen_in += 1;
+        let r = unsafe { insert_fp(self.table, self.cap, lamport::fingerprint(s)) };
+        if r == 2 {
+            self.err |= ERR_TABLE_FULL;
+            return;
+        }
+
+        if r == 0 {
+            return;
+        }
+
+        self.added += 1;
+        if !lamport::invariants_hold(s, &self.p) {
+            self.err |= ERR_INVARIANT;
+        }
+
+        // SAFETY: next_len is one u64 the host zeroes before each level
+        let k = unsafe { DeviceAtomicU64::from_ptr(self.next_len) }.fetch_add(1, AtomicOrdering::Relaxed);
+        if k < self.next_cap {
+            // SAFETY: k < next_cap, and the frontier buffer holds next_cap states of W words
+            let d = unsafe { self.next.add(k as usize * lamport::W) };
+            unsafe {
+                *d = s[0];
+                *d.add(1) = s[1];
+                *d.add(2) = s[2];
+                *d.add(3) = s[3];
+                *d.add(4) = s[4];
+                *d.add(5) = s[5];
+                *d.add(6) = s[6];
+                *d.add(7) = s[7];
+            }
+        } else {
+            self.err |= ERR_FRONTIER_FULL;
+        }
+    }
+
+    #[inline(always)]
+    fn overflow(&mut self) {
+        self.err |= ERR_ENCODING;
+    }
+}
+
+/// Expands every LamportMutex state of `cur` (one BFS level, W words per state) into `next`
+///
+/// stats: [generated, generated in model, added, error bits]
+#[kernel]
+pub unsafe fn lamport_expand(
+    cur: *const u64,
+    n_cur: u64,
+    next: *mut u64,
+    next_len: *mut u64,
+    next_cap: u64,
+    table: *mut u64,
+    cap: u64,
+    stats: *mut u64,
+    n: u32,
+    max_clock: u32,
+    max_nat: u32,
+) {
+    let tid = thread::index_1d().get() as u64;
+    let p = lamport::Params { n, max_clock, max_nat };
+    let mut sink = LmSink { table, cap, next, next_len, next_cap, p, gen_all: 0, gen_in: 0, added: 0, err: 0 };
+    if tid < n_cur {
+        // SAFETY: tid < n_cur, the number of states the host wrote to cur
+        let c = unsafe { cur.add(tid as usize * lamport::W) };
+        let s: lamport::State = unsafe { [*c, *c.add(1), *c.add(2), *c.add(3), *c.add(4), *c.add(5), *c.add(6), *c.add(7)] };
+        lamport::successors(&s, &p, &mut sink);
+    }
+
+    unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
+}
+
+/// `lamport_expand` with the emit code inlined at every action (`successors_inline`), the
+/// divergence ablation
+#[kernel]
+pub unsafe fn lamport_expand_inline(
+    cur: *const u64,
+    n_cur: u64,
+    next: *mut u64,
+    next_len: *mut u64,
+    next_cap: u64,
+    table: *mut u64,
+    cap: u64,
+    stats: *mut u64,
+    n: u32,
+    max_clock: u32,
+    max_nat: u32,
+) {
+    let tid = thread::index_1d().get() as u64;
+    let p = lamport::Params { n, max_clock, max_nat };
+    let mut sink = LmSink { table, cap, next, next_len, next_cap, p, gen_all: 0, gen_in: 0, added: 0, err: 0 };
+    if tid < n_cur {
+        // SAFETY: tid < n_cur, the number of states the host wrote to cur
+        let c = unsafe { cur.add(tid as usize * lamport::W) };
+        let s: lamport::State = unsafe { [*c, *c.add(1), *c.add(2), *c.add(3), *c.add(4), *c.add(5), *c.add(6), *c.add(7)] };
+        lamport::successors_inline(&s, &p, &mut sink);
+    }
+
+    unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
 }

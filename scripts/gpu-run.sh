@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # One GPU-queue job: build the PTX and the host, check N=3 against TLC (plus
-# compute-sanitizer), time N=4, then the fingerprint-capacity benchmark
-#   scripts/gpu-run.sh <tag> [phases: build,check,bench,fp]
+# compute-sanitizer), time N=4, then the fingerprint-capacity benchmark. lm* phases do
+# the same for LamportMutex
+#   scripts/gpu-run.sh <tag> [phases: build,check,bench,fp,lmcheck,lmbench,lmbig,lmncu]
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 tag=$1; phases=${2:-build,check,bench,fp}
@@ -55,4 +56,50 @@ fi
 if has fp; then
   "$bin" fp-bench --slots $((1<<31)) --batch $((1<<27)) --max-load 0.92 | tee "$out/fp-16gb.json"
   "$bin" fp-bench --slots 3500000000 --batch $((1<<28)) --max-load 0.92 | tee "$out/fp-28gb.json"
+fi
+
+lm() { "$bin" lm-gpu-bfs "$@"; }
+summ() { python3 -c "import json,sys;d=json.load(sys.stdin);print(d['n'],d['max_clock'],'inline' if d['extra']['inline'] else 'mask','distinct',d['distinct'],'generated',d['generated_all'],'depth',d['depth'],'widest',d['widest_level'],'s',round(d['seconds'],4))"; }
+# mask = lamport_expand (one emit site), inline = lamport_expand_inline (the ablation)
+variants=(mask inline)
+vflag() { [[ $1 == inline ]] && echo --inline || true; }
+
+if has lmcheck; then
+  # TLC: N=3 c6 724274/2729079/61, N=3 c7 1528797/5694623/67, N=4 c3 955798/7302151/33
+  for v in "${variants[@]}"; do
+    for a in "3 6" "3 7" "4 3"; do set -- $a; lm --n $1 --max-clock $2 $(vflag $v) | tee "$out/lm-n$1-c$2-$v.json" | summ; done
+    compute-sanitizer --tool memcheck --error-exitcode 9 "$bin" lm-gpu-bfs --n 3 --max-clock 6 $(vflag $v) > "$out/lm-memcheck-$v.txt" 2>&1 \
+      && echo "memcheck clean ($v)" || { echo "memcheck failed ($v)"; tail -30 "$out/lm-memcheck-$v.txt"; exit 1; }
+  done
+fi
+
+if has lmbench; then
+  # TLC: N=4 c4 37706250/274500203/51
+  for v in "${variants[@]}"; do
+    lm --n 4 --max-clock 4 --levels $(vflag $v) > "$out/lm-n4-c4-levels-$v.json" 2> "$out/lm-n4-c4-levels-$v.txt"
+    summ < "$out/lm-n4-c4-levels-$v.json"
+    for r in 1 2 3; do lm --n 4 --max-clock 4 $(vflag $v) | tee "$out/lm-n4-c4-$v-run$r.json" | summ; done
+  done
+fi
+
+if has lmbig; then
+  # N=4 c5, TLC: 561679480/4003020830/65; widest level 34.1M states
+  for v in "${variants[@]}"; do
+    big=(--n 4 --max-clock 5 --slots "${LM_SLOTS:-1073741824}" --frontier "${LM_FRONTIER:-67108864}" $(vflag $v))
+    lm "${big[@]}" --levels > "$out/lm-n4-c5-levels-$v.json" 2> "$out/lm-n4-c5-levels-$v.txt" || { tail -5 "$out/lm-n4-c5-levels-$v.txt"; exit 1; }
+    summ < "$out/lm-n4-c5-levels-$v.json"
+    for r in 1 2; do lm "${big[@]}" | tee "$out/lm-n4-c5-$v-run$r.json" | summ; done
+  done
+fi
+
+if has lmncu; then
+  # level 26 of N=4 c4, one of the widest (launch 0 is level 1)
+  for v in "${variants[@]}"; do
+    ncu --clock-control none --kernel-name regex:lamport_expand --launch-skip "${LM_NCU_SKIP:-25}" --launch-count 1 \
+      --section SpeedOfLight --section MemoryWorkloadAnalysis --section Occupancy --section WarpStateStats --section LaunchStats \
+      --section ComputeWorkloadAnalysis --section SourceCounters --section InstructionStats \
+      "$bin" lm-gpu-bfs --n 4 --max-clock 4 $(vflag $v) > "$out/lm-ncu-n4-c4-$v.txt" 2>&1 || true
+    echo "== ncu $v"
+    grep -E "Duration|DRAM Throughput|Compute \(SM\) Throughput|Achieved Occupancy|Registers Per|L1/TEX Hit|L2 Hit|Executed Ipc Active|Branch Efficiency|Avg. Divergent|Warp Cycles Per Issued|Avg. Active Threads Per Warp|Executed Instructions  " "$out/lm-ncu-n4-c4-$v.txt"
+  done
 fi

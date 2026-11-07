@@ -1,6 +1,7 @@
 //! Drivers for the hand-compiled EWD998 checker: a multi-threaded CPU BFS and a GPU
 //! BFS that share one successor function (model/ewd998.rs), and a GPU fingerprint-set
-//! insert benchmark. Each prints one JSON object
+//! insert benchmark. `lm-*` commands run hand-compiled LamportMutex (src/lamport.rs) the
+//! same way. Each prints one JSON object
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
@@ -13,6 +14,8 @@ use serde_json::{Value, json};
 mod ewd998;
 
 use ewd998::{Params, Sink};
+
+mod lamport;
 
 #[derive(Parser)]
 struct Cli {
@@ -66,6 +69,29 @@ enum Cmd {
         slots: u64,
         /// Capacity of each of the two frontier buffers, in states
         #[arg(long, default_value_t = 1 << 27)]
+        frontier: u64,
+        /// Print one line per level to stderr
+        #[arg(long)]
+        levels: bool,
+    },
+    /// LamportMutex breadth-first search on the CPU with std threads
+    LmCpuBfs {
+        #[command(flatten)]
+        model: lamport::LmArgs,
+        #[arg(long, default_value_t = 24)]
+        threads: usize,
+        /// Fingerprint-set slots (8 bytes each)
+        #[arg(long, default_value_t = 1 << 27)]
+        slots: u64,
+    },
+    /// LamportMutex breadth-first search on GPU 0
+    LmGpuBfs {
+        #[command(flatten)]
+        model: lamport::LmArgs,
+        #[arg(long, default_value_t = 1 << 27)]
+        slots: u64,
+        /// Capacity of each of the two frontier buffers, in states (64 bytes each)
+        #[arg(long, default_value_t = 1 << 24)]
         frontier: u64,
         /// Print one line per level to stderr
         #[arg(long)]
@@ -386,12 +412,15 @@ fn main() -> Result<()> {
     color_eyre::install()?;
     let out = match Cli::parse().cmd {
         Cmd::CpuBfs { model, threads, slots } => cpu_bfs(model.params()?, threads, slots)?,
+        Cmd::LmCpuBfs { model, threads, slots } => lamport::cpu_bfs(model.params()?, model.inline, threads, slots)?,
+        #[cfg(feature = "gpu")]
+        Cmd::LmGpuBfs { model, slots, frontier, levels } => lamport::gpu::bfs(model.params()?, model.inline, slots, frontier, levels)?,
         #[cfg(feature = "gpu")]
         Cmd::GpuBfs { model, slots, frontier, levels } => gpu::bfs(model.params()?, slots, frontier, levels)?,
         #[cfg(feature = "gpu")]
         Cmd::FpBench { slots, batch, max_load } => gpu::fp_bench(slots, batch, max_load)?,
         #[cfg(not(feature = "gpu"))]
-        Cmd::GpuBfs { .. } | Cmd::FpBench { .. } => bail!("built without the gpu feature"),
+        Cmd::GpuBfs { .. } | Cmd::FpBench { .. } | Cmd::LmGpuBfs { .. } => bail!("built without the gpu feature"),
     };
 
     println!("{out}");
