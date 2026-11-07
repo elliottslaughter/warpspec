@@ -2,6 +2,8 @@
 
 EWD998 and LamportMutex are each hand-compiled into one Rust successor function. Each is explored by a cuda-oxide GPU BFS and by a CPU BFS that uses the same visited set, and the counts are checked against TLC and tla-mc. EWD998 packs into one exact u64; LamportMutex packs into eight words with a 64-bit fingerprint, as the value-heavy kill test. Findings and numbers are in `~/code/research/gpu-kernels/tla-gpu-model-checker/`.
 
+This repo was split out of `private-workbench/experiments/tla-gpu-model-checker/` with its history. Job specs in `jobs/` from before the move still name the old path.
+
 ## Layout
 
 | Path | What |
