@@ -38,11 +38,13 @@ scripts/tlc_bench.sh 24 specs/ewd998/EWD998.tla EWD998_N4_safety.cfg ewd998-n4-w
 scripts/cpu_bench.sh ewd998-n4-t24 --n 4 --threads 24
 # tla-mc, compiled by default; TLAMC_MODE= runs the interpreter
 scripts/tlamc_bench.sh 24 specs/ewd998-tlamc/EWD998.tla EWD998_N4_safety.cfg ewd998-n4-w24
-# GPU: build PTX, check N=3 under memcheck, bench N=4, fingerprint capacity
-scripts/gpu-submit.sh <tag> build,check,bench,fp
+# build the PTX and the GPU host on the CPU first, so no job holds the GPU while compiling
+homebased task run --name "tla-gpu build" -- scripts/build-gpu.sh
+# GPU: check N=3 under memcheck, bench N=4, fingerprint capacity
+scripts/gpu-submit.sh <tag> check,bench,fp
 # LamportMutex: CPU arms in sequence (hand-compiled 24 and 1 threads, tla-mc), then GPU
 scripts/lm_cpu_suite.sh
-scripts/gpu-submit.sh <tag> build,lmcheck,lmbench,lmbig,lmncu
+scripts/gpu-submit.sh <tag> lmcheck,lmbench,lmbig,lmncu
 ```
 
-`gpu-run.sh` phases: `build`, `check`, `bench`, `size`, `n5`, `ncu` and `fp` for EWD998; `lmcheck`, `lmbench`, `lmbig` and `lmncu` for LamportMutex, each run for both the mask kernel and the inline ablation. Outputs go to `results/gpu/<tag>/`. `CPU_CMD=lm-cpu-bfs scripts/cpu_bench.sh` runs the LamportMutex CPU arm.
+`gpu-run.sh` phases: `check`, `bench`, `size`, `n5`, `ncu` and `fp` for EWD998; `lmcheck`, `lmbench`, `lmbig` and `lmncu` for LamportMutex, each run for both the mask kernel and the inline ablation. Outputs go to `results/gpu/<tag>/`. `CPU_CMD=lm-cpu-bfs scripts/cpu_bench.sh` runs the LamportMutex CPU arm.

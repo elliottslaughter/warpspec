@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# One GPU-queue job: build the PTX and the host, check N=3 against TLC (plus
-# compute-sanitizer), time N=4, then the fingerprint-capacity benchmark. lm* phases do
+# One GPU-queue job, after scripts/build-gpu.sh built the PTX and the host: check N=3
+# against TLC (plus compute-sanitizer), time N=4, then the fingerprint-capacity benchmark. lm* phases do
 # the same for LamportMutex, and gen* phases for the models tla-gpu-gen wrote
-#   scripts/gpu-run.sh <tag> [phases: build,check,bench,fp,lmcheck,lmbench,lmbig,lmncu,
+#   scripts/gpu-run.sh <tag> [phases: check,bench,fp,lmcheck,lmbench,lmbig,lmncu,
 #                                     gencheck,genbench,genbig,genncu]
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-tag=$1; phases=${2:-build,check,bench,fp}
+tag=$1; phases=${2:-check,bench,fp}
 out=$here/results/gpu/$tag
 mkdir -p "$out"
 nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total,utilization.gpu,clocks.sm,clocks.mem --format=csv | tee "$out/nvidia-smi.txt"
@@ -14,8 +14,9 @@ bin=$HOME/.cache/tla-gpu/target-host-gpu/release/tla-gpu-host
 has() { [[ ",$phases," == *",$1,"* ]]; }
 
 if has build; then
-  "$here/scripts/build-ptx.sh" sm_120 | tee "$out/build-ptx.txt"
-  (cd "$here/host" && CARGO_TARGET_DIR=$HOME/.cache/tla-gpu/target-host-gpu cargo build --release --features gpu 2>&1 | tail -3)
+  # builds hold the GPU without using it; scripts/build-gpu.sh runs them as a CPU task
+  echo "build runs outside the GPU queue: scripts/build-gpu.sh" >&2
+  exit 2
 fi
 
 if has check; then

@@ -3,7 +3,9 @@
 #   scripts/gpu-submit.sh <tag> [phases]
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-tag=$1; phases=${2:-build,check,bench,fp}
+tag=$1; phases=${2:-check,bench,fp}
+# a build inside the job would hold the GPU for minutes of CPU work
+[[ ",$phases," == *",build,"* ]] && { echo "run scripts/build-gpu.sh as a homebased task first; build is not a GPU phase" >&2; exit 2; }
 id=$(cat /proc/sys/kernel/random/uuid)
 mkdir -p "$here/jobs"
 log=$here/jobs/$tag-${id:0:8}.log
