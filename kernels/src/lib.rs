@@ -4,6 +4,10 @@
 //! One thread expands one frontier state. Successors that satisfy the state constraint
 //! go into an open-addressing set of u64 keys (linear probing, 64-bit CAS); a thread
 //! that adds a key checks the invariants on it and appends it to the next frontier
+//!
+//! With the compact visited set (model/cset.rs) that table is cleared every level and only
+//! deduplicates the level; a filter kernel then drops the candidates the compact set
+//! already holds, and an insert kernel adds the rest to it
 #![no_std]
 
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU64};
@@ -14,6 +18,9 @@ mod ewd998;
 
 #[path = "../../model/lamport.rs"]
 mod lamport;
+
+#[path = "../../model/cset.rs"]
+mod cset;
 
 use ewd998::{Params, Sink};
 
@@ -385,6 +392,9 @@ pub unsafe fn lamport_expand_inline(
 // models tla-gpu-gen wrote from the specs and cfgs (scripts/gen_models.sh); each gets a
 // seed, an expand and an expand_inline kernel from `gen_kernels!`
 const ERR_DEADLOCK: u64 = 16;
+/// The compact visited set had no free entry for a new state; the level table's own
+/// exhaustion stays ERR_TABLE_FULL
+const ERR_SET_FULL: u64 = 32;
 
 /// What the kernels need from one generated model
 trait Spec {
@@ -483,8 +493,59 @@ impl<P: Spec> DevSink<P> {
     }
 }
 
+/// Whether the compact set at `v` holds `fp`; no insert may run concurrently
+#[inline(always)]
+unsafe fn cset_has(v: *const u64, g: &cset::Geo, fp: u64) -> bool {
+    g.has(
+        |j| {
+            let b = unsafe { v.add(j as usize * cset::WORDS) };
+            let mut w = [0u64; cset::WORDS];
+            let mut k = 0;
+            while k < cset::WORDS {
+                // SAFETY: j < nb and the set holds nb buckets of WORDS words
+                w[k] = unsafe { *b.add(k) };
+                k += 1;
+            }
+
+            w
+        },
+        fp,
+    )
+}
+
+/// Adds `fp`, absent from the set at `v` and distinct from every concurrent insert; false
+/// when the set is full along its chains
+#[inline(always)]
+unsafe fn cset_add(v: *mut u64, g: &cset::Geo, fp: u64) -> bool {
+    // SAFETY (all three closures): j < nb and the set holds nb buckets of WORDS words, which
+    // this phase touches only through atomics
+    let word = |j: u64, k: usize| unsafe { DeviceAtomicU64::from_ptr(v.add(j as usize * cset::WORDS + k)) };
+    g.add(
+        |j| cset::count(word(j, 7).load(AtomicOrdering::Relaxed)),
+        |j| {
+            let a = word(j, 7);
+            let mut cur = a.load(AtomicOrdering::Relaxed);
+            loop {
+                let n = cset::count(cur);
+                if n >= g.per {
+                    return None;
+                }
+
+                match a.compare_exchange(cur, cur + (1u64 << cset::COUNT_SHIFT), AtomicOrdering::Relaxed, AtomicOrdering::Relaxed) {
+                    Ok(_) => return Some(n),
+                    Err(seen) => cur = seen,
+                }
+            }
+        },
+        |j, k, bits| {
+            word(j, k).fetch_or(bits, AtomicOrdering::Relaxed);
+        },
+        fp,
+    )
+}
+
 macro_rules! gen_kernels {
-    ($($m:ident => $path:literal: $seed:ident, $expand:ident, $inline:ident;)*) => {
+    ($($m:ident => $path:literal: $seed:ident, $expand:ident, $inline:ident, $filter:ident, $vinsert:ident;)*) => {
         $(
             #[path = $path]
             mod $m;
@@ -580,24 +641,73 @@ macro_rules! gen_kernels {
 
                 unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
             }
+
+            /// Appends to `next` the states of `cand` (one level's deduplicated candidates)
+            /// that the compact set `v` of `nb` buckets lacks
+            ///
+            /// stats: [0, 0, added, error bits]
+            #[kernel]
+            pub unsafe fn $filter(cand: *const u64, n_cand: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, v: *const u64, nb: u64, stats: *mut u64) {
+                let tid = thread::index_1d().get() as u64;
+                let g = cset::Geo::new(nb);
+                let mut added = 0;
+                let mut err = 0;
+                if tid < n_cand {
+                    // SAFETY: tid < n_cand, the number of states the expand kernel wrote
+                    let s = unsafe { $m::load(cand.add(tid as usize * $m::W)) };
+                    if !unsafe { cset_has(v, &g, $m::fingerprint(&s)) } {
+                        added = 1;
+                        // SAFETY: next_len is one u64 the host zeroes before the filter
+                        let k = unsafe { DeviceAtomicU64::from_ptr(next_len) }.fetch_add(1, AtomicOrdering::Relaxed);
+                        if k < next_cap {
+                            // SAFETY: k < next_cap, and next holds next_cap states of W words
+                            unsafe { $m::store(next.add(k as usize * $m::W), &s) };
+                        } else {
+                            err = ERR_FRONTIER_FULL;
+                        }
+                    }
+                }
+
+                unsafe { flush(stats, 0, 0, added, err) };
+            }
+
+            /// Adds the `n` new states of `cur` to the compact set `v` of `nb` buckets
+            ///
+            /// stats: [states that found no free entry, 0, 0, error bits]
+            #[kernel]
+            pub unsafe fn $vinsert(cur: *const u64, n: u64, v: *mut u64, nb: u64, stats: *mut u64) {
+                let tid = thread::index_1d().get() as u64;
+                let g = cset::Geo::new(nb);
+                let (mut lost, mut err) = (0, 0);
+                if tid < n {
+                    // SAFETY: tid < n, the number of states the filter kernel wrote
+                    let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };
+                    if !unsafe { cset_add(v, &g, $m::fingerprint(&s)) } {
+                        (lost, err) = (1, ERR_SET_FULL);
+                    }
+                }
+
+                unsafe { flush(stats, lost, 0, 0, err) };
+            }
         )*
     };
 }
 
 gen_kernels! {
-    ewd998_n3 => "../../model/gen/ewd998_n3.rs": ewd998_n3_seed, ewd998_n3_expand, ewd998_n3_expand_inline;
-    ewd998_n4 => "../../model/gen/ewd998_n4.rs": ewd998_n4_seed, ewd998_n4_expand, ewd998_n4_expand_inline;
-    ewd998big_n2 => "../../model/gen/ewd998big_n2.rs": ewd998big_n2_seed, ewd998big_n2_expand, ewd998big_n2_expand_inline;
-    ewd998big_n4 => "../../model/gen/ewd998big_n4.rs": ewd998big_n4_seed, ewd998big_n4_expand, ewd998big_n4_expand_inline;
-    lm_c6 => "../../model/gen/lm_c6.rs": lm_c6_seed, lm_c6_expand, lm_c6_expand_inline;
-    lm_c7 => "../../model/gen/lm_c7.rs": lm_c7_seed, lm_c7_expand, lm_c7_expand_inline;
-    lm_c8 => "../../model/gen/lm_c8.rs": lm_c8_seed, lm_c8_expand, lm_c8_expand_inline;
-    lm_c9 => "../../model/gen/lm_c9.rs": lm_c9_seed, lm_c9_expand, lm_c9_expand_inline;
-    lm_c10 => "../../model/gen/lm_c10.rs": lm_c10_seed, lm_c10_expand, lm_c10_expand_inline;
-    lm_n4c3 => "../../model/gen/lm_n4c3.rs": lm_n4c3_seed, lm_n4c3_expand, lm_n4c3_expand_inline;
-    lm_n4c4 => "../../model/gen/lm_n4c4.rs": lm_n4c4_seed, lm_n4c4_expand, lm_n4c4_expand_inline;
-    lm_n4c5 => "../../model/gen/lm_n4c5.rs": lm_n4c5_seed, lm_n4c5_expand, lm_n4c5_expand_inline;
-    pc_r2 => "../../model/gen/pc_r2.rs": pc_r2_seed, pc_r2_expand, pc_r2_expand_inline;
-    pc_a4 => "../../model/gen/pc_a4.rs": pc_a4_seed, pc_a4_expand, pc_a4_expand_inline;
-    pc_r3 => "../../model/gen/pc_r3.rs": pc_r3_seed, pc_r3_expand, pc_r3_expand_inline;
+    ewd998_n3 => "../../model/gen/ewd998_n3.rs": ewd998_n3_seed, ewd998_n3_expand, ewd998_n3_expand_inline, ewd998_n3_filter, ewd998_n3_vinsert;
+    ewd998_n4 => "../../model/gen/ewd998_n4.rs": ewd998_n4_seed, ewd998_n4_expand, ewd998_n4_expand_inline, ewd998_n4_filter, ewd998_n4_vinsert;
+    ewd998big_n2 => "../../model/gen/ewd998big_n2.rs": ewd998big_n2_seed, ewd998big_n2_expand, ewd998big_n2_expand_inline, ewd998big_n2_filter, ewd998big_n2_vinsert;
+    ewd998big_n4 => "../../model/gen/ewd998big_n4.rs": ewd998big_n4_seed, ewd998big_n4_expand, ewd998big_n4_expand_inline, ewd998big_n4_filter, ewd998big_n4_vinsert;
+    ewd998p5_n4 => "../../model/gen/ewd998p5_n4.rs": ewd998p5_n4_seed, ewd998p5_n4_expand, ewd998p5_n4_expand_inline, ewd998p5_n4_filter, ewd998p5_n4_vinsert;
+    lm_c6 => "../../model/gen/lm_c6.rs": lm_c6_seed, lm_c6_expand, lm_c6_expand_inline, lm_c6_filter, lm_c6_vinsert;
+    lm_c7 => "../../model/gen/lm_c7.rs": lm_c7_seed, lm_c7_expand, lm_c7_expand_inline, lm_c7_filter, lm_c7_vinsert;
+    lm_c8 => "../../model/gen/lm_c8.rs": lm_c8_seed, lm_c8_expand, lm_c8_expand_inline, lm_c8_filter, lm_c8_vinsert;
+    lm_c9 => "../../model/gen/lm_c9.rs": lm_c9_seed, lm_c9_expand, lm_c9_expand_inline, lm_c9_filter, lm_c9_vinsert;
+    lm_c10 => "../../model/gen/lm_c10.rs": lm_c10_seed, lm_c10_expand, lm_c10_expand_inline, lm_c10_filter, lm_c10_vinsert;
+    lm_n4c3 => "../../model/gen/lm_n4c3.rs": lm_n4c3_seed, lm_n4c3_expand, lm_n4c3_expand_inline, lm_n4c3_filter, lm_n4c3_vinsert;
+    lm_n4c4 => "../../model/gen/lm_n4c4.rs": lm_n4c4_seed, lm_n4c4_expand, lm_n4c4_expand_inline, lm_n4c4_filter, lm_n4c4_vinsert;
+    lm_n4c5 => "../../model/gen/lm_n4c5.rs": lm_n4c5_seed, lm_n4c5_expand, lm_n4c5_expand_inline, lm_n4c5_filter, lm_n4c5_vinsert;
+    pc_r2 => "../../model/gen/pc_r2.rs": pc_r2_seed, pc_r2_expand, pc_r2_expand_inline, pc_r2_filter, pc_r2_vinsert;
+    pc_a4 => "../../model/gen/pc_a4.rs": pc_a4_seed, pc_a4_expand, pc_a4_expand_inline, pc_a4_filter, pc_a4_vinsert;
+    pc_r3 => "../../model/gen/pc_r3.rs": pc_r3_seed, pc_r3_expand, pc_r3_expand_inline, pc_r3_filter, pc_r3_vinsert;
 }

@@ -13,8 +13,9 @@ This repo was split out of `private-workbench/experiments/tla-gpu-model-checker/
 | `gen/` | `tla-gpu-gen SPEC.tla CFG.cfg OUT.rs [--int-bits N] [--lib DIR] [--skip-liveness]`: parses with tla-mc, folds the cfg's constants, infers types from TypeOK-style conjuncts (or, for a variable they miss, from Init's values, regenerating with wider enums and sets until Next stores nothing outside them) and bounds from CONSTRAINT and invariants (an unbounded int gets `--int-bits` of slack and an unbounded sequence the longest length one word holds, both with a runtime overflow stop; `Append` yields a sequence one slot longer while that still fits a word, so `IF Len(s) > L THEN Tail(s) ELSE s` stays in range, and storing it checks the variable's bound), packs leaves into words, and unrolls Next into slots by TLC's forking rules. It writes a `no_std` model with `INIT`, `enabled`, per-slot builders, one emit site, `invariants_hold` and `fingerprint`. A construct it can't lower stops generation with an error naming it, as does output over 16 MB. A cfg SYMMETRY set (`Permutations(S)`, unions of them, or listed permutations) is closed into its group as TLC does, and `fingerprint` hashes the least of each state's images, so counts are TLC's orbit counts. A PROPERTY of the form `[]P`, P a state predicate, is checked as an invariant, as TLC does. Any other PROPERTY is refused unless `--skip-liveness` is given; then only safety is checked and the model header says so |
 | `model/gen/` | Generated models, written by `scripts/gen_models.sh` (do not edit). `--int-bits` widens a range with an unbounded side after a run reports encoding overflow |
 | `kernels/` | cuda-oxide kernel crate, pinned to `praveenperera/cuda-rust` rev `4e267d0`, toolchain 1.99.1. `ptx/` holds the committed PTX and ptxas output |
-| `host/` | CLI with `cpu-bfs`, `gpu-bfs` (behind feature `gpu`) and `fp-bench` for EWD998, and `lm-cpu-bfs` and `lm-gpu-bfs` (`--inline` for the ablation) for LamportMutex, and `gen-cpu-bfs` and `gen-gpu-bfs --model <name>` for any generated model. It prints one JSON object per run |
-| `specs/ewd998/` | EWD998 from tlaplus/Examples `ca16805` with safety-only configs, plus `MC_EWD998_big` with wider bounds |
+| `host/` | CLI with `cpu-bfs`, `gpu-bfs` (behind feature `gpu`) and `fp-bench` for EWD998, and `lm-cpu-bfs` and `lm-gpu-bfs` (`--inline` for the ablation) for LamportMutex, and `gen-cpu-bfs` and `gen-gpu-bfs --model <name>` for any generated model; `--compact <buckets>` keeps their visited set in the compact table instead of 8-byte slots. `pcie-bench` times host-device copies. It prints one JSON object per run |
+| `model/cset.rs` | The compact visited set both arms share: 64-byte buckets of exact 64-bit fingerprints stored as a remainder plus 4 placement bits, 40 bits each and 12 a bucket at >= 2^28 buckets (5.33 bytes a slot, about 5.9 a state at 0.9 load). Each level then runs in three phases, expand through an 8-byte level table, filter against the set, insert the new states, so inserts need no lock. A full set stops the run with `compact set full`, naming the depth and the load it reached, rather than miscount: 12-entry buckets have held 0.9 load (2.1B states at 5.93 bytes each), while the 9-entry buckets of small test tables fill anywhere from 0.90 to 0.94 |
+| `specs/ewd998/` | EWD998 from tlaplus/Examples `ca16805` with safety-only configs, plus `MC_EWD998_big` with wider bounds: `BigConstraint` (1,566,720,292 states at N = 4) and `P5Constraint`, pending <= 5 (2,127,805,446) |
 | `specs/lamport_mutex/` | LamportMutex from tlaplus/Examples `ca16805`, with `MC_c<k>.cfg` (N = 3) and `MC_n4_c<k>.cfg` (N = 4) for maxClock = k and MaxNat = k + 1 |
 | `specs/paxos_commit/` | PaxosCommit and TCommit from tlaplus/Examples `ca16805`, with the Examples cfg (RM = 2) and `PaxosCommit_rm3.cfg` |
 | `specs/ewd998-tlamc/` | The same spec with `Sum` rewritten as a recursive fold, because tla-mc 0.2.2 rejects CommunityModules' `MapThenFoldSet` |
@@ -54,6 +55,13 @@ scripts/gpu-submit.sh <tag> lmcheck,lmbench,lmbig,lmncu
 scripts/gen_models.sh
 cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model lm_c6
 scripts/gpu-submit.sh <tag> gencheck,genbench,genbig,genpc,genncu
+# compact visited set against the 8-byte table: on the CPU, then the GPU phase
+scripts/compact_check.py <host binary> ewd998_n3 lm_c6 pc_r2
+scripts/gpu-submit.sh <tag> compact
+# interim size test: the GPU arm (EWD998 N=4 at 1.57B and 2.13B states), then the CPU arm on
+# the compact set under a 20 GiB scope once the box is idle, as a homebased task
+scripts/gpu-submit.sh <tag> sizetest
+homebased task run --name "size CPU arm" --timeout 24h -- scripts/size_cpu_arm.sh <tag> ewd998big_n4 145066694 268435456
 # generated CPU arms on 24 threads, waiting for an idle box
 scripts/gen_cpu_suite.sh
 # tlaplus/Examples corpus: which models generate (results/gen/sweep.tsv), then check those
@@ -65,4 +73,4 @@ scripts/gen_sweep.py
 scripts/sweep_check.py
 ```
 
-`gpu-run.sh` phases: `check`, `bench`, `size`, `n5`, `ncu` and `fp` for EWD998; `lmcheck`, `lmbench`, `lmbig` and `lmncu` for LamportMutex; `gencheck` (every generated model against TLC's counts, plus memcheck), `genbench` (hand-compiled against generated, in ABBA rounds), `genbig`, `genpc` (PaxosCommit a4 and RM3) and `genncu` for generated models. Each runs for both the mask kernel and the inline ablation. Outputs go to `results/gpu/<tag>/`. `CPU_CMD=lm-cpu-bfs scripts/cpu_bench.sh` runs the LamportMutex CPU arm.
+`gpu-run.sh` phases: `check`, `bench`, `size`, `n5`, `ncu` and `fp` for EWD998; `lmcheck`, `lmbench`, `lmbig` and `lmncu` for LamportMutex; `gencheck` (every generated model against TLC's counts, plus memcheck), `compact` (the compact set against the 8-byte table, plus memcheck), `pciediag` (copy cases and the link under load), `sizeprobe` (EWD998 N=4 bounds past 1.57B states), `sizetest` (the generated N=4 models at 1.57B and 2.13B states on the compact set, with per-level candidates), `genbench` (hand-compiled against generated, in ABBA rounds), `genbig`, `genpc` (PaxosCommit a4 and RM3) and `genncu` for generated models. Each runs for both the mask kernel and the inline ablation. Outputs go to `results/gpu/<tag>/`. `CPU_CMD=lm-cpu-bfs scripts/cpu_bench.sh` runs the LamportMutex CPU arm.

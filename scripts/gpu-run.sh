@@ -2,7 +2,7 @@
 # One GPU-queue job, after scripts/build-gpu.sh built the PTX and the host: check N=3
 # against TLC (plus compute-sanitizer), time N=4, then the fingerprint-capacity benchmark. lm* phases do
 # the same for LamportMutex, and gen* phases for the models tla-gpu-gen wrote
-#   scripts/gpu-run.sh <tag> [phases: check,bench,fp,hostfp,pcie,lmcheck,lmbench,lmbig,lmncu,
+#   scripts/gpu-run.sh <tag> [phases: check,bench,fp,hostfp,pcie,pciediag,compact,sizeprobe,sizetest,lmcheck,lmbench,lmbig,lmncu,
 #                                     gencheck,genbench,genbig,genncu,genpc]
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -41,6 +41,16 @@ if has size; then
   done
 fi
 
+if has sizeprobe; then
+  # EWD998 N=4 bounds past 4/4/12 (1.57B), to find a ~3B config for the compact size test
+  for cfg in "4 5 4 12" "4 4 5 12" "4 4 4 16" "4 5 5 15"; do
+    set -- $cfg
+    "$bin" gpu-bfs --n $1 --cmax $2 --pmax $3 --qmax $4 --slots 3200000000 --frontier $((1<<27)) \
+      > "$out/size-n$1-c$2-p$3-q$4.json" 2> "$out/size-n$1-c$2-p$3-q$4.err" || true
+    echo "n=$1 cmax=$2 pmax=$3 qmax=$4: $(cat "$out/size-n$1-c$2-p$3-q$4.json") $(tail -1 "$out/size-n$1-c$2-p$3-q$4.err")"
+  done
+fi
+
 if has n5; then
   # N=5: how far one card gets before the table or a frontier level overflows
   "$bin" gpu-bfs --n 5 --slots 2900000000 --frontier $((1<<28)) --levels > "$out/n5.json" 2> "$out/n5-levels.txt" || true
@@ -68,6 +78,17 @@ if has hostfp; then
 fi
 
 # pinned host <-> device copy bandwidth, after a short fill of a 4 GB host table
+if has pciediag; then
+  # the negotiated link, sampled while copies run, and the copy cases themselves
+  "$bin" pcie-bench --reps 40 > "$out/pcie-bench.json" &
+  bench=$!
+  sleep 3
+  nvidia-smi -q | grep -A14 "GPU Link Info" > "$out/link-under-load.txt" || true
+  nvidia-smi --query-gpu=pcie.link.gen.current,pcie.link.width.current,pcie.link.gen.max,pcie.link.width.max --format=csv >> "$out/link-under-load.txt"
+  wait $bench
+  cat "$out/pcie-bench.json"
+fi
+
 if has pcie; then
   "$bin" fp-bench --host --slots $((1<<29)) --batch $((1<<26)) --max-load 0.2 | tee "$out/pcie.json"
 fi
@@ -138,6 +159,28 @@ gsumm() { python3 -c "import json,sys;d=json.load(sys.stdin);print(d['spec'],'in
 # prints PASS or FAIL against the expected distinct/generated/depth
 gate() { python3 -c "import json,sys;d=json.load(open(sys.argv[1]));e=sys.argv[2];g='%d/%d/%d'%(d['distinct'],d['generated_all'],d['depth']);print(('PASS' if g==e else 'FAIL'),d['spec'],'inline' if d['extra']['inline'] else 'mask',g,'want',e)" "$1" "$2"; }
 
+if has compact; then
+  # the compact visited set against the 8-byte table: small tables at 0.85 load, then the
+  # fixed 40-bit layout of the big runs (2^28 buckets, 17 GB of VRAM) at 0.9; any failure
+  # fails the job once the phase ends. A small table's wide entries leave 9 a bucket, and its
+  # first failed insert comes anywhere from 0.90 to 0.94 load with the insert order (lm_c6
+  # filled at 0.897 on the GPU and 0.930 on the CPU), so this checks counts, not capacity
+  small="ewd998_n3:$((1<<23)):$((1<<22)) ewd998big_n2:$((1<<20)):$((1<<20)) lm_c6:$((1<<22)):$((1<<20)) lm_n4c3:$((1<<22)):$((1<<20)) lm_n4c4:$((1<<27)):$((1<<24))"
+  bad=0
+  for load in 0.85; do
+    python3 "$here/scripts/compact_check.py" --gpu --load $load "$bin" $small > "$out/compact-small-$load.tsv" || bad=1
+    cat "$out/compact-small-$load.tsv"
+  done
+  python3 "$here/scripts/compact_check.py" --gpu --wide "$bin" "ewd998_n4:$((1<<29)):$((1<<27))" > "$out/compact-wide.tsv" || bad=1
+  cat "$out/compact-wide.tsv"
+  if compute-sanitizer --tool memcheck --error-exitcode 9 "$bin" gen-gpu-bfs --model lm_c6 --slots $((1<<23)) --frontier $((1<<22)) --compact 100000 > "$out/compact-memcheck.txt" 2>&1; then
+    echo "memcheck clean (compact lm_c6)"
+  else
+    echo "memcheck failed (compact lm_c6)"; tail -30 "$out/compact-memcheck.txt"; bad=1
+  fi
+  [[ $bad == 0 ]] || { echo "compact phase FAILED"; compact_failed=1; }
+fi
+
 if has gencheck; then
   for v in "${variants[@]}"; do
     for m in "${gen_models[@]}"; do
@@ -181,6 +224,36 @@ if has genbig; then
   "$bin" gen-gpu-bfs --model ewd998big_n4 "${big[@]}" | gsumm
 fi
 
+if has sizetest; then
+  # interim size test, GPU arm: EWD998 N=4 at pending <= 5 (2127805446 states) and under
+  # BigConstraint (1566720292) on the compact set sized for 0.9 load, gated on the hand
+  # kernel's counts; the --levels run gives the per-level candidates that size the CPU arm
+  nbfor() { python3 -c "
+import sys
+d, load = int(sys.argv[1]), 0.9
+per = lambda nb: 504 // ((36 if nb >= 1 << 28 else 64 - (nb.bit_length() - 1)) + 4)
+lo, hi = 16, 1 << 32
+while lo < hi:
+    mid = (lo + hi) // 2
+    lo, hi = (lo, mid) if mid * per(mid) * load >= d else (mid + 1, hi)
+print(lo)" "$1"; }
+  sz_bad=0
+  for row in "ewd998p5_n4 2127805446/23823264566/136" "ewd998big_n4 1566720292/17449320058/135"; do
+    read -r m want <<< "$row"
+    nb=$(nbfor "${want%%/*}")
+    args=(--model "$m" --compact "$nb" --slots $((1<<29)) --frontier $((1<<28)))
+    "$bin" gen-gpu-bfs "${args[@]}" --levels > "$out/size-$m-levels.json" 2> "$out/size-$m-levels.txt" || { tail -3 "$out/size-$m-levels.txt"; sz_bad=1; continue; }
+    gate "$out/size-$m-levels.json" "$want" | grep -q ^PASS || sz_bad=1
+    gate "$out/size-$m-levels.json" "$want"
+    for r in 1 2; do
+      "$bin" gen-gpu-bfs "${args[@]}" > "$out/size-$m-r$r.json" 2> "$out/size-$m-r$r.err" || { tail -3 "$out/size-$m-r$r.err"; sz_bad=1; continue; }
+      gate "$out/size-$m-r$r.json" "$want" | grep -q ^PASS || { gate "$out/size-$m-r$r.json" "$want"; sz_bad=1; }
+      python3 -c "import json,sys;d=json.load(open(sys.argv[1]));c=d['extra']['compact'];print(sys.argv[2],'r'+sys.argv[3],d['distinct'],d['generated_all'],d['depth'],round(d['seconds'],3),'s',c['buckets'],'buckets',round(c['load'],4),'load',round(c['bytes_per_state'],2),'B/state')" "$out/size-$m-r$r.json" "$m" "$r"
+    done
+  done
+  [[ $sz_bad == 0 ]] || { echo "sizetest phase FAILED"; compact_failed=1; }
+fi
+
 if has genncu; then
   # one of the widest levels of each: EWD998 N4 level 17 (hand launch 0 is the seed,
   # generated launch 0 is level 1), LamportMutex N=4 c4 level 26
@@ -210,3 +283,6 @@ if has genpc; then
     for v in "${variants[@]}"; do "$bin" gen-gpu-bfs "${r3[@]}" $(vflag $v) | tee "$out/gen-pc_r3-$v-r$r.json" | gsumm; done
   done
 fi
+
+# a failed compact check fails the job, after the later phases have run
+[[ ${compact_failed:-0} == 0 ]]

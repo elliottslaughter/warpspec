@@ -18,6 +18,7 @@ models=(
   "ewd998_n4 ewd998 EWD998.tla EWD998_N4_safety.cfg --int-bits 6"
   "ewd998big_n2 ewd998 MC_EWD998_big.tla MC_EWD998_big_N2.cfg"
   "ewd998big_n4 ewd998 MC_EWD998_big.tla MC_EWD998_big_N4.cfg --int-bits 6"
+  "ewd998p5_n4 ewd998 MC_EWD998_big.tla MC_EWD998_p5_N4.cfg --int-bits 6"
   "lm_c6 lamport_mutex MCLamportMutex.tla MCLamportMutex.cfg"
   "lm_c7 lamport_mutex MCLamportMutex.tla MC_c7.cfg"
   "lm_c8 lamport_mutex MCLamportMutex.tla MC_c8.cfg"
