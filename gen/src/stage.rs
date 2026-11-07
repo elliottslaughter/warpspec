@@ -191,7 +191,7 @@ thread_local! {
 }
 
 /// Files a request to widen `u` with `x`, when `u` was inferred and lacks it
-fn want(u: &Univ, x: &CV) {
+pub fn want(u: &Univ, x: &CV) {
     if let Some(t) = &u.tag
         && !u.idx.contains_key(x)
     {

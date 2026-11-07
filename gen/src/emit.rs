@@ -268,6 +268,11 @@ fn fmix(mut x: u64) -> u64 {
 
 "#,
     );
+    if let Some(c) = &m.canon {
+        o.push_str(c);
+    }
+    // under SYMMETRY every hash below reads the orbit's least member
+    let canon = if m.canon.is_some() { "    let s = &canon(s);\n" } else { "" };
     // with one word whose top bit is free, seeding with a top-bit-set constant makes
     // the preimage of 0 (which is the seed itself, as fmix(0) = 0) an unreachable
     // word, so the fingerprint is a bijection on states that never yields 0
@@ -277,19 +282,19 @@ fn fmix(mut x: u64) -> u64 {
 /// (0 marks an empty slot) because the only word mapping to 0 has bit 63 set
 #[inline(always)]
 pub fn fingerprint(s: &State) -> u64 {
-    fmix(0x9e37_79b9_7f4a_7c15 ^ s[0])
-}
-
 "#,
         );
+        o.push_str(canon);
+        o.push_str("    fmix(0x9e37_79b9_7f4a_7c15 ^ s[0])\n}\n\n");
     } else {
         o.push_str(
             r#"/// 64-bit fingerprint of the packed words, never 0 (0 marks an empty slot)
 #[inline(always)]
 pub fn fingerprint(s: &State) -> u64 {
-    let mut h = 0x243f_6a88_85a3_08d3u64;
 "#,
         );
+        o.push_str(canon);
+        o.push_str("    let mut h = 0x243f_6a88_85a3_08d3u64;\n");
         for i in 0..w {
             writeln!(o, "    h = fmix(h ^ s[{i}]);").unwrap();
         }

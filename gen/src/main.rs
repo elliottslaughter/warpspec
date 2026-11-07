@@ -11,6 +11,7 @@ mod act;
 mod cv;
 mod emit;
 mod stage;
+mod sym;
 mod ty;
 
 use clap::Parser as _;
@@ -113,9 +114,39 @@ pub struct Model {
     pub residual: Option<(Vec<String>, String)>,
     pub invariants: (Vec<String>, String),
     pub check_deadlock: bool,
+    /// source for `canon`, when the cfg names a SYMMETRY set
+    pub canon: Option<String>,
 }
 
 impl<'a> Gen<'a> {
+    /// Generators of a SYMMETRY set: `Permutations(S)` gives the adjacent transpositions of
+    /// S, `\cup` joins, a name unfolds, and any other constant set lists the permutations
+    fn sym_gens(&self, env: &Env<'a>, a: &'a Ast, out: &mut Vec<sym::Perm>) -> std::result::Result<(), String> {
+        match a {
+            Ast::Bin("\\cup", l, r) => {
+                self.sym_gens(env, l, out)?;
+                self.sym_gens(env, r, out)
+            }
+            Ast::Apply(p, args) if p == "Permutations" && args.len() == 1 => match self.ev(&mut Cx::default(), env, &args[0])? {
+                V::C(s) => {
+                    out.extend(sym::generators(&s.elems()?)?);
+                    Ok(())
+                }
+                v => Err(format!("Permutations of a non-constant set {v:?}")),
+            },
+            Ast::Ident(n) if stage::lookup(env, n).is_none() && self.defs.get(n.as_str()).is_some_and(|d| d.params.is_empty()) => self.sym_gens(env, &self.defs[n.as_str()].body, out),
+            _ => match self.ev(&mut Cx::default(), env, a)? {
+                V::C(s) => {
+                    for f in s.elems()? {
+                        out.push(sym::from_fun(&f)?);
+                    }
+                    Ok(())
+                }
+                v => Err(format!("not a constant set of permutations: {v:?}")),
+            },
+        }
+    }
+
     /// `x`, `x[k]...` or `x.f...` for a state variable x, with constant keys
     fn state_path(&self, env: &Env<'a>, a: &'a Ast) -> Option<(String, Vec<Step>)> {
         match a {
@@ -246,7 +277,6 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let cfg_src = std::fs::read_to_string(&args.cfg)?;
     let cfg = parser::parse_cfg(lexer::lex(&cfg_src).map_err(|e| eyre!(e))?).map_err(|e| eyre!(e))?;
     for (what, unsupported) in [
-        ("SYMMETRY", cfg.symmetry.is_some()),
         ("VIEW", cfg.view.is_some()),
         ("PROPERTY (liveness; --skip-liveness checks safety only)", !cfg.properties.is_empty() && !args.skip_liveness),
         ("ACTION_CONSTRAINT", !cfg.action_constraints.is_empty()),
@@ -355,6 +385,18 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let type_lines: Vec<String> = types.iter().map(|(n, t)| format!("{n}: {}", describe(t))).collect();
     g.layout = Some(Layout::build(&types).map_err(e)?);
 
+    let canon = match &cfg.symmetry {
+        None => None,
+        Some(n) => {
+            let d = g.defs.get(n.as_str()).ok_or(eyre!("no SYMMETRY definition {n}"))?;
+            let mut gens = Vec::new();
+            g.sym_gens(&None, &d.body, &mut gens).map_err(|m| eyre!("SYMMETRY {n}: {m}"))?;
+            let group = sym::group(&gens).map_err(e)?;
+            notes.push(format!("SYMMETRY {n}: fingerprints the least of each state's {} images", group.len() + 1));
+            Some(sym::canon_src(g.layout.as_ref().unwrap(), &group).map_err(e)?)
+        }
+    };
+
     // Init: constant, enumerated now
     let init_brs = g.enumerate(init_ast, &None, Cx { init: true, ..Default::default() }).map_err(e)?;
     let mut init = Vec::new();
@@ -434,6 +476,7 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         residual,
         invariants,
         check_deadlock: cfg.check_deadlock,
+        canon,
     };
     let report = Report { spec: args.spec.display().to_string(), cfg: args.cfg.display().to_string(), notes, types: type_lines };
     Ok((model, report))
