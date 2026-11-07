@@ -283,44 +283,63 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Init and Next from the cfg: INIT/NEXT, or SPECIFICATION's `Init /\ [][Next]_v /\ ...`
+    /// Init and Next from the cfg: INIT/NEXT, or SPECIFICATION's `Init /\\ [][Next]_v /\\ ...`;
+    /// several state predicates are conjoined into one Init, and fairness is dropped
     pub fn spec_parts(&self, spec: &str) -> R<(&'a Ast, &'a Ast)> {
         let d = self.defs.get(spec).ok_or(format!("no definition {spec}"))?;
-        let mut init = None;
+        let mut inits = Vec::new();
         let mut next = None;
-        fn walk<'b>(g: &Gen<'b>, a: &'b Ast, init: &mut Option<&'b Ast>, next: &mut Option<&'b Ast>) -> R<()> {
+        // fairness matters only for liveness, which this generator does not check
+        fn fairness<'b>(g: &Gen<'b>, a: &'b Ast) -> bool {
             match a {
-                Ast::And(xs) => xs.iter().try_for_each(|x| walk(g, x, init, next)),
+                Ast::Temporal("WF" | "SF", _) => true,
+                Ast::And(xs) => xs.iter().all(|x| fairness(g, x)),
+                Ast::Quant(_, _, body) => fairness(g, body),
+                Ast::Ident(n) => g.defs.get(n.as_str()).is_some_and(|d| d.params.is_empty() && fairness(g, &d.body)),
+                _ => false,
+            }
+        }
+        fn walk<'b>(g: &Gen<'b>, a: &'b Ast, inits: &mut Vec<&'b Ast>, next: &mut Option<&'b Ast>) -> R<()> {
+            if fairness(g, a) {
+                return Ok(());
+            }
+            match a {
+                Ast::And(xs) => xs.iter().try_for_each(|x| walk(g, x, inits, next)),
                 Ast::Temporal("[]", xs) => match &xs[0] {
                     Ast::BoxAction(n, _) => {
+                        if next.is_some() {
+                            return Err("SPECIFICATION has two [][Next]_vars parts".into());
+                        }
                         *next = Some(&**n);
                         Ok(())
                     }
                     _ => Err("[] of something other than [Next]_vars".into()),
                 },
-                // fairness matters only for liveness, which this generator does not check
-                Ast::Temporal("WF" | "SF", _) => Ok(()),
-                Ast::Ident(n) => match g.defs.get(n.as_str()) {
-                    Some(d) if matches!(d.body, Ast::And(_) | Ast::Temporal(..)) && init.is_some() => walk(g, &d.body, init, next),
-                    _ => {
-                        if init.is_some() {
-                            return Err(format!("SPECIFICATION has a second state predicate {n}"));
-                        }
-                        *init = Some(a);
-                        Ok(())
-                    }
-                },
+                Ast::Temporal(op, _) => Err(format!("unsupported temporal operator {op} in SPECIFICATION")),
+                // a named conjunction of Init, [][Next]_v and fairness, such as Spec == Init /\\ Live
+                Ast::Ident(n) if g.defs.get(n.as_str()).is_some_and(|d| d.params.is_empty() && has_temporal(&d.body)) => walk(g, &g.defs[n.as_str()].body, inits, next),
+                // anything else is a state predicate, which TLC conjoins into Init
                 _ => {
-                    if init.is_some() {
-                        return Err(format!("unsupported SPECIFICATION part {a:?}"));
-                    }
-                    *init = Some(a);
+                    inits.push(a);
                     Ok(())
                 }
             }
         }
-        walk(self, &d.body, &mut init, &mut next)?;
-        Ok((init.ok_or("SPECIFICATION has no Init")?, next.ok_or("SPECIFICATION has no [][Next]_vars")?))
+        fn has_temporal(a: &Ast) -> bool {
+            match a {
+                Ast::Temporal(..) => true,
+                Ast::And(xs) => xs.iter().any(has_temporal),
+                _ => false,
+            }
+        }
+        walk(self, &d.body, &mut inits, &mut next)?;
+        let init: &'a Ast = match inits.len() {
+            0 => return Err("SPECIFICATION has no Init".into()),
+            1 => inits[0],
+            // the generator runs once per model, so leaking the joined Init is free
+            _ => Box::leak(Box::new(Ast::And(inits.into_iter().cloned().collect()))),
+        };
+        Ok((init, next.ok_or("SPECIFICATION has no [][Next]_vars")?))
     }
 
     /// Flattens a predicate into conjuncts, unrolling `\A` over constant domains and
