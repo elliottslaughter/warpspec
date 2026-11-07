@@ -217,10 +217,19 @@ impl Ty {
             Ty::Rec(fs) => fs.iter_mut().try_for_each(|(n, t)| t.close(slack, &format!("{path}.{n}"), notes)),
             Ty::Fun(kv) => kv.iter_mut().try_for_each(|(k, t)| t.close(slack, &format!("{path}[{k}]"), notes)),
             Ty::Seq { elem, cap, .. } => {
+                elem.close(slack, &format!("{path}[_]"), notes)?;
                 if cap.is_none() {
-                    return Err(format!("{path}: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT"));
+                    // like an unbounded int: the longest sequence one leaf holds, with
+                    // Append's overflow check stopping a run that outgrows it
+                    let ew = elem.width()?;
+                    let fit = (1..=64usize).rev().find(|c| clog2(*c as u128 + 1) + *c as u32 * ew <= 64).unwrap_or(0);
+                    if fit == 0 {
+                        return Err(format!("{path}: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT; its {ew}-bit elements leave no room for one in a word"));
+                    }
+                    *cap = Some(fit);
+                    notes.push(format!("{path}: no length bound; encoded up to length {fit} (overflow is detected)"));
                 }
-                elem.close(slack, &format!("{path}[_]"), notes)
+                Ok(())
             }
             Ty::Bool | Ty::Enum(_) | Ty::Set(_) => Ok(()),
         }
