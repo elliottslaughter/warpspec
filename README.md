@@ -10,7 +10,7 @@ This repo was split out of `private-workbench/experiments/tla-gpu-model-checker/
 |---|---|
 | `model/ewd998.rs` | The `no_std` model: state packing, Init, successors, invariants. Both crates include it with `#[path]` |
 | `model/lamport.rs` | The `no_std` LamportMutex model: 64-byte state layout, enabled-action mask, successors, invariants, fingerprint. `successors_inline` is the ablation with emit code at every action |
-| `gen/` | `tla-gpu-gen SPEC.tla CFG.cfg OUT.rs [--int-bits N] [--lib DIR]`: parses with tla-mc, folds the cfg's constants, infers types from TypeOK-style conjuncts and bounds from CONSTRAINT and invariants, packs leaves into words, and unrolls Next into slots by TLC's forking rules. It writes a `no_std` model with `INIT`, `enabled`, per-slot builders, one emit site, `invariants_hold` and `fingerprint`. A construct it can't lower stops generation with an error naming it |
+| `gen/` | `tla-gpu-gen SPEC.tla CFG.cfg OUT.rs [--int-bits N] [--lib DIR] [--skip-liveness]`: parses with tla-mc, folds the cfg's constants, infers types from TypeOK-style conjuncts and bounds from CONSTRAINT and invariants, packs leaves into words, and unrolls Next into slots by TLC's forking rules. It writes a `no_std` model with `INIT`, `enabled`, per-slot builders, one emit site, `invariants_hold` and `fingerprint`. A construct it can't lower stops generation with an error naming it, as does output over 16 MB. A cfg with PROPERTY entries is refused unless `--skip-liveness` is given; then only safety is checked and the model header says so |
 | `model/gen/` | Generated models, written by `scripts/gen_models.sh` (do not edit). `--int-bits` widens a range with an unbounded side after a run reports encoding overflow |
 | `kernels/` | cuda-oxide kernel crate, pinned to `praveenperera/cuda-rust` rev `4e267d0`, toolchain 1.99.1. `ptx/` holds the committed PTX and ptxas output |
 | `host/` | CLI with `cpu-bfs`, `gpu-bfs` (behind feature `gpu`) and `fp-bench` for EWD998, and `lm-cpu-bfs` and `lm-gpu-bfs` (`--inline` for the ablation) for LamportMutex, and `gen-cpu-bfs` and `gen-gpu-bfs --model <name>` for any generated model. It prints one JSON object per run |
@@ -56,7 +56,8 @@ scripts/gpu-submit.sh <tag> gencheck,genbench,genbig,genpc,genncu
 scripts/gen_cpu_suite.sh
 # tlaplus/Examples corpus: which models generate (results/gen/sweep.tsv), then check those
 # against their manifest counts (results/gen/sweep-check.tsv; builds host with feature sweep
-# from model/sweep/, which is not committed)
+# from model/sweep/, which is not committed; both pass --skip-liveness, and rows checked for
+# safety only are marked so)
 scripts/gen_sweep.py
 scripts/sweep_check.py
 ```

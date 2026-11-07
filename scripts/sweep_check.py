@@ -45,7 +45,7 @@ for cfg in ok:
     spec, _ = manifest[cfg]
     name = "s_" + re.sub(r"[^a-z0-9]+", "_", cfg.removeprefix("specifications/").removesuffix(".cfg").lower())
     spec_path = ex / spec
-    subprocess.run([gen, spec_path.name, str(ex / cfg), str(out_dir / f"{name}.rs"), "--lib", str(lib)], cwd=spec_path.parent, check=True, capture_output=True)
+    subprocess.run([gen, spec_path.name, str(ex / cfg), str(out_dir / f"{name}.rs"), "--lib", str(lib), "--skip-liveness"], cwd=spec_path.parent, check=True, capture_output=True)
     names.append((name, cfg))
 
 with (out_dir / "models.rs").open("w") as f:
@@ -54,7 +54,8 @@ with (out_dir / "models.rs").open("w") as f:
         f.write(f'    {name} => "../../model/sweep/{name}.rs",\n')
     f.write("}\n")
 
-subprocess.run(["cargo", "build", "-q", "--release", "--features", "sweep"], cwd=root / "host", env={**os.environ, "CARGO_TARGET_DIR": str(target)}, check=True)
+# deeply nested generated successor code overflows rustc's default stack in debuginfo emission
+subprocess.run(["cargo", "build", "-q", "--release", "--features", "sweep"], cwd=root / "host", env={**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_PROFILE_RELEASE_DEBUG": "0", "RUST_MIN_STACK": str(256 << 20)}, check=True)
 host = target / "release/tla-gpu-host"
 
 lines = ["cfg\tmodel\texpected\tgot\tverdict"]
@@ -80,9 +81,16 @@ for name, cfg in names:
         exp = res
         want = {"safety failure": "invariant violated", "deadlock failure": "deadlock"}.get(res, res)
         verdict = "PASS (outcome only)" if want in got else "FAIL"
+    # a cfg with PROPERTY entries ran safety only; TLC's liveness verdict is not reproduced
+    if "SAFETY ONLY" in (out_dir / f"{name}.rs").read_text()[:4000]:
+        if res == "liveness failure":
+            exp = "liveness failure"
+            verdict = "SAFETY ONLY (TLC: liveness failure)" if got.startswith("success") else "FAIL"
+        elif verdict.startswith("PASS"):
+            verdict += " (safety only)"
     lines.append(f"{cfg}\t{name}\t{exp}\t{got}\t{verdict}")
     print(lines[-1], flush=True)
 
 (root / "results/gen/sweep-check.tsv").write_text("\n".join(lines) + "\n")
-n = sum(l.endswith("PASS") or "PASS (" in l for l in lines[1:])
+n = sum("\tPASS" in l for l in lines[1:])
 print(f"{n}/{len(names)} agree with the manifest")

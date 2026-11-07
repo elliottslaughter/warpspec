@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Runs tla-gpu-gen on every spec and cfg the tlaplus/Examples manifests list, and
-writes one row per model to results/gen/sweep.tsv: the outcome and the first error"""
+writes one row per model to results/gen/sweep.tsv: the outcome and the first error. Runs with
+--skip-liveness, so a model with PROPERTY entries counts as generated for its safety part"""
 import json, pathlib, re, subprocess, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -18,7 +19,7 @@ for man in sorted(ex.glob("specifications/*/manifest.json")):
             spec = ex / m["path"]
             cfg = ex / model["path"]
             try:
-                p = subprocess.run([gen, spec.name, str(cfg), "/dev/null", "--lib", str(lib)], cwd=spec.parent, capture_output=True, text=True, timeout=20)
+                p = subprocess.run([gen, spec.name, str(cfg), "/dev/null", "--lib", str(lib), "--skip-liveness"], cwd=spec.parent, capture_output=True, text=True, timeout=20)
                 text = re.sub(r"\x1b\[[0-9;]*m", "", p.stdout + p.stderr)
                 if p.returncode == 0:
                     first = text.strip().splitlines()[0] if text.strip() else ""

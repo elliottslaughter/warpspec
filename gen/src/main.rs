@@ -35,6 +35,10 @@ struct Args {
     /// Extra directories to look for EXTENDS modules in (CommunityModules)
     #[arg(long)]
     lib: Vec<PathBuf>,
+    /// Check safety only when the cfg lists PROPERTY entries, instead of refusing; the
+    /// model's header and the generator's output name the properties left unchecked
+    #[arg(long)]
+    skip_liveness: bool,
 }
 
 /// Modules TLC builds in, which are never read from source here
@@ -241,7 +245,7 @@ fn compile(args: &Args) -> Result<(Model, Report)> {
     for (what, unsupported) in [
         ("SYMMETRY", cfg.symmetry.is_some()),
         ("VIEW", cfg.view.is_some()),
-        ("PROPERTY (liveness)", !cfg.properties.is_empty()),
+        ("PROPERTY (liveness; --skip-liveness checks safety only)", !cfg.properties.is_empty() && !args.skip_liveness),
         ("ACTION_CONSTRAINT", !cfg.action_constraints.is_empty()),
     ] {
         if unsupported {
@@ -278,6 +282,9 @@ fn compile(args: &Args) -> Result<(Model, Report)> {
 
     // types from `v \in S` conjuncts of the invariants, then bounds
     let mut notes = Vec::new();
+    if !cfg.properties.is_empty() {
+        notes.push(format!("SAFETY ONLY: PROPERTY {} not checked (--skip-liveness)", cfg.properties.join(", ")));
+    }
     let mut inv_conj = Vec::new();
     for n in &cfg.invariants {
         let d = g.defs.get(n.as_str()).ok_or(eyre!("no invariant {n}"))?;
@@ -411,6 +418,12 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let (model, report) = compile(&args)?;
     let src = emit::file(&model, &report);
+    // past this size rustc takes many minutes or more; the usual cause is a set operation
+    // over a runtime set that the prototype unrolls instead of lowering to a loop
+    const MAX_BYTES: usize = 16 << 20;
+    if src.len() > MAX_BYTES {
+        bail!("generated code is {} MB, over the {} MB limit: runtime set operations unroll per element", src.len() >> 20, MAX_BYTES >> 20);
+    }
     std::fs::write(&args.out, src)?;
     eprintln!(
         "{}: {} words, {} slots, {} initial states, deadlock check {}",
