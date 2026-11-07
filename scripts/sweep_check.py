@@ -28,6 +28,7 @@ for man in ex.glob("specifications/*/manifest.json"):
 # multi-worker run, where TLC's reported depth can exceed the BFS depth; these win
 local_oracle = {
     "specifications/byzpaxos/VoteProof.cfg": "voteproof-w1",
+    "specifications/Prisoners_Single_Switch/PrisonerLightUnknown.cfg": "prisonerlightunknown-w1",
     "specifications/ewd998/EWD998Small.cfg": "ewd998small-w8",
     "specifications/KeyValueStore/MCKVSSafetySmall.cfg": "kvs-safety-small-w8",
     "specifications/bosco/bosco.cfg": "bosco-w8",
@@ -73,7 +74,11 @@ for name, cfg in names:
         print(lines[-1], flush=True)
         continue
     try:
-        p = subprocess.run([host, "gen-cpu-bfs", "--model", name, "--threads", threads, "--slots", str(1 << 24)], capture_output=True, text=True, timeout=600)
+        # 16M slots first; a model that fills them gets 256M (2 GB) once
+        for slots in (1 << 24, 1 << 28):
+            p = subprocess.run([host, "gen-cpu-bfs", "--model", name, "--threads", threads, "--slots", str(slots)], capture_output=True, text=True, timeout=600)
+            if "table full" not in p.stdout + p.stderr:
+                break
     except subprocess.TimeoutExpired:
         lines.append(f"{cfg}\t{name}\t{res}\tover 600 s\tTIMEOUT")
         print(lines[-1], flush=True)

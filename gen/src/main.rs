@@ -119,6 +119,22 @@ pub struct Model {
 }
 
 impl<'a> Gen<'a> {
+    /// Whether `a` is a conjunction of `[]P` with each P a state predicate, collecting the Ps
+    fn boxed_state_preds(&self, a: &'a Ast, out: &mut Vec<&'a Ast>) -> bool {
+        fn temporal(a: &Ast) -> bool {
+            matches!(a, Ast::Temporal(..) | Ast::BoxAction(..) | Ast::Prime(_) | Ast::Unchanged(_)) || tla_mc::compile::children(a).into_iter().any(temporal)
+        }
+        match a {
+            Ast::And(xs) => xs.iter().all(|x| self.boxed_state_preds(x, out)),
+            Ast::Temporal("[]", xs) if xs.len() == 1 && !temporal(&xs[0]) && self.is_primeless(&xs[0], &None) => {
+                out.push(&xs[0]);
+                true
+            }
+            Ast::Ident(n) if !self.vars.contains(n) && self.defs.get(n.as_str()).is_some_and(|d| d.params.is_empty()) => self.boxed_state_preds(&self.defs[n.as_str()].body, out),
+            _ => false,
+        }
+    }
+
     /// Generators of a SYMMETRY set: `Permutations(S)` gives the adjacent transpositions of
     /// S, `\cup` joins, a name unfolds, and any other constant set lists the permutations
     fn sym_gens(&self, env: &Env<'a>, a: &'a Ast, out: &mut Vec<sym::Perm>) -> std::result::Result<(), String> {
@@ -276,11 +292,7 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     load(&dir, &args.lib, &name, &mut modules)?;
     let cfg_src = std::fs::read_to_string(&args.cfg)?;
     let cfg = parser::parse_cfg(lexer::lex(&cfg_src).map_err(|e| eyre!(e))?).map_err(|e| eyre!(e))?;
-    for (what, unsupported) in [
-        ("VIEW", cfg.view.is_some()),
-        ("PROPERTY (liveness; --skip-liveness checks safety only)", !cfg.properties.is_empty() && !args.skip_liveness),
-        ("ACTION_CONSTRAINT", !cfg.action_constraints.is_empty()),
-    ] {
+    for (what, unsupported) in [("VIEW", cfg.view.is_some()), ("ACTION_CONSTRAINT", !cfg.action_constraints.is_empty())] {
         if unsupported {
             bail!("{what} is not supported");
         }
@@ -313,11 +325,29 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         _ => bail!("the cfg names neither SPECIFICATION nor INIT and NEXT"),
     };
 
-    // types from `v \in S` conjuncts of the invariants, then bounds
+    // a PROPERTY that is []P for a state predicate P is an invariant to TLC as well; the
+    // rest need liveness or action checking
     let mut notes = Vec::new();
-    if !cfg.properties.is_empty() {
-        notes.push(format!("SAFETY ONLY: PROPERTY {} not checked (--skip-liveness)", cfg.properties.join(", ")));
+    let mut prop_invs: Vec<(String, &Ast)> = Vec::new();
+    let mut unchecked = Vec::new();
+    for n in &cfg.properties {
+        let d = g.defs.get(n.as_str()).ok_or(eyre!("no property {n}"))?;
+        let mut ps = Vec::new();
+        if d.params.is_empty() && g.boxed_state_preds(&d.body, &mut ps) {
+            notes.push(format!("PROPERTY {n} is []P with P a state predicate, checked as an invariant"));
+            prop_invs.extend(ps.into_iter().map(|p| (n.clone(), p)));
+        } else {
+            unchecked.push(n.clone());
+        }
     }
+    if !unchecked.is_empty() {
+        if !args.skip_liveness {
+            bail!("PROPERTY {} is not supported (liveness or an action property; --skip-liveness checks safety only)", unchecked.join(", "));
+        }
+        notes.push(format!("SAFETY ONLY: PROPERTY {} not checked (--skip-liveness)", unchecked.join(", ")));
+    }
+
+    // types from `v \in S` conjuncts of the invariants, then bounds
     let mut inv_conj = Vec::new();
     for n in &cfg.invariants {
         let d = g.defs.get(n.as_str()).ok_or(eyre!("no invariant {n}"))?;
@@ -457,9 +487,9 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
 
     let mut cx = Cx::on("s");
     let mut parts = Vec::new();
-    for n in &cfg.invariants {
-        let d = g.defs[n.as_str()];
-        match g.ev(&mut cx, &None, &d.body).map_err(|m| eyre!("invariant {n}: {m}"))? {
+    let invs = cfg.invariants.iter().map(|n| (n.clone(), &g.defs[n.as_str()].body)).chain(prop_invs.iter().cloned()).collect::<Vec<_>>();
+    for (n, body) in invs {
+        match g.ev(&mut cx, &None, body).map_err(|m| eyre!("invariant {n}: {m}"))? {
             V::C(CV::Bool(true)) => {}
             V::C(CV::Bool(false)) => parts.push("false".to_string()),
             V::B(c) => parts.push(c),
