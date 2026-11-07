@@ -182,6 +182,55 @@ fn norm(v: V) -> V {
     }
 }
 
+thread_local! {
+    /// Values a successor stored into an inferred universe that does not hold them, as
+    /// (tag, value); the driver widens those universes and generates again
+    pub static WIDEN: RefCell<Vec<(String, CV)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Files a request to widen `u` with `x`, when `u` was inferred and lacks it
+fn want(u: &Univ, x: &CV) {
+    if let Some(t) = &u.tag
+        && !u.idx.contains_key(x)
+    {
+        WIDEN.with(|w| w.borrow_mut().push((t.clone(), x.clone())));
+    }
+}
+
+/// Every constant a runtime value can take, when that is small and known: enums, Booleans,
+/// and records or tuples of them; integers have no recorded range here, so they give None
+fn possible(v: &V) -> Option<Vec<CV>> {
+    const MAX: usize = 4096;
+    Some(match v {
+        V::C(c) => vec![c.clone()],
+        V::E(u, _) => u.list.clone(),
+        V::B(_) => vec![CV::Bool(false), CV::Bool(true)],
+        V::Rec(fs) => {
+            let mut acc: Vec<Vec<(String, CV)>> = vec![vec![]];
+            for (k, f) in fs {
+                let ps = possible(f)?;
+                if acc.len() * ps.len() > MAX {
+                    return None;
+                }
+                acc = acc.into_iter().flat_map(|a| ps.iter().map(move |p| [a.clone(), vec![(k.clone(), p.clone())]].concat())).collect();
+            }
+            acc.into_iter().map(CV::rec).collect()
+        }
+        V::Tup(xs) => {
+            let mut acc: Vec<Vec<CV>> = vec![vec![]];
+            for x in xs {
+                let ps = possible(x)?;
+                if acc.len() * ps.len() > MAX {
+                    return None;
+                }
+                acc = acc.into_iter().flat_map(|a| ps.iter().map(move |p| [a.clone(), vec![p.clone()]].concat())).collect();
+            }
+            acc.into_iter().map(CV::Tup).collect()
+        }
+        _ => return None,
+    })
+}
+
 /// The graph of a function-like value, constants lifted
 fn graph(v: &V) -> Option<Vec<(CV, V)>> {
     match v {
@@ -452,6 +501,7 @@ impl<'a> Gen<'a> {
             V::E(w, c) if w == u => Ok(c.clone()),
             V::E(w, c) => {
                 // remap each index; one outside u cannot be encoded
+                w.list.iter().for_each(|x| want(u, x));
                 let mut e = "u64::MAX".to_string();
                 for (i, x) in w.list.iter().enumerate().rev() {
                     let j = u.idx.get(x).map(|j| format!("{j}u64")).unwrap_or("u64::MAX".into());
@@ -474,7 +524,10 @@ impl<'a> Gen<'a> {
                 for x in c.elems()? {
                     match u.idx.get(&x) {
                         Some(i) => ws[i / 64] |= 1 << (i % 64),
-                        None => self.check(cx, "false".into(), Kind::Overflow),
+                        None => {
+                            want(u, &x);
+                            self.check(cx, "false".into(), Kind::Overflow)
+                        }
                     }
                 }
                 Ok(ws.into_iter().map(|w| (format!("{w:#x}u64"), w)).collect())
@@ -494,7 +547,10 @@ impl<'a> Gen<'a> {
                             terms[j / 64].push(format!("({bit} << {})", j % 64));
                             may[j / 64] |= 1 << (j % 64);
                         }
-                        None => self.check(cx, format!("{bit} == 0"), Kind::Overflow),
+                        None => {
+                            want(u, x);
+                            self.check(cx, format!("{bit} == 0"), Kind::Overflow)
+                        }
                     }
                 }
                 Ok(terms
@@ -504,6 +560,9 @@ impl<'a> Gen<'a> {
                     .collect())
             }
             V::Elems(xs) => {
+                for x in xs {
+                    possible(x).into_iter().flatten().for_each(|p| want(u, &p));
+                }
                 let mut terms: Vec<Vec<String>> = vec![vec![]; nw];
                 let mut may = vec![0u64; nw];
                 for x in xs {
@@ -907,6 +966,7 @@ impl<'a> Gen<'a> {
             Ty::Enum(u) => {
                 let code = match v {
                     V::C(x) if !u.idx.contains_key(x) => {
+                        want(u, x);
                         self.check(cx, "false".into(), Kind::Overflow);
                         "0u64".into()
                     }

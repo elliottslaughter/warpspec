@@ -8,6 +8,7 @@
 //! leaves are packed into u64 words first-fit-decreasing, never straddling a word
 
 use crate::cv::{CV, R, Sym, Univ};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -137,6 +138,60 @@ impl Ty {
 
     /// Fills integer bounds the type and constraints left open: `slack` bits counted from
     /// the known side, or centred on zero when neither side is known
+    /// A type for a variable TypeOK does not describe, from the constants Init gives it.
+    /// Finite universes are tagged with their path and grow by `extra`, the values later
+    /// generation rounds found Next storing; an integer starts at its least initial value
+    /// with no upper bound, so `close` adds slack and the overflow check guards the rest
+    pub fn infer(path: &str, vals: &[CV], extra: &BTreeMap<String, BTreeSet<CV>>) -> R<Ty> {
+        let more = |t: &str| extra.get(t).into_iter().flatten().cloned().collect::<Vec<_>>();
+        let atoms = |t: &str, xs: Vec<CV>| {
+            let mut all: Vec<CV> = xs.into_iter().chain(more(t)).collect();
+            all.sort();
+            all.dedup();
+            Ty::Enum(Rc::new(Univ::tagged(all, t.to_string())))
+        };
+        let Some(first) = vals.first() else { return Err(format!("{path}: Init gives it no value")) };
+        Ok(match first {
+            CV::Int(_) if vals.iter().all(|v| matches!(v, CV::Int(_))) => {
+                Ty::Int { lo: vals.iter().map(|v| v.as_int().unwrap()).min(), hi: None, lo_c: false, hi_c: false }
+            }
+            CV::Bool(_) if vals.iter().all(|v| matches!(v, CV::Bool(_))) => Ty::Bool,
+            CV::Set(_) if vals.iter().all(|v| matches!(v, CV::Set(_))) => {
+                let t = format!("{path}{{}}");
+                let mut all: Vec<CV> = vals.iter().flat_map(|v| v.elems().unwrap()).chain(more(&t)).collect();
+                all.sort();
+                all.dedup();
+                Ty::Set(Rc::new(Univ::tagged(all, t)))
+            }
+            CV::Rec(fs) if vals.iter().all(|v| matches!(v, CV::Rec(g) if g.iter().map(|x| &x.0).eq(fs.iter().map(|x| &x.0)))) => {
+                let mut out = Vec::new();
+                for (i, (n, _)) in fs.iter().enumerate() {
+                    let col: Vec<CV> = vals.iter().map(|v| if let CV::Rec(g) = v { g[i].1.clone() } else { unreachable!() }).collect();
+                    out.push((n.clone(), Ty::infer(&format!("{path}.{n}"), &col, extra)?));
+                }
+                Ty::Rec(out)
+            }
+            CV::Fun(_) | CV::Tup(_) => {
+                // a function (or 1..n tuple) with the same domain in every initial state; all
+                // its values share one inferred type, so a value any key gets widens them all
+                let graphs: Vec<Vec<(CV, CV)>> = vals.iter().map(|v| v.graph().ok_or(format!("{path}: mixed initial values"))).collect::<R<_>>()?;
+                let dom: Vec<CV> = graphs[0].iter().map(|(k, _)| k.clone()).collect();
+                if graphs.iter().any(|g| !g.iter().map(|(k, _)| k).eq(dom.iter())) {
+                    return Err(format!("{path}: initial functions differ in domain"));
+                }
+                if dom.is_empty() {
+                    return Err(format!("{path}: Init gives an empty function or sequence; give it a TypeOK conjunct"));
+                }
+                let col: Vec<CV> = graphs.iter().flat_map(|g| g.iter().map(|(_, v)| v.clone())).collect();
+                let t = Ty::infer(&format!("{path}[_]"), &col, extra)?;
+                Ty::Fun(dom.into_iter().map(|k| (k, t.clone())).collect())
+            }
+            CV::Sym(_) => return Err(format!("{path}: Init gives it a set with no finite listing")),
+            _ if vals.iter().all(|v| !matches!(v, CV::Int(_) | CV::Bool(_) | CV::Set(_) | CV::Fun(_) | CV::Tup(_) | CV::Sym(_))) => atoms(path, vals.to_vec()),
+            _ => return Err(format!("{path}: Init gives it values of different kinds")),
+        })
+    }
+
     pub fn close(&mut self, slack: u32, path: &str, notes: &mut Vec<String>) -> R<()> {
         match self {
             Ty::Int { lo, hi, .. } => {

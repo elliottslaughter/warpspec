@@ -4,27 +4,27 @@ specifications/Bakery-Boulangerie/MCBoulanger.cfg	rejected		unsupported operator
 specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_1/MC.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
 specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_2/MC.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
 specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_3/MC.cfg	rejected		the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/Chameneos/Chameneos.cfg	rejected	34534	numMeetings: no `numMeetings \in S` or `numMeetings \subseteq S` conjunct in an invariant to take its type from
+specifications/Chameneos/Chameneos.cfg	rejected	34534	\ on set literals with runtime elements
 specifications/CheckpointCoordination/MCCheckpointCoordination.cfg	rejected		SYMMETRY is not supported
 specifications/CheckpointCoordination/MCCheckpointCoordinationFailure.cfg	rejected		SYMMETRY is not supported
 specifications/CigaretteSmokers/CigaretteSmokers.cfg	ok	6	1 words, 4 slots, 3 initial states, deadlock check true
-specifications/CoffeeCan/CoffeeCan1000Beans.cfg	rejected	501500	PROPERTY (liveness) is not supported
-specifications/CoffeeCan/CoffeeCan100Beans.cfg	rejected	5150	PROPERTY (liveness) is not supported
-specifications/CoffeeCan/CoffeeCan3000Beans.cfg	rejected		PROPERTY (liveness) is not supported
+specifications/CoffeeCan/CoffeeCan1000Beans.cfg	ok	501500	1 words, 4 slots, 501500 initial states, deadlock check true
+specifications/CoffeeCan/CoffeeCan100Beans.cfg	ok	5150	1 words, 4 slots, 5150 initial states, deadlock check true
+specifications/CoffeeCan/CoffeeCan3000Beans.cfg	timeout		over 20 s
 specifications/DieHard/DieHard.cfg	ok		1 words, 6 slots, 1 initial states, deadlock check true
 specifications/DieHard/MCDieHarder.cfg	ok		1 words, 6 slots, 1 initial states, deadlock check true
-specifications/DieHard/MCDieHardest.cfg	rejected		c1: no `c1 \in S` or `c1 \subseteq S` conjunct in an invariant to take its type from
-specifications/DiningPhilosophers/DiningPhilosophers.cfg	rejected	58	PROPERTY (liveness) is not supported
-specifications/DiningPhilosophers/DiningPhilosophersPCal.cfg	rejected	67	PROPERTY (liveness) is not supported
-specifications/DiningPhilosophers/DiningPhilosophers_anim.cfg	rejected	58	philosophers: no `philosophers \in S` or `philosophers \subseteq S` conjunct in an invariant to take its type from
-specifications/Disruptor/MCDisruptor_MPMC.cfg	rejected	112929	ringbuffer: no `ringbuffer \in S` or `ringbuffer \subseteq S` conjunct in an invariant to take its type from
-specifications/Disruptor/MCDisruptor_MPMC_liveliness.cfg	rejected	14365	PROPERTY (liveness) is not supported
-specifications/Disruptor/MCDisruptor_SPMC.cfg	rejected	8496	PROPERTY (liveness) is not supported
+specifications/DieHard/MCDieHardest.cfg	rejected		c1: no TypeOK type, and Init does not enumerate before a layout: c1 read before Init assigns it
+specifications/DiningPhilosophers/DiningPhilosophers.cfg	rejected	58	invariant NoDeadlock: temporal formula outside SPECIFICATION
+specifications/DiningPhilosophers/DiningPhilosophersPCal.cfg	ok	67	1 words, 55 slots, 1 initial states, deadlock check true
+specifications/DiningPhilosophers/DiningPhilosophers_anim.cfg	ok	58	INSTANCE SequencesExt not loaded
+specifications/Disruptor/MCDisruptor_MPMC.cfg	rejected	112929	consumed[r1]: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT
+specifications/Disruptor/MCDisruptor_MPMC_liveliness.cfg	rejected	14365	consumed[r1]: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT
+specifications/Disruptor/MCDisruptor_SPMC.cfg	rejected	8496	consumed[r1]: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT
 specifications/FiniteMonotonic/MCCRDT.cfg	rejected	25000	MCCRDT.tla: line 19: unsupported operator \cdot
 specifications/FiniteMonotonic/MCDistributedReplicatedLog.cfg	rejected		module Bags not found
 specifications/FiniteMonotonic/MCReplicatedLog.cfg	rejected	1363	MCReplicatedLog.tla: line 22: unsupported operator \cdot
 specifications/FlashProtocol/MCFlashWithMutex.cfg	rejected	2024	SYMMETRY is not supported
-specifications/FlashProtocol/MCFlashWithMutexLive.cfg	rejected	8096	PROPERTY (liveness) is not supported
+specifications/FlashProtocol/MCFlashWithMutexLive.cfg	rejected	8096	\ on set literals with runtime elements
 specifications/GameOfLife/GameOfLife.cfg	ok	65536	1 words, 1 slots, 65536 initial states, deadlock check true
 specifications/GermanProtocol/MCGermanCMPWithMutex.cfg	rejected	1107	SYMMETRY is not supported
 specifications/GermanProtocol/MCGermanControl.cfg	rejected	735	SYMMETRY is not supported
@@ -34,28 +34,28 @@ specifications/KeyValueStore/MCKVSSafetyLarge.cfg	rejected		SYMMETRY is not supp
 specifications/KeyValueStore/MCKVSSafetyMedium.cfg	rejected		SYMMETRY is not supported
 specifications/KeyValueStore/MCKVSSafetySmall.cfg	ok		1 words, 39 slots, 1 initial states, deadlock check true
 specifications/KeyValueStore/MCKVsnap.cfg	rejected		SYMMETRY is not supported
-specifications/LearnProofs/MCFindHighest.cfg	rejected	742	pc: no `pc \in S` or `pc \subseteq S` conjunct in an invariant to take its type from
-specifications/LeastCircularSubstring/MCLeastCircularSubstringMedium.cfg	rejected		b: no `b \in S` or `b \subseteq S` conjunct in an invariant to take its type from
-specifications/LeastCircularSubstring/MCLeastCircularSubstringSmall.cfg	rejected	8554	b: no `b \in S` or `b \subseteq S` conjunct in an invariant to take its type from
-specifications/LoopInvariance/MCBinarySearch.cfg	rejected	27953	PROPERTY (liveness) is not supported
-specifications/LoopInvariance/MCQuicksort.cfg	rejected	4548	PROPERTY (liveness) is not supported
-specifications/Majority/MCMajority.cfg	rejected	2733	i: no `i \in S` or `i \subseteq S` conjunct in an invariant to take its type from
-specifications/MisraReachability/MCParReach.cfg	rejected	393	PROPERTY (liveness) is not supported
+specifications/LearnProofs/MCFindHighest.cfg	rejected	742	pc: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Seq(Set([Int(0), Int(1), Int(2), Int(3), Int(4)]))
+specifications/LeastCircularSubstring/MCLeastCircularSubstringMedium.cfg	rejected		b: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Nat
+specifications/LeastCircularSubstring/MCLeastCircularSubstringSmall.cfg	rejected	8554	b: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Nat
+specifications/LoopInvariance/MCBinarySearch.cfg	rejected	27953	seq: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Seq(Set([Int(1), Int(2), Int(3), Int(4), Int(5)]))
+specifications/LoopInvariance/MCQuicksort.cfg	rejected	4548	seq: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Seq(Set([Int(1), Int(2), Int(3)]))
+specifications/Majority/MCMajority.cfg	rejected	2733	i: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Seq(Set([Model("A"), Model("B"), Model("C")]))
+specifications/MisraReachability/MCParReach.cfg	ok	393	1 words, 25 slots, 1 initial states, deadlock check true
 specifications/MisraReachability/MCReachabilityTestAllGraphs.cfg	rejected	0	ReachabilityTest.tla: line 46 col 12: parameterized instances (F(x) == INSTANCE M) are not supported (at Ident("INSTANCE"))
 specifications/MisraReachability/MCReachabilityTestRandomGraphs.cfg	rejected	0	ReachabilityTest.tla: line 46 col 12: parameterized instances (F(x) == INSTANCE M) are not supported (at Ident("INSTANCE"))
-specifications/MisraReachability/MCReachable.cfg	rejected		PROPERTY (liveness) is not supported
-specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	rejected		SUBSET of Set(Univ { list: [Model("c1"), Model("c2"), Model("c3"), Model("m1"), Model("m2"), Model("m3")], idx: {Model("c1"): 0, Model("c2"): 1, Model("c3"): 2, Model("m1"): 3, Model("m2"): 4, Model("m3"): 5} }, [("v4", 63)])
-specifications/Moving_Cat_Puzzle/CatEvenBoxes.cfg	rejected	48	PROPERTY (liveness) is not supported
-specifications/Moving_Cat_Puzzle/CatOddBoxes.cfg	rejected	30	PROPERTY (liveness) is not supported
-specifications/MultiCarElevator/ElevatorLivenessLarge.cfg	rejected		PROPERTY (liveness) is not supported
-specifications/MultiCarElevator/ElevatorLivenessMedium.cfg	rejected	4122	PROPERTY (liveness) is not supported
+specifications/MisraReachability/MCReachable.cfg	rejected		invariant Inv2: cannot enumerate the infinite set Seq(Set([Model("n1"), Model("n2"), Model("n3"), Model("n4")]))
+specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	rejected		SUBSET of Set(Univ { list: [Model("c1"), Model("c2"), Model("c3"), Model("m1"), Model("m2"), Model("m3")], idx: {Model("c1"): 0, Model("c2"): 1, Model("c3"): 2, Model("m1"): 3, Model("m2"): 4, Model("m3"): 5}, tag: None }, [("v4", 63)])
+specifications/Moving_Cat_Puzzle/CatEvenBoxes.cfg	ok	48	1 words, 4 slots, 48 initial states, deadlock check true
+specifications/Moving_Cat_Puzzle/CatOddBoxes.cfg	ok	30	1 words, 4 slots, 30 initial states, deadlock check true
+specifications/MultiCarElevator/ElevatorLivenessLarge.cfg	rejected		set map with runtime images over a runtime set
+specifications/MultiCarElevator/ElevatorLivenessMedium.cfg	rejected	4122	set map with runtime images over a runtime set
 specifications/MultiCarElevator/ElevatorSafetyLarge.cfg	rejected		set map with runtime images over a runtime set
 specifications/MultiCarElevator/ElevatorSafetyMedium.cfg	rejected		set map with runtime images over a runtime set
 specifications/MultiCarElevator/ElevatorSafetySmall.cfg	rejected	4122	set map with runtime images over a runtime set
 specifications/MultiPaxos-SMR/MultiPaxos_MC.cfg	rejected		SYMMETRY is not supported
 specifications/MultiPaxos-SMR/MultiPaxos_MC_small.cfg	rejected	343796	SYMMETRY is not supported
 specifications/N-Queens/Queens.toolbox/FourQueens/MC.cfg	rejected		todo: cannot enumerate the infinite set Seq(Set([Int(1), Int(2), Int(3), Int(4)]))
-specifications/N-Queens/QueensPluscal.toolbox/FourQueens/MC.cfg	rejected		PROPERTY (liveness) is not supported
+specifications/N-Queens/QueensPluscal.toolbox/FourQueens/MC.cfg	rejected		SPECIFICATION has no [][Next]_vars
 specifications/NanoBlockchain/MCNanoLarge.cfg	rejected		VIEW is not supported
 specifications/NanoBlockchain/MCNanoMedium.cfg	rejected	530587	VIEW is not supported
 specifications/NanoBlockchain/MCNanoSmall.cfg	rejected	3003	VIEW is not supported
@@ -63,107 +63,107 @@ specifications/Paxos/MCConsensus.cfg	ok	4	1 words, 3 slots, 4 initial states, de
 specifications/Paxos/MCPaxos.cfg	rejected	25	SYMMETRY is not supported
 specifications/Paxos/MCVoting.cfg	rejected	77	SYMMETRY is not supported
 specifications/PaxosHowToWinATuringAward/MCConsensus.cfg	ok	4	1 words, 3 slots, 1 initial states, deadlock check false
-specifications/PaxosHowToWinATuringAward/MCPaxosSmall.cfg	rejected		PROPERTY (liveness) is not supported
-specifications/PaxosHowToWinATuringAward/MCPaxosTiny.cfg	rejected	3921	PROPERTY (liveness) is not supported
-specifications/PaxosHowToWinATuringAward/MCVoting.cfg	rejected	6752	PROPERTY (liveness) is not supported
-specifications/Prisoners/Prisoners.cfg	rejected	214	PROPERTY (liveness) is not supported
-specifications/Prisoners_Single_Switch/Prisoner.cfg	rejected	16	PROPERTY (liveness) is not supported
-specifications/Prisoners_Single_Switch/PrisonerLightUnknown.cfg	rejected	62	PROPERTY (liveness) is not supported
-specifications/Prisoners_Single_Switch/PrisonerSolo.cfg	rejected	2	PROPERTY (liveness) is not supported
-specifications/Prisoners_Single_Switch/PrisonerSoloLightUnknown.cfg	rejected	4	PROPERTY (liveness) is not supported
-specifications/ReadersWriters/MC.cfg	rejected	21527	PROPERTY (liveness) is not supported
+specifications/PaxosHowToWinATuringAward/MCPaxosSmall.cfg	ok		3 words, 36 slots, 1 initial states, deadlock check true
+specifications/PaxosHowToWinATuringAward/MCPaxosTiny.cfg	ok	3921	2 words, 24 slots, 1 initial states, deadlock check true
+specifications/PaxosHowToWinATuringAward/MCVoting.cfg	ok	6752	1 words, 27 slots, 1 initial states, deadlock check false
+specifications/Prisoners/Prisoners.cfg	ok	214	1 words, 8 slots, 4 initial states, deadlock check true
+specifications/Prisoners_Single_Switch/Prisoner.cfg	ok	16	1 words, 6 slots, 1 initial states, deadlock check true
+specifications/Prisoners_Single_Switch/PrisonerLightUnknown.cfg	ok	62	1 words, 6 slots, 2 initial states, deadlock check true
+specifications/Prisoners_Single_Switch/PrisonerSolo.cfg	ok	2	1 words, 2 slots, 1 initial states, deadlock check true
+specifications/Prisoners_Single_Switch/PrisonerSoloLightUnknown.cfg	ok	4	1 words, 2 slots, 2 initial states, deadlock check true
+specifications/ReadersWriters/MC.cfg	rejected	21527	waiting: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT
 specifications/SDP_Verification/SDP_Attack_New_Solution_Spec/MC.cfg	rejected	2881	/home/praveen/code/tla-gpu-model-checker/third_party/CommunityModules/modules/Bitwise.tla: line 34 col 3: expected `==` (at Op("|"))
 specifications/SDP_Verification/SDP_Attack_Spec/MC.cfg	rejected		/home/praveen/code/tla-gpu-model-checker/third_party/CommunityModules/modules/Bitwise.tla: line 34 col 3: expected `==` (at Op("|"))
 specifications/SimplifiedFastPaxos/FastPaxos.cfg	rejected	25617	SYMMETRY is not supported
 specifications/SimplifiedFastPaxos/Paxos.cfg	rejected	1207	SYMMETRY is not supported
-specifications/SingleLaneBridge/MC.cfg	rejected	3605	PROPERTY (liveness) is not supported
+specifications/SingleLaneBridge/MC.cfg	rejected	3605	no `WaitingBeforeBridge \in S` or `WaitingBeforeBridge \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: WaitingBeforeBridge: Init gives an empty function or sequence; give it a TypeOK conjunct
 specifications/SlidingPuzzles/SlidingPuzzles.cfg	rejected		UNION of Set(Univ { list: [Set([]), Set([Tup([Int(0), Int(0)])]), Set([Tup([Int(0), Int(0)]), Tup([Int(0), Int(1)])]), Set([Tup([Int(0), Int(0)]), Tup([Int(0), Int(1)]), Tup([Int(0), Int(2)])]), Set([Tup([Int(0), Int(0)]), Tup([Int(0), Int(1)]), Tup([Int(0), Int(2)]), Tup([Int(0), Int(3)])]), Set([T
 specifications/SlidingPuzzles/SlidingPuzzles_anim.cfg	rejected		module Bags not found
-specifications/SlushProtocol/SlushLarge.cfg	rejected		pc: no `pc \in S` or `pc \subseteq S` conjunct in an invariant to take its type from
-specifications/SlushProtocol/SlushMedium.cfg	rejected		pc: no `pc \in S` or `pc \subseteq S` conjunct in an invariant to take its type from
-specifications/SlushProtocol/SlushSmall.cfg	rejected	274678	pc: no `pc \in S` or `pc \subseteq S` conjunct in an invariant to take its type from
-specifications/SpanningTree/SpanTree.cfg	rejected	1236	PROPERTY (liveness) is not supported
-specifications/SpanningTree/SpanTreeRandom.cfg	rejected		PROPERTY (liveness) is not supported
+specifications/SlushProtocol/SlushLarge.cfg	ok		3 words, 107 slots, 1 initial states, deadlock check true
+specifications/SlushProtocol/SlushMedium.cfg	ok		2 words, 72 slots, 1 initial states, deadlock check true
+specifications/SlushProtocol/SlushSmall.cfg	ok	274678	2 words, 69 slots, 1 initial states, deadlock check true
+specifications/SpanningTree/SpanTree.cfg	rejected	1236	a..b with runtime bounds
+specifications/SpanningTree/SpanTreeRandom.cfg	rejected		unsupported operator RandomElement on [C(Sym(Subset(Set([Model("n2"), Model("n3"), Model("n4"), Model("n5"), Model("n6")]))))]
 specifications/SpanningTree/SpanTreeTest4Nodes.cfg	rejected	3984	module Randomization not found
 specifications/SpanningTree/SpanTreeTest5Nodes.cfg	rejected		module Randomization not found
-specifications/SpecificationRefinement/abstract.cfg	rejected	4	pc: no `pc \in S` or `pc \subseteq S` conjunct in an invariant to take its type from
-specifications/SpecificationRefinement/bad.cfg	rejected		PROPERTY (liveness) is not supported
-specifications/SpecificationRefinement/good.cfg	rejected	9	PROPERTY (liveness) is not supported
-specifications/SpecifyingSystems/AdvancedExamples/MCInnerSequential.cfg	rejected	3528	PROPERTY (liveness) is not supported
-specifications/SpecifyingSystems/AdvancedExamples/MCInnerSerial.cfg	rejected		PROPERTY (liveness) is not supported
+specifications/SpecificationRefinement/abstract.cfg	ok	4	1 words, 2 slots, 1 initial states, deadlock check false
+specifications/SpecificationRefinement/bad.cfg	ok		1 words, 4 slots, 1 initial states, deadlock check false
+specifications/SpecificationRefinement/good.cfg	ok	9	1 words, 4 slots, 1 initial states, deadlock check false
+specifications/SpecifyingSystems/AdvancedExamples/MCInnerSequential.cfg	rejected	3528	DOMAIN of a packed sequence
+specifications/SpecifyingSystems/AdvancedExamples/MCInnerSerial.cfg	rejected		opQ: no TypeOK type, and Init does not enumerate before a layout: temporal formula outside SPECIFICATION
 specifications/SpecifyingSystems/AsynchronousInterface/AsynchInterface.cfg	ok	12	1 words, 4 slots, 6 initial states, deadlock check true
 specifications/SpecifyingSystems/AsynchronousInterface/Channel.cfg	ok	12	1 words, 4 slots, 6 initial states, deadlock check true
 specifications/SpecifyingSystems/AsynchronousInterface/PrintValues.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/SpecifyingSystems/CachingMemory/MCInternalMemory.cfg	rejected	4408	memInt: no `memInt \in S` or `memInt \subseteq S` conjunct in an invariant to take its type from
-specifications/SpecifyingSystems/CachingMemory/MCWriteThroughCache.cfg	rejected	5196	PROPERTY (liveness) is not supported
+specifications/SpecifyingSystems/CachingMemory/MCInternalMemory.cfg	rejected	4408	memInt' read before it is assigned
+specifications/SpecifyingSystems/CachingMemory/MCWriteThroughCache.cfg	rejected	5196	memQ: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT
 specifications/SpecifyingSystems/FIFO/MCInnerFIFO.cfg	ok	3864	1 words, 6 slots, 36 initial states, deadlock check true
 specifications/SpecifyingSystems/HourClock/HourClock.cfg	ok	12	1 words, 1 slots, 12 initial states, deadlock check true
-specifications/SpecifyingSystems/HourClock/HourClock2.cfg	rejected	12	PROPERTY (liveness) is not supported
-specifications/SpecifyingSystems/Liveness/LiveHourClock.cfg	rejected	12	PROPERTY (liveness) is not supported
-specifications/SpecifyingSystems/Liveness/MCLiveInternalMemory.cfg	rejected	4408	PROPERTY (liveness) is not supported
-specifications/SpecifyingSystems/Liveness/MCLiveWriteThroughCache.cfg	rejected	5196	PROPERTY (liveness) is not supported
-specifications/SpecifyingSystems/RealTime/MCRealTimeHourClock.cfg	rejected		PROPERTY (liveness) is not supported
+specifications/SpecifyingSystems/HourClock/HourClock2.cfg	ok	12	1 words, 1 slots, 12 initial states, deadlock check true
+specifications/SpecifyingSystems/Liveness/LiveHourClock.cfg	ok	12	1 words, 1 slots, 12 initial states, deadlock check true
+specifications/SpecifyingSystems/Liveness/MCLiveInternalMemory.cfg	rejected	4408	memInt' read before it is assigned
+specifications/SpecifyingSystems/Liveness/MCLiveWriteThroughCache.cfg	rejected	5196	no `memQ \in S` or `memQ \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: memQ: Init gives an empty function or sequence; give it a TypeOK conjunct
+specifications/SpecifyingSystems/RealTime/MCRealTimeHourClock.cfg	rejected		temporal operator inside an action
 specifications/SpecifyingSystems/SimpleMath/SimpleMath.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
 specifications/SpecifyingSystems/TLC/ABCorrectness.cfg	ok	20	1 words, 4 slots, 8 initial states, deadlock check true
-specifications/SpecifyingSystems/TLC/MCAlternatingBit.cfg	rejected	240	PROPERTY (liveness) is not supported
+specifications/SpecifyingSystems/TLC/MCAlternatingBit.cfg	rejected	240	a..b with runtime bounds
 specifications/StaleViewShrink/StaleShrink.cfg	ok	16848	1 words, 14 slots, 1 initial states, deadlock check true
 specifications/StaleViewShrink/StaleShrinkV6Wait2x.cfg	ok	43348	1 words, 14 slots, 1 initial states, deadlock check true
 specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	ok		1 words, 14 slots, 1 initial states, deadlock check true
 specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	ok		1 words, 14 slots, 1 initial states, deadlock check true
 specifications/Stones/Stones.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/TLC/TestGraphs.cfg	rejected	2590	PROPERTY (liveness) is not supported
-specifications/TLC/TestMCReachability.cfg	rejected		PROPERTY (liveness) is not supported
+specifications/TLC/TestGraphs.cfg	rejected	2590	S: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Str
+specifications/TLC/TestMCReachability.cfg	rejected		S: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Str
 specifications/TeachingConcurrency/Simple.cfg	ok	723	1 words, 11 slots, 1 initial states, deadlock check true
 specifications/TeachingConcurrency/SimpleRegular.cfg	ok	277726	1 words, 33 slots, 1 initial states, deadlock check true
 specifications/TransitiveClosure/TransitiveClosure.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/TwoPhase/MCTwoPhase.cfg	rejected	4	x: no `x \in S` or `x \subseteq S` conjunct in an invariant to take its type from
-specifications/YoYo/MCYoYoNoPruning.cfg	rejected	60	PROPERTY (liveness) is not supported
-specifications/YoYo/MCYoYoPruning.cfg	rejected	102	PROPERTY (liveness) is not supported
-specifications/YoYo/YoYoAllGraphs.cfg	rejected	26731	PROPERTY (liveness) is not supported
-specifications/aba-asyn-byz/aba_asyn_byz.cfg	rejected		PROPERTY (liveness) is not supported
-specifications/acp/ACP_NB_TLC.cfg	rejected	4284	PROPERTY (liveness) is not supported
-specifications/acp/ACP_NB_WRONG_TLC.cfg	rejected		PROPERTY (liveness) is not supported
-specifications/acp/ACP_SB_TLC.cfg	rejected	54944	participant: no `participant \in S` or `participant \subseteq S` conjunct in an invariant to take its type from
-specifications/allocator/AllocatorImplementation.cfg	rejected	17701	PROPERTY (liveness) is not supported
-specifications/allocator/AllocatorRefinement.cfg	rejected	1690	PROPERTY (liveness) is not supported
-specifications/allocator/SchedulingAllocator.cfg	rejected	1690	PROPERTY (liveness) is not supported
-specifications/allocator/SimpleAllocator.cfg	rejected	400	PROPERTY (liveness) is not supported
-specifications/barriers/Barrier.cfg	rejected	64	PROPERTY (liveness) is not supported
-specifications/barriers/Barriers.cfg	rejected	29279	PROPERTY (liveness) is not supported
-specifications/bcastByz/bcastByz.cfg	rejected	14424	PROPERTY (liveness) is not supported
-specifications/bcastByz/bcastByzNoBcast.cfg	rejected	45	PROPERTY (liveness) is not supported
-specifications/bcastFolklore/bcastFolklore.cfg	rejected		PROPERTY (liveness) is not supported
+specifications/TwoPhase/MCTwoPhase.cfg	rejected	4	x: no TypeOK type, and Init does not enumerate before a layout: x read before Init assigns it
+specifications/YoYo/MCYoYoNoPruning.cfg	rejected	60	generated code is 54 MB, over the 16 MB limit: runtime set operations unroll per element
+specifications/YoYo/MCYoYoPruning.cfg	rejected	102	function set over runtime sets
+specifications/YoYo/YoYoAllGraphs.cfg	rejected	26731	cannot enumerate the infinite set Seq(Set([Int(1)]))
+specifications/aba-asyn-byz/aba_asyn_byz.cfg	rejected		invariant TypeOK: a..b with runtime bounds
+specifications/acp/ACP_NB_TLC.cfg	ok	4284	1 words, 43 slots, 4 initial states, deadlock check false
+specifications/acp/ACP_NB_WRONG_TLC.cfg	ok		1 words, 39 slots, 4 initial states, deadlock check false
+specifications/acp/ACP_SB_TLC.cfg	ok	54944	1 words, 30 slots, 8 initial states, deadlock check false
+specifications/allocator/AllocatorImplementation.cfg	rejected	17701	sched: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT
+specifications/allocator/AllocatorRefinement.cfg	rejected	1690	no `sched \in S` or `sched \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: sched: Init gives an empty function or sequence; give it a TypeOK conjunct
+specifications/allocator/SchedulingAllocator.cfg	rejected	1690	sched: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT
+specifications/allocator/SimpleAllocator.cfg	rejected	400	UNION of Elems([Set(Univ { list: [Model("r1"), Model("r2")], idx: {Model("r1"): 0, Model("r2"): 1}, tag: None }, [("v16", 3)]), Set(Univ { list: [Model("r1"), Model("r2")], idx: {Model("r1"): 0, Model("r2"): 1}, tag: None }, [("v17", 3)]), Set(Univ { list: [Model("r1"), Model("r2")], idx: {Model("r1
+specifications/barriers/Barrier.cfg	ok	64	1 words, 7 slots, 1 initial states, deadlock check true
+specifications/barriers/Barriers.cfg	ok	29279	1 words, 90 slots, 1 initial states, deadlock check true
+specifications/bcastByz/bcastByz.cfg	rejected	14424	\X of a runtime set
+specifications/bcastByz/bcastByzNoBcast.cfg	rejected	45	\X of a runtime set
+specifications/bcastFolklore/bcastFolklore.cfg	ok		1 words, 252 slots, 16 initial states, deadlock check true
 specifications/bosco/bosco.cfg	ok		1 words, 3156 slots, 8 initial states, deadlock check true
 specifications/braf/BufferedRandomAccessFile.cfg	rejected	3316	module Common not found
-specifications/btree/MCbtree.cfg	rejected	374727	args: no `args \in S` or `args \subseteq S` conjunct in an invariant to take its type from
+specifications/btree/MCbtree.cfg	rejected	374727	toSplit: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT
 specifications/btree/kvstore.cfg	rejected	2641	cannot apply NIL to 1
 specifications/byihive/VoucherCancel.cfg	ok	4199	1 words, 39 slots, 1 initial states, deadlock check false
-specifications/byihive/VoucherIssue.cfg	rejected	4199	PROPERTY (liveness) is not supported
+specifications/byihive/VoucherIssue.cfg	ok	4199	1 words, 39 slots, 1 initial states, deadlock check false
 specifications/byihive/VoucherLifeCycle.cfg	ok	64	1 words, 12 slots, 1 initial states, deadlock check false
 specifications/byihive/VoucherRedeem.cfg	ok	4199	1 words, 39 slots, 1 initial states, deadlock check false
 specifications/byihive/VoucherTransfer.cfg	ok	4197	1 words, 39 slots, 1 initial states, deadlock check false
 specifications/byzpaxos/BPConProof.cfg	rejected		SUBSET of Set(Univ { list: [Rec([("acc", Model("a1")), ("bal", Int(0)), ("m2av", Set([])), ("mbal", Int(-1)), ("mval", Model("None")), ("type", Str("1b"))]), Rec([("acc", Model("a1")), ("bal", Int(0)), ("m2av", Set([])), ("mbal", Int(-1)), ("mval", Model("v1")), ("type", Str("1b"))]), Rec([("acc", M
-specifications/byzpaxos/Consensus.cfg	rejected	4	PROPERTY (liveness) is not supported
+specifications/byzpaxos/Consensus.cfg	ok	4	1 words, 3 slots, 1 initial states, deadlock check false
 specifications/byzpaxos/PConProof.cfg	rejected		invariant PAccInv: a..b with runtime bounds
-specifications/byzpaxos/VoteProof.cfg	rejected	6962	PROPERTY (liveness) is not supported
-specifications/c1cs/c1cs.cfg	rejected		PROPERTY (liveness) is not supported
-specifications/cf1s-folklore/cf1s_folklore.cfg	rejected		PROPERTY (liveness) is not supported
-specifications/chang_roberts/MCChangRoberts.cfg	rejected	137	PROPERTY (liveness) is not supported
+specifications/byzpaxos/VoteProof.cfg	ok	6962	1 words, 27 slots, 1 initial states, deadlock check false
+specifications/c1cs/c1cs.cfg	ok		2 words, 312 slots, 16 initial states, deadlock check true
+specifications/cf1s-folklore/cf1s_folklore.cfg	rejected		Next self=1 Faulty(1): nSnt1F' is never assigned, which TLC reports as an error
+specifications/chang_roberts/MCChangRoberts.cfg	ok	137	1 words, 25 slots, 8 initial states, deadlock check false
 specifications/dag-consensus/BlockDagTest.cfg	rejected		the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/dag-consensus/TLCSailfish1.cfg	rejected	109604	vs: no `vs \in S` or `vs \subseteq S` conjunct in an invariant to take its type from
-specifications/dag-consensus/TLCSailfish2.cfg	rejected		vs: no `vs \in S` or `vs \subseteq S` conjunct in an invariant to take its type from
-specifications/detector_chan96/EnvironmentController.cfg	rejected		PROPERTY (liveness) is not supported
-specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/MC.cfg	rejected		PROPERTY (liveness) is not supported
-specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg	rejected		b: no `b \in S` or `b \subseteq S` conjunct in an invariant to take its type from
+specifications/dag-consensus/TLCSailfish1.cfg	rejected	109604	no `log \in S` or `log \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: log[_]: Init gives an empty function or sequence; give it a TypeOK conjunct
+specifications/dag-consensus/TLCSailfish2.cfg	rejected		no `log \in S` or `log \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: log[_]: Init gives an empty function or sequence; give it a TypeOK conjunct
+specifications/detector_chan96/EnvironmentController.cfg	rejected		inTransit: cannot enumerate the infinite set Int
+specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/MC.cfg	rejected		cannot range over E(Univ { list: [Model("defaultInitValue"), Set([Model("p1"), Model("p2")]), Set([Model("p1"), Model("p3")]), Set([Model("p2"), Model("p3")])], idx: {Model("defaultInitValue"): 0, Set([Model("p1"), Model("p2")]): 1, Set([Model("p1"), Model("p3")]): 2, Set([Model("p2"), Model("p3")])
+specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg	rejected		cannot range over E(Univ { list: [Model("defaultInitValue"), Set([Model("p1"), Model("p2"), Model("p3")]), Set([Model("p1"), Model("p2"), Model("p4")]), Set([Model("p1"), Model("p3"), Model("p4")]), Set([Model("p2"), Model("p3"), Model("p4")])], idx: {Model("defaultInitValue"): 0, Set([Model("p1"), 
 specifications/diskpaxos/MC_HDiskSynod.cfg	rejected		Synod.tla: line 14 col 40: expected `==` (at Ident("Inner"))
-specifications/echo/MCEcho.cfg	rejected	75	pc: no `pc \in S` or `pc \subseteq S` conjunct in an invariant to take its type from
-specifications/ewd426/TokenRing.cfg	rejected	46656	PROPERTY (liveness) is not supported
+specifications/echo/MCEcho.cfg	rejected	75	pc: no TypeOK type, and Init does not enumerate before a layout: unsupported operator PrintT on [C(Fun([(Tup([Str("a"), Str("a")]), Bool(false)), (Tup([Str("a"), Str("b")]), Bool(true)), (Tup([Str("a"), Str("c")]), Bool(true)), (Tup([Str("b"), Str("a")]), Bool(true)), (Tup([Str("b"), Str("b")]), Boo
+specifications/ewd426/TokenRing.cfg	ok	46656	1 words, 6 slots, 46656 initial states, deadlock check false
 specifications/ewd687a/MCEWD687a.cfg	rejected		module Bags not found
-specifications/ewd840/EWD840.cfg	rejected	302	PROPERTY (liveness) is not supported
+specifications/ewd840/EWD840.cfg	rejected	302	invariant Inv: a..b with runtime bounds
 specifications/ewd840/EWD840_json.cfg	rejected	1566	module TLCExt not found
-specifications/ewd840/SyncTerminationDetection.cfg	rejected	129	PROPERTY (liveness) is not supported
-specifications/ewd998/AsyncTerminationDetection.cfg	rejected	4097	PROPERTY (liveness) is not supported
-specifications/ewd998/EWD998.cfg	rejected		PROPERTY (liveness) is not supported
+specifications/ewd840/SyncTerminationDetection.cfg	rejected	129	prime of Ident("terminated")
+specifications/ewd998/AsyncTerminationDetection.cfg	rejected	4097	prime of Ident("terminated")
+specifications/ewd998/EWD998.cfg	ok		1 words, 24 slots, 1024 initial states, deadlock check false
 specifications/ewd998/EWD998Small.cfg	ok		1 words, 15 slots, 192 initial states, deadlock check false
 specifications/ewd998/EWD998Chan.cfg	rejected		module Bags not found
 specifications/ewd998/EWD998ChanID.cfg	rejected	14	module Bags not found
@@ -172,21 +172,21 @@ specifications/ewd998/EWD998ChanID_shiviz.cfg	rejected		module Bags not found
 specifications/ewd998/EWD998ChanTrace.cfg	rejected		module Bags not found
 specifications/ewd998/EWD998PCal.cfg	rejected	321370	module Bags not found
 specifications/ewd998/SmokeEWD998_SC.cfg	rejected		the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/glowingRaccoon/clean.cfg	rejected	63	PROPERTY (liveness) is not supported
-specifications/glowingRaccoon/product.cfg	rejected	305	PROPERTY (liveness) is not supported
-specifications/glowingRaccoon/stages.cfg	rejected	83	PROPERTY (liveness) is not supported
+specifications/glowingRaccoon/clean.cfg	rejected	63	a..b with runtime bounds
+specifications/glowingRaccoon/product.cfg	rejected	305	a..b with runtime bounds
+specifications/glowingRaccoon/stages.cfg	rejected	83	a..b with runtime bounds
 specifications/lamport_mutex/MCLamportMutex.cfg	ok	724274	4 words, 27 slots, 1 initial states, deadlock check true
 specifications/locks_auxiliary_vars/Lock.cfg	ok	12	1 words, 8 slots, 1 initial states, deadlock check true
-specifications/locks_auxiliary_vars/LockHS.cfg	rejected	28	PROPERTY (liveness) is not supported
-specifications/locks_auxiliary_vars/Peterson.cfg	rejected	42	PROPERTY (liveness) is not supported
+specifications/locks_auxiliary_vars/LockHS.cfg	rejected	28	no field id
+specifications/locks_auxiliary_vars/Peterson.cfg	ok	42	1 words, 12 slots, 1 initial states, deadlock check true
 specifications/nbacc_ray97/nbacc_ray97.cfg	ok	3016	1 words, 360 slots, 16 initial states, deadlock check true
-specifications/nbacg_guer01/nbacg_guer01.cfg	rejected	24922	PROPERTY (liveness) is not supported
-specifications/spanning/MC_spanning.cfg	rejected		prnt: no `prnt \in S` or `prnt \subseteq S` conjunct in an invariant to take its type from
+specifications/nbacg_guer01/nbacg_guer01.cfg	rejected	24922	invariant TypeOK: a..b with runtime bounds
+specifications/spanning/MC_spanning.cfg	ok		1 words, 30 slots, 1 initial states, deadlock check true
 specifications/sums_even/MC_sums_even.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
 specifications/tcp/MCtcp.cfg	rejected	1182	module Bags not found
-specifications/tower_of_hanoi/Hanoi.toolbox/Model_1/MC.cfg	rejected		towers: no `towers \in S` or `towers \subseteq S` conjunct in an invariant to take its type from
-specifications/tower_of_hanoi/Hanoi_anim.cfg	rejected		towers: no `towers \in S` or `towers \subseteq S` conjunct in an invariant to take its type from
-specifications/transaction_commit/2PCwithBTM.cfg	rejected	1245	pc: no `pc \in S` or `pc \subseteq S` conjunct in an invariant to take its type from
+specifications/tower_of_hanoi/Hanoi.toolbox/Model_1/MC.cfg	rejected		unsupported operator &
+specifications/tower_of_hanoi/Hanoi_anim.cfg	rejected		unsupported operator &
+specifications/transaction_commit/2PCwithBTM.cfg	ok	1245	1 words, 29 slots, 1 initial states, deadlock check true
 specifications/transaction_commit/PaxosCommit.cfg	ok	1321761	3 words, 48 slots, 1 initial states, deadlock check true
 specifications/transaction_commit/TCommit.cfg	ok	34	1 words, 9 slots, 1 initial states, deadlock check false
 specifications/transaction_commit/TwoPhase.cfg	ok	288	1 words, 17 slots, 1 initial states, deadlock check true

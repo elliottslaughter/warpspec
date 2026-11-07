@@ -277,12 +277,19 @@ impl fmt::Display for CV {
 pub struct Univ {
     pub list: Vec<CV>,
     pub idx: BTreeMap<CV, usize>,
+    /// For a universe inferred from Init rather than declared by TypeOK, the name that
+    /// a request to widen it is filed under (see `stage::WIDEN`)
+    pub tag: Option<String>,
 }
 
 impl Univ {
     pub fn new(list: Vec<CV>) -> Self {
         let idx = list.iter().enumerate().map(|(i, v)| (v.clone(), i)).collect();
-        Univ { list, idx }
+        Univ { list, idx, tag: None }
+    }
+
+    pub fn tagged(list: Vec<CV>, tag: String) -> Self {
+        Univ { tag: Some(tag), ..Univ::new(list) }
     }
 
     pub fn len(&self) -> usize {

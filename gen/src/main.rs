@@ -17,7 +17,7 @@ use clap::Parser as _;
 use color_eyre::eyre::{Result, bail, eyre};
 use cv::CV;
 use stage::{Cx, Env, Gen, V};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use tla_mc::ast::{Ast, Module};
 use tla_mc::parser::CfgVal;
@@ -235,7 +235,7 @@ fn describe(t: &Ty) -> String {
     }
 }
 
-fn compile(args: &Args) -> Result<(Model, Report)> {
+fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model, Report)> {
     let dir = args.spec.parent().unwrap_or(Path::new(".")).to_path_buf();
     let name = args.spec.file_stem().unwrap().to_string_lossy().to_string();
     let mut modules = Vec::new();
@@ -291,6 +291,8 @@ fn compile(args: &Args) -> Result<(Model, Report)> {
         g.conjuncts(&d.body, &None, &mut inv_conj).map_err(e)?;
     }
     let mut types: Vec<(String, Ty)> = Vec::new();
+    // Init's constant values, for variables TypeOK does not describe
+    let mut init_vals: Option<HashMap<String, Vec<CV>>> = None;
     for v in &g.vars {
         let mut found = None;
         for (a, env) in &inv_conj {
@@ -304,7 +306,28 @@ fn compile(args: &Args) -> Result<(Model, Report)> {
                 break;
             }
         }
-        types.push((v.clone(), found.ok_or(eyre!("{v}: no `{v} \\in S` or `{v} \\subseteq S` conjunct in an invariant to take its type from"))?));
+        let t = match found {
+            Some(t) => t,
+            None => {
+                if init_vals.is_none() {
+                    let brs = g.enumerate(init_ast, &None, Cx { init: true, ..Default::default() }).map_err(|m| eyre!("{v}: no TypeOK type, and Init does not enumerate before a layout: {m}"))?;
+                    let mut m: HashMap<String, Vec<CV>> = HashMap::new();
+                    for b in &brs {
+                        for (n, x) in &b.assigns {
+                            if let V::C(c) = x {
+                                m.entry(n.clone()).or_default().push(c.clone());
+                            }
+                        }
+                    }
+                    init_vals = Some(m);
+                }
+                let vals = init_vals.as_ref().unwrap().get(v).cloned().unwrap_or_default();
+                let t = Ty::infer(v, &vals, extra).map_err(|m| eyre!("no `{v} \\in S` or `{v} \\subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: {m}"))?;
+                notes.push(format!("{v}: type inferred from Init and widened from Next ({})", describe(&t)));
+                t
+            }
+        };
+        types.push((v.clone(), t));
     }
     let mut con_conj = Vec::new();
     for n in &cfg.constraints {
@@ -416,7 +439,24 @@ fn compile(args: &Args) -> Result<(Model, Report)> {
 fn main() -> Result<()> {
     color_eyre::install()?;
     let args = Args::parse();
-    let (model, report) = compile(&args)?;
+    // inferred universes grow until no successor stores a value outside them
+    let mut extra: BTreeMap<String, BTreeSet<CV>> = BTreeMap::new();
+    let mut round = 0;
+    let (model, report) = loop {
+        stage::WIDEN.with(|w| w.borrow_mut().clear());
+        let res = compile(&args, &extra);
+        let mut grew = false;
+        for (t, x) in stage::WIDEN.with(|w| w.take()) {
+            grew |= extra.entry(t).or_default().insert(x);
+        }
+        if !grew {
+            break res?;
+        }
+        round += 1;
+        if round > 64 {
+            bail!("inferred types still widening after 64 rounds");
+        }
+    };
     let src = emit::file(&model, &report);
     // past this size rustc takes many minutes or more; the usual cause is a set operation
     // over a runtime set that the prototype unrolls instead of lowering to a loop
