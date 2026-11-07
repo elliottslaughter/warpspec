@@ -27,7 +27,7 @@ This repo was split out of `private-workbench/experiments/tla-gpu-model-checker/
 
 - `corpus/examples` is tlaplus/Examples at `ca16805`.
 - `corpus/industrial` holds 38 shallow clones, listed in `corpus/industrial/MANIFEST.tsv`.
-- `tools/` holds `tla2tools.jar` v1.8.0, CommunityModules-deps, and `tlapm-lib/TLAPS.tla`.
+- `tools/` holds `tla2tools.jar` v1.8.0, CommunityModules-deps, and `tlapm-lib/`, the 14 `.tla` modules of tlaplus/tlapm `library/` at `b91fb6c` (TLAPS, NaturalsInduction and the other proof modules some Examples specs EXTEND).
 - `third_party/` holds tla-mc at `00c2ef6` and CommunityModules at `057f66c`.
 
 ## Running

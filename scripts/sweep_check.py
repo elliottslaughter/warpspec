@@ -3,14 +3,16 @@
 manifest records: generates each into model/sweep/, builds the host with the sweep feature,
 runs the generated CPU checker and writes results/gen/sweep-check.tsv
 
-Run scripts/gen_sweep.py first; this reads the ok rows of results/gen/sweep.tsv"""
+Run scripts/gen_sweep.py first; this reads the ok rows of results/gen/sweep.tsv. SWEEP_CFGS
+(comma-separated cfg paths) checks those instead, SWEEP_GEN names another generator binary and
+SWEEP_TARGET another cargo target directory"""
 import json, os, pathlib, re, subprocess
 
 root = pathlib.Path(__file__).resolve().parent.parent
 ex = root / "corpus/examples"
 home = pathlib.Path.home()
-gen = home / ".cache/tla-gpu/target-gen/release/tla-gpu-gen"
-target = home / ".cache/tla-gpu/target-host-sweep"
+gen = os.environ.get("SWEEP_GEN", home / ".cache/tla-gpu/target-gen/release/tla-gpu-gen")
+target = pathlib.Path(os.environ.get("SWEEP_TARGET", home / ".cache/tla-gpu/target-host-sweep"))
 lib = root / "third_party/CommunityModules/modules"
 out_dir = root / "model/sweep"
 threads = os.environ.get("SWEEP_THREADS", "8")
@@ -22,8 +24,10 @@ for man in ex.glob("specifications/*/manifest.json"):
         for model in m.get("models", []):
             manifest[model["path"]] = (m["path"], model)
 
-# TLC logs in results/tlc/ for manifests that record no counts
+# TLC logs in results/tlc/ for manifests that record no counts, or whose depth came from a
+# multi-worker run, where TLC's reported depth can exceed the BFS depth; these win
 local_oracle = {
+    "specifications/byzpaxos/VoteProof.cfg": "voteproof-w1",
     "specifications/ewd998/EWD998Small.cfg": "ewd998small-w8",
     "specifications/KeyValueStore/MCKVSSafetySmall.cfg": "kvs-safety-small-w8",
     "specifications/bosco/bosco.cfg": "bosco-w8",
@@ -38,7 +42,7 @@ def tlc_counts(tag):
 
 
 rows = [l.split("\t") for l in (root / "results/gen/sweep.tsv").read_text().splitlines()[1:]]
-ok = [r[0] for r in rows if r[1] == "ok"]
+ok = os.environ["SWEEP_CFGS"].split(",") if os.environ.get("SWEEP_CFGS") else [r[0] for r in rows if r[1] == "ok"]
 out_dir.mkdir(parents=True, exist_ok=True)
 names = []
 for cfg in ok:
@@ -59,9 +63,22 @@ subprocess.run(["cargo", "build", "-q", "--release", "--features", "sweep"], cwd
 host = target / "release/tla-gpu-host"
 
 lines = ["cfg\tmodel\texpected\tgot\tverdict"]
+tsv = root / "results/gen/sweep-check.tsv"
 for name, cfg in names:
     _, model = manifest[cfg]
-    p = subprocess.run([host, "gen-cpu-bfs", "--model", name, "--threads", threads, "--slots", str(1 << 24)], capture_output=True, text=True, timeout=600)
+    res = model.get("result", "")
+    # a manifest result of "unknown" means TLC never finished, so there is nothing to compare
+    if res not in ("success", "safety failure", "deadlock failure", "liveness failure") and cfg not in local_oracle:
+        lines.append(f"{cfg}\t{name}\t{res or '?'}\tnot run\tNO ORACLE")
+        print(lines[-1], flush=True)
+        continue
+    try:
+        p = subprocess.run([host, "gen-cpu-bfs", "--model", name, "--threads", threads, "--slots", str(1 << 24)], capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        lines.append(f"{cfg}\t{name}\t{res}\tover 600 s\tTIMEOUT")
+        print(lines[-1], flush=True)
+        tsv.write_text("\n".join(lines) + "\n")
+        continue
     text = re.sub(r"\x1b\[[0-9;]*m", "", p.stdout + p.stderr)
     if p.returncode == 0:
         r = json.loads(p.stdout)
@@ -69,8 +86,7 @@ for name, cfg in names:
     else:
         m = re.search(r"checker error: ([a-z ,]+)", text)
         got = m.group(1) if m else "crash: " + text.strip()[-120:].replace("\n", " ")
-    res = model.get("result", "")
-    if res == "success" and "distinctStates" not in model and cfg in local_oracle:
+    if res == "success" and cfg in local_oracle:
         d, g, depth = tlc_counts(local_oracle[cfg])
         model = {**model, "distinctStates": d, "totalStates": g, "stateDepth": depth}
     if res == "success":
@@ -90,7 +106,8 @@ for name, cfg in names:
             verdict += " (safety only)"
     lines.append(f"{cfg}\t{name}\t{exp}\t{got}\t{verdict}")
     print(lines[-1], flush=True)
+    tsv.write_text("\n".join(lines) + "\n")
 
-(root / "results/gen/sweep-check.tsv").write_text("\n".join(lines) + "\n")
+tsv.write_text("\n".join(lines) + "\n")
 n = sum("\tPASS" in l for l in lines[1:])
 print(f"{n}/{len(names)} agree with the manifest")

@@ -77,7 +77,7 @@ impl<'a> Gen<'a> {
 
     pub fn enumerate(&self, e: &'a Ast, env: &Env<'a>, br: Cx) -> R<Vec<Cx>> {
         // in Init an unprimed `x \in S` assigns, so only Next folds primeless forks
-        if !br.init && matches!(e, Ast::Or(_) | Ast::Quant(..)) && self.is_primeless(e, env) {
+        if !br.init && (matches!(e, Ast::Or(_) | Ast::Quant(..) | Ast::Bin("=>", ..)) || self.is_let_fn_app(env, e)) && self.is_primeless(e, env) {
             return Ok(self.count_guard(br, env, e)?.into_iter().collect());
         }
         match e {

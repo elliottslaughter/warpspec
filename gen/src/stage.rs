@@ -69,6 +69,8 @@ pub struct Cx {
     /// successor per branch of a fork, so forks inside a primeless subformula count
     /// branches here instead of becoming one slot each
     pub mult: Vec<V>,
+    /// nesting of LET-function bodies entered while counting branches
+    pub fn_depth: usize,
 }
 
 impl Cx {
@@ -1364,10 +1366,73 @@ impl<'a> Gen<'a> {
                 let env2 = self.bind_let(env, defs);
                 self.mult(cx, &env2, body)?
             }
+            // TLC walks Q as an action when P holds (Tool.java getNextStates, OPCODE_implies)
+            Ast::Bin("=>", p, q) => {
+                let pv = self.ev(cx, env, p)?;
+                match pv {
+                    C(CV::Bool(false)) => one(),
+                    C(CV::Bool(true)) => self.mult(cx, env, q)?,
+                    _ => {
+                        let m = self.mult(cx, env, q)?;
+                        self.select(cx, &pv, m, one())?
+                    }
+                }
+            }
             Ast::Apply(n, args) if self.op_named(env, n).is_some() && !self.is_recursive_name(env, n) => match self.user_call(env, n, args)? {
                 Some((body, e2)) => self.mult(cx, &e2, body)?,
                 None => self.mult_leaf(cx, env, e)?,
             },
+            // TLC walks a recursive operator's body as an action too; with constant
+            // arguments each level unrolls here, and the depth cap stops a runaway
+            Ast::Apply(n, args) if cx.fn_depth < 64 && self.op_named(env, n).is_some() => {
+                let Some(op) = self.op_named(env, n) else { unreachable!() };
+                let Bind::Op(ps, _, body, e2) = op.clone() else { unreachable!() };
+                let mut ks = Vec::new();
+                for a in args {
+                    let mut probe = cx.clone();
+                    match self.ev(&mut probe, env, a) {
+                        Ok(k @ C(_)) => ks.push(k),
+                        _ => break,
+                    }
+                }
+                if ks.len() != ps.len() || ps.len() != args.len() {
+                    self.mult_leaf(cx, env, e)?
+                } else {
+                    let mut e3 = bind(&e2, n, op.clone());
+                    for (p, k) in ps.iter().zip(ks) {
+                        e3 = bind(&e3, p, Bind::Val(k));
+                    }
+                    cx.fn_depth += 1;
+                    let m = self.mult(cx, &e3, body);
+                    cx.fn_depth -= 1;
+                    m?
+                }
+            }
+            // TLC enters the body of a function not yet built as a record, as LET makes
+            // one, when it is applied in an action, so a \/ or \E there forks
+            // (Tool.java getNextStates, case OPCODE_fa); a top-level constant function is
+            // left to evaluate, as TLC may have built it already
+            Ast::App(f, args) if args.len() == 1 && matches!(&**f, Ast::Ident(_)) => {
+                let Ast::Ident(fname) = &**f else { unreachable!() };
+                let app = format!("{fname}!app");
+                let lazy = self.let_fn(env, fname);
+                let mut probe = cx.clone();
+                match (lazy, self.ev(&mut probe, env, &args[0])) {
+                    (Some((x, body, e2, op)), Ok(k @ C(_))) if cx.fn_depth < 64 => {
+                        // a recursive function sees itself in its body
+                        let e3 = match op {
+                            Some(op) => bind(&e2, &app, op),
+                            None => e2,
+                        };
+                        let e3 = bind(&e3, x, Bind::Val(k));
+                        cx.fn_depth += 1;
+                        let m = self.mult(cx, &e3, body);
+                        cx.fn_depth -= 1;
+                        m?
+                    }
+                    _ => self.mult_leaf(cx, env, e)?,
+                }
+            }
             Ast::Ident(n) => match lookup(env, n) {
                 Some(Bind::Lazy(a, e2)) => {
                     let e2 = e2.clone();
@@ -1381,6 +1446,24 @@ impl<'a> Gen<'a> {
             },
             _ => self.mult_leaf(cx, env, e)?,
         })
+    }
+
+    /// For a function LET defines, recursive or not: its bound variable, body, scope, and
+    /// for a recursive one the `f!app` operator its body calls
+    #[allow(clippy::type_complexity)]
+    fn let_fn(&self, env: &Env<'a>, fname: &str) -> Option<(&'a str, &'a Ast, Env<'a>, Option<Bind<'a>>)> {
+        match lookup(env, fname) {
+            Some(Bind::Lazy(Ast::FuncCons(bs, body), e2)) if bs.len() == 1 && bs[0].names.len() == 1 && !bs[0].tuple => Some((bs[0].names[0].as_str(), &**body, e2.clone(), None)),
+            _ => match lookup(env, &format!("{fname}!app")) {
+                Some(op @ Bind::Op(ps, _, body, e2)) if ps.len() == 1 => Some((ps[0].as_str(), *body, e2.clone(), Some(op.clone()))),
+                _ => None,
+            },
+        }
+    }
+
+    /// Whether `e` applies a LET-defined function, whose body TLC walks as an action
+    pub fn is_let_fn_app(&self, env: &Env<'a>, e: &Ast) -> bool {
+        matches!(e, Ast::App(f, args) if args.len() == 1 && matches!(&**f, Ast::Ident(n) if self.let_fn(env, n).is_some()))
     }
 
     fn mult_leaf(&self, cx: &mut Cx, env: &Env<'a>, e: &'a Ast) -> R<V> {

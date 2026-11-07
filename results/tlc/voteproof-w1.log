@@ -1,0 +1,17 @@
+host=code date=2026-11-07 08:29:02 CST workers=1 cfg=VoteProof.cfg
+ 08:29:02 up 3 days,  2:18,  2 users,  load average: 51.29, 49.70, 40.81
+TLC2 Version 2026.11.06.182551 (rev: c058b21)
+Running breadth-first search Model-Checking with fp 115 and seed -350193610099191850 with 1 worker on 24 cores with 3641MB heap and 24576MB offheap memory [pid: 2178574] (Linux 7.0.0-38-generic amd64, Ubuntu 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Starting... (2026-11-07 08:29:03)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-07 08:29:04.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.2E-10
+  based on the actual fingerprints:  val = 1.7E-12
+318877 states generated, 6962 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 14.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 15 and the 95th percentile is 4).
+Finished in 12s at (2026-11-07 08:29:15)
+wall_s=12.9
