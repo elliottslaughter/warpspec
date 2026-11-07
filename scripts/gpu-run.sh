@@ -3,7 +3,7 @@
 # against TLC (plus compute-sanitizer), time N=4, then the fingerprint-capacity benchmark. lm* phases do
 # the same for LamportMutex, and gen* phases for the models tla-gpu-gen wrote
 #   scripts/gpu-run.sh <tag> [phases: check,bench,fp,lmcheck,lmbench,lmbig,lmncu,
-#                                     gencheck,genbench,genbig,genncu]
+#                                     gencheck,genbench,genbig,genncu,genpc]
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 tag=$1; phases=${2:-check,bench,fp}
@@ -120,6 +120,7 @@ gen_models=(
   "lm_n4c3 $((1<<22)) $((1<<20)) 955798/7302151/33"
   "lm_n4c4 $((1<<27)) $((1<<24)) 37706250/274500203/51"
   "lm_n4c5 $((1<<30)) $((1<<26)) 561679480/4003020830/65"
+  "pc_r2 $((1<<22)) $((1<<20)) 1321761/16959159/28"
 )
 gsumm() { python3 -c "import json,sys;d=json.load(sys.stdin);print(d['spec'],'inline' if d['extra']['inline'] else 'mask','distinct',d['distinct'],'generated',d['generated_all'],'depth',d['depth'],'s',round(d['seconds'],4))"; }
 # prints PASS or FAIL against the expected distinct/generated/depth
@@ -179,5 +180,21 @@ if has genncu; then
   for f in ewd-hand ewd-gen lm-hand lm-gen; do
     echo "== ncu $f"
     grep -E "Duration|DRAM Throughput|Compute \(SM\) Throughput|Achieved Occupancy|Registers Per|L2 Hit|Executed Ipc Active|Avg. Divergent|Warp Cycles Per Issued|Executed Instructions  " "$out/ncu-$f.txt"
+  done
+fi
+
+if has genpc; then
+  # PaxosCommit, the unseen spec: four acceptors (21.2M distinct; TLC count pending when
+  # written, so the CPU checker's is the reference), then RM = 3 (1.36B distinct, widest
+  # level 148.3M states of 40 bytes) for timing
+  for v in "${variants[@]}"; do
+    "$bin" gen-gpu-bfs --model pc_a4 --slots $((1<<26)) --frontier $((1<<22)) $(vflag $v) > "$out/gen-pc_a4-$v.json" \
+      && gate "$out/gen-pc_a4-$v.json" 21180165/299056063/34
+  done
+  r3=(--model pc_r3 --slots 1800000000 --frontier 150000000)
+  "$bin" gen-gpu-bfs "${r3[@]}" --levels > "$out/gen-pc_r3-levels.json" 2> "$out/gen-pc_r3-levels.txt" || { tail -5 "$out/gen-pc_r3-levels.txt"; exit 1; }
+  gate "$out/gen-pc_r3-levels.json" 1357590081/25802622634/41
+  for r in 1 2; do
+    for v in "${variants[@]}"; do "$bin" gen-gpu-bfs "${r3[@]}" $(vflag $v) | tee "$out/gen-pc_r3-$v-r$r.json" | gsumm; done
   done
 fi
