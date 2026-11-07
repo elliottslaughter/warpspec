@@ -23,7 +23,11 @@ for man in ex.glob("specifications/*/manifest.json"):
             manifest[model["path"]] = (m["path"], model)
 
 # TLC logs in results/tlc/ for manifests that record no counts
-local_oracle = {"specifications/ewd998/EWD998Small.cfg": "ewd998small-w8"}
+local_oracle = {
+    "specifications/ewd998/EWD998Small.cfg": "ewd998small-w8",
+    "specifications/KeyValueStore/MCKVSSafetySmall.cfg": "kvs-safety-small-w8",
+    "specifications/bosco/bosco.cfg": "bosco-w8",
+}
 
 
 def tlc_counts(tag):

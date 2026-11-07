@@ -1,0 +1,19 @@
+host=code date=2026-11-07 07:45:02 CST workers=8 cfg=bosco.cfg
+ 07:45:02 up 3 days,  1:34,  1 user,  load average: 42.93, 31.24, 25.13
+TLC2 Version 2026.11.06.182551 (rev: c058b21)
+Running breadth-first search Model-Checking with fp 58 and seed -6122602823688859540 with 8 workers on 24 cores with 21845MB heap and 24576MB offheap memory [pid: 2134394] (Linux 7.0.0-38-generic amd64, Ubuntu 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Starting... (2026-11-07 07:45:02)
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Finished computing initial states: 8 distinct states generated at 2026-11-07 07:45:03.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.6E-6
+  based on the actual fingerprints:  val = 8.9E-8
+29223200 states generated, 1072452 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 10.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 31 and the 95th percentile is 3).
+Finished in 01min 02s at (2026-11-07 07:46:05)
+wall_s=62.9

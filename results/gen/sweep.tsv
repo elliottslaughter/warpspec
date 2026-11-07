@@ -4,16 +4,16 @@ specifications/Bakery-Boulangerie/MCBoulanger.cfg	rejected		unsupported SPECIFIC
 specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_1/MC.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
 specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_2/MC.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
 specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_3/MC.cfg	rejected		the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/Chameneos/Chameneos.cfg	rejected	34534	numMeetings: no `numMeetings \in S` conjunct in an invariant to take its type from
+specifications/Chameneos/Chameneos.cfg	rejected	34534	numMeetings: no `numMeetings \in S` or `numMeetings \subseteq S` conjunct in an invariant to take its type from
 specifications/CheckpointCoordination/MCCheckpointCoordination.cfg	rejected		SYMMETRY is not supported
 specifications/CheckpointCoordination/MCCheckpointCoordinationFailure.cfg	rejected		SYMMETRY is not supported
-specifications/CigaretteSmokers/CigaretteSmokers.cfg	rejected	6	dealer: no `dealer \in S` conjunct in an invariant to take its type from
+specifications/CigaretteSmokers/CigaretteSmokers.cfg	ok	6	1 words, 4 slots, 3 initial states, deadlock check true
 specifications/CoffeeCan/CoffeeCan1000Beans.cfg	rejected	501500	PROPERTY (liveness) is not supported
 specifications/CoffeeCan/CoffeeCan100Beans.cfg	rejected	5150	PROPERTY (liveness) is not supported
 specifications/CoffeeCan/CoffeeCan3000Beans.cfg	rejected		PROPERTY (liveness) is not supported
 specifications/DieHard/DieHard.cfg	ok		1 words, 6 slots, 1 initial states, deadlock check true
 specifications/DieHard/MCDieHarder.cfg	ok		1 words, 6 slots, 1 initial states, deadlock check true
-specifications/DieHard/MCDieHardest.cfg	rejected		c1: no `c1 \in S` conjunct in an invariant to take its type from
+specifications/DieHard/MCDieHardest.cfg	rejected		c1: no `c1 \in S` or `c1 \subseteq S` conjunct in an invariant to take its type from
 specifications/DiningPhilosophers/DiningPhilosophers.cfg	rejected	58	PROPERTY (liveness) is not supported
 specifications/DiningPhilosophers/DiningPhilosophersPCal.cfg	rejected	67	PROPERTY (liveness) is not supported
 specifications/DiningPhilosophers/DiningPhilosophers_anim.cfg	rejected	58	unsupported SPECIFICATION part Quant(true, [Bound { names: ["p"], tuple: false, set: Ident("P") }], Temporal("SF", [Ident("vars"), Or([Apply("TakeLeft", [Ident("p")]), Apply("TakeRight", [Ident("p")]), Apply("Release", [Ident("p")])])]))
@@ -32,14 +32,14 @@ specifications/GermanProtocol/MCGermanData.cfg	rejected	852	SYMMETRY is not supp
 specifications/Huang/Huang.cfg	rejected		module Bags not found
 specifications/KeyValueStore/MCKVSSafetyLarge.cfg	rejected		SYMMETRY is not supported
 specifications/KeyValueStore/MCKVSSafetyMedium.cfg	rejected		SYMMETRY is not supported
-specifications/KeyValueStore/MCKVSSafetySmall.cfg	rejected		tx: no `tx \in S` conjunct in an invariant to take its type from
+specifications/KeyValueStore/MCKVSSafetySmall.cfg	ok		1 words, 39 slots, 1 initial states, deadlock check true
 specifications/KeyValueStore/MCKVsnap.cfg	rejected		SYMMETRY is not supported
-specifications/LearnProofs/MCFindHighest.cfg	rejected	742	pc: no `pc \in S` conjunct in an invariant to take its type from
-specifications/LeastCircularSubstring/MCLeastCircularSubstringMedium.cfg	rejected		b: no `b \in S` conjunct in an invariant to take its type from
-specifications/LeastCircularSubstring/MCLeastCircularSubstringSmall.cfg	rejected	8554	b: no `b \in S` conjunct in an invariant to take its type from
+specifications/LearnProofs/MCFindHighest.cfg	rejected	742	pc: no `pc \in S` or `pc \subseteq S` conjunct in an invariant to take its type from
+specifications/LeastCircularSubstring/MCLeastCircularSubstringMedium.cfg	rejected		b: no `b \in S` or `b \subseteq S` conjunct in an invariant to take its type from
+specifications/LeastCircularSubstring/MCLeastCircularSubstringSmall.cfg	rejected	8554	b: no `b \in S` or `b \subseteq S` conjunct in an invariant to take its type from
 specifications/LoopInvariance/MCBinarySearch.cfg	rejected	27953	PROPERTY (liveness) is not supported
 specifications/LoopInvariance/MCQuicksort.cfg	rejected	4548	PROPERTY (liveness) is not supported
-specifications/Majority/MCMajority.cfg	rejected	2733	i: no `i \in S` conjunct in an invariant to take its type from
+specifications/Majority/MCMajority.cfg	rejected	2733	i: no `i \in S` or `i \subseteq S` conjunct in an invariant to take its type from
 specifications/MisraReachability/MCParReach.cfg	rejected	393	PROPERTY (liveness) is not supported
 specifications/MisraReachability/MCReachabilityTestAllGraphs.cfg	rejected	0	ReachabilityTest.tla: line 46 col 12: parameterized instances (F(x) == INSTANCE M) are not supported (at Ident("INSTANCE"))
 specifications/MisraReachability/MCReachabilityTestRandomGraphs.cfg	rejected	0	ReachabilityTest.tla: line 46 col 12: parameterized instances (F(x) == INSTANCE M) are not supported (at Ident("INSTANCE"))
@@ -59,10 +59,10 @@ specifications/N-Queens/QueensPluscal.toolbox/FourQueens/MC.cfg	rejected		PROPER
 specifications/NanoBlockchain/MCNanoLarge.cfg	rejected		VIEW is not supported
 specifications/NanoBlockchain/MCNanoMedium.cfg	rejected	530587	VIEW is not supported
 specifications/NanoBlockchain/MCNanoSmall.cfg	rejected	3003	VIEW is not supported
-specifications/Paxos/MCConsensus.cfg	rejected	4	chosen: no `chosen \in S` conjunct in an invariant to take its type from
+specifications/Paxos/MCConsensus.cfg	ok	4	1 words, 3 slots, 4 initial states, deadlock check false
 specifications/Paxos/MCPaxos.cfg	rejected	25	SYMMETRY is not supported
 specifications/Paxos/MCVoting.cfg	rejected	77	SYMMETRY is not supported
-specifications/PaxosHowToWinATuringAward/MCConsensus.cfg	rejected	4	chosen: no `chosen \in S` conjunct in an invariant to take its type from
+specifications/PaxosHowToWinATuringAward/MCConsensus.cfg	ok	4	1 words, 3 slots, 1 initial states, deadlock check false
 specifications/PaxosHowToWinATuringAward/MCPaxosSmall.cfg	rejected		PROPERTY (liveness) is not supported
 specifications/PaxosHowToWinATuringAward/MCPaxosTiny.cfg	rejected	3921	PROPERTY (liveness) is not supported
 specifications/PaxosHowToWinATuringAward/MCVoting.cfg	rejected	6752	PROPERTY (liveness) is not supported
@@ -79,14 +79,14 @@ specifications/SimplifiedFastPaxos/Paxos.cfg	rejected	1207	SYMMETRY is not suppo
 specifications/SingleLaneBridge/MC.cfg	rejected	3605	PROPERTY (liveness) is not supported
 specifications/SlidingPuzzles/SlidingPuzzles.cfg	rejected		UNION of Set(Univ { list: [Set([]), Set([Tup([Int(0), Int(0)])]), Set([Tup([Int(0), Int(0)]), Tup([Int(0), Int(1)])]), Set([Tup([Int(0), Int(0)]), Tup([Int(0), Int(1)]), Tup([Int(0), Int(2)])]), Set([Tup([Int(0), Int(0)]), Tup([Int(0), Int(1)]), Tup([Int(0), Int(2)]), Tup([Int(0), Int(3)])]), Set([T
 specifications/SlidingPuzzles/SlidingPuzzles_anim.cfg	rejected		module Bags not found
-specifications/SlushProtocol/SlushLarge.cfg	rejected		message: no `message \in S` conjunct in an invariant to take its type from
-specifications/SlushProtocol/SlushMedium.cfg	rejected		message: no `message \in S` conjunct in an invariant to take its type from
-specifications/SlushProtocol/SlushSmall.cfg	rejected	274678	message: no `message \in S` conjunct in an invariant to take its type from
+specifications/SlushProtocol/SlushLarge.cfg	rejected		pc: no `pc \in S` or `pc \subseteq S` conjunct in an invariant to take its type from
+specifications/SlushProtocol/SlushMedium.cfg	rejected		pc: no `pc \in S` or `pc \subseteq S` conjunct in an invariant to take its type from
+specifications/SlushProtocol/SlushSmall.cfg	rejected	274678	pc: no `pc \in S` or `pc \subseteq S` conjunct in an invariant to take its type from
 specifications/SpanningTree/SpanTree.cfg	rejected	1236	PROPERTY (liveness) is not supported
 specifications/SpanningTree/SpanTreeRandom.cfg	rejected		PROPERTY (liveness) is not supported
 specifications/SpanningTree/SpanTreeTest4Nodes.cfg	rejected	3984	module Randomization not found
 specifications/SpanningTree/SpanTreeTest5Nodes.cfg	rejected		module Randomization not found
-specifications/SpecificationRefinement/abstract.cfg	rejected	4	pc: no `pc \in S` conjunct in an invariant to take its type from
+specifications/SpecificationRefinement/abstract.cfg	rejected	4	pc: no `pc \in S` or `pc \subseteq S` conjunct in an invariant to take its type from
 specifications/SpecificationRefinement/bad.cfg	rejected		PROPERTY (liveness) is not supported
 specifications/SpecificationRefinement/good.cfg	rejected	9	PROPERTY (liveness) is not supported
 specifications/SpecifyingSystems/AdvancedExamples/MCInnerSequential.cfg	rejected	3528	PROPERTY (liveness) is not supported
@@ -94,7 +94,7 @@ specifications/SpecifyingSystems/AdvancedExamples/MCInnerSerial.cfg	rejected		PR
 specifications/SpecifyingSystems/AsynchronousInterface/AsynchInterface.cfg	ok	12	1 words, 4 slots, 6 initial states, deadlock check true
 specifications/SpecifyingSystems/AsynchronousInterface/Channel.cfg	ok	12	1 words, 4 slots, 6 initial states, deadlock check true
 specifications/SpecifyingSystems/AsynchronousInterface/PrintValues.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/SpecifyingSystems/CachingMemory/MCInternalMemory.cfg	rejected	4408	memInt: no `memInt \in S` conjunct in an invariant to take its type from
+specifications/SpecifyingSystems/CachingMemory/MCInternalMemory.cfg	rejected	4408	memInt: no `memInt \in S` or `memInt \subseteq S` conjunct in an invariant to take its type from
 specifications/SpecifyingSystems/CachingMemory/MCWriteThroughCache.cfg	rejected	5196	PROPERTY (liveness) is not supported
 specifications/SpecifyingSystems/FIFO/MCInnerFIFO.cfg	ok	3864	1 words, 6 slots, 36 initial states, deadlock check true
 specifications/SpecifyingSystems/HourClock/HourClock.cfg	ok	12	1 words, 1 slots, 12 initial states, deadlock check true
@@ -116,7 +116,7 @@ specifications/TLC/TestMCReachability.cfg	rejected		PROPERTY (liveness) is not s
 specifications/TeachingConcurrency/Simple.cfg	ok	723	1 words, 11 slots, 1 initial states, deadlock check true
 specifications/TeachingConcurrency/SimpleRegular.cfg	ok	277726	1 words, 33 slots, 1 initial states, deadlock check true
 specifications/TransitiveClosure/TransitiveClosure.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/TwoPhase/MCTwoPhase.cfg	rejected	4	x: no `x \in S` conjunct in an invariant to take its type from
+specifications/TwoPhase/MCTwoPhase.cfg	rejected	4	x: no `x \in S` or `x \subseteq S` conjunct in an invariant to take its type from
 specifications/YoYo/MCYoYoNoPruning.cfg	rejected	60	PROPERTY (liveness) is not supported
 specifications/YoYo/MCYoYoPruning.cfg	rejected	102	PROPERTY (liveness) is not supported
 specifications/YoYo/YoYoAllGraphs.cfg	rejected	26731	PROPERTY (liveness) is not supported
@@ -133,25 +133,25 @@ specifications/barriers/Barriers.cfg	rejected	29279	PROPERTY (liveness) is not s
 specifications/bcastByz/bcastByz.cfg	rejected	14424	PROPERTY (liveness) is not supported
 specifications/bcastByz/bcastByzNoBcast.cfg	rejected	45	PROPERTY (liveness) is not supported
 specifications/bcastFolklore/bcastFolklore.cfg	rejected		PROPERTY (liveness) is not supported
-specifications/bosco/bosco.cfg	rejected		sent: no `sent \in S` conjunct in an invariant to take its type from
+specifications/bosco/bosco.cfg	ok		1 words, 3156 slots, 8 initial states, deadlock check true
 specifications/braf/BufferedRandomAccessFile.cfg	rejected	3316	module Common not found
-specifications/btree/MCbtree.cfg	rejected	374727	args: no `args \in S` conjunct in an invariant to take its type from
+specifications/btree/MCbtree.cfg	rejected	374727	args: no `args \in S` or `args \subseteq S` conjunct in an invariant to take its type from
 specifications/btree/kvstore.cfg	rejected	2641	cannot apply NIL to 1
-specifications/byihive/VoucherCancel.cfg	rejected	4199	vtpCPrepared: no `vtpCPrepared \in S` conjunct in an invariant to take its type from
+specifications/byihive/VoucherCancel.cfg	ok	4199	1 words, 39 slots, 1 initial states, deadlock check false
 specifications/byihive/VoucherIssue.cfg	rejected	4199	PROPERTY (liveness) is not supported
 specifications/byihive/VoucherLifeCycle.cfg	ok	64	1 words, 12 slots, 1 initial states, deadlock check false
-specifications/byihive/VoucherRedeem.cfg	rejected	4199	vtpRPrepared: no `vtpRPrepared \in S` conjunct in an invariant to take its type from
-specifications/byihive/VoucherTransfer.cfg	rejected	4197	vtpTPrepared: no `vtpTPrepared \in S` conjunct in an invariant to take its type from
-specifications/byzpaxos/BPConProof.cfg	rejected		bmsgs: no `bmsgs \in S` conjunct in an invariant to take its type from
+specifications/byihive/VoucherRedeem.cfg	ok	4199	1 words, 39 slots, 1 initial states, deadlock check false
+specifications/byihive/VoucherTransfer.cfg	ok	4197	1 words, 39 slots, 1 initial states, deadlock check false
+specifications/byzpaxos/BPConProof.cfg	rejected		SUBSET of Set(Univ { list: [Rec([("acc", Model("a1")), ("bal", Int(0)), ("m2av", Set([])), ("mbal", Int(-1)), ("mval", Model("None")), ("type", Str("1b"))]), Rec([("acc", Model("a1")), ("bal", Int(0)), ("m2av", Set([])), ("mbal", Int(-1)), ("mval", Model("v1")), ("type", Str("1b"))]), Rec([("acc", M
 specifications/byzpaxos/Consensus.cfg	rejected	4	PROPERTY (liveness) is not supported
-specifications/byzpaxos/PConProof.cfg	rejected		msgs: no `msgs \in S` conjunct in an invariant to take its type from
+specifications/byzpaxos/PConProof.cfg	rejected		invariant PAccInv: a..b with runtime bounds
 specifications/byzpaxos/VoteProof.cfg	rejected	6962	PROPERTY (liveness) is not supported
 specifications/c1cs/c1cs.cfg	rejected		PROPERTY (liveness) is not supported
 specifications/cf1s-folklore/cf1s_folklore.cfg	rejected		PROPERTY (liveness) is not supported
 specifications/chang_roberts/MCChangRoberts.cfg	rejected	137	PROPERTY (liveness) is not supported
 specifications/dag-consensus/BlockDagTest.cfg	rejected		the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/dag-consensus/TLCSailfish1.cfg	rejected	109604	vs: no `vs \in S` conjunct in an invariant to take its type from
-specifications/dag-consensus/TLCSailfish2.cfg	rejected		vs: no `vs \in S` conjunct in an invariant to take its type from
+specifications/dag-consensus/TLCSailfish1.cfg	rejected	109604	vs: no `vs \in S` or `vs \subseteq S` conjunct in an invariant to take its type from
+specifications/dag-consensus/TLCSailfish2.cfg	rejected		vs: no `vs \in S` or `vs \subseteq S` conjunct in an invariant to take its type from
 specifications/detector_chan96/EnvironmentController.cfg	rejected		PROPERTY (liveness) is not supported
 specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/MC.cfg	rejected		PROPERTY (liveness) is not supported
 specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg	rejected		SPECIFICATION has no [][Next]_vars
@@ -179,14 +179,14 @@ specifications/lamport_mutex/MCLamportMutex.cfg	ok	724274	4 words, 27 slots, 1 i
 specifications/locks_auxiliary_vars/Lock.cfg	ok	12	1 words, 8 slots, 1 initial states, deadlock check true
 specifications/locks_auxiliary_vars/LockHS.cfg	rejected	28	PROPERTY (liveness) is not supported
 specifications/locks_auxiliary_vars/Peterson.cfg	rejected	42	PROPERTY (liveness) is not supported
-specifications/nbacc_ray97/nbacc_ray97.cfg	rejected	3016	sent: no `sent \in S` conjunct in an invariant to take its type from
+specifications/nbacc_ray97/nbacc_ray97.cfg	ok	3016	1 words, 360 slots, 16 initial states, deadlock check true
 specifications/nbacg_guer01/nbacg_guer01.cfg	rejected	24922	PROPERTY (liveness) is not supported
-specifications/spanning/MC_spanning.cfg	rejected		prnt: no `prnt \in S` conjunct in an invariant to take its type from
+specifications/spanning/MC_spanning.cfg	rejected		prnt: no `prnt \in S` or `prnt \subseteq S` conjunct in an invariant to take its type from
 specifications/sums_even/MC_sums_even.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
 specifications/tcp/MCtcp.cfg	rejected	1182	module Bags not found
 specifications/tower_of_hanoi/Hanoi.toolbox/Model_1/MC.cfg	rejected		SPECIFICATION has no [][Next]_vars
-specifications/tower_of_hanoi/Hanoi_anim.cfg	rejected		towers: no `towers \in S` conjunct in an invariant to take its type from
+specifications/tower_of_hanoi/Hanoi_anim.cfg	rejected		towers: no `towers \in S` or `towers \subseteq S` conjunct in an invariant to take its type from
 specifications/transaction_commit/2PCwithBTM.cfg	rejected	1245	unsupported SPECIFICATION part Quant(true, [Bound { names: ["self"], tuple: false, set: Ident("RM") }], Temporal("WF", [Ident("vars"), Apply("RManager", [Ident("self")])]))
 specifications/transaction_commit/PaxosCommit.cfg	ok	1321761	3 words, 48 slots, 1 initial states, deadlock check true
 specifications/transaction_commit/TCommit.cfg	ok	34	1 words, 9 slots, 1 initial states, deadlock check false
-specifications/transaction_commit/TwoPhase.cfg	rejected	288	tmPrepared: no `tmPrepared \in S` conjunct in an invariant to take its type from
+specifications/transaction_commit/TwoPhase.cfg	ok	288	1 words, 17 slots, 1 initial states, deadlock check true

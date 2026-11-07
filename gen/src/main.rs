@@ -287,17 +287,17 @@ fn compile(args: &Args) -> Result<(Model, Report)> {
     for v in &g.vars {
         let mut found = None;
         for (a, env) in &inv_conj {
-            if let Ast::Bin("\\in", l, r) = a {
-                if matches!(&**l, Ast::Ident(x) if x == v) {
-                    let mut cx = Cx::default();
-                    if let Ok(V::C(s)) = g.ev(&mut cx, env, r) {
-                        found = Some(Ty::of_set(&s).map_err(|m| eyre!("{v}: {m}"))?);
-                        break;
-                    }
-                }
+            // a bare `v = e` invariant is a claim to check, not a type: its violation must
+            // report as one, so `=` counts only inside a disjunction
+            if matches!(a, Ast::Bin("=", ..)) {
+                continue;
+            }
+            if let Some(s) = type_set(&g, env, v, a) {
+                found = Some(Ty::of_set(&s).map_err(|m| eyre!("{v}: {m}"))?);
+                break;
             }
         }
-        types.push((v.clone(), found.ok_or(eyre!("{v}: no `{v} \\in S` conjunct in an invariant to take its type from"))?));
+        types.push((v.clone(), found.ok_or(eyre!("{v}: no `{v} \\in S` or `{v} \\subseteq S` conjunct in an invariant to take its type from"))?));
     }
     let mut con_conj = Vec::new();
     for n in &cfg.constraints {
@@ -426,3 +426,33 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+
+/// The constant set an invariant conjunct confines `v` to: `v \in S` gives S, `v \subseteq S`
+/// gives SUBSET S, `v = e` gives {e}, and a disjunction of those gives their union
+fn type_set<'a>(g: &Gen<'a>, env: &Env<'a>, v: &str, a: &'a Ast) -> Option<CV> {
+    let is_v = |l: &Ast| matches!(l, Ast::Ident(x) if x == v);
+    let mut cx = Cx::default();
+    match a {
+        Ast::Bin("\\in", l, r) if is_v(l) => match g.ev(&mut cx, env, r) {
+            Ok(V::C(s)) => Some(s),
+            _ => None,
+        },
+        Ast::Bin("\\subseteq", l, r) if is_v(l) => match g.ev(&mut cx, env, r) {
+            Ok(V::C(s)) => Some(CV::Sym(Box::new(cv::Sym::Subset(s)))),
+            _ => None,
+        },
+        Ast::Bin("=", l, r) if is_v(l) => match g.ev(&mut cx, env, r) {
+            Ok(V::C(x)) => Some(CV::set(vec![x])),
+            _ => None,
+        },
+        Ast::Or(xs) => {
+            let mut out = Vec::new();
+            for x in xs {
+                // every disjunct must confine v, or the union is not a bound
+                out.extend(type_set(g, env, v, x)?.elems().ok()?);
+            }
+            Some(CV::set(out))
+        }
+        _ => None,
+    }
+}
