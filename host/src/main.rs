@@ -130,6 +130,10 @@ enum Cmd {
         batch: u64,
         #[arg(long, default_value_t = 0.9)]
         max_load: f64,
+        /// Put the table in pinned host memory mapped into the device (zero-copy over
+        /// PCIe) instead of device memory
+        #[arg(long)]
+        host: bool,
     },
 }
 
@@ -314,7 +318,7 @@ fn cpu_bfs(p: Params, threads: usize, slots: u64) -> Result<Value> {
 #[cfg(feature = "gpu")]
 mod gpu {
     use super::*;
-    use cudarc::driver::{CudaContext, LaunchConfig, PushKernelArg};
+    use cudarc::driver::{CudaContext, DevicePtr, LaunchConfig, PushKernelArg};
     use cudarc::nvrtc::Ptx;
 
     const PTX: &str = include_str!("../../kernels/ptx/tla_gpu.sm_120.ptx");
@@ -389,13 +393,37 @@ mod gpu {
         Ok(summary("gpu", &p, &tot, secs, json!({"device": dev, "slots": slots, "frontier": frontier, "setup_s": setup_s, "levels": per_level})))
     }
 
-    pub fn fp_bench(slots: u64, batch: u64, max_load: f64) -> Result<Value> {
+    pub fn fp_bench(slots: u64, batch: u64, max_load: f64, host: bool) -> Result<Value> {
         let ctx = CudaContext::new(0)?;
         let stream = ctx.default_stream();
         let module = ctx.load_module(Ptx::from_src(PTX))?;
         let f = module.load_function("fp_insert_random")?;
         let t_alloc = Instant::now();
-        let mut table = stream.alloc_zeros::<u64>(slots as usize)?;
+        // the kernel takes a raw table pointer: device memory, or pinned host memory the
+        // device reaches over PCIe through its mapped address
+        let mut dev_table = None;
+        let mut host_table: *mut std::ffi::c_void = std::ptr::null_mut();
+        let table_ptr: u64 = if host {
+            let bytes = slots as usize * 8;
+            // SAFETY: a fresh pinned allocation of `bytes`, zeroed before any kernel reads it
+            // and freed below after the last synchronize
+            unsafe {
+                host_table = cudarc::driver::result::malloc_host(bytes, cudarc::driver::sys::CU_MEMHOSTALLOC_DEVICEMAP | cudarc::driver::sys::CU_MEMHOSTALLOC_PORTABLE)?;
+                std::ptr::write_bytes(host_table as *mut u8, 0, bytes);
+                let mut d: cudarc::driver::sys::CUdeviceptr = 0;
+                cudarc::driver::sys::cuMemHostGetDevicePointer_v2(&mut d, host_table, 0).result()?;
+                d
+            }
+        } else {
+            let t = stream.alloc_zeros::<u64>(slots as usize)?;
+            // the guard only orders this read of the address against the stream
+            let p = {
+                let (p, _guard) = t.device_ptr(&stream);
+                p
+            };
+            dev_table = Some(t);
+            p
+        };
         let mut stats = stream.alloc_zeros::<u64>(4)?;
         stream.synchronize()?;
         let alloc_s = t_alloc.elapsed().as_secs_f64();
@@ -408,7 +436,7 @@ mod gpu {
             stream.synchronize()?;
             let t = Instant::now();
             let mut l = stream.launch_builder(&f);
-            l.arg(&mut table).arg(&slots).arg(&base).arg(&count).arg(&mut stats);
+            l.arg(&table_ptr).arg(&slots).arg(&base).arg(&count).arg(&mut stats);
             // SAFETY: argument list matches fp_insert_random
             unsafe { l.launch(cfg(count)) }?;
             stream.synchronize()?;
@@ -430,7 +458,40 @@ mod gpu {
         // every key in the first batch is present now: pure duplicate hits at final load
         let (s, added, err) = run(0, batch)?;
         rows.push(json!({"phase": "duplicates", "load_after": added_total as f64 / slots as f64, "keys": batch, "added": added, "seconds": s, "mkeys_per_s": batch as f64 / s / 1e6, "err": err}));
-        Ok(json!({"mode": "fp-bench", "device": ctx.name()?, "slots": slots, "table_gb": slots as f64 * 8.0 / 1e9, "alloc_s": alloc_s, "free_after_alloc_gb": free as f64 / 1e9, "total_gb": total as f64 / 1e9, "rows": rows}))
+        drop(dev_table);
+        // sequential copies between the pinned table and a 4 GB device buffer: the
+        // bandwidth a sorted, streamed host tier would get
+        let mut pcie = Vec::new();
+        if host {
+            let n = (4usize << 30).min(slots as usize * 8) / 8;
+            let dev = stream.alloc_zeros::<u64>(n)?;
+            let dptr = {
+                let (p, _guard) = dev.device_ptr(&stream);
+                p
+            };
+            // SAFETY: host_table holds slots >= n words, dev holds n, and both outlive the
+            // synchronize that ends each copy
+            let hs = unsafe { std::slice::from_raw_parts_mut(host_table as *mut u64, n) };
+            for dir in ["htod", "dtoh", "htod", "dtoh"] {
+                stream.synchronize()?;
+                let t = Instant::now();
+                unsafe {
+                    if dir == "htod" {
+                        cudarc::driver::result::memcpy_htod_async(dptr, hs, stream.cu_stream())?;
+                    } else {
+                        cudarc::driver::result::memcpy_dtoh_async(hs, dptr, stream.cu_stream())?;
+                    }
+                }
+                stream.synchronize()?;
+                let secs = t.elapsed().as_secs_f64();
+                pcie.push(json!({"dir": dir, "bytes": n * 8, "seconds": secs, "gb_per_s": (n * 8) as f64 / secs / 1e9}));
+            }
+        }
+        if host {
+            // SAFETY: allocated above with malloc_host; every kernel using it has finished
+            unsafe { cudarc::driver::result::free_host(host_table)? };
+        }
+        Ok(json!({"mode": "fp-bench", "pcie": pcie, "table": if host { "host-pinned" } else { "device" }, "device": ctx.name()?, "slots": slots, "table_gb": slots as f64 * 8.0 / 1e9, "alloc_s": alloc_s, "free_after_alloc_gb": free as f64 / 1e9, "total_gb": total as f64 / 1e9, "rows": rows}))
     }
 }
 
@@ -447,7 +508,7 @@ fn main() -> Result<()> {
         #[cfg(feature = "gpu")]
         Cmd::GenGpuBfs { model, slots, frontier, levels } => generated::gpu::bfs(&model, slots, frontier, levels)?,
         #[cfg(feature = "gpu")]
-        Cmd::FpBench { slots, batch, max_load } => gpu::fp_bench(slots, batch, max_load)?,
+        Cmd::FpBench { slots, batch, max_load, host } => gpu::fp_bench(slots, batch, max_load, host)?,
         #[cfg(not(feature = "gpu"))]
         Cmd::GpuBfs { .. } | Cmd::FpBench { .. } | Cmd::LmGpuBfs { .. } | Cmd::GenGpuBfs { .. } => bail!("built without the gpu feature"),
     };

@@ -2,7 +2,7 @@
 # One GPU-queue job, after scripts/build-gpu.sh built the PTX and the host: check N=3
 # against TLC (plus compute-sanitizer), time N=4, then the fingerprint-capacity benchmark. lm* phases do
 # the same for LamportMutex, and gen* phases for the models tla-gpu-gen wrote
-#   scripts/gpu-run.sh <tag> [phases: check,bench,fp,lmcheck,lmbench,lmbig,lmncu,
+#   scripts/gpu-run.sh <tag> [phases: check,bench,fp,hostfp,pcie,lmcheck,lmbench,lmbig,lmncu,
 #                                     gencheck,genbench,genbig,genncu,genpc]
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -58,6 +58,18 @@ fi
 if has fp; then
   "$bin" fp-bench --slots $((1<<31)) --batch $((1<<27)) --max-load 0.92 | tee "$out/fp-16gb.json"
   "$bin" fp-bench --slots 3500000000 --batch $((1<<28)) --max-load 0.92 | tee "$out/fp-28gb.json"
+fi
+
+# the same 16 GB table in pinned host memory the GPU reaches over PCIe, then the device
+# table once more in the same job as the reference
+if has hostfp; then
+  "$bin" fp-bench --host --slots $((1<<31)) --batch $((1<<27)) --max-load 0.92 | tee "$out/hostfp-16gb.json"
+  "$bin" fp-bench --slots $((1<<31)) --batch $((1<<27)) --max-load 0.92 | tee "$out/devfp-16gb.json"
+fi
+
+# pinned host <-> device copy bandwidth, after a short fill of a 4 GB host table
+if has pcie; then
+  "$bin" fp-bench --host --slots $((1<<29)) --batch $((1<<26)) --max-load 0.2 | tee "$out/pcie.json"
 fi
 
 lm() { "$bin" lm-gpu-bfs "$@"; }
