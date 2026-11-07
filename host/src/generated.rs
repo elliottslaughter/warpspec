@@ -122,6 +122,7 @@ models! {
     lm_n4c3 => "../../model/gen/lm_n4c3.rs",
     lm_n4c4 => "../../model/gen/lm_n4c4.rs",
     lm_n4c5 => "../../model/gen/lm_n4c5.rs",
+    pc_r2 => "../../model/gen/pc_r2.rs",
 }
 
 #[derive(clap::Args, Clone)]

@@ -597,4 +597,5 @@ gen_kernels! {
     lm_n4c3 => "../../model/gen/lm_n4c3.rs": lm_n4c3_seed, lm_n4c3_expand, lm_n4c3_expand_inline;
     lm_n4c4 => "../../model/gen/lm_n4c4.rs": lm_n4c4_seed, lm_n4c4_expand, lm_n4c4_expand_inline;
     lm_n4c5 => "../../model/gen/lm_n4c5.rs": lm_n4c5_seed, lm_n4c5_expand, lm_n4c5_expand_inline;
+    pc_r2 => "../../model/gen/pc_r2.rs": pc_r2_seed, pc_r2_expand, pc_r2_expand_inline;
 }

@@ -29,6 +29,29 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// Folds a primeless fork into branch `br` as a guard plus a branch count, so its
+    /// branches, which all yield the same successor, stay one slot
+    fn count_guard(&self, mut br: Cx, env: &Env<'a>, e: &'a Ast) -> R<Option<Cx>> {
+        br.used_prime = false;
+        let m = self.mult(&mut br, env, e)?;
+        match m {
+            V::C(CV::Int(0)) => Ok(None),
+            V::C(CV::Int(1)) => Ok(Some(br)),
+            V::C(CV::Int(_)) => {
+                br.mult.push(m);
+                Ok(Some(br))
+            }
+            _ => {
+                let g = self.positive(&mut br, m.clone())?;
+                let used = br.used_prime;
+                let Some(mut b) = self.guard(br, g)? else { return Ok(None) };
+                b.used_prime = used;
+                b.mult.push(m);
+                Ok(Some(b))
+            }
+        }
+    }
+
     /// Evaluates `e` as a guard in branch `br`
     fn guard_expr(&self, mut br: Cx, env: &Env<'a>, e: &'a Ast) -> R<Option<Cx>> {
         br.used_prime = false;
@@ -53,6 +76,10 @@ impl<'a> Gen<'a> {
     }
 
     pub fn enumerate(&self, e: &'a Ast, env: &Env<'a>, br: Cx) -> R<Vec<Cx>> {
+        // in Init an unprimed `x \in S` assigns, so only Next folds primeless forks
+        if !br.init && matches!(e, Ast::Or(_) | Ast::Quant(..)) && self.is_primeless(e, env) {
+            return Ok(self.count_guard(br, env, e)?.into_iter().collect());
+        }
         match e {
             Ast::And(xs) => {
                 let mut brs = vec![br];
@@ -85,6 +112,39 @@ impl<'a> Gen<'a> {
                     out.extend(self.enumerate(body, &e2, b)?);
                 }
                 Ok(out)
+            }
+            // TLC walks an action-level \A as the conjunction of its instances, each one
+            // an action, so an \E inside forks once per witness per instance
+            // (Tool.java getNextStates, case OPCODE_bf)
+            Ast::Quant(true, bounds, body) => {
+                let mut b0 = br;
+                let combos = self.bindings(&mut b0, env, bounds)?;
+                let mut brs = vec![b0];
+                for (e2, g, _) in combos {
+                    let mut next = Vec::new();
+                    for b in brs {
+                        match &g {
+                            V::C(CV::Bool(true)) => next.extend(self.enumerate(body, &e2, b)?),
+                            V::C(CV::Bool(false)) => next.push(b),
+                            _ => {
+                                // an element outside a runtime domain has no instance
+                                if let Some(x) = self.guard(b.clone(), g.clone())? {
+                                    next.extend(self.enumerate(body, &e2, x)?);
+                                }
+                                let mut b1 = b;
+                                let used = b1.used_prime;
+                                let ng = self.not(&mut b1, g.clone())?;
+                                b1.used_prime = used;
+                                next.extend(self.guard(b1, ng)?);
+                            }
+                        }
+                    }
+                    brs = next;
+                    if brs.is_empty() {
+                        break;
+                    }
+                }
+                Ok(brs)
             }
             Ast::If(c, a, b) => {
                 let mut b0 = br;

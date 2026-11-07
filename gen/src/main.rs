@@ -266,6 +266,8 @@ fn compile(args: &Args) -> Result<(Model, Report)> {
         layout: None,
         tmp: Default::default(),
         reads: Default::default(),
+        depth: Default::default(),
+        rec_cache: Default::default(),
     };
     let e = |s: String| eyre!(s);
     let (init_ast, next_ast): (&Ast, &Ast) = match (&cfg.spec, &cfg.init, &cfg.next) {

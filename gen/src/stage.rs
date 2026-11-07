@@ -65,6 +65,10 @@ pub struct Cx {
     pub post: Vec<String>,
     pub cache: HashMap<String, V>,
     pub label: Vec<String>,
+    /// how many times the slot's successor is generated, as factors; TLC yields one
+    /// successor per branch of a fork, so forks inside a primeless subformula count
+    /// branches here instead of becoming one slot each
+    pub mult: Vec<V>,
 }
 
 impl Cx {
@@ -118,7 +122,17 @@ pub struct Gen<'a> {
     pub tmp: Cell<usize>,
     /// temp name -> (state array, leaf id) for values read straight from a leaf
     pub reads: RefCell<HashMap<String, (&'static str, usize)>>,
+    /// nesting of user operator calls being staged, to stop recursion that never folds
+    pub depth: Cell<u32>,
+    /// whether an operator (by name and body) calls itself
+    pub rec_cache: RefCell<HashMap<(String, usize), bool>>,
 }
+
+/// Staging unrolls every call, so recursion must bottom out on generation-time values;
+/// this many nested calls means it recurses on a runtime value and never will
+const MAX_CALL_DEPTH: u32 = 256;
+/// The most constant cases a recursive call's runtime arguments are split into
+const MAX_SPLIT: usize = 256;
 
 pub fn mask(width: u32) -> u64 {
     if width >= 64 { u64::MAX } else { (1u64 << width) - 1 }
@@ -130,6 +144,15 @@ fn bv(v: &V) -> R<String> {
         V::B(c) => Ok(c.clone()),
         _ => Err(format!("expected a boolean, got {v:?}")),
     }
+}
+
+/// The product of a slot's branch-count factors as a u32 expression
+pub fn mult_expr(vs: &[V]) -> R<String> {
+    if vs.is_empty() {
+        return Ok("1u32".into());
+    }
+    let parts: R<Vec<String>> = vs.iter().map(|v| iv(v).map(|x| format!("(({x}) as u32)"))).collect();
+    Ok(parts?.join(" * "))
 }
 
 fn iv(v: &V) -> R<String> {
@@ -353,8 +376,23 @@ impl<'a> Gen<'a> {
         Ok(match (&a, &b) {
             (I(_) | C(CV::Int(_)), I(_) | C(CV::Int(_))) => I(self.t(cx, "i64", format!("if {cs} {{ {} }} else {{ {} }}", iv(&a)?, iv(&b)?))),
             (B(_) | C(CV::Bool(_)), B(_) | C(CV::Bool(_))) => B(self.t(cx, "bool", format!("if {cs} {{ {} }} else {{ {} }}", bv(&a)?, bv(&b)?))),
-            (E(u, _), _) | (_, E(u, _)) => {
-                let u = u.clone();
+            (E(..), _) | (_, E(..)) => {
+                // the two sides can come from different universes: select in their union
+                let u = match (&a, &b) {
+                    (E(u, _), E(w, _)) if u == w => u.clone(),
+                    _ => {
+                        let mut list = Vec::new();
+                        for v in [&a, &b] {
+                            match v {
+                                E(w, _) => list.extend(w.list.iter().cloned()),
+                                C(x) => list.push(x.clone()),
+                                _ => return Err(format!("cannot select between {a:?} and {b:?}")),
+                            }
+                        }
+                        let CV::Set(list) = CV::set(list) else { unreachable!() };
+                        Rc::new(Univ::new(list))
+                    }
+                };
                 let x = self.enum_code(cx, &a, &u)?;
                 let y = self.enum_code(cx, &b, &u)?;
                 E(u, self.t(cx, "u64", format!("if {cs} {{ {x} }} else {{ {y} }}")))
@@ -1170,6 +1208,246 @@ impl<'a> Gen<'a> {
         Ok(env)
     }
 
+    /// Whether `e` reads no primed variable and has no UNCHANGED, so every branch TLC
+    /// forks it into yields the same successor; unknown names count as primeless
+    pub fn is_primeless(&self, e: &'a Ast, env: &Env<'a>) -> bool {
+        fn walk<'a>(g: &Gen<'a>, a: &'a Ast, env: &Env<'a>, seen: &mut Vec<usize>) -> bool {
+            match a {
+                Ast::Prime(_) | Ast::Unchanged(_) => false,
+                Ast::Ident(n) | Ast::Apply(n, _) => {
+                    let body: Option<&'a Ast> = match lookup(env, n) {
+                        Some(Bind::Lazy(b, _)) | Some(Bind::Op(_, _, b, _)) => Some(*b),
+                        Some(Bind::Val(_)) => None,
+                        None => g.defs.get(g.subst.get(n.as_str()).map(|s| s.as_str()).unwrap_or(n)).map(|d| &d.body),
+                    };
+                    if let Some(b) = body {
+                        let k = b as *const Ast as usize;
+                        if !seen.contains(&k) {
+                            seen.push(k);
+                            if !walk(g, b, env, seen) {
+                                return false;
+                            }
+                        }
+                    }
+                    tla_mc::compile::children(a).into_iter().all(|c| walk(g, c, env, seen))
+                }
+                _ => tla_mc::compile::children(a).into_iter().all(|c| walk(g, c, env, seen)),
+            }
+        }
+        walk(self, e, env, &mut Vec::new())
+    }
+
+    /// The number of branches TLC's successor walk forks a primeless `e` into: `\/`
+    /// adds, `/\` and `\A` multiply, `\E` sums over its witnesses, IF and CASE take
+    /// their arm (Tool.java getNextStates); any other formula is 1 if true, else 0
+    pub fn mult(&self, cx: &mut Cx, env: &Env<'a>, e: &'a Ast) -> R<V> {
+        use V::C;
+        let one = || C(CV::Int(1));
+        let zero = || C(CV::Int(0));
+        Ok(match e {
+            Ast::And(xs) => {
+                let mut acc = one();
+                for x in xs {
+                    let m = self.mult(cx, env, x)?;
+                    acc = self.arith(cx, "*", acc, m)?;
+                    if matches!(acc, C(CV::Int(0))) {
+                        break;
+                    }
+                }
+                acc
+            }
+            Ast::Or(xs) => {
+                let mut acc = zero();
+                for x in xs {
+                    let m = self.mult(cx, env, x)?;
+                    acc = self.arith(cx, "+", acc, m)?;
+                }
+                acc
+            }
+            Ast::Quant(all, bounds, body) => {
+                let mut acc = if *all { one() } else { zero() };
+                for (e2, g, _) in self.bindings(cx, env, bounds)? {
+                    if matches!(g, C(CV::Bool(false))) {
+                        continue;
+                    }
+                    let m = self.mult(cx, &e2, body)?;
+                    let m = self.select(cx, &g, m, if *all { one() } else { zero() })?;
+                    acc = self.arith(cx, if *all { "*" } else { "+" }, acc, m)?;
+                }
+                acc
+            }
+            Ast::If(c, a, b) => {
+                let cv = self.ev(cx, env, c)?;
+                match cv {
+                    C(CV::Bool(true)) => self.mult(cx, env, a)?,
+                    C(CV::Bool(false)) => self.mult(cx, env, b)?,
+                    _ => {
+                        let x = self.mult(cx, env, a)?;
+                        let y = self.mult(cx, env, b)?;
+                        self.select(cx, &cv, x, y)?
+                    }
+                }
+            }
+            Ast::Case(arms, other) => {
+                let mut acc = match other {
+                    Some(o) => self.mult(cx, env, o)?,
+                    None => zero(),
+                };
+                for (c, x) in arms.iter().rev() {
+                    let cv = self.ev(cx, env, c)?;
+                    let m = self.mult(cx, env, x)?;
+                    acc = self.select(cx, &cv, m, acc)?;
+                }
+                acc
+            }
+            Ast::Let(defs, body) => {
+                let env2 = self.bind_let(env, defs);
+                self.mult(cx, &env2, body)?
+            }
+            Ast::Apply(n, args) if self.op_named(env, n).is_some() && !self.is_recursive_name(env, n) => match self.user_call(env, n, args)? {
+                Some((body, e2)) => self.mult(cx, &e2, body)?,
+                None => self.mult_leaf(cx, env, e)?,
+            },
+            Ast::Ident(n) => match lookup(env, n) {
+                Some(Bind::Lazy(a, e2)) => {
+                    let e2 = e2.clone();
+                    self.mult(cx, &e2, a)?
+                }
+                None if !self.vars.contains(n) && !self.consts.contains_key(n) => match self.defs.get(self.subst.get(n.as_str()).map(|s| s.as_str()).unwrap_or(n)) {
+                    Some(d) if d.params.is_empty() => self.mult(cx, &None, &d.body)?,
+                    _ => self.mult_leaf(cx, env, e)?,
+                },
+                _ => self.mult_leaf(cx, env, e)?,
+            },
+            _ => self.mult_leaf(cx, env, e)?,
+        })
+    }
+
+    fn mult_leaf(&self, cx: &mut Cx, env: &Env<'a>, e: &'a Ast) -> R<V> {
+        let v = self.ev(cx, env, e)?;
+        self.select(cx, &v, V::C(CV::Int(1)), V::C(CV::Int(0)))
+    }
+
+    fn is_recursive_name(&self, env: &Env<'a>, n: &str) -> bool {
+        match self.op_named(env, n) {
+            Some(Bind::Op(_, _, body, _)) => self.is_recursive(n, body),
+            _ => false,
+        }
+    }
+
+    /// `a > 0` for a branch count
+    pub fn positive(&self, cx: &mut Cx, a: V) -> R<V> {
+        self.arith(cx, ">", a, V::C(CV::Int(0)))
+    }
+
+    /// The operator `n` names in scope
+    fn op_named(&self, env: &Env<'a>, n: &str) -> Option<Bind<'a>> {
+        match lookup(env, n) {
+            Some(b @ Bind::Op(..)) => return Some(b.clone()),
+            Some(_) => return None,
+            None => {}
+        }
+        if BUILTIN_OPS.contains(&n) {
+            return None;
+        }
+        let n = self.subst.get(n).map(|s| s.as_str()).unwrap_or(n);
+        self.defs.get(n).filter(|d| !d.params.is_empty()).map(|d| Bind::Op(&d.params, Some(&d.op_arity), &d.body, None))
+    }
+
+    /// Whether the body of operator `n` calls `n`
+    fn is_recursive(&self, n: &str, body: &Ast) -> bool {
+        fn mentions(a: &Ast, n: &str) -> bool {
+            match a {
+                Ast::Ident(x) | Ast::Apply(x, _) if x == n => true,
+                _ => tla_mc::compile::children(a).into_iter().any(|c| mentions(c, n)),
+            }
+        }
+        let key = (n.to_string(), body as *const Ast as usize);
+        if let Some(&r) = self.rec_cache.borrow().get(&key) {
+            return r;
+        }
+        let r = mentions(body, n);
+        self.rec_cache.borrow_mut().insert(key, r);
+        r
+    }
+
+    /// Every value a runtime argument can take, when there are few: a set's subsets
+    /// of its maybe-present elements, a Boolean, an enum
+    fn small_space(&self, v: &V) -> Option<Vec<CV>> {
+        match v {
+            V::Set(u, ws) => {
+                let may: Vec<usize> = ws.iter().enumerate().flat_map(|(c, (_, m))| (0..64).filter(move |b| m >> b & 1 == 1).map(move |b| c * 64 + b)).collect();
+                if may.len() > 8 {
+                    return None;
+                }
+                Some((0..1u32 << may.len()).map(|bits| CV::set(may.iter().enumerate().filter(|(k, _)| bits >> k & 1 == 1).map(|(_, &e)| u.list[e].clone()).collect())).collect())
+            }
+            V::B(_) => Some(vec![CV::Bool(false), CV::Bool(true)]),
+            V::E(u, _) if u.len() <= 16 => Some(u.list.clone()),
+            _ => None,
+        }
+    }
+
+    /// Calls a recursive operator. Its recursion has to bottom out at generation time,
+    /// so a small runtime argument is split into cases: the call is staged once per
+    /// constant value the argument can take, and the results are selected between
+    fn call_rec(&self, cx: &mut Cx, op: &Bind<'a>, n: &str, args: Vec<V>) -> R<V> {
+        let d = self.depth.get();
+        if d >= MAX_CALL_DEPTH {
+            return Err(format!("{n}: calls nest past {MAX_CALL_DEPTH}; RECURSIVE over a runtime value with too many cases does not unroll at generation time"));
+        }
+        // a LET-bound operator's scope is the one before its own definition, so bind
+        // it in for the calls its body makes to itself
+        let op = match op {
+            Bind::Op(ps, ar, body, e) if lookup(e, n).is_none() && !self.defs.contains_key(n) => Bind::Op(ps, *ar, body, bind(e, n, op.clone())),
+            _ => op.clone(),
+        };
+        self.depth.set(d + 1);
+        let r = self.call_split(cx, &op, args);
+        self.depth.set(d);
+        r
+    }
+
+    fn call_split(&self, cx: &mut Cx, op: &Bind<'a>, args: Vec<V>) -> R<V> {
+        let spaces: Vec<Option<Vec<CV>>> = args.iter().map(|v| if matches!(v, V::C(_)) { None } else { self.small_space(v) }).collect();
+        let total: usize = spaces.iter().flatten().map(Vec::len).product();
+        if spaces.iter().all(Option::is_none) || total > MAX_SPLIT {
+            return self.call_vals(cx, op, args);
+        }
+        let mut combos: Vec<Vec<(usize, CV)>> = vec![vec![]];
+        for (i, sp) in spaces.iter().enumerate() {
+            let Some(sp) = sp else { continue };
+            combos = combos.into_iter().flat_map(|c| sp.iter().map(move |x| [c.clone(), vec![(i, x.clone())]].concat())).collect();
+        }
+        let mut acc: Option<V> = None;
+        for combo in combos.into_iter().rev() {
+            let mut cond = V::C(CV::Bool(true));
+            let mut a2 = args.clone();
+            for (i, x) in combo {
+                let e = self.eq(cx, &args[i], &V::C(x.clone()))?;
+                cond = self.and(cx, cond, e)?;
+                a2[i] = V::C(x);
+            }
+            // checks staged inside a case hold only on that case's path
+            let pushed = if let V::B(c) = &cond {
+                cx.conds.push(c.clone());
+                true
+            } else {
+                false
+            };
+            let v = self.call_vals(cx, op, a2);
+            if pushed {
+                cx.conds.pop();
+            }
+            let v = v?;
+            acc = Some(match acc {
+                None => v,
+                Some(rest) => self.select(cx, &cond, v, rest)?,
+            });
+        }
+        acc.ok_or_else(|| "empty case split".into())
+    }
+
     /// Calls an operator with already-evaluated arguments
     fn call_vals(&self, cx: &mut Cx, op: &Bind<'a>, args: Vec<V>) -> R<V> {
         let Bind::Op(ps, _, body, e) = op else { return Err("not an operator".into()) };
@@ -1196,8 +1474,29 @@ impl<'a> Gen<'a> {
     }
 
     fn apply_op(&self, cx: &mut Cx, env: &Env<'a>, n: &str, args: &'a [Ast]) -> R<V> {
+        if let Some(op) = self.op_named(env, n) {
+            if let Bind::Op(ps, ar, body, _) = &op {
+                let ops = ar.map(|ar| ar.iter().any(|&k| k > 0)).unwrap_or(false);
+                if !ops && ps.len() == args.len() && self.is_recursive(n, body) {
+                    // a recursive call takes its arguments as values: left lazy, each level
+                    // would re-stage the whole chain of arguments above it
+                    let mut vs = Vec::new();
+                    for a in args {
+                        vs.push(self.ev(cx, env, a)?);
+                    }
+                    return self.call_rec(cx, &op, n, vs);
+                }
+            }
+        }
         if let Some((body, e)) = self.user_call(env, n, args)? {
-            return self.ev(cx, &e, body);
+            let d = self.depth.get();
+            if d >= MAX_CALL_DEPTH {
+                return Err(format!("{n}: calls nest past {MAX_CALL_DEPTH}"));
+            }
+            self.depth.set(d + 1);
+            let r = self.ev(cx, &e, body);
+            self.depth.set(d);
+            return r;
         }
         let mut a = Vec::new();
         let ev_args = |cx: &mut Cx, a: &mut Vec<V>| -> R<()> {
@@ -1693,6 +1992,15 @@ impl<'a> Gen<'a> {
                 v
             }
             Ast::App(f, args) => {
+                // a recursive function f[x \in S] == e is the operator f!app; applying it
+                // directly skips building the whole function, whose domain may be runtime
+                if let (Ast::Ident(fname), [a]) = (&**f, &args[..]) {
+                    let app = format!("{fname}!app");
+                    if let Some(op) = self.op_named(env, &app) {
+                        let k = self.ev(cx, env, a)?;
+                        return self.call_rec(cx, &op, &app, vec![k]);
+                    }
+                }
                 let fv = self.ev(cx, env, f)?;
                 let mut ks = Vec::new();
                 for a in args {
@@ -1774,6 +2082,16 @@ impl<'a> Gen<'a> {
 
     fn bin(&self, cx: &mut Cx, env: &Env<'a>, op: &str, a: &'a Ast, b: &'a Ast) -> R<V> {
         use V::C;
+        // x \in SUBSET y is x \subseteq y, which needs no SUBSET of a runtime y
+        if let ("\\in" | "\\notin", Ast::Prefix("SUBSET", y)) = (op, b) {
+            let yv = self.ev(cx, env, y)?;
+            if !matches!(yv, C(_)) {
+                let x = self.ev(cx, env, a)?;
+                let r = self.set_op(cx, "\\", x, yv)?;
+                let r = self.eq(cx, &r, &C(CV::Set(vec![])))?;
+                return if op == "\\in" { Ok(r) } else { self.not(cx, r) };
+            }
+        }
         // short-circuit forms first: TLC evaluates `=>` lazily
         if op == "=>" {
             let x = self.ev(cx, env, a)?;

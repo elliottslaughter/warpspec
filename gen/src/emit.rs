@@ -56,8 +56,8 @@ fn conj(xs: &[String]) -> String {
     if xs.is_empty() { "true".into() } else { xs.join(" && ") }
 }
 
-/// The body of one slot's builder, a labeled block yielding BUILT, CONSTRAINED,
-/// DISABLED or OVERFLOW; `t` starts as a copy of `s`
+/// The body of one slot's builder, a labeled block yielding DISABLED, or the branch count
+/// shifted left 2 over BUILT, CONSTRAINED or OVERFLOW; `t` starts as a copy of `s`
 fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     let sl = &m.slots[k];
     let cons: Vec<String> = sl.cx.checks.iter().filter(|(_, k)| *k == Kind::Constrained).map(|(c, _)| format!("({c})")).collect();
@@ -68,6 +68,11 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     roots.extend(cons.iter().map(|s| s.as_str()));
     roots.extend(ovf.iter().map(|s| s.as_str()));
     roots.extend(sl.writes.iter().map(|w| w.3.as_str()));
+    // the result is (branch count << 2) | outcome; the count is how many times TLC
+    // generates this successor
+    let k = crate::stage::mult_expr(&sl.cx.mult).expect("branch count is an integer");
+    let kc = if sl.cx.mult.is_empty() { "1".to_string() } else { "k".to_string() };
+    roots.push(&k);
     let mut o = String::new();
     writeln!(o, "'b: {{").unwrap();
     for s in needed(&sl.cx.stmts, &roots) {
@@ -76,20 +81,23 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     if !post.is_empty() {
         writeln!(o, "{ind}    if !({}) {{ break 'b DISABLED; }}", conj(&post)).unwrap();
     }
+    if !sl.cx.mult.is_empty() {
+        writeln!(o, "{ind}    let k: u32 = {k};").unwrap();
+    }
     if !cons.is_empty() {
-        writeln!(o, "{ind}    if !({}) {{ break 'b CONSTRAINED; }}", conj(&cons)).unwrap();
+        writeln!(o, "{ind}    if !({}) {{ break 'b ({kc} << 2) | CONSTRAINED; }}", conj(&cons)).unwrap();
     }
     if !ovf.is_empty() {
-        writeln!(o, "{ind}    if !({}) {{ break 'b OVERFLOW; }}", conj(&ovf)).unwrap();
+        writeln!(o, "{ind}    if !({}) {{ break 'b ({kc} << 2) | OVERFLOW; }}", conj(&ovf)).unwrap();
     }
     for (w, off, width, raw) in &sl.writes {
         let mask = crate::stage::mask(*width) << off;
         writeln!(o, "{ind}    t[{w}] = (t[{w}] & !{mask:#x}) | ({raw} << {off});").unwrap();
     }
     if m.residual.is_some() {
-        writeln!(o, "{ind}    if !constraint_holds(t) {{ break 'b CONSTRAINED; }}").unwrap();
+        writeln!(o, "{ind}    if !constraint_holds(t) {{ break 'b ({kc} << 2) | CONSTRAINED; }}").unwrap();
     }
-    writeln!(o, "{ind}    BUILT").unwrap();
+    writeln!(o, "{ind}    ({kc} << 2) | BUILT").unwrap();
     write!(o, "{ind}}}").unwrap();
     o
 }
@@ -201,13 +209,19 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             b &= b - 1;
             let mut t = *s;
             let r = build(s, &mut t, k);
-            if r != DISABLED {
-                n += 1;
-                sink.generated();
-                if r == BUILT {
-                    sink.emit(&t);
-                } else if r == OVERFLOW {
-                    sink.overflow();
+            let c = r & 3;
+            if c != DISABLED {
+                // one emit site; a slot whose fork TLC counts j times emits j times
+                let mut j = r >> 2;
+                while j > 0 {
+                    j -= 1;
+                    n += 1;
+                    sink.generated();
+                    if c == BUILT {
+                        sink.emit(&t);
+                    } else if c == OVERFLOW {
+                        sink.overflow();
+                    }
                 }
             }
         }
@@ -223,7 +237,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
     writeln!(o, "/// `successors` with the emit code at every slot, the ablation\n#[inline(always)]\npub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {{\n    let m = enabled(s);\n    let mut n = 0u32;").unwrap();
     for k in 0..n {
         writeln!(o, "    if (m[{}] >> {}) & 1 != 0 {{\n        let mut t = *s;\n        let t = &mut t;\n        let r: u32 = {};", k / 64, k % 64, slot_body(m, k, "        ")).unwrap();
-        writeln!(o, "        if r != DISABLED {{\n            n += 1;\n            sink.generated();\n            if r == BUILT {{\n                sink.emit(t);\n            }} else if r == OVERFLOW {{\n                sink.overflow();\n            }}\n        }}\n    }}").unwrap();
+        writeln!(o, "        let c = r & 3;\n        if c != DISABLED {{\n            let mut j = r >> 2;\n            while j > 0 {{\n                j -= 1;\n                n += 1;\n                sink.generated();\n                if c == BUILT {{\n                    sink.emit(t);\n                }} else if c == OVERFLOW {{\n                    sink.overflow();\n                }}\n            }}\n        }}\n    }}").unwrap();
     }
     writeln!(o, "    n\n}}\n").unwrap();
 
