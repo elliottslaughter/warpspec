@@ -41,10 +41,10 @@ specifications/SpecifyingSystems/HourClock/HourClock.cfg	s_specifyingsystems_hou
 specifications/SpecifyingSystems/HourClock/HourClock2.cfg	s_specifyingsystems_hourclock_hourclock2	success 12/24/1	success 12/24/1	PASS (safety only)
 specifications/SpecifyingSystems/Liveness/LiveHourClock.cfg	s_specifyingsystems_liveness_livehourclock	success 12/24/1	success 12/24/1	PASS (safety only)
 specifications/SpecifyingSystems/TLC/ABCorrectness.cfg	s_specifyingsystems_tlc_abcorrectness	success 20/36/3	success 20/36/3	PASS
-specifications/StaleViewShrink/StaleShrink.cfg	s_staleviewshrink_staleshrink	success 16848/48663/52	encoding overflow	FAIL
-specifications/StaleViewShrink/StaleShrinkV6Wait2x.cfg	s_staleviewshrink_staleshrinkv6wait2x	success 43348/111445/64	encoding overflow	FAIL
-specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	s_staleviewshrink_staleshrinkv3cascade	safety failure	encoding overflow	FAIL
-specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	s_staleviewshrink_staleshrinkv6tooshort	safety failure	encoding overflow	FAIL
+specifications/StaleViewShrink/StaleShrink.cfg	s_staleviewshrink_staleshrink	success 16848/48663/52	success 16848/48663/52	PASS
+specifications/StaleViewShrink/StaleShrinkV6Wait2x.cfg	s_staleviewshrink_staleshrinkv6wait2x	success 43348/111445/64	success 43348/111445/64	PASS
+specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	s_staleviewshrink_staleshrinkv3cascade	safety failure	invariant violated	PASS (outcome only)
+specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	s_staleviewshrink_staleshrinkv6tooshort	safety failure	invariant violated	PASS (outcome only)
 specifications/TeachingConcurrency/Simple.cfg	s_teachingconcurrency_simple	success 723/1842/11	success 723/1842/11	PASS
 specifications/TeachingConcurrency/SimpleRegular.cfg	s_teachingconcurrency_simpleregular	success 277726/1454776/25	success 277726/1454776/25	PASS
 specifications/acp/ACP_NB_TLC.cfg	s_acp_acp_nb_tlc	success 4284/23988/19	success 4284/23988/19	PASS (safety only)
@@ -64,7 +64,7 @@ specifications/byzpaxos/VoteProof.cfg	s_byzpaxos_voteproof	success 6962/318877/1
 specifications/c1cs/c1cs.cfg	s_c1cs_c1cs	unknown	not run	NO ORACLE
 specifications/chang_roberts/MCChangRoberts.cfg	s_chang_roberts_mcchangroberts	success 137/227/10	success 137/227/10	PASS (safety only)
 specifications/ewd426/TokenRing.cfg	s_ewd426_tokenring	success 46656/248832/1	success 46656/248832/1	PASS (safety only)
-specifications/ewd998/EWD998.cfg	s_ewd998_ewd998	success ?/?/?	encoding overflow	FAIL
+specifications/ewd998/EWD998.cfg	s_ewd998_ewd998	success ?/?/?	success 248006200/2696907118/104	PASS (outcome only) (safety only) (--int-bits 8)
 specifications/ewd998/EWD998Small.cfg	s_ewd998_ewd998small	success 1520618/11238019/59	success 1520618/11238019/59	PASS
 specifications/lamport_mutex/MCLamportMutex.cfg	s_lamport_mutex_mclamportmutex	success 724274/2729079/61	success 724274/2729079/61	PASS
 specifications/locks_auxiliary_vars/Lock.cfg	s_locks_auxiliary_vars_lock	success 12/21/5	success 12/21/5	PASS

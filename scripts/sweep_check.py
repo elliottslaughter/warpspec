@@ -45,34 +45,45 @@ def tlc_counts(tag):
 rows = [l.split("\t") for l in (root / "results/gen/sweep.tsv").read_text().splitlines()[1:]]
 ok = os.environ["SWEEP_CFGS"].split(",") if os.environ.get("SWEEP_CFGS") else [r[0] for r in rows if r[1] == "ok"]
 out_dir.mkdir(parents=True, exist_ok=True)
-names = []
-for cfg in ok:
-    spec, _ = manifest[cfg]
-    name = "s_" + re.sub(r"[^a-z0-9]+", "_", cfg.removeprefix("specifications/").removesuffix(".cfg").lower())
-    spec_path = ex / spec
-    subprocess.run([gen, spec_path.name, str(ex / cfg), str(out_dir / f"{name}.rs"), "--lib", str(lib), "--skip-liveness"], cwd=spec_path.parent, check=True, capture_output=True)
-    names.append((name, cfg))
 
-with (out_dir / "models.rs").open("w") as f:
-    f.write("// written by scripts/sweep_check.py\nmodels! {\n")
-    for name, _ in names:
-        f.write(f'    {name} => "../../model/sweep/{name}.rs",\n')
-    f.write("}\n")
 
-# deeply nested generated successor code overflows rustc's default stack in debuginfo emission
-subprocess.run(["cargo", "build", "-q", "--release", "--features", "sweep"], cwd=root / "host", env={**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_PROFILE_RELEASE_DEBUG": "0", "RUST_MIN_STACK": str(256 << 20)}, check=True)
+def generate(cfgs, int_bits):
+    """Writes each cfg's model and models.rs listing them, then builds the host; returns the
+    generated (name, cfg) pairs and a TSV row for each cfg the generator rejected"""
+    out, failed = [], {}
+    for cfg in cfgs:
+        spec, model = manifest[cfg]
+        name = "s_" + re.sub(r"[^a-z0-9]+", "_", cfg.removeprefix("specifications/").removesuffix(".cfg").lower())
+        spec_path = ex / spec
+        p = subprocess.run([gen, spec_path.name, str(ex / cfg), str(out_dir / f"{name}.rs"), "--lib", str(lib), "--skip-liveness", "--int-bits", str(int_bits)], cwd=spec_path.parent, capture_output=True, text=True)
+        if p.returncode != 0:
+            # one model the generator now rejects must not hide the rest of the run
+            why = (p.stdout + p.stderr).strip().splitlines()[-1:] or ["no output"]
+            failed[cfg] = f"{cfg}\t{name}\t{model.get('result', '?')}\tgen failed: {why[0][:120]}\tGEN FAIL"
+            continue
+        out.append((name, cfg))
+    with (out_dir / "models.rs").open("w") as f:
+        f.write("// written by scripts/sweep_check.py\nmodels! {\n")
+        for name, _ in out:
+            f.write(f'    {name} => "../../model/sweep/{name}.rs",\n')
+        f.write("}\n")
+    # deeply nested generated successor code overflows rustc's default stack in debuginfo emission
+    subprocess.run(["cargo", "build", "-q", "--release", "--features", "sweep"], cwd=root / "host", env={**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_PROFILE_RELEASE_DEBUG": "0", "RUST_MIN_STACK": str(256 << 20)}, check=True)
+    return out, failed
+
+
 host = target / "release/tla-gpu-host"
-
-lines = ["cfg\tmodel\texpected\tgot\tverdict"]
 tsv = root / "results/gen/sweep-check.tsv"
-for name, cfg in names:
+lines = ["cfg\tmodel\texpected\tgot\tverdict"]
+
+
+def check(name, cfg):
+    """The TSV row for one generated model, run on the CPU and compared with TLC"""
     _, model = manifest[cfg]
     res = model.get("result", "")
     # a manifest result of "unknown" means TLC never finished, so there is nothing to compare
     if res not in ("success", "safety failure", "deadlock failure", "liveness failure") and cfg not in local_oracle:
-        lines.append(f"{cfg}\t{name}\t{res or '?'}\tnot run\tNO ORACLE")
-        print(lines[-1], flush=True)
-        continue
+        return f"{cfg}\t{name}\t{res or '?'}\tnot run\tNO ORACLE"
     try:
         # 16M slots first; a model that fills them gets 256M (2 GB) once
         for slots in (1 << 24, 1 << 28):
@@ -80,10 +91,7 @@ for name, cfg in names:
             if "table full" not in p.stdout + p.stderr:
                 break
     except subprocess.TimeoutExpired:
-        lines.append(f"{cfg}\t{name}\t{res}\tover 600 s\tTIMEOUT")
-        print(lines[-1], flush=True)
-        tsv.write_text("\n".join(lines) + "\n")
-        continue
+        return f"{cfg}\t{name}\t{res}\tover 600 s\tTIMEOUT"
     text = re.sub(r"\x1b\[[0-9;]*m", "", p.stdout + p.stderr)
     if p.returncode == 0:
         r = json.loads(p.stdout)
@@ -109,10 +117,30 @@ for name, cfg in names:
             verdict = "SAFETY ONLY (TLC: liveness failure)" if got.startswith("success") else "FAIL"
         elif verdict.startswith("PASS"):
             verdict += " (safety only)"
-    lines.append(f"{cfg}\t{name}\t{exp}\t{got}\t{verdict}")
+    return f"{cfg}\t{name}\t{exp}\t{got}\t{verdict}"
+
+
+names, failed = generate(ok, 5)
+for row in failed.values():
+    lines.append(row)
+    print(row, flush=True)
+for name, cfg in names:
+    lines.append(check(name, cfg))
     print(lines[-1], flush=True)
     tsv.write_text("\n".join(lines) + "\n")
 
+# an int that outgrows the default 5 bits of slack stops its run; regenerate those models
+# with 8 bits, as a user would with --int-bits
+# the error is a comma-separated list, so an overflow can share it with other failures
+wide = [l.split("\t")[0] for l in lines[1:] if "encoding overflow" in l.split("\t")[3].split(", ")]
+if wide:
+    regen, refailed = generate(wide, 8)
+    redo = {cfg: check(name, cfg) + " (--int-bits 8)" for name, cfg in regen}
+    redo |= {cfg: row + " (--int-bits 8)" for cfg, row in refailed.items()}
+    lines = [lines[0]] + [redo.get(l.split("\t")[0], l) for l in lines[1:]]
+    for cfg in wide:
+        print(redo[cfg], flush=True)
+
 tsv.write_text("\n".join(lines) + "\n")
 n = sum("\tPASS" in l for l in lines[1:])
-print(f"{n}/{len(names)} agree with the manifest")
+print(f"{n}/{len(lines) - 1} agree with the manifest")

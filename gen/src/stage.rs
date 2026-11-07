@@ -358,6 +358,12 @@ impl<'a> Gen<'a> {
                 acc
             }
             (Seq(t, c), Seq(t2, d)) if t == t2 => B(self.t(cx, "bool", format!("{c} == {d}"))),
+            (Seq(t, c), Seq(t2, d)) if Self::seq_kin(t, t2) => {
+                let w = Self::seq_wider(t, t2);
+                let x = self.seq_cast(cx, t, c, &w);
+                let y = self.seq_cast(cx, t2, d, &w);
+                B(self.t(cx, "bool", format!("{x} == {y}")))
+            }
             (Seq(t, c), other) | (other, Seq(t, c)) => {
                 let Some(g) = graph(other) else { return Ok(C(CV::Bool(false))) };
                 let n = g.len();
@@ -456,9 +462,13 @@ impl<'a> Gen<'a> {
                 E(u, self.t(cx, "u64", format!("if {cs} {{ {x} }} else {{ {y} }}")))
             }
             (Seq(t, _), _) | (_, Seq(t, _)) => {
-                let t = t.clone();
-                let x = self.encode(cx, &t, &a)?;
-                let y = self.encode(cx, &t, &b)?;
+                // the wider of two sequence types, so neither branch's cast checks a length
+                let t = match (&a, &b) {
+                    (Seq(x, _), Seq(y, _)) if Self::seq_kin(x, y) => Self::seq_wider(x, y),
+                    _ => t.clone(),
+                };
+                let x = Self::under(cx, &cs, true, |cx| self.encode(cx, &t, &a))?;
+                let y = Self::under(cx, &cs, false, |cx| self.encode(cx, &t, &b))?;
                 Seq(t, self.t(cx, "u64", format!("if {cs} {{ {x} }} else {{ {y} }}")))
             }
             (Set(u, _), _) | (_, Set(u, _)) => {
@@ -483,9 +493,18 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// Runs `f` with the checks it records guarded by `cs` (or by its negation when `taken`
+    /// is false), so converting the arm an IF does not take cannot fail the state
+    fn under<T>(cx: &mut Cx, cs: &str, taken: bool, f: impl FnOnce(&mut Cx) -> T) -> T {
+        cx.conds.push(if taken { cs.to_string() } else { format!("!{cs}") });
+        let r = f(cx);
+        cx.conds.pop();
+        r
+    }
+
     fn select_set(&self, cx: &mut Cx, cs: &str, a: &V, b: &V, u: Rc<Univ>) -> R<V> {
-        let x = self.to_mask(cx, a, &u)?;
-        let y = self.to_mask(cx, b, &u)?;
+        let x = Self::under(cx, cs, true, |cx| self.to_mask(cx, a, &u))?;
+        let y = Self::under(cx, cs, false, |cx| self.to_mask(cx, b, &u))?;
         let mut ws = Vec::new();
         for ((p, m), (q, n)) in x.into_iter().zip(y) {
             ws.push((self.t(cx, "u64", format!("if {cs} {{ {p} }} else {{ {q} }}")), m | n));
@@ -893,10 +912,56 @@ impl<'a> Gen<'a> {
         let (lw, ew, cap) = Self::seq_parts(t);
         let Ty::Seq { elem, cap_c, .. } = &**t else { unreachable!() };
         let raw = self.encode(cx, elem, x)?;
+        // the result gets one more slot when it still fits a word, so an Append that a Tail
+        // trims back (`IF Len(s) > L THEN Tail(s) ELSE s`) stays in range; storing it into a
+        // variable checks the length against that variable's cap and kind. The wider type is
+        // no CONSTRAINT bound, so a further Append past its physical room is an overflow
+        let wide = Ty::Seq { elem: elem.clone(), cap: Some(cap + 1), cap_c: false };
+        let (wl, _, _) = Self::seq_parts(&wide);
+        if wl + ew * (cap as u32 + 1) <= 64 {
+            let c = self.seq_cast(cx, t, c, &wide);
+            let len = self.t(cx, "u64", format!("{c} & {:#x}", mask(wl)));
+            let full = mask(wl + ew * (cap as u32 + 1));
+            return Ok(V::Seq(Rc::new(wide), self.t(cx, "u64", format!("((({c} & !{:#x}) | ({raw}).wrapping_shl(({wl} + {ew} * {len}) as u32)) | ({len} + 1)) & {full:#x}", mask(wl)))));
+        }
+        // no room for another slot: past a CONSTRAINT cap the successor is pruned, which is
+        // exact when the result is stored as is; a Tail that trims it back in the same action
+        // would lose a state, and only a wider word would keep it
         let len = self.t(cx, "u64", format!("{c} & {:#x}", mask(lw)));
         self.check(cx, format!("{len} < {cap}"), if *cap_c { Kind::Constrained } else { Kind::Overflow });
         let full = mask(lw + ew * cap as u32);
         Ok(V::Seq(t.clone(), self.t(cx, "u64", format!("((({c} & !{:#x}) | ({raw}).wrapping_shl(({lw} + {ew} * {len}) as u32)) | ({len} + 1)) & {full:#x}", mask(lw)))))
+    }
+
+    /// Whether two packed sequence types differ only in their cap
+    fn seq_kin(a: &Ty, b: &Ty) -> bool {
+        matches!((a, b), (Ty::Seq { elem: x, .. }, Ty::Seq { elem: y, .. }) if x == y)
+    }
+
+    /// The wider of two packed sequence types with the same element type
+    fn seq_wider(a: &Rc<Ty>, b: &Rc<Ty>) -> Rc<Ty> {
+        if Self::seq_parts(b).2 > Self::seq_parts(a).2 { b.clone() } else { a.clone() }
+    }
+
+    /// `c`, a packed sequence of type `from`, repacked as `to`, a type with the same element
+    /// type; a value longer than `to` holds fails a check of `to`'s kind
+    fn seq_cast(&self, cx: &mut Cx, from: &Ty, c: &str, to: &Ty) -> String {
+        let (fl, ew, fcap) = Self::seq_parts(from);
+        let (tl, _, tcap) = Self::seq_parts(to);
+        if fl == tl && fcap <= tcap {
+            return c.to_string();
+        }
+        let len = self.t(cx, "u64", format!("{c} & {:#x}", mask(fl)));
+        if fcap > tcap {
+            let Ty::Seq { cap_c, .. } = to else { unreachable!() };
+            self.check(cx, format!("{len} <= {tcap}"), if *cap_c { Kind::Constrained } else { Kind::Overflow });
+        }
+        let body = mask(ew * fcap.min(tcap) as u32);
+        if fl == tl {
+            // same length field, so only the slots past `to`'s cap go
+            return self.t(cx, "u64", format!("{c} & {:#x}", mask(tl + ew * tcap as u32)));
+        }
+        self.t(cx, "u64", format!("((({c} >> {fl}) & {body:#x}) << {tl}) | {len}"))
     }
 
     /// A value read from `raw`, a u64 holding exactly `t.width()` bits
@@ -982,6 +1047,7 @@ impl<'a> Gen<'a> {
             }
             Ty::Seq { elem, cap, cap_c } => match v {
                 V::Seq(t2, c) if **t2 == *t => c.clone(),
+                V::Seq(t2, c) if Self::seq_kin(t2, t) => self.seq_cast(cx, t2, c, t),
                 _ => {
                     let (lw, ew, _) = Self::seq_parts(t);
                     let Some(g) = graph(v) else { return Err(format!("expected a sequence, got {v:?}")) };
