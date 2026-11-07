@@ -109,6 +109,7 @@ macro_rules! models {
     };
 }
 
+#[cfg(not(feature = "sweep"))]
 models! {
     ewd998_n3 => "../../model/gen/ewd998_n3.rs",
     ewd998_n4 => "../../model/gen/ewd998_n4.rs",
@@ -126,6 +127,10 @@ models! {
     pc_r3 => "../../model/gen/pc_r3.rs",
     pc_a4 => "../../model/gen/pc_a4.rs",
 }
+
+// the corpus models that generate, listed by scripts/sweep_check.py
+#[cfg(feature = "sweep")]
+include!("../../model/sweep/models.rs");
 
 #[derive(clap::Args, Clone)]
 pub struct GenArgs {

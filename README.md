@@ -51,7 +51,14 @@ scripts/gpu-submit.sh <tag> lmcheck,lmbench,lmbig,lmncu
 # generated models: regenerate model/gen, check one on the CPU, then the GPU phases
 scripts/gen_models.sh
 cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model lm_c6
-scripts/gpu-submit.sh <tag> gencheck,genbench,genbig,genncu
+scripts/gpu-submit.sh <tag> gencheck,genbench,genbig,genpc,genncu
+# generated CPU arms on 24 threads, waiting for an idle box
+scripts/gen_cpu_suite.sh
+# tlaplus/Examples corpus: which models generate (results/gen/sweep.tsv), then check those
+# against their manifest counts (results/gen/sweep-check.tsv; builds host with feature sweep
+# from model/sweep/, which is not committed)
+scripts/gen_sweep.py
+scripts/sweep_check.py
 ```
 
-`gpu-run.sh` phases: `check`, `bench`, `size`, `n5`, `ncu` and `fp` for EWD998; `lmcheck`, `lmbench`, `lmbig` and `lmncu` for LamportMutex; `gencheck` (every generated model against TLC's counts, plus memcheck), `genbench` (hand-compiled against generated, in ABBA rounds), `genbig` and `genncu` for generated models. Each runs for both the mask kernel and the inline ablation. Outputs go to `results/gpu/<tag>/`. `CPU_CMD=lm-cpu-bfs scripts/cpu_bench.sh` runs the LamportMutex CPU arm.
+`gpu-run.sh` phases: `check`, `bench`, `size`, `n5`, `ncu` and `fp` for EWD998; `lmcheck`, `lmbench`, `lmbig` and `lmncu` for LamportMutex; `gencheck` (every generated model against TLC's counts, plus memcheck), `genbench` (hand-compiled against generated, in ABBA rounds), `genbig`, `genpc` (PaxosCommit a4 and RM3) and `genncu` for generated models. Each runs for both the mask kernel and the inline ablation. Outputs go to `results/gpu/<tag>/`. `CPU_CMD=lm-cpu-bfs scripts/cpu_bench.sh` runs the LamportMutex CPU arm.

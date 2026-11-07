@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Checks every corpus model that tla-gpu-gen accepts against the counts its tlaplus/Examples
+manifest records: generates each into model/sweep/, builds the host with the sweep feature,
+runs the generated CPU checker and writes results/gen/sweep-check.tsv
+
+Run scripts/gen_sweep.py first; this reads the ok rows of results/gen/sweep.tsv"""
+import json, os, pathlib, re, subprocess
+
+root = pathlib.Path(__file__).resolve().parent.parent
+ex = root / "corpus/examples"
+home = pathlib.Path.home()
+gen = home / ".cache/tla-gpu/target-gen/release/tla-gpu-gen"
+target = home / ".cache/tla-gpu/target-host-sweep"
+lib = root / "third_party/CommunityModules/modules"
+out_dir = root / "model/sweep"
+threads = os.environ.get("SWEEP_THREADS", "8")
+
+# manifest entry per cfg path
+manifest = {}
+for man in ex.glob("specifications/*/manifest.json"):
+    for m in json.loads(man.read_text()).get("modules", []):
+        for model in m.get("models", []):
+            manifest[model["path"]] = (m["path"], model)
+
+# TLC logs in results/tlc/ for manifests that record no counts
+local_oracle = {"specifications/ewd998/EWD998Small.cfg": "ewd998small-w8"}
+
+
+def tlc_counts(tag):
+    text = (root / f"results/tlc/{tag}.log").read_text()
+    g, d = re.search(r"(\d+) states generated, (\d+) distinct", text).groups()
+    depth = re.search(r"search is (\d+)", text).group(1)
+    return int(d), int(g), int(depth)
+
+
+rows = [l.split("\t") for l in (root / "results/gen/sweep.tsv").read_text().splitlines()[1:]]
+ok = [r[0] for r in rows if r[1] == "ok"]
+out_dir.mkdir(parents=True, exist_ok=True)
+names = []
+for cfg in ok:
+    spec, _ = manifest[cfg]
+    name = "s_" + re.sub(r"[^a-z0-9]+", "_", cfg.removeprefix("specifications/").removesuffix(".cfg").lower())
+    spec_path = ex / spec
+    subprocess.run([gen, spec_path.name, str(ex / cfg), str(out_dir / f"{name}.rs"), "--lib", str(lib)], cwd=spec_path.parent, check=True, capture_output=True)
+    names.append((name, cfg))
+
+with (out_dir / "models.rs").open("w") as f:
+    f.write("// written by scripts/sweep_check.py\nmodels! {\n")
+    for name, _ in names:
+        f.write(f'    {name} => "../../model/sweep/{name}.rs",\n')
+    f.write("}\n")
+
+subprocess.run(["cargo", "build", "-q", "--release", "--features", "sweep"], cwd=root / "host", env={**os.environ, "CARGO_TARGET_DIR": str(target)}, check=True)
+host = target / "release/tla-gpu-host"
+
+lines = ["cfg\tmodel\texpected\tgot\tverdict"]
+for name, cfg in names:
+    _, model = manifest[cfg]
+    p = subprocess.run([host, "gen-cpu-bfs", "--model", name, "--threads", threads, "--slots", str(1 << 24)], capture_output=True, text=True, timeout=600)
+    text = re.sub(r"\x1b\[[0-9;]*m", "", p.stdout + p.stderr)
+    if p.returncode == 0:
+        r = json.loads(p.stdout)
+        got = f"success {r['distinct']}/{r['generated_all']}/{r['depth']}"
+    else:
+        m = re.search(r"checker error: ([a-z ,]+)", text)
+        got = m.group(1) if m else "crash: " + text.strip()[-120:].replace("\n", " ")
+    res = model.get("result", "")
+    if res == "success" and "distinctStates" not in model and cfg in local_oracle:
+        d, g, depth = tlc_counts(local_oracle[cfg])
+        model = {**model, "distinctStates": d, "totalStates": g, "stateDepth": depth}
+    if res == "success":
+        exp = f"success {model.get('distinctStates', '?')}/{model.get('totalStates', '?')}/{model.get('stateDepth', '?')}"
+        # a manifest may omit counts; then only the outcome is checked
+        verdict = "PASS" if got == exp else ("PASS (outcome only)" if "?" in exp and got.startswith("success") else "FAIL")
+    else:
+        exp = res
+        want = {"safety failure": "invariant violated", "deadlock failure": "deadlock"}.get(res, res)
+        verdict = "PASS (outcome only)" if want in got else "FAIL"
+    lines.append(f"{cfg}\t{name}\t{exp}\t{got}\t{verdict}")
+    print(lines[-1], flush=True)
+
+(root / "results/gen/sweep-check.tsv").write_text("\n".join(lines) + "\n")
+n = sum(l.endswith("PASS") or "PASS (" in l for l in lines[1:])
+print(f"{n}/{len(names)} agree with the manifest")
