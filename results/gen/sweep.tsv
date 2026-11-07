@@ -5,8 +5,8 @@ specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_1/MC.cfg	rejected	0	the
 specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_2/MC.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
 specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_3/MC.cfg	rejected		the cfg names neither SPECIFICATION nor INIT and NEXT
 specifications/Chameneos/Chameneos.cfg	rejected	34534	\ on set literals with runtime elements
-specifications/CheckpointCoordination/MCCheckpointCoordination.cfg	rejected		SYMMETRY is not supported
-specifications/CheckpointCoordination/MCCheckpointCoordinationFailure.cfg	rejected		SYMMETRY is not supported
+specifications/CheckpointCoordination/MCCheckpointCoordination.cfg	rejected		ReplicatedLog[n1]: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT
+specifications/CheckpointCoordination/MCCheckpointCoordinationFailure.cfg	rejected		ReplicatedLog[n1]: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT
 specifications/CigaretteSmokers/CigaretteSmokers.cfg	ok	6	1 words, 4 slots, 3 initial states, deadlock check true
 specifications/CoffeeCan/CoffeeCan1000Beans.cfg	ok	501500	1 words, 4 slots, 501500 initial states, deadlock check true
 specifications/CoffeeCan/CoffeeCan100Beans.cfg	ok	5150	1 words, 4 slots, 5150 initial states, deadlock check true
@@ -16,24 +16,24 @@ specifications/DieHard/MCDieHarder.cfg	ok		1 words, 6 slots, 1 initial states, d
 specifications/DieHard/MCDieHardest.cfg	rejected		c1: no TypeOK type, and Init does not enumerate before a layout: c1 read before Init assigns it
 specifications/DiningPhilosophers/DiningPhilosophers.cfg	rejected	58	invariant NoDeadlock: temporal formula outside SPECIFICATION
 specifications/DiningPhilosophers/DiningPhilosophersPCal.cfg	ok	67	1 words, 55 slots, 1 initial states, deadlock check true
-specifications/DiningPhilosophers/DiningPhilosophers_anim.cfg	ok	58	INSTANCE SequencesExt not loaded
+specifications/DiningPhilosophers/DiningPhilosophers_anim.cfg	ok	58	1 words, 15 slots, 1 initial states, deadlock check true
 specifications/Disruptor/MCDisruptor_MPMC.cfg	rejected	112929	consumed[r1]: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT
 specifications/Disruptor/MCDisruptor_MPMC_liveliness.cfg	rejected	14365	consumed[r1]: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT
 specifications/Disruptor/MCDisruptor_SPMC.cfg	rejected	8496	consumed[r1]: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT
 specifications/FiniteMonotonic/MCCRDT.cfg	rejected	25000	MCCRDT.tla: line 19: unsupported operator \cdot
-specifications/FiniteMonotonic/MCDistributedReplicatedLog.cfg	rejected		module Bags not found
+specifications/FiniteMonotonic/MCDistributedReplicatedLog.cfg	rejected		VIEW is not supported
 specifications/FiniteMonotonic/MCReplicatedLog.cfg	rejected	1363	MCReplicatedLog.tla: line 22: unsupported operator \cdot
-specifications/FlashProtocol/MCFlashWithMutex.cfg	rejected	2024	SYMMETRY is not supported
+specifications/FlashProtocol/MCFlashWithMutex.cfg	rejected	2024	\ on set literals with runtime elements
 specifications/FlashProtocol/MCFlashWithMutexLive.cfg	rejected	8096	\ on set literals with runtime elements
 specifications/GameOfLife/GameOfLife.cfg	ok	65536	1 words, 1 slots, 65536 initial states, deadlock check true
-specifications/GermanProtocol/MCGermanCMPWithMutex.cfg	rejected	1107	SYMMETRY is not supported
-specifications/GermanProtocol/MCGermanControl.cfg	rejected	735	SYMMETRY is not supported
-specifications/GermanProtocol/MCGermanData.cfg	rejected	852	SYMMETRY is not supported
-specifications/Huang/Huang.cfg	rejected		module Bags not found
-specifications/KeyValueStore/MCKVSSafetyLarge.cfg	rejected		SYMMETRY is not supported
-specifications/KeyValueStore/MCKVSSafetyMedium.cfg	rejected		SYMMETRY is not supported
+specifications/GermanProtocol/MCGermanCMPWithMutex.cfg	ok	1107	1 words, 20 slots, 1 initial states, deadlock check true
+specifications/GermanProtocol/MCGermanControl.cfg	ok	735	1 words, 16 slots, 1 initial states, deadlock check true
+specifications/GermanProtocol/MCGermanData.cfg	ok	852	1 words, 22 slots, 2 initial states, deadlock check true
+specifications/Huang/Huang.cfg	rejected		no `msgs \in S` or `msgs \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: msgs[_]: Init gives an empty function or sequence; give it a TypeOK conjunct
+specifications/KeyValueStore/MCKVSSafetyLarge.cfg	ok		1 words, 54 slots, 1 initial states, deadlock check true
+specifications/KeyValueStore/MCKVSSafetyMedium.cfg	ok		1 words, 48 slots, 1 initial states, deadlock check true
 specifications/KeyValueStore/MCKVSSafetySmall.cfg	ok		1 words, 39 slots, 1 initial states, deadlock check true
-specifications/KeyValueStore/MCKVsnap.cfg	rejected		SYMMETRY is not supported
+specifications/KeyValueStore/MCKVsnap.cfg	rejected		no `ops \in S` or `ops \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: ops[_]: Init gives an empty function or sequence; give it a TypeOK conjunct
 specifications/LearnProofs/MCFindHighest.cfg	rejected	742	pc: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Seq(Set([Int(0), Int(1), Int(2), Int(3), Int(4)]))
 specifications/LeastCircularSubstring/MCLeastCircularSubstringMedium.cfg	rejected		b: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Nat
 specifications/LeastCircularSubstring/MCLeastCircularSubstringSmall.cfg	rejected	8554	b: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Nat
@@ -52,16 +52,16 @@ specifications/MultiCarElevator/ElevatorLivenessMedium.cfg	rejected	4122	set map
 specifications/MultiCarElevator/ElevatorSafetyLarge.cfg	rejected		set map with runtime images over a runtime set
 specifications/MultiCarElevator/ElevatorSafetyMedium.cfg	rejected		set map with runtime images over a runtime set
 specifications/MultiCarElevator/ElevatorSafetySmall.cfg	rejected	4122	set map with runtime images over a runtime set
-specifications/MultiPaxos-SMR/MultiPaxos_MC.cfg	rejected		SYMMETRY is not supported
-specifications/MultiPaxos-SMR/MultiPaxos_MC_small.cfg	rejected	343796	SYMMETRY is not supported
+specifications/MultiPaxos-SMR/MultiPaxos_MC.cfg	rejected		no `observed \in S` or `observed \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: observed: Init gives an empty function or sequence; give it a TypeOK conjunct
+specifications/MultiPaxos-SMR/MultiPaxos_MC_small.cfg	rejected	343796	no `observed \in S` or `observed \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: observed: Init gives an empty function or sequence; give it a TypeOK conjunct
 specifications/N-Queens/Queens.toolbox/FourQueens/MC.cfg	rejected		todo: cannot enumerate the infinite set Seq(Set([Int(1), Int(2), Int(3), Int(4)]))
 specifications/N-Queens/QueensPluscal.toolbox/FourQueens/MC.cfg	rejected		SPECIFICATION has no [][Next]_vars
 specifications/NanoBlockchain/MCNanoLarge.cfg	rejected		VIEW is not supported
 specifications/NanoBlockchain/MCNanoMedium.cfg	rejected	530587	VIEW is not supported
 specifications/NanoBlockchain/MCNanoSmall.cfg	rejected	3003	VIEW is not supported
 specifications/Paxos/MCConsensus.cfg	ok	4	1 words, 3 slots, 4 initial states, deadlock check false
-specifications/Paxos/MCPaxos.cfg	rejected	25	SYMMETRY is not supported
-specifications/Paxos/MCVoting.cfg	rejected	77	SYMMETRY is not supported
+specifications/Paxos/MCPaxos.cfg	rejected	25	invariant Inv1: unknown name Inv!1
+specifications/Paxos/MCVoting.cfg	ok	77	1 words, 18 slots, 1 initial states, deadlock check false
 specifications/PaxosHowToWinATuringAward/MCConsensus.cfg	ok	4	1 words, 3 slots, 1 initial states, deadlock check false
 specifications/PaxosHowToWinATuringAward/MCPaxosSmall.cfg	ok		3 words, 36 slots, 1 initial states, deadlock check true
 specifications/PaxosHowToWinATuringAward/MCPaxosTiny.cfg	ok	3921	2 words, 24 slots, 1 initial states, deadlock check true
@@ -74,11 +74,11 @@ specifications/Prisoners_Single_Switch/PrisonerSoloLightUnknown.cfg	ok	4	1 words
 specifications/ReadersWriters/MC.cfg	rejected	21527	waiting: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT
 specifications/SDP_Verification/SDP_Attack_New_Solution_Spec/MC.cfg	rejected	2881	/home/praveen/code/tla-gpu-model-checker/third_party/CommunityModules/modules/Bitwise.tla: line 34 col 3: expected `==` (at Op("|"))
 specifications/SDP_Verification/SDP_Attack_Spec/MC.cfg	rejected		/home/praveen/code/tla-gpu-model-checker/third_party/CommunityModules/modules/Bitwise.tla: line 34 col 3: expected `==` (at Op("|"))
-specifications/SimplifiedFastPaxos/FastPaxos.cfg	rejected	25617	SYMMETRY is not supported
-specifications/SimplifiedFastPaxos/Paxos.cfg	rejected	1207	SYMMETRY is not supported
+specifications/SimplifiedFastPaxos/FastPaxos.cfg	ok	25617	9 words, 374 slots, 1 initial states, deadlock check true
+specifications/SimplifiedFastPaxos/Paxos.cfg	rejected	1207	generated code is 49 MB, over the 16 MB limit: runtime set operations unroll per element
 specifications/SingleLaneBridge/MC.cfg	rejected	3605	no `WaitingBeforeBridge \in S` or `WaitingBeforeBridge \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: WaitingBeforeBridge: Init gives an empty function or sequence; give it a TypeOK conjunct
 specifications/SlidingPuzzles/SlidingPuzzles.cfg	rejected		UNION of Set(Univ { list: [Set([]), Set([Tup([Int(0), Int(0)])]), Set([Tup([Int(0), Int(0)]), Tup([Int(0), Int(1)])]), Set([Tup([Int(0), Int(0)]), Tup([Int(0), Int(1)]), Tup([Int(0), Int(2)])]), Set([Tup([Int(0), Int(0)]), Tup([Int(0), Int(1)]), Tup([Int(0), Int(2)]), Tup([Int(0), Int(3)])]), Set([T
-specifications/SlidingPuzzles/SlidingPuzzles_anim.cfg	rejected		module Bags not found
+specifications/SlidingPuzzles/SlidingPuzzles_anim.cfg	rejected		UNION of Set(Univ { list: [Set([]), Set([Tup([Int(0), Int(0)])]), Set([Tup([Int(0), Int(0)]), Tup([Int(0), Int(1)])]), Set([Tup([Int(0), Int(0)]), Tup([Int(0), Int(1)]), Tup([Int(0), Int(2)])]), Set([Tup([Int(0), Int(0)]), Tup([Int(0), Int(1)]), Tup([Int(0), Int(2)]), Tup([Int(0), Int(3)])]), Set([T
 specifications/SlushProtocol/SlushLarge.cfg	ok		3 words, 107 slots, 1 initial states, deadlock check true
 specifications/SlushProtocol/SlushMedium.cfg	ok		2 words, 72 slots, 1 initial states, deadlock check true
 specifications/SlushProtocol/SlushSmall.cfg	ok	274678	2 words, 69 slots, 1 initial states, deadlock check true
@@ -158,19 +158,19 @@ specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg	r
 specifications/diskpaxos/MC_HDiskSynod.cfg	rejected		Synod.tla: line 14 col 40: expected `==` (at Ident("Inner"))
 specifications/echo/MCEcho.cfg	rejected	75	pc: no TypeOK type, and Init does not enumerate before a layout: unsupported operator PrintT on [C(Fun([(Tup([Str("a"), Str("a")]), Bool(false)), (Tup([Str("a"), Str("b")]), Bool(true)), (Tup([Str("a"), Str("c")]), Bool(true)), (Tup([Str("b"), Str("a")]), Bool(true)), (Tup([Str("b"), Str("b")]), Boo
 specifications/ewd426/TokenRing.cfg	ok	46656	1 words, 6 slots, 46656 initial states, deadlock check false
-specifications/ewd687a/MCEWD687a.cfg	rejected		module Bags not found
+specifications/ewd687a/MCEWD687a.cfg	rejected		prime of Apply("neutral", [Ident("p")])
 specifications/ewd840/EWD840.cfg	rejected	302	invariant Inv: a..b with runtime bounds
 specifications/ewd840/EWD840_json.cfg	rejected	1566	module TLCExt not found
 specifications/ewd840/SyncTerminationDetection.cfg	rejected	129	prime of Ident("terminated")
 specifications/ewd998/AsyncTerminationDetection.cfg	rejected	4097	prime of Ident("terminated")
 specifications/ewd998/EWD998.cfg	ok		1 words, 24 slots, 1024 initial states, deadlock check false
 specifications/ewd998/EWD998Small.cfg	ok		1 words, 15 slots, 192 initial states, deadlock check false
-specifications/ewd998/EWD998Chan.cfg	rejected		module Bags not found
-specifications/ewd998/EWD998ChanID.cfg	rejected	14	module Bags not found
-specifications/ewd998/EWD998ChanID_export.cfg	rejected		module Bags not found
-specifications/ewd998/EWD998ChanID_shiviz.cfg	rejected		module Bags not found
-specifications/ewd998/EWD998ChanTrace.cfg	rejected		module Bags not found
-specifications/ewd998/EWD998PCal.cfg	rejected	321370	module Bags not found
+specifications/ewd998/EWD998Chan.cfg	rejected		no `inbox \in S` or `inbox \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: inbox[_]: initial functions differ in domain
+specifications/ewd998/EWD998ChanID.cfg	rejected	14	VIEW is not supported
+specifications/ewd998/EWD998ChanID_export.cfg	rejected		module TLCExt not found
+specifications/ewd998/EWD998ChanID_shiviz.cfg	rejected		module TLCExt not found
+specifications/ewd998/EWD998ChanTrace.cfg	rejected		POSTCONDITION is not supported
+specifications/ewd998/EWD998PCal.cfg	rejected	321370	no `network \in S` or `network \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: network[_]: initial functions differ in domain
 specifications/ewd998/SmokeEWD998_SC.cfg	rejected		the cfg names neither SPECIFICATION nor INIT and NEXT
 specifications/glowingRaccoon/clean.cfg	rejected	63	a..b with runtime bounds
 specifications/glowingRaccoon/product.cfg	rejected	305	a..b with runtime bounds
@@ -183,7 +183,7 @@ specifications/nbacc_ray97/nbacc_ray97.cfg	ok	3016	1 words, 360 slots, 16 initia
 specifications/nbacg_guer01/nbacg_guer01.cfg	rejected	24922	invariant TypeOK: a..b with runtime bounds
 specifications/spanning/MC_spanning.cfg	ok		1 words, 30 slots, 1 initial states, deadlock check true
 specifications/sums_even/MC_sums_even.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/tcp/MCtcp.cfg	rejected	1182	module Bags not found
+specifications/tcp/MCtcp.cfg	rejected	1182	ACTION_CONSTRAINT is not supported
 specifications/tower_of_hanoi/Hanoi.toolbox/Model_1/MC.cfg	rejected		unsupported operator &
 specifications/tower_of_hanoi/Hanoi_anim.cfg	rejected		unsupported operator &
 specifications/transaction_commit/2PCwithBTM.cfg	ok	1245	1 words, 29 slots, 1 initial states, deadlock check true
