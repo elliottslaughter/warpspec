@@ -11,7 +11,7 @@ lib=$root/third_party/CommunityModules/modules
 out=$root/model/gen
 mkdir -p "$out"
 
-# name, spec directory (under specs/, or corpus/ for unseen specs), module, cfg, and optional extra flags; --int-bits widens a leaf
+# name, spec directory under specs/, module, cfg, and optional extra flags; --int-bits widens a leaf
 # whose range has an unbounded side after a run reported encoding overflow
 models=(
   "ewd998_n3 ewd998 EWD998.tla EWD998_N3_safety.cfg"
@@ -26,7 +26,9 @@ models=(
   "lm_n4c3 lamport_mutex MCLamportMutex.tla MC_n4_c3.cfg"
   "lm_n4c4 lamport_mutex MCLamportMutex.tla MC_n4_c4.cfg"
   "lm_n4c5 lamport_mutex MCLamportMutex.tla MC_n4_c5.cfg"
-  "pc_r2 ../corpus/examples/specifications/transaction_commit PaxosCommit.tla PaxosCommit.cfg"
+  "pc_r2 paxos_commit PaxosCommit.tla PaxosCommit.cfg"
+  "pc_a4 paxos_commit PaxosCommit.tla PaxosCommit_a4.cfg"
+  "pc_r3 paxos_commit PaxosCommit.tla PaxosCommit_rm3.cfg"
 )
 for m in "${models[@]}"; do
   read -r name dir spec cfg extra <<<"$m"

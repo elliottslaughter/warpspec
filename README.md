@@ -1,6 +1,6 @@
 # TLA+ GPU model checker spike
 
-EWD998 and LamportMutex are each hand-compiled into one Rust successor function. Each is explored by a cuda-oxide GPU BFS and by a CPU BFS that uses the same visited set, and the counts are checked against TLC and tla-mc. EWD998 packs into one exact u64; LamportMutex packs into eight words with a 64-bit fingerprint, as the value-heavy kill test. Findings and numbers are in `~/code/research/gpu-kernels/tla-gpu-model-checker/`.
+EWD998 and LamportMutex are each hand-compiled into one Rust successor function. Each is explored by a cuda-oxide GPU BFS and by a CPU BFS that uses the same visited set, and the counts are checked against TLC and tla-mc. EWD998 packs into one exact u64; LamportMutex packs into eight words with a 64-bit fingerprint, as the value-heavy kill test. `tla-gpu-gen` (`gen/`) compiles a spec and cfg into a model of the same shape, so the same drivers run models no one wrote by hand. Findings and numbers are in `~/code/research/gpu-kernels/tla-gpu-model-checker/`.
 
 This repo was split out of `private-workbench/experiments/tla-gpu-model-checker/` with its history. Job specs in `jobs/` from before the move still name the old path.
 
@@ -10,10 +10,13 @@ This repo was split out of `private-workbench/experiments/tla-gpu-model-checker/
 |---|---|
 | `model/ewd998.rs` | The `no_std` model: state packing, Init, successors, invariants. Both crates include it with `#[path]` |
 | `model/lamport.rs` | The `no_std` LamportMutex model: 64-byte state layout, enabled-action mask, successors, invariants, fingerprint. `successors_inline` is the ablation with emit code at every action |
+| `gen/` | `tla-gpu-gen SPEC.tla CFG.cfg OUT.rs [--int-bits N] [--lib DIR]`: parses with tla-mc, folds the cfg's constants, infers types from TypeOK-style conjuncts and bounds from CONSTRAINT and invariants, packs leaves into words, and unrolls Next into slots by TLC's forking rules. It writes a `no_std` model with `INIT`, `enabled`, per-slot builders, one emit site, `invariants_hold` and `fingerprint`. A construct it can't lower stops generation with an error naming it |
+| `model/gen/` | Generated models, written by `scripts/gen_models.sh` (do not edit). `--int-bits` widens a range with an unbounded side after a run reports encoding overflow |
 | `kernels/` | cuda-oxide kernel crate, pinned to `praveenperera/cuda-rust` rev `4e267d0`, toolchain 1.99.1. `ptx/` holds the committed PTX and ptxas output |
-| `host/` | CLI with `cpu-bfs`, `gpu-bfs` (behind feature `gpu`) and `fp-bench` for EWD998, and `lm-cpu-bfs` and `lm-gpu-bfs` (`--inline` for the ablation) for LamportMutex. It prints one JSON object per run |
+| `host/` | CLI with `cpu-bfs`, `gpu-bfs` (behind feature `gpu`) and `fp-bench` for EWD998, and `lm-cpu-bfs` and `lm-gpu-bfs` (`--inline` for the ablation) for LamportMutex, and `gen-cpu-bfs` and `gen-gpu-bfs --model <name>` for any generated model. It prints one JSON object per run |
 | `specs/ewd998/` | EWD998 from tlaplus/Examples `ca16805` with safety-only configs, plus `MC_EWD998_big` with wider bounds |
 | `specs/lamport_mutex/` | LamportMutex from tlaplus/Examples `ca16805`, with `MC_c<k>.cfg` (N = 3) and `MC_n4_c<k>.cfg` (N = 4) for maxClock = k and MaxNat = k + 1 |
+| `specs/paxos_commit/` | PaxosCommit and TCommit from tlaplus/Examples `ca16805`, with the Examples cfg (RM = 2) and `PaxosCommit_rm3.cfg` |
 | `specs/ewd998-tlamc/` | The same spec with `Sum` rewritten as a recursive fold, because tla-mc 0.2.2 rejects CommunityModules' `MapThenFoldSet` |
 | `scripts/scan_features.py` | Feature-usage scan of `corpus/examples` and `corpus/industrial` |
 | `scripts/JfrSplit.java` | Splits a TLC JFR recording into evaluation, fingerprinting, FPSet and queue time. Run it with `java scripts/JfrSplit.java <file>` |
@@ -45,6 +48,10 @@ scripts/gpu-submit.sh <tag> check,bench,fp
 # LamportMutex: CPU arms in sequence (hand-compiled 24 and 1 threads, tla-mc), then GPU
 scripts/lm_cpu_suite.sh
 scripts/gpu-submit.sh <tag> lmcheck,lmbench,lmbig,lmncu
+# generated models: regenerate model/gen, check one on the CPU, then the GPU phases
+scripts/gen_models.sh
+cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model lm_c6
+scripts/gpu-submit.sh <tag> gencheck,genbench,genbig,genncu
 ```
 
-`gpu-run.sh` phases: `check`, `bench`, `size`, `n5`, `ncu` and `fp` for EWD998; `lmcheck`, `lmbench`, `lmbig` and `lmncu` for LamportMutex, each run for both the mask kernel and the inline ablation. Outputs go to `results/gpu/<tag>/`. `CPU_CMD=lm-cpu-bfs scripts/cpu_bench.sh` runs the LamportMutex CPU arm.
+`gpu-run.sh` phases: `check`, `bench`, `size`, `n5`, `ncu` and `fp` for EWD998; `lmcheck`, `lmbench`, `lmbig` and `lmncu` for LamportMutex; `gencheck` (every generated model against TLC's counts, plus memcheck), `genbench` (hand-compiled against generated, in ABBA rounds), `genbig` and `genncu` for generated models. Each runs for both the mask kernel and the inline ablation. Outputs go to `results/gpu/<tag>/`. `CPU_CMD=lm-cpu-bfs scripts/cpu_bench.sh` runs the LamportMutex CPU arm.
