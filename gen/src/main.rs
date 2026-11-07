@@ -52,7 +52,10 @@ fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Resu
         return Ok(());
     }
     let file = format!("{name}.tla");
-    let path = std::iter::once(dir.to_path_buf()).chain(libs.iter().cloned()).map(|d| d.join(&file)).find(|p| p.is_file()).ok_or(eyre!("module {name} not found"))?;
+    // tla-mc vendors TLC's Bags.tla (plus `EXTENDS TLC`), which TLC builds in; it is the
+    // last place looked, so a spec or --lib copy wins
+    let std_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../third_party/tla-mc/modules");
+    let path = std::iter::once(dir.to_path_buf()).chain(libs.iter().cloned()).chain([std_dir]).map(|d| d.join(&file)).find(|p| p.is_file()).ok_or(eyre!("module {name} not found"))?;
     let src = std::fs::read_to_string(&path)?;
     let toks = lexer::lex_module(&src).map_err(|e| eyre!("{}: {e}", path.display()))?;
     let mut m = parser::Parser::new(toks).module().map_err(|e| eyre!("{}: {e}", path.display()))?;
