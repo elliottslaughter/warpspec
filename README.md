@@ -43,6 +43,8 @@ scripts/cpu_bench.sh ewd998-n4-t24 --n 4 --threads 24
 scripts/tlamc_bench.sh 24 specs/ewd998-tlamc/EWD998.tla EWD998_N4_safety.cfg ewd998-n4-w24
 # build the PTX and the GPU host on the CPU first, so no job holds the GPU while compiling
 homebased task run --name "tla-gpu build" -- scripts/build-gpu.sh
+# GPU jobs run at low priority with a 1 h timeout; GPU_TIMEOUT=30m or less gets medium, and a
+# longer blocker or likely winner needs GPU_MEDIUM="reason" (the queue rule for the shared GPU)
 # GPU: check N=3 under memcheck, bench N=4, fingerprint capacity
 scripts/gpu-submit.sh <tag> check,bench,fp
 # LamportMutex: CPU arms in sequence (hand-compiled 24 and 1 threads, tla-mc), then GPU
