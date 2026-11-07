@@ -3,3 +3,4 @@ third_party/
 corpus/
 results/**/*.jfr
 jobs/*.log
+_scratch/

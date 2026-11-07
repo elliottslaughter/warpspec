@@ -1,0 +1,310 @@
+//! Action enumeration into slots, following TLC's successor semantics
+//!
+//! TLC's `getNextStates` walks an action as a conjunction list with a continuation: a
+//! disjunction, an `\E`, an `x' \in S`, or an action-level IF or CASE forks the walk,
+//! and each completed branch yields one successor. So a guard `A \/ B` with both true
+//! yields the successor twice. With the cfg's constants known every fork is over a
+//! constant set, so the walk unrolls at generation time into a flat list of slots, each
+//! with literal bindings: guards over the current state (which become one bit of the
+//! enabled mask), guards that read primed variables, and the primed assignments
+
+use crate::cv::{CV, R};
+use crate::stage::{Bind, Cx, Env, Gen, V, lookup};
+use tla_mc::ast::Ast;
+
+impl<'a> Gen<'a> {
+    fn guard(&self, mut br: Cx, v: V) -> R<Option<Cx>> {
+        Ok(match v {
+            V::C(CV::Bool(true)) => Some(br),
+            V::C(CV::Bool(false)) => None,
+            V::B(c) => {
+                if br.used_prime {
+                    br.post.push(c);
+                } else {
+                    br.pre.push(c);
+                }
+                Some(br)
+            }
+            _ => return Err(format!("action guard is not a boolean: {v:?}")),
+        })
+    }
+
+    /// Evaluates `e` as a guard in branch `br`
+    fn guard_expr(&self, mut br: Cx, env: &Env<'a>, e: &'a Ast) -> R<Option<Cx>> {
+        br.used_prime = false;
+        let v = self.ev(&mut br, env, e)?;
+        self.guard(br, v)
+    }
+
+    fn is_var(&self, n: &str) -> bool {
+        self.vars.iter().any(|v| v == n)
+    }
+
+    /// The variable an assignment target names: `x'` in Next, `x` in Init
+    fn target(&self, br: &Cx, lhs: &Ast) -> Option<String> {
+        match lhs {
+            Ast::Prime(x) if !br.init => match &**x {
+                Ast::Ident(v) if self.is_var(v) => Some(v.clone()),
+                _ => None,
+            },
+            Ast::Ident(v) if br.init && self.is_var(v) => Some(v.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn enumerate(&self, e: &'a Ast, env: &Env<'a>, br: Cx) -> R<Vec<Cx>> {
+        match e {
+            Ast::And(xs) => {
+                let mut brs = vec![br];
+                for x in xs {
+                    let mut next = Vec::new();
+                    for b in brs {
+                        next.extend(self.enumerate(x, env, b)?);
+                    }
+                    brs = next;
+                    if brs.is_empty() {
+                        break;
+                    }
+                }
+                Ok(brs)
+            }
+            Ast::Or(xs) => {
+                let mut out = Vec::new();
+                for x in xs {
+                    out.extend(self.enumerate(x, env, br.clone())?);
+                }
+                Ok(out)
+            }
+            Ast::Quant(false, bounds, body) => {
+                let mut b0 = br;
+                let combos = self.bindings(&mut b0, env, bounds)?;
+                let mut out = Vec::new();
+                for (e2, g, lab) in combos {
+                    let Some(mut b) = self.guard(b0.clone(), g)? else { continue };
+                    b.label.extend(lab);
+                    out.extend(self.enumerate(body, &e2, b)?);
+                }
+                Ok(out)
+            }
+            Ast::If(c, a, b) => {
+                let mut b0 = br;
+                b0.used_prime = false;
+                let cv = self.ev(&mut b0, env, c)?;
+                match cv {
+                    V::C(CV::Bool(true)) => self.enumerate(a, env, b0),
+                    V::C(CV::Bool(false)) => self.enumerate(b, env, b0),
+                    _ => {
+                        let mut out = Vec::new();
+                        if let Some(x) = self.guard(b0.clone(), cv.clone())? {
+                            out.extend(self.enumerate(a, env, x)?);
+                        }
+                        let used = b0.used_prime;
+                        let mut b1 = b0;
+                        let ncv = self.not(&mut b1, cv)?;
+                        b1.used_prime = used;
+                        if let Some(y) = self.guard(b1, ncv)? {
+                            out.extend(self.enumerate(b, env, y)?);
+                        }
+                        Ok(out)
+                    }
+                }
+            }
+            Ast::Case(arms, other) => {
+                // TLC takes the first arm whose guard holds
+                let mut out = Vec::new();
+                let mut rest = Some(br);
+                for (c, x) in arms {
+                    let Some(mut b0) = rest.take() else { break };
+                    b0.used_prime = false;
+                    let cv = self.ev(&mut b0, env, c)?;
+                    let used = b0.used_prime;
+                    if let Some(b) = self.guard(b0.clone(), cv.clone())? {
+                        out.extend(self.enumerate(x, env, b)?);
+                    }
+                    let ncv = self.not(&mut b0, cv)?;
+                    b0.used_prime = used;
+                    rest = self.guard(b0, ncv)?;
+                }
+                if let (Some(b), Some(o)) = (rest, other) {
+                    out.extend(self.enumerate(o, env, b)?);
+                }
+                Ok(out)
+            }
+            Ast::Let(defs, body) => {
+                let env2 = self.bind_let(env, defs);
+                self.enumerate(body, &env2, br)
+            }
+            Ast::Apply(n, args) => match self.user_call(env, n, args)? {
+                Some((body, e2)) => {
+                    let mut b = br;
+                    let mut argl = Vec::new();
+                    for a in args.iter() {
+                        let mut probe = b.clone();
+                        match self.ev(&mut probe, env, a) {
+                            Ok(V::C(c)) => argl.push(c.to_string()),
+                            _ => argl.push("_".into()),
+                        }
+                    }
+                    b.label.push(format!("{n}({})", argl.join(", ")));
+                    self.enumerate(body, &e2, b)
+                }
+                None => self.guard_expr(br, env, e).map(|b| b.into_iter().collect()),
+            },
+            Ast::Ident(n) => {
+                if let Some(Bind::Lazy(a, e2)) = lookup(env, n) {
+                    let e2 = e2.clone();
+                    return self.enumerate(a, &e2, br);
+                }
+                if lookup(env, n).is_none() && !self.is_var(n) && !self.consts.contains_key(n) {
+                    let n2 = self.subst.get(n).map(|s| s.as_str()).unwrap_or(n);
+                    if let Some(d) = self.defs.get(n2) {
+                        if d.params.is_empty() {
+                            let mut b = br;
+                            b.label.push(n.clone());
+                            return self.enumerate(&d.body, &None, b);
+                        }
+                    }
+                }
+                self.guard_expr(br, env, e).map(|b| b.into_iter().collect())
+            }
+            Ast::Bin("=", lhs, rhs) => {
+                if let Some(v) = self.target(&br, lhs) {
+                    if !br.assigns.contains_key(&v) {
+                        let mut b = br;
+                        let val = self.ev(&mut b, env, rhs)?;
+                        b.assigns.insert(v, val);
+                        return Ok(vec![b]);
+                    }
+                }
+                self.guard_expr(br, env, e).map(|b| b.into_iter().collect())
+            }
+            Ast::Bin("\\in", lhs, rhs) => {
+                if let Some(v) = self.target(&br, lhs) {
+                    if !br.assigns.contains_key(&v) {
+                        let mut b0 = br;
+                        let s = self.ev(&mut b0, env, rhs)?;
+                        let dom = self.domain_of(&mut b0, &s)?;
+                        let mut out = Vec::new();
+                        for (x, g) in dom {
+                            let Some(mut b) = self.guard(b0.clone(), g)? else { continue };
+                            b.label.push(format!("{v}'={x}"));
+                            b.assigns.insert(v.clone(), V::C(x));
+                            out.push(b);
+                        }
+                        return Ok(out);
+                    }
+                }
+                self.guard_expr(br, env, e).map(|b| b.into_iter().collect())
+            }
+            Ast::Unchanged(x) => {
+                let mut b = br;
+                let mut guards = Vec::new();
+                for v in self.unchanged_vars(env, x)? {
+                    let old = self.read_var(&mut b, &v)?;
+                    match b.assigns.get(&v).cloned() {
+                        None => {
+                            b.assigns.insert(v, old);
+                        }
+                        Some(new) => guards.push(self.eq(&mut b, &new, &old)?),
+                    }
+                }
+                let mut out = Some(b);
+                for g in guards {
+                    let Some(mut b) = out.take() else { break };
+                    b.used_prime = true;
+                    out = self.guard(b, g)?;
+                }
+                Ok(out.into_iter().collect())
+            }
+            Ast::Bool(true) => Ok(vec![br]),
+            Ast::Bool(false) => Ok(vec![]),
+            Ast::Temporal(..) | Ast::BoxAction(..) => Err("temporal operator inside an action".into()),
+            _ => self.guard_expr(br, env, e).map(|b| b.into_iter().collect()),
+        }
+    }
+
+    /// Init and Next from the cfg: INIT/NEXT, or SPECIFICATION's `Init /\ [][Next]_v /\ ...`
+    pub fn spec_parts(&self, spec: &str) -> R<(&'a Ast, &'a Ast)> {
+        let d = self.defs.get(spec).ok_or(format!("no definition {spec}"))?;
+        let mut init = None;
+        let mut next = None;
+        fn walk<'b>(g: &Gen<'b>, a: &'b Ast, init: &mut Option<&'b Ast>, next: &mut Option<&'b Ast>) -> R<()> {
+            match a {
+                Ast::And(xs) => xs.iter().try_for_each(|x| walk(g, x, init, next)),
+                Ast::Temporal("[]", xs) => match &xs[0] {
+                    Ast::BoxAction(n, _) => {
+                        *next = Some(&**n);
+                        Ok(())
+                    }
+                    _ => Err("[] of something other than [Next]_vars".into()),
+                },
+                // fairness matters only for liveness, which this generator does not check
+                Ast::Temporal("WF" | "SF", _) => Ok(()),
+                Ast::Ident(n) => match g.defs.get(n.as_str()) {
+                    Some(d) if matches!(d.body, Ast::And(_) | Ast::Temporal(..)) && init.is_some() => walk(g, &d.body, init, next),
+                    _ => {
+                        if init.is_some() {
+                            return Err(format!("SPECIFICATION has a second state predicate {n}"));
+                        }
+                        *init = Some(a);
+                        Ok(())
+                    }
+                },
+                _ => {
+                    if init.is_some() {
+                        return Err(format!("unsupported SPECIFICATION part {a:?}"));
+                    }
+                    *init = Some(a);
+                    Ok(())
+                }
+            }
+        }
+        walk(self, &d.body, &mut init, &mut next)?;
+        Ok((init.ok_or("SPECIFICATION has no Init")?, next.ok_or("SPECIFICATION has no [][Next]_vars")?))
+    }
+
+    /// Flattens a predicate into conjuncts, unrolling `\A` over constant domains and
+    /// expanding operators; each conjunct comes with the scope it evaluates in
+    pub fn conjuncts(&self, e: &'a Ast, env: &Env<'a>, out: &mut Vec<(&'a Ast, Env<'a>)>) -> R<()> {
+        match e {
+            Ast::And(xs) => xs.iter().try_for_each(|x| self.conjuncts(x, env, out)),
+            Ast::Quant(true, bounds, body) => {
+                let mut cx = Cx::default();
+                match self.bindings(&mut cx, env, bounds) {
+                    Ok(combos) if combos.iter().all(|(_, g, _)| matches!(g, V::C(CV::Bool(true)))) => {
+                        for (e2, _, _) in combos {
+                            self.conjuncts(body, &e2, out)?;
+                        }
+                        Ok(())
+                    }
+                    _ => {
+                        out.push((e, env.clone()));
+                        Ok(())
+                    }
+                }
+            }
+            Ast::Ident(n) if lookup(env, n).is_none() && !self.is_var(n) && !self.consts.contains_key(n) => match self.defs.get(n.as_str()) {
+                Some(d) if d.params.is_empty() => self.conjuncts(&d.body, &None, out),
+                _ => {
+                    out.push((e, env.clone()));
+                    Ok(())
+                }
+            },
+            Ast::Apply(n, args) => match self.user_call(env, n, args)? {
+                Some((body, e2)) => self.conjuncts(body, &e2, out),
+                None => {
+                    out.push((e, env.clone()));
+                    Ok(())
+                }
+            },
+            Ast::Let(defs, body) => {
+                let env2 = self.bind_let(env, defs);
+                self.conjuncts(body, &env2, out)
+            }
+            _ => {
+                out.push((e, env.clone()));
+                Ok(())
+            }
+        }
+    }
+}

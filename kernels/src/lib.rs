@@ -1,5 +1,5 @@
-//! GPU breadth-first exploration of hand-compiled EWD998 and LamportMutex, plus a
-//! fingerprint-set insert benchmark
+//! GPU breadth-first exploration of hand-compiled EWD998 and LamportMutex and of the
+//! models tla-gpu-gen wrote (model/gen), plus a fingerprint-set insert benchmark
 //!
 //! One thread expands one frontier state. Successors that satisfy the state constraint
 //! go into an open-addressing set of u64 keys (linear probing, 64-bit CAS); a thread
@@ -380,4 +380,221 @@ pub unsafe fn lamport_expand_inline(
     }
 
     unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
+}
+
+// models tla-gpu-gen wrote from the specs and cfgs (scripts/gen_models.sh); each gets a
+// seed, an expand and an expand_inline kernel from `gen_kernels!`
+const ERR_DEADLOCK: u64 = 16;
+
+/// What the kernels need from one generated model
+trait Spec {
+    type St: Copy;
+    fn fingerprint(s: &Self::St) -> u64;
+    fn slot_of(fp: u64, cap: u64) -> u64;
+    fn invariants_hold(s: &Self::St) -> bool;
+    /// # Safety
+    /// `p` must point to `W` writable words
+    unsafe fn store(p: *mut u64, s: &Self::St);
+    const W: usize;
+}
+
+/// `insert_fp` starting at slot `i`, so each model's `slot_of` picks the start
+#[inline(always)]
+unsafe fn insert_fp_at(table: *mut u64, cap: u64, fp: u64, mut i: u64) -> u32 {
+    let mut probes = 0u32;
+    while probes < MAX_PROBE {
+        // SAFETY: i < cap and the table holds cap slots, only ever accessed atomically
+        let slot = unsafe { DeviceAtomicU64::from_ptr(table.add(i as usize)) };
+        let cur = slot.load(AtomicOrdering::Relaxed);
+        if cur == fp {
+            return 0;
+        }
+
+        if cur == 0 {
+            match slot.compare_exchange(0, fp, AtomicOrdering::Relaxed, AtomicOrdering::Relaxed) {
+                Ok(_) => return 1,
+                Err(actual) => {
+                    if actual == fp {
+                        return 0;
+                    }
+                }
+            }
+        }
+
+        i += 1;
+        if i == cap {
+            i = 0;
+        }
+
+        probes += 1;
+    }
+
+    2
+}
+
+/// The single emit site of a generated model: insert the fingerprint, and on a new
+/// state check the invariants and append it to the next frontier
+struct DevSink<P> {
+    table: *mut u64,
+    cap: u64,
+    next: *mut u64,
+    next_len: *mut u64,
+    next_cap: u64,
+    gen_all: u64,
+    gen_in: u64,
+    added: u64,
+    err: u64,
+    _p: core::marker::PhantomData<P>,
+}
+
+impl<P: Spec> DevSink<P> {
+    #[inline(always)]
+    fn new(table: *mut u64, cap: u64, next: *mut u64, next_len: *mut u64, next_cap: u64) -> Self {
+        Self { table, cap, next, next_len, next_cap, gen_all: 0, gen_in: 0, added: 0, err: 0, _p: core::marker::PhantomData }
+    }
+
+    #[inline(always)]
+    fn emit_state(&mut self, s: &P::St) {
+        self.gen_in += 1;
+        let fp = P::fingerprint(s);
+        let r = unsafe { insert_fp_at(self.table, self.cap, fp, P::slot_of(fp, self.cap)) };
+        if r == 2 {
+            self.err |= ERR_TABLE_FULL;
+            return;
+        }
+
+        if r == 0 {
+            return;
+        }
+
+        self.added += 1;
+        if !P::invariants_hold(s) {
+            self.err |= ERR_INVARIANT;
+        }
+
+        // SAFETY: next_len is one u64 the host zeroes before each level
+        let k = unsafe { DeviceAtomicU64::from_ptr(self.next_len) }.fetch_add(1, AtomicOrdering::Relaxed);
+        if k < self.next_cap {
+            // SAFETY: k < next_cap, and the frontier buffer holds next_cap states of W words
+            unsafe { P::store(self.next.add(k as usize * P::W), s) };
+        } else {
+            self.err |= ERR_FRONTIER_FULL;
+        }
+    }
+}
+
+macro_rules! gen_kernels {
+    ($($m:ident => $path:literal: $seed:ident, $expand:ident, $inline:ident;)*) => {
+        $(
+            #[path = $path]
+            mod $m;
+
+            impl Spec for $m::Params {
+                type St = $m::State;
+                const W: usize = $m::W;
+
+                #[inline(always)]
+                fn fingerprint(s: &Self::St) -> u64 {
+                    $m::fingerprint(s)
+                }
+
+                #[inline(always)]
+                fn slot_of(fp: u64, cap: u64) -> u64 {
+                    $m::slot_of(fp, cap)
+                }
+
+                #[inline(always)]
+                fn invariants_hold(s: &Self::St) -> bool {
+                    $m::invariants_hold(s, &$m::Params)
+                }
+
+                #[inline(always)]
+                unsafe fn store(p: *mut u64, s: &Self::St) {
+                    unsafe { $m::store(p, s) }
+                }
+            }
+
+            impl $m::Sink for DevSink<$m::Params> {
+                #[inline(always)]
+                fn generated(&mut self) {
+                    self.gen_all += 1;
+                }
+
+                #[inline(always)]
+                fn emit(&mut self, s: &$m::State) {
+                    self.emit_state(s);
+                }
+
+                #[inline(always)]
+                fn overflow(&mut self) {
+                    self.err |= ERR_ENCODING;
+                }
+            }
+
+            /// Inserts the initial states in `cur` and writes the new ones to `next`
+            ///
+            /// stats: [generated, generated in model, added, error bits]
+            #[kernel]
+            pub unsafe fn $seed(cur: *const u64, n_cur: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, table: *mut u64, cap: u64, stats: *mut u64) {
+                let tid = thread::index_1d().get() as u64;
+                let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap);
+                if tid < n_cur {
+                    // SAFETY: tid < n_cur, the number of states the host wrote to cur
+                    let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };
+                    sink.emit_state(&s);
+                }
+
+                unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
+            }
+
+            /// Expands every state of `cur` (one BFS level, W words per state) into `next`
+            ///
+            /// stats: [generated, generated in model, added, error bits]
+            #[kernel]
+            pub unsafe fn $expand(cur: *const u64, n_cur: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, table: *mut u64, cap: u64, stats: *mut u64) {
+                let tid = thread::index_1d().get() as u64;
+                let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap);
+                if tid < n_cur {
+                    // SAFETY: tid < n_cur, the number of states the host wrote to cur
+                    let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };
+                    if $m::successors(&s, &$m::Params, &mut sink) == 0 && $m::CHECK_DEADLOCK {
+                        sink.err |= ERR_DEADLOCK;
+                    }
+                }
+
+                unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
+            }
+
+            /// The expand kernel with the emit code at every slot (`successors_inline`), the ablation
+            #[kernel]
+            pub unsafe fn $inline(cur: *const u64, n_cur: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, table: *mut u64, cap: u64, stats: *mut u64) {
+                let tid = thread::index_1d().get() as u64;
+                let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap);
+                if tid < n_cur {
+                    // SAFETY: tid < n_cur, the number of states the host wrote to cur
+                    let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };
+                    if $m::successors_inline(&s, &$m::Params, &mut sink) == 0 && $m::CHECK_DEADLOCK {
+                        sink.err |= ERR_DEADLOCK;
+                    }
+                }
+
+                unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
+            }
+        )*
+    };
+}
+
+gen_kernels! {
+    ewd998_n3 => "../../model/gen/ewd998_n3.rs": ewd998_n3_seed, ewd998_n3_expand, ewd998_n3_expand_inline;
+    ewd998_n4 => "../../model/gen/ewd998_n4.rs": ewd998_n4_seed, ewd998_n4_expand, ewd998_n4_expand_inline;
+    ewd998big_n2 => "../../model/gen/ewd998big_n2.rs": ewd998big_n2_seed, ewd998big_n2_expand, ewd998big_n2_expand_inline;
+    ewd998big_n4 => "../../model/gen/ewd998big_n4.rs": ewd998big_n4_seed, ewd998big_n4_expand, ewd998big_n4_expand_inline;
+    lm_c6 => "../../model/gen/lm_c6.rs": lm_c6_seed, lm_c6_expand, lm_c6_expand_inline;
+    lm_c7 => "../../model/gen/lm_c7.rs": lm_c7_seed, lm_c7_expand, lm_c7_expand_inline;
+    lm_c8 => "../../model/gen/lm_c8.rs": lm_c8_seed, lm_c8_expand, lm_c8_expand_inline;
+    lm_c9 => "../../model/gen/lm_c9.rs": lm_c9_seed, lm_c9_expand, lm_c9_expand_inline;
+    lm_c10 => "../../model/gen/lm_c10.rs": lm_c10_seed, lm_c10_expand, lm_c10_expand_inline;
+    lm_n4c3 => "../../model/gen/lm_n4c3.rs": lm_n4c3_seed, lm_n4c3_expand, lm_n4c3_expand_inline;
+    lm_n4c4 => "../../model/gen/lm_n4c4.rs": lm_n4c4_seed, lm_n4c4_expand, lm_n4c4_expand_inline;
+    lm_n4c5 => "../../model/gen/lm_n4c5.rs": lm_n4c5_seed, lm_n4c5_expand, lm_n4c5_expand_inline;
 }

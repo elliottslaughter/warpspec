@@ -1,0 +1,20 @@
+host=code date=2026-11-06 23:44:41 CST workers=8 cfg=MC_EWD998_big_N2.cfg
+ 23:44:41 up 2 days, 17:34,  2 users,  load average: 38.81, 31.34, 18.19
+TLC2 Version 2026.11.06.182551 (rev: c058b21)
+Running breadth-first search Model-Checking with fp 111 and seed 4193820133958465467 with 8 workers on 24 cores with 21845MB heap and 24576MB offheap memory [pid: 1332440] (Linux 7.0.0-38-generic amd64, Ubuntu 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Starting... (2026-11-06 23:44:42)
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Computed 8 initial states...
+Computed 16 initial states...
+Finished computing initial states: 32 distinct states generated at 2026-11-06 23:44:42.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 5.9E-11
+83308 states generated, 16354 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 35.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 6 and the 95th percentile is 3).
+Finished in 00s at (2026-11-06 23:44:42)
+wall_s=0.9

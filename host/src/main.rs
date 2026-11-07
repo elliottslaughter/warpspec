@@ -1,7 +1,8 @@
 //! Drivers for the hand-compiled EWD998 checker: a multi-threaded CPU BFS and a GPU
 //! BFS that share one successor function (model/ewd998.rs), and a GPU fingerprint-set
 //! insert benchmark. `lm-*` commands run hand-compiled LamportMutex (src/lamport.rs) the
-//! same way. Each prints one JSON object
+//! same way, and `gen-*` commands run models tla-gpu-gen wrote (src/generated.rs). Each
+//! prints one JSON object
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
@@ -15,6 +16,7 @@ mod ewd998;
 
 use ewd998::{Params, Sink};
 
+mod generated;
 mod lamport;
 
 #[derive(Parser)]
@@ -97,6 +99,29 @@ enum Cmd {
         #[arg(long)]
         levels: bool,
     },
+    /// Breadth-first search of a generated model (model/gen) on the CPU with std threads
+    GenCpuBfs {
+        #[command(flatten)]
+        model: generated::GenArgs,
+        #[arg(long, default_value_t = 24)]
+        threads: usize,
+        /// Fingerprint-set slots (8 bytes each)
+        #[arg(long, default_value_t = 1 << 27)]
+        slots: u64,
+    },
+    /// Breadth-first search of a generated model on GPU 0
+    GenGpuBfs {
+        #[command(flatten)]
+        model: generated::GenArgs,
+        #[arg(long, default_value_t = 1 << 27)]
+        slots: u64,
+        /// Capacity of each of the two frontier buffers, in states
+        #[arg(long, default_value_t = 1 << 24)]
+        frontier: u64,
+        /// Print one line per level to stderr
+        #[arg(long)]
+        levels: bool,
+    },
     /// Insert pseudo-random keys into a GPU set in batches until a load factor
     FpBench {
         #[arg(long, default_value_t = 1 << 31)]
@@ -112,11 +137,12 @@ const ERR_INVARIANT: u64 = 1;
 const ERR_FRONTIER_FULL: u64 = 2;
 const ERR_ENCODING: u64 = 4;
 const ERR_TABLE_FULL: u64 = 8;
+const ERR_DEADLOCK: u64 = 16;
 const TAG: u64 = 1 << 63;
 const MAX_PROBE: u32 = 1 << 16;
 
 fn check_err(err: u64) -> Result<()> {
-    let names = [(ERR_INVARIANT, "invariant violated"), (ERR_FRONTIER_FULL, "frontier full"), (ERR_ENCODING, "encoding overflow"), (ERR_TABLE_FULL, "table full")];
+    let names = [(ERR_INVARIANT, "invariant violated"), (ERR_FRONTIER_FULL, "frontier full"), (ERR_ENCODING, "encoding overflow"), (ERR_TABLE_FULL, "table full"), (ERR_DEADLOCK, "deadlock")];
     let hit: Vec<_> = names.iter().filter(|(b, _)| err & b != 0).map(|(_, s)| *s).collect();
     if !hit.is_empty() {
         bail!("checker error: {}", hit.join(", "));
@@ -417,10 +443,13 @@ fn main() -> Result<()> {
         Cmd::LmGpuBfs { model, slots, frontier, levels } => lamport::gpu::bfs(model.params()?, model.inline, slots, frontier, levels)?,
         #[cfg(feature = "gpu")]
         Cmd::GpuBfs { model, slots, frontier, levels } => gpu::bfs(model.params()?, slots, frontier, levels)?,
+        Cmd::GenCpuBfs { model, threads, slots } => generated::cpu_bfs(&model, threads, slots)?,
+        #[cfg(feature = "gpu")]
+        Cmd::GenGpuBfs { model, slots, frontier, levels } => generated::gpu::bfs(&model, slots, frontier, levels)?,
         #[cfg(feature = "gpu")]
         Cmd::FpBench { slots, batch, max_load } => gpu::fp_bench(slots, batch, max_load)?,
         #[cfg(not(feature = "gpu"))]
-        Cmd::GpuBfs { .. } | Cmd::FpBench { .. } | Cmd::LmGpuBfs { .. } => bail!("built without the gpu feature"),
+        Cmd::GpuBfs { .. } | Cmd::FpBench { .. } | Cmd::LmGpuBfs { .. } | Cmd::GenGpuBfs { .. } => bail!("built without the gpu feature"),
     };
 
     println!("{out}");

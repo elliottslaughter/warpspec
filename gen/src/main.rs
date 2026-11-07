@@ -1,0 +1,426 @@
+//! tla-gpu-gen: compiles a TLA+ spec and its .cfg into a `no_std` Rust model file in
+//! the shape of the hand-compiled `model/lamport.rs`, which the CPU and GPU drivers run
+//!
+//!   tla-gpu-gen SPEC.tla CFG.cfg OUT.rs [--int-bits N] [--lib DIR]...
+//!
+//! The front end is tla-mc 0.2.2's lexer, parser and module loader; everything after
+//! parsing is here. See `stage.rs` for values, `act.rs` for successor enumeration,
+//! `ty.rs` for types and layout, and `emit.rs` for the generated file
+
+mod act;
+mod cv;
+mod emit;
+mod stage;
+mod ty;
+
+use clap::Parser as _;
+use color_eyre::eyre::{Result, bail, eyre};
+use cv::CV;
+use stage::{Cx, Env, Gen, V};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use tla_mc::ast::{Ast, Module};
+use tla_mc::parser::CfgVal;
+use tla_mc::{lexer, parser};
+use ty::{Layout, Step, Ty};
+
+#[derive(clap::Parser)]
+struct Args {
+    spec: PathBuf,
+    cfg: PathBuf,
+    out: PathBuf,
+    /// Bits for an integer whose type and constraints leave a side unbounded
+    #[arg(long, default_value_t = 5)]
+    int_bits: u32,
+    /// Extra directories to look for EXTENDS modules in (CommunityModules)
+    #[arg(long)]
+    lib: Vec<PathBuf>,
+}
+
+/// Modules TLC builds in, which are never read from source here
+const STANDARD: &[&str] = &[
+    "Naturals", "Integers", "Sequences", "FiniteSets", "TLC", "TLAPS", "NaturalsInduction", "WellFoundedInduction", "FiniteSetTheorems",
+    "SequenceTheorems", "SequencesExtTheorems", "FunctionTheorems", "Reals",
+];
+
+fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Result<()> {
+    if out.iter().any(|m| m.name == name) || STANDARD.contains(&name) {
+        return Ok(());
+    }
+    let file = format!("{name}.tla");
+    let path = std::iter::once(dir.to_path_buf()).chain(libs.iter().cloned()).map(|d| d.join(&file)).find(|p| p.is_file()).ok_or(eyre!("module {name} not found"))?;
+    let src = std::fs::read_to_string(&path)?;
+    let toks = lexer::lex_module(&src).map_err(|e| eyre!("{}: {e}", path.display()))?;
+    let mut m = parser::Parser::new(toks).module().map_err(|e| eyre!("{}: {e}", path.display()))?;
+    for e in m.extends.clone() {
+        load(dir, libs, &e, out)?;
+    }
+    for inst in m.instances.clone() {
+        let mut group = Vec::new();
+        // an INSTANCE the model never uses may fail to load or expand; skip it then
+        if load(dir, libs, &inst.module, &mut group).is_err() {
+            eprintln!("note: INSTANCE {} not loaded", inst.module);
+            continue;
+        }
+        match tla_mc::instance::expand(&inst, &group) {
+            Ok(x) => m.defs.extend(x.defs),
+            Err(e) => eprintln!("note: INSTANCE {} not expanded: {e}", inst.module),
+        }
+    }
+    out.push(m);
+    Ok(())
+}
+
+fn cfg_cv(v: &CfgVal) -> CV {
+    match v {
+        CfgVal::Int(i) => CV::Int(*i),
+        CfgVal::Str(s) => CV::Str(s.clone()),
+        CfgVal::Bool(b) => CV::Bool(*b),
+        CfgVal::Model(s) => CV::Model(s.clone()),
+        CfgVal::Set(xs) => CV::set(xs.iter().map(cfg_cv).collect()),
+        CfgVal::Tuple(xs) => CV::Tup(xs.iter().map(cfg_cv).collect()),
+    }
+}
+
+/// What the generator learned, for the generated file's header
+pub struct Report {
+    pub spec: String,
+    pub cfg: String,
+    pub notes: Vec<String>,
+    pub types: Vec<String>,
+}
+
+/// One unrolled action instance
+pub struct Slot {
+    pub label: String,
+    pub cx: Cx,
+    pub writes: Vec<(usize, u32, u32, String)>,
+}
+
+pub struct Model {
+    pub layout: Layout,
+    pub init: Vec<Vec<u64>>,
+    pub init_generated: usize,
+    pub slots: Vec<Slot>,
+    /// code for the CONSTRAINT conjuncts not turned into bounds, over `t`
+    pub residual: Option<(Vec<String>, String)>,
+    pub invariants: (Vec<String>, String),
+    pub check_deadlock: bool,
+}
+
+impl<'a> Gen<'a> {
+    /// `x`, `x[k]...` or `x.f...` for a state variable x, with constant keys
+    fn state_path(&self, env: &Env<'a>, a: &'a Ast) -> Option<(String, Vec<Step>)> {
+        match a {
+            Ast::Ident(v) if self.vars.contains(v) && stage::lookup(env, v).is_none() => Some((v.clone(), vec![])),
+            Ast::App(f, args) if args.len() == 1 => {
+                let (v, mut p) = self.state_path(env, f)?;
+                let mut cx = Cx::default();
+                match self.ev(&mut cx, env, &args[0]) {
+                    Ok(V::C(k)) => {
+                        p.push(Step::Key(k));
+                        Some((v, p))
+                    }
+                    _ => None,
+                }
+            }
+            Ast::Field(r, f) => {
+                let (v, mut p) = self.state_path(env, r)?;
+                p.push(Step::Field(f.clone()));
+                Some((v, p))
+            }
+            _ => None,
+        }
+    }
+
+    fn const_int(&self, env: &Env<'a>, a: &'a Ast) -> Option<i64> {
+        let mut cx = Cx::default();
+        match self.ev(&mut cx, env, a) {
+            Ok(V::C(CV::Int(i))) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// A bound `path op c` (or `c op path`, or on `Len(path)`) as (path, is_len, lo, hi)
+    fn bound_atom(&self, env: &Env<'a>, a: &'a Ast) -> Option<((String, Vec<Step>), bool, Option<i64>, Option<i64>)> {
+        let Ast::Bin(op, l, r) = a else { return None };
+        let flip = |op: &str| match op {
+            "<=" | "=<" | "\\leq" => ">=",
+            "<" => ">",
+            ">=" | "\\geq" => "<=",
+            ">" => "<",
+            _ => "",
+        };
+        let (side, op, c) = match (self.const_int(env, r), self.const_int(env, l)) {
+            (Some(c), _) => (&**l, *op, c),
+            (None, Some(c)) => (&**r, flip(op), c),
+            _ => return None,
+        };
+        let (path, is_len) = match side {
+            Ast::Apply(n, args) if n == "Len" && args.len() == 1 => (self.state_path(env, &args[0])?, true),
+            _ => (self.state_path(env, side)?, false),
+        };
+        let (lo, hi) = match op {
+            "<=" | "=<" | "\\leq" => (None, Some(c)),
+            "<" => (None, Some(c - 1)),
+            ">=" | "\\geq" => (Some(c), None),
+            ">" => (Some(c + 1), None),
+            _ => return None,
+        };
+        Some((path, is_len, lo, hi))
+    }
+
+    /// Tightens a type by one bound; false when the bound doesn't apply to it
+    fn apply_bound(types: &mut [(String, Ty)], (var, path): &(String, Vec<Step>), is_len: bool, lo: Option<i64>, hi: Option<i64>, from_constraint: bool) -> bool {
+        let Some((_, t)) = types.iter_mut().find(|(n, _)| n == var) else { return false };
+        let Ok(t) = t.at_mut(path) else { return false };
+        match (t, is_len) {
+            (Ty::Seq { cap, cap_c, .. }, true) => {
+                let Some(h) = hi else { return false };
+                if h < 0 {
+                    return false;
+                }
+                if cap.is_none_or(|c| (h as usize) < c || ((h as usize) == c && from_constraint)) {
+                    *cap = Some(h as usize);
+                    *cap_c = from_constraint;
+                }
+                true
+            }
+            (Ty::Int { lo: l, hi: h, lo_c, hi_c }, false) => {
+                if let Some(x) = lo {
+                    if l.is_none_or(|y| x > y || (x == y && from_constraint)) {
+                        *l = Some(x);
+                        *lo_c = from_constraint;
+                    }
+                }
+                if let Some(x) = hi {
+                    if h.is_none_or(|y| x < y || (x == y && from_constraint)) {
+                        *h = Some(x);
+                        *hi_c = from_constraint;
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+fn describe(t: &Ty) -> String {
+    match t {
+        Ty::Int { lo, hi, lo_c, hi_c } => format!(
+            "{}{}..{}{}",
+            if *lo_c { "[c]" } else { "" },
+            lo.map_or("?".into(), |x| x.to_string()),
+            hi.map_or("?".into(), |x| x.to_string()),
+            if *hi_c { "[c]" } else { "" }
+        ),
+        Ty::Bool => "BOOLEAN".into(),
+        Ty::Enum(u) => format!("enum of {}", u.len()),
+        Ty::Rec(fs) => format!("[{}]", fs.iter().map(|(n, t)| format!("{n}: {}", describe(t))).collect::<Vec<_>>().join(", ")),
+        Ty::Fun(kv) => {
+            let first = kv.first().map(|(_, t)| describe(t)).unwrap_or_default();
+            if kv.iter().all(|(_, t)| describe(t) == first) {
+                format!("[{} keys -> {first}]", kv.len())
+            } else {
+                format!("[{}]", kv.iter().map(|(k, t)| format!("{k}: {}", describe(t))).collect::<Vec<_>>().join(", "))
+            }
+        }
+        Ty::Set(u) => format!("subset of {} values", u.len()),
+        Ty::Seq { elem, cap, cap_c } => format!("Seq({}) cap {}{}", describe(elem), cap.map_or("?".into(), |c| c.to_string()), if *cap_c { "[c]" } else { "" }),
+    }
+}
+
+fn compile(args: &Args) -> Result<(Model, Report)> {
+    let dir = args.spec.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let name = args.spec.file_stem().unwrap().to_string_lossy().to_string();
+    let mut modules = Vec::new();
+    load(&dir, &args.lib, &name, &mut modules)?;
+    let cfg_src = std::fs::read_to_string(&args.cfg)?;
+    let cfg = parser::parse_cfg(lexer::lex(&cfg_src).map_err(|e| eyre!(e))?).map_err(|e| eyre!(e))?;
+    for (what, unsupported) in [
+        ("SYMMETRY", cfg.symmetry.is_some()),
+        ("VIEW", cfg.view.is_some()),
+        ("PROPERTY (liveness)", !cfg.properties.is_empty()),
+        ("ACTION_CONSTRAINT", !cfg.action_constraints.is_empty()),
+    ] {
+        if unsupported {
+            bail!("{what} is not supported");
+        }
+    }
+
+    let mut defs = HashMap::new();
+    let mut vars = Vec::new();
+    for m in &modules {
+        for d in &m.defs {
+            defs.insert(d.name.clone(), &**d);
+        }
+        vars.extend(m.variables.iter().cloned());
+    }
+    let mut g = Gen {
+        defs,
+        vars,
+        consts: cfg.constants.iter().map(|(n, v)| (n.clone(), cfg_cv(v))).collect(),
+        subst: cfg.substitutions.iter().cloned().collect(),
+        memo: Default::default(),
+        layout: None,
+        tmp: Default::default(),
+        reads: Default::default(),
+    };
+    let e = |s: String| eyre!(s);
+    let (init_ast, next_ast): (&Ast, &Ast) = match (&cfg.spec, &cfg.init, &cfg.next) {
+        (Some(s), _, _) => g.spec_parts(s).map_err(e)?,
+        (None, Some(i), Some(n)) => (&g.defs.get(i.as_str()).ok_or(eyre!("no {i}"))?.body, &g.defs.get(n.as_str()).ok_or(eyre!("no {n}"))?.body),
+        _ => bail!("the cfg names neither SPECIFICATION nor INIT and NEXT"),
+    };
+
+    // types from `v \in S` conjuncts of the invariants, then bounds
+    let mut notes = Vec::new();
+    let mut inv_conj = Vec::new();
+    for n in &cfg.invariants {
+        let d = g.defs.get(n.as_str()).ok_or(eyre!("no invariant {n}"))?;
+        g.conjuncts(&d.body, &None, &mut inv_conj).map_err(e)?;
+    }
+    let mut types: Vec<(String, Ty)> = Vec::new();
+    for v in &g.vars {
+        let mut found = None;
+        for (a, env) in &inv_conj {
+            if let Ast::Bin("\\in", l, r) = a {
+                if matches!(&**l, Ast::Ident(x) if x == v) {
+                    let mut cx = Cx::default();
+                    if let Ok(V::C(s)) = g.ev(&mut cx, env, r) {
+                        found = Some(Ty::of_set(&s).map_err(|m| eyre!("{v}: {m}"))?);
+                        break;
+                    }
+                }
+            }
+        }
+        types.push((v.clone(), found.ok_or(eyre!("{v}: no `{v} \\in S` conjunct in an invariant to take its type from"))?));
+    }
+    let mut con_conj = Vec::new();
+    for n in &cfg.constraints {
+        let d = g.defs.get(n.as_str()).ok_or(eyre!("no constraint {n}"))?;
+        g.conjuncts(&d.body, &None, &mut con_conj).map_err(e)?;
+    }
+    let mut residual = Vec::new();
+    for (a, env) in &con_conj {
+        match g.bound_atom(env, a) {
+            Some((path, is_len, lo, hi)) if Gen::apply_bound(&mut types, &path, is_len, lo, hi, true) => {}
+            _ => residual.push((*a, env.clone())),
+        }
+    }
+    for (a, env) in &inv_conj {
+        if let Some((path, is_len, lo, hi)) = g.bound_atom(env, a) {
+            Gen::apply_bound(&mut types, &path, is_len, lo, hi, false);
+        }
+    }
+    for (n, t) in &mut types {
+        t.close(args.int_bits, n, &mut notes).map_err(e)?;
+    }
+    let type_lines: Vec<String> = types.iter().map(|(n, t)| format!("{n}: {}", describe(t))).collect();
+    g.layout = Some(Layout::build(&types).map_err(e)?);
+
+    // Init: constant, enumerated now
+    let init_brs = g.enumerate(init_ast, &None, Cx { init: true, ..Default::default() }).map_err(e)?;
+    let mut init = Vec::new();
+    let lay = g.layout.as_ref().unwrap();
+    for b in &init_brs {
+        if !b.pre.is_empty() || !b.post.is_empty() {
+            bail!("Init has a guard that is not constant");
+        }
+        let mut words = vec![0u64; lay.words];
+        let mut cx = Cx { init: true, assigns: b.assigns.clone(), ..Default::default() };
+        let mut ok = true;
+        for c in &cfg.constraints {
+            let d = g.defs[c.as_str()];
+            match g.ev(&mut cx, &None, &d.body).map_err(e)? {
+                V::C(CV::Bool(x)) => ok &= x,
+                v => bail!("constraint {c} on an initial state is not constant: {v:?}"),
+            }
+        }
+        for (n, l) in &lay.vars {
+            let Some(V::C(v)) = b.assigns.get(n) else { bail!("Init leaves {n} unassigned or not constant") };
+            g.pack_const(l, v, &mut words).map_err(e)?;
+        }
+        if ok {
+            init.push(words);
+        }
+    }
+
+    // Next: one slot per branch
+    let brs = g.enumerate(next_ast, &None, Cx::on("s")).map_err(e)?;
+    let mut slots = Vec::new();
+    for mut b in brs {
+        let mut writes = Vec::new();
+        let label = b.label.join(" ");
+        let lay = g.layout.as_ref().unwrap();
+        for (n, l) in &lay.vars {
+            let Some(v) = b.assigns.get(n).cloned() else { bail!("{label}: {n}' is never assigned, which TLC reports as an error") };
+            g.write_lay(&mut b, l, &v, &mut writes).map_err(e)?;
+        }
+        slots.push(Slot { label, cx: b, writes });
+    }
+
+    let residual = if residual.is_empty() {
+        None
+    } else {
+        let mut cx = Cx::on("t");
+        let mut parts = Vec::new();
+        for (a, env) in &residual {
+            match g.ev(&mut cx, env, a).map_err(e)? {
+                V::C(CV::Bool(true)) => {}
+                V::C(CV::Bool(false)) => parts.push("false".to_string()),
+                V::B(c) => parts.push(c),
+                v => bail!("constraint is not a boolean: {v:?}"),
+            }
+        }
+        notes.push(format!("{} CONSTRAINT conjuncts are checked on each successor, not as bounds", residual.len()));
+        Some((cx.stmts, if parts.is_empty() { "true".into() } else { parts.join(" && ") }))
+    };
+
+    let mut cx = Cx::on("s");
+    let mut parts = Vec::new();
+    for n in &cfg.invariants {
+        let d = g.defs[n.as_str()];
+        match g.ev(&mut cx, &None, &d.body).map_err(|m| eyre!("invariant {n}: {m}"))? {
+            V::C(CV::Bool(true)) => {}
+            V::C(CV::Bool(false)) => parts.push("false".to_string()),
+            V::B(c) => parts.push(c),
+            v => bail!("invariant {n} is not a boolean: {v:?}"),
+        }
+    }
+    let invariants = (cx.stmts, if parts.is_empty() { "true".into() } else { parts.join(" && ") });
+
+    let model = Model {
+        layout: g.layout.take().unwrap(),
+        init,
+        init_generated: init_brs.len(),
+        slots,
+        residual,
+        invariants,
+        check_deadlock: cfg.check_deadlock,
+    };
+    let report = Report { spec: args.spec.display().to_string(), cfg: args.cfg.display().to_string(), notes, types: type_lines };
+    Ok((model, report))
+}
+
+fn main() -> Result<()> {
+    color_eyre::install()?;
+    let args = Args::parse();
+    let (model, report) = compile(&args)?;
+    let src = emit::file(&model, &report);
+    std::fs::write(&args.out, src)?;
+    eprintln!(
+        "{}: {} words, {} slots, {} initial states, deadlock check {}",
+        args.out.display(),
+        model.layout.words,
+        model.slots.len(),
+        model.init.len(),
+        model.check_deadlock
+    );
+    for n in &report.notes {
+        eprintln!("note: {n}");
+    }
+    Ok(())
+}
+

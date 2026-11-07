@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # One GPU-queue job: build the PTX and the host, check N=3 against TLC (plus
 # compute-sanitizer), time N=4, then the fingerprint-capacity benchmark. lm* phases do
-# the same for LamportMutex
-#   scripts/gpu-run.sh <tag> [phases: build,check,bench,fp,lmcheck,lmbench,lmbig,lmncu]
+# the same for LamportMutex, and gen* phases for the models tla-gpu-gen wrote
+#   scripts/gpu-run.sh <tag> [phases: build,check,bench,fp,lmcheck,lmbench,lmbig,lmncu,
+#                                     gencheck,genbench,genbig,genncu]
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 tag=$1; phases=${2:-build,check,bench,fp}
@@ -101,5 +102,81 @@ if has lmncu; then
       "$bin" lm-gpu-bfs --n 4 --max-clock 4 $(vflag $v) > "$out/lm-ncu-n4-c4-$v.txt" 2>&1 || true
     echo "== ncu $v"
     grep -E "Duration|DRAM Throughput|Compute \(SM\) Throughput|Achieved Occupancy|Registers Per|L1/TEX Hit|L2 Hit|Executed Ipc Active|Branch Efficiency|Avg. Divergent|Warp Cycles Per Issued|Avg. Active Threads Per Warp|Executed Instructions  " "$out/lm-ncu-n4-c4-$v.txt"
+  done
+fi
+
+# generated models (model/gen, scripts/gen_models.sh): name, slots, frontier, and TLC's
+# distinct/generated/depth from results/tlc
+gen_models=(
+  "ewd998_n3 $((1<<23)) $((1<<22)) 1520618/11238019/59"
+  "ewd998_n4 $((1<<29)) $((1<<27)) 248006200/2696907118/104"
+  "ewd998big_n2 $((1<<20)) $((1<<20)) 16354/83308/35"
+  "lm_c6 $((1<<22)) $((1<<20)) 724274/2729079/61"
+  "lm_c7 $((1<<23)) $((1<<21)) 1528797/5694623/67"
+  "lm_c8 $((1<<23)) $((1<<21)) 2763329/10216216/72"
+  "lm_c9 $((1<<24)) $((1<<21)) 4508936/16590792/80"
+  "lm_c10 $((1<<24)) $((1<<22)) 6859761/25165148/89"
+  "lm_n4c3 $((1<<22)) $((1<<20)) 955798/7302151/33"
+  "lm_n4c4 $((1<<27)) $((1<<24)) 37706250/274500203/51"
+  "lm_n4c5 $((1<<30)) $((1<<26)) 561679480/4003020830/65"
+)
+gsumm() { python3 -c "import json,sys;d=json.load(sys.stdin);print(d['spec'],'inline' if d['extra']['inline'] else 'mask','distinct',d['distinct'],'generated',d['generated_all'],'depth',d['depth'],'s',round(d['seconds'],4))"; }
+# prints PASS or FAIL against the expected distinct/generated/depth
+gate() { python3 -c "import json,sys;d=json.load(open(sys.argv[1]));e=sys.argv[2];g='%d/%d/%d'%(d['distinct'],d['generated_all'],d['depth']);print(('PASS' if g==e else 'FAIL'),d['spec'],'inline' if d['extra']['inline'] else 'mask',g,'want',e)" "$1" "$2"; }
+
+if has gencheck; then
+  for v in "${variants[@]}"; do
+    for m in "${gen_models[@]}"; do
+      read -r name slots front want <<<"$m"
+      "$bin" gen-gpu-bfs --model "$name" --slots "$slots" --frontier "$front" $(vflag $v) > "$out/gen-$name-$v.json" 2> "$out/gen-$name-$v.err" \
+        || { echo "FAIL $name $v: $(tail -3 "$out/gen-$name-$v.err")"; continue; }
+      gate "$out/gen-$name-$v.json" "$want"
+    done
+    for name in ewd998_n3 lm_c6; do
+      compute-sanitizer --tool memcheck --error-exitcode 9 "$bin" gen-gpu-bfs --model $name --slots $((1<<23)) --frontier $((1<<22)) $(vflag $v) > "$out/gen-memcheck-$name-$v.txt" 2>&1 \
+        && echo "memcheck clean ($name $v)" || { echo "memcheck failed ($name $v)"; tail -30 "$out/gen-memcheck-$name-$v.txt"; }
+    done
+  done
+fi
+
+if has genbench; then
+  # hand-compiled (A) against generated (B), in ABBA rounds so drift hits both alike
+  ewd_a() { "$bin" gpu-bfs --n 4; }
+  ewd_b() { "$bin" gen-gpu-bfs --model ewd998_n4 --slots $((1<<29)) --frontier $((1<<27)) "$@"; }
+  lm_a() { "$bin" lm-gpu-bfs --n 4 --max-clock 5 --slots $((1<<30)) --frontier $((1<<26)) "$@"; }
+  lm_b() { "$bin" gen-gpu-bfs --model lm_n4c5 --slots $((1<<30)) --frontier $((1<<26)) "$@"; }
+  t() { python3 -c "import json,sys;d=json.load(sys.stdin);print(round(d['seconds'],4),d['distinct'],d['generated_all'],d['depth'])"; }
+  ewd_a > /dev/null; ewd_b > /dev/null
+  for r in 1 2 3; do
+    echo "ewd r$r hand $(ewd_a | tee "$out/bench-ewd-hand-r$r-a.json" | t) gen $(ewd_b | tee "$out/bench-ewd-gen-r$r-a.json" | t) gen-inline $(ewd_b --inline | tee "$out/bench-ewd-geninline-r$r.json" | t) gen $(ewd_b | tee "$out/bench-ewd-gen-r$r-b.json" | t) hand $(ewd_a | tee "$out/bench-ewd-hand-r$r-b.json" | t)"
+  done
+  lm_a > /dev/null; lm_b > /dev/null
+  for r in 1 2; do
+    echo "lm r$r hand $(lm_a | tee "$out/bench-lm-hand-r$r-a.json" | t) gen $(lm_b | tee "$out/bench-lm-gen-r$r-a.json" | t) gen-inline $(lm_b --inline | tee "$out/bench-lm-geninline-r$r.json" | t) hand-inline $(lm_a --inline | tee "$out/bench-lm-handinline-r$r.json" | t) gen $(lm_b | tee "$out/bench-lm-gen-r$r-b.json" | t) hand $(lm_a | tee "$out/bench-lm-hand-r$r-b.json" | t)"
+  done
+  ewd_b --levels > "$out/gen-ewd998_n4-levels.json" 2> "$out/gen-ewd998_n4-levels.txt"
+  lm_b --levels > "$out/gen-lm_n4c5-levels.json" 2> "$out/gen-lm_n4c5-levels.txt"
+fi
+
+if has genbig; then
+  # EWD998 under BigConstraint at N=4, TLC 1566720292/17449320058/135
+  big=(--slots 2600000000 --frontier $((1<<27)))
+  "$bin" gen-gpu-bfs --model ewd998big_n4 "${big[@]}" > "$out/gen-ewd998big_n4-mask.json" 2> "$out/gen-ewd998big_n4-mask.err" \
+    && gate "$out/gen-ewd998big_n4-mask.json" 1566720292/17449320058/135 || tail -3 "$out/gen-ewd998big_n4-mask.err"
+  "$bin" gpu-bfs --n 4 --cmax 4 --pmax 4 --qmax 12 "${big[@]}" | tee "$out/hand-ewd998big_n4.json" | python3 -c "import json,sys;d=json.load(sys.stdin);print('hand big',d['distinct'],d['generated_all'],d['depth'],round(d['seconds'],4))"
+  "$bin" gen-gpu-bfs --model ewd998big_n4 "${big[@]}" | gsumm
+fi
+
+if has genncu; then
+  # one of the widest levels of each: EWD998 N4 level 17 (hand launch 0 is the seed,
+  # generated launch 0 is level 1), LamportMutex N=4 c4 level 26
+  sec=(--section SpeedOfLight --section MemoryWorkloadAnalysis --section Occupancy --section WarpStateStats --section LaunchStats --section ComputeWorkloadAnalysis --section InstructionStats)
+  ncu --clock-control none --kernel-name ewd998_expand --launch-skip 16 --launch-count 1 "${sec[@]}" "$bin" gpu-bfs --n 4 > "$out/ncu-ewd-hand.txt" 2>&1 || true
+  ncu --clock-control none --kernel-name ewd998_n4_expand --launch-skip 16 --launch-count 1 "${sec[@]}" "$bin" gen-gpu-bfs --model ewd998_n4 --slots $((1<<29)) --frontier $((1<<27)) > "$out/ncu-ewd-gen.txt" 2>&1 || true
+  ncu --clock-control none --kernel-name lamport_expand --launch-skip 25 --launch-count 1 "${sec[@]}" "$bin" lm-gpu-bfs --n 4 --max-clock 4 > "$out/ncu-lm-hand.txt" 2>&1 || true
+  ncu --clock-control none --kernel-name lm_n4c4_expand --launch-skip 25 --launch-count 1 "${sec[@]}" "$bin" gen-gpu-bfs --model lm_n4c4 > "$out/ncu-lm-gen.txt" 2>&1 || true
+  for f in ewd-hand ewd-gen lm-hand lm-gen; do
+    echo "== ncu $f"
+    grep -E "Duration|DRAM Throughput|Compute \(SM\) Throughput|Achieved Occupancy|Registers Per|L2 Hit|Executed Ipc Active|Avg. Divergent|Warp Cycles Per Issued|Executed Instructions  " "$out/ncu-$f.txt"
   done
 fi
