@@ -10,4 +10,6 @@ opts=()
 while [[ $# -gt 0 && $1 != -- ]]; do opts+=("$1"); shift; done
 [[ ${1:-} == -- ]] || { echo "usage: cpu-submit.sh <name> [homebased options] -- <command> [args...]" >&2; exit 2; }
 shift
-exec homebased task run --name "$name" "${opts[@]}" -- systemd-run --user --scope -q --nice=10 -- "$@"
+# --expand-environment=no: systemd would otherwise expand ${var} in the command itself,
+# before the program (a `bash -c` script, say) sees its arguments
+exec homebased task run --name "$name" "${opts[@]}" -- systemd-run --user --scope -q --nice=10 --expand-environment=no -- "$@"

@@ -214,9 +214,9 @@ pub mod gpu {
         let stream = ctx.default_stream();
         let module = ctx.load_module(Ptx::from_src(PTX))?;
         let expand_fn = module.load_function(if inline { "lamport_expand_inline" } else { "lamport_expand" })?;
-        let mut table = stream.alloc_zeros::<u64>(slots as usize)?;
-        let mut cur = stream.alloc_zeros::<u64>(frontier as usize * W)?;
-        let mut next = stream.alloc_zeros::<u64>(frontier as usize * W)?;
+        let mut table = stream.alloc_zeros::<u64>(crate::buf_len(slots, 1)?)?;
+        let mut cur = stream.alloc_zeros::<u64>(crate::buf_len(frontier, W)?)?;
+        let mut next = stream.alloc_zeros::<u64>(crate::buf_len(frontier, W)?)?;
         let mut next_len = stream.alloc_zeros::<u64>(1)?;
         let mut stats = stream.alloc_zeros::<u64>(4)?;
         stream.synchronize()?;

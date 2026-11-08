@@ -612,11 +612,11 @@ pub mod gpu {
             bail!("frontier or candidate buffer smaller than Init");
         }
 
-        let mut set = stream.alloc_zeros::<u64>(nb as usize * cset::WORDS)?;
-        let mut table = stream.alloc_zeros::<u64>(slots as usize)?;
-        let mut cur = stream.alloc_zeros::<u64>(frontier as usize * w)?;
-        let mut cand = stream.alloc_zeros::<u64>(cands as usize * w)?;
-        let mut next = stream.alloc_zeros::<u64>(frontier as usize * w)?;
+        let mut set = stream.alloc_zeros::<u64>(crate::buf_len(nb, cset::WORDS)?)?;
+        let mut table = stream.alloc_zeros::<u64>(crate::buf_len(slots, 1)?)?;
+        let mut cur = stream.alloc_zeros::<u64>(crate::buf_len(frontier, w)?)?;
+        let mut cand = stream.alloc_zeros::<u64>(crate::buf_len(cands, w)?)?;
+        let mut next = stream.alloc_zeros::<u64>(crate::buf_len(frontier, w)?)?;
         let mut cand_len = stream.alloc_zeros::<u64>(1)?;
         let mut next_len = stream.alloc_zeros::<u64>(1)?;
         // expand counts in stats, the filter's new states in fstats; each has error bits
@@ -723,9 +723,9 @@ pub mod gpu {
             bail!("frontier smaller than Init");
         }
 
-        let mut table = stream.alloc_zeros::<u64>(slots as usize)?;
-        let mut cur = stream.alloc_zeros::<u64>(frontier as usize * w)?;
-        let mut next = stream.alloc_zeros::<u64>(frontier as usize * w)?;
+        let mut table = stream.alloc_zeros::<u64>(crate::buf_len(slots, 1)?)?;
+        let mut cur = stream.alloc_zeros::<u64>(crate::buf_len(frontier, w)?)?;
+        let mut next = stream.alloc_zeros::<u64>(crate::buf_len(frontier, w)?)?;
         let mut next_len = stream.alloc_zeros::<u64>(1)?;
         let mut stats = stream.alloc_zeros::<u64>(4)?;
         stream.synchronize()?;

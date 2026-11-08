@@ -174,6 +174,18 @@ const ERR_SET_FULL: u64 = 32;
 const TAG: u64 = 1 << 63;
 const MAX_PROBE: u32 = 1 << 16;
 
+/// Length in words of a device buffer of `n` entries of `words` words each. The kernels
+/// take `n` as their capacity, so a product that wraps would leave them writing past a
+/// short allocation; this fails instead, and leaves room for the driver's byte count
+#[cfg(feature = "gpu")]
+fn buf_len(n: u64, words: usize) -> Result<usize> {
+    usize::try_from(n)
+        .ok()
+        .and_then(|n| n.checked_mul(words))
+        .filter(|len| len.checked_mul(size_of::<u64>()).is_some())
+        .ok_or_else(|| color_eyre::eyre::eyre!("buffer of {n} entries of {words} words doesn't fit in memory"))
+}
+
 fn check_err(err: u64) -> Result<()> {
     let names = [(ERR_INVARIANT, "invariant violated"), (ERR_FRONTIER_FULL, "frontier full"), (ERR_ENCODING, "encoding overflow"), (ERR_TABLE_FULL, "table full"), (ERR_DEADLOCK, "deadlock"), (ERR_SET_FULL, "compact set full")];
     let hit: Vec<_> = names.iter().filter(|(b, _)| err & b != 0).map(|(_, s)| *s).collect();
@@ -364,9 +376,9 @@ mod gpu {
         let module = ctx.load_module(Ptx::from_src(PTX))?;
         let seed_fn = module.load_function("ewd998_seed")?;
         let expand_fn = module.load_function("ewd998_expand")?;
-        let mut table = stream.alloc_zeros::<u64>(slots as usize)?;
-        let mut cur = stream.alloc_zeros::<u64>(frontier as usize)?;
-        let mut next = stream.alloc_zeros::<u64>(frontier as usize)?;
+        let mut table = stream.alloc_zeros::<u64>(crate::buf_len(slots, 1)?)?;
+        let mut cur = stream.alloc_zeros::<u64>(crate::buf_len(frontier, 1)?)?;
+        let mut next = stream.alloc_zeros::<u64>(crate::buf_len(frontier, 1)?)?;
         let mut next_len = stream.alloc_zeros::<u64>(1)?;
         let mut stats = stream.alloc_zeros::<u64>(4)?;
         stream.synchronize()?;
@@ -551,7 +563,7 @@ mod gpu {
         let mut dev_table = None;
         let mut host_table: *mut std::ffi::c_void = std::ptr::null_mut();
         let table_ptr: u64 = if host {
-            let bytes = slots as usize * 8;
+            let bytes = crate::buf_len(slots, 1)? * 8;
             // SAFETY: a fresh pinned allocation of `bytes`, zeroed before any kernel reads it
             // and freed below after the last synchronize
             unsafe {
@@ -562,7 +574,7 @@ mod gpu {
                 d
             }
         } else {
-            let t = stream.alloc_zeros::<u64>(slots as usize)?;
+            let t = stream.alloc_zeros::<u64>(crate::buf_len(slots, 1)?)?;
             // the guard only orders this read of the address against the stream
             let p = {
                 let (p, _guard) = t.device_ptr(&stream);
@@ -610,7 +622,7 @@ mod gpu {
         // bandwidth a sorted, streamed host tier would get
         let mut pcie = Vec::new();
         if host {
-            let n = (4usize << 30).min(slots as usize * 8) / 8;
+            let n = (4usize << 30).min(crate::buf_len(slots, 1)? * 8) / 8;
             let dev = stream.alloc_zeros::<u64>(n)?;
             let dptr = {
                 let (p, _guard) = dev.device_ptr(&stream);

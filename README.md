@@ -18,7 +18,7 @@ This repo was split out of `private-workbench/experiments/tla-gpu-model-checker/
 | `specs/ewd998/` | EWD998 from tlaplus/Examples `ca16805` with safety-only configs, plus `MC_EWD998_big` with wider bounds: `BigConstraint` (1,566,720,292 states at N = 4) and `P5Constraint`, pending <= 5 (2,127,805,446) |
 | `specs/lamport_mutex/` | LamportMutex from tlaplus/Examples `ca16805`, with `MC_c<k>.cfg` (N = 3) and `MC_n4_c<k>.cfg` (N = 4) for maxClock = k and MaxNat = k + 1 |
 | `specs/paxos_commit/` | PaxosCommit and TCommit from tlaplus/Examples `ca16805`, with the Examples cfg (RM = 2) and `PaxosCommit_rm3.cfg` |
-| `specs/kvs/` | KeyValueStore (snapshot isolation) from tlaplus/Examples `ca16805` with its three safety configs; Large has no counts in the manifest and fills the CPU's 2^28-slot table |
+| `specs/kvs/` | KeyValueStore (snapshot isolation) from tlaplus/Examples `ca16805` with its three safety configs. The manifest records no counts for any of them; Small and Medium are checked against TLC runs in `results/tlc/` (TLC's depth for Medium is 22 with one worker but 23 with eight, so the 1-worker log is the oracle), and Large, which fills the CPU's 2^28-slot table, only against a repeat GPU run |
 | `specs/regress/` | Generator regression fixtures, each with TLC's counts in a `manifest.json` of the Examples format, which `scripts/sweep_check.py` checks with the corpus: `SelArm` selects between an `Append` and a longer literal that its CONSTRAINT prunes |
 | `specs/ewd998-tlamc/` | The same spec with `Sum` rewritten as a recursive fold, because tla-mc 0.2.2 rejects CommunityModules' `MapThenFoldSet` |
 | `scripts/scan_features.py` | Feature-usage scan of `corpus/examples` and `corpus/industrial` |

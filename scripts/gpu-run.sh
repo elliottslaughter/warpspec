@@ -255,8 +255,9 @@ print(lo)" "$1"; }
 fi
 
 if has kvs; then
-  # KeyValueStore safety configs: Small against TLC's counts, Medium against the generated
-  # CPU checker's (the manifest records none), then Large, which fills the CPU's 2^28-slot
+  # KeyValueStore safety configs, which the manifest records no counts for: Small and Medium
+  # against TLC runs (results/tlc/kvs-safety-*; TLC reports Medium's depth as 23 with eight
+  # workers and 22 with one, which is the BFS depth), then Large, which fills the CPU's 2^28-slot
   # table and has no recorded counts, on the largest compact set that fits beside its level
   # table and frontier (2^28 buckets, 17.2 GB, about 2.9B states at 0.9 load). kvs1 stopped
   # with 241M candidates at level 20 and more at 21 in a 2^28 frontier, so the candidate
@@ -271,6 +272,15 @@ if has kvs; then
       gate "$out/kvs-$m-$v.json" "$want"
     done
   done
+  # a candidate buffer whose byte count wraps must be refused before anything is allocated,
+  # not handed to the kernels as a capacity larger than the buffer
+  if "$bin" gen-gpu-bfs --model kvs_small --compact $((1<<20)) --slots $((1<<20)) --frontier $((1<<20)) --candidates $((1<<62)) > /dev/null 2> "$out/kvs-oversize.err"; then
+    echo "oversized --candidates ran"; kvs_bad=1
+  elif grep -q "doesn't fit in memory" "$out/kvs-oversize.err"; then
+    echo "oversized --candidates refused"
+  else
+    tail -3 "$out/kvs-oversize.err"; kvs_bad=1
+  fi
   large=(--model kvs_large --compact $((1<<28)) --slots 640000000 --frontier 200000000 --candidates 450000000)
   if "$bin" gen-gpu-bfs "${large[@]}" --levels > "$out/kvs-large-levels.json" 2> "$out/kvs-large-levels.txt"; then
     "$bin" gen-gpu-bfs "${large[@]}" > "$out/kvs-large-r1.json" 2> "$out/kvs-large-r1.err" || { tail -3 "$out/kvs-large-r1.err"; kvs_bad=1; }
