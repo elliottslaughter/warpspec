@@ -282,8 +282,9 @@ fn sym_field(s: &State, w: u32, off: u32, width: u32) -> u64 {
 }
 
 /// The least of `s` and its images under the other elements of the SYMMETRY group, which
-/// TLC fingerprints
-#[inline(never)]
+/// TLC fingerprints. Inlined because the GPU build allows no calls in the PTX; the body is
+/// a walk over the tables, so each copy stays small whatever the group's size
+#[inline(always)]
 pub fn canon(s: &State) -> State {
     let mut m = *s;
     let mut k = 0;
