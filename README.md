@@ -34,7 +34,7 @@ This repo was split out of `private-workbench/experiments/tla-gpu-model-checker/
 
 ## Running
 
-CPU-only runs can go straight through homebased tasks; GPU work must go through the queue.
+CPU-only runs go through homebased tasks, and long ones (corpus sweeps, CPU arms) through `scripts/cpu-submit.sh`, which runs them in their own user scope at nice 10 so they don't hold the shared host's load up for timing jobs; sweeps use at most 8 threads. GPU work must go through the queue.
 
 ```bash
 # TLC oracle: workers, spec, cfg, tag; writes results/tlc/<tag>.log
@@ -75,7 +75,7 @@ scripts/gen_cpu_suite.sh
 # SWEEP_CFGS=specifications/KeyValueStore/MCKVSSafetyLarge.cfg SWEEP_TIMEOUT=14400
 # SWEEP_TSV=results/gen/sweep-check-kvs-large.tsv scripts/sweep_check.py)
 scripts/gen_sweep.py
-scripts/sweep_check.py
+scripts/cpu-submit.sh "corpus recheck" --timeout 6h -- "$PWD/scripts/sweep_check.py"
 ```
 
 `gpu-run.sh` phases: `check`, `bench`, `size`, `n5`, `ncu` and `fp` for EWD998; `lmcheck`, `lmbench`, `lmbig` and `lmncu` for LamportMutex; `gencheck` (every generated model against TLC's counts, plus memcheck), `compact` (the compact set against the 8-byte table, plus memcheck), `pciediag` (copy cases and the link under load), `sizeprobe` (EWD998 N=4 bounds past 1.57B states), `sizetest` (the generated N=4 models at 1.57B and 2.13B states on the compact set, with per-level candidates), `genbench` (hand-compiled against generated, in ABBA rounds), `genbig`, `genpc` (PaxosCommit a4 and RM3) and `genncu` for generated models. Each runs for both the mask kernel and the inline ablation. Outputs go to `results/gpu/<tag>/`. `CPU_CMD=lm-cpu-bfs scripts/cpu_bench.sh` runs the LamportMutex CPU arm.

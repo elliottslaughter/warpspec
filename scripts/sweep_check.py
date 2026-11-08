@@ -20,6 +20,9 @@ target = pathlib.Path(os.environ.get("SWEEP_TARGET", home / ".cache/tla-gpu/targ
 lib = root / "third_party/CommunityModules/modules"
 out_dir = root / "model/sweep"
 threads = os.environ.get("SWEEP_THREADS", "8")
+# the host is shared with timing jobs that wait for a quiet box
+if int(threads) > 8:
+    raise SystemExit(f"SWEEP_THREADS={threads}: sweeps run on at most 8 threads")
 limit = int(os.environ.get("SWEEP_TIMEOUT", "600"))
 
 # manifest entry per cfg path, with the absolute spec and cfg paths; the fixtures' paths are
