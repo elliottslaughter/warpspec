@@ -75,3 +75,4 @@ specifications/transaction_commit/2PCwithBTM.cfg	s_transaction_commit_2pcwithbtm
 specifications/transaction_commit/PaxosCommit.cfg	s_transaction_commit_paxoscommit	success 1321761/16959159/28	success 1321761/16959159/28	PASS
 specifications/transaction_commit/TCommit.cfg	s_transaction_commit_tcommit	success 34/94/7	success 34/94/7	PASS
 specifications/transaction_commit/TwoPhase.cfg	s_transaction_commit_twophase	success 288/1146/11	success 288/1146/11	PASS
+specs/regress/SelArm.cfg	s_specs_regress_selarm	success 3/4/3	success 3/4/3	PASS

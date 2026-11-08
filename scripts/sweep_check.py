@@ -3,9 +3,13 @@
 manifest records: generates each into model/sweep/, builds the host with the sweep feature,
 runs the generated CPU checker and writes results/gen/sweep-check.tsv
 
-Run scripts/gen_sweep.py first; this reads the ok rows of results/gen/sweep.tsv. SWEEP_CFGS
-(comma-separated cfg paths) checks those instead, SWEEP_GEN names another generator binary and
-SWEEP_TARGET another cargo target directory"""
+Run scripts/gen_sweep.py first; this reads the ok rows of results/gen/sweep.tsv, plus the
+generator's regression fixtures in specs/regress/, whose manifest.json gives TLC's counts in the
+same format and whose rows are counted apart from the corpus.
+
+SWEEP_CFGS (comma-separated cfg paths) checks those instead, SWEEP_GEN names another generator
+binary, SWEEP_TARGET another cargo target directory, SWEEP_TIMEOUT a run's limit in seconds
+(600) and SWEEP_TSV another output file"""
 import json, os, pathlib, re, subprocess
 
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -16,13 +20,17 @@ target = pathlib.Path(os.environ.get("SWEEP_TARGET", home / ".cache/tla-gpu/targ
 lib = root / "third_party/CommunityModules/modules"
 out_dir = root / "model/sweep"
 threads = os.environ.get("SWEEP_THREADS", "8")
+limit = int(os.environ.get("SWEEP_TIMEOUT", "600"))
 
-# manifest entry per cfg path
+# manifest entry per cfg path, with the absolute spec and cfg paths; the fixtures' paths are
+# relative to the repo, the corpus's to corpus/examples
 manifest = {}
-for man in ex.glob("specifications/*/manifest.json"):
+regress = root / "specs/regress/manifest.json"
+for base, man in [(ex, m) for m in ex.glob("specifications/*/manifest.json")] + [(root, regress)]:
     for m in json.loads(man.read_text()).get("modules", []):
         for model in m.get("models", []):
-            manifest[model["path"]] = (m["path"], model)
+            manifest[model["path"]] = (base / m["path"], base / model["path"], model)
+fixtures = [model["path"] for m in json.loads(regress.read_text())["modules"] for model in m["models"]]
 
 # TLC logs in results/tlc/ for manifests that record no counts, or whose depth came from a
 # multi-worker run, where TLC's reported depth can exceed the BFS depth; these win
@@ -43,7 +51,7 @@ def tlc_counts(tag):
 
 
 rows = [l.split("\t") for l in (root / "results/gen/sweep.tsv").read_text().splitlines()[1:]]
-ok = os.environ["SWEEP_CFGS"].split(",") if os.environ.get("SWEEP_CFGS") else [r[0] for r in rows if r[1] == "ok"]
+ok = os.environ["SWEEP_CFGS"].split(",") if os.environ.get("SWEEP_CFGS") else [r[0] for r in rows if r[1] == "ok"] + fixtures
 out_dir.mkdir(parents=True, exist_ok=True)
 
 
@@ -52,10 +60,9 @@ def generate(cfgs, int_bits):
     generated (name, cfg) pairs and a TSV row for each cfg the generator rejected"""
     out, failed = [], {}
     for cfg in cfgs:
-        spec, model = manifest[cfg]
+        spec_path, cfg_path, model = manifest[cfg]
         name = "s_" + re.sub(r"[^a-z0-9]+", "_", cfg.removeprefix("specifications/").removesuffix(".cfg").lower())
-        spec_path = ex / spec
-        p = subprocess.run([gen, spec_path.name, str(ex / cfg), str(out_dir / f"{name}.rs"), "--lib", str(lib), "--skip-liveness", "--int-bits", str(int_bits)], cwd=spec_path.parent, capture_output=True, text=True)
+        p = subprocess.run([gen, spec_path.name, str(cfg_path), str(out_dir / f"{name}.rs"), "--lib", str(lib), "--skip-liveness", "--int-bits", str(int_bits)], cwd=spec_path.parent, capture_output=True, text=True)
         if p.returncode != 0:
             # one model the generator now rejects must not hide the rest of the run
             why = (p.stdout + p.stderr).strip().splitlines()[-1:] or ["no output"]
@@ -73,13 +80,13 @@ def generate(cfgs, int_bits):
 
 
 host = target / "release/tla-gpu-host"
-tsv = root / "results/gen/sweep-check.tsv"
+tsv = pathlib.Path(os.environ.get("SWEEP_TSV", root / "results/gen/sweep-check.tsv"))
 lines = ["cfg\tmodel\texpected\tgot\tverdict"]
 
 
 def check(name, cfg):
     """The TSV row for one generated model, run on the CPU and compared with TLC"""
-    _, model = manifest[cfg]
+    *_, model = manifest[cfg]
     res = model.get("result", "")
     # a manifest result of "unknown" means TLC never finished, so there is nothing to compare
     if res not in ("success", "safety failure", "deadlock failure", "liveness failure") and cfg not in local_oracle:
@@ -87,11 +94,11 @@ def check(name, cfg):
     try:
         # 16M slots first; a model that fills them gets 256M (2 GB) once
         for slots in (1 << 24, 1 << 28):
-            p = subprocess.run([host, "gen-cpu-bfs", "--model", name, "--threads", threads, "--slots", str(slots)], capture_output=True, text=True, timeout=600)
+            p = subprocess.run([host, "gen-cpu-bfs", "--model", name, "--threads", threads, "--slots", str(slots)], capture_output=True, text=True, timeout=limit)
             if "table full" not in p.stdout + p.stderr:
                 break
     except subprocess.TimeoutExpired:
-        return f"{cfg}\t{name}\t{res}\tover 600 s\tTIMEOUT"
+        return f"{cfg}\t{name}\t{res}\tover {limit} s\tTIMEOUT"
     text = re.sub(r"\x1b\[[0-9;]*m", "", p.stdout + p.stderr)
     if p.returncode == 0:
         r = json.loads(p.stdout)
@@ -142,5 +149,8 @@ if wide:
         print(redo[cfg], flush=True)
 
 tsv.write_text("\n".join(lines) + "\n")
-n = sum("\tPASS" in l for l in lines[1:])
-print(f"{n}/{len(lines) - 1} agree with the manifest")
+corpus = [l for l in lines[1:] if l.split("\t")[0] not in fixtures]
+fix = [l for l in lines[1:] if l.split("\t")[0] in fixtures]
+print(f"{sum(chr(9) + 'PASS' in l for l in corpus)}/{len(corpus)} agree with the manifest")
+if fix:
+    print(f"{sum(chr(9) + 'PASS' in l for l in fix)}/{len(fix)} regression fixtures agree with TLC")

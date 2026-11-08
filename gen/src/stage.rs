@@ -244,6 +244,12 @@ fn graph(v: &V) -> Option<Vec<(CV, V)>> {
     }
 }
 
+/// The graph of `v` when its domain is 1..n, so it is a sequence
+fn seq_graph(v: &V) -> Option<Vec<(CV, V)>> {
+    let g = graph(v)?;
+    g.iter().enumerate().all(|(i, (k, _))| *k == CV::Int(i as i64 + 1)).then_some(g)
+}
+
 /// A function-like value of the same kind as `like`, from a graph
 fn regraph(like: &V, g: Vec<(CV, V)>) -> V {
     let out = match like {
@@ -467,6 +473,9 @@ impl<'a> Gen<'a> {
                     (Seq(x, _), Seq(y, _)) if Self::seq_kin(x, y) => Self::seq_wider(x, y),
                     _ => t.clone(),
                 };
+                // a literal arm longer than that type widens it, so the store checks the
+                // length against the variable's own bound and a CONSTRAINT prunes the state
+                let t = [&a, &b].into_iter().filter(|v| !matches!(v, Seq(..))).filter_map(seq_graph).fold(t, |t, g| Self::seq_room(&t, g.len()));
                 let x = Self::under(cx, &cs, true, |cx| self.encode(cx, &t, &a))?;
                 let y = Self::under(cx, &cs, false, |cx| self.encode(cx, &t, &b))?;
                 Seq(t, self.t(cx, "u64", format!("if {cs} {{ {x} }} else {{ {y} }}")))
@@ -943,6 +952,19 @@ impl<'a> Gen<'a> {
         if Self::seq_parts(b).2 > Self::seq_parts(a).2 { b.clone() } else { a.clone() }
     }
 
+    /// `t` with room for `n` elements while that still fits a word. Past a word the value
+    /// can't be held, and a later `Tail` could have brought it back in range, so the type
+    /// keeps `t`'s cap as an overflow bound rather than a CONSTRAINT that would prune it
+    fn seq_room(t: &Rc<Ty>, n: usize) -> Rc<Ty> {
+        let Ty::Seq { elem, cap: Some(cap), .. } = &**t else { return t.clone() };
+        if n <= *cap {
+            return t.clone();
+        }
+
+        let wide = Ty::Seq { elem: elem.clone(), cap: Some(n), cap_c: false };
+        if wide.width().is_ok_and(|w| w <= 64) { Rc::new(wide) } else { Rc::new(Ty::Seq { elem: elem.clone(), cap: Some(*cap), cap_c: false }) }
+    }
+
     /// `c`, a packed sequence of type `from`, repacked as `to`, a type with the same element
     /// type; a value longer than `to` holds fails a check of `to`'s kind
     fn seq_cast(&self, cx: &mut Cx, from: &Ty, c: &str, to: &Ty) -> String {
@@ -1051,6 +1073,13 @@ impl<'a> Gen<'a> {
                 _ => {
                     let (lw, ew, _) = Self::seq_parts(t);
                     let Some(g) = graph(v) else { return Err(format!("expected a sequence, got {v:?}")) };
+                    // a record or a function on another domain is no sequence, and packing its
+                    // values as one would make it equal to one
+                    if seq_graph(v).is_none() {
+                        self.check(cx, "false".into(), Kind::Overflow);
+                        return Ok("0u64".into());
+                    }
+
                     if g.len() > cap.unwrap() {
                         self.check(cx, "false".into(), if *cap_c { Kind::Constrained } else { Kind::Overflow });
                         return Ok("0u64".into());

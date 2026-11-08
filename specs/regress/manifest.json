@@ -1,0 +1,16 @@
+{
+  "modules": [
+    {
+      "path": "specs/regress/SelArm.tla",
+      "models": [
+        {
+          "path": "specs/regress/SelArm.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 4,
+          "stateDepth": 3
+        }
+      ]
+    }
+  ]
+}
