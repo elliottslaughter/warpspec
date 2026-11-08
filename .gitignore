@@ -5,3 +5,4 @@ results/**/*.jfr
 jobs/*.log
 _scratch/
 model/sweep/
+__pycache__/
