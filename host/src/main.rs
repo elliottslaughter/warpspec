@@ -130,6 +130,11 @@ enum Cmd {
         /// Capacity of each of the two frontier buffers, in states
         #[arg(long, default_value_t = 1 << 24)]
         frontier: u64,
+        /// With --compact, capacity of the buffer that holds a level's candidates before the
+        /// filter, in states; --frontier when not given. Candidates outnumber a level's new
+        /// states, so this can be larger while the frontier buffers stay small
+        #[arg(long)]
+        candidates: Option<u64>,
         /// Print one line per level to stderr
         #[arg(long)]
         levels: bool,
@@ -648,7 +653,13 @@ fn main() -> Result<()> {
         Cmd::GpuBfs { model, slots, frontier, levels } => gpu::bfs(model.params()?, slots, frontier, levels)?,
         Cmd::GenCpuBfs { model, threads, slots, compact } => generated::cpu_bfs(&model, threads, slots, compact)?,
         #[cfg(feature = "gpu")]
-        Cmd::GenGpuBfs { model, slots, frontier, levels, compact } => generated::gpu::bfs(&model, slots, frontier, levels, compact)?,
+        Cmd::GenGpuBfs { model, slots, frontier, candidates, levels, compact } => {
+            if candidates.is_some() && compact.is_none() {
+                bail!("--candidates sizes the compact run's candidate buffer; it needs --compact");
+            }
+
+            generated::gpu::bfs(&model, slots, frontier, candidates.unwrap_or(frontier), levels, compact)?
+        }
         #[cfg(feature = "gpu")]
         Cmd::FpBench { slots, batch, max_load, host } => gpu::fp_bench(slots, batch, max_load, host)?,
         #[cfg(feature = "gpu")]

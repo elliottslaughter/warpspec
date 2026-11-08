@@ -579,16 +579,16 @@ pub mod gpu {
         LaunchConfig { grid_dim: (threads.div_ceil(BLOCK as u64).max(1) as u32, 1, 1), block_dim: (BLOCK, 1, 1), shared_mem_bytes: 0 }
     }
 
-    pub fn bfs(args: &GenArgs, slots: u64, frontier: u64, levels: bool, compact: Option<u64>) -> Result<Value> {
+    pub fn bfs(args: &GenArgs, slots: u64, frontier: u64, cands: u64, levels: bool, compact: Option<u64>) -> Result<Value> {
         match compact {
-            Some(nb) => with_model!(args.model.as_str(), P, compact_of::<P>(args.inline, slots, frontier, levels, nb)),
+            Some(nb) => with_model!(args.model.as_str(), P, compact_of::<P>(args.inline, slots, frontier, cands, levels, nb)),
             None => with_model!(args.model.as_str(), P, bfs_of::<P>(args.inline, slots, frontier, levels)),
         }
     }
 
     /// The three-phase BFS over the compact set: per level, expand `cur` into `cand` through
     /// the level table, filter `cand` into `next` against the set, and add `next` to it
-    fn compact_of<P: Spec>(inline: bool, slots: u64, frontier: u64, levels: bool, nb: u64) -> Result<Value> {
+    fn compact_of<P: Spec>(inline: bool, slots: u64, frontier: u64, cands: u64, levels: bool, nb: u64) -> Result<Value> {
         let w = P::W;
         if !(cset::MIN_NB..=1 << 32).contains(&nb) {
             bail!("--compact takes {}..=2^32 buckets", cset::MIN_NB);
@@ -605,14 +605,14 @@ pub mod gpu {
         let filter_fn = module.load_function(&format!("{}_filter", P::NAME))?;
         let insert_fn = module.load_function(&format!("{}_vinsert", P::NAME))?;
         let init = P::init();
-        if init.len() as u64 > frontier {
-            bail!("frontier smaller than Init");
+        if init.len() as u64 > frontier.min(cands) {
+            bail!("frontier or candidate buffer smaller than Init");
         }
 
         let mut set = stream.alloc_zeros::<u64>(nb as usize * cset::WORDS)?;
         let mut table = stream.alloc_zeros::<u64>(slots as usize)?;
         let mut cur = stream.alloc_zeros::<u64>(frontier as usize * w)?;
-        let mut cand = stream.alloc_zeros::<u64>(frontier as usize * w)?;
+        let mut cand = stream.alloc_zeros::<u64>(cands as usize * w)?;
         let mut next = stream.alloc_zeros::<u64>(frontier as usize * w)?;
         let mut cand_len = stream.alloc_zeros::<u64>(1)?;
         let mut next_len = stream.alloc_zeros::<u64>(1)?;
@@ -628,7 +628,7 @@ pub mod gpu {
         stream.memcpy_htod(&words, &mut cur.slice_mut(0..words.len()))?;
         {
             let mut l = stream.launch_builder(&seed_fn);
-            l.arg(&cur).arg(&n_init).arg(&mut cand).arg(&mut cand_len).arg(&frontier).arg(&mut table).arg(&slots).arg(&mut stats);
+            l.arg(&cur).arg(&n_init).arg(&mut cand).arg(&mut cand_len).arg(&cands).arg(&mut table).arg(&slots).arg(&mut stats);
             // SAFETY: argument list matches <name>_seed; cur holds n_init states of W words
             unsafe { l.launch(cfg(n_init)) }?;
         }
@@ -640,8 +640,8 @@ pub mod gpu {
             let t_level = Instant::now();
             let n_cand = stream.clone_dtoh(&cand_len)?[0];
             check_err(stream.clone_dtoh(&stats)?[3])?;
-            if n_cand > frontier {
-                bail!("candidate overflow: {n_cand} > {frontier}");
+            if n_cand > cands {
+                bail!("candidate overflow: {n_cand} > {cands}");
             }
 
             // filter, then insert once the filter has finished reading the set
@@ -696,7 +696,7 @@ pub mod gpu {
             std::mem::swap(&mut cur, &mut next);
             stream.memset_zeros(&mut cand_len)?;
             let mut l = stream.launch_builder(&expand_fn);
-            l.arg(&cur).arg(&n_next).arg(&mut cand).arg(&mut cand_len).arg(&frontier).arg(&mut table).arg(&slots).arg(&mut stats);
+            l.arg(&cur).arg(&n_next).arg(&mut cand).arg(&mut cand_len).arg(&cands).arg(&mut table).arg(&slots).arg(&mut stats);
             // SAFETY: argument list matches <name>_expand; cur holds n_next states of W words
             unsafe { l.launch(cfg(n_next)) }?;
         }
@@ -704,7 +704,7 @@ pub mod gpu {
         let secs = start.elapsed().as_secs_f64();
         let levels_s = start_levels.elapsed().as_secs_f64();
         let dev = ctx.name()?;
-        Ok(summary::<P>("gpu", &tot, secs, json!({"device": dev, "inline": inline, "level_slots": slots, "frontier": frontier, "setup_s": setup_s, "levels_s": levels_s, "levels": per_level, "compact": {"buckets": g.nb, "entry_bits": g.wbits, "per_bucket": g.per, "bytes": g.bytes(), "bytes_per_state": g.bytes() as f64 / tot.distinct.max(1) as f64, "load": tot.distinct as f64 / (g.nb * g.per as u64) as f64}})))
+        Ok(summary::<P>("gpu", &tot, secs, json!({"device": dev, "inline": inline, "level_slots": slots, "frontier": frontier, "candidates": cands, "setup_s": setup_s, "levels_s": levels_s, "levels": per_level, "compact": {"buckets": g.nb, "entry_bits": g.wbits, "per_bucket": g.per, "bytes": g.bytes(), "bytes_per_state": g.bytes() as f64 / tot.distinct.max(1) as f64, "load": tot.distinct as f64 / (g.nb * g.per as u64) as f64}})))
     }
 
     fn bfs_of<P: Spec>(inline: bool, slots: u64, frontier: u64, levels: bool) -> Result<Value> {
