@@ -710,4 +710,7 @@ gen_kernels! {
     pc_r2 => "../../model/gen/pc_r2.rs": pc_r2_seed, pc_r2_expand, pc_r2_expand_inline, pc_r2_filter, pc_r2_vinsert;
     pc_a4 => "../../model/gen/pc_a4.rs": pc_a4_seed, pc_a4_expand, pc_a4_expand_inline, pc_a4_filter, pc_a4_vinsert;
     pc_r3 => "../../model/gen/pc_r3.rs": pc_r3_seed, pc_r3_expand, pc_r3_expand_inline, pc_r3_filter, pc_r3_vinsert;
+    kvs_small => "../../model/gen/kvs_small.rs": kvs_small_seed, kvs_small_expand, kvs_small_expand_inline, kvs_small_filter, kvs_small_vinsert;
+    kvs_medium => "../../model/gen/kvs_medium.rs": kvs_medium_seed, kvs_medium_expand, kvs_medium_expand_inline, kvs_medium_filter, kvs_medium_vinsert;
+    kvs_large => "../../model/gen/kvs_large.rs": kvs_large_seed, kvs_large_expand, kvs_large_expand_inline, kvs_large_filter, kvs_large_vinsert;
 }

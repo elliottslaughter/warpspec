@@ -30,6 +30,9 @@ models=(
   "pc_r2 paxos_commit PaxosCommit.tla PaxosCommit.cfg"
   "pc_a4 paxos_commit PaxosCommit.tla PaxosCommit_a4.cfg"
   "pc_r3 paxos_commit PaxosCommit.tla PaxosCommit_rm3.cfg"
+  "kvs_small kvs MCKVS.tla MCKVSSafetySmall.cfg"
+  "kvs_medium kvs MCKVS.tla MCKVSSafetyMedium.cfg"
+  "kvs_large kvs MCKVS.tla MCKVSSafetyLarge.cfg"
 )
 for m in "${models[@]}"; do
   read -r name dir spec cfg extra <<<"$m"

@@ -254,6 +254,38 @@ print(lo)" "$1"; }
   [[ $sz_bad == 0 ]] || { echo "sizetest phase FAILED"; compact_failed=1; }
 fi
 
+if has kvs; then
+  # KeyValueStore safety configs: Small against TLC's counts, Medium against the generated
+  # CPU checker's (the manifest records none), then Large, which fills the CPU's 2^28-slot
+  # table and has no recorded counts, on the largest compact set that fits beside its level
+  # table and frontier (2^28 buckets, 17.2 GB, about 2.9B states at 0.9 load). kvs1 stopped
+  # with 241M candidates at level 20 and more at 21 in a 2^28 frontier, so the candidate
+  # buffer gets 450M while the two frontier buffers, which hold only new states, get 200M:
+  # 17.2 + 5.1 (level table) + 3.6 + 3.2 = 29.1 GB of the card's 32.6
+  kvs_bad=0
+  for row in "kvs_small 3409605/56349379/23" "kvs_medium 17220672/365609473/22"; do
+    read -r m want <<< "$row"
+    for v in "${variants[@]}"; do
+      "$bin" gen-gpu-bfs --model "$m" --slots $((1<<27)) --frontier $((1<<25)) $(vflag $v) > "$out/kvs-$m-$v.json" 2> "$out/kvs-$m-$v.err" || { tail -3 "$out/kvs-$m-$v.err"; kvs_bad=1; continue; }
+      gate "$out/kvs-$m-$v.json" "$want" | grep -q ^PASS || kvs_bad=1
+      gate "$out/kvs-$m-$v.json" "$want"
+    done
+  done
+  large=(--model kvs_large --compact $((1<<28)) --slots 640000000 --frontier 200000000 --candidates 450000000)
+  if "$bin" gen-gpu-bfs "${large[@]}" --levels > "$out/kvs-large-levels.json" 2> "$out/kvs-large-levels.txt"; then
+    "$bin" gen-gpu-bfs "${large[@]}" > "$out/kvs-large-r1.json" 2> "$out/kvs-large-r1.err" || { tail -3 "$out/kvs-large-r1.err"; kvs_bad=1; }
+    for f in levels r1; do
+      [[ -s $out/kvs-large-$f.json ]] && python3 -c "import json,sys;d=json.load(open(sys.argv[1]));c=d['extra']['compact'];print('kvs_large',sys.argv[2],d['distinct'],d['generated_all'],d['depth'],round(d['seconds'],3),'s load',round(c['load'],4))" "$out/kvs-large-$f.json" "$f"
+    done
+    # the repeat must count the same as the --levels run
+    cmp -s <(python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print(d['distinct'],d['generated_all'],d['depth'])" "$out/kvs-large-levels.json") \
+      <(python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print(d['distinct'],d['generated_all'],d['depth'])" "$out/kvs-large-r1.json" 2>/dev/null) || { echo "kvs_large repeat differs"; kvs_bad=1; }
+  else
+    tail -3 "$out/kvs-large-levels.txt"; kvs_bad=1
+  fi
+  [[ $kvs_bad == 0 ]] || { echo "kvs phase FAILED"; compact_failed=1; }
+fi
+
 if has genncu; then
   # one of the widest levels of each: EWD998 N4 level 17 (hand launch 0 is the seed,
   # generated launch 0 is level 1), LamportMutex N=4 c4 level 26

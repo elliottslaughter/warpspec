@@ -128,6 +128,9 @@ models! {
     lm_n4c5 => "../../model/gen/lm_n4c5.rs",
     pc_r2 => "../../model/gen/pc_r2.rs",
     pc_r3 => "../../model/gen/pc_r3.rs",
+    kvs_small => "../../model/gen/kvs_small.rs",
+    kvs_medium => "../../model/gen/kvs_medium.rs",
+    kvs_large => "../../model/gen/kvs_large.rs",
     pc_a4 => "../../model/gen/pc_a4.rs",
 }
 
