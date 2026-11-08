@@ -33,13 +33,13 @@ pub const COUNT_SHIFT: u32 = 56;
 
 /// Entry width of the layout every table of at least `WIDE_NB` buckets uses
 pub const WIDE_BITS: u32 = 40;
-/// Entries a bucket holds at `WIDE_BITS`
-pub const WIDE_PER: u32 = 12;
 /// Smallest bucket count with the 40-bit layout; its 36-bit remainder field is at least the
 /// 64 - k bits exactness needs
 pub const WIDE_NB: u64 = 1 << 28;
 /// Bits below the count byte, where entries go
 const ENTRY_BITS: u32 = 7 * 64 + COUNT_SHIFT;
+/// Most entries that start in one word: every layout's entries are at least WIDE_BITS wide
+const PER_WORD: u32 = 64_u32.div_ceil(WIDE_BITS);
 
 /// Sizes derived from the bucket count
 #[derive(Clone, Copy, Debug)]
@@ -105,30 +105,8 @@ impl Geo {
     /// Whether the bucket `w` holds `want` among its first `n` entries
     #[inline(always)]
     pub fn find(&self, w: &[u64; WORDS], n: u32, want: u64) -> bool {
-        if self.wide() {
-            // constant offsets once unrolled, so the bucket stays in registers on the GPU
-            let mut i = 0;
-            while i < WIDE_PER {
-                if i < n && get(w, WIDE_BITS, i) == want {
-                    return true;
-                }
-
-                i += 1;
-            }
-
-            return false;
-        }
-
-        let mut i = 0;
-        while i < n {
-            if get(w, self.wbits, i) == want {
-                return true;
-            }
-
-            i += 1;
-        }
-
-        false
+        // the wide layout's width as a constant, so its shifts fold
+        if self.wide() { scan(w, WIDE_BITS, n, want) } else { scan(w, self.wbits, n, want) }
     }
 
     /// Whether `fp` is in the set; `load` reads bucket `j`'s words, with no insert running
@@ -208,17 +186,43 @@ impl Geo {
     }
 }
 
-/// Entry `i` of `wbits` bits in bucket `w`
+/// Whether `want` is among the first `n` entries of `wbits` bits in bucket `w`. Indexing
+/// the bucket by an entry's bit offset `/ 64` puts it in local memory on the GPU, since
+/// that index isn't constant even once the loop is unrolled; walking the words in a fixed
+/// order, with at most PER_WORD entries starting in each, keeps every index constant and
+/// the bucket in registers
 #[inline(always)]
-fn get(w: &[u64; WORDS], wbits: u32, i: u32) -> u64 {
-    let p = i * wbits;
-    let (lo, sh) = ((p / 64) as usize, p % 64);
-    let mut v = w[lo] >> sh;
-    if sh + wbits > 64 {
-        v |= w[lo + 1] << (64 - sh);
+fn scan(w: &[u64; WORDS], wbits: u32, n: u32, want: u64) -> bool {
+    let m = mask(wbits);
+    let (mut i, mut p) = (0, 0);
+    let mut k = 0;
+    while k < WORDS {
+        let (lo, hi) = (w[k], if k + 1 < WORDS { w[k + 1] } else { 0 });
+        let end = (k as u32 + 1) * 64;
+        let mut t = 0;
+        while t < PER_WORD {
+            if i < n && p < end {
+                let sh = p - k as u32 * 64;
+                let mut v = lo >> sh;
+                // sh > 0 here, since an entry is at most 64 bits
+                if sh + wbits > 64 {
+                    v |= hi << (64 - sh);
+                }
+
+                if v & m == want {
+                    return true;
+                }
+
+                (i, p) = (i + 1, p + wbits);
+            }
+
+            t += 1;
+        }
+
+        k += 1;
     }
 
-    v & mask(wbits)
+    false
 }
 
 /// Used entries recorded in a bucket's word 7
