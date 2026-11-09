@@ -11,6 +11,42 @@
           "stateDepth": 3
         }
       ]
+    },
+    {
+      "path": "specs/regress/SymSubset.tla",
+      "models": [
+        {
+          "path": "specs/regress/SymSubset.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 3,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SymRecOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/SymRecOrder.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 3,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SymConstraint.tla",
+      "models": [
+        {
+          "path": "specs/regress/SymConstraint.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 7,
+          "stateDepth": 1
+        }
+      ]
     }
   ]
 }

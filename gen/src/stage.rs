@@ -2220,6 +2220,8 @@ impl<'a> Gen<'a> {
                         _ => return Err("record set over runtime sets".into()),
                     }
                 }
+                // sorted like record values, so [x : S, y : T] and [y : T, x : S] are one set
+                out.sort_by(|a, b| a.0.cmp(&b.0));
                 C(CV::Sym(Box::new(Sym::RecSet(out))))
             }
             Ast::Except(f, ups) => {

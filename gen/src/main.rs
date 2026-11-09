@@ -585,3 +585,21 @@ fn type_set<'a>(g: &Gen<'a>, env: &Env<'a>, v: &str, a: &'a Ast) -> Option<CV> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Args, compile};
+    use clap::Parser;
+    use std::collections::BTreeMap;
+
+    /// f[a] and f[b] get different integer encodings from the invariant, so permuting a and
+    /// b can't copy bits between them; TLC counts 3/7/1 here, and copying gave 4/8/1
+    #[test]
+    fn symmetry_refuses_fields_with_different_encodings() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
+        let out = std::env::temp_dir().join("tla-gpu-gen-symbounds.rs");
+        let args = Args::parse_from(["tla-gpu-gen", &format!("{dir}/SymBounds.tla"), &format!("{dir}/SymBounds.cfg"), out.to_str().unwrap()]);
+        let err = compile(&args, &BTreeMap::new()).err().expect("SymBounds must be refused");
+        assert!(format!("{err:?}").contains("its type differs from its symmetric image's"), "{err:?}");
+    }
+}

@@ -5,7 +5,7 @@
 //! states found are the orbits TLC's least-value representative finds, whatever order
 //! either side compares in
 
-use crate::cv::{CV, R, Univ};
+use crate::cv::{CV, R, Sym, Univ};
 use crate::ty::{Lay, Layout, Pos, Ty};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -91,7 +91,34 @@ pub fn apply(c: &CV, p: &Perm) -> CV {
         CV::Rec(fs) => CV::rec(fs.iter().map(|(n, x)| (n.clone(), apply(x, p))).collect()),
         CV::Fun(kv) => CV::fun(kv.iter().map(|(k, v)| (apply(k, p), apply(v, p))).collect()),
         CV::Set(xs) => CV::set(xs.iter().map(|x| apply(x, p)).collect()),
-        CV::Bool(_) | CV::Int(_) | CV::Str(_) | CV::Sym(_) => c.clone(),
+        CV::Sym(s) => CV::Sym(Box::new(apply_sym(s, p))),
+        CV::Bool(_) | CV::Int(_) | CV::Str(_) => c.clone(),
+    }
+}
+
+/// A described set with every model value in its parameters renamed by `p`, so that
+/// `SUBSET {a}` and `[{a} -> BOOLEAN]` move with `a` the way their elements would
+fn apply_sym(s: &Sym, p: &Perm) -> Sym {
+    match s {
+        Sym::Nat | Sym::Int | Sym::Str => s.clone(),
+        Sym::Seq(x) => Sym::Seq(apply(x, p)),
+        Sym::FuncSet(d, r) => Sym::FuncSet(apply(d, p), apply(r, p)),
+        Sym::Subset(x) => Sym::Subset(apply(x, p)),
+        Sym::RecSet(fs) => Sym::RecSet(fs.iter().map(|(n, x)| (n.clone(), apply(x, p))).collect()),
+        Sym::Product(xs) => Sym::Product(xs.iter().map(|x| apply(x, p)).collect()),
+    }
+}
+
+/// `t` without the flags that say a bound came from a CONSTRAINT: they change what crossing
+/// the bound means, not how a value is stored, so two leaves that differ only in them can
+/// trade bits
+fn encoding(t: &Ty) -> Ty {
+    match t {
+        Ty::Int { lo, hi, .. } => Ty::Int { lo: *lo, hi: *hi, lo_c: false, hi_c: false },
+        Ty::Rec(fs) => Ty::Rec(fs.iter().map(|(n, t)| (n.clone(), encoding(t))).collect()),
+        Ty::Fun(kv) => Ty::Fun(kv.iter().map(|(k, t)| (k.clone(), encoding(t))).collect()),
+        Ty::Seq { elem, cap, .. } => Ty::Seq { elem: Box::new(encoding(elem)), cap: *cap, cap_c: false },
+        Ty::Bool | Ty::Enum(_) | Ty::Set(_) => t.clone(),
     }
 }
 
@@ -184,6 +211,18 @@ impl Emit<'_> {
     /// Moves the image of the value at `src` into `dst`, which has the same type
     fn mv(&mut self, src: &Lay, dst: &Lay, path: &str) -> R<()> {
         match (src, dst) {
+            // a field and its image can have different encodings (bounds inferred per
+            // argument, say 0..2 at f[a] and 1..3 at f[b]); copying bits between them would
+            // give symmetric states different images, so they must be stored the same way
+            (Lay::Leaf(_, t), Lay::Leaf(_, t2)) if encoding(t) != encoding(t2) => {
+                return Err(format!("{path}: its type differs from its symmetric image's ({t:?} against {t2:?}), so SYMMETRY does not apply"));
+            }
+            (Lay::Set(u, _), Lay::Set(u2, _)) if u != u2 => {
+                return Err(format!("{path}: a set over a different universe than its symmetric image's, so SYMMETRY does not apply"));
+            }
+            (Lay::Rec(fs), Lay::Rec(gs)) if fs.len() != gs.len() || fs.iter().zip(gs).any(|((n, _), (m, _))| n != m) => {
+                return Err(format!("{path}: record fields differ from its symmetric image's, so SYMMETRY does not apply"));
+            }
             (Lay::Leaf(a, t), Lay::Leaf(b, _)) => {
                 if a.width == 0 || self.fixed(t, path)? {
                     self.copy(a, b, u32::MAX, NO_COND);
