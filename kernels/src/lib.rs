@@ -19,6 +19,14 @@ mod ewd998;
 #[path = "../../model/lamport.rs"]
 mod lamport;
 
+// a full-unroll request for a loop in a plain helper, where `#[unroll]` doesn't apply; the
+// host defines it empty, since model/cset.rs is compiled there too
+macro_rules! unroll_full {
+    () => {
+        cuda_device::thread::__unroll_config::<0>()
+    };
+}
+
 #[path = "../../model/cset.rs"]
 mod cset;
 

@@ -19,6 +19,11 @@ use ewd998::{Params, Sink};
 mod generated;
 mod lamport;
 
+// model/cset.rs asks cuda-oxide to unroll its scan; nothing to do on the CPU
+macro_rules! unroll_full {
+    () => {};
+}
+
 #[path = "../../model/cset.rs"]
 mod cset;
 

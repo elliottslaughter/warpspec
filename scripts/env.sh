@@ -2,8 +2,8 @@
 # cargo-oxide and its one-slot backend cache live under a project-owned CARGO_HOME
 W=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 export TLAGPU_ROOT=$W
-export TLAGPU_OXIDE_REPO=https://github.com/praveenperera/cuda-rust.git
-export TLAGPU_OXIDE_REV=4e267d0ee72d940d363c677ae47b039757939065
+export TLAGPU_OXIDE_REPO=https://github.com/NVIDIA/cuda-rust.git
+export TLAGPU_OXIDE_REV=8d825486993f806903d8968232214ddafa8ed7da
 export TLAGPU_TOOLCHAIN=1.99.1
 export CARGO_HOME=$HOME/.cache/tla-gpu/cargo-oxide-${TLAGPU_OXIDE_REV:0:12}
 # on disk, not tmpfs

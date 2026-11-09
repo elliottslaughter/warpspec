@@ -11,4 +11,4 @@ publish = false
 path = "src/lib.rs"
 
 [dependencies]
-cuda-device = { git = "https://github.com/praveenperera/cuda-rust.git", rev = "4e267d0ee72d940d363c677ae47b039757939065" }
+cuda-device = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "8d825486993f806903d8968232214ddafa8ed7da" }
