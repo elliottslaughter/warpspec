@@ -296,6 +296,36 @@ if has kvs; then
   [[ $kvs_bad == 0 ]] || { echo "kvs phase FAILED"; compact_failed=1; }
 fi
 
+if has sym; then
+  # the Examples SYMMETRY models against TLC's manifest counts (tlaplus/Examples ca16805),
+  # pre-registered in research symmetry-2026-11-08.md; voting and german_data
+  # permute two sets. fastpaxos (13.6 MB of Rust) did not get through the PTX build in 2 h. kvs_medium (TLC w1) is gated by the kvs phase. kvs_medium_nosym is the
+  # same cfg without SYMMETRY, the overhead A/B's control; its counts come from the CPU checker
+  sym_bad=0
+  for row in "voting 77/451/11" "german_data 852/2493/19" "german_control 735/1946/19" \
+             "german_cmp 1107/3281/19" "kvs_medium_nosym 34433280/731042817/22"; do
+    read -r m want <<<"$row"
+    for v in "${variants[@]}"; do
+      "$bin" gen-gpu-bfs --model "$m" --slots $((1<<27)) --frontier $((1<<26)) --candidates $((1<<28)) $(vflag $v) > "$out/sym-$m-$v.json" 2> "$out/sym-$m-$v.err" || { echo "FAIL $m $v: $(tail -3 "$out/sym-$m-$v.err")"; sym_bad=1; continue; }
+      gate "$out/sym-$m-$v.json" "$want" | grep -q ^PASS || sym_bad=1
+      gate "$out/sym-$m-$v.json" "$want"
+      [[ $m == kvs_medium_nosym ]] && continue
+      # the canonicalizer runs wherever a state is fingerprinted: in expand, and in filter and
+      # vinsert on the compact set, so the small models also run on the compact set, and every
+      # one of those runs repeats under memcheck
+      "$bin" gen-gpu-bfs --model "$m" --compact $((1<<20)) --slots $((1<<20)) --frontier $((1<<18)) $(vflag $v) > "$out/sym-$m-$v-compact.json" 2> "$out/sym-$m-$v-compact.err" || { echo "FAIL $m $v compact: $(tail -3 "$out/sym-$m-$v-compact.err")"; sym_bad=1; continue; }
+      gate "$out/sym-$m-$v-compact.json" "$want" | grep -q ^PASS || sym_bad=1
+      echo "compact: $(gate "$out/sym-$m-$v-compact.json" "$want")"
+      for set in plain compact; do
+        cflag=(); [[ $set == compact ]] && cflag=(--compact $((1<<20)))
+        compute-sanitizer --tool memcheck --error-exitcode 9 "$bin" gen-gpu-bfs --model "$m" "${cflag[@]}" --slots $((1<<20)) --frontier $((1<<18)) $(vflag $v) > "$out/sym-memcheck-$m-$v-$set.txt" 2>&1 \
+          && echo "memcheck clean ($m $v $set)" || { echo "memcheck failed ($m $v $set)"; tail -30 "$out/sym-memcheck-$m-$v-$set.txt"; sym_bad=1; }
+      done
+    done
+  done
+  [[ $sym_bad == 0 ]] || { echo "sym phase FAILED"; compact_failed=1; }
+fi
+
 if has genncu; then
   # one of the widest levels of each: EWD998 N4 level 17 (hand launch 0 is the seed,
   # generated launch 0 is level 1), LamportMutex N=4 c4 level 26

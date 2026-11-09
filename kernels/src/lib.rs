@@ -713,4 +713,9 @@ gen_kernels! {
     kvs_small => "../../model/gen/kvs_small.rs": kvs_small_seed, kvs_small_expand, kvs_small_expand_inline, kvs_small_filter, kvs_small_vinsert;
     kvs_medium => "../../model/gen/kvs_medium.rs": kvs_medium_seed, kvs_medium_expand, kvs_medium_expand_inline, kvs_medium_filter, kvs_medium_vinsert;
     kvs_large => "../../model/gen/kvs_large.rs": kvs_large_seed, kvs_large_expand, kvs_large_expand_inline, kvs_large_filter, kvs_large_vinsert;
+    voting => "../../model/gen/voting.rs": voting_seed, voting_expand, voting_expand_inline, voting_filter, voting_vinsert;
+    german_data => "../../model/gen/german_data.rs": german_data_seed, german_data_expand, german_data_expand_inline, german_data_filter, german_data_vinsert;
+    german_control => "../../model/gen/german_control.rs": german_control_seed, german_control_expand, german_control_expand_inline, german_control_filter, german_control_vinsert;
+    german_cmp => "../../model/gen/german_cmp.rs": german_cmp_seed, german_cmp_expand, german_cmp_expand_inline, german_cmp_filter, german_cmp_vinsert;
+    kvs_medium_nosym => "../../model/gen/kvs_medium_nosym.rs": kvs_medium_nosym_seed, kvs_medium_nosym_expand, kvs_medium_nosym_expand_inline, kvs_medium_nosym_filter, kvs_medium_nosym_vinsert;
 }

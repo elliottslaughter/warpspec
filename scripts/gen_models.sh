@@ -33,9 +33,19 @@ models=(
   "kvs_small kvs MCKVS.tla MCKVSSafetySmall.cfg"
   "kvs_medium kvs MCKVS.tla MCKVSSafetyMedium.cfg"
   "kvs_large kvs MCKVS.tla MCKVSSafetyLarge.cfg"
+  "kvs_medium_nosym kvs MCKVS.tla MCKVSSafetyMediumNoSym.cfg"
+  "voting sym/Paxos MCVoting.tla MCVoting.cfg --skip-liveness"
+  "german_control sym/GermanProtocol MCGermanControl.tla MCGermanControl.cfg --skip-liveness"
+  "german_data sym/GermanProtocol MCGermanData.tla MCGermanData.cfg --skip-liveness"
+  "german_cmp sym/GermanProtocol MCGermanCMPWithMutex.tla MCGermanCMPWithMutex.cfg --skip-liveness"
 )
 for m in "${models[@]}"; do
   read -r name dir spec cfg extra <<<"$m"
   # shellcheck disable=SC2086
-  (cd "$root/specs/$dir" && "$bin" "$spec" "$cfg" "$out/$name.rs" --lib "$lib" $extra 2>&1 | grep -v '^note:' || true)
+  # a model the generator now refuses must fail the run, not keep its old file
+  if ! log=$(cd "$root/specs/$dir" && "$bin" "$spec" "$cfg" "$out/$name.rs" --lib "$lib" $extra 2>&1); then
+    echo "$name: $log" >&2; failed=1
+  fi
+  grep -v '^note:' <<<"$log" || true
 done
+[[ ${failed:-0} == 0 ]]

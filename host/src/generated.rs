@@ -131,6 +131,11 @@ models! {
     kvs_small => "../../model/gen/kvs_small.rs",
     kvs_medium => "../../model/gen/kvs_medium.rs",
     kvs_large => "../../model/gen/kvs_large.rs",
+    voting => "../../model/gen/voting.rs",
+    german_data => "../../model/gen/german_data.rs",
+    german_control => "../../model/gen/german_control.rs",
+    german_cmp => "../../model/gen/german_cmp.rs",
+    kvs_medium_nosym => "../../model/gen/kvs_medium_nosym.rs",
     pc_a4 => "../../model/gen/pc_a4.rs",
 }
 
