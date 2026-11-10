@@ -4,14 +4,83 @@
 # the same for LamportMutex, and gen* phases for the models tla-gpu-gen wrote
 #   scripts/gpu-run.sh <tag> [phases: check,bench,fp,hostfp,pcie,pciediag,compact,sizeprobe,sizetest,lmcheck,lmbench,lmbig,lmncu,
 #                                     gencheck,genbench,genbig,genncu,genpc]
+# TLAGPU_BIN points it at another host binary. Every run first makes a dry pass on the CPU
+# (below); GPU_RUN_DRY=1 runs only that pass
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 tag=$1; phases=${2:-check,bench,fp}
-out=$here/results/gpu/$tag
-mkdir -p "$out"
-nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total,utilization.gpu,clocks.sm,clocks.mem --format=csv | tee "$out/nvidia-smi.txt"
-bin=$HOME/.cache/tla-gpu/target-host-gpu/release/tla-gpu-host
+bin=${TLAGPU_BIN:-$HOME/.cache/tla-gpu/target-host-gpu/release/tla-gpu-host}
 has() { [[ ",$phases," == *",$1,"* ]]; }
+
+# the dry pass runs this same script with every host call in the host's args-only mode
+# (TLAGPU_ARGS_ONLY: parse and validate, then exit), so a command line the host refuses fails
+# here rather than after the queue has handed over the GPU. In it, $bin is a wrapper that logs
+# refusals and always succeeds so every branch runs, nvidia-smi only queries, compute-sanitizer
+# and ncu check their own flags on /bin/true (once per distinct set) and then run the host
+# command they wrap, outputs go to a scratch directory, and the gates and summaries see empty
+# outputs, so their results are ignored
+if [[ ${GPU_RUN_DRY:-} != 1 ]]; then
+  GPU_RUN_DRY=1 bash "$0" "$@" || { echo "gpu-run: dry pass failed, so nothing ran on the GPU" >&2; exit 1; }
+  out=$here/results/gpu/$tag
+  mkdir -p "$out"
+else
+  dry=$(mktemp -d)
+  out=$dry/out
+  mkdir -p "$out"
+  # a host that ignores TLAGPU_ARGS_ONLY would run every job for real, so check it first
+  probe=$(TLAGPU_ARGS_ONLY=1 "$bin" cpu-bfs --n 1 --threads 1 --slots 1024 2>&1) && [[ -z $probe ]] \
+    || { echo "gpu-run dry pass: $bin has no args-only mode: ${probe:0:300}" >&2; rm -rf "$dry"; exit 1; }
+  export TLAGPU_ARGS_ONLY=1
+  {
+    echo '#!/usr/bin/env bash'
+    printf 'calls=%q host=%q refused=%q\n' "$dry/calls" "$bin" "$dry/refused"
+    # shellcheck disable=SC2016
+    echo 'echo "$*" >> "$calls"; msg=$("$host" "$@" 2>&1) || printf "refused: %s\n  %s\n" "$*" "$msg" >> "$refused"'
+  } > "$dry/host"
+  chmod +x "$dry/host"
+  bin=$dry/host
+  touch "$dry/calls" "$dry/tools"
+  refuse() { printf 'refused: %s\n  %s\n' "$1" "$2" >> "$dry/refused"; }
+  wrapped() {
+    local tool=$1 opts=() extra=() msg; shift
+    while (( $# )) && [[ $1 != "$bin" ]]; do opts+=("$1"); shift; done
+    (( $# )) || { refuse "$tool ${opts[*]}" "wraps no $bin"; return 0; }
+    if ! grep -qxF -- "$tool ${opts[*]}" "$dry/tools"; then
+      echo "$tool ${opts[*]}" >> "$dry/tools"
+      # /bin/true makes no CUDA call, which compute-sanitizer otherwise reports as an error
+      [[ $tool == compute-sanitizer ]] && extra=(--require-cuda-init no)
+      msg=$(command "$tool" "${extra[@]}" "${opts[@]}" /bin/true 2>&1) || refuse "$tool ${opts[*]}" "exit $?: $(tail -c 300 <<< "$msg")"
+    fi
+    "$@"
+  }
+  nvidia-smi() { local msg; msg=$(command nvidia-smi "$@" 2>&1) || refuse "nvidia-smi $*" "exit $?: $(tail -c 300 <<< "$msg")"; }
+  compute-sanitizer() { wrapped compute-sanitizer "$@"; }
+  ncu() { wrapped ncu "$@"; }
+  sleep() { :; }
+  dry_end() {
+    local st=$?
+    exec >&3 2>&4
+    if [[ -s $dry/refused ]]; then
+      echo "gpu-run dry pass: these command lines were refused:" >&2
+      cat "$dry/refused" >&2
+      st=1
+    elif [[ -z ${dry_finished:-} ]]; then
+      echo "gpu-run dry pass stopped early (status $st):" >&2
+      tail -20 "$dry/log" >&2
+      (( st )) || st=1
+    else
+      echo "gpu-run dry pass: $(wc -l < "$dry/calls") host command lines and $(wc -l < "$dry/tools") GPU tool flag sets accepted" >&2
+    fi
+    rm -rf "$dry"
+    exit "$st"
+  }
+  trap dry_end EXIT
+  # the gates fail and greps miss on empty outputs; only the refusal log decides this pass
+  set +e
+  exec 3>&1 4>&2 > "$dry/log" 2>&1
+fi
+
+nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total,utilization.gpu,clocks.sm,clocks.mem --format=csv | tee "$out/nvidia-smi.txt"
 
 if has build; then
   # builds hold the GPU without using it; scripts/build-gpu.sh runs them as a CPU task
@@ -306,7 +375,7 @@ if has sym; then
              "german_cmp 1107/3281/19" "kvs_medium_nosym 34433280/731042817/22"; do
     read -r m want <<<"$row"
     for v in "${variants[@]}"; do
-      "$bin" gen-gpu-bfs --model "$m" --slots $((1<<27)) --frontier $((1<<25)) $(vflag $v) > "$out/sym-$m-$v.json" 2> "$out/sym-$m-$v.err" || { echo "FAIL $m $v: $(tail -3 "$out/sym-$m-$v.err")"; sym_bad=1; continue; }
+      "$bin" gen-gpu-bfs --model "$m" --slots $((1<<27)) --frontier $((1<<26)) $(vflag $v) > "$out/sym-$m-$v.json" 2> "$out/sym-$m-$v.err" || { echo "FAIL $m $v: $(tail -3 "$out/sym-$m-$v.err")"; sym_bad=1; continue; }
       gate "$out/sym-$m-$v.json" "$want" | grep -q ^PASS || sym_bad=1
       gate "$out/sym-$m-$v.json" "$want"
       [[ $m == kvs_medium_nosym ]] && continue
@@ -356,5 +425,7 @@ if has genpc; then
   done
 fi
 
+# the dry pass ends here, whatever the gates made of its empty outputs
+[[ ${GPU_RUN_DRY:-} == 1 ]] && { dry_finished=1; exit 0; }
 # a failed compact check fails the job, after the later phases have run
 [[ ${compact_failed:-0} == 0 ]]

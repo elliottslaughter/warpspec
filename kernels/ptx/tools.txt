@@ -1,4 +1,4 @@
-cuda-rust 4e267d0ee72d940d363c677ae47b039757939065
+cuda-rust 8d825486993f806903d8968232214ddafa8ed7da
 rustc 1.99.1 (58cf8f9c3 2026-10-13)
 LLVM (http://llvm.org/):
   LLVM version 23.1.1-rust-1.99.1-stable

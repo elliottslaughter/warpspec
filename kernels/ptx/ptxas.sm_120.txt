@@ -1,626 +1,626 @@
 ptxas info    : 17209 bytes gmem
-ptxas info    : Compiling entry function 'lm_c7_vinsert' for 'sm_120'
-ptxas info    : Function properties for lm_c7_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 37.484 ms
-ptxas info    : Compiling entry function 'voting_vinsert' for 'sm_120'
-ptxas info    : Function properties for voting_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 38 registers, used 0 barriers
-ptxas info    : Compile time = 16.680 ms
-ptxas info    : Compiling entry function 'german_data_vinsert' for 'sm_120'
-ptxas info    : Function properties for german_data_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 36 registers, used 0 barriers
-ptxas info    : Compile time = 14.050 ms
-ptxas info    : Compiling entry function 'pc_r3_seed' for 'sm_120'
-ptxas info    : Function properties for pc_r3_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 28 registers, used 0 barriers
-ptxas info    : Compile time = 10.102 ms
-ptxas info    : Compiling entry function 'ewd998_n4_vinsert' for 'sm_120'
-ptxas info    : Function properties for ewd998_n4_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 28 registers, used 0 barriers
-ptxas info    : Compile time = 8.934 ms
-ptxas info    : Compiling entry function 'lm_c7_filter' for 'sm_120'
-ptxas info    : Function properties for lm_c7_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 64 registers, used 0 barriers
-ptxas info    : Compile time = 21.701 ms
-ptxas info    : Compiling entry function 'lm_c7_seed' for 'sm_120'
-ptxas info    : Function properties for lm_c7_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 39 registers, used 0 barriers
-ptxas info    : Compile time = 13.715 ms
-ptxas info    : Compiling entry function 'ewd998p5_n4_vinsert' for 'sm_120'
-ptxas info    : Function properties for ewd998p5_n4_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 28 registers, used 0 barriers
-ptxas info    : Compile time = 9.105 ms
-ptxas info    : Compiling entry function 'lm_n4c3_filter' for 'sm_120'
-ptxas info    : Function properties for lm_n4c3_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 66 registers, used 0 barriers
-ptxas info    : Compile time = 20.920 ms
-ptxas info    : Compiling entry function 'lm_c6_expand_inline' for 'sm_120'
-ptxas info    : Function properties for lm_c6_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 61 registers, used 0 barriers
-ptxas info    : Compile time = 688.311 ms
-ptxas info    : Compiling entry function 'german_control_expand' for 'sm_120'
-ptxas info    : Function properties for german_control_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 48 registers, used 0 barriers
-ptxas info    : Compile time = 13.788 ms
-ptxas info    : Compiling entry function 'pc_a4_expand_inline' for 'sm_120'
-ptxas info    : Function properties for pc_a4_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 176 registers, used 0 barriers
-ptxas info    : Compile time = 552.402 ms
-ptxas info    : Compiling entry function 'ewd998_n4_expand' for 'sm_120'
-ptxas info    : Function properties for ewd998_n4_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 76 registers, used 0 barriers
-ptxas info    : Compile time = 18.439 ms
-ptxas info    : Compiling entry function 'lm_c9_expand_inline' for 'sm_120'
-ptxas info    : Function properties for lm_c9_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 66 registers, used 0 barriers
-ptxas info    : Compile time = 731.565 ms
-ptxas info    : Compiling entry function 'ewd998p5_n4_expand' for 'sm_120'
-ptxas info    : Function properties for ewd998p5_n4_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 80 registers, used 0 barriers
-ptxas info    : Compile time = 19.009 ms
-ptxas info    : Compiling entry function 'kvs_medium_nosym_seed' for 'sm_120'
-ptxas info    : Function properties for kvs_medium_nosym_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 22 registers, used 0 barriers
-ptxas info    : Compile time = 6.022 ms
-ptxas info    : Compiling entry function 'pc_a4_seed' for 'sm_120'
-ptxas info    : Function properties for pc_a4_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 25 registers, used 0 barriers
-ptxas info    : Compile time = 6.105 ms
-ptxas info    : Compiling entry function 'ewd998big_n2_vinsert' for 'sm_120'
-ptxas info    : Function properties for ewd998big_n2_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 28 registers, used 0 barriers
-ptxas info    : Compile time = 8.143 ms
-ptxas info    : Compiling entry function 'pc_r3_filter' for 'sm_120'
-ptxas info    : Function properties for pc_r3_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 64 registers, used 0 barriers
-ptxas info    : Compile time = 18.933 ms
-ptxas info    : Compiling entry function 'ewd998p5_n4_filter' for 'sm_120'
-ptxas info    : Function properties for ewd998p5_n4_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 18.252 ms
-ptxas info    : Compiling entry function 'german_control_seed' for 'sm_120'
-ptxas info    : Function properties for german_control_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 27 registers, used 0 barriers
-ptxas info    : Compile time = 8.829 ms
-ptxas info    : Compiling entry function 'kvs_medium_nosym_expand_inline' for 'sm_120'
-ptxas info    : Function properties for kvs_medium_nosym_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 85 registers, used 0 barriers
-ptxas info    : Compile time = 210.411 ms
-ptxas info    : Compiling entry function 'ewd998_n3_vinsert' for 'sm_120'
-ptxas info    : Function properties for ewd998_n3_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 28 registers, used 0 barriers
-ptxas info    : Compile time = 8.996 ms
-ptxas info    : Compiling entry function 'german_data_seed' for 'sm_120'
-ptxas info    : Function properties for german_data_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 40 registers, used 0 barriers
-ptxas info    : Compile time = 14.209 ms
-ptxas info    : Compiling entry function 'german_data_expand' for 'sm_120'
-ptxas info    : Function properties for german_data_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 80 registers, used 0 barriers
-ptxas info    : Compile time = 22.763 ms
-ptxas info    : Compiling entry function 'lm_c7_expand_inline' for 'sm_120'
-ptxas info    : Function properties for lm_c7_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 68 registers, used 0 barriers
-ptxas info    : Compile time = 674.327 ms
-ptxas info    : Compiling entry function 'lm_c8_filter' for 'sm_120'
-ptxas info    : Function properties for lm_c8_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 64 registers, used 0 barriers
-ptxas info    : Compile time = 18.938 ms
-ptxas info    : Compiling entry function 'ewd998big_n4_expand_inline' for 'sm_120'
-ptxas info    : Function properties for ewd998big_n4_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 46 registers, used 0 barriers
-ptxas info    : Compile time = 122.214 ms
-ptxas info    : Compiling entry function 'ewd998big_n4_filter' for 'sm_120'
-ptxas info    : Function properties for ewd998big_n4_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 17.593 ms
-ptxas info    : Compiling entry function 'kvs_medium_vinsert' for 'sm_120'
-ptxas info    : Function properties for kvs_medium_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 39 registers, used 0 barriers
-ptxas info    : Compile time = 13.231 ms
-ptxas info    : Compiling entry function 'kvs_medium_nosym_vinsert' for 'sm_120'
-ptxas info    : Function properties for kvs_medium_nosym_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 28 registers, used 0 barriers
-ptxas info    : Compile time = 8.480 ms
-ptxas info    : Compiling entry function 'pc_r2_vinsert' for 'sm_120'
-ptxas info    : Function properties for pc_r2_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 9.041 ms
-ptxas info    : Compiling entry function 'kvs_small_expand_inline' for 'sm_120'
-ptxas info    : Function properties for kvs_small_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 78 registers, used 0 barriers
-ptxas info    : Compile time = 178.313 ms
-ptxas info    : Compiling entry function 'lm_c9_vinsert' for 'sm_120'
-ptxas info    : Function properties for lm_c9_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 9.724 ms
-ptxas info    : Compiling entry function 'kvs_medium_expand_inline' for 'sm_120'
-ptxas info    : Function properties for kvs_medium_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 90 registers, used 0 barriers
-ptxas info    : Compile time = 959.167 ms
-ptxas info    : Compiling entry function 'lm_c9_seed' for 'sm_120'
-ptxas info    : Function properties for lm_c9_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 39 registers, used 0 barriers
-ptxas info    : Compile time = 13.754 ms
-ptxas info    : Compiling entry function 'pc_a4_filter' for 'sm_120'
-ptxas info    : Function properties for pc_a4_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 64 registers, used 0 barriers
-ptxas info    : Compile time = 19.032 ms
-ptxas info    : Compiling entry function 'ewd998big_n2_seed' for 'sm_120'
-ptxas info    : Function properties for ewd998big_n2_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 22 registers, used 0 barriers
-ptxas info    : Compile time = 6.130 ms
-ptxas info    : Compiling entry function 'ewd998_n3_seed' for 'sm_120'
-ptxas info    : Function properties for ewd998_n3_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 26 registers, used 0 barriers
-ptxas info    : Compile time = 6.636 ms
-ptxas info    : Compiling entry function 'kvs_medium_nosym_expand' for 'sm_120'
-ptxas info    : Function properties for kvs_medium_nosym_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 58 registers, used 0 barriers
-ptxas info    : Compile time = 15.387 ms
-ptxas info    : Compiling entry function 'ewd998p5_n4_seed' for 'sm_120'
-ptxas info    : Function properties for ewd998p5_n4_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 32 registers, used 0 barriers
-ptxas info    : Compile time = 6.785 ms
-ptxas info    : Compiling entry function 'german_data_expand_inline' for 'sm_120'
-ptxas info    : Function properties for german_data_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 94 registers, used 0 barriers
-ptxas info    : Compile time = 326.525 ms
-ptxas info    : Compiling entry function 'lamport_expand' for 'sm_120'
-ptxas info    : Function properties for lamport_expand
-    56 bytes stack frame, 56 bytes spill stores, 56 bytes spill loads
-ptxas info    : Used 255 registers, used 0 barriers, 56 bytes cumulative stack size
-ptxas info    : Compile time = 74.998 ms
-ptxas info    : Compiling entry function 'lm_c6_expand' for 'sm_120'
-ptxas info    : Function properties for lm_c6_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 120 registers, used 0 barriers
-ptxas info    : Compile time = 31.031 ms
-ptxas info    : Compiling entry function 'lm_c8_expand' for 'sm_120'
-ptxas info    : Function properties for lm_c8_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 118 registers, used 0 barriers
-ptxas info    : Compile time = 33.771 ms
-ptxas info    : Compiling entry function 'lm_c10_expand' for 'sm_120'
-ptxas info    : Function properties for lm_c10_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 118 registers, used 0 barriers
-ptxas info    : Compile time = 32.810 ms
-ptxas info    : Compiling entry function 'lm_n4c5_seed' for 'sm_120'
-ptxas info    : Function properties for lm_n4c5_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 19.946 ms
-ptxas info    : Compiling entry function 'ewd998p5_n4_expand_inline' for 'sm_120'
-ptxas info    : Function properties for ewd998p5_n4_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 46 registers, used 0 barriers
-ptxas info    : Compile time = 126.739 ms
-ptxas info    : Compiling entry function 'lm_n4c3_seed' for 'sm_120'
-ptxas info    : Function properties for lm_n4c3_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 21.007 ms
-ptxas info    : Compiling entry function 'lm_n4c3_vinsert' for 'sm_120'
-ptxas info    : Function properties for lm_n4c3_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 10.538 ms
-ptxas info    : Compiling entry function 'lm_c8_expand_inline' for 'sm_120'
-ptxas info    : Function properties for lm_c8_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 62 registers, used 0 barriers
-ptxas info    : Compile time = 673.384 ms
-ptxas info    : Compiling entry function 'german_control_filter' for 'sm_120'
-ptxas info    : Function properties for german_control_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 21.971 ms
-ptxas info    : Compiling entry function 'voting_expand_inline' for 'sm_120'
-ptxas info    : Function properties for voting_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 69 registers, used 0 barriers
-ptxas info    : Compile time = 278.527 ms
-ptxas info    : Compiling entry function 'kvs_small_expand' for 'sm_120'
-ptxas info    : Function properties for kvs_small_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 52 registers, used 0 barriers
-ptxas info    : Compile time = 14.576 ms
-ptxas info    : Compiling entry function 'lm_c10_seed' for 'sm_120'
-ptxas info    : Function properties for lm_c10_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 39 registers, used 0 barriers
-ptxas info    : Compile time = 12.833 ms
-ptxas info    : Compiling entry function 'kvs_small_filter' for 'sm_120'
-ptxas info    : Function properties for kvs_small_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 17.449 ms
-ptxas info    : Compiling entry function 'ewd998big_n2_expand' for 'sm_120'
-ptxas info    : Function properties for ewd998big_n2_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 44 registers, used 0 barriers
-ptxas info    : Compile time = 11.844 ms
-ptxas info    : Compiling entry function 'pc_a4_vinsert' for 'sm_120'
-ptxas info    : Function properties for pc_a4_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 9.330 ms
-ptxas info    : Compiling entry function 'pc_r2_expand_inline' for 'sm_120'
-ptxas info    : Function properties for pc_r2_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 148 registers, used 0 barriers
-ptxas info    : Compile time = 295.465 ms
-ptxas info    : Compiling entry function 'kvs_large_expand' for 'sm_120'
-ptxas info    : Function properties for kvs_large_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 21.031 ms
-ptxas info    : Compiling entry function 'ewd998_n3_filter' for 'sm_120'
-ptxas info    : Function properties for ewd998_n3_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 17.432 ms
-ptxas info    : Compiling entry function 'lm_c6_vinsert' for 'sm_120'
-ptxas info    : Function properties for lm_c6_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 9.413 ms
-ptxas info    : Compiling entry function 'ewd998big_n4_expand' for 'sm_120'
-ptxas info    : Function properties for ewd998big_n4_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 80 registers, used 0 barriers
-ptxas info    : Compile time = 18.223 ms
-ptxas info    : Compiling entry function 'ewd998_n3_expand' for 'sm_120'
-ptxas info    : Function properties for ewd998_n3_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 53 registers, used 0 barriers
-ptxas info    : Compile time = 14.713 ms
-ptxas info    : Compiling entry function 'ewd998_n3_expand_inline' for 'sm_120'
-ptxas info    : Function properties for ewd998_n3_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 40 registers, used 0 barriers
-ptxas info    : Compile time = 68.225 ms
-ptxas info    : Compiling entry function 'lm_n4c3_expand' for 'sm_120'
-ptxas info    : Function properties for lm_n4c3_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 254 registers, used 0 barriers
-ptxas info    : Compile time = 73.924 ms
-ptxas info    : Compiling entry function 'voting_expand' for 'sm_120'
-ptxas info    : Function properties for voting_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 70 registers, used 0 barriers
-ptxas info    : Compile time = 18.772 ms
-ptxas info    : Compiling entry function 'kvs_small_seed' for 'sm_120'
-ptxas info    : Function properties for kvs_small_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 26 registers, used 0 barriers
-ptxas info    : Compile time = 6.275 ms
-ptxas info    : Compiling entry function 'german_cmp_filter' for 'sm_120'
-ptxas info    : Function properties for german_cmp_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 21.332 ms
-ptxas info    : Compiling entry function 'lm_n4c5_filter' for 'sm_120'
-ptxas info    : Function properties for lm_n4c5_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 66 registers, used 0 barriers
-ptxas info    : Compile time = 19.673 ms
-ptxas info    : Compiling entry function 'lm_c6_seed' for 'sm_120'
-ptxas info    : Function properties for lm_c6_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 37 registers, used 0 barriers
-ptxas info    : Compile time = 12.636 ms
-ptxas info    : Compiling entry function 'lm_c10_expand_inline' for 'sm_120'
-ptxas info    : Function properties for lm_c10_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 62 registers, used 0 barriers
-ptxas info    : Compile time = 1162.653 ms
-ptxas info    : Compiling entry function 'pc_r3_expand_inline' for 'sm_120'
-ptxas info    : Function properties for pc_r3_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 193 registers, used 0 barriers
-ptxas info    : Compile time = 1249.725 ms
-ptxas info    : Compiling entry function 'ewd998_n4_filter' for 'sm_120'
-ptxas info    : Function properties for ewd998_n4_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 18.463 ms
-ptxas info    : Compiling entry function 'german_control_vinsert' for 'sm_120'
-ptxas info    : Function properties for german_control_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 10.267 ms
-ptxas info    : Compiling entry function 'lm_c10_vinsert' for 'sm_120'
-ptxas info    : Function properties for lm_c10_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 9.643 ms
-ptxas info    : Compiling entry function 'ewd998big_n2_expand_inline' for 'sm_120'
-ptxas info    : Function properties for ewd998big_n2_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 40 registers, used 0 barriers
-ptxas info    : Compile time = 29.833 ms
-ptxas info    : Compiling entry function 'kvs_large_vinsert' for 'sm_120'
-ptxas info    : Function properties for kvs_large_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 38 registers, used 0 barriers
-ptxas info    : Compile time = 15.390 ms
-ptxas info    : Compiling entry function 'kvs_medium_seed' for 'sm_120'
-ptxas info    : Function properties for kvs_medium_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 40 registers, used 0 barriers
-ptxas info    : Compile time = 11.580 ms
-ptxas info    : Compiling entry function 'lm_n4c4_vinsert' for 'sm_120'
-ptxas info    : Function properties for lm_n4c4_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 10.764 ms
-ptxas info    : Compiling entry function 'lm_c8_vinsert' for 'sm_120'
-ptxas info    : Function properties for lm_c8_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 9.807 ms
-ptxas info    : Compiling entry function 'lm_c7_expand' for 'sm_120'
-ptxas info    : Function properties for lm_c7_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 118 registers, used 0 barriers
-ptxas info    : Compile time = 33.719 ms
-ptxas info    : Compiling entry function 'kvs_medium_expand' for 'sm_120'
-ptxas info    : Function properties for kvs_medium_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 64 registers, used 0 barriers
-ptxas info    : Compile time = 20.936 ms
-ptxas info    : Compiling entry function 'kvs_large_expand_inline' for 'sm_120'
-ptxas info    : Function properties for kvs_large_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 80 registers, used 0 barriers
-ptxas info    : Compile time = 2914.705 ms
-ptxas info    : Compiling entry function 'german_control_expand_inline' for 'sm_120'
-ptxas info    : Function properties for german_control_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 69.527 ms
-ptxas info    : Compiling entry function 'german_cmp_expand' for 'sm_120'
-ptxas info    : Function properties for german_cmp_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 61 registers, used 0 barriers
-ptxas info    : Compile time = 16.315 ms
-ptxas info    : Compiling entry function 'lm_n4c5_expand_inline' for 'sm_120'
-ptxas info    : Function properties for lm_n4c5_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 96 registers, used 0 barriers
-ptxas info    : Compile time = 4336.030 ms
-ptxas info    : Compiling entry function 'lm_n4c4_expand' for 'sm_120'
-ptxas info    : Function properties for lm_n4c4_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 254 registers, used 0 barriers
-ptxas info    : Compile time = 73.056 ms
-ptxas info    : Compiling entry function 'lm_n4c5_expand' for 'sm_120'
-ptxas info    : Function properties for lm_n4c5_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 254 registers, used 0 barriers
-ptxas info    : Compile time = 79.174 ms
-ptxas info    : Compiling entry function 'lm_c8_seed' for 'sm_120'
-ptxas info    : Function properties for lm_c8_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 39 registers, used 0 barriers
-ptxas info    : Compile time = 13.807 ms
-ptxas info    : Compiling entry function 'lm_c9_filter' for 'sm_120'
-ptxas info    : Function properties for lm_c9_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 64 registers, used 0 barriers
-ptxas info    : Compile time = 18.751 ms
-ptxas info    : Compiling entry function 'german_cmp_seed' for 'sm_120'
-ptxas info    : Function properties for german_cmp_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 27 registers, used 0 barriers
-ptxas info    : Compile time = 9.230 ms
-ptxas info    : Compiling entry function 'lm_n4c4_expand_inline' for 'sm_120'
-ptxas info    : Function properties for lm_n4c4_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 93 registers, used 0 barriers
-ptxas info    : Compile time = 4472.904 ms
-ptxas info    : Compiling entry function 'voting_seed' for 'sm_120'
-ptxas info    : Function properties for voting_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 35 registers, used 0 barriers
-ptxas info    : Compile time = 14.255 ms
-ptxas info    : Compiling entry function 'german_cmp_expand_inline' for 'sm_120'
-ptxas info    : Function properties for german_cmp_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 78 registers, used 0 barriers
-ptxas info    : Compile time = 96.623 ms
-ptxas info    : Compiling entry function 'pc_r2_seed' for 'sm_120'
-ptxas info    : Function properties for pc_r2_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 23 registers, used 0 barriers
-ptxas info    : Compile time = 6.387 ms
-ptxas info    : Compiling entry function 'ewd998_expand' for 'sm_120'
-ptxas info    : Function properties for ewd998_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 38 registers, used 0 barriers
-ptxas info    : Compile time = 30.825 ms
-ptxas info    : Compiling entry function 'lamport_expand_inline' for 'sm_120'
-ptxas info    : Function properties for lamport_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 54 registers, used 0 barriers
-ptxas info    : Compile time = 10641.927 ms
-ptxas info    : Compiling entry function 'ewd998big_n4_seed' for 'sm_120'
-ptxas info    : Function properties for ewd998big_n4_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 32 registers, used 0 barriers
-ptxas info    : Compile time = 7.145 ms
-ptxas info    : Compiling entry function 'lm_c10_filter' for 'sm_120'
-ptxas info    : Function properties for lm_c10_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 64 registers, used 0 barriers
-ptxas info    : Compile time = 19.529 ms
-ptxas info    : Compiling entry function 'ewd998big_n2_filter' for 'sm_120'
-ptxas info    : Function properties for ewd998big_n2_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 19.337 ms
-ptxas info    : Compiling entry function 'lm_n4c3_expand_inline' for 'sm_120'
-ptxas info    : Function properties for lm_n4c3_expand_inline
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 96 registers, used 0 barriers
-ptxas info    : Compile time = 4164.503 ms
-ptxas info    : Compiling entry function 'pc_r2_expand' for 'sm_120'
-ptxas info    : Function properties for pc_r2_expand
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 166 registers, used 0 barriers
-ptxas info    : Compile time = 42.719 ms
-ptxas info    : Compiling entry function 'voting_filter' for 'sm_120'
-ptxas info    : Function properties for voting_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 26.689 ms
-ptxas info    : Compiling entry function 'german_cmp_vinsert' for 'sm_120'
-ptxas info    : Function properties for german_cmp_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 10.198 ms
-ptxas info    : Compiling entry function 'pc_r2_filter' for 'sm_120'
-ptxas info    : Function properties for pc_r2_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 62 registers, used 0 barriers
-ptxas info    : Compile time = 19.091 ms
-ptxas info    : Compiling entry function 'kvs_large_filter' for 'sm_120'
-ptxas info    : Function properties for kvs_large_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 26.148 ms
-ptxas info    : Compiling entry function 'ewd998_seed' for 'sm_120'
-ptxas info    : Function properties for ewd998_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 24 registers, used 0 barriers
-ptxas info    : Compile time = 7.779 ms
-ptxas info    : Compiling entry function 'lm_n4c4_seed' for 'sm_120'
-ptxas info    : Function properties for lm_n4c4_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 19.255 ms
-ptxas info    : Compiling entry function 'kvs_medium_nosym_filter' for 'sm_120'
-ptxas info    : Function properties for kvs_medium_nosym_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 17.786 ms
-ptxas info    : Compiling entry function 'german_data_filter' for 'sm_120'
-ptxas info    : Function properties for german_data_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 25.172 ms
-ptxas info    : Compiling entry function 'lm_n4c4_filter' for 'sm_120'
-ptxas info    : Function properties for lm_n4c4_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 66 registers, used 0 barriers
-ptxas info    : Compile time = 20.164 ms
-ptxas info    : Compiling entry function 'kvs_large_seed' for 'sm_120'
-ptxas info    : Function properties for kvs_large_seed
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 35 registers, used 0 barriers
-ptxas info    : Compile time = 13.901 ms
-ptxas info    : Compiling entry function 'pc_r3_vinsert' for 'sm_120'
-ptxas info    : Function properties for pc_r3_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 9.698 ms
-ptxas info    : Compiling entry function 'lm_c6_filter' for 'sm_120'
-ptxas info    : Function properties for lm_c6_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 64 registers, used 0 barriers
-ptxas info    : Compile time = 18.903 ms
-ptxas info    : Compiling entry function 'ewd998big_n4_vinsert' for 'sm_120'
-ptxas info    : Function properties for ewd998big_n4_vinsert
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 28 registers, used 0 barriers
-ptxas info    : Compile time = 8.534 ms
-ptxas info    : Compiling entry function 'kvs_medium_filter' for 'sm_120'
-ptxas info    : Function properties for kvs_medium_filter
-    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 56 registers, used 0 barriers
-ptxas info    : Compile time = 22.621 ms
 ptxas info    : Compiling entry function 'lm_c9_expand' for 'sm_120'
 ptxas info    : Function properties for lm_c9_expand
     0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
 ptxas info    : Used 118 registers, used 0 barriers
-ptxas info    : Compile time = 31.834 ms
-ptxas info    : Compiling entry function 'lm_n4c5_vinsert' for 'sm_120'
-ptxas info    : Function properties for lm_n4c5_vinsert
+ptxas info    : Compile time = 62.087 ms
+ptxas info    : Compiling entry function 'kvs_large_filter' for 'sm_120'
+ptxas info    : Function properties for kvs_large_filter
     0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 30 registers, used 0 barriers
-ptxas info    : Compile time = 10.385 ms
-ptxas info    : Compiling entry function 'ewd998_n4_expand_inline' for 'sm_120'
-ptxas info    : Function properties for ewd998_n4_expand_inline
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 46.832 ms
+ptxas info    : Compiling entry function 'lamport_expand_inline' for 'sm_120'
+ptxas info    : Function properties for lamport_expand_inline
     0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 46 registers, used 0 barriers
-ptxas info    : Compile time = 126.060 ms
-ptxas info    : Compiling entry function 'kvs_small_vinsert' for 'sm_120'
-ptxas info    : Function properties for kvs_small_vinsert
+ptxas info    : Used 54 registers, used 0 barriers
+ptxas info    : Compile time = 18057.781 ms
+ptxas info    : Compiling entry function 'kvs_small_expand' for 'sm_120'
+ptxas info    : Function properties for kvs_small_expand
     0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 28 registers, used 0 barriers
-ptxas info    : Compile time = 8.760 ms
-ptxas info    : Compiling entry function 'fp_insert_random' for 'sm_120'
-ptxas info    : Function properties for fp_insert_random
+ptxas info    : Used 52 registers, used 0 barriers
+ptxas info    : Compile time = 19.732 ms
+ptxas info    : Compiling entry function 'kvs_medium_nosym_expand' for 'sm_120'
+ptxas info    : Function properties for kvs_medium_nosym_expand
     0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 24 registers, used 0 barriers
-ptxas info    : Compile time = 4.351 ms
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 30.775 ms
+ptxas info    : Compiling entry function 'german_cmp_seed' for 'sm_120'
+ptxas info    : Function properties for german_cmp_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 18.848 ms
+ptxas info    : Compiling entry function 'ewd998big_n2_seed' for 'sm_120'
+ptxas info    : Function properties for ewd998big_n2_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers
+ptxas info    : Compile time = 9.931 ms
+ptxas info    : Compiling entry function 'lm_n4c3_expand' for 'sm_120'
+ptxas info    : Function properties for lm_n4c3_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 254 registers, used 0 barriers
+ptxas info    : Compile time = 149.583 ms
+ptxas info    : Compiling entry function 'ewd998p5_n4_seed' for 'sm_120'
+ptxas info    : Function properties for ewd998p5_n4_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers
+ptxas info    : Compile time = 13.668 ms
+ptxas info    : Compiling entry function 'lm_c8_expand_inline' for 'sm_120'
+ptxas info    : Function properties for lm_c8_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 67 registers, used 0 barriers
+ptxas info    : Compile time = 2192.970 ms
+ptxas info    : Compiling entry function 'ewd998_n4_filter' for 'sm_120'
+ptxas info    : Function properties for ewd998_n4_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 21.386 ms
 ptxas info    : Compiling entry function 'ewd998_n4_seed' for 'sm_120'
 ptxas info    : Function properties for ewd998_n4_seed
     0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
 ptxas info    : Used 32 registers, used 0 barriers
-ptxas info    : Compile time = 6.402 ms
-ptxas info    : Compiling entry function 'pc_r3_expand' for 'sm_120'
-ptxas info    : Function properties for pc_r3_expand
+ptxas info    : Compile time = 8.306 ms
+ptxas info    : Compiling entry function 'ewd998_n3_filter' for 'sm_120'
+ptxas info    : Function properties for ewd998_n3_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 21.865 ms
+ptxas info    : Compiling entry function 'lm_c9_seed' for 'sm_120'
+ptxas info    : Function properties for lm_c9_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 16.268 ms
+ptxas info    : Compiling entry function 'lm_n4c5_expand' for 'sm_120'
+ptxas info    : Function properties for lm_n4c5_expand
     0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
 ptxas info    : Used 254 registers, used 0 barriers
-ptxas info    : Compile time = 84.002 ms
+ptxas info    : Compile time = 98.465 ms
+ptxas info    : Compiling entry function 'german_cmp_filter' for 'sm_120'
+ptxas info    : Function properties for german_cmp_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 29.644 ms
+ptxas info    : Compiling entry function 'lm_c9_expand_inline' for 'sm_120'
+ptxas info    : Function properties for lm_c9_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 0 barriers
+ptxas info    : Compile time = 1860.472 ms
+ptxas info    : Compiling entry function 'lm_c8_expand' for 'sm_120'
+ptxas info    : Function properties for lm_c8_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 120 registers, used 0 barriers
+ptxas info    : Compile time = 38.761 ms
+ptxas info    : Compiling entry function 'ewd998_n4_expand_inline' for 'sm_120'
+ptxas info    : Function properties for ewd998_n4_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 0 barriers
+ptxas info    : Compile time = 139.228 ms
+ptxas info    : Compiling entry function 'pc_r3_expand_inline' for 'sm_120'
+ptxas info    : Function properties for pc_r3_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 234 registers, used 0 barriers
+ptxas info    : Compile time = 1513.253 ms
+ptxas info    : Compiling entry function 'german_data_vinsert' for 'sm_120'
+ptxas info    : Function properties for german_data_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers
+ptxas info    : Compile time = 12.108 ms
+ptxas info    : Compiling entry function 'pc_r2_vinsert' for 'sm_120'
+ptxas info    : Function properties for pc_r2_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers
+ptxas info    : Compile time = 10.986 ms
+ptxas info    : Compiling entry function 'pc_r2_expand_inline' for 'sm_120'
+ptxas info    : Function properties for pc_r2_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 150 registers, used 0 barriers
+ptxas info    : Compile time = 380.177 ms
+ptxas info    : Compiling entry function 'kvs_small_expand_inline' for 'sm_120'
+ptxas info    : Function properties for kvs_small_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 74 registers, used 0 barriers
+ptxas info    : Compile time = 206.704 ms
+ptxas info    : Compiling entry function 'kvs_large_vinsert' for 'sm_120'
+ptxas info    : Function properties for kvs_large_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers
+ptxas info    : Compile time = 17.578 ms
+ptxas info    : Compiling entry function 'ewd998_n3_expand' for 'sm_120'
+ptxas info    : Function properties for ewd998_n3_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 53 registers, used 0 barriers
+ptxas info    : Compile time = 17.604 ms
+ptxas info    : Compiling entry function 'lm_c6_expand_inline' for 'sm_120'
+ptxas info    : Function properties for lm_c6_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 66 registers, used 0 barriers
+ptxas info    : Compile time = 1628.163 ms
+ptxas info    : Compiling entry function 'lm_n4c5_vinsert' for 'sm_120'
+ptxas info    : Function properties for lm_n4c5_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers
+ptxas info    : Compile time = 12.208 ms
+ptxas info    : Compiling entry function 'ewd998big_n4_expand_inline' for 'sm_120'
+ptxas info    : Function properties for ewd998big_n4_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 0 barriers
+ptxas info    : Compile time = 138.250 ms
+ptxas info    : Compiling entry function 'ewd998_n3_seed' for 'sm_120'
+ptxas info    : Function properties for ewd998_n3_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 0 barriers
+ptxas info    : Compile time = 7.725 ms
+ptxas info    : Compiling entry function 'lm_c8_vinsert' for 'sm_120'
+ptxas info    : Function properties for lm_c8_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers
+ptxas info    : Compile time = 10.374 ms
+ptxas info    : Compiling entry function 'ewd998big_n4_filter' for 'sm_120'
+ptxas info    : Function properties for ewd998big_n4_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 20.166 ms
+ptxas info    : Compiling entry function 'kvs_medium_nosym_vinsert' for 'sm_120'
+ptxas info    : Function properties for kvs_medium_nosym_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 9.685 ms
+ptxas info    : Compiling entry function 'lm_n4c3_filter' for 'sm_120'
+ptxas info    : Function properties for lm_n4c3_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 66 registers, used 0 barriers
+ptxas info    : Compile time = 22.785 ms
+ptxas info    : Compiling entry function 'lm_n4c3_expand_inline' for 'sm_120'
+ptxas info    : Function properties for lm_n4c3_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 104 registers, used 0 barriers
+ptxas info    : Compile time = 8033.409 ms
+ptxas info    : Compiling entry function 'ewd998_seed' for 'sm_120'
+ptxas info    : Function properties for ewd998_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers
+ptxas info    : Compile time = 12.294 ms
+ptxas info    : Compiling entry function 'kvs_small_seed' for 'sm_120'
+ptxas info    : Function properties for kvs_small_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 0 barriers
+ptxas info    : Compile time = 8.138 ms
+ptxas info    : Compiling entry function 'kvs_large_seed' for 'sm_120'
+ptxas info    : Function properties for kvs_large_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 35 registers, used 0 barriers
+ptxas info    : Compile time = 15.644 ms
+ptxas info    : Compiling entry function 'pc_r2_seed' for 'sm_120'
+ptxas info    : Function properties for pc_r2_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers
+ptxas info    : Compile time = 6.870 ms
+ptxas info    : Compiling entry function 'lamport_expand' for 'sm_120'
+ptxas info    : Function properties for lamport_expand
+    48 bytes stack frame, 48 bytes spill stores, 48 bytes spill loads
+ptxas info    : Used 255 registers, used 0 barriers, 48 bytes cumulative stack size
+ptxas info    : Compile time = 96.471 ms
+ptxas info    : Compiling entry function 'ewd998big_n2_expand_inline' for 'sm_120'
+ptxas info    : Function properties for ewd998big_n2_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 0 barriers
+ptxas info    : Compile time = 33.955 ms
+ptxas info    : Compiling entry function 'pc_r3_vinsert' for 'sm_120'
+ptxas info    : Function properties for pc_r3_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers
+ptxas info    : Compile time = 12.468 ms
+ptxas info    : Compiling entry function 'lm_n4c5_expand_inline' for 'sm_120'
+ptxas info    : Function properties for lm_n4c5_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 102 registers, used 0 barriers
+ptxas info    : Compile time = 8912.157 ms
+ptxas info    : Compiling entry function 'lm_c7_expand' for 'sm_120'
+ptxas info    : Function properties for lm_c7_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 120 registers, used 0 barriers
+ptxas info    : Compile time = 37.977 ms
+ptxas info    : Compiling entry function 'ewd998big_n4_seed' for 'sm_120'
+ptxas info    : Function properties for ewd998big_n4_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers
+ptxas info    : Compile time = 7.169 ms
+ptxas info    : Compiling entry function 'german_cmp_expand' for 'sm_120'
+ptxas info    : Function properties for german_cmp_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 22.409 ms
+ptxas info    : Compiling entry function 'voting_vinsert' for 'sm_120'
+ptxas info    : Function properties for voting_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers
+ptxas info    : Compile time = 17.518 ms
+ptxas info    : Compiling entry function 'lm_c9_vinsert' for 'sm_120'
+ptxas info    : Function properties for lm_c9_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers
+ptxas info    : Compile time = 12.322 ms
+ptxas info    : Compiling entry function 'pc_r2_expand' for 'sm_120'
+ptxas info    : Function properties for pc_r2_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 172 registers, used 0 barriers
+ptxas info    : Compile time = 50.746 ms
+ptxas info    : Compiling entry function 'pc_a4_vinsert' for 'sm_120'
+ptxas info    : Function properties for pc_a4_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers
+ptxas info    : Compile time = 11.691 ms
+ptxas info    : Compiling entry function 'ewd998big_n2_expand' for 'sm_120'
+ptxas info    : Function properties for ewd998big_n2_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 13.598 ms
+ptxas info    : Compiling entry function 'german_control_expand_inline' for 'sm_120'
+ptxas info    : Function properties for german_control_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 68 registers, used 0 barriers
+ptxas info    : Compile time = 164.055 ms
+ptxas info    : Compiling entry function 'german_cmp_expand_inline' for 'sm_120'
+ptxas info    : Function properties for german_cmp_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 0 barriers
+ptxas info    : Compile time = 234.734 ms
+ptxas info    : Compiling entry function 'voting_seed' for 'sm_120'
+ptxas info    : Function properties for voting_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 35 registers, used 0 barriers
+ptxas info    : Compile time = 16.622 ms
+ptxas info    : Compiling entry function 'kvs_large_expand' for 'sm_120'
+ptxas info    : Function properties for kvs_large_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 0 barriers
+ptxas info    : Compile time = 21.524 ms
+ptxas info    : Compiling entry function 'kvs_small_vinsert' for 'sm_120'
+ptxas info    : Function properties for kvs_small_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 9.770 ms
+ptxas info    : Compiling entry function 'lm_n4c3_seed' for 'sm_120'
+ptxas info    : Function properties for lm_n4c3_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 22.302 ms
+ptxas info    : Compiling entry function 'german_cmp_vinsert' for 'sm_120'
+ptxas info    : Function properties for german_cmp_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers
+ptxas info    : Compile time = 14.815 ms
 ptxas info    : Compiling entry function 'pc_a4_expand' for 'sm_120'
 ptxas info    : Function properties for pc_a4_expand
     152 bytes stack frame, 152 bytes spill stores, 152 bytes spill loads
 ptxas info    : Used 255 registers, used 0 barriers, 152 bytes cumulative stack size
-ptxas info    : Compile time = 82.569 ms
+ptxas info    : Compile time = 98.088 ms
+ptxas info    : Compiling entry function 'pc_a4_filter' for 'sm_120'
+ptxas info    : Function properties for pc_a4_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 0 barriers
+ptxas info    : Compile time = 23.395 ms
+ptxas info    : Compiling entry function 'lm_c7_filter' for 'sm_120'
+ptxas info    : Function properties for lm_c7_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 0 barriers
+ptxas info    : Compile time = 23.076 ms
+ptxas info    : Compiling entry function 'ewd998big_n2_filter' for 'sm_120'
+ptxas info    : Function properties for ewd998big_n2_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 19.831 ms
+ptxas info    : Compiling entry function 'german_control_seed' for 'sm_120'
+ptxas info    : Function properties for german_control_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 11.197 ms
+ptxas info    : Compiling entry function 'lm_c10_expand' for 'sm_120'
+ptxas info    : Function properties for lm_c10_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 118 registers, used 0 barriers
+ptxas info    : Compile time = 35.418 ms
+ptxas info    : Compiling entry function 'german_control_vinsert' for 'sm_120'
+ptxas info    : Function properties for german_control_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers
+ptxas info    : Compile time = 14.016 ms
+ptxas info    : Compiling entry function 'pc_r3_expand' for 'sm_120'
+ptxas info    : Function properties for pc_r3_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 254 registers, used 0 barriers
+ptxas info    : Compile time = 104.018 ms
+ptxas info    : Compiling entry function 'kvs_medium_seed' for 'sm_120'
+ptxas info    : Function properties for kvs_medium_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 13.163 ms
+ptxas info    : Compiling entry function 'ewd998p5_n4_vinsert' for 'sm_120'
+ptxas info    : Function properties for ewd998p5_n4_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 10.362 ms
+ptxas info    : Compiling entry function 'ewd998_n4_vinsert' for 'sm_120'
+ptxas info    : Function properties for ewd998_n4_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 10.023 ms
+ptxas info    : Compiling entry function 'ewd998big_n4_expand' for 'sm_120'
+ptxas info    : Function properties for ewd998big_n4_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 78 registers, used 0 barriers
+ptxas info    : Compile time = 20.767 ms
+ptxas info    : Compiling entry function 'pc_r3_filter' for 'sm_120'
+ptxas info    : Function properties for pc_r3_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 0 barriers
+ptxas info    : Compile time = 22.672 ms
+ptxas info    : Compiling entry function 'lm_n4c4_seed' for 'sm_120'
+ptxas info    : Function properties for lm_n4c4_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 23.076 ms
+ptxas info    : Compiling entry function 'voting_filter' for 'sm_120'
+ptxas info    : Function properties for voting_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 31.156 ms
+ptxas info    : Compiling entry function 'lm_c10_filter' for 'sm_120'
+ptxas info    : Function properties for lm_c10_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 0 barriers
+ptxas info    : Compile time = 21.432 ms
+ptxas info    : Compiling entry function 'voting_expand_inline' for 'sm_120'
+ptxas info    : Function properties for voting_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers
+ptxas info    : Compile time = 355.587 ms
+ptxas info    : Compiling entry function 'german_data_filter' for 'sm_120'
+ptxas info    : Function properties for german_data_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 26.420 ms
+ptxas info    : Compiling entry function 'lm_c6_expand' for 'sm_120'
+ptxas info    : Function properties for lm_c6_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 118 registers, used 0 barriers
+ptxas info    : Compile time = 35.764 ms
+ptxas info    : Compiling entry function 'german_control_expand' for 'sm_120'
+ptxas info    : Function properties for german_control_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 55 registers, used 0 barriers
+ptxas info    : Compile time = 20.160 ms
+ptxas info    : Compiling entry function 'lm_c10_expand_inline' for 'sm_120'
+ptxas info    : Function properties for lm_c10_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 76 registers, used 0 barriers
+ptxas info    : Compile time = 1315.012 ms
+ptxas info    : Compiling entry function 'voting_expand' for 'sm_120'
+ptxas info    : Function properties for voting_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers
+ptxas info    : Compile time = 21.695 ms
+ptxas info    : Compiling entry function 'kvs_medium_expand_inline' for 'sm_120'
+ptxas info    : Function properties for kvs_medium_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 89 registers, used 0 barriers
+ptxas info    : Compile time = 2629.026 ms
+ptxas info    : Compiling entry function 'german_data_seed' for 'sm_120'
+ptxas info    : Function properties for german_data_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers
+ptxas info    : Compile time = 13.710 ms
+ptxas info    : Compiling entry function 'kvs_medium_nosym_expand_inline' for 'sm_120'
+ptxas info    : Function properties for kvs_medium_nosym_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 86 registers, used 0 barriers
+ptxas info    : Compile time = 239.925 ms
+ptxas info    : Compiling entry function 'lm_n4c4_vinsert' for 'sm_120'
+ptxas info    : Function properties for lm_n4c4_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers
+ptxas info    : Compile time = 12.818 ms
+ptxas info    : Compiling entry function 'lm_n4c3_vinsert' for 'sm_120'
+ptxas info    : Function properties for lm_n4c3_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers
+ptxas info    : Compile time = 12.007 ms
+ptxas info    : Compiling entry function 'ewd998_n3_vinsert' for 'sm_120'
+ptxas info    : Function properties for ewd998_n3_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 10.622 ms
+ptxas info    : Compiling entry function 'lm_c8_seed' for 'sm_120'
+ptxas info    : Function properties for lm_c8_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 16.597 ms
+ptxas info    : Compiling entry function 'german_control_filter' for 'sm_120'
+ptxas info    : Function properties for german_control_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 29.622 ms
+ptxas info    : Compiling entry function 'fp_insert_random' for 'sm_120'
+ptxas info    : Function properties for fp_insert_random
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers
+ptxas info    : Compile time = 5.818 ms
+ptxas info    : Compiling entry function 'lm_c7_vinsert' for 'sm_120'
+ptxas info    : Function properties for lm_c7_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers
+ptxas info    : Compile time = 11.056 ms
+ptxas info    : Compiling entry function 'ewd998_expand' for 'sm_120'
+ptxas info    : Function properties for ewd998_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers
+ptxas info    : Compile time = 26.414 ms
+ptxas info    : Compiling entry function 'kvs_medium_nosym_filter' for 'sm_120'
+ptxas info    : Function properties for kvs_medium_nosym_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 21.941 ms
+ptxas info    : Compiling entry function 'ewd998_n3_expand_inline' for 'sm_120'
+ptxas info    : Function properties for ewd998_n3_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 54 registers, used 0 barriers
+ptxas info    : Compile time = 74.562 ms
+ptxas info    : Compiling entry function 'pc_r3_seed' for 'sm_120'
+ptxas info    : Function properties for pc_r3_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers
+ptxas info    : Compile time = 8.721 ms
+ptxas info    : Compiling entry function 'ewd998big_n4_vinsert' for 'sm_120'
+ptxas info    : Function properties for ewd998big_n4_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 10.301 ms
+ptxas info    : Compiling entry function 'kvs_small_filter' for 'sm_120'
+ptxas info    : Function properties for kvs_small_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 21.031 ms
+ptxas info    : Compiling entry function 'kvs_medium_nosym_seed' for 'sm_120'
+ptxas info    : Function properties for kvs_medium_nosym_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers
+ptxas info    : Compile time = 7.313 ms
+ptxas info    : Compiling entry function 'lm_c6_vinsert' for 'sm_120'
+ptxas info    : Function properties for lm_c6_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers
+ptxas info    : Compile time = 11.991 ms
+ptxas info    : Compiling entry function 'kvs_large_expand_inline' for 'sm_120'
+ptxas info    : Function properties for kvs_large_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 78 registers, used 0 barriers
+ptxas info    : Compile time = 4625.543 ms
+ptxas info    : Compiling entry function 'pc_a4_seed' for 'sm_120'
+ptxas info    : Function properties for pc_a4_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers
+ptxas info    : Compile time = 7.566 ms
+ptxas info    : Compiling entry function 'lm_c10_vinsert' for 'sm_120'
+ptxas info    : Function properties for lm_c10_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers
+ptxas info    : Compile time = 10.297 ms
+ptxas info    : Compiling entry function 'kvs_medium_expand' for 'sm_120'
+ptxas info    : Function properties for kvs_medium_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 0 barriers
+ptxas info    : Compile time = 21.842 ms
+ptxas info    : Compiling entry function 'lm_n4c4_expand_inline' for 'sm_120'
+ptxas info    : Function properties for lm_n4c4_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 100 registers, used 0 barriers
+ptxas info    : Compile time = 7076.754 ms
+ptxas info    : Compiling entry function 'lm_n4c4_expand' for 'sm_120'
+ptxas info    : Function properties for lm_n4c4_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 254 registers, used 0 barriers
+ptxas info    : Compile time = 87.381 ms
+ptxas info    : Compiling entry function 'lm_c8_filter' for 'sm_120'
+ptxas info    : Function properties for lm_c8_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 0 barriers
+ptxas info    : Compile time = 21.512 ms
+ptxas info    : Compiling entry function 'ewd998_n4_expand' for 'sm_120'
+ptxas info    : Function properties for ewd998_n4_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 76 registers, used 0 barriers
+ptxas info    : Compile time = 20.827 ms
+ptxas info    : Compiling entry function 'german_data_expand_inline' for 'sm_120'
+ptxas info    : Function properties for german_data_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 82 registers, used 0 barriers
+ptxas info    : Compile time = 195.463 ms
+ptxas info    : Compiling entry function 'lm_c7_expand_inline' for 'sm_120'
+ptxas info    : Function properties for lm_c7_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 71 registers, used 0 barriers
+ptxas info    : Compile time = 1141.863 ms
+ptxas info    : Compiling entry function 'lm_n4c5_filter' for 'sm_120'
+ptxas info    : Function properties for lm_n4c5_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 66 registers, used 0 barriers
+ptxas info    : Compile time = 22.741 ms
+ptxas info    : Compiling entry function 'lm_c6_seed' for 'sm_120'
+ptxas info    : Function properties for lm_c6_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 37 registers, used 0 barriers
+ptxas info    : Compile time = 13.397 ms
+ptxas info    : Compiling entry function 'ewd998p5_n4_filter' for 'sm_120'
+ptxas info    : Function properties for ewd998p5_n4_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 20.805 ms
+ptxas info    : Compiling entry function 'german_data_expand' for 'sm_120'
+ptxas info    : Function properties for german_data_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 58 registers, used 0 barriers
+ptxas info    : Compile time = 21.264 ms
+ptxas info    : Compiling entry function 'pc_a4_expand_inline' for 'sm_120'
+ptxas info    : Function properties for pc_a4_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 233 registers, used 0 barriers
+ptxas info    : Compile time = 748.582 ms
+ptxas info    : Compiling entry function 'ewd998big_n2_vinsert' for 'sm_120'
+ptxas info    : Function properties for ewd998big_n2_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 10.192 ms
+ptxas info    : Compiling entry function 'pc_r2_filter' for 'sm_120'
+ptxas info    : Function properties for pc_r2_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 0 barriers
+ptxas info    : Compile time = 20.983 ms
+ptxas info    : Compiling entry function 'ewd998p5_n4_expand_inline' for 'sm_120'
+ptxas info    : Function properties for ewd998p5_n4_expand_inline
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 60 registers, used 0 barriers
+ptxas info    : Compile time = 133.709 ms
+ptxas info    : Compiling entry function 'lm_c9_filter' for 'sm_120'
+ptxas info    : Function properties for lm_c9_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 0 barriers
+ptxas info    : Compile time = 22.449 ms
+ptxas info    : Compiling entry function 'lm_n4c4_filter' for 'sm_120'
+ptxas info    : Function properties for lm_n4c4_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 66 registers, used 0 barriers
+ptxas info    : Compile time = 24.384 ms
+ptxas info    : Compiling entry function 'lm_n4c5_seed' for 'sm_120'
+ptxas info    : Function properties for lm_n4c5_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 23.114 ms
+ptxas info    : Compiling entry function 'lm_c6_filter' for 'sm_120'
+ptxas info    : Function properties for lm_c6_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 0 barriers
+ptxas info    : Compile time = 20.983 ms
+ptxas info    : Compiling entry function 'lm_c7_seed' for 'sm_120'
+ptxas info    : Function properties for lm_c7_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 14.495 ms
+ptxas info    : Compiling entry function 'ewd998p5_n4_expand' for 'sm_120'
+ptxas info    : Function properties for ewd998p5_n4_expand
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 78 registers, used 0 barriers
+ptxas info    : Compile time = 23.048 ms
+ptxas info    : Compiling entry function 'lm_c10_seed' for 'sm_120'
+ptxas info    : Function properties for lm_c10_seed
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 15.130 ms
+ptxas info    : Compiling entry function 'kvs_medium_vinsert' for 'sm_120'
+ptxas info    : Function properties for kvs_medium_vinsert
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 17.200 ms
+ptxas info    : Compiling entry function 'kvs_medium_filter' for 'sm_120'
+ptxas info    : Function properties for kvs_medium_filter
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers
+ptxas info    : Compile time = 27.024 ms

@@ -11,7 +11,7 @@ checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
 [[package]]
 name = "cuda-device"
 version = "0.3.0"
-source = "git+https://github.com/praveenperera/cuda-rust.git?rev=4e267d0ee72d940d363c677ae47b039757939065#4e267d0ee72d940d363c677ae47b039757939065"
+source = "git+https://github.com/NVIDIA/cuda-rust.git?rev=8d825486993f806903d8968232214ddafa8ed7da#8d825486993f806903d8968232214ddafa8ed7da"
 dependencies = [
  "bytemuck",
  "cuda-macros",
@@ -21,7 +21,7 @@ dependencies = [
 [[package]]
 name = "cuda-macros"
 version = "0.3.0"
-source = "git+https://github.com/praveenperera/cuda-rust.git?rev=4e267d0ee72d940d363c677ae47b039757939065#4e267d0ee72d940d363c677ae47b039757939065"
+source = "git+https://github.com/NVIDIA/cuda-rust.git?rev=8d825486993f806903d8968232214ddafa8ed7da#8d825486993f806903d8968232214ddafa8ed7da"
 dependencies = [
  "oxide-tile-export",
  "proc-macro2",
@@ -33,7 +33,7 @@ dependencies = [
 [[package]]
 name = "cuda-repr"
 version = "0.5.0"
-source = "git+https://github.com/praveenperera/cuda-rust.git?rev=4e267d0ee72d940d363c677ae47b039757939065#4e267d0ee72d940d363c677ae47b039757939065"
+source = "git+https://github.com/NVIDIA/cuda-rust.git?rev=8d825486993f806903d8968232214ddafa8ed7da#8d825486993f806903d8968232214ddafa8ed7da"
 
 [[package]]
 name = "itoa"
@@ -50,7 +50,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "oxide-tile-export"
 version = "0.3.0"
-source = "git+https://github.com/praveenperera/cuda-rust.git?rev=4e267d0ee72d940d363c677ae47b039757939065#4e267d0ee72d940d363c677ae47b039757939065"
+source = "git+https://github.com/NVIDIA/cuda-rust.git?rev=8d825486993f806903d8968232214ddafa8ed7da#8d825486993f806903d8968232214ddafa8ed7da"
 dependencies = [
  "serde",
  "serde_json",
@@ -78,7 +78,7 @@ dependencies = [
 [[package]]
 name = "reserved-oxide-symbols"
 version = "0.3.0"
-source = "git+https://github.com/praveenperera/cuda-rust.git?rev=4e267d0ee72d940d363c677ae47b039757939065#4e267d0ee72d940d363c677ae47b039757939065"
+source = "git+https://github.com/NVIDIA/cuda-rust.git?rev=8d825486993f806903d8968232214ddafa8ed7da#8d825486993f806903d8968232214ddafa8ed7da"
 
 [[package]]
 name = "serde"
