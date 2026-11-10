@@ -598,10 +598,7 @@ pub mod gpu {
     /// the level table, filter `cand` into `next` against the set, and add `next` to it
     fn compact_of<P: Spec>(inline: bool, slots: u64, frontier: u64, cands: u64, levels: bool, nb: u64) -> Result<Value> {
         let w = P::W;
-        if !(cset::MIN_NB..=1 << 32).contains(&nb) {
-            bail!("--compact takes {}..=2^32 buckets", cset::MIN_NB);
-        }
-
+        // main's validate has checked nb against cset::MIN_NB..=2^32
         let g = cset::Geo::new(nb);
 
         let t_setup = Instant::now();

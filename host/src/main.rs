@@ -169,6 +169,49 @@ enum Cmd {
     },
 }
 
+impl Cmd {
+    /// Checks the arguments without touching the GPU, a checker or a file, so that
+    /// `TLAGPU_ARGS_ONLY` (scripts/gpu-run.sh's dry pass) refuses exactly what a real run refuses
+    fn validate(&self) -> Result<()> {
+        match self {
+            Cmd::CpuBfs { model, .. } | Cmd::GpuBfs { model, .. } => {
+                model.params()?;
+            }
+            Cmd::LmCpuBfs { model, .. } | Cmd::LmGpuBfs { model, .. } => {
+                model.params()?;
+            }
+            Cmd::GenCpuBfs { model, compact, .. } => check_gen(model, *compact)?,
+            Cmd::GenGpuBfs { model, compact, candidates, .. } => {
+                check_gen(model, *compact)?;
+                if candidates.is_some() && compact.is_none() {
+                    bail!("--candidates sizes the compact run's candidate buffer; it needs --compact");
+                }
+            }
+            Cmd::FpBench { .. } | Cmd::PcieBench { .. } => {}
+        }
+
+        #[cfg(not(feature = "gpu"))]
+        if matches!(self, Cmd::GpuBfs { .. } | Cmd::FpBench { .. } | Cmd::LmGpuBfs { .. } | Cmd::GenGpuBfs { .. } | Cmd::PcieBench { .. }) {
+            bail!("built without the gpu feature");
+        }
+
+        Ok(())
+    }
+}
+
+/// A generated model's name and its compact set's bucket count
+fn check_gen(model: &generated::GenArgs, compact: Option<u64>) -> Result<()> {
+    if !generated::NAMES.contains(&model.model.as_str()) {
+        bail!("unknown generated model {}; have {}", model.model, generated::NAMES.join(", "));
+    }
+
+    if compact.is_some_and(|nb| !(cset::MIN_NB..=1 << 32).contains(&nb)) {
+        bail!("--compact takes {}..=2^32 buckets", cset::MIN_NB);
+    }
+
+    Ok(())
+}
+
 const ERR_INVARIANT: u64 = 1;
 const ERR_FRONTIER_FULL: u64 = 2;
 const ERR_ENCODING: u64 = 4;
@@ -661,7 +704,14 @@ mod gpu {
 
 fn main() -> Result<()> {
     color_eyre::install()?;
-    let out = match Cli::parse().cmd {
+    let cmd = Cli::parse().cmd;
+    cmd.validate()?;
+    // scripts/gpu-run.sh's dry pass: the command line is fine, and nothing else runs
+    if std::env::var_os("TLAGPU_ARGS_ONLY").is_some() {
+        return Ok(());
+    }
+
+    let out = match cmd {
         Cmd::CpuBfs { model, threads, slots } => cpu_bfs(model.params()?, threads, slots)?,
         Cmd::LmCpuBfs { model, threads, slots } => lamport::cpu_bfs(model.params()?, model.inline, threads, slots)?,
         #[cfg(feature = "gpu")]
@@ -670,19 +720,13 @@ fn main() -> Result<()> {
         Cmd::GpuBfs { model, slots, frontier, levels } => gpu::bfs(model.params()?, slots, frontier, levels)?,
         Cmd::GenCpuBfs { model, threads, slots, compact } => generated::cpu_bfs(&model, threads, slots, compact)?,
         #[cfg(feature = "gpu")]
-        Cmd::GenGpuBfs { model, slots, frontier, candidates, levels, compact } => {
-            if candidates.is_some() && compact.is_none() {
-                bail!("--candidates sizes the compact run's candidate buffer; it needs --compact");
-            }
-
-            generated::gpu::bfs(&model, slots, frontier, candidates.unwrap_or(frontier), levels, compact)?
-        }
+        Cmd::GenGpuBfs { model, slots, frontier, candidates, levels, compact } => generated::gpu::bfs(&model, slots, frontier, candidates.unwrap_or(frontier), levels, compact)?,
         #[cfg(feature = "gpu")]
         Cmd::FpBench { slots, batch, max_load, host } => gpu::fp_bench(slots, batch, max_load, host)?,
         #[cfg(feature = "gpu")]
         Cmd::PcieBench { bytes, reps } => gpu::pcie_bench(bytes, reps)?,
         #[cfg(not(feature = "gpu"))]
-        Cmd::GpuBfs { .. } | Cmd::FpBench { .. } | Cmd::LmGpuBfs { .. } | Cmd::GenGpuBfs { .. } | Cmd::PcieBench { .. } => bail!("built without the gpu feature"),
+        Cmd::GpuBfs { .. } | Cmd::FpBench { .. } | Cmd::LmGpuBfs { .. } | Cmd::GenGpuBfs { .. } | Cmd::PcieBench { .. } => unreachable!("validate refuses GPU commands without the gpu feature"),
     };
 
     println!("{out}");

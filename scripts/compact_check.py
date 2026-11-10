@@ -9,8 +9,10 @@ distinct, both generated counts, depth and widest level agree
 SLOTS (and on the GPU FRONTIER) go to the plain run; the compact run's level table gets the
 same SLOTS on the CPU and 2 x FRONTIER on the GPU. --wide uses at least 2^28 buckets, the
 fixed 40-bit layout the big runs use (17 GB). A load past what the chains hold (0.97 fails,
-0.9 holds) stops the compact run with table full, which counts as a failure here"""
-import argparse, json, subprocess, sys
+0.9 holds) stops the compact run with table full, which counts as a failure here. Under
+TLAGPU_ARGS_ONLY (scripts/gpu-run.sh's dry pass) the host only checks each command line and
+prints nothing, so the compact run is sized for one state and nothing is compared"""
+import argparse, json, os, subprocess, sys
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--gpu", action="store_true")
@@ -19,6 +21,7 @@ ap.add_argument("--load", type=float, default=0.9)
 ap.add_argument("host")
 ap.add_argument("models", nargs="+")
 a = ap.parse_args()
+args_only = "TLAGPU_ARGS_ONLY" in os.environ
 
 
 def per(nb):
@@ -33,7 +36,7 @@ def run(model, *extra):
     p = subprocess.run(cmd, capture_output=True, text=True)
     if p.returncode != 0:
         return {"error": (p.stdout + p.stderr).strip()[-300:]}
-    return json.loads(p.stdout)
+    return {"distinct": 1} if args_only else json.loads(p.stdout)
 
 
 bad = 0
@@ -65,6 +68,8 @@ for spec in a.models:
     if "error" in comp:
         print(f"{m}\tcompact run failed at {nb} buckets: {comp['error']}")
         bad += 1
+        continue
+    if args_only:
         continue
     keys = ("distinct", "generated_all", "generated_in_model", "depth", "widest_level")
     if "compact" not in comp["extra"]:
