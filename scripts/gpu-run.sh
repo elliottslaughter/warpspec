@@ -306,7 +306,7 @@ if has sym; then
              "german_cmp 1107/3281/19" "kvs_medium_nosym 34433280/731042817/22"; do
     read -r m want <<<"$row"
     for v in "${variants[@]}"; do
-      "$bin" gen-gpu-bfs --model "$m" --slots $((1<<27)) --frontier $((1<<26)) --candidates $((1<<28)) $(vflag $v) > "$out/sym-$m-$v.json" 2> "$out/sym-$m-$v.err" || { echo "FAIL $m $v: $(tail -3 "$out/sym-$m-$v.err")"; sym_bad=1; continue; }
+      "$bin" gen-gpu-bfs --model "$m" --slots $((1<<27)) --frontier $((1<<25)) $(vflag $v) > "$out/sym-$m-$v.json" 2> "$out/sym-$m-$v.err" || { echo "FAIL $m $v: $(tail -3 "$out/sym-$m-$v.err")"; sym_bad=1; continue; }
       gate "$out/sym-$m-$v.json" "$want" | grep -q ^PASS || sym_bad=1
       gate "$out/sym-$m-$v.json" "$want"
       [[ $m == kvs_medium_nosym ]] && continue
