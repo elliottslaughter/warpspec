@@ -2,7 +2,9 @@ tools/
 third_party/
 corpus/
 results/**/*.jfr
-jobs/*.log
+# GPU queue job specs and logs, written by scripts/gpu-submit.sh
+jobs/
 _scratch/
 model/sweep/
 __pycache__/
+target/
