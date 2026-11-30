@@ -2,6 +2,7 @@
 name = "tla-gpu-kernels"
 version = "0.0.0"
 edition = "2024"
+license = "Apache-2.0"
 publish = false
 
 # standalone: only scripts/build-ptx.sh builds it, through the GPU queue
