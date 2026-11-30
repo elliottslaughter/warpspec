@@ -64,9 +64,9 @@ fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Resu
         return Ok(());
     }
     let file = format!("{name}.tla");
-    // tla-mc vendors TLC's Bags.tla (plus `EXTENDS TLC`), which TLC builds in; it is the
-    // last place looked, so a spec or --lib copy wins
-    let std_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../third_party/tla-mc/modules");
+    // gen/modules holds TLC's Bags.tla (plus `EXTENDS TLC`, as tla-mc vendors it), which TLC
+    // builds in; it is the last place looked, so a spec or --lib copy wins
+    let std_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("modules");
     let path = std::iter::once(dir.to_path_buf())
         .chain(libs.iter().cloned())
         .chain([std_dir])

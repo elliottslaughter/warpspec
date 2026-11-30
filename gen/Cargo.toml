@@ -2,13 +2,14 @@
 name = "tla-gpu-gen"
 version = "0.0.0"
 edition = "2024"
+license = "Apache-2.0"
 publish = false
 
 # standalone, like host/ and kernels/
 [workspace]
 
 [dependencies]
-# tla-mc 0.2.2 at 00c2ef6, for its lexer, parser and AST only
-tla-mc = { path = "../third_party/tla-mc" }
+# tla-mc 0.2.2 (tag v0.2.2, 00c2ef6), for its lexer, parser and AST only
+tla-mc = "=0.2.2"
 color-eyre = "0.6"
 clap = { version = "4", features = ["derive"] }

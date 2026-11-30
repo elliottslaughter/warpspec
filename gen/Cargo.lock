@@ -373,6 +373,8 @@ dependencies = [
 [[package]]
 name = "tla-mc"
 version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47c1cb214c1635e8f294ca2c1f4cd4727478e7740c9f452c99a60c9ce81a2a94"
 dependencies = [
  "mimalloc",
 ]
