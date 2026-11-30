@@ -25,12 +25,17 @@ pub fn generators(vals: &[CV]) -> R<Vec<Perm>> {
             v => Err(format!("SYMMETRY permutes model values only, not {v}")),
         })
         .collect::<R<_>>()?;
-    Ok(names.windows(2).map(|w| Perm::from([(w[0].clone(), w[1].clone()), (w[1].clone(), w[0].clone())])).collect())
+    Ok(names
+        .windows(2)
+        .map(|w| Perm::from([(w[0].clone(), w[1].clone()), (w[1].clone(), w[0].clone())]))
+        .collect())
 }
 
 /// A permutation given as a constant function from model values to model values
 pub fn from_fun(f: &CV) -> R<Perm> {
-    let g = f.graph().ok_or(format!("SYMMETRY: {f} is not a function"))?;
+    let g = f
+        .graph()
+        .ok_or(format!("SYMMETRY: {f} is not a function"))?;
     let mut p = Perm::new();
     for (k, v) in g {
         match (k, v) {
@@ -38,7 +43,11 @@ pub fn from_fun(f: &CV) -> R<Perm> {
                 p.insert(a, b);
             }
             (CV::Model(_), CV::Model(_)) => {}
-            (k, v) => return Err(format!("SYMMETRY: {k} :> {v} does not map a model value to one")),
+            (k, v) => {
+                return Err(format!(
+                    "SYMMETRY: {k} :> {v} does not map a model value to one"
+                ));
+            }
         }
     }
     Ok(p)
@@ -114,10 +123,19 @@ fn apply_sym(s: &Sym, p: &Perm) -> Sym {
 /// trade bits
 fn encoding(t: &Ty) -> Ty {
     match t {
-        Ty::Int { lo, hi, .. } => Ty::Int { lo: *lo, hi: *hi, lo_c: false, hi_c: false },
+        Ty::Int { lo, hi, .. } => Ty::Int {
+            lo: *lo,
+            hi: *hi,
+            lo_c: false,
+            hi_c: false,
+        },
         Ty::Rec(fs) => Ty::Rec(fs.iter().map(|(n, t)| (n.clone(), encoding(t))).collect()),
         Ty::Fun(kv) => Ty::Fun(kv.iter().map(|(k, t)| (k.clone(), encoding(t))).collect()),
-        Ty::Seq { elem, cap, .. } => Ty::Seq { elem: Box::new(encoding(elem)), cap: *cap, cap_c: false },
+        Ty::Seq { elem, cap, .. } => Ty::Seq {
+            elem: Box::new(encoding(elem)),
+            cap: *cap,
+            cap_c: false,
+        },
         Ty::Bool | Ty::Enum(_) | Ty::Set(_) => t.clone(),
     }
 }
@@ -130,7 +148,9 @@ fn remap(u: &Univ, p: &Perm, path: &str) -> R<Vec<usize>> {
             let y = apply(x, p);
             u.idx.get(&y).copied().ok_or_else(|| {
                 crate::stage::want(u, &y);
-                format!("{path}: holds {x} but not its symmetric image {y}, so SYMMETRY does not apply")
+                format!(
+                    "{path}: holds {x} but not its symmetric image {y}, so SYMMETRY does not apply"
+                )
             })
         })
         .collect()
@@ -176,7 +196,12 @@ impl Emit<'_> {
         if tab == u32::MAX && cond == NO_COND && a.w == b.w && a.off == b.off {
             self.keep[a.w] |= bits(a);
         } else {
-            self.moves.push(Move { src: *a, dst: *b, tab, cond });
+            self.moves.push(Move {
+                src: *a,
+                dst: *b,
+                tab,
+                cond,
+            });
         }
     }
 
@@ -200,9 +225,20 @@ impl Emit<'_> {
         Ok(match t {
             Ty::Int { .. } | Ty::Bool => true,
             Ty::Enum(u) | Ty::Set(u) => is_id(&remap(u, self.p, path)?),
-            Ty::Rec(fs) => fs.iter().map(|(_, t)| self.fixed(t, path)).collect::<R<Vec<_>>>()?.into_iter().all(|x| x),
+            Ty::Rec(fs) => fs
+                .iter()
+                .map(|(_, t)| self.fixed(t, path))
+                .collect::<R<Vec<_>>>()?
+                .into_iter()
+                .all(|x| x),
             Ty::Fun(kv) => {
-                kv.iter().all(|(k, _)| apply(k, self.p) == *k) && kv.iter().map(|(_, t)| self.fixed(t, path)).collect::<R<Vec<_>>>()?.into_iter().all(|x| x)
+                kv.iter().all(|(k, _)| apply(k, self.p) == *k)
+                    && kv
+                        .iter()
+                        .map(|(_, t)| self.fixed(t, path))
+                        .collect::<R<Vec<_>>>()?
+                        .into_iter()
+                        .all(|x| x)
             }
             Ty::Seq { elem, .. } => self.fixed(elem, path)?,
         })
@@ -215,13 +251,21 @@ impl Emit<'_> {
             // argument, say 0..2 at f[a] and 1..3 at f[b]); copying bits between them would
             // give symmetric states different images, so they must be stored the same way
             (Lay::Leaf(_, t), Lay::Leaf(_, t2)) if encoding(t) != encoding(t2) => {
-                return Err(format!("{path}: its type differs from its symmetric image's ({t:?} against {t2:?}), so SYMMETRY does not apply"));
+                return Err(format!(
+                    "{path}: its type differs from its symmetric image's ({t:?} against {t2:?}), so SYMMETRY does not apply"
+                ));
             }
             (Lay::Set(u, _), Lay::Set(u2, _)) if u != u2 => {
-                return Err(format!("{path}: a set over a different universe than its symmetric image's, so SYMMETRY does not apply"));
+                return Err(format!(
+                    "{path}: a set over a different universe than its symmetric image's, so SYMMETRY does not apply"
+                ));
             }
-            (Lay::Rec(fs), Lay::Rec(gs)) if fs.len() != gs.len() || fs.iter().zip(gs).any(|((n, _), (m, _))| n != m) => {
-                return Err(format!("{path}: record fields differ from its symmetric image's, so SYMMETRY does not apply"));
+            (Lay::Rec(fs), Lay::Rec(gs))
+                if fs.len() != gs.len() || fs.iter().zip(gs).any(|((n, _), (m, _))| n != m) =>
+            {
+                return Err(format!(
+                    "{path}: record fields differ from its symmetric image's, so SYMMETRY does not apply"
+                ));
             }
             (Lay::Leaf(a, t), Lay::Leaf(b, _)) => {
                 if a.width == 0 || self.fixed(t, path)? {
@@ -234,31 +278,61 @@ impl Emit<'_> {
                         let tab = self.table(&m, a.width);
                         self.copy(a, b, tab, NO_COND);
                     }
-                    Ty::Seq { elem, cap: Some(cap), .. } => {
+                    Ty::Seq {
+                        elem,
+                        cap: Some(cap),
+                        ..
+                    } => {
                         let Ty::Enum(u) = &**elem else {
-                            return Err(format!("{path}: SYMMETRY over a sequence of {elem:?} is not supported"));
+                            return Err(format!(
+                                "{path}: SYMMETRY over a sequence of {elem:?} is not supported"
+                            ));
                         };
                         let m = remap(u, self.p, path)?;
                         let ew = elem.width()?;
                         let tab = self.table(&m, ew);
                         let lw = crate::ty::clog2(*cap as u128 + 1);
-                        let at = |p: &Pos, off: u32, width: u32| Pos { id: p.id, w: p.w, off: p.off + off, width };
+                        let at = |p: &Pos, off: u32, width: u32| Pos {
+                            id: p.id,
+                            w: p.w,
+                            off: p.off + off,
+                            width,
+                        };
                         self.copy(&at(a, 0, lw), &at(b, 0, lw), u32::MAX, NO_COND);
                         // only positions below the length are remapped; padding stays 0
                         for i in 0..*cap {
                             let off = lw + ew * i as u32;
-                            self.copy(&at(a, off, ew), &at(b, off, ew), tab, (a.w, a.off, lw, i as i64));
+                            self.copy(
+                                &at(a, off, ew),
+                                &at(b, off, ew),
+                                tab,
+                                (a.w, a.off, lw, i as i64),
+                            );
                         }
                     }
-                    t => return Err(format!("{path}: SYMMETRY over a leaf of {t:?} is not supported")),
+                    t => {
+                        return Err(format!(
+                            "{path}: SYMMETRY over a leaf of {t:?} is not supported"
+                        ));
+                    }
                 }
             }
             (Lay::Set(u, ps), Lay::Set(_, qs)) => {
                 let m = remap(u, self.p, path)?;
                 for (i, j) in m.iter().enumerate() {
                     let (pa, pb) = (&ps[i / 64], &qs[j / 64]);
-                    let a = Pos { id: pa.id, w: pa.w, off: pa.off + (i % 64) as u32, width: 1 };
-                    let b = Pos { id: pb.id, w: pb.w, off: pb.off + (j % 64) as u32, width: 1 };
+                    let a = Pos {
+                        id: pa.id,
+                        w: pa.w,
+                        off: pa.off + (i % 64) as u32,
+                        width: 1,
+                    };
+                    let b = Pos {
+                        id: pb.id,
+                        w: pb.w,
+                        off: pb.off + (j % 64) as u32,
+                        width: 1,
+                    };
                     self.copy(&a, &b, u32::MAX, NO_COND);
                 }
             }
@@ -270,7 +344,13 @@ impl Emit<'_> {
             (Lay::Fun(kv), Lay::Fun(kv2)) => {
                 for (k, a) in kv {
                     let k2 = apply(k, self.p);
-                    let b = kv2.iter().find(|(k, _)| *k == k2).map(|(_, l)| l).ok_or(format!("{path}: domain holds {k} but not its symmetric image {k2}"))?;
+                    let b = kv2
+                        .iter()
+                        .find(|(k, _)| *k == k2)
+                        .map(|(_, l)| l)
+                        .ok_or(format!(
+                            "{path}: domain holds {k} but not its symmetric image {k2}"
+                        ))?;
                     self.mv(a, b, &format!("{path}[{k}]"))?;
                 }
             }
@@ -290,7 +370,13 @@ pub fn canon_src(layout: &Layout, group: &[Perm]) -> R<String> {
     let mut moves = Vec::new();
     let mut start = vec![0usize];
     for p in group {
-        let mut e = Emit { p, keep: vec![0; layout.words], moves: Vec::new(), tables: &mut tables, flat: &mut flat };
+        let mut e = Emit {
+            p,
+            keep: vec![0; layout.words],
+            moves: Vec::new(),
+            tables: &mut tables,
+            flat: &mut flat,
+        };
         for (n, l) in &layout.vars {
             e.mv(l, l, n)?;
         }
@@ -299,19 +385,68 @@ pub fn canon_src(layout: &Layout, group: &[Perm]) -> R<String> {
         start.push(moves.len());
     }
     let mut o = String::new();
-    let row = |xs: &[u64]| xs.iter().map(|x| format!("{x:#x}")).collect::<Vec<_>>().join(", ");
-    writeln!(o, "/// SYMMETRY: per group element, the bits that stay in place").unwrap();
-    writeln!(o, "const SYM_KEEP: [[u64; W]; {}] = [{}];", group.len(), keeps.iter().map(|k| format!("[{}]", row(k))).collect::<Vec<_>>().join(", ")).unwrap();
+    let row = |xs: &[u64]| {
+        xs.iter()
+            .map(|x| format!("{x:#x}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    writeln!(
+        o,
+        "/// SYMMETRY: per group element, the bits that stay in place"
+    )
+    .unwrap();
+    writeln!(
+        o,
+        "const SYM_KEEP: [[u64; W]; {}] = [{}];",
+        group.len(),
+        keeps
+            .iter()
+            .map(|k| format!("[{}]", row(k)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+    .unwrap();
     writeln!(o, "/// Where each group element's moves start in SYM_MOVES").unwrap();
     writeln!(o, "const SYM_START: [u32; {}] = {:?};", start.len(), start).unwrap();
     writeln!(o, "/// (src word, src bit, width, dst word, dst bit, table offset or u32::MAX, length word, bit, width, threshold)").unwrap();
     let mv: Vec<String> = moves
         .iter()
-        .map(|m| format!("({}, {}, {}, {}, {}, {}, {}, {}, {}, {})", m.src.w, m.src.off, m.src.width, m.dst.w, m.dst.off, m.tab, m.cond.0, m.cond.1, m.cond.2, m.cond.3))
+        .map(|m| {
+            format!(
+                "({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                m.src.w,
+                m.src.off,
+                m.src.width,
+                m.dst.w,
+                m.dst.off,
+                m.tab,
+                m.cond.0,
+                m.cond.1,
+                m.cond.2,
+                m.cond.3
+            )
+        })
         .collect();
-    writeln!(o, "const SYM_MOVES: [(u32, u32, u32, u32, u32, u32, u32, u32, u32, i64); {}] = [{}];", mv.len(), mv.join(", ")).unwrap();
+    writeln!(
+        o,
+        "const SYM_MOVES: [(u32, u32, u32, u32, u32, u32, u32, u32, u32, i64); {}] = [{}];",
+        mv.len(),
+        mv.join(", ")
+    )
+    .unwrap();
     writeln!(o, "/// Enum remap tables, flat").unwrap();
-    writeln!(o, "const SYM_TAB: [u64; {}] = [{}];", flat.len().max(1), if flat.is_empty() { "0".into() } else { row(&flat) }).unwrap();
+    writeln!(
+        o,
+        "const SYM_TAB: [u64; {}] = [{}];",
+        flat.len().max(1),
+        if flat.is_empty() {
+            "0".into()
+        } else {
+            row(&flat)
+        }
+    )
+    .unwrap();
     o.push_str(
         r#"
 #[inline(always)]

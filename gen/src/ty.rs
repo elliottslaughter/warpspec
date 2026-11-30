@@ -14,7 +14,12 @@ use std::rc::Rc;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
     /// `lo_c` / `hi_c`: the bound came from a CONSTRAINT, so crossing it means "constrained"
-    Int { lo: Option<i64>, hi: Option<i64>, lo_c: bool, hi_c: bool },
+    Int {
+        lo: Option<i64>,
+        hi: Option<i64>,
+        lo_c: bool,
+        hi_c: bool,
+    },
     Bool,
     /// one of a finite set of constants, stored as its index
     Enum(Rc<Univ>),
@@ -24,29 +29,48 @@ pub enum Ty {
     /// a subset of a finite universe, as a bitset
     Set(Rc<Univ>),
     /// a sequence of at most `cap` elements, packed as a length then the elements, head first
-    Seq { elem: Box<Ty>, cap: Option<usize>, cap_c: bool },
+    Seq {
+        elem: Box<Ty>,
+        cap: Option<usize>,
+        cap_c: bool,
+    },
 }
 
 pub fn clog2(n: u128) -> u32 {
-    if n <= 1 { 0 } else { 128 - (n - 1).leading_zeros() }
+    if n <= 1 {
+        0
+    } else {
+        128 - (n - 1).leading_zeros()
+    }
 }
 
 impl Ty {
     pub fn int_range(lo: i64, hi: i64) -> Ty {
-        Ty::Int { lo: Some(lo), hi: Some(hi), lo_c: false, hi_c: false }
+        Ty::Int {
+            lo: Some(lo),
+            hi: Some(hi),
+            lo_c: false,
+            hi_c: false,
+        }
     }
 
     /// Packed width in bits
     pub fn width(&self) -> R<u32> {
         Ok(match self {
-            Ty::Int { lo: Some(lo), hi: Some(hi), .. } => clog2((*hi - *lo + 1).max(1) as u128),
+            Ty::Int {
+                lo: Some(lo),
+                hi: Some(hi),
+                ..
+            } => clog2((*hi - *lo + 1).max(1) as u128),
             Ty::Int { .. } => return Err("integer without bounds".into()),
             Ty::Bool => 1,
             Ty::Enum(u) => clog2(u.len() as u128),
             Ty::Rec(fs) => fs.iter().map(|(_, t)| t.width()).sum::<R<u32>>()?,
             Ty::Fun(kv) => kv.iter().map(|(_, t)| t.width()).sum::<R<u32>>()?,
             Ty::Set(u) => u.len() as u32,
-            Ty::Seq { elem, cap: Some(c), .. } => clog2(*c as u128 + 1) + *c as u32 * elem.width()?,
+            Ty::Seq {
+                elem, cap: Some(c), ..
+            } => clog2(*c as u128 + 1) + *c as u32 * elem.width()?,
             Ty::Seq { .. } => return Err("sequence without a length bound".into()),
         })
     }
@@ -55,10 +79,24 @@ impl Ty {
     pub fn of_set(s: &CV) -> R<Ty> {
         if let CV::Sym(sym) = s {
             return Ok(match &**sym {
-                Sym::Nat => Ty::Int { lo: Some(0), hi: None, lo_c: false, hi_c: false },
-                Sym::Int => Ty::Int { lo: None, hi: None, lo_c: false, hi_c: false },
+                Sym::Nat => Ty::Int {
+                    lo: Some(0),
+                    hi: None,
+                    lo_c: false,
+                    hi_c: false,
+                },
+                Sym::Int => Ty::Int {
+                    lo: None,
+                    hi: None,
+                    lo_c: false,
+                    hi_c: false,
+                },
                 Sym::Str => return Err("STRING has no finite encoding".into()),
-                Sym::Seq(e) => Ty::Seq { elem: Box::new(Ty::of_set(e)?), cap: None, cap_c: false },
+                Sym::Seq(e) => Ty::Seq {
+                    elem: Box::new(Ty::of_set(e)?),
+                    cap: None,
+                    cap_c: false,
+                },
                 Sym::FuncSet(d, c) => {
                     let ct = Ty::of_set(c)?;
                     Ty::Fun(d.elems()?.into_iter().map(|k| (k, ct.clone())).collect())
@@ -100,7 +138,17 @@ impl Ty {
             if same {
                 let mut out = Vec::new();
                 for (i, n) in names.iter().enumerate() {
-                    let vals = CV::set(xs.iter().map(|x| if let CV::Rec(f) = x { f[i].1.clone() } else { unreachable!() }).collect());
+                    let vals = CV::set(
+                        xs.iter()
+                            .map(|x| {
+                                if let CV::Rec(f) = x {
+                                    f[i].1.clone()
+                                } else {
+                                    unreachable!()
+                                }
+                            })
+                            .collect(),
+                    );
                     out.push(((*n).clone(), Ty::of_set(&vals)?));
                 }
                 return Ok(Ty::Rec(out));
@@ -112,7 +160,14 @@ impl Ty {
         }
         if xs.iter().all(|x| matches!(x, CV::Fun(_))) {
             let d0: Vec<CV> = xs[0].graph().unwrap().into_iter().map(|(k, _)| k).collect();
-            if xs.iter().all(|x| x.graph().unwrap().into_iter().map(|(k, _)| k).collect::<Vec<_>>() == d0) {
+            if xs.iter().all(|x| {
+                x.graph()
+                    .unwrap()
+                    .into_iter()
+                    .map(|(k, _)| k)
+                    .collect::<Vec<_>>()
+                    == d0
+            }) {
                 let mut out = Vec::new();
                 for k in &d0 {
                     let vals = CV::set(xs.iter().map(|x| x.apply(k).unwrap()).collect());
@@ -127,10 +182,20 @@ impl Ty {
 
     /// The type at a path of constant keys and field names
     pub fn at_mut(&mut self, path: &[Step]) -> R<&mut Ty> {
-        let Some((first, rest)) = path.split_first() else { return Ok(self) };
+        let Some((first, rest)) = path.split_first() else {
+            return Ok(self);
+        };
         let next = match (self, first) {
-            (Ty::Fun(kv), Step::Key(k)) => kv.iter_mut().find(|(d, _)| d == k).map(|(_, t)| t).ok_or(format!("{k} outside a function's domain"))?,
-            (Ty::Rec(fs), Step::Field(f)) => fs.iter_mut().find(|(n, _)| n == f).map(|(_, t)| t).ok_or(format!("no field {f}"))?,
+            (Ty::Fun(kv), Step::Key(k)) => kv
+                .iter_mut()
+                .find(|(d, _)| d == k)
+                .map(|(_, t)| t)
+                .ok_or(format!("{k} outside a function's domain"))?,
+            (Ty::Rec(fs), Step::Field(f)) => fs
+                .iter_mut()
+                .find(|(n, _)| n == f)
+                .map(|(_, t)| t)
+                .ok_or(format!("no field {f}"))?,
             (t, s) => return Err(format!("path step {s:?} into {t:?}")),
         };
         next.at_mut(rest)
@@ -143,14 +208,23 @@ impl Ty {
     /// generation rounds found Next storing; an integer starts at its least initial value
     /// with no upper bound, so `close` adds slack and the overflow check guards the rest
     pub fn infer(path: &str, vals: &[CV], extra: &BTreeMap<String, BTreeSet<CV>>) -> R<Ty> {
-        let more = |t: &str| extra.get(t).into_iter().flatten().cloned().collect::<Vec<_>>();
+        let more = |t: &str| {
+            extra
+                .get(t)
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
         let atoms = |t: &str, xs: Vec<CV>| {
             let mut all: Vec<CV> = xs.into_iter().chain(more(t)).collect();
             all.sort();
             all.dedup();
             Ty::Enum(Rc::new(Univ::tagged(all, t.to_string())))
         };
-        let Some(first) = vals.first() else { return Err(format!("{path}: Init gives it no value")) };
+        let Some(first) = vals.first() else {
+            return Err(format!("{path}: Init gives it no value"));
+        };
         Ok(match first {
             CV::Int(_) if vals.iter().all(|v| matches!(v, CV::Int(_))) => {
                 Ty::Int { lo: vals.iter().map(|v| v.as_int().unwrap()).min(), hi: None, lo_c: false, hi_c: false }
@@ -200,11 +274,17 @@ impl Ty {
                     (Some(_), Some(_)) => {}
                     (Some(l), None) => {
                         *hi = Some(l + span);
-                        notes.push(format!("{path}: no upper bound; encoded up to {} (overflow is detected)", l + span));
+                        notes.push(format!(
+                            "{path}: no upper bound; encoded up to {} (overflow is detected)",
+                            l + span
+                        ));
                     }
                     (None, Some(h)) => {
                         *lo = Some(h - span);
-                        notes.push(format!("{path}: no lower bound; encoded down to {} (overflow is detected)", h - span));
+                        notes.push(format!(
+                            "{path}: no lower bound; encoded down to {} (overflow is detected)",
+                            h - span
+                        ));
                     }
                     (None, None) => {
                         *lo = Some(-(1 << (slack - 1)));
@@ -214,20 +294,31 @@ impl Ty {
                 }
                 Ok(())
             }
-            Ty::Rec(fs) => fs.iter_mut().try_for_each(|(n, t)| t.close(slack, &format!("{path}.{n}"), notes)),
-            Ty::Fun(kv) => kv.iter_mut().try_for_each(|(k, t)| t.close(slack, &format!("{path}[{k}]"), notes)),
+            Ty::Rec(fs) => fs
+                .iter_mut()
+                .try_for_each(|(n, t)| t.close(slack, &format!("{path}.{n}"), notes)),
+            Ty::Fun(kv) => kv
+                .iter_mut()
+                .try_for_each(|(k, t)| t.close(slack, &format!("{path}[{k}]"), notes)),
             Ty::Seq { elem, cap, .. } => {
                 elem.close(slack, &format!("{path}[_]"), notes)?;
                 if cap.is_none() {
                     // like an unbounded int: the longest sequence one leaf holds, with
                     // Append's overflow check stopping a run that outgrows it
                     let ew = elem.width()?;
-                    let fit = (1..=64usize).rev().find(|c| clog2(*c as u128 + 1) + *c as u32 * ew <= 64).unwrap_or(0);
+                    let fit = (1..=64usize)
+                        .rev()
+                        .find(|c| clog2(*c as u128 + 1) + *c as u32 * ew <= 64)
+                        .unwrap_or(0);
                     if fit == 0 {
-                        return Err(format!("{path}: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT; its {ew}-bit elements leave no room for one in a word"));
+                        return Err(format!(
+                            "{path}: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT; its {ew}-bit elements leave no room for one in a word"
+                        ));
                     }
                     *cap = Some(fit);
-                    notes.push(format!("{path}: no length bound; encoded up to length {fit} (overflow is detected)"));
+                    notes.push(format!(
+                        "{path}: no length bound; encoded up to length {fit} (overflow is detected)"
+                    ));
                 }
                 Ok(())
             }
@@ -286,7 +377,11 @@ impl Layout {
     pub fn used_bits(&self, w: usize) -> u32 {
         let mut ps = Vec::new();
         self.vars.iter().for_each(|(_, l)| l.positions(&mut ps));
-        ps.iter().filter(|p| p.w == w).map(|p| p.off + p.width).max().unwrap_or(0)
+        ps.iter()
+            .filter(|p| p.w == w)
+            .map(|p| p.off + p.width)
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn build(vars: &[(String, Ty)]) -> R<Layout> {
@@ -294,14 +389,30 @@ impl Layout {
         let mut leaves: Vec<(u32, String)> = Vec::new();
         fn shape(t: &Ty, path: String, leaves: &mut Vec<(u32, String)>) -> R<Lay> {
             Ok(match t {
-                Ty::Rec(fs) => Lay::Rec(fs.iter().map(|(n, t)| Ok((n.clone(), shape(t, format!("{path}.{n}"), leaves)?))).collect::<R<_>>()?),
-                Ty::Fun(kv) => Lay::Fun(kv.iter().map(|(k, t)| Ok((k.clone(), shape(t, format!("{path}[{k}]"), leaves)?))).collect::<R<_>>()?),
+                Ty::Rec(fs) => Lay::Rec(
+                    fs.iter()
+                        .map(|(n, t)| Ok((n.clone(), shape(t, format!("{path}.{n}"), leaves)?)))
+                        .collect::<R<_>>()?,
+                ),
+                Ty::Fun(kv) => Lay::Fun(
+                    kv.iter()
+                        .map(|(k, t)| Ok((k.clone(), shape(t, format!("{path}[{k}]"), leaves)?)))
+                        .collect::<R<_>>()?,
+                ),
                 Ty::Set(u) => {
                     let mut ps = Vec::new();
                     for c in 0..u.words() {
                         let width = (u.len() - 64 * c).min(64) as u32;
-                        ps.push(Pos { id: leaves.len(), w: 0, off: 0, width });
-                        leaves.push((width, format!("{path} (set bits {}..{})", 64 * c, 64 * c + width as usize)));
+                        ps.push(Pos {
+                            id: leaves.len(),
+                            w: 0,
+                            off: 0,
+                            width,
+                        });
+                        leaves.push((
+                            width,
+                            format!("{path} (set bits {}..{})", 64 * c, 64 * c + width as usize),
+                        ));
                     }
                     Lay::Set(u.clone(), ps)
                 }
@@ -310,7 +421,12 @@ impl Layout {
                     if width > 64 {
                         return Err(format!("{path}: {width} bits do not fit one word"));
                     }
-                    let p = Pos { id: leaves.len(), w: 0, off: 0, width };
+                    let p = Pos {
+                        id: leaves.len(),
+                        w: 0,
+                        off: 0,
+                        width,
+                    };
                     leaves.push((width, path));
                     Lay::Leaf(p, t.clone())
                 }
@@ -352,13 +468,20 @@ impl Layout {
         for (_, l) in &mut lays {
             fix(l, &place);
         }
-        let mut table: Vec<(usize, u32, String)> =
-            leaves.iter().enumerate().filter(|(_, (w, _))| *w > 0).map(|(i, (w, p))| (place[i].0, place[i].1, format!("{p}: {w} bits"))).collect();
+        let mut table: Vec<(usize, u32, String)> = leaves
+            .iter()
+            .enumerate()
+            .filter(|(_, (w, _))| *w > 0)
+            .map(|(i, (w, p))| (place[i].0, place[i].1, format!("{p}: {w} bits")))
+            .collect();
         table.sort();
         Ok(Layout {
             vars: lays,
             words: used.len().max(1),
-            table: table.into_iter().map(|(w, o, s)| format!("word {w} bit {o:2}: {s}")).collect(),
+            table: table
+                .into_iter()
+                .map(|(w, o, s)| format!("word {w} bit {o:2}: {s}"))
+                .collect(),
         })
     }
 }

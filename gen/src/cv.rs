@@ -53,8 +53,15 @@ impl CV {
     pub fn fun(mut kv: Vec<(CV, CV)>) -> CV {
         kv.sort_by(|a, b| a.0.cmp(&b.0));
         kv.dedup_by(|a, b| a.0 == b.0);
-        let is_seq = kv.iter().enumerate().all(|(i, (k, _))| *k == CV::Int(i as i64 + 1));
-        if is_seq { CV::Tup(kv.into_iter().map(|(_, v)| v).collect()) } else { CV::Fun(kv) }
+        let is_seq = kv
+            .iter()
+            .enumerate()
+            .all(|(i, (k, _))| *k == CV::Int(i as i64 + 1));
+        if is_seq {
+            CV::Tup(kv.into_iter().map(|(_, v)| v).collect())
+        } else {
+            CV::Fun(kv)
+        }
     }
 
     pub fn as_int(&self) -> R<i64> {
@@ -75,24 +82,47 @@ impl CV {
     pub fn graph(&self) -> Option<Vec<(CV, CV)>> {
         match self {
             CV::Fun(kv) => Some(kv.clone()),
-            CV::Tup(xs) => Some(xs.iter().enumerate().map(|(i, v)| (CV::Int(i as i64 + 1), v.clone())).collect()),
-            CV::Rec(fs) => Some(fs.iter().map(|(k, v)| (CV::Str(k.clone()), v.clone())).collect()),
+            CV::Tup(xs) => Some(
+                xs.iter()
+                    .enumerate()
+                    .map(|(i, v)| (CV::Int(i as i64 + 1), v.clone()))
+                    .collect(),
+            ),
+            CV::Rec(fs) => Some(
+                fs.iter()
+                    .map(|(k, v)| (CV::Str(k.clone()), v.clone()))
+                    .collect(),
+            ),
             _ => None,
         }
     }
 
     pub fn apply(&self, arg: &CV) -> R<CV> {
         match (self, arg) {
-            (CV::Tup(xs), CV::Int(i)) if *i >= 1 && (*i as usize) <= xs.len() => Ok(xs[*i as usize - 1].clone()),
-            (CV::Rec(fs), CV::Str(k)) => fs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).ok_or(format!("no field {k}")),
-            (CV::Fun(kv), _) => kv.iter().find(|(k, _)| k == arg).map(|(_, v)| v.clone()).ok_or(format!("{arg} not in the domain of {self}")),
+            (CV::Tup(xs), CV::Int(i)) if *i >= 1 && (*i as usize) <= xs.len() => {
+                Ok(xs[*i as usize - 1].clone())
+            }
+            (CV::Rec(fs), CV::Str(k)) => fs
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+                .ok_or(format!("no field {k}")),
+            (CV::Fun(kv), _) => kv
+                .iter()
+                .find(|(k, _)| k == arg)
+                .map(|(_, v)| v.clone())
+                .ok_or(format!("{arg} not in the domain of {self}")),
             _ => Err(format!("cannot apply {self} to {arg}")),
         }
     }
 
     pub fn field(&self, f: &str) -> R<CV> {
         match self {
-            CV::Rec(fs) => fs.iter().find(|(n, _)| n == f).map(|(_, v)| v.clone()).ok_or(format!("no field {f} in {self}")),
+            CV::Rec(fs) => fs
+                .iter()
+                .find(|(n, _)| n == f)
+                .map(|(_, v)| v.clone())
+                .ok_or(format!("no field {f} in {self}")),
             _ => Err(format!("field {f} of a non-record {self}")),
         }
     }
@@ -117,8 +147,13 @@ impl CV {
                         }
                         out = next;
                     }
-                    Ok(CV::set(out.into_iter().map(CV::fun).collect()))
-                    .map(|s| if let CV::Set(xs) = s { xs } else { unreachable!() })
+                    Ok(CV::set(out.into_iter().map(CV::fun).collect())).map(|s| {
+                        if let CV::Set(xs) = s {
+                            xs
+                        } else {
+                            unreachable!()
+                        }
+                    })
                 }
                 Sym::RecSet(fs) => {
                     let mut out: Vec<Vec<(String, CV)>> = vec![vec![]];
@@ -134,19 +169,32 @@ impl CV {
                         }
                         out = next;
                     }
-                    let CV::Set(xs) = CV::set(out.into_iter().map(CV::rec).collect()) else { unreachable!() };
+                    let CV::Set(xs) = CV::set(out.into_iter().map(CV::rec).collect()) else {
+                        unreachable!()
+                    };
                     Ok(xs)
                 }
                 Sym::Subset(s) => {
                     let base = s.elems()?;
                     if base.len() > 20 {
-                        return Err(format!("SUBSET of {} elements is too large to enumerate", base.len()));
+                        return Err(format!(
+                            "SUBSET of {} elements is too large to enumerate",
+                            base.len()
+                        ));
                     }
                     let mut out = Vec::new();
                     for m in 0u64..(1 << base.len()) {
-                        out.push(CV::set(base.iter().enumerate().filter(|(i, _)| m >> i & 1 == 1).map(|(_, v)| v.clone()).collect()));
+                        out.push(CV::set(
+                            base.iter()
+                                .enumerate()
+                                .filter(|(i, _)| m >> i & 1 == 1)
+                                .map(|(_, v)| v.clone())
+                                .collect(),
+                        ));
                     }
-                    let CV::Set(xs) = CV::set(out) else { unreachable!() };
+                    let CV::Set(xs) = CV::set(out) else {
+                        unreachable!()
+                    };
                     Ok(xs)
                 }
                 Sym::Product(ss) => {
@@ -163,10 +211,14 @@ impl CV {
                         }
                         out = next;
                     }
-                    let CV::Set(xs) = CV::set(out.into_iter().map(CV::Tup).collect()) else { unreachable!() };
+                    let CV::Set(xs) = CV::set(out.into_iter().map(CV::Tup).collect()) else {
+                        unreachable!()
+                    };
                     Ok(xs)
                 }
-                Sym::Nat | Sym::Int | Sym::Str | Sym::Seq(_) => Err(format!("cannot enumerate the infinite set {self}")),
+                Sym::Nat | Sym::Int | Sym::Str | Sym::Seq(_) => {
+                    Err(format!("cannot enumerate the infinite set {self}"))
+                }
             },
             _ => Err(format!("expected a set, got {self}")),
         }
@@ -192,7 +244,9 @@ impl CV {
                     _ => Ok(false),
                 },
                 Sym::FuncSet(d, c) => {
-                    let Some(g) = self.graph() else { return Ok(false) };
+                    let Some(g) = self.graph() else {
+                        return Ok(false);
+                    };
                     let dom = CV::set(g.iter().map(|(k, _)| k.clone()).collect());
                     if !set_eq(&dom, d)? {
                         return Ok(false);
@@ -263,10 +317,38 @@ impl fmt::Display for CV {
             CV::Int(i) => write!(f, "{i}"),
             CV::Str(s) => write!(f, "\"{s}\""),
             CV::Model(s) => write!(f, "{s}"),
-            CV::Tup(xs) => write!(f, "<<{}>>", xs.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")),
-            CV::Rec(fs) => write!(f, "[{}]", fs.iter().map(|(k, v)| format!("{k} |-> {v}")).collect::<Vec<_>>().join(", ")),
-            CV::Fun(kv) => write!(f, "({})", kv.iter().map(|(k, v)| format!("{k} :> {v}")).collect::<Vec<_>>().join(" @@ ")),
-            CV::Set(xs) => write!(f, "{{{}}}", xs.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")),
+            CV::Tup(xs) => write!(
+                f,
+                "<<{}>>",
+                xs.iter()
+                    .map(|x| x.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            CV::Rec(fs) => write!(
+                f,
+                "[{}]",
+                fs.iter()
+                    .map(|(k, v)| format!("{k} |-> {v}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            CV::Fun(kv) => write!(
+                f,
+                "({})",
+                kv.iter()
+                    .map(|(k, v)| format!("{k} :> {v}"))
+                    .collect::<Vec<_>>()
+                    .join(" @@ ")
+            ),
+            CV::Set(xs) => write!(
+                f,
+                "{{{}}}",
+                xs.iter()
+                    .map(|x| x.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             CV::Sym(s) => write!(f, "{s:?}"),
         }
     }
@@ -284,12 +366,23 @@ pub struct Univ {
 
 impl Univ {
     pub fn new(list: Vec<CV>) -> Self {
-        let idx = list.iter().enumerate().map(|(i, v)| (v.clone(), i)).collect();
-        Univ { list, idx, tag: None }
+        let idx = list
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (v.clone(), i))
+            .collect();
+        Univ {
+            list,
+            idx,
+            tag: None,
+        }
     }
 
     pub fn tagged(list: Vec<CV>, tag: String) -> Self {
-        Univ { tag: Some(tag), ..Univ::new(list) }
+        Univ {
+            tag: Some(tag),
+            ..Univ::new(list)
+        }
     }
 
     pub fn len(&self) -> usize {

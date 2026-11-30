@@ -44,7 +44,9 @@ impl<'a> Gen<'a> {
             _ => {
                 let g = self.positive(&mut br, m.clone())?;
                 let used = br.used_prime;
-                let Some(mut b) = self.guard(br, g)? else { return Ok(None) };
+                let Some(mut b) = self.guard(br, g)? else {
+                    return Ok(None);
+                };
                 b.used_prime = used;
                 b.mult.push(m);
                 Ok(Some(b))
@@ -77,7 +79,11 @@ impl<'a> Gen<'a> {
 
     pub fn enumerate(&self, e: &'a Ast, env: &Env<'a>, br: Cx) -> R<Vec<Cx>> {
         // in Init an unprimed `x \in S` assigns, so only Next folds primeless forks
-        if !br.init && (matches!(e, Ast::Or(_) | Ast::Quant(..) | Ast::Bin("=>", ..)) || self.is_let_fn_app(env, e)) && self.is_primeless(e, env) {
+        if !br.init
+            && (matches!(e, Ast::Or(_) | Ast::Quant(..) | Ast::Bin("=>", ..))
+                || self.is_let_fn_app(env, e))
+            && self.is_primeless(e, env)
+        {
             return Ok(self.count_guard(br, env, e)?.into_iter().collect());
         }
         match e {
@@ -107,7 +113,9 @@ impl<'a> Gen<'a> {
                 let combos = self.bindings(&mut b0, env, bounds)?;
                 let mut out = Vec::new();
                 for (e2, g, lab) in combos {
-                    let Some(mut b) = self.guard(b0.clone(), g)? else { continue };
+                    let Some(mut b) = self.guard(b0.clone(), g)? else {
+                        continue;
+                    };
                     b.label.extend(lab);
                     out.extend(self.enumerate(body, &e2, b)?);
                 }
@@ -217,42 +225,44 @@ impl<'a> Gen<'a> {
                 }
                 if lookup(env, n).is_none() && !self.is_var(n) && !self.consts.contains_key(n) {
                     let n2 = self.subst.get(n).map(|s| s.as_str()).unwrap_or(n);
-                    if let Some(d) = self.defs.get(n2) {
-                        if d.params.is_empty() {
-                            let mut b = br;
-                            b.label.push(n.clone());
-                            return self.enumerate(&d.body, &None, b);
-                        }
+                    if let Some(d) = self.defs.get(n2)
+                        && d.params.is_empty()
+                    {
+                        let mut b = br;
+                        b.label.push(n.clone());
+                        return self.enumerate(&d.body, &None, b);
                     }
                 }
                 self.guard_expr(br, env, e).map(|b| b.into_iter().collect())
             }
             Ast::Bin("=", lhs, rhs) => {
-                if let Some(v) = self.target(&br, lhs) {
-                    if !br.assigns.contains_key(&v) {
-                        let mut b = br;
-                        let val = self.ev(&mut b, env, rhs)?;
-                        b.assigns.insert(v, val);
-                        return Ok(vec![b]);
-                    }
+                if let Some(v) = self.target(&br, lhs)
+                    && !br.assigns.contains_key(&v)
+                {
+                    let mut b = br;
+                    let val = self.ev(&mut b, env, rhs)?;
+                    b.assigns.insert(v, val);
+                    return Ok(vec![b]);
                 }
                 self.guard_expr(br, env, e).map(|b| b.into_iter().collect())
             }
             Ast::Bin("\\in", lhs, rhs) => {
-                if let Some(v) = self.target(&br, lhs) {
-                    if !br.assigns.contains_key(&v) {
-                        let mut b0 = br;
-                        let s = self.ev(&mut b0, env, rhs)?;
-                        let dom = self.domain_of(&mut b0, &s)?;
-                        let mut out = Vec::new();
-                        for (x, g) in dom {
-                            let Some(mut b) = self.guard(b0.clone(), g)? else { continue };
-                            b.label.push(format!("{v}'={x}"));
-                            b.assigns.insert(v.clone(), V::C(x));
-                            out.push(b);
-                        }
-                        return Ok(out);
+                if let Some(v) = self.target(&br, lhs)
+                    && !br.assigns.contains_key(&v)
+                {
+                    let mut b0 = br;
+                    let s = self.ev(&mut b0, env, rhs)?;
+                    let dom = self.domain_of(&mut b0, &s)?;
+                    let mut out = Vec::new();
+                    for (x, g) in dom {
+                        let Some(mut b) = self.guard(b0.clone(), g)? else {
+                            continue;
+                        };
+                        b.label.push(format!("{v}'={x}"));
+                        b.assigns.insert(v.clone(), V::C(x));
+                        out.push(b);
                     }
+                    return Ok(out);
                 }
                 self.guard_expr(br, env, e).map(|b| b.into_iter().collect())
             }
@@ -278,7 +288,9 @@ impl<'a> Gen<'a> {
             }
             Ast::Bool(true) => Ok(vec![br]),
             Ast::Bool(false) => Ok(vec![]),
-            Ast::Temporal(..) | Ast::BoxAction(..) => Err("temporal operator inside an action".into()),
+            Ast::Temporal(..) | Ast::BoxAction(..) => {
+                Err("temporal operator inside an action".into())
+            }
             _ => self.guard_expr(br, env, e).map(|b| b.into_iter().collect()),
         }
     }
@@ -295,11 +307,19 @@ impl<'a> Gen<'a> {
                 Ast::Temporal("WF" | "SF", _) => true,
                 Ast::And(xs) => xs.iter().all(|x| fairness(g, x)),
                 Ast::Quant(_, _, body) => fairness(g, body),
-                Ast::Ident(n) => g.defs.get(n.as_str()).is_some_and(|d| d.params.is_empty() && fairness(g, &d.body)),
+                Ast::Ident(n) => g
+                    .defs
+                    .get(n.as_str())
+                    .is_some_and(|d| d.params.is_empty() && fairness(g, &d.body)),
                 _ => false,
             }
         }
-        fn walk<'b>(g: &Gen<'b>, a: &'b Ast, inits: &mut Vec<&'b Ast>, next: &mut Option<&'b Ast>) -> R<()> {
+        fn walk<'b>(
+            g: &Gen<'b>,
+            a: &'b Ast,
+            inits: &mut Vec<&'b Ast>,
+            next: &mut Option<&'b Ast>,
+        ) -> R<()> {
             if fairness(g, a) {
                 return Ok(());
             }
@@ -315,9 +335,17 @@ impl<'a> Gen<'a> {
                     }
                     _ => Err("[] of something other than [Next]_vars".into()),
                 },
-                Ast::Temporal(op, _) => Err(format!("unsupported temporal operator {op} in SPECIFICATION")),
+                Ast::Temporal(op, _) => Err(format!(
+                    "unsupported temporal operator {op} in SPECIFICATION"
+                )),
                 // a named conjunction of Init, [][Next]_v and fairness, such as Spec == Init /\\ Live
-                Ast::Ident(n) if g.defs.get(n.as_str()).is_some_and(|d| d.params.is_empty() && has_temporal(&d.body)) => walk(g, &g.defs[n.as_str()].body, inits, next),
+                Ast::Ident(n)
+                    if g.defs
+                        .get(n.as_str())
+                        .is_some_and(|d| d.params.is_empty() && has_temporal(&d.body)) =>
+                {
+                    walk(g, &g.defs[n.as_str()].body, inits, next)
+                }
                 // anything else is a state predicate, which TLC conjoins into Init
                 _ => {
                     inits.push(a);
@@ -350,7 +378,11 @@ impl<'a> Gen<'a> {
             Ast::Quant(true, bounds, body) => {
                 let mut cx = Cx::default();
                 match self.bindings(&mut cx, env, bounds) {
-                    Ok(combos) if combos.iter().all(|(_, g, _)| matches!(g, V::C(CV::Bool(true)))) => {
+                    Ok(combos)
+                        if combos
+                            .iter()
+                            .all(|(_, g, _)| matches!(g, V::C(CV::Bool(true)))) =>
+                    {
                         for (e2, _, _) in combos {
                             self.conjuncts(body, &e2, out)?;
                         }
@@ -362,13 +394,17 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
-            Ast::Ident(n) if lookup(env, n).is_none() && !self.is_var(n) && !self.consts.contains_key(n) => match self.defs.get(n.as_str()) {
-                Some(d) if d.params.is_empty() => self.conjuncts(&d.body, &None, out),
-                _ => {
-                    out.push((e, env.clone()));
-                    Ok(())
+            Ast::Ident(n)
+                if lookup(env, n).is_none() && !self.is_var(n) && !self.consts.contains_key(n) =>
+            {
+                match self.defs.get(n.as_str()) {
+                    Some(d) if d.params.is_empty() => self.conjuncts(&d.body, &None, out),
+                    _ => {
+                        out.push((e, env.clone()));
+                        Ok(())
+                    }
                 }
-            },
+            }
             Ast::Apply(n, args) => match self.user_call(env, n, args)? {
                 Some((body, e2)) => self.conjuncts(body, &e2, out),
                 None => {

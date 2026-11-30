@@ -44,8 +44,19 @@ struct Args {
 
 /// Modules TLC builds in, which are never read from source here
 const STANDARD: &[&str] = &[
-    "Naturals", "Integers", "Sequences", "FiniteSets", "TLC", "TLAPS", "NaturalsInduction", "WellFoundedInduction", "FiniteSetTheorems",
-    "SequenceTheorems", "SequencesExtTheorems", "FunctionTheorems", "Reals",
+    "Naturals",
+    "Integers",
+    "Sequences",
+    "FiniteSets",
+    "TLC",
+    "TLAPS",
+    "NaturalsInduction",
+    "WellFoundedInduction",
+    "FiniteSetTheorems",
+    "SequenceTheorems",
+    "SequencesExtTheorems",
+    "FunctionTheorems",
+    "Reals",
 ];
 
 fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Result<()> {
@@ -56,10 +67,17 @@ fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Resu
     // tla-mc vendors TLC's Bags.tla (plus `EXTENDS TLC`), which TLC builds in; it is the
     // last place looked, so a spec or --lib copy wins
     let std_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../third_party/tla-mc/modules");
-    let path = std::iter::once(dir.to_path_buf()).chain(libs.iter().cloned()).chain([std_dir]).map(|d| d.join(&file)).find(|p| p.is_file()).ok_or(eyre!("module {name} not found"))?;
+    let path = std::iter::once(dir.to_path_buf())
+        .chain(libs.iter().cloned())
+        .chain([std_dir])
+        .map(|d| d.join(&file))
+        .find(|p| p.is_file())
+        .ok_or(eyre!("module {name} not found"))?;
     let src = std::fs::read_to_string(&path)?;
     let toks = lexer::lex_module(&src).map_err(|e| eyre!("{}: {e}", path.display()))?;
-    let mut m = parser::Parser::new(toks).module().map_err(|e| eyre!("{}: {e}", path.display()))?;
+    let mut m = parser::Parser::new(toks)
+        .module()
+        .map_err(|e| eyre!("{}: {e}", path.display()))?;
     for e in m.extends.clone() {
         load(dir, libs, &e, out)?;
     }
@@ -118,39 +136,70 @@ pub struct Model {
     pub canon: Option<String>,
 }
 
+/// A bound on a state path: (path, is_len, lo, hi)
+type BoundAtom = ((String, Vec<Step>), bool, Option<i64>, Option<i64>);
+
 impl<'a> Gen<'a> {
     /// Whether `a` is a conjunction of `[]P` with each P a state predicate, collecting the Ps
     fn boxed_state_preds(&self, a: &'a Ast, out: &mut Vec<&'a Ast>) -> bool {
         fn temporal(a: &Ast) -> bool {
-            matches!(a, Ast::Temporal(..) | Ast::BoxAction(..) | Ast::Prime(_) | Ast::Unchanged(_)) || tla_mc::compile::children(a).into_iter().any(temporal)
+            matches!(
+                a,
+                Ast::Temporal(..) | Ast::BoxAction(..) | Ast::Prime(_) | Ast::Unchanged(_)
+            ) || tla_mc::compile::children(a).into_iter().any(temporal)
         }
         match a {
             Ast::And(xs) => xs.iter().all(|x| self.boxed_state_preds(x, out)),
-            Ast::Temporal("[]", xs) if xs.len() == 1 && !temporal(&xs[0]) && self.is_primeless(&xs[0], &None) => {
+            Ast::Temporal("[]", xs)
+                if xs.len() == 1 && !temporal(&xs[0]) && self.is_primeless(&xs[0], &None) =>
+            {
                 out.push(&xs[0]);
                 true
             }
-            Ast::Ident(n) if !self.vars.contains(n) && self.defs.get(n.as_str()).is_some_and(|d| d.params.is_empty()) => self.boxed_state_preds(&self.defs[n.as_str()].body, out),
+            Ast::Ident(n)
+                if !self.vars.contains(n)
+                    && self
+                        .defs
+                        .get(n.as_str())
+                        .is_some_and(|d| d.params.is_empty()) =>
+            {
+                self.boxed_state_preds(&self.defs[n.as_str()].body, out)
+            }
             _ => false,
         }
     }
 
     /// Generators of a SYMMETRY set: `Permutations(S)` gives the adjacent transpositions of
     /// S, `\cup` joins, a name unfolds, and any other constant set lists the permutations
-    fn sym_gens(&self, env: &Env<'a>, a: &'a Ast, out: &mut Vec<sym::Perm>) -> std::result::Result<(), String> {
+    fn sym_gens(
+        &self,
+        env: &Env<'a>,
+        a: &'a Ast,
+        out: &mut Vec<sym::Perm>,
+    ) -> std::result::Result<(), String> {
         match a {
             Ast::Bin("\\cup", l, r) => {
                 self.sym_gens(env, l, out)?;
                 self.sym_gens(env, r, out)
             }
-            Ast::Apply(p, args) if p == "Permutations" && args.len() == 1 => match self.ev(&mut Cx::default(), env, &args[0])? {
-                V::C(s) => {
-                    out.extend(sym::generators(&s.elems()?)?);
-                    Ok(())
+            Ast::Apply(p, args) if p == "Permutations" && args.len() == 1 => {
+                match self.ev(&mut Cx::default(), env, &args[0])? {
+                    V::C(s) => {
+                        out.extend(sym::generators(&s.elems()?)?);
+                        Ok(())
+                    }
+                    v => Err(format!("Permutations of a non-constant set {v:?}")),
                 }
-                v => Err(format!("Permutations of a non-constant set {v:?}")),
-            },
-            Ast::Ident(n) if stage::lookup(env, n).is_none() && self.defs.get(n.as_str()).is_some_and(|d| d.params.is_empty()) => self.sym_gens(env, &self.defs[n.as_str()].body, out),
+            }
+            Ast::Ident(n)
+                if stage::lookup(env, n).is_none()
+                    && self
+                        .defs
+                        .get(n.as_str())
+                        .is_some_and(|d| d.params.is_empty()) =>
+            {
+                self.sym_gens(env, &self.defs[n.as_str()].body, out)
+            }
             _ => match self.ev(&mut Cx::default(), env, a)? {
                 V::C(s) => {
                     for f in s.elems()? {
@@ -166,7 +215,9 @@ impl<'a> Gen<'a> {
     /// `x`, `x[k]...` or `x.f...` for a state variable x, with constant keys
     fn state_path(&self, env: &Env<'a>, a: &'a Ast) -> Option<(String, Vec<Step>)> {
         match a {
-            Ast::Ident(v) if self.vars.contains(v) && stage::lookup(env, v).is_none() => Some((v.clone(), vec![])),
+            Ast::Ident(v) if self.vars.contains(v) && stage::lookup(env, v).is_none() => {
+                Some((v.clone(), vec![]))
+            }
             Ast::App(f, args) if args.len() == 1 => {
                 let (v, mut p) = self.state_path(env, f)?;
                 let mut cx = Cx::default();
@@ -196,7 +247,7 @@ impl<'a> Gen<'a> {
     }
 
     /// A bound `path op c` (or `c op path`, or on `Len(path)`) as (path, is_len, lo, hi)
-    fn bound_atom(&self, env: &Env<'a>, a: &'a Ast) -> Option<((String, Vec<Step>), bool, Option<i64>, Option<i64>)> {
+    fn bound_atom(&self, env: &Env<'a>, a: &'a Ast) -> Option<BoundAtom> {
         let Ast::Bin(op, l, r) = a else { return None };
         let flip = |op: &str| match op {
             "<=" | "=<" | "\\leq" => ">=",
@@ -211,7 +262,9 @@ impl<'a> Gen<'a> {
             _ => return None,
         };
         let (path, is_len) = match side {
-            Ast::Apply(n, args) if n == "Len" && args.len() == 1 => (self.state_path(env, &args[0])?, true),
+            Ast::Apply(n, args) if n == "Len" && args.len() == 1 => {
+                (self.state_path(env, &args[0])?, true)
+            }
             _ => (self.state_path(env, side)?, false),
         };
         let (lo, hi) = match op {
@@ -225,8 +278,17 @@ impl<'a> Gen<'a> {
     }
 
     /// Tightens a type by one bound; false when the bound doesn't apply to it
-    fn apply_bound(types: &mut [(String, Ty)], (var, path): &(String, Vec<Step>), is_len: bool, lo: Option<i64>, hi: Option<i64>, from_constraint: bool) -> bool {
-        let Some((_, t)) = types.iter_mut().find(|(n, _)| n == var) else { return false };
+    fn apply_bound(
+        types: &mut [(String, Ty)],
+        (var, path): &(String, Vec<Step>),
+        is_len: bool,
+        lo: Option<i64>,
+        hi: Option<i64>,
+        from_constraint: bool,
+    ) -> bool {
+        let Some((_, t)) = types.iter_mut().find(|(n, _)| n == var) else {
+            return false;
+        };
         let Ok(t) = t.at_mut(path) else { return false };
         match (t, is_len) {
             (Ty::Seq { cap, cap_c, .. }, true) => {
@@ -240,18 +302,26 @@ impl<'a> Gen<'a> {
                 }
                 true
             }
-            (Ty::Int { lo: l, hi: h, lo_c, hi_c }, false) => {
-                if let Some(x) = lo {
-                    if l.is_none_or(|y| x > y || (x == y && from_constraint)) {
-                        *l = Some(x);
-                        *lo_c = from_constraint;
-                    }
+            (
+                Ty::Int {
+                    lo: l,
+                    hi: h,
+                    lo_c,
+                    hi_c,
+                },
+                false,
+            ) => {
+                if let Some(x) = lo
+                    && l.is_none_or(|y| x > y || (x == y && from_constraint))
+                {
+                    *l = Some(x);
+                    *lo_c = from_constraint;
                 }
-                if let Some(x) = hi {
-                    if h.is_none_or(|y| x < y || (x == y && from_constraint)) {
-                        *h = Some(x);
-                        *hi_c = from_constraint;
-                    }
+                if let Some(x) = hi
+                    && h.is_none_or(|y| x < y || (x == y && from_constraint))
+                {
+                    *h = Some(x);
+                    *hi_c = from_constraint;
                 }
                 true
             }
@@ -271,17 +341,34 @@ fn describe(t: &Ty) -> String {
         ),
         Ty::Bool => "BOOLEAN".into(),
         Ty::Enum(u) => format!("enum of {}", u.len()),
-        Ty::Rec(fs) => format!("[{}]", fs.iter().map(|(n, t)| format!("{n}: {}", describe(t))).collect::<Vec<_>>().join(", ")),
+        Ty::Rec(fs) => format!(
+            "[{}]",
+            fs.iter()
+                .map(|(n, t)| format!("{n}: {}", describe(t)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         Ty::Fun(kv) => {
             let first = kv.first().map(|(_, t)| describe(t)).unwrap_or_default();
             if kv.iter().all(|(_, t)| describe(t) == first) {
                 format!("[{} keys -> {first}]", kv.len())
             } else {
-                format!("[{}]", kv.iter().map(|(k, t)| format!("{k}: {}", describe(t))).collect::<Vec<_>>().join(", "))
+                format!(
+                    "[{}]",
+                    kv.iter()
+                        .map(|(k, t)| format!("{k}: {}", describe(t)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             }
         }
         Ty::Set(u) => format!("subset of {} values", u.len()),
-        Ty::Seq { elem, cap, cap_c } => format!("Seq({}) cap {}{}", describe(elem), cap.map_or("?".into(), |c| c.to_string()), if *cap_c { "[c]" } else { "" }),
+        Ty::Seq { elem, cap, cap_c } => format!(
+            "Seq({}) cap {}{}",
+            describe(elem),
+            cap.map_or("?".into(), |c| c.to_string()),
+            if *cap_c { "[c]" } else { "" }
+        ),
     }
 }
 
@@ -291,8 +378,12 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let mut modules = Vec::new();
     load(&dir, &args.lib, &name, &mut modules)?;
     let cfg_src = std::fs::read_to_string(&args.cfg)?;
-    let cfg = parser::parse_cfg(lexer::lex(&cfg_src).map_err(|e| eyre!(e))?).map_err(|e| eyre!(e))?;
-    for (what, unsupported) in [("VIEW", cfg.view.is_some()), ("ACTION_CONSTRAINT", !cfg.action_constraints.is_empty())] {
+    let cfg =
+        parser::parse_cfg(lexer::lex(&cfg_src).map_err(|e| eyre!(e))?).map_err(|e| eyre!(e))?;
+    for (what, unsupported) in [
+        ("VIEW", cfg.view.is_some()),
+        ("ACTION_CONSTRAINT", !cfg.action_constraints.is_empty()),
+    ] {
         if unsupported {
             bail!("{what} is not supported");
         }
@@ -309,7 +400,11 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let mut g = Gen {
         defs,
         vars,
-        consts: cfg.constants.iter().map(|(n, v)| (n.clone(), cfg_cv(v))).collect(),
+        consts: cfg
+            .constants
+            .iter()
+            .map(|(n, v)| (n.clone(), cfg_cv(v)))
+            .collect(),
         subst: cfg.substitutions.iter().cloned().collect(),
         memo: Default::default(),
         layout: None,
@@ -321,7 +416,10 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let e = |s: String| eyre!(s);
     let (init_ast, next_ast): (&Ast, &Ast) = match (&cfg.spec, &cfg.init, &cfg.next) {
         (Some(s), _, _) => g.spec_parts(s).map_err(e)?,
-        (None, Some(i), Some(n)) => (&g.defs.get(i.as_str()).ok_or(eyre!("no {i}"))?.body, &g.defs.get(n.as_str()).ok_or(eyre!("no {n}"))?.body),
+        (None, Some(i), Some(n)) => (
+            &g.defs.get(i.as_str()).ok_or(eyre!("no {i}"))?.body,
+            &g.defs.get(n.as_str()).ok_or(eyre!("no {n}"))?.body,
+        ),
         _ => bail!("the cfg names neither SPECIFICATION nor INIT and NEXT"),
     };
 
@@ -334,7 +432,9 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         let d = g.defs.get(n.as_str()).ok_or(eyre!("no property {n}"))?;
         let mut ps = Vec::new();
         if d.params.is_empty() && g.boxed_state_preds(&d.body, &mut ps) {
-            notes.push(format!("PROPERTY {n} is []P with P a state predicate, checked as an invariant"));
+            notes.push(format!(
+                "PROPERTY {n} is []P with P a state predicate, checked as an invariant"
+            ));
             prop_invs.extend(ps.into_iter().map(|p| (n.clone(), p)));
         } else {
             unchecked.push(n.clone());
@@ -342,9 +442,15 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     }
     if !unchecked.is_empty() {
         if !args.skip_liveness {
-            bail!("PROPERTY {} is not supported (liveness or an action property; --skip-liveness checks safety only)", unchecked.join(", "));
+            bail!(
+                "PROPERTY {} is not supported (liveness or an action property; --skip-liveness checks safety only)",
+                unchecked.join(", ")
+            );
         }
-        notes.push(format!("SAFETY ONLY: PROPERTY {} not checked (--skip-liveness)", unchecked.join(", ")));
+        notes.push(format!(
+            "SAFETY ONLY: PROPERTY {} not checked (--skip-liveness)",
+            unchecked.join(", ")
+        ));
     }
 
     // types from `v \in S` conjuncts of the invariants, then bounds
@@ -384,9 +490,17 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
                     }
                     init_vals = Some(m);
                 }
-                let vals = init_vals.as_ref().unwrap().get(v).cloned().unwrap_or_default();
+                let vals = init_vals
+                    .as_ref()
+                    .unwrap()
+                    .get(v)
+                    .cloned()
+                    .unwrap_or_default();
                 let t = Ty::infer(v, &vals, extra).map_err(|m| eyre!("no `{v} \\in S` or `{v} \\subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: {m}"))?;
-                notes.push(format!("{v}: type inferred from Init and widened from Next ({})", describe(&t)));
+                notes.push(format!(
+                    "{v}: type inferred from Init and widened from Next ({})",
+                    describe(&t)
+                ));
                 t
             }
         };
@@ -400,7 +514,8 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let mut residual = Vec::new();
     for (a, env) in &con_conj {
         match g.bound_atom(env, a) {
-            Some((path, is_len, lo, hi)) if Gen::apply_bound(&mut types, &path, is_len, lo, hi, true) => {}
+            Some((path, is_len, lo, hi))
+                if Gen::apply_bound(&mut types, &path, is_len, lo, hi, true) => {}
             _ => residual.push((*a, env.clone())),
         }
     }
@@ -412,23 +527,42 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     for (n, t) in &mut types {
         t.close(args.int_bits, n, &mut notes).map_err(e)?;
     }
-    let type_lines: Vec<String> = types.iter().map(|(n, t)| format!("{n}: {}", describe(t))).collect();
+    let type_lines: Vec<String> = types
+        .iter()
+        .map(|(n, t)| format!("{n}: {}", describe(t)))
+        .collect();
     g.layout = Some(Layout::build(&types).map_err(e)?);
 
     let canon = match &cfg.symmetry {
         None => None,
         Some(n) => {
-            let d = g.defs.get(n.as_str()).ok_or(eyre!("no SYMMETRY definition {n}"))?;
+            let d = g
+                .defs
+                .get(n.as_str())
+                .ok_or(eyre!("no SYMMETRY definition {n}"))?;
             let mut gens = Vec::new();
-            g.sym_gens(&None, &d.body, &mut gens).map_err(|m| eyre!("SYMMETRY {n}: {m}"))?;
+            g.sym_gens(&None, &d.body, &mut gens)
+                .map_err(|m| eyre!("SYMMETRY {n}: {m}"))?;
             let group = sym::group(&gens).map_err(e)?;
-            notes.push(format!("SYMMETRY {n}: fingerprints the least of each state's {} images", group.len() + 1));
+            notes.push(format!(
+                "SYMMETRY {n}: fingerprints the least of each state's {} images",
+                group.len() + 1
+            ));
             Some(sym::canon_src(g.layout.as_ref().unwrap(), &group).map_err(e)?)
         }
     };
 
     // Init: constant, enumerated now
-    let init_brs = g.enumerate(init_ast, &None, Cx { init: true, ..Default::default() }).map_err(e)?;
+    let init_brs = g
+        .enumerate(
+            init_ast,
+            &None,
+            Cx {
+                init: true,
+                ..Default::default()
+            },
+        )
+        .map_err(e)?;
     let mut init = Vec::new();
     let lay = g.layout.as_ref().unwrap();
     for b in &init_brs {
@@ -436,7 +570,11 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             bail!("Init has a guard that is not constant");
         }
         let mut words = vec![0u64; lay.words];
-        let mut cx = Cx { init: true, assigns: b.assigns.clone(), ..Default::default() };
+        let mut cx = Cx {
+            init: true,
+            assigns: b.assigns.clone(),
+            ..Default::default()
+        };
         let mut ok = true;
         for c in &cfg.constraints {
             let d = g.defs[c.as_str()];
@@ -446,7 +584,9 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             }
         }
         for (n, l) in &lay.vars {
-            let Some(V::C(v)) = b.assigns.get(n) else { bail!("Init leaves {n} unassigned or not constant") };
+            let Some(V::C(v)) = b.assigns.get(n) else {
+                bail!("Init leaves {n} unassigned or not constant")
+            };
             g.pack_const(l, v, &mut words).map_err(e)?;
         }
         if ok {
@@ -462,10 +602,16 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         let label = b.label.join(" ");
         let lay = g.layout.as_ref().unwrap();
         for (n, l) in &lay.vars {
-            let Some(v) = b.assigns.get(n).cloned() else { bail!("{label}: {n}' is never assigned, which TLC reports as an error") };
+            let Some(v) = b.assigns.get(n).cloned() else {
+                bail!("{label}: {n}' is never assigned, which TLC reports as an error")
+            };
             g.write_lay(&mut b, l, &v, &mut writes).map_err(e)?;
         }
-        slots.push(Slot { label, cx: b, writes });
+        slots.push(Slot {
+            label,
+            cx: b,
+            writes,
+        });
     }
 
     let residual = if residual.is_empty() {
@@ -481,22 +627,47 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
                 v => bail!("constraint is not a boolean: {v:?}"),
             }
         }
-        notes.push(format!("{} CONSTRAINT conjuncts are checked on each successor, not as bounds", residual.len()));
-        Some((cx.stmts, if parts.is_empty() { "true".into() } else { parts.join(" && ") }))
+        notes.push(format!(
+            "{} CONSTRAINT conjuncts are checked on each successor, not as bounds",
+            residual.len()
+        ));
+        Some((
+            cx.stmts,
+            if parts.is_empty() {
+                "true".into()
+            } else {
+                parts.join(" && ")
+            },
+        ))
     };
 
     let mut cx = Cx::on("s");
     let mut parts = Vec::new();
-    let invs = cfg.invariants.iter().map(|n| (n.clone(), &g.defs[n.as_str()].body)).chain(prop_invs.iter().cloned()).collect::<Vec<_>>();
+    let invs = cfg
+        .invariants
+        .iter()
+        .map(|n| (n.clone(), &g.defs[n.as_str()].body))
+        .chain(prop_invs.iter().cloned())
+        .collect::<Vec<_>>();
     for (n, body) in invs {
-        match g.ev(&mut cx, &None, body).map_err(|m| eyre!("invariant {n}: {m}"))? {
+        match g
+            .ev(&mut cx, &None, body)
+            .map_err(|m| eyre!("invariant {n}: {m}"))?
+        {
             V::C(CV::Bool(true)) => {}
             V::C(CV::Bool(false)) => parts.push("false".to_string()),
             V::B(c) => parts.push(c),
             v => bail!("invariant {n} is not a boolean: {v:?}"),
         }
     }
-    let invariants = (cx.stmts, if parts.is_empty() { "true".into() } else { parts.join(" && ") });
+    let invariants = (
+        cx.stmts,
+        if parts.is_empty() {
+            "true".into()
+        } else {
+            parts.join(" && ")
+        },
+    );
 
     let model = Model {
         layout: g.layout.take().unwrap(),
@@ -508,7 +679,12 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         check_deadlock: cfg.check_deadlock,
         canon,
     };
-    let report = Report { spec: args.spec.display().to_string(), cfg: args.cfg.display().to_string(), notes, types: type_lines };
+    let report = Report {
+        spec: args.spec.display().to_string(),
+        cfg: args.cfg.display().to_string(),
+        notes,
+        types: type_lines,
+    };
     Ok((model, report))
 }
 
@@ -538,7 +714,11 @@ fn main() -> Result<()> {
     // over a runtime set that the prototype unrolls instead of lowering to a loop
     const MAX_BYTES: usize = 16 << 20;
     if src.len() > MAX_BYTES {
-        bail!("generated code is {} MB, over the {} MB limit: runtime set operations unroll per element", src.len() >> 20, MAX_BYTES >> 20);
+        bail!(
+            "generated code is {} MB, over the {} MB limit: runtime set operations unroll per element",
+            src.len() >> 20,
+            MAX_BYTES >> 20
+        );
     }
     std::fs::write(&args.out, src)?;
     eprintln!(
@@ -554,7 +734,6 @@ fn main() -> Result<()> {
     }
     Ok(())
 }
-
 
 /// The constant set an invariant conjunct confines `v` to: `v \in S` gives S, `v \subseteq S`
 /// gives SUBSET S, `v = e` gives {e}, and a disjunction of those gives their union
@@ -598,8 +777,18 @@ mod tests {
     fn symmetry_refuses_fields_with_different_encodings() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
         let out = std::env::temp_dir().join("tla-gpu-gen-symbounds.rs");
-        let args = Args::parse_from(["tla-gpu-gen", &format!("{dir}/SymBounds.tla"), &format!("{dir}/SymBounds.cfg"), out.to_str().unwrap()]);
-        let err = compile(&args, &BTreeMap::new()).err().expect("SymBounds must be refused");
-        assert!(format!("{err:?}").contains("its type differs from its symmetric image's"), "{err:?}");
+        let args = Args::parse_from([
+            "tla-gpu-gen",
+            &format!("{dir}/SymBounds.tla"),
+            &format!("{dir}/SymBounds.cfg"),
+            out.to_str().unwrap(),
+        ]);
+        let err = compile(&args, &BTreeMap::new())
+            .err()
+            .expect("SymBounds must be refused");
+        assert!(
+            format!("{err:?}").contains("its type differs from its symmetric image's"),
+            "{err:?}"
+        );
     }
 }

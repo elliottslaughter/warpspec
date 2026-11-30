@@ -75,7 +75,10 @@ pub struct Cx {
 
 impl Cx {
     pub fn on(src: &'static str) -> Cx {
-        Cx { src: Some(src), ..Default::default() }
+        Cx {
+            src: Some(src),
+            ..Default::default()
+        }
     }
 }
 
@@ -96,7 +99,11 @@ pub struct Frame<'a> {
 pub type Env<'a> = Option<Rc<Frame<'a>>>;
 
 pub fn bind<'a>(env: &Env<'a>, name: &str, b: Bind<'a>) -> Env<'a> {
-    Some(Rc::new(Frame { name: name.to_string(), b, up: env.clone() }))
+    Some(Rc::new(Frame {
+        name: name.to_string(),
+        b,
+        up: env.clone(),
+    }))
 }
 
 pub fn lookup<'e, 'a>(env: &'e Env<'a>, name: &str) -> Option<&'e Bind<'a>> {
@@ -112,7 +119,19 @@ pub fn lookup<'e, 'a>(env: &'e Env<'a>, name: &str) -> Option<&'e Bind<'a>> {
 
 /// Standard-module operators, which are not loaded from source, plus CommunityModules
 /// folds, whose definitions recurse through CHOOSE
-const BUILTIN_OPS: &[&str] = &["Len", "Head", "Tail", "Append", "Seq", "SubSeq", "Cardinality", "IsFiniteSet", "FoldFunctionOnSet", "FoldSet", "Range"];
+const BUILTIN_OPS: &[&str] = &[
+    "Len",
+    "Head",
+    "Tail",
+    "Append",
+    "Seq",
+    "SubSeq",
+    "Cardinality",
+    "IsFiniteSet",
+    "FoldFunctionOnSet",
+    "FoldSet",
+    "Range",
+];
 
 pub struct Gen<'a> {
     pub defs: HashMap<String, &'a Def>,
@@ -137,7 +156,11 @@ const MAX_CALL_DEPTH: u32 = 256;
 const MAX_SPLIT: usize = 256;
 
 pub fn mask(width: u32) -> u64 {
-    if width >= 64 { u64::MAX } else { (1u64 << width) - 1 }
+    if width >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    }
 }
 
 fn bv(v: &V) -> R<String> {
@@ -153,7 +176,10 @@ pub fn mult_expr(vs: &[V]) -> R<String> {
     if vs.is_empty() {
         return Ok("1u32".into());
     }
-    let parts: R<Vec<String>> = vs.iter().map(|v| iv(v).map(|x| format!("(({x}) as u32)"))).collect();
+    let parts: R<Vec<String>> = vs
+        .iter()
+        .map(|v| iv(v).map(|x| format!("(({x}) as u32)")))
+        .collect();
     Ok(parts?.join(" * "))
 }
 
@@ -172,14 +198,38 @@ pub fn is_const(v: &V) -> bool {
 /// Folds an aggregate whose parts are all constant into a constant
 fn norm(v: V) -> V {
     match v {
-        V::Rec(fs) if fs.iter().all(|(_, v)| is_const(v)) => {
-            V::C(CV::rec(fs.into_iter().map(|(k, v)| if let V::C(c) = v { (k, c) } else { unreachable!() }).collect()))
-        }
-        V::Fun(kv) if kv.iter().all(|(_, v)| is_const(v)) => {
-            V::C(CV::fun(kv.into_iter().map(|(k, v)| if let V::C(c) = v { (k, c) } else { unreachable!() }).collect()))
-        }
-        V::Tup(xs) if xs.iter().all(is_const) => V::C(CV::Tup(xs.into_iter().map(|v| if let V::C(c) = v { c } else { unreachable!() }).collect())),
-        V::Elems(xs) if xs.iter().all(is_const) => V::C(CV::set(xs.into_iter().map(|v| if let V::C(c) = v { c } else { unreachable!() }).collect())),
+        V::Rec(fs) if fs.iter().all(|(_, v)| is_const(v)) => V::C(CV::rec(
+            fs.into_iter()
+                .map(|(k, v)| {
+                    if let V::C(c) = v {
+                        (k, c)
+                    } else {
+                        unreachable!()
+                    }
+                })
+                .collect(),
+        )),
+        V::Fun(kv) if kv.iter().all(|(_, v)| is_const(v)) => V::C(CV::fun(
+            kv.into_iter()
+                .map(|(k, v)| {
+                    if let V::C(c) = v {
+                        (k, c)
+                    } else {
+                        unreachable!()
+                    }
+                })
+                .collect(),
+        )),
+        V::Tup(xs) if xs.iter().all(is_const) => V::C(CV::Tup(
+            xs.into_iter()
+                .map(|v| if let V::C(c) = v { c } else { unreachable!() })
+                .collect(),
+        )),
+        V::Elems(xs) if xs.iter().all(is_const) => V::C(CV::set(
+            xs.into_iter()
+                .map(|v| if let V::C(c) = v { c } else { unreachable!() })
+                .collect(),
+        )),
         v => v,
     }
 }
@@ -214,7 +264,13 @@ fn possible(v: &V) -> Option<Vec<CV>> {
                 if acc.len() * ps.len() > MAX {
                     return None;
                 }
-                acc = acc.into_iter().flat_map(|a| ps.iter().map(move |p| [a.clone(), vec![(k.clone(), p.clone())]].concat())).collect();
+                acc = acc
+                    .into_iter()
+                    .flat_map(|a| {
+                        ps.iter()
+                            .map(move |p| [a.clone(), vec![(k.clone(), p.clone())]].concat())
+                    })
+                    .collect();
             }
             acc.into_iter().map(CV::rec).collect()
         }
@@ -225,7 +281,13 @@ fn possible(v: &V) -> Option<Vec<CV>> {
                 if acc.len() * ps.len() > MAX {
                     return None;
                 }
-                acc = acc.into_iter().flat_map(|a| ps.iter().map(move |p| [a.clone(), vec![p.clone()]].concat())).collect();
+                acc = acc
+                    .into_iter()
+                    .flat_map(|a| {
+                        ps.iter()
+                            .map(move |p| [a.clone(), vec![p.clone()]].concat())
+                    })
+                    .collect();
             }
             acc.into_iter().map(CV::Tup).collect()
         }
@@ -236,10 +298,21 @@ fn possible(v: &V) -> Option<Vec<CV>> {
 /// The graph of a function-like value, constants lifted
 fn graph(v: &V) -> Option<Vec<(CV, V)>> {
     match v {
-        V::C(c) => c.graph().map(|g| g.into_iter().map(|(k, v)| (k, V::C(v))).collect()),
+        V::C(c) => c
+            .graph()
+            .map(|g| g.into_iter().map(|(k, v)| (k, V::C(v))).collect()),
         V::Fun(kv) => Some(kv.clone()),
-        V::Rec(fs) => Some(fs.iter().map(|(k, v)| (CV::Str(k.clone()), v.clone())).collect()),
-        V::Tup(xs) => Some(xs.iter().enumerate().map(|(i, v)| (CV::Int(i as i64 + 1), v.clone())).collect()),
+        V::Rec(fs) => Some(
+            fs.iter()
+                .map(|(k, v)| (CV::Str(k.clone()), v.clone()))
+                .collect(),
+        ),
+        V::Tup(xs) => Some(
+            xs.iter()
+                .enumerate()
+                .map(|(i, v)| (CV::Int(i as i64 + 1), v.clone()))
+                .collect(),
+        ),
         _ => None,
     }
 }
@@ -247,13 +320,29 @@ fn graph(v: &V) -> Option<Vec<(CV, V)>> {
 /// The graph of `v` when its domain is 1..n, so it is a sequence
 fn seq_graph(v: &V) -> Option<Vec<(CV, V)>> {
     let g = graph(v)?;
-    g.iter().enumerate().all(|(i, (k, _))| *k == CV::Int(i as i64 + 1)).then_some(g)
+    g.iter()
+        .enumerate()
+        .all(|(i, (k, _))| *k == CV::Int(i as i64 + 1))
+        .then_some(g)
 }
 
 /// A function-like value of the same kind as `like`, from a graph
 fn regraph(like: &V, g: Vec<(CV, V)>) -> V {
     let out = match like {
-        V::Rec(_) | V::C(CV::Rec(_)) => V::Rec(g.into_iter().map(|(k, v)| (if let CV::Str(s) = k { s } else { unreachable!() }, v)).collect()),
+        V::Rec(_) | V::C(CV::Rec(_)) => V::Rec(
+            g.into_iter()
+                .map(|(k, v)| {
+                    (
+                        if let CV::Str(s) = k {
+                            s
+                        } else {
+                            unreachable!()
+                        },
+                        v,
+                    )
+                })
+                .collect(),
+        ),
         V::Tup(_) | V::C(CV::Tup(_)) => V::Tup(g.into_iter().map(|(_, v)| v).collect()),
         _ => V::Fun(g),
     };
@@ -272,7 +361,11 @@ impl<'a> Gen<'a> {
         if ok == "true" {
             return;
         }
-        let ok = if cx.conds.is_empty() { ok } else { format!("!({}) || ({ok})", cx.conds.join(" && ")) };
+        let ok = if cx.conds.is_empty() {
+            ok
+        } else {
+            format!("!({}) || ({ok})", cx.conds.join(" && "))
+        };
         cx.checks.push((ok, kind));
     }
 
@@ -323,10 +416,29 @@ impl<'a> Gen<'a> {
         }
         let (x, y) = (iv(&a)?, iv(&b)?);
         Ok(match op {
-            "+" | "-" | "*" => V::I(self.t(cx, "i64", format!("{x}.wrapping_{}({y})", match op { "+" => "add", "-" => "sub", _ => "mul" }))),
+            "+" | "-" | "*" => V::I(self.t(
+                cx,
+                "i64",
+                format!(
+                    "{x}.wrapping_{}({y})",
+                    match op {
+                        "+" => "add",
+                        "-" => "sub",
+                        _ => "mul",
+                    }
+                ),
+            )),
             // TLA+ \div and % floor towards minus infinity; a zero divisor yields 0 where TLC errors
-            "\\div" => V::I(self.t(cx, "i64", format!("if {y} == 0 {{ 0 }} else {{ {x}.div_euclid({y}) }}"))),
-            "%" => V::I(self.t(cx, "i64", format!("if {y} == 0 {{ 0 }} else {{ {x}.rem_euclid({y}) }}"))),
+            "\\div" => V::I(self.t(
+                cx,
+                "i64",
+                format!("if {y} == 0 {{ 0 }} else {{ {x}.div_euclid({y}) }}"),
+            )),
+            "%" => V::I(self.t(
+                cx,
+                "i64",
+                format!("if {y} == 0 {{ 0 }} else {{ {x}.rem_euclid({y}) }}"),
+            )),
             "<" => V::B(self.t(cx, "bool", format!("{x} < {y}"))),
             "<=" | "=<" | "\\leq" => V::B(self.t(cx, "bool", format!("{x} <= {y}"))),
             ">" => V::B(self.t(cx, "bool", format!("{x} > {y}"))),
@@ -340,11 +452,21 @@ impl<'a> Gen<'a> {
     pub fn eq(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
         use V::*;
         Ok(match (a, b) {
-            (C(x), C(y)) => C(CV::Bool(if matches!(x, CV::Sym(_)) || matches!(y, CV::Sym(_)) { set_eq(x, y)? } else { x == y })),
-            (I(_), I(_)) | (I(_), C(CV::Int(_))) | (C(CV::Int(_)), I(_)) => B(self.t(cx, "bool", format!("{} == {}", iv(a)?, iv(b)?))),
+            (C(x), C(y)) => C(CV::Bool(
+                if matches!(x, CV::Sym(_)) || matches!(y, CV::Sym(_)) {
+                    set_eq(x, y)?
+                } else {
+                    x == y
+                },
+            )),
+            (I(_), I(_)) | (I(_), C(CV::Int(_))) | (C(CV::Int(_)), I(_)) => {
+                B(self.t(cx, "bool", format!("{} == {}", iv(a)?, iv(b)?)))
+            }
             (I(_), C(_)) | (C(_), I(_)) => C(CV::Bool(false)),
             (B(_), _) | (_, B(_)) => match (a, b) {
-                (B(_), B(_)) | (B(_), C(CV::Bool(_))) | (C(CV::Bool(_)), B(_)) => B(self.t(cx, "bool", format!("{} == {}", bv(a)?, bv(b)?))),
+                (B(_), B(_)) | (B(_), C(CV::Bool(_))) | (C(CV::Bool(_)), B(_)) => {
+                    B(self.t(cx, "bool", format!("{} == {}", bv(a)?, bv(b)?)))
+                }
                 _ => C(CV::Bool(false)),
             },
             (E(u, c), C(x)) | (C(x), E(u, c)) => match u.idx.get(x) {
@@ -371,9 +493,13 @@ impl<'a> Gen<'a> {
                 B(self.t(cx, "bool", format!("{x} == {y}")))
             }
             (Seq(t, c), other) | (other, Seq(t, c)) => {
-                let Some(g) = graph(other) else { return Ok(C(CV::Bool(false))) };
+                let Some(g) = graph(other) else {
+                    return Ok(C(CV::Bool(false)));
+                };
                 let n = g.len();
-                let Ty::Seq { cap, .. } = &**t else { unreachable!() };
+                let Ty::Seq { cap, .. } = &**t else {
+                    unreachable!()
+                };
                 if n > cap.unwrap() {
                     return Ok(C(CV::Bool(false)));
                 }
@@ -394,12 +520,20 @@ impl<'a> Gen<'a> {
                 }
                 let x = self.to_mask(cx, a, &u)?;
                 let y = self.to_mask(cx, b, &u)?;
-                let parts: Vec<String> = x.iter().zip(&y).map(|((p, _), (q, _))| format!("({p} == {q})")).collect();
+                let parts: Vec<String> = x
+                    .iter()
+                    .zip(&y)
+                    .map(|((p, _), (q, _))| format!("({p} == {q})"))
+                    .collect();
                 B(self.t(cx, "bool", parts.join(" & ")))
             }
-            (Elems(_), _) | (_, Elems(_)) => return Err("equality on a set literal with runtime elements".into()),
+            (Elems(_), _) | (_, Elems(_)) => {
+                return Err("equality on a set literal with runtime elements".into());
+            }
             _ => {
-                let (Some(g), Some(h)) = (graph(a), graph(b)) else { return Err(format!("cannot compare {a:?} and {b:?}")) };
+                let (Some(g), Some(h)) = (graph(a), graph(b)) else {
+                    return Err(format!("cannot compare {a:?} and {b:?}"));
+                };
                 let ka: Vec<&CV> = g.iter().map(|(k, _)| k).collect();
                 let kb: Vec<&CV> = h.iter().map(|(k, _)| k).collect();
                 if ka != kb {
@@ -431,14 +565,22 @@ impl<'a> Gen<'a> {
             C(CV::Bool(false)) => return Ok(b),
             _ => bv(c)?,
         };
-        if let (C(x), C(y)) = (&a, &b) {
-            if x == y {
-                return Ok(a);
-            }
+        if let (C(x), C(y)) = (&a, &b)
+            && x == y
+        {
+            return Ok(a);
         }
         Ok(match (&a, &b) {
-            (I(_) | C(CV::Int(_)), I(_) | C(CV::Int(_))) => I(self.t(cx, "i64", format!("if {cs} {{ {} }} else {{ {} }}", iv(&a)?, iv(&b)?))),
-            (B(_) | C(CV::Bool(_)), B(_) | C(CV::Bool(_))) => B(self.t(cx, "bool", format!("if {cs} {{ {} }} else {{ {} }}", bv(&a)?, bv(&b)?))),
+            (I(_) | C(CV::Int(_)), I(_) | C(CV::Int(_))) => I(self.t(
+                cx,
+                "i64",
+                format!("if {cs} {{ {} }} else {{ {} }}", iv(&a)?, iv(&b)?),
+            )),
+            (B(_) | C(CV::Bool(_)), B(_) | C(CV::Bool(_))) => B(self.t(
+                cx,
+                "bool",
+                format!("if {cs} {{ {} }} else {{ {} }}", bv(&a)?, bv(&b)?),
+            )),
             (E(..), _) | (_, E(..)) => {
                 // the two sides can come from different universes: select in their union
                 let u = match (&a, &b) {
@@ -452,20 +594,41 @@ impl<'a> Gen<'a> {
                                 _ => return Err(format!("cannot select between {a:?} and {b:?}")),
                             }
                         }
-                        let CV::Set(list) = CV::set(list) else { unreachable!() };
+                        let CV::Set(list) = CV::set(list) else {
+                            unreachable!()
+                        };
                         Rc::new(Univ::new(list))
                     }
                 };
                 let x = self.enum_code(cx, &a, &u)?;
                 let y = self.enum_code(cx, &b, &u)?;
-                E(u, self.t(cx, "u64", format!("if {cs} {{ {x} }} else {{ {y} }}")))
+                E(
+                    u,
+                    self.t(cx, "u64", format!("if {cs} {{ {x} }} else {{ {y} }}")),
+                )
             }
             (C(CV::Str(_) | CV::Model(_)), C(CV::Str(_) | CV::Model(_))) => {
-                let CV::Set(list) = CV::set(vec![if let C(x) = &a { x.clone() } else { unreachable!() }, if let C(y) = &b { y.clone() } else { unreachable!() }]) else { unreachable!() };
+                let CV::Set(list) = CV::set(vec![
+                    if let C(x) = &a {
+                        x.clone()
+                    } else {
+                        unreachable!()
+                    },
+                    if let C(y) = &b {
+                        y.clone()
+                    } else {
+                        unreachable!()
+                    },
+                ]) else {
+                    unreachable!()
+                };
                 let u = Rc::new(Univ::new(list));
                 let x = self.enum_code(cx, &a, &u)?;
                 let y = self.enum_code(cx, &b, &u)?;
-                E(u, self.t(cx, "u64", format!("if {cs} {{ {x} }} else {{ {y} }}")))
+                E(
+                    u,
+                    self.t(cx, "u64", format!("if {cs} {{ {x} }} else {{ {y} }}")),
+                )
             }
             (Seq(t, _), _) | (_, Seq(t, _)) => {
                 // the wider of two sequence types, so neither branch's cast checks a length
@@ -475,21 +638,36 @@ impl<'a> Gen<'a> {
                 };
                 // a literal arm longer than that type widens it, so the store checks the
                 // length against the variable's own bound and a CONSTRAINT prunes the state
-                let t = [&a, &b].into_iter().filter(|v| !matches!(v, Seq(..))).filter_map(seq_graph).fold(t, |t, g| Self::seq_room(&t, g.len()));
+                let t = [&a, &b]
+                    .into_iter()
+                    .filter(|v| !matches!(v, Seq(..)))
+                    .filter_map(seq_graph)
+                    .fold(t, |t, g| Self::seq_room(&t, g.len()));
                 let x = Self::under(cx, &cs, true, |cx| self.encode(cx, &t, &a))?;
                 let y = Self::under(cx, &cs, false, |cx| self.encode(cx, &t, &b))?;
-                Seq(t, self.t(cx, "u64", format!("if {cs} {{ {x} }} else {{ {y} }}")))
+                Seq(
+                    t,
+                    self.t(cx, "u64", format!("if {cs} {{ {x} }} else {{ {y} }}")),
+                )
             }
             (Set(u, _), _) | (_, Set(u, _)) => {
                 let u = u.clone();
                 self.select_set(cx, &cs, &a, &b, u)?
             }
             (C(CV::Set(x)), C(CV::Set(y))) => {
-                let u = Rc::new(Univ::new(if let CV::Set(l) = CV::set(x.iter().chain(y).cloned().collect()) { l } else { unreachable!() }));
+                let u = Rc::new(Univ::new(
+                    if let CV::Set(l) = CV::set(x.iter().chain(y).cloned().collect()) {
+                        l
+                    } else {
+                        unreachable!()
+                    },
+                ));
                 self.select_set(cx, &cs, &a, &b, u)?
             }
             _ => {
-                let (Some(g), Some(h)) = (graph(&a), graph(&b)) else { return Err(format!("cannot select between {a:?} and {b:?}")) };
+                let (Some(g), Some(h)) = (graph(&a), graph(&b)) else {
+                    return Err(format!("cannot select between {a:?} and {b:?}"));
+                };
                 if g.iter().map(|(k, _)| k).ne(h.iter().map(|(k, _)| k)) {
                     return Err("IF between functions with different domains".into());
                 }
@@ -505,7 +683,11 @@ impl<'a> Gen<'a> {
     /// Runs `f` with the checks it records guarded by `cs` (or by its negation when `taken`
     /// is false), so converting the arm an IF does not take cannot fail the state
     fn under<T>(cx: &mut Cx, cs: &str, taken: bool, f: impl FnOnce(&mut Cx) -> T) -> T {
-        cx.conds.push(if taken { cs.to_string() } else { format!("!{cs}") });
+        cx.conds.push(if taken {
+            cs.to_string()
+        } else {
+            format!("!{cs}")
+        });
         let r = f(cx);
         cx.conds.pop();
         r
@@ -516,7 +698,10 @@ impl<'a> Gen<'a> {
         let y = Self::under(cx, cs, false, |cx| self.to_mask(cx, b, &u))?;
         let mut ws = Vec::new();
         for ((p, m), (q, n)) in x.into_iter().zip(y) {
-            ws.push((self.t(cx, "u64", format!("if {cs} {{ {p} }} else {{ {q} }}")), m | n));
+            ws.push((
+                self.t(cx, "u64", format!("if {cs} {{ {p} }} else {{ {q} }}")),
+                m | n,
+            ));
         }
         Ok(V::Set(u, ws))
     }
@@ -534,7 +719,11 @@ impl<'a> Gen<'a> {
                 w.list.iter().for_each(|x| want(u, x));
                 let mut e = "u64::MAX".to_string();
                 for (i, x) in w.list.iter().enumerate().rev() {
-                    let j = u.idx.get(x).map(|j| format!("{j}u64")).unwrap_or("u64::MAX".into());
+                    let j = u
+                        .idx
+                        .get(x)
+                        .map(|j| format!("{j}u64"))
+                        .unwrap_or("u64::MAX".into());
                     e = format!("if {c} == {i} {{ {j} }} else {{ {e} }}");
                 }
                 let r = self.t(cx, "u64", e);
@@ -586,7 +775,13 @@ impl<'a> Gen<'a> {
                 Ok(terms
                     .into_iter()
                     .zip(may)
-                    .map(|(t, m)| if t.is_empty() { ("0u64".to_string(), 0) } else { (self.t(cx, "u64", t.join(" | ")), m) })
+                    .map(|(t, m)| {
+                        if t.is_empty() {
+                            ("0u64".to_string(), 0)
+                        } else {
+                            (self.t(cx, "u64", t.join(" | ")), m)
+                        }
+                    })
                     .collect())
             }
             V::Elems(xs) => {
@@ -601,7 +796,9 @@ impl<'a> Gen<'a> {
                         let hit = self.eq(cx, x, &V::C(y.clone()))?;
                         match &hit {
                             V::C(CV::Bool(false)) => continue,
-                            V::C(CV::Bool(true)) => terms[j / 64].push(format!("{:#x}u64", 1u64 << (j % 64))),
+                            V::C(CV::Bool(true)) => {
+                                terms[j / 64].push(format!("{:#x}u64", 1u64 << (j % 64)))
+                            }
                             V::B(c) => terms[j / 64].push(format!("(({c} as u64) << {})", j % 64)),
                             _ => unreachable!(),
                         }
@@ -614,7 +811,13 @@ impl<'a> Gen<'a> {
                 Ok(terms
                     .into_iter()
                     .zip(may)
-                    .map(|(t, m)| if t.is_empty() { ("0u64".to_string(), 0) } else { (self.t(cx, "u64", t.join(" | ")), m) })
+                    .map(|(t, m)| {
+                        if t.is_empty() {
+                            ("0u64".to_string(), 0)
+                        } else {
+                            (self.t(cx, "u64", t.join(" | ")), m)
+                        }
+                    })
                     .collect())
             }
             _ => Err(format!("expected a set, got {v:?}")),
@@ -625,7 +828,9 @@ impl<'a> Gen<'a> {
     fn set_univ(&self, a: &V, b: &V) -> Option<Rc<Univ>> {
         match (a, b) {
             (V::Set(u, _), V::Set(w, _)) if u != w => {
-                let CV::Set(l) = CV::set(u.list.iter().chain(&w.list).cloned().collect()) else { unreachable!() };
+                let CV::Set(l) = CV::set(u.list.iter().chain(&w.list).cloned().collect()) else {
+                    unreachable!()
+                };
                 Some(Rc::new(Univ::new(l)))
             }
             (V::Set(u, _), _) | (_, V::Set(u, _)) => Some(u.clone()),
@@ -661,7 +866,11 @@ impl<'a> Gen<'a> {
         };
         let x = self.to_mask(cx, &a, &u)?;
         // a \ b and a \cap b ignore elements of b outside the universe
-        let y = if op == "\\cup" { self.to_mask(cx, &b, &u)? } else { self.to_mask_lenient(cx, &b, &u)? };
+        let y = if op == "\\cup" {
+            self.to_mask(cx, &b, &u)?
+        } else {
+            self.to_mask_lenient(cx, &b, &u)?
+        };
         let mut ws = Vec::new();
         for ((p, m), (q, n)) in x.into_iter().zip(y) {
             let (e, may) = match op {
@@ -669,7 +878,14 @@ impl<'a> Gen<'a> {
                 "\\cap" => (format!("{p} & {q}"), m & n),
                 _ => (format!("{p} & !{q}"), m),
             };
-            ws.push((if may == 0 { "0u64".into() } else { self.t(cx, "u64", e) }, may));
+            ws.push((
+                if may == 0 {
+                    "0u64".into()
+                } else {
+                    self.t(cx, "u64", e)
+                },
+                may,
+            ));
         }
         Ok(V::Set(u, ws))
     }
@@ -677,7 +893,11 @@ impl<'a> Gen<'a> {
     fn to_mask_lenient(&self, cx: &mut Cx, v: &V, u: &Rc<Univ>) -> R<Vec<(String, u64)>> {
         match v {
             V::C(c) => {
-                let inside: Vec<CV> = c.elems()?.into_iter().filter(|x| u.idx.contains_key(x)).collect();
+                let inside: Vec<CV> = c
+                    .elems()?
+                    .into_iter()
+                    .filter(|x| u.idx.contains_key(x))
+                    .collect();
                 self.to_mask(cx, &V::C(CV::set(inside)), u)
             }
             _ => {
@@ -703,13 +923,20 @@ impl<'a> Gen<'a> {
                 let xs = sc.elems()?;
                 match x {
                     I(c) => {
-                        let ints: Vec<i64> = xs.iter().filter_map(|v| if let CV::Int(i) = v { Some(*i) } else { None }).collect();
+                        let ints: Vec<i64> = xs
+                            .iter()
+                            .filter_map(|v| if let CV::Int(i) = v { Some(*i) } else { None })
+                            .collect();
                         if ints.is_empty() {
                             return Ok(C(CV::Bool(false)));
                         }
                         let (lo, hi) = (*ints.iter().min().unwrap(), *ints.iter().max().unwrap());
                         if (hi - lo + 1) as usize == ints.len() {
-                            return Ok(B(self.t(cx, "bool", format!("({c} >= {lo}) & ({c} <= {hi})"))));
+                            return Ok(B(self.t(
+                                cx,
+                                "bool",
+                                format!("({c} >= {lo}) & ({c} <= {hi})"),
+                            )));
                         }
                     }
                     E(u, c) if u.len() <= 64 => {
@@ -719,7 +946,11 @@ impl<'a> Gen<'a> {
                                 m |= 1 << i;
                             }
                         }
-                        return Ok(B(self.t(cx, "bool", format!("({m:#x}u64 >> {c}) & 1 != 0"))));
+                        return Ok(B(self.t(
+                            cx,
+                            "bool",
+                            format!("({m:#x}u64 >> {c}) & 1 != 0"),
+                        )));
                     }
                     _ => {}
                 }
@@ -780,10 +1011,14 @@ impl<'a> Gen<'a> {
                 I(c) => B(self.t(cx, "bool", format!("{c} >= 0"))),
                 _ => C(CV::Bool(false)),
             },
-            Sym::Str => C(CV::Bool(matches!(x, E(u, _) if u.list.iter().all(|v| matches!(v, CV::Str(_)))))),
+            Sym::Str => C(CV::Bool(
+                matches!(x, E(u, _) if u.list.iter().all(|v| matches!(v, CV::Str(_)))),
+            )),
             Sym::Seq(e) => match x {
                 Seq(t, c) => {
-                    let Ty::Seq { cap, .. } = &**t else { unreachable!() };
+                    let Ty::Seq { cap, .. } = &**t else {
+                        unreachable!()
+                    };
                     let len = self.seq_len(cx, t, c);
                     let mut acc = C(CV::Bool(true));
                     for k in 1..=cap.unwrap() {
@@ -796,7 +1031,11 @@ impl<'a> Gen<'a> {
                     acc
                 }
                 _ => match graph(x) {
-                    Some(g) if g.iter().enumerate().all(|(i, (k, _))| *k == CV::Int(i as i64 + 1)) => {
+                    Some(g)
+                        if g.iter()
+                            .enumerate()
+                            .all(|(i, (k, _))| *k == CV::Int(i as i64 + 1)) =>
+                    {
                         let mut acc = C(CV::Bool(true));
                         for (_, v) in g {
                             let inside = self.mem(cx, &v, &C(e.clone()))?;
@@ -808,7 +1047,9 @@ impl<'a> Gen<'a> {
                 },
             },
             Sym::FuncSet(d, c) => {
-                let Some(g) = graph(x) else { return Ok(C(CV::Bool(false))) };
+                let Some(g) = graph(x) else {
+                    return Ok(C(CV::Bool(false)));
+                };
                 if !set_eq(&CV::set(g.iter().map(|(k, _)| k.clone()).collect()), d)? {
                     return Ok(C(CV::Bool(false)));
                 }
@@ -831,7 +1072,8 @@ impl<'a> Gen<'a> {
                             }
                         }
                         if outside != 0 {
-                            let ok = B(self.t(cx, "bool", format!("{code} & {outside:#x}u64 == 0")));
+                            let ok =
+                                B(self.t(cx, "bool", format!("{code} & {outside:#x}u64 == 0")));
                             acc = self.and(cx, acc, ok)?;
                         }
                     }
@@ -851,7 +1093,9 @@ impl<'a> Gen<'a> {
                 Rec(rf) => {
                     let mut sorted = fs.clone();
                     sorted.sort_by(|a, b| a.0.cmp(&b.0));
-                    if rf.len() != sorted.len() || rf.iter().zip(&sorted).any(|((a, _), (b, _))| a != b) {
+                    if rf.len() != sorted.len()
+                        || rf.iter().zip(&sorted).any(|((a, _), (b, _))| a != b)
+                    {
                         return Ok(C(CV::Bool(false)));
                     }
                     let mut acc = C(CV::Bool(true));
@@ -863,14 +1107,25 @@ impl<'a> Gen<'a> {
                 }
                 E(..) => {
                     let s = CV::Sym(Box::new(sym.clone()));
-                    let u = if let E(u, _) = x { u.clone() } else { unreachable!() };
-                    let sub: Vec<CV> = u.list.iter().filter(|v| v.member(&s).unwrap_or(false)).cloned().collect();
+                    let u = if let E(u, _) = x {
+                        u.clone()
+                    } else {
+                        unreachable!()
+                    };
+                    let sub: Vec<CV> = u
+                        .list
+                        .iter()
+                        .filter(|v| v.member(&s).unwrap_or(false))
+                        .cloned()
+                        .collect();
                     return self.mem(cx, x, &C(CV::set(sub)));
                 }
                 _ => C(CV::Bool(false)),
             },
             Sym::Product(ss) => {
-                let Some(g) = graph(x) else { return Ok(C(CV::Bool(false))) };
+                let Some(g) = graph(x) else {
+                    return Ok(C(CV::Bool(false)));
+                };
                 if g.len() != ss.len() {
                     return Ok(C(CV::Bool(false)));
                 }
@@ -887,9 +1142,15 @@ impl<'a> Gen<'a> {
     // ---- packed values ---------------------------------------------------------
 
     fn seq_parts(t: &Ty) -> (u32, u32, usize) {
-        let Ty::Seq { elem, cap, .. } = t else { unreachable!() };
+        let Ty::Seq { elem, cap, .. } = t else {
+            unreachable!()
+        };
         let cap = cap.unwrap();
-        (crate::ty::clog2(cap as u128 + 1), elem.width().unwrap(), cap)
+        (
+            crate::ty::clog2(cap as u128 + 1),
+            elem.width().unwrap(),
+            cap,
+        )
     }
 
     pub fn seq_len(&self, cx: &mut Cx, t: &Ty, c: &str) -> V {
@@ -900,12 +1161,29 @@ impl<'a> Gen<'a> {
     /// s[i], 1-based; out of range reads padding, which TLC would report as an error
     pub fn seq_at(&self, cx: &mut Cx, t: &Ty, c: &str, i: &V) -> R<V> {
         let (lw, ew, _) = Self::seq_parts(t);
-        let Ty::Seq { elem, .. } = t else { unreachable!() };
+        let Ty::Seq { elem, .. } = t else {
+            unreachable!()
+        };
         let raw = match i {
-            V::C(CV::Int(k)) => self.t(cx, "u64", format!("({c} >> {}) & {:#x}", lw as i64 + ew as i64 * (k - 1), mask(ew))),
+            V::C(CV::Int(k)) => self.t(
+                cx,
+                "u64",
+                format!(
+                    "({c} >> {}) & {:#x}",
+                    lw as i64 + ew as i64 * (k - 1),
+                    mask(ew)
+                ),
+            ),
             _ => {
                 let k = iv(i)?;
-                self.t(cx, "u64", format!("{c}.wrapping_shr(({lw} + {ew} * ({k} - 1)) as u32) & {:#x}", mask(ew)))
+                self.t(
+                    cx,
+                    "u64",
+                    format!(
+                        "{c}.wrapping_shr(({lw} + {ew} * ({k} - 1)) as u32) & {:#x}",
+                        mask(ew)
+                    ),
+                )
             }
         };
         self.decode(cx, elem, &raw)
@@ -914,18 +1192,34 @@ impl<'a> Gen<'a> {
     fn seq_tail(&self, cx: &mut Cx, t: &Rc<Ty>, c: &str) -> V {
         let (lw, ew, _) = Self::seq_parts(t);
         let m = mask(lw);
-        V::Seq(t.clone(), self.t(cx, "u64", format!("(({c} >> {}) << {lw}) | (({c} & {m:#x}).wrapping_sub(1) & {m:#x})", lw + ew)))
+        V::Seq(
+            t.clone(),
+            self.t(
+                cx,
+                "u64",
+                format!(
+                    "(({c} >> {}) << {lw}) | (({c} & {m:#x}).wrapping_sub(1) & {m:#x})",
+                    lw + ew
+                ),
+            ),
+        )
     }
 
     fn seq_append(&self, cx: &mut Cx, t: &Rc<Ty>, c: &str, x: &V) -> R<V> {
         let (lw, ew, cap) = Self::seq_parts(t);
-        let Ty::Seq { elem, cap_c, .. } = &**t else { unreachable!() };
+        let Ty::Seq { elem, cap_c, .. } = &**t else {
+            unreachable!()
+        };
         let raw = self.encode(cx, elem, x)?;
         // the result gets one more slot when it still fits a word, so an Append that a Tail
         // trims back (`IF Len(s) > L THEN Tail(s) ELSE s`) stays in range; storing it into a
         // variable checks the length against that variable's cap and kind. The wider type is
         // no CONSTRAINT bound, so a further Append past its physical room is an overflow
-        let wide = Ty::Seq { elem: elem.clone(), cap: Some(cap + 1), cap_c: false };
+        let wide = Ty::Seq {
+            elem: elem.clone(),
+            cap: Some(cap + 1),
+            cap_c: false,
+        };
         let (wl, _, _) = Self::seq_parts(&wide);
         if wl + ew * (cap as u32 + 1) <= 64 {
             let c = self.seq_cast(cx, t, c, &wide);
@@ -937,7 +1231,15 @@ impl<'a> Gen<'a> {
         // exact when the result is stored as is; a Tail that trims it back in the same action
         // would lose a state, and only a wider word would keep it
         let len = self.t(cx, "u64", format!("{c} & {:#x}", mask(lw)));
-        self.check(cx, format!("{len} < {cap}"), if *cap_c { Kind::Constrained } else { Kind::Overflow });
+        self.check(
+            cx,
+            format!("{len} < {cap}"),
+            if *cap_c {
+                Kind::Constrained
+            } else {
+                Kind::Overflow
+            },
+        );
         let full = mask(lw + ew * cap as u32);
         Ok(V::Seq(t.clone(), self.t(cx, "u64", format!("((({c} & !{:#x}) | ({raw}).wrapping_shl(({lw} + {ew} * {len}) as u32)) | ({len} + 1)) & {full:#x}", mask(lw)))))
     }
@@ -949,20 +1251,43 @@ impl<'a> Gen<'a> {
 
     /// The wider of two packed sequence types with the same element type
     fn seq_wider(a: &Rc<Ty>, b: &Rc<Ty>) -> Rc<Ty> {
-        if Self::seq_parts(b).2 > Self::seq_parts(a).2 { b.clone() } else { a.clone() }
+        if Self::seq_parts(b).2 > Self::seq_parts(a).2 {
+            b.clone()
+        } else {
+            a.clone()
+        }
     }
 
     /// `t` with room for `n` elements while that still fits a word. Past a word the value
     /// can't be held, and a later `Tail` could have brought it back in range, so the type
     /// keeps `t`'s cap as an overflow bound rather than a CONSTRAINT that would prune it
     fn seq_room(t: &Rc<Ty>, n: usize) -> Rc<Ty> {
-        let Ty::Seq { elem, cap: Some(cap), .. } = &**t else { return t.clone() };
+        let Ty::Seq {
+            elem,
+            cap: Some(cap),
+            ..
+        } = &**t
+        else {
+            return t.clone();
+        };
         if n <= *cap {
             return t.clone();
         }
 
-        let wide = Ty::Seq { elem: elem.clone(), cap: Some(n), cap_c: false };
-        if wide.width().is_ok_and(|w| w <= 64) { Rc::new(wide) } else { Rc::new(Ty::Seq { elem: elem.clone(), cap: Some(*cap), cap_c: false }) }
+        let wide = Ty::Seq {
+            elem: elem.clone(),
+            cap: Some(n),
+            cap_c: false,
+        };
+        if wide.width().is_ok_and(|w| w <= 64) {
+            Rc::new(wide)
+        } else {
+            Rc::new(Ty::Seq {
+                elem: elem.clone(),
+                cap: Some(*cap),
+                cap_c: false,
+            })
+        }
     }
 
     /// `c`, a packed sequence of type `from`, repacked as `to`, a type with the same element
@@ -975,15 +1300,33 @@ impl<'a> Gen<'a> {
         }
         let len = self.t(cx, "u64", format!("{c} & {:#x}", mask(fl)));
         if fcap > tcap {
-            let Ty::Seq { cap_c, .. } = to else { unreachable!() };
-            self.check(cx, format!("{len} <= {tcap}"), if *cap_c { Kind::Constrained } else { Kind::Overflow });
+            let Ty::Seq { cap_c, .. } = to else {
+                unreachable!()
+            };
+            self.check(
+                cx,
+                format!("{len} <= {tcap}"),
+                if *cap_c {
+                    Kind::Constrained
+                } else {
+                    Kind::Overflow
+                },
+            );
         }
         let body = mask(ew * fcap.min(tcap) as u32);
         if fl == tl {
             // same length field, so only the slots past `to`'s cap go
-            return self.t(cx, "u64", format!("{c} & {:#x}", mask(tl + ew * tcap as u32)));
+            return self.t(
+                cx,
+                "u64",
+                format!("{c} & {:#x}", mask(tl + ew * tcap as u32)),
+            );
         }
-        self.t(cx, "u64", format!("((({c} >> {fl}) & {body:#x}) << {tl}) | {len}"))
+        self.t(
+            cx,
+            "u64",
+            format!("((({c} >> {fl}) & {body:#x}) << {tl}) | {len}"),
+        )
     }
 
     /// A value read from `raw`, a u64 holding exactly `t.width()` bits
@@ -991,7 +1334,9 @@ impl<'a> Gen<'a> {
         let w = t.width()?;
         Ok(match t {
             Ty::Int { lo, .. } if w == 0 => V::C(CV::Int(lo.unwrap())),
-            Ty::Int { lo, .. } => V::I(self.t(cx, "i64", format!("({raw} as i64) + {}", lo.unwrap()))),
+            Ty::Int { lo, .. } => {
+                V::I(self.t(cx, "i64", format!("({raw} as i64) + {}", lo.unwrap())))
+            }
             Ty::Bool => V::B(self.t(cx, "bool", format!("{raw} != 0"))),
             Ty::Enum(u) if w == 0 => V::C(u.list[0].clone()),
             Ty::Enum(u) => V::E(u.clone(), raw.to_string()),
@@ -1002,7 +1347,11 @@ impl<'a> Gen<'a> {
                 let mut out = Vec::new();
                 for (n, ft) in fs {
                     let fw = ft.width()?;
-                    let sub = if fw == 0 { "0u64".to_string() } else { self.t(cx, "u64", format!("({raw} >> {off}) & {:#x}", mask(fw))) };
+                    let sub = if fw == 0 {
+                        "0u64".to_string()
+                    } else {
+                        self.t(cx, "u64", format!("({raw} >> {off}) & {:#x}", mask(fw)))
+                    };
                     out.push((n.clone(), self.decode(cx, ft, &sub)?));
                     off += fw;
                 }
@@ -1013,7 +1362,11 @@ impl<'a> Gen<'a> {
                 let mut out = Vec::new();
                 for (k, ft) in kv {
                     let fw = ft.width()?;
-                    let sub = if fw == 0 { "0u64".to_string() } else { self.t(cx, "u64", format!("({raw} >> {off}) & {:#x}", mask(fw))) };
+                    let sub = if fw == 0 {
+                        "0u64".to_string()
+                    } else {
+                        self.t(cx, "u64", format!("({raw} >> {off}) & {:#x}", mask(fw)))
+                    };
                     out.push((k.clone(), self.decode(cx, ft, &sub)?));
                     off += fw;
                 }
@@ -1042,7 +1395,11 @@ impl<'a> Gen<'a> {
                     V::I(c) => {
                         self.check(cx, format!("{c} >= {lo}"), kind(*lo_c));
                         self.check(cx, format!("{c} <= {hi}"), kind(*hi_c));
-                        if w == 0 { "0u64".into() } else { format!("(({c} - {lo}) as u64)") }
+                        if w == 0 {
+                            "0u64".into()
+                        } else {
+                            format!("(({c} - {lo}) as u64)")
+                        }
                     }
                     _ => return Err(format!("expected an integer for {t:?}, got {v:?}")),
                 }
@@ -1072,7 +1429,9 @@ impl<'a> Gen<'a> {
                 V::Seq(t2, c) if Self::seq_kin(t2, t) => self.seq_cast(cx, t2, c, t),
                 _ => {
                     let (lw, ew, _) = Self::seq_parts(t);
-                    let Some(g) = graph(v) else { return Err(format!("expected a sequence, got {v:?}")) };
+                    let Some(g) = graph(v) else {
+                        return Err(format!("expected a sequence, got {v:?}"));
+                    };
                     // a record or a function on another domain is no sequence, and packing its
                     // values as one would make it equal to one
                     if seq_graph(v).is_none() {
@@ -1081,7 +1440,15 @@ impl<'a> Gen<'a> {
                     }
 
                     if g.len() > cap.unwrap() {
-                        self.check(cx, "false".into(), if *cap_c { Kind::Constrained } else { Kind::Overflow });
+                        self.check(
+                            cx,
+                            "false".into(),
+                            if *cap_c {
+                                Kind::Constrained
+                            } else {
+                                Kind::Overflow
+                            },
+                        );
                         return Ok("0u64".into());
                     }
                     let mut parts = vec![format!("{}u64", g.len())];
@@ -1094,11 +1461,16 @@ impl<'a> Gen<'a> {
             },
             Ty::Rec(_) | Ty::Fun(_) => {
                 let kv: Vec<(CV, Ty)> = match t {
-                    Ty::Rec(fs) => fs.iter().map(|(n, t)| (CV::Str(n.clone()), t.clone())).collect(),
+                    Ty::Rec(fs) => fs
+                        .iter()
+                        .map(|(n, t)| (CV::Str(n.clone()), t.clone()))
+                        .collect(),
                     Ty::Fun(kv) => kv.clone(),
                     _ => unreachable!(),
                 };
-                let Some(g) = graph(v) else { return Err(format!("expected an aggregate for {t:?}, got {v:?}")) };
+                let Some(g) = graph(v) else {
+                    return Err(format!("expected an aggregate for {t:?}, got {v:?}"));
+                };
                 if g.len() != kv.len() || g.iter().zip(&kv).any(|((a, _), (b, _))| a != b) {
                     self.check(cx, "false".into(), Kind::Overflow);
                     return Ok("0u64".into());
@@ -1113,7 +1485,11 @@ impl<'a> Gen<'a> {
                     }
                     off += fw;
                 }
-                if parts.is_empty() { "0u64".into() } else { format!("({})", parts.join(" | ")) }
+                if parts.is_empty() {
+                    "0u64".into()
+                } else {
+                    format!("({})", parts.join(" | "))
+                }
             }
         })
     }
@@ -1152,7 +1528,10 @@ impl<'a> Gen<'a> {
             }
             Ty::Rec(_) | Ty::Fun(_) => {
                 let kv: Vec<(CV, Ty)> = match t {
-                    Ty::Rec(fs) => fs.iter().map(|(n, t)| (CV::Str(n.clone()), t.clone())).collect(),
+                    Ty::Rec(fs) => fs
+                        .iter()
+                        .map(|(n, t)| (CV::Str(n.clone()), t.clone()))
+                        .collect(),
                     Ty::Fun(kv) => kv.clone(),
                     _ => unreachable!(),
                 };
@@ -1182,7 +1561,10 @@ impl<'a> Gen<'a> {
             }
             Lay::Set(u, ps) => {
                 for x in v.elems()? {
-                    let i = *u.idx.get(&x).ok_or(format!("{x} outside the set's universe"))?;
+                    let i = *u
+                        .idx
+                        .get(&x)
+                        .ok_or(format!("{x} outside the set's universe"))?;
                     let p = ps[i / 64];
                     words[p.w] |= 1 << (p.off + (i % 64) as u32);
                 }
@@ -1209,14 +1591,27 @@ impl<'a> Gen<'a> {
 
     pub fn read_var(&self, cx: &mut Cx, v: &str) -> R<V> {
         if cx.init {
-            return cx.assigns.get(v).cloned().ok_or(format!("{v} read before Init assigns it"));
+            return cx
+                .assigns
+                .get(v)
+                .cloned()
+                .ok_or(format!("{v} read before Init assigns it"));
         }
         let src = cx.src.ok_or(format!("{v} read where there is no state"))?;
         let key = format!("{src}.{v}");
         if let Some(x) = cx.cache.get(&key) {
             return Ok(x.clone());
         }
-        let lay = self.layout.as_ref().ok_or("state read before the layout exists")?.vars.iter().find(|(n, _)| n == v).unwrap().1.clone();
+        let lay = self
+            .layout
+            .as_ref()
+            .ok_or("state read before the layout exists")?
+            .vars
+            .iter()
+            .find(|(n, _)| n == v)
+            .unwrap()
+            .1
+            .clone();
         let x = self.read_lay(cx, src, &lay)?;
         cx.cache.insert(key, x.clone());
         Ok(x)
@@ -1228,7 +1623,11 @@ impl<'a> Gen<'a> {
                 if p.width == 0 {
                     return self.decode(cx, t, "0u64");
                 }
-                let raw = self.t(cx, "u64", format!("({src}[{}] >> {}) & {:#x}", p.w, p.off, mask(p.width)));
+                let raw = self.t(
+                    cx,
+                    "u64",
+                    format!("({src}[{}] >> {}) & {:#x}", p.w, p.off, mask(p.width)),
+                );
                 let v = self.decode(cx, t, &raw)?;
                 if let V::I(c) | V::B(c) | V::E(_, c) | V::Seq(_, c) = &v {
                     self.reads.borrow_mut().insert(c.clone(), (src, p.id));
@@ -1238,14 +1637,26 @@ impl<'a> Gen<'a> {
             Lay::Set(u, ps) => {
                 let mut ws = Vec::new();
                 for p in ps {
-                    let c = self.t(cx, "u64", format!("({src}[{}] >> {}) & {:#x}", p.w, p.off, mask(p.width)));
+                    let c = self.t(
+                        cx,
+                        "u64",
+                        format!("({src}[{}] >> {}) & {:#x}", p.w, p.off, mask(p.width)),
+                    );
                     self.reads.borrow_mut().insert(c.clone(), (src, p.id));
                     ws.push((c, mask(p.width)));
                 }
                 V::Set(u.clone(), ws)
             }
-            Lay::Rec(fs) => V::Rec(fs.iter().map(|(n, l)| Ok((n.clone(), self.read_lay(cx, src, l)?))).collect::<R<_>>()?),
-            Lay::Fun(kv) => norm(V::Fun(kv.iter().map(|(k, l)| Ok((k.clone(), self.read_lay(cx, src, l)?))).collect::<R<_>>()?)),
+            Lay::Rec(fs) => V::Rec(
+                fs.iter()
+                    .map(|(n, l)| Ok((n.clone(), self.read_lay(cx, src, l)?)))
+                    .collect::<R<_>>()?,
+            ),
+            Lay::Fun(kv) => norm(V::Fun(
+                kv.iter()
+                    .map(|(k, l)| Ok((k.clone(), self.read_lay(cx, src, l)?)))
+                    .collect::<R<_>>()?,
+            )),
         })
     }
 
@@ -1254,13 +1665,19 @@ impl<'a> Gen<'a> {
     }
 
     /// Writes of `v` into `t`, skipping leaves that still hold what was read from `s`
-    pub fn write_lay(&self, cx: &mut Cx, lay: &Lay, v: &V, out: &mut Vec<(usize, u32, u32, String)>) -> R<()> {
+    pub fn write_lay(
+        &self,
+        cx: &mut Cx,
+        lay: &Lay,
+        v: &V,
+        out: &mut Vec<(usize, u32, u32, String)>,
+    ) -> R<()> {
         match lay {
             Lay::Leaf(p, t) => {
-                if let V::I(c) | V::B(c) | V::E(_, c) | V::Seq(_, c) = v {
-                    if self.is_read(c, p.id) {
-                        return Ok(());
-                    }
+                if let V::I(c) | V::B(c) | V::E(_, c) | V::Seq(_, c) = v
+                    && self.is_read(c, p.id)
+                {
+                    return Ok(());
                 }
                 let raw = self.encode(cx, t, v)?;
                 if p.width > 0 {
@@ -1281,7 +1698,9 @@ impl<'a> Gen<'a> {
                     Lay::Fun(kv) => kv.iter().map(|(k, l)| (k.clone(), l)).collect(),
                     _ => unreachable!(),
                 };
-                let Some(g) = graph(v) else { return Err(format!("expected an aggregate, got {v:?}")) };
+                let Some(g) = graph(v) else {
+                    return Err(format!("expected an aggregate, got {v:?}"));
+                };
                 if g.len() != kl.len() || g.iter().zip(&kl).any(|((a, _), (b, _))| a != b) {
                     self.check(cx, "false".into(), Kind::Overflow);
                     return Ok(());
@@ -1307,10 +1726,10 @@ impl<'a> Gen<'a> {
         if self.vars.iter().any(|v| v == n) {
             return self.read_var(cx, n);
         }
-        if let Some(r) = self.subst.get(n) {
-            if r != n {
-                return self.ident(cx, &None, r);
-            }
+        if let Some(r) = self.subst.get(n)
+            && r != n
+        {
+            return self.ident(cx, &None, r);
         }
         if let Some(c) = self.consts.get(n) {
             return Ok(V::C(c.clone()));
@@ -1345,7 +1764,10 @@ impl<'a> Gen<'a> {
                 if let Some(b @ Bind::Op(..)) = lookup(env, n) {
                     return Ok(b.clone());
                 }
-                let d = self.defs.get(n.as_str()).ok_or(format!("unknown operator {n}"))?;
+                let d = self
+                    .defs
+                    .get(n.as_str())
+                    .ok_or(format!("unknown operator {n}"))?;
                 Ok(Bind::Op(&d.params, Some(&d.op_arity), &d.body, None))
             }
             _ => Err(format!("{a:?} passed as an operator")),
@@ -1353,13 +1775,28 @@ impl<'a> Gen<'a> {
     }
 
     /// The scope a call's body runs in: the operator's own scope plus its parameters
-    pub fn bind_call(&self, callee: &Env<'a>, params: &'a [String], arity: Option<&'a [usize]>, args: &'a [Ast], caller: &Env<'a>) -> R<Env<'a>> {
+    pub fn bind_call(
+        &self,
+        callee: &Env<'a>,
+        params: &'a [String],
+        arity: Option<&'a [usize]>,
+        args: &'a [Ast],
+        caller: &Env<'a>,
+    ) -> R<Env<'a>> {
         if params.len() != args.len() {
-            return Err(format!("{} arguments for {} parameters", args.len(), params.len()));
+            return Err(format!(
+                "{} arguments for {} parameters",
+                args.len(),
+                params.len()
+            ));
         }
         let mut env = callee.clone();
         for (i, (p, a)) in params.iter().zip(args).enumerate() {
-            let b = if arity.map(|ar| ar[i] > 0).unwrap_or(false) { self.op_arg(caller, a)? } else { Bind::Lazy(a, caller.clone()) };
+            let b = if arity.map(|ar| ar[i] > 0).unwrap_or(false) {
+                self.op_arg(caller, a)?
+            } else {
+                Bind::Lazy(a, caller.clone())
+            };
             env = bind(&env, p, b);
         }
         Ok(env)
@@ -1375,7 +1812,10 @@ impl<'a> Gen<'a> {
                     let body: Option<&'a Ast> = match lookup(env, n) {
                         Some(Bind::Lazy(b, _)) | Some(Bind::Op(_, _, b, _)) => Some(*b),
                         Some(Bind::Val(_)) => None,
-                        None => g.defs.get(g.subst.get(n.as_str()).map(|s| s.as_str()).unwrap_or(n)).map(|d| &d.body),
+                        None => g
+                            .defs
+                            .get(g.subst.get(n.as_str()).map(|s| s.as_str()).unwrap_or(n))
+                            .map(|d| &d.body),
                     };
                     if let Some(b) = body {
                         let k = b as *const Ast as usize;
@@ -1386,9 +1826,13 @@ impl<'a> Gen<'a> {
                             }
                         }
                     }
-                    tla_mc::compile::children(a).into_iter().all(|c| walk(g, c, env, seen))
+                    tla_mc::compile::children(a)
+                        .into_iter()
+                        .all(|c| walk(g, c, env, seen))
                 }
-                _ => tla_mc::compile::children(a).into_iter().all(|c| walk(g, c, env, seen)),
+                _ => tla_mc::compile::children(a)
+                    .into_iter()
+                    .all(|c| walk(g, c, env, seen)),
             }
         }
         walk(self, e, env, &mut Vec::new())
@@ -1473,15 +1917,23 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
-            Ast::Apply(n, args) if self.op_named(env, n).is_some() && !self.is_recursive_name(env, n) => match self.user_call(env, n, args)? {
-                Some((body, e2)) => self.mult(cx, &e2, body)?,
-                None => self.mult_leaf(cx, env, e)?,
-            },
+            Ast::Apply(n, args)
+                if self.op_named(env, n).is_some() && !self.is_recursive_name(env, n) =>
+            {
+                match self.user_call(env, n, args)? {
+                    Some((body, e2)) => self.mult(cx, &e2, body)?,
+                    None => self.mult_leaf(cx, env, e)?,
+                }
+            }
             // TLC walks a recursive operator's body as an action too; with constant
             // arguments each level unrolls here, and the depth cap stops a runaway
             Ast::Apply(n, args) if cx.fn_depth < 64 && self.op_named(env, n).is_some() => {
-                let Some(op) = self.op_named(env, n) else { unreachable!() };
-                let Bind::Op(ps, _, body, e2) = op.clone() else { unreachable!() };
+                let Some(op) = self.op_named(env, n) else {
+                    unreachable!()
+                };
+                let Bind::Op(ps, _, body, e2) = op.clone() else {
+                    unreachable!()
+                };
                 let mut ks = Vec::new();
                 for a in args {
                     let mut probe = cx.clone();
@@ -1508,7 +1960,9 @@ impl<'a> Gen<'a> {
             // (Tool.java getNextStates, case OPCODE_fa); a top-level constant function is
             // left to evaluate, as TLC may have built it already
             Ast::App(f, args) if args.len() == 1 && matches!(&**f, Ast::Ident(_)) => {
-                let Ast::Ident(fname) = &**f else { unreachable!() };
+                let Ast::Ident(fname) = &**f else {
+                    unreachable!()
+                };
                 let app = format!("{fname}!app");
                 let lazy = self.let_fn(env, fname);
                 let mut probe = cx.clone();
@@ -1533,7 +1987,10 @@ impl<'a> Gen<'a> {
                     let e2 = e2.clone();
                     self.mult(cx, &e2, a)?
                 }
-                None if !self.vars.contains(n) && !self.consts.contains_key(n) => match self.defs.get(self.subst.get(n.as_str()).map(|s| s.as_str()).unwrap_or(n)) {
+                None if !self.vars.contains(n) && !self.consts.contains_key(n) => match self
+                    .defs
+                    .get(self.subst.get(n.as_str()).map(|s| s.as_str()).unwrap_or(n))
+                {
                     Some(d) if d.params.is_empty() => self.mult(cx, &None, &d.body)?,
                     _ => self.mult_leaf(cx, env, e)?,
                 },
@@ -1546,11 +2003,21 @@ impl<'a> Gen<'a> {
     /// For a function LET defines, recursive or not: its bound variable, body, scope, and
     /// for a recursive one the `f!app` operator its body calls
     #[allow(clippy::type_complexity)]
-    fn let_fn(&self, env: &Env<'a>, fname: &str) -> Option<(&'a str, &'a Ast, Env<'a>, Option<Bind<'a>>)> {
+    fn let_fn(
+        &self,
+        env: &Env<'a>,
+        fname: &str,
+    ) -> Option<(&'a str, &'a Ast, Env<'a>, Option<Bind<'a>>)> {
         match lookup(env, fname) {
-            Some(Bind::Lazy(Ast::FuncCons(bs, body), e2)) if bs.len() == 1 && bs[0].names.len() == 1 && !bs[0].tuple => Some((bs[0].names[0].as_str(), &**body, e2.clone(), None)),
+            Some(Bind::Lazy(Ast::FuncCons(bs, body), e2))
+                if bs.len() == 1 && bs[0].names.len() == 1 && !bs[0].tuple =>
+            {
+                Some((bs[0].names[0].as_str(), &**body, e2.clone(), None))
+            }
             _ => match lookup(env, &format!("{fname}!app")) {
-                Some(op @ Bind::Op(ps, _, body, e2)) if ps.len() == 1 => Some((ps[0].as_str(), *body, e2.clone(), Some(op.clone()))),
+                Some(op @ Bind::Op(ps, _, body, e2)) if ps.len() == 1 => {
+                    Some((ps[0].as_str(), *body, e2.clone(), Some(op.clone())))
+                }
                 _ => None,
             },
         }
@@ -1589,7 +2056,10 @@ impl<'a> Gen<'a> {
             return None;
         }
         let n = self.subst.get(n).map(|s| s.as_str()).unwrap_or(n);
-        self.defs.get(n).filter(|d| !d.params.is_empty()).map(|d| Bind::Op(&d.params, Some(&d.op_arity), &d.body, None))
+        self.defs
+            .get(n)
+            .filter(|d| !d.params.is_empty())
+            .map(|d| Bind::Op(&d.params, Some(&d.op_arity), &d.body, None))
     }
 
     /// Whether the body of operator `n` calls `n`
@@ -1597,7 +2067,9 @@ impl<'a> Gen<'a> {
         fn mentions(a: &Ast, n: &str) -> bool {
             match a {
                 Ast::Ident(x) | Ast::Apply(x, _) if x == n => true,
-                _ => tla_mc::compile::children(a).into_iter().any(|c| mentions(c, n)),
+                _ => tla_mc::compile::children(a)
+                    .into_iter()
+                    .any(|c| mentions(c, n)),
             }
         }
         let key = (n.to_string(), body as *const Ast as usize);
@@ -1614,11 +2086,31 @@ impl<'a> Gen<'a> {
     fn small_space(&self, v: &V) -> Option<Vec<CV>> {
         match v {
             V::Set(u, ws) => {
-                let may: Vec<usize> = ws.iter().enumerate().flat_map(|(c, (_, m))| (0..64).filter(move |b| m >> b & 1 == 1).map(move |b| c * 64 + b)).collect();
+                let may: Vec<usize> = ws
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(c, (_, m))| {
+                        (0..64)
+                            .filter(move |b| m >> b & 1 == 1)
+                            .map(move |b| c * 64 + b)
+                    })
+                    .collect();
                 if may.len() > 8 {
                     return None;
                 }
-                Some((0..1u32 << may.len()).map(|bits| CV::set(may.iter().enumerate().filter(|(k, _)| bits >> k & 1 == 1).map(|(_, &e)| u.list[e].clone()).collect())).collect())
+                Some(
+                    (0..1u32 << may.len())
+                        .map(|bits| {
+                            CV::set(
+                                may.iter()
+                                    .enumerate()
+                                    .filter(|(k, _)| bits >> k & 1 == 1)
+                                    .map(|(_, &e)| u.list[e].clone())
+                                    .collect(),
+                            )
+                        })
+                        .collect(),
+                )
             }
             V::B(_) => Some(vec![CV::Bool(false), CV::Bool(true)]),
             V::E(u, _) if u.len() <= 16 => Some(u.list.clone()),
@@ -1632,12 +2124,16 @@ impl<'a> Gen<'a> {
     fn call_rec(&self, cx: &mut Cx, op: &Bind<'a>, n: &str, args: Vec<V>) -> R<V> {
         let d = self.depth.get();
         if d >= MAX_CALL_DEPTH {
-            return Err(format!("{n}: calls nest past {MAX_CALL_DEPTH}; RECURSIVE over a runtime value with too many cases does not unroll at generation time"));
+            return Err(format!(
+                "{n}: calls nest past {MAX_CALL_DEPTH}; RECURSIVE over a runtime value with too many cases does not unroll at generation time"
+            ));
         }
         // a LET-bound operator's scope is the one before its own definition, so bind
         // it in for the calls its body makes to itself
         let op = match op {
-            Bind::Op(ps, ar, body, e) if lookup(e, n).is_none() && !self.defs.contains_key(n) => Bind::Op(ps, *ar, body, bind(e, n, op.clone())),
+            Bind::Op(ps, ar, body, e) if lookup(e, n).is_none() && !self.defs.contains_key(n) => {
+                Bind::Op(ps, *ar, body, bind(e, n, op.clone()))
+            }
             _ => op.clone(),
         };
         self.depth.set(d + 1);
@@ -1647,7 +2143,16 @@ impl<'a> Gen<'a> {
     }
 
     fn call_split(&self, cx: &mut Cx, op: &Bind<'a>, args: Vec<V>) -> R<V> {
-        let spaces: Vec<Option<Vec<CV>>> = args.iter().map(|v| if matches!(v, V::C(_)) { None } else { self.small_space(v) }).collect();
+        let spaces: Vec<Option<Vec<CV>>> = args
+            .iter()
+            .map(|v| {
+                if matches!(v, V::C(_)) {
+                    None
+                } else {
+                    self.small_space(v)
+                }
+            })
+            .collect();
         let total: usize = spaces.iter().flatten().map(Vec::len).product();
         if spaces.iter().all(Option::is_none) || total > MAX_SPLIT {
             return self.call_vals(cx, op, args);
@@ -1655,7 +2160,13 @@ impl<'a> Gen<'a> {
         let mut combos: Vec<Vec<(usize, CV)>> = vec![vec![]];
         for (i, sp) in spaces.iter().enumerate() {
             let Some(sp) = sp else { continue };
-            combos = combos.into_iter().flat_map(|c| sp.iter().map(move |x| [c.clone(), vec![(i, x.clone())]].concat())).collect();
+            combos = combos
+                .into_iter()
+                .flat_map(|c| {
+                    sp.iter()
+                        .map(move |x| [c.clone(), vec![(i, x.clone())]].concat())
+                })
+                .collect();
         }
         let mut acc: Option<V> = None;
         for combo in combos.into_iter().rev() {
@@ -1688,7 +2199,9 @@ impl<'a> Gen<'a> {
 
     /// Calls an operator with already-evaluated arguments
     fn call_vals(&self, cx: &mut Cx, op: &Bind<'a>, args: Vec<V>) -> R<V> {
-        let Bind::Op(ps, _, body, e) = op else { return Err("not an operator".into()) };
+        let Bind::Op(ps, _, body, e) = op else {
+            return Err("not an operator".into());
+        };
         let mut env = e.clone();
         for (p, v) in ps.iter().zip(args) {
             env = bind(&env, p, Bind::Val(v));
@@ -1697,7 +2210,12 @@ impl<'a> Gen<'a> {
     }
 
     /// The body and scope of a user operator call, if `n` names one
-    pub fn user_call(&self, env: &Env<'a>, n: &str, args: &'a [Ast]) -> R<Option<(&'a Ast, Env<'a>)>> {
+    pub fn user_call(
+        &self,
+        env: &Env<'a>,
+        n: &str,
+        args: &'a [Ast],
+    ) -> R<Option<(&'a Ast, Env<'a>)>> {
         if let Some(Bind::Op(ps, ar, body, e)) = lookup(env, n).cloned() {
             return Ok(Some((body, self.bind_call(&e, ps, ar, args, env)?)));
         }
@@ -1706,24 +2224,27 @@ impl<'a> Gen<'a> {
         }
         let n = self.subst.get(n).map(|s| s.as_str()).unwrap_or(n);
         match self.defs.get(n) {
-            Some(d) if !d.params.is_empty() => Ok(Some((&d.body, self.bind_call(&None, &d.params, Some(&d.op_arity), args, env)?))),
+            Some(d) if !d.params.is_empty() => Ok(Some((
+                &d.body,
+                self.bind_call(&None, &d.params, Some(&d.op_arity), args, env)?,
+            ))),
             _ => Ok(None),
         }
     }
 
     fn apply_op(&self, cx: &mut Cx, env: &Env<'a>, n: &str, args: &'a [Ast]) -> R<V> {
-        if let Some(op) = self.op_named(env, n) {
-            if let Bind::Op(ps, ar, body, _) = &op {
-                let ops = ar.map(|ar| ar.iter().any(|&k| k > 0)).unwrap_or(false);
-                if !ops && ps.len() == args.len() && self.is_recursive(n, body) {
-                    // a recursive call takes its arguments as values: left lazy, each level
-                    // would re-stage the whole chain of arguments above it
-                    let mut vs = Vec::new();
-                    for a in args {
-                        vs.push(self.ev(cx, env, a)?);
-                    }
-                    return self.call_rec(cx, &op, n, vs);
+        if let Some(op) = self.op_named(env, n)
+            && let Bind::Op(ps, ar, body, _) = &op
+        {
+            let ops = ar.map(|ar| ar.iter().any(|&k| k > 0)).unwrap_or(false);
+            if !ops && ps.len() == args.len() && self.is_recursive(n, body) {
+                // a recursive call takes its arguments as values: left lazy, each level
+                // would re-stage the whole chain of arguments above it
+                let mut vs = Vec::new();
+                for a in args {
+                    vs.push(self.ev(cx, env, a)?);
                 }
+                return self.call_rec(cx, &op, n, vs);
             }
         }
         if let Some((body, e)) = self.user_call(env, n, args)? {
@@ -1747,7 +2268,11 @@ impl<'a> Gen<'a> {
             "FoldFunctionOnSet" | "FoldSet" => {
                 let op = self.op_arg(env, &args[0])?;
                 let mut acc = self.ev(cx, env, &args[1])?;
-                let (f, set) = if n == "FoldSet" { (None, &args[2]) } else { (Some(self.ev(cx, env, &args[2])?), &args[3]) };
+                let (f, set) = if n == "FoldSet" {
+                    (None, &args[2])
+                } else {
+                    (Some(self.ev(cx, env, &args[2])?), &args[3])
+                };
                 let dom = self.domain(cx, env, set)?;
                 for (x, g) in dom {
                     let item = match &f {
@@ -1766,20 +2291,38 @@ impl<'a> Gen<'a> {
         match (n, a.as_slice()) {
             ("Len", [s]) => match s {
                 V::Seq(t, c) => Ok(self.seq_len(cx, t, c)),
-                _ => Ok(V::C(CV::Int(graph(s).ok_or("Len of a non-sequence")?.len() as i64))),
+                _ => Ok(V::C(CV::Int(
+                    graph(s).ok_or("Len of a non-sequence")?.len() as i64,
+                ))),
             },
             ("Head", [s]) => match s {
                 V::Seq(t, c) => self.seq_at(cx, t, c, &V::C(CV::Int(1))),
-                _ => Ok(graph(s).ok_or("Head of a non-sequence")?.into_iter().next().ok_or("Head of <<>>")?.1),
+                _ => Ok(graph(s)
+                    .ok_or("Head of a non-sequence")?
+                    .into_iter()
+                    .next()
+                    .ok_or("Head of <<>>")?
+                    .1),
             },
             ("Tail", [s]) => match s {
                 V::Seq(t, c) => Ok(self.seq_tail(cx, t, c)),
-                _ => Ok(norm(V::Tup(graph(s).ok_or("Tail of a non-sequence")?.into_iter().skip(1).map(|(_, v)| v).collect()))),
+                _ => Ok(norm(V::Tup(
+                    graph(s)
+                        .ok_or("Tail of a non-sequence")?
+                        .into_iter()
+                        .skip(1)
+                        .map(|(_, v)| v)
+                        .collect(),
+                ))),
             },
             ("Append", [s, x]) => match s {
                 V::Seq(t, c) => self.seq_append(cx, t, c, x),
                 _ => {
-                    let mut xs: Vec<V> = graph(s).ok_or("Append to a non-sequence")?.into_iter().map(|(_, v)| v).collect();
+                    let mut xs: Vec<V> = graph(s)
+                        .ok_or("Append to a non-sequence")?
+                        .into_iter()
+                        .map(|(_, v)| v)
+                        .collect();
                     xs.push(x.clone());
                     Ok(norm(V::Tup(xs)))
                 }
@@ -1787,12 +2330,21 @@ impl<'a> Gen<'a> {
             ("Seq", [V::C(s)]) => Ok(V::C(CV::Sym(Box::new(Sym::Seq(s.clone()))))),
             ("SubSeq", [V::C(s), V::C(CV::Int(m)), V::C(CV::Int(k))]) => {
                 let xs = s.graph().ok_or("SubSeq of a non-sequence")?;
-                Ok(V::C(CV::Tup(xs.into_iter().skip(*m as usize - 1).take((k - m + 1).max(0) as usize).map(|(_, v)| v).collect())))
+                Ok(V::C(CV::Tup(
+                    xs.into_iter()
+                        .skip(*m as usize - 1)
+                        .take((k - m + 1).max(0) as usize)
+                        .map(|(_, v)| v)
+                        .collect(),
+                )))
             }
             ("Cardinality", [s]) => match s {
                 V::C(c) => Ok(V::C(CV::Int(c.elems()?.len() as i64))),
                 V::Set(_, ws) => {
-                    let parts: Vec<String> = ws.iter().map(|(c, _)| format!("({c}.count_ones() as i64)")).collect();
+                    let parts: Vec<String> = ws
+                        .iter()
+                        .map(|(c, _)| format!("({c}.count_ones() as i64)"))
+                        .collect();
                     Ok(V::I(self.t(cx, "i64", parts.join(" + "))))
                 }
                 _ => Err("Cardinality of a set literal with runtime elements".into()),
@@ -1816,7 +2368,11 @@ impl<'a> Gen<'a> {
 
     pub fn domain_of(&self, cx: &mut Cx, s: &V) -> R<Vec<(CV, V)>> {
         match s {
-            V::C(c) => Ok(c.elems()?.into_iter().map(|x| (x, V::C(CV::Bool(true)))).collect()),
+            V::C(c) => Ok(c
+                .elems()?
+                .into_iter()
+                .map(|x| (x, V::C(CV::Bool(true))))
+                .collect()),
             V::Set(u, _) => {
                 let mut out = Vec::new();
                 for x in u.list.clone() {
@@ -1827,12 +2383,19 @@ impl<'a> Gen<'a> {
                 }
                 Ok(out)
             }
-            _ => Err(format!("cannot range over {s:?}: its elements are not constants")),
+            _ => Err(format!(
+                "cannot range over {s:?}: its elements are not constants"
+            )),
         }
     }
 
     /// Every combination of the bounds' values, with its scope and membership condition
-    pub fn bindings(&self, cx: &mut Cx, env: &Env<'a>, bounds: &'a [Bound]) -> R<Vec<(Env<'a>, V, Vec<String>)>> {
+    pub fn bindings(
+        &self,
+        cx: &mut Cx,
+        env: &Env<'a>,
+        bounds: &'a [Bound],
+    ) -> R<Vec<(Env<'a>, V, Vec<String>)>> {
         let mut out = vec![(env.clone(), V::C(CV::Bool(true)), vec![])];
         for b in bounds {
             let names: Vec<&String> = b.names.iter().collect();
@@ -1845,7 +2408,9 @@ impl<'a> Gen<'a> {
                         let mut e2 = e.clone();
                         let mut l2 = lab.clone();
                         if b.tuple {
-                            let CV::Tup(parts) = &x else { return Err("tuple bound over non-tuples".into()) };
+                            let CV::Tup(parts) = &x else {
+                                return Err("tuple bound over non-tuples".into());
+                            };
                             for (n, p) in names.iter().zip(parts) {
                                 e2 = bind(&e2, n, Bind::Val(V::C(p.clone())));
                                 l2.push(format!("{n}={p}"));
@@ -1889,7 +2454,11 @@ impl<'a> Gen<'a> {
         }
         let g = graph(f).ok_or(format!("application of a non-function {f:?}"))?;
         if let V::C(kc) = k {
-            return g.into_iter().find(|(d, _)| d == kc).map(|(_, v)| v).ok_or(format!("{kc} outside the domain"));
+            return g
+                .into_iter()
+                .find(|(d, _)| d == kc)
+                .map(|(_, v)| v)
+                .ok_or(format!("{kc} outside the domain"));
         }
         // runtime argument: a chain over the domain; outside it reads the last entry
         let mut acc: Option<V> = None;
@@ -1907,7 +2476,11 @@ impl<'a> Gen<'a> {
 
     fn field(&self, cx: &mut Cx, r: &V, f: &str) -> R<V> {
         match r {
-            V::Rec(fs) => fs.iter().find(|(n, _)| n == f).map(|(_, v)| v.clone()).ok_or(format!("no field {f}")),
+            V::Rec(fs) => fs
+                .iter()
+                .find(|(n, _)| n == f)
+                .map(|(_, v)| v.clone())
+                .ok_or(format!("no field {f}")),
             V::C(c) => Ok(V::C(c.field(f)?)),
             V::E(..) => self.apply(cx, r, &V::C(CV::Str(f.to_string()))),
             _ => Err(format!("field {f} of {r:?}")),
@@ -1926,7 +2499,11 @@ impl<'a> Gen<'a> {
                 for a in args {
                     ks.push(self.ev(cx, env, a)?);
                 }
-                if ks.len() == 1 { ks.pop().unwrap() } else { norm(V::Tup(ks)) }
+                if ks.len() == 1 {
+                    ks.pop().unwrap()
+                } else {
+                    norm(V::Tup(ks))
+                }
             }
         };
         if let V::Seq(..) = v {
@@ -1968,7 +2545,10 @@ impl<'a> Gen<'a> {
             Ast::Prime(x) => match &**x {
                 Ast::Ident(v) if self.vars.contains(v) => {
                     cx.used_prime = true;
-                    cx.assigns.get(v).cloned().ok_or(format!("{v}' read before it is assigned"))?
+                    cx.assigns
+                        .get(v)
+                        .cloned()
+                        .ok_or(format!("{v}' read before it is assigned"))?
                 }
                 _ => return Err(format!("prime of {x:?}")),
             },
@@ -1976,7 +2556,11 @@ impl<'a> Gen<'a> {
                 let mut acc = C(CV::Bool(true));
                 for v in self.unchanged_vars(env, x)? {
                     cx.used_prime = true;
-                    let new = cx.assigns.get(&v).cloned().ok_or(format!("{v}' read before it is assigned"))?;
+                    let new = cx
+                        .assigns
+                        .get(&v)
+                        .cloned()
+                        .ok_or(format!("{v}' read before it is assigned"))?;
                     let old = self.read_var(cx, &v)?;
                     let same = self.eq(cx, &new, &old)?;
                     acc = self.and(cx, acc, same)?;
@@ -2028,10 +2612,22 @@ impl<'a> Gen<'a> {
                 let v = self.ev(cx, env, x)?;
                 match (*op, v) {
                     ("SUBSET", C(c)) => C(CV::Sym(Box::new(Sym::Subset(c)))),
-                    ("UNION", C(c)) => C(CV::set(c.elems()?.iter().map(|s| s.elems()).collect::<R<Vec<_>>>()?.concat())),
+                    ("UNION", C(c)) => C(CV::set(
+                        c.elems()?
+                            .iter()
+                            .map(|s| s.elems())
+                            .collect::<R<Vec<_>>>()?
+                            .concat(),
+                    )),
                     ("DOMAIN", v) => match &v {
                         V::Seq(..) => return Err("DOMAIN of a packed sequence".into()),
-                        _ => C(CV::set(graph(&v).ok_or("DOMAIN of a non-function")?.into_iter().map(|(k, _)| k).collect())),
+                        _ => C(CV::set(
+                            graph(&v)
+                                .ok_or("DOMAIN of a non-function")?
+                                .into_iter()
+                                .map(|(k, _)| k)
+                                .collect(),
+                        )),
                     },
                     (op, v) => return Err(format!("{op} of {v:?}")),
                 }
@@ -2146,7 +2742,9 @@ impl<'a> Gen<'a> {
                     if b.tuple {
                         return Err("tuple bound in a set filter".into());
                     }
-                    let Some(Bind::Val(V::C(x))) = lookup(&e2, &b.names[0]) else { unreachable!() };
+                    let Some(Bind::Val(V::C(x))) = lookup(&e2, &b.names[0]) else {
+                        unreachable!()
+                    };
                     let x = x.clone();
                     picked.push((x, ok));
                 }
@@ -2159,10 +2757,29 @@ impl<'a> Gen<'a> {
                     picked.push((v, g));
                 }
                 if picked.iter().all(|(v, g)| is_const(v) && is_const(g)) {
-                    C(CV::set(picked.into_iter().filter(|(_, g)| matches!(g, C(CV::Bool(true)))).map(|(v, _)| if let C(c) = v { c } else { unreachable!() }).collect()))
+                    C(CV::set(
+                        picked
+                            .into_iter()
+                            .filter(|(_, g)| matches!(g, C(CV::Bool(true))))
+                            .map(|(v, _)| if let C(c) = v { c } else { unreachable!() })
+                            .collect(),
+                    ))
                 } else if picked.iter().all(|(v, _)| is_const(v)) {
                     // constant images of runtime members: a bitset over the images
-                    let CV::Set(list) = CV::set(picked.iter().map(|(v, _)| if let C(c) = v { c.clone() } else { unreachable!() }).collect()) else { unreachable!() };
+                    let CV::Set(list) = CV::set(
+                        picked
+                            .iter()
+                            .map(|(v, _)| {
+                                if let C(c) = v {
+                                    c.clone()
+                                } else {
+                                    unreachable!()
+                                }
+                            })
+                            .collect(),
+                    ) else {
+                        unreachable!()
+                    };
                     let u = Rc::new(Univ::new(list));
                     let mut bits: Vec<V> = vec![C(CV::Bool(false)); u.len()];
                     for (v, g) in picked {
@@ -2193,11 +2810,23 @@ impl<'a> Gen<'a> {
                             }
                         }
                     }
-                    let k = if key.len() == 1 { key.pop().unwrap() } else { CV::Tup(key) };
+                    let k = if key.len() == 1 {
+                        key.pop().unwrap()
+                    } else {
+                        CV::Tup(key)
+                    };
                     kv.push((k, self.ev(cx, &e2, body)?));
                 }
                 kv.sort_by(|a, b| a.0.cmp(&b.0));
-                let like = if kv.iter().enumerate().all(|(i, (k, _))| *k == CV::Int(i as i64 + 1)) { V::Tup(vec![]) } else { V::Fun(vec![]) };
+                let like = if kv
+                    .iter()
+                    .enumerate()
+                    .all(|(i, (k, _))| *k == CV::Int(i as i64 + 1))
+                {
+                    V::Tup(vec![])
+                } else {
+                    V::Fun(vec![])
+                };
                 regraph(&like, kv)
             }
             Ast::FuncSet(d, c) => match (self.ev(cx, env, d)?, self.ev(cx, env, c)?) {
@@ -2246,7 +2875,11 @@ impl<'a> Gen<'a> {
                 for a in args {
                     ks.push(self.ev(cx, env, a)?);
                 }
-                let k = if ks.len() == 1 { ks.pop().unwrap() } else { norm(V::Tup(ks)) };
+                let k = if ks.len() == 1 {
+                    ks.pop().unwrap()
+                } else {
+                    norm(V::Tup(ks))
+                };
                 self.apply(cx, &fv, &k)?
             }
             Ast::Field(r, f) => {
@@ -2261,14 +2894,20 @@ impl<'a> Gen<'a> {
                 norm(V::Tup(vs))
             }
             Ast::Lambda(..) => return Err("LAMBDA as a value".into()),
-            Ast::BoxAction(..) | Ast::Temporal(..) => return Err("temporal formula outside SPECIFICATION".into()),
+            Ast::BoxAction(..) | Ast::Temporal(..) => {
+                return Err("temporal formula outside SPECIFICATION".into());
+            }
         })
     }
 
     pub fn bind_let(&self, env: &Env<'a>, defs: &'a [Rc<Def>]) -> Env<'a> {
         let mut env2 = env.clone();
         for d in defs {
-            let b = if d.params.is_empty() { Bind::Lazy(&d.body, env2.clone()) } else { Bind::Op(&d.params, Some(&d.op_arity), &d.body, env2.clone()) };
+            let b = if d.params.is_empty() {
+                Bind::Lazy(&d.body, env2.clone())
+            } else {
+                Bind::Op(&d.params, Some(&d.op_arity), &d.body, env2.clone())
+            };
             env2 = bind(&env2, &d.name, b);
         }
         env2
@@ -2277,7 +2916,13 @@ impl<'a> Gen<'a> {
     /// A set from a per-element condition over the elements of `s`
     fn set_from_bits(&self, cx: &mut Cx, s: &V, picked: Vec<(CV, V)>) -> R<V> {
         if picked.iter().all(|(_, g)| is_const(g)) {
-            return Ok(V::C(CV::set(picked.into_iter().filter(|(_, g)| matches!(g, V::C(CV::Bool(true)))).map(|(x, _)| x).collect())));
+            return Ok(V::C(CV::set(
+                picked
+                    .into_iter()
+                    .filter(|(_, g)| matches!(g, V::C(CV::Bool(true))))
+                    .map(|(x, _)| x)
+                    .collect(),
+            )));
         }
         let list: Vec<CV> = match s {
             V::Set(u, _) => u.list.clone(),
@@ -2315,7 +2960,14 @@ impl<'a> Gen<'a> {
             if cm != 0 || terms.is_empty() {
                 terms.push(format!("{cm:#x}u64"));
             }
-            ws.push((if may == cm { format!("{cm:#x}u64") } else { self.t(cx, "u64", terms.join(" | ")) }, may));
+            ws.push((
+                if may == cm {
+                    format!("{cm:#x}u64")
+                } else {
+                    self.t(cx, "u64", terms.join(" | "))
+                },
+                may,
+            ));
         }
         Ok(V::Set(u, ws))
     }
@@ -2356,9 +3008,12 @@ impl<'a> Gen<'a> {
                 let m = self.mem(cx, &x, &y)?;
                 self.not(cx, m)
             }
-            "+" | "-" | "*" | "\\div" | "%" | "^" | "<" | "<=" | "=<" | ">" | ">=" | "\\leq" | "\\geq" => self.arith(cx, op, x, y),
+            "+" | "-" | "*" | "\\div" | "%" | "^" | "<" | "<=" | "=<" | ">" | ">=" | "\\leq"
+            | "\\geq" => self.arith(cx, op, x, y),
             ".." => {
-                let (C(CV::Int(lo)), C(CV::Int(hi))) = (&x, &y) else { return Err("a..b with runtime bounds".into()) };
+                let (C(CV::Int(lo)), C(CV::Int(hi))) = (&x, &y) else {
+                    return Err("a..b with runtime bounds".into());
+                };
                 Ok(C(CV::set((*lo..=*hi).map(CV::Int).collect())))
             }
             "\\cup" | "\\cap" | "\\" => self.set_op(cx, op, x, y),
@@ -2372,15 +3027,21 @@ impl<'a> Gen<'a> {
                 self.eq(cx, &d, &C(CV::Set(vec![])))
             }
             "\\o" => {
-                let (Some(g), Some(h)) = (graph(&x), graph(&y)) else { return Err("\\o on packed sequences".into()) };
-                Ok(norm(V::Tup(g.into_iter().chain(h).map(|(_, v)| v).collect())))
+                let (Some(g), Some(h)) = (graph(&x), graph(&y)) else {
+                    return Err("\\o on packed sequences".into());
+                };
+                Ok(norm(V::Tup(
+                    g.into_iter().chain(h).map(|(_, v)| v).collect(),
+                )))
             }
             ":>" => match x {
                 C(k) => Ok(norm(V::Fun(vec![(k, y)]))),
                 _ => Err(":> with a runtime key".into()),
             },
             "@@" => {
-                let (Some(g), Some(h)) = (graph(&x), graph(&y)) else { return Err("@@ of non-functions".into()) };
+                let (Some(g), Some(h)) = (graph(&x), graph(&y)) else {
+                    return Err("@@ of non-functions".into());
+                };
                 let mut kv = g;
                 for (k, v) in h {
                     if !kv.iter().any(|(d, _)| *d == k) {
@@ -2408,7 +3069,11 @@ impl<'a> Gen<'a> {
                     _ => Err(format!("UNCHANGED {n}: not a variable")),
                 },
             },
-            Ast::Tuple(xs) => Ok(xs.iter().map(|x| self.unchanged_vars(env, x)).collect::<R<Vec<_>>>()?.concat()),
+            Ast::Tuple(xs) => Ok(xs
+                .iter()
+                .map(|x| self.unchanged_vars(env, x))
+                .collect::<R<Vec<_>>>()?
+                .concat()),
             _ => Err(format!("UNCHANGED of {x:?}")),
         }
     }
