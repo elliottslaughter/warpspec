@@ -5,9 +5,6 @@
 //! - aState: [2 keys -> [4 keys -> [bal: -1..1, mbal: 0..1, val: enum of 3]]]
 //! - msgs: subset of 188 values
 //!
-//! Notes:
-//! - ASSUME 1 not checked: cannot enumerate the infinite set Nat
-//!
 //! Layout, 4 words ([c] marks a bound from CONSTRAINT):
 //! - word 0 bit  0: msgs (set bits 0..64): 64 bits
 //! - word 1 bit  0: msgs (set bits 64..128): 64 bits
