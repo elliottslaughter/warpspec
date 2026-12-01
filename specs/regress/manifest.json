@@ -59,6 +59,18 @@
           "stateDepth": 4
         }
       ]
+    },
+    {
+      "path": "specs/regress/SetJoin.tla",
+      "models": [
+        {
+          "path": "specs/regress/SetJoin.cfg",
+          "result": "success",
+          "distinctStates": 128,
+          "totalStates": 568,
+          "stateDepth": 8
+        }
+      ]
     }
   ]
 }

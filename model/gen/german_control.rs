@@ -1013,49 +1013,41 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v326: bool = (0x3u64 >> v324) & 1 != 0;
     let v327: bool = v325 & v326;
     let v328: bool = v322 & v327;
-    let v329: u64 = (s[0] >> 12) & 0x3;
-    let v330: u64 = v329 & !0x3u64;
-    let v331: bool = (v330 == 0x0u64);
-    let v332: bool = v328 & v331;
-    let v333: u64 = (s[0] >> 14) & 0x3;
-    let v334: u64 = v333 & !0x3u64;
-    let v335: bool = (v334 == 0x0u64);
-    let v336: bool = v332 & v335;
-    let v337: u64 = (s[0] >> 22) & 0x1;
-    let v338: bool = v337 != 0;
-    let v339: bool = v338 == false;
-    let v340: bool = v338 == true;
-    let v341: bool = v339 | v340;
-    let v342: bool = v336 & v341;
-    let v343: u64 = (s[0] >> 16) & 0x3;
-    let v344: bool = (0x7u64 >> v343) & 1 != 0;
-    let v345: bool = v342 & v344;
-    let v346: u64 = (s[0] >> 18) & 0x3;
-    let v347: bool = (0x7u64 >> v346) & 1 != 0;
-    let v348: bool = v345 & v347;
-    let v349: bool = v306 == 0;
-    let v350: bool = !v349;
-    let v351: bool = v307 == 1;
-    let v352: bool = v350 | v351;
-    let v353: bool = v306 == 2;
-    let v354: bool = !v353;
-    let v355: bool = (0x6u64 >> v307) & 1 != 0;
-    let v356: bool = v354 | v355;
-    let v357: bool = v352 & v356;
-    let v358: bool = v307 == 0;
-    let v359: bool = !v358;
-    let v360: bool = v306 == 1;
-    let v361: bool = v359 | v360;
-    let v362: bool = v307 == 2;
-    let v363: bool = !v362;
-    let v364: bool = (0x6u64 >> v306) & 1 != 0;
-    let v365: bool = v363 | v364;
-    let v366: bool = v361 & v365;
-    let v367: bool = v357 & v366;
-    if !(v348) {
+    let v331: u64 = (s[0] >> 22) & 0x1;
+    let v332: bool = v331 != 0;
+    let v333: bool = v332 == false;
+    let v334: bool = v332 == true;
+    let v335: bool = v333 | v334;
+    let v336: bool = v328 & v335;
+    let v337: u64 = (s[0] >> 16) & 0x3;
+    let v338: bool = (0x7u64 >> v337) & 1 != 0;
+    let v339: bool = v336 & v338;
+    let v340: u64 = (s[0] >> 18) & 0x3;
+    let v341: bool = (0x7u64 >> v340) & 1 != 0;
+    let v342: bool = v339 & v341;
+    let v343: bool = v306 == 0;
+    let v344: bool = !v343;
+    let v345: bool = v307 == 1;
+    let v346: bool = v344 | v345;
+    let v347: bool = v306 == 2;
+    let v348: bool = !v347;
+    let v349: bool = (0x6u64 >> v307) & 1 != 0;
+    let v350: bool = v348 | v349;
+    let v351: bool = v346 & v350;
+    let v352: bool = v307 == 0;
+    let v353: bool = !v352;
+    let v354: bool = v306 == 1;
+    let v355: bool = v353 | v354;
+    let v356: bool = v307 == 2;
+    let v357: bool = !v356;
+    let v358: bool = (0x6u64 >> v306) & 1 != 0;
+    let v359: bool = v357 | v358;
+    let v360: bool = v355 & v359;
+    let v361: bool = v351 & v360;
+    if !(v342) {
         return 1;
     }
-    if !(v367) {
+    if !(v361) {
         return 2;
     }
     0

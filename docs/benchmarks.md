@@ -29,14 +29,14 @@ The generator was written without looking at PaxosCommit. On RM = 3, GPU search 
 
 | Outcome | Models |
 |---|---:|
-| Same distinct, generated and depth as TLC | 87 |
+| Same distinct, generated and depth as TLC | 89 |
 | Invariant violation where TLC reports one (matched by violation category) | 9 |
 | Success, where the manifest records success but no counts | 11 |
 | Not compared (below) | 4 |
-| **Generated** | **111** |
-| Refused at generation | 80 |
+| **Generated** | **113** |
+| Refused at generation | 78 |
 
-46 of the 87 exact matches have liveness properties, so they match for safety only.
+48 of the 89 exact matches have liveness properties, so they match for safety only.
 
 The 9 violations are DieHard, MCDieHarder, MissionariesAndCannibals, StaleShrinkV3Cascade, StaleShrinkV6TooShort, ACP_NB_WRONG_TLC, MC_spanning and both Tower of Hanoi configs (`Hanoi.toolbox/Model_1/MC.cfg` and `Hanoi_anim.cfg`). The 11 count-less successes are MCKVSSafetyMedium, three Elevator configs, MCPaxosSmall, two Slush configs, aba_asyn_byz, bcastFolklore, PConProof and EWD998 at `--int-bits 8` (`MCKVSSafetyMedium` and `EWD998` also match exact TLC logs in `results/tlc/`, though the automated sweep consulted only the manifest for them).
 
@@ -47,7 +47,7 @@ The 4 not compared:
 - SpecificationRefinement's `bad` config fails a liveness property under TLC, which this checker doesn't test. Its safety part agrees.
 - `c1cs` has no TLC result to compare with.
 
-No generated model gives a count or verdict that differs from TLC's. The generator's own regression fixtures (`specs/regress/`: 5 with TLC counts and 1, `SymBounds`, that must be refused) also pass.
+No generated model gives a count or verdict that differs from TLC's. The generator's own regression fixtures (`specs/regress/`: 6 with TLC counts and 1, `SymBounds`, that must be refused) also pass.
 
 ### What the refused models need
 
@@ -62,7 +62,7 @@ No generated model gives a count or verdict that differs from TLC's. The generat
 | Runtime set operations that unroll past the code-size or staging cap | 4 |
 | Bitsets over more than 4,096 elements | 3 |
 | Generation over 120 s | 3 |
-| Other single constructs | 15 |
+| Other single constructs | 13 |
 
 ### TLC references
 

@@ -124,7 +124,7 @@ specifications/aba-asyn-byz/aba_asyn_byz.cfg	ok		1 words, 32 slots, 16 initial s
 specifications/acp/ACP_NB_TLC.cfg	ok	4284	1 words, 43 slots, 4 initial states, deadlock check false
 specifications/acp/ACP_NB_WRONG_TLC.cfg	ok		1 words, 39 slots, 4 initial states, deadlock check false
 specifications/acp/ACP_SB_TLC.cfg	ok	54944	1 words, 30 slots, 8 initial states, deadlock check false
-specifications/allocator/AllocatorImplementation.cfg	rejected	17701	invariant Invariant: set map with runtime images over a runtime set, the images' values unknown: Set(Univ { list: [Model("r1"), Model("r2")], idx: {Model("r1"): 0, Model("r2"): 1}, tag: None }, [("v169550", 3)])
+specifications/allocator/AllocatorImplementation.cfg	ok	17701	2 words, 331 slots, 1 initial states, deadlock check true
 specifications/allocator/AllocatorRefinement.cfg	rejected	1690	no `sched \in S` or `sched \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: sched: Init gives an empty function or sequence; give it a TypeOK conjunct
 specifications/allocator/SchedulingAllocator.cfg	rejected	1690	Range of a non-function
 specifications/allocator/SimpleAllocator.cfg	ok	400	1 words, 27 slots, 1 initial states, deadlock check true
@@ -158,7 +158,7 @@ specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg	o
 specifications/diskpaxos/MC_HDiskSynod.cfg	rejected		Synod.tla: line 14 col 40: expected `==` (at Ident("Inner"))
 specifications/echo/MCEcho.cfg	rejected	75	invariant AncestorProperties: staged code passed 4000000 temporaries: runtime set operations unroll per element
 specifications/ewd426/TokenRing.cfg	ok	46656	1 words, 6 slots, 46656 initial states, deadlock check false
-specifications/ewd687a/MCEWD687a.cfg	rejected		invariant TreeWithRoot: cannot apply <<>> to 2
+specifications/ewd687a/MCEWD687a.cfg	ok		1 words, 20 slots, 1 initial states, deadlock check false
 specifications/ewd840/EWD840.cfg	ok	302	1 words, 12 slots, 192 initial states, deadlock check false
 specifications/ewd840/EWD840_json.cfg	rejected	1566	module TLCExt not found
 specifications/ewd840/SyncTerminationDetection.cfg	ok	129	1 words, 64 slots, 129 initial states, deadlock check true

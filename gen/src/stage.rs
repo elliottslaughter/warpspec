@@ -141,7 +141,8 @@ pub fn lookup<'e, 'a>(env: &'e Env<'a>, name: &str) -> Option<&'e Bind<'a>> {
 }
 
 /// Standard-module operators, which are not loaded from source, plus CommunityModules
-/// folds, whose definitions recurse through CHOOSE
+/// folds, whose definitions recurse through CHOOSE, and Graphs' AreConnectedIn, whose
+/// definition ranges over the infinite Seq(G.node) and which TLC overrides in Java
 const BUILTIN_OPS: &[&str] = &[
     "Len",
     "Head",
@@ -158,6 +159,7 @@ const BUILTIN_OPS: &[&str] = &[
     "PrintT",
     "Assert",
     "SelectSeq",
+    "AreConnectedIn",
 ];
 
 /// Infix operators the evaluator implements itself, which a module's definition of the same
@@ -323,7 +325,8 @@ pub fn want(u: &Univ, x: &CV) {
 const MAX_POSSIBLE: usize = 4096;
 
 /// Every constant a runtime value can take, when that is small and known: enums, Booleans,
-/// integers with known bounds, and records or tuples of them
+/// integers with known bounds, records or tuples of them, and every subset of the elements a
+/// runtime bitset may hold
 fn possible(g: &Gen, v: &V) -> Option<Vec<CV>> {
     const MAX: usize = MAX_POSSIBLE;
     Some(match v {
@@ -371,16 +374,6 @@ fn possible(g: &Gen, v: &V) -> Option<Vec<CV>> {
             }
             acc.into_iter().map(CV::Tup).collect()
         }
-        _ => return None,
-    })
-}
-
-/// The values `v` may take, for encoding it into an enum: `possible`, plus every subset of the
-/// elements a runtime bitset may hold. Only encoding uses the subsets; ranging over or mapping
-/// them is refused
-fn possible_enc(g: &Gen, v: &V) -> Option<Vec<CV>> {
-    const MAX: usize = MAX_POSSIBLE;
-    Some(match v {
         V::Set(u, ws) => {
             // every subset of the elements the bitset may hold
             let may: Vec<&CV> = u
@@ -405,7 +398,7 @@ fn possible_enc(g: &Gen, v: &V) -> Option<Vec<CV>> {
                 })
                 .collect()
         }
-        _ => return possible(g, v),
+        _ => return None,
     })
 }
 
@@ -880,8 +873,8 @@ impl<'a> Gen<'a> {
                     self.t(cx, "u64", format!("if {cs} {{ {x} }} else {{ {y} }}")),
                 )
             }
-            (Set(u, _), _) | (_, Set(u, _)) => {
-                let u = u.clone();
+            (Set(..), _) | (_, Set(..)) => {
+                let u = self.join_univ(&a, &b).expect("a side is a bitset");
                 self.select_set(cx, &cs, &a, &b, u)?
             }
             (C(CV::Set(x)), C(CV::Set(y))) => {
@@ -926,6 +919,14 @@ impl<'a> Gen<'a> {
                 regraph(&a, out)
             }
         })
+    }
+
+    /// Evaluates `x` as TLC does only once `c` is `want`: its checks are guarded by that
+    fn ev_after(&self, cx: &mut Cx, env: &Env<'a>, c: &V, want: bool, x: &'a Ast) -> R<V> {
+        match c {
+            V::B(cs) => Self::under(cx, cs, want, |cx| self.ev(cx, env, x)),
+            _ => self.ev(cx, env, x),
+        }
     }
 
     /// Runs `f` with the checks it records guarded by `cs` (or by its negation when `taken`
@@ -981,7 +982,7 @@ impl<'a> Gen<'a> {
             _ => {
                 // any other runtime value with few possible values: its index by comparison,
                 // or by offset for an integer whose whole range lies in a run of u
-                let ps = possible_enc(self, v)
+                let ps = possible(self, v)
                     .ok_or_else(|| format!("expected a value of {:?}, got {v:?}", u.list))?;
                 ps.iter().for_each(|x| want(u, x));
                 if let (V::I(c), Some(CV::Int(lo)), Some(CV::Int(hi))) = (v, ps.first(), ps.last())
@@ -1180,6 +1181,33 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// A universe for a value that may be either of two sets, one a runtime bitset: theirs,
+    /// widened by the constant elements of the other side it lacks, which to_mask could only
+    /// fail on. A runtime element's possible values over-approximate it, so one outside
+    /// keeps to_mask's check that the element really is
+    fn join_univ(&self, a: &V, b: &V) -> Option<Rc<Univ>> {
+        let u = self.set_univ(a, b)?;
+        let mut extra = Vec::new();
+        for v in [a, b] {
+            match v {
+                V::C(c) => extra.extend(c.elems().ok()?),
+                V::Elems(xs) => extra.extend(xs.iter().filter_map(|x| match x {
+                    V::C(c) => Some(c.clone()),
+                    _ => None,
+                })),
+                _ => {}
+            }
+        }
+        extra.retain(|x| !u.idx.contains_key(x));
+        if extra.is_empty() {
+            return Some(u);
+        }
+        let CV::Set(list) = CV::set(u.list.iter().cloned().chain(extra).collect()) else {
+            unreachable!()
+        };
+        Some(Rc::new(Univ::new(list)))
+    }
+
     /// A universe holding every element the operands may hold, for sets with no runtime
     /// bitset among them: their constants plus each runtime element's possible values
     fn elems_univ(&self, vs: &[&V]) -> Option<Rc<Univ>> {
@@ -1240,6 +1268,7 @@ impl<'a> Gen<'a> {
             })));
         }
         let u = match self.set_univ(&a, &b) {
+            Some(_) if op == "\\cup" => self.join_univ(&a, &b),
             Some(u) => Some(u),
             None if op != "\\cup" => self.elems_univ(&[&a, &b]),
             None => None,
@@ -1277,11 +1306,14 @@ impl<'a> Gen<'a> {
         } else {
             self.to_mask_lenient(cx, &b, &u)?
         };
+        // a constant b holds every element it may hold, so a \ b cannot hold them
+        let sure = matches!(b, V::C(_));
         let mut ws = Vec::new();
         for ((p, m), (q, n)) in x.into_iter().zip(y) {
             let (e, may) = match op {
                 "\\cup" => (format!("{p} | {q}"), m | n),
                 "\\cap" => (format!("{p} & {q}"), m & n),
+                _ if sure => (format!("{p} & !{q}"), m & !n),
                 _ => (format!("{p} & !{q}"), m),
             };
             ws.push((
@@ -2348,11 +2380,14 @@ impl<'a> Gen<'a> {
                 return Ok(V::C(c.clone()));
             }
             let before = self.state_reads.get();
+            let raised = cx.checks.len();
             let v = self.ev(cx, &None, &d.body)?;
             // a constant that came from reading a constant-valued variable (in Init, or a
-            // primed read of an assigned constant) holds only in this branch
+            // primed read of an assigned constant) holds only in this branch, and one whose
+            // evaluation raised checks must raise them again at each use, under its guards
             if let V::C(c) = &v
                 && self.state_reads.get() == before
+                && cx.checks.len() == raised
             {
                 self.memo.borrow_mut().insert(n.to_string(), c.clone());
             }
@@ -2997,6 +3032,7 @@ impl<'a> Gen<'a> {
                 )))
             }
             ("Cardinality", [s]) => self.card(cx, s),
+            ("AreConnectedIn", [m, k, g]) => self.are_connected(cx, m, k, g),
             ("IsFiniteSet", [_]) => Ok(V::C(CV::Bool(true))),
             ("Range", [f]) => {
                 let g = graph(f).ok_or("Range of a non-function")?;
@@ -3435,6 +3471,60 @@ impl<'a> Gen<'a> {
         ))
     }
 
+    /// AreConnectedIn(m, n, G): a path of G's edges from m to n through nodes of G, as TLC's
+    /// Graphs override computes it; edges that are no pair of nodes add no arc
+    fn are_connected(&self, cx: &mut Cx, m: &V, n: &V, g: &V) -> R<V> {
+        /// The most nodes the reachability below is unrolled over
+        const MAX_NODES: usize = 64;
+        let node = self.field(cx, g, "node")?;
+        let edge = self.field(cx, g, "edge")?;
+        let nodes = self.domain_of(cx, &node)?;
+        if nodes.len() > MAX_NODES {
+            return Err(format!(
+                "AreConnectedIn over {} possible nodes",
+                nodes.len()
+            ));
+        }
+        let at: HashMap<&CV, usize> = nodes.iter().enumerate().map(|(i, (x, _))| (x, i)).collect();
+        let k = nodes.len();
+        let mut arc: Vec<Vec<V>> = vec![vec![V::C(CV::Bool(false)); k]; k];
+        for (e, ge) in self.domain_of(cx, &edge)? {
+            let CV::Tup(ends) = &e else { continue };
+            let [a, b] = ends.as_slice() else { continue };
+            let (Some(&i), Some(&j)) = (at.get(a), at.get(b)) else {
+                continue;
+            };
+            let both = self.and(cx, nodes[i].1.clone(), nodes[j].1.clone())?;
+            let hit = self.and(cx, ge, both)?;
+            let old = std::mem::replace(&mut arc[i][j], V::C(CV::Bool(false)));
+            arc[i][j] = self.or(cx, old, hit)?;
+        }
+        // nodes reachable from m in at most k - 1 steps; m itself only when it is a node
+        let mut reach = Vec::new();
+        for (x, gx) in &nodes {
+            let hit = self.eq(cx, m, &V::C(x.clone()))?;
+            reach.push(self.and(cx, hit, gx.clone())?);
+        }
+        for _ in 1..k {
+            let mut next = reach.clone();
+            for (i, ri) in reach.iter().enumerate() {
+                for j in 0..k {
+                    let step = self.and(cx, ri.clone(), arc[i][j].clone())?;
+                    let old = std::mem::replace(&mut next[j], V::C(CV::Bool(false)));
+                    next[j] = self.or(cx, old, step)?;
+                }
+            }
+            reach = next;
+        }
+        let mut acc = V::C(CV::Bool(false));
+        for ((x, _), r) in nodes.iter().zip(reach) {
+            let hit = self.eq(cx, n, &V::C(x.clone()))?;
+            let hit = self.and(cx, hit, r)?;
+            acc = self.or(cx, acc, hit)?;
+        }
+        Ok(acc)
+    }
+
     /// SelectSeq(s, Test): the elements of s that pass Test, in order
     fn select_seq(&self, cx: &mut Cx, s: &V, op: &Bind<'a>) -> R<V> {
         let V::Seq(t, c) = s else {
@@ -3681,7 +3771,9 @@ impl<'a> Gen<'a> {
             Ast::And(xs) => {
                 let mut acc = C(CV::Bool(true));
                 for x in xs {
-                    let v = self.ev(cx, env, x)?;
+                    // TLC stops at the first false conjunct, so a later one's checks need the
+                    // earlier ones to hold
+                    let v = self.ev_after(cx, env, &acc, true, x)?;
                     acc = self.and(cx, acc, v)?;
                     if matches!(acc, C(CV::Bool(false))) {
                         break;
@@ -3692,7 +3784,7 @@ impl<'a> Gen<'a> {
             Ast::Or(xs) => {
                 let mut acc = C(CV::Bool(false));
                 for x in xs {
-                    let v = self.ev(cx, env, x)?;
+                    let v = self.ev_after(cx, env, &acc, false, x)?;
                     acc = self.or(cx, acc, v)?;
                     if matches!(acc, C(CV::Bool(true))) {
                         break;
@@ -4197,8 +4289,8 @@ impl<'a> Gen<'a> {
             if matches!(x, C(CV::Bool(false))) {
                 return Ok(C(CV::Bool(true)));
             }
-            let nx = self.not(cx, x)?;
-            let y = self.ev(cx, env, b)?;
+            let nx = self.not(cx, x.clone())?;
+            let y = self.ev_after(cx, env, &x, true, b)?;
             return self.or(cx, nx, y);
         }
         let x = self.ev(cx, env, a)?;
