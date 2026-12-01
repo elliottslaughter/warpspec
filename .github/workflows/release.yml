@@ -42,7 +42,7 @@ permissions:
 # one run per tag at a time, so a second run can't pass the published-release check
 # while the first is still publishing
 concurrency:
-  group: release-${{ inputs.tag || github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 on:
@@ -57,7 +57,12 @@ on:
       - scripts/install.sh
       - npm/**
       - cli/**
-      - gen/Cargo.toml
+      # the sources warpspec embeds or runs, so a pull request that breaks a check of the
+      # skill's example fails here rather than on the tag
+      - gen/**
+      - host/**
+      - model/*.rs
+      - kernels/**
       - Cargo.toml
       - Cargo.lock
   workflow_dispatch:
@@ -309,7 +314,12 @@ jobs:
       - name: Publish draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+        shell: bash
+        # GitHub refuses to mark a prerelease such as v0.2.0-rc.1 latest
+        run: |
+          latest=(--latest)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then latest=(); fi
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false "${latest[@]}"
 
   # downloads each archive from the published release, checks its sha256 and the binary's
   # version, and publishes the platform packages before the warpspec package. The first

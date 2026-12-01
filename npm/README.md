@@ -27,10 +27,10 @@ node npm/scripts/npm.mjs smoke                       # pack, install, run Lock.t
 
 ## Releasing
 
-`.github/workflows/release.yml` publishes npm after the GitHub release is published: `prepare vX.Y.Z` downloads each archive, checks its SHA-256 and the host binary's version, and stages it; `publish` sends the platform packages and then `warpspec`, skipping versions npm already has, with a prerelease such as `0.2.0-rc.1` on the `rc` dist-tag. Running the workflow by hand with an existing published tag publishes only npm.
+`.github/workflows/release.yml` publishes npm after the GitHub release is published: `prepare vX.Y.Z` downloads each archive, checks its SHA-256 and the host binary's version, and stages it; `publish` sends the platform packages and then `warpspec`, skipping versions npm already has, with a prerelease such as `0.2.0-rc.1` on the `rc` dist-tag (`next` for a numeric one such as `0.2.0-1`). Publishing a stable version older than npm's `latest` needs `npm publish --tag <name>` by hand. Running the workflow by hand with an existing published tag publishes only npm.
 
 npm trusts the workflow through OIDC, so no token is stored. Before the first release:
 
 1. Create an `npm` environment in the GitHub repository's settings.
 2. Publish each of the four packages once by hand (`prepare`, then `npm publish --access public` in each package directory, platform packages first), because a trusted publisher can only be added to a package that exists.
-3. On npmjs.com, add a trusted publisher to each package: this repository, workflow `release.yml`, environment `npm`.
+3. On npmjs.com, add a trusted publisher to each package: this repository, workflow `release.yml`, environment `npm`, and under Allowed actions, direct publishing with `npm publish` (new trusted publishers allow only `npm stage publish`, which the workflow doesn't use).

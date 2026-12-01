@@ -102,8 +102,14 @@ function crateVersions() {
 function versionProblems(/** @type {string} */ want) {
   const problems = [];
   const crates = crateVersions();
+  // cargo metadata --locked accepts a lockfile whose workspace entries are stale
+  const lock = fs.readFileSync(path.join(ROOT, "Cargo.lock"), "utf8");
   for (const name of BINARIES) {
     if (crates[name] !== want) problems.push(`crate ${name} is ${crates[name] ?? "missing"}`);
+    const locked = lock.match(new RegExp(`\\n\\[\\[package\\]\\]\\nname = "${name}"\\nversion = "([^"]*)"`));
+    if (!locked || locked[1] !== want) {
+      problems.push(`Cargo.lock has ${name} at ${locked ? locked[1] : "no version"}`);
+    }
   }
   for (const dir of platformDirs()) {
     const pkg = readJson(manifestPath(dir));
@@ -149,9 +155,20 @@ function setVersion(/** @type {string | undefined} */ v) {
   if (updated === text && !text.includes(`version = "${version}"`)) {
     die("found no version in Cargo.toml's [workspace.package]");
   }
+  const lockFile = path.join(ROOT, "Cargo.lock");
+  const lock = fs.readFileSync(lockFile, "utf8");
   fs.writeFileSync(cargoToml, updated);
-  // rewrites only the workspace crates' entries in Cargo.lock
-  run("cargo", ["update", "--workspace", "--offline"], { cwd: ROOT });
+  // rewrites only the workspace crates' entries in Cargo.lock, offline when the registry
+  // cache allows it; a failure puts Cargo.toml back so nothing is left half bumped
+  const offline = spawnSync("cargo", ["update", "--workspace", "--offline"], { cwd: ROOT, stdio: "ignore" });
+  if (offline.status !== 0) {
+    const online = spawnSync("cargo", ["update", "--workspace"], { cwd: ROOT, stdio: "inherit" });
+    if (online.status !== 0) {
+      fs.writeFileSync(cargoToml, text);
+      fs.writeFileSync(lockFile, lock);
+      die("cargo update --workspace failed; Cargo.toml and Cargo.lock are unchanged");
+    }
+  }
 
   for (const dir of [MAIN, ...platformDirs()]) {
     const pkg = readJson(manifestPath(dir));
@@ -237,6 +254,7 @@ async function prepare(/** @type {string | undefined} */ tag) {
       fs.mkdirSync(out);
       fs.writeFileSync(path.join(out, "archive.tar.gz"), archive);
       run("tar", ["-xzf", "archive.tar.gz"], { cwd: out });
+      for (const bin of BINARIES) checkFormat(path.join(out, bin), target);
       const files = stage(target, out);
       packages.push({ target, dir, archive_sha256: actual, files });
     }
@@ -253,6 +271,33 @@ async function prepare(/** @type {string | undefined} */ tag) {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+/**
+ * Fails unless `file` is an executable for `target`: a manual run publishes without building,
+ * so a mislabelled archive would otherwise reach users who can't run it
+ * @param {string} file @param {string} target
+ */
+function checkFormat(file, target) {
+  if (!fs.existsSync(file)) die(`the ${target} archive has no ${path.basename(file)}`);
+  const head = Buffer.alloc(20);
+  const fd = fs.openSync(file, "r");
+  fs.readSync(fd, head, 0, 20, 0);
+  fs.closeSync(fd);
+  const elf = head.readUInt32BE(0) === 0x7f454c46;
+  const machO = head.readUInt32LE(0) === 0xfeedfacf;
+  // ELF e_machine at 18 (little-endian): 62 x86-64, 183 aarch64; Mach-O cputype at 4: arm64
+  const kind = elf
+    ? { 62: "linux-x86_64", 183: "linux-aarch64" }[head.readUInt16LE(18)]
+    : machO && head.readUInt32LE(4) === 0x0100000c
+      ? "macos-arm64"
+      : undefined;
+  const want = {
+    "x86_64-unknown-linux-gnu": "linux-x86_64",
+    "aarch64-unknown-linux-gnu": "linux-aarch64",
+    "aarch64-apple-darwin": "macos-arm64",
+  }[target];
+  if (kind !== want) die(`${file} is ${kind || "not a known executable"}, not ${want} for ${target}`);
 }
 
 /** The staged files still match what prepare downloaded for this version */
@@ -290,8 +335,10 @@ function publish(/** @type {boolean} */ dryRun) {
   const version = readJson(manifestPath(MAIN)).version;
   checkVersions(version);
   verifyPrepared(version);
-  // a prerelease such as 0.2.0-rc.1 goes to the "rc" dist-tag, never "latest"
-  const pre = version.split("-")[1]?.split(".")[0];
+  // a prerelease such as 0.2.0-rc.1 goes to the "rc" dist-tag, never "latest"; npm refuses a
+  // tag that parses as a version range, so a numeric one such as 0.2.0-1 goes to "next"
+  const id = version.split("-")[1]?.split(".")[0];
+  const pre = id && (/^[A-Za-z][0-9A-Za-z-]*$/.test(id) ? id : "next");
   const args = ["publish", "--access", "public", ...(pre ? ["--tag", pre] : []), ...(dryRun ? ["--dry-run"] : [])];
 
   // the main package last, so it never names a platform package npm lacks
