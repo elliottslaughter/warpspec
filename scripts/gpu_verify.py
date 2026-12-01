@@ -8,7 +8,8 @@ no rented GPU time is spent compiling
 `build` reads results/gen/sweep-check.tsv and takes every corpus model and regression fixture
 whose CPU run agreed with TLC and whose generated code is at most GPU_VERIFY_MAX_BYTES (1 MB),
 listing the larger ones in skipped.txt. It generates them from a `git archive` of HEAD, adds their
-kernels to kernels/src/lib.rs there, builds the sm_120 PTX (scripts/build-ptx.sh, so
+kernels to kernels/src/lib.rs there, builds the PTX for GPU_VERIFY_ARCH (sm_120 by default;
+sm_89 also runs on an L40S or an H100) with scripts/build-ptx.sh (so
 cargo-oxide must be at the pin) and a host binary with every model/gen model plus those, and
 packs the binary, the source tree and expected.tsv into GPU_VERIFY_OUT
 (~/.cache/tla-gpu/gpu-verify) and gpu-verify.tgz next to it.
@@ -56,6 +57,9 @@ def build():
     vdir.mkdir(parents=True)
     picked, skipped = [], []
     max_bytes = int(os.environ.get("GPU_VERIFY_MAX_BYTES", "1000000"))
+    arch = os.environ.get("GPU_VERIFY_ARCH", "sm_120")
+    if not re.fullmatch(r"sm_\d+", arch):
+        sys.exit(f"GPU_VERIFY_ARCH must look like sm_89, not {arch!r}")
     for cfg, name, exp, got, verdict in rows:
         if not verdict.startswith("PASS"):
             continue
@@ -95,7 +99,12 @@ def build():
     # a build-dir in cargo's config would share one lock with every other build of these crates
     env = {**os.environ, "TLAGPU_TARGET": str(home / ".cache/tla-gpu/target-verify"),
            "CARGO_BUILD_BUILD_DIR": str(home / ".cache/tla-gpu/target-verify/build")}
-    subprocess.run(["bash", str(src / "scripts/build-ptx.sh"), "sm_120"], env=env, check=True)
+    subprocess.run(["bash", str(src / "scripts/build-ptx.sh"), arch], env=env, check=True)
+    if arch != "sm_120":
+        # the host embeds kernels/ptx/tla_gpu.sm_120.ptx; PTX built for an older arch also JITs
+        # forward onto newer GPUs, so one sm_89 bundle runs on an L40S, an H100 or a 5090
+        shutil.copy(src / f"kernels/ptx/tla_gpu.{arch}.ptx", src / "kernels/ptx/tla_gpu.sm_120.ptx")
+    (out / "arch.txt").write_text(f"{arch}\n")
     env = {**os.environ, "CARGO_TARGET_DIR": str(home / ".cache/tla-gpu/target-verify-host"),
            "CARGO_BUILD_BUILD_DIR": str(home / ".cache/tla-gpu/target-verify-host/build"),
            "CARGO_PROFILE_RELEASE_DEBUG": "0", "RUST_MIN_STACK": str(256 << 20),
