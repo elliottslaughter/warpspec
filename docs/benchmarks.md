@@ -62,7 +62,7 @@ No generated model gives a count or verdict that differs from TLC's (`EWD998Chan
 
 ### TLC references
 
-A model's reference counts come from, in order: a single-worker TLC v1.8.0 log in `results/tlc/examples/`, a log in `results/tlc/` named in `LOCAL_ORACLES` in `xtask/src/verify.rs`, then the tlaplus/Examples manifest. Every model compared above has a TLC log or manifest counts; EWD998's log comes from `specs/ewd998/EWD998_N4_safety.cfg`, the same cfg without its liveness PROPERTIES. With one worker, TLC's reported depth is the BFS depth. Several manifests record a deeper depth from multi-worker runs: EWD840 10 against 9, ElevatorSafetySmall 37 against 36, and btree's `kvstore.cfg` 11 against 9. In each case the single-worker log agrees with the generated model. `scripts/tlc_examples_oracle.py` writes those logs.
+A model's reference counts come from, in order: a single-worker TLC v1.8.0 log in `results/tlc/examples/`, a log in `results/tlc/` named in `LOCAL_ORACLES` in `xtask/src/verify.rs`, then the tlaplus/Examples manifest. Every model compared above has a TLC log or manifest counts; EWD998's log comes from `specs/ewd998/EWD998_N4_safety.cfg`, the same cfg without its liveness PROPERTIES. With one worker, TLC's reported depth is the BFS depth. Several manifests record a deeper depth from multi-worker runs: EWD840 10 against 9, ElevatorSafetySmall 37 against 36, and btree's `kvstore.cfg` 11 against 9. In each case the single-worker log agrees with the generated model. `cargo xtask tlc examples-oracle` writes those logs.
 
 ## GPU verification
 
@@ -91,7 +91,7 @@ The tlaplus/Examples sweep, which needs `corpus/examples` and, for new TLC refer
 ```bash
 cargo build --release --manifest-path gen/Cargo.toml
 cargo xtask gen sweep                       # results/gen/sweep.tsv
-python3 scripts/tlc_examples_oracle.py      # optional: single-worker TLC logs
+cargo xtask tlc examples-oracle             # optional: single-worker TLC logs
 cargo xtask verify sweep-check              # results/gen/sweep-check.tsv
 ```
 

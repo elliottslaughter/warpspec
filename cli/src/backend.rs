@@ -55,7 +55,7 @@ pub struct GpuToolchain {
 /// The one-line setup hint for a missing GPU piece
 pub fn setup_hint() -> String {
     format!(
-        "GPU runs need an NVIDIA driver (nvidia-smi), a CUDA toolkit, Rust {OXIDE_TOOLCHAIN} with rust-src, rustc-dev and llvm-tools, and cargo-oxide at {OXIDE_REPO}@{}: run scripts/install-oxide.sh from a tla-gpu-model-checker checkout, or pass --cpu",
+        "GPU runs need an NVIDIA driver (nvidia-smi), a CUDA toolkit, Rust {OXIDE_TOOLCHAIN} with rust-src, rustc-dev and llvm-tools, and cargo-oxide at {OXIDE_REPO}@{}: run `cargo xtask build install-oxide` from a warpspec checkout, or pass --cpu",
         &OXIDE_REV[..12]
     )
 }

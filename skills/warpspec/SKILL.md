@@ -11,12 +11,12 @@ description: Model-check a protocol, state machine or concurrent algorithm by wr
 
 ```bash
 # --skill-dir also installs this skill, as DIR/warpspec
-curl -LSfs https://github.com/praveenperera/tla-gpu-model-checker/releases/latest/download/install.sh | sh -s -- --skill-dir ~/.claude/skills
+curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/install.sh | sh -s -- --skill-dir ~/.claude/skills
 # or with npm (Node 18 or newer):  npm install -g warpspec
 # or without installing:           npx warpspec check Spec.tla --json
 # or with cargo-binstall, one crate at a time:
-#   cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker warpspec
-#   cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker tla-gpu-gen
+#   cargo binstall --git https://github.com/praveenperera/warpspec warpspec
+#   cargo binstall --git https://github.com/praveenperera/warpspec tla-gpu-gen
 # or from a checkout:      cargo install --path cli && cargo install --path gen  # Rust 1.89 or newer
 ```
 
@@ -30,9 +30,10 @@ Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler, because the c
 
 | exit | `result` | Meaning | What to do |
 |---:|---|---|---|
-| 0 | `ok` | Every reachable state satisfies every invariant | Increase the bounds, or add invariants |
-| 12 | `violation` | `violation.property` is false in some reachable state | Find the bug in the design (or in the invariant) |
-| 11 | `deadlock` | A reachable state has no successor | Add the missing action, or `CHECK_DEADLOCK FALSE` if stopping is intended |
+| 0 | `ok` | Every reachable state satisfies every invariant and property | Increase the bounds, or add invariants / liveness properties |
+| 12 | `violation` | `violation.property` (an invariant, initial property or action property) failed; on invariant violations, `trace` holds a shortest counterexample | Inspect `trace` to see the exact failing interleaving and fix the design (or the invariant) |
+| 13 | `violation` | `violation.kind` is `liveness`: temporal `violation.property` failed (`lasso` gives `stem_len` and `cycle_len`) | Check fairness (`WF`/`SF`) or fix the liveness bug |
+| 11 | `deadlock` | A reachable state has no successor; `trace` holds a shortest path to it | Inspect `trace`, add the missing action, or `CHECK_DEADLOCK FALSE` if stopping is intended |
 | 10 | `error` | `error.kind` is `assumption`: an ASSUME is false | Fix the constants in the cfg, or the ASSUME |
 | 76 | `error` | `error.kind`: `evaluation` (an invariant raised an error, such as a failed Assert) or `encoding_overflow` with `error.invariant` set | See `error.hint` |
 | 75 | `error` | `error.kind` is `encoding_overflow`: computing a successor failed, or a value outgrew its inferred type | See `error.hint` |
@@ -40,7 +41,7 @@ Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler, because the c
 
 4. On success, `stats.distinct`, `stats.generated` and `stats.depth` match TLC exactly. Use them to check that the model explores what you meant: a tiny `distinct` usually means the guards are too strict. If `unchecked_assumptions` is not empty, the generator could not evaluate those ASSUMEs, which TLC checks before the search; the pass holds only if they are TRUE, so confirm them with TLC or rewrite them as constant expressions.
 
-No counterexample trace is printed, only the invariant's name. To find the bad state, split the invariant into smaller named conjuncts, or temporarily add an invariant that names the suspected situation and see whether it fails.
+5. On invariant or deadlock violations, `warpspec` reconstructs a shortest counterexample trace (`trace` in `--json`, TLC-style state dump in human output; pass `--no-trace` to skip or `--trace-limit N` to cap). Liveness violations report the property name and `lasso` (`stem_len`, `cycle_len`) rather than decoded states.
 
 ## Spec template
 
@@ -92,21 +93,22 @@ INVARIANTS TypeOK MutualExclusion
 - Give every variable a type in a `TypeOK`-style invariant (`x \in S`, `f \in [D -> R]`, `s \in Seq(S)` together with a length bound such as `Len(s) <= 3`, `m \in SUBSET Msgs`). Otherwise the generator infers types from Init and Next.
 - Keep the state finite. Bound counters with a `CONSTRAINT` (`StateConstraint == clock[p] <= MaxClock`) or in `TypeOK`. An unbounded integer gets 5 bits (`--int-bits N` widens it), and a value outside its type is reported as `encoding_overflow`.
 - Use model values (`p1`, `p2`) for process ids, and `SYMMETRY` in the cfg to cut the state space when the processes are interchangeable.
-- Only safety is checked: invariants and `[]P` properties. Liveness properties and fairness are refused unless you pass `--skip-liveness`, which skips them. VIEW is refused.
-- To use CommunityModules, pass `--lib path/to/CommunityModules/modules`.
+- Liveness properties, `WF`/`SF` fairness, and initial/action `PROPERTY` checks run on the CPU (`--cpu`, or pass `--skip-liveness` for safety only / GPU runs). Liveness under `SYMMETRY` and `VIEW` are refused.
+- `CommunityModules`, `TLCExt` and `Randomization` are built in; use `--lib DIR` only for local or custom extra modules.
 - A `generation` error names the construct the generator couldn't lower. Rewrite that expression in plainer TLA+ (an explicit set, a bounded quantifier, no unbounded `Seq(S)` membership without a length bound) and rerun.
 
 ## Scaling up
 
 - Increase one constant at a time; distinct states usually grow geometrically. The JSON gives `stats.seconds` and `stats.distinct_per_s` so you can extrapolate.
 - `--threads N` sets the CPU thread count (default: all cores). `--slots N` (or `2^k`) sizes the fingerprint table: 8 bytes a slot, and the default is 2^27 slots (1 GiB). Keep it at least 1.5× the expected distinct states. `--compact 2^k` stores states in about 6 bytes each instead.
-- `--gpu` runs on an NVIDIA GPU, 10–40× faster than the CPU on large models. The first run of each spec compiles kernels with cuda-oxide (installed by `scripts/install-oxide.sh` in a checkout), which takes minutes. If anything is missing, the error is a one-line setup hint. Without `--cpu` or `--gpu`, the checker uses a GPU when one and the toolchain are present, and the CPU otherwise.
+- `--gpu` runs on an NVIDIA GPU, 10–40× faster than the CPU on large models. The first run of each spec compiles kernels with cuda-oxide (installed by `cargo xtask build install-oxide` in a checkout), which takes minutes. If anything is missing, the error is a one-line setup hint. Without `--cpu` or `--gpu`, the checker uses a GPU when one and the toolchain are present, and the CPU otherwise.
 
 ## Useful flags
 
 ```
 warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--threads N|auto] [--slots N] [--compact BUCKETS]
-              [--skip-liveness] [--lib DIR]... [--int-bits N] [--json] [--cache-dir DIR] [--no-cache]
+              [--skip-liveness] [--no-trace] [--trace-limit N] [--lib DIR]... [--int-bits N]
+              [--json] [--cache-dir DIR] [--no-cache]
 warpspec gen Spec.tla Spec.cfg Out.rs      # only the generated Rust, to see how a spec was lowered
 ```
 

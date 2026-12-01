@@ -12,9 +12,9 @@ const os = require("os");
 const path = require("path");
 
 const INSTALL_SH =
-  "curl -LSfs https://github.com/praveenperera/tla-gpu-model-checker/releases/latest/download/install.sh | sh";
+  "curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/install.sh | sh";
 const FROM_SOURCE =
-  "cargo install --locked --git https://github.com/praveenperera/tla-gpu-model-checker warpspec tla-gpu-gen";
+  "cargo install --locked --git https://github.com/praveenperera/warpspec warpspec tla-gpu-gen";
 const SUPPORTED = "Linux x64 and arm64 with glibc 2.28 or newer, and macOS on Apple silicon";
 
 /** @param {string[]} lines */

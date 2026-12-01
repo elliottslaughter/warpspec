@@ -36,10 +36,7 @@ pub fn repo_root(explicit: Option<&Path>) -> Result<PathBuf> {
         .map(Path::to_path_buf);
     match built {
         Some(root) if is_repo_root(&root) => Ok(root),
-        _ => bail!(
-            "no tla-gpu-model-checker checkout above {}; pass --root",
-            cwd.display()
-        ),
+        _ => bail!("no warpspec checkout above {}; pass --root", cwd.display()),
     }
 }
 

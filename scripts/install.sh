@@ -2,7 +2,7 @@
 # Install the warpspec command and its generator, tla-gpu-gen, from GitHub Releases.
 #
 # One-liner (Linux x86_64 or arm64, or Apple silicon on macOS):
-#   curl -LSfs https://github.com/praveenperera/tla-gpu-model-checker/releases/latest/download/install.sh | sh
+#   curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/install.sh | sh
 #
 # Asset names match .github/workflows/release.yml:
 #   warpspec-<tag>-x86_64-unknown-linux-gnu.tar.gz
@@ -13,7 +13,7 @@
 #
 # Modified from avencera/speakrs, which started from https://github.com/japaric/trust.
 
-DEFAULT_GIT="praveenperera/tla-gpu-model-checker"
+DEFAULT_GIT="praveenperera/warpspec"
 BIN="warpspec"
 GEN="tla-gpu-gen"
 

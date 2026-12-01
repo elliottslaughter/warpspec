@@ -10,4 +10,4 @@ exclude = ["host", "kernels"]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/praveenperera/tla-gpu-model-checker"
+repository = "https://github.com/praveenperera/warpspec"

@@ -10,13 +10,13 @@
     "formal methods",
     "gpu"
   ],
-  "homepage": "https://github.com/praveenperera/tla-gpu-model-checker#readme",
+  "homepage": "https://github.com/praveenperera/warpspec#readme",
   "bugs": {
-    "url": "https://github.com/praveenperera/tla-gpu-model-checker/issues"
+    "url": "https://github.com/praveenperera/warpspec/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/praveenperera/tla-gpu-model-checker.git"
+    "url": "git+https://github.com/praveenperera/warpspec.git"
   },
   "license": "Apache-2.0",
   "author": "Praveen Perera",

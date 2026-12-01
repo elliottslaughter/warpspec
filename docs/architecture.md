@@ -1,6 +1,6 @@
 # Architecture
 
-tla-gpu-model-checker compiles a TLA+ spec and its TLC config into a `no_std` Rust model, then runs breadth-first search over that model on the CPU or, through [cuda-oxide](https://github.com/NVIDIA/cuda-rust), on an NVIDIA GPU. Both drivers run the same generated code.
+warpspec compiles a TLA+ spec and its TLC config into a `no_std` Rust model, then runs breadth-first search over that model on the CPU or, through [cuda-oxide](https://github.com/NVIDIA/cuda-rust), on an NVIDIA GPU. Both drivers run the same generated code.
 
 ## Checking your own spec
 
@@ -106,7 +106,7 @@ The checking runs record nothing for a trace, so they keep their speed and the k
 
 Each step names its action as TLC does: the cfg's `NEXT` operator, or the last operator Next reaches through disjunctions, `\E` over constant domains, LETs and calls with constant arguments, with those arguments (`Send(p1,0)`). A conjunction, IF, CASE, `\A` or `\E` over a domain known only at run time ends the split, so those steps keep the enclosing name. A call with a state-dependent argument also ends it, named for the called operator without arguments (`Step`). TLC's location suffix (`line 68, col 18 ...`) is not printed.
 
-Values print as TLC prints them: strings with `\"`, `\\`, `\n`, `\t`, `\r` and `\f` escapes, a function on strings as a record only when every key is a name (`[a |-> 1]` but `("node-1" :> 1)`), and a described set a state holds, such as `SUBSET {a}`, by its members (up to 4096 of them, then as its expression). Values print in the generator's sorted order. TLC prints set members and record fields in the order it first met them, so text can differ while the values are equal, and where several shortest paths exist TLC's search order can pick another one of the same length. `scripts/trace_check.py` compares traces with TLC's logs.
+Values print as TLC prints them: strings with `\"`, `\\`, `\n`, `\t`, `\r` and `\f` escapes, a function on strings as a record only when every key is a name (`[a |-> 1]` but `("node-1" :> 1)`), and a described set a state holds, such as `SUBSET {a}`, by its members (up to 4096 of them, then as its expression). Values print in the generator's sorted order. TLC prints set members and record fields in the order it first met them, so text can differ while the values are equal, and where several shortest paths exist TLC's search order can pick another one of the same length. `cargo xtask verify traces` compares traces with TLC's logs.
 
 The generated model carries what this needs, behind `#[cfg(not(target_arch = "nvptx64"))]` so the device build never sees it: `VAR_NAMES`, `SLOT_NAMES` (each slot's action), and a `trace` module that decodes every packed variable through a `Visit` trait (`trace::var`), writes TLA+ text (`trace::fmt_var`, `trace::fmt_state`) with only `core::fmt`, and lists successors with the slot that built them (`trace::successors`).
 

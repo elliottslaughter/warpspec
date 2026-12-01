@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const PACKAGES = path.join(ROOT, "npm/packages");
 const MAIN = "warpspec";
-const REPO = "praveenperera/tla-gpu-model-checker";
+const REPO = "praveenperera/warpspec";
 const BINARIES = ["warpspec", "tla-gpu-gen"];
 const LICENSES = ["LICENSE", "THIRD_PARTY_LICENSES.md"];
 const PREPARED = path.join(PACKAGES, ".prepared.json");
