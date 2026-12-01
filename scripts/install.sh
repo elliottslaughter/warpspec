@@ -9,6 +9,8 @@
 #   warpspec-<tag>-aarch64-unknown-linux-gnu.tar.gz
 #   warpspec-<tag>-aarch64-apple-darwin.tar.gz
 #
+# npm ships the same binaries: npx warpspec check Spec.tla, or npm install -g warpspec.
+#
 # Modified from avencera/speakrs, which started from https://github.com/japaric/trust.
 
 DEFAULT_GIT="praveenperera/tla-gpu-model-checker"

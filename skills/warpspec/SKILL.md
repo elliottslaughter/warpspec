@@ -12,6 +12,8 @@ description: Model-check a protocol, state machine or concurrent algorithm by wr
 ```bash
 # --skill-dir also installs this skill, as DIR/warpspec
 curl -LSfs https://github.com/praveenperera/tla-gpu-model-checker/releases/latest/download/install.sh | sh -s -- --skill-dir ~/.claude/skills
+# or with npm (Node 18 or newer):  npm install -g warpspec
+# or without installing:           npx warpspec check Spec.tla --json
 # or with cargo-binstall, one crate at a time:
 #   cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker warpspec
 #   cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker tla-gpu-gen

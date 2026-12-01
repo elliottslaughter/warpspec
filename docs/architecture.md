@@ -119,6 +119,7 @@ The build refuses PTX that contains a `call`, and writes `ptxas -v` register and
 | `host/` | The CPU and GPU (`--features gpu`) BFS drivers; prints one JSON object per run |
 | `kernels/` | The cuda-oxide kernel crate and the committed PTX |
 | `specs/` | Specs and configs from tlaplus/Examples, local configs, and generator regression fixtures (`specs/regress/`) |
+| `npm/` | The `warpspec` npm package, its three platform packages and `npm/scripts/npm.mjs`, which versions, stages, smoke-tests and publishes them |
 | `skills/warpspec/` | Agent skill for modelling and checking with `warpspec check --json` |
 | `scripts/` | `install.sh`, and benchmark, TLC oracle, corpus sweep and GPU verification scripts |
 | `results/` | Raw JSON, TLC logs, sweep tables and profiles behind the published numbers |

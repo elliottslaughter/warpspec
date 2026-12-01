@@ -22,10 +22,11 @@ With liveness skipped, the generator produces Rust for 119 of the 191 exhaustive
 
 ## Quickstart
 
-Install `warpspec` and the generator `tla-gpu-gen` (Linux x86_64 and aarch64, macOS on Apple silicon). Each check compiles the spec to native code with `cargo`, so a Rust toolchain (1.88 or newer) and a C compiler are needed too. `install.sh` puts both binaries in `~/.local/bin` (`--to DIR` to change it, `--skill-dir ~/.claude/skills` to add the agent skill):
+Install `warpspec` and the generator `tla-gpu-gen` (Linux x86_64 and aarch64, macOS on Apple silicon). Each check compiles the spec to native code with `cargo`, so a Rust toolchain (1.88 or newer) and a C compiler are needed too. `install.sh` puts both binaries in `~/.local/bin` (`--to DIR` to change it, `--skill-dir ~/.claude/skills` to add the agent skill). npm ships the same binaries, so `npx warpspec check Spec.tla` runs a check without installing anything:
 
 ```bash
 curl -LSfs https://github.com/praveenperera/tla-gpu-model-checker/releases/latest/download/install.sh | sh
+# or with npm (Node 18 or newer):  npm install -g warpspec
 # or with cargo-binstall, one crate at a time:
 #   cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker warpspec
 #   cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker tla-gpu-gen

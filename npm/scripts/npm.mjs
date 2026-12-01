@@ -1,0 +1,446 @@
+#!/usr/bin/env node
+// @ts-check
+// Versions, stages, checks and publishes the warpspec npm packages, with no dependencies
+// beyond Node 18 or newer, npm, cargo and tar
+//
+//   node npm/scripts/npm.mjs version X.Y.Z          set the crates' and every package's version
+//   node npm/scripts/npm.mjs check-versions [vX.Y.Z] the packages agree with the crates (and tag)
+//   node npm/scripts/npm.mjs stage TARGET DIR       copy DIR's warpspec and tla-gpu-gen into
+//                                                    TARGET's package, plus the license files
+//   node npm/scripts/npm.mjs prepare vX.Y.Z         stage every target from that GitHub release
+//   node npm/scripts/npm.mjs smoke [--cache-dir D]  pack, install and run the host's packages
+//   node npm/scripts/npm.mjs publish [--dry-run]    publish what prepare staged, skipping
+//                                                    versions npm already has
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const PACKAGES = path.join(ROOT, "npm/packages");
+const MAIN = "warpspec";
+const REPO = "praveenperera/tla-gpu-model-checker";
+const BINARIES = ["warpspec", "tla-gpu-gen"];
+const LICENSES = ["LICENSE", "THIRD_PARTY_LICENSES.md"];
+const PREPARED = path.join(PACKAGES, ".prepared.json");
+
+/** Release targets and the package directory each one fills, matching release.yml */
+const TARGETS = {
+  "x86_64-unknown-linux-gnu": "linux-x64-gnu",
+  "aarch64-unknown-linux-gnu": "linux-arm64-gnu",
+  "aarch64-apple-darwin": "darwin-arm64",
+};
+
+/** @param {string} msg @returns {never} */
+function die(msg) {
+  console.error(`npm.mjs: ${msg}`);
+  process.exit(1);
+}
+
+/**
+ * Runs a command, failing on a non-zero exit
+ * @param {string} cmd @param {string[]} args @param {import("node:child_process").SpawnSyncOptions} [opts]
+ */
+function run(cmd, args, opts = {}) {
+  const res = spawnSync(cmd, args, { stdio: "inherit", ...opts });
+  if (res.error) die(`${cmd}: ${res.error.message}`);
+  if (res.status !== 0) die(`${cmd} ${args.join(" ")} exited ${res.status ?? res.signal}`);
+  return res;
+}
+
+/** @param {string} cmd @param {string[]} args @param {import("node:child_process").SpawnSyncOptions} [opts] */
+function output(cmd, args, opts = {}) {
+  return String(run(cmd, args, { stdio: ["ignore", "pipe", "inherit"], ...opts }).stdout);
+}
+
+/** @param {string} file */
+function readJson(file) {
+  return JSON.parse(fs.readFileSync(file, "utf8"));
+}
+
+/** @param {string} file @param {unknown} value */
+function writeJson(file, value) {
+  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** @param {string} file */
+function sha256(file) {
+  return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+/** @param {string} dir */
+function manifestPath(dir) {
+  return path.join(PACKAGES, dir, "package.json");
+}
+
+const platformDirs = () => Object.values(TARGETS);
+
+/** `vX.Y.Z` or `X.Y.Z` as `X.Y.Z` */
+function parseVersion(/** @type {string | undefined} */ v) {
+  const version = (v || "").replace(/^v/, "");
+  if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
+    die(`${v || "(none)"} is not a version such as 0.2.0 or v0.2.0`);
+  }
+  return version;
+}
+
+/** The workspace crates' versions, as cargo reads them */
+function crateVersions() {
+  const meta = JSON.parse(
+    output("cargo", ["metadata", "--no-deps", "--format-version", "1", "--locked"], { cwd: ROOT })
+  );
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const p of meta.packages) out[p.name] = p.version;
+  return out;
+}
+
+/** Every mismatch between the crates, the packages and `want` */
+function versionProblems(/** @type {string} */ want) {
+  const problems = [];
+  const crates = crateVersions();
+  for (const name of BINARIES) {
+    if (crates[name] !== want) problems.push(`crate ${name} is ${crates[name] ?? "missing"}`);
+  }
+  for (const dir of platformDirs()) {
+    const pkg = readJson(manifestPath(dir));
+    if (pkg.name !== `${MAIN}-${dir}`) problems.push(`${dir}/package.json is named ${pkg.name}`);
+    if (pkg.version !== want) problems.push(`${pkg.name} is ${pkg.version}`);
+  }
+  const main = readJson(manifestPath(MAIN));
+  if (main.version !== want) problems.push(`${MAIN} is ${main.version}`);
+  const deps = main.optionalDependencies || {};
+  const expected = platformDirs().map((d) => `${MAIN}-${d}`);
+  for (const name of expected) {
+    if (deps[name] !== want) problems.push(`${MAIN} depends on ${name}@${deps[name] ?? "nothing"}`);
+  }
+  for (const name of Object.keys(deps)) {
+    if (!expected.includes(name)) problems.push(`${MAIN} depends on ${name}, which no target builds`);
+  }
+  if (main.dependencies && Object.keys(main.dependencies).length) {
+    problems.push(`${MAIN} has runtime dependencies; its shim needs none`);
+  }
+  return problems;
+}
+
+function checkVersions(/** @type {string | undefined} */ tag) {
+  const want = tag ? parseVersion(tag) : readJson(manifestPath(MAIN)).version;
+  const problems = versionProblems(want);
+  if (problems.length) {
+    die(
+      `expected ${want} everywhere:\n  ${problems.join("\n  ")}\nrun: node npm/scripts/npm.mjs version ${want}`
+    );
+  }
+  console.log(`warpspec crates and npm packages are all ${want}`);
+}
+
+function setVersion(/** @type {string | undefined} */ v) {
+  const version = parseVersion(v);
+  const cargoToml = path.join(ROOT, "Cargo.toml");
+  const text = fs.readFileSync(cargoToml, "utf8");
+  // only the [workspace.package] table's version, which every crate inherits
+  const updated = text.replace(
+    /(\[workspace\.package\][^[]*?\nversion\s*=\s*")[^"]*(")/,
+    `$1${version}$2`
+  );
+  if (updated === text && !text.includes(`version = "${version}"`)) {
+    die("found no version in Cargo.toml's [workspace.package]");
+  }
+  fs.writeFileSync(cargoToml, updated);
+  // rewrites only the workspace crates' entries in Cargo.lock
+  run("cargo", ["update", "--workspace", "--offline"], { cwd: ROOT });
+
+  for (const dir of [MAIN, ...platformDirs()]) {
+    const pkg = readJson(manifestPath(dir));
+    pkg.version = version;
+    if (pkg.optionalDependencies) {
+      for (const name of Object.keys(pkg.optionalDependencies)) {
+        pkg.optionalDependencies[name] = version;
+      }
+    }
+    writeJson(manifestPath(dir), pkg);
+  }
+  checkVersions(version);
+}
+
+/** Copies the license files into a package */
+function stageLicenses(/** @type {string} */ dir) {
+  for (const f of LICENSES) fs.copyFileSync(path.join(ROOT, f), path.join(PACKAGES, dir, f));
+}
+
+/** Copies `from`'s binaries into `target`'s package, returning their checksums */
+function stage(/** @type {string | undefined} */ target, /** @type {string | undefined} */ from) {
+  const dir = target && TARGETS[/** @type {keyof typeof TARGETS} */ (target)];
+  if (!dir) die(`stage needs a target, one of ${Object.keys(TARGETS).join(", ")}`);
+  if (!from) die("stage needs the directory holding warpspec and tla-gpu-gen");
+  /** @type {Record<string, string>} */
+  const sums = {};
+  for (const bin of BINARIES) {
+    const src = path.join(from, bin);
+    if (!fs.statSync(src, { throwIfNoEntry: false })?.isFile()) die(`no ${bin} in ${from}`);
+    const dest = path.join(PACKAGES, dir, bin);
+    fs.rmSync(dest, { force: true });
+    fs.copyFileSync(src, dest);
+    fs.chmodSync(dest, 0o755);
+    sums[bin] = sha256(dest);
+  }
+  stageLicenses(dir);
+  stageLicenses(MAIN);
+  console.log(`staged ${target} into npm/packages/${dir}`);
+  return sums;
+}
+
+/** The release target this machine runs, if any */
+function hostTarget() {
+  const key = `${process.platform}-${process.arch}`;
+  return /** @type {Record<string, keyof typeof TARGETS>} */ ({
+    "linux-x64": "x86_64-unknown-linux-gnu",
+    "linux-arm64": "aarch64-unknown-linux-gnu",
+    "darwin-arm64": "aarch64-apple-darwin",
+  })[key];
+}
+
+/** @param {string} url */
+async function download(url) {
+  const res = await fetch(url, { redirect: "follow" });
+  if (!res.ok) die(`GET ${url}: HTTP ${res.status}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+async function prepare(/** @type {string | undefined} */ tag) {
+  if (!tag) die("prepare needs the release tag, such as v0.2.0");
+  const version = parseVersion(tag);
+  checkVersions(tag);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "warpspec-npm-"));
+  try {
+    const packages = [];
+    for (const [target, dir] of Object.entries(TARGETS)) {
+      const base = `warpspec-${tag}-${target}`;
+      // WARPSPEC_NPM_RELEASES points prepare at a local copy of the releases, for testing
+      const releases = process.env.WARPSPEC_NPM_RELEASES || `https://github.com/${REPO}/releases/download`;
+      const url = `${releases}/${tag}`;
+      console.log(`downloading ${base}.tar.gz`);
+      const archive = await download(`${url}/${base}.tar.gz`);
+      const sums = (await download(`${url}/${base}.sha256`)).toString("utf8");
+      const expected = sums
+        .split("\n")
+        .map((l) => l.trim().split(/\s+/))
+        .find(([, f]) => f === `${base}.tar.gz` || f === `*${base}.tar.gz`)?.[0];
+      const actual = createHash("sha256").update(archive).digest("hex");
+      if (!expected || expected !== actual) {
+        die(`checksum mismatch for ${base}.tar.gz: expected ${expected || "nothing"}, got ${actual}`);
+      }
+      const out = path.join(tmp, target);
+      fs.mkdirSync(out);
+      fs.writeFileSync(path.join(out, "archive.tar.gz"), archive);
+      run("tar", ["-xzf", "archive.tar.gz"], { cwd: out });
+      const files = stage(target, out);
+      packages.push({ target, dir, archive_sha256: actual, files });
+    }
+
+    // the host's binary must be the release it claims to be
+    const host = hostTarget();
+    if (host) {
+      const bin = path.join(PACKAGES, TARGETS[host], "warpspec");
+      const reported = output(bin, ["--version"]).trim();
+      if (reported !== `warpspec ${version}`) die(`${bin} reports "${reported}", not warpspec ${version}`);
+    }
+    writeJson(PREPARED, { version, tag, packages });
+    console.log(`prepared every package for ${tag}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** The staged files still match what prepare downloaded for this version */
+function verifyPrepared(/** @type {string} */ version) {
+  if (!fs.existsSync(PREPARED)) die("nothing is prepared; run prepare with the release tag first");
+  const prepared = readJson(PREPARED);
+  if (prepared.version !== version) die(`prepared ${prepared.version}, but the packages are ${version}`);
+  for (const dir of platformDirs()) {
+    const entry = prepared.packages.find((/** @type {{dir: string}} */ p) => p.dir === dir);
+    if (!entry) die(`${dir} was not prepared`);
+    for (const bin of BINARIES) {
+      const file = path.join(PACKAGES, dir, bin);
+      if (!fs.existsSync(file) || sha256(file) !== entry.files[bin]) {
+        die(`${file} is not the binary prepare staged; run prepare again`);
+      }
+    }
+  }
+  for (const dir of [MAIN, ...platformDirs()]) {
+    for (const f of LICENSES) {
+      if (!fs.existsSync(path.join(PACKAGES, dir, f))) die(`npm/packages/${dir} has no ${f}`);
+    }
+  }
+}
+
+/** Whether npm already has `name@version` */
+function published(/** @type {string} */ name, /** @type {string} */ version) {
+  const res = spawnSync("npm", ["view", `${name}@${version}`, "version"], { encoding: "utf8" });
+  // a package without that version prints nothing; one never published is E404
+  if (res.status === 0) return res.stdout.trim() !== "";
+  if (/E404/.test(res.stderr)) return false;
+  return die(`npm view ${name}@${version} failed: ${res.stderr.trim()}`);
+}
+
+function publish(/** @type {boolean} */ dryRun) {
+  const version = readJson(manifestPath(MAIN)).version;
+  checkVersions(version);
+  verifyPrepared(version);
+  // a prerelease such as 0.2.0-rc.1 goes to the "rc" dist-tag, never "latest"
+  const pre = version.split("-")[1]?.split(".")[0];
+  const args = ["publish", "--access", "public", ...(pre ? ["--tag", pre] : []), ...(dryRun ? ["--dry-run"] : [])];
+
+  // the main package last, so it never names a platform package npm lacks
+  for (const dir of [...platformDirs(), MAIN]) {
+    const name = readJson(manifestPath(dir)).name;
+    // a rerun after a partial publish skips what is up already, since npm refuses a version twice
+    if (!dryRun && published(name, version)) {
+      console.log(`${name}@${version} is already on npm, skipping`);
+      continue;
+    }
+    console.log(`publishing ${name}@${version}`);
+    run("npm", args, { cwd: path.join(PACKAGES, dir) });
+  }
+}
+
+/**
+ * Packs the main package and the host's platform package, installs them as npm users would,
+ * and checks the skill's example and a violating spec through npx, the shim and a global
+ * install
+ * @param {string[]} args
+ */
+function smoke(args) {
+  const host = hostTarget();
+  if (!host) die(`no release target for ${process.platform} ${process.arch}`);
+  const platformDir = TARGETS[host];
+  for (const f of BINARIES) {
+    if (!fs.existsSync(path.join(PACKAGES, platformDir, f))) {
+      die(`npm/packages/${platformDir} has no ${f}; stage it first`);
+    }
+  }
+  const cacheAt = args.indexOf("--cache-dir");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "warpspec-smoke-"));
+  const cache = cacheAt >= 0 ? path.resolve(args[cacheAt + 1]) : path.join(tmp, "cache");
+
+  try {
+    const packs = path.join(tmp, "packs");
+    fs.mkdirSync(packs);
+    /** @param {string} dir */
+    const pack = (dir) => {
+      const out = JSON.parse(
+        output("npm", ["pack", "--json", "--pack-destination", packs], { cwd: path.join(PACKAGES, dir) })
+      )[0];
+      const files = out.files.map((/** @type {{path: string}} */ f) => f.path);
+      for (const f of LICENSES) {
+        if (!files.includes(f)) die(`the ${out.name} tarball has no ${f}`);
+      }
+      return { file: path.join(packs, out.filename), files };
+    };
+    const main = pack(MAIN);
+    const platform = pack(platformDir);
+    for (const bin of BINARIES) {
+      if (!platform.files.includes(bin)) die(`the ${platformDir} tarball has no ${bin}`);
+    }
+
+    // no WARPSPEC_GEN, so warpspec must find the tla-gpu-gen beside it
+    const env = { ...process.env, WARPSPEC_NO_GPU: "1" };
+    delete env.WARPSPEC_GEN;
+    delete env.WARPSPEC_CACHE_DIR;
+    const install = ["--ignore-scripts", "--no-audit", "--no-fund", "--no-save"];
+
+    const project = path.join(tmp, "project");
+    fs.mkdirSync(project);
+    writeJson(path.join(project, "package.json"), { private: true });
+    run("npm", ["install", ...install, main.file, platform.file], { cwd: project, env });
+    for (const f of ["skills/warpspec/examples/Lock.tla", "skills/warpspec/examples/Lock.cfg", "cli/tests/specs/Jugs.tla", "cli/tests/specs/Jugs.cfg"]) {
+      fs.copyFileSync(path.join(ROOT, f), path.join(project, path.basename(f)));
+    }
+
+    const global = path.join(tmp, "global");
+    run("npm", ["install", "--global", "--prefix", global, ...install, main.file, platform.file], { env });
+    const globalBin = path.join(global, "bin", "warpspec");
+
+    /** @type {[string, string[]][]} */
+    const launchers = [
+      ["npx", ["npx", "--no-install", "warpspec"]],
+      ["the shim", [process.execPath, path.join(project, "node_modules/warpspec/bin/warpspec")]],
+      ["npm install -g", [globalBin]],
+    ];
+    for (const [how, [cmd, ...pre]] of launchers) {
+      /** @param {string[]} a */
+      const ws = (a) =>
+        spawnSync(cmd, [...pre, ...a, "--cache-dir", cache], { cwd: project, env, encoding: "utf8" });
+
+      const lock = ws(["check", "Lock.tla", "--cpu", "--json"]);
+      const lockJson = parseReport(how, lock);
+      if (
+        lock.status !== 0 ||
+        lockJson.result !== "ok" ||
+        lockJson.stats.distinct !== 20 ||
+        lockJson.stats.generated !== 49 ||
+        lockJson.stats.depth !== 5
+      ) {
+        die(`${how}: Lock.tla gave exit ${lock.status}: ${lock.stdout}${lock.stderr}`);
+      }
+      const jugs = ws(["check", "Jugs.tla", "--cpu", "--json"]);
+      const jugsJson = parseReport(how, jugs);
+      if (jugs.status !== 12 || jugsJson.result !== "violation" || jugsJson.violation.property !== "NotSolved") {
+        die(`${how}: Jugs.tla gave exit ${jugs.status}: ${jugs.stdout}${jugs.stderr}`);
+      }
+      console.log(`${how}: Lock.tla ok (20 distinct, 49 generated, depth 5), Jugs.tla exit 12 NotSolved`);
+    }
+
+    // without its platform package the shim must say what is missing and how to fix it
+    const bare = path.join(tmp, "bare");
+    fs.mkdirSync(bare);
+    writeJson(path.join(bare, "package.json"), { private: true });
+    run("npm", ["install", ...install, "--omit=optional", main.file], { cwd: bare, env });
+    const missing = spawnSync(process.execPath, [path.join(bare, "node_modules/warpspec/bin/warpspec"), "--version"], {
+      env,
+      encoding: "utf8",
+    });
+    if (missing.status !== 1 || !missing.stderr.includes(`the warpspec-${platformDir} package is not installed`)) {
+      die(`a missing platform package gave exit ${missing.status}: ${missing.stderr}`);
+    }
+    console.log("a missing platform package exits 1 with an install hint");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** @param {string} how @param {import("node:child_process").SpawnSyncReturns<string>} res */
+function parseReport(how, res) {
+  try {
+    return JSON.parse(res.stdout.trim());
+  } catch {
+    return die(`${how}: stdout is not one JSON object (exit ${res.status ?? res.signal}):\n${res.stdout}${res.stderr}`);
+  }
+}
+
+const [cmd, ...rest] = process.argv.slice(2);
+switch (cmd) {
+  case "version":
+    setVersion(rest[0]);
+    break;
+  case "check-versions":
+    checkVersions(rest[0]);
+    break;
+  case "stage":
+    stage(rest[0], rest[1]);
+    break;
+  case "prepare":
+    await prepare(rest[0]);
+    break;
+  case "smoke":
+    smoke(rest);
+    break;
+  case "publish":
+    publish(rest.includes("--dry-run"));
+    break;
+  default:
+    die("usage: npm.mjs version|check-versions|stage|prepare|smoke|publish (see the header)");
+}
