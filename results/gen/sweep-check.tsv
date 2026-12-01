@@ -27,7 +27,7 @@ specifications/GameOfLife/GameOfLife.cfg	s_gameoflife_gameoflife	success 65536/1
 specifications/GermanProtocol/MCGermanCMPWithMutex.cfg	s_germanprotocol_mcgermancmpwithmutex	success 1107/3281/19	success 1107/3281/19	PASS
 specifications/GermanProtocol/MCGermanControl.cfg	s_germanprotocol_mcgermancontrol	success 735/1946/19	success 735/1946/19	PASS (safety only)
 specifications/GermanProtocol/MCGermanData.cfg	s_germanprotocol_mcgermandata	success 852/2493/19	success 852/2493/19	PASS (safety only)
-specifications/Huang/Huang.cfg	s_huang_huang	success	gen failed: Run with RUST_BACKTRACE=full to include source snippets.	GEN FAIL (--int-bits 8)
+specifications/Huang/Huang.cfg	s_huang_huang	success	gen failed: Run with RUST_BACKTRACE=full to include source snippets.	GEN FAIL
 specifications/KeyValueStore/MCKVSSafetyLarge.cfg	s_keyvaluestore_mckvssafetylarge	success	over 600 s	TIMEOUT
 specifications/KeyValueStore/MCKVSSafetyMedium.cfg	s_keyvaluestore_mckvssafetymedium	success 17220672/365609473/22 [kvs-safety-medium-w1.log]	success 17220672/365609473/22	PASS
 specifications/KeyValueStore/MCKVSSafetySmall.cfg	s_keyvaluestore_mckvssafetysmall	success 3409605/56349379/23 [kvs-safety-small-w8.log]	success 3409605/56349379/23	PASS
@@ -196,3 +196,5 @@ specs/regress/TheoremTuple.cfg	s_specs_regress_theoremtuple	success 0/0/0	succes
 specs/regress/IdentityInst.cfg	s_specs_regress_identityinst	success 3/3/3	success 3/3/3	PASS
 specs/regress/BundledExt.cfg	s_specs_regress_bundledext	success 4/4/4	success 4/4/4	PASS
 specs/regress/FoldPad.cfg	s_specs_regress_foldpad	success 4/4/4	success 4/4/4	PASS
+specs/regress/JavaBits.cfg	s_specs_regress_javabits	success 5/5/5	success 5/5/5	PASS
+specs/regress/SpecAlias.cfg	s_specs_regress_specalias	success 1/2/1	success 1/2/1	PASS

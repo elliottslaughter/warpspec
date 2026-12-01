@@ -29,7 +29,7 @@ specifications/GameOfLife/GameOfLife.cfg	ok	65536	1 words, 1 slots, 65536 initia
 specifications/GermanProtocol/MCGermanCMPWithMutex.cfg	ok	1107	1 words, 20 slots, 1 initial states, deadlock check true
 specifications/GermanProtocol/MCGermanControl.cfg	ok	735	1 words, 16 slots, 1 initial states, deadlock check true
 specifications/GermanProtocol/MCGermanData.cfg	ok	852	1 words, 22 slots, 2 initial states, deadlock check true
-specifications/Huang/Huang.cfg	ok		6 words, 60 slots, 1 initial states, deadlock check false
+specifications/Huang/Huang.cfg	rejected		Sum is defined in both Bags and Huang (a LOCAL definition), which the generator reads as one
 specifications/KeyValueStore/MCKVSSafetyLarge.cfg	ok		1 words, 54 slots, 1 initial states, deadlock check true
 specifications/KeyValueStore/MCKVSSafetyMedium.cfg	ok		1 words, 48 slots, 1 initial states, deadlock check true
 specifications/KeyValueStore/MCKVSSafetySmall.cfg	ok		1 words, 39 slots, 1 initial states, deadlock check true
@@ -38,7 +38,7 @@ specifications/LearnProofs/MCFindHighest.cfg	ok	742	1 words, 3 slots, 156 initia
 specifications/LeastCircularSubstring/MCLeastCircularSubstringMedium.cfg	rejected		no `f \in S` or `f \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: f: initial functions differ in domain
 specifications/LeastCircularSubstring/MCLeastCircularSubstringSmall.cfg	rejected	8554	no `f \in S` or `f \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: f: initial functions differ in domain
 specifications/LoopInvariance/MCBinarySearch.cfg	ok	27953	1 words, 6 slots, 6430 initial states, deadlock check true
-specifications/LoopInvariance/MCQuicksort.cfg	timeout	4548	over 120 s
+specifications/LoopInvariance/MCQuicksort.cfg	rejected	4548	generated code is 7015 MB, over the 16 MB limit: runtime set operations unroll per element
 specifications/Majority/MCMajority.cfg	ok	2733	1 words, 5 slots, 1092 initial states, deadlock check false
 specifications/MisraReachability/MCParReach.cfg	ok	393	1 words, 25 slots, 1 initial states, deadlock check true
 specifications/MisraReachability/MCReachabilityTestAllGraphs.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true
@@ -111,7 +111,7 @@ specifications/StaleViewShrink/StaleShrinkV6Wait2x.cfg	ok	43348	1 words, 14 slot
 specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	ok		1 words, 14 slots, 1 initial states, deadlock check true
 specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	ok		1 words, 14 slots, 1 initial states, deadlock check true
 specifications/Stones/Stones.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true
-specifications/TLC/TestGraphs.cfg	rejected	2590	no definition Spec
+specifications/TLC/TestGraphs.cfg	rejected	2590	no definition Spec without parameters
 specifications/TLC/TestMCReachability.cfg	rejected		S: no TypeOK type, and Init does not enumerate before a layout: IOUtils!IOEnv is implemented by TLC in Java (I/O, randomness, the trace or its own value order), which the generator does not reproduce
 specifications/TeachingConcurrency/Simple.cfg	ok	723	1 words, 11 slots, 1 initial states, deadlock check true
 specifications/TeachingConcurrency/SimpleRegular.cfg	ok	277726	1 words, 33 slots, 1 initial states, deadlock check true
@@ -135,7 +135,7 @@ specifications/bcastByz/bcastByzNoBcast.cfg	ok	45	3 words, 41 slots, 45 initial 
 specifications/bcastFolklore/bcastFolklore.cfg	ok		1 words, 252 slots, 16 initial states, deadlock check true
 specifications/bosco/bosco.cfg	ok		1 words, 3156 slots, 8 initial states, deadlock check true
 specifications/braf/BufferedRandomAccessFile.cfg	rejected	3316	module Common not found
-specifications/btree/MCbtree.cfg	timeout	374727	over 120 s
+specifications/btree/MCbtree.cfg	rejected	374727	staged code passed 4000000 temporaries: runtime set operations unroll per element
 specifications/btree/kvstore.cfg	ok	2641	1 words, 28 slots, 1 initial states, deadlock check true
 specifications/byihive/VoucherCancel.cfg	ok	4199	1 words, 39 slots, 1 initial states, deadlock check false
 specifications/byihive/VoucherIssue.cfg	ok	4199	1 words, 39 slots, 1 initial states, deadlock check false
