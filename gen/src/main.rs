@@ -10,6 +10,7 @@
 mod act;
 mod cv;
 mod emit;
+mod pinst;
 mod stage;
 mod sym;
 mod ty;
@@ -133,6 +134,7 @@ fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Resu
         }
     }
     end_theorem_statements(&mut toks);
+    let params = pinst::rewrite(&mut toks).map_err(|e| eyre!("{}: {e}", path.display()))?;
     let mut m = parser::Parser::new(toks)
         .module()
         .map_err(|e| eyre!("{}: {e}", path.display()))?;
@@ -146,7 +148,11 @@ fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Resu
             eprintln!("note: INSTANCE {} not loaded", inst.module);
             continue;
         }
-        match tla_mc::instance::expand(&inst, &group) {
+        let expanded = match params.get(&inst.name) {
+            Some(ps) => pinst::expand(&inst, ps, &group),
+            None => tla_mc::instance::expand(&inst, &group),
+        };
+        match expanded {
             Ok(x) => {
                 m.defs.extend(x.defs);
                 m.origins.extend(x.origins);

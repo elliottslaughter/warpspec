@@ -20,6 +20,8 @@ A spec that EXTENDS CommunityModules needs `--lib <CommunityModules>/modules`, a
 
 `gen/` (`tla-gpu-gen SPEC CFG OUT.rs`) parses the spec with [tla-mc](https://crates.io/crates/tla-mc)'s parser. There is no SANY front end. The generator reads INIT and NEXT (or a SPECIFICATION of the form `Init /\ [][Next]_vars`), CONSTANTS, INVARIANTS, `[]P` PROPERTIES, CONSTRAINT, ACTION_CONSTRAINT and SYMMETRY. Liveness properties and fairness are refused unless `--skip-liveness` is given, in which case they are not checked. VIEW is refused, because TLC keeps the first state to reach each view, so its generated count depends on its exploration order.
 
+A parameterized instance `P(x) == INSTANCE M` is supported when `M` declares no variables and each parameter is a constant of `M` that `WITH` does not substitute. Each definition `Op` of `M` becomes `P!Op` with the parameters first, so `P(a)!Op(b)` reads `P!Op(a, b)`. `P(a)!Thm` names the statement of a theorem `Thm` of `M`.
+
 ## State layout
 
 Each variable's type comes from a TypeOK-style `v \in S` invariant conjunct. Failing that, the generator uses the variable's Init values, widened by the values Next assigns until they stop growing. Integer ranges are tightened from CONSTRAINT and invariant bounds. An integer with no bound gets `--int-bits` bits (5 by default) and a runtime overflow check.
