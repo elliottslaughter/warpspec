@@ -19,6 +19,13 @@ pub struct Stats {
     pub generated_per_s: f64,
 }
 
+/// Lasso dimensions for a temporal/liveness counterexample
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Lasso {
+    pub stem: u64,
+    pub cycle: u64,
+}
+
 /// The result of a check
 #[derive(Clone, Debug)]
 pub enum Verdict {
@@ -26,6 +33,18 @@ pub enum Verdict {
     Passed(Stats),
     /// A reachable state violates the named invariant or `[]P` property
     Violated { property: String },
+    /// An initial-state or action `PROPERTY` (`[][A]_v`) was violated
+    PropertyViolated {
+        kind: String,
+        property: String,
+        stats: Option<Stats>,
+    },
+    /// A temporal/liveness `PROPERTY` was violated
+    LivenessViolated {
+        property: String,
+        lasso: Option<Lasso>,
+        stats: Option<Stats>,
+    },
     /// A reachable state has no successor and the cfg checks deadlock
     Deadlock,
     /// TLC would stop with an error here too
@@ -105,7 +124,8 @@ impl Verdict {
             Self::Passed(_) | Self::Built => 0,
             Self::Error(EvalError::Assumption(_)) => 10,
             Self::Deadlock => 11,
-            Self::Violated { .. } => 12,
+            Self::Violated { .. } | Self::PropertyViolated { .. } => 12,
+            Self::LivenessViolated { .. } => 13,
             // TLC's "Evaluating invariant X failed"
             Self::Error(EvalError::Invariant(_) | EvalError::EncodingOverflow(Some(_))) => 76,
             // TLC's exit for an error raised while computing a successor
@@ -118,11 +138,23 @@ impl Verdict {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Passed(_) => "ok",
-            Self::Violated { .. } => "violation",
+            Self::Violated { .. }
+            | Self::PropertyViolated { .. }
+            | Self::LivenessViolated { .. } => "violation",
             Self::Deadlock => "deadlock",
             Self::Error(_) => "error",
             Self::Stopped(_) => "stopped",
             Self::Built => "built",
+        }
+    }
+
+    pub fn stats(&self) -> Option<&Stats> {
+        match self {
+            Self::Passed(s) => Some(s),
+            Self::PropertyViolated { stats, .. } | Self::LivenessViolated { stats, .. } => {
+                stats.as_ref()
+            }
+            _ => None,
         }
     }
 }
@@ -165,7 +197,14 @@ impl EyreReport {
     pub fn parse(stderr: &str) -> Self {
         let text = strip_ansi(stderr);
         let lines: Vec<&str> = text.lines().collect();
-        let Some(at) = lines.iter().position(|l| l.starts_with("Error:")) else {
+        // color-eyre writes `Error:` on its own line before numbered frames (`   0: ...`);
+        // a TLC counterexample trace printed earlier on stderr starts with `Error: Invariant ...`
+        // or `Error: Deadlock reached.`, so prefer the last bare `Error:` header
+        let at = lines
+            .iter()
+            .rposition(|l| l.trim() == "Error:")
+            .or_else(|| lines.iter().rposition(|l| l.starts_with("Error:")));
+        let Some(at) = at else {
             // a panic or a crash: keep the tail as the message
             let tail: Vec<String> = lines
                 .iter()
@@ -245,29 +284,36 @@ pub fn parse_generator_failure(stderr: &str) -> Verdict {
     })
 }
 
-/// What the runner printed: its verdict, the raw JSON summary when it finished, and the
-/// lines it wrote to stderr before any error, such as level progress
+/// What the runner printed: its verdict, the raw JSON summary when it finished, any
+/// counterexample trace (structured JSON and TLC-format text), and the lines it wrote to
+/// stderr before any error or trace, such as level progress
 #[derive(Debug)]
 pub struct RunnerOutcome {
     pub verdict: Verdict,
     pub raw: Option<Value>,
+    pub trace: Option<Value>,
+    pub trace_text: Option<String>,
     pub log: Vec<String>,
 }
 
-/// Parses the host driver's output: one JSON object on stdout on success, and on failure a
-/// color-eyre report whose message is `checker error: <errors>` (host/src/main.rs `check_err_inv`)
+/// Parses the host driver's output: one JSON object on stdout on success or property violation,
+/// an optional trace JSON on stdout plus TLC trace text on stderr on invariant/deadlock failure,
+/// and a color-eyre report whose message is `checker error: <errors>`
 pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome {
+    let raw = stdout
+        .lines()
+        .rev()
+        .find(|l| l.trim_start().starts_with('{'))
+        .and_then(|l| serde_json::from_str::<Value>(l).ok());
+
     if success {
-        let raw = stdout
-            .lines()
-            .rev()
-            .find(|l| l.trim_start().starts_with('{'))
-            .and_then(|l| serde_json::from_str::<Value>(l).ok());
         let log = strip_ansi(stderr).lines().map(str::to_string).collect();
         return match raw.as_ref().and_then(stats_of) {
             Some(stats) => RunnerOutcome {
                 verdict: Verdict::Passed(stats),
                 raw,
+                trace: None,
+                trace_text: None,
                 log,
             },
             None => RunnerOutcome {
@@ -277,8 +323,57 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
                 )
                 .into(),
                 raw,
+                trace: None,
+                trace_text: None,
                 log,
             },
+        };
+    }
+
+    // liveness and action/initial PROPERTY violations print a structured JSON summary with a
+    // non-"ok" status and exit 1 without an eyre report
+    if let Some(ref v) = raw
+        && let Some(status) = v.get("status").and_then(Value::as_str)
+        && status != "ok"
+    {
+        let log = strip_ansi(stderr).lines().map(str::to_string).collect();
+        let prop = v
+            .get("property")
+            .and_then(Value::as_str)
+            .unwrap_or("PROPERTY")
+            .to_string();
+        let stats = stats_of(v);
+        let verdict = match status {
+            "liveness_violated" => {
+                let lasso = v.get("lasso").and_then(|l| {
+                    Some(Lasso {
+                        stem: l.get("stem")?.as_u64()?,
+                        cycle: l.get("cycle")?.as_u64()?,
+                    })
+                });
+                Verdict::LivenessViolated {
+                    property: prop,
+                    lasso,
+                    stats,
+                }
+            }
+            "property_violated" => Verdict::PropertyViolated {
+                kind: v
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("property")
+                    .to_string(),
+                property: prop,
+                stats,
+            },
+            other => Stop::new(StopKind::Runner, format!("runner status: {other}")).into(),
+        };
+        return RunnerOutcome {
+            verdict,
+            raw,
+            trace: None,
+            trace_text: None,
+            log,
         };
     }
 
@@ -286,12 +381,37 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
     let msg = report.message();
     let verdict = match msg.split_once("checker error: ") {
         Some((_, errs)) => checker_errors(errs),
+        None if msg.contains("--skip-liveness") => Stop::new(StopKind::Runner, msg)
+            .with_hint("rerun with --skip-liveness to check safety only")
+            .into(),
         None => Stop::new(StopKind::Runner, msg).into(),
     };
+    let trace = raw.as_ref().and_then(|v| v.get("trace").cloned());
+    let (log, trace_text) = split_trace_text(report.before);
     RunnerOutcome {
         verdict,
-        raw: None,
-        log: report.before,
+        raw,
+        trace,
+        trace_text,
+        log,
+    }
+}
+
+/// Splits a TLC counterexample block printed by `host/src/trace.rs` out of the pre-error stderr
+/// lines so human output renders the trace cleanly once
+fn split_trace_text(before: Vec<String>) -> (Vec<String>, Option<String>) {
+    let start = before.iter().position(|l| {
+        l.starts_with("Error: Invariant ")
+            || l.starts_with("Error: Deadlock reached.")
+            || l.starts_with("Error: The behavior up to this point is:")
+    });
+    match start {
+        Some(idx) => {
+            let trace = before[idx..].join("\n").trim_end().to_string();
+            let log = before[..idx].to_vec();
+            (log, (!trace.is_empty()).then_some(trace))
+        }
+        None => (before, None),
     }
 }
 
@@ -337,6 +457,8 @@ fn checker_errors(errs: &str) -> Verdict {
         let e = if let Some(n) = part.strip_prefix("invariant violated: ") {
             CheckerError::Violated(n.to_string())
         } else if let Some(n) = part.strip_prefix("error evaluating invariant ") {
+            CheckerError::EvalError(n.to_string())
+        } else if let Some(n) = part.strip_prefix("error evaluating liveness atom ") {
             CheckerError::EvalError(n.to_string())
         } else if let Some(n) = part.strip_prefix("encoding overflow in invariant ") {
             CheckerError::Overflow(Some(n.to_string()))
@@ -420,5 +542,58 @@ mod tests {
             })
         ));
         assert_eq!(full.exit_code(), 1);
+    }
+
+    #[test]
+    fn parses_counterexample_trace_and_liveness_violations() {
+        let trace_stderr = concat!(
+            "Error: Invariant NotSolved is violated.\n",
+            "Error: The behavior up to this point is:\n",
+            "State 1: <Initial predicate>\n",
+            "/\\ big = 0\n",
+            "/\\ small = 0\n\n",
+            "Error: \n",
+            "   0: \u{1b}[91mchecker error: invariant violated: NotSolved\u{1b}[0m\n",
+        );
+        let trace_stdout = r#"{"violation":{"kind":"invariant","name":"NotSolved"},"trace":[{"state":1,"action":"Initial predicate","vars":{"big":0,"small":0}}]}"#;
+        let out = parse_runner(false, trace_stdout, trace_stderr);
+        assert!(
+            matches!(out.verdict, Verdict::Violated { ref property } if property == "NotSolved")
+        );
+        assert_eq!(out.verdict.exit_code(), 12);
+        assert!(out.log.is_empty());
+        assert!(
+            out.trace_text
+                .as_deref()
+                .is_some_and(|t| t.contains("State 1: <Initial predicate>"))
+        );
+        assert_eq!(
+            out.trace.as_ref().and_then(Value::as_array).map(Vec::len),
+            Some(1)
+        );
+
+        let live_stdout = r#"{"init":1,"distinct":4,"generated_all":5,"depth":3,"widest_level":1,"seconds":0.01,"distinct_per_s":400.0,"generated_per_s":500.0,"status":"liveness_violated","kind":"temporal","property":"ReachesN","lasso":{"stem":1,"cycle":1}}"#;
+        let live = parse_runner(false, live_stdout, "");
+        assert_eq!(live.verdict.exit_code(), 13);
+        assert!(matches!(
+            live.verdict,
+            Verdict::LivenessViolated {
+                ref property,
+                lasso: Some(Lasso { stem: 1, cycle: 1 }),
+                stats: Some(_),
+            } if property == "ReachesN"
+        ));
+
+        let act_stdout = r#"{"init":1,"distinct":4,"generated_all":5,"depth":3,"widest_level":1,"seconds":0.01,"distinct_per_s":400.0,"generated_per_s":500.0,"status":"property_violated","kind":"action","property":"OnlyInc"}"#;
+        let act = parse_runner(false, act_stdout, "");
+        assert_eq!(act.verdict.exit_code(), 12);
+        assert!(matches!(
+            act.verdict,
+            Verdict::PropertyViolated {
+                ref kind,
+                ref property,
+                stats: Some(_),
+            } if kind == "action" && property == "OnlyInc"
+        ));
     }
 }

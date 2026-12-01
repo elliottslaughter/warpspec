@@ -59,6 +59,8 @@ pub struct CheckOptions {
     pub slots: Option<u64>,
     pub compact: Option<u64>,
     pub generator: GenFlags,
+    pub no_trace: bool,
+    pub trace_limit: Option<u64>,
     pub cache_dir: Option<PathBuf>,
     pub no_cache: bool,
     /// Compile and cache the runner without running it
@@ -234,15 +236,20 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         slots: opts.slots,
         compact: opts.compact,
         gpu: gpu.is_some(),
+        skip_liveness: opts.generator.skip_liveness,
+        no_trace: opts.no_trace,
+        trace_limit: opts.trace_limit,
     };
     let output = runner::run(&built.path, &plan)?;
     report.timings.run_s = output.seconds;
     let parsed = parse_runner(output.success, &output.stdout, &output.stderr);
-    if let Verdict::Passed(stats) = &parsed.verdict {
+    if let Some(stats) = parsed.verdict.stats() {
         report.timings.search_s = stats.seconds;
     }
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
+    report.trace = parsed.trace;
+    report.trace_text = parsed.trace_text;
     Ok(parsed.verdict)
 }
 

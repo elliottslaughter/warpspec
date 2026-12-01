@@ -316,6 +316,9 @@ pub struct RunPlan {
     pub slots: Option<u64>,
     pub compact: Option<u64>,
     pub gpu: bool,
+    pub skip_liveness: bool,
+    pub no_trace: bool,
+    pub trace_limit: Option<u64>,
 }
 
 /// The runner's exit status, stdout and stderr
@@ -344,6 +347,15 @@ pub fn run(runner: &Path, plan: &RunPlan) -> Result<RunOutput, Stop> {
     }
     if let Some(c) = plan.compact {
         cmd.arg("--compact").arg(c.to_string());
+    }
+    if plan.skip_liveness {
+        cmd.arg("--skip-liveness");
+    }
+    if plan.no_trace {
+        cmd.arg("--no-trace");
+    }
+    if let Some(limit) = plan.trace_limit {
+        cmd.arg("--trace-limit").arg(limit.to_string());
     }
     cmd.env("RUST_BACKTRACE", "0")
         .env("RUST_LIB_BACKTRACE", "0")

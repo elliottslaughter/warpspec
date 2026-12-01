@@ -46,6 +46,10 @@ pub struct Draft {
     pub timings: Timings,
     pub runner_log: Vec<String>,
     pub runner: Option<Value>,
+    /// Counterexample trace steps as JSON, when a violation or deadlock was traced
+    pub trace: Option<Value>,
+    /// TLC-formatted counterexample trace text for human output
+    pub trace_text: Option<String>,
 }
 
 /// A finished check
@@ -71,6 +75,8 @@ impl Draft {
             timings: Timings::default(),
             runner_log: Vec::new(),
             runner: None,
+            trace: None,
+            trace_text: None,
         }
     }
 }
@@ -80,6 +86,15 @@ impl Report {
         let (violation, error) = match &self.verdict {
             Verdict::Passed(_) | Verdict::Deadlock | Verdict::Built => (Value::Null, Value::Null),
             Verdict::Violated { property } => (json!({ "property": property }), Value::Null),
+            Verdict::PropertyViolated { kind, property, .. } => {
+                (json!({ "kind": kind, "property": property }), Value::Null)
+            }
+            Verdict::LivenessViolated {
+                property, lasso, ..
+            } => (
+                json!({ "kind": "temporal", "property": property, "lasso": lasso }),
+                Value::Null,
+            ),
             Verdict::Error(e) => {
                 let (kind, invariant) = match e {
                     EvalError::Assumption(_) => ("assumption", None),
@@ -96,10 +111,11 @@ impl Report {
                 json!({ "kind": s.kind, "message": s.message, "hint": s.hint }),
             ),
         };
-        let stats = match &self.verdict {
-            Verdict::Passed(s) => serde_json::to_value(s).unwrap_or(Value::Null),
-            _ => Value::Null,
-        };
+        let stats = self
+            .verdict
+            .stats()
+            .and_then(|s| serde_json::to_value(s).ok())
+            .unwrap_or(Value::Null);
         let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string());
         json!({
             "tool": "warpspec",
@@ -113,6 +129,7 @@ impl Report {
             "device": self.draft.device,
             "stats": stats,
             "violation": violation,
+            "trace": self.draft.trace,
             "error": error,
             "notes": self.draft.notes,
             "unchecked_assumptions": self.draft.unchecked_assumptions,
@@ -176,6 +193,13 @@ impl Report {
                     println!("hint: {h}");
                 }
             }
+            Verdict::Violated { .. } | Verdict::Deadlock => {
+                if let Some(t) = &self.draft.trace_text {
+                    println!("{t}");
+                } else {
+                    println!("{}", describe(&self.verdict));
+                }
+            }
             v => println!("{}", describe(v)),
         }
 
@@ -220,6 +244,18 @@ pub fn describe(v: &Verdict) -> String {
         Verdict::Passed(_) => "No error has been found.".to_string(),
         Verdict::Built => "Compiled and cached the model runner; no search ran (--build-only).".to_string(),
         Verdict::Violated { property } => format!("Error: Invariant {property} is violated."),
+        Verdict::PropertyViolated { kind, property, .. } => {
+            format!("Error: Property {property} ({kind}) is violated.")
+        }
+        Verdict::LivenessViolated {
+            property, lasso, ..
+        } => match lasso {
+            Some(l) => format!(
+                "Error: Temporal property {property} is violated (lasso: stem {}, cycle {}).",
+                l.stem, l.cycle
+            ),
+            None => format!("Error: Temporal property {property} is violated."),
+        },
         Verdict::Deadlock => "Error: Deadlock reached.".to_string(),
         Verdict::Error(EvalError::Assumption(m)) => format!("Error: {m}."),
         Verdict::Error(EvalError::Invariant(n)) => format!("Error: Evaluating invariant {n} failed."),

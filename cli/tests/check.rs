@@ -91,25 +91,13 @@ fn counts(v: &Value) -> (u64, u64, u64) {
     )
 }
 
-/// CommunityModules' modules, which EWD998 extends; scripts/gen_models.sh reads the same copy
-fn community_modules() -> String {
-    let dir = repo().join("third_party/CommunityModules/modules");
-    assert!(
-        dir.join("Functions.tla").is_file(),
-        "clone tlaplus/CommunityModules into third_party/CommunityModules"
-    );
-    dir.to_str().expect("utf-8 path").to_string()
-}
-
 #[test]
 fn ewd998_n3_matches_tlc_in_human_and_json_output() {
-    let lib = community_modules();
+    // CommunityModules is bundled into tla-gpu-gen, so EWD998 checks with no --lib
     let args = [
         "check",
         "specs/ewd998/EWD998.tla",
         "specs/ewd998/EWD998_N3_safety.cfg",
-        "--lib",
-        &lib,
         "--cpu",
         "--threads",
         "8",
@@ -456,4 +444,74 @@ fn cargo_build_target_config_still_runs_this_spec() {
         cache.join("target").join(&host).join("release").is_dir(),
         "the config moved the build under target/{host}"
     );
+}
+
+#[test]
+fn violation_prints_counterexample_trace_and_no_trace_omits_it() {
+    let human = run(&["check", "cli/tests/specs/Jugs.tla", "--cpu"]);
+    let text = stdout(&human);
+    assert_eq!(human.status.code(), Some(12), "{text}");
+    assert!(
+        text.contains("Error: Invariant NotSolved is violated."),
+        "{text}"
+    );
+    assert!(text.contains("State 1: <Initial predicate>"), "{text}");
+    assert!(text.contains("big = 4"), "{text}");
+
+    let with_trace = run(&["check", "cli/tests/specs/Jugs.tla", "--cpu", "--json"]);
+    assert_eq!(with_trace.status.code(), Some(12));
+    let v = json(&with_trace);
+    let steps = v["trace"].as_array().expect("trace array");
+    assert_eq!(steps.len(), 7, "{v}");
+    assert_eq!(steps[6]["vars"]["big"], 4, "{v}");
+
+    let without_trace = run(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--cpu",
+        "--json",
+        "--no-trace",
+    ]);
+    assert_eq!(without_trace.status.code(), Some(12));
+    assert!(json(&without_trace)["trace"].is_null());
+}
+
+#[test]
+fn liveness_and_action_properties_check_with_tlc_exit_codes() {
+    let ok = run(&[
+        "check",
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounter.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(ok.status.code(), Some(0), "{}", stdout(&ok));
+    assert_eq!(json(&ok)["result"], "ok");
+
+    let live_fail = run(&[
+        "check",
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounterUnfair.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(live_fail.status.code(), Some(13), "{}", stdout(&live_fail));
+    let v = json(&live_fail);
+    assert_eq!(v["result"], "violation");
+    assert_eq!(v["violation"]["kind"], "temporal");
+    assert_eq!(v["violation"]["property"], "ReachesN");
+    assert!(v["violation"]["lasso"]["cycle"].as_u64().is_some());
+
+    let act_fail = run(&[
+        "check",
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounterAction.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(act_fail.status.code(), Some(12), "{}", stdout(&act_fail));
+    let v = json(&act_fail);
+    assert_eq!(v["result"], "violation");
+    assert_eq!(v["violation"]["kind"], "action");
+    assert_eq!(v["violation"]["property"], "OnlyInc");
 }

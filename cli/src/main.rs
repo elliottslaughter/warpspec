@@ -3,9 +3,9 @@
 //! runs it on the GPU or the CPU and prints a TLC-style summary or one JSON object
 //!
 //! Exit codes are TLC 1.8.0's: 0 no error, 10 a false assumption, 11 deadlock, 12 invariant or
-//! property violated, 76 an error evaluating an invariant, 75 one computing a successor, and
-//! 1 for anything that stopped the check itself (usage, an unsupported construct, a build
-//! failure, a full table)
+//! safety property violated, 13 temporal/liveness property violated, 76 an error evaluating an
+//! invariant, 75 one computing a successor, and 1 for anything that stopped the check itself
+//! (usage, an unsupported construct, a build failure, a full table)
 
 mod backend;
 mod cache;
@@ -53,7 +53,7 @@ struct GeneratorFlags {
     /// Bits for an integer whose type and constraints leave a side unbounded
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=63))]
     int_bits: Option<u32>,
-    /// Check safety only when the cfg lists liveness PROPERTY entries, instead of refusing
+    /// Skip liveness, action and initial-state PROPERTY checks (required for --gpu or --compact)
     #[arg(long)]
     skip_liveness: bool,
 }
@@ -83,6 +83,12 @@ struct CheckArgs {
     compact: Option<u64>,
     #[command(flatten)]
     generator: GeneratorFlags,
+    /// Do not reconstruct or print a counterexample trace on violation or deadlock
+    #[arg(long)]
+    no_trace: bool,
+    /// Maximum states the counterexample trace search may keep (a number or 2^k)
+    #[arg(long, value_name = "N", value_parser = check::parse_count)]
+    trace_limit: Option<u64>,
     /// Print one JSON object on stdout instead of the human-readable summary
     #[arg(long)]
     json: bool,
@@ -149,6 +155,8 @@ fn main() -> ExitCode {
                     int_bits: args.generator.int_bits,
                     skip_liveness: args.generator.skip_liveness,
                 },
+                no_trace: args.no_trace,
+                trace_limit: args.trace_limit,
                 cache_dir: args.cache_dir,
                 no_cache: args.no_cache,
                 build_only: args.build_only,
