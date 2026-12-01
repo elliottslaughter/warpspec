@@ -150,7 +150,11 @@ impl Ty {
         }
         // tuples of different lengths, such as a cfg's bounded Seq(S): sequences up to the
         // longest, over every element they hold
-        if xs.iter().all(|x| matches!(x, CV::Tup(_))) && xs.iter().any(|x| !matches!(x, CV::Tup(t) if !t.is_empty() && t.len() == first_len(&xs))) {
+        if xs.iter().all(|x| matches!(x, CV::Tup(_)))
+            && xs
+                .iter()
+                .any(|x| !matches!(x, CV::Tup(t) if !t.is_empty() && t.len() == first_len(&xs)))
+        {
             let mut cap = 0;
             let mut elems = Vec::new();
             for x in &xs {
@@ -336,7 +340,10 @@ impl Ty {
                 if min >= dlo && max <= dhi {
                     return;
                 }
-                let (l, h) = (dlo.min(min - if lo.is_none() { span } else { 0 }), dhi.max(max + if hi.is_none() { span } else { 0 }));
+                let (l, h) = (
+                    dlo.min(min - if lo.is_none() { span } else { 0 }),
+                    dhi.max(max + if hi.is_none() { span } else { 0 }),
+                );
                 notes.push(format!("{path}: Init's values reach {min}..{max}; encoded as {l}..{h} (overflow is detected)"));
                 *lo = Some(lo.unwrap_or(l));
                 *hi = Some(hi.unwrap_or(h));
@@ -354,7 +361,12 @@ impl Ty {
                 }
             }
             Ty::Seq { elem, .. } => {
-                let sub: Vec<CV> = vals.iter().filter_map(|v| v.graph()).flatten().map(|(_, x)| x).collect();
+                let sub: Vec<CV> = vals
+                    .iter()
+                    .filter_map(|v| v.graph())
+                    .flatten()
+                    .map(|(_, x)| x)
+                    .collect();
                 elem.fit_init(slack, &format!("{path}[_]"), &sub, notes);
             }
             Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}

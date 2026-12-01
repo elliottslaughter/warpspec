@@ -586,7 +586,14 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let init_cvs: HashMap<String, Vec<CV>> = match &init_vals {
         Some(m) => m.clone(),
         None => g
-            .enumerate(init_ast, &None, Cx { init: true, ..Default::default() })
+            .enumerate(
+                init_ast,
+                &None,
+                Cx {
+                    init: true,
+                    ..Default::default()
+                },
+            )
             .map(|brs| {
                 let mut m: HashMap<String, Vec<CV>> = HashMap::new();
                 for b in &brs {
@@ -963,10 +970,12 @@ fn rename(a: &Ast, x: &str, y: &str) -> std::result::Result<Ast, String> {
         Ast::Apply(n, args) if n == x => Ast::Apply(
             y.to_string(),
             args.iter()
-                .map(|e| rename(e, x, y).unwrap_or_else(|w| {
-                    err.get_or_insert(w);
-                    e.clone()
-                }))
+                .map(|e| {
+                    rename(e, x, y).unwrap_or_else(|w| {
+                        err.get_or_insert(w);
+                        e.clone()
+                    })
+                })
                 .collect(),
         ),
         _ => tla_mc::compile::map_children(a, &mut |e| {
