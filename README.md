@@ -22,28 +22,54 @@ With liveness skipped, the generator produces Rust for 119 of the 191 exhaustive
 
 ## Quickstart
 
-Needs Rust 1.88 or newer. Each run uses about 1 GiB of RAM.
+Install `tla-gpu` and the generator `tla-gpu-gen` (Linux x86_64 and aarch64, macOS on Apple silicon). Each check compiles the spec to native code with `cargo`, so a Rust toolchain (1.88 or newer) and a C compiler are needed too:
 
 ```bash
-git clone https://github.com/praveenperera/tla-gpu-model-checker && cd tla-gpu-model-checker
-cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model ewd998_n3 --threads 8
-cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model pc_r2 --threads 8
+curl -fsSL https://raw.githubusercontent.com/praveenperera/tla-gpu-model-checker/master/scripts/install.sh | sh
+# or from a checkout: cargo install --path cli && cargo install --path gen
 ```
 
-Each run prints one JSON line. TLC gives the same numbers:
-
-| Model | `distinct` | `generated_all` | `depth` |
-|---|---:|---:|---:|
-| `ewd998_n3` | 1,520,618 | 11,238,019 | 59 |
-| `pc_r2` | 1,321,761 | 16,959,159 | 28 |
-
-On an RTX 50-series GPU, with a driver for CUDA 12.8 or newer (other GPUs need the PTX rebuilt; see [Building for the GPU](docs/architecture.md#building-for-the-gpu)):
+Then check a spec. The cfg defaults to the `.cfg` beside the spec:
 
 ```bash
+tla-gpu check specs/lamport_mutex/MCLamportMutex.tla
+tla-gpu check specs/ewd998/EWD998.tla specs/ewd998/EWD998_N3_safety.cfg --lib third_party/CommunityModules/modules
+```
+
+```
+Model checking completed. No error has been found.
+2729079 states generated, 724274 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 61.
+```
+
+TLC gives the same numbers:
+
+| Spec | Distinct | Generated | Depth |
+|---|---:|---:|---:|
+| MCLamportMutex | 724,274 | 2,729,079 | 61 |
+| EWD998, N = 3 | 1,520,618 | 11,238,019 | 59 |
+
+`tla-gpu check` runs the generator, compiles the generated model against the CPU and GPU drivers in `host/`, and caches the compiled runner under `~/.cache/tla-gpu`. The first check also builds the drivers' dependencies (6 s on a 24-core machine). After that, a new spec compiles in a second or two, and an unchanged one starts at once. Its exit codes are TLC's: 0 for no error, 12 for a violated invariant or property, 11 for deadlock, 13 for an assumption, evaluation or encoding error, and 1 when the check couldn't run (usage, an unsupported construct, a build failure or a full table). `--json` prints one JSON object for scripts and coding agents, and [skills/tla-gpu/SKILL.md](skills/tla-gpu/SKILL.md) is an agent skill for using it.
+
+| Flag | |
+|---|---|
+| `--cpu`, `--gpu` | Pick the driver. By default the GPU is used when an NVIDIA GPU and the cuda-oxide toolchain are present, and the CPU otherwise |
+| `--threads N\|auto` | CPU threads (default: one per core) |
+| `--slots N`, `--compact BUCKETS` | Size the fingerprint table (8 bytes a slot, 2^27 by default), or use the compact table (about 6 bytes a state); both take `2^k` |
+| `--lib DIR`, `--int-bits N`, `--skip-liveness` | Passed to the generator |
+| `--json` | One JSON object on stdout |
+| `--cache-dir DIR`, `--no-cache`, `--build-only` | Cache location (or `TLA_GPU_CACHE_DIR`), a scratch build that is thrown away, and a build that caches the runner without running it |
+
+`tla-gpu gen Spec.tla Spec.cfg Out.rs` only writes the generated Rust.
+
+A GPU check needs an RTX 50-series or other NVIDIA GPU, a driver for CUDA 12.8 or newer, and cuda-oxide (`scripts/install-oxide.sh`). It compiles the spec's kernels to PTX on the first run, which takes minutes for a large model. Without these, `--gpu` stops with a one-line setup hint. To build ahead on a machine without the GPU, run `TLA_GPU_ARCH=sm_120 tla-gpu check --gpu --build-only Spec.tla`. The committed regression models also run straight from `host/`:
+
+```bash
+cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model ewd998_n3 --threads 8
 cargo run --release --manifest-path host/Cargo.toml --features gpu -- gen-gpu-bfs --model ewd998_n3
 ```
 
-[docs/architecture.md](docs/architecture.md) shows how to check your own spec and covers the generator, building the PTX and the repository layout.
+[docs/architecture.md](docs/architecture.md) covers the generator, the drivers, building the PTX and the repository layout.
 
 ## Limitations
 

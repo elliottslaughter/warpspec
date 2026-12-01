@@ -317,3 +317,39 @@ fn gen_writes_the_model() {
     );
     assert!(src.contains("\"NotSolved\""));
 }
+
+#[test]
+fn skill_example_passes_and_its_documented_bug_is_caught() {
+    let out = run(&[
+        "check",
+        "skills/tla-gpu/examples/Lock.tla",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(counts(&json(&out)), (20, 49, 5));
+
+    // SKILL.md: without the `~lock` guard, MutualExclusion fails
+    let dir = tempfile::tempdir().expect("temp dir");
+    let spec = std::fs::read_to_string(repo().join("skills/tla-gpu/examples/Lock.tla"))
+        .expect("read Lock.tla");
+    let buggy = spec.replace("              /\\ ~lock\n", "");
+    assert_ne!(
+        buggy, spec,
+        "Lock.tla no longer has the guard SKILL.md tells readers to delete"
+    );
+    std::fs::write(dir.path().join("Lock.tla"), buggy).expect("write spec");
+    std::fs::copy(
+        repo().join("skills/tla-gpu/examples/Lock.cfg"),
+        dir.path().join("Lock.cfg"),
+    )
+    .expect("copy cfg");
+    let out = run(&[
+        "check",
+        dir.path().join("Lock.tla").to_str().expect("utf-8 path"),
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(12));
+    assert_eq!(json(&out)["violation"]["property"], "MutualExclusion");
+}

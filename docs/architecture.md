@@ -4,17 +4,28 @@ tla-gpu-model-checker compiles a TLA+ spec and its TLC config into a `no_std` Ru
 
 ## Checking your own spec
 
-Generating a model needs Rust 1.88 or newer and a C compiler (tla-mc pulls in mimalloc). Generate a model into `model/gen/`, add it to the `models!` list in `host/src/generated.rs`, then run it:
+`tla-gpu check Spec.tla [Spec.cfg]` (the `cli/` crate) does the whole pipeline. It runs `tla-gpu-gen` into scratch space and keys a cache entry on the SHA-256 of the generated Rust, the backend and the embedded driver sources. Unless the cache holds that entry already, it compiles a runner: `host/` built with its `sweep` feature, whose model list (`TLA_SWEEP_MODELS`) names only this model. The runner runs `gen-cpu-bfs` or `gen-gpu-bfs`, and the CLI reads the runner's JSON or `checker error:` line into a verdict and a TLC exit code. The CLI embeds `host/`, `model/*.rs`, `kernels/` and `gen/modules/` at build time (`cli/build.rs`) and writes them under the cache, so an installed binary needs no checkout. Generation takes milliseconds and always reruns, so a changed module the spec extends can never reuse a stale runner.
+
+The cache (`~/.cache/tla-gpu`, or `--cache-dir`, `TLA_GPU_CACHE_DIR` or `$XDG_CACHE_HOME/tla-gpu`) holds:
+
+| Path | Contents |
+|---|---|
+| `runtime/<hash>/` | The embedded driver sources, one tree per CLI build |
+| `models/<key>/` | `model.rs`, its `models.rs` list and the compiled `runner`; GPU entries also hold `gpu-src/` with the model's PTX |
+| `target/` | The cargo target directory every runner shares, so a new model recompiles only the host crate |
+| `target-oxide/<arch>/` | cuda-oxide's target directory for kernel builds |
+| `build.lock` | Serializes runner builds, which share `target/release/tla-gpu-host` |
+
+For `--gpu`, the CLI replaces the `gen_kernels!` list at the end of `kernels/src/lib.rs` with the one model and builds the PTX with `cargo +1.99.1 oxide build --arch <sm_XX>`, as `scripts/build-ptx.sh` does. It writes the PTX where `host/` embeds it and builds the host with `gpu,sweep`. The arch comes from `nvidia-smi`, or from `TLA_GPU_ARCH` when building ahead with `--build-only`.
+
+To add a model to the committed regression set instead, generate it into `model/gen/` and list it in `host/src/generated.rs` (`models!`) and `kernels/src/lib.rs` (`gen_kernels!`):
 
 ```bash
-REPO=/path/to/tla-gpu-model-checker
-cd path/to/spec
-cargo run --release --manifest-path "$REPO/gen/Cargo.toml" -- Spec.tla Spec.cfg "$REPO/model/gen/my_spec.rs"
-# in host/src/generated.rs:   my_spec => "../../model/gen/my_spec.rs",
-cargo run --release --manifest-path "$REPO/host/Cargo.toml" -- gen-cpu-bfs --model my_spec --threads 8
+cargo run --release -p tla-gpu-gen -- Spec.tla Spec.cfg model/gen/my_spec.rs
+cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model my_spec --threads 8
 ```
 
-A spec that EXTENDS CommunityModules needs `--lib <CommunityModules>/modules`, and one with liveness properties needs `--skip-liveness`. To run it on the GPU, also add it to `gen_kernels!` in `kernels/src/lib.rs` and rebuild the PTX (below).
+A spec that EXTENDS CommunityModules needs `--lib <CommunityModules>/modules`, and one with liveness properties needs `--skip-liveness`.
 
 ## Front end
 
@@ -100,14 +111,16 @@ The build refuses PTX that contains a `call`, and writes `ptxas -v` register and
 
 | Path | Contents |
 |---|---|
-| `gen/` | The generator: spec and cfg to a `no_std` Rust model |
+| `gen/` | The generator `tla-gpu-gen`: spec and cfg to a `no_std` Rust model |
 | `model/gen/` | Generated models; `scripts/gen_models.sh` rewrites them |
 | `model/ewd998.rs`, `model/lamport.rs` | Hand-written models the generator was measured against |
 | `model/cset.rs` | The compact visited set |
-| `host/` | CLI with the CPU and GPU (`--features gpu`) BFS drivers; prints one JSON object per run |
+| `cli/` | `tla-gpu`, the one-command CLI: generate, compile into a cached runner, run and report |
+| `host/` | The CPU and GPU (`--features gpu`) BFS drivers; prints one JSON object per run |
 | `kernels/` | The cuda-oxide kernel crate and the committed PTX |
 | `specs/` | Specs and configs from tlaplus/Examples, local configs, and generator regression fixtures (`specs/regress/`) |
-| `scripts/` | Benchmark, TLC oracle, corpus sweep and GPU verification scripts |
+| `skills/tla-gpu/` | Agent skill for modelling and checking with `tla-gpu check --json` |
+| `scripts/` | `install.sh`, and benchmark, TLC oracle, corpus sweep and GPU verification scripts |
 | `results/` | Raw JSON, TLC logs, sweep tables and profiles behind the published numbers |
 
 The TLC and tla-mc oracle scripts expect `tla2tools.jar` v1.8.0, CommunityModules and tla-mc in the gitignored `tools/` and `third_party/`, and the tlaplus/Examples checkout in `corpus/examples`.
