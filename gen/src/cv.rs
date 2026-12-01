@@ -33,6 +33,9 @@ pub enum Sym {
     Subset(CV),
     RecSet(Vec<(String, CV)>),
     Product(Vec<CV>),
+    /// a union with an infinite operand, such as `Int \cup {NULL}`: two or more sets, none of
+    /// them itself a union, which is only ever tested for membership
+    Cup(Vec<CV>),
 }
 
 pub type R<T> = Result<T, String>;
@@ -42,6 +45,31 @@ impl CV {
         xs.sort();
         xs.dedup();
         CV::Set(xs)
+    }
+
+    /// The union of two constant sets, kept described when either is infinite
+    pub fn cup(a: CV, b: CV) -> R<CV> {
+        if let (Ok(x), Ok(y)) = (a.elems(), b.elems()) {
+            return Ok(CV::set(x.into_iter().chain(y).collect()));
+        }
+        let mut parts = Vec::new();
+        for s in [a, b] {
+            match s {
+                CV::Sym(sym) => match *sym {
+                    Sym::Cup(xs) => parts.extend(xs),
+                    sym => parts.push(CV::Sym(Box::new(sym))),
+                },
+                CV::Set(ref xs) if xs.is_empty() => {}
+                CV::Set(_) => parts.push(s),
+                _ => return Err(format!("union of a non-set {s}")),
+            }
+        }
+        parts.sort();
+        parts.dedup();
+        if parts.len() == 1 {
+            return Ok(parts.pop().unwrap());
+        }
+        Ok(CV::Sym(Box::new(Sym::Cup(parts))))
     }
 
     pub fn rec(mut fs: Vec<(String, CV)>) -> CV {
@@ -216,7 +244,7 @@ impl CV {
                     };
                     Ok(xs)
                 }
-                Sym::Nat | Sym::Int | Sym::Str | Sym::Seq(_) => {
+                Sym::Nat | Sym::Int | Sym::Str | Sym::Seq(_) | Sym::Cup(_) => {
                     Err(format!("cannot enumerate the infinite set {self}"))
                 }
             },
@@ -285,6 +313,14 @@ impl CV {
                     }
                     _ => Ok(false),
                 },
+                Sym::Cup(ss) => {
+                    for s in ss {
+                        if self.member(s)? {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                }
                 Sym::Product(ss) => match self {
                     CV::Tup(xs) if xs.len() == ss.len() => {
                         for (x, s) in xs.iter().zip(ss) {

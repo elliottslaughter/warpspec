@@ -113,6 +113,11 @@ impl Ty {
                     out.sort_by(|a, b| a.0.cmp(&b.0));
                     Ty::Rec(out)
                 }
+                Sym::Cup(_) => {
+                    return Err(format!(
+                        "{s} mixes an infinite set with other values and has no encoding of its own"
+                    ));
+                }
                 Sym::Product(ss) => {
                     let mut out = Vec::new();
                     for (i, s) in ss.iter().enumerate() {

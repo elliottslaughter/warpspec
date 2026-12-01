@@ -1268,6 +1268,9 @@ impl<'a> Gen<'a> {
             _ => (a, b),
         };
         if let (V::C(x), V::C(y)) = (&a, &b) {
+            if op == "\\cup" && (x.elems().is_err() || y.elems().is_err()) {
+                return Ok(V::C(CV::cup(x.clone(), y.clone())?));
+            }
             let (x, y) = (x.elems()?, y.elems()?);
             return Ok(V::C(CV::set(match op {
                 "\\cup" => x.into_iter().chain(y).collect(),
@@ -1636,14 +1639,30 @@ impl<'a> Gen<'a> {
     fn mem_sym(&self, cx: &mut Cx, x: &V, sym: &Sym) -> R<V> {
         use V::*;
         Ok(match sym {
-            Sym::Int => C(CV::Bool(matches!(x, I(_)))),
-            Sym::Nat => match x {
-                I(c) => B(self.t(cx, "bool", format!("{c} >= 0"))),
+            Sym::Int | Sym::Nat | Sym::Str => match x {
+                I(c) if *sym == Sym::Nat => B(self.t(cx, "bool", format!("{c} >= 0"))),
+                I(_) => C(CV::Bool(*sym == Sym::Int)),
+                // an enum is in Int or Nat when its value is one of the universe's members that is
+                E(u, _) => {
+                    let s = CV::Sym(Box::new(sym.clone()));
+                    let sub: Vec<CV> = u
+                        .list
+                        .iter()
+                        .filter(|v| v.member(&s).unwrap_or(false))
+                        .cloned()
+                        .collect();
+                    return self.mem(cx, x, &C(CV::set(sub)));
+                }
                 _ => C(CV::Bool(false)),
             },
-            Sym::Str => C(CV::Bool(
-                matches!(x, E(u, _) if u.list.iter().all(|v| matches!(v, CV::Str(_)))),
-            )),
+            Sym::Cup(ss) => {
+                let mut acc = C(CV::Bool(false));
+                for s in ss {
+                    let inside = self.mem(cx, x, &C(s.clone()))?;
+                    acc = self.or(cx, acc, inside)?;
+                }
+                acc
+            }
             Sym::Seq(e) => match x {
                 Seq(t, c) => {
                     let Ty::Seq { cap, .. } = &**t else {
@@ -2037,6 +2056,13 @@ impl<'a> Gen<'a> {
                         } else {
                             format!("(({c} - {lo}) as u64)")
                         }
+                    }
+                    // a constant that is not an integer, such as a model value read from an
+                    // inferred universe before it widens to hold integers: TLC would store it,
+                    // so a successor that reaches here stops the run rather than being encoded
+                    V::C(x) if !matches!(x, CV::Int(_)) => {
+                        self.check(cx, "false".into(), Kind::Overflow);
+                        "0u64".into()
                     }
                     _ => return Err(format!("expected an integer for {t:?}, got {v:?}")),
                 }
@@ -3826,13 +3852,14 @@ impl<'a> Gen<'a> {
                 match (*op, v) {
                     ("SUBSET", C(c)) => C(CV::Sym(Box::new(Sym::Subset(c)))),
                     ("SUBSET", v @ (V::Set(..) | V::Elems(_))) => V::X(Box::new(SetX::Subset(v))),
-                    ("UNION", C(c)) => C(CV::set(
-                        c.elems()?
-                            .iter()
-                            .map(|s| s.elems())
-                            .collect::<R<Vec<_>>>()?
-                            .concat(),
-                    )),
+                    // a member that is infinite keeps the union described
+                    ("UNION", C(c)) => {
+                        let mut acc = CV::Set(vec![]);
+                        for s in c.elems()? {
+                            acc = CV::cup(acc, s)?;
+                        }
+                        C(acc)
+                    }
                     ("UNION", v) => self.union_of(cx, v)?,
                     ("DOMAIN", v) => match &v {
                         V::Seq(t, c) => {

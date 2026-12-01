@@ -115,6 +115,7 @@ fn apply_sym(s: &Sym, p: &Perm) -> Sym {
         Sym::Subset(x) => Sym::Subset(apply(x, p)),
         Sym::RecSet(fs) => Sym::RecSet(fs.iter().map(|(n, x)| (n.clone(), apply(x, p))).collect()),
         Sym::Product(xs) => Sym::Product(xs.iter().map(|x| apply(x, p)).collect()),
+        Sym::Cup(xs) => Sym::Cup(xs.iter().map(|x| apply(x, p)).collect()),
     }
 }
 

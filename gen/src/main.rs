@@ -493,7 +493,19 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
                 continue;
             }
             if let Some(s) = type_set(&g, env, v, a) {
-                found = Some(Ty::of_set(&s).map_err(|m| eyre!("{v}: {m}"))?);
+                // a set with no encoding of its own, such as `Int \cup {NULL}`, leaves the
+                // type to Init and Next, and the invariant is still checked as written
+                match Ty::of_set(&s) {
+                    Ok(t) => found = Some(t),
+                    Err(m)
+                        if matches!(&s, CV::Sym(x) if matches!(**x, cv::Sym::Cup(_)))
+                            || m.contains("has no encoding of its own") =>
+                    {
+                        notes.push(format!("{v}: the invariant's set has no encoding ({m})"));
+                        continue;
+                    }
+                    Err(m) => bail!("{v}: {m}"),
+                }
                 break;
             }
         }
