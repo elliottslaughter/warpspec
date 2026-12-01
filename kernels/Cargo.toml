@@ -5,7 +5,7 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
-# standalone: only scripts/build-ptx.sh builds it, through the GPU queue
+# standalone: only cargo xtask build ptx (and verify gpu-build) builds it
 [workspace]
 
 [lib]

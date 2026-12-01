@@ -10,7 +10,7 @@ publish = false
 [features]
 # the GPU path embeds kernels/ptx/tla_gpu.sm_120.ptx, so build the PTX first
 gpu = ["dep:cudarc"]
-# compiles the corpus models scripts/sweep_check.py writes to model/sweep/ instead of model/gen/
+# compiles the corpus models cargo xtask verify sweep-check writes to model/sweep/ instead of model/gen/
 sweep = []
 
 [dependencies]

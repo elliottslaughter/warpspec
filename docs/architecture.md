@@ -155,33 +155,28 @@ cargo run --release --manifest-path host/Cargo.toml --features gpu -- gen-gpu-bf
 Rebuilding the PTX needs cuda-oxide at the pinned `NVIDIA/cuda-rust` revision, Rust 1.99.1, LLVM tools for that toolchain and a CUDA toolkit:
 
 ```bash
-scripts/install-oxide.sh
-scripts/build-ptx.sh sm_120   # or sm_89 for an L40S; older-arch PTX JITs forward onto newer GPUs
+cargo xtask build install-oxide
+cargo xtask build ptx sm_120   # or sm_89 for an L40S; older-arch PTX JITs forward onto newer GPUs
 ```
 
-`gen-gpu-bfs` runs only the models `kernels/src/lib.rs` builds kernels for, and names the model when the PTX lacks them; the `trace_*` fixtures are CPU-only. The build refuses PTX that contains a `call`, and writes `ptxas -v` register and spill counts next to the PTX. The host embeds `tla_gpu.sm_120.ptx`, so to run PTX built for another arch, copy it over that file before building the host (`scripts/gpu_verify.py` does this when `GPU_VERIFY_ARCH` is set).
+`gen-gpu-bfs` runs only the models `kernels/src/lib.rs` builds kernels for, and names the model when the PTX lacks them; the `trace_*` fixtures are CPU-only. The build refuses PTX that contains a `call`, and writes `ptxas -v` register and spill counts next to the PTX. The host embeds `tla_gpu.sm_120.ptx`, so to run PTX built for another arch, copy it over that file before building the host (`cargo xtask verify gpu-build --arch` does this, and points the host at each model's shard PTX through `TLAGPU_PTX`).
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
 | `gen/` | The generator `tla-gpu-gen`: spec and cfg to a `no_std` Rust model |
-| `model/gen/` | Generated models; `scripts/gen_models.sh` rewrites them |
+| `model/gen/` | Generated models; `cargo xtask gen models` rewrites them |
 | `model/ewd998.rs`, `model/lamport.rs` | Hand-written models the generator was measured against |
 | `model/cset.rs` | The compact visited set |
 | `cli/` | `warpspec`, the one-command CLI: generate, compile into a cached runner, run and report |
 | `host/` | The CPU and GPU (`--features gpu`) BFS drivers; prints one JSON object per run |
 | `kernels/` | The cuda-oxide kernel crate and the committed PTX |
 | `specs/` | Specs and configs from tlaplus/Examples, local configs, and generator regression fixtures (`specs/regress/`) |
-<<<<<<< HEAD
-| `scripts/` | Benchmark, TLC oracle, corpus sweep, trace comparison and GPU verification scripts |
-||||||| 9742971
-| `scripts/` | Benchmark, TLC oracle, corpus sweep and GPU verification scripts |
-=======
 | `npm/` | The `warpspec` npm package, its three platform packages and `npm/scripts/npm.mjs`, which versions, stages, smoke-tests and publishes them |
 | `skills/warpspec/` | Agent skill for modelling and checking with `warpspec check --json` |
-| `scripts/` | `install.sh`, and benchmark, TLC oracle, corpus sweep and GPU verification scripts |
->>>>>>> ux-cli-install
+| `xtask/` | Rust maintenance CLI (`cargo xtask`) for builds, model generation, sweeps, benchmarks, TLC oracles, feature scans and Modal GPU verification |
+| `scripts/` | `install.sh` (end-user installer), `gpu_verify_modal.py` (Modal entrypoint) and `JfrSplit.java` (TLC JFR profiler helper) |
 | `results/` | Raw JSON, TLC logs, sweep tables and profiles behind the published numbers |
 
 The TLC and tla-mc oracle scripts expect `tla2tools.jar` v1.8.0, CommunityModules and tla-mc in the gitignored `tools/` and `third_party/`, and the tlaplus/Examples checkout in `corpus/examples`.

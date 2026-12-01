@@ -1,0 +1,611 @@
+//! Shared plumbing: repo root discovery, cache directories, child processes with timeouts,
+//! the corpus and regression manifests, TSV files, and the Python formatting the old scripts
+//! printed, which result files and logs keep
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::LazyLock;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use color_eyre::eyre::{Context, Result, bail, eyre};
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::Value;
+
+/// Finds the repository root: `explicit` when given, else the nearest ancestor of the
+/// working directory holding `xtask/Cargo.toml` and `host/Cargo.toml`, else the checkout
+/// this binary was built from
+pub fn repo_root(explicit: Option<&Path>) -> Result<PathBuf> {
+    if let Some(root) = explicit {
+        return absolute(root);
+    }
+
+    let cwd = std::env::current_dir()?;
+    if let Some(found) = cwd.ancestors().find(|d| is_repo_root(d)) {
+        return Ok(found.to_path_buf());
+    }
+
+    let built = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf);
+    match built {
+        Some(root) if is_repo_root(&root) => Ok(root),
+        _ => bail!(
+            "no tla-gpu-model-checker checkout above {}; pass --root",
+            cwd.display()
+        ),
+    }
+}
+
+fn is_repo_root(dir: &Path) -> bool {
+    dir.join("xtask/Cargo.toml").is_file() && dir.join("host/Cargo.toml").is_file()
+}
+
+/// `path` made absolute against the working directory, without resolving symlinks
+pub fn absolute(path: &Path) -> Result<PathBuf> {
+    Ok(std::path::absolute(path)?)
+}
+
+/// The user's home directory
+pub fn home() -> Result<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| eyre!("HOME is not set"))
+}
+
+/// `~/.cache/tla-gpu`, where every build and target directory lives (on disk, not tmpfs)
+pub fn cache_dir() -> Result<PathBuf> {
+    Ok(home()?.join(".cache/tla-gpu"))
+}
+
+/// The default generator binary, built by `cargo xtask gen models`
+pub fn default_gen_bin() -> Result<PathBuf> {
+    Ok(cache_dir()?.join("target-gen/release/tla-gpu-gen"))
+}
+
+/// The CommunityModules library every generator run gets as `--lib`
+pub fn community_modules(root: &Path) -> PathBuf {
+    root.join("third_party/CommunityModules/modules")
+}
+
+/// A `cargo` command without the toolchain overrides `cargo xtask` itself runs under, so
+/// that each crate's own `rust-toolchain.toml` or `+toolchain` decides
+pub fn cargo() -> Command {
+    let mut cmd = Command::new("cargo");
+    scrub_toolchain_env(&mut cmd);
+    cmd
+}
+
+/// Removes the variables rustup and cargo set for `cargo xtask` that would pin a child cargo
+/// to the wrong toolchain
+pub fn scrub_toolchain_env(cmd: &mut Command) {
+    for var in ["RUSTUP_TOOLCHAIN", "CARGO", "RUSTC"] {
+        cmd.env_remove(var);
+    }
+}
+
+/// The stack size rustc gets for generated models, whose deeply nested successor code
+/// overflows the default in debuginfo emission
+pub const RUSTC_STACK: u64 = 256 << 20;
+
+/// What a finished child printed and how it exited
+#[derive(Debug)]
+pub struct Captured {
+    /// How the child exited
+    pub status: ExitStatus,
+    /// Its standard output, decoded lossily
+    pub stdout: String,
+    /// Its standard error, decoded lossily
+    pub stderr: String,
+}
+
+impl Captured {
+    /// Standard output then standard error, as Python's `p.stdout + p.stderr`
+    pub fn both(&self) -> String {
+        format!("{}{}", self.stdout, self.stderr)
+    }
+}
+
+/// A child that finished, or one that ran past its limit and was killed
+#[derive(Debug)]
+pub enum Waited<T> {
+    /// It exited on its own
+    Done(T),
+    /// It ran past the limit; it and its process group were killed
+    TimedOut,
+}
+
+/// Runs `cmd` with stdout and stderr captured apart, killing it (and, with a limit, every
+/// process it started) after `limit`
+pub fn capture(cmd: &mut Command, limit: Option<Duration>) -> Result<Waited<Captured>> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if limit.is_some() {
+        // its own process group, so a timeout also stops what it started, such as rustc
+        cmd.process_group(0);
+    }
+
+    let mut child = cmd.spawn().wrap_err_with(|| format!("starting {cmd:?}"))?;
+    let (done, finished) = mpsc::channel();
+    let out = reader(child.stdout.take(), &done);
+    let err = reader(child.stderr.take(), &done);
+    let waited = wait(
+        child,
+        limit,
+        done,
+        finished,
+        1 + out.iter().chain(&err).count(),
+    )?;
+    let stdout = join_reader(out)?;
+    let stderr = join_reader(err)?;
+    Ok(match waited {
+        Waited::Done(status) => Waited::Done(Captured {
+            status,
+            stdout,
+            stderr,
+        }),
+        Waited::TimedOut => Waited::TimedOut,
+    })
+}
+
+/// Runs `cmd` with stderr into the same pipe as stdout (a shell's `2>&1`), so the two
+/// interleave as written
+pub fn capture_merged(
+    cmd: &mut Command,
+    limit: Option<Duration>,
+) -> Result<Waited<(ExitStatus, String)>> {
+    let (rx, tx) = io::pipe()?;
+    cmd.stdin(Stdio::null()).stdout(tx.try_clone()?).stderr(tx);
+    if limit.is_some() {
+        cmd.process_group(0);
+    }
+
+    let child = cmd.spawn().wrap_err_with(|| format!("starting {cmd:?}"))?;
+    // the parent's copies of the write end must close, or the reader never sees EOF
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    let (done, finished) = mpsc::channel();
+    let out = reader(Some(rx), &done);
+    let waited = wait(child, limit, done, finished, 2)?;
+    let text = join_reader(out)?;
+    Ok(match waited {
+        Waited::Done(status) => Waited::Done((status, text)),
+        Waited::TimedOut => Waited::TimedOut,
+    })
+}
+
+/// Runs `cmd` with no limit and its output captured apart
+pub fn capture_now(cmd: &mut Command) -> Result<Captured> {
+    match capture(cmd, None)? {
+        Waited::Done(c) => Ok(c),
+        Waited::TimedOut => unreachable!("no limit was set"),
+    }
+}
+
+/// Runs `cmd` with no limit and stderr merged into stdout
+pub fn merged_now(cmd: &mut Command) -> Result<(ExitStatus, String)> {
+    match capture_merged(cmd, None)? {
+        Waited::Done(c) => Ok(c),
+        Waited::TimedOut => unreachable!("no limit was set"),
+    }
+}
+
+/// Runs `cmd` with the terminal's stdio and fails unless it exits 0
+pub fn run_checked(cmd: &mut Command) -> Result<()> {
+    let status = cmd.status().wrap_err_with(|| format!("starting {cmd:?}"))?;
+    if !status.success() {
+        bail!("{cmd:?} failed: {status}");
+    }
+
+    Ok(())
+}
+
+type ReadHandle = Option<thread::JoinHandle<io::Result<Vec<u8>>>>;
+
+/// Reads `pipe` to its end on a thread, then signals `done`
+fn reader<R: Read + Send + 'static>(pipe: Option<R>, done: &mpsc::Sender<()>) -> ReadHandle {
+    pipe.map(|mut p| {
+        let done = done.clone();
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let read = p.read_to_end(&mut buf);
+            // the receiver is gone only once the limit has passed; nothing waits on this then
+            let _ = done.send(());
+            read.map(|_| buf)
+        })
+    })
+}
+
+fn join_reader(handle: ReadHandle) -> Result<String> {
+    let Some(h) = handle else {
+        return Ok(String::new());
+    };
+    let bytes = h.join().map_err(|_| eyre!("pipe reader panicked"))??;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Waits for `child` and its `events - 1` pipe readers; with a limit, the whole wait has
+/// to finish in it, since something the child started can hold its pipes open after it
+/// exits, so past the limit the child's process group is killed
+fn wait(
+    mut child: Child,
+    limit: Option<Duration>,
+    done: mpsc::Sender<()>,
+    finished: mpsc::Receiver<()>,
+    events: usize,
+) -> Result<Waited<ExitStatus>> {
+    let Some(limit) = limit else {
+        return Ok(Waited::Done(child.wait()?));
+    };
+    let deadline = Instant::now() + limit;
+    let pid = child.id() as libc::pid_t;
+    let waiter = thread::spawn(move || {
+        let status = child.wait();
+        let _ = done.send(());
+        status
+    });
+
+    let timed_out = (0..events).any(|_| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        finished.recv_timeout(left).is_err()
+    });
+    if timed_out {
+        // SAFETY: kill(2) on the child's own process group, which process_group(0) made
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+    }
+
+    let status = waiter
+        .join()
+        .map_err(|_| eyre!("child waiter panicked"))??;
+    Ok(if timed_out {
+        Waited::TimedOut
+    } else {
+        Waited::Done(status)
+    })
+}
+
+static ANSI: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").expect("static regex"));
+
+/// `text` without ANSI color codes
+pub fn strip_ansi(text: &str) -> String {
+    ANSI.replace_all(text, "").into_owned()
+}
+
+fn py_space(c: char) -> bool {
+    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
+
+/// Python's `str.strip()`
+pub fn py_strip(text: &str) -> &str {
+    text.trim_matches(py_space)
+}
+
+/// Python's `str.splitlines()`: every line break Python knows, no trailing empty line
+pub fn py_splitlines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let brk = matches!(
+            c,
+            '\n' | '\r'
+                | '\x0b'
+                | '\x0c'
+                | '\x1c'
+                | '\x1d'
+                | '\x1e'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
+        );
+        if !brk {
+            continue;
+        }
+
+        lines.push(&text[start..i]);
+        let mut end = i + c.len_utf8();
+        if c == '\r' && chars.peek().is_some_and(|&(_, n)| n == '\n') {
+            chars.next();
+            end += 1;
+        }
+
+        start = end;
+    }
+
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+
+    lines
+}
+
+/// The first `n` characters of `text`, as Python's `text[:n]`
+pub fn first_chars(text: &str, n: usize) -> &str {
+    match text.char_indices().nth(n) {
+        Some((i, _)) => &text[..i],
+        None => text,
+    }
+}
+
+/// The last `n` characters of `text`, as Python's `text[-n:]`
+pub fn last_chars(text: &str, n: usize) -> &str {
+    let count = text.chars().count();
+    if count <= n {
+        return text;
+    }
+
+    let (i, _) = text
+        .char_indices()
+        .nth(count - n)
+        .expect("count - n < count");
+    &text[i..]
+}
+
+/// Python's `repr(round(x, digits))` for an ordinary float: at most `digits` decimals,
+/// trailing zeros dropped but one kept after the point
+pub fn py_round(x: f64, digits: usize) -> String {
+    let s = format!("{x:.digits$}");
+    if !s.contains('.') {
+        return format!("{s}.0");
+    }
+
+    let trimmed = s.trim_end_matches('0');
+    if trimmed.ends_with('.') {
+        format!("{trimmed}0")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Python's `str()` of a JSON value, as the scripts printed manifest fields
+pub fn py_str(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// The last `n` lines of `text`, as `tail -n`
+pub fn tail_lines(text: &str, n: usize) -> String {
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    if body.is_empty() {
+        return String::new();
+    }
+
+    let lines: Vec<&str> = body.split('\n').collect();
+    let mut out = lines[lines.len().saturating_sub(n)..].join("\n");
+    out.push('\n');
+    out
+}
+
+static SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^a-z0-9]+").expect("static regex"));
+
+/// The model name stem for a cfg path: `specifications/` and `.cfg` dropped, lowercased,
+/// and every run of other characters made one `_`
+pub fn slug(cfg: &str) -> String {
+    let stem = cfg.strip_prefix("specifications/").unwrap_or(cfg);
+    let stem = stem.strip_suffix(".cfg").unwrap_or(stem);
+    SLUG.replace_all(&stem.to_lowercase(), "_").into_owned()
+}
+
+/// TLC's distinct states, states generated and depth for a completed search
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Counts {
+    /// Distinct states found
+    pub distinct: u64,
+    /// States generated
+    pub generated: u64,
+    /// Depth of the state graph
+    pub depth: u64,
+}
+
+impl std::fmt::Display for Counts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}/{}", self.distinct, self.generated, self.depth)
+    }
+}
+
+/// One model (spec and cfg) a manifest lists
+#[derive(Clone, Debug)]
+pub struct ManifestModel {
+    /// The cfg path as the manifest writes it, which keys the result files
+    pub cfg_path: String,
+    /// The spec module, absolute
+    pub spec: PathBuf,
+    /// The cfg, absolute
+    pub cfg: PathBuf,
+    /// Whether TLC checked it by exhaustive search (`mode`)
+    pub exhaustive: bool,
+    /// TLC's `result` text, when recorded
+    pub result: Option<String>,
+    /// TLC's counts, when all three are recorded
+    pub counts: Option<Counts>,
+    /// The recorded distinct-state count, as the sweep TSV prints it
+    pub distinct_text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawManifest {
+    #[serde(default)]
+    modules: Vec<RawModule>,
+}
+
+#[derive(Deserialize)]
+struct RawModule {
+    path: String,
+    #[serde(default)]
+    models: Vec<RawModel>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawModel {
+    path: String,
+    mode: Option<Value>,
+    result: Option<Value>,
+    distinct_states: Option<Value>,
+    total_states: Option<Value>,
+    state_depth: Option<Value>,
+}
+
+fn count(v: &Value, what: &str, cfg: &str) -> Result<u64> {
+    v.as_u64()
+        .ok_or_else(|| eyre!("{cfg}: {what} is {v}, not a count"))
+}
+
+/// The models one manifest lists, in file order, with paths resolved against `base`
+pub fn load_manifest(base: &Path, path: &Path) -> Result<Vec<ManifestModel>> {
+    let text = fs::read_to_string(path).wrap_err_with(|| format!("reading {}", path.display()))?;
+    let raw: RawManifest =
+        serde_json::from_str(&text).wrap_err_with(|| format!("parsing {}", path.display()))?;
+    let mut out = Vec::new();
+    for module in raw.modules {
+        for m in module.models {
+            let counts = match (&m.distinct_states, &m.total_states, &m.state_depth) {
+                (Some(d), Some(t), Some(s)) => Some(Counts {
+                    distinct: count(d, "distinctStates", &m.path)?,
+                    generated: count(t, "totalStates", &m.path)?,
+                    depth: count(s, "stateDepth", &m.path)?,
+                }),
+                _ => None,
+            };
+            out.push(ManifestModel {
+                spec: base.join(&module.path),
+                cfg: base.join(&m.path),
+                exhaustive: m.mode.as_ref().and_then(Value::as_str) == Some("exhaustive search"),
+                result: m.result.as_ref().map(py_str),
+                counts,
+                distinct_text: m.distinct_states.as_ref().map(py_str),
+                cfg_path: m.path,
+            });
+        }
+    }
+
+    Ok(out)
+}
+
+/// The tlaplus/Examples manifests under `corpus/examples`, ordered by directory name
+pub fn corpus_manifests(root: &Path) -> Result<Vec<PathBuf>> {
+    let specs = root.join("corpus/examples/specifications");
+    let mut found = Vec::new();
+    for entry in fs::read_dir(&specs).wrap_err_with(|| format!("reading {}", specs.display()))? {
+        let dir = entry?.path();
+        let man = dir.join("manifest.json");
+        if man.is_file() {
+            found.push(man);
+        }
+    }
+
+    // by directory name, as Python sorts paths by component
+    found.sort_by(|a, b| a.parent().cmp(&b.parent()));
+    Ok(found)
+}
+
+/// The regression fixtures' manifest, whose paths are relative to the repo
+pub fn regress_manifest(root: &Path) -> PathBuf {
+    root.join("specs/regress/manifest.json")
+}
+
+/// Every corpus model and regression fixture, by cfg path
+#[derive(Debug)]
+pub struct Catalog {
+    /// Each model by its manifest cfg path
+    pub models: BTreeMap<String, ManifestModel>,
+    /// The regression fixtures' cfg paths, in manifest order
+    pub fixtures: Vec<String>,
+}
+
+impl Catalog {
+    /// Loads the corpus manifests (paths under `corpus/examples`) and the regression
+    /// fixtures (paths under the repo); a cfg listed twice is an error
+    pub fn load(root: &Path) -> Result<Self> {
+        let ex = root.join("corpus/examples");
+        let mut models = BTreeMap::new();
+        let mut add = |m: ManifestModel| -> Result<()> {
+            let key = m.cfg_path.clone();
+            if models.insert(key.clone(), m).is_some() {
+                bail!("{key} is listed by two manifests");
+            }
+
+            Ok(())
+        };
+
+        for man in corpus_manifests(root)? {
+            for m in load_manifest(&ex, &man)? {
+                add(m)?;
+            }
+        }
+
+        let fixtures = load_manifest(root, &regress_manifest(root))?;
+        let names = fixtures.iter().map(|m| m.cfg_path.clone()).collect();
+        for m in fixtures {
+            add(m)?;
+        }
+
+        Ok(Self {
+            models,
+            fixtures: names,
+        })
+    }
+
+    /// The model for a cfg path
+    pub fn get(&self, cfg: &str) -> Result<&ManifestModel> {
+        self.models
+            .get(cfg)
+            .ok_or_else(|| eyre!("{cfg} is in no manifest"))
+    }
+}
+
+/// The rows of a TSV file after its header, split on tabs
+pub fn read_tsv(path: &Path) -> Result<Vec<Vec<String>>> {
+    let text = fs::read_to_string(path).wrap_err_with(|| format!("reading {}", path.display()))?;
+    Ok(py_splitlines(&text)
+        .into_iter()
+        .skip(1)
+        .map(|l| l.split('\t').map(str::to_string).collect())
+        .collect())
+}
+
+/// Writes `lines` (a header first) to `path`, one per line
+pub fn write_lines(path: &Path, lines: &[String]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+
+    let mut text = lines.join("\n");
+    text.push('\n');
+    fs::write(path, text).wrap_err_with(|| format!("writing {}", path.display()))
+}
+
+/// Prints `line` and flushes, so rows show up as they finish
+pub fn say(line: &str) {
+    let mut out = io::stdout().lock();
+    // a closed stdout (a pipe to `head`) must not stop a run whose results go to files
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}
+
+/// Copies `from` to `to`, naming both on failure
+pub fn copy(from: &Path, to: &Path) -> Result<()> {
+    fs::copy(from, to)
+        .wrap_err_with(|| format!("copying {} to {}", from.display(), to.display()))?;
+    Ok(())
+}
+
+/// The size of `path` in bytes
+pub fn file_size(path: &Path) -> Result<u64> {
+    Ok(fs::metadata(path)
+        .wrap_err_with(|| format!("reading {}", path.display()))?
+        .len())
+}
