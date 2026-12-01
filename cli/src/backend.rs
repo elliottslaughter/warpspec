@@ -95,24 +95,27 @@ impl Backend {
 
 /// The GPU toolchain, or what is missing from it
 pub fn detect_gpu() -> Result<GpuToolchain, String> {
-    // TLA_GPU_NO_GPU forces the CPU, for tests and for machines whose GPU is busy
-    if std::env::var_os("TLA_GPU_NO_GPU").is_some_and(|v| !v.is_empty()) {
-        return Err("TLA_GPU_NO_GPU is set".to_string());
+    // WARPSPEC_NO_GPU forces the CPU, for tests and for machines whose GPU is busy
+    if std::env::var_os("WARPSPEC_NO_GPU").is_some_and(|v| !v.is_empty()) {
+        return Err("WARPSPEC_NO_GPU is set".to_string());
     }
 
-    // TLA_GPU_ARCH builds for that arch without probing a GPU, so a machine without one can
+    // WARPSPEC_ARCH builds for that arch without probing a GPU, so a machine without one can
     // compile a model's kernels (`--build-only`) ahead of the run on the GPU machine
-    let (device, arch) = match std::env::var("TLA_GPU_ARCH").ok().filter(|v| !v.is_empty()) {
+    let (device, arch) = match std::env::var("WARPSPEC_ARCH")
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
         Some(arch) => {
             if !(arch.starts_with("sm_")
                 && arch.len() > 3
                 && arch[3..].chars().all(|c| c.is_ascii_digit()))
             {
                 return Err(format!(
-                    "TLA_GPU_ARCH={arch} is not a PTX target such as sm_120"
+                    "WARPSPEC_ARCH={arch} is not a PTX target such as sm_120"
                 ));
             }
-            ("GPU not probed (TLA_GPU_ARCH)".to_string(), arch)
+            ("GPU not probed (WARPSPEC_ARCH)".to_string(), arch)
         }
         None => probe_gpu()?,
     };

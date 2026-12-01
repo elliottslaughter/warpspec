@@ -25,16 +25,16 @@ pub struct Generated {
     pub seconds: f64,
 }
 
-/// `$TLA_GPU_GEN`, else `tla-gpu-gen` next to this executable, else on PATH
+/// `$WARPSPEC_GEN`, else `tla-gpu-gen` next to this executable, else on PATH
 pub fn locate() -> Result<PathBuf, Stop> {
-    if let Some(p) = std::env::var_os("TLA_GPU_GEN").filter(|v| !v.is_empty()) {
+    if let Some(p) = std::env::var_os("WARPSPEC_GEN").filter(|v| !v.is_empty()) {
         let p = PathBuf::from(p);
         return if p.is_file() {
             Ok(p)
         } else {
             Err(Stop::new(
                 StopKind::Usage,
-                format!("TLA_GPU_GEN={} is not a file", p.display()),
+                format!("WARPSPEC_GEN={} is not a file", p.display()),
             ))
         };
     }
@@ -58,9 +58,9 @@ pub fn locate() -> Result<PathBuf, Stop> {
 
     Err(Stop::new(
         StopKind::Usage,
-        "tla-gpu-gen not found next to tla-gpu or on PATH",
+        "tla-gpu-gen not found next to warpspec or on PATH",
     )
-    .with_hint("install both binaries with scripts/install.sh, or set TLA_GPU_GEN"))
+    .with_hint("install both binaries with scripts/install.sh, or set WARPSPEC_GEN"))
 }
 
 /// Generates the model for `spec` and `cfg` into `out`. `bundled` is the directory holding

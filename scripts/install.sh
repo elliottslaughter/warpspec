@@ -1,17 +1,17 @@
 #!/bin/sh
-# Installs tla-gpu and tla-gpu-gen from the latest GitHub release, or builds them with cargo
+# Installs warpspec and tla-gpu-gen from the latest GitHub release, or builds them with cargo
 # when no release matches this platform
 #
 #   curl -fsSL https://raw.githubusercontent.com/praveenperera/tla-gpu-model-checker/master/scripts/install.sh | sh
 #   sh install.sh [--version v0.1.0] [--dir ~/.local/bin] [--skill-dir ~/.claude/skills] [--from-source]
 #
-# TLA_GPU_INSTALL_DIR sets the default --dir. tla-gpu compiles every spec with cargo, so it
+# WARPSPEC_INSTALL_DIR sets the default --dir. warpspec compiles every spec with cargo, so it
 # needs Rust 1.88 or newer at run time either way
 set -eu
 
 repo=praveenperera/tla-gpu-model-checker
 version=latest
-dir=${TLA_GPU_INSTALL_DIR:-$HOME/.local/bin}
+dir=${WARPSPEC_INSTALL_DIR:-$HOME/.local/bin}
 skill_dir=
 from_source=0
 
@@ -26,7 +26,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-say() { printf 'tla-gpu install: %s\n' "$*" >&2; }
+say() { printf 'warpspec install: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
 
 target=
@@ -37,7 +37,7 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 if ! command -v cargo >/dev/null 2>&1; then
-  say "cargo not found: tla-gpu compiles each spec with it, so install Rust first (https://rustup.rs)"
+  say "cargo not found: warpspec compiles each spec with it, so install Rust first (https://rustup.rs)"
   [ "$from_source" = 1 ] && exit 1
 fi
 
@@ -46,7 +46,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 if [ "$from_source" = 0 ] && [ -n "$target" ]; then
-  asset=tla-gpu-$target.tar.gz
+  asset=warpspec-$target.tar.gz
   if [ "$version" = latest ]; then
     url=https://github.com/$repo/releases/latest/download/$asset
   else
@@ -62,8 +62,8 @@ if [ "$from_source" = 0 ] && [ -n "$target" ]; then
     fi
     [ "$want" = "$got" ] || die "checksum mismatch for $asset: expected $want, got $got"
     tar -xzf "$tmp/$asset" -C "$tmp"
-    src=$tmp/tla-gpu-$target
-    install -m 755 "$src/tla-gpu" "$src/tla-gpu-gen" "$dir/"
+    src=$tmp/warpspec-$target
+    install -m 755 "$src/warpspec" "$src/tla-gpu-gen" "$dir/"
     skills_src=$src/skills
   else
     say "no release asset for $target ($version); building from source"
@@ -78,23 +78,23 @@ if [ "$from_source" = 1 ]; then
   rev_args=
   [ "$version" != latest ] && rev_args="--tag $version"
   # shellcheck disable=SC2086
-  cargo install --locked --root "$tmp/root" --git "https://github.com/$repo" $rev_args tla-gpu tla-gpu-gen
-  install -m 755 "$tmp/root/bin/tla-gpu" "$tmp/root/bin/tla-gpu-gen" "$dir/"
+  cargo install --locked --root "$tmp/root" --git "https://github.com/$repo" $rev_args warpspec tla-gpu-gen
+  install -m 755 "$tmp/root/bin/warpspec" "$tmp/root/bin/tla-gpu-gen" "$dir/"
   git clone -q --depth 1 ${rev_args:+--branch "$version"} "https://github.com/$repo" "$tmp/src" 2>/dev/null || true
   skills_src=$tmp/src/skills
 fi
 
 if [ -n "$skill_dir" ]; then
-  [ -d "$skills_src/tla-gpu" ] || die "the agent skill is missing from the download"
+  [ -d "$skills_src/warpspec" ] || die "the agent skill is missing from the download"
   mkdir -p "$skill_dir"
-  rm -rf "$skill_dir/tla-gpu"
-  cp -R "$skills_src/tla-gpu" "$skill_dir/tla-gpu"
-  say "installed the agent skill to $skill_dir/tla-gpu"
+  rm -rf "$skill_dir/warpspec"
+  cp -R "$skills_src/warpspec" "$skill_dir/warpspec"
+  say "installed the agent skill to $skill_dir/warpspec"
 fi
 
-say "installed tla-gpu and tla-gpu-gen to $dir"
+say "installed warpspec and tla-gpu-gen to $dir"
 case ":$PATH:" in
   *":$dir:"*) ;;
   *) say "add $dir to PATH, e.g. export PATH=\"$dir:\$PATH\"" ;;
 esac
-"$dir/tla-gpu" --version
+"$dir/warpspec" --version

@@ -16,22 +16,20 @@ pub struct Cache {
 }
 
 impl Cache {
-    /// `--cache-dir`, else `$TLA_GPU_CACHE_DIR`, `$XDG_CACHE_HOME/tla-gpu` or `~/.cache/tla-gpu`
+    /// `--cache-dir`, else `$WARPSPEC_CACHE_DIR`, `$XDG_CACHE_HOME/warpspec` or `~/.cache/warpspec`
     pub fn locate(flag: Option<&Path>) -> Result<Self> {
         let root = match flag {
             Some(dir) => dir.to_path_buf(),
-            None => {
-                match std::env::var_os("TLA_GPU_CACHE_DIR").filter(|v| !v.is_empty()) {
-                    Some(dir) => PathBuf::from(dir),
-                    None => match std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-                        Some(dir) => PathBuf::from(dir).join("tla-gpu"),
-                        None => {
-                            let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).ok_or_else(|| eyre!("no cache directory: set HOME, TLA_GPU_CACHE_DIR or --cache-dir"))?;
-                            PathBuf::from(home).join(".cache/tla-gpu")
-                        }
-                    },
-                }
-            }
+            None => match std::env::var_os("WARPSPEC_CACHE_DIR").filter(|v| !v.is_empty()) {
+                Some(dir) => PathBuf::from(dir),
+                None => match std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+                    Some(dir) => PathBuf::from(dir).join("warpspec"),
+                    None => {
+                        let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).ok_or_else(|| eyre!("no cache directory: set HOME, WARPSPEC_CACHE_DIR or --cache-dir"))?;
+                        PathBuf::from(home).join(".cache/warpspec")
+                    }
+                },
+            },
         };
         std::fs::create_dir_all(&root)
             .wrap_err_with(|| format!("create cache directory {}", root.display()))?;

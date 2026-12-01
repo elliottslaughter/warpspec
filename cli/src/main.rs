@@ -1,4 +1,4 @@
-//! `tla-gpu`: checks a TLA+ spec with one command. `tla-gpu check Spec.tla` runs the
+//! `warpspec`: checks a TLA+ spec with one command. `warpspec check Spec.tla` runs the
 //! generator, compiles the generated model against the host driver into a cached runner,
 //! runs it on the GPU or the CPU and prints a TLC-style summary or one JSON object
 //!
@@ -25,7 +25,7 @@ use crate::check::CheckOptions;
 
 #[derive(Parser)]
 #[command(
-    name = "tla-gpu",
+    name = "warpspec",
     version,
     about = "Explicit-state TLA+ model checking on an NVIDIA GPU or every CPU core"
 )]
@@ -85,7 +85,7 @@ struct CheckArgs {
     #[arg(long)]
     json: bool,
     /// Where generated models, compiled runners and the shared build directory live
-    /// [default: $TLA_GPU_CACHE_DIR, else $XDG_CACHE_HOME/tla-gpu, else ~/.cache/tla-gpu]
+    /// [default: $WARPSPEC_CACHE_DIR, else $XDG_CACHE_HOME/warpspec, else ~/.cache/warpspec]
     #[arg(long, value_name = "DIR")]
     cache_dir: Option<PathBuf>,
     /// Regenerate and recompile the model in a scratch directory instead of reusing or
@@ -93,7 +93,7 @@ struct CheckArgs {
     #[arg(long)]
     no_cache: bool,
     /// Generate and compile the runner (and, with --gpu, its kernels) into the cache without
-    /// running it, so a later check starts at once; TLA_GPU_ARCH=sm_XX builds GPU kernels on
+    /// running it, so a later check starts at once; WARPSPEC_ARCH=sm_XX builds GPU kernels on
     /// a machine without the GPU
     #[arg(long, conflicts_with = "no_cache")]
     build_only: bool,
@@ -165,7 +165,7 @@ fn main() -> ExitCode {
             ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(verdict) => {
-                    eprintln!("tla-gpu: {}", report::describe(&verdict));
+                    eprintln!("warpspec: {}", report::describe(&verdict));
                     ExitCode::from(verdict.exit_code())
                 }
             }

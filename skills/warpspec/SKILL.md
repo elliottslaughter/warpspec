@@ -1,11 +1,11 @@
 ---
-name: tla-gpu
-description: Model-check a protocol, state machine or concurrent algorithm by writing it as a TLA+ spec and running `tla-gpu check --json`, which explores every reachable state on the CPU or an NVIDIA GPU. Use when designing or debugging distributed protocols, locks, consensus, caches, queues or any logic where interleavings matter and tests can't cover every ordering.
+name: warpspec
+description: Model-check a protocol, state machine or concurrent algorithm by writing it as a TLA+ spec and running `warpspec check --json`, which explores every reachable state on the CPU or an NVIDIA GPU. Use when designing or debugging distributed protocols, locks, consensus, caches, queues or any logic where interleavings matter and tests can't cover every ordering.
 ---
 
-# Model checking with tla-gpu
+# Model checking with warpspec
 
-`tla-gpu check Spec.tla` explores every reachable state of a TLA+ spec and checks its invariants. It reports TLC's distinct, generated and depth counts and uses TLC's exit codes. Use it to find interleavings that break a design before writing or changing the code.
+`warpspec check Spec.tla` explores every reachable state of a TLA+ spec and checks its invariants. It reports TLC's distinct, generated and depth counts and uses TLC's exit codes. Use it to find interleavings that break a design before writing or changing the code.
 
 ## Install
 
@@ -19,7 +19,7 @@ Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler, because the c
 ## Workflow
 
 1. Write `Spec.tla` and `Spec.cfg` in their own directory (template below).
-2. Run `tla-gpu check Spec.tla --json` with small constants first, such as 2–3 processes and messages bounded at 2–3.
+2. Run `warpspec check Spec.tla --json` with small constants first, such as 2–3 processes and messages bounded at 2–3.
 3. Read `result` and `exit_code`:
 
 | exit | `result` | Meaning | What to do |
@@ -97,9 +97,9 @@ INVARIANTS TypeOK MutualExclusion
 ## Useful flags
 
 ```
-tla-gpu check Spec.tla [Spec.cfg] [--cpu|--gpu] [--threads N|auto] [--slots N] [--compact BUCKETS]
+warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--threads N|auto] [--slots N] [--compact BUCKETS]
               [--skip-liveness] [--lib DIR]... [--int-bits N] [--json] [--cache-dir DIR] [--no-cache]
-tla-gpu gen Spec.tla Spec.cfg Out.rs      # only the generated Rust, to see how a spec was lowered
+warpspec gen Spec.tla Spec.cfg Out.rs      # only the generated Rust, to see how a spec was lowered
 ```
 
-Compiled models are cached in `~/.cache/tla-gpu` (override with `--cache-dir` or `TLA_GPU_CACHE_DIR`). Delete that directory to reclaim space.
+Compiled models are cached in `~/.cache/warpspec` (override with `--cache-dir` or `WARPSPEC_CACHE_DIR`). Delete that directory to reclaim space.

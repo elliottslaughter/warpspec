@@ -1,5 +1,5 @@
 //! The host driver, shared model and kernel sources embedded at build time (build.rs),
-//! written out under the cache so `tla-gpu` needs no repository checkout to compile a runner
+//! written out under the cache so `warpspec` needs no repository checkout to compile a runner
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

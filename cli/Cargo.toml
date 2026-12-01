@@ -1,5 +1,5 @@
 [package]
-name = "tla-gpu"
+name = "warpspec"
 description = "Check a TLA+ spec with one command: generate, compile and run the GPU or CPU model checker"
 version.workspace = true
 edition.workspace = true
@@ -8,7 +8,7 @@ repository.workspace = true
 publish = false
 
 [[bin]]
-name = "tla-gpu"
+name = "warpspec"
 path = "src/main.rs"
 
 [dependencies]

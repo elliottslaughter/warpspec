@@ -1,4 +1,4 @@
-# Builds tla-gpu and tla-gpu-gen for each platform and attaches the tarballs (with the agent
+# Builds warpspec and tla-gpu-gen for each platform and attaches the tarballs (with the agent
 # skill and licenses) to the GitHub release for the pushed tag
 name: release
 
@@ -43,7 +43,7 @@ jobs:
           rustup default stable
 
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p tla-gpu -p tla-gpu-gen
+        run: cargo build --release --locked --target ${{ matrix.target }} -p warpspec -p tla-gpu-gen
 
       # third_party/ is gitignored; the EWD998 test reads CommunityModules from it, as
       # scripts/gen_models.sh does
@@ -54,14 +54,14 @@ jobs:
           git -C third_party/CommunityModules checkout -q cbf7a667423a3768aa3c87fe622faf7db1baa2e7
 
       - name: Test
-        run: cargo test --release --locked --target ${{ matrix.target }} -p tla-gpu
+        run: cargo test --release --locked --target ${{ matrix.target }} -p warpspec
 
       - name: Package
         shell: bash
         run: |
-          name=tla-gpu-${{ matrix.target }}
+          name=warpspec-${{ matrix.target }}
           mkdir -p "dist/$name"
-          cp target/${{ matrix.target }}/release/tla-gpu target/${{ matrix.target }}/release/tla-gpu-gen "dist/$name/"
+          cp target/${{ matrix.target }}/release/warpspec target/${{ matrix.target }}/release/tla-gpu-gen "dist/$name/"
           cp LICENSE THIRD_PARTY_LICENSES.md README.md "dist/$name/"
           cp -R skills "dist/$name/skills"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
@@ -69,7 +69,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: tla-gpu-${{ matrix.target }}
+          name: warpspec-${{ matrix.target }}
           path: |
             dist/*.tar.gz
             dist/*.sha256

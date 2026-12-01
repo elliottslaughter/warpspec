@@ -1,4 +1,4 @@
-//! `tla-gpu check`: generate, compile (cached) and run, collecting everything into a report
+//! `warpspec check`: generate, compile (cached) and run, collecting everything into a report
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -131,7 +131,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     let (backend, note) = Backend::resolve(opts.backend)?;
     if let Some(n) = note {
         if opts.progress {
-            eprintln!("tla-gpu: note: {n}");
+            eprintln!("warpspec: note: {n}");
         }
         report.notes.push(n);
     }
@@ -161,7 +161,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     report.model_summary = generated.summary.clone();
     for n in &generated.notes {
         if opts.progress {
-            eprintln!("tla-gpu: note: {n}");
+            eprintln!("warpspec: note: {n}");
         }
         report.notes.push(n.clone());
     }
@@ -240,7 +240,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     Ok(parsed.verdict)
 }
 
-/// `tla-gpu gen`: the generator alone, with the bundled modules on its search path
+/// `warpspec gen`: the generator alone, with the bundled modules on its search path
 pub fn gen_only(
     spec: &Path,
     cfg: &Path,

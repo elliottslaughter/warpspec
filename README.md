@@ -22,7 +22,7 @@ With liveness skipped, the generator produces Rust for 119 of the 191 exhaustive
 
 ## Quickstart
 
-Install `tla-gpu` and the generator `tla-gpu-gen` (Linux x86_64 and aarch64, macOS on Apple silicon). Each check compiles the spec to native code with `cargo`, so a Rust toolchain (1.88 or newer) and a C compiler are needed too:
+Install `warpspec` and the generator `tla-gpu-gen` (Linux x86_64 and aarch64, macOS on Apple silicon). Each check compiles the spec to native code with `cargo`, so a Rust toolchain (1.88 or newer) and a C compiler are needed too:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/praveenperera/tla-gpu-model-checker/master/scripts/install.sh | sh
@@ -32,8 +32,8 @@ curl -fsSL https://raw.githubusercontent.com/praveenperera/tla-gpu-model-checker
 Then check a spec. The cfg defaults to the `.cfg` beside the spec:
 
 ```bash
-tla-gpu check specs/lamport_mutex/MCLamportMutex.tla
-tla-gpu check specs/ewd998/EWD998.tla specs/ewd998/EWD998_N3_safety.cfg --lib third_party/CommunityModules/modules
+warpspec check specs/lamport_mutex/MCLamportMutex.tla
+warpspec check specs/ewd998/EWD998.tla specs/ewd998/EWD998_N3_safety.cfg --lib third_party/CommunityModules/modules
 ```
 
 ```
@@ -49,7 +49,7 @@ TLC gives the same numbers:
 | MCLamportMutex | 724,274 | 2,729,079 | 61 |
 | EWD998, N = 3 | 1,520,618 | 11,238,019 | 59 |
 
-`tla-gpu check` runs the generator, compiles the generated model against the CPU and GPU drivers in `host/`, and caches the compiled runner under `~/.cache/tla-gpu`. The first check also builds the drivers' dependencies (6 s on a 24-core machine). After that, a new spec compiles in a second or two, and an unchanged one starts at once. Its exit codes are TLC's: 0 for no error, 12 for a violated invariant or property, 11 for deadlock, 13 for an assumption, evaluation or encoding error, and 1 when the check couldn't run (usage, an unsupported construct, a build failure or a full table). `--json` prints one JSON object for scripts and coding agents, and [skills/tla-gpu/SKILL.md](skills/tla-gpu/SKILL.md) is an agent skill for using it.
+`warpspec check` runs the generator, compiles the generated model against the CPU and GPU drivers in `host/`, and caches the compiled runner under `~/.cache/warpspec`. The first check also builds the drivers' dependencies (6 s on a 24-core machine). After that, a new spec compiles in a second or two, and an unchanged one starts at once. Its exit codes are TLC's: 0 for no error, 12 for a violated invariant or property, 11 for deadlock, 13 for an assumption, evaluation or encoding error, and 1 when the check couldn't run (usage, an unsupported construct, a build failure or a full table). `--json` prints one JSON object for scripts and coding agents, and [skills/warpspec/SKILL.md](skills/warpspec/SKILL.md) is an agent skill for using it.
 
 | Flag | |
 |---|---|
@@ -58,11 +58,11 @@ TLC gives the same numbers:
 | `--slots N`, `--compact BUCKETS` | Size the fingerprint table (8 bytes a slot, 2^27 by default), or use the compact table (about 6 bytes a state); both take `2^k` |
 | `--lib DIR`, `--int-bits N`, `--skip-liveness` | Passed to the generator |
 | `--json` | One JSON object on stdout |
-| `--cache-dir DIR`, `--no-cache`, `--build-only` | Cache location (or `TLA_GPU_CACHE_DIR`), a scratch build that is thrown away, and a build that caches the runner without running it |
+| `--cache-dir DIR`, `--no-cache`, `--build-only` | Cache location (or `WARPSPEC_CACHE_DIR`), a scratch build that is thrown away, and a build that caches the runner without running it |
 
-`tla-gpu gen Spec.tla Spec.cfg Out.rs` only writes the generated Rust.
+`warpspec gen Spec.tla Spec.cfg Out.rs` only writes the generated Rust.
 
-A GPU check needs an RTX 50-series or other NVIDIA GPU, a driver for CUDA 12.8 or newer, and cuda-oxide (`scripts/install-oxide.sh`). It compiles the spec's kernels to PTX on the first run, which takes minutes for a large model. Without these, `--gpu` stops with a one-line setup hint. To build ahead on a machine without the GPU, run `TLA_GPU_ARCH=sm_120 tla-gpu check --gpu --build-only Spec.tla`. The committed regression models also run straight from `host/`:
+A GPU check needs an RTX 50-series or other NVIDIA GPU, a driver for CUDA 12.8 or newer, and cuda-oxide (`scripts/install-oxide.sh`). It compiles the spec's kernels to PTX on the first run, which takes minutes for a large model. Without these, `--gpu` stops with a one-line setup hint. To build ahead on a machine without the GPU, run `WARPSPEC_ARCH=sm_120 warpspec check --gpu --build-only Spec.tla`. The committed regression models also run straight from `host/`:
 
 ```bash
 cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model ewd998_n3 --threads 8

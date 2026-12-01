@@ -99,7 +99,7 @@ impl Report {
         };
         let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string());
         json!({
-            "tool": "tla-gpu",
+            "tool": "warpspec",
             "version": env!("CARGO_PKG_VERSION"),
             "result": self.verdict.label(),
             "exit_code": self.verdict.exit_code(),
@@ -143,7 +143,7 @@ impl Report {
                 _ => "on the CPU".to_string(),
             };
             println!(
-                "tla-gpu {}: checking {spec} with {cfg} {on}",
+                "warpspec {}: checking {spec} with {cfg} {on}",
                 env!("CARGO_PKG_VERSION")
             );
         }
@@ -154,7 +154,7 @@ impl Report {
         match &self.verdict {
             Verdict::Passed(s) => print_stats(s),
             Verdict::Stopped(s) => {
-                println!("tla-gpu: {}", describe(&self.verdict));
+                println!("warpspec: {}", describe(&self.verdict));
                 if let Some(h) = &s.hint {
                     println!("hint: {h}");
                 }

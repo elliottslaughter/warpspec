@@ -4,9 +4,9 @@ tla-gpu-model-checker compiles a TLA+ spec and its TLC config into a `no_std` Ru
 
 ## Checking your own spec
 
-`tla-gpu check Spec.tla [Spec.cfg]` (the `cli/` crate) does the whole pipeline. It runs `tla-gpu-gen` into scratch space and keys a cache entry on the SHA-256 of the generated Rust, the backend and the embedded driver sources. Unless the cache holds that entry already, it compiles a runner: `host/` built with its `sweep` feature, whose model list (`TLA_SWEEP_MODELS`) names only this model. The runner runs `gen-cpu-bfs` or `gen-gpu-bfs`, and the CLI reads the runner's JSON or `checker error:` line into a verdict and a TLC exit code. The CLI embeds `host/`, `model/*.rs`, `kernels/` and `gen/modules/` at build time (`cli/build.rs`) and writes them under the cache, so an installed binary needs no checkout. Generation takes milliseconds and always reruns, so a changed module the spec extends can never reuse a stale runner.
+`warpspec check Spec.tla [Spec.cfg]` (the `cli/` crate) does the whole pipeline. It runs `tla-gpu-gen` into scratch space and keys a cache entry on the SHA-256 of the generated Rust, the backend and the embedded driver sources. Unless the cache holds that entry already, it compiles a runner: `host/` built with its `sweep` feature, whose model list (`TLA_SWEEP_MODELS`) names only this model. The runner runs `gen-cpu-bfs` or `gen-gpu-bfs`, and the CLI reads the runner's JSON or `checker error:` line into a verdict and a TLC exit code. The CLI embeds `host/`, `model/*.rs`, `kernels/` and `gen/modules/` at build time (`cli/build.rs`) and writes them under the cache, so an installed binary needs no checkout. Generation takes milliseconds and always reruns, so a changed module the spec extends can never reuse a stale runner.
 
-The cache (`~/.cache/tla-gpu`, or `--cache-dir`, `TLA_GPU_CACHE_DIR` or `$XDG_CACHE_HOME/tla-gpu`) holds:
+The cache (`~/.cache/warpspec`, or `--cache-dir`, `WARPSPEC_CACHE_DIR` or `$XDG_CACHE_HOME/warpspec`) holds:
 
 | Path | Contents |
 |---|---|
@@ -16,7 +16,7 @@ The cache (`~/.cache/tla-gpu`, or `--cache-dir`, `TLA_GPU_CACHE_DIR` or `$XDG_CA
 | `target-oxide/<arch>/` | cuda-oxide's target directory for kernel builds |
 | `build.lock` | Serializes runner builds, which share `target/release/tla-gpu-host` |
 
-For `--gpu`, the CLI replaces the `gen_kernels!` list at the end of `kernels/src/lib.rs` with the one model and builds the PTX with `cargo +1.99.1 oxide build --arch <sm_XX>`, as `scripts/build-ptx.sh` does. It writes the PTX where `host/` embeds it and builds the host with `gpu,sweep`. The arch comes from `nvidia-smi`, or from `TLA_GPU_ARCH` when building ahead with `--build-only`.
+For `--gpu`, the CLI replaces the `gen_kernels!` list at the end of `kernels/src/lib.rs` with the one model and builds the PTX with `cargo +1.99.1 oxide build --arch <sm_XX>`, as `scripts/build-ptx.sh` does. It writes the PTX where `host/` embeds it and builds the host with `gpu,sweep`. The arch comes from `nvidia-smi`, or from `WARPSPEC_ARCH` when building ahead with `--build-only`.
 
 To add a model to the committed regression set instead, generate it into `model/gen/` and list it in `host/src/generated.rs` (`models!`) and `kernels/src/lib.rs` (`gen_kernels!`):
 
@@ -115,11 +115,11 @@ The build refuses PTX that contains a `call`, and writes `ptxas -v` register and
 | `model/gen/` | Generated models; `scripts/gen_models.sh` rewrites them |
 | `model/ewd998.rs`, `model/lamport.rs` | Hand-written models the generator was measured against |
 | `model/cset.rs` | The compact visited set |
-| `cli/` | `tla-gpu`, the one-command CLI: generate, compile into a cached runner, run and report |
+| `cli/` | `warpspec`, the one-command CLI: generate, compile into a cached runner, run and report |
 | `host/` | The CPU and GPU (`--features gpu`) BFS drivers; prints one JSON object per run |
 | `kernels/` | The cuda-oxide kernel crate and the committed PTX |
 | `specs/` | Specs and configs from tlaplus/Examples, local configs, and generator regression fixtures (`specs/regress/`) |
-| `skills/tla-gpu/` | Agent skill for modelling and checking with `tla-gpu check --json` |
+| `skills/warpspec/` | Agent skill for modelling and checking with `warpspec check --json` |
 | `scripts/` | `install.sh`, and benchmark, TLC oracle, corpus sweep and GPU verification scripts |
 | `results/` | Raw JSON, TLC logs, sweep tables and profiles behind the published numbers |
 

@@ -1,4 +1,4 @@
-//! Embeds the sources `tla-gpu check` builds each generated model against: the host driver
+//! Embeds the sources `warpspec check` builds each generated model against: the host driver
 //! crate, the shared model files it includes, the kernel crate for GPU runs and the
 //! generator's bundled modules. Walking the directories, not listing files, keeps a new
 //! file under host/src or kernels/src embedded without touching this script

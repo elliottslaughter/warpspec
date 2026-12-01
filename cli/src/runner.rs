@@ -51,7 +51,7 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
         .cache
         .build_lock(|| {
             if plan.progress {
-                eprintln!("tla-gpu: waiting for another tla-gpu build to finish");
+                eprintln!("warpspec: waiting for another warpspec build to finish");
             }
         })
         .map_err(|e| io("build lock", e))?;
@@ -81,14 +81,14 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
     std::fs::write(
         &list,
         format!(
-            "// written by tla-gpu check\nmodels! {{\n    {MODEL_NAME} => {model_lit:?},\n}}\n"
+            "// written by warpspec check\nmodels! {{\n    {MODEL_NAME} => {model_lit:?},\n}}\n"
         ),
     )
     .map_err(|e| io("write models.rs", e.into()))?;
 
     if plan.progress {
         eprintln!(
-            "tla-gpu: compiling the model runner ({} build)",
+            "warpspec: compiling the model runner ({} build)",
             if plan.gpu.is_some() { "GPU" } else { "CPU" }
         );
     }
@@ -186,7 +186,7 @@ fn gpu_tree(plan: &BuildPlan, tc: &GpuToolchain, model: &Path) -> Result<Tree, S
 
     if plan.progress {
         eprintln!(
-            "tla-gpu: building {} PTX for {} with cuda-oxide (minutes for a large model)",
+            "warpspec: building {} PTX for {} with cuda-oxide (minutes for a large model)",
             tc.arch, tc.device
         );
     }

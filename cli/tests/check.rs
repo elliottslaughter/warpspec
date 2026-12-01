@@ -1,4 +1,4 @@
-//! `tla-gpu check` end to end on the CPU: the generator, the cached runner build and the
+//! `warpspec check` end to end on the CPU: the generator, the cached runner build and the
 //! search, compared against TLC's counts and exit codes
 
 use std::path::{Path, PathBuf};
@@ -52,19 +52,19 @@ fn cache_dir() -> PathBuf {
     target().join("cli-test-cache")
 }
 
-fn tla_gpu(args: &[&str]) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tla-gpu"));
+fn warpspec(args: &[&str]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
     cmd.args(args)
         .arg("--cache-dir")
         .arg(cache_dir())
-        .env("TLA_GPU_GEN", generator())
-        .env_remove("TLA_GPU_CACHE_DIR")
+        .env("WARPSPEC_GEN", generator())
+        .env_remove("WARPSPEC_CACHE_DIR")
         .current_dir(repo());
     cmd
 }
 
 fn run(args: &[&str]) -> Output {
-    tla_gpu(args).output().expect("run tla-gpu")
+    warpspec(args).output().expect("run warpspec")
 }
 
 fn stdout(o: &Output) -> String {
@@ -230,10 +230,10 @@ fn unsupported_construct_exits_1_with_the_generators_reason() {
 
 #[test]
 fn missing_gpu_gives_a_setup_hint() {
-    let out = tla_gpu(&["check", "cli/tests/specs/Jugs.tla", "--gpu", "--json"])
-        .env("TLA_GPU_NO_GPU", "1")
+    let out = warpspec(&["check", "cli/tests/specs/Jugs.tla", "--gpu", "--json"])
+        .env("WARPSPEC_NO_GPU", "1")
         .output()
-        .expect("run tla-gpu");
+        .expect("run warpspec");
     assert_eq!(out.status.code(), Some(1));
     let v = json(&out);
     assert_eq!(v["error"]["kind"], "gpu_unavailable");
@@ -296,14 +296,14 @@ fn second_run_reuses_the_cached_runner() {
 fn gen_writes_the_model() {
     let dir = tempfile::tempdir().expect("temp dir");
     let out_rs = dir.path().join("jugs.rs");
-    let out = tla_gpu(&[
+    let out = warpspec(&[
         "gen",
         "cli/tests/specs/Jugs.tla",
         "cli/tests/specs/Jugs.cfg",
         out_rs.to_str().expect("utf-8 path"),
     ])
     .output()
-    .expect("run tla-gpu gen");
+    .expect("run warpspec gen");
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -322,7 +322,7 @@ fn gen_writes_the_model() {
 fn skill_example_passes_and_its_documented_bug_is_caught() {
     let out = run(&[
         "check",
-        "skills/tla-gpu/examples/Lock.tla",
+        "skills/warpspec/examples/Lock.tla",
         "--cpu",
         "--json",
     ]);
@@ -331,7 +331,7 @@ fn skill_example_passes_and_its_documented_bug_is_caught() {
 
     // SKILL.md: without the `~lock` guard, MutualExclusion fails
     let dir = tempfile::tempdir().expect("temp dir");
-    let spec = std::fs::read_to_string(repo().join("skills/tla-gpu/examples/Lock.tla"))
+    let spec = std::fs::read_to_string(repo().join("skills/warpspec/examples/Lock.tla"))
         .expect("read Lock.tla");
     let buggy = spec.replace("              /\\ ~lock\n", "");
     assert_ne!(
@@ -340,7 +340,7 @@ fn skill_example_passes_and_its_documented_bug_is_caught() {
     );
     std::fs::write(dir.path().join("Lock.tla"), buggy).expect("write spec");
     std::fs::copy(
-        repo().join("skills/tla-gpu/examples/Lock.cfg"),
+        repo().join("skills/warpspec/examples/Lock.cfg"),
         dir.path().join("Lock.cfg"),
     )
     .expect("copy cfg");
