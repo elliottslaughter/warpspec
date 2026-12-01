@@ -1080,6 +1080,7 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             // unprimed variables are the source state's, even after a composition
             if b.over.take().is_some() {
                 b.src = Some("s");
+                b.memo.clear();
             }
             for n in &cfg.action_constraints {
                 let d = g

@@ -387,6 +387,30 @@
           "stateDepth": 4
         }
       ]
+    },
+    {
+      "path": "specs/regress/AcCdotMemo.tla",
+      "models": [
+        {
+          "path": "specs/regress/AcCdotMemo.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/FamilySeqErr.tla",
+      "models": [
+        {
+          "path": "specs/regress/FamilySeqErr.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
     }
   ]
 }

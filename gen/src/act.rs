@@ -348,10 +348,11 @@ impl<'a> Gen<'a> {
                 Ok(out)
             }
             Ast::Quant(false, bounds, body) => {
-                // a body the loop cannot stage, or whose forks it would undercount, unrolls
+                // a body the loop cannot stage, or whose forks it would undercount, or that
+                // hits a fatal evaluation error on one iteration, unrolls
                 if let Some((b, e2)) = self.family(&br, env, bounds)?
                     && let Ok(out) = self.enumerate(body, &e2, b)
-                    && !out.iter().any(|b| b.collapsed)
+                    && !out.iter().any(|b| b.collapsed || b.failed.is_some())
                 {
                     return Ok(out);
                 }

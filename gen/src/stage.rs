@@ -2909,10 +2909,14 @@ impl<'a> Gen<'a> {
         let mut elem_ty: Option<Ty> = None;
         for k in 1..=cap {
             let inside = self.arith(cx, "<=", V::C(CV::Int(k as i64)), n.clone())?;
+            if matches!(inside, V::C(CV::Bool(false))) {
+                elems.push((inside, None));
+                continue;
+            }
             let e2 = bind(env, name, Bind::Val(V::C(CV::Int(k as i64))));
-            let x = match &inside {
-                V::B(g) => Self::under(cx, g, true, |cx| self.ev(cx, &e2, body))?,
-                _ => self.ev(cx, &e2, body)?,
+            let Some(x) = self.member_ev(cx, &e2, &inside, body)? else {
+                elems.push((inside, None));
+                continue;
             };
             let t = self.ty_of(&x).ok_or_else(|| {
                 format!("[j \\in 1..n |-> e] whose element has no packed type: {x:?}")
@@ -2923,10 +2927,10 @@ impl<'a> Gen<'a> {
                     format!("[j \\in 1..n |-> e] whose elements have no common packed type: {u:?} and {t:?}")
                 })?,
             });
-            elems.push((inside, x));
+            elems.push((inside, Some(x)));
         }
         let t = Ty::Seq {
-            elem: Box::new(elem_ty.unwrap()),
+            elem: Box::new(elem_ty.unwrap_or(Ty::Bool)),
             cap: Some(cap),
             cap_c: false,
         };
@@ -2946,6 +2950,9 @@ impl<'a> Gen<'a> {
             format!("if {ni} < 0 {{ 0 }} else {{ {ni} as u64 }}"),
         )];
         for (k, (inside, x)) in elems.iter().enumerate() {
+            let Some(x) = x else {
+                continue;
+            };
             let raw = match inside {
                 V::B(g) => Self::under(cx, g, true, |cx| self.encode(cx, elem, x))?,
                 _ => self.encode(cx, elem, x)?,
