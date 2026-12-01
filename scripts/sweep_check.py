@@ -13,9 +13,11 @@ One TLC worker makes the reported depth the BFS depth; a manifest's depth may co
 
 SWEEP_CFGS (comma-separated cfg paths) checks those instead, SWEEP_GEN names another generator
 binary, SWEEP_TARGET the prefix of the cargo target directories, SWEEP_TIMEOUT a run's limit in
-seconds (600), SWEEP_TSV another output file, SWEEP_BATCH the models built into one binary (4)
-and SWEEP_JOBS the batches built and run at once (4)"""
-import concurrent.futures, json, os, pathlib, re, shutil, subprocess
+seconds (600), SWEEP_TSV another output file, SWEEP_BATCH the models built into one binary (4),
+SWEEP_JOBS the batches built and run at once (4) and SWEEP_BUILD_TIMEOUT a batch build's limit in
+seconds (2400). A model whose generated code is over 4 MB builds in a batch of its own, so a build
+that times out costs no other model its row"""
+import concurrent.futures, json, os, pathlib, re, shutil, signal, subprocess
 
 root = pathlib.Path(__file__).resolve().parent.parent
 ex = root / "corpus/examples"
@@ -31,6 +33,7 @@ jobs = int(os.environ.get("SWEEP_JOBS", "4"))
 if int(threads) * jobs > 16:
     raise SystemExit(f"SWEEP_THREADS={threads} x SWEEP_JOBS={jobs}: sweeps run on at most 16 threads")
 limit = int(os.environ.get("SWEEP_TIMEOUT", "600"))
+build_limit = int(os.environ.get("SWEEP_BUILD_TIMEOUT", "2400"))
 
 # manifest entry per cfg path, with the absolute spec and cfg paths; the fixtures' paths are
 # relative to the repo, the corpus's to corpus/examples
@@ -120,9 +123,16 @@ def build(names, b, slot):
     # a build-dir set in cargo's config is shared by every target dir and would serialize the
     # batches on its lock, so each slot gets its own
     env = {**os.environ, "CARGO_TARGET_DIR": tdir, "CARGO_BUILD_BUILD_DIR": f"{tdir}/build", "CARGO_PROFILE_RELEASE_DEBUG": "0", "RUST_MIN_STACK": str(256 << 20), "TLA_SWEEP_MODELS": str(lst)}
-    p = subprocess.run(["cargo", "build", "-q", "--release", "--features", "sweep"], cwd=root / "host", env=env, capture_output=True, text=True)
+    # its own process group, so a timeout also stops the rustc processes cargo started
+    p = subprocess.Popen(["cargo", "build", "-q", "--release", "--features", "sweep"], cwd=root / "host", env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        _, err = p.communicate(timeout=build_limit)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        return None, [f"build over {build_limit // 60} min"]
     if p.returncode != 0:
-        return None, p.stderr.strip().splitlines()[-1:] or ["build failed"]
+        return None, err.strip().splitlines()[-1:] or ["build failed"]
     binp = out_dir / f"host-{b}"
     shutil.copy(f"{tdir}/release/tla-gpu-host", binp)
     return binp, None
@@ -197,7 +207,10 @@ def sweep(cfgs, int_bits):
             print(row, flush=True)
         else:
             names.append((name, cfg))
-    batches = [names[i:i + batch] for i in range(0, len(names), batch)]
+    big = [n for n in names if (out_dir / f"{n[0]}.rs").stat().st_size > 4 << 20]
+    small = [n for n in names if n not in big]
+    # the slow builds start first, so the rest overlap them
+    batches = [[n] for n in big] + [small[i:i + batch] for i in range(0, len(small), batch)]
     slots = list(range(jobs))
 
     def work(b):
@@ -206,7 +219,12 @@ def sweep(cfgs, int_bits):
             host, err = build([n for n, _ in batches[b]], b, slot)
             out = {}
             for name, cfg in batches[b]:
-                out[cfg] = check(host, name, cfg) if host else f"{cfg}\t{name}\t?\tbuild failed: {err[0][:120]}\tBUILD FAIL"
+                if host:
+                    out[cfg] = check(host, name, cfg)
+                elif err[0].startswith("build over"):
+                    out[cfg] = f"{cfg}\t{name}\t?\t{err[0]}\tBUILD TIMEOUT"
+                else:
+                    out[cfg] = f"{cfg}\t{name}\t?\tbuild failed: {err[0][:120]}\tBUILD FAIL"
                 print(out[cfg], flush=True)
             return out
         finally:
