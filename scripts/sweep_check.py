@@ -27,7 +27,6 @@ ex = root / "corpus/examples"
 home = pathlib.Path.home()
 gen = os.environ.get("SWEEP_GEN", home / ".cache/tla-gpu/target-gen/release/tla-gpu-gen")
 target = os.environ.get("SWEEP_TARGET", str(home / ".cache/tla-gpu/target-host-sweep"))
-lib = root / "third_party/CommunityModules/modules"
 out_dir = root / "model/sweep"
 threads = os.environ.get("SWEEP_THREADS", "4")
 batch = int(os.environ.get("SWEEP_BATCH", "4"))
@@ -106,7 +105,7 @@ def generate(cfg, int_bits):
     """Writes one cfg's model; returns its name, or None and a TSV row when the generator fails"""
     spec_path, cfg_path, model = manifest[cfg]
     name = "s_" + slug(cfg)
-    p = subprocess.run([gen, spec_path.name, str(cfg_path), str(out_dir / f"{name}.rs"), "--lib", str(lib), "--skip-liveness", "--int-bits", str(int_bits)], cwd=spec_path.parent, capture_output=True, text=True)
+    p = subprocess.run([gen, spec_path.name, str(cfg_path), str(out_dir / f"{name}.rs"), "--skip-liveness", "--int-bits", str(int_bits)], cwd=spec_path.parent, capture_output=True, text=True)
     if p.returncode != 0:
         # one model the generator now rejects must not hide the rest of the run
         why = (p.stdout + p.stderr).strip().splitlines()[-1:] or ["no output"]

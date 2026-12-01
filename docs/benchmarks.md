@@ -83,7 +83,7 @@ scripts/gen_models.sh && git diff --exit-code model/gen
 cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model pc_r3 --slots 1800000000 --threads 24
 ```
 
-The tlaplus/Examples sweep, which needs `corpus/examples`, CommunityModules and, for new TLC references, `tla2tools.jar`:
+The tlaplus/Examples sweep, which needs `corpus/examples` and, for new TLC references, `tla2tools.jar` and CommunityModules (the generator has its own copy of CommunityModules):
 
 ```bash
 cargo build --release --manifest-path gen/Cargo.toml

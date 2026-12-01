@@ -1,8 +1,13 @@
 # Third-party modules
 
+The generator builds these module sources into its binary (`gen/src/bundled.rs`).
+
 `Bags.tla` is the TLA+ standard module from the TLA+ tools
 (https://github.com/tlaplus/tlaplus), with one line added: `EXTENDS TLC`
-(line 18). It is distributed under the following license:
+(line 18). `tla2tools/TLCExt.tla` and `tla2tools/Randomization.tla` are
+unmodified copies of the standard modules in `tla2tools.jar` v1.8.0 (rev
+`40a7882`) from the same repository. They are distributed under the following
+license:
 
 ```
 MIT License
@@ -30,3 +35,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ```
+
+`CommunityModules/*.tla` are unmodified copies of the non-theorem modules of
+CommunityModules (https://github.com/tlaplus/CommunityModules) at commit
+`cbf7a66`, distributed under the MIT license in `CommunityModules/LICENSE`
+(Copyright (c) 2019 TLA+).

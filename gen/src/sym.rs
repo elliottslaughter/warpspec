@@ -116,6 +116,7 @@ fn apply_sym(s: &Sym, p: &Perm) -> Sym {
         Sym::RecSet(fs) => Sym::RecSet(fs.iter().map(|(n, x)| (n.clone(), apply(x, p))).collect()),
         Sym::Product(xs) => Sym::Product(xs.iter().map(|x| apply(x, p)).collect()),
         Sym::Cup(xs) => Sym::Cup(xs.iter().map(|x| apply(x, p)).collect()),
+        Sym::Diff(a, b) => Sym::Diff(apply(a, p), apply(b, p)),
     }
 }
 

@@ -3,11 +3,15 @@
 //!
 //!   tla-gpu-gen SPEC.tla CFG.cfg OUT.rs [--int-bits N] [--lib DIR]...
 //!
+//! CommunityModules and TLC's TLCExt, Randomization and Bags are built in (`bundled.rs`); a
+//! `--lib` directory or the spec's own directory overrides them
+//!
 //! The front end is tla-mc 0.2.2's lexer, parser and module loader; everything after
 //! parsing is here. See `stage.rs` for values, `act.rs` for successor enumeration,
 //! `ty.rs` for types and layout, and `emit.rs` for the generated file
 
 mod act;
+mod bundled;
 mod cv;
 mod emit;
 mod pinst;
@@ -21,6 +25,7 @@ use cv::CV;
 use stage::{Cx, Env, Gen, V};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use tla_mc::ast::{Ast, Def, Module};
 use tla_mc::parser::CfgVal;
 use tla_mc::{lexer, parser};
@@ -34,7 +39,7 @@ struct Args {
     /// Bits for an integer whose type and constraints leave a side unbounded
     #[arg(long, default_value_t = 5)]
     int_bits: u32,
-    /// Extra directories to look for EXTENDS modules in (CommunityModules)
+    /// Extra directories to look for EXTENDS modules in, before the built-in CommunityModules
     #[arg(long)]
     lib: Vec<PathBuf>,
     /// Check safety only when the cfg lists PROPERTY entries, instead of refusing; the
@@ -185,17 +190,20 @@ fn load(
         return Ok(());
     }
     let file = format!("{name}.tla");
-    // gen/modules holds TLC's Bags.tla (plus `EXTENDS TLC`, as tla-mc vendors it), which TLC
-    // builds in; it is the last place looked, so a spec or --lib copy wins
-    let std_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("modules");
+    // the built-in modules are the last place looked, so a spec or --lib copy wins
     let path = std::iter::once(dir.to_path_buf())
         .chain(libs.iter().cloned())
-        .chain([std_dir])
         .map(|d| d.join(&file))
-        .find(|p| p.is_file())
-        .ok_or(eyre!("module {name} not found"))?;
-    let src = std::fs::read_to_string(&path)?;
-    let shown = path.display().to_string();
+        .find(|p| p.is_file());
+    let (src, shown) = match path {
+        Some(p) => (std::fs::read_to_string(&p)?, p.display().to_string()),
+        None => (
+            bundled::source(name)
+                .ok_or(eyre!("module {name} not found"))?
+                .to_string(),
+            format!("(built-in) {file}"),
+        ),
+    };
     // tla-mc does not lex action composition, so `\\cdot` is read as `act::CDOT`
     let (src, cdot, oslash) = rewrite_cdot(&src);
     if cdot {
@@ -219,10 +227,29 @@ fn load(
         }
     }
     end_theorem_statements(&mut toks);
-    let params = pinst::rewrite(&mut toks).map_err(|e| eyre!("{}: {e}", path.display()))?;
+    let params = pinst::rewrite(&mut toks).map_err(|e| eyre!("{shown}: {e}"))?;
     let mut m = parser::Parser::new(toks)
         .module()
-        .map_err(|e| eyre!("{}: {e}", path.display()))?;
+        .map_err(|e| eyre!("{shown}: {e}"))?;
+    bundled::refuse_overrides(&mut m);
+    // tla-mc keeps `THEOREM T == e` as the definition `T!:`; TLA+ also lets `T` name e, as
+    // `ASSUME T` does
+    let theorems: Vec<Rc<Def>> = m
+        .defs
+        .iter()
+        .filter_map(|d| {
+            let name = d.name.strip_suffix("!:")?;
+            (!m.defs.iter().any(|x| x.name == name)).then(|| {
+                Rc::new(Def {
+                    name: name.to_string(),
+                    params: vec![],
+                    op_arity: vec![],
+                    body: d.body.clone(),
+                })
+            })
+        })
+        .collect();
+    m.defs.extend(theorems);
     for e in m.extends.clone() {
         load(dir, libs, &e, out, uses, skipped)?;
     }
@@ -683,27 +710,10 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         }
         vars.extend(m.variables.iter().cloned());
     }
-    // a later module's definition replaces an earlier one's, as in `defs`
-    let graphs_override = modules
-        .iter()
-        .rev()
-        .find(|m| m.defs.iter().any(|d| d.name == "AreConnectedIn"))
-        .is_some_and(|m| m.name == "Graphs");
-    let bitwise_override = modules
-        .iter()
-        .rev()
-        .find(|m| m.defs.iter().any(|d| d.name == "^^"))
-        .is_some_and(|m| m.name == "Bitwise");
-    let lcp_override = modules
-        .iter()
-        .rev()
-        .find(|m| m.defs.iter().any(|d| d.name == "LongestCommonPrefix"))
-        .is_some_and(|m| m.name == "SequencesExt");
+    let natives = bundled::natives(&modules);
     let mut g = Gen {
         defs,
-        graphs_override,
-        bitwise_override,
-        lcp_override,
+        natives,
         vars,
         consts: cfg
             .constants
@@ -802,7 +812,7 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
                         found = Some(t);
                     }
                     Err(m)
-                        if matches!(&s, CV::Sym(x) if matches!(**x, cv::Sym::Cup(_)))
+                        if matches!(&s, CV::Sym(x) if matches!(**x, cv::Sym::Cup(_) | cv::Sym::Diff(..)))
                             || m.contains("has no encoding of its own") =>
                     {
                         notes.push(format!("{v}: the invariant's set has no encoding ({m})"));
@@ -1691,5 +1701,92 @@ mod tests {
                 .unwrap_or_else(|| panic!("{case} must be refused"));
             assert!(format!("{err:?}").contains(want), "{case}: {err:?}");
         }
+    }
+
+    /// Each Main uses an operator TLC replaces with Java whose result the generator cannot
+    /// reproduce, from a built-in module no --lib names; a definition placeholder such as
+    /// `Trace == TRUE` would otherwise pass for TLC's value
+    #[test]
+    fn java_overrides_are_refused() {
+        let behavior = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+        let cases: &[Case] = &[
+            (
+                "trace",
+                &[(
+                    "Main",
+                    "EXTENDS Naturals, TLCExt\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nInv == Trace # <<>>",
+                )],
+                behavior,
+                "TLCExt!Trace",
+            ),
+            (
+                "random",
+                &[(
+                    "Main",
+                    "EXTENDS Naturals, Randomization\nVARIABLE x\nInit == x \\in RandomSubset(1, {1, 2})\nNext == x' = x\nInv == TRUE",
+                )],
+                behavior,
+                "Randomization!RandomSubset",
+            ),
+            (
+                "io",
+                &[(
+                    "Main",
+                    "EXTENDS Naturals, IOUtils\nVARIABLE x\nInit == x = 0\nNext == x' = x\nInv == IOExec(<<\"true\">>).exitValue = 0",
+                )],
+                behavior,
+                "IOUtils!IOExec",
+            ),
+            (
+                "settoseq",
+                &[(
+                    "Main",
+                    "EXTENDS Naturals, SequencesExt\nVARIABLE x\nInit == x = SetToSeq({1, 2})\nNext == x' = x\nInv == TRUE",
+                )],
+                behavior,
+                "SequencesExt!SetToSeq",
+            ),
+        ];
+        for (case, files, cfg, want) in cases {
+            let err = compile_main(case, files, cfg)
+                .err()
+                .unwrap_or_else(|| panic!("{case} must be refused"));
+            let err = format!("{err:?}");
+            assert!(
+                err.contains(want) && err.contains("implemented by TLC in Java"),
+                "{case}: {err}"
+            );
+        }
+    }
+
+    /// CommunityModules and TLCExt load from the generator itself when no --lib is given, and
+    /// a module of the same name in the spec's directory replaces the built-in one
+    #[test]
+    fn built_in_modules_load_and_the_spec_directory_wins() {
+        let bundled = compile_main(
+            "bundled",
+            &[(
+                "Main",
+                "EXTENDS Naturals, FiniteSetsExt, Functions, DyadicRationals, TLCExt\nASSUME Max({1, 3}) = 3\nASSUME Half(One) = [num |-> 1, den |-> 2]\nASSUME TLCNoOp(2) = 2",
+            )],
+            "",
+        );
+        assert!(bundled.is_ok(), "{bundled:?}");
+        let own = compile_main(
+            "own",
+            &[
+                ("Main", "EXTENDS Functions\nASSUME Marker = 7"),
+                ("Functions", "Marker == 7"),
+            ],
+            "",
+        );
+        assert!(own.is_ok(), "{own:?}");
+        let missing = compile_main(
+            "missing",
+            &[("Main", "EXTENDS NoSuchModule\nASSUME TRUE")],
+            "",
+        );
+        let err = format!("{:?}", missing.expect_err("an unknown module is refused"));
+        assert!(err.contains("module NoSuchModule not found"), "{err}");
     }
 }

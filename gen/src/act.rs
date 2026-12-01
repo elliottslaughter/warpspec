@@ -636,7 +636,7 @@ impl<'a> Gen<'a> {
                 Ast::Ident(n)
                     if g.defs
                         .get(n.as_str())
-                        .is_some_and(|d| d.params.is_empty() && has_temporal(&d.body)) =>
+                        .is_some_and(|d| d.params.is_empty() && has_temporal(g, &d.body)) =>
                 {
                     walk(g, &g.defs[n.as_str()].body, inits, next)
                 }
@@ -647,10 +647,16 @@ impl<'a> Gen<'a> {
                 }
             }
         }
-        fn has_temporal(a: &Ast) -> bool {
+        // through names, so `LiveSpec == Spec /\ Liveness` with `Spec == Init /\ [][Next]_v`
+        // is a conjunction of temporal parts too; a definition cannot name itself
+        fn has_temporal(g: &Gen, a: &Ast) -> bool {
             match a {
                 Ast::Temporal(..) => true,
-                Ast::And(xs) => xs.iter().any(has_temporal),
+                Ast::And(xs) => xs.iter().any(|x| has_temporal(g, x)),
+                Ast::Ident(n) => g
+                    .defs
+                    .get(n.as_str())
+                    .is_some_and(|d| d.params.is_empty() && has_temporal(g, &d.body)),
                 _ => false,
             }
         }
