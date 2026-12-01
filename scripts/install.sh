@@ -1,100 +1,277 @@
 #!/bin/sh
-# Installs warpspec and tla-gpu-gen from the latest GitHub release, or builds them with cargo
-# when no release matches this platform
+# Install the warpspec command and its generator, tla-gpu-gen, from GitHub Releases.
 #
-#   curl -fsSL https://raw.githubusercontent.com/praveenperera/tla-gpu-model-checker/master/scripts/install.sh | sh
-#   sh install.sh [--version v0.1.0] [--dir ~/.local/bin] [--skill-dir ~/.claude/skills] [--from-source]
+# One-liner (Linux x86_64 or arm64, or Apple silicon on macOS):
+#   curl -LSfs https://github.com/praveenperera/tla-gpu-model-checker/releases/latest/download/install.sh | sh
 #
-# WARPSPEC_INSTALL_DIR sets the default --dir. warpspec compiles every spec with cargo, so it
-# needs Rust 1.88 or newer at run time either way
-set -eu
+# Asset names match .github/workflows/release.yml:
+#   warpspec-<tag>-x86_64-unknown-linux-gnu.tar.gz
+#   warpspec-<tag>-aarch64-unknown-linux-gnu.tar.gz
+#   warpspec-<tag>-aarch64-apple-darwin.tar.gz
+#
+# Modified from avencera/speakrs, which started from https://github.com/japaric/trust.
 
-repo=praveenperera/tla-gpu-model-checker
-version=latest
-dir=${WARPSPEC_INSTALL_DIR:-$HOME/.local/bin}
-skill_dir=
-from_source=0
+DEFAULT_GIT="praveenperera/tla-gpu-model-checker"
+BIN="warpspec"
+GEN="tla-gpu-gen"
 
-while [ $# -gt 0 ]; do
-  case $1 in
-    --version) version=$2; shift 2 ;;
-    --dir) dir=$2; shift 2 ;;
-    --skill-dir) skill_dir=$2; shift 2 ;;
-    --from-source) from_source=1; shift ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
-    *) echo "install.sh: unknown argument $1" >&2; exit 1 ;;
-  esac
+help() {
+    cat <<EOF
+Install a binary release of the warpspec command and tla-gpu-gen from GitHub.
+
+Usage:
+    install.sh [options]
+
+    curl -LSfs https://github.com/${DEFAULT_GIT}/releases/latest/download/install.sh | sh
+
+Options:
+    -h, --help        Display this message
+    --git SLUG        GitHub repository (default ${DEFAULT_GIT})
+    --tag TAG         Release tag (default latest)
+    --to LOCATION     Install directory (default ~/.local/bin)
+    --skill-dir DIR   Also install the agent skill as DIR/warpspec, such as
+                      ~/.claude/skills or ~/.agents/skills
+EOF
+}
+
+say() {
+    echo "install.sh: $1" >&2
+}
+
+err() {
+    if [ -n "${td:-}" ]; then
+        rm -rf "$td"
+    fi
+    if [ -n "${staged:-}" ]; then
+        rm -f "$staged"
+    fi
+
+    say "ERROR $1"
+    exit 1
+}
+
+need() {
+    if ! command -v "$1" > /dev/null 2>&1; then
+        err "need $1 (command not found)"
+    fi
+}
+
+need_value() {
+    case ${2:-} in
+        "" | --*)
+            err "$1 requires a value"
+            ;;
+    esac
+}
+
+# expands a literal leading ~, as in --to=~/bin; the tildes are escaped because an
+# unescaped one in a case pattern expands to $HOME and matches every path under it
+expand_dest() {
+    dest=$1
+    case "$dest" in
+        \~)
+            dest=$HOME
+            ;;
+        \~/*)
+            dest=$HOME/${dest#\~/}
+            ;;
+    esac
+    printf '%s\n' "$dest"
+}
+
+# warpspec's GPU mode loads the CUDA driver at run time, so Linux ships glibc builds;
+# Intel Macs and Windows have no release binary
+target_triple() {
+    case "$(uname -s)/$(uname -m)" in
+        Linux/x86_64 | Linux/amd64)
+            printf 'x86_64-unknown-linux-gnu\n'
+            ;;
+        Linux/aarch64 | Linux/arm64)
+            printf 'aarch64-unknown-linux-gnu\n'
+            ;;
+        Darwin/arm64)
+            printf 'aarch64-apple-darwin\n'
+            ;;
+        Darwin/x86_64)
+            # a shell under Rosetta reports x86_64 on Apple silicon
+            if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+                printf 'aarch64-apple-darwin\n'
+            else
+                return 1
+            fi
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# sha256sum is missing on older macOS, where shasum prints the same "<hash>  <file>" line
+sha256() {
+    if command -v sha256sum > /dev/null 2>&1; then
+        sha256sum "$1"
+    else
+        shasum -a 256 "$1"
+    fi
+}
+
+# copies $1 beside $2 and renames it over $2, so a failed copy keeps the old command and a
+# running binary can be replaced; mktemp creates the file with an unpredictable name
+install_bin() {
+    staged=$(mktemp "$(dirname "$2")/.$(basename "$2").XXXXXX") || err "failed to create a file in $(dirname "$2")"
+    cp "$1" "$staged" || err "failed to install $(basename "$2")"
+    chmod 0755 "$staged" || err "failed to install $(basename "$2")"
+    mv -f "$staged" "$2" || err "failed to install $(basename "$2")"
+    staged=""
+}
+
+git=$DEFAULT_GIT
+tag=""
+dest=""
+skill_dir=""
+
+while test $# -gt 0; do
+    case $1 in
+        --git)
+            need_value "$1" "${2:-}"
+            git=$2
+            shift
+            ;;
+        --help | -h)
+            help
+            exit 0
+            ;;
+        --tag)
+            need_value "$1" "${2:-}"
+            tag=$2
+            shift
+            ;;
+        --to)
+            need_value "$1" "${2:-}"
+            dest=$2
+            shift
+            ;;
+        --skill-dir)
+            need_value "$1" "${2:-}"
+            skill_dir=$2
+            shift
+            ;;
+        *)
+            err "unknown option: $1"
+            ;;
+    esac
+    shift
 done
 
-say() { printf 'warpspec install: %s\n' "$*" >&2; }
-die() { say "$*"; exit 1; }
-
-target=
-case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
-  Linux-aarch64|Linux-arm64) target=aarch64-unknown-linux-gnu ;;
-  Darwin-arm64) target=aarch64-apple-darwin ;;
-esac
-
-if ! command -v cargo >/dev/null 2>&1; then
-  say "cargo not found: warpspec compiles each spec with it, so install Rust first (https://rustup.rs)"
-  [ "$from_source" = 1 ] && exit 1
+need curl
+need tar
+need mkdir
+need mktemp
+need cp
+need chmod
+need mv
+need rm
+need uname
+need awk
+need dirname
+need basename
+if ! command -v sha256sum > /dev/null 2>&1 && ! command -v shasum > /dev/null 2>&1; then
+    err "need sha256sum or shasum (command not found)"
 fi
 
-mkdir -p "$dir"
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT INT TERM
+if [ -z "${HOME:-}" ]; then
+    err "HOME is not set"
+fi
 
-if [ "$from_source" = 0 ] && [ -n "$target" ]; then
-  asset=warpspec-$target.tar.gz
-  if [ "$version" = latest ]; then
-    url=https://github.com/$repo/releases/latest/download/$asset
-  else
-    url=https://github.com/$repo/releases/download/$version/$asset
-  fi
-  say "downloading $url"
-  if curl -fsSL "$url" -o "$tmp/$asset" && curl -fsSL "$url.sha256" -o "$tmp/$asset.sha256"; then
-    want=$(cut -d' ' -f1 "$tmp/$asset.sha256")
-    if command -v sha256sum >/dev/null 2>&1; then
-      got=$(sha256sum "$tmp/$asset" | cut -d' ' -f1)
-    else
-      got=$(shasum -a 256 "$tmp/$asset" | cut -d' ' -f1)
-    fi
-    [ "$want" = "$got" ] || die "checksum mismatch for $asset: expected $want, got $got"
-    tar -xzf "$tmp/$asset" -C "$tmp"
-    src=$tmp/warpspec-$target
-    install -m 755 "$src/warpspec" "$src/tla-gpu-gen" "$dir/"
-    skills_src=$src/skills
-  else
-    say "no release asset for $target ($version); building from source"
-    from_source=1
-  fi
+target=$(target_triple) \
+    || err "no release binary for $(uname -s)/$(uname -m); the release covers Linux x86_64 and arm64, and Apple silicon. Elsewhere, build with: cargo install --locked --git https://github.com/$DEFAULT_GIT warpspec tla-gpu-gen"
+
+if [ -z "$dest" ]; then
+    dest=$HOME/.local/bin
+fi
+dest=$(expand_dest "$dest")
+
+url="https://github.com/$git"
+say "GitHub repository: $url"
+
+if [ -z "$tag" ]; then
+    latest_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$url/releases/latest") \
+        || err "failed to resolve the latest release of $git"
+    case "$latest_url" in
+        */releases/tag/*) ;;
+        *)
+            err "no GitHub release found for $git"
+            ;;
+    esac
+    tag=${latest_url##*/}
+    say "Tag: latest ($tag)"
 else
-  from_source=1
+    say "Tag: $tag"
+fi
+say "Target: $target"
+
+base="$BIN-$tag-$target"
+archive="$base.tar.gz"
+download="$url/releases/download/$tag/$archive"
+say "Downloading: $download"
+
+td=$(mktemp -d 2>/dev/null || mktemp -d -t warpspec-install) \
+    || err "failed to create a temporary directory"
+curl -fsSL "$download" -o "$td/$archive" \
+    || err "failed to download $download"
+curl -fsSL "$url/releases/download/$tag/$base.sha256" -o "$td/$base.sha256" \
+    || err "failed to download $base.sha256"
+
+# sha256sum output, one "<hash>  <file>" line per uploaded asset
+expected=$(awk -v f="$archive" '$2 == f || $2 == "*" f { print $1 }' "$td/$base.sha256")
+actual=$(sha256 "$td/$archive" | cut -d ' ' -f 1)
+if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+    err "checksum mismatch for $archive: expected ${expected:-nothing}, got $actual"
 fi
 
-if [ "$from_source" = 1 ]; then
-  command -v cargo >/dev/null 2>&1 || die "building from source needs cargo (https://rustup.rs)"
-  rev_args=
-  [ "$version" != latest ] && rev_args="--tag $version"
-  # shellcheck disable=SC2086
-  cargo install --locked --root "$tmp/root" --git "https://github.com/$repo" $rev_args warpspec tla-gpu-gen
-  install -m 755 "$tmp/root/bin/warpspec" "$tmp/root/bin/tla-gpu-gen" "$dir/"
-  git clone -q --depth 1 ${rev_args:+--branch "$version"} "https://github.com/$repo" "$tmp/src" 2>/dev/null || true
-  skills_src=$tmp/src/skills
-fi
+tar -C "$td" -xzf "$td/$archive" || err "failed to extract $archive"
+for b in "$BIN" "$GEN"; do
+    if [ ! -f "$td/$b" ] || [ ! -x "$td/$b" ]; then
+        err "$archive does not contain an executable $b"
+    fi
+done
+
+say "Installing to: $dest"
+mkdir -p "$dest" || err "failed to create $dest"
+# warpspec finds tla-gpu-gen beside itself, so the generator goes first: a warpspec never
+# sits in $dest without one
+install_bin "$td/$GEN" "$dest/$GEN"
+install_bin "$td/$BIN" "$dest/$BIN"
+say "installed $BIN and $GEN $tag to $dest"
 
 if [ -n "$skill_dir" ]; then
-  [ -d "$skills_src/warpspec" ] || die "the agent skill is missing from the download"
-  mkdir -p "$skill_dir"
-  rm -rf "$skill_dir/warpspec"
-  cp -R "$skills_src/warpspec" "$skill_dir/warpspec"
-  say "installed the agent skill to $skill_dir/warpspec"
+    skill_dir=$(expand_dest "$skill_dir")
+    raw="https://raw.githubusercontent.com/$git/$tag/skills/warpspec"
+    mkdir -p "$td/skill/examples" || err "failed to create a temporary directory"
+    for f in SKILL.md examples/Lock.tla examples/Lock.cfg; do
+        curl -fsSL "$raw/$f" -o "$td/skill/$f" || err "failed to download $raw/$f"
+    done
+    mkdir -p "$skill_dir" || err "failed to create $skill_dir"
+    rm -rf "$skill_dir/warpspec"
+    cp -R "$td/skill" "$skill_dir/warpspec" || err "failed to install the skill to $skill_dir/warpspec"
+    say "installed the agent skill to $skill_dir/warpspec"
 fi
 
-say "installed warpspec and tla-gpu-gen to $dir"
+rm -rf "$td"
+td=""
+
+run=$BIN
 case ":$PATH:" in
-  *":$dir:"*) ;;
-  *) say "add $dir to PATH, e.g. export PATH=\"$dir:\$PATH\"" ;;
+    *:"$dest":*) ;;
+    *)
+        say "warning: $dest is not on PATH"
+        run=$dest/$BIN
+        ;;
 esac
-"$dir/warpspec" --version
+
+# every check compiles the spec to native code with cargo
+if ! command -v cargo > /dev/null 2>&1; then
+    say "warning: cargo not found; warpspec compiles each spec with Rust 1.88 or newer, from https://rustup.rs"
+fi
+
+say "run: $run check Spec.tla"

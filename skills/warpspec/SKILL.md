@@ -10,8 +10,10 @@ description: Model-check a protocol, state machine or concurrent algorithm by wr
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/praveenperera/tla-gpu-model-checker/master/scripts/install.sh | sh
-# or, from a checkout:  cargo install --path cli && cargo install --path gen
+# --skill-dir also installs this skill, as DIR/warpspec
+curl -LSfs https://github.com/praveenperera/tla-gpu-model-checker/releases/latest/download/install.sh | sh -s -- --skill-dir ~/.claude/skills
+# or with cargo-binstall:  cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker warpspec tla-gpu-gen
+# or from a checkout:      cargo install --path cli && cargo install --path gen
 ```
 
 Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler, because the checker compiles every spec to native code. Only the first run builds dependencies; after that a new spec compiles in a second or two, and an unchanged one starts immediately.

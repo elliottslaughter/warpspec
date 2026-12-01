@@ -60,7 +60,7 @@ pub fn locate() -> Result<PathBuf, Stop> {
         StopKind::Usage,
         "tla-gpu-gen not found next to warpspec or on PATH",
     )
-    .with_hint("install both binaries with scripts/install.sh, or set WARPSPEC_GEN"))
+    .with_hint("install both binaries with scripts/install.sh or `cargo binstall warpspec tla-gpu-gen`, or set WARPSPEC_GEN"))
 }
 
 /// Generates the model for `spec` and `cfg` into `out`. `bundled` is the directory holding
