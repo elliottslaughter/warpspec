@@ -81,6 +81,10 @@ pub const SLOTS: usize = 48;
 pub const MASK_WORDS: usize = 1;
 /// The cfg's CHECK_DEADLOCK
 pub const CHECK_DEADLOCK: bool = true;
+/// The state variables, in the order `trace::var` numbers them
+pub const VAR_NAMES: &[&str] = &["store", "tx", "snapshotStore", "written", "missed"];
+/// The TLC action each slot belongs to, the name a counterexample trace gives its step
+pub const SLOT_NAMES: &[&str] = &["OpenTx(t1)", "OpenTx(t2)", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next"];
 
 pub type State = [u64; W];
 
@@ -2422,6 +2426,225 @@ fn fmix(mut x: u64) -> u64 {
 #[inline(always)]
 pub fn fingerprint(s: &State) -> u64 {
     fmix(0x9e37_79b9_7f4a_7c15 ^ s[0])
+}
+
+
+/// State decoding and slot-tagged successors for counterexample traces, compiled for the
+/// host only so the device code is unchanged
+#[cfg(not(target_arch = "nvptx64"))]
+pub mod trace {
+    use super::{State, MASK_WORDS};
+    use core::fmt::{self, Write};
+
+    /// How deep values nest in this model's states
+    pub const DEPTH: usize = 2;
+
+    /// The kind of a compound TLA+ value
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        Set,
+        Seq,
+        Rec,
+        Fun,
+    }
+
+    /// Receives a decoded TLA+ value, depth first
+    pub trait Visit {
+        fn int(&mut self, v: i64);
+        fn boolean(&mut self, v: bool);
+        fn string(&mut self, s: &'static str);
+        fn model_value(&mut self, name: &'static str);
+        /// Starts a compound value; a function's members follow as key, then value
+        fn open(&mut self, k: Kind);
+        /// Names the record field whose value follows
+        fn field(&mut self, name: &'static str);
+        /// Ends the innermost compound value
+        fn close(&mut self);
+    }
+
+    /// Decodes variable `i` (an index into `VAR_NAMES`) of `s`
+    pub fn var<V: Visit>(s: &State, i: usize, v: &mut V) {
+        match i {
+            0 => { v.open(Kind::Fun); v.model_value("k1"); u0(((s[0] >> 12) & 0x3), v); v.model_value("k2"); u0(((s[0] >> 14) & 0x3), v); v.model_value("k3"); u0(((s[0] >> 16) & 0x3), v); v.close(); }
+            1 => { v.open(Kind::Set); { let b0: u64 = ((s[0] >> 18) & 0x3); let mut i0 = 0u64; while i0 < 2 { if (b0 >> i0) & 1 != 0 { u1(0 + i0, v); } i0 += 1; } } v.close(); }
+            2 => { v.open(Kind::Fun); v.model_value("t1"); v.open(Kind::Fun); v.model_value("k1"); u0(((s[0] >> 20) & 0x3), v); v.model_value("k2"); u0(((s[0] >> 22) & 0x3), v); v.model_value("k3"); u0(((s[0] >> 24) & 0x3), v); v.close(); v.model_value("t2"); v.open(Kind::Fun); v.model_value("k1"); u0(((s[0] >> 26) & 0x3), v); v.model_value("k2"); u0(((s[0] >> 28) & 0x3), v); v.model_value("k3"); u0(((s[0] >> 30) & 0x3), v); v.close(); v.close(); }
+            3 => { v.open(Kind::Fun); v.model_value("t1"); v.open(Kind::Set); { let b0: u64 = ((s[0] >> 0) & 0x7); let mut i0 = 0u64; while i0 < 3 { if (b0 >> i0) & 1 != 0 { u2(0 + i0, v); } i0 += 1; } } v.close(); v.model_value("t2"); v.open(Kind::Set); { let b0: u64 = ((s[0] >> 3) & 0x7); let mut i0 = 0u64; while i0 < 3 { if (b0 >> i0) & 1 != 0 { u2(0 + i0, v); } i0 += 1; } } v.close(); v.close(); }
+            4 => { v.open(Kind::Fun); v.model_value("t1"); v.open(Kind::Set); { let b0: u64 = ((s[0] >> 6) & 0x7); let mut i0 = 0u64; while i0 < 3 { if (b0 >> i0) & 1 != 0 { u2(0 + i0, v); } i0 += 1; } } v.close(); v.model_value("t2"); v.open(Kind::Set); { let b0: u64 = ((s[0] >> 9) & 0x7); let mut i0 = 0u64; while i0 < 3 { if (b0 >> i0) & 1 != 0 { u2(0 + i0, v); } i0 += 1; } } v.close(); v.close(); }
+            _ => {}
+        }
+    }
+
+    fn u0<V: Visit>(i: u64, v: &mut V) {
+        match i {
+            0 => { v.model_value("NoVal"); }
+            1 => { v.model_value("v1"); }
+            2 => { v.model_value("v2"); }
+            3 => { v.model_value("v3"); }
+            _ => v.model_value("?"),
+        }
+    }
+
+    fn u1<V: Visit>(i: u64, v: &mut V) {
+        match i {
+            0 => { v.model_value("t1"); }
+            1 => { v.model_value("t2"); }
+            _ => v.model_value("?"),
+        }
+    }
+
+    fn u2<V: Visit>(i: u64, v: &mut V) {
+        match i {
+            0 => { v.model_value("k1"); }
+            1 => { v.model_value("k2"); }
+            2 => { v.model_value("k3"); }
+            _ => v.model_value("?"),
+        }
+    }
+
+    /// Writes a decoded value as TLA+ text, the way TLC prints it
+    pub struct Text<'a, W: Write> {
+        w: &'a mut W,
+        stack: [(Kind, u32); DEPTH],
+        top: usize,
+        res: fmt::Result,
+    }
+
+    impl<'a, W: Write> Text<'a, W> {
+        pub fn new(w: &'a mut W) -> Self {
+            Text { w, stack: [(Kind::Set, 0); DEPTH], top: 0, res: Ok(()) }
+        }
+
+        /// The first write error, if any
+        pub fn finish(self) -> fmt::Result {
+            self.res
+        }
+
+        fn put(&mut self, s: &str) {
+            if self.res.is_ok() {
+                self.res = self.w.write_str(s);
+            }
+        }
+
+        /// The separator before the next member of the innermost compound value
+        fn item(&mut self) {
+            if self.top == 0 {
+                return;
+            }
+            let (k, n) = self.stack[self.top - 1];
+            match k {
+                Kind::Set | Kind::Seq if n > 0 => self.put(", "),
+                Kind::Fun if n % 2 == 1 => self.put(" :> "),
+                Kind::Fun if n > 0 => self.put(" @@ "),
+                _ => {}
+            }
+            // a record counts its fields as they are named
+            if k != Kind::Rec {
+                self.stack[self.top - 1].1 = n + 1;
+            }
+        }
+    }
+
+    impl<W: Write> Visit for Text<'_, W> {
+        fn int(&mut self, v: i64) {
+            self.item();
+            if self.res.is_ok() {
+                self.res = write!(self.w, "{v}");
+            }
+        }
+
+        fn boolean(&mut self, v: bool) {
+            self.item();
+            self.put(if v { "TRUE" } else { "FALSE" });
+        }
+
+        fn string(&mut self, s: &'static str) {
+            self.item();
+            self.put("\"");
+            self.put(s);
+            self.put("\"");
+        }
+
+        fn model_value(&mut self, name: &'static str) {
+            self.item();
+            self.put(name);
+        }
+
+        fn open(&mut self, k: Kind) {
+            self.item();
+            self.put(match k {
+                Kind::Set => "{",
+                Kind::Seq => "<<",
+                Kind::Rec => "[",
+                Kind::Fun => "(",
+            });
+            self.stack[self.top] = (k, 0);
+            self.top += 1;
+        }
+
+        fn field(&mut self, name: &'static str) {
+            let n = self.stack[self.top - 1].1;
+            if n > 0 {
+                self.put(", ");
+            }
+            self.put(name);
+            self.put(" |-> ");
+            self.stack[self.top - 1].1 = n + 1;
+        }
+
+        fn close(&mut self) {
+            self.top -= 1;
+            self.put(match self.stack[self.top].0 {
+                Kind::Set => "}",
+                Kind::Seq => ">>",
+                Kind::Rec => "]",
+                Kind::Fun => ")",
+            });
+        }
+    }
+
+    /// Writes variable `i` of `s` as TLA+ text
+    pub fn fmt_var<W: Write>(s: &State, i: usize, w: &mut W) -> fmt::Result {
+        let mut t = Text::new(w);
+        var(s, i, &mut t);
+        t.finish()
+    }
+
+    /// Writes `s` as TLC prints a state, one `/\ name = value` line per variable, or just
+    /// `name = value` for a lone variable
+    pub fn fmt_state<W: Write>(s: &State, w: &mut W) -> fmt::Result {
+        let n = super::VAR_NAMES.len();
+        for i in 0..n {
+            if i > 0 {
+                w.write_str("\n")?;
+            }
+            if n > 1 {
+                w.write_str("/\\ ")?;
+            }
+            write!(w, "{} = ", super::VAR_NAMES[i])?;
+            fmt_var(s, i, w)?;
+        }
+        Ok(())
+    }
+
+    /// Every successor of `s` that Next builds and the CONSTRAINT keeps, each with the slot
+    /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them
+    pub fn successors<F: FnMut(u32, &State)>(s: &State, mut f: F) {
+        let m = super::enabled(s);
+        let mut w = 0;
+        while w < MASK_WORDS {
+            let mut b = m[w];
+            while b != 0 {
+                let k = (w as u32) * 64 + b.trailing_zeros();
+                b &= b - 1;
+                let mut t = *s;
+                let r = super::build(s, &mut t, k);
+                if r & 3 == super::BUILT && r >> 2 > 0 {
+                    f(k, &t);
+                }
+            }
+            w += 1;
+        }
+    }
 }
 
 /// Slot for fingerprint `fp` in a table of `cap` slots (cap <= 2^32)

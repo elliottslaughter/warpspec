@@ -74,6 +74,10 @@ pub const SLOTS: usize = 22;
 pub const MASK_WORDS: usize = 1;
 /// The cfg's CHECK_DEADLOCK
 pub const CHECK_DEADLOCK: bool = true;
+/// The state variables, in the order `trace::var` numbers them
+pub const VAR_NAMES: &[&str] = &["cache", "chan1", "chan2", "chan3", "invSet", "shrSet", "exGntd", "curCmd", "curPtr", "memData", "auxData"];
+/// The TLC action each slot belongs to, the name a counterexample trace gives its step
+pub const SLOT_NAMES: &[&str] = &["Store(n1,d1)", "Store(n1,d2)", "Store(n2,d1)", "Store(n2,d2)", "SendReq(n1)", "SendReq(n1)", "RecvReq(n1)", "SendInv(n1)", "SendInvAck(n1)", "RecvInvAck(n1)", "RecvInvAck(n1)", "SendGnt(n1)", "RecvGnt(n1)", "SendReq(n2)", "SendReq(n2)", "RecvReq(n2)", "SendInv(n2)", "SendInvAck(n2)", "RecvInvAck(n2)", "RecvInvAck(n2)", "SendGnt(n2)", "RecvGnt(n2)"];
 
 pub type State = [u64; W];
 
@@ -1537,6 +1541,274 @@ pub fn canon(s: &State) -> State {
 pub fn fingerprint(s: &State) -> u64 {
     let s = &canon(s);
     fmix(0x9e37_79b9_7f4a_7c15 ^ s[0])
+}
+
+
+/// State decoding and slot-tagged successors for counterexample traces, compiled for the
+/// host only so the device code is unchanged
+#[cfg(not(target_arch = "nvptx64"))]
+pub mod trace {
+    use super::{State, MASK_WORDS};
+    use core::fmt::{self, Write};
+
+    /// How deep values nest in this model's states
+    pub const DEPTH: usize = 2;
+
+    /// The kind of a compound TLA+ value
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        Set,
+        Seq,
+        Rec,
+        Fun,
+    }
+
+    /// Receives a decoded TLA+ value, depth first
+    pub trait Visit {
+        fn int(&mut self, v: i64);
+        fn boolean(&mut self, v: bool);
+        fn string(&mut self, s: &'static str);
+        fn model_value(&mut self, name: &'static str);
+        /// Starts a compound value; a function's members follow as key, then value
+        fn open(&mut self, k: Kind);
+        /// Names the record field whose value follows
+        fn field(&mut self, name: &'static str);
+        /// Ends the innermost compound value
+        fn close(&mut self);
+    }
+
+    /// Decodes variable `i` (an index into `VAR_NAMES`) of `s`
+    pub fn var<V: Visit>(s: &State, i: usize, v: &mut V) {
+        match i {
+            0 => { v.open(Kind::Fun); v.model_value("n1"); v.open(Kind::Rec); v.field("data"); u0(((s[0] >> 0) & 0x3), v); v.field("state"); u1(((s[0] >> 2) & 0x3), v); v.close(); v.model_value("n2"); v.open(Kind::Rec); v.field("data"); u0(((s[0] >> 4) & 0x3), v); v.field("state"); u1(((s[0] >> 6) & 0x3), v); v.close(); v.close(); }
+            1 => { v.open(Kind::Fun); v.model_value("n1"); v.open(Kind::Rec); v.field("cmd"); u2(((s[0] >> 8) & 0x3), v); v.field("data"); u0(((s[0] >> 10) & 0x3), v); v.close(); v.model_value("n2"); v.open(Kind::Rec); v.field("cmd"); u2(((s[0] >> 12) & 0x3), v); v.field("data"); u0(((s[0] >> 14) & 0x3), v); v.close(); v.close(); }
+            2 => { v.open(Kind::Fun); v.model_value("n1"); v.open(Kind::Rec); v.field("cmd"); u3(((s[0] >> 16) & 0x3), v); v.field("data"); u0(((s[0] >> 18) & 0x3), v); v.close(); v.model_value("n2"); v.open(Kind::Rec); v.field("cmd"); u3(((s[0] >> 20) & 0x3), v); v.field("data"); u0(((s[0] >> 22) & 0x3), v); v.close(); v.close(); }
+            3 => { v.open(Kind::Fun); v.model_value("n1"); v.open(Kind::Rec); v.field("cmd"); u4(((s[0] >> 36) & 0x1), v); v.field("data"); u0(((s[0] >> 24) & 0x3), v); v.close(); v.model_value("n2"); v.open(Kind::Rec); v.field("cmd"); u4(((s[0] >> 37) & 0x1), v); v.field("data"); u0(((s[0] >> 26) & 0x3), v); v.close(); v.close(); }
+            4 => { v.open(Kind::Set); { let b0: u64 = ((s[0] >> 28) & 0x3); let mut i0 = 0u64; while i0 < 2 { if (b0 >> i0) & 1 != 0 { u5(0 + i0, v); } i0 += 1; } } v.close(); }
+            5 => { v.open(Kind::Set); { let b0: u64 = ((s[0] >> 30) & 0x3); let mut i0 = 0u64; while i0 < 2 { if (b0 >> i0) & 1 != 0 { u5(0 + i0, v); } i0 += 1; } } v.close(); }
+            6 => { v.boolean((((s[0] >> 38) & 0x1)) != 0); }
+            7 => { u2(((s[0] >> 32) & 0x3), v); }
+            8 => { u6(((s[0] >> 34) & 0x3), v); }
+            9 => { u7(((s[0] >> 39) & 0x1), v); }
+            10 => { u7(((s[0] >> 40) & 0x1), v); }
+            _ => {}
+        }
+    }
+
+    fn u0<V: Visit>(i: u64, v: &mut V) {
+        match i {
+            0 => { v.model_value("d1"); }
+            1 => { v.model_value("d2"); }
+            2 => { v.model_value("noData"); }
+            _ => v.model_value("?"),
+        }
+    }
+
+    fn u1<V: Visit>(i: u64, v: &mut V) {
+        match i {
+            0 => { v.string("E"); }
+            1 => { v.string("I"); }
+            2 => { v.string("S"); }
+            _ => v.model_value("?"),
+        }
+    }
+
+    fn u2<V: Visit>(i: u64, v: &mut V) {
+        match i {
+            0 => { v.string("Empty"); }
+            1 => { v.string("ReqE"); }
+            2 => { v.string("ReqS"); }
+            _ => v.model_value("?"),
+        }
+    }
+
+    fn u3<V: Visit>(i: u64, v: &mut V) {
+        match i {
+            0 => { v.string("Empty"); }
+            1 => { v.string("GntE"); }
+            2 => { v.string("GntS"); }
+            3 => { v.string("Inv"); }
+            _ => v.model_value("?"),
+        }
+    }
+
+    fn u4<V: Visit>(i: u64, v: &mut V) {
+        match i {
+            0 => { v.string("Empty"); }
+            1 => { v.string("InvAck"); }
+            _ => v.model_value("?"),
+        }
+    }
+
+    fn u5<V: Visit>(i: u64, v: &mut V) {
+        match i {
+            0 => { v.model_value("n1"); }
+            1 => { v.model_value("n2"); }
+            _ => v.model_value("?"),
+        }
+    }
+
+    fn u6<V: Visit>(i: u64, v: &mut V) {
+        match i {
+            0 => { v.model_value("n1"); }
+            1 => { v.model_value("n2"); }
+            2 => { v.model_value("noNode"); }
+            _ => v.model_value("?"),
+        }
+    }
+
+    fn u7<V: Visit>(i: u64, v: &mut V) {
+        match i {
+            0 => { v.model_value("d1"); }
+            1 => { v.model_value("d2"); }
+            _ => v.model_value("?"),
+        }
+    }
+
+    /// Writes a decoded value as TLA+ text, the way TLC prints it
+    pub struct Text<'a, W: Write> {
+        w: &'a mut W,
+        stack: [(Kind, u32); DEPTH],
+        top: usize,
+        res: fmt::Result,
+    }
+
+    impl<'a, W: Write> Text<'a, W> {
+        pub fn new(w: &'a mut W) -> Self {
+            Text { w, stack: [(Kind::Set, 0); DEPTH], top: 0, res: Ok(()) }
+        }
+
+        /// The first write error, if any
+        pub fn finish(self) -> fmt::Result {
+            self.res
+        }
+
+        fn put(&mut self, s: &str) {
+            if self.res.is_ok() {
+                self.res = self.w.write_str(s);
+            }
+        }
+
+        /// The separator before the next member of the innermost compound value
+        fn item(&mut self) {
+            if self.top == 0 {
+                return;
+            }
+            let (k, n) = self.stack[self.top - 1];
+            match k {
+                Kind::Set | Kind::Seq if n > 0 => self.put(", "),
+                Kind::Fun if n % 2 == 1 => self.put(" :> "),
+                Kind::Fun if n > 0 => self.put(" @@ "),
+                _ => {}
+            }
+            // a record counts its fields as they are named
+            if k != Kind::Rec {
+                self.stack[self.top - 1].1 = n + 1;
+            }
+        }
+    }
+
+    impl<W: Write> Visit for Text<'_, W> {
+        fn int(&mut self, v: i64) {
+            self.item();
+            if self.res.is_ok() {
+                self.res = write!(self.w, "{v}");
+            }
+        }
+
+        fn boolean(&mut self, v: bool) {
+            self.item();
+            self.put(if v { "TRUE" } else { "FALSE" });
+        }
+
+        fn string(&mut self, s: &'static str) {
+            self.item();
+            self.put("\"");
+            self.put(s);
+            self.put("\"");
+        }
+
+        fn model_value(&mut self, name: &'static str) {
+            self.item();
+            self.put(name);
+        }
+
+        fn open(&mut self, k: Kind) {
+            self.item();
+            self.put(match k {
+                Kind::Set => "{",
+                Kind::Seq => "<<",
+                Kind::Rec => "[",
+                Kind::Fun => "(",
+            });
+            self.stack[self.top] = (k, 0);
+            self.top += 1;
+        }
+
+        fn field(&mut self, name: &'static str) {
+            let n = self.stack[self.top - 1].1;
+            if n > 0 {
+                self.put(", ");
+            }
+            self.put(name);
+            self.put(" |-> ");
+            self.stack[self.top - 1].1 = n + 1;
+        }
+
+        fn close(&mut self) {
+            self.top -= 1;
+            self.put(match self.stack[self.top].0 {
+                Kind::Set => "}",
+                Kind::Seq => ">>",
+                Kind::Rec => "]",
+                Kind::Fun => ")",
+            });
+        }
+    }
+
+    /// Writes variable `i` of `s` as TLA+ text
+    pub fn fmt_var<W: Write>(s: &State, i: usize, w: &mut W) -> fmt::Result {
+        let mut t = Text::new(w);
+        var(s, i, &mut t);
+        t.finish()
+    }
+
+    /// Writes `s` as TLC prints a state, one `/\ name = value` line per variable, or just
+    /// `name = value` for a lone variable
+    pub fn fmt_state<W: Write>(s: &State, w: &mut W) -> fmt::Result {
+        let n = super::VAR_NAMES.len();
+        for i in 0..n {
+            if i > 0 {
+                w.write_str("\n")?;
+            }
+            if n > 1 {
+                w.write_str("/\\ ")?;
+            }
+            write!(w, "{} = ", super::VAR_NAMES[i])?;
+            fmt_var(s, i, w)?;
+        }
+        Ok(())
+    }
+
+    /// Every successor of `s` that Next builds and the CONSTRAINT keeps, each with the slot
+    /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them
+    pub fn successors<F: FnMut(u32, &State)>(s: &State, mut f: F) {
+        let m = super::enabled(s);
+        let mut w = 0;
+        while w < MASK_WORDS {
+            let mut b = m[w];
+            while b != 0 {
+                let k = (w as u32) * 64 + b.trailing_zeros();
+                b &= b - 1;
+                let mut t = *s;
+                let r = super::build(s, &mut t, k);
+                if r & 3 == super::BUILT && r >> 2 > 0 {
+                    f(k, &t);
+                }
+            }
+            w += 1;
+        }
+    }
 }
 
 /// Slot for fingerprint `fp` in a table of `cap` slots (cap <= 2^32)
