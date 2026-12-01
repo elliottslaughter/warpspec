@@ -150,7 +150,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v57: i64 = if v56 { 1i64 } else { 0i64 };
         let v58: i64 = v52.wrapping_mul(v57);
         let v59: i64 = v50.wrapping_add(v58);
-        let v60: bool = v59 > 0i64;
+        let v60: bool = 0i64 < v59;
         m[0] |= (((v45) && (v47) && (v60)) as u64) << 3;
     }
     {
@@ -186,7 +186,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v118: bool = (v117 == 0x0u64);
         let v119: i64 = if v118 { 1i64 } else { 0i64 };
         let v120: i64 = if v116 { v119 } else { 1i64 };
-        let v121: bool = v120 > 0i64;
+        let v121: bool = 0i64 < v120;
         m[0] |= (((v107) && (v109) && (v112) && (v115) && (v121)) as u64) << 6;
     }
     {
@@ -236,7 +236,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v206: i64 = if v205 { 1i64 } else { 0i64 };
         let v207: i64 = v201.wrapping_mul(v206);
         let v208: i64 = v199.wrapping_add(v207);
-        let v209: bool = v208 > 0i64;
+        let v209: bool = 0i64 < v208;
         m[0] |= (((v194) && (v196) && (v209)) as u64) << 11;
     }
     {
@@ -272,7 +272,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v267: bool = (v266 == 0x0u64);
         let v268: i64 = if v267 { 1i64 } else { 0i64 };
         let v269: i64 = if v265 { v268 } else { 1i64 };
-        let v270: bool = v269 > 0i64;
+        let v270: bool = 0i64 < v269;
         m[0] |= (((v256) && (v258) && (v261) && (v264) && (v270)) as u64) << 14;
     }
     {

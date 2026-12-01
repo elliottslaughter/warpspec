@@ -153,7 +153,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v57: i64 = if v56 { 1i64 } else { 0i64 };
         let v58: i64 = v52.wrapping_mul(v57);
         let v59: i64 = v50.wrapping_add(v58);
-        let v60: bool = v59 > 0i64;
+        let v60: bool = 0i64 < v59;
         m[0] |= (((v45) && (v47) && (v60)) as u64) << 3;
     }
     {
@@ -189,7 +189,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v114: bool = (v113 == 0x0u64);
         let v115: i64 = if v114 { 1i64 } else { 0i64 };
         let v116: i64 = if v112 { v115 } else { 1i64 };
-        let v117: bool = v116 > 0i64;
+        let v117: bool = 0i64 < v116;
         m[0] |= (((v103) && (v105) && (v108) && (v111) && (v117)) as u64) << 6;
     }
     {
@@ -239,7 +239,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v202: i64 = if v201 { 1i64 } else { 0i64 };
         let v203: i64 = v197.wrapping_mul(v202);
         let v204: i64 = v195.wrapping_add(v203);
-        let v205: bool = v204 > 0i64;
+        let v205: bool = 0i64 < v204;
         m[0] |= (((v190) && (v192) && (v205)) as u64) << 11;
     }
     {
@@ -275,7 +275,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v259: bool = (v258 == 0x0u64);
         let v260: i64 = if v259 { 1i64 } else { 0i64 };
         let v261: i64 = if v257 { v260 } else { 1i64 };
-        let v262: bool = v261 > 0i64;
+        let v262: bool = 0i64 < v261;
         m[0] |= (((v248) && (v250) && (v253) && (v256) && (v262)) as u64) << 14;
     }
     {
@@ -310,7 +310,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v323: bool = (v322 == 0x0u64);
         let v324: i64 = if v323 { 1i64 } else { 0i64 };
         let v325: i64 = if v321 { v324 } else { 1i64 };
-        let v326: bool = v325 > 0i64;
+        let v326: bool = 0i64 < v325;
         m[0] |= (((v315) && (v317) && (v320) && (v326)) as u64) << 18;
     }
     {
@@ -350,7 +350,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v372: i64 = if v371 { 1i64 } else { 0i64 };
         let v373: i64 = v368.wrapping_mul(v372);
         let v374: i64 = v360.wrapping_mul(v373);
-        let v375: bool = v374 > 0i64;
+        let v375: bool = 0i64 < v374;
         m[0] |= (((v338) && (v341) && (v375)) as u64) << 19;
     }
     m

@@ -8,6 +8,7 @@
 //! - token: [color: enum of 2, pos: 0..1, q: -19..12[c]]
 //!
 //! Notes:
+//! - ASSUME 1 not checked: cannot enumerate the infinite set Nat
 //! - counter[0]: no lower bound; encoded down to -27 (overflow is detected)
 //! - counter[1]: no lower bound; encoded down to -27 (overflow is detected)
 //! - token.q: no lower bound; encoded down to -19 (overflow is detected)
@@ -144,10 +145,10 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v13: u64 = (s[0] >> 0) & 0x1f;
         let v14: i64 = (v13 as i64) + -27;
         let v17: i64 = v14.wrapping_add(v4);
-        let v18: bool = v17 > 0i64;
+        let v18: bool = 0i64 < v17;
         let v19: i64 = if v18 { 1i64 } else { 0i64 };
         let v20: i64 = v12.wrapping_add(v19);
-        let v21: bool = v20 > 0i64;
+        let v21: bool = 0i64 < v20;
         m[0] |= (((v5) && (v21)) as u64) << 0;
     }
     {
@@ -170,7 +171,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         // Next Environment i=0 RecvMsg(0)
         let v76: u64 = (s[0] >> 15) & 0x7;
         let v77: i64 = (v76 as i64) + 0;
-        let v80: bool = v77 > 0i64;
+        let v80: bool = 0i64 < v77;
         m[0] |= (((v80)) as u64) << 3;
     }
     {
@@ -189,7 +190,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         // Next Environment i=1 RecvMsg(1)
         let v140: u64 = (s[0] >> 18) & 0x7;
         let v141: i64 = (v140 as i64) + 0;
-        let v142: bool = v141 > 0i64;
+        let v142: bool = 0i64 < v141;
         m[0] |= (((v142)) as u64) << 6;
     }
     {
@@ -218,7 +219,7 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v13: u64 = (s[0] >> 0) & 0x1f;
             let v14: i64 = (v13 as i64) + -27;
             let v17: i64 = v14.wrapping_add(v4);
-            let v18: bool = v17 > 0i64;
+            let v18: bool = 0i64 < v17;
             let v19: i64 = if v18 { 1i64 } else { 0i64 };
             let v20: i64 = v12.wrapping_add(v19);
             let k: u32 = ((v20) as u32);
@@ -373,7 +374,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v13: u64 = (s[0] >> 0) & 0x1f;
             let v14: i64 = (v13 as i64) + -27;
             let v17: i64 = v14.wrapping_add(v4);
-            let v18: bool = v17 > 0i64;
+            let v18: bool = 0i64 < v17;
             let v19: i64 = if v18 { 1i64 } else { 0i64 };
             let v20: i64 = v12.wrapping_add(v19);
             let k: u32 = ((v20) as u32);
@@ -686,42 +687,42 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v235: i64 = v190.wrapping_add(v234);
     let v236: i64 = if v233 { v235 } else { v234 };
     let v237: i64 = v236.wrapping_add(v183);
-    let v238: bool = v237 > 0i64;
+    let v238: bool = 0i64 < v237;
     let v239: bool = v229 | v238;
     let v240: bool = v194 == 0;
     let v241: bool = v232 & v240;
-    let v242: bool = v195 == 0;
-    let v243: bool = v233 & v242;
-    let v244: bool = v241 | v243;
-    let v245: bool = v239 | v244;
-    let v246: bool = v179 == 0;
-    let v247: bool = v245 | v246;
-    let v248: bool = v216 & v247;
-    let v249: bool = v199 == false;
-    let v250: bool = v199 == true;
+    let v244: bool = v195 == 0;
+    let v245: bool = v233 & v244;
+    let v248: bool = v241 | v245;
+    let v249: bool = v239 | v248;
+    let v250: bool = v179 == 0;
     let v251: bool = v249 | v250;
-    let v252: bool = v201 == true;
-    let v253: bool = v221 | v252;
-    let v254: bool = v251 & v253;
-    let v255: bool = (0x3u64 >> v194) & 1 != 0;
-    let v256: bool = (0x3u64 >> v195) & 1 != 0;
-    let v257: bool = v255 & v256;
-    let v258: bool = v254 & v257;
-    let v259: bool = v208 >= 0;
-    let v260: bool = v210 >= 0;
+    let v252: bool = v216 & v251;
+    let v253: bool = v199 == false;
+    let v254: bool = v199 == true;
+    let v255: bool = v253 | v254;
+    let v256: bool = v201 == true;
+    let v257: bool = v221 | v256;
+    let v258: bool = v255 & v257;
+    let v259: bool = (0x3u64 >> v194) & 1 != 0;
+    let v260: bool = (0x3u64 >> v195) & 1 != 0;
     let v261: bool = v259 & v260;
     let v262: bool = v258 & v261;
-    let v263: bool = (0x3u64 >> v179) & 1 != 0;
-    let v264: bool = (v181 >= 0) & (v181 <= 1);
+    let v263: bool = v208 >= 0;
+    let v264: bool = v210 >= 0;
     let v265: bool = v263 & v264;
     let v266: bool = v262 & v265;
+    let v267: bool = (0x3u64 >> v179) & 1 != 0;
+    let v268: bool = (v181 >= 0) & (v181 <= 1);
+    let v269: bool = v267 & v268;
+    let v270: bool = v266 & v269;
     if !(v214) {
         return 1;
     }
-    if !(v248) {
+    if !(v252) {
         return 2;
     }
-    if !(v266) {
+    if !(v270) {
         return 3;
     }
     0
