@@ -9,7 +9,7 @@
 //! enabled mask), guards that read primed variables, and the primed assignments
 
 use crate::cv::{CV, R};
-use crate::stage::{Bind, Cx, Env, Gen, V, lookup};
+use crate::stage::{Bind, Cx, Env, Gen, Kind, V, lookup};
 use tla_mc::ast::Ast;
 
 impl<'a> Gen<'a> {
@@ -210,8 +210,15 @@ impl<'a> Gen<'a> {
                     b0.used_prime = used;
                     rest = self.guard(b0, ncv)?;
                 }
-                if let (Some(b), Some(o)) = (rest, other) {
-                    out.extend(self.enumerate(o, env, b)?);
+                match (rest, other) {
+                    (Some(b), Some(o)) => out.extend(self.enumerate(o, env, b)?),
+                    // no arm holds and there is no OTHER: TLC's error, a slot that stops the
+                    // run once the conditions' negations hold
+                    (Some(mut b), None) => {
+                        self.check(&mut b, "false".into(), Kind::Error);
+                        out.push(b);
+                    }
+                    (None, _) => {}
                 }
                 Ok(out)
             }

@@ -2415,9 +2415,29 @@ impl<'a> Gen<'a> {
             if let Some(c) = self.memo.borrow().get(n) {
                 return Ok(V::C(c.clone()));
             }
+            // a state-dependent value is staged once per source state: lazy operator
+            // arguments re-evaluate the name at every use, and a check that keeps the uses live
+            // would otherwise repeat the whole staging each time
+            let key = cx.src.filter(|_| !cx.init && !cx.primed).map(|s| format!("{s}#{n}"));
+            if let Some(x) = key.as_ref().and_then(|k| cx.cache.get(k)) {
+                return Ok(x.clone());
+            }
             let before = self.state_reads.get();
             let raised = cx.checks.len();
-            let v = self.ev(cx, &None, &d.body)?;
+            let primed_before = std::mem::take(&mut cx.used_prime);
+            let v = self.ev(cx, &None, &d.body);
+            let primed = cx.used_prime;
+            cx.used_prime |= primed_before;
+            let v = v?;
+            // only a value that read no primed variable and raised no check, which must be
+            // raised again under each use's guards, is the same at every use
+            if let Some(k) = key
+                && !primed
+                && cx.checks.len() == raised
+                && !matches!(v, V::C(_))
+            {
+                cx.cache.insert(k, v.clone());
+            }
             // a constant that came from reading a constant-valued variable (in Init, or a
             // primed read of an assigned constant) holds only in this branch, and one whose
             // evaluation raised checks must raise them again at each use, under its guards
@@ -2553,7 +2573,10 @@ impl<'a> Gen<'a> {
             Ast::And(xs) => {
                 let mut acc = one();
                 for x in xs {
-                    let m = self.mult(cx, env, x)?;
+                    // TLC walks the conjuncts in order and stops once one yields nothing, so a
+                    // later one's checks need the earlier ones to yield
+                    let go = self.positive(cx, acc.clone())?;
+                    let m = self.mult_after(cx, env, &go, true, x)?;
                     acc = self.arith(cx, "*", acc, m)?;
                     if matches!(acc, C(CV::Int(0))) {
                         break;
@@ -2575,7 +2598,7 @@ impl<'a> Gen<'a> {
                     if matches!(g, C(CV::Bool(false))) {
                         continue;
                     }
-                    let m = self.mult(cx, &e2, body)?;
+                    let m = self.mult_after(cx, &e2, &g, true, body)?;
                     let m = self.select(cx, &g, m, if *all { one() } else { zero() })?;
                     acc = self.arith(cx, if *all { "*" } else { "+" }, acc, m)?;
                 }
@@ -2587,21 +2610,38 @@ impl<'a> Gen<'a> {
                     C(CV::Bool(true)) => self.mult(cx, env, a)?,
                     C(CV::Bool(false)) => self.mult(cx, env, b)?,
                     _ => {
-                        let x = self.mult(cx, env, a)?;
-                        let y = self.mult(cx, env, b)?;
+                        let x = self.mult_after(cx, env, &cv, true, a)?;
+                        let y = self.mult_after(cx, env, &cv, false, b)?;
                         self.select(cx, &cv, x, y)?
                     }
                 }
             }
+            // TLC walks the first arm whose condition holds, and with none and no OTHER
+            // stops with an error (Tool.java getNextStates, OPCODE_case)
             Ast::Case(arms, other) => {
+                let mut none_before = C(CV::Bool(true));
+                let mut taken = Vec::new();
+                for (c, _) in arms {
+                    let cv = self.ev_after(cx, env, &none_before, true, c)?;
+                    let here = self.and(cx, none_before.clone(), cv.clone())?;
+                    taken.push((cv.clone(), here));
+                    let ncv = self.not(cx, cv)?;
+                    none_before = self.and(cx, none_before, ncv)?;
+                }
                 let mut acc = match other {
-                    Some(o) => self.mult(cx, env, o)?,
-                    None => zero(),
+                    Some(o) => self.mult_after(cx, env, &none_before, true, o)?,
+                    None => {
+                        let ok = self.not(cx, none_before.clone())?;
+                        self.check(cx, bv(&ok)?, Kind::Error);
+                        zero()
+                    }
                 };
-                for (c, x) in arms.iter().rev() {
-                    let cv = self.ev(cx, env, c)?;
-                    let m = self.mult(cx, env, x)?;
-                    acc = self.select(cx, &cv, m, acc)?;
+                for ((_, x), (c, here)) in arms.iter().zip(taken).rev() {
+                    if matches!(here, C(CV::Bool(false))) {
+                        continue;
+                    }
+                    let m = self.mult_after(cx, env, &here, true, x)?;
+                    acc = self.select(cx, &c, m, acc)?;
                 }
                 acc
             }
@@ -2616,7 +2656,7 @@ impl<'a> Gen<'a> {
                     C(CV::Bool(false)) => one(),
                     C(CV::Bool(true)) => self.mult(cx, env, q)?,
                     _ => {
-                        let m = self.mult(cx, env, q)?;
+                        let m = self.mult_after(cx, env, &pv, true, q)?;
                         self.select(cx, &pv, m, one())?
                     }
                 }
@@ -2730,6 +2770,17 @@ impl<'a> Gen<'a> {
     /// Whether `e` applies a LET-defined function, whose body TLC walks as an action
     pub fn is_let_fn_app(&self, env: &Env<'a>, e: &Ast) -> bool {
         matches!(e, Ast::App(f, args) if args.len() == 1 && matches!(&**f, Ast::Ident(n) if self.let_fn(env, n).is_some()))
+    }
+
+    /// `mult` of `x` with the checks it records guarded by `c` being `want`, as `ev_after`
+    fn mult_after(&self, cx: &mut Cx, env: &Env<'a>, c: &V, want: bool, x: &'a Ast) -> R<V> {
+        match c {
+            V::B(cs) => Self::under(cx, cs, want, |cx| self.mult(cx, env, x)),
+            V::C(CV::Bool(b)) if *b != want => {
+                Self::under(cx, "false", true, |cx| self.mult(cx, env, x))
+            }
+            _ => self.mult(cx, env, x),
+        }
     }
 
     fn mult_leaf(&self, cx: &mut Cx, env: &Env<'a>, e: &'a Ast) -> R<V> {
@@ -2882,6 +2933,7 @@ impl<'a> Gen<'a> {
                 .collect();
         }
         let mut acc: Option<V> = None;
+        let mut failed = None;
         for combo in combos.into_iter().rev() {
             let mut cond = V::C(CV::Bool(true));
             let mut a2 = args.clone();
@@ -2901,13 +2953,24 @@ impl<'a> Gen<'a> {
             if pushed {
                 cx.conds.pop();
             }
-            let v = v?;
+            // a case that does not stage, such as a function applied outside its domain,
+            // is an error if a state ever takes it; the cases that do stage give the value
+            let v = match v {
+                Ok(v) => v,
+                Err(m) if !matches!(cond, V::C(_)) => {
+                    failed.get_or_insert(m);
+                    let ok = self.not(cx, cond)?;
+                    self.check(cx, bv(&ok)?, Kind::Error);
+                    continue;
+                }
+                Err(m) => return Err(m),
+            };
             acc = Some(match acc {
                 None => v,
                 Some(rest) => self.select(cx, &cond, v, rest)?,
             });
         }
-        acc.ok_or_else(|| "empty case split".into())
+        acc.ok_or_else(|| failed.unwrap_or_else(|| "empty case split".into()))
     }
 
     /// Calls an operator with already-evaluated arguments
@@ -3963,27 +4026,46 @@ impl<'a> Gen<'a> {
                 }
             }
             Ast::Case(arms, other) => {
-                // the first true arm, as TLC evaluates CASE; no true arm is a TLC error,
-                // which here reads the last arm
-                let mut conds = Vec::new();
+                // TLC evaluates the conditions in order and takes the first true arm, so a
+                // condition's checks are guarded by every earlier one being false, and an arm's
+                // by its being the one taken; no true arm and no OTHER is TLC's error
+                let mut none_before = C(CV::Bool(true));
+                let mut taken = Vec::new();
                 for (c, _) in arms {
-                    conds.push(self.ev(cx, env, c)?);
+                    let cv = self.ev_after(cx, env, &none_before, true, c)?;
+                    let here = self.and(cx, none_before.clone(), cv.clone())?;
+                    taken.push((cv.clone(), here));
+                    let ncv = self.not(cx, cv)?;
+                    none_before = self.and(cx, none_before, ncv)?;
                 }
                 let mut acc = match other {
-                    Some(o) => Some(self.ev(cx, env, o)?),
-                    None => None,
+                    Some(o) => Some(self.ev_after(cx, env, &none_before, true, o)?),
+                    None => {
+                        let ok = self.not(cx, none_before.clone())?;
+                        self.check(cx, bv(&ok)?, Kind::Error);
+                        None
+                    }
                 };
-                for ((_, x), c) in arms.iter().zip(conds).rev() {
-                    if matches!(c, C(CV::Bool(false))) {
+                for ((_, x), (c, here)) in arms.iter().zip(taken).rev() {
+                    if matches!(here, C(CV::Bool(false))) {
                         continue;
                     }
-                    let v = self.ev(cx, env, x)?;
+                    let v = self.ev_after(cx, env, &here, true, x)?;
                     acc = Some(match acc {
                         None => v,
                         Some(rest) => self.select(cx, &c, v, rest)?,
                     });
                 }
-                acc.ok_or("CASE with no arm that can hold")?
+                match acc {
+                    Some(v) => v,
+                    // no arm can hold: the check above fails whenever this is evaluated, and the
+                    // last arm, staged where it never runs, gives the value its shape
+                    None => {
+                        let (_, x) = arms.last().ok_or("CASE with no arms")?;
+                        self.ev_after(cx, env, &C(CV::Bool(false)), true, x)
+                            .map_err(|m| format!("CASE with no arm that can hold, and its last arm does not stage: {m}"))?
+                    }
+                }
             }
             Ast::Let(defs, body) => {
                 let env2 = self.bind_let(env, defs);

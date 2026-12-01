@@ -83,6 +83,18 @@
           "stateDepth": 5
         }
       ]
+    },
+    {
+      "path": "specs/regress/GuardedCase.tla",
+      "models": [
+        {
+          "path": "specs/regress/GuardedCase.cfg",
+          "result": "success",
+          "distinctStates": 48,
+          "totalStates": 303,
+          "stateDepth": 6
+        }
+      ]
     }
   ]
 }
