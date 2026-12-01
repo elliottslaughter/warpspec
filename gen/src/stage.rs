@@ -1697,6 +1697,71 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Whether set `v` is finite, failing closed when a runtime set mixes with an infinite one
+    fn is_finite_v(&self, v: &V) -> R<bool> {
+        match v {
+            V::C(x) => x.finite(),
+            // a set staged at runtime ranges over a finite universe
+            V::Set(..) | V::Elems(_) => Ok(true),
+            V::X(sx) => match &**sx {
+                SetX::Subset(inner) => self.is_finite_v(inner),
+                SetX::Product(xs) => {
+                    let mut all_finite = true;
+                    let mut has_const_empty = false;
+                    let mut has_runtime = false;
+                    for x in xs {
+                        if matches!(x, V::C(CV::Set(s)) if s.is_empty()) {
+                            has_const_empty = true;
+                        }
+                        has_runtime |= !matches!(x, V::C(_));
+                        all_finite &= self.is_finite_v(x)?;
+                    }
+                    if all_finite || has_const_empty {
+                        Ok(true)
+                    } else if has_runtime {
+                        Err("IsFiniteSet of a runtime-and-infinite product".into())
+                    } else {
+                        Ok(false)
+                    }
+                }
+                SetX::RecSet(fs) => {
+                    let mut all_finite = true;
+                    let mut has_const_empty = false;
+                    let mut has_runtime = false;
+                    for (_, x) in fs {
+                        if matches!(x, V::C(CV::Set(s)) if s.is_empty()) {
+                            has_const_empty = true;
+                        }
+                        has_runtime |= !matches!(x, V::C(_));
+                        all_finite &= self.is_finite_v(x)?;
+                    }
+                    if all_finite || has_const_empty {
+                        Ok(true)
+                    } else if has_runtime {
+                        Err("IsFiniteSet of a runtime-and-infinite record set".into())
+                    } else {
+                        Ok(false)
+                    }
+                }
+                SetX::FuncSet(a, b) => {
+                    let fa = self.is_finite_v(a)?;
+                    let fb = self.is_finite_v(b)?;
+                    if (fa && fb)
+                        || matches!(a, V::C(CV::Set(s)) if s.is_empty())
+                        || matches!(b, V::C(CV::Set(s)) if s.len() <= 1)
+                    {
+                        Ok(true)
+                    } else if !matches!(a, V::C(_)) || !matches!(b, V::C(_)) {
+                        Err("IsFiniteSet of a runtime-and-infinite function set".into())
+                    } else {
+                        Ok(false)
+                    }
+                }
+            },
+            _ => Err(format!("IsFiniteSet of non-set {v:?}")),
+        }
+    }
+
     /// Cardinality(s)
     pub fn card(&self, cx: &mut Cx, s: &V) -> R<V> {
         match s {
@@ -4325,9 +4390,7 @@ impl<'a> Gen<'a> {
             }
             ("Cardinality", [s]) => self.card(cx, s),
             ("AreConnectedIn", [m, k, g]) => self.are_connected(cx, m, k, g),
-            ("IsFiniteSet", [V::C(x)]) => Ok(V::C(CV::Bool(x.finite()?))),
-            // a set staged at runtime ranges over a finite universe
-            ("IsFiniteSet", [V::Set(..) | V::Elems(_)]) => Ok(V::C(CV::Bool(true))),
+            ("IsFiniteSet", [x]) => Ok(V::C(CV::Bool(self.is_finite_v(x)?))),
             // TLC's Permutations(S): every bijection on a constant set, as functions
             ("Permutations", [V::C(s)]) => {
                 let xs = s.elems()?;

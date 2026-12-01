@@ -84,13 +84,14 @@ specifications/SpecifyingSystems/SimpleMath/SimpleMath.cfg	s_specifyingsystems_s
 specifications/SpecifyingSystems/TLC/ABCorrectness.cfg	s_specifyingsystems_tlc_abcorrectness	success 20/36/3	success 20/36/3	PASS
 specifications/SpecifyingSystems/TLC/MCAlternatingBit.cfg	s_specifyingsystems_tlc_mcalternatingbit	success 240/1392/10	success 240/1392/10	PASS (safety only)
 specifications/StaleViewShrink/StaleShrink.cfg	s_staleviewshrink_staleshrink	success 16848/48663/52	success 16848/48663/52	PASS
-specifications/StaleViewShrink/StaleShrinkV6Wait2x.cfg	s_staleviewshrink_staleshrinkv6wait2x	success 43348/111445/64	success 43348/111445/64	PASS
 specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	s_staleviewshrink_staleshrinkv3cascade	safety failure: Safety [staleviewshrink_staleshrinkv3cascade-w1.log]	invariant violated: Safety	PASS
 specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	s_staleviewshrink_staleshrinkv6tooshort	safety failure: Safety [staleviewshrink_staleshrinkv6tooshort-w1.log]	invariant violated: Safety	PASS
+specifications/StaleViewShrink/StaleShrinkV6Wait2x.cfg	s_staleviewshrink_staleshrinkv6wait2x	success 43348/111445/64	success 43348/111445/64	PASS
 specifications/Stones/Stones.cfg	s_stones_stones	success 0/0/0	success 0/0/0	PASS
 specifications/TeachingConcurrency/Simple.cfg	s_teachingconcurrency_simple	success 723/1842/11	success 723/1842/11	PASS
 specifications/TeachingConcurrency/SimpleRegular.cfg	s_teachingconcurrency_simpleregular	success 277726/1454776/25	success 277726/1454776/25	PASS
 specifications/TwoPhase/MCTwoPhase.cfg	s_twophase_mctwophase	success 4/5/4	success 4/5/4	PASS
+specifications/YoYo/MCYoYoNoPruning.cfg	s_yoyo_mcyoyonopruning	success 60/110/19	success 60/110/19	PASS (safety only)
 specifications/aba-asyn-byz/aba_asyn_byz.cfg	s_aba_asyn_byz_aba_asyn_byz	success 5843977/85612896/45 [aba_asyn_byz_aba_asyn_byz-w1.log]	success 5843977/85612896/45	PASS (safety only)
 specifications/acp/ACP_NB_TLC.cfg	s_acp_acp_nb_tlc	success 4284/23988/19	success 4284/23988/19	PASS (safety only)
 specifications/acp/ACP_NB_WRONG_TLC.cfg	s_acp_acp_nb_wrong_tlc	safety failure: AC1 [acp_acp_nb_wrong_tlc-w1.log]	invariant violated: AC1	PASS
@@ -101,6 +102,8 @@ specifications/allocator/SchedulingAllocator.cfg	s_allocator_schedulingallocator
 specifications/allocator/SimpleAllocator.cfg	s_allocator_simpleallocator	success 400/1633/6	success 400/1633/6	PASS (safety only)
 specifications/barriers/Barrier.cfg	s_barriers_barrier	success 64/194/7	success 64/194/7	PASS (safety only)
 specifications/barriers/Barriers.cfg	s_barriers_barriers	success 29279/104515/93	success 29279/104515/93	PASS (safety only)
+specifications/bcastByz/bcastByz.cfg	s_bcastbyz_bcastbyz	success 14424/227344/7	success 14424/227344/7	PASS (safety only)
+specifications/bcastByz/bcastByzNoBcast.cfg	s_bcastbyz_bcastbyznobcast	success 45/90/1	success 45/90/1	PASS (safety only)
 specifications/bcastFolklore/bcastFolklore.cfg	s_bcastfolklore_bcastfolklore	success 501552/9718336/9 [bcastfolklore_bcastfolklore-w1.log]	success 501552/9718336/9	PASS (safety only)
 specifications/bosco/bosco.cfg	s_bosco_bosco	success 1072452/29223200/10 [bosco-w8.log]	success 1072452/29223200/10	PASS
 specifications/btree/kvstore.cfg	s_btree_kvstore	success 2641/28585/9 [btree_kvstore-w1.log]	success 2641/28585/9	PASS
@@ -124,8 +127,8 @@ specifications/ewd840/EWD840.cfg	s_ewd840_ewd840	success 302/2001/9 [ewd840_ewd8
 specifications/ewd840/SyncTerminationDetection.cfg	s_ewd840_syncterminationdetection	success 129/3722/1 [ewd840_syncterminationdetection-w1.log]	success 129/3722/1	PASS (safety only)
 specifications/ewd998/AsyncTerminationDetection.cfg	s_ewd998_asyncterminationdetection	success 4097/53271/14 [ewd998_asyncterminationdetection-w1.log]	success 4097/53271/14	PASS (safety only)
 specifications/ewd998/EWD998.cfg	s_ewd998_ewd998	success 248006200/2696907118/104 [ewd998-n4-w1.log]	success 248006200/2696907118/104	PASS (safety only) (--int-bits 8)
-specifications/ewd998/EWD998Small.cfg	s_ewd998_ewd998small	success 1520618/11238019/59 [ewd998small-w8.log]	success 1520618/11238019/59	PASS
 specifications/ewd998/EWD998Chan.cfg	s_ewd998_ewd998chan	success ?/?/?	encoding overflow	FAIL (--int-bits 8)
+specifications/ewd998/EWD998Small.cfg	s_ewd998_ewd998small	success 1520618/11238019/59 [ewd998small-w8.log]	success 1520618/11238019/59	PASS
 specifications/glowingRaccoon/clean.cfg	s_glowingraccoon_clean	success 63/99/10	success 63/99/10	PASS (safety only)
 specifications/glowingRaccoon/product.cfg	s_glowingraccoon_product	success 305/376/23	success 305/376/23	PASS (safety only)
 specifications/glowingRaccoon/stages.cfg	s_glowingraccoon_stages	success 83/93/23	success 83/93/23	PASS (safety only)

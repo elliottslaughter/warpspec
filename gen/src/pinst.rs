@@ -224,9 +224,12 @@ fn applies(a: &Ast, n: &str) -> bool {
 /// operator, which is looked up by its symbol rather than through the instance
 pub fn check_group(inst: &Instance, group: &[Module]) -> Result<(), String> {
     let m = &inst.module;
-    let mut seen = HashSet::new();
+    let mut seen: HashMap<&str, String> = HashMap::new();
     for d in group.iter().flat_map(|g| &g.defs) {
-        if !seen.insert(d.name.as_str()) {
+        let sig = format!("{:?}|{:?}|{:?}", d.params, d.op_arity, d.body);
+        if let Some(prev) = seen.insert(d.name.as_str(), sig.clone())
+            && prev != sig
+        {
             return Err(format!("INSTANCE {m}: {} is defined twice", d.name));
         }
         if d.name.starts_with("__sub_") {

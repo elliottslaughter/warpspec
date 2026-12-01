@@ -117,8 +117,8 @@ specifications/TeachingConcurrency/Simple.cfg	ok	723	1 words, 11 slots, 1 initia
 specifications/TeachingConcurrency/SimpleRegular.cfg	ok	277726	1 words, 33 slots, 1 initial states, deadlock check true
 specifications/TransitiveClosure/TransitiveClosure.cfg	rejected	0	ASSUME 1: tuple bound in a set filter
 specifications/TwoPhase/MCTwoPhase.cfg	ok	4	1 words, 2 slots, 1 initial states, deadlock check true
-specifications/YoYo/MCYoYoNoPruning.cfg	rejected	60	no definition Spec
-specifications/YoYo/MCYoYoPruning.cfg	rejected	102	no definition Spec
+specifications/YoYo/MCYoYoNoPruning.cfg	ok	60	5 words, 25 slots, 1 initial states, deadlock check true
+specifications/YoYo/MCYoYoPruning.cfg	rejected	102	function set over a runtime domain
 specifications/YoYo/YoYoAllGraphs.cfg	rejected	26731	cannot enumerate the infinite set Seq(Set([Int(1)]))
 specifications/aba-asyn-byz/aba_asyn_byz.cfg	ok		1 words, 32 slots, 16 initial states, deadlock check true
 specifications/acp/ACP_NB_TLC.cfg	ok	4284	1 words, 43 slots, 4 initial states, deadlock check false
@@ -130,12 +130,12 @@ specifications/allocator/SchedulingAllocator.cfg	ok	1690	2 words, 809 slots, 1 i
 specifications/allocator/SimpleAllocator.cfg	ok	400	1 words, 27 slots, 1 initial states, deadlock check true
 specifications/barriers/Barrier.cfg	ok	64	1 words, 7 slots, 1 initial states, deadlock check true
 specifications/barriers/Barriers.cfg	ok	29279	1 words, 90 slots, 1 initial states, deadlock check true
-specifications/bcastByz/bcastByz.cfg	rejected	14424	invariant FCConstraints: unsupported operator IsFiniteSet on [X(Product([Set(Univ { list: [Int(1), Int(2), Int(3), Int(4)], idx: {Int(1): 0, Int(2): 1, Int(3): 2, Int(4): 3}, tag: None }, [("v2393", 15)]), C(Set([Str("ECHO")]))]))]
-specifications/bcastByz/bcastByzNoBcast.cfg	rejected	45	invariant FCConstraints: unsupported operator IsFiniteSet on [X(Product([Set(Univ { list: [Int(1), Int(2), Int(3), Int(4), Int(5), Int(6), Int(7), Int(8), Int(9), Int(10)], idx: {Int(1): 0, Int(2): 1, Int(3): 2, Int(4): 3, Int(5): 4, Int(6): 5, Int(7): 6, Int(8): 7, Int(9): 8, Int(10): 9}, tag: None
+specifications/bcastByz/bcastByz.cfg	ok	14424	1 words, 257 slots, 64 initial states, deadlock check true
+specifications/bcastByz/bcastByzNoBcast.cfg	ok	45	3 words, 41 slots, 45 initial states, deadlock check true
 specifications/bcastFolklore/bcastFolklore.cfg	ok		1 words, 252 slots, 16 initial states, deadlock check true
 specifications/bosco/bosco.cfg	ok		1 words, 3156 slots, 8 initial states, deadlock check true
 specifications/braf/BufferedRandomAccessFile.cfg	rejected	3316	module Common not found
-specifications/btree/MCbtree.cfg	rejected	374727	staged code passed 4000000 temporaries: runtime set operations unroll per element
+specifications/btree/MCbtree.cfg	timeout	374727	over 120 s
 specifications/btree/kvstore.cfg	ok	2641	1 words, 28 slots, 1 initial states, deadlock check true
 specifications/byihive/VoucherCancel.cfg	ok	4199	1 words, 39 slots, 1 initial states, deadlock check false
 specifications/byihive/VoucherIssue.cfg	ok	4199	1 words, 39 slots, 1 initial states, deadlock check false
