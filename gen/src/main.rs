@@ -23,7 +23,7 @@ use clap::Parser as _;
 use color_eyre::eyre::{Result, bail, eyre};
 use cv::CV;
 use stage::{Cx, Env, Gen, V};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use tla_mc::ast::{Ast, Def, Module};
@@ -77,6 +77,11 @@ struct Uses {
     bar: Option<String>,
     /// a module writes `\\ominus` or `(-)` itself
     ominus: Option<String>,
+    /// the modules whose source is the built-in text, wherever it was read from
+    builtin_text: HashSet<String>,
+    /// (module, x) for each `INSTANCE .. WITH x <- x` a module writes, where x must mean
+    /// that module's own x
+    identity: Vec<(String, String)>,
 }
 
 /// `src` with each `\\cdot` outside strings and comments written as `act::CDOT`, and whether
@@ -204,6 +209,9 @@ fn load(
             format!("(built-in) {file}"),
         ),
     };
+    if bundled::is_builtin_text(name, &src) {
+        uses.builtin_text.insert(name.to_string());
+    }
     // tla-mc does not lex action composition, so `\\cdot` is read as `act::CDOT`
     let (src, cdot, oslash) = rewrite_cdot(&src);
     if cdot {
@@ -286,6 +294,12 @@ fn load(
             skipped.push(inst.module.clone());
             continue;
         }
+        uses.identity.extend(
+            inst.subs
+                .iter()
+                .filter(|(x, e)| matches!(e, Ast::Ident(y) if y == x))
+                .map(|(x, _)| (m.name.clone(), x.clone())),
+        );
         let expanded = match params.get(&inst.name) {
             Some(ps) => pinst::expand(&inst, ps, &group),
             None => pinst::check_group(&inst, &group)
@@ -306,10 +320,63 @@ fn load(
     Ok(())
 }
 
+/// Refuses a name two loaded modules define differently. TLA+ allows that only when one
+/// definition is `LOCAL`, and then each module's own uses mean its own definition, where
+/// the generator's one namespace would read the last module's for all of them
+fn check_one_definition(modules: &[Module]) -> Result<()> {
+    let mut seen: HashMap<&str, (&str, &Def)> = HashMap::new();
+    for m in modules {
+        for d in &m.defs {
+            match seen.get(d.name.as_str()) {
+                Some((other, e))
+                    if *other != m.name
+                        && (e.params != d.params
+                            || e.op_arity != d.op_arity
+                            || format!("{:?}", e.body) != format!("{:?}", d.body)) =>
+                {
+                    bail!(
+                        "{} is defined in both {other} and {} (a LOCAL definition), which the generator reads as one",
+                        d.name,
+                        m.name
+                    );
+                }
+                _ => {
+                    seen.insert(&d.name, (&m.name, d));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses an `INSTANCE .. WITH x <- x` in module M when a module loaded after M, one that
+/// extends M or a sibling of it, also declares x: TLA+ allows that only when M's x is
+/// `LOCAL`, and then the substitution means M's x, where the generator's one namespace
+/// would read the other
+fn check_identity(modules: &[Module], identity: &[(String, String)]) -> Result<()> {
+    for (m, x) in identity {
+        let Some(i) = modules.iter().position(|md| md.name == *m) else {
+            continue;
+        };
+        if let Some(later) = modules[i + 1..].iter().find(|md| {
+            md.defs.iter().any(|d| d.name == *x)
+                || md.constants.contains(x)
+                || md.variables.contains(x)
+        }) {
+            bail!(
+                "INSTANCE in {m} WITH {x} <- {x}: {} declares {x} too, which hides a LOCAL {x} of {m}",
+                later.name
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Checks the ASSUMEs of the root module and of those it extends, as TLC does before it
 /// computes a state (it skips those of instantiated modules). One that stages to FALSE is
-/// refused; with `strict`, so is one that does not stage to a constant, and otherwise such an
-/// ASSUME is left unchecked and named in the returned notes
+/// refused; so is one that calls an operator TLC implements in Java the generator refuses,
+/// and with `strict`, one that does not stage to a constant. Otherwise such an ASSUME is
+/// left unchecked and named in the returned notes
 fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result<Vec<String>> {
     let mut notes = Vec::new();
     for (i, a) in modules.iter().flat_map(|m| &m.assumes).enumerate() {
@@ -322,7 +389,8 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result
             Ok(v) => format!("it is not a constant boolean: {v:?}"),
             Err(m) => m,
         };
-        if strict {
+        // TLC evaluates the Java, so an ASSUME it decides cannot be left unchecked
+        if strict || bundled::is_override_error(&why) {
             bail!("ASSUME {}: {why}", i + 1);
         }
         notes.push(format!("ASSUME {} not checked: {why}", i + 1));
@@ -682,6 +750,8 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         &mut uses,
         &mut skipped,
     )?;
+    check_identity(&modules, &uses.identity)?;
+    check_one_definition(&modules)?;
     // the operators \\cdot and | are read as must mean nothing else in the spec
     if let (Some(a), Some(b)) = (&uses.cdot, &uses.oslash) {
         bail!("{a} uses \\cdot and {b} uses \\oslash or (/), which \\cdot is read as");
@@ -710,7 +780,13 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         }
         vars.extend(m.variables.iter().cloned());
     }
-    let natives = bundled::natives(&modules);
+    let substituted: HashSet<&str> = cfg.substitutions.iter().map(|(x, _)| x.as_str()).collect();
+    let scoped: HashSet<&str> = cfg
+        .scoped_substitutions
+        .iter()
+        .map(|(m, _, _)| m.as_str())
+        .collect();
+    let natives = bundled::natives(&modules, &uses.builtin_text, &substituted, &scoped);
     let mut g = Gen {
         defs,
         natives,
@@ -1746,6 +1822,27 @@ mod tests {
                 behavior,
                 "SequencesExt!SetToSeq",
             ),
+            // TLC: the second call reuses the first's value, so Inv fails
+            (
+                "cache",
+                &[(
+                    "Main",
+                    "EXTENDS Naturals, TLCExt\nVARIABLE x\nInit == x = 0\nNext == x' = x\nInv == TLCCache(1, {}) # TLCCache(2, {})",
+                )],
+                behavior,
+                "TLCExt!TLCCache",
+            ),
+            // TLC: the assumption is false before any state; an ASSUME the generator cannot
+            // evaluate is otherwise only noted
+            (
+                "assume",
+                &[(
+                    "Main",
+                    "EXTENDS FiniteSets, Randomization\nVARIABLE x\nASSUME Cardinality(RandomSubset(1, {1, 2})) = 0\nInit == x = 0\nNext == x' = x\nInv == TRUE",
+                )],
+                behavior,
+                "Randomization!RandomSubset",
+            ),
         ];
         for (case, files, cfg, want) in cases {
             let err = compile_main(case, files, cfg)
@@ -1756,6 +1853,58 @@ mod tests {
                 err.contains(want) && err.contains("implemented by TLC in Java"),
                 "{case}: {err}"
             );
+        }
+    }
+
+    /// Each Main is one where the generator's single namespace, or a check it skipped, would
+    /// read a definition other than the one TLC v1.8.0 uses, or pass a value TLC stops on
+    #[test]
+    fn hidden_definitions_and_bad_domains_are_refused() {
+        let behavior = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+        let cases: &[Case] = &[
+            // TLC: Half calls DyadicRationals' LOCAL Reduce, so Inv fails
+            (
+                "localreduce",
+                &[(
+                    "Main",
+                    "EXTENDS Naturals, DyadicRationals\nVARIABLE x\nInit == x = 0\nNext == x' = x\nReduce(r) == [num |-> 0, den |-> 1]\nInv == Half(One) = Zero",
+                )],
+                behavior,
+                "Reduce is defined in both DyadicRationals and Main",
+            ),
+            // TLC: the instance's F is Lib's LOCAL one, so Inv fails
+            (
+                "identity",
+                &[
+                    (
+                        "Main",
+                        "EXTENDS Naturals, Lib\nVARIABLE x\nInit == x = 0\nNext == x' = x\nF(z) == 10\nInv == Value = 10",
+                    ),
+                    (
+                        "Lib",
+                        "LOCAL F(z) == 7\nLOCAL I == INSTANCE Base WITH F <- F\nValue == I!FromBase(0)",
+                    ),
+                    ("Base", "CONSTANT F(_)\nFromBase(n) == F(n)"),
+                ],
+                behavior,
+                "F <- F",
+            ),
+            // TLC: comparing the domain 0 with a set is an error
+            (
+                "domain",
+                &[(
+                    "Main",
+                    "EXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = x\nInv == ~([i \\in {1} |-> 1] \\in [x -> {1}])",
+                )],
+                behavior,
+                "may not be a set",
+            ),
+        ];
+        for (case, files, cfg, want) in cases {
+            let err = compile_main(case, files, cfg)
+                .err()
+                .unwrap_or_else(|| panic!("{case} must be refused"));
+            assert!(format!("{err:?}").contains(want), "{case}: {err:?}");
         }
     }
 

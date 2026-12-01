@@ -13,7 +13,7 @@ use crate::stage::{
     Bind, Cx, Env, FAMILY_LEVELS, FAMILY_MIN, FAMILY_SPAN, Gen, Kind, Level, SetX, V, bind, lookup,
 };
 use std::rc::Rc;
-use tla_mc::ast::{Ast, Bound};
+use tla_mc::ast::{Ast, Bound, Def};
 
 /// The code of an integer value
 fn int_code(v: &V) -> String {
@@ -584,10 +584,22 @@ impl<'a> Gen<'a> {
         Ok(brs)
     }
 
+    /// The definition without parameters a name in SPECIFICATION means, after the cfg's
+    /// `x <- y` substitutions, as TLC reads it; none for a cfg constant
+    fn spec_def(&self, n: &str) -> Option<&'a Def> {
+        if self.consts.contains_key(n) {
+            return None;
+        }
+        let n = self.subst.get(n).map_or(n, String::as_str);
+        self.defs.get(n).copied().filter(|d| d.params.is_empty())
+    }
+
     /// Init and Next from the cfg: INIT/NEXT, or SPECIFICATION's `Init /\\ [][Next]_v /\\ ...`;
     /// several state predicates are conjoined into one Init, and fairness is dropped
     pub fn spec_parts(&self, spec: &str) -> R<(&'a Ast, &'a Ast)> {
-        let d = self.defs.get(spec).ok_or(format!("no definition {spec}"))?;
+        let d = self
+            .spec_def(spec)
+            .ok_or(format!("no definition {spec} without parameters"))?;
         let mut inits = Vec::new();
         let mut next = None;
         // fairness matters only for liveness, which this generator does not check
@@ -601,10 +613,7 @@ impl<'a> Gen<'a> {
                 ),
                 Ast::And(xs) => xs.iter().all(|x| fairness(g, x)),
                 Ast::Quant(_, _, body) => fairness(g, body),
-                Ast::Ident(n) => g
-                    .defs
-                    .get(n.as_str())
-                    .is_some_and(|d| d.params.is_empty() && fairness(g, &d.body)),
+                Ast::Ident(n) => g.spec_def(n).is_some_and(|d| fairness(g, &d.body)),
                 _ => false,
             }
         }
@@ -633,12 +642,8 @@ impl<'a> Gen<'a> {
                     "unsupported temporal operator {op} in SPECIFICATION"
                 )),
                 // a named conjunction of Init, [][Next]_v and fairness, such as Spec == Init /\\ Live
-                Ast::Ident(n)
-                    if g.defs
-                        .get(n.as_str())
-                        .is_some_and(|d| d.params.is_empty() && has_temporal(g, &d.body)) =>
-                {
-                    walk(g, &g.defs[n.as_str()].body, inits, next)
+                Ast::Ident(n) if g.spec_def(n).is_some_and(|d| has_temporal(g, &d.body)) => {
+                    walk(g, &g.spec_def(n).unwrap().body, inits, next)
                 }
                 // anything else is a state predicate, which TLC conjoins into Init
                 _ => {
@@ -653,10 +658,7 @@ impl<'a> Gen<'a> {
             match a {
                 Ast::Temporal(..) => true,
                 Ast::And(xs) => xs.iter().any(|x| has_temporal(g, x)),
-                Ast::Ident(n) => g
-                    .defs
-                    .get(n.as_str())
-                    .is_some_and(|d| d.params.is_empty() && has_temporal(g, &d.body)),
+                Ast::Ident(n) => g.spec_def(n).is_some_and(|d| has_temporal(g, &d.body)),
                 _ => false,
             }
         }

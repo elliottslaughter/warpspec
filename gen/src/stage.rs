@@ -498,6 +498,16 @@ fn shape(g: &Gen, v: &V) -> Option<CV> {
 }
 
 /// The non-negative greatest common divisor, 0 only for gcd(0, 0)
+/// Whether every value `v` can take is a set
+fn surely_set(v: &V) -> bool {
+    match v {
+        V::C(c) => matches!(c, CV::Set(_) | CV::Sym(_)),
+        V::Set(..) | V::Elems(_) | V::X(_) => true,
+        V::E(u, _) => u.list.iter().all(|c| matches!(c, CV::Set(_) | CV::Sym(_))),
+        V::I(_) | V::B(_) | V::Rec(_) | V::Fun(_) | V::Tup(_) | V::Seq(..) => false,
+    }
+}
+
 fn gcd(a: i64, b: i64) -> i64 {
     let (mut a, mut b) = (a.abs(), b.abs());
     while b != 0 {
@@ -4063,6 +4073,25 @@ impl<'a> Gen<'a> {
             .map(|d| Bind::Op(&d.params, Some(&d.op_arity), &d.body, None))
     }
 
+    /// The number of arguments of `f`, when the `f` in scope is the function `f[x \in S, ..]
+    /// == e` that defines operator `app` (`f!app`), and not a parameter, a cfg value, or
+    /// another definition of `f` that a `LOCAL` one's `f!app` outlives
+    fn function_arity(&self, env: &Env<'a>, f: &str, app: &str) -> Option<usize> {
+        let body = match lookup(env, f) {
+            // a LET's function definition binds f and f!app together
+            Some(Bind::Lazy(body, _)) => body,
+            Some(_) => return None,
+            None if self.subst.contains_key(f) || self.consts.contains_key(f) => return None,
+            None => &self.defs.get(f)?.body,
+        };
+        match body {
+            Ast::FuncCons(bounds, body) if matches!(&**body, Ast::Apply(x, _) if x == app) => {
+                Some(bounds.len())
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the body of operator `n` calls `n`
     fn is_recursive(&self, n: &str, body: &Ast) -> bool {
         fn mentions(a: &Ast, n: &str) -> bool {
@@ -4302,9 +4331,7 @@ impl<'a> Gen<'a> {
                     [Ast::Str(op)] => op.as_str(),
                     _ => "an operator",
                 };
-                return Err(format!(
-                    "{op} is implemented by TLC in Java (I/O, randomness, the trace or its own value order), which the generator does not reproduce"
-                ));
+                return Err(crate::bundled::override_error(op));
             }
             // TLC's output and assertion operators: values only, checks for Assert
             "PrintT" if args.len() == 1 => return Ok(V::C(CV::Bool(true))),
@@ -4460,6 +4487,8 @@ impl<'a> Gen<'a> {
             ("Cardinality", [s]) => self.card(cx, s),
             ("AreConnectedIn", [m, k, g]) => self.are_connected(cx, m, k, g),
             ("Reduce", [r]) => self.dyadic_reduce(cx, r),
+            ("shiftR", [n, k]) if self.natives.contains("shiftR") => self.shift_r(cx, n, k),
+            ("Not", [n]) if self.natives.contains("Not") => self.bit_not(cx, n),
             ("IsFiniteSet", [x]) => Ok(V::C(CV::Bool(self.is_finite_v(x)?))),
             // TLC's Permutations(S): every bijection on a constant set, as functions
             ("Permutations", [V::C(s)]) => {
@@ -5216,6 +5245,13 @@ impl<'a> Gen<'a> {
         let d = self.field(cx, r, "den")?;
         if let (V::C(CV::Int(n)), V::C(CV::Int(d))) = (&n, &d) {
             let g = gcd(*n, *d);
+            // ArithmeticUtils.gcd fails on a gcd of 2^31, which only two operands of -2^31
+            // give
+            if g > i32::MAX as i64 {
+                return Err(crate::cv::eval_error(
+                    "DyadicRationals!Reduce: the gcd overflows an int".into(),
+                ));
+            }
             if g == 0 {
                 return Err(crate::cv::eval_error(
                     "DyadicRationals!Reduce of 0/0".into(),
@@ -5228,7 +5264,8 @@ impl<'a> Gen<'a> {
         }
         let (ni, di) = (iv(&n)?, iv(&d)?);
         // Euclid's algorithm on magnitudes, as ArithmeticUtils.gcd; 0 only for 0/0, which
-        // Java's division then stops on
+        // Java's division then stops on, and 2^31 only for two operands of -2^31, which
+        // ArithmeticUtils.gcd stops on
         let g = self.ti(
             cx,
             format!(
@@ -5237,13 +5274,61 @@ impl<'a> Gen<'a> {
             None,
         );
         let gi = iv(&g)?;
-        self.check(cx, format!("{gi} != 0"), Kind::Error);
+        self.check(cx, format!("{gi} != 0 && {gi} <= 2147483647"), Kind::Error);
         // dividing by a positive gcd moves a field toward zero and keeps its sign
         let shrink = |v: &V| self.irange(v).map(|(lo, hi)| (lo.min(0), hi.max(0)));
         let (nr, dr) = (shrink(&n), shrink(&d));
         let n2 = self.ti(cx, format!("({ni}) / ({gi}).max(1)"), nr);
         let d2 = self.ti(cx, format!("({di}) / ({gi}).max(1)"), dr);
         Ok(V::Rec(vec![("den".into(), d2), ("num".into(), n2)]))
+    }
+
+    /// Bitwise's shiftR as TLC's Java computes it: `n >>> pos` on 32-bit ints, with the
+    /// shift distance taken mod 32
+    fn shift_r(&self, cx: &mut Cx, n: &V, k: &V) -> R<V> {
+        let n = self.int_of(cx, n.clone())?;
+        let k = self.int_of(cx, k.clone())?;
+        if let (V::C(CV::Int(a)), V::C(CV::Int(b))) = (&n, &k) {
+            return Ok(V::C(CV::Int(
+                ((*a as i32 as u32) >> (*b as i32 as u32 & 31)) as i32 as i64,
+            )));
+        }
+        let range = match self.irange(&n) {
+            Some((lo, hi)) if lo >= 0 => (0, hi),
+            _ => (i32::MIN as i64, i32::MAX as i64),
+        };
+        let (ns, ks) = (iv(&n)?, iv(&k)?);
+        Ok(self.ti(
+            cx,
+            format!("((({ns}) as i32 as u32) >> (({ks}) as i32 as u32 & 31)) as i32 as i64"),
+            Some(range),
+        ))
+    }
+
+    /// Bitwise's Not as TLC's Java computes it: the complement of the bits up to the
+    /// highest set one, and 0 for a negative or zero argument
+    fn bit_not(&self, cx: &mut Cx, n: &V) -> R<V> {
+        fn not(x: i32) -> i64 {
+            // Java's `MAX_VALUE >> nlz - 1` takes the distance mod 32
+            let mask = i32::MAX >> ((x.leading_zeros() as i32 - 1) & 31);
+            (!x & mask) as i64
+        }
+        let n = self.int_of(cx, n.clone())?;
+        if let V::C(CV::Int(a)) = &n {
+            return Ok(V::C(CV::Int(not(*a as i32))));
+        }
+        let hi = match self.irange(&n) {
+            Some((lo, hi)) if lo >= 0 && hi > 0 => (u64::MAX >> (hi as u64).leading_zeros()) as i64,
+            _ => i32::MAX as i64,
+        };
+        let ns = iv(&n)?;
+        Ok(self.ti(
+            cx,
+            format!(
+                "{{ let x = ({ns}) as i32; (!x & (i32::MAX >> ((x.leading_zeros() as i32 - 1) & 31))) as i64 }}"
+            ),
+            Some((0, hi)),
+        ))
     }
 
     /// SelectSeq(s, Test): the elements of s that pass Test, in order
@@ -5852,6 +5937,13 @@ impl<'a> Gen<'a> {
             }
             Ast::FuncSet(d, c) => match (self.ev(cx, env, d)?, self.ev(cx, env, c)?) {
                 (C(d), C(c)) => C(CV::Sym(Box::new(Sym::FuncSet(d, c)))),
+                // TLC stops on a domain that is not a set when it compares it, where equality
+                // with a function's domain would read as false
+                (d, _) if !surely_set(&d) => {
+                    return Err(format!(
+                        "a function set over a runtime domain that may not be a set: {d:?}"
+                    ));
+                }
                 (d, c) => V::X(Box::new(SetX::FuncSet(d, c))),
             },
             Ast::Record(fs) => {
@@ -5893,8 +5985,10 @@ impl<'a> Gen<'a> {
                 // own applications do
                 if let Ast::Ident(fname) = &**f {
                     let app = format!("{fname}!app");
-                    if let Some(op @ Bind::Op(_, _, body, _)) = self.op_named(env, &app)
-                        && (args.len() == 1 || self.is_recursive(&app, body))
+                    if let Some(arity) = self.function_arity(env, fname, &app)
+                        && let Some(op @ Bind::Op(_, _, body, _)) = self.op_named(env, &app)
+                        && (args.len() == 1
+                            || (args.len() == arity && self.is_recursive(&app, body)))
                     {
                         let mut ks = Vec::new();
                         for a in args {

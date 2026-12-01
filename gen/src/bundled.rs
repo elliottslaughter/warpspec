@@ -56,10 +56,11 @@ pub fn source(name: &str) -> Option<&'static str> {
     SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
 }
 
-/// Operators TLC replaces with Java whose result the generator cannot reproduce: their TLA+
-/// definitions are placeholders (`TRUE`, `CHOOSE v : TRUE`) for I/O, randomness, the
-/// current trace or TLC's registers, or they format or order values the way TLC's Java
-/// does rather than as the definition says. TLC binds an override by module and operator
+/// Operators whose result the generator cannot reproduce, as TLC replaces them with Java:
+/// their TLA+ definitions are placeholders (`TRUE`, `CHOOSE v : TRUE`) for I/O, randomness,
+/// the current trace or TLC's registers, TLCCache reuses a value TLC computed earlier, or
+/// they format or order values the way TLC's Java does rather than as the definition says.
+/// TestRandomSetOfSubsets is not overridden itself, but calls RandomSetOfSubsets. TLC binds an override by module and operator
 /// name, wherever the module's source comes from, so these are refused for a module of
 /// that name read from disk as well
 const REFUSED: &[(&str, &[&str])] = &[
@@ -74,6 +75,7 @@ const REFUSED: &[(&str, &[&str])] = &[
             "ToTrace",
             "TLCModelValue",
             "TLCDefer",
+            "TLCCache",
             "PickSuccessor",
             "TLCFP",
             "TLCEvalDefinition",
@@ -141,34 +143,64 @@ const REFUSED: &[(&str, &[&str])] = &[
     ("SequencesExt", &["SetToSeq", "SetToSeqs"]),
 ];
 
+/// How TLC binds the Java that a native operator reproduces
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Binding {
+    /// The Java overrides the operator itself, by module and operator name, so it applies
+    /// to a module of that name whatever its source
+    Operator,
+    /// The Java overrides a `LOCAL` helper the operator calls, so the operator means the
+    /// Java only when its module is the built-in text
+    Helper,
+}
+
 /// Operators TLC overrides in Java that the evaluator implements itself as TLC does, by module:
 /// Graphs' AreConnectedIn (directed reachability; the definition ranges over the infinite
-/// Seq(G.node)), Bitwise's `^^`, `&` and `|` (read as `\ominus`; the machine operations,
-/// where the definitions recurse on the bits), SequencesExt's LongestCommonPrefix, and
-/// DyadicRationals' Reduce (a gcd, where the definition's GCD takes Max of an empty set for
-/// a zero numerator)
-const NATIVE: &[(&str, &str)] = &[
-    ("Graphs", "AreConnectedIn"),
-    ("Bitwise", "^^"),
-    ("Bitwise", "&"),
-    ("Bitwise", "\\ominus"),
-    ("SequencesExt", "LongestCommonPrefix"),
-    ("DyadicRationals", "Reduce"),
+/// Seq(G.node)), Bitwise's `^^`, `&` and `|` (read as `\ominus`; the machine operations
+/// of the helpers Xor, And and Or, where the definitions recurse on the bits), Bitwise's
+/// shiftR and Not (32-bit logical shift and complement, which differ from the definitions
+/// for a negative argument), SequencesExt's LongestCommonPrefix, and DyadicRationals'
+/// Reduce (a gcd, where the definition's GCD takes Max of an empty set for a zero numerator)
+const NATIVE: &[(&str, &str, Binding)] = &[
+    ("Graphs", "AreConnectedIn", Binding::Operator),
+    ("Bitwise", "^^", Binding::Helper),
+    ("Bitwise", "&", Binding::Helper),
+    ("Bitwise", "\\ominus", Binding::Helper),
+    ("Bitwise", "shiftR", Binding::Operator),
+    ("Bitwise", "Not", Binding::Operator),
+    ("SequencesExt", "LongestCommonPrefix", Binding::Operator),
+    ("DyadicRationals", "Reduce", Binding::Operator),
 ];
 
+/// Whether `src`, the source of module `name`, is the built-in text
+pub fn is_builtin_text(name: &str, src: &str) -> bool {
+    source(name) == Some(src)
+}
+
 /// The operators of `NATIVE` whose definition in scope is their module's own: the last
-/// module defining the name, as a later definition replaces an earlier one
-pub fn natives(modules: &[Module]) -> HashSet<&'static str> {
+/// module defining the name, as a later definition replaces an earlier one. `builtin_text`
+/// names the modules whose source is the built-in text; a name in `substituted` (a cfg
+/// `x <- y`) and every operator of a module in `scoped` (a cfg `x <- [M] y`) is left to
+/// its replacement
+pub fn natives(
+    modules: &[Module],
+    builtin_text: &HashSet<String>,
+    substituted: &HashSet<&str>,
+    scoped: &HashSet<&str>,
+) -> HashSet<&'static str> {
     NATIVE
         .iter()
-        .filter(|(m, op)| {
-            modules
-                .iter()
-                .rev()
-                .find(|x| x.defs.iter().any(|d| d.name == *op))
-                .is_some_and(|x| x.name == *m)
+        .filter(|(m, op, binding)| {
+            !substituted.contains(op)
+                && !scoped.contains(m)
+                && (*binding == Binding::Operator || builtin_text.contains(*m))
+                && modules
+                    .iter()
+                    .rev()
+                    .find(|x| x.defs.iter().any(|d| d.name == *op))
+                    .is_some_and(|x| x.name == *m)
         })
-        .map(|(_, op)| *op)
+        .map(|(_, op, _)| *op)
         .collect()
 }
 
@@ -177,6 +209,18 @@ pub fn refused(module: &str, op: &str) -> bool {
     REFUSED
         .iter()
         .any(|(m, ops)| *m == module && ops.contains(&op))
+}
+
+const OVERRIDE_ERROR: &str = "is implemented by TLC in Java (I/O, randomness, the trace or its own value order), which the generator does not reproduce";
+
+/// The staging error for a call of refused operator `op` (`Module!Op`)
+pub fn override_error(op: &str) -> String {
+    format!("{op} {OVERRIDE_ERROR}")
+}
+
+/// Whether staging error `e` comes from a refused operator, which no fallback may hide
+pub fn is_override_error(e: &str) -> bool {
+    e.contains(OVERRIDE_ERROR)
 }
 
 /// Rewrites the body of each refused operator of `m` to fail staging with its name, so a

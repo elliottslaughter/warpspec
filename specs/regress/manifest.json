@@ -507,6 +507,30 @@
           "stateDepth": 4
         }
       ]
+    },
+    {
+      "path": "specs/regress/JavaBits.tla",
+      "models": [
+        {
+          "path": "specs/regress/JavaBits.cfg",
+          "result": "success",
+          "distinctStates": 5,
+          "totalStates": 5,
+          "stateDepth": 5
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SpecAlias.tla",
+      "models": [
+        {
+          "path": "specs/regress/SpecAlias.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
     }
   ]
 }
