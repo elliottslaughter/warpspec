@@ -1022,6 +1022,15 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             p.checks = oks.into_iter().map(|c| (c, stage::Kind::Error)).collect();
             p.mult.clear();
             p.probe = true;
+            // a family slot's guards over a loop level hold for some iterations only, so
+            // they leave the enabled mask for the builder
+            if !p.family.is_empty() {
+                let (dep, pre): (Vec<String>, Vec<String>) = std::mem::take(&mut p.pre)
+                    .into_iter()
+                    .partition(|c| p.family.iter().any(|l| emit::reads(&p.stmts, c, &l.cur)));
+                p.pre = pre;
+                p.post.splice(0..0, dep);
+            }
             slots.push(Slot {
                 label: format!("{} (error before a later guard)", b.label.join(" ")),
                 cx: p,
