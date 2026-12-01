@@ -18,6 +18,7 @@ use ewd998::{Params, Sink};
 
 mod generated;
 mod lamport;
+mod liveness;
 
 // model/cset.rs asks cuda-oxide to unroll its scan; nothing to do on the CPU
 macro_rules! unroll_full {
@@ -328,7 +329,7 @@ impl Sink for CpuSink<'_> {
 }
 
 #[derive(Default)]
-struct Totals {
+pub(crate) struct Totals {
     gen_all: u64,
     gen_in: u64,
     distinct: u64,
@@ -735,5 +736,10 @@ fn main() -> Result<()> {
     };
 
     println!("{out}");
+    // a violated property is the run's verdict, printed above; the exit code tells it apart
+    if out.get("status").and_then(Value::as_str).is_some_and(|s| s != "ok") {
+        std::process::exit(1);
+    }
+
     Ok(())
 }

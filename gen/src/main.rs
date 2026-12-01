@@ -10,6 +10,7 @@
 mod act;
 mod cv;
 mod emit;
+mod liveness;
 mod pinst;
 mod stage;
 mod sym;
@@ -37,8 +38,8 @@ struct Args {
     /// Extra directories to look for EXTENDS modules in (CommunityModules)
     #[arg(long)]
     lib: Vec<PathBuf>,
-    /// Check safety only when the cfg lists PROPERTY entries, instead of refusing; the
-    /// model's header and the generator's output name the properties left unchecked
+    /// Check safety only: PROPERTY entries other than `[]P` are left unchecked instead of
+    /// lowered for the liveness pass; the model's header and the generator's output name them
     #[arg(long)]
     skip_liveness: bool,
 }
@@ -72,6 +73,10 @@ struct Uses {
     bar: Option<String>,
     /// a module writes `\\ominus` or `(-)` itself
     ominus: Option<String>,
+    /// the definition `I!__sub_x` of each variable x an INSTANCE substitutes
+    abstract_vars: std::collections::HashSet<String>,
+    /// the definitions INSTANCE expansion produced
+    inst_defs: std::collections::HashSet<String>,
 }
 
 /// `src` with each `\\cdot` outside strings and comments written as `act::CDOT`, and whether
@@ -266,6 +271,29 @@ fn load(
         };
         match expanded {
             Ok(x) => {
+                let group_vars: BTreeSet<&str> = group
+                    .iter()
+                    .flat_map(|g| &g.variables)
+                    .map(String::as_str)
+                    .collect();
+                let owner = if inst.name.is_empty() {
+                    &inst.module
+                } else {
+                    &inst.name
+                };
+                for v in &group_vars {
+                    if inst.subs.iter().any(|(x, _)| x == v) {
+                        // tla-mc's name for the substitution's definition
+                        uses.abstract_vars.insert(format!("{owner}!__sub_{v}"));
+                    } else if std::iter::once(&m)
+                        .chain(out.iter())
+                        .any(|x| x.defs.iter().any(|d| d.name == *v && d.params.is_empty()))
+                    {
+                        // implicitly substituted by a definition of the same name here
+                        uses.abstract_vars.insert(v.to_string());
+                    }
+                }
+                uses.inst_defs.extend(x.defs.iter().map(|d| d.name.clone()));
                 m.defs.extend(x.defs);
                 m.origins.extend(x.origins);
             }
@@ -386,6 +414,8 @@ pub struct Model {
     pub check_deadlock: bool,
     /// source for `canon`, when the cfg names a SYMMETRY set
     pub canon: Option<String>,
+    /// the liveness pass's atoms, fairness and tableaux (empty for a safety-only model)
+    pub live: liveness::LiveCode,
 }
 
 /// The cfg's INVARIANTs, then its `[]P` PROPERTIES, staged over `s`: the shared statements,
@@ -711,6 +741,8 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             .map(|(n, v)| (n.clone(), cfg_cv(v)))
             .collect(),
         subst: cfg.substitutions.iter().cloned().collect(),
+        abstract_vars: std::mem::take(&mut uses.abstract_vars),
+        inst_defs: std::mem::take(&mut uses.inst_defs),
         memo: Default::default(),
         layout: None,
         tmp: Default::default(),
@@ -726,8 +758,13 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let e = |s: String| eyre!(s);
     let no_behavior = cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none();
     let assume_notes = check_assumes(&g, &modules, no_behavior)?;
+    let mut fair_src = Vec::new();
     let (init_ast, next_ast): (&Ast, &Ast) = match (&cfg.spec, &cfg.init, &cfg.next) {
-        (Some(s), _, _) => g.spec_parts(s).map_err(e)?,
+        (Some(s), _, _) => {
+            let (i, n, f) = g.spec_parts(s).map_err(e)?;
+            fair_src = f;
+            (i, n)
+        }
         (None, Some(i), Some(n)) => (
             &g.defs.get(i.as_str()).ok_or(eyre!("no {i}"))?.body,
             &g.defs.get(n.as_str()).ok_or(eyre!("no {n}"))?.body,
@@ -742,10 +779,15 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     };
 
     // a PROPERTY that is []P for a state predicate P is an invariant to TLC as well; the
-    // rest need liveness or action checking
+    // rest is split by liveness.rs into initial predicates, action properties and temporal
+    // formulas, all checked by the liveness pass
     let mut notes = assume_notes;
-    let mut prop_invs: Vec<(String, &Ast)> = Vec::new();
+    let mut prop_invs: Vec<(String, &Ast, Env)> = Vec::new();
     let mut unchecked = Vec::new();
+    let mut live = liveness::Live {
+        fair_src,
+        ..Default::default()
+    };
     for n in &cfg.properties {
         let d = g.defs.get(n.as_str()).ok_or(eyre!("no property {n}"))?;
         let mut ps = Vec::new();
@@ -753,18 +795,24 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             notes.push(format!(
                 "PROPERTY {n} is []P with P a state predicate, checked as an invariant"
             ));
-            prop_invs.extend(ps.into_iter().map(|p| (n.clone(), p)));
-        } else {
+            prop_invs.extend(ps.into_iter().map(|p| (n.clone(), p, None)));
+        } else if args.skip_liveness {
             unchecked.push(n.clone());
+        } else {
+            if !d.params.is_empty() {
+                bail!("PROPERTY {n} takes parameters");
+            }
+            live.property(&g, n, &d.body, &None)
+                .map_err(|m| eyre!("PROPERTY {n}: {m} (--skip-liveness checks safety only)"))?;
         }
     }
+    for (n, p, env) in std::mem::take(&mut live.invs) {
+        notes.push(format!(
+            "PROPERTY {n} has a []P conjunct with P a state predicate, checked as an invariant"
+        ));
+        prop_invs.push((n, p, env));
+    }
     if !unchecked.is_empty() {
-        if !args.skip_liveness {
-            bail!(
-                "PROPERTY {} is not supported (liveness or an action property; --skip-liveness checks safety only)",
-                unchecked.join(", ")
-            );
-        }
         notes.push(format!(
             "SAFETY ONLY: PROPERTY {} not checked (--skip-liveness)",
             unchecked.join(", ")
@@ -967,15 +1015,15 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             let invs = cfg
                 .invariants
                 .iter()
-                .map(|n| (n.clone(), &g.defs[n.as_str()].body))
-                .chain(prop_invs.iter().map(|(n, p)| (n.clone(), *p)));
-            for (n, p) in invs {
+                .map(|n| (n.clone(), &g.defs[n.as_str()].body, None))
+                .chain(prop_invs.iter().cloned());
+            for (n, p, env) in invs {
                 let mut cx = Cx {
                     init: true,
                     assigns: b.assigns.clone(),
                     ..Default::default()
                 };
-                let held = g.ev(&mut cx, &None, p);
+                let held = g.ev(&mut cx, &env, p);
                 if !matches!(held, Ok(V::C(CV::Bool(true)))) || !cx.checks.is_empty() {
                     bail!(
                         "invariant {n} may fail on an initial state the CONSTRAINT prunes, which TLC still checks"
@@ -1179,16 +1227,16 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let invs = cfg
         .invariants
         .iter()
-        .map(|n| (n.clone(), &g.defs[n.as_str()].body))
+        .map(|n| (n.clone(), &g.defs[n.as_str()].body, None))
         .chain(prop_invs.iter().cloned())
         .collect::<Vec<_>>();
-    for (n, body) in invs {
+    for (n, body, env) in invs {
         // the checks this invariant raises are its own, so a failed one names it; a value an
         // earlier invariant cached keeps that one's checks, which run first anyway
         let first = cx.checks.len();
         cx.check_floor = first;
         let holds = match g
-            .ev(&mut cx, &None, body)
+            .ev(&mut cx, &env, body)
             .map_err(|m| eyre!("invariant {n}: {m}"))?
         {
             V::C(CV::Bool(true)) => "true".to_string(),
@@ -1223,6 +1271,11 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         each,
     };
 
+    let (live, live_notes) = live
+        .lower(&g, canon.is_some())
+        .map_err(|m| eyre!("{m} (--skip-liveness checks safety only)"))?;
+    notes.extend(live_notes);
+
     let model = Model {
         layout: g.layout.take().unwrap(),
         init,
@@ -1232,6 +1285,7 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         invariants,
         check_deadlock: cfg.check_deadlock,
         canon,
+        live,
     };
     let report = Report {
         spec: args.spec.display().to_string(),
@@ -1268,20 +1322,27 @@ fn main() -> Result<()> {
     // over a runtime set that the prototype unrolls instead of lowering to a loop
     const MAX_BYTES: usize = 16 << 20;
     if src.len() > MAX_BYTES {
+        // the liveness atoms restage the actions, so a model may fit without them
+        let hint = if model.live.on() {
+            " (--skip-liveness checks safety only)"
+        } else {
+            ""
+        };
         bail!(
-            "generated code is {} MB, over the {} MB limit: runtime set operations unroll per element",
+            "generated code is {} MB, over the {} MB limit: runtime set operations unroll per element{hint}",
             src.len() >> 20,
             MAX_BYTES >> 20
         );
     }
     std::fs::write(&args.out, src)?;
     eprintln!(
-        "{}: {} words, {} slots, {} initial states, deadlock check {}",
+        "{}: {} words, {} slots, {} initial states, deadlock check {}, {} liveness checks",
         args.out.display(),
         model.layout.words,
         model.slots.len(),
         model.init.len(),
-        model.check_deadlock
+        model.check_deadlock,
+        model.live.checks.len()
     );
     for n in &report.notes {
         eprintln!("note: {n}");

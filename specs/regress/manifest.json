@@ -411,6 +411,74 @@
           "stateDepth": 1
         }
       ]
+    },
+    {
+      "path": "specs/regress/LiveCounter.tla",
+      "models": [
+        {
+          "path": "specs/regress/LiveCounter.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 5,
+          "stateDepth": 4
+        },
+        {
+          "path": "specs/regress/LiveCounterUnfair.cfg",
+          "result": "liveness failure: ReachesN"
+        },
+        {
+          "path": "specs/regress/LiveCounterUnfairInf.cfg",
+          "result": "liveness failure: InfOftenZero"
+        },
+        {
+          "path": "specs/regress/LiveCounterUnfairLeads.cfg",
+          "result": "liveness failure: ZeroLeadsToN"
+        },
+        {
+          "path": "specs/regress/LiveCounterStaysLow.cfg",
+          "result": "liveness failure: StaysLow"
+        },
+        {
+          "path": "specs/regress/LiveCounterAction.cfg",
+          "result": "action property failure: OnlyInc"
+        },
+        {
+          "path": "specs/regress/LiveCounterInit.cfg",
+          "result": "initial property failure"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/LiveTerm.tla",
+      "models": [
+        {
+          "path": "specs/regress/LiveTerm.cfg",
+          "result": "success",
+          "distinctStates": 7,
+          "totalStates": 10,
+          "stateDepth": 3
+        },
+        {
+          "path": "specs/regress/LiveTermEachDone.cfg",
+          "result": "liveness failure: EachDone"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/LiveStrong.tla",
+      "models": [
+        {
+          "path": "specs/regress/LiveStrong.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 4,
+          "stateDepth": 3
+        },
+        {
+          "path": "specs/regress/LiveWeak.cfg",
+          "result": "liveness failure: EventuallyHit"
+        }
+      ]
     }
   ]
 }

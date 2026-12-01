@@ -1109,3 +1109,42 @@ pub fn fingerprint(s: &State) -> u64 {
 pub fn slot_of(fp: u64, cap: u64) -> u64 {
     ((fp >> 32) * cap) >> 32
 }
+
+/// The liveness pass: atoms over states and steps, the SPECIFICATION's fairness and a tableau
+/// per check; see gen/src/liveness.rs
+#[cfg(not(target_arch = "nvptx64"))]
+pub mod live {
+    use super::*;
+
+    /// Whether the cfg's PROPERTIES need the liveness pass
+    pub const ON: bool = false;
+    /// State atoms, over one state
+    pub const STATE_ATOMS: usize = 0;
+    /// Step atoms, over a step `s -> t`
+    pub const STEP_ATOMS: usize = 0;
+    /// Labels of the state atoms, then the step atoms
+    pub const ATOM_NAMES: &[&str] = &[];
+
+    /// Sets bit k of `out` when state atom k holds in `s`; returns 0, or 1 + the index of
+    /// the first atom whose evaluation raised an error
+    pub fn state(s: &State, out: &mut [u64]) -> u32 {
+        0
+    }
+
+    /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
+    /// the index of the first atom whose evaluation raised an error
+    pub fn step(s: &State, t: &State, out: &mut [u64]) -> u32 {
+        0
+    }
+
+    /// The SPECIFICATION's fairness: (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom)
+    pub const FAIR: &[(bool, u32, u32)] = &[];
+    /// Property conjuncts checked on the initial states: (property, state atom)
+    pub const INIT: &[(&str, u32)] = &[];
+    /// `[][A]_v` property conjuncts checked on every step: (property, step atom)
+    pub const ACTION: &[(&str, u32)] = &[];
+    /// One tableau per check: the property, its nodes as (initial, literals, successors) with
+    /// a literal `atom << 2 | step << 1 | positive`, and its acceptance sets
+    pub const CHECKS: &[(&str, &[(bool, &[u32], &[u32])], &[&[u32]])] = &[
+    ];
+}

@@ -47,7 +47,7 @@ cargo run --release --manifest-path host/Cargo.toml --features gpu -- gen-gpu-bf
 
 ## Limitations
 
-- Safety only: invariants and `[]P` properties are checked. Liveness, fairness and action properties are refused unless `--skip-liveness` is given, which skips them, and VIEW is refused.
+- Liveness properties, fairness (WF and SF) and action properties are checked on the CPU only (`gen-cpu-bfs`), with the whole state graph in RAM. A violation reports the property and the lasso's stem and cycle lengths, not its states. The GPU driver checks safety only, with `--skip-liveness`. Temporal formulas outside the supported fragment ([docs/architecture.md](docs/architecture.md#liveness)), liveness under SYMMETRY, and VIEW are refused.
 - There is no SANY front end. Each variable needs a type from a TypeOK-style `x \in S` invariant or from its Init values.
 - The visited set and frontier must fit in GPU memory, or in RAM on the CPU.
 - A violation names the invariant (`invariant violated: TypeOK`) or reports `deadlock`, without printing a counterexample trace. When states at the same depth fail different invariants, the one earliest in the cfg is named, which can differ from the one TLC reaches first.

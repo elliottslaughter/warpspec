@@ -32,7 +32,29 @@ pub trait Spec: 'static {
     fn invariants_hold(s: &Self::St) -> u32;
     fn fingerprint(s: &Self::St) -> u64;
     fn slot_of(fp: u64, cap: u64) -> u64;
+    /// Whether the cfg's PROPERTIES need the liveness pass (`liveness.rs`)
+    const LIVE: bool;
+    const LIVE_STATE_ATOMS: usize;
+    const LIVE_STEP_ATOMS: usize;
+    /// Labels of the state atoms, then the step atoms
+    const LIVE_ATOM_NAMES: &'static [&'static str];
+    /// (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom) per fairness constraint
+    const LIVE_FAIR: &'static [(bool, u32, u32)];
+    /// (property, state atom) checked on the initial states
+    const LIVE_INIT: &'static [(&'static str, u32)];
+    /// (property, step atom) checked on every step
+    const LIVE_ACTION: &'static [(&'static str, u32)];
+    /// One tableau per liveness check
+    const LIVE_CHECKS: &'static [LiveCheck];
+    /// Sets the bits of the state atoms that hold in `s`; nonzero names an atom that failed
+    fn live_state(s: &Self::St, out: &mut [u64]) -> u32;
+    /// Sets the bits of the step atoms that hold on `s -> t`; nonzero names an atom that failed
+    fn live_step(s: &Self::St, t: &Self::St, out: &mut [u64]) -> u32;
 }
+
+/// A liveness check as a generated model lists it: the property, the tableau's nodes as
+/// (initial, literals, successors) and its acceptance sets
+pub type LiveCheck = (&'static str, &'static [(bool, &'static [u32], &'static [u32])], &'static [&'static [u32]]);
 
 /// The driver side of a generated module's `Sink`
 pub trait GenSink<St> {
@@ -79,7 +101,7 @@ impl std::fmt::Display for InvFailure {
 /// The failure a level reports when several states fail: the lowest code, so a false
 /// invariant beats an evaluation error and earlier invariants in the cfg beat later ones,
 /// whichever thread saw them
-fn first_failure(a: u32, b: u32) -> u32 {
+pub(crate) fn first_failure(a: u32, b: u32) -> u32 {
     match (a, b) {
         (0, x) | (x, 0) => x,
         (a, b) => a.min(b),
@@ -87,7 +109,7 @@ fn first_failure(a: u32, b: u32) -> u32 {
 }
 
 /// `check_err` for a generated model, naming the invariant `inv` codes when one failed
-fn check<P: Spec>(err: u64, inv: u32) -> Result<()> {
+pub(crate) fn check<P: Spec>(err: u64, inv: u32) -> Result<()> {
     if err & ERR_INVARIANT == 0 {
         return check_err(err);
     }
@@ -154,6 +176,23 @@ macro_rules! models {
                 fn slot_of(fp: u64, cap: u64) -> u64 {
                     $name::slot_of(fp, cap)
                 }
+
+                const LIVE: bool = $name::live::ON;
+                const LIVE_STATE_ATOMS: usize = $name::live::STATE_ATOMS;
+                const LIVE_STEP_ATOMS: usize = $name::live::STEP_ATOMS;
+                const LIVE_ATOM_NAMES: &'static [&'static str] = $name::live::ATOM_NAMES;
+                const LIVE_FAIR: &'static [(bool, u32, u32)] = $name::live::FAIR;
+                const LIVE_INIT: &'static [(&'static str, u32)] = $name::live::INIT;
+                const LIVE_ACTION: &'static [(&'static str, u32)] = $name::live::ACTION;
+                const LIVE_CHECKS: &'static [LiveCheck] = $name::live::CHECKS;
+
+                fn live_state(s: &Self::St, out: &mut [u64]) -> u32 {
+                    $name::live::state(s, out)
+                }
+
+                fn live_step(s: &Self::St, t: &Self::St, out: &mut [u64]) -> u32 {
+                    $name::live::step(s, t, out)
+                }
             }
         )*
 
@@ -216,6 +255,10 @@ pub struct GenArgs {
     /// Ablation: emit code inlined at every action (`successors_inline`), not the mask loop
     #[arg(long)]
     pub inline: bool,
+    /// Run the safety search only, leaving the model's liveness, action and initial-state
+    /// PROPERTIES unchecked
+    #[arg(long)]
+    pub skip_liveness: bool,
 }
 
 /// Open-addressing set of nonzero 64-bit fingerprints, the CPU twin of the kernel's set
@@ -556,7 +599,7 @@ impl<P: Spec> GenSink<P::St> for CpuSink<'_, P> {
     }
 }
 
-fn summary<P: Spec>(mode: &str, t: &Totals, secs: f64, extra: Value) -> Value {
+pub(crate) fn summary<P: Spec>(mode: &str, t: &Totals, secs: f64, extra: Value) -> Value {
     json!({
         "spec": P::NAME, "mode": mode, "generated_model": true, "state_bytes": P::W * 8,
         "init": P::init().len(), "distinct": t.distinct,
@@ -568,6 +611,14 @@ fn summary<P: Spec>(mode: &str, t: &Totals, secs: f64, extra: Value) -> Value {
 }
 
 pub fn cpu_bfs(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>) -> Result<Value> {
+    if !args.skip_liveness && with_model!(args.model.as_str(), P, Ok::<bool, Report>(P::LIVE))? {
+        if compact.is_some() {
+            bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
+        }
+
+        return with_model!(args.model.as_str(), P, crate::liveness::run::<P>(args.inline, threads));
+    }
+
     match compact {
         Some(nb) => with_model!(args.model.as_str(), P, cpu_compact_of::<P>(args.inline, threads, slots, nb)),
         None => with_model!(args.model.as_str(), P, cpu_bfs_of::<P>(args.inline, threads, slots)),
@@ -667,6 +718,10 @@ pub mod gpu {
     }
 
     pub fn bfs(args: &GenArgs, slots: u64, frontier: u64, cands: u64, levels: bool, compact: Option<u64>) -> Result<Value> {
+        if !args.skip_liveness && with_model!(args.model.as_str(), P, Ok::<bool, Report>(P::LIVE))? {
+            bail!("the GPU driver checks safety only; run gen-cpu-bfs for the model's liveness PROPERTIES, or pass --skip-liveness");
+        }
+
         match compact {
             Some(nb) => with_model!(args.model.as_str(), P, compact_of::<P>(args.inline, slots, frontier, cands, levels, nb)),
             None => with_model!(args.model.as_str(), P, bfs_of::<P>(args.inline, slots, frontier, levels)),

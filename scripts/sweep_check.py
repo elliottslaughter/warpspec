@@ -87,7 +87,18 @@ def tlc_result(log):
         return f"evaluation error: {m.group(1)}", None
     if "Error: Deadlock reached" in text:
         return "deadlock failure", None
-    if "Temporal properties were violated" in text or re.search(r"Error: Temporal property \S+ was violated", text):
+    m = re.search(r"Error: Action property (.+?) is violated", text)
+    if m:
+        # a conjunct of an instantiated module's formula is named by its location, not a name
+        if m.group(1).startswith("line "):
+            return "action property failure", None
+        return f"action property failure: {m.group(1)}", None
+    if re.search(r"Error: Property .* is violated by the initial state", text):
+        return "initial property failure", None
+    m = re.search(r"Error: Temporal property (\S+) was violated", text)
+    if m:
+        return f"liveness failure: {m.group(1)}", None
+    if "Temporal properties were violated" in text:
         return "liveness failure", None
     # the final summary line; Progress lines before it carry the same words with commas
     m = re.search(r"^(\d+) states generated, (\d+) distinct states found, 0 states left on queue", text, re.M)
@@ -103,10 +114,15 @@ out_dir.mkdir(parents=True, exist_ok=True)
 
 
 def generate(cfg, int_bits):
-    """Writes one cfg's model; returns its name, or None and a TSV row when the generator fails"""
+    """Writes one cfg's model; returns its name, or None and a TSV row when the generator fails.
+    A model whose PROPERTIES the generator cannot lower for the liveness pass is generated again
+    with --skip-liveness, and its row is marked SAFETY ONLY"""
     spec_path, cfg_path, model = manifest[cfg]
     name = "s_" + slug(cfg)
-    p = subprocess.run([gen, spec_path.name, str(cfg_path), str(out_dir / f"{name}.rs"), "--lib", str(lib), "--skip-liveness", "--int-bits", str(int_bits)], cwd=spec_path.parent, capture_output=True, text=True)
+    run = lambda *extra: subprocess.run([gen, spec_path.name, str(cfg_path), str(out_dir / f"{name}.rs"), "--lib", str(lib), "--int-bits", str(int_bits), *extra], cwd=spec_path.parent, capture_output=True, text=True)
+    p = run()
+    if p.returncode != 0 and "--skip-liveness" in p.stdout + p.stderr:
+        p = run("--skip-liveness")
     if p.returncode != 0:
         # one model the generator now rejects must not hide the rest of the run
         why = (p.stdout + p.stderr).strip().splitlines()[-1:] or ["no output"]
@@ -148,7 +164,14 @@ tsv = pathlib.Path(os.environ.get("SWEEP_TSV", root / "results/gen/sweep-check.t
 def outcome_matches(res, got):
     """Whether the checker's error is TLC's failure `res`, whose violated invariant is unnamed"""
     if res == "safety failure":
-        return got.startswith("invariant violated: ") and ", " not in got
+        # a violated action or initial-state PROPERTY conjunct is a safety failure to TLC too
+        return (got.startswith("invariant violated: ") and ", " not in got) or got.startswith(("action property violated: ", "initial property violated: "))
+    if res == "liveness failure":
+        return got.startswith("liveness violated: ")
+    if res == "initial property failure":
+        return got.startswith("initial property violated: ")
+    if res == "action property failure":
+        return got.startswith("action property violated: ")
     # the generated checker stops on TLC's evaluation errors in an action as on an encoding
     # overflow, and names the invariant whose evaluation failed
     if res == "evaluation error":
@@ -182,7 +205,7 @@ def check(host, name, cfg):
     """The TSV row for one generated model, run on the CPU and compared with TLC"""
     res, counts, src = oracle(cfg)
     # a manifest result of "unknown" means TLC never finished, so there is nothing to compare
-    if res not in ("success", "safety failure", "deadlock failure", "liveness failure", "evaluation error") and not res.startswith(("safety failure: ", "evaluation error: ")):
+    if res not in ("success", "safety failure", "deadlock failure", "liveness failure", "evaluation error", "initial property failure", "action property failure") and not res.startswith(("safety failure: ", "evaluation error: ", "liveness failure: ", "action property failure: ")):
         return f"{cfg}\t{name}\t{res or '?'}\tnot run\tNO ORACLE"
     try:
         # 16M slots first; a model that fills them gets 256M (2 GB) once
@@ -193,9 +216,17 @@ def check(host, name, cfg):
     except subprocess.TimeoutExpired:
         return f"{cfg}\t{name}\t{res}\tover {limit} s\tTIMEOUT"
     text = re.sub(r"\x1b\[[0-9;]*m", "", p.stdout + p.stderr)
-    if p.returncode == 0:
-        r = json.loads(p.stdout)
+    # the liveness pass prints its verdict as JSON, a violation with exit code 1
+    r = None
+    for line in p.stdout.splitlines():
+        if line.startswith("{"):
+            r = json.loads(line)
+    if r is not None and r.get("status", "ok") == "ok" and p.returncode == 0:
         got = f"success {r['distinct']}/{r['generated_all']}/{r['depth']}"
+    elif r is not None and r.get("status") == "liveness_violated":
+        got = f"liveness violated: {r['property']}"
+    elif r is not None and r.get("status") == "property_violated":
+        got = f"{r['kind']} property violated: {r['property']}"
     else:
         m = re.search(r"checker error: (.+)", text)
         got = m.group(1).strip() if m else "crash: " + text.strip()[-120:].replace("\n", " ")
@@ -207,6 +238,11 @@ def check(host, name, cfg):
         # TLC's log names the invariant, which must be the one reported
         exp = res
         verdict = "PASS" if got == "invariant violated: " + res.removeprefix("safety failure: ") else "FAIL"
+    elif res.startswith(("liveness failure: ", "action property failure: ")):
+        # TLC's log names the property
+        exp = res
+        kind = "liveness" if res.startswith("liveness") else "action property"
+        verdict = "PASS" if got == f"{kind} violated: " + res.split(": ", 1)[1] else "FAIL"
     elif res.startswith("evaluation error: "):
         # an Assert or out-of-domain application failed while TLC evaluated this invariant
         exp = res
@@ -217,9 +253,9 @@ def check(host, name, cfg):
         verdict = "PASS (outcome only)" if outcome_matches(res, got) else "FAIL"
     # a cfg with PROPERTY entries ran safety only; TLC's liveness verdict is not reproduced
     if "SAFETY ONLY" in (out_dir / f"{name}.rs").read_text()[:4000]:
-        if res == "liveness failure":
-            exp = "liveness failure"
-            verdict = "SAFETY ONLY (TLC: liveness failure)" if got.startswith("success") else "FAIL"
+        if res.startswith(("liveness failure", "action property failure", "initial property failure")):
+            exp = res
+            verdict = f"SAFETY ONLY (TLC: {res})" if got.startswith("success") else "FAIL"
         elif verdict.startswith("PASS"):
             verdict += " (safety only)"
     if src != "manifest":

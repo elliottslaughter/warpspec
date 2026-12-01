@@ -111,6 +111,11 @@ impl<'a> Gen<'a> {
         match lhs {
             Ast::Prime(x) if !br.init => match &**x {
                 Ast::Ident(v) if self.is_var(v) && lookup(env, v).is_none() => Some(v.clone()),
+                Ast::Ident(v)
+                    if br.fresh && self.abstract_vars.contains(v) && lookup(env, v).is_none() =>
+                {
+                    Some(v.clone())
+                }
                 // q' for a parameter q passed a variable
                 Ast::Ident(n) => match lookup(env, n) {
                     Some(Bind::Lazy(a @ Ast::Ident(_), e2)) => {
@@ -519,14 +524,20 @@ impl<'a> Gen<'a> {
             Ast::Unchanged(x) => {
                 let mut b = br;
                 let mut guards = Vec::new();
-                for v in self.unchanged_vars(env, x)? {
-                    let old = self.read_var(&mut b, &v)?;
+                let (mut vars, mut exprs) = (Vec::new(), Vec::new());
+                self.unchanged_parts(env, x, b.fresh, &mut vars, &mut exprs);
+                for v in vars {
+                    let old = self.read_old(&mut b, &v)?;
                     match b.assigns.get(&v).cloned() {
                         None => {
                             b.assigns.insert(v, old);
                         }
                         Some(new) => guards.push(self.eq(&mut b, &new, &old)?),
                     }
+                }
+                // a state function that is no variable is compared once the variables are set
+                for (e2, env2) in exprs {
+                    guards.push(self.same_after(&mut b, &env2, e2)?);
                 }
                 let mut out = Some(b);
                 for g in guards {
@@ -584,13 +595,14 @@ impl<'a> Gen<'a> {
         Ok(brs)
     }
 
-    /// Init and Next from the cfg: INIT/NEXT, or SPECIFICATION's `Init /\\ [][Next]_v /\\ ...`;
-    /// several state predicates are conjoined into one Init, and fairness is dropped
-    pub fn spec_parts(&self, spec: &str) -> R<(&'a Ast, &'a Ast)> {
+    /// Init and Next from the cfg's SPECIFICATION `Init /\\ [][Next]_v /\\ ...`, and its
+    /// fairness conjuncts; several state predicates are conjoined into one Init
+    pub fn spec_parts(&self, spec: &str) -> R<(&'a Ast, &'a Ast, Vec<&'a Ast>)> {
         let d = self.defs.get(spec).ok_or(format!("no definition {spec}"))?;
         let mut inits = Vec::new();
         let mut next = None;
-        // fairness matters only for liveness, which this generator does not check
+        let mut fair = Vec::new();
+        // fairness matters only for liveness, which liveness.rs lowers when a property needs it
         fn fairness<'b>(g: &Gen<'b>, a: &'b Ast) -> bool {
             match a {
                 Ast::Temporal("WF" | "SF", _) => true,
@@ -613,12 +625,14 @@ impl<'a> Gen<'a> {
             a: &'b Ast,
             inits: &mut Vec<&'b Ast>,
             next: &mut Option<&'b Ast>,
+            fair: &mut Vec<&'b Ast>,
         ) -> R<()> {
             if fairness(g, a) {
+                fair.push(a);
                 return Ok(());
             }
             match a {
-                Ast::And(xs) => xs.iter().try_for_each(|x| walk(g, x, inits, next)),
+                Ast::And(xs) => xs.iter().try_for_each(|x| walk(g, x, inits, next, fair)),
                 Ast::Temporal("[]", xs) => match &xs[0] {
                     Ast::BoxAction(n, _) => {
                         if next.is_some() {
@@ -638,7 +652,7 @@ impl<'a> Gen<'a> {
                         .get(n.as_str())
                         .is_some_and(|d| d.params.is_empty() && has_temporal(&d.body)) =>
                 {
-                    walk(g, &g.defs[n.as_str()].body, inits, next)
+                    walk(g, &g.defs[n.as_str()].body, inits, next, fair)
                 }
                 // anything else is a state predicate, which TLC conjoins into Init
                 _ => {
@@ -654,14 +668,18 @@ impl<'a> Gen<'a> {
                 _ => false,
             }
         }
-        walk(self, &d.body, &mut inits, &mut next)?;
+        walk(self, &d.body, &mut inits, &mut next, &mut fair)?;
         let init: &'a Ast = match inits.len() {
             0 => return Err("SPECIFICATION has no Init".into()),
             1 => inits[0],
             // the generator runs once per model, so leaking the joined Init is free
             _ => Box::leak(Box::new(Ast::And(inits.into_iter().cloned().collect()))),
         };
-        Ok((init, next.ok_or("SPECIFICATION has no [][Next]_vars")?))
+        Ok((
+            init,
+            next.ok_or("SPECIFICATION has no [][Next]_vars")?,
+            fair,
+        ))
     }
 
     /// Flattens a predicate into conjuncts, unrolling `\A` over constant domains and

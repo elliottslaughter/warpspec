@@ -13,7 +13,7 @@
 use crate::cv::{CV, R, Sym, Univ, set_eq};
 use crate::ty::{Lay, Layout, Ty};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use tla_mc::ast::{Ast, Bound, Def, PathEl};
 
@@ -54,6 +54,9 @@ pub enum SetX {
 
 /// The most elements ranging over a described runtime set may enumerate
 const MAX_RANGE: usize = 1 << 16;
+
+/// The most candidates a liveness atom (`Cx::live`) unrolls a runtime domain into
+const LIVE_UNROLL: usize = 256;
 
 /// An action-level `\E x \in SUBSET S` over a runtime S with more candidates than this
 /// becomes a loop level of a family slot, walking the subsets at run time; smaller ones
@@ -152,6 +155,13 @@ pub struct Cx {
     /// Set where a branch cannot be a family slot, as inside ENABLED, which needs each
     /// branch's guards whole
     pub no_family: bool,
+    /// Inside an `ENABLED` that an instantiated module states (`I!Spec`'s fairness): a variable
+    /// of that module which INSTANCE substitutes is primed as a variable of its own, unbound
+    /// until the action assigns it, since substitution does not reach primes under `ENABLED`
+    pub fresh: bool,
+    /// Staging a liveness atom, which unrolls each runtime domain into at most `LIVE_UNROLL`
+    /// branches
+    pub live: bool,
     /// Set when counting a fork collapsed a function or recursive operator applied to a
     /// loop level's value into one boolean, which counts its forks only for a constant
     /// argument; the family then unrolls instead
@@ -360,6 +370,10 @@ pub struct Gen<'a> {
     pub vars: Vec<String>,
     pub consts: HashMap<String, CV>,
     pub subst: HashMap<String, String>,
+    /// The definitions `I!__sub_x` INSTANCE adds for each substituted variable x of a module
+    pub abstract_vars: HashSet<String>,
+    /// The definitions INSTANCE expansion produced
+    pub inst_defs: HashSet<String>,
     pub memo: RefCell<HashMap<String, CV>>,
     pub layout: Option<Layout>,
     pub tmp: Cell<usize>,
@@ -3372,7 +3386,7 @@ impl<'a> Gen<'a> {
         Ok(x)
     }
 
-    fn read_lay(&self, cx: &mut Cx, src: &'static str, lay: &Lay) -> R<V> {
+    pub fn read_lay(&self, cx: &mut Cx, src: &'static str, lay: &Lay) -> R<V> {
         Ok(match lay {
             Lay::Leaf(p, t) => {
                 if p.width == 0 {
@@ -3561,6 +3575,12 @@ impl<'a> Gen<'a> {
         }
         if self.vars.iter().any(|v| v == n) {
             return self.read_var(cx, n);
+        }
+        if cx.fresh && cx.primed && self.abstract_vars.contains(n) {
+            cx.used_prime = true;
+            return cx.assigns.get(n).cloned().ok_or(format!(
+                "{n}' read under ENABLED before the action assigns it"
+            ));
         }
         if let Some(r) = self.subst.get(n)
             && r != n
@@ -4552,6 +4572,18 @@ impl<'a> Gen<'a> {
     }
 
     pub fn domain_of(&self, cx: &mut Cx, s: &V) -> R<Vec<(CV, V)>> {
+        let dom = self.domain_all(cx, s)?;
+        // a liveness atom stages every branch inline, with no family slot to loop at run time
+        if cx.live && !matches!(s, V::C(_)) && dom.len() > LIVE_UNROLL {
+            return Err(format!(
+                "a liveness atom ranges over a runtime set of {} candidates, over the {LIVE_UNROLL} it unrolls",
+                dom.len()
+            ));
+        }
+        Ok(dom)
+    }
+
+    fn domain_all(&self, cx: &mut Cx, s: &V) -> R<Vec<(CV, V)>> {
         match s {
             V::C(c) => Ok(c
                 .elems()?
@@ -5321,7 +5353,13 @@ impl<'a> Gen<'a> {
             },
             Ast::Unchanged(x) => {
                 let mut acc = C(CV::Bool(true));
-                for v in self.unchanged_vars(env, x)? {
+                let (mut vars, mut exprs) = (Vec::new(), Vec::new());
+                self.unchanged_parts(env, x, cx.fresh, &mut vars, &mut exprs);
+                for (e2, env2) in exprs {
+                    let same = self.same_after(cx, &env2, e2)?;
+                    acc = self.and(cx, acc, same)?;
+                }
+                for v in vars {
                     cx.used_prime = true;
                     self.state_reads.set(self.state_reads.get() + 1);
                     let new = cx
@@ -5329,7 +5367,7 @@ impl<'a> Gen<'a> {
                         .get(&v)
                         .cloned()
                         .ok_or(format!("{v}' read before it is assigned"))?;
-                    let old = self.read_var(cx, &v)?;
+                    let old = self.read_old(cx, &v)?;
                     let same = self.eq(cx, &new, &old)?;
                     acc = self.and(cx, acc, same)?;
                 }
@@ -6133,26 +6171,62 @@ impl<'a> Gen<'a> {
         self.bits_to_set(cx, u, bits)
     }
 
-    /// The variables an UNCHANGED names
-    pub fn unchanged_vars(&self, env: &Env<'a>, x: &'a Ast) -> R<Vec<String>> {
+    /// What an UNCHANGED names: its variables, and each state function in it that is no
+    /// variable, with its scope, which TLC compares as `e' = e` (Tool.java processUnchanged)
+    ///
+    /// With `fresh` (see `Cx::fresh`), a substituted variable of an instantiated module is a
+    /// variable of its own
+    pub fn unchanged_parts(
+        &self,
+        env: &Env<'a>,
+        x: &'a Ast,
+        fresh: bool,
+        vars: &mut Vec<String>,
+        exprs: &mut Vec<(&'a Ast, Env<'a>)>,
+    ) {
         match x {
-            Ast::Ident(n) if self.vars.contains(n) => Ok(vec![n.clone()]),
+            Ast::Ident(n) if self.vars.contains(n) => vars.push(n.clone()),
             Ast::Ident(n) => match lookup(env, n) {
                 Some(Bind::Lazy(a, e)) => {
                     let e = e.clone();
-                    self.unchanged_vars(&e, a)
+                    self.unchanged_parts(&e, a, fresh, vars, exprs)
                 }
-                _ => match self.defs.get(n.as_str()) {
-                    Some(d) if d.params.is_empty() => self.unchanged_vars(&None, &d.body),
-                    _ => Err(format!("UNCHANGED {n}: not a variable")),
-                },
+                None if fresh && self.abstract_vars.contains(n) => vars.push(n.clone()),
+                None if self
+                    .defs
+                    .get(n.as_str())
+                    .is_some_and(|d| d.params.is_empty()) =>
+                {
+                    self.unchanged_parts(&None, &self.defs[n.as_str()].body, fresh, vars, exprs)
+                }
+                _ => exprs.push((x, env.clone())),
             },
-            Ast::Tuple(xs) => Ok(xs
+            Ast::Tuple(xs) => xs
                 .iter()
-                .map(|x| self.unchanged_vars(env, x))
-                .collect::<R<Vec<_>>>()?
-                .concat()),
-            _ => Err(format!("UNCHANGED of {x:?}")),
+                .for_each(|x| self.unchanged_parts(env, x, fresh, vars, exprs)),
+            _ => exprs.push((x, env.clone())),
         }
+    }
+
+    /// The value in the current state of a variable `unchanged_parts` lists
+    pub fn read_old(&self, cx: &mut Cx, v: &str) -> R<V> {
+        if self.vars.iter().any(|x| x == v) {
+            self.read_var(cx, v)
+        } else {
+            // a substituted variable of an instantiated module: its substitution, unprimed
+            self.ident(cx, &None, v)
+        }
+    }
+
+    /// Whether state function `x` has the same value in the successor as in the current state
+    pub fn same_after(&self, cx: &mut Cx, env: &Env<'a>, x: &'a Ast) -> R<V> {
+        let was = cx.primed;
+        cx.primed = true;
+        let new = self.ev(cx, env, x);
+        cx.primed = was;
+        let new = new?;
+        cx.used_prime = true;
+        let old = self.ev(cx, env, x)?;
+        self.eq(cx, &new, &old)
     }
 }

@@ -593,5 +593,168 @@ pub fn slot_of(fp: u64, cap: u64) -> u64 {
 }
 "#,
     );
+    live(&mut o, &m.live);
     o
+}
+
+/// The `live` module: the liveness pass's atoms, fairness and tableaux, compiled for the host
+/// only, so the kernels never see it
+fn live(o: &mut String, l: &crate::liveness::LiveCode) {
+    let strs = |xs: &[String]| {
+        xs.iter()
+            .map(|x| format!("{x:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let nums = |xs: &[u32]| {
+        xs.iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    writeln!(
+        o,
+        r#"
+/// The liveness pass: atoms over states and steps, the SPECIFICATION's fairness and a tableau
+/// per check; see gen/src/liveness.rs
+#[cfg(not(target_arch = "nvptx64"))]
+pub mod live {{
+    use super::*;
+
+    /// Whether the cfg's PROPERTIES need the liveness pass
+    pub const ON: bool = {on};
+    /// State atoms, over one state
+    pub const STATE_ATOMS: usize = {ns};
+    /// Step atoms, over a step `s -> t`
+    pub const STEP_ATOMS: usize = {np};
+    /// Labels of the state atoms, then the step atoms
+    pub const ATOM_NAMES: &[&str] = &[{names}];
+"#,
+        on = l.on(),
+        ns = l.state.len(),
+        np = l.step.len(),
+        names = strs(&l.names),
+    )
+    .unwrap();
+
+    // state atoms
+    writeln!(
+        o,
+        "    /// Sets bit k of `out` when state atom k holds in `s`; returns 0, or 1 + the index of
+    /// the first atom whose evaluation raised an error
+    pub fn state(s: &State, out: &mut [u64]) -> u32 {{"
+    )
+    .unwrap();
+    let mut roots: Vec<&str> = Vec::new();
+    for (h, oks) in &l.state {
+        roots.push(h);
+        roots.extend(oks.iter().map(|c| c.as_str()));
+    }
+    for st in needed(&l.state_stmts, &roots) {
+        writeln!(o, "        {st}").unwrap();
+    }
+    for (k, (h, oks)) in l.state.iter().enumerate() {
+        if !oks.is_empty() {
+            writeln!(
+                o,
+                "        if !({}) {{\n            return {};\n        }}",
+                conj(oks),
+                k + 1
+            )
+            .unwrap();
+        }
+        writeln!(
+            o,
+            "        if {h} {{\n            out[{}] |= 1 << {};\n        }}",
+            k / 64,
+            k % 64
+        )
+        .unwrap();
+    }
+    writeln!(o, "        0\n    }}\n").unwrap();
+
+    // step atoms, each staged on its own
+    writeln!(
+        o,
+        "    /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
+    /// the index of the first atom whose evaluation raised an error
+    pub fn step(s: &State, t: &State, out: &mut [u64]) -> u32 {{"
+    )
+    .unwrap();
+    for (k, (stmts, h, oks)) in l.step.iter().enumerate() {
+        let mut roots: Vec<&str> = vec![h];
+        roots.extend(oks.iter().map(|c| c.as_str()));
+        writeln!(o, "        {{").unwrap();
+        for st in needed(stmts, &roots) {
+            writeln!(o, "            {st}").unwrap();
+        }
+        if !oks.is_empty() {
+            writeln!(
+                o,
+                "            if !({}) {{\n                return {};\n            }}",
+                conj(oks),
+                k + 1
+            )
+            .unwrap();
+        }
+        writeln!(o, "            if {h} {{\n                out[{}] |= 1 << {};\n            }}\n        }}", k / 64, k % 64).unwrap();
+    }
+    writeln!(o, "        0\n    }}\n").unwrap();
+
+    let fair: Vec<String> = l
+        .fair
+        .iter()
+        .map(|f| format!("({}, {}, {})", f.strong, f.enabled, f.step))
+        .collect();
+    writeln!(o, "    /// The SPECIFICATION's fairness: (strong, ENABLED <<A>>_v state atom, <<A>>_v step atom)
+    pub const FAIR: &[(bool, u32, u32)] = &[{}];", fair.join(", ")).unwrap();
+    let pairs = |xs: &[(String, usize)]| {
+        xs.iter()
+            .map(|(n, k)| format!("({n:?}, {k})"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    writeln!(
+        o,
+        "    /// Property conjuncts checked on the initial states: (property, state atom)
+    pub const INIT: &[(&str, u32)] = &[{}];",
+        pairs(&l.inits)
+    )
+    .unwrap();
+    writeln!(
+        o,
+        "    /// `[][A]_v` property conjuncts checked on every step: (property, step atom)
+    pub const ACTION: &[(&str, u32)] = &[{}];",
+        pairs(&l.actions)
+    )
+    .unwrap();
+    writeln!(o, "    /// One tableau per check: the property, its nodes as (initial, literals, successors) with
+    /// a literal `atom << 2 | step << 1 | positive`, and its acceptance sets
+    pub const CHECKS: &[(&str, &[(bool, &[u32], &[u32])], &[&[u32]])] = &[").unwrap();
+    for (name, t) in &l.checks {
+        let nodes: Vec<String> = t
+            .nodes
+            .iter()
+            .map(|n| {
+                let succ: Vec<u32> = n.succ.iter().map(|&x| x as u32).collect();
+                format!("({}, &[{}], &[{}])", n.init, nums(&n.lits), nums(&succ))
+            })
+            .collect();
+        let acc: Vec<String> = t
+            .accept
+            .iter()
+            .map(|a| {
+                let a: Vec<u32> = a.iter().map(|&x| x as u32).collect();
+                format!("&[{}]", nums(&a))
+            })
+            .collect();
+        writeln!(
+            o,
+            "        ({name:?}, &[{}], &[{}]),",
+            nodes.join(", "),
+            acc.join(", ")
+        )
+        .unwrap();
+    }
+    writeln!(o, "    ];\n}}").unwrap();
 }

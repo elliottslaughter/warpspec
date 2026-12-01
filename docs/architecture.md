@@ -14,11 +14,11 @@ cargo run --release --manifest-path "$REPO/gen/Cargo.toml" -- Spec.tla Spec.cfg 
 cargo run --release --manifest-path "$REPO/host/Cargo.toml" -- gen-cpu-bfs --model my_spec --threads 8
 ```
 
-A spec that EXTENDS CommunityModules needs `--lib <CommunityModules>/modules`, and one with liveness properties needs `--skip-liveness`. To run it on the GPU, also add it to `gen_kernels!` in `kernels/src/lib.rs` and rebuild the PTX (below).
+A spec that EXTENDS CommunityModules needs `--lib <CommunityModules>/modules`. Liveness properties are checked by `gen-cpu-bfs` only; to run such a spec on the GPU, or with `--compact`, generate and run it with `--skip-liveness`, which checks safety only. To run it on the GPU, also add it to `gen_kernels!` in `kernels/src/lib.rs` and rebuild the PTX (below).
 
 ## Front end
 
-`gen/` (`tla-gpu-gen SPEC CFG OUT.rs`) parses the spec with [tla-mc](https://crates.io/crates/tla-mc)'s parser. There is no SANY front end. The generator reads INIT and NEXT (or a SPECIFICATION of the form `Init /\ [][Next]_vars`), CONSTANTS, INVARIANTS, `[]P` PROPERTIES, CONSTRAINT, ACTION_CONSTRAINT and SYMMETRY. Liveness properties and fairness are refused unless `--skip-liveness` is given, in which case they are not checked. VIEW is refused, because TLC keeps the first state to reach each view, so its generated count depends on its exploration order.
+`gen/` (`tla-gpu-gen SPEC CFG OUT.rs`) parses the spec with [tla-mc](https://crates.io/crates/tla-mc)'s parser. There is no SANY front end. The generator reads INIT and NEXT (or a SPECIFICATION of the form `Init /\ [][Next]_vars`, with any fairness conjuncts), CONSTANTS, INVARIANTS, PROPERTIES, CONSTRAINT, ACTION_CONSTRAINT and SYMMETRY. PROPERTIES beyond `[]P` and the SPECIFICATION's fairness go to the liveness pass (below); `--skip-liveness` leaves them unchecked and names them in the model's notes. VIEW is refused, because TLC keeps the first state to reach each view, so its generated count depends on its exploration order.
 
 TLC checks the ASSUMEs of the root module and of the modules it extends before it computes a state, and skips those of instantiated modules. The generator evaluates them at generation time and refuses one that is FALSE. An ASSUME it cannot evaluate, such as `N \in Nat`, is left unchecked and named in the model's notes. A cfg with neither SPECIFICATION nor INIT and NEXT, for a spec with no variables, only checks the ASSUMEs. There every ASSUME must evaluate to TRUE, every constant must have a value, every cfg substitution must name a definition and every INSTANCE must load, as TLC requires. The model then has no states.
 
@@ -74,6 +74,23 @@ There are two exact 64-bit fingerprint sets, shared by the CPU and GPU drivers:
 Each BFS level is expanded, filtered against the set and then inserted, so inserts take no locks. A full table stops the run rather than dropping states.
 
 States packed into fewer than 64 bits are mixed with a bijective 64-bit `fmix` seeded with bit 63 set (collision-free and never zero). Full 64-bit and multi-word states use a 64-bit fingerprint (mapping zero to one), so a hash collision could hide a state. The collision odds are not reported.
+
+## Liveness
+
+The generator splits each PROPERTY into conjuncts (`gen/src/liveness.rs`), unfolding definitions and expanding `\A` over constant domains:
+
+- `[]P` for a state predicate P is checked as an invariant during the search
+- a state predicate is checked on every initial state
+- `[][A]_v` is checked on every transition
+- any other temporal formula becomes a liveness check
+
+A liveness check may use `[]`, `<>`, `~>`, `/\`, `\/`, `~`, `=>`, `\A` and `\E` over constant domains, IF over a state predicate, `WF_v(A)`, `SF_v(A)`, `[][A]_v`, `<><<A>>_v` and `ENABLED`. Anything else, such as a quantifier over a variable's value, `\EE` or temporal operators nested inside an action, stops generation with an error naming the formula. The SPECIFICATION's `WF_v(A)` and `SF_v(A)` conjuncts, also under `\A`, are its fairness, and any other temporal conjunct, such as `<>[][A]_v`, is assumed by every check.
+
+Each check's negation is put in negation normal form and split into its top-level disjuncts, each conjoined with those assumptions and turned into a generalized Büchi automaton (a GPVW tableau, one acceptance set per `<>`). The model's `live` module, compiled for the host only, evaluates the atoms: state predicates and `ENABLED <<A>>_v` over a state, and `<<A>>_v` and `[A]_v` over a step. `ENABLED` enumerates A's branches as Next does, with no primed variable assigned in advance; a step atom enumerates A with every primed variable already set to the successor's value, so each assignment becomes a test. As in TLC, `ENABLED` inside an instantiated module (the fairness of `I!Spec` for `I == INSTANCE M WITH x <- e`) primes x as a variable of its own, not as `e'`, while `<<A>>_v` on a step evaluates `e'`.
+
+`gen-cpu-bfs` then runs a breadth-first search that records the state graph (`host/src/liveness.rs`): dense state ids, each successor that passes CONSTRAINT and ACTION_CONSTRAINT as an edge, a stuttering self-loop on every state, and the atoms' values per state and per edge. Invariants, deadlock and errors are reported first, as in the plain search, so the state and transition counts match TLC's. Then, for each check, it builds the product of the graph with the tableau, finds its strongly connected components (iterative Tarjan), and looks for a fair accepting cycle. A component is fair when it meets every acceptance set and, for every weak fairness constraint, holds a state where `<<A>>_v` is disabled or an `<<A>>_v` edge. For strong fairness, a component with no `<<A>>_v` edge is narrowed to its states where A is disabled and searched again.
+
+The run prints one JSON object. `"status"` is `"ok"`, `"liveness_violated"` with the `"property"` and a `"lasso"` (`stem` steps from an initial state to the cycle, and the `cycle`'s length), or `"property_violated"` with `"kind": "initial"` or `"action"`. Any status but `"ok"` exits with code 1. The lasso is the first fair cycle found, not the shortest, and its states are not printed. The graph and the products are held in RAM. A run whose graph or product outgrows three quarters of the memory available when it started stops with an error naming `--skip-liveness`. A model with liveness checks under SYMMETRY is refused, since a cycle of the quotient graph need not be one of any behavior. The GPU driver and `--compact` refuse a model with liveness PROPERTIES unless it was run with `--skip-liveness`.
 
 ## SYMMETRY
 
