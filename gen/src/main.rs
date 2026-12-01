@@ -410,8 +410,15 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         }
         vars.extend(m.variables.iter().cloned());
     }
+    // a later module's definition replaces an earlier one's, as in `defs`
+    let graphs_override = modules
+        .iter()
+        .rev()
+        .find(|m| m.defs.iter().any(|d| d.name == "AreConnectedIn"))
+        .is_some_and(|m| m.name == "Graphs");
     let mut g = Gen {
         defs,
+        graphs_override,
         vars,
         consts: cfg
             .constants

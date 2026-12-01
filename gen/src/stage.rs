@@ -141,8 +141,7 @@ pub fn lookup<'e, 'a>(env: &'e Env<'a>, name: &str) -> Option<&'e Bind<'a>> {
 }
 
 /// Standard-module operators, which are not loaded from source, plus CommunityModules
-/// folds, whose definitions recurse through CHOOSE, and Graphs' AreConnectedIn, whose
-/// definition ranges over the infinite Seq(G.node) and which TLC overrides in Java
+/// folds, whose definitions recurse through CHOOSE
 const BUILTIN_OPS: &[&str] = &[
     "Len",
     "Head",
@@ -159,7 +158,6 @@ const BUILTIN_OPS: &[&str] = &[
     "PrintT",
     "Assert",
     "SelectSeq",
-    "AreConnectedIn",
 ];
 
 /// Infix operators the evaluator implements itself, which a module's definition of the same
@@ -200,6 +198,10 @@ const BUILTIN_INFIX: &[&str] = &[
 
 pub struct Gen<'a> {
     pub defs: HashMap<String, &'a Def>,
+    /// Whether the AreConnectedIn in scope is CommunityModules Graphs' own, whose definition
+    /// ranges over the infinite Seq(G.node) and which TLC overrides in Java with directed
+    /// reachability; any other definition of that name is staged as written
+    pub graphs_override: bool,
     pub vars: Vec<String>,
     pub consts: HashMap<String, CV>,
     pub subst: HashMap<String, String>,
@@ -874,7 +876,9 @@ impl<'a> Gen<'a> {
                 )
             }
             (Set(..), _) | (_, Set(..)) => {
-                let u = self.join_univ(&a, &b).expect("a side is a bitset");
+                let u = self
+                    .join_univ(&a, &b)
+                    .ok_or("IF whose arms are a runtime set and a value with no shared universe")?;
                 self.select_set(cx, &cs, &a, &b, u)?
             }
             (C(CV::Set(x)), C(CV::Set(y))) => {
@@ -921,10 +925,14 @@ impl<'a> Gen<'a> {
         })
     }
 
-    /// Evaluates `x` as TLC does only once `c` is `want`: its checks are guarded by that
+    /// Evaluates `x` as TLC does only once `c` is `want`: its checks are guarded by that, and
+    /// cannot fail when `c` is never `want`
     fn ev_after(&self, cx: &mut Cx, env: &Env<'a>, c: &V, want: bool, x: &'a Ast) -> R<V> {
         match c {
             V::B(cs) => Self::under(cx, cs, want, |cx| self.ev(cx, env, x)),
+            V::C(CV::Bool(b)) if *b != want => {
+                Self::under(cx, "false", true, |cx| self.ev(cx, env, x))
+            }
             _ => self.ev(cx, env, x),
         }
     }
@@ -2713,6 +2721,11 @@ impl<'a> Gen<'a> {
         self.arith(cx, ">", a, V::C(CV::Int(0)))
     }
 
+    /// Whether the evaluator implements `n` itself rather than staging its definition
+    fn builtin(&self, n: &str) -> bool {
+        BUILTIN_OPS.contains(&n) || (n == "AreConnectedIn" && self.graphs_override)
+    }
+
     /// The operator `n` names in scope
     fn op_named(&self, env: &Env<'a>, n: &str) -> Option<Bind<'a>> {
         match lookup(env, n) {
@@ -2720,7 +2733,7 @@ impl<'a> Gen<'a> {
             Some(_) => return None,
             None => {}
         }
-        if BUILTIN_OPS.contains(&n) {
+        if self.builtin(n) {
             return None;
         }
         let n = self.subst.get(n).map(|s| s.as_str()).unwrap_or(n);
@@ -2891,7 +2904,7 @@ impl<'a> Gen<'a> {
         if let Some(Bind::Op(ps, ar, body, e)) = lookup(env, n).cloned() {
             return Ok(Some((body, self.bind_call(&e, ps, ar, args, env)?)));
         }
-        if lookup(env, n).is_some() || BUILTIN_OPS.contains(&n) {
+        if lookup(env, n).is_some() || self.builtin(n) {
             return Ok(None);
         }
         let n = self.subst.get(n).map(|s| s.as_str()).unwrap_or(n);
@@ -3884,7 +3897,8 @@ impl<'a> Gen<'a> {
             Ast::Quant(forall, bounds, body) => {
                 let mut acc = C(CV::Bool(*forall));
                 for (e2, g, _) in self.bindings(cx, env, bounds)? {
-                    let v = self.ev(cx, &e2, body)?;
+                    // an element's checks hold only when it is a member
+                    let v = self.ev_after(cx, &e2, &g, true, body)?;
                     if *forall {
                         let ng = self.not(cx, g)?;
                         let ok = self.or(cx, ng, v)?;
@@ -3907,7 +3921,7 @@ impl<'a> Gen<'a> {
                 // own order, which agrees for integers and whenever the choice is unique
                 let mut cands = Vec::new();
                 for (e2, g, _) in self.bindings(cx, env, std::slice::from_ref(&**b))? {
-                    let v = self.ev(cx, &e2, body)?;
+                    let v = self.ev_after(cx, &e2, &g, true, body)?;
                     let ok = self.and(cx, g, v)?;
                     if matches!(ok, C(CV::Bool(false))) {
                         continue;
@@ -3942,7 +3956,7 @@ impl<'a> Gen<'a> {
                 let s = self.ev(cx, env, &b.set)?;
                 let mut picked = Vec::new();
                 for (e2, g, _) in self.bindings(cx, env, std::slice::from_ref(&**b))? {
-                    let v = self.ev(cx, &e2, pred)?;
+                    let v = self.ev_after(cx, &e2, &g, true, pred)?;
                     let ok = self.and(cx, g, v)?;
                     if b.tuple {
                         return Err("tuple bound in a set filter".into());
@@ -3958,7 +3972,7 @@ impl<'a> Gen<'a> {
             Ast::SetMap(x, bounds) => {
                 let mut picked: Vec<(V, V)> = Vec::new();
                 for (e2, g, _) in self.bindings(cx, env, bounds)? {
-                    let v = self.ev(cx, &e2, x)?;
+                    let v = self.ev_after(cx, &e2, &g, true, x)?;
                     picked.push((v, g));
                 }
                 if picked.iter().all(|(v, g)| is_const(v) && is_const(g)) {

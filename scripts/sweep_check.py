@@ -8,7 +8,8 @@ generator's regression fixtures in specs/regress/, whose manifest.json gives TLC
 same format and whose rows are counted apart from the corpus.
 
 The oracle for a model is, in order: a single-worker TLC log in results/tlc/examples/ (written by
-scripts/tlc_examples_oracle.py), a log named in `local_oracle`, then the model's manifest entry.
+scripts/tlc_examples_oracle.py), a log named in `local_oracle`, then the model's manifest entry;
+a log without TLC's verdict, such as a run that timed out, is passed over.
 One TLC worker makes the reported depth the BFS depth; a manifest's depth may come from several.
 
 SWEEP_CFGS (comma-separated cfg paths) checks those instead, SWEEP_GEN names another generator
@@ -64,14 +65,12 @@ def slug(cfg):
     return re.sub(r"[^a-z0-9]+", "_", cfg.removeprefix("specifications/").removesuffix(".cfg").lower())
 
 
-def tlc_log(cfg):
-    """The TLC log that is this model's oracle, if one was recorded"""
-    w1 = root / f"results/tlc/examples/{slug(cfg)}-w1.log"
-    if w1.is_file():
-        return w1
+def tlc_logs(cfg):
+    """The TLC logs recorded for this model, in the order they are preferred"""
+    logs = [root / f"results/tlc/examples/{slug(cfg)}-w1.log"]
     if cfg in local_oracle:
-        return root / f"results/tlc/{local_oracle[cfg]}.log"
-    return None
+        logs.append(root / f"results/tlc/{local_oracle[cfg]}.log")
+    return [l for l in logs if l.is_file()]
 
 
 def tlc_result(log):
@@ -130,7 +129,7 @@ def build(names, b, slot):
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
         p.communicate()
-        return None, [f"build over {build_limit // 60} min"]
+        return None, [f"build over {build_limit} s"]
     if p.returncode != 0:
         return None, err.strip().splitlines()[-1:] or ["build failed"]
     binp = out_dir / f"host-{b}"
@@ -141,6 +140,13 @@ def build(names, b, slot):
 tsv = pathlib.Path(os.environ.get("SWEEP_TSV", root / "results/gen/sweep-check.tsv"))
 
 
+def outcome_matches(res, got):
+    """Whether the checker's error is TLC's failure `res`, whose violated invariant is unnamed"""
+    if res == "safety failure":
+        return got.startswith("invariant violated: ") and ", " not in got
+    return got == {"deadlock failure": "deadlock"}.get(res, res)
+
+
 def oracle(cfg):
     """TLC's outcome for a cfg, its counts when it completed, and where they come from"""
     *_, model = manifest[cfg]
@@ -148,8 +154,8 @@ def oracle(cfg):
     counts = None
     if all(k in model for k in ("distinctStates", "totalStates", "stateDepth")):
         counts = (model["distinctStates"], model["totalStates"], model["stateDepth"])
-    log = tlc_log(cfg)
-    if log is not None:
+    # a log without TLC's verdict, such as a run that timed out, gives way to the next
+    for log in tlc_logs(cfg):
         lres, lcounts = tlc_result(log)
         if lres != "unknown":
             return lres, lcounts, log.name
@@ -191,12 +197,11 @@ def check(host, name, cfg):
     elif res.startswith("safety failure: "):
         # TLC's log names the invariant, which must be the one reported
         exp = res
-        # a level can raise other errors beside it, such as a deadlock, which come after it
-        verdict = "PASS" if got.split(", ")[0] == "invariant violated: " + res.removeprefix("safety failure: ") else "FAIL"
+        verdict = "PASS" if got == "invariant violated: " + res.removeprefix("safety failure: ") else "FAIL"
     else:
         exp = res
-        want = {"safety failure": "invariant violated", "deadlock failure": "deadlock"}.get(res, res)
-        verdict = "PASS (outcome only)" if got.startswith(want) else "FAIL"
+        # the one error TLC reports and nothing else, so a capacity error is no verdict
+        verdict = "PASS (outcome only)" if outcome_matches(res, got) else "FAIL"
     # a cfg with PROPERTY entries ran safety only; TLC's liveness verdict is not reproduced
     if "SAFETY ONLY" in (out_dir / f"{name}.rs").read_text()[:4000]:
         if res == "liveness failure":

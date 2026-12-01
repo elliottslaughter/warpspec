@@ -153,12 +153,12 @@ def run():
         if exp.startswith("success"):
             ok = got == exp
         elif exp.startswith("safety failure: "):
-            # the invariant TLC names must be the one reported
-            ok = got.split(", ")[0] == "invariant violated: " + exp.removeprefix("safety failure: ")
+            # the invariant TLC names, and no other error, such as a full table
+            ok = got == "invariant violated: " + exp.removeprefix("safety failure: ")
+        elif exp == "safety failure":
+            ok = got.startswith("invariant violated: ") and ", " not in got
         else:
-            want = {"safety failure": "invariant violated", "deadlock failure": "deadlock"}.get(exp, exp)
-            # a capacity or encoding error is no verdict, whatever else it reports
-            ok = want in got and not any(w in got for w in ("encoding overflow", "table full", "frontier", "crash"))
+            ok = got == {"deadlock failure": "deadlock"}.get(exp, exp)
         bad += not ok
         lines.append(f"{name}\t{cfg}\t{exp}\t{got}\t{'PASS' if ok else 'FAIL'}\t{secs}")
         print(lines[-1], flush=True)

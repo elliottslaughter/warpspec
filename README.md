@@ -47,10 +47,10 @@ cargo run --release --manifest-path host/Cargo.toml --features gpu -- gen-gpu-bf
 
 ## Limitations
 
-- Safety only: invariants and `[]P` properties are checked. Liveness and fairness are refused unless `--skip-liveness` is given, and VIEW is refused.
+- Safety only: invariants and `[]P` properties are checked. Liveness, fairness and action properties are refused unless `--skip-liveness` is given, which skips them, and VIEW is refused.
 - There is no SANY front end. Each variable needs a type from a TypeOK-style `x \in S` invariant or from its Init values.
 - The visited set and frontier must fit in GPU memory, or in RAM on the CPU.
-- A violation names the invariant (`invariant violated: TypeOK`) or reports `deadlock`, without printing a counterexample trace.
+- A violation names the invariant (`invariant violated: TypeOK`) or reports `deadlock`, without printing a counterexample trace. When states at the same depth fail different invariants, the one earliest in the cfg is named, which can differ from the one TLC reaches first.
 - Anything the generator can't lower stops generation with an error, and a full table or an out-of-range value stops the run.
 
 ## License

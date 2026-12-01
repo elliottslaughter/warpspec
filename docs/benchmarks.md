@@ -43,10 +43,10 @@ The 4 not compared:
 
 - `MCKVSSafetyLarge` ran past the CPU sweep's 600 s limit (an earlier capacity-limited CPU check in `results/gen/sweep-check-kvs-large.tsv` hit `table full`). Its GPU counts are in the table above.
 - SimplifiedFastPaxos `FastPaxos.cfg` generates 13.6 MB of Rust, which did not compile within 40 minutes.
-- SpecificationRefinement's `bad` config fails a liveness property under TLC, which this checker doesn't test. Its safety part agrees.
+- SpecificationRefinement's `bad` config fails its `Refinement` PROPERTY, an action property the manifest records as a liveness failure. This checker skips such properties with `--skip-liveness`, so it reports success on the invariants alone and is not compared.
 - `c1cs` has no TLC result to compare with.
 
-No generated model gives a count or verdict that differs from TLC's. The generator's own regression fixtures (`specs/regress/`: 6 with TLC counts and 1, `SymBounds`, that must be refused) also pass.
+No generated model gives a count or verdict that differs from TLC's. The generator's own regression fixtures (`specs/regress/`: 7 with TLC counts and 1, `SymBounds`, that must be refused) also pass.
 
 ### What the refused models need
 

@@ -118,3 +118,4 @@ specs/regress/SymRecOrder.cfg	s_specs_regress_symrecorder	success 1/3/1	success 
 specs/regress/SymConstraint.cfg	s_specs_regress_symconstraint	success 3/7/1	success 3/7/1	PASS
 specs/regress/StageMemo.cfg	s_specs_regress_stagememo	success 9/13/4	success 9/13/4	PASS
 specs/regress/SetJoin.cfg	s_specs_regress_setjoin	success 128/568/8	success 128/568/8	PASS
+specs/regress/GuardedOps.cfg	s_specs_regress_guardedops	success 13/21/5	success 13/21/5	PASS

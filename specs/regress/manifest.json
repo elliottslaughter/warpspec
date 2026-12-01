@@ -71,6 +71,18 @@
           "stateDepth": 8
         }
       ]
+    },
+    {
+      "path": "specs/regress/GuardedOps.tla",
+      "models": [
+        {
+          "path": "specs/regress/GuardedOps.cfg",
+          "result": "success",
+          "distinctStates": 13,
+          "totalStates": 21,
+          "stateDepth": 5
+        }
+      ]
     }
   ]
 }
