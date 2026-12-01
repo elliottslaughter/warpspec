@@ -1,0 +1,248 @@
+//! A check's report, printed as a TLC-style summary or as one JSON object
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::outcome::{EvalError, Stats, Verdict};
+
+/// The cache entry a check used
+#[derive(Debug)]
+pub struct CacheInfo {
+    pub key: String,
+    /// The runner was already compiled
+    pub hit: bool,
+    /// `None` under `--no-cache`, whose scratch entry is gone after the run
+    pub dir: Option<PathBuf>,
+}
+
+/// Wall-clock seconds of each phase
+#[derive(Debug, Default)]
+pub struct Timings {
+    pub generate_s: f64,
+    pub build_s: f64,
+    /// The runner process, including table allocation
+    pub run_s: f64,
+    /// The breadth-first search alone, as the runner measured it
+    pub search_s: f64,
+    pub total_s: f64,
+}
+
+/// Everything known about a check before its verdict
+#[derive(Debug)]
+pub struct Draft {
+    /// The spec as given, until it resolves
+    pub spec_arg: PathBuf,
+    pub spec: Option<PathBuf>,
+    pub cfg: Option<PathBuf>,
+    pub backend: Option<&'static str>,
+    pub threads: Option<usize>,
+    pub device: Option<String>,
+    pub notes: Vec<String>,
+    pub model_summary: Option<String>,
+    pub cache: Option<CacheInfo>,
+    pub timings: Timings,
+    pub runner_log: Vec<String>,
+    pub runner: Option<Value>,
+}
+
+/// A finished check
+#[derive(Debug)]
+pub struct Report {
+    pub draft: Draft,
+    pub verdict: Verdict,
+}
+
+impl Draft {
+    pub fn new(spec: &Path) -> Self {
+        Self {
+            spec_arg: spec.to_path_buf(),
+            spec: None,
+            cfg: None,
+            backend: None,
+            threads: None,
+            device: None,
+            notes: Vec::new(),
+            model_summary: None,
+            cache: None,
+            timings: Timings::default(),
+            runner_log: Vec::new(),
+            runner: None,
+        }
+    }
+}
+
+impl Report {
+    pub fn to_json(&self) -> Value {
+        let (violation, error) = match &self.verdict {
+            Verdict::Passed(_) | Verdict::Deadlock | Verdict::Built => (Value::Null, Value::Null),
+            Verdict::Violated { property } => (json!({ "property": property }), Value::Null),
+            Verdict::Error(e) => {
+                let (kind, invariant) = match e {
+                    EvalError::Assumption(_) => ("assumption", None),
+                    EvalError::Invariant(n) => ("evaluation", Some(n.clone())),
+                    EvalError::EncodingOverflow(n) => ("encoding_overflow", n.clone()),
+                };
+                (
+                    Value::Null,
+                    json!({ "kind": kind, "invariant": invariant, "message": describe(&self.verdict), "hint": eval_hint(e) }),
+                )
+            }
+            Verdict::Stopped(s) => (
+                Value::Null,
+                json!({ "kind": s.kind, "message": s.message, "hint": s.hint }),
+            ),
+        };
+        let stats = match &self.verdict {
+            Verdict::Passed(s) => serde_json::to_value(s).unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
+        let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string());
+        json!({
+            "tool": "tla-gpu",
+            "version": env!("CARGO_PKG_VERSION"),
+            "result": self.verdict.label(),
+            "exit_code": self.verdict.exit_code(),
+            "spec": path(&self.draft.spec).unwrap_or_else(|| self.draft.spec_arg.display().to_string()),
+            "cfg": path(&self.draft.cfg),
+            "backend": self.draft.backend,
+            "threads": self.draft.threads,
+            "device": self.draft.device,
+            "stats": stats,
+            "violation": violation,
+            "error": error,
+            "notes": self.draft.notes,
+            "model": self.draft.model_summary,
+            "cache": self.draft.cache.as_ref().map(|c| json!({ "key": c.key, "hit": c.hit, "dir": c.dir.as_ref().map(|d| d.display().to_string()) })),
+            "timings": {
+                "generate_s": self.draft.timings.generate_s,
+                "build_s": self.draft.timings.build_s,
+                "run_s": self.draft.timings.run_s,
+                "search_s": self.draft.timings.search_s,
+                "total_s": self.draft.timings.total_s,
+            },
+            "runner_log": self.draft.runner_log,
+            "runner": self.draft.runner,
+        })
+    }
+
+    pub fn print_human(&self) {
+        let name = |p: &Option<PathBuf>| {
+            p.as_ref()
+                .and_then(|p| p.file_name())
+                .map(|f| f.to_string_lossy().into_owned())
+        };
+        if let (Some(spec), Some(cfg), Some(backend)) = (
+            name(&self.draft.spec),
+            name(&self.draft.cfg),
+            self.draft.backend,
+        ) {
+            let on = match (backend, self.draft.threads, &self.draft.device) {
+                (_, _, Some(dev)) => format!("on {dev}"),
+                (_, Some(t), None) => format!("on the CPU ({t} threads)"),
+                _ => "on the CPU".to_string(),
+            };
+            println!(
+                "tla-gpu {}: checking {spec} with {cfg} {on}",
+                env!("CARGO_PKG_VERSION")
+            );
+        }
+        for line in &self.draft.runner_log {
+            println!("{line}");
+        }
+
+        match &self.verdict {
+            Verdict::Passed(s) => print_stats(s),
+            Verdict::Stopped(s) => {
+                println!("tla-gpu: {}", describe(&self.verdict));
+                if let Some(h) = &s.hint {
+                    println!("hint: {h}");
+                }
+            }
+            Verdict::Error(e) => {
+                println!("{}", describe(&self.verdict));
+                if let Some(h) = eval_hint(e) {
+                    println!("hint: {h}");
+                }
+            }
+            v => println!("{}", describe(v)),
+        }
+
+        let t = &self.draft.timings;
+        if let Some(c) = &self.draft.cache {
+            let compile = if c.hit {
+                "compile cached".to_string()
+            } else {
+                format!("compile {}", secs(t.build_s))
+            };
+            println!(
+                "Times: generate {}, {compile}, run {}, total {}.",
+                secs(t.generate_s),
+                secs(t.run_s),
+                secs(t.total_s)
+            );
+        }
+    }
+}
+
+fn print_stats(s: &Stats) {
+    println!("Model checking completed. No error has been found.");
+    println!(
+        "{} states generated, {} distinct states found, 0 states left on queue.",
+        s.generated, s.distinct
+    );
+    println!(
+        "The depth of the complete state graph search is {}.",
+        s.depth
+    );
+    println!(
+        "Search took {} ({} states/s, {} distinct states/s).",
+        secs(s.seconds),
+        rate(s.generated_per_s),
+        rate(s.distinct_per_s)
+    );
+}
+
+/// One line naming what happened, in TLC's words where TLC has them
+pub fn describe(v: &Verdict) -> String {
+    match v {
+        Verdict::Passed(_) => "No error has been found.".to_string(),
+        Verdict::Built => "Compiled and cached the model runner; no search ran (--build-only).".to_string(),
+        Verdict::Violated { property } => format!("Error: Invariant {property} is violated."),
+        Verdict::Deadlock => "Error: Deadlock reached.".to_string(),
+        Verdict::Error(EvalError::Assumption(m)) => format!("Error: {m}."),
+        Verdict::Error(EvalError::Invariant(n)) => format!("Error: Evaluating invariant {n} failed."),
+        Verdict::Error(EvalError::EncodingOverflow(Some(n))) => format!("Error: Encoding overflow while evaluating invariant {n}."),
+        Verdict::Error(EvalError::EncodingOverflow(None)) => "Error: Encoding overflow: a successor holds a value outside the state encoding, or evaluating an action failed.".to_string(),
+        Verdict::Stopped(s) => format!("{}: {}", serde_json::to_value(s.kind).ok().and_then(|k| k.as_str().map(str::to_string)).unwrap_or_default().replace('_', " "), s.message),
+    }
+}
+
+fn eval_hint(e: &EvalError) -> Option<&'static str> {
+    match e {
+        EvalError::EncodingOverflow(_) => Some(
+            "if TLC accepts the spec, an integer outgrew its inferred range: bound it in TypeOK or rerun with a larger --int-bits",
+        ),
+        EvalError::Invariant(_) => Some(
+            "TLC reports an error evaluating this invariant too, such as a failed Assert or a function applied outside its domain",
+        ),
+        EvalError::Assumption(_) => None,
+    }
+}
+
+fn secs(s: f64) -> String {
+    if s < 10.0 {
+        format!("{s:.2} s")
+    } else {
+        format!("{s:.1} s")
+    }
+}
+
+fn rate(r: f64) -> String {
+    match r {
+        r if r >= 1e9 => format!("{:.2}G", r / 1e9),
+        r if r >= 1e6 => format!("{:.1}M", r / 1e6),
+        r if r >= 1e3 => format!("{:.1}K", r / 1e3),
+        r => format!("{r:.0}"),
+    }
+}

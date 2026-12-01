@@ -1,12 +1,9 @@
 [package]
 name = "tla-gpu-gen"
-version = "0.0.0"
-edition = "2024"
-license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 publish = false
-
-# standalone, like host/ and kernels/
-[workspace]
 
 [dependencies]
 # tla-mc 0.2.2 (tag v0.2.2, 00c2ef6), for its lexer, parser and AST only

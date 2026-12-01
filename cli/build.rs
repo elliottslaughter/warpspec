@@ -1,0 +1,79 @@
+//! Embeds the sources `tla-gpu check` builds each generated model against: the host driver
+//! crate, the shared model files it includes, the kernel crate for GPU runs and the
+//! generator's bundled modules. Walking the directories, not listing files, keeps a new
+//! file under host/src or kernels/src embedded without touching this script
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+fn main() {
+    let manifest = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+    );
+    let root = manifest
+        .parent()
+        .expect("cli/ sits in the repository root")
+        .to_path_buf();
+
+    let mut files = Vec::new();
+    for f in [
+        "host/Cargo.toml",
+        "host/Cargo.lock",
+        "kernels/Cargo.toml",
+        "kernels/Cargo.lock",
+        "kernels/rust-toolchain.toml",
+    ] {
+        files.push(PathBuf::from(f));
+    }
+    // the hand-written models and the compact set host/ and kernels/ include by path, but
+    // not model/gen/, which only the non-sweep host build lists
+    files.extend(walk(&root, "model", false, "rs"));
+    files.extend(walk(&root, "host/src", true, "rs"));
+    files.extend(walk(&root, "kernels/src", true, "rs"));
+    files.extend(walk(&root, "gen/modules", false, "tla"));
+    files.sort();
+    files.dedup();
+
+    let mut out = String::from(
+        "/// Files under the repository root, as `(relative path, contents)`\npub const FILES: &[(&str, &str)] = &[\n",
+    );
+    for rel in &files {
+        let abs = root.join(rel);
+        assert!(abs.is_file(), "missing runtime source {}", abs.display());
+        println!("cargo:rerun-if-changed={}", abs.display());
+        writeln!(
+            out,
+            "    ({:?}, include_str!({:?})),",
+            rel.to_str().expect("utf-8 path").replace('\\', "/"),
+            abs.to_str().expect("utf-8 path")
+        )
+        .expect("write to a String");
+    }
+    out.push_str("];\n");
+    for dir in ["model", "host/src", "kernels/src", "gen/modules"] {
+        println!("cargo:rerun-if-changed={}", root.join(dir).display());
+    }
+
+    let dest = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"))
+        .join("runtime_files.rs");
+    std::fs::write(dest, out).expect("write runtime_files.rs");
+}
+
+/// Paths relative to `root` of the files with extension `ext` under `root/dir`
+fn walk(root: &Path, dir: &str, recurse: bool, ext: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.join(dir)];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).unwrap_or_else(|e| panic!("read {}: {e}", d.display())) {
+            let path = entry.expect("directory entry").path();
+            if path.is_dir() {
+                if recurse {
+                    stack.push(path);
+                }
+            } else if path.extension().is_some_and(|e| e == ext) {
+                found.push(path.strip_prefix(root).expect("under root").to_path_buf());
+            }
+        }
+    }
+    found
+}
