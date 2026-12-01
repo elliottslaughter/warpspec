@@ -1,28 +1,35 @@
 #!/usr/bin/env python3
-"""Checks every corpus model that tla-gpu-gen accepts against the counts its tlaplus/Examples
-manifest records: generates each into model/sweep/, builds the host with the sweep feature,
-runs the generated CPU checker and writes results/gen/sweep-check.tsv
+"""Checks every corpus model that tla-gpu-gen accepts against TLC: generates each into
+model/sweep/, builds the host with the sweep feature in small batches, runs the generated CPU
+checker and writes results/gen/sweep-check.tsv
 
 Run scripts/gen_sweep.py first; this reads the ok rows of results/gen/sweep.tsv, plus the
 generator's regression fixtures in specs/regress/, whose manifest.json gives TLC's counts in the
 same format and whose rows are counted apart from the corpus.
 
+The oracle for a model is, in order: a single-worker TLC log in results/tlc/examples/ (written by
+scripts/tlc_examples_oracle.py), a log named in `local_oracle`, then the model's manifest entry.
+One TLC worker makes the reported depth the BFS depth; a manifest's depth may come from several.
+
 SWEEP_CFGS (comma-separated cfg paths) checks those instead, SWEEP_GEN names another generator
-binary, SWEEP_TARGET another cargo target directory, SWEEP_TIMEOUT a run's limit in seconds
-(600) and SWEEP_TSV another output file"""
-import json, os, pathlib, re, subprocess
+binary, SWEEP_TARGET the prefix of the cargo target directories, SWEEP_TIMEOUT a run's limit in
+seconds (600), SWEEP_TSV another output file, SWEEP_BATCH the models built into one binary (4)
+and SWEEP_JOBS the batches built and run at once (4)"""
+import concurrent.futures, json, os, pathlib, re, shutil, subprocess
 
 root = pathlib.Path(__file__).resolve().parent.parent
 ex = root / "corpus/examples"
 home = pathlib.Path.home()
 gen = os.environ.get("SWEEP_GEN", home / ".cache/tla-gpu/target-gen/release/tla-gpu-gen")
-target = pathlib.Path(os.environ.get("SWEEP_TARGET", home / ".cache/tla-gpu/target-host-sweep"))
+target = os.environ.get("SWEEP_TARGET", str(home / ".cache/tla-gpu/target-host-sweep"))
 lib = root / "third_party/CommunityModules/modules"
 out_dir = root / "model/sweep"
-threads = os.environ.get("SWEEP_THREADS", "8")
+threads = os.environ.get("SWEEP_THREADS", "4")
+batch = int(os.environ.get("SWEEP_BATCH", "4"))
+jobs = int(os.environ.get("SWEEP_JOBS", "4"))
 # the host is shared with timing jobs that wait for a quiet box
-if int(threads) > 8:
-    raise SystemExit(f"SWEEP_THREADS={threads}: sweeps run on at most 8 threads")
+if int(threads) * jobs > 16:
+    raise SystemExit(f"SWEEP_THREADS={threads} x SWEEP_JOBS={jobs}: sweeps run on at most 16 threads")
 limit = int(os.environ.get("SWEEP_TIMEOUT", "600"))
 
 # manifest entry per cfg path, with the absolute spec and cfg paths; the fixtures' paths are
@@ -46,11 +53,35 @@ local_oracle = {
 }
 
 
-def tlc_counts(tag):
-    text = (root / f"results/tlc/{tag}.log").read_text()
-    g, d = re.search(r"(\d+) states generated, (\d+) distinct", text).groups()
-    depth = re.search(r"search is (\d+)", text).group(1)
-    return int(d), int(g), int(depth)
+def slug(cfg):
+    return re.sub(r"[^a-z0-9]+", "_", cfg.removeprefix("specifications/").removesuffix(".cfg").lower())
+
+
+def tlc_log(cfg):
+    """The TLC log that is this model's oracle, if one was recorded"""
+    w1 = root / f"results/tlc/examples/{slug(cfg)}-w1.log"
+    if w1.is_file():
+        return w1
+    if cfg in local_oracle:
+        return root / f"results/tlc/{local_oracle[cfg]}.log"
+    return None
+
+
+def tlc_result(log):
+    """TLC's outcome and, for a completed search, (distinct, generated, depth)"""
+    text = log.read_text(errors="replace")
+    if re.search(r"Error: Invariant \S+ is violated", text):
+        return "safety failure", None
+    if "Error: Deadlock reached" in text:
+        return "deadlock failure", None
+    if "Temporal properties were violated" in text or re.search(r"Error: Temporal property \S+ was violated", text):
+        return "liveness failure", None
+    # the final summary line; Progress lines before it carry the same words with commas
+    m = re.search(r"^(\d+) states generated, (\d+) distinct states found, 0 states left on queue", text, re.M)
+    depth = re.search(r"search is (\d+)", text)
+    if m and depth and "Model checking completed. No error has been found" in text:
+        return "success", (int(m.group(2)), int(m.group(1)), int(depth.group(1)))
+    return "unknown", None
 
 
 rows = [l.split("\t") for l in (root / "results/gen/sweep.tsv").read_text().splitlines()[1:]]
@@ -58,41 +89,57 @@ ok = os.environ["SWEEP_CFGS"].split(",") if os.environ.get("SWEEP_CFGS") else [r
 out_dir.mkdir(parents=True, exist_ok=True)
 
 
-def generate(cfgs, int_bits):
-    """Writes each cfg's model and models.rs listing them, then builds the host; returns the
-    generated (name, cfg) pairs and a TSV row for each cfg the generator rejected"""
-    out, failed = [], {}
-    for cfg in cfgs:
-        spec_path, cfg_path, model = manifest[cfg]
-        name = "s_" + re.sub(r"[^a-z0-9]+", "_", cfg.removeprefix("specifications/").removesuffix(".cfg").lower())
-        p = subprocess.run([gen, spec_path.name, str(cfg_path), str(out_dir / f"{name}.rs"), "--lib", str(lib), "--skip-liveness", "--int-bits", str(int_bits)], cwd=spec_path.parent, capture_output=True, text=True)
-        if p.returncode != 0:
-            # one model the generator now rejects must not hide the rest of the run
-            why = (p.stdout + p.stderr).strip().splitlines()[-1:] or ["no output"]
-            failed[cfg] = f"{cfg}\t{name}\t{model.get('result', '?')}\tgen failed: {why[0][:120]}\tGEN FAIL"
-            continue
-        out.append((name, cfg))
-    with (out_dir / "models.rs").open("w") as f:
+def generate(cfg, int_bits):
+    """Writes one cfg's model; returns its name, or None and a TSV row when the generator fails"""
+    spec_path, cfg_path, model = manifest[cfg]
+    name = "s_" + slug(cfg)
+    p = subprocess.run([gen, spec_path.name, str(cfg_path), str(out_dir / f"{name}.rs"), "--lib", str(lib), "--skip-liveness", "--int-bits", str(int_bits)], cwd=spec_path.parent, capture_output=True, text=True)
+    if p.returncode != 0:
+        # one model the generator now rejects must not hide the rest of the run
+        why = (p.stdout + p.stderr).strip().splitlines()[-1:] or ["no output"]
+        return None, f"{cfg}\t{name}\t{model.get('result', '?')}\tgen failed: {why[0][:120]}\tGEN FAIL"
+    return name, None
+
+
+def build(names, b, slot):
+    """Builds one batch of models into its own host binary; returns its path"""
+    lst = out_dir / f"batch-{b}.rs"
+    with lst.open("w") as f:
         f.write("// written by scripts/sweep_check.py\nmodels! {\n")
-        for name, _ in out:
-            f.write(f'    {name} => "../../model/sweep/{name}.rs",\n')
+        for name in names:
+            f.write(f'    {name} => "{out_dir / name}.rs",\n')
         f.write("}\n")
+    tdir = f"{target}-{slot}"
     # deeply nested generated successor code overflows rustc's default stack in debuginfo emission
-    subprocess.run(["cargo", "build", "-q", "--release", "--features", "sweep"], cwd=root / "host", env={**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_PROFILE_RELEASE_DEBUG": "0", "RUST_MIN_STACK": str(256 << 20)}, check=True)
-    return out, failed
+    # a build-dir set in cargo's config is shared by every target dir and would serialize the
+    # batches on its lock, so each slot gets its own
+    env = {**os.environ, "CARGO_TARGET_DIR": tdir, "CARGO_BUILD_BUILD_DIR": f"{tdir}/build", "CARGO_PROFILE_RELEASE_DEBUG": "0", "RUST_MIN_STACK": str(256 << 20), "TLA_SWEEP_MODELS": str(lst)}
+    p = subprocess.run(["cargo", "build", "-q", "--release", "--features", "sweep"], cwd=root / "host", env=env, capture_output=True, text=True)
+    if p.returncode != 0:
+        return None, p.stderr.strip().splitlines()[-1:] or ["build failed"]
+    binp = out_dir / f"host-{b}"
+    shutil.copy(f"{tdir}/release/tla-gpu-host", binp)
+    return binp, None
 
 
-host = target / "release/tla-gpu-host"
 tsv = pathlib.Path(os.environ.get("SWEEP_TSV", root / "results/gen/sweep-check.tsv"))
-lines = ["cfg\tmodel\texpected\tgot\tverdict"]
 
 
-def check(name, cfg):
+def check(host, name, cfg):
     """The TSV row for one generated model, run on the CPU and compared with TLC"""
     *_, model = manifest[cfg]
     res = model.get("result", "")
+    counts = None
+    if all(k in model for k in ("distinctStates", "totalStates", "stateDepth")):
+        counts = (model["distinctStates"], model["totalStates"], model["stateDepth"])
+    log = tlc_log(cfg)
+    src = "manifest"
+    if log is not None:
+        lres, lcounts = tlc_result(log)
+        if lres != "unknown":
+            res, counts, src = lres, lcounts, log.name
     # a manifest result of "unknown" means TLC never finished, so there is nothing to compare
-    if res not in ("success", "safety failure", "deadlock failure", "liveness failure") and cfg not in local_oracle:
+    if res not in ("success", "safety failure", "deadlock failure", "liveness failure"):
         return f"{cfg}\t{name}\t{res or '?'}\tnot run\tNO ORACLE"
     try:
         # 16M slots first; a model that fills them gets 256M (2 GB) once
@@ -109,13 +156,10 @@ def check(name, cfg):
     else:
         m = re.search(r"checker error: ([a-z ,]+)", text)
         got = m.group(1) if m else "crash: " + text.strip()[-120:].replace("\n", " ")
-    if res == "success" and cfg in local_oracle:
-        d, g, depth = tlc_counts(local_oracle[cfg])
-        model = {**model, "distinctStates": d, "totalStates": g, "stateDepth": depth}
     if res == "success":
-        exp = f"success {model.get('distinctStates', '?')}/{model.get('totalStates', '?')}/{model.get('stateDepth', '?')}"
+        exp = "success " + ("/".join(map(str, counts)) if counts else "?/?/?")
         # a manifest may omit counts; then only the outcome is checked
-        verdict = "PASS" if got == exp else ("PASS (outcome only)" if "?" in exp and got.startswith("success") else "FAIL")
+        verdict = "PASS" if got == exp else ("PASS (outcome only)" if counts is None and got.startswith("success") else "FAIL")
     else:
         exp = res
         want = {"safety failure": "invariant violated", "deadlock failure": "deadlock"}.get(res, res)
@@ -127,33 +171,57 @@ def check(name, cfg):
             verdict = "SAFETY ONLY (TLC: liveness failure)" if got.startswith("success") else "FAIL"
         elif verdict.startswith("PASS"):
             verdict += " (safety only)"
+    if src != "manifest":
+        exp += f" [{src}]"
     return f"{cfg}\t{name}\t{exp}\t{got}\t{verdict}"
 
 
-names, failed = generate(ok, 5)
-for row in failed.values():
-    lines.append(row)
-    print(row, flush=True)
-for name, cfg in names:
-    lines.append(check(name, cfg))
-    print(lines[-1], flush=True)
-    tsv.write_text("\n".join(lines) + "\n")
+def sweep(cfgs, int_bits):
+    """Generates, builds and checks `cfgs`; returns a row per cfg"""
+    rows, names = {}, []
+    for cfg in cfgs:
+        name, row = generate(cfg, int_bits)
+        if name is None:
+            rows[cfg] = row
+            print(row, flush=True)
+        else:
+            names.append((name, cfg))
+    batches = [names[i:i + batch] for i in range(0, len(names), batch)]
+    slots = list(range(jobs))
+
+    def work(b):
+        slot = slots.pop()
+        try:
+            host, err = build([n for n, _ in batches[b]], b, slot)
+            out = {}
+            for name, cfg in batches[b]:
+                out[cfg] = check(host, name, cfg) if host else f"{cfg}\t{name}\t?\tbuild failed: {err[0][:120]}\tBUILD FAIL"
+                print(out[cfg], flush=True)
+            return out
+        finally:
+            slots.append(slot)
+
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        for out in pool.map(work, range(len(batches))):
+            rows |= out
+    return rows
+
+
+rows = sweep(ok, 5)
+lines = ["cfg\tmodel\texpected\tgot\tverdict"] + [rows[c] for c in ok]
+tsv.write_text("\n".join(lines) + "\n")
 
 # an int that outgrows the default 5 bits of slack stops its run; regenerate those models
 # with 8 bits, as a user would with --int-bits
 # the error is a comma-separated list, so an overflow can share it with other failures
 wide = [l.split("\t")[0] for l in lines[1:] if "encoding overflow" in l.split("\t")[3].split(", ")]
 if wide:
-    regen, refailed = generate(wide, 8)
-    redo = {cfg: check(name, cfg) + " (--int-bits 8)" for name, cfg in regen}
-    redo |= {cfg: row + " (--int-bits 8)" for cfg, row in refailed.items()}
+    redo = {c: r + " (--int-bits 8)" for c, r in sweep(wide, 8).items()}
     lines = [lines[0]] + [redo.get(l.split("\t")[0], l) for l in lines[1:]]
-    for cfg in wide:
-        print(redo[cfg], flush=True)
 
 tsv.write_text("\n".join(lines) + "\n")
 corpus = [l for l in lines[1:] if l.split("\t")[0] not in fixtures]
 fix = [l for l in lines[1:] if l.split("\t")[0] in fixtures]
-print(f"{sum(chr(9) + 'PASS' in l for l in corpus)}/{len(corpus)} agree with the manifest")
+print(f"{sum(chr(9) + 'PASS' in l for l in corpus)}/{len(corpus)} agree with TLC")
 if fix:
     print(f"{sum(chr(9) + 'PASS' in l for l in fix)}/{len(fix)} regression fixtures agree with TLC")

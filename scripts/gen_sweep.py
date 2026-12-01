@@ -19,7 +19,7 @@ for man in sorted(ex.glob("specifications/*/manifest.json")):
             spec = ex / m["path"]
             cfg = ex / model["path"]
             try:
-                p = subprocess.run([gen, spec.name, str(cfg), "/dev/null", "--lib", str(lib), "--skip-liveness"], cwd=spec.parent, capture_output=True, text=True, timeout=20)
+                p = subprocess.run([gen, spec.name, str(cfg), "/dev/null", "--lib", str(lib), "--skip-liveness"], cwd=spec.parent, capture_output=True, text=True, timeout=120)
                 text = re.sub(r"\x1b\[[0-9;]*m", "", p.stdout + p.stderr)
                 if p.returncode == 0:
                     first = text.strip().splitlines()[0] if text.strip() else ""
@@ -28,7 +28,7 @@ for man in sorted(ex.glob("specifications/*/manifest.json")):
                     m2 = re.search(r"0: (.*)", text)
                     outcome, err = "rejected", (m2.group(1) if m2 else text.strip()[-200:])
             except subprocess.TimeoutExpired:
-                outcome, err = "timeout", "over 20 s"
+                outcome, err = "timeout", "over 120 s"
             rows.append((model["path"], outcome, model.get("distinctStates", ""), err.replace("\t", " ")[:300]))
 out.parent.mkdir(parents=True, exist_ok=True)
 with out.open("w") as f:

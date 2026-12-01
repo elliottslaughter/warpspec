@@ -139,9 +139,10 @@ models! {
     pc_a4 => "../../model/gen/pc_a4.rs",
 }
 
-// the corpus models that generate, listed by scripts/sweep_check.py
+// a batch of the corpus models that generate, listed by scripts/sweep_check.py in the file
+// TLA_SWEEP_MODELS names at build time
 #[cfg(feature = "sweep")]
-include!("../../model/sweep/models.rs");
+include!(env!("TLA_SWEEP_MODELS"));
 
 #[derive(clap::Args, Clone)]
 pub struct GenArgs {
