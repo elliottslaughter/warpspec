@@ -50,6 +50,10 @@ local_oracle = {
     "specifications/ewd998/EWD998Small.cfg": "ewd998small-w8",
     "specifications/KeyValueStore/MCKVSSafetySmall.cfg": "kvs-safety-small-w8",
     "specifications/bosco/bosco.cfg": "bosco-w8",
+    "specifications/KeyValueStore/MCKVSSafetyMedium.cfg": "kvs-safety-medium-w1",
+    # specs/ewd998/EWD998_N4_safety.cfg is this cfg without its PROPERTIES, which the sweep
+    # skips as liveness; the spec is the same file
+    "specifications/ewd998/EWD998.cfg": "ewd998-n4-w1",
 }
 
 
@@ -68,10 +72,12 @@ def tlc_log(cfg):
 
 
 def tlc_result(log):
-    """TLC's outcome and, for a completed search, (distinct, generated, depth)"""
+    """TLC's outcome, naming the violated invariant, and for a completed search (distinct,
+    generated, depth)"""
     text = log.read_text(errors="replace")
-    if re.search(r"Error: Invariant \S+ is violated", text):
-        return "safety failure", None
+    m = re.search(r"Error: Invariant (\S+) is violated", text)
+    if m:
+        return f"safety failure: {m.group(1)}", None
     if "Error: Deadlock reached" in text:
         return "deadlock failure", None
     if "Temporal properties were violated" in text or re.search(r"Error: Temporal property \S+ was violated", text):
@@ -139,7 +145,7 @@ def check(host, name, cfg):
         if lres != "unknown":
             res, counts, src = lres, lcounts, log.name
     # a manifest result of "unknown" means TLC never finished, so there is nothing to compare
-    if res not in ("success", "safety failure", "deadlock failure", "liveness failure"):
+    if res not in ("success", "safety failure", "deadlock failure", "liveness failure") and not res.startswith("safety failure: "):
         return f"{cfg}\t{name}\t{res or '?'}\tnot run\tNO ORACLE"
     try:
         # 16M slots first; a model that fills them gets 256M (2 GB) once
@@ -154,16 +160,21 @@ def check(host, name, cfg):
         r = json.loads(p.stdout)
         got = f"success {r['distinct']}/{r['generated_all']}/{r['depth']}"
     else:
-        m = re.search(r"checker error: ([a-z ,]+)", text)
-        got = m.group(1) if m else "crash: " + text.strip()[-120:].replace("\n", " ")
+        m = re.search(r"checker error: (.+)", text)
+        got = m.group(1).strip() if m else "crash: " + text.strip()[-120:].replace("\n", " ")
     if res == "success":
         exp = "success " + ("/".join(map(str, counts)) if counts else "?/?/?")
         # a manifest may omit counts; then only the outcome is checked
         verdict = "PASS" if got == exp else ("PASS (outcome only)" if counts is None and got.startswith("success") else "FAIL")
+    elif res.startswith("safety failure: "):
+        # TLC's log names the invariant, which must be the one reported
+        exp = res
+        # a level can raise other errors beside it, such as a deadlock, which come after it
+        verdict = "PASS" if got.split(", ")[0] == "invariant violated: " + res.removeprefix("safety failure: ") else "FAIL"
     else:
         exp = res
         want = {"safety failure": "invariant violated", "deadlock failure": "deadlock"}.get(res, res)
-        verdict = "PASS (outcome only)" if want in got else "FAIL"
+        verdict = "PASS (outcome only)" if got.startswith(want) else "FAIL"
     # a cfg with PROPERTY entries ran safety only; TLC's liveness verdict is not reproduced
     if "SAFETY ONLY" in (out_dir / f"{name}.rs").read_text()[:4000]:
         if res == "liveness failure":
@@ -214,7 +225,7 @@ tsv.write_text("\n".join(lines) + "\n")
 # an int that outgrows the default 5 bits of slack stops its run; regenerate those models
 # with 8 bits, as a user would with --int-bits
 # the error is a comma-separated list, so an overflow can share it with other failures
-wide = [l.split("\t")[0] for l in lines[1:] if "encoding overflow" in l.split("\t")[3].split(", ")]
+wide = [l.split("\t")[0] for l in lines[1:] if any(e.startswith("encoding overflow") for e in l.split("\t")[3].split(", "))]
 if wide:
     redo = {c: r + " (--int-bits 8)" for c, r in sweep(wide, 8).items()}
     lines = [lines[0]] + [redo.get(l.split("\t")[0], l) for l in lines[1:]]

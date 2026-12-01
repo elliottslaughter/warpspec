@@ -357,11 +357,62 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         }
     }
 
-    writeln!(o, "/// The cfg's INVARIANTs\n#[inline(always)]\npub fn invariants_hold(s: &State, p: &Params) -> bool {{").unwrap();
-    for s in needed(&m.invariants.0, &[&m.invariants.1]) {
+    let inv = &m.invariants;
+    let names: Vec<String> = inv.each.iter().map(|i| format!("{:?}", i.name)).collect();
+    writeln!(
+        o,
+        "/// The cfg's INVARIANTs, then its `[]P` PROPERTIES, in the order `invariants_hold` checks them\npub const INVARIANT_NAMES: &[&str] = &[{}];\n",
+        names.join(", ")
+    )
+    .unwrap();
+    o.push_str(
+        r#"/// Set in an `invariants_hold` code when evaluating the invariant raised an error TLC
+/// reports too, such as a failed Assert or a function applied outside its domain
+pub const INV_EVAL_ERROR: u32 = 1 << 30;
+/// Set in an `invariants_hold` code when evaluating the invariant gave a value outside the
+/// state encoding
+pub const INV_OVERFLOW: u32 = 1 << 29;
+
+/// The cfg's INVARIANTs in order: 0 when every one holds, else the 1-based index into
+/// `INVARIANT_NAMES` of the first that fails, with `INV_OVERFLOW` or `INV_EVAL_ERROR` set
+/// when a check its evaluation raised failed
+#[inline(always)]
+pub fn invariants_hold(s: &State, p: &Params) -> u32 {
+"#,
+    );
+    let mut roots: Vec<&str> = Vec::new();
+    for i in &inv.each {
+        roots.push(&i.holds);
+        roots.extend(i.errors.iter().map(|c| c.as_str()));
+        roots.extend(i.overflows.iter().map(|c| c.as_str()));
+    }
+    for s in needed(&inv.stmts, &roots) {
         writeln!(o, "    {s}").unwrap();
     }
-    writeln!(o, "    {}\n}}\n", m.invariants.1).unwrap();
+    // a failed check leaves the invariant's value meaningless, so it is reported first
+    for (k, i) in inv.each.iter().enumerate() {
+        let k = k + 1;
+        if !i.overflows.is_empty() {
+            writeln!(
+                o,
+                "    if !({}) {{\n        return INV_OVERFLOW | {k};\n    }}",
+                conj(&i.overflows)
+            )
+            .unwrap();
+        }
+        if !i.errors.is_empty() {
+            writeln!(
+                o,
+                "    if !({}) {{\n        return INV_EVAL_ERROR | {k};\n    }}",
+                conj(&i.errors)
+            )
+            .unwrap();
+        }
+        if i.holds != "true" {
+            writeln!(o, "    if !({}) {{\n        return {k};\n    }}", i.holds).unwrap();
+        }
+    }
+    o.push_str("    0\n}\n\n");
 
     o.push_str(
         r#"/// splitmix64's finalizer, a bijection on u64

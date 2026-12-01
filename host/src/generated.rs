@@ -11,7 +11,7 @@ use std::time::Instant;
 use color_eyre::eyre::{Report, Result, bail, eyre};
 use serde_json::{Value, json};
 
-use super::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, ERR_TABLE_FULL, MAX_PROBE, Totals, check_err, cset};
+use super::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, ERR_TABLE_FULL, MAX_PROBE, Totals, check_err, check_err_inv, cset};
 
 /// What the drivers need from one generated model
 pub trait Spec: 'static {
@@ -23,7 +23,13 @@ pub trait Spec: 'static {
     fn init() -> &'static [Self::St];
     /// Expands `s` into `sink`; returns the successors Next generated (0 is a deadlock)
     fn successors<K: GenSink<Self::St>>(s: &Self::St, inline: bool, sink: &mut K) -> u32;
-    fn invariants_hold(s: &Self::St) -> bool;
+    /// The cfg's invariants, in the order `invariants_hold` checks them
+    const INVARIANT_NAMES: &'static [&'static str];
+    /// The flags `invariants_hold` sets for an error or an overflow while evaluating one
+    const INV_EVAL_ERROR: u32;
+    const INV_OVERFLOW: u32;
+    /// 0 when every invariant holds, else the code of the first that fails (`InvFailure`)
+    fn invariants_hold(s: &Self::St) -> u32;
     fn fingerprint(s: &Self::St) -> u64;
     fn slot_of(fp: u64, cap: u64) -> u64;
 }
@@ -33,6 +39,60 @@ pub trait GenSink<St> {
     fn generated(&mut self);
     fn emit(&mut self, s: &St);
     fn overflow(&mut self);
+}
+
+/// Why a state failed the invariants, parsed from a nonzero `invariants_hold` code
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvFailure {
+    /// The invariant is false
+    Violated(&'static str),
+    /// Evaluating it raised an error TLC raises too, such as a failed Assert
+    EvalError(&'static str),
+    /// Evaluating it gave a value outside the state encoding
+    Overflow(&'static str),
+}
+
+impl InvFailure {
+    fn parse<P: Spec>(code: u32) -> Result<Self> {
+        let i = code & !(P::INV_EVAL_ERROR | P::INV_OVERFLOW);
+        let name = (i as usize).checked_sub(1).and_then(|i| P::INVARIANT_NAMES.get(i)).ok_or_else(|| eyre!("invariant code {code:#x} names none of {} invariants", P::INVARIANT_NAMES.len()))?;
+        Ok(if code & P::INV_OVERFLOW != 0 {
+            Self::Overflow(name)
+        } else if code & P::INV_EVAL_ERROR != 0 {
+            Self::EvalError(name)
+        } else {
+            Self::Violated(name)
+        })
+    }
+}
+
+impl std::fmt::Display for InvFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Violated(n) => write!(f, "invariant violated: {n}"),
+            Self::EvalError(n) => write!(f, "error evaluating invariant {n}"),
+            Self::Overflow(n) => write!(f, "encoding overflow in invariant {n}"),
+        }
+    }
+}
+
+/// The failure a level reports when several states fail: the lowest code, so a false
+/// invariant beats an evaluation error and earlier invariants in the cfg beat later ones,
+/// whichever thread saw them
+fn first_failure(a: u32, b: u32) -> u32 {
+    match (a, b) {
+        (0, x) | (x, 0) => x,
+        (a, b) => a.min(b),
+    }
+}
+
+/// `check_err` for a generated model, naming the invariant `inv` codes when one failed
+fn check<P: Spec>(err: u64, inv: u32) -> Result<()> {
+    if err & ERR_INVARIANT == 0 {
+        return check_err(err);
+    }
+
+    check_err_inv(err, &InvFailure::parse::<P>(inv)?.to_string())
 }
 
 /// Forwards a generated module's `Sink` calls to a `GenSink`
@@ -79,7 +139,11 @@ macro_rules! models {
                     }
                 }
 
-                fn invariants_hold(s: &Self::St) -> bool {
+                const INVARIANT_NAMES: &'static [&'static str] = $name::INVARIANT_NAMES;
+                const INV_EVAL_ERROR: u32 = $name::INV_EVAL_ERROR;
+                const INV_OVERFLOW: u32 = $name::INV_OVERFLOW;
+
+                fn invariants_hold(s: &Self::St) -> u32 {
                     $name::invariants_hold(s, &$name::Params)
                 }
 
@@ -355,6 +419,7 @@ struct Fresh<St> {
     states: Chunks<St>,
     fps: Chunks<u64>,
     err: u64,
+    inv: u32,
 }
 
 /// Filters one level's candidates against `v` and adds the new ones to it; clears the
@@ -362,19 +427,22 @@ struct Fresh<St> {
 ///
 /// `before` states are in `v` already and the candidates come from level `depth`
 fn filter_insert<P: Spec>(cands: &[Vec<(P::St, u64, usize)>], level: &FpTable, v: &CSet, threads: usize, before: u64, depth: u64) -> Result<Vec<Vec<P::St>>> {
-    let fresh = par_over(cands, threads, || Fresh::<P::St> { states: Chunks::new(), fps: Chunks::new(), err: 0 }, |f, &(s, fp, slot)| {
+    let fresh = par_over(cands, threads, || Fresh::<P::St> { states: Chunks::new(), fps: Chunks::new(), err: 0, inv: 0 }, |f, &(s, fp, slot)| {
         level.0[slot].store(0, Ordering::Relaxed);
         if !v.has(fp) {
-            if !P::invariants_hold(&s) {
+            let c = P::invariants_hold(&s);
+            if c != 0 {
                 f.err |= ERR_INVARIANT;
+                f.inv = first_failure(f.inv, c);
             }
 
             f.states.push(s);
             f.fps.push(fp);
         }
     });
+    let inv = fresh.iter().fold(0, |a, f| first_failure(a, f.inv));
     for f in &fresh {
-        check_err(f.err)?;
+        check::<P>(f.err, inv)?;
     }
 
     // the filter phase has ended, so these inserts race only with each other, and every key is
@@ -451,11 +519,12 @@ struct CpuSink<'a, P: Spec> {
     gen_in: u64,
     added: u64,
     err: u64,
+    inv: u32,
 }
 
 impl<'a, P: Spec> CpuSink<'a, P> {
     fn new(table: &'a FpTable) -> Self {
-        Self { table, next: Vec::new(), gen_all: 0, gen_in: 0, added: 0, err: 0 }
+        Self { table, next: Vec::new(), gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0 }
     }
 }
 
@@ -470,8 +539,10 @@ impl<P: Spec> GenSink<P::St> for CpuSink<'_, P> {
             0 => {}
             1 => {
                 self.added += 1;
-                if !P::invariants_hold(s) {
+                let c = P::invariants_hold(s);
+                if c != 0 {
                     self.err |= ERR_INVARIANT;
+                    self.inv = first_failure(self.inv, c);
                 }
 
                 self.next.push(*s);
@@ -514,7 +585,7 @@ fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, slots: u64) -> Result<Value
         seed.emit(s);
     }
 
-    check_err(seed.err)?;
+    check::<P>(seed.err, seed.inv)?;
     // Init's states the CONSTRAINT rejects still count as generated, as in TLC
     tot.gen_all += P::INIT_GENERATED;
     tot.gen_in += seed.gen_in;
@@ -559,8 +630,9 @@ fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, slots: u64) -> Result<Value
         });
 
         let mut next = Vec::with_capacity(sinks.len());
+        let inv = sinks.iter().fold(0, |a, s| first_failure(a, s.inv));
         for s in sinks {
-            check_err(s.err)?;
+            check::<P>(s.err, inv)?;
             tot.gen_all += s.gen_all;
             tot.gen_in += s.gen_in;
             tot.distinct += s.added;
@@ -583,6 +655,12 @@ pub mod gpu {
 
     const PTX: &str = include_str!("../../kernels/ptx/tla_gpu.sm_120.ptx");
     const BLOCK: u32 = 256;
+
+    /// The `invariants_hold` code in stats[4], which the kernels keep as the most of
+    /// `u32::MAX - code`, so that zero means none and the lowest code wins
+    fn inv_code(key: u64) -> u32 {
+        if key == 0 { 0 } else { u32::MAX - key as u32 }
+    }
 
     fn cfg(threads: u64) -> LaunchConfig {
         LaunchConfig { grid_dim: (threads.div_ceil(BLOCK as u64).max(1) as u32, 1, 1), block_dim: (BLOCK, 1, 1), shared_mem_bytes: 0 }
@@ -622,8 +700,9 @@ pub mod gpu {
         let mut next = stream.alloc_zeros::<u64>(crate::buf_len(frontier, w)?)?;
         let mut cand_len = stream.alloc_zeros::<u64>(1)?;
         let mut next_len = stream.alloc_zeros::<u64>(1)?;
-        // expand counts in stats, the filter's new states in fstats; each has error bits
-        let mut stats = stream.alloc_zeros::<u64>(4)?;
+        // expand counts in stats, the filter's new states in fstats; each has error bits, and
+        // stats the first failed invariant's code
+        let mut stats = stream.alloc_zeros::<u64>(5)?;
         let mut fstats = stream.alloc_zeros::<u64>(4)?;
         stream.synchronize()?;
         let setup_s = t_setup.elapsed().as_secs_f64();
@@ -645,7 +724,8 @@ pub mod gpu {
         loop {
             let t_level = Instant::now();
             let n_cand = stream.clone_dtoh(&cand_len)?[0];
-            check_err(stream.clone_dtoh(&stats)?[3])?;
+            let st = stream.clone_dtoh(&stats)?;
+            check::<P>(st[3], inv_code(st[4]))?;
             if n_cand > cands {
                 bail!("candidate overflow: {n_cand} > {cands}");
             }
@@ -730,7 +810,8 @@ pub mod gpu {
         let mut cur = stream.alloc_zeros::<u64>(crate::buf_len(frontier, w)?)?;
         let mut next = stream.alloc_zeros::<u64>(crate::buf_len(frontier, w)?)?;
         let mut next_len = stream.alloc_zeros::<u64>(1)?;
-        let mut stats = stream.alloc_zeros::<u64>(4)?;
+        // [generated, generated in model, added, error bits, first failed invariant]
+        let mut stats = stream.alloc_zeros::<u64>(5)?;
         stream.synchronize()?;
         let setup_s = t_setup.elapsed().as_secs_f64();
 
@@ -752,7 +833,7 @@ pub mod gpu {
         loop {
             let n_cur = stream.clone_dtoh(&next_len)?[0];
             let st = stream.clone_dtoh(&stats)?;
-            check_err(st[3])?;
+            check::<P>(st[3], inv_code(st[4]))?;
             if n_cur > frontier {
                 bail!("frontier overflow: {n_cur} > {frontier}");
             }

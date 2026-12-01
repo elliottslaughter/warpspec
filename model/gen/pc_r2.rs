@@ -20033,9 +20033,21 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
     n
 }
 
-/// The cfg's INVARIANTs
+/// The cfg's INVARIANTs, then its `[]P` PROPERTIES, in the order `invariants_hold` checks them
+pub const INVARIANT_NAMES: &[&str] = &["PCTypeOK"];
+
+/// Set in an `invariants_hold` code when evaluating the invariant raised an error TLC
+/// reports too, such as a failed Assert or a function applied outside its domain
+pub const INV_EVAL_ERROR: u32 = 1 << 30;
+/// Set in an `invariants_hold` code when evaluating the invariant gave a value outside the
+/// state encoding
+pub const INV_OVERFLOW: u32 = 1 << 29;
+
+/// The cfg's INVARIANTs in order: 0 when every one holds, else the 1-based index into
+/// `INVARIANT_NAMES` of the first that fails, with `INV_OVERFLOW` or `INV_EVAL_ERROR` set
+/// when a check its evaluation raised failed
 #[inline(always)]
-pub fn invariants_hold(s: &State, p: &Params) -> bool {
+pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v1419087: u64 = (s[2] >> 16) & 0x3;
     let v1419088: u64 = (s[2] >> 18) & 0x3;
     let v1419089: bool = (0xfu64 >> v1419087) & 1 != 0;
@@ -20107,7 +20119,10 @@ pub fn invariants_hold(s: &State, p: &Params) -> bool {
     let v1419155: bool = v1419149 & v1419154;
     let v1419156: bool = v1419138 & v1419155;
     let v1419157: bool = v1419091 & v1419156;
-    v1419157
+    if !(v1419157) {
+        return 1;
+    }
+    0
 }
 
 /// splitmix64's finalizer, a bijection on u64

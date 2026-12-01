@@ -148,10 +148,13 @@ def run():
             r = json.loads(p.stdout)
             got, secs = f"success {r['distinct']}/{r['generated_all']}/{r['depth']}", f"{r['seconds']:.3f}"
         else:
-            m = re.search(r"checker error: ([a-z ,]+)", text)
-            got = m.group(1) if m else "crash: " + text.strip()[-160:].replace("\n", " ")
+            m = re.search(r"checker error: (.+)", text)
+            got = m.group(1).strip() if m else "crash: " + text.strip()[-160:].replace("\n", " ")
         if exp.startswith("success"):
             ok = got == exp
+        elif exp.startswith("safety failure: "):
+            # the invariant TLC names must be the one reported
+            ok = got.split(", ")[0] == "invariant violated: " + exp.removeprefix("safety failure: ")
         else:
             want = {"safety failure": "invariant violated", "deadlock failure": "deadlock"}.get(exp, exp)
             # a capacity or encoding error is no verdict, whatever else it reports

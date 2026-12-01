@@ -235,7 +235,12 @@ fn buf_len(n: u64, words: usize) -> Result<usize> {
 }
 
 fn check_err(err: u64) -> Result<()> {
-    let names = [(ERR_INVARIANT, "invariant violated"), (ERR_FRONTIER_FULL, "frontier full"), (ERR_ENCODING, "encoding overflow"), (ERR_TABLE_FULL, "table full"), (ERR_DEADLOCK, "deadlock"), (ERR_SET_FULL, "compact set full")];
+    check_err_inv(err, "invariant violated")
+}
+
+/// `check_err`, reporting `inv` for a failed invariant
+fn check_err_inv(err: u64, inv: &str) -> Result<()> {
+    let names = [(ERR_INVARIANT, inv), (ERR_FRONTIER_FULL, "frontier full"), (ERR_ENCODING, "encoding overflow"), (ERR_TABLE_FULL, "table full"), (ERR_DEADLOCK, "deadlock"), (ERR_SET_FULL, "compact set full")];
     let hit: Vec<_> = names.iter().filter(|(b, _)| err & b != 0).map(|(_, s)| *s).collect();
     if !hit.is_empty() {
         bail!("checker error: {}", hit.join(", "));

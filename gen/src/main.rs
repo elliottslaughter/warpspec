@@ -131,10 +131,27 @@ pub struct Model {
     /// Code for the CONSTRAINT conjuncts not turned into bounds, over `t`: statements, the
     /// constraint, and the checks its evaluation raised
     pub residual: Option<(Vec<String>, String, String)>,
-    pub invariants: (Vec<String>, String),
+    pub invariants: Invariants,
     pub check_deadlock: bool,
     /// source for `canon`, when the cfg names a SYMMETRY set
     pub canon: Option<String>,
+}
+
+/// The cfg's INVARIANTs, then its `[]P` PROPERTIES, staged over `s`: the shared statements,
+/// then one entry per invariant in the order TLC checks them
+pub struct Invariants {
+    pub stmts: Vec<String>,
+    pub each: Vec<Invariant>,
+}
+
+/// One invariant's code: its name in the cfg, its value, and the checks evaluating it raised
+pub struct Invariant {
+    pub name: String,
+    pub holds: String,
+    /// errors TLC raises too, such as a failed Assert
+    pub errors: Vec<String>,
+    /// values outside the state encoding, which TLC would have evaluated
+    pub overflows: Vec<String>,
 }
 
 /// A bound on a state path: (path, is_len, lo, hi)
@@ -694,7 +711,7 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     };
 
     let mut cx = Cx::on("s");
-    let mut parts = Vec::new();
+    let mut each = Vec::new();
     let invs = cfg
         .invariants
         .iter()
@@ -702,33 +719,44 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         .chain(prop_invs.iter().cloned())
         .collect::<Vec<_>>();
     for (n, body) in invs {
-        match g
+        // the checks this invariant raises are its own, so a failed one names it; a value an
+        // earlier invariant cached keeps that one's checks, which run first anyway
+        let first = cx.checks.len();
+        let holds = match g
             .ev(&mut cx, &None, body)
             .map_err(|m| eyre!("invariant {n}: {m}"))?
         {
-            V::C(CV::Bool(true)) => {}
-            V::C(CV::Bool(false)) => parts.push("false".to_string()),
-            V::B(c) => parts.push(c),
+            V::C(CV::Bool(true)) => "true".to_string(),
+            V::C(CV::Bool(false)) => "false".to_string(),
+            V::B(c) => c,
             v => bail!("invariant {n} is not a boolean: {v:?}"),
+        };
+        let (mut errors, mut overflows) = (Vec::new(), Vec::new());
+        for (c, k) in &cx.checks[first..] {
+            match k {
+                stage::Kind::Error => errors.push(format!("({c})")),
+                _ => overflows.push(format!("({c})")),
+            }
         }
+        each.push(Invariant {
+            name: n,
+            holds,
+            errors,
+            overflows,
+        });
     }
-    // a check raised while evaluating an invariant (an Assert, a value outside its encoding)
-    // is a TLC error; the run stops on it as on a violation rather than passing silently
+    // a check raised while evaluating an invariant stops the run rather than passing silently:
+    // a failed Assert as the error TLC reports, a value outside the encoding as an overflow
     if !cx.checks.is_empty() {
         notes.push(format!(
-            "{} checks raised in the INVARIANTs report as a violation if they fail",
+            "{} checks raised in the INVARIANTs stop the run if they fail",
             cx.checks.len()
         ));
-        parts.extend(cx.checks.iter().map(|(c, _)| format!("({c})")));
     }
-    let invariants = (
-        cx.stmts,
-        if parts.is_empty() {
-            "true".into()
-        } else {
-            parts.join(" && ")
-        },
-    );
+    let invariants = Invariants {
+        stmts: cx.stmts,
+        each,
+    };
 
     let model = Model {
         layout: g.layout.take().unwrap(),

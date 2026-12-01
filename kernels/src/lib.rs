@@ -409,7 +409,8 @@ trait Spec {
     type St: Copy;
     fn fingerprint(s: &Self::St) -> u64;
     fn slot_of(fp: u64, cap: u64) -> u64;
-    fn invariants_hold(s: &Self::St) -> bool;
+    /// 0 when every invariant holds, else the code of the first that fails
+    fn invariants_hold(s: &Self::St) -> u32;
     /// # Safety
     /// `p` must point to `W` writable words
     unsafe fn store(p: *mut u64, s: &Self::St);
@@ -462,13 +463,15 @@ struct DevSink<P> {
     gen_in: u64,
     added: u64,
     err: u64,
+    /// the lowest nonzero `invariants_hold` code this thread saw
+    inv: u32,
     _p: core::marker::PhantomData<P>,
 }
 
 impl<P: Spec> DevSink<P> {
     #[inline(always)]
     fn new(table: *mut u64, cap: u64, next: *mut u64, next_len: *mut u64, next_cap: u64) -> Self {
-        Self { table, cap, next, next_len, next_cap, gen_all: 0, gen_in: 0, added: 0, err: 0, _p: core::marker::PhantomData }
+        Self { table, cap, next, next_len, next_cap, gen_all: 0, gen_in: 0, added: 0, err: 0, inv: 0, _p: core::marker::PhantomData }
     }
 
     #[inline(always)]
@@ -486,8 +489,10 @@ impl<P: Spec> DevSink<P> {
         }
 
         self.added += 1;
-        if !P::invariants_hold(s) {
+        let c = P::invariants_hold(s);
+        if c != 0 {
             self.err |= ERR_INVARIANT;
+            self.inv = if self.inv == 0 { c } else { self.inv.min(c) };
         }
 
         // SAFETY: next_len is one u64 the host zeroes before each level
@@ -498,6 +503,17 @@ impl<P: Spec> DevSink<P> {
         } else {
             self.err |= ERR_FRONTIER_FULL;
         }
+    }
+}
+
+/// Adds `inv`, a thread's lowest failed-invariant code, to stats[4] as `u32::MAX - inv`, so
+/// the most of them is the lowest code and zero means none; a failure stops the run, so this
+/// runs on a cold path
+#[inline(always)]
+unsafe fn flush_inv(stats: *mut u64, inv: u32) {
+    if inv != 0 {
+        // SAFETY: stats holds five u64 counters, only ever accessed atomically
+        unsafe { DeviceAtomicU64::from_ptr(stats.add(4)) }.fetch_max(u64::from(u32::MAX - inv), AtomicOrdering::Relaxed);
     }
 }
 
@@ -573,7 +589,7 @@ macro_rules! gen_kernels {
                 }
 
                 #[inline(always)]
-                fn invariants_hold(s: &Self::St) -> bool {
+                fn invariants_hold(s: &Self::St) -> u32 {
                     $m::invariants_hold(s, &$m::Params)
                 }
 
@@ -602,7 +618,7 @@ macro_rules! gen_kernels {
 
             /// Inserts the initial states in `cur` and writes the new ones to `next`
             ///
-            /// stats: [generated, generated in model, added, error bits]
+            /// stats: [generated, generated in model, added, error bits, failed invariant]
             #[kernel]
             pub unsafe fn $seed(cur: *const u64, n_cur: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, table: *mut u64, cap: u64, stats: *mut u64) {
                 let tid = thread::index_1d().get() as u64;
@@ -614,11 +630,12 @@ macro_rules! gen_kernels {
                 }
 
                 unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
+                unsafe { flush_inv(stats, sink.inv) };
             }
 
             /// Expands every state of `cur` (one BFS level, W words per state) into `next`
             ///
-            /// stats: [generated, generated in model, added, error bits]
+            /// stats: [generated, generated in model, added, error bits, failed invariant]
             #[kernel]
             pub unsafe fn $expand(cur: *const u64, n_cur: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, table: *mut u64, cap: u64, stats: *mut u64) {
                 let tid = thread::index_1d().get() as u64;
@@ -632,6 +649,7 @@ macro_rules! gen_kernels {
                 }
 
                 unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
+                unsafe { flush_inv(stats, sink.inv) };
             }
 
             /// The expand kernel with the emit code at every slot (`successors_inline`), the ablation
@@ -648,6 +666,7 @@ macro_rules! gen_kernels {
                 }
 
                 unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
+                unsafe { flush_inv(stats, sink.inv) };
             }
 
             /// Appends to `next` the states of `cand` (one level's deduplicated candidates)
