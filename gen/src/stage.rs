@@ -362,6 +362,23 @@ fn possible(g: &Gen, v: &V) -> Option<Vec<CV>> {
             }
             acc.into_iter().map(CV::rec).collect()
         }
+        V::Fun(kv) => {
+            let mut acc: Vec<Vec<(CV, CV)>> = vec![vec![]];
+            for (k, f) in kv {
+                let ps = possible(g, f)?;
+                if acc.len() * ps.len() > MAX {
+                    return None;
+                }
+                acc = acc
+                    .into_iter()
+                    .flat_map(|a| {
+                        ps.iter()
+                            .map(move |p| [a.clone(), vec![(k.clone(), p.clone())]].concat())
+                    })
+                    .collect();
+            }
+            acc.into_iter().map(CV::fun).collect()
+        }
         V::Tup(xs) => {
             let mut acc: Vec<Vec<CV>> = vec![vec![]];
             for x in xs {
