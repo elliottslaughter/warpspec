@@ -77,7 +77,10 @@ impl<'a> Gen<'a> {
                         let e2 = e2.clone();
                         self.target(br, &e2, &Ast::Prime(Box::new((*a).clone())))
                     }
-                    _ => None,
+                    Some(_) => None,
+                    None => self
+                        .alias(n)
+                        .and_then(|a| self.target(br, &None, &Ast::Prime(Box::new(a.clone())))),
                 },
                 _ => None,
             },
@@ -88,8 +91,17 @@ impl<'a> Gen<'a> {
                 }
                 Some(_) => None,
                 None if br.init && self.is_var(n) => Some(n.clone()),
-                None => None,
+                None => self.alias(n).and_then(|a| self.target(br, &None, a)),
             },
+            _ => None,
+        }
+    }
+
+    /// The name a nullary definition such as `x == v` stands for, as INSTANCE's `contents <- v`
+    /// defines one; `x` is then the variable `v` wherever it is assigned
+    fn alias(&self, n: &str) -> Option<&'a Ast> {
+        match self.defs.get(n).copied() {
+            Some(d) if d.params.is_empty() && matches!(d.body, Ast::Ident(_)) => Some(&d.body),
             _ => None,
         }
     }

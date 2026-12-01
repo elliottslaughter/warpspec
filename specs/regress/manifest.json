@@ -107,6 +107,18 @@
           "stateDepth": 8
         }
       ]
+    },
+    {
+      "path": "specs/regress/SubstScope.tla",
+      "models": [
+        {
+          "path": "specs/regress/SubstScope.cfg",
+          "result": "success",
+          "distinctStates": 18,
+          "totalStates": 76,
+          "stateDepth": 5
+        }
+      ]
     }
   ]
 }

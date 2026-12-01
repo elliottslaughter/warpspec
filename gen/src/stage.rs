@@ -2830,10 +2830,11 @@ impl<'a> Gen<'a> {
             Some(_) => return None,
             None => {}
         }
-        if self.builtin(n) {
-            return None;
-        }
-        let n = self.subst.get(n).map(|s| s.as_str()).unwrap_or(n);
+        let n = match self.subst.get(n) {
+            Some(r) if r != n && self.defs.contains_key(r.as_str()) => r.as_str(),
+            _ if self.builtin(n) => return None,
+            _ => n,
+        };
         self.defs
             .get(n)
             .filter(|d| !d.params.is_empty())
@@ -3013,10 +3014,15 @@ impl<'a> Gen<'a> {
         if let Some(Bind::Op(ps, ar, body, e)) = lookup(env, n).cloned() {
             return Ok(Some((body, self.bind_call(&e, ps, ar, args, env)?)));
         }
-        if lookup(env, n).is_some() || self.builtin(n) {
+        if lookup(env, n).is_some() {
             return Ok(None);
         }
-        let n = self.subst.get(n).map(|s| s.as_str()).unwrap_or(n);
+        // a cfg substitution such as `Seq <- LimitedSeq` replaces a built-in operator too
+        let n = match self.subst.get(n) {
+            Some(r) if r != n && self.defs.contains_key(r.as_str()) => r.as_str(),
+            _ if self.builtin(n) => return Ok(None),
+            _ => n,
+        };
         match self.defs.get(n) {
             Some(d) if !d.params.is_empty() => Ok(Some((
                 &d.body,

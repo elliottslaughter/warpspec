@@ -89,7 +89,10 @@ fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Resu
             continue;
         }
         match tla_mc::instance::expand(&inst, &group) {
-            Ok(x) => m.defs.extend(x.defs),
+            Ok(x) => {
+                m.defs.extend(x.defs);
+                m.origins.extend(x.origins);
+            }
             Err(e) => eprintln!("note: INSTANCE {} not expanded: {e}", inst.module),
         }
     }
@@ -398,6 +401,9 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let cfg_src = std::fs::read_to_string(&args.cfg)?;
     let cfg =
         parser::parse_cfg(lexer::lex(&cfg_src).map_err(|e| eyre!(e))?).map_err(|e| eyre!(e))?;
+    for (m, x, y) in &cfg.scoped_substitutions {
+        scope_subst(&mut modules, m, x, y)?;
+    }
     if cfg.view.is_some() {
         bail!("VIEW is not supported");
     }
@@ -841,6 +847,98 @@ fn main() -> Result<()> {
         eprintln!("note: {n}");
     }
     Ok(())
+}
+
+/// Applies the cfg's `x <-[M] y`: a definition of x that module M makes (directly or through an
+/// INSTANCE of M) becomes y, and when M defines no x, such as a built-in Nat it reads, M's own
+/// definitions read y wherever they name x
+fn scope_subst(modules: &mut [Module], m: &str, x: &str, y: &str) -> Result<()> {
+    use std::rc::Rc;
+    use tla_mc::ast::Def;
+    // (module index, def index, name in its own module) of every definition M made
+    let mut owned = Vec::new();
+    for (i, md) in modules.iter().enumerate() {
+        for (j, d) in md.defs.iter().enumerate() {
+            match md.origins.get(&d.name) {
+                Some((om, on)) if om == m => owned.push((i, j, on.clone())),
+                None if md.name == m => owned.push((i, j, d.name.clone())),
+                _ => {}
+            }
+        }
+    }
+    if owned.is_empty() {
+        bail!("CONSTANT {x} <-[{m}] {y}: no module {m} is loaded");
+    }
+    let defines = owned.iter().any(|(_, _, n)| n == x);
+    for (i, j, n) in owned {
+        let d = modules[i].defs[j].clone();
+        let body = if defines {
+            if n != x {
+                continue;
+            }
+            if d.params.is_empty() {
+                Ast::Ident(y.to_string())
+            } else {
+                Ast::Apply(
+                    y.to_string(),
+                    d.params.iter().map(|p| Ast::Ident(p.clone())).collect(),
+                )
+            }
+        } else {
+            if d.params.iter().any(|p| p == x) {
+                bail!("CONSTANT {x} <-[{m}] {y}: {} binds {x} itself", d.name);
+            }
+            rename(&d.body, x, y).map_err(|w| eyre!("CONSTANT {x} <-[{m}] {y}: {w}"))?
+        };
+        modules[i].defs[j] = Rc::new(Def {
+            name: d.name.clone(),
+            params: d.params.clone(),
+            op_arity: d.op_arity.clone(),
+            body,
+        });
+    }
+    Ok(())
+}
+
+/// `a` with every free use of the name x renamed y; a binder of x inside is refused
+fn rename(a: &Ast, x: &str, y: &str) -> std::result::Result<Ast, String> {
+    let shadows = match a {
+        Ast::Quant(_, bs, _) | Ast::SetMap(_, bs) | Ast::FuncCons(bs, _) => {
+            bs.iter().any(|b| b.names.iter().any(|n| n == x))
+        }
+        Ast::Choose(b, _) | Ast::SetFilter(b, _) => b.names.iter().any(|n| n == x),
+        Ast::Lambda(ps, _) => ps.iter().any(|p| p == x),
+        Ast::Let(ds, _) => ds
+            .iter()
+            .any(|d| d.name == x || d.params.iter().any(|p| p == x)),
+        _ => false,
+    };
+    if shadows {
+        return Err(format!("a binder of {x} shadows it"));
+    }
+    let mut err = None;
+    let out = match a {
+        Ast::Ident(n) if n == x => Ast::Ident(y.to_string()),
+        Ast::Apply(n, args) if n == x => Ast::Apply(
+            y.to_string(),
+            args.iter()
+                .map(|e| rename(e, x, y).unwrap_or_else(|w| {
+                    err.get_or_insert(w);
+                    e.clone()
+                }))
+                .collect(),
+        ),
+        _ => tla_mc::compile::map_children(a, &mut |e| {
+            rename(e, x, y).unwrap_or_else(|w| {
+                err.get_or_insert(w);
+                e.clone()
+            })
+        }),
+    };
+    match err {
+        Some(w) => Err(w),
+        None => Ok(out),
+    }
 }
 
 /// The constant set an invariant conjunct confines `v` to: `v \in S` gives S, `v \subseteq S`
