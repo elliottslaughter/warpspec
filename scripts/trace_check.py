@@ -18,6 +18,7 @@ tsv = pathlib.Path(os.environ.get("TRACE_TSV", root / "results/gen/trace-check.t
 fixture_logs = {
     "specs/regress/TraceDeadlock.cfg": "regress/trace_deadlock-w1.log",
     "specs/regress/TraceRich.cfg": "regress/trace_rich-w1.log",
+    "specs/regress/TraceValues.cfg": "regress/trace_values-w1.log",
 }
 
 
@@ -89,13 +90,16 @@ def canon(text):
             i += 1
             close, sep = {"{": ("}", ","), "[": ("]", ","), "(": (")", "@@")}[c]
             return c + ", ".join(sorted(items(close, sep))) + close
-        if c == '"':
-            j = t.index('"', i + 1)
-            s, i = t[i:j + 1], j + 1
-            return s
         j = i
-        while j < len(t) and (t[j].isalnum() or t[j] in "_-"):
+        if c == '"':
+            # past the closing quote, which no backslash escapes
             j += 1
+            while t[j] != '"':
+                j += 2 if t[j] == "\\" else 1
+            j += 1
+        else:
+            while j < len(t) and (t[j].isalnum() or t[j] in "_-"):
+                j += 1
         atom, i = t[i:j], j
         skip()
         for arrow in ("|->", ":>"):

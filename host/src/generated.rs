@@ -335,6 +335,8 @@ models! {
     trace_hanoi => "../../model/gen/trace_hanoi.rs",
     trace_deadlock => "../../model/gen/trace_deadlock.rs",
     trace_rich => "../../model/gen/trace_rich.rs",
+    trace_values => "../../model/gen/trace_values.rs",
+    trace_twoinv => "../../model/gen/trace_twoinv.rs",
 }
 
 // a batch of the corpus models that generate, listed by scripts/sweep_check.py in the file
@@ -807,9 +809,19 @@ pub mod gpu {
         // the trace search runs on the host, so the kernels stay as they are
         let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
         match compact {
-            Some(nb) => with_model!(args.model.as_str(), P, traced::<P>(compact_of::<P>(args.inline, slots, frontier, cands, levels, nb), t, threads)),
-            None => with_model!(args.model.as_str(), P, traced::<P>(bfs_of::<P>(args.inline, slots, frontier, levels), t, threads)),
+            Some(nb) => with_model!(args.model.as_str(), P, kernels::<P>().and_then(|()| traced::<P>(compact_of::<P>(args.inline, slots, frontier, cands, levels, nb), t, threads))),
+            None => with_model!(args.model.as_str(), P, kernels::<P>().and_then(|()| traced::<P>(bfs_of::<P>(args.inline, slots, frontier, levels), t, threads))),
         }
+    }
+
+    /// Fails unless the PTX holds the model's kernels: kernels/src/lib.rs builds only some
+    /// of the models the host compiles, such as none of the CPU-only trace fixtures
+    fn kernels<P: Spec>() -> Result<()> {
+        if !PTX.contains(&format!(".entry {}_seed(", P::NAME)) {
+            bail!("model {} has no GPU kernels; kernels/src/lib.rs does not build it", P::NAME);
+        }
+
+        Ok(())
     }
 
     /// The three-phase BFS over the compact set: per level, expand `cur` into `cand` through

@@ -40,8 +40,8 @@ pub enum Val {
 
 impl Val {
     /// The value as JSON: sets and sequences as arrays, records as objects, a function as
-    /// an object when every key is a number, string, model value or Boolean and as an array
-    /// of `[key, value]` pairs otherwise
+    /// an object when its keys are all numbers, all strings, all model values or all Booleans
+    /// and as an array of `[key, value]` pairs otherwise, so no two keys share an object key
     pub fn to_json(&self) -> Value {
         match self {
             Val::Int(i) => json!(i),
@@ -50,15 +50,15 @@ impl Val {
             Val::Set(xs) | Val::Seq(xs) => Value::Array(xs.iter().map(Val::to_json).collect()),
             Val::Rec(fs) => Value::Object(fs.iter().map(|(n, v)| (n.to_string(), v.to_json())).collect()),
             Val::Fun(kv) => {
-                let keys: Option<Vec<String>> = kv
-                    .iter()
-                    .map(|(k, _)| match k {
-                        Val::Int(i) => Some(i.to_string()),
-                        Val::Bool(b) => Some(if *b { "TRUE" } else { "FALSE" }.to_string()),
-                        Val::Str(s) | Val::Model(s) => Some(s.to_string()),
-                        _ => None,
-                    })
-                    .collect();
+                let key = |k: &Val| match k {
+                    Val::Int(i) => Some((0, i.to_string())),
+                    Val::Bool(b) => Some((1, if *b { "TRUE" } else { "FALSE" }.to_string())),
+                    Val::Str(s) => Some((2, s.to_string())),
+                    Val::Model(s) => Some((3, s.to_string())),
+                    _ => None,
+                };
+                let keyed: Option<Vec<(u8, String)>> = kv.iter().map(|(k, _)| key(k)).collect();
+                let keys = keyed.filter(|ks| ks.iter().all(|(c, _)| *c == ks[0].0)).map(|ks| ks.into_iter().map(|(_, k)| k).collect::<Vec<_>>());
                 match keys {
                     Some(keys) => Value::Object(keys.into_iter().zip(kv).map(|(k, (_, v))| (k, v.to_json())).collect()),
                     None => Value::Array(kv.iter().map(|(k, v)| json!([k.to_json(), v.to_json()])).collect()),
@@ -206,11 +206,20 @@ struct ChunkOut<St> {
 /// States of one level are expanded in chunks of this many
 const CHUNK: usize = 1024;
 
-/// Expands `level` on `threads` workers; the result is in level order, so the trace does not
-/// depend on the thread count
-fn expand<P: Spec>(level: &[(P::St, usize)], seen: &FpSet, threads: usize) -> Vec<ChunkOut<P::St>> {
+/// One expanded level, in level order so the trace does not depend on the thread count
+struct Expanded<St> {
+    chunks: Vec<ChunkOut<St>>,
+    /// Whether the chunks held more than the cap of successors, so some were dropped
+    full: bool,
+}
+
+/// Expands `level` on `threads` workers, keeping at most about `cap` successors so a wide
+/// level cannot exhaust memory; past the cap it stops, or with `dead` only looks on for
+/// states with no successor, so every deadlock of the level is still found
+fn expand<P: Spec>(level: &[(P::St, usize)], seen: &FpSet, threads: usize, cap: usize, dead: bool) -> Expanded<P::St> {
     let n = level.len().div_ceil(CHUNK);
     let idx = AtomicUsize::new(0);
+    let held = AtomicUsize::new(0);
     let mut outs: Vec<(usize, ChunkOut<P::St>)> = std::thread::scope(|sc| {
         let handles: Vec<_> = (0..threads.clamp(1, n.max(1)))
             .map(|_| {
@@ -219,7 +228,8 @@ fn expand<P: Spec>(level: &[(P::St, usize)], seen: &FpSet, threads: usize) -> Ve
                     let mut sink = Collect(Vec::new());
                     loop {
                         let c = idx.fetch_add(1, Ordering::Relaxed);
-                        if c >= n {
+                        let full = held.load(Ordering::Relaxed) > cap;
+                        if c >= n || (full && !dead) {
                             break;
                         }
 
@@ -230,7 +240,7 @@ fn expand<P: Spec>(level: &[(P::St, usize)], seen: &FpSet, threads: usize) -> Ve
                                 out.dead = Some(i);
                             }
 
-                            for t in &sink.0 {
+                            for t in sink.0.iter().take_while(|_| !full) {
                                 let fp = P::fingerprint(t);
                                 if !seen.contains(&fp) {
                                     out.kids.push((*t, fp, P::invariants_hold(t), i));
@@ -238,6 +248,7 @@ fn expand<P: Spec>(level: &[(P::St, usize)], seen: &FpSet, threads: usize) -> Ve
                             }
                         }
 
+                        held.fetch_add(out.kids.len(), Ordering::Relaxed);
                         mine.push((c, out));
                     }
 
@@ -249,45 +260,42 @@ fn expand<P: Spec>(level: &[(P::St, usize)], seen: &FpSet, threads: usize) -> Ve
         handles.into_iter().flat_map(|h| h.join().expect("trace worker panicked")).collect()
     });
     outs.sort_by_key(|(c, _)| *c);
-    outs.into_iter().map(|(_, o)| o).collect()
+    Expanded { chunks: outs.into_iter().map(|(_, o)| o).collect(), full: held.into_inner() > cap }
 }
 
-/// The failure `a` (an invariant code and where it is) updated with state `i`'s code: the
-/// lowest code wins, as the checking run reports a level's failures, and the first state
-/// among equals
-fn first_code(a: Option<(u32, usize)>, code: u32, i: usize) -> Option<(u32, usize)> {
-    match a {
-        _ if code == 0 => a,
-        Some((c, _)) if c <= code => a,
-        _ => Some((code, i)),
-    }
-}
-
-/// Finds a shortest path to a state that fails as `target` says, exploring at most `limit`
-/// states on `threads` workers
+/// Finds a shortest path to a state that fails as `target` says, keeping at most `limit`
+/// states, and buffering at most `limit` successors of a level, on `threads` workers.
+/// A state failing the reported invariant ends the path even when another invariant fails
+/// at the same depth: the run may have stopped on it before it saw the rest of its level
 pub fn reconstruct<P: Spec>(target: Target, threads: usize, limit: u64) -> Result<Path<P::St>> {
+    let hit = |code: u32| matches!(target, Target::Invariant(want) if code == want);
+    let over = || eyre!("the trace search passed --trace-limit ({limit} states)");
+    let cap = usize::try_from(limit).unwrap_or(usize::MAX);
     let mut seen = FpSet::default();
     // each level's states with the index of their parent in the level before
     let mut levels: Vec<Vec<(P::St, usize)>> = Vec::new();
     let mut first = Vec::new();
-    let mut bad: Option<(u32, usize)> = None;
+    let mut bad = None;
     for s in P::init() {
         if seen.insert(P::fingerprint(s)) {
-            bad = first_code(bad, P::invariants_hold(s), first.len());
+            if bad.is_none() && hit(P::invariants_hold(s)) {
+                bad = Some(first.len());
+            }
+
             first.push((*s, usize::MAX));
         }
     }
 
     levels.push(first);
     let mut total = levels[0].len() as u64;
+    if total > limit {
+        return Err(over());
+    }
+
     // (level, index) of the state the trace ends in
     let end = loop {
         let d = levels.len() - 1;
-        if let (Target::Invariant(want), Some((code, i))) = (target, bad) {
-            if code != want {
-                bail!("the trace search found invariant code {code:#x} at depth {d}, where the run stopped with {want:#x}");
-            }
-
+        if let Some(i) = bad {
             break (d, i);
         }
 
@@ -295,14 +303,26 @@ pub fn reconstruct<P: Spec>(target: Target, threads: usize, limit: u64) -> Resul
             bail!("the trace search explored {total} states without reaching the failure the run reported");
         }
 
-        let outs = expand::<P>(&levels[d], &seen, threads);
-        let dead = outs.iter().find_map(|o| o.dead);
+        let deadlock = target == Target::Deadlock;
+        let level = expand::<P>(&levels[d], &seen, threads, cap, deadlock);
+        // the run reports a deadlock only when the level's successors hold every invariant,
+        // so a deadlocked state in this level already ends the path
+        if let (true, Some(i)) = (deadlock, level.chunks.iter().find_map(|o| o.dead)) {
+            break (d, i);
+        }
+
+        if level.full {
+            return Err(over());
+        }
+
         let mut next = Vec::new();
-        bad = None;
-        for o in outs {
+        for o in level.chunks {
             for (t, fp, code, parent) in o.kids {
                 if seen.insert(fp) {
-                    bad = first_code(bad, code, next.len());
+                    if bad.is_none() && hit(code) {
+                        bad = Some(next.len());
+                    }
+
                     next.push((t, parent));
                 }
             }
@@ -310,13 +330,7 @@ pub fn reconstruct<P: Spec>(target: Target, threads: usize, limit: u64) -> Resul
 
         total += next.len() as u64;
         if total > limit {
-            bail!("the trace search passed --trace-limit ({limit} states) at depth {}", d + 1);
-        }
-
-        // the run checks the invariants of a level's successors and the deadlocks of the
-        // level itself in one step and reports a failed invariant first
-        if let (Target::Deadlock, Some(i)) = (target, dead) {
-            break (d, i);
+            return Err(over());
         }
 
         levels.push(next);
@@ -414,12 +428,13 @@ pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Re
     Ok(Rendered { text, json: json!({"violation": {"kind": kind, "name": name}, "trace": steps}) })
 }
 
-#[cfg(test)]
+// the tests run the trace fixtures, which a sweep build leaves out
+#[cfg(all(test, not(feature = "sweep")))]
 mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::generated::{trace_deadlock, trace_diehard, trace_hanoi, trace_mcdieharder, trace_missionaries, trace_rich};
+    use crate::generated::{trace_deadlock, trace_diehard, trace_hanoi, trace_mcdieharder, trace_missionaries, trace_rich, trace_twoinv, trace_values};
 
     /// One state of a TLC counterexample: the action into it and each variable's value
     #[derive(Debug)]
@@ -529,20 +544,20 @@ mod tests {
                     xs.sort();
                     format!("({})", xs.join(" @@ "))
                 }
-                '"' => {
-                    let start = *i;
-                    *i += 1;
-                    while t[*i] != '"' {
-                        *i += 1;
-                    }
-
-                    *i += 1;
-                    t[start..*i].iter().collect()
-                }
                 _ => {
                     let start = *i;
-                    while *i < t.len() && (t[*i].is_alphanumeric() || t[*i] == '_' || t[*i] == '-') {
+                    if t[*i] == '"' {
+                        // past the closing quote, which no backslash escapes
                         *i += 1;
+                        while t[*i] != '"' {
+                            *i += if t[*i] == '\\' { 2 } else { 1 };
+                        }
+
+                        *i += 1;
+                    } else {
+                        while *i < t.len() && (t[*i].is_alphanumeric() || t[*i] == '_' || t[*i] == '-') {
+                            *i += 1;
+                        }
                     }
 
                     let atom: String = t[start..*i].iter().collect();
@@ -598,6 +613,17 @@ mod tests {
         }
 
         unreachable!()
+    }
+
+    /// How many distinct states a BFS reaches up to and including the first failing depth
+    fn failing_states<P: Spec>(target: Target) -> usize {
+        let mut seen = HashSet::new();
+        let mut level: Vec<P::St> = P::init().iter().copied().filter(|s| seen.insert(P::fingerprint(s))).collect();
+        while !level.iter().any(|s| fails::<P>(s, target)) {
+            level = level.iter().flat_map(|s| successors_of::<P>(s).1).filter(|t| seen.insert(P::fingerprint(t))).collect();
+        }
+
+        seen.len()
     }
 
     /// Reconstructs the fixture's trace and checks it step by step against the model and
@@ -731,5 +757,60 @@ mod tests {
         assert_eq!(canon("{m1, c1}"), canon("{c1,  m1}"));
         assert_eq!(canon("[E |-> {m1, c2}, W |-> {}]"), canon("[W |-> {}, E |-> {c2, m1}]"));
         assert_ne!(canon("<<1, 2>>"), canon("<<2, 1>>"));
+        assert_eq!(canon(r#"("ok" :> "a\"," @@ "node-1" :> 0)"#), r#"("node-1" :> 0 @@ "ok" :> "a\",")"#);
+    }
+
+    #[test]
+    fn values_print_as_tlc() {
+        type P = trace_values::Params;
+        const { assert!(trace_values::W > 1) };
+        let p = check::<P>(Want::Invariant("Inv"), "regress/trace_values-w1.log", true);
+        let last = p.states.last().unwrap();
+        let ix = |n: &str| P::VAR_NAMES.iter().position(|x| *x == n).unwrap();
+        let text = |n: &str| {
+            let mut t = String::new();
+            P::fmt_var(last, ix(n), &mut t).unwrap();
+            t
+        };
+        assert_eq!(text("str"), r#""say \"hi\"\n\\""#);
+        assert_eq!(text("fn"), r#"("node-1" :> 0 @@ "ok" :> 0)"#);
+        assert_eq!(text("sub"), "{{}, {a}}");
+        assert_eq!(text("big"), "{1, 70}");
+        let var = |n: &str| P::decode_var(last, ix(n)).unwrap().to_json();
+        assert_eq!(var("str"), json!("say \"hi\"\n\\"));
+        assert_eq!(var("fn"), json!({"node-1": 0, "ok": 0}));
+        assert_eq!(var("sub"), json!([[], ["a"]]));
+        assert_eq!(var("big"), json!([1, 70]));
+    }
+
+    #[test]
+    fn json_keys_stay_apart() {
+        let f = Val::Fun(vec![(Val::Model("p"), Val::Int(1)), (Val::Str("p"), Val::Int(2))]);
+        assert_eq!(f.to_json(), json!([["p", 1], ["p", 2]]));
+        let g = Val::Fun(vec![(Val::Model("p"), Val::Int(1)), (Val::Model("q"), Val::Int(2))]);
+        assert_eq!(g.to_json(), json!({"p": 1, "q": 2}));
+    }
+
+    #[test]
+    fn trace_to_reported_invariant() {
+        // TLC stops at x = 1 and reports B, though A (the lower code) fails at the same depth
+        type P = trace_twoinv::Params;
+        let p = check::<P>(Want::Invariant("B"), "regress/trace_twoinv-w1.log", true);
+        assert_eq!(p.states.len(), 2);
+        let a = reconstruct::<P>(Target::Invariant(1), 1, 16).unwrap();
+        let x = |path: &Path<<P as Spec>::St>| P::decode_var(&path.states[1], 0).unwrap();
+        assert_eq!(x(&a), Val::Int(2));
+        assert_eq!(x(&p), Val::Int(1));
+    }
+
+    #[test]
+    fn trace_limit() {
+        type P = trace_deadlock::Params;
+        // the deadlock is at depth 2, and its trace needs no state past it
+        let kept = |limit| reconstruct::<P>(Target::Deadlock, 2, limit).map(|p| p.states.len());
+        let through = failing_states::<P>(Target::Deadlock);
+        assert_eq!(kept(through as u64).unwrap(), 3);
+        let e = kept(1).unwrap_err().to_string();
+        assert!(e.contains("--trace-limit (1 states)"), "{e}");
     }
 }
