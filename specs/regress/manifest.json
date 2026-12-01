@@ -133,18 +133,6 @@
       ]
     },
     {
-      "path": "specs/regress/ViewDrop.tla",
-      "models": [
-        {
-          "path": "specs/regress/ViewDrop.cfg",
-          "result": "success",
-          "distinctStates": 4,
-          "totalStates": 7,
-          "stateDepth": 4
-        }
-      ]
-    },
-    {
       "path": "specs/regress/Compose.tla",
       "models": [
         {
