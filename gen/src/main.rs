@@ -59,6 +59,51 @@ const STANDARD: &[&str] = &[
     "Reals",
 ];
 
+/// Ends each `THEOREM Name == e` statement before its proof, which tla-mc would otherwise read
+/// on into, taking a step `<1>` for a comparison; the proof's first token becomes `==`, which no
+/// expression continues past and the parser's skip over the proof passes. A proof starts with
+/// PROOF, BY, OBVIOUS or OMITTED, or with a step number `<n>`, `<*>` or `<+>` that begins a line,
+/// which no expression holds, since TLA+'s comparisons do not chain
+fn end_theorem_statements(toks: &mut [lexer::Token]) {
+    use lexer::Tok;
+    let kw = |t: &Tok, ks: &[&str]| matches!(t, Tok::Ident(s) if ks.contains(&s.as_str()));
+    let mut i = 0;
+    while i < toks.len() {
+        let named = kw(
+            &toks[i].tok,
+            &["THEOREM", "LEMMA", "PROPOSITION", "COROLLARY"],
+        ) && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_)))
+            && matches!(toks.get(i + 2).map(|t| &t.tok), Some(Tok::Op("==")));
+        if !named {
+            i += 1;
+            continue;
+        }
+        let col = toks[i].col;
+        let mut j = i + 3;
+        while j < toks.len() {
+            let t = &toks[j];
+            let line_start = toks[j - 1].line != t.line;
+            let step = line_start
+                && t.tok == Tok::Op("<")
+                && matches!(
+                    toks.get(j + 1).map(|t| &t.tok),
+                    Some(Tok::Num(_) | Tok::Op("*" | "+"))
+                )
+                && matches!(toks.get(j + 2).map(|t| &t.tok), Some(Tok::Op(">")));
+            if step || kw(&t.tok, &["PROOF", "BY", "OBVIOUS", "OMITTED"]) {
+                toks[j].tok = Tok::Op("==");
+                break;
+            }
+            // the next unit, at the theorem's column or left of it; a proof can start there
+            if line_start && t.col <= col || matches!(t.tok, Tok::Sep | Tok::End | Tok::Eof) {
+                break;
+            }
+            j += 1;
+        }
+        i = j;
+    }
+}
+
 fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Result<()> {
     if out.iter().any(|m| m.name == name) || STANDARD.contains(&name) {
         return Ok(());
@@ -87,6 +132,7 @@ fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Resu
             }
         }
     }
+    end_theorem_statements(&mut toks);
     let mut m = parser::Parser::new(toks)
         .module()
         .map_err(|e| eyre!("{}: {e}", path.display()))?;
