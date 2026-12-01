@@ -1,0 +1,15 @@
+cfg	tlc states	our states	note	verdict
+specifications/CheckpointCoordination/MCCheckpointCoordinationFailure.cfg	12	12	same states	PASS
+specifications/DieHard/DieHard.cfg	7	7	same states	PASS
+specifications/DieHard/MCDieHarder.cfg	7	7	same states	PASS
+specifications/DieHard/MCDieHardest.cfg	12	12	same states	PASS
+specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	12	12	another shortest path	PASS
+specifications/N-Queens/Queens.toolbox/FourQueens/MC.cfg	5	5	same states	PASS
+specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	16	16	same states	PASS
+specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	10	10	same states	PASS
+specifications/acp/ACP_NB_WRONG_TLC.cfg	13	13	same states	PASS
+specifications/spanning/MC_spanning.cfg	3	3	same states	PASS
+specifications/tower_of_hanoi/Hanoi.toolbox/Model_1/MC.cfg	32	32	same states	PASS
+specifications/tower_of_hanoi/Hanoi_anim.cfg	8	8	same states	PASS
+specs/regress/TraceDeadlock.cfg	3	3	same states	PASS
+specs/regress/TraceRich.cfg	6	6	same states	PASS

@@ -62,7 +62,40 @@ The generator is designed to stop with an error naming any construct it cannot l
 - an `Assert` that fails, or a function applied outside its domain, stops the run
 - ACTION_CONSTRAINT prunes a transition after it is generated, as TLC does
 
-Invariants are checked in cfg order, `[]P` properties after them. `invariants_hold` returns 0 or the index of the first that fails into the model's `INVARIANT_NAMES`, so a violation reports `invariant violated: <name>`; a `[]P` property reports the PROPERTY's name. When states at the same depth fail different invariants, the CPU and GPU drivers report the one earliest in the cfg, which can differ from the one TLC reaches first. A failed `Assert`, out-of-domain function or sequence read, 32-bit integer overflow, division or modulo by zero or a negative, or CASE with no true arm and no OTHER inside an invariant reports `error evaluating invariant <name>`. Such checks are guarded as TLC's evaluation order guards them: by the operands of `/\`, `\/` and `=>` evaluated first, by the conditions of the IF and CASE arms they sit in, and in a quantifier, CHOOSE, set filter or set map by membership and short-circuiting. Inside an action, errors raised before later guards are checked in probe slots under only the guards that preceded them, and are reported as `encoding overflow`. No counterexample trace is printed.
+Invariants are checked in cfg order, `[]P` properties after them. `invariants_hold` returns 0 or the index of the first that fails into the model's `INVARIANT_NAMES`, so a violation reports `invariant violated: <name>`; a `[]P` property reports the PROPERTY's name. When states at the same depth fail different invariants, the CPU and GPU drivers report the one earliest in the cfg, which can differ from the one TLC reaches first. A failed `Assert`, out-of-domain function or sequence read, 32-bit integer overflow, division or modulo by zero or a negative, or CASE with no true arm and no OTHER inside an invariant reports `error evaluating invariant <name>`. Such checks are guarded as TLC's evaluation order guards them: by the operands of `/\`, `\/` and `=>` evaluated first, by the conditions of the IF and CASE arms they sit in, and in a quantifier, CHOOSE, set filter or set map by membership and short-circuiting. Inside an action, errors raised before later guards are checked in probe slots under only the guards that preceded them, and are reported as `encoding overflow`. A failed invariant or a deadlock prints a counterexample trace (below); an `encoding overflow` does not.
+
+## Counterexample traces
+
+When `gen-cpu-bfs` or `gen-gpu-bfs` stops on a failed invariant (false, or an error evaluating it) or a deadlock, the host prints a shortest counterexample: TLC's text on stderr and the same trace as the run's JSON on stdout. The exit status and the `checker error: ...` message are unchanged.
+
+```text
+Error: Invariant NotSolved is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ big = 0
+/\ small = 0
+
+State 2: <FillBigJug>
+/\ big = 5
+/\ small = 0
+...
+```
+
+```json
+{"violation": {"kind": "invariant", "name": "NotSolved"},
+ "trace": [{"state": 1, "action": "Initial predicate", "vars": {"big": 0, "small": 0}, "tla": {"big": "0", "small": "0"}},
+           {"state": 2, "action": "FillBigJug", "slot": 1, "vars": {"big": 5, "small": 0}, "tla": {"big": "5", "small": "0"}}, ...]}
+```
+
+`kind` is `invariant`, `invariant evaluation error`, `invariant encoding overflow` or `deadlock`. In `vars`, sets and sequences are arrays, records are objects, and a function is an object when its keys are numbers, strings, model values or Booleans, else an array of `[key, value]` pairs. Strings and model values are both JSON strings, so `tla` gives each value as TLA+ text too.
+
+The checking runs record nothing for a trace, so they keep their speed and the kernels are unchanged. Only after a run stops does the host explore the model again on the CPU (`host/src/trace.rs`), breadth first and only as deep as the failure, keeping each state with the index of its parent; level order does not depend on the thread count, so the trace is the same on any machine. The first state that fails as the run reported leads back to an initial state, which gives a shortest path. `--no-trace` skips this, and `--trace-limit` (2^26 states by default) caps the states it keeps.
+
+Each step names its action as TLC does: the last operator Next reaches through disjunctions, `\E` over constant domains, LETs and calls with constant arguments, with those arguments (`Send(p1,0)`). A conjunction, IF, CASE, `\A`, `\E` over a domain known only at run time or a call with such an argument ends the split, so those steps keep the enclosing name, often `Next`. A family slot's argument read from its loop shows as `_`. TLC's location suffix (`line 68, col 18 ...`) is not printed.
+
+Values print in the generator's sorted order. TLC prints set members and record fields in the order it first met them, so text can differ while the values are equal, and where several shortest paths exist TLC's search order can pick another one of the same length. `scripts/trace_check.py` compares traces with TLC's logs.
+
+The generated model carries what this needs, behind `#[cfg(not(target_arch = "nvptx64"))]` so the device build never sees it: `VAR_NAMES`, `SLOT_NAMES` (each slot's action), and a `trace` module that decodes every packed variable through a `Visit` trait (`trace::var`), writes TLA+ text (`trace::fmt_var`, `trace::fmt_state`) with only `core::fmt`, and lists successors with the slot that built them (`trace::successors`).
 
 ## Visited set
 
@@ -107,7 +140,7 @@ The build refuses PTX that contains a `call`, and writes `ptxas -v` register and
 | `host/` | CLI with the CPU and GPU (`--features gpu`) BFS drivers; prints one JSON object per run |
 | `kernels/` | The cuda-oxide kernel crate and the committed PTX |
 | `specs/` | Specs and configs from tlaplus/Examples, local configs, and generator regression fixtures (`specs/regress/`) |
-| `scripts/` | Benchmark, TLC oracle, corpus sweep and GPU verification scripts |
+| `scripts/` | Benchmark, TLC oracle, corpus sweep, trace comparison and GPU verification scripts |
 | `results/` | Raw JSON, TLC logs, sweep tables and profiles behind the published numbers |
 
 The TLC and tla-mc oracle scripts expect `tla2tools.jar` v1.8.0, CommunityModules and tla-mc in the gitignored `tools/` and `third_party/`, and the tlaplus/Examples checkout in `corpus/examples`.
