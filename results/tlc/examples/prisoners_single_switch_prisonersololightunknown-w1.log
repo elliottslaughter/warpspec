@@ -1,0 +1,37 @@
+# java -XX:+UseParallelGC -Xmx4g -cp /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/tla2tools.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/CommunityModules-deps.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/Prisoners_Single_Switch/PrisonerSoloLightUnknown.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/prisoners_single_switch_prisonersololightunknown Prisoner.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 46 and seed 8925188510959610868 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1142413] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/Prisoners_Single_Switch/Prisoner.tla
+Parsing file /tmp/tlc-6026263515970128393/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-6026263515970128393/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-6026263515970128393/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-6026263515970128393/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-6026263515970128393/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-6026263515970128393/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-6026263515970128393/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module Prisoner
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module Prisoner
+Starting... (2026-12-01 12:57:45)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 2 distinct states generated at 2026-12-01 12:57:45.
+Progress(2) at 2026-12-01 12:57:45: 6 states generated, 4 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 4 total distinct states at (2026-12-01 12:57:45)
+Finished checking temporal properties in 00s at 2026-12-01 12:57:45
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 4.3E-19
+6 states generated, 4 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+Finished in 00s at (2026-12-01 12:57:45)

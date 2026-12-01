@@ -1,0 +1,39 @@
+# java -XX:+UseParallelGC -Xmx4g -cp /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/tla2tools.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/CommunityModules-deps.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/GermanProtocol/MCGermanControl.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/germanprotocol_mcgermancontrol MCGermanControl.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 97 and seed 4882409310636339952 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1139838] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/GermanProtocol/MCGermanControl.tla
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/GermanProtocol/GermanControl.tla
+Parsing file /tmp/tlc-3480743682601178269/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-3480743682601178269/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/GermanProtocol/GermanCMPWithMutex.tla
+Parsing file /tmp/tlc-3480743682601178269/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-3480743682601178269/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-3480743682601178269/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-3480743682601178269/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-3480743682601178269/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module GermanControl
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module GermanCMPWithMutex
+Semantic processing of module MCGermanControl
+Linting of module GermanControl
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module GermanCMPWithMutex
+Linting of module MCGermanControl
+Starting... (2026-12-01 12:57:37)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-01 12:57:37.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 4.8E-14
+1946 states generated, 735 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 19.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 5 and the 95th percentile is 3).
+Finished in 00s at (2026-12-01 12:57:37)

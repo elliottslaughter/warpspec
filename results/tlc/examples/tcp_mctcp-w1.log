@@ -1,0 +1,54 @@
+# java -XX:+UseParallelGC -Xmx4g -cp /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/tla2tools.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/CommunityModules-deps.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/tcp/MCtcp.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/tcp_mctcp MCtcp.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 50 and seed -6142333301132115555 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1144790] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/tcp/MCtcp.tla
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/tcp/tcp.tla
+Parsing file /tmp/tlc-15932473198421952896/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-15932473198421952896/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-15932473198421952896/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-15932473198421952896/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-15932473198421952896/SequencesExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/SequencesExt.tla)
+Parsing file /tmp/tlc-15932473198421952896/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-15932473198421952896/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-15932473198421952896/FiniteSetsExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/FiniteSetsExt.tla)
+Parsing file /tmp/tlc-15932473198421952896/Folds.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/Folds.tla)
+Parsing file /tmp/tlc-15932473198421952896/Functions.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/Functions.tla)
+Parsing file /tmp/tlc-15932473198421952896/Bags.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Bags.tla)
+Parsing file /tmp/tlc-15932473198421952896/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module Folds
+Semantic processing of module Functions
+Semantic processing of module FiniteSetsExt
+Semantic processing of module Bags
+Semantic processing of module TLC
+Semantic processing of module SequencesExt
+Semantic processing of module tcp
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MCtcp
+Linting of module Folds
+Linting of module Functions
+Linting of module FiniteSetsExt
+Linting of module SequencesExt
+Linting of module tcp
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MCtcp
+Starting... (2026-12-01 12:58:01)
+Implied-temporal checking--satisfiability problem has 2 branches.
+Computing initial states...
+Finished computing initial states: 2 distinct states generated at 2026-12-01 12:58:01.
+Progress(14) at 2026-12-01 12:58:01: 6,322 states generated, 1,182 distinct states found, 0 states left on queue.
+Checking 2 branches of temporal properties for the complete state space with 2364 total distinct states at (2026-12-01 12:58:01)
+Finished checking temporal properties in 00s at 2026-12-01 12:58:01
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.3E-13
+6322 states generated, 1182 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 14.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 5 and the 95th percentile is 3).
+Finished in 00s at (2026-12-01 12:58:01)

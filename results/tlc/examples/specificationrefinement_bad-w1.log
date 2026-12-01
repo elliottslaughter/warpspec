@@ -1,0 +1,59 @@
+# java -XX:+UseParallelGC -Xmx4g -cp /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/tla2tools.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/CommunityModules-deps.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/SpecificationRefinement/bad.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/specificationrefinement_bad bad.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 72 and seed 1215678710009980269 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1142730] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/SpecificationRefinement/bad.tla
+Parsing file /tmp/tlc-18172138092670839151/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-18172138092670839151/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-18172138092670839151/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-18172138092670839151/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/SpecificationRefinement/abstract.tla
+Parsing file /tmp/tlc-18172138092670839151/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-18172138092670839151/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-18172138092670839151/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module abstract
+Semantic processing of module bad
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module abstract
+Linting of module bad
+Starting... (2026-12-01 12:57:47)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-01 12:57:47.
+Error: Action property line 28, col 17 to line 28, col 29 of module abstract is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ counter = 0
+/\ pc = <<"start", "start">>
+/\ tmp = <<0, 0>>
+
+State 2: <Next line 31, col 8 to line 32, col 23 of module bad>
+/\ counter = 0
+/\ pc = <<"inc", "start">>
+/\ tmp = <<0, 0>>
+
+State 3: <Next line 31, col 8 to line 32, col 23 of module bad>
+/\ counter = 0
+/\ pc = <<"inc", "inc">>
+/\ tmp = <<0, 0>>
+
+State 4: <Next line 34, col 8 to line 35, col 23 of module bad>
+/\ counter = 1
+/\ pc = <<"done", "inc">>
+/\ tmp = <<0, 0>>
+
+State 5: <Next line 34, col 8 to line 35, col 23 of module bad>
+/\ counter = 1
+/\ pc = <<"done", "done">>
+/\ tmp = <<0, 0>>
+
+13 states generated, 12 distinct states found, 3 states left on queue.
+The depth of the complete state graph search is 5.
+Finished in 00s at (2026-12-01 12:57:47)
+Trace exploration spec path: ./bad_TTrace_1796151467.tla
