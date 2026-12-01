@@ -143,6 +143,18 @@
           "stateDepth": 17
         }
       ]
+    },
+    {
+      "path": "specs/regress/SeqSubset.tla",
+      "models": [
+        {
+          "path": "specs/regress/SeqSubset.cfg",
+          "result": "success",
+          "distinctStates": 65,
+          "totalStates": 338,
+          "stateDepth": 8
+        }
+      ]
     }
   ]
 }

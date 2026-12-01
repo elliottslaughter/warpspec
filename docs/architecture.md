@@ -24,7 +24,7 @@ A spec that EXTENDS CommunityModules needs `--lib <CommunityModules>/modules`, a
 
 Each variable's type comes from a TypeOK-style `v \in S` invariant conjunct. Failing that, the generator uses the variable's Init values, widened by the values Next assigns until they stop growing. Integer ranges are tightened from CONSTRAINT and invariant bounds. An integer with no bound gets `--int-bits` bits (5 by default) and a runtime overflow check.
 
-Bounded integers, enums, Booleans, bitsets over finite universes and bounded sequences are packed first-fit into a few `u64` words (`gen/src/ty.rs`). PaxosCommit's `msgs \in SUBSET Message`, for example, becomes a 215-bit set over the 215 messages its constants allow.
+Bounded integers, enums, Booleans, bitsets over finite universes and bounded sequences are packed first-fit into a few `u64` words (`gen/src/ty.rs`). PaxosCommit's `msgs \in SUBSET Message`, for example, becomes a 215-bit set over the 215 messages its constants allow. A set of sequences, `v \in SUBSET Seq(S)`, takes its universe from invariant conjuncts that bound its members' lengths, such as `\A s \in v : Len(s) < N`; a member outside those lengths cannot be encoded and stops the run.
 
 ## Staged evaluation
 

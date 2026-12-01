@@ -1747,12 +1747,12 @@ impl<'a> Gen<'a> {
             }
             Sym::Subset(b) => match x {
                 Set(u, ws) => {
-                    let base = b.elems()?;
+                    // by membership, so an infinite base such as Seq(S) is never listed
                     let mut acc = C(CV::Bool(true));
                     for (w, (code, m)) in ws.iter().enumerate() {
                         let mut outside = 0u64;
                         for i in 0..64.min(u.len() - 64 * w) {
-                            if m >> i & 1 == 1 && base.binary_search(&u.list[64 * w + i]).is_err() {
+                            if m >> i & 1 == 1 && !u.list[64 * w + i].member(b)? {
                                 outside |= 1 << i;
                             }
                         }
