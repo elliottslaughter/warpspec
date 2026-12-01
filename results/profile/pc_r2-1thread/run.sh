@@ -9,7 +9,7 @@ host=$HOME/.cache/tla-gpu/target-compact/release/tla-gpu-host
 ts() { TZ=America/Chicago date '+%F %H:%M:%S %Z'; }
 
 echo "== $(ts) tla-mc build + 1-worker run; loadavg $(cut -d' ' -f1-3 /proc/loadavg)"
-"$here/scripts/tlamc_bench.sh" 1 specs/paxos_commit/PaxosCommit.tla PaxosCommit.cfg pc-r2-w1-prof 2>&1 | grep -v "^progress"
+(cd "$here" && cargo xtask bench tlamc 1 specs/paxos_commit/PaxosCommit.tla PaxosCommit.cfg pc-r2-w1-prof) 2>&1 | grep -v "^progress"
 crate=$(ls -td "$HOME"/.cache/tla-mc/gen/paxoscommit-* | head -1)
 echo "crate $crate"
 rm -rf "$S/crate" && cp -a "$crate" "$S/crate"

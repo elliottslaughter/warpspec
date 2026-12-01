@@ -694,9 +694,10 @@ fn scan_industrial(root: &Path, prefix: &Path) -> Result<()> {
         find_recursive(&repo, &|name: &str| name.ends_with(".cfg"), &mut cfgs);
         cfgs.sort();
         for cfg in cfgs {
-            let Ok(text) = read_text(&cfg) else {
-                continue;
-            };
+            // an unreadable cfg stops the scan, as in the script, so the summary never
+            // reports percentages over a corpus with silently missing models
+            let text =
+                read_text(&cfg).wrap_err_with(|| format!("could not read {}", cfg.display()))?;
             if !MODEL_CFG.is_match(&text) {
                 continue;
             }
@@ -718,16 +719,18 @@ fn scan_industrial(root: &Path, prefix: &Path) -> Result<()> {
         }
     }
 
-    let rows: Vec<Row> = jobs
+    let rows = jobs
         .into_par_iter()
-        .map(|(repo, cfg, tla)| {
+        .map(|(repo, cfg, tla)| -> Result<Row> {
             let relative = |path: &Path| {
                 path.strip_prefix(root)
                     .unwrap_or(path)
                     .display()
                     .to_string()
             };
-            let source = read_text(&tla).unwrap_or_default();
+            // like an unreadable cfg, an unreadable spec stops the scan
+            let source =
+                read_text(&tla).wrap_err_with(|| format!("could not read {}", tla.display()))?;
             let pluscal = source.contains("--algorithm") || source.contains("--fair algorithm");
             let mut row = Row::new();
             push(&mut row, "spec", relative(&tla));
@@ -741,9 +744,9 @@ fn scan_industrial(root: &Path, prefix: &Path) -> Result<()> {
             analyse_into(&mut row, &corpus, &tla, &cfg);
             let name = repo.file_name().unwrap_or_default().to_string_lossy();
             push(&mut row, "repo", name);
-            row
+            Ok(row)
         })
-        .collect();
+        .collect::<Result<Vec<Row>>>()?;
     write(
         &rows,
         prefix,

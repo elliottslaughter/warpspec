@@ -144,14 +144,15 @@ fn tee_stdout(
     json: &Path,
     echo: bool,
 ) -> Result<Vec<u8>> {
+    // the log opens first, so a bad path fails before the checker starts
+    let mut file =
+        File::create(json).wrap_err_with(|| format!("could not create {}", json.display()))?;
     let mut child = Command::new(bin)
         .arg(check.as_arg())
         .args(args)
         .stdout(Stdio::piped())
         .spawn()
         .wrap_err_with(|| format!("could not start {}", bin.display()))?;
-    let mut file =
-        File::create(json).wrap_err_with(|| format!("could not create {}", json.display()))?;
     let mut pipe = child.stdout.take().ok_or_else(|| eyre!("no stdout pipe"))?;
     let mut captured = Vec::new();
     let mut buf = [0u8; 8192];

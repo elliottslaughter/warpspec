@@ -503,11 +503,12 @@ fn submit_cpu_wraps_the_command_in_a_niced_scope() {
     let out = run(&mut sb.xtask(&[
         "submit",
         "cpu",
+        "sweep",
         "--timeout",
         "6h",
         "--after",
         "task-1",
-        "sweep",
+        "--dry-run",
         "--",
         "bash",
         "-c",
@@ -525,6 +526,7 @@ fn submit_cpu_wraps_the_command_in_a_niced_scope() {
             "6h",
             "--after",
             "task-1",
+            "--dry-run",
             "--",
             "systemd-run",
             "--user",
@@ -538,6 +540,16 @@ fn submit_cpu_wraps_the_command_in_a_niced_scope() {
             "echo ${x}",
         ]
     );
+
+    // no command after `--` is a usage error, before homebased is called
+    let out = run(&mut sb.xtask(&["submit", "cpu", "sweep", "--timeout", "6h"]));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("usage: xtask submit cpu"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(stdout(&out), "");
 }
 
 /// A small corpus covering EXTENDS through an ancestor directory, nested comments, CRLF line
@@ -733,4 +745,20 @@ fn scan_features_industrial_matches_the_python_scan() {
         read(&sb.root().join("industrial-summary.md")),
         INDUSTRIAL_SUMMARY_MD
     );
+
+    // an unreadable cfg stops the scan instead of dropping its model from the totals
+    let cfg = corpus.join("repo-b/Spec.cfg");
+    fs::set_permissions(&cfg, fs::Permissions::from_mode(0o000)).expect("chmod");
+    if fs::read(&cfg).is_ok() {
+        // root reads it anyway, so there is no unreadable file to scan
+        return;
+    }
+
+    let out = run(sb
+        .xtask(&["scan-features", "industrial"])
+        .arg(&corpus)
+        .arg("industrial-unreadable"));
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("could not read"), "{}", stderr(&out));
+    assert!(!sb.root().join("industrial-unreadable-models.tsv").exists());
 }

@@ -1,2 +1,3 @@
 [alias]
-xtask = "run --manifest-path xtask/Cargo.toml --"
+# --quiet keeps cargo's Finished and Running lines out of the commands' output
+xtask = "run --quiet --manifest-path xtask/Cargo.toml --"

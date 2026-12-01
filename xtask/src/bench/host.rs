@@ -222,11 +222,13 @@ pub fn print_uptime() -> Result<()> {
     Ok(())
 }
 
-/// This machine's host name
+/// This machine's host name, from `hostname` as the scripts printed it
 pub fn hostname() -> Result<String> {
-    let name =
-        fs::read_to_string("/proc/sys/kernel/hostname").wrap_err("could not read the host name")?;
-    Ok(name.trim().to_owned())
+    let out = Command::new("hostname")
+        .output()
+        .wrap_err("could not run hostname")?;
+    check_status("hostname", out.status)?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 /// The first three fields of `/proc/loadavg`, kept as printed for logs

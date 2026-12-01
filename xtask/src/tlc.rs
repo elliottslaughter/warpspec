@@ -402,8 +402,10 @@ fn pc_r3_oracles(root: &RepoRoot, args: &PcR3Args) -> Result<()> {
         cfg: cfg.clone(),
         tag: tag.clone(),
     };
-    tlamc::run(root, &tlamc_run, &tlamc::Mode::from_env(), &mut tail)?;
+    // the tail prints before any failure returns, as the old pipelines' `tail` did
+    let tlamc_result = tlamc::run(root, &tlamc_run, &tlamc::Mode::from_env(), &mut tail);
     tail.finish();
+    tlamc_result?;
 
     // the same TLC settings as every other oracle run; the box has 56 GB
     let mut tail = TailSink::new(8, None);
@@ -413,9 +415,9 @@ fn pc_r3_oracles(root: &RepoRoot, args: &PcR3Args) -> Result<()> {
         cfg,
         tag,
     };
-    bench(root, &run, &[], args.jvm.resolve()?, &mut tail)?;
+    let bench_result = bench(root, &run, &[], args.jvm.resolve()?, &mut tail);
     tail.finish();
-    Ok(())
+    bench_result
 }
 
 #[derive(Debug, Args)]
