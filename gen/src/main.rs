@@ -59,6 +59,32 @@ const STANDARD: &[&str] = &[
     "Reals",
 ];
 
+/// The starts of `w` in `src` not followed by a letter, as the lexer ends a `\\word`
+fn word_starts<'s>(src: &'s str, w: &'s str) -> impl Iterator<Item = usize> + 's {
+    src.match_indices(w).map(|(i, _)| i).filter(move |&i| {
+        !src[i + w.len()..]
+            .bytes()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+    })
+}
+
+fn has_word(src: &str, w: &str) -> bool {
+    word_starts(src, w).next().is_some()
+}
+
+fn replace_word(src: &str, w: &str, to: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut last = 0;
+    for i in word_starts(src, w) {
+        out.push_str(&src[last..i]);
+        out.push_str(to);
+        last = i + w.len();
+    }
+    out.push_str(&src[last..]);
+    out
+}
+
 fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Result<()> {
     if out.iter().any(|m| m.name == name) || STANDARD.contains(&name) {
         return Ok(());
@@ -74,6 +100,16 @@ fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Resu
         .find(|p| p.is_file())
         .ok_or(eyre!("module {name} not found"))?;
     let src = std::fs::read_to_string(&path)?;
+    // tla-mc does not lex action composition, so `\\cdot` is read as `\\oslash`, which has a
+    // fitting precedence and is used nowhere else here
+    let src = if has_word(&src, "\\cdot") {
+        if has_word(&src, "\\oslash") || src.contains("(/)") {
+            bail!("{}: uses both \\cdot and \\oslash", path.display());
+        }
+        replace_word(&src, "\\cdot", act::CDOT)
+    } else {
+        src
+    };
     let mut toks = lexer::lex_module(&src).map_err(|e| eyre!("{}: {e}", path.display()))?;
     // tla-mc cannot define the infix `|` (CommunityModules Bitwise's Or), so it is read as
     // \ominus, which has the same precedence and is defined nowhere else here
@@ -96,8 +132,8 @@ fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Resu
     for inst in m.instances.clone() {
         let mut group = Vec::new();
         // an INSTANCE the model never uses may fail to load or expand; skip it then
-        if load(dir, libs, &inst.module, &mut group).is_err() {
-            eprintln!("note: INSTANCE {} not loaded", inst.module);
+        if let Err(e) = load(dir, libs, &inst.module, &mut group) {
+            eprintln!("note: INSTANCE {} not loaded: {e}", inst.module);
             continue;
         }
         match tla_mc::instance::expand(&inst, &group) {
@@ -461,6 +497,7 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         rec_cache: Default::default(),
         ibounds: Default::default(),
         state_reads: Default::default(),
+        cont: Default::default(),
     };
     let e = |s: String| eyre!(s);
     let (init_ast, next_ast): (&Ast, &Ast) = match (&cfg.spec, &cfg.init, &cfg.next) {
@@ -589,7 +626,14 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let init_cvs: HashMap<String, Vec<CV>> = match &init_vals {
         Some(m) => m.clone(),
         None => g
-            .enumerate(init_ast, &None, Cx { init: true, ..Default::default() })
+            .enumerate(
+                init_ast,
+                &None,
+                Cx {
+                    init: true,
+                    ..Default::default()
+                },
+            )
             .map(|brs| {
                 let mut m: HashMap<String, Vec<CV>> = HashMap::new();
                 for b in &brs {
@@ -689,6 +733,7 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let brs = g.enumerate(next_ast, &None, Cx::on("s")).map_err(e)?;
     let mut slots = Vec::new();
     let mut incomplete = Vec::new();
+    let mut failing = Vec::new();
     for mut b in brs {
         let mut writes = Vec::new();
         let label = b.label.join(" ");
@@ -700,7 +745,17 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
                 None => missing.push(n.clone()),
             }
         }
-        if !missing.is_empty() {
+        if b.ghost {
+            // A's successor in `A \\cdot B`: generated, then dropped like a constrained state,
+            // which also keeps it from being a deadlock; errors evaluating A come first
+            writes.clear();
+            b.checks.push(("false".into(), stage::Kind::Constrained));
+        } else if let Some(m) = &b.failed {
+            // TLC raises the error before the successor exists, so the slot writes nothing and
+            // no ACTION_CONSTRAINT applies
+            failing.push(format!("{label} ({m})"));
+            writes.clear();
+        } else if !missing.is_empty() {
             // TLC reports a successor that leaves a variable unspecified as an error, so the
             // slot stops the run once its guards hold, before any CONSTRAINT could prune it
             incomplete.push(format!("{label} ({})", missing.join(", ")));
@@ -740,6 +795,13 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             "{} slots leave a variable unassigned and stop the run if enabled, as TLC does: {}",
             incomplete.len(),
             incomplete.join("; ")
+        ));
+    }
+    if !failing.is_empty() {
+        notes.push(format!(
+            "{} slots raise an evaluation error and stop the run if enabled, as TLC does: {}",
+            failing.len(),
+            failing.join("; ")
         ));
     }
     if !cfg.action_constraints.is_empty() {
@@ -1020,10 +1082,12 @@ fn rename(a: &Ast, x: &str, y: &str) -> std::result::Result<Ast, String> {
         Ast::Apply(n, args) if n == x => Ast::Apply(
             y.to_string(),
             args.iter()
-                .map(|e| rename(e, x, y).unwrap_or_else(|w| {
-                    err.get_or_insert(w);
-                    e.clone()
-                }))
+                .map(|e| {
+                    rename(e, x, y).unwrap_or_else(|w| {
+                        err.get_or_insert(w);
+                        e.clone()
+                    })
+                })
                 .collect(),
         ),
         _ => tla_mc::compile::map_children(a, &mut |e| {

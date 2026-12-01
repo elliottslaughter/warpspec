@@ -77,6 +77,9 @@ pub struct Cx {
     pub assigns: BTreeMap<String, V>,
     pub init: bool,
     pub checks: Vec<(String, Kind)>,
+    /// how many checks evaluation has raised, counting those already present or implied by
+    /// their guards, which may not be under other guards
+    pub raised: usize,
     /// conditions of the runtime IF/CASE arms being evaluated, which guard checks
     pub conds: Vec<String>,
     pub used_prime: bool,
@@ -94,6 +97,15 @@ pub struct Cx {
     pub mult: Vec<V>,
     /// nesting of LET-function bodies entered while counting branches
     pub fn_depth: usize,
+    /// the TLC evaluation error that ends the branch: its later conjuncts are never evaluated,
+    /// and the slot stops the run once its guards so far hold
+    pub failed: Option<String>,
+    /// in the second action of `A \\cdot B`: the state A produced, which B's unprimed
+    /// variables read (`src` is then None, so nothing staged over the first state is reused)
+    pub over: Option<Rc<BTreeMap<String, V>>>,
+    /// a successor of the first action of `A \\cdot B`, which TLC counts as generated, and
+    /// so against a deadlock, but does not explore
+    pub ghost: bool,
 }
 
 impl Cx {
@@ -117,23 +129,38 @@ pub struct Frame<'a> {
     name: String,
     b: Bind<'a>,
     up: Env<'a>,
+    /// unique for the generator's run, so a lazy binding's staged value can be cached by it
+    id: u64,
 }
 
 pub type Env<'a> = Option<Rc<Frame<'a>>>;
 
+thread_local! {
+    static FRAMES: Cell<u64> = const { Cell::new(0) };
+}
+
 pub fn bind<'a>(env: &Env<'a>, name: &str, b: Bind<'a>) -> Env<'a> {
+    let id = FRAMES.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
     Some(Rc::new(Frame {
         name: name.to_string(),
         b,
         up: env.clone(),
+        id,
     }))
 }
 
 pub fn lookup<'e, 'a>(env: &'e Env<'a>, name: &str) -> Option<&'e Bind<'a>> {
+    lookup_frame(env, name).map(|f| &f.b)
+}
+
+fn lookup_frame<'e, 'a>(env: &'e Env<'a>, name: &str) -> Option<&'e Frame<'a>> {
     let mut e = env;
     while let Some(f) = e {
         if f.name == name {
-            return Some(&f.b);
+            return Some(f);
         }
         e = &f.up;
     }
@@ -158,6 +185,7 @@ const BUILTIN_OPS: &[&str] = &[
     "PrintT",
     "Assert",
     "SelectSeq",
+    "LongestCommonPrefix",
 ];
 
 /// Infix operators the evaluator implements itself, which a module's definition of the same
@@ -222,6 +250,8 @@ pub struct Gen<'a> {
     /// How many variable reads staging has made, so a named operator's value is memoized
     /// only when evaluating it read no state (current, primed or Init's)
     pub state_reads: Cell<u64>,
+    /// whether more conjuncts follow the action being enumerated
+    pub cont: Cell<bool>,
 }
 
 /// Staging unrolls every call, so recursion must bottom out on generation-time values;
@@ -480,9 +510,16 @@ fn regraph(like: &V, g: Vec<(CV, V)>) -> V {
 
 impl<'a> Gen<'a> {
     pub fn t(&self, cx: &mut Cx, ty: &str, expr: String) -> String {
+        // a temp is a pure function of earlier ones, so the same expression in the same
+        // context is the same value: one temp, so a check and the guard it repeats match
+        let key = format!("t#{ty}#{expr}");
+        if let Some(V::B(c)) = cx.cache.get(&key) {
+            return c.clone();
+        }
         let n = self.tmp.get();
         self.tmp.set(n + 1);
         cx.stmts.push(format!("let v{n}: {ty} = {expr};"));
+        cx.cache.insert(key, V::B(format!("v{n}")));
         format!("v{n}")
     }
 
@@ -508,12 +545,20 @@ impl<'a> Gen<'a> {
         if ok == "true" {
             return;
         }
+        cx.raised += 1;
+        // a check that one of its own guards states holds wherever it is evaluated
+        if cx.conds.contains(&ok) {
+            return;
+        }
         let ok = if cx.conds.is_empty() {
             ok
         } else {
             format!("!({}) || ({ok})", cx.conds.join(" && "))
         };
-        cx.checks.push((ok, kind));
+        // the same check raised again, as re-staging an expression does, adds nothing
+        if !cx.checks.iter().any(|(c, k)| *c == ok && *k == kind) {
+            cx.checks.push((ok, kind));
+        }
     }
 
     // ---- booleans and integers ---------------------------------------------
@@ -571,6 +616,14 @@ impl<'a> Gen<'a> {
             }));
         }
         let (x, y) = (iv(&a)?, iv(&b)?);
+        // a temp compared with itself, such as SubSeq(s, m, Len(s))'s n <= Len(s)
+        if x == y {
+            match op {
+                "<=" | "=<" | "\\leq" | ">=" | "\\geq" => return Ok(V::C(CV::Bool(true))),
+                "<" | ">" => return Ok(V::C(CV::Bool(false))),
+                _ => {}
+            }
+        }
         let (ra, rb) = (self.irange(&a), self.irange(&b));
         // comparisons the bounds decide fold to constants
         if let (Some((alo, ahi)), Some((blo, bhi))) = (ra, rb) {
@@ -645,8 +698,9 @@ impl<'a> Gen<'a> {
             }
             "<" => V::B(self.t(cx, "bool", format!("{x} < {y}"))),
             "<=" | "=<" | "\\leq" => V::B(self.t(cx, "bool", format!("{x} <= {y}"))),
-            ">" => V::B(self.t(cx, "bool", format!("{x} > {y}"))),
-            ">=" | "\\geq" => V::B(self.t(cx, "bool", format!("{x} >= {y}"))),
+            // written as < and <= so either spelling of one comparison shares a temp
+            ">" => V::B(self.t(cx, "bool", format!("{y} < {x}"))),
+            ">=" | "\\geq" => V::B(self.t(cx, "bool", format!("{y} <= {x}"))),
             _ => return Err(format!("integer operator {op} on runtime values")),
         })
     }
@@ -1823,12 +1877,19 @@ impl<'a> Gen<'a> {
     }
 
     pub fn seq_len(&self, cx: &mut Cx, t: &Ty, c: &str) -> V {
+        // one temp per sequence, so comparisons of its length with itself fold
+        let key = format!("len#{c}");
+        if let Some(v) = cx.cache.get(&key) {
+            return v.clone();
+        }
         let (lw, _, cap) = Self::seq_parts(t);
-        self.ti(
+        let v = self.ti(
             cx,
             format!("({c} & {:#x}) as i64", mask(lw)),
             Some((0, cap as i64)),
-        )
+        );
+        cx.cache.insert(key, v.clone());
+        v
     }
 
     /// s[i], 1-based; out of range reads padding, which TLC would report as an error
@@ -2073,6 +2134,26 @@ impl<'a> Gen<'a> {
     /// The `t.width()` bits that encode `v`, recording range checks
     pub fn encode(&self, cx: &mut Cx, t: &Ty, v: &V) -> R<String> {
         let w = t.width()?;
+        // one of several constants into an aggregate type: each member's encoding, whose
+        // checks hold only when the value is that member
+        if let V::E(u, c) = v
+            && matches!(t, Ty::Seq { .. } | Ty::Rec(_) | Ty::Fun(_) | Ty::Bool)
+        {
+            let mut acc: Option<String> = None;
+            for (i, x) in u.list.iter().enumerate().rev() {
+                let hit = format!("{c} == {i}");
+                cx.conds.push(hit.clone());
+                let e = self.encode(cx, t, &V::C(x.clone()));
+                cx.conds.pop();
+                let e = e?;
+                acc = Some(match acc {
+                    None => e,
+                    Some(rest) => format!("(if {hit} {{ {e} }} else {{ {rest} }})"),
+                });
+            }
+            // an inferred universe Next has not widened yet holds no value
+            return Ok(acc.unwrap_or_else(|| "0u64".into()));
+        }
         Ok(match t {
             Ty::Int { lo, hi, lo_c, hi_c } => {
                 let (lo, hi) = (lo.unwrap(), hi.unwrap());
@@ -2309,6 +2390,11 @@ impl<'a> Gen<'a> {
                 .cloned()
                 .ok_or(format!("{v} read before Init assigns it"));
         }
+        if let Some(o) = &cx.over {
+            return o.get(v).cloned().ok_or(format!(
+                "{v} read in the second action of \\cdot, which the first leaves unassigned"
+            ));
+        }
         let src = cx.src.ok_or(format!("{v} read where there is no state"))?;
         let key = format!("{src}.{v}");
         if let Some(x) = cx.cache.get(&key) {
@@ -2427,11 +2513,57 @@ impl<'a> Gen<'a> {
 
     // ---- names and operators ----------------------------------------------------
 
+    /// `body` for one element of a runtime set, its checks guarded by membership `g`. An
+    /// element whose body TLC could not evaluate, such as one applying a function outside its
+    /// domain, is TLC's error if it is ever a member, and is skipped (None)
+    fn member_ev(&self, cx: &mut Cx, env: &Env<'a>, g: &V, body: &'a Ast) -> R<Option<V>> {
+        match self.ev_after(cx, env, g, true, body) {
+            Ok(v) => Ok(Some(v)),
+            Err(m) if m.starts_with(crate::cv::EVAL_ERROR) && matches!(g, V::B(_)) => {
+                let ok = self.not(cx, g.clone())?;
+                self.check(cx, bv(&ok)?, Kind::Error);
+                Ok(None)
+            }
+            Err(m) => Err(m),
+        }
+    }
+
+    /// Stages `f` once per source state under `name`: lazy operator arguments and LET
+    /// definitions re-evaluate their expression at every use, and a check that keeps the uses
+    /// live would otherwise repeat the whole staging each time. Only a value that read no
+    /// primed variable and raised no check, which must be raised again under each use's
+    /// guards, is the same at every use
+    fn staged_once(&self, cx: &mut Cx, name: &str, f: impl FnOnce(&mut Cx) -> R<V>) -> R<V> {
+        let key = cx
+            .src
+            .filter(|_| !cx.init && !cx.primed)
+            .map(|s| format!("{s}#{name}"));
+        if let Some(x) = key.as_ref().and_then(|k| cx.cache.get(k)) {
+            return Ok(x.clone());
+        }
+        let raised = cx.raised;
+        let primed_before = std::mem::take(&mut cx.used_prime);
+        let v = f(cx);
+        let primed = cx.used_prime;
+        cx.used_prime |= primed_before;
+        let v = v?;
+        if let Some(k) = key
+            && !primed
+            && cx.raised == raised
+            && !matches!(v, V::C(_))
+        {
+            cx.cache.insert(k, v.clone());
+        }
+        Ok(v)
+    }
+
     fn ident(&self, cx: &mut Cx, env: &Env<'a>, n: &str) -> R<V> {
-        if let Some(b) = lookup(env, n) {
-            return match b.clone() {
+        if let Some(f) = lookup_frame(env, n) {
+            return match f.b.clone() {
                 Bind::Val(v) => Ok(v),
-                Bind::Lazy(a, e) => self.ev(cx, &e, a),
+                Bind::Lazy(a, e) => {
+                    self.staged_once(cx, &format!("lazy:{}", f.id), |cx| self.ev(cx, &e, a))
+                }
                 Bind::Op(..) => Err(format!("operator {n} used as a value")),
             };
         }
@@ -2453,35 +2585,15 @@ impl<'a> Gen<'a> {
             if let Some(c) = self.memo.borrow().get(n) {
                 return Ok(V::C(c.clone()));
             }
-            // a state-dependent value is staged once per source state: lazy operator
-            // arguments re-evaluate the name at every use, and a check that keeps the uses live
-            // would otherwise repeat the whole staging each time
-            let key = cx.src.filter(|_| !cx.init && !cx.primed).map(|s| format!("{s}#{n}"));
-            if let Some(x) = key.as_ref().and_then(|k| cx.cache.get(k)) {
-                return Ok(x.clone());
-            }
             let before = self.state_reads.get();
-            let raised = cx.checks.len();
-            let primed_before = std::mem::take(&mut cx.used_prime);
-            let v = self.ev(cx, &None, &d.body);
-            let primed = cx.used_prime;
-            cx.used_prime |= primed_before;
-            let v = v?;
-            // only a value that read no primed variable and raised no check, which must be
-            // raised again under each use's guards, is the same at every use
-            if let Some(k) = key
-                && !primed
-                && cx.checks.len() == raised
-                && !matches!(v, V::C(_))
-            {
-                cx.cache.insert(k, v.clone());
-            }
+            let raised = cx.raised;
+            let v = self.staged_once(cx, &format!("def:{n}"), |cx| self.ev(cx, &None, &d.body))?;
             // a constant that came from reading a constant-valued variable (in Init, or a
             // primed read of an assigned constant) holds only in this branch, and one whose
             // evaluation raised checks must raise them again at each use, under its guards
             if let V::C(c) = &v
                 && self.state_reads.get() == before
-                && cx.checks.len() == raised
+                && cx.raised == raised
             {
                 self.memo.borrow_mut().insert(n.to_string(), c.clone());
             }
@@ -3128,6 +3240,48 @@ impl<'a> Gen<'a> {
             _ => {}
         }
         ev_args(cx, &mut a)?;
+        // a sequence held as one of a set of constant tuples, such as a variable typed by
+        // {<<>>, <<1>>, <<1, 2>>}: the result for each, chosen by the value's index
+        if let ("Len" | "Head" | "Tail", [V::E(u, c)]) = (n, a.as_slice())
+            && u.list.iter().all(|x| matches!(x, CV::Tup(_)))
+        {
+            let (u, c) = (u.clone(), c.clone());
+            let mut outs = Vec::new();
+            for (i, x) in u.list.iter().enumerate() {
+                let CV::Tup(xs) = x else { unreachable!() };
+                let r = match n {
+                    "Len" => Some(CV::Int(xs.len() as i64)),
+                    "Head" => xs.first().cloned(),
+                    _ => (!xs.is_empty()).then(|| CV::Tup(xs[1..].to_vec())),
+                };
+                match r {
+                    Some(r) => outs.push((i, r)),
+                    // Head or Tail of <<>> is TLC's error
+                    None => self.check(cx, format!("{c} != {i}"), Kind::Error),
+                }
+            }
+            if n == "Len" {
+                let lens: Vec<i64> = outs.iter().map(|(_, r)| r.as_int()).collect::<R<_>>()?;
+                let (lo, hi) = (
+                    lens.iter().copied().min().unwrap_or(0),
+                    lens.iter().copied().max().unwrap_or(0),
+                );
+                let mut code = "0i64".to_string();
+                for ((i, _), l) in outs.iter().zip(&lens).rev() {
+                    code = format!("if {c} == {i} {{ {l}i64 }} else {{ {code} }}");
+                }
+                return Ok(self.ti(cx, code, Some((lo, hi))));
+            }
+            let CV::Set(list) = CV::set(outs.iter().map(|(_, r)| r.clone()).collect()) else {
+                unreachable!()
+            };
+            let w = Rc::new(Univ::new(list));
+            let mut code = "0u64".to_string();
+            for (i, r) in outs.iter().rev() {
+                code = format!("if {c} == {i} {{ {}u64 }} else {{ {code} }}", w.idx[r]);
+            }
+            return Ok(V::E(w.clone(), self.t(cx, "u64", code)));
+        }
         match (n, a.as_slice()) {
             ("Len", [s]) => match s {
                 V::Seq(t, c) => Ok(self.seq_len(cx, t, c)),
@@ -3255,6 +3409,62 @@ impl<'a> Gen<'a> {
             ("Range", [f]) => {
                 let g = graph(f).ok_or("Range of a non-function")?;
                 Ok(norm(V::Elems(g.into_iter().map(|(_, v)| v).collect())))
+            }
+            // SequencesExt's definition ranges over every prefix of every member; the prefix
+            // here grows while every member is that long and agrees with the first
+            ("LongestCommonPrefix", [V::C(s)]) => {
+                let seqs: Vec<Vec<CV>> = s
+                    .elems()?
+                    .into_iter()
+                    .map(|x| match x {
+                        CV::Tup(xs) => Ok(xs),
+                        x => Err(format!("LongestCommonPrefix of a set holding {x}")),
+                    })
+                    .collect::<R<_>>()?;
+                let first = seqs.first().ok_or("LongestCommonPrefix of {}")?;
+                let n = (0..first.len())
+                    .take_while(|&i| seqs.iter().all(|q| q.get(i) == Some(&first[i])))
+                    .count();
+                Ok(V::C(CV::Tup(first[..n].to_vec())))
+            }
+            ("LongestCommonPrefix", [V::Elems(xs)])
+                if xs.iter().all(|x| matches!(x, V::Seq(t, _) if Some(t) == xs.first().and_then(|f| if let V::Seq(t0, _) = f { Some(t0) } else { None }))) =>
+            {
+                let V::Seq(t, c0) = &xs[0] else { unreachable!() };
+                let (lw, ew, cap) = Self::seq_parts(t);
+                let lens: Vec<String> = xs
+                    .iter()
+                    .map(|x| {
+                        let V::Seq(_, c) = x else { unreachable!() };
+                        format!("({c} & {:#x})", mask(lw))
+                    })
+                    .collect();
+                let mut run = "true".to_string();
+                let mut count = Vec::new();
+                for i in 1..=cap {
+                    let at = |c: &str| format!("(({c} >> {}) & {:#x})", lw as usize + ew as usize * (i - 1), mask(ew));
+                    let mut parts: Vec<String> = lens.iter().map(|l| format!("{l} >= {i}")).collect();
+                    for x in &xs[1..] {
+                        let V::Seq(_, c) = x else { unreachable!() };
+                        parts.push(format!("{} == {}", at(c), at(c0)));
+                    }
+                    run = self.t(cx, "bool", format!("{run} && {}", parts.join(" && ")));
+                    count.push(format!("({run} as i64)"));
+                }
+                if count.is_empty() {
+                    return Ok(V::Seq(t.clone(), "0u64".into()));
+                }
+                // the first member's first L elements, L <= its length by construction
+                let l = self.t(cx, "u64", format!("({}) as u64", count.join(" + ")));
+                let body = self.t(
+                    cx,
+                    "u64",
+                    format!("({c0} >> {lw}) & (if {l} * {ew} >= 64 {{ u64::MAX }} else {{ (1u64 << ({l} * {ew})) - 1 }})"),
+                );
+                Ok(V::Seq(
+                    t.clone(),
+                    self.t(cx, "u64", format!("if {l} == 0 {{ 0 }} else {{ ({body} << {lw}) | {l} }}")),
+                ))
             }
             _ => Err(format!("unsupported operator {n} on {a:?}")),
         }
@@ -3516,9 +3726,13 @@ impl<'a> Gen<'a> {
                 .into_iter()
                 .find(|(d, _)| d == kc)
                 .map(|(_, v)| v)
-                .ok_or(format!("{kc} outside the domain"));
+                .ok_or(crate::cv::eval_error(format!("{kc} outside the domain")));
         }
-        // runtime argument: a chain over the domain; outside it reads the last entry
+        // runtime argument: a chain over the domain. An argument outside the domain is TLC's
+        // error, checked for each value it can take outside it, or for every value when
+        // those are unknown
+        let dom: Vec<CV> = g.iter().map(|(d, _)| d.clone()).collect();
+        self.check_in_domain(cx, k, &dom)?;
         let mut acc: Option<V> = None;
         for (d, v) in g.into_iter().rev() {
             acc = Some(match acc {
@@ -3530,6 +3744,70 @@ impl<'a> Gen<'a> {
             });
         }
         acc.ok_or("application of an empty function".into())
+    }
+
+    /// Raises TLC's error for a runtime argument outside a function's domain `dom`: a range
+    /// test for an integer over a contiguous integer domain, one bitmask test for an enum,
+    /// else a test per value the argument can take outside the domain
+    fn check_in_domain(&self, cx: &mut Cx, k: &V, dom: &[CV]) -> R<()> {
+        let ints: Option<Vec<i64>> = dom.iter().map(|d| d.as_int().ok()).collect();
+        if let (V::I(_), Some(mut is)) = (k, ints) {
+            is.sort();
+            let (Some(&a), Some(&b)) = (is.first(), is.last()) else {
+                self.check(cx, "false".into(), Kind::Error);
+                return Ok(());
+            };
+            if b - a + 1 == is.len() as i64 {
+                let lo = self.arith(cx, ">=", k.clone(), V::C(CV::Int(a)))?;
+                let hi = self.arith(cx, "<=", k.clone(), V::C(CV::Int(b)))?;
+                let ok = self.and(cx, lo, hi)?;
+                if !matches!(ok, V::C(CV::Bool(true))) {
+                    self.check(cx, bv(&ok)?, Kind::Error);
+                }
+                return Ok(());
+            }
+        }
+        if let V::E(u, c) = k {
+            let out: Vec<usize> = (0..u.len())
+                .filter(|&i| !dom.contains(&u.list[i]))
+                .collect();
+            if out.is_empty() {
+                return Ok(());
+            }
+            let test = if u.len() <= 64 {
+                let m = out.iter().fold(0u64, |m, &i| m | 1 << i);
+                format!("({m:#x}u64 >> {c}) & 1 == 0")
+            } else {
+                out.iter()
+                    .map(|i| format!("{c} != {i}"))
+                    .collect::<Vec<_>>()
+                    .join(" && ")
+            };
+            self.check(cx, test, Kind::Error);
+            return Ok(());
+        }
+        match possible(self, k) {
+            Some(ps) => {
+                for p in ps.into_iter().filter(|p| !dom.contains(p)) {
+                    let hit = self.eq(cx, k, &V::C(p))?;
+                    let ok = self.not(cx, hit)?;
+                    if !matches!(ok, V::C(CV::Bool(true))) {
+                        self.check(cx, bv(&ok)?, Kind::Error);
+                    }
+                }
+            }
+            None => {
+                let mut inside = V::C(CV::Bool(false));
+                for d in dom {
+                    let hit = self.eq(cx, k, &V::C(d.clone()))?;
+                    inside = self.or(cx, inside, hit)?;
+                }
+                if !matches!(inside, V::C(CV::Bool(true))) {
+                    self.check(cx, bv(&inside)?, Kind::Error);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn field(&self, cx: &mut Cx, r: &V, f: &str) -> R<V> {
@@ -4125,7 +4403,9 @@ impl<'a> Gen<'a> {
                 let mut acc = C(CV::Bool(*forall));
                 for (e2, g, _) in self.bindings(cx, env, bounds)? {
                     // an element's checks hold only when it is a member
-                    let v = self.ev_after(cx, &e2, &g, true, body)?;
+                    let Some(v) = self.member_ev(cx, &e2, &g, body)? else {
+                        continue;
+                    };
                     if *forall {
                         let ng = self.not(cx, g)?;
                         let ok = self.or(cx, ng, v)?;
@@ -4148,7 +4428,9 @@ impl<'a> Gen<'a> {
                 // own order, which agrees for integers and whenever the choice is unique
                 let mut cands = Vec::new();
                 for (e2, g, _) in self.bindings(cx, env, std::slice::from_ref(&**b))? {
-                    let v = self.ev_after(cx, &e2, &g, true, body)?;
+                    let Some(v) = self.member_ev(cx, &e2, &g, body)? else {
+                        continue;
+                    };
                     let ok = self.and(cx, g, v)?;
                     if matches!(ok, C(CV::Bool(false))) {
                         continue;
@@ -4183,7 +4465,9 @@ impl<'a> Gen<'a> {
                 let s = self.ev(cx, env, &b.set)?;
                 let mut picked = Vec::new();
                 for (e2, g, _) in self.bindings(cx, env, std::slice::from_ref(&**b))? {
-                    let v = self.ev_after(cx, &e2, &g, true, pred)?;
+                    let Some(v) = self.member_ev(cx, &e2, &g, pred)? else {
+                        continue;
+                    };
                     let ok = self.and(cx, g, v)?;
                     if b.tuple {
                         return Err("tuple bound in a set filter".into());
@@ -4199,7 +4483,9 @@ impl<'a> Gen<'a> {
             Ast::SetMap(x, bounds) => {
                 let mut picked: Vec<(V, V)> = Vec::new();
                 for (e2, g, _) in self.bindings(cx, env, bounds)? {
-                    let v = self.ev_after(cx, &e2, &g, true, x)?;
+                    let Some(v) = self.member_ev(cx, &e2, &g, x)? else {
+                        continue;
+                    };
                     picked.push((v, g));
                 }
                 if picked.iter().all(|(v, g)| is_const(v) && is_const(g)) {
@@ -4387,6 +4673,9 @@ impl<'a> Gen<'a> {
         if cx.init {
             return Err("ENABLED in Init".into());
         }
+        if cx.over.is_some() {
+            return Err("ENABLED in the second action of \\cdot".into());
+        }
         let base = Cx {
             stmts: Vec::new(),
             src: cx.src,
@@ -4520,7 +4809,11 @@ impl<'a> Gen<'a> {
             let hi = match (self.irange(&x), self.irange(&y)) {
                 (Some((_, h1)), Some((_, h2))) if h1 >= 0 && h2 >= 0 => {
                     let m = h1.max(h2) as u64;
-                    let all = if m == 0 { 0 } else { (u64::MAX >> m.leading_zeros()) as i64 };
+                    let all = if m == 0 {
+                        0
+                    } else {
+                        (u64::MAX >> m.leading_zeros()) as i64
+                    };
                     Some(if op == "&" { h1.min(h2) } else { all })
                 }
                 _ => None,
@@ -4599,17 +4892,7 @@ impl<'a> Gen<'a> {
                 let differ = self.not(cx, same)?;
                 self.and(cx, sub, differ)
             }
-            "\\o" if matches!(x, V::Seq(..)) || matches!(y, V::Seq(..)) => {
-                self.seq_concat(cx, &x, &y)
-            }
-            "\\o" => {
-                let (Some(g), Some(h)) = (graph(&x), graph(&y)) else {
-                    return Err("\\o on non-sequences".into());
-                };
-                Ok(norm(V::Tup(
-                    g.into_iter().chain(h).map(|(_, v)| v).collect(),
-                )))
-            }
+            "\\o" => self.concat(cx, x, y),
             ":>" => match x {
                 C(k) => Ok(norm(V::Fun(vec![(k, y)]))),
                 _ => Err(":> with a runtime key".into()),
@@ -4627,8 +4910,52 @@ impl<'a> Gen<'a> {
                 kv.sort_by(|a, b| a.0.cmp(&b.0));
                 Ok(norm(V::Fun(kv)))
             }
+            op if op == crate::act::CDOT => Err("\\cdot outside an action".into()),
             _ => Err(format!("unsupported operator {op}")),
         }
+    }
+
+    fn concat(&self, cx: &mut Cx, x: V, y: V) -> R<V> {
+        if let V::E(u, c) = &x {
+            return self.per_member(cx, u, c, |g, cx, m| g.concat(cx, V::C(m), y.clone()));
+        }
+        if let V::E(u, c) = &y {
+            return self.per_member(cx, u, c, |g, cx, m| g.concat(cx, x.clone(), V::C(m)));
+        }
+        if matches!(x, V::Seq(..)) || matches!(y, V::Seq(..)) {
+            return self.seq_concat(cx, &x, &y);
+        }
+        let (Some(g), Some(h)) = (graph(&x), graph(&y)) else {
+            return Err("\\o on non-sequences".into());
+        };
+        Ok(norm(V::Tup(
+            g.into_iter().chain(h).map(|(_, v)| v).collect(),
+        )))
+    }
+
+    /// `f` of each member of the value `c` holds one of in `u`, chosen by which member it is;
+    /// each member's checks hold only when the value is that member
+    fn per_member(
+        &self,
+        cx: &mut Cx,
+        u: &Univ,
+        c: &str,
+        mut f: impl FnMut(&Self, &mut Cx, CV) -> R<V>,
+    ) -> R<V> {
+        let mut acc: Option<V> = None;
+        for (i, m) in u.list.iter().enumerate().rev() {
+            let hit = self.t(cx, "bool", format!("{c} == {i}"));
+            cx.conds.push(hit.clone());
+            let v = f(self, cx, m.clone());
+            cx.conds.pop();
+            let v = v?;
+            acc = Some(match acc {
+                None => v,
+                Some(rest) => self.select(cx, &V::B(hit), v, rest)?,
+            });
+        }
+        // an inferred universe Next has not widened yet holds no value, so neither does f's
+        Ok(acc.unwrap_or_else(|| V::E(Rc::new(Univ::new(vec![])), "0u64".into())))
     }
 
     /// a..b with a runtime bound: a bitset over every integer the bounds' ranges allow

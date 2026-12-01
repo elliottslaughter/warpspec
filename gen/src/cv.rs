@@ -40,6 +40,14 @@ pub enum Sym {
 
 pub type R<T> = Result<T, String>;
 
+/// The start of a message for an error TLC's evaluation reports too, such as applying a
+/// function outside its domain, as opposed to something the generator cannot lower
+pub const EVAL_ERROR: &str = "evaluation error: ";
+
+pub fn eval_error(m: String) -> String {
+    format!("{EVAL_ERROR}{m}")
+}
+
 impl CV {
     pub fn set(mut xs: Vec<CV>) -> CV {
         xs.sort();
@@ -134,13 +142,13 @@ impl CV {
                 .iter()
                 .find(|(n, _)| n == k)
                 .map(|(_, v)| v.clone())
-                .ok_or(format!("no field {k}")),
+                .ok_or(eval_error(format!("no field {k}"))),
             (CV::Fun(kv), _) => kv
                 .iter()
                 .find(|(k, _)| k == arg)
                 .map(|(_, v)| v.clone())
-                .ok_or(format!("{arg} not in the domain of {self}")),
-            _ => Err(format!("cannot apply {self} to {arg}")),
+                .ok_or(eval_error(format!("{arg} not in the domain of {self}"))),
+            _ => Err(eval_error(format!("cannot apply {self} to {arg}"))),
         }
     }
 

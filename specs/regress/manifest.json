@@ -131,6 +131,54 @@
           "stateDepth": 5
         }
       ]
+    },
+    {
+      "path": "specs/regress/ViewDrop.tla",
+      "models": [
+        {
+          "path": "specs/regress/ViewDrop.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 7,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/Compose.tla",
+      "models": [
+        {
+          "path": "specs/regress/Compose.cfg",
+          "result": "success",
+          "distinctStates": 28,
+          "totalStates": 269,
+          "stateDepth": 5
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ComposeGhost.tla",
+      "models": [
+        {
+          "path": "specs/regress/ComposeGhost.cfg",
+          "result": "success",
+          "distinctStates": 5,
+          "totalStates": 12,
+          "stateDepth": 5
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/BranchError.tla",
+      "models": [
+        {
+          "path": "specs/regress/BranchError.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
     }
   ]
 }

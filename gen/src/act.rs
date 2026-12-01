@@ -8,9 +8,13 @@
 //! with literal bindings: guards over the current state (which become one bit of the
 //! enabled mask), guards that read primed variables, and the primed assignments
 
-use crate::cv::{CV, R};
+use crate::cv::{CV, EVAL_ERROR, R};
 use crate::stage::{Bind, Cx, Env, Gen, Kind, V, lookup};
+use std::rc::Rc;
 use tla_mc::ast::Ast;
+
+/// The operator `\\cdot` is read as, since tla-mc does not parse it
+pub const CDOT: &str = "\\oslash";
 
 impl<'a> Gen<'a> {
     fn guard(&self, mut br: Cx, v: V) -> R<Option<Cx>> {
@@ -57,8 +61,27 @@ impl<'a> Gen<'a> {
     /// Evaluates `e` as a guard in branch `br`
     fn guard_expr(&self, mut br: Cx, env: &Env<'a>, e: &'a Ast) -> R<Option<Cx>> {
         br.used_prime = false;
-        let v = self.ev(&mut br, env, e)?;
-        self.guard(br, v)
+        match self.ev_branch(&mut br, env, e)? {
+            Some(v) => self.guard(br, v),
+            None => Ok(Some(br)),
+        }
+    }
+
+    /// Evaluates `e` in branch `br`, or ends the branch at a TLA+ evaluation error, which TLC
+    /// raises only when the branch's guards so far hold. A branch with no guard would raise it
+    /// in every state, more likely a gap in the staging than in the spec, so it stays fatal
+    fn ev_branch(&self, br: &mut Cx, env: &Env<'a>, e: &'a Ast) -> R<Option<V>> {
+        let n = br.checks.len();
+        match self.ev(br, env, e) {
+            Ok(v) => Ok(Some(v)),
+            Err(m) if m.starts_with(EVAL_ERROR) && !(br.pre.is_empty() && br.post.is_empty()) => {
+                br.checks.truncate(n);
+                br.checks.push(("false".into(), Kind::Error));
+                br.failed = Some(m[EVAL_ERROR.len()..].to_string());
+                Ok(None)
+            }
+            Err(m) => Err(m),
+        }
     }
 
     fn is_var(&self, n: &str) -> bool {
@@ -117,11 +140,19 @@ impl<'a> Gen<'a> {
         }
         match e {
             Ast::And(xs) => {
+                let outer = self.cont.get();
                 let mut brs = vec![br];
-                for x in xs {
+                for (i, x) in xs.iter().enumerate() {
                     let mut next = Vec::new();
                     for b in brs {
-                        next.extend(self.enumerate(x, env, b)?);
+                        if b.failed.is_some() {
+                            next.push(b);
+                            continue;
+                        }
+                        self.cont.set(outer || i + 1 < xs.len());
+                        let r = self.enumerate(x, env, b);
+                        self.cont.set(outer);
+                        next.extend(r?);
                     }
                     brs = next;
                     if brs.is_empty() {
@@ -129,6 +160,38 @@ impl<'a> Gen<'a> {
                     }
                 }
                 Ok(brs)
+            }
+            // TLC (with tlc2.tool.impl.Tool.cdot) collects A's successors, counting each as
+            // generated, then takes B from each as the current state, starting again from the
+            // assignments made before the composition (Tool.java getNextStatesApplSwitch)
+            Ast::Bin(op, a, b) if *op == CDOT => {
+                // TLC walks the conjuncts after the composition once after A and again after
+                // B, from the intermediate state
+                if self.cont.get() {
+                    return Err("\\cdot followed by more conjuncts".into());
+                }
+                if br.over.is_some() || br.init {
+                    return Err("\\cdot inside the second action of \\cdot, or in Init".into());
+                }
+                let before = br.assigns.clone();
+                let mut out = Vec::new();
+                for ab in self.enumerate(a, env, br)? {
+                    if ab.failed.is_some() {
+                        out.push(ab);
+                        continue;
+                    }
+                    let mut ghost = ab.clone();
+                    ghost.ghost = true;
+                    ghost.label.push("(first of \\cdot)".into());
+                    out.push(ghost);
+                    let mut b0 = ab;
+                    let mid = std::mem::replace(&mut b0.assigns, before.clone());
+                    b0.over = Some(Rc::new(mid));
+                    b0.src = None;
+                    b0.used_prime = false;
+                    out.extend(self.enumerate(b, env, b0)?);
+                }
+                Ok(out)
             }
             Ast::Or(xs) => {
                 let mut out = Vec::new();
@@ -156,37 +219,18 @@ impl<'a> Gen<'a> {
             Ast::Quant(true, bounds, body) => {
                 let mut b0 = br;
                 let combos = self.bindings(&mut b0, env, bounds)?;
-                let mut brs = vec![b0];
-                for (e2, g, _) in combos {
-                    let mut next = Vec::new();
-                    for b in brs {
-                        match &g {
-                            V::C(CV::Bool(true)) => next.extend(self.enumerate(body, &e2, b)?),
-                            V::C(CV::Bool(false)) => next.push(b),
-                            _ => {
-                                // an element outside a runtime domain has no instance
-                                if let Some(x) = self.guard(b.clone(), g.clone())? {
-                                    next.extend(self.enumerate(body, &e2, x)?);
-                                }
-                                let mut b1 = b;
-                                let used = b1.used_prime;
-                                let ng = self.not(&mut b1, g.clone())?;
-                                b1.used_prime = used;
-                                next.extend(self.guard(b1, ng)?);
-                            }
-                        }
-                    }
-                    brs = next;
-                    if brs.is_empty() {
-                        break;
-                    }
-                }
-                Ok(brs)
+                // the instances are conjoined, so each one may have others after it
+                let outer = self.cont.replace(true);
+                let r = self.enumerate_all(body, combos, b0);
+                self.cont.set(outer);
+                r
             }
             Ast::If(c, a, b) => {
                 let mut b0 = br;
                 b0.used_prime = false;
-                let cv = self.ev(&mut b0, env, c)?;
+                let Some(cv) = self.ev_branch(&mut b0, env, c)? else {
+                    return Ok(vec![b0]);
+                };
                 match cv {
                     V::C(CV::Bool(true)) => self.enumerate(a, env, b0),
                     V::C(CV::Bool(false)) => self.enumerate(b, env, b0),
@@ -213,7 +257,10 @@ impl<'a> Gen<'a> {
                 for (c, x) in arms {
                     let Some(mut b0) = rest.take() else { break };
                     b0.used_prime = false;
-                    let cv = self.ev(&mut b0, env, c)?;
+                    let Some(cv) = self.ev_branch(&mut b0, env, c)? else {
+                        out.push(b0);
+                        return Ok(out);
+                    };
                     let used = b0.used_prime;
                     if let Some(b) = self.guard(b0.clone(), cv.clone())? {
                         out.extend(self.enumerate(x, env, b)?);
@@ -276,7 +323,9 @@ impl<'a> Gen<'a> {
                     && !br.assigns.contains_key(&v)
                 {
                     let mut b = br;
-                    let val = self.ev(&mut b, env, rhs)?;
+                    let Some(val) = self.ev_branch(&mut b, env, rhs)? else {
+                        return Ok(vec![b]);
+                    };
                     b.assigns.insert(v, val);
                     return Ok(vec![b]);
                 }
@@ -287,7 +336,9 @@ impl<'a> Gen<'a> {
                     && !br.assigns.contains_key(&v)
                 {
                     let mut b0 = br;
-                    let s = self.ev(&mut b0, env, rhs)?;
+                    let Some(s) = self.ev_branch(&mut b0, env, rhs)? else {
+                        return Ok(vec![b0]);
+                    };
                     let dom = self.domain_of(&mut b0, &s)?;
                     let mut out = Vec::new();
                     for (x, g) in dom {
@@ -331,6 +382,45 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// The instances of an action-level \\A, conjoined
+    fn enumerate_all(
+        &self,
+        body: &'a Ast,
+        combos: Vec<(Env<'a>, V, Vec<String>)>,
+        b0: Cx,
+    ) -> R<Vec<Cx>> {
+        let mut brs = vec![b0];
+        for (e2, g, _) in combos {
+            let mut next = Vec::new();
+            for b in brs {
+                if b.failed.is_some() {
+                    next.push(b);
+                    continue;
+                }
+                match &g {
+                    V::C(CV::Bool(true)) => next.extend(self.enumerate(body, &e2, b)?),
+                    V::C(CV::Bool(false)) => next.push(b),
+                    _ => {
+                        // an element outside a runtime domain has no instance
+                        if let Some(x) = self.guard(b.clone(), g.clone())? {
+                            next.extend(self.enumerate(body, &e2, x)?);
+                        }
+                        let mut b1 = b;
+                        let used = b1.used_prime;
+                        let ng = self.not(&mut b1, g.clone())?;
+                        b1.used_prime = used;
+                        next.extend(self.guard(b1, ng)?);
+                    }
+                }
+            }
+            brs = next;
+            if brs.is_empty() {
+                break;
+            }
+        }
+        Ok(brs)
+    }
+
     /// Init and Next from the cfg: INIT/NEXT, or SPECIFICATION's `Init /\\ [][Next]_v /\\ ...`;
     /// several state predicates are conjoined into one Init, and fairness is dropped
     pub fn spec_parts(&self, spec: &str) -> R<(&'a Ast, &'a Ast)> {
@@ -341,6 +431,11 @@ impl<'a> Gen<'a> {
         fn fairness<'b>(g: &Gen<'b>, a: &'b Ast) -> bool {
             match a {
                 Ast::Temporal("WF" | "SF", _) => true,
+                // <>[][A]_v constrains only infinite behaviors' suffixes, as fairness does
+                Ast::Temporal("<>", xs) => matches!(
+                    xs.as_slice(),
+                    [Ast::Temporal("[]", ys)] if matches!(ys.as_slice(), [Ast::BoxAction(..)])
+                ),
                 Ast::And(xs) => xs.iter().all(|x| fairness(g, x)),
                 Ast::Quant(_, _, body) => fairness(g, body),
                 Ast::Ident(n) => g

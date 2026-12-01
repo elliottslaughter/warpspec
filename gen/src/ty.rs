@@ -11,6 +11,9 @@ use crate::cv::{CV, R, Sym, Univ};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+/// The most tuples of different lengths typed as an enum rather than packed sequences
+const MAX_SEQ_ENUM: usize = 64;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
     /// `lo_c` / `hi_c`: the bound came from a CONSTRAINT, so crossing it means "constrained"
@@ -148,9 +151,15 @@ impl Ty {
         if xs.iter().all(|x| matches!(x, CV::Bool(_))) {
             return Ok(Ty::Bool);
         }
-        // tuples of different lengths, such as a cfg's bounded Seq(S): sequences up to the
-        // longest, over every element they hold
-        if xs.iter().all(|x| matches!(x, CV::Tup(_))) && xs.iter().any(|x| !matches!(x, CV::Tup(t) if !t.is_empty() && t.len() == first_len(&xs))) {
+        // every sequence up to some length over a set of elements, such as a cfg's bounded
+        // Seq(S): sequences up to that length; tuples of different lengths that leave some
+        // out, such as Edges \cup {<<>>}, stay an enum of just those values, unless there are
+        // so many that an enum's operations, which unroll per value, would not fit the code
+        if xs.iter().all(|x| matches!(x, CV::Tup(_)))
+            && xs
+                .iter()
+                .any(|x| !matches!(x, CV::Tup(t) if !t.is_empty() && t.len() == first_len(&xs)))
+        {
             let mut cap = 0;
             let mut elems = Vec::new();
             for x in &xs {
@@ -159,11 +168,17 @@ impl Ty {
                     elems.extend(t.iter().cloned());
                 }
             }
-            return Ok(Ty::Seq {
-                elem: Box::new(Ty::of_set(&CV::set(elems))?),
-                cap: Some(cap),
-                cap_c: false,
-            });
+            let elems = CV::set(elems);
+            let e = elems.elems()?.len();
+            let full =
+                (0..=cap as u32).try_fold(0usize, |acc, n| acc.checked_add(e.checked_pow(n)?));
+            if full == Some(xs.len()) || xs.len() > MAX_SEQ_ENUM {
+                return Ok(Ty::Seq {
+                    elem: Box::new(Ty::of_set(&elems)?),
+                    cap: Some(cap),
+                    cap_c: false,
+                });
+            }
         }
         // records with one field set: a record type whose fields range over the values seen
         if let CV::Rec(f0) = &xs[0] {
@@ -336,7 +351,10 @@ impl Ty {
                 if min >= dlo && max <= dhi {
                     return;
                 }
-                let (l, h) = (dlo.min(min - if lo.is_none() { span } else { 0 }), dhi.max(max + if hi.is_none() { span } else { 0 }));
+                let (l, h) = (
+                    dlo.min(min - if lo.is_none() { span } else { 0 }),
+                    dhi.max(max + if hi.is_none() { span } else { 0 }),
+                );
                 notes.push(format!("{path}: Init's values reach {min}..{max}; encoded as {l}..{h} (overflow is detected)"));
                 *lo = Some(lo.unwrap_or(l));
                 *hi = Some(hi.unwrap_or(h));
@@ -354,7 +372,12 @@ impl Ty {
                 }
             }
             Ty::Seq { elem, .. } => {
-                let sub: Vec<CV> = vals.iter().filter_map(|v| v.graph()).flatten().map(|(_, x)| x).collect();
+                let sub: Vec<CV> = vals
+                    .iter()
+                    .filter_map(|v| v.graph())
+                    .flatten()
+                    .map(|(_, x)| x)
+                    .collect();
                 elem.fit_init(slack, &format!("{path}[_]"), &sub, notes);
             }
             Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
