@@ -1,0 +1,118 @@
+# java -XX:+UseParallelGC -Xmx6g -cp /home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/DieHard/MCDieHardest.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/diehard_mcdiehardest MCDieHardest.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 15 and seed 794572840451871020 with 1 worker on 24 cores with 5461MB heap and 64MB offheap memory [pid: 1217078] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/DieHard/MCDieHardest.tla
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/DieHard/DieHardest.tla
+Parsing file /tmp/tlc-4547408256363822162/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-4547408256363822162/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-4547408256363822162/Functions.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/Functions.tla)
+Parsing file /tmp/tlc-4547408256363822162/FiniteSetsExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/FiniteSetsExt.tla)
+Parsing file /tmp/tlc-4547408256363822162/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-4547408256363822162/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-4547408256363822162/Folds.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/Folds.tla)
+Parsing file /tmp/tlc-4547408256363822162/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/DieHard/DieHarder.tla
+Parsing file /tmp/tlc-4547408256363822162/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-4547408256363822162/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Folds
+Semantic processing of module Functions
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module FiniteSetsExt
+Semantic processing of module TLC
+Semantic processing of module DieHarder
+Semantic processing of module DieHardest
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MCDieHardest
+Linting of module Folds
+Linting of module Functions
+Linting of module FiniteSetsExt
+Linting of module DieHarder
+Linting of module DieHardest
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MCDieHardest
+Starting... (2026-11-30 19:12:07)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-30 19:12:07.
+Error: Invariant NotSolved is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ c1 = [j1 |-> 0, j2 |-> 0]
+/\ c2 = [j1 |-> 0, j2 |-> 0, j3 |-> 0]
+/\ s1 = 0
+/\ s2 = 0
+
+State 2: <NextInterleaved line 187, col 8 to line 187, col 54 of module DieHardest>
+/\ c1 = [j1 |-> 5, j2 |-> 0]
+/\ c2 = [j1 |-> 0, j2 |-> 0, j3 |-> 0]
+/\ s1 = 1
+/\ s2 = 0
+
+State 3: <NextInterleaved line 187, col 8 to line 187, col 54 of module DieHardest>
+/\ c1 = [j1 |-> 2, j2 |-> 3]
+/\ c2 = [j1 |-> 0, j2 |-> 0, j3 |-> 0]
+/\ s1 = 2
+/\ s2 = 0
+
+State 4: <NextInterleaved line 187, col 8 to line 187, col 54 of module DieHardest>
+/\ c1 = [j1 |-> 2, j2 |-> 0]
+/\ c2 = [j1 |-> 0, j2 |-> 0, j3 |-> 0]
+/\ s1 = 3
+/\ s2 = 0
+
+State 5: <NextInterleaved line 187, col 8 to line 187, col 54 of module DieHardest>
+/\ c1 = [j1 |-> 0, j2 |-> 2]
+/\ c2 = [j1 |-> 0, j2 |-> 0, j3 |-> 0]
+/\ s1 = 4
+/\ s2 = 0
+
+State 6: <NextInterleaved line 187, col 8 to line 187, col 54 of module DieHardest>
+/\ c1 = [j1 |-> 5, j2 |-> 2]
+/\ c2 = [j1 |-> 0, j2 |-> 0, j3 |-> 0]
+/\ s1 = 5
+/\ s2 = 0
+
+State 7: <NextInterleaved line 187, col 8 to line 187, col 54 of module DieHardest>
+/\ c1 = [j1 |-> 4, j2 |-> 3]
+/\ c2 = [j1 |-> 0, j2 |-> 0, j3 |-> 0]
+/\ s1 = 6
+/\ s2 = 0
+
+State 8: <NextInterleaved line 188, col 8 to line 188, col 54 of module DieHardest>
+/\ c1 = [j1 |-> 4, j2 |-> 3]
+/\ c2 = [j1 |-> 5, j2 |-> 0, j3 |-> 0]
+/\ s1 = 6
+/\ s2 = 1
+
+State 9: <NextInterleaved line 188, col 8 to line 188, col 54 of module DieHardest>
+/\ c1 = [j1 |-> 4, j2 |-> 3]
+/\ c2 = [j1 |-> 2, j2 |-> 3, j3 |-> 0]
+/\ s1 = 6
+/\ s2 = 2
+
+State 10: <NextInterleaved line 188, col 8 to line 188, col 54 of module DieHardest>
+/\ c1 = [j1 |-> 4, j2 |-> 3]
+/\ c2 = [j1 |-> 0, j2 |-> 3, j3 |-> 2]
+/\ s1 = 6
+/\ s2 = 3
+
+State 11: <NextInterleaved line 188, col 8 to line 188, col 54 of module DieHardest>
+/\ c1 = [j1 |-> 4, j2 |-> 3]
+/\ c2 = [j1 |-> 5, j2 |-> 3, j3 |-> 2]
+/\ s1 = 6
+/\ s2 = 4
+
+State 12: <NextInterleaved line 188, col 8 to line 188, col 54 of module DieHardest>
+/\ c1 = [j1 |-> 4, j2 |-> 3]
+/\ c2 = [j1 |-> 4, j2 |-> 3, j3 |-> 3]
+/\ s1 = 6
+/\ s2 = 5
+
+140897 states generated, 11566 distinct states found, 3737 states left on queue.
+The depth of the complete state graph search is 12.
+Finished in 00s at (2026-11-30 19:12:08)
+Trace exploration spec path: ./MCDieHardest_TTrace_1796087527.tla

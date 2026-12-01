@@ -1,0 +1,44 @@
+# java -XX:+UseParallelGC -Xmx3g -cp /home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/dijkstra_mutex_dijkstramutex_toolbox_safety_4_processors_mc MC.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 123 and seed -5941146374538072130 with 1 worker on 24 cores with 2731MB heap and 64MB offheap memory [pid: 1343138] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.tla
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/DijkstraMutex.tla
+Parsing file /tmp/tlc-1786551934926385740/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-1786551934926385740/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-1786551934926385740/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-1786551934926385740/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-1786551934926385740/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-1786551934926385740/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-1786551934926385740/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module DijkstraMutex
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MC
+Linting of module DijkstraMutex
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MC
+Starting... (2026-11-30 20:22:37)
+Computing initial states...
+Computed 2 initial states...
+Finished computing initial states: 4 distinct states generated at 2026-11-30 20:22:37.
+Progress(23) at 2026-11-30 20:22:40: 1,094,466 states generated (1,094,466 s/min), 327,547 distinct states found (327,547 ds/min), 91,036 states left on queue.
+Progress(35) at 2026-11-30 20:23:40: 30,626,091 states generated (29,531,625 s/min), 8,062,480 distinct states found (7,734,933 ds/min), 1,425,252 states left on queue.
+Progress(38) at 2026-11-30 20:24:41: 53,254,988 states generated (22,628,897 s/min), 13,520,445 distinct states found (5,457,965 ds/min), 1,844,218 states left on queue.
+Progress(41) at 2026-11-30 20:25:41: 78,255,441 states generated (25,000,453 s/min), 19,181,729 distinct states found (5,661,284 ds/min), 1,824,125 states left on queue.
+Progress(45) at 2026-11-30 20:26:41: 106,016,867 states generated (27,761,426 s/min), 25,141,950 distinct states found (5,960,221 ds/min), 1,357,026 states left on queue.
+Progress(51) at 2026-11-30 20:27:41: 131,310,172 states generated (25,293,305 s/min), 30,371,139 distinct states found (5,229,189 ds/min), 641,047 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 2.0E-4
+  based on the actual fingerprints:  val = 1.5E-4
+146157716 states generated, 33288512 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 89.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 2).
+Finished in 05min 41s at (2026-11-30 20:28:18)

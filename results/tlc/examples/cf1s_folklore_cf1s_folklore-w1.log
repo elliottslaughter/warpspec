@@ -1,0 +1,47 @@
+# java -XX:+UseParallelGC -Xmx3g -cp /home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/cf1s-folklore/cf1s_folklore.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/cf1s_folklore_cf1s_folklore cf1s_folklore.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 95 and seed -7590389020524164098 with 1 worker on 24 cores with 2731MB heap and 64MB offheap memory [pid: 1291461] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/cf1s-folklore/cf1s_folklore.tla
+Parsing file /tmp/tlc-15196620315969141738/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-15196620315969141738/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-15196620315969141738/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-15196620315969141738/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-15196620315969141738/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-15196620315969141738/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-15196620315969141738/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module cf1s_folklore
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module cf1s_folklore
+Starting... (2026-11-30 19:57:36)
+Implied-temporal checking--satisfiability problem has 2 branches.
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Computed 8 initial states...
+Finished computing initial states: 16 distinct states generated at 2026-11-30 19:57:36.
+Checking 2 branches of temporal properties for the current state space with 92928 total distinct states at (2026-11-30 19:57:39)
+Finished checking temporal properties in 00s at 2026-11-30 19:57:39
+Progress(8) at 2026-11-30 19:57:39: 572,231 states generated (572,231 s/min), 91,955 distinct states found (91,955 ds/min), 46,206 states left on queue.
+Checking 2 branches of temporal properties for the current state space with 2355662 total distinct states at (2026-11-30 19:58:39)
+Finished checking temporal properties in 00s at 2026-11-30 19:58:40
+Progress(16) at 2026-11-30 19:58:40: 13,234,932 states generated (12,662,701 s/min), 1,386,944 distinct states found (1,294,989 ds/min), 210,272 states left on queue.
+Progress(25) at 2026-11-30 19:59:22: 22,438,432 states generated, 2,057,174 distinct states found, 0 states left on queue.
+Checking 2 branches of temporal properties for the complete state space with 4114348 total distinct states at (2026-11-30 19:59:22)
+Finished checking temporal properties in 00s at 2026-11-30 19:59:22
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 2.3E-6
+  based on the actual fingerprints:  val = 1.7E-7
+22438432 states generated, 2057174 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 25.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 11 and the 95th percentile is 3).
+Finished in 01min 45s at (2026-11-30 19:59:22)
