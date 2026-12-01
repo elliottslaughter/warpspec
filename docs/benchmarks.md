@@ -29,24 +29,23 @@ The generator was written without looking at PaxosCommit. On RM = 3, GPU search 
 
 | Outcome | Models |
 |---|---:|
-| Same distinct, generated and depth as TLC | 100 |
+| Same distinct, generated and depth as TLC | 107 |
 | Stops on the invariant TLC reports violated | 9 |
-| Not compared (below) | 4 |
-| **Generated** | **113** |
-| Refused at generation | 78 |
+| Not compared (below) | 3 |
+| **Generated** | **119** |
+| Refused at generation | 72 |
 
-53 of the 100 exact matches have liveness properties, so they match for safety only.
+59 of the 107 exact matches have liveness properties, so they match for safety only.
 
 The 9 violations, with the invariant both report: DieHard and MCDieHarder (`NotSolved`), MissionariesAndCannibals (`Solution`), StaleShrinkV3Cascade and StaleShrinkV6TooShort (`Safety`), ACP_NB_WRONG_TLC (`AC1`), MC_spanning (`TypeOK`), and both Tower of Hanoi configs (`NotSolved`). EWD998 runs at `--int-bits 8`.
 
-The 4 not compared:
+The 3 not compared:
 
 - `MCKVSSafetyLarge` ran past the CPU sweep's 600 s limit (an earlier capacity-limited CPU check in `results/gen/sweep-check-kvs-large.tsv` hit `table full`). Its GPU counts are in the table above.
-- SimplifiedFastPaxos `FastPaxos.cfg` generates 13.6 MB of Rust, which did not compile within 40 minutes.
 - SpecificationRefinement's `bad` config fails its `Refinement` PROPERTY, an action property the manifest records as a liveness failure. This checker skips such properties with `--skip-liveness`, so it reports success on the invariants alone and is not compared.
 - `c1cs` has no TLC result to compare with.
 
-No generated model gives a count or verdict that differs from TLC's. The generator's own regression fixtures (`specs/regress/`: 7 with TLC counts and 1, `SymBounds`, that must be refused) also pass.
+No generated model gives a count or verdict that differs from TLC's. The generator's own regression fixtures (`specs/regress/`: 9 with TLC counts and 1, `SymBounds`, that must be refused) also pass.
 
 ### What the refused models need
 
@@ -58,9 +57,8 @@ No generated model gives a count or verdict that differs from TLC's. The generat
 | Parser gaps: `\cdot`, parameterized INSTANCE, Bitwise `\|`, a definition form in diskpaxos's `Synod.tla` | 7 |
 | VIEW | 5 |
 | Infinite sets in invariants or actions (`Seq(S)`, `Nat`, `Int`) | 5 |
-| Runtime set operations that unroll past the code-size or staging cap | 5 |
 | Bitsets over more than 4,096 elements | 3 |
-| Generation over 120 s | 2 |
+| Generation over 120 s | 1 |
 | Other single constructs | 13 |
 
 ### TLC references

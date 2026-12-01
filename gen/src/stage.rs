@@ -55,8 +55,20 @@ pub enum SetX {
 /// The most elements ranging over a described runtime set may enumerate
 const MAX_RANGE: usize = 1 << 16;
 
+/// An action-level `\E x \in SUBSET S` over a runtime S with more candidates than this
+/// becomes a loop level of a family slot, walking the subsets at run time; smaller ones
+/// unroll, as each unrolled subset is a constant the slot body folds
+pub const FAMILY_MIN: u32 = 4;
+
+/// An action-level `\E` over runtime integer ranges spanning more values than this
+/// becomes loop levels of a family slot
+pub const FAMILY_SPAN: i64 = 8;
+
+/// The most loop levels a family slot nests
+pub const FAMILY_LEVELS: usize = 4;
+
 /// What a failed check means for a successor
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// outside a CONSTRAINT bound: generated, not explored
     Constrained,
@@ -76,7 +88,23 @@ pub struct Cx {
     /// primed variables assigned so far (in Init: the variables themselves)
     pub assigns: BTreeMap<String, V>,
     pub init: bool,
+    /// Each check as `!(guard) || (ok)`: it must hold when the guard does. Raise them with
+    /// `Gen::check`, which merges checks of one condition into one with the guards OR-ed
     pub checks: Vec<(String, Kind)>,
+    /// Where each condition's check is in `checks`, and its guard temp (None: unguarded)
+    pub check_ix: HashMap<(String, Kind), (usize, Option<String>)>,
+    /// Checks before this index are not merged into, so a check raised for one invariant
+    /// stays apart from the invariants before it
+    pub check_floor: usize,
+    /// While set, checks are appended unmerged, so truncating `checks` undoes them
+    pub no_merge: bool,
+    /// How many checks were raised through `check`, and how many were pushed past it
+    pub raised: usize,
+    pub unlogged: usize,
+    /// The temp holding each conjunction of conds a check was guarded by
+    pub guard_tmps: HashMap<String, String>,
+    /// The temp already bound to each `type = expr` on this branch, so a repeat reuses it
+    pub cse: HashMap<String, String>,
     /// conditions of the runtime IF/CASE arms being evaluated, which guard checks
     pub conds: Vec<String>,
     pub used_prime: bool,
@@ -87,6 +115,12 @@ pub struct Cx {
     /// guards that read primed variables
     pub post: Vec<String>,
     pub cache: HashMap<String, V>,
+    /// Values of lazily bound expressions, definitions and calls with constant arguments
+    /// already staged on this branch, so each is staged once (call by need)
+    pub memo: HashMap<String, Memo>,
+    /// For each memoized staging in progress: how many conds were pushed when it began, and
+    /// the checks it raised, each with the conds pushed since
+    pub logs: Vec<Log>,
     pub label: Vec<String>,
     /// how many times the slot's successor is generated, as factors; TLC yields one
     /// successor per branch of a fork, so forks inside a primeless subformula count
@@ -94,6 +128,11 @@ pub struct Cx {
     pub mult: Vec<V>,
     /// nesting of LET-function bodies entered while counting branches
     pub fn_depth: usize,
+    /// For a family slot, the loop levels its builder walks, outermost first
+    pub family: Vec<Level>,
+    /// Set where a branch cannot be a family slot, as inside ENABLED, which needs each
+    /// branch's guards whole
+    pub no_family: bool,
 }
 
 impl Cx {
@@ -103,6 +142,58 @@ impl Cx {
             ..Default::default()
         }
     }
+}
+
+/// Booleans split by `Gen::by_word`
+struct ByWord {
+    /// The bits tested, as (word code, mask)
+    words: Vec<(String, u64)>,
+    /// The other booleans' codes
+    rest: Vec<String>,
+    /// The constant booleans
+    consts: Vec<bool>,
+}
+
+/// One loop level of a family slot, whose builder takes the level's value from cursor
+/// `it[j]`: 0 is the first value of its domain, any other the one stepping left there
+#[derive(Clone, Debug)]
+pub struct Level {
+    /// The temp holding the value the level is at
+    pub cur: String,
+    /// Whether the domain has a value at all
+    pub has: String,
+    /// The cursor of the value after the current one, 0 after the last
+    pub next: String,
+}
+
+/// A check raised while staging a memoized value: the conds pushed inside that staging when
+/// it was raised, its condition and its kind
+pub type Logged = (Vec<String>, String, Kind);
+
+/// The checks a memoized staging in progress raised
+#[derive(Clone, Default)]
+pub struct Log {
+    /// how many conds were pushed when the staging began
+    base: usize,
+    /// the checks, those of one condition merged into one entry
+    entries: Vec<Logged>,
+    ix: HashMap<(String, Kind), usize>,
+    /// how many checks were raised into it, merged or not
+    count: usize,
+}
+
+/// A staged value with what staging it did that a reuse must repeat
+#[derive(Clone, Debug)]
+pub struct Memo {
+    v: V,
+    /// the checks staging it raised
+    checks: Vec<Logged>,
+    /// the conds staging it was under, which guard those checks on the branch already
+    conds: Vec<String>,
+    /// whether staging it read a state variable
+    read_state: bool,
+    /// whether staging it read a primed variable
+    used_prime: bool,
 }
 
 #[derive(Clone)]
@@ -117,16 +208,43 @@ pub struct Frame<'a> {
     name: String,
     b: Bind<'a>,
     up: Env<'a>,
+    /// Unique for the run, so a memo key naming a scope never names a later one
+    id: u64,
 }
 
 pub type Env<'a> = Option<Rc<Frame<'a>>>;
 
+thread_local! {
+    static FRAMES: Cell<u64> = const { Cell::new(0) };
+}
+
 pub fn bind<'a>(env: &Env<'a>, name: &str, b: Bind<'a>) -> Env<'a> {
+    let id = FRAMES.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    });
     Some(Rc::new(Frame {
         name: name.to_string(),
         b,
         up: env.clone(),
+        id,
     }))
+}
+
+/// The id of a scope's innermost frame, 0 for the top level
+fn frame_id(env: &Env<'_>) -> u64 {
+    env.as_ref().map_or(0, |f| f.id)
+}
+
+/// The id of the scope an operator with this body runs in, skipping the frame `call_rec`
+/// adds at each call to bind a recursive LET operator to itself, so every call shares it
+fn op_scope_id(body: &Ast, env: &Env<'_>) -> u64 {
+    match env {
+        Some(f) if matches!(&f.b, Bind::Op(_, _, b, _) if std::ptr::eq(*b, body)) => {
+            frame_id(&f.up)
+        }
+        _ => frame_id(env),
+    }
 }
 
 pub fn lookup<'e, 'a>(env: &'e Env<'a>, name: &str) -> Option<&'e Bind<'a>> {
@@ -219,6 +337,9 @@ pub struct Gen<'a> {
     /// How many variable reads staging has made, so a named operator's value is memoized
     /// only when evaluating it read no state (current, primed or Init's)
     pub state_reads: Cell<u64>,
+    /// Boolean temps that test one bit of a runtime bitset word: temp -> (word code, bit),
+    /// so tests of many bits of one word combine into one masked test
+    pub bits: RefCell<HashMap<String, (String, u32)>>,
 }
 
 /// Staging unrolls every call, so recursion must bottom out on generation-time values;
@@ -460,17 +581,28 @@ fn regraph(like: &V, g: Vec<(CV, V)>) -> V {
 
 impl<'a> Gen<'a> {
     pub fn t(&self, cx: &mut Cx, ty: &str, expr: String) -> String {
+        let key = format!("{ty}={expr}");
+        if let Some(v) = cx.cse.get(&key) {
+            return v.clone();
+        }
         let n = self.tmp.get();
         self.tmp.set(n + 1);
         cx.stmts.push(format!("let v{n}: {ty} = {expr};"));
+        cx.cse.insert(key, format!("v{n}"));
         format!("v{n}")
     }
 
     /// A runtime integer temp, with the bounds known for it at generation time
     pub fn ti(&self, cx: &mut Cx, expr: String, r: Option<(i64, i64)>) -> V {
         let c = self.t(cx, "i64", expr);
-        if let Some(r) = r {
-            self.ibounds.borrow_mut().insert(c.clone(), r);
+        if let Some((lo, hi)) = r {
+            // a temp reused for the same expression keeps both bounds, which both hold
+            let mut ib = self.ibounds.borrow_mut();
+            let r = match ib.get(&c) {
+                Some(&(l, h)) => (l.max(lo), h.min(hi)),
+                None => (lo, hi),
+            };
+            ib.insert(c.clone(), r);
         }
         V::I(c)
     }
@@ -488,12 +620,85 @@ impl<'a> Gen<'a> {
         if ok == "true" {
             return;
         }
-        let ok = if cx.conds.is_empty() {
-            ok
+        for i in 0..cx.logs.len() {
+            let inner = cx.conds[cx.logs[i].base..].to_vec();
+            cx.logs[i].count += 1;
+            let key = (ok.clone(), kind);
+            match cx.logs[i].ix.get(&key).copied() {
+                Some(j) if !cx.no_merge => {
+                    // either set of conds raises it: one cond, their disjunction
+                    let conj = |c: &[String]| {
+                        if c.is_empty() {
+                            "true".to_string()
+                        } else {
+                            format!("({})", c.join(" && "))
+                        }
+                    };
+                    let old = &cx.logs[i].entries[j].0;
+                    if *old != inner {
+                        let (a, b) = (conj(old), conj(&inner));
+                        let either = if a == "true" || b == "true" {
+                            vec![]
+                        } else {
+                            vec![self.t(cx, "bool", format!("{a} | {b}"))]
+                        };
+                        cx.logs[i].entries[j].0 = either;
+                    }
+                }
+                _ => {
+                    let l = &mut cx.logs[i];
+                    l.ix.insert(key, l.entries.len());
+                    l.entries.push((inner, ok.clone(), kind));
+                }
+            }
+        }
+        cx.raised += 1;
+        let guard = if cx.conds.is_empty() {
+            None
         } else {
-            format!("!({}) || ({ok})", cx.conds.join(" && "))
+            let all = cx.conds.join(" && ");
+            Some(match cx.guard_tmps.get(&all) {
+                Some(t) => t.clone(),
+                None => {
+                    let t = self.t(cx, "bool", all.clone());
+                    cx.guard_tmps.insert(all, t.clone());
+                    t
+                }
+            })
         };
-        cx.checks.push((ok, kind));
+        self.add_check(cx, guard, ok, kind);
+    }
+
+    /// Records that `ok` must hold when `guard` does, merged into the check of the same
+    /// condition when there is one
+    fn add_check(&self, cx: &mut Cx, guard: Option<String>, ok: String, kind: Kind) {
+        let render = |g: &Option<String>| match g {
+            None => ok.clone(),
+            Some(g) => format!("!{g} || ({ok})"),
+        };
+        let key = (ok.clone(), kind);
+        if !cx.no_merge
+            && let Some((i, old)) = cx.check_ix.get(&key).cloned()
+            && i >= cx.check_floor
+            && i < cx.checks.len()
+        {
+            let g = match (old, guard) {
+                (None, _) | (_, None) => None,
+                (Some(a), Some(b)) if a == b => Some(a),
+                (Some(a), Some(b)) => Some(self.t(cx, "bool", format!("{a} | {b}"))),
+            };
+            cx.checks[i].0 = render(&g);
+            cx.check_ix.insert(key, (i, g));
+            return;
+        }
+        cx.checks.push((render(&guard), kind));
+        cx.check_ix.insert(key, (cx.checks.len() - 1, guard));
+    }
+
+    /// Records a check whose code already carries its guards, past the memo's log
+    fn push_check(&self, cx: &mut Cx, c: String, kind: Kind) {
+        cx.unlogged += 1;
+        self.add_check(cx, None, c, kind);
     }
 
     // ---- booleans and integers ---------------------------------------------
@@ -524,9 +729,146 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// Bit `k` of the runtime bitset word `code`
+    fn bit(&self, cx: &mut Cx, code: &str, k: u32) -> V {
+        let c = self.t(cx, "bool", format!("({code} >> {k}) & 1 != 0"));
+        self.bits
+            .borrow_mut()
+            .insert(c.clone(), (code.to_string(), k));
+        V::B(c)
+    }
+
+    /// The word and bit a boolean tests, when it is one bit of a runtime bitset word
+    fn bit_of(&self, v: &V) -> Option<(String, u32)> {
+        match v {
+            V::B(c) => self.bits.borrow().get(c).cloned(),
+            _ => None,
+        }
+    }
+
+    /// Splits booleans into the bits they test, grouped as (word code, mask) in order of
+    /// first appearance, and the rest; a constant is returned as is
+    fn by_word(&self, xs: Vec<V>) -> R<ByWord> {
+        let mut words: Vec<(String, u64)> = Vec::new();
+        let mut rest = Vec::new();
+        let mut consts = Vec::new();
+        for x in xs {
+            match &x {
+                V::C(CV::Bool(b)) => consts.push(*b),
+                _ => match self.bit_of(&x) {
+                    Some((w, k)) => match words.iter_mut().find(|(c, _)| *c == w) {
+                        Some((_, m)) => *m |= 1 << k,
+                        None => words.push((w, 1 << k)),
+                    },
+                    None => rest.push(bv(&x)?),
+                },
+            }
+        }
+        Ok(ByWord {
+            words,
+            rest,
+            consts,
+        })
+    }
+
+    /// The disjunction of many booleans, the bits of one bitset word tested with one mask
+    pub fn any(&self, cx: &mut Cx, xs: Vec<V>) -> R<V> {
+        if xs.len() <= 1 {
+            return Ok(xs.into_iter().next().unwrap_or(V::C(CV::Bool(false))));
+        }
+        let ByWord {
+            words,
+            rest,
+            consts,
+        } = self.by_word(xs.clone())?;
+        if consts.contains(&true) {
+            return Ok(V::C(CV::Bool(true)));
+        }
+        if words.iter().all(|(_, m)| m.count_ones() == 1) {
+            // nothing to group: the plain chain, as `or` builds it
+            let mut acc = V::C(CV::Bool(false));
+            for x in xs {
+                acc = self.or(cx, acc, x)?;
+            }
+            return Ok(acc);
+        }
+        let mut parts: Vec<String> = words
+            .iter()
+            .map(|(w, m)| format!("(({w} & {m:#x}u64) != 0)"))
+            .collect();
+        parts.extend(rest.into_iter().map(|c| format!("({c})")));
+        Ok(V::B(self.t(cx, "bool", parts.join(" || "))))
+    }
+
+    /// Whether none of many booleans holds, the bits of one bitset word tested with one mask
+    pub fn none(&self, cx: &mut Cx, xs: Vec<V>) -> R<V> {
+        if xs.len() <= 1 {
+            let x = xs.into_iter().next().unwrap_or(V::C(CV::Bool(false)));
+            return self.not(cx, x);
+        }
+        let ByWord {
+            words,
+            rest,
+            consts,
+        } = self.by_word(xs.clone())?;
+        if consts.contains(&true) {
+            return Ok(V::C(CV::Bool(false)));
+        }
+        if words.iter().all(|(_, m)| m.count_ones() == 1) {
+            let mut acc = V::C(CV::Bool(true));
+            for x in xs {
+                let n = self.not(cx, x)?;
+                acc = self.and(cx, acc, n)?;
+            }
+            return Ok(acc);
+        }
+        let mut parts: Vec<String> = words
+            .iter()
+            .map(|(w, m)| format!("(({w} & {m:#x}u64) == 0)"))
+            .collect();
+        parts.extend(rest.into_iter().map(|c| format!("!({c})")));
+        Ok(V::B(self.t(cx, "bool", parts.join(" && "))))
+    }
+
+    /// How many of many booleans hold, the bits of one bitset word counted with one popcount
+    fn count(&self, cx: &mut Cx, xs: Vec<V>) -> R<V> {
+        let n = xs.len() as i64;
+        let ByWord {
+            words,
+            rest,
+            consts,
+        } = self.by_word(xs.clone())?;
+        if words.iter().all(|(_, m)| m.count_ones() == 1) {
+            let mut acc = V::C(CV::Int(0));
+            for x in xs {
+                let one = self.select(cx, &x, V::C(CV::Int(1)), V::C(CV::Int(0)))?;
+                acc = self.arith(cx, "+", acc, one)?;
+            }
+            return Ok(acc);
+        }
+        let sure = consts.iter().filter(|b| **b).count();
+        let mut parts: Vec<String> = words
+            .iter()
+            .map(|(w, m)| format!("(({w} & {m:#x}u64).count_ones() as i64)"))
+            .collect();
+        parts.extend(rest.into_iter().map(|c| format!("({c} as i64)")));
+        if sure > 0 {
+            parts.push(format!("{sure}i64"));
+        }
+        Ok(self.ti(cx, parts.join(" + "), Some((sure as i64, n))))
+    }
+
     fn arith(&self, cx: &mut Cx, op: &str, a: V, b: V) -> R<V> {
         let a = self.int_of(cx, a)?;
         let b = self.int_of(cx, b)?;
+        // identities on one constant operand
+        match (op, &a, &b) {
+            ("+", V::C(CV::Int(0)), V::I(_)) | ("*", V::C(CV::Int(1)), V::I(_)) => return Ok(b),
+            ("+" | "-", V::I(_), V::C(CV::Int(0))) | ("*", V::I(_), V::C(CV::Int(1))) => {
+                return Ok(a);
+            }
+            _ => {}
+        }
         if let (V::C(CV::Int(x)), V::C(CV::Int(y))) = (&a, &b) {
             let (x, y) = (*x, *y);
             let ovf = || format!("integer overflow or division by zero in {x} {op} {y}");
@@ -606,22 +948,22 @@ impl<'a> Gen<'a> {
                     }
                     _ => None,
                 };
-                self.ti(
-                    cx,
-                    format!("if {y} == 0 {{ 0 }} else {{ {x}.div_euclid({y}) }}"),
-                    r,
-                )
+                let e = match &b {
+                    V::C(CV::Int(d)) if *d != 0 => format!("{x}.div_euclid({y})"),
+                    _ => format!("if {y} == 0 {{ 0 }} else {{ {x}.div_euclid({y}) }}"),
+                };
+                self.ti(cx, e, r)
             }
             "%" => {
                 let r = match &b {
                     V::C(CV::Int(d)) if *d > 0 => Some((0, d - 1)),
                     _ => None,
                 };
-                self.ti(
-                    cx,
-                    format!("if {y} == 0 {{ 0 }} else {{ {x}.rem_euclid({y}) }}"),
-                    r,
-                )
+                let e = match &b {
+                    V::C(CV::Int(d)) if *d != 0 => format!("{x}.rem_euclid({y})"),
+                    _ => format!("if {y} == 0 {{ 0 }} else {{ {x}.rem_euclid({y}) }}"),
+                };
+                self.ti(cx, e, r)
             }
             "<" => V::B(self.t(cx, "bool", format!("{x} < {y}"))),
             "<=" | "=<" | "\\leq" => V::B(self.t(cx, "bool", format!("{x} <= {y}"))),
@@ -1159,6 +1501,7 @@ impl<'a> Gen<'a> {
             V::Set(_, ws) => {
                 let parts: Vec<String> = ws
                     .iter()
+                    .filter(|(_, m)| *m != 0)
                     .map(|(c, _)| format!("({c}.count_ones() as i64)"))
                     .collect();
                 let most = ws.iter().map(|(_, m)| m.count_ones() as i64).sum();
@@ -1360,9 +1703,21 @@ impl<'a> Gen<'a> {
             }
             _ => {
                 let n = cx.checks.len();
-                let r = self.to_mask(cx, v, u)?;
+                let raised = cx.raised;
+                let logged: Vec<(usize, usize)> =
+                    cx.logs.iter().map(|l| (l.entries.len(), l.count)).collect();
+                let was = std::mem::replace(&mut cx.no_merge, true);
+                let r = self.to_mask(cx, v, u);
+                cx.no_merge = was;
                 cx.checks.truncate(n);
-                Ok(r)
+                cx.check_ix.retain(|_, (i, _)| *i < n);
+                cx.raised = raised;
+                for (l, (k, count)) in cx.logs.iter_mut().zip(logged) {
+                    l.entries.truncate(k);
+                    l.ix.retain(|_, j| *j < k);
+                    l.count = count;
+                }
+                r
             }
         }
     }
@@ -1427,13 +1782,33 @@ impl<'a> Gen<'a> {
                             if m >> (i % 64) & 1 == 0 {
                                 C(CV::Bool(false))
                             } else {
-                                B(self.t(cx, "bool", format!("({code} >> {}) & 1 != 0", i % 64)))
+                                self.bit(cx, code, (i % 64) as u32)
                             }
                         }
                         None => C(CV::Bool(false)),
                     });
                 }
-                let mut acc = C(CV::Bool(false));
+                // an index into the set's own universe selects its bit
+                if let E(w, c) = x
+                    && w == u
+                {
+                    let word = if ws.len() == 1 {
+                        format!("({} & {:#x}u64)", ws[0].0, ws[0].1)
+                    } else {
+                        let arms: Vec<String> = ws
+                            .iter()
+                            .enumerate()
+                            .map(|(k, (code, m))| format!("{k} => {code} & {m:#x}u64,"))
+                            .collect();
+                        format!("(match {c} >> 6 {{ {} _ => 0u64 }})", arms.join(" "))
+                    };
+                    return Ok(B(self.t(
+                        cx,
+                        "bool",
+                        format!("({word} >> ({c} & 63)) & 1 != 0"),
+                    )));
+                }
+                let mut hits = Vec::new();
                 for (i, y) in u.list.iter().enumerate() {
                     let (code, m) = &ws[i / 64];
                     if m >> (i % 64) & 1 == 0 {
@@ -1443,11 +1818,10 @@ impl<'a> Gen<'a> {
                     if matches!(e, C(CV::Bool(false))) {
                         continue;
                     }
-                    let bit = B(self.t(cx, "bool", format!("({code} >> {}) & 1 != 0", i % 64)));
-                    let both = self.and(cx, e, bit)?;
-                    acc = self.or(cx, acc, both)?;
+                    let bit = self.bit(cx, code, (i % 64) as u32);
+                    hits.push(self.and(cx, e, bit)?);
                 }
-                Ok(acc)
+                self.any(cx, hits)
             }
             Elems(xs) => {
                 let mut acc = C(CV::Bool(false));
@@ -1610,18 +1984,20 @@ impl<'a> Gen<'a> {
                     unreachable!()
                 };
                 let w = Rc::new(Univ::new(list));
-                let mut bits = vec![V::C(CV::Bool(false)); w.len()];
+                let mut from: Vec<Vec<V>> = vec![Vec::new(); w.len()];
                 for (i, m) in u.list.iter().enumerate() {
                     let (code, may) = &ws[i / 64];
                     if may >> (i % 64) & 1 == 0 {
                         continue;
                     }
-                    let here = V::B(self.t(cx, "bool", format!("({code} >> {}) & 1 != 0", i % 64)));
+                    let here = self.bit(cx, code, (i % 64) as u32);
                     for e in m.elems()? {
-                        let j = w.idx[&e];
-                        let old = std::mem::replace(&mut bits[j], V::C(CV::Bool(false)));
-                        bits[j] = self.or(cx, old, here.clone())?;
+                        from[w.idx[&e]].push(here.clone());
                     }
+                }
+                let mut bits = Vec::new();
+                for gs in from {
+                    bits.push(self.any(cx, gs)?);
                 }
                 self.bits_to_set(cx, w, bits)
             }
@@ -2361,11 +2737,73 @@ impl<'a> Gen<'a> {
 
     // ---- names and operators ----------------------------------------------------
 
+    /// Stages `f` once per branch under `key`: a later use on this branch, or on a branch
+    /// forked from it, reuses the value and raises again the checks staging raised, guarded
+    /// by that use's conds
+    fn memo_ev(&self, cx: &mut Cx, key: String, f: impl FnOnce(&mut Cx) -> R<V>) -> R<V> {
+        // Init assigns as it goes, so a read there can mean different values
+        if cx.init {
+            return f(cx);
+        }
+        let key = format!("{key}/{}", cx.primed as u8);
+        if let Some(m) = cx.memo.get(&key).cloned() {
+            if m.read_state {
+                self.state_reads.set(self.state_reads.get() + 1);
+            }
+            cx.used_prime |= m.used_prime;
+            // the checks staging raised must hold under this use's guards, as staging again
+            // would make them; under the same guards or more they hold already
+            if !cx.conds.starts_with(&m.conds) {
+                for (inner, c, k) in m.checks {
+                    let n = cx.conds.len();
+                    cx.conds.extend(inner);
+                    self.check(cx, c, k);
+                    cx.conds.truncate(n);
+                }
+            }
+            return Ok(m.v);
+        }
+        let (reads, raised, unlogged, prime) = (
+            self.state_reads.get(),
+            cx.raised,
+            cx.unlogged,
+            cx.used_prime,
+        );
+        cx.used_prime = false;
+        cx.logs.push(Log {
+            base: cx.conds.len(),
+            ..Default::default()
+        });
+        let r = f(cx);
+        let log = cx.logs.pop().unwrap();
+        let used_prime = cx.used_prime;
+        cx.used_prime |= prime;
+        let v = r?;
+        // a check pushed past `check`, or dropped after it, is not in the log to replay
+        if cx.raised == raised + log.count && cx.unlogged == unlogged {
+            let read_state = self.state_reads.get() != reads;
+            cx.memo.insert(
+                key,
+                Memo {
+                    v: v.clone(),
+                    checks: log.entries,
+                    conds: cx.conds.clone(),
+                    read_state,
+                    used_prime,
+                },
+            );
+        }
+        Ok(v)
+    }
+
     fn ident(&self, cx: &mut Cx, env: &Env<'a>, n: &str) -> R<V> {
         if let Some(b) = lookup(env, n) {
             return match b.clone() {
                 Bind::Val(v) => Ok(v),
-                Bind::Lazy(a, e) => self.ev(cx, &e, a),
+                Bind::Lazy(a, e) => {
+                    let key = format!("L{:x}.{}", a as *const Ast as usize, frame_id(&e));
+                    self.memo_ev(cx, key, |cx| self.ev(cx, &e, a))
+                }
                 Bind::Op(..) => Err(format!("operator {n} used as a value")),
             };
         }
@@ -2389,7 +2827,7 @@ impl<'a> Gen<'a> {
             }
             let before = self.state_reads.get();
             let raised = cx.checks.len();
-            let v = self.ev(cx, &None, &d.body)?;
+            let v = self.memo_ev(cx, format!("D{n}"), |cx| self.ev(cx, &None, &d.body))?;
             // a constant that came from reading a constant-valued variable (in Init, or a
             // primed read of an assigned constant) holds only in this branch, and one whose
             // evaluation raised checks must raise them again at each use, under its guards
@@ -2524,13 +2962,21 @@ impl<'a> Gen<'a> {
         Ok(match e {
             Ast::And(xs) => {
                 let mut acc = one();
+                // TLC stops at a conjunct with no branches, so later checks need a count
+                let depth = cx.conds.len();
                 for x in xs {
+                    if let V::I(_) = &acc
+                        && let V::B(g) = self.positive(cx, acc.clone())?
+                    {
+                        cx.conds.push(g);
+                    }
                     let m = self.mult(cx, env, x)?;
                     acc = self.arith(cx, "*", acc, m)?;
                     if matches!(acc, C(CV::Int(0))) {
                         break;
                     }
                 }
+                cx.conds.truncate(depth);
                 acc
             }
             Ast::Or(xs) => {
@@ -2543,13 +2989,27 @@ impl<'a> Gen<'a> {
             }
             Ast::Quant(all, bounds, body) => {
                 let mut acc = if *all { one() } else { zero() };
+                // \E witnesses that fork once each, counted a bitset word at a time
+                let mut ones = Vec::new();
                 for (e2, g, _) in self.bindings(cx, env, bounds)? {
                     if matches!(g, C(CV::Bool(false))) {
                         continue;
                     }
-                    let m = self.mult(cx, &e2, body)?;
+                    // only a member's instance is walked
+                    let m = match &g {
+                        V::B(c) => Self::under(cx, c, true, |cx| self.mult(cx, &e2, body))?,
+                        _ => self.mult(cx, &e2, body)?,
+                    };
+                    if !*all && matches!(m, C(CV::Int(1))) {
+                        ones.push(g);
+                        continue;
+                    }
                     let m = self.select(cx, &g, m, if *all { one() } else { zero() })?;
                     acc = self.arith(cx, if *all { "*" } else { "+" }, acc, m)?;
+                }
+                if !ones.is_empty() {
+                    let n = self.count(cx, ones)?;
+                    acc = self.arith(cx, "+", acc, n)?;
                 }
                 acc
             }
@@ -2559,20 +3019,39 @@ impl<'a> Gen<'a> {
                     C(CV::Bool(true)) => self.mult(cx, env, a)?,
                     C(CV::Bool(false)) => self.mult(cx, env, b)?,
                     _ => {
-                        let x = self.mult(cx, env, a)?;
-                        let y = self.mult(cx, env, b)?;
+                        let c = bv(&cv)?;
+                        let x = Self::under(cx, &c, true, |cx| self.mult(cx, env, a))?;
+                        let y = Self::under(cx, &c, false, |cx| self.mult(cx, env, b))?;
                         self.select(cx, &cv, x, y)?
                     }
                 }
             }
             Ast::Case(arms, other) => {
-                let mut acc = match other {
-                    Some(o) => self.mult(cx, env, o)?,
-                    None => zero(),
-                };
-                for (c, x) in arms.iter().rev() {
+                // each arm's guard is evaluated when the guards before it fail, and its
+                // body when its guard holds
+                let depth = cx.conds.len();
+                let mut taken = Vec::new();
+                for (c, x) in arms {
                     let cv = self.ev(cx, env, c)?;
-                    let m = self.mult(cx, env, x)?;
+                    let m = match &cv {
+                        V::B(cs) => Self::under(cx, cs, true, |cx| self.mult(cx, env, x))?,
+                        C(CV::Bool(false)) => zero(),
+                        _ => self.mult(cx, env, x)?,
+                    };
+                    taken.push((cv.clone(), m));
+                    match &cv {
+                        V::B(cs) => cx.conds.push(format!("!{cs}")),
+                        C(CV::Bool(true)) => break,
+                        _ => {}
+                    }
+                }
+                let ended = matches!(taken.last(), Some((C(CV::Bool(true)), _)));
+                let mut acc = match other {
+                    Some(o) if !ended => self.mult(cx, env, o)?,
+                    _ => zero(),
+                };
+                cx.conds.truncate(depth);
+                for (cv, m) in taken.into_iter().rev() {
                     acc = self.select(cx, &cv, m, acc)?;
                 }
                 acc
@@ -2588,7 +3067,8 @@ impl<'a> Gen<'a> {
                     C(CV::Bool(false)) => one(),
                     C(CV::Bool(true)) => self.mult(cx, env, q)?,
                     _ => {
-                        let m = self.mult(cx, env, q)?;
+                        let c = bv(&pv)?;
+                        let m = Self::under(cx, &c, true, |cx| self.mult(cx, env, q))?;
                         self.select(cx, &pv, m, one())?
                     }
                 }
@@ -2887,11 +3367,21 @@ impl<'a> Gen<'a> {
         let Bind::Op(ps, _, body, e) = op else {
             return Err("not an operator".into());
         };
+        let key = args.iter().all(is_const).then(|| {
+            format!(
+                "C{:x}.{}.{args:?}",
+                *body as *const Ast as usize,
+                op_scope_id(body, e)
+            )
+        });
         let mut env = e.clone();
         for (p, v) in ps.iter().zip(args) {
             env = bind(&env, p, Bind::Val(v));
         }
-        self.ev(cx, &env, body)
+        match key {
+            Some(k) => self.memo_ev(cx, k, |cx| self.ev(cx, &env, body)),
+            None => self.ev(cx, &env, body),
+        }
     }
 
     /// The body and scope of a user operator call, if `n` names one
@@ -3895,26 +4385,38 @@ impl<'a> Gen<'a> {
                 self.ev(cx, &env2, body)?
             }
             Ast::Quant(forall, bounds, body) => {
-                let mut acc = C(CV::Bool(*forall));
+                // \E: some member satisfies the body; \A: no member fails it. Members whose
+                // body is a constant reduce to their membership tests, which `any` and `none`
+                // combine a bitset word at a time
+                let mut hits = Vec::new();
+                let mut fails = Vec::new();
+                let mut oks = C(CV::Bool(true));
                 for (e2, g, _) in self.bindings(cx, env, bounds)? {
                     // an element's checks hold only when it is a member
                     let v = self.ev_after(cx, &e2, &g, true, body)?;
-                    if *forall {
-                        let ng = self.not(cx, g)?;
-                        let ok = self.or(cx, ng, v)?;
-                        acc = self.and(cx, acc, ok)?;
-                        if matches!(acc, C(CV::Bool(false))) {
-                            break;
-                        }
-                    } else {
-                        let ok = self.and(cx, g, v)?;
-                        acc = self.or(cx, acc, ok)?;
-                        if matches!(acc, C(CV::Bool(true))) {
-                            break;
+                    let decided = matches!(g, C(CV::Bool(true)))
+                        && matches!(v, C(CV::Bool(b)) if b != *forall);
+                    match (&v, *forall) {
+                        (C(CV::Bool(true)), false) => hits.push(g),
+                        (C(CV::Bool(false)), true) => fails.push(g),
+                        (C(CV::Bool(_)), _) => {}
+                        (_, false) => hits.push(self.and(cx, g, v)?),
+                        (_, true) => {
+                            let ng = self.not(cx, g)?;
+                            let ok = self.or(cx, ng, v)?;
+                            oks = self.and(cx, oks, ok)?;
                         }
                     }
+                    if decided {
+                        break;
+                    }
                 }
-                acc
+                if *forall {
+                    let clear = self.none(cx, fails)?;
+                    self.and(cx, oks, clear)?
+                } else {
+                    self.any(cx, hits)?
+                }
             }
             Ast::Choose(b, body) => {
                 // the first element in value order that satisfies the body; TLC picks by its
@@ -4000,12 +4502,14 @@ impl<'a> Gen<'a> {
                         unreachable!()
                     };
                     let u = Rc::new(Univ::new(list));
-                    let mut bits: Vec<V> = vec![C(CV::Bool(false)); u.len()];
+                    let mut from: Vec<Vec<V>> = vec![Vec::new(); u.len()];
                     for (v, g) in picked {
                         let C(c) = v else { unreachable!() };
-                        let i = u.idx[&c];
-                        let old = std::mem::replace(&mut bits[i], C(CV::Bool(false)));
-                        bits[i] = self.or(cx, old, g)?;
+                        from[u.idx[&c]].push(g);
+                    }
+                    let mut bits = Vec::new();
+                    for gs in from {
+                        bits.push(self.any(cx, gs)?);
                     }
                     self.bits_to_set(cx, u, bits)?
                 } else if picked.iter().all(|(_, g)| matches!(g, C(CV::Bool(true)))) {
@@ -4023,14 +4527,16 @@ impl<'a> Gen<'a> {
                         unreachable!()
                     };
                     let u = Rc::new(Univ::new(list));
-                    let mut bits: Vec<V> = vec![C(CV::Bool(false)); u.len()];
+                    let mut from: Vec<Vec<V>> = vec![Vec::new(); u.len()];
                     for (v, g) in picked {
                         for (i, e) in u.list.iter().enumerate() {
                             let hit = self.eq(cx, &v, &C(e.clone()))?;
-                            let both = self.and(cx, g.clone(), hit)?;
-                            let old = std::mem::replace(&mut bits[i], C(CV::Bool(false)));
-                            bits[i] = self.or(cx, old, both)?;
+                            from[i].push(self.and(cx, g.clone(), hit)?);
                         }
+                    }
+                    let mut bits = Vec::new();
+                    for gs in from {
+                        bits.push(self.any(cx, gs)?);
                     }
                     self.bits_to_set(cx, u, bits)?
                 }
@@ -4164,7 +4670,9 @@ impl<'a> Gen<'a> {
             stmts: Vec::new(),
             src: cx.src,
             cache: cx.cache.clone(),
+            memo: cx.memo.clone(),
             conds: cx.conds.clone(),
+            no_family: true,
             ..Default::default()
         };
         let brs = self.enumerate(a, env, base)?;
@@ -4186,7 +4694,7 @@ impl<'a> Gen<'a> {
                 if *k != Kind::Constrained {
                     let ng = self.not(cx, g.clone())?;
                     let c = format!("({}) || ({ok})", bv(&ng)?);
-                    cx.checks.push((c, Kind::Overflow));
+                    self.push_check(cx, c, Kind::Overflow);
                 }
             }
             acc = self.or(cx, acc, g)?;
@@ -4240,19 +4748,44 @@ impl<'a> Gen<'a> {
             let mut cm = 0u64;
             let mut may = 0u64;
             let mut terms = Vec::new();
+            // bits copied from one source word at one offset, which move as one mask
+            let mut moved: Vec<(String, i32, u64)> = Vec::new();
             for i in 0..64.min(u.len() - 64 * w) {
-                match &bits[64 * w + i] {
+                let b = &bits[64 * w + i];
+                match b {
                     V::C(CV::Bool(false)) => {}
                     V::C(CV::Bool(true)) => {
                         cm |= 1 << i;
                         may |= 1 << i;
                     }
                     V::B(c) => {
-                        terms.push(format!("(({c} as u64) << {i})"));
                         may |= 1 << i;
+                        match self.bit_of(b) {
+                            Some((src, j)) => {
+                                let shift = i as i32 - j as i32;
+                                match moved.iter_mut().find(|(s, d, _)| *s == src && *d == shift) {
+                                    Some((_, _, m)) => *m |= 1 << j,
+                                    None => moved.push((src, shift, 1 << j)),
+                                }
+                            }
+                            None => terms.push(format!("(({c} as u64) << {i})")),
+                        }
                     }
                     _ => unreachable!(),
                 }
+            }
+            for (src, shift, m) in moved {
+                terms.push(if m.count_ones() == 1 {
+                    // a lone bit stays as the test it was, like any other boolean
+                    let j = m.trailing_zeros() as i32;
+                    format!("((({src} >> {j}) & 1) << {})", j + shift)
+                } else if shift == 0 {
+                    format!("({src} & {m:#x}u64)")
+                } else if shift > 0 {
+                    format!("(({src} & {m:#x}u64) << {shift})")
+                } else {
+                    format!("(({src} & {m:#x}u64) >> {})", -shift)
+                });
             }
             if cm != 0 || terms.is_empty() {
                 terms.push(format!("{cm:#x}u64"));

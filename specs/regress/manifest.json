@@ -83,6 +83,30 @@
           "stateDepth": 5
         }
       ]
+    },
+    {
+      "path": "specs/regress/FamilyLoops.tla",
+      "models": [
+        {
+          "path": "specs/regress/FamilyLoops.cfg",
+          "result": "success",
+          "distinctStates": 42,
+          "totalStates": 1476,
+          "stateDepth": 11
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/GuardedCount.tla",
+      "models": [
+        {
+          "path": "specs/regress/GuardedCount.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 7,
+          "stateDepth": 2
+        }
+      ]
     }
   ]
 }

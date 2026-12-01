@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Runs tla-gpu-gen on every spec and cfg the tlaplus/Examples manifests list, and
 writes one row per model to results/gen/sweep.tsv: the outcome and the first error. Runs with
---skip-liveness, so a model with PROPERTY entries counts as generated for its safety part"""
-import json, pathlib, re, subprocess, sys
+--skip-liveness, so a model with PROPERTY entries counts as generated for its safety part.
+SWEEP_GEN names another generator binary"""
+import json, os, pathlib, re, subprocess, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 ex = root / "corpus/examples"
-gen = pathlib.Path.home() / ".cache/tla-gpu/target-gen/release/tla-gpu-gen"
+gen = os.environ.get("SWEEP_GEN", pathlib.Path.home() / ".cache/tla-gpu/target-gen/release/tla-gpu-gen")
 lib = root / "third_party/CommunityModules/modules"
 out = root / "results/gen/sweep.tsv"
 rows = []

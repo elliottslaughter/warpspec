@@ -39,7 +39,8 @@ specifications/Prisoners_Single_Switch/Prisoner.cfg	s_prisoners_single_switch_pr
 specifications/Prisoners_Single_Switch/PrisonerLightUnknown.cfg	s_prisoners_single_switch_prisonerlightunknown	success 62/188/10 [prisonerlightunknown-w1.log]	success 62/188/10	PASS (safety only)
 specifications/Prisoners_Single_Switch/PrisonerSolo.cfg	s_prisoners_single_switch_prisonersolo	success 2/3/2	success 2/3/2	PASS (safety only)
 specifications/Prisoners_Single_Switch/PrisonerSoloLightUnknown.cfg	s_prisoners_single_switch_prisonersololightunknown	success 4/6/2	success 4/6/2	PASS (safety only)
-specifications/SimplifiedFastPaxos/FastPaxos.cfg	s_simplifiedfastpaxos_fastpaxos	success 25617/320053/22	build over 40 min	BUILD TIMEOUT
+specifications/SimplifiedFastPaxos/FastPaxos.cfg	s_simplifiedfastpaxos_fastpaxos	success 25617/320053/22	success 25617/320053/22	PASS (safety only)
+specifications/SimplifiedFastPaxos/Paxos.cfg	s_simplifiedfastpaxos_paxos	success 1207/13290/22	success 1207/13290/22	PASS (safety only)
 specifications/SlushProtocol/SlushLarge.cfg	s_slushprotocol_slushlarge	success 244335240/1968189705/59 [slushprotocol_slushlarge-w1.log]	success 244335240/1968189705/59	PASS
 specifications/SlushProtocol/SlushMedium.cfg	s_slushprotocol_slushmedium	success 9886336/65138523/90 [slushprotocol_slushmedium-w1.log]	success 9886336/65138523/90	PASS
 specifications/SlushProtocol/SlushSmall.cfg	s_slushprotocol_slushsmall	success 274678/1621541/43	success 274678/1621541/43	PASS
@@ -51,6 +52,7 @@ specifications/SpecifyingSystems/AdvancedExamples/MCInnerSequential.cfg	s_specif
 specifications/SpecifyingSystems/AsynchronousInterface/AsynchInterface.cfg	s_specifyingsystems_asynchronousinterface_asynchinterface	success 12/30/2	success 12/30/2	PASS
 specifications/SpecifyingSystems/AsynchronousInterface/Channel.cfg	s_specifyingsystems_asynchronousinterface_channel	success 12/30/2	success 12/30/2	PASS
 specifications/SpecifyingSystems/CachingMemory/MCInternalMemory.cfg	s_specifyingsystems_cachingmemory_mcinternalmemory	success 4408/21400/10	success 4408/21400/10	PASS
+specifications/SpecifyingSystems/CachingMemory/MCWriteThroughCache.cfg	s_specifyingsystems_cachingmemory_mcwritethroughcache	success 5196/28170/18	success 5196/28170/18	PASS (safety only)
 specifications/SpecifyingSystems/FIFO/MCInnerFIFO.cfg	s_specifyingsystems_fifo_mcinnerfifo	success 3864/9660/11	success 3864/9660/11	PASS
 specifications/SpecifyingSystems/HourClock/HourClock.cfg	s_specifyingsystems_hourclock_hourclock	success 12/24/1	success 12/24/1	PASS
 specifications/SpecifyingSystems/HourClock/HourClock2.cfg	s_specifyingsystems_hourclock_hourclock2	success 12/24/1	success 12/24/1	PASS (safety only)
@@ -64,6 +66,7 @@ specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	s_staleviewshrink_stale
 specifications/TeachingConcurrency/Simple.cfg	s_teachingconcurrency_simple	success 723/1842/11	success 723/1842/11	PASS
 specifications/TeachingConcurrency/SimpleRegular.cfg	s_teachingconcurrency_simpleregular	success 277726/1454776/25	success 277726/1454776/25	PASS
 specifications/TwoPhase/MCTwoPhase.cfg	s_twophase_mctwophase	success 4/5/4	success 4/5/4	PASS
+specifications/YoYo/MCYoYoNoPruning.cfg	s_yoyo_mcyoyonopruning	success 60/110/19	success 60/110/19	PASS (safety only)
 specifications/aba-asyn-byz/aba_asyn_byz.cfg	s_aba_asyn_byz_aba_asyn_byz	success 5843977/85612896/45 [aba_asyn_byz_aba_asyn_byz-w1.log]	success 5843977/85612896/45	PASS (safety only)
 specifications/acp/ACP_NB_TLC.cfg	s_acp_acp_nb_tlc	success 4284/23988/19	success 4284/23988/19	PASS (safety only)
 specifications/acp/ACP_NB_WRONG_TLC.cfg	s_acp_acp_nb_wrong_tlc	safety failure: AC1 [acp_acp_nb_wrong_tlc-w1.log]	invariant violated: AC1	PASS
@@ -73,6 +76,7 @@ specifications/allocator/SimpleAllocator.cfg	s_allocator_simpleallocator	success
 specifications/barriers/Barrier.cfg	s_barriers_barrier	success 64/194/7	success 64/194/7	PASS (safety only)
 specifications/barriers/Barriers.cfg	s_barriers_barriers	success 29279/104515/93	success 29279/104515/93	PASS (safety only)
 specifications/bcastByz/bcastByz.cfg	s_bcastbyz_bcastbyz	success 14424/227344/7	success 14424/227344/7	PASS (safety only)
+specifications/bcastByz/bcastByzNoBcast.cfg	s_bcastbyz_bcastbyznobcast	success 45/90/1	success 45/90/1	PASS (safety only)
 specifications/bcastFolklore/bcastFolklore.cfg	s_bcastfolklore_bcastfolklore	success 501552/9718336/9 [bcastfolklore_bcastfolklore-w1.log]	success 501552/9718336/9	PASS (safety only)
 specifications/bosco/bosco.cfg	s_bosco_bosco	success 1072452/29223200/10 [bosco-w8.log]	success 1072452/29223200/10	PASS
 specifications/btree/kvstore.cfg	s_btree_kvstore	success 2641/28585/9 [btree_kvstore-w1.log]	success 2641/28585/9	PASS
@@ -89,6 +93,7 @@ specifications/cf1s-folklore/cf1s_folklore.cfg	s_cf1s_folklore_cf1s_folklore	suc
 specifications/chang_roberts/MCChangRoberts.cfg	s_chang_roberts_mcchangroberts	success 137/227/10	success 137/227/10	PASS (safety only)
 specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/MC.cfg	s_dijkstra_mutex_dijkstramutex_toolbox_lspec_model_mc	success 90882/282810/54 [dijkstra_mutex_dijkstramutex_toolbox_lspec_model_mc-w1.log]	success 90882/282810/54	PASS (safety only)
 specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg	s_dijkstra_mutex_dijkstramutex_toolbox_safety_4_processors_mc	success 33288512/146157716/89 [dijkstra_mutex_dijkstramutex_toolbox_safety_4_processors_mc-w1.log]	success 33288512/146157716/89	PASS
+specifications/echo/MCEcho.cfg	s_echo_mcecho	success 75/116/16	success 75/116/16	PASS
 specifications/ewd426/TokenRing.cfg	s_ewd426_tokenring	success 46656/248832/1	success 46656/248832/1	PASS (safety only)
 specifications/ewd687a/MCEWD687a.cfg	s_ewd687a_mcewd687a	success 18028/137161/27 [ewd687a_mcewd687a-w1.log]	success 18028/137161/27	PASS (safety only)
 specifications/ewd840/EWD840.cfg	s_ewd840_ewd840	success 302/2001/9 [ewd840_ewd840-w1.log]	success 302/2001/9	PASS (safety only)
@@ -97,6 +102,7 @@ specifications/ewd998/AsyncTerminationDetection.cfg	s_ewd998_asyncterminationdet
 specifications/ewd998/EWD998.cfg	s_ewd998_ewd998	success 248006200/2696907118/104 [ewd998-n4-w1.log]	success 248006200/2696907118/104	PASS (safety only) (--int-bits 8)
 specifications/ewd998/EWD998Small.cfg	s_ewd998_ewd998small	success 1520618/11238019/59 [ewd998small-w8.log]	success 1520618/11238019/59	PASS
 specifications/glowingRaccoon/clean.cfg	s_glowingraccoon_clean	success 63/99/10	success 63/99/10	PASS (safety only)
+specifications/glowingRaccoon/product.cfg	s_glowingraccoon_product	success 305/376/23	success 305/376/23	PASS (safety only)
 specifications/glowingRaccoon/stages.cfg	s_glowingraccoon_stages	success 83/93/23	success 83/93/23	PASS (safety only)
 specifications/lamport_mutex/MCLamportMutex.cfg	s_lamport_mutex_mclamportmutex	success 724274/2729079/61	success 724274/2729079/61	PASS
 specifications/locks_auxiliary_vars/Lock.cfg	s_locks_auxiliary_vars_lock	success 12/21/5	success 12/21/5	PASS
@@ -119,3 +125,5 @@ specs/regress/SymConstraint.cfg	s_specs_regress_symconstraint	success 3/7/1	succ
 specs/regress/StageMemo.cfg	s_specs_regress_stagememo	success 9/13/4	success 9/13/4	PASS
 specs/regress/SetJoin.cfg	s_specs_regress_setjoin	success 128/568/8	success 128/568/8	PASS
 specs/regress/GuardedOps.cfg	s_specs_regress_guardedops	success 13/21/5	success 13/21/5	PASS
+specs/regress/FamilyLoops.cfg	s_specs_regress_familyloops	success 42/1476/11	success 42/1476/11	PASS
+specs/regress/GuardedCount.cfg	s_specs_regress_guardedcount	success 2/7/2	success 2/7/2	PASS

@@ -434,6 +434,7 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         rec_cache: Default::default(),
         ibounds: Default::default(),
         state_reads: Default::default(),
+        bits: Default::default(),
     };
     let e = |s: String| eyre!(s);
     let (init_ast, next_ast): (&Ast, &Ast) = match (&cfg.spec, &cfg.init, &cfg.next) {
@@ -667,6 +668,15 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
                 }
             }
         }
+        // a family slot's guards over the subset it is at hold for some subsets only, so
+        // they leave the enabled mask for the builder
+        if !b.family.is_empty() {
+            let (dep, pre): (Vec<String>, Vec<String>) = std::mem::take(&mut b.pre)
+                .into_iter()
+                .partition(|c| b.family.iter().any(|l| emit::reads(&b.stmts, c, &l.cur)));
+            b.pre = pre;
+            b.post.splice(0..0, dep);
+        }
         slots.push(Slot {
             label,
             cx: b,
@@ -729,6 +739,7 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         // the checks this invariant raises are its own, so a failed one names it; a value an
         // earlier invariant cached keeps that one's checks, which run first anyway
         let first = cx.checks.len();
+        cx.check_floor = first;
         let holds = match g
             .ev(&mut cx, &None, body)
             .map_err(|m| eyre!("invariant {n}: {m}"))?
