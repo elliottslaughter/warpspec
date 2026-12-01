@@ -1,25 +1,41 @@
 cfg	model	expected	got	verdict
 specifications/Bakery-Boulangerie/MCBakery.cfg	s_bakery_boulangerie_mcbakery	success 655200/3403584/1	success 655200/3403584/1	PASS
 specifications/Bakery-Boulangerie/MCBoulanger.cfg	s_bakery_boulangerie_mcboulanger	success 7866982/63482135/84 [bakery_boulangerie_mcboulanger-w1.log]	success 7866982/63482135/84	PASS
+specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_1/MC.cfg	s_cartalkpuzzle_cartalkpuzzle_toolbox_model_1_mc	success 0/0/0	success 0/0/0	PASS
+specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_2/MC.cfg	s_cartalkpuzzle_cartalkpuzzle_toolbox_model_2_mc	success 0/0/0	success 0/0/0	PASS
+specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_3/MC.cfg	s_cartalkpuzzle_cartalkpuzzle_toolbox_model_3_mc	unknown	not run	NO ORACLE
 specifications/Chameneos/Chameneos.cfg	s_chameneos_chameneos	success 34534/104697/13	success 34534/104697/13	PASS
+specifications/CheckpointCoordination/MCCheckpointCoordination.cfg	s_checkpointcoordination_mccheckpointcoordination	success 901692/23112567/29 [checkpointcoordination_mccheckpointcoordination-w1.log]	success 901692/23112567/29	PASS
+specifications/CheckpointCoordination/MCCheckpointCoordinationFailure.cfg	s_checkpointcoordination_mccheckpointcoordinationfailure	safety failure: SafetyInvariant [checkpointcoordination_mccheckpointcoordinationfailure-w1.log]	invariant violated: SafetyInvariant	PASS
 specifications/CigaretteSmokers/CigaretteSmokers.cfg	s_cigarettesmokers_cigarettesmokers	success 6/15/2	success 6/15/2	PASS
 specifications/CoffeeCan/CoffeeCan1000Beans.cfg	s_coffeecan_coffeecan1000beans	success 501500/2000002/1	success 501500/2000002/1	PASS (safety only)
 specifications/CoffeeCan/CoffeeCan100Beans.cfg	s_coffeecan_coffeecan100beans	success 5150/20002/1	success 5150/20002/1	PASS (safety only)
 specifications/DieHard/DieHard.cfg	s_diehard_diehard	safety failure: NotSolved [diehard_diehard-w1.log]	invariant violated: NotSolved	PASS
 specifications/DieHard/MCDieHarder.cfg	s_diehard_mcdieharder	safety failure: NotSolved [diehard_mcdieharder-w1.log]	invariant violated: NotSolved	PASS
+specifications/DieHard/MCDieHardest.cfg	s_diehard_mcdiehardest	safety failure: NotSolved [diehard_mcdiehardest-w1.log]	invariant violated: NotSolved	PASS
 specifications/DiningPhilosophers/DiningPhilosophers.cfg	s_diningphilosophers_diningphilosophers	success 58/174/6	success 58/174/6	PASS (safety only)
 specifications/DiningPhilosophers/DiningPhilosophersPCal.cfg	s_diningphilosophers_diningphilosopherspcal	success 67/336/29	success 67/336/29	PASS (safety only)
 specifications/DiningPhilosophers/DiningPhilosophers_anim.cfg	s_diningphilosophers_diningphilosophers_anim	success 58/174/6	success 58/174/6	PASS
+specifications/Disruptor/MCDisruptor_MPMC.cfg	s_disruptor_mcdisruptor_mpmc	success 112929/422781/81	success 112929/422781/81	PASS
+specifications/Disruptor/MCDisruptor_MPMC_liveliness.cfg	s_disruptor_mcdisruptor_mpmc_liveliness	success 14365/44581/61	success 14365/44581/61	PASS (safety only)
+specifications/Disruptor/MCDisruptor_SPMC.cfg	s_disruptor_mcdisruptor_spmc	success 8496/28049/82	success 8496/28049/82	PASS (safety only)
+specifications/FiniteMonotonic/MCCRDT.cfg	s_finitemonotonic_mccrdt	success 25000/1350001/16	success 25000/1350001/16	PASS (safety only)
+specifications/FiniteMonotonic/MCReplicatedLog.cfg	s_finitemonotonic_mcreplicatedlog	success 1363/17425/13	success 1363/17425/13	PASS (safety only)
 specifications/FlashProtocol/MCFlashWithMutex.cfg	s_flashprotocol_mcflashwithmutex	success 2024/7552/21	success 2024/7552/21	PASS
 specifications/FlashProtocol/MCFlashWithMutexLive.cfg	s_flashprotocol_mcflashwithmutexlive	success 8096/30196/21	success 8096/30196/21	PASS (safety only)
 specifications/GameOfLife/GameOfLife.cfg	s_gameoflife_gameoflife	success 65536/131072/1	success 65536/131072/1	PASS
 specifications/GermanProtocol/MCGermanCMPWithMutex.cfg	s_germanprotocol_mcgermancmpwithmutex	success 1107/3281/19	success 1107/3281/19	PASS
 specifications/GermanProtocol/MCGermanControl.cfg	s_germanprotocol_mcgermancontrol	success 735/1946/19	success 735/1946/19	PASS (safety only)
 specifications/GermanProtocol/MCGermanData.cfg	s_germanprotocol_mcgermandata	success 852/2493/19	success 852/2493/19	PASS (safety only)
-specifications/KeyValueStore/MCKVSSafetyLarge.cfg	s_keyvaluestore_mckvssafetylarge	success ?/?/?	crash: 	FAIL
+specifications/KeyValueStore/MCKVSSafetyLarge.cfg	s_keyvaluestore_mckvssafetylarge	success	over 600 s	TIMEOUT
 specifications/KeyValueStore/MCKVSSafetyMedium.cfg	s_keyvaluestore_mckvssafetymedium	success 17220672/365609473/22 [kvs-safety-medium-w1.log]	success 17220672/365609473/22	PASS
 specifications/KeyValueStore/MCKVSSafetySmall.cfg	s_keyvaluestore_mckvssafetysmall	success 3409605/56349379/23 [kvs-safety-small-w8.log]	success 3409605/56349379/23	PASS
+specifications/LearnProofs/MCFindHighest.cfg	s_learnproofs_mcfindhighest	success 742/1523/5	success 742/1523/5	PASS
+specifications/LoopInvariance/MCBinarySearch.cfg	s_loopinvariance_mcbinarysearch	success 27953/34383/6	success 27953/34383/6	PASS (safety only)
+specifications/Majority/MCMajority.cfg	s_majority_mcmajority	success 2733/3459/6	success 2733/3459/6	PASS
 specifications/MisraReachability/MCParReach.cfg	s_misrareachability_mcparreach	success 393/747/18	success 393/747/18	PASS (safety only)
+specifications/MisraReachability/MCReachabilityTestAllGraphs.cfg	s_misrareachability_mcreachabilitytestallgraphs	success 0/0/0	success 0/0/0	PASS
+specifications/MisraReachability/MCReachable.cfg	s_misrareachability_mcreachable	success 8/11/6 [misrareachability_mcreachable-w1.log]	success 8/11/6	PASS (safety only)
 specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	s_missionariesandcannibals_missionariesandcannibals	safety failure: Solution [missionariesandcannibals_missionariesandcannibals-w1.log]	invariant violated: Solution	PASS
 specifications/Moving_Cat_Puzzle/CatEvenBoxes.cfg	s_moving_cat_puzzle_catevenboxes	success 48/128/1	success 48/128/1	PASS (safety only)
 specifications/Moving_Cat_Puzzle/CatOddBoxes.cfg	s_moving_cat_puzzle_catoddboxes	success 30/78/1	success 30/78/1	PASS (safety only)
@@ -28,7 +44,9 @@ specifications/MultiCarElevator/ElevatorLivenessMedium.cfg	s_multicarelevator_el
 specifications/MultiCarElevator/ElevatorSafetyLarge.cfg	s_multicarelevator_elevatorsafetylarge	success 59007145/545537067/44 [multicarelevator_elevatorsafetylarge-w1.log]	success 59007145/545537067/44	PASS
 specifications/MultiCarElevator/ElevatorSafetyMedium.cfg	s_multicarelevator_elevatorsafetymedium	success 17997111/120792180/54 [multicarelevator_elevatorsafetymedium-w1.log]	success 17997111/120792180/54	PASS
 specifications/MultiCarElevator/ElevatorSafetySmall.cfg	s_multicarelevator_elevatorsafetysmall	success 4122/14296/36 [multicarelevator_elevatorsafetysmall-w1.log]	success 4122/14296/36	PASS
+specifications/N-Queens/Queens.toolbox/FourQueens/MC.cfg	s_n_queens_queens_toolbox_fourqueens_mc	safety failure: NoSolutions [n_queens_queens_toolbox_fourqueens_mc-w1.log]	invariant violated: NoSolutions	PASS
 specifications/Paxos/MCConsensus.cfg	s_paxos_mcconsensus	success 4/7/1	success 4/7/1	PASS
+specifications/Paxos/MCPaxos.cfg	s_paxos_mcpaxos	success 25/82/9	success 25/82/9	PASS (safety only)
 specifications/Paxos/MCVoting.cfg	s_paxos_mcvoting	success 77/451/11	success 77/451/11	PASS (safety only)
 specifications/PaxosHowToWinATuringAward/MCConsensus.cfg	s_paxoshowtowinaturingaward_mcconsensus	success 4/4/2	success 4/4/2	PASS
 specifications/PaxosHowToWinATuringAward/MCPaxosSmall.cfg	s_paxoshowtowinaturingaward_mcpaxossmall	success 185369/1361380/25 [paxoshowtowinaturingaward_mcpaxossmall-w1.log]	success 185369/1361380/25	PASS (safety only)
@@ -39,8 +57,10 @@ specifications/Prisoners_Single_Switch/Prisoner.cfg	s_prisoners_single_switch_pr
 specifications/Prisoners_Single_Switch/PrisonerLightUnknown.cfg	s_prisoners_single_switch_prisonerlightunknown	success 62/188/10 [prisonerlightunknown-w1.log]	success 62/188/10	PASS (safety only)
 specifications/Prisoners_Single_Switch/PrisonerSolo.cfg	s_prisoners_single_switch_prisonersolo	success 2/3/2	success 2/3/2	PASS (safety only)
 specifications/Prisoners_Single_Switch/PrisonerSoloLightUnknown.cfg	s_prisoners_single_switch_prisonersololightunknown	success 4/6/2	success 4/6/2	PASS (safety only)
+specifications/ReadersWriters/MC.cfg	s_readerswriters_mc	success 21527/59674/13	success 21527/59674/13	PASS (safety only)
 specifications/SimplifiedFastPaxos/FastPaxos.cfg	s_simplifiedfastpaxos_fastpaxos	success 25617/320053/22	success 25617/320053/22	PASS (safety only)
 specifications/SimplifiedFastPaxos/Paxos.cfg	s_simplifiedfastpaxos_paxos	success 1207/13290/22	success 1207/13290/22	PASS (safety only)
+specifications/SingleLaneBridge/MC.cfg	s_singlelanebridge_mc	success 3605/20181/29	success 3605/20181/29	PASS (safety only)
 specifications/SlushProtocol/SlushLarge.cfg	s_slushprotocol_slushlarge	success 244335240/1968189705/59 [slushprotocol_slushlarge-w1.log]	success 244335240/1968189705/59	PASS
 specifications/SlushProtocol/SlushMedium.cfg	s_slushprotocol_slushmedium	success 9886336/65138523/90 [slushprotocol_slushmedium-w1.log]	success 9886336/65138523/90	PASS
 specifications/SlushProtocol/SlushSmall.cfg	s_slushprotocol_slushsmall	success 274678/1621541/43	success 274678/1621541/43	PASS
@@ -51,6 +71,7 @@ specifications/SpecificationRefinement/good.cfg	s_specificationrefinement_good	s
 specifications/SpecifyingSystems/AdvancedExamples/MCInnerSequential.cfg	s_specifyingsystems_advancedexamples_mcinnersequential	success 3528/24368/9	success 3528/24368/9	PASS (safety only)
 specifications/SpecifyingSystems/AsynchronousInterface/AsynchInterface.cfg	s_specifyingsystems_asynchronousinterface_asynchinterface	success 12/30/2	success 12/30/2	PASS
 specifications/SpecifyingSystems/AsynchronousInterface/Channel.cfg	s_specifyingsystems_asynchronousinterface_channel	success 12/30/2	success 12/30/2	PASS
+specifications/SpecifyingSystems/AsynchronousInterface/PrintValues.cfg	s_specifyingsystems_asynchronousinterface_printvalues	success 0/0/0	success 0/0/0	PASS
 specifications/SpecifyingSystems/CachingMemory/MCInternalMemory.cfg	s_specifyingsystems_cachingmemory_mcinternalmemory	success 4408/21400/10	success 4408/21400/10	PASS
 specifications/SpecifyingSystems/CachingMemory/MCWriteThroughCache.cfg	s_specifyingsystems_cachingmemory_mcwritethroughcache	success 5196/28170/18	success 5196/28170/18	PASS (safety only)
 specifications/SpecifyingSystems/FIFO/MCInnerFIFO.cfg	s_specifyingsystems_fifo_mcinnerfifo	success 3864/9660/11	success 3864/9660/11	PASS
@@ -58,25 +79,28 @@ specifications/SpecifyingSystems/HourClock/HourClock.cfg	s_specifyingsystems_hou
 specifications/SpecifyingSystems/HourClock/HourClock2.cfg	s_specifyingsystems_hourclock_hourclock2	success 12/24/1	success 12/24/1	PASS (safety only)
 specifications/SpecifyingSystems/Liveness/LiveHourClock.cfg	s_specifyingsystems_liveness_livehourclock	success 12/24/1	success 12/24/1	PASS (safety only)
 specifications/SpecifyingSystems/Liveness/MCLiveInternalMemory.cfg	s_specifyingsystems_liveness_mcliveinternalmemory	success 4408/21400/10	success 4408/21400/10	PASS (safety only)
+specifications/SpecifyingSystems/Liveness/MCLiveWriteThroughCache.cfg	s_specifyingsystems_liveness_mclivewritethroughcache	success 5196/28170/18	success 5196/28170/18	PASS (safety only)
+specifications/SpecifyingSystems/SimpleMath/SimpleMath.cfg	s_specifyingsystems_simplemath_simplemath	success 0/0/0	success 0/0/0	PASS
 specifications/SpecifyingSystems/TLC/ABCorrectness.cfg	s_specifyingsystems_tlc_abcorrectness	success 20/36/3	success 20/36/3	PASS
+specifications/SpecifyingSystems/TLC/MCAlternatingBit.cfg	s_specifyingsystems_tlc_mcalternatingbit	success 240/1392/10	success 240/1392/10	PASS (safety only)
 specifications/StaleViewShrink/StaleShrink.cfg	s_staleviewshrink_staleshrink	success 16848/48663/52	success 16848/48663/52	PASS
 specifications/StaleViewShrink/StaleShrinkV6Wait2x.cfg	s_staleviewshrink_staleshrinkv6wait2x	success 43348/111445/64	success 43348/111445/64	PASS
 specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	s_staleviewshrink_staleshrinkv3cascade	safety failure: Safety [staleviewshrink_staleshrinkv3cascade-w1.log]	invariant violated: Safety	PASS
 specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	s_staleviewshrink_staleshrinkv6tooshort	safety failure: Safety [staleviewshrink_staleshrinkv6tooshort-w1.log]	invariant violated: Safety	PASS
+specifications/Stones/Stones.cfg	s_stones_stones	success 0/0/0	success 0/0/0	PASS
 specifications/TeachingConcurrency/Simple.cfg	s_teachingconcurrency_simple	success 723/1842/11	success 723/1842/11	PASS
 specifications/TeachingConcurrency/SimpleRegular.cfg	s_teachingconcurrency_simpleregular	success 277726/1454776/25	success 277726/1454776/25	PASS
 specifications/TwoPhase/MCTwoPhase.cfg	s_twophase_mctwophase	success 4/5/4	success 4/5/4	PASS
-specifications/YoYo/MCYoYoNoPruning.cfg	s_yoyo_mcyoyonopruning	success 60/110/19	success 60/110/19	PASS (safety only)
 specifications/aba-asyn-byz/aba_asyn_byz.cfg	s_aba_asyn_byz_aba_asyn_byz	success 5843977/85612896/45 [aba_asyn_byz_aba_asyn_byz-w1.log]	success 5843977/85612896/45	PASS (safety only)
 specifications/acp/ACP_NB_TLC.cfg	s_acp_acp_nb_tlc	success 4284/23988/19	success 4284/23988/19	PASS (safety only)
 specifications/acp/ACP_NB_WRONG_TLC.cfg	s_acp_acp_nb_wrong_tlc	safety failure: AC1 [acp_acp_nb_wrong_tlc-w1.log]	invariant violated: AC1	PASS
 specifications/acp/ACP_SB_TLC.cfg	s_acp_acp_sb_tlc	success 54944/218352/21	success 54944/218352/21	PASS
 specifications/allocator/AllocatorImplementation.cfg	s_allocator_allocatorimplementation	success 17701/64414/16 [allocator_allocatorimplementation-w1.log]	success 17701/64414/16	PASS (safety only)
+specifications/allocator/AllocatorRefinement.cfg	s_allocator_allocatorrefinement	success 1690/5854/7	success 1690/5854/7	PASS (safety only)
+specifications/allocator/SchedulingAllocator.cfg	s_allocator_schedulingallocator	success 1690/5854/7	success 1690/5854/7	PASS (safety only)
 specifications/allocator/SimpleAllocator.cfg	s_allocator_simpleallocator	success 400/1633/6	success 400/1633/6	PASS (safety only)
 specifications/barriers/Barrier.cfg	s_barriers_barrier	success 64/194/7	success 64/194/7	PASS (safety only)
 specifications/barriers/Barriers.cfg	s_barriers_barriers	success 29279/104515/93	success 29279/104515/93	PASS (safety only)
-specifications/bcastByz/bcastByz.cfg	s_bcastbyz_bcastbyz	success 14424/227344/7	success 14424/227344/7	PASS (safety only)
-specifications/bcastByz/bcastByzNoBcast.cfg	s_bcastbyz_bcastbyznobcast	success 45/90/1	success 45/90/1	PASS (safety only)
 specifications/bcastFolklore/bcastFolklore.cfg	s_bcastfolklore_bcastfolklore	success 501552/9718336/9 [bcastfolklore_bcastfolklore-w1.log]	success 501552/9718336/9	PASS (safety only)
 specifications/bosco/bosco.cfg	s_bosco_bosco	success 1072452/29223200/10 [bosco-w8.log]	success 1072452/29223200/10	PASS
 specifications/btree/kvstore.cfg	s_btree_kvstore	success 2641/28585/9 [btree_kvstore-w1.log]	success 2641/28585/9	PASS
@@ -101,6 +125,7 @@ specifications/ewd840/SyncTerminationDetection.cfg	s_ewd840_syncterminationdetec
 specifications/ewd998/AsyncTerminationDetection.cfg	s_ewd998_asyncterminationdetection	success 4097/53271/14 [ewd998_asyncterminationdetection-w1.log]	success 4097/53271/14	PASS (safety only)
 specifications/ewd998/EWD998.cfg	s_ewd998_ewd998	success 248006200/2696907118/104 [ewd998-n4-w1.log]	success 248006200/2696907118/104	PASS (safety only) (--int-bits 8)
 specifications/ewd998/EWD998Small.cfg	s_ewd998_ewd998small	success 1520618/11238019/59 [ewd998small-w8.log]	success 1520618/11238019/59	PASS
+specifications/ewd998/EWD998Chan.cfg	s_ewd998_ewd998chan	success ?/?/?	encoding overflow	FAIL (--int-bits 8)
 specifications/glowingRaccoon/clean.cfg	s_glowingraccoon_clean	success 63/99/10	success 63/99/10	PASS (safety only)
 specifications/glowingRaccoon/product.cfg	s_glowingraccoon_product	success 305/376/23	success 305/376/23	PASS (safety only)
 specifications/glowingRaccoon/stages.cfg	s_glowingraccoon_stages	success 83/93/23	success 83/93/23	PASS (safety only)
@@ -125,8 +150,32 @@ specs/regress/SymConstraint.cfg	s_specs_regress_symconstraint	success 3/7/1	succ
 specs/regress/StageMemo.cfg	s_specs_regress_stagememo	success 9/13/4	success 9/13/4	PASS
 specs/regress/SetJoin.cfg	s_specs_regress_setjoin	success 128/568/8	success 128/568/8	PASS
 specs/regress/GuardedOps.cfg	s_specs_regress_guardedops	success 13/21/5	success 13/21/5	PASS
+specs/regress/GuardedCase.cfg	s_specs_regress_guardedcase	success 48/303/6	success 48/303/6	PASS
+specs/regress/SeqInfer.cfg	s_specs_regress_seqinfer	success 45/85/8	success 45/85/8	PASS
+specs/regress/SubstScope.cfg	s_specs_regress_substscope	success 18/76/5	success 18/76/5	PASS
+specs/regress/BitsFit.cfg	s_specs_regress_bitsfit	success 5/5/5	success 5/5/5	PASS
+specs/regress/Compose.cfg	s_specs_regress_compose	success 28/269/5	success 28/269/5	PASS
+specs/regress/ComposeGhost.cfg	s_specs_regress_composeghost	success 5/12/5	success 5/12/5	PASS
+specs/regress/BranchError.cfg	s_specs_regress_brancherror	success 4/4/4	success 4/4/4	PASS
+specs/regress/LcpSeq.cfg	s_specs_regress_lcpseq	success 22/35/7	success 22/35/7	PASS
+specs/regress/GuardErr.cfg	s_specs_regress_guarderr	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/DeadErr.cfg	s_specs_regress_deaderr	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/IntOverflow.cfg	s_specs_regress_intoverflow	evaluation error	error evaluating invariant Inv	PASS (outcome only) (--int-bits 8)
+specs/regress/QuantErr.cfg	s_specs_regress_quanterr	success 4/4/4	success 4/4/4	PASS
+specs/regress/AcCdot.cfg	s_specs_regress_accdot	success 2/3/2	success 2/3/2	PASS
+specs/regress/UserLcp.cfg	s_specs_regress_userlcp	success 3/3/3	success 3/3/3	PASS
+specs/regress/PrunedInit.cfg	s_specs_regress_prunedinit	success 5/12/1	success 5/12/1	PASS
+specs/regress/ParamInst.cfg	s_specs_regress_paraminst	success 11/32/3	success 11/32/3	PASS
+specs/regress/ParamAssume.cfg	s_specs_regress_paramassume	success 0/0/0	success 0/0/0	PASS
 specs/regress/FamilyLoops.cfg	s_specs_regress_familyloops	success 42/1476/11	success 42/1476/11	PASS
 specs/regress/GuardedCount.cfg	s_specs_regress_guardedcount	success 2/7/2	success 2/7/2	PASS
 specs/regress/LoopCounts.cfg	s_specs_regress_loopcounts	success 10/341/2	success 10/341/2	PASS
 specs/regress/MemoChecks.cfg	s_specs_regress_memochecks	evaluation error: Inv	error evaluating invariant Inv	PASS
 specs/regress/MemoChecks2.cfg	s_specs_regress_memochecks2	evaluation error: Inv2	error evaluating invariant Inv2	PASS
+specs/regress/SeqCons.cfg	s_specs_regress_seqcons	success 303450/2327641/17	success 303450/2327641/17	PASS
+specs/regress/SeqSubset.cfg	s_specs_regress_seqsubset	success 65/338/8	success 65/338/8	PASS
+specs/regress/SeqSelect.cfg	s_specs_regress_seqselect	success 622/2307/5	success 622/2307/5	PASS
+specs/regress/SeqMember.cfg	s_specs_regress_seqmember	success 32/177/7	success 32/177/7	PASS
+specs/regress/SeqTailWord.cfg	s_specs_regress_seqtailword	success 7/22/4	success 7/22/4	PASS
+specs/regress/AcCdotMemo.cfg	s_specs_regress_accdotmemo	success 2/3/2	success 2/3/2	PASS
+specs/regress/FamilySeqErr.cfg	s_specs_regress_familyseqerr	success 1/2/1	success 1/2/1	PASS

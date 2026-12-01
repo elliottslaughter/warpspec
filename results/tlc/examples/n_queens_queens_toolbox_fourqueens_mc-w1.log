@@ -1,0 +1,54 @@
+# java -XX:+UseParallelGC -Xmx1g -cp /home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/N-Queens/Queens.toolbox/FourQueens/MC.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/n_queens_queens_toolbox_fourqueens_mc MC.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 50 and seed 4421811139882069148 with 1 worker on 24 cores with 910MB heap and 64MB offheap memory [pid: 3883412] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/N-Queens/Queens.toolbox/FourQueens/MC.tla
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/N-Queens/Queens.toolbox/FourQueens/Queens.tla
+Parsing file /tmp/tlc-14611880828399162165/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-14611880828399162165/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-14611880828399162165/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-14611880828399162165/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-14611880828399162165/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-14611880828399162165/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-14611880828399162165/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module Queens
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MC
+Linting of module Queens
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MC
+Starting... (2026-12-01 12:11:35)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-01 12:11:35.
+Error: Invariant NoSolutions is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ todo = {<<>>}
+/\ sols = {}
+
+State 2: <PlaceQueen line 50, col 15 to line 62, col 26 of module Queens>
+/\ todo = {<<1>>, <<2>>, <<3>>, <<4>>}
+/\ sols = {}
+
+State 3: <PlaceQueen line 50, col 15 to line 62, col 26 of module Queens>
+/\ todo = {<<1>>, <<3>>, <<4>>, <<2, 4>>}
+/\ sols = {}
+
+State 4: <PlaceQueen line 50, col 15 to line 62, col 26 of module Queens>
+/\ todo = {<<1>>, <<3>>, <<4>>, <<2, 4, 1>>}
+/\ sols = {}
+
+State 5: <PlaceQueen line 50, col 15 to line 62, col 26 of module Queens>
+/\ todo = {<<1>>, <<3>>, <<4>>}
+/\ sols = {<<2, 4, 1, 3>>}
+
+62 states generated, 40 distinct states found, 25 states left on queue.
+The depth of the complete state graph search is 5.
+Finished in 00s at (2026-12-01 12:11:35)
+Trace exploration spec path: ./MC_TTrace_1796148695.tla

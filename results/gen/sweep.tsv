@@ -1,66 +1,66 @@
 cfg	outcome	tlc_distinct	detail
 specifications/Bakery-Boulangerie/MCBakery.cfg	ok	655200	1 words, 48 slots, 655200 initial states, deadlock check false
 specifications/Bakery-Boulangerie/MCBoulanger.cfg	ok		1 words, 90 slots, 1 initial states, deadlock check true
-specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_1/MC.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_2/MC.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_3/MC.cfg	rejected		the cfg names neither SPECIFICATION nor INIT and NEXT
+specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_1/MC.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true
+specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_2/MC.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true
+specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_3/MC.cfg	ok		1 words, 0 slots, 0 initial states, deadlock check true
 specifications/Chameneos/Chameneos.cfg	ok	34534	1 words, 12 slots, 81 initial states, deadlock check false
-specifications/CheckpointCoordination/MCCheckpointCoordination.cfg	rejected		CASE with no arm that can hold
-specifications/CheckpointCoordination/MCCheckpointCoordinationFailure.cfg	rejected		CASE with no arm that can hold
+specifications/CheckpointCoordination/MCCheckpointCoordination.cfg	ok		5 words, 71 slots, 1 initial states, deadlock check true
+specifications/CheckpointCoordination/MCCheckpointCoordinationFailure.cfg	ok		5 words, 71 slots, 1 initial states, deadlock check true
 specifications/CigaretteSmokers/CigaretteSmokers.cfg	ok	6	1 words, 4 slots, 3 initial states, deadlock check true
 specifications/CoffeeCan/CoffeeCan1000Beans.cfg	ok	501500	1 words, 4 slots, 501500 initial states, deadlock check true
 specifications/CoffeeCan/CoffeeCan100Beans.cfg	ok	5150	1 words, 4 slots, 5150 initial states, deadlock check true
 specifications/CoffeeCan/CoffeeCan3000Beans.cfg	timeout		over 120 s
 specifications/DieHard/DieHard.cfg	ok		1 words, 6 slots, 1 initial states, deadlock check true
 specifications/DieHard/MCDieHarder.cfg	ok		1 words, 6 slots, 1 initial states, deadlock check true
-specifications/DieHard/MCDieHardest.cfg	rejected		c1: no TypeOK type, and Init does not enumerate before a layout: c1 read before Init assigns it
+specifications/DieHard/MCDieHardest.cfg	ok		1 words, 18 slots, 1 initial states, deadlock check true
 specifications/DiningPhilosophers/DiningPhilosophers.cfg	ok	58	1 words, 15 slots, 1 initial states, deadlock check true
 specifications/DiningPhilosophers/DiningPhilosophersPCal.cfg	ok	67	1 words, 55 slots, 1 initial states, deadlock check true
-specifications/DiningPhilosophers/DiningPhilosophers_anim.cfg	ok	58	1 words, 15 slots, 1 initial states, deadlock check true
-specifications/Disruptor/MCDisruptor_MPMC.cfg	rejected	112929	expected an integer for Int { lo: Some(0), hi: Some(31), lo_c: false, hi_c: false }, got C(Model("NULL"))
-specifications/Disruptor/MCDisruptor_MPMC_liveliness.cfg	rejected	14365	expected an integer for Int { lo: Some(0), hi: Some(31), lo_c: false, hi_c: false }, got C(Model("NULL"))
-specifications/Disruptor/MCDisruptor_SPMC.cfg	rejected	8496	expected an integer for Int { lo: Some(0), hi: Some(31), lo_c: false, hi_c: false }, got C(Model("NULL"))
-specifications/FiniteMonotonic/MCCRDT.cfg	rejected	25000	MCCRDT.tla: line 19: unsupported operator \cdot
+specifications/DiningPhilosophers/DiningPhilosophers_anim.cfg	ok	58	INSTANCE IOUtils not expanded: INSTANCE IOUtils: the operator \oplus cannot be scoped to the instance
+specifications/Disruptor/MCDisruptor_MPMC.cfg	ok	112929	5 words, 10 slots, 1 initial states, deadlock check false
+specifications/Disruptor/MCDisruptor_MPMC_liveliness.cfg	ok	14365	3 words, 8 slots, 1 initial states, deadlock check false
+specifications/Disruptor/MCDisruptor_SPMC.cfg	ok	8496	4 words, 8 slots, 1 initial states, deadlock check false
+specifications/FiniteMonotonic/MCCRDT.cfg	ok	25000	1 words, 54 slots, 1 initial states, deadlock check true
 specifications/FiniteMonotonic/MCDistributedReplicatedLog.cfg	rejected		VIEW is not supported
-specifications/FiniteMonotonic/MCReplicatedLog.cfg	rejected	1363	MCReplicatedLog.tla: line 22: unsupported operator \cdot
+specifications/FiniteMonotonic/MCReplicatedLog.cfg	ok	1363	1 words, 27 slots, 1 initial states, deadlock check true
 specifications/FlashProtocol/MCFlashWithMutex.cfg	ok	2024	2 words, 61 slots, 4 initial states, deadlock check true
 specifications/FlashProtocol/MCFlashWithMutexLive.cfg	ok	8096	2 words, 61 slots, 4 initial states, deadlock check true
 specifications/GameOfLife/GameOfLife.cfg	ok	65536	1 words, 1 slots, 65536 initial states, deadlock check true
 specifications/GermanProtocol/MCGermanCMPWithMutex.cfg	ok	1107	1 words, 20 slots, 1 initial states, deadlock check true
 specifications/GermanProtocol/MCGermanControl.cfg	ok	735	1 words, 16 slots, 1 initial states, deadlock check true
 specifications/GermanProtocol/MCGermanData.cfg	ok	852	1 words, 22 slots, 2 initial states, deadlock check true
-specifications/Huang/Huang.cfg	rejected		no `msgs \in S` or `msgs \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: msgs[_]: Init gives an empty function or sequence; give it a TypeOK conjunct
+specifications/Huang/Huang.cfg	rejected		expected a value of [], got Rec([("den", I("v2241")), ("num", I("v2242"))])
 specifications/KeyValueStore/MCKVSSafetyLarge.cfg	ok		1 words, 54 slots, 1 initial states, deadlock check true
 specifications/KeyValueStore/MCKVSSafetyMedium.cfg	ok		1 words, 48 slots, 1 initial states, deadlock check true
 specifications/KeyValueStore/MCKVSSafetySmall.cfg	ok		1 words, 39 slots, 1 initial states, deadlock check true
-specifications/KeyValueStore/MCKVsnap.cfg	rejected		no `ops \in S` or `ops \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: ops[_]: Init gives an empty function or sequence; give it a TypeOK conjunct
-specifications/LearnProofs/MCFindHighest.cfg	rejected	742	pc: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Seq(Set([Int(0), Int(1), Int(2), Int(3), Int(4)]))
-specifications/LeastCircularSubstring/MCLeastCircularSubstringMedium.cfg	rejected		b: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Nat
-specifications/LeastCircularSubstring/MCLeastCircularSubstringSmall.cfg	rejected	8554	b: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Nat
-specifications/LoopInvariance/MCBinarySearch.cfg	rejected	27953	seq: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Seq(Set([Int(1), Int(2), Int(3), Int(4), Int(5)]))
-specifications/LoopInvariance/MCQuicksort.cfg	rejected	4548	seq: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Seq(Set([Int(1), Int(2), Int(3)]))
-specifications/Majority/MCMajority.cfg	rejected	2733	i: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Seq(Set([Model("A"), Model("B"), Model("C")]))
+specifications/KeyValueStore/MCKVsnap.cfg	rejected		function set over a runtime domain
+specifications/LearnProofs/MCFindHighest.cfg	ok	742	1 words, 3 slots, 156 initial states, deadlock check true
+specifications/LeastCircularSubstring/MCLeastCircularSubstringMedium.cfg	rejected		no `f \in S` or `f \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: f: initial functions differ in domain
+specifications/LeastCircularSubstring/MCLeastCircularSubstringSmall.cfg	rejected	8554	no `f \in S` or `f \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: f: initial functions differ in domain
+specifications/LoopInvariance/MCBinarySearch.cfg	ok	27953	1 words, 6 slots, 6430 initial states, deadlock check true
+specifications/LoopInvariance/MCQuicksort.cfg	rejected	4548	function set over a runtime domain
+specifications/Majority/MCMajority.cfg	ok	2733	1 words, 5 slots, 1092 initial states, deadlock check false
 specifications/MisraReachability/MCParReach.cfg	ok	393	1 words, 25 slots, 1 initial states, deadlock check true
-specifications/MisraReachability/MCReachabilityTestAllGraphs.cfg	rejected	0	ReachabilityTest.tla: line 46 col 12: parameterized instances (F(x) == INSTANCE M) are not supported (at Ident("INSTANCE"))
-specifications/MisraReachability/MCReachabilityTestRandomGraphs.cfg	rejected	0	ReachabilityTest.tla: line 46 col 12: parameterized instances (F(x) == INSTANCE M) are not supported (at Ident("INSTANCE"))
-specifications/MisraReachability/MCReachable.cfg	rejected		invariant Inv2: cannot enumerate the infinite set Seq(Set([Model("n1"), Model("n2"), Model("n3"), Model("n4")]))
+specifications/MisraReachability/MCReachabilityTestAllGraphs.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true
+specifications/MisraReachability/MCReachabilityTestRandomGraphs.cfg	rejected	0	ASSUME 1: unsupported operator RandomElement on [C(Sym(Subset(Set([Model("n1"), Model("n2"), Model("n3"), Model("n4")]))))]
+specifications/MisraReachability/MCReachable.cfg	ok		1 words, 10 slots, 1 initial states, deadlock check true
 specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	ok		1 words, 1 slots, 1 initial states, deadlock check true
 specifications/Moving_Cat_Puzzle/CatEvenBoxes.cfg	ok	48	1 words, 4 slots, 48 initial states, deadlock check true
 specifications/Moving_Cat_Puzzle/CatOddBoxes.cfg	ok	30	1 words, 4 slots, 30 initial states, deadlock check true
-specifications/MultiCarElevator/ElevatorLivenessLarge.cfg	ok		1 words, 26 slots, 729 initial states, deadlock check true
-specifications/MultiCarElevator/ElevatorLivenessMedium.cfg	ok	4122	1 words, 22 slots, 64 initial states, deadlock check true
-specifications/MultiCarElevator/ElevatorSafetyLarge.cfg	ok		1 words, 40 slots, 390625 initial states, deadlock check true
-specifications/MultiCarElevator/ElevatorSafetyMedium.cfg	ok		1 words, 36 slots, 19683 initial states, deadlock check true
-specifications/MultiCarElevator/ElevatorSafetySmall.cfg	ok	4122	1 words, 22 slots, 64 initial states, deadlock check true
-specifications/MultiPaxos-SMR/MultiPaxos_MC.cfg	rejected		no `observed \in S` or `observed \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: observed: Init gives an empty function or sequence; give it a TypeOK conjunct
-specifications/MultiPaxos-SMR/MultiPaxos_MC_small.cfg	rejected	343796	no `observed \in S` or `observed \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: observed: Init gives an empty function or sequence; give it a TypeOK conjunct
-specifications/N-Queens/Queens.toolbox/FourQueens/MC.cfg	rejected		todo: cannot enumerate the infinite set Seq(Set([Int(1), Int(2), Int(3), Int(4)]))
+specifications/MultiCarElevator/ElevatorLivenessLarge.cfg	ok		1 words, 28 slots, 729 initial states, deadlock check true
+specifications/MultiCarElevator/ElevatorLivenessMedium.cfg	ok	4122	1 words, 24 slots, 64 initial states, deadlock check true
+specifications/MultiCarElevator/ElevatorSafetyLarge.cfg	ok		1 words, 42 slots, 390625 initial states, deadlock check true
+specifications/MultiCarElevator/ElevatorSafetyMedium.cfg	ok		1 words, 39 slots, 19683 initial states, deadlock check true
+specifications/MultiCarElevator/ElevatorSafetySmall.cfg	ok	4122	1 words, 24 slots, 64 initial states, deadlock check true
+specifications/MultiPaxos-SMR/MultiPaxos_MC.cfg	rejected		SelectSeq of a literal sequence with a runtime test
+specifications/MultiPaxos-SMR/MultiPaxos_MC_small.cfg	rejected	343796	inferred types still widening after 64 rounds
+specifications/N-Queens/Queens.toolbox/FourQueens/MC.cfg	ok		6 words, 85 slots, 1 initial states, deadlock check false
 specifications/N-Queens/QueensPluscal.toolbox/FourQueens/MC.cfg	rejected		SPECIFICATION has no [][Next]_vars
 specifications/NanoBlockchain/MCNanoLarge.cfg	rejected		VIEW is not supported
 specifications/NanoBlockchain/MCNanoMedium.cfg	rejected	530587	VIEW is not supported
 specifications/NanoBlockchain/MCNanoSmall.cfg	rejected	3003	VIEW is not supported
 specifications/Paxos/MCConsensus.cfg	ok	4	1 words, 3 slots, 4 initial states, deadlock check false
-specifications/Paxos/MCPaxos.cfg	rejected	25	invariant Inv4: cannot enumerate the infinite set Nat
+specifications/Paxos/MCPaxos.cfg	ok	25	3 words, 8 slots, 1 initial states, deadlock check true
 specifications/Paxos/MCVoting.cfg	ok	77	1 words, 18 slots, 1 initial states, deadlock check false
 specifications/PaxosHowToWinATuringAward/MCConsensus.cfg	ok	4	1 words, 3 slots, 1 initial states, deadlock check false
 specifications/PaxosHowToWinATuringAward/MCPaxosSmall.cfg	ok		3 words, 36 slots, 1 initial states, deadlock check true
@@ -71,12 +71,12 @@ specifications/Prisoners_Single_Switch/Prisoner.cfg	ok	16	1 words, 6 slots, 1 in
 specifications/Prisoners_Single_Switch/PrisonerLightUnknown.cfg	ok	62	1 words, 6 slots, 2 initial states, deadlock check true
 specifications/Prisoners_Single_Switch/PrisonerSolo.cfg	ok	2	1 words, 2 slots, 1 initial states, deadlock check true
 specifications/Prisoners_Single_Switch/PrisonerSoloLightUnknown.cfg	ok	4	1 words, 2 slots, 2 initial states, deadlock check true
-specifications/ReadersWriters/MC.cfg	rejected	21527	set map with runtime images over a runtime set, the images' values unknown: Fun([(Int(1), E(Univ { list: [Str("read"), Str("write")], idx: {Str("read"): 0, Str("write"): 1}, tag: None }, "v214")), (Int(2), I("v216"))])
-specifications/SDP_Verification/SDP_Attack_New_Solution_Spec/MC.cfg	rejected	2881	/home/praveen/.t3/worktrees/tla-gpu-model-checker/loop-lowering-b89c0413bffe9374/third_party/CommunityModules/modules/Bitwise.tla: line 34 col 3: expected `==` (at Op("|"))
-specifications/SDP_Verification/SDP_Attack_Spec/MC.cfg	rejected		/home/praveen/.t3/worktrees/tla-gpu-model-checker/loop-lowering-b89c0413bffe9374/third_party/CommunityModules/modules/Bitwise.tla: line 34 col 3: expected `==` (at Op("|"))
+specifications/ReadersWriters/MC.cfg	ok	21527	2 words, 22 slots, 1 initial states, deadlock check true
+specifications/SDP_Verification/SDP_Attack_New_Solution_Spec/MC.cfg	rejected	2881	expected a value of [], got Rec([("CliIP", I("v248")), ("CliPort", I("v250")), ("ClientID", I("v245")), ("HMAC", I("v496")), ("MsgID", C(Str("SPA_AUTH"))), ("SvrIP", I("v255")), ("SvrPort", I("v256")), ("Tstamp", I("v1")), ("Type", C(Str("User"))), ("dIP", I("v241")), ("dPort", I("v243")), ("sIP", I
+specifications/SDP_Verification/SDP_Attack_Spec/MC.cfg	rejected		expected a value of [], got Rec([("ClientID", I("v245")), ("HMAC", I("v258")), ("MsgID", C(Str("SPA_AUTH"))), ("SvrIP", I("v252")), ("SvrPort", I("v253")), ("Tstamp", I("v1")), ("Type", C(Str("User"))), ("dIP", I("v241")), ("dPort", I("v243")), ("sIP", I("v5")), ("sPort", I("v239"))])
 specifications/SimplifiedFastPaxos/FastPaxos.cfg	ok	25617	9 words, 374 slots, 1 initial states, deadlock check true
 specifications/SimplifiedFastPaxos/Paxos.cfg	ok	1207	4 words, 190 slots, 1 initial states, deadlock check true
-specifications/SingleLaneBridge/MC.cfg	rejected	3605	no `WaitingBeforeBridge \in S` or `WaitingBeforeBridge \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: WaitingBeforeBridge: Init gives an empty function or sequence; give it a TypeOK conjunct
+specifications/SingleLaneBridge/MC.cfg	ok	3605	2 words, 36 slots, 1 initial states, deadlock check true
 specifications/SlidingPuzzles/SlidingPuzzles.cfg	rejected		board: a set over a universe of 1048576 values is too wide to pack as a bitset (limit 4096)
 specifications/SlidingPuzzles/SlidingPuzzles_anim.cfg	rejected		board: a set over a universe of 1048576 values is too wide to pack as a bitset (limit 4096)
 specifications/SlushProtocol/SlushLarge.cfg	ok		3 words, 107 slots, 1 initial states, deadlock check true
@@ -89,53 +89,53 @@ specifications/SpanningTree/SpanTreeTest5Nodes.cfg	rejected		module Randomizatio
 specifications/SpecificationRefinement/abstract.cfg	ok	4	1 words, 2 slots, 1 initial states, deadlock check false
 specifications/SpecificationRefinement/bad.cfg	ok		1 words, 4 slots, 1 initial states, deadlock check false
 specifications/SpecificationRefinement/good.cfg	ok	9	1 words, 4 slots, 1 initial states, deadlock check false
-specifications/SpecifyingSystems/AdvancedExamples/MCInnerSequential.cfg	ok	3528	1 words, 16 slots, 8 initial states, deadlock check true
+specifications/SpecifyingSystems/AdvancedExamples/MCInnerSequential.cfg	ok	3528	1 words, 20 slots, 8 initial states, deadlock check true
 specifications/SpecifyingSystems/AdvancedExamples/MCInnerSerial.cfg	rejected		opQ: no TypeOK type, and Init does not enumerate before a layout: temporal formula outside SPECIFICATION: Temporal("WF", [Tuple([Ident("regFile"), Ident("opQ"), Ident("opOrder")]), And([And([Bin("\\in", Ident("oi"), Ident("opId")), Bin("\\in", Ident("oj"), Ident("opId"))]), Ident("Internal"), Or([Bi
 specifications/SpecifyingSystems/AsynchronousInterface/AsynchInterface.cfg	ok	12	1 words, 4 slots, 6 initial states, deadlock check true
 specifications/SpecifyingSystems/AsynchronousInterface/Channel.cfg	ok	12	1 words, 4 slots, 6 initial states, deadlock check true
-specifications/SpecifyingSystems/AsynchronousInterface/PrintValues.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
+specifications/SpecifyingSystems/AsynchronousInterface/PrintValues.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true
 specifications/SpecifyingSystems/CachingMemory/MCInternalMemory.cfg	ok	4408	1 words, 22 slots, 8 initial states, deadlock check true
-specifications/SpecifyingSystems/CachingMemory/MCWriteThroughCache.cfg	ok	5196	2 words, 18 slots, 2 initial states, deadlock check true
+specifications/SpecifyingSystems/CachingMemory/MCWriteThroughCache.cfg	ok	5196	2 words, 32 slots, 2 initial states, deadlock check true
 specifications/SpecifyingSystems/FIFO/MCInnerFIFO.cfg	ok	3864	1 words, 6 slots, 36 initial states, deadlock check true
 specifications/SpecifyingSystems/HourClock/HourClock.cfg	ok	12	1 words, 1 slots, 12 initial states, deadlock check true
 specifications/SpecifyingSystems/HourClock/HourClock2.cfg	ok	12	1 words, 1 slots, 12 initial states, deadlock check true
 specifications/SpecifyingSystems/Liveness/LiveHourClock.cfg	ok	12	1 words, 1 slots, 12 initial states, deadlock check true
 specifications/SpecifyingSystems/Liveness/MCLiveInternalMemory.cfg	ok	4408	1 words, 22 slots, 8 initial states, deadlock check true
-specifications/SpecifyingSystems/Liveness/MCLiveWriteThroughCache.cfg	rejected	5196	no `memQ \in S` or `memQ \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: memQ: Init gives an empty function or sequence; give it a TypeOK conjunct
+specifications/SpecifyingSystems/Liveness/MCLiveWriteThroughCache.cfg	ok	5196	2 words, 32 slots, 2 initial states, deadlock check true
 specifications/SpecifyingSystems/RealTime/MCRealTimeHourClock.cfg	rejected		temporal operator inside an action
-specifications/SpecifyingSystems/SimpleMath/SimpleMath.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
+specifications/SpecifyingSystems/SimpleMath/SimpleMath.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true
 specifications/SpecifyingSystems/TLC/ABCorrectness.cfg	ok	20	1 words, 4 slots, 8 initial states, deadlock check true
-specifications/SpecifyingSystems/TLC/MCAlternatingBit.cfg	rejected	240	function over a runtime domain
+specifications/SpecifyingSystems/TLC/MCAlternatingBit.cfg	ok	240	1 words, 10 slots, 8 initial states, deadlock check true
 specifications/StaleViewShrink/StaleShrink.cfg	ok	16848	1 words, 14 slots, 1 initial states, deadlock check true
 specifications/StaleViewShrink/StaleShrinkV6Wait2x.cfg	ok	43348	1 words, 14 slots, 1 initial states, deadlock check true
 specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	ok		1 words, 14 slots, 1 initial states, deadlock check true
 specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	ok		1 words, 14 slots, 1 initial states, deadlock check true
-specifications/Stones/Stones.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/TLC/TestGraphs.cfg	rejected	2590	S: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Str
+specifications/Stones/Stones.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true
+specifications/TLC/TestGraphs.cfg	rejected	2590	no definition Spec
 specifications/TLC/TestMCReachability.cfg	rejected		S: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Str
 specifications/TeachingConcurrency/Simple.cfg	ok	723	1 words, 11 slots, 1 initial states, deadlock check true
 specifications/TeachingConcurrency/SimpleRegular.cfg	ok	277726	1 words, 33 slots, 1 initial states, deadlock check true
-specifications/TransitiveClosure/TransitiveClosure.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
+specifications/TransitiveClosure/TransitiveClosure.cfg	rejected	0	ASSUME 1: tuple bound in a set filter
 specifications/TwoPhase/MCTwoPhase.cfg	ok	4	1 words, 2 slots, 1 initial states, deadlock check true
-specifications/YoYo/MCYoYoNoPruning.cfg	ok	60	5 words, 25 slots, 1 initial states, deadlock check true
-specifications/YoYo/MCYoYoPruning.cfg	rejected	102	function set over a runtime domain
+specifications/YoYo/MCYoYoNoPruning.cfg	rejected	60	no definition Spec
+specifications/YoYo/MCYoYoPruning.cfg	rejected	102	no definition Spec
 specifications/YoYo/YoYoAllGraphs.cfg	rejected	26731	cannot enumerate the infinite set Seq(Set([Int(1)]))
 specifications/aba-asyn-byz/aba_asyn_byz.cfg	ok		1 words, 32 slots, 16 initial states, deadlock check true
 specifications/acp/ACP_NB_TLC.cfg	ok	4284	1 words, 43 slots, 4 initial states, deadlock check false
 specifications/acp/ACP_NB_WRONG_TLC.cfg	ok		1 words, 39 slots, 4 initial states, deadlock check false
 specifications/acp/ACP_SB_TLC.cfg	ok	54944	1 words, 30 slots, 8 initial states, deadlock check false
-specifications/allocator/AllocatorImplementation.cfg	ok	17701	2 words, 331 slots, 1 initial states, deadlock check true
-specifications/allocator/AllocatorRefinement.cfg	rejected	1690	no `sched \in S` or `sched \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: sched: Init gives an empty function or sequence; give it a TypeOK conjunct
-specifications/allocator/SchedulingAllocator.cfg	rejected	1690	Range of a non-function
+specifications/allocator/AllocatorImplementation.cfg	ok	17701	2 words, 846 slots, 1 initial states, deadlock check true
+specifications/allocator/AllocatorRefinement.cfg	ok	1690	2 words, 809 slots, 1 initial states, deadlock check true
+specifications/allocator/SchedulingAllocator.cfg	ok	1690	2 words, 809 slots, 1 initial states, deadlock check true
 specifications/allocator/SimpleAllocator.cfg	ok	400	1 words, 27 slots, 1 initial states, deadlock check true
 specifications/barriers/Barrier.cfg	ok	64	1 words, 7 slots, 1 initial states, deadlock check true
 specifications/barriers/Barriers.cfg	ok	29279	1 words, 90 slots, 1 initial states, deadlock check true
-specifications/bcastByz/bcastByz.cfg	ok	14424	1 words, 257 slots, 64 initial states, deadlock check true
-specifications/bcastByz/bcastByzNoBcast.cfg	ok	45	3 words, 41 slots, 45 initial states, deadlock check true
+specifications/bcastByz/bcastByz.cfg	rejected	14424	invariant FCConstraints: unsupported operator IsFiniteSet on [X(Product([Set(Univ { list: [Int(1), Int(2), Int(3), Int(4)], idx: {Int(1): 0, Int(2): 1, Int(3): 2, Int(4): 3}, tag: None }, [("v2393", 15)]), C(Set([Str("ECHO")]))]))]
+specifications/bcastByz/bcastByzNoBcast.cfg	rejected	45	invariant FCConstraints: unsupported operator IsFiniteSet on [X(Product([Set(Univ { list: [Int(1), Int(2), Int(3), Int(4), Int(5), Int(6), Int(7), Int(8), Int(9), Int(10)], idx: {Int(1): 0, Int(2): 1, Int(3): 2, Int(4): 3, Int(5): 4, Int(6): 5, Int(7): 6, Int(8): 7, Int(9): 8, Int(10): 9}, tag: None
 specifications/bcastFolklore/bcastFolklore.cfg	ok		1 words, 252 slots, 16 initial states, deadlock check true
 specifications/bosco/bosco.cfg	ok		1 words, 3156 slots, 8 initial states, deadlock check true
 specifications/braf/BufferedRandomAccessFile.cfg	rejected	3316	module Common not found
-specifications/btree/MCbtree.cfg	rejected	374727	nil outside the domain
+specifications/btree/MCbtree.cfg	rejected	374727	staged code passed 4000000 temporaries: runtime set operations unroll per element
 specifications/btree/kvstore.cfg	ok	2641	1 words, 28 slots, 1 initial states, deadlock check true
 specifications/byihive/VoucherCancel.cfg	ok	4199	1 words, 39 slots, 1 initial states, deadlock check false
 specifications/byihive/VoucherIssue.cfg	ok	4199	1 words, 39 slots, 1 initial states, deadlock check false
@@ -149,12 +149,12 @@ specifications/byzpaxos/VoteProof.cfg	ok	6962	1 words, 27 slots, 1 initial state
 specifications/c1cs/c1cs.cfg	ok		2 words, 312 slots, 16 initial states, deadlock check true
 specifications/cf1s-folklore/cf1s_folklore.cfg	ok		1 words, 56 slots, 16 initial states, deadlock check true
 specifications/chang_roberts/MCChangRoberts.cfg	ok	137	1 words, 25 slots, 8 initial states, deadlock check false
-specifications/dag-consensus/BlockDagTest.cfg	rejected		the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/dag-consensus/TLCSailfish1.cfg	rejected	109604	no `log \in S` or `log \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: log[_]: Init gives an empty function or sequence; give it a TypeOK conjunct
-specifications/dag-consensus/TLCSailfish2.cfg	rejected		no `log \in S` or `log \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: log[_]: Init gives an empty function or sequence; give it a TypeOK conjunct
+specifications/dag-consensus/BlockDagTest.cfg	rejected		ASSUME 1: unknown name RoundsArePositiveIntegers
+specifications/dag-consensus/TLCSailfish1.cfg	timeout	109604	over 120 s
+specifications/dag-consensus/TLCSailfish2.cfg	rejected		OrderSet: calls nest past 256; RECURSIVE over a runtime value with too many cases does not unroll at generation time
 specifications/detector_chan96/EnvironmentController.cfg	rejected		inTransit: cannot enumerate the infinite set Int
-specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/MC.cfg	ok		1 words, 63 slots, 3 initial states, deadlock check true
-specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg	ok		1 words, 92 slots, 4 initial states, deadlock check true
+specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/MC.cfg	ok		1 words, 66 slots, 3 initial states, deadlock check true
+specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg	ok		1 words, 96 slots, 4 initial states, deadlock check true
 specifications/diskpaxos/MC_HDiskSynod.cfg	rejected		Synod.tla: line 14 col 40: expected `==` (at Ident("Inner"))
 specifications/echo/MCEcho.cfg	ok	75	1 words, 40 slots, 1 initial states, deadlock check true
 specifications/ewd426/TokenRing.cfg	ok	46656	1 words, 6 slots, 46656 initial states, deadlock check false
@@ -165,27 +165,27 @@ specifications/ewd840/SyncTerminationDetection.cfg	ok	129	1 words, 64 slots, 129
 specifications/ewd998/AsyncTerminationDetection.cfg	ok	4097	1 words, 29 slots, 17 initial states, deadlock check true
 specifications/ewd998/EWD998.cfg	ok		1 words, 24 slots, 1024 initial states, deadlock check false
 specifications/ewd998/EWD998Small.cfg	ok		1 words, 15 slots, 192 initial states, deadlock check false
-specifications/ewd998/EWD998Chan.cfg	rejected		no `inbox \in S` or `inbox \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: inbox[_]: initial functions differ in domain
+specifications/ewd998/EWD998Chan.cfg	ok		4 words, 16 slots, 192 initial states, deadlock check false
 specifications/ewd998/EWD998ChanID.cfg	rejected	14	VIEW is not supported
 specifications/ewd998/EWD998ChanID_export.cfg	rejected		module TLCExt not found
 specifications/ewd998/EWD998ChanID_shiviz.cfg	rejected		module TLCExt not found
 specifications/ewd998/EWD998ChanTrace.cfg	rejected		POSTCONDITION is not supported
 specifications/ewd998/EWD998PCal.cfg	rejected	321370	no `network \in S` or `network \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: network[_]: initial functions differ in domain
-specifications/ewd998/SmokeEWD998_SC.cfg	rejected		the cfg names neither SPECIFICATION nor INIT and NEXT
+specifications/ewd998/SmokeEWD998_SC.cfg	rejected		ASSUME 2: cannot enumerate the infinite set Int
 specifications/glowingRaccoon/clean.cfg	ok	63	1 words, 4 slots, 1 initial states, deadlock check true
 specifications/glowingRaccoon/product.cfg	ok	305	2 words, 4 slots, 1 initial states, deadlock check false
 specifications/glowingRaccoon/stages.cfg	ok	83	1 words, 4 slots, 1 initial states, deadlock check false
-specifications/lamport_mutex/MCLamportMutex.cfg	ok	724274	4 words, 27 slots, 1 initial states, deadlock check true
+specifications/lamport_mutex/MCLamportMutex.cfg	ok	724274	4 words, 45 slots, 1 initial states, deadlock check true
 specifications/locks_auxiliary_vars/Lock.cfg	ok	12	1 words, 8 slots, 1 initial states, deadlock check true
-specifications/locks_auxiliary_vars/LockHS.cfg	ok	28	1 words, 10 slots, 1 initial states, deadlock check true
+specifications/locks_auxiliary_vars/LockHS.cfg	ok	28	1 words, 12 slots, 1 initial states, deadlock check true
 specifications/locks_auxiliary_vars/Peterson.cfg	ok	42	1 words, 12 slots, 1 initial states, deadlock check true
 specifications/nbacc_ray97/nbacc_ray97.cfg	ok	3016	1 words, 360 slots, 16 initial states, deadlock check true
 specifications/nbacg_guer01/nbacg_guer01.cfg	ok	24922	1 words, 39 slots, 64 initial states, deadlock check true
 specifications/spanning/MC_spanning.cfg	ok		1 words, 30 slots, 1 initial states, deadlock check true
-specifications/sums_even/MC_sums_even.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
+specifications/sums_even/MC_sums_even.cfg	rejected	0	ASSUME 2: unknown name T1
 specifications/tcp/MCtcp.cfg	ok	1182	3 words, 48 slots, 2 initial states, deadlock check true
 specifications/tower_of_hanoi/Hanoi.toolbox/Model_1/MC.cfg	ok		1 words, 30 slots, 1 initial states, deadlock check true
-specifications/tower_of_hanoi/Hanoi_anim.cfg	ok		1 words, 18 slots, 1 initial states, deadlock check true
+specifications/tower_of_hanoi/Hanoi_anim.cfg	ok		INSTANCE IOUtils not expanded: INSTANCE IOUtils: the operator \oplus cannot be scoped to the instance
 specifications/transaction_commit/2PCwithBTM.cfg	ok	1245	1 words, 29 slots, 1 initial states, deadlock check true
 specifications/transaction_commit/PaxosCommit.cfg	ok	1321761	3 words, 48 slots, 1 initial states, deadlock check true
 specifications/transaction_commit/TCommit.cfg	ok	34	1 words, 9 slots, 1 initial states, deadlock check false
