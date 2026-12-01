@@ -721,6 +721,7 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         state_reads: Default::default(),
         cont: Default::default(),
         cdot: uses.cdot.is_some(),
+        bits: Default::default(),
     };
     let e = |s: String| eyre!(s);
     let no_behavior = cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none();
@@ -993,21 +994,31 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     for mut b in brs {
         // TLC raises an error before evaluating the guards after it, so an error that precedes
         // some of the branch's guards gets a slot of its own under only the guards before it
-        let full = (b.pre.len(), b.post.len());
-        let mut at: BTreeMap<(usize, usize), Vec<String>> = BTreeMap::new();
-        for (ok, np, nq) in &b.err_at {
-            if b.dead || (*np, *nq) != full {
-                at.entry((*np, *nq)).or_default().push(ok.clone());
+        let full = (b.pre.len(), b.post.len(), b.family.len());
+        let mut at: BTreeMap<(usize, usize, usize), Vec<String>> = BTreeMap::new();
+        for (ok, np, nq, nf) in &b.err_at {
+            if b.dead || (*np, *nq, *nf) != full {
+                at.entry((*np, *nq, *nf)).or_default().push(ok.clone());
             }
         }
-        for ((np, nq), oks) in at {
-            let key = (b.pre[..np].to_vec(), b.post[..nq].to_vec(), oks.clone());
+        for ((np, nq, nf), oks) in at {
+            let fkey: Vec<(String, String, String)> = b.family[..nf]
+                .iter()
+                .map(|l| (l.cur.clone(), l.has.clone(), l.next.clone()))
+                .collect();
+            let key = (
+                b.pre[..np].to_vec(),
+                b.post[..nq].to_vec(),
+                fkey,
+                oks.clone(),
+            );
             if !probes.insert(key) {
                 continue;
             }
             let mut p = b.clone();
             p.pre.truncate(np);
             p.post.truncate(nq);
+            p.family.truncate(nf);
             p.checks = oks.into_iter().map(|c| (c, stage::Kind::Error)).collect();
             p.mult.clear();
             p.probe = true;
@@ -1072,6 +1083,15 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
                     v => bail!("ACTION_CONSTRAINT {n} is not a boolean: {v:?}"),
                 }
             }
+        }
+        // a family slot's guards over the subset it is at hold for some subsets only, so
+        // they leave the enabled mask for the builder
+        if !b.family.is_empty() {
+            let (dep, pre): (Vec<String>, Vec<String>) = std::mem::take(&mut b.pre)
+                .into_iter()
+                .partition(|c| b.family.iter().any(|l| emit::reads(&b.stmts, c, &l.cur)));
+            b.pre = pre;
+            b.post.splice(0..0, dep);
         }
         slots.push(Slot {
             label,
@@ -1148,6 +1168,7 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         // the checks this invariant raises are its own, so a failed one names it; a value an
         // earlier invariant cached keeps that one's checks, which run first anyway
         let first = cx.checks.len();
+        cx.check_floor = first;
         let holds = match g
             .ev(&mut cx, &None, body)
             .map_err(|m| eyre!("invariant {n}: {m}"))?

@@ -44,7 +44,7 @@ specifications/MisraReachability/MCParReach.cfg	ok	393	1 words, 25 slots, 1 init
 specifications/MisraReachability/MCReachabilityTestAllGraphs.cfg	rejected	0	ReachabilityTest.tla: line 46 col 12: parameterized instances (F(x) == INSTANCE M) are not supported (at Ident("INSTANCE"))
 specifications/MisraReachability/MCReachabilityTestRandomGraphs.cfg	rejected	0	ReachabilityTest.tla: line 46 col 12: parameterized instances (F(x) == INSTANCE M) are not supported (at Ident("INSTANCE"))
 specifications/MisraReachability/MCReachable.cfg	rejected		invariant Inv2: cannot enumerate the infinite set Seq(Set([Model("n1"), Model("n2"), Model("n3"), Model("n4")]))
-specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	ok		1 words, 21 slots, 1 initial states, deadlock check true
+specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	ok		1 words, 1 slots, 1 initial states, deadlock check true
 specifications/Moving_Cat_Puzzle/CatEvenBoxes.cfg	ok	48	1 words, 4 slots, 48 initial states, deadlock check true
 specifications/Moving_Cat_Puzzle/CatOddBoxes.cfg	ok	30	1 words, 4 slots, 30 initial states, deadlock check true
 specifications/MultiCarElevator/ElevatorLivenessLarge.cfg	ok		1 words, 26 slots, 729 initial states, deadlock check true
@@ -71,18 +71,18 @@ specifications/Prisoners_Single_Switch/Prisoner.cfg	ok	16	1 words, 6 slots, 1 in
 specifications/Prisoners_Single_Switch/PrisonerLightUnknown.cfg	ok	62	1 words, 6 slots, 2 initial states, deadlock check true
 specifications/Prisoners_Single_Switch/PrisonerSolo.cfg	ok	2	1 words, 2 slots, 1 initial states, deadlock check true
 specifications/Prisoners_Single_Switch/PrisonerSoloLightUnknown.cfg	ok	4	1 words, 2 slots, 2 initial states, deadlock check true
-specifications/ReadersWriters/MC.cfg	rejected	21527	set map with runtime images over a runtime set, the images' values unknown: Fun([(Int(1), E(Univ { list: [Str("read"), Str("write")], idx: {Str("read"): 0, Str("write"): 1}, tag: None }, "v386")), (Int(2), I("v388"))])
-specifications/SDP_Verification/SDP_Attack_New_Solution_Spec/MC.cfg	rejected	2881	/home/praveen/code/tla-gpu-model-checker/third_party/CommunityModules/modules/Bitwise.tla: line 34 col 3: expected `==` (at Op("|"))
-specifications/SDP_Verification/SDP_Attack_Spec/MC.cfg	rejected		/home/praveen/code/tla-gpu-model-checker/third_party/CommunityModules/modules/Bitwise.tla: line 34 col 3: expected `==` (at Op("|"))
+specifications/ReadersWriters/MC.cfg	rejected	21527	set map with runtime images over a runtime set, the images' values unknown: Fun([(Int(1), E(Univ { list: [Str("read"), Str("write")], idx: {Str("read"): 0, Str("write"): 1}, tag: None }, "v214")), (Int(2), I("v216"))])
+specifications/SDP_Verification/SDP_Attack_New_Solution_Spec/MC.cfg	rejected	2881	/home/praveen/.t3/worktrees/tla-gpu-model-checker/loop-lowering-b89c0413bffe9374/third_party/CommunityModules/modules/Bitwise.tla: line 34 col 3: expected `==` (at Op("|"))
+specifications/SDP_Verification/SDP_Attack_Spec/MC.cfg	rejected		/home/praveen/.t3/worktrees/tla-gpu-model-checker/loop-lowering-b89c0413bffe9374/third_party/CommunityModules/modules/Bitwise.tla: line 34 col 3: expected `==` (at Op("|"))
 specifications/SimplifiedFastPaxos/FastPaxos.cfg	ok	25617	9 words, 374 slots, 1 initial states, deadlock check true
-specifications/SimplifiedFastPaxos/Paxos.cfg	rejected	1207	generated code is 49 MB, over the 16 MB limit: runtime set operations unroll per element
+specifications/SimplifiedFastPaxos/Paxos.cfg	ok	1207	4 words, 190 slots, 1 initial states, deadlock check true
 specifications/SingleLaneBridge/MC.cfg	rejected	3605	no `WaitingBeforeBridge \in S` or `WaitingBeforeBridge \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: WaitingBeforeBridge: Init gives an empty function or sequence; give it a TypeOK conjunct
 specifications/SlidingPuzzles/SlidingPuzzles.cfg	rejected		board: a set over a universe of 1048576 values is too wide to pack as a bitset (limit 4096)
 specifications/SlidingPuzzles/SlidingPuzzles_anim.cfg	rejected		board: a set over a universe of 1048576 values is too wide to pack as a bitset (limit 4096)
 specifications/SlushProtocol/SlushLarge.cfg	ok		3 words, 107 slots, 1 initial states, deadlock check true
 specifications/SlushProtocol/SlushMedium.cfg	ok		2 words, 72 slots, 1 initial states, deadlock check true
 specifications/SlushProtocol/SlushSmall.cfg	ok	274678	2 words, 69 slots, 1 initial states, deadlock check true
-specifications/SpanningTree/SpanTree.cfg	ok	1236	1 words, 420 slots, 1 initial states, deadlock check false
+specifications/SpanningTree/SpanTree.cfg	ok	1236	1 words, 14 slots, 1 initial states, deadlock check false
 specifications/SpanningTree/SpanTreeRandom.cfg	rejected		unsupported operator RandomElement on [C(Sym(Subset(Set([Model("n2"), Model("n3"), Model("n4"), Model("n5"), Model("n6")]))))]
 specifications/SpanningTree/SpanTreeTest4Nodes.cfg	rejected	3984	module Randomization not found
 specifications/SpanningTree/SpanTreeTest5Nodes.cfg	rejected		module Randomization not found
@@ -95,7 +95,7 @@ specifications/SpecifyingSystems/AsynchronousInterface/AsynchInterface.cfg	ok	12
 specifications/SpecifyingSystems/AsynchronousInterface/Channel.cfg	ok	12	1 words, 4 slots, 6 initial states, deadlock check true
 specifications/SpecifyingSystems/AsynchronousInterface/PrintValues.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
 specifications/SpecifyingSystems/CachingMemory/MCInternalMemory.cfg	ok	4408	1 words, 22 slots, 8 initial states, deadlock check true
-specifications/SpecifyingSystems/CachingMemory/MCWriteThroughCache.cfg	rejected	5196	staged code passed 4000000 temporaries: runtime set operations unroll per element
+specifications/SpecifyingSystems/CachingMemory/MCWriteThroughCache.cfg	ok	5196	2 words, 18 slots, 2 initial states, deadlock check true
 specifications/SpecifyingSystems/FIFO/MCInnerFIFO.cfg	ok	3864	1 words, 6 slots, 36 initial states, deadlock check true
 specifications/SpecifyingSystems/HourClock/HourClock.cfg	ok	12	1 words, 1 slots, 12 initial states, deadlock check true
 specifications/SpecifyingSystems/HourClock/HourClock2.cfg	ok	12	1 words, 1 slots, 12 initial states, deadlock check true
@@ -117,7 +117,7 @@ specifications/TeachingConcurrency/Simple.cfg	ok	723	1 words, 11 slots, 1 initia
 specifications/TeachingConcurrency/SimpleRegular.cfg	ok	277726	1 words, 33 slots, 1 initial states, deadlock check true
 specifications/TransitiveClosure/TransitiveClosure.cfg	rejected	0	the cfg names neither SPECIFICATION nor INIT and NEXT
 specifications/TwoPhase/MCTwoPhase.cfg	ok	4	1 words, 2 slots, 1 initial states, deadlock check true
-specifications/YoYo/MCYoYoNoPruning.cfg	rejected	60	generated code is 54 MB, over the 16 MB limit: runtime set operations unroll per element
+specifications/YoYo/MCYoYoNoPruning.cfg	ok	60	5 words, 25 slots, 1 initial states, deadlock check true
 specifications/YoYo/MCYoYoPruning.cfg	rejected	102	function set over a runtime domain
 specifications/YoYo/YoYoAllGraphs.cfg	rejected	26731	cannot enumerate the infinite set Seq(Set([Int(1)]))
 specifications/aba-asyn-byz/aba_asyn_byz.cfg	ok		1 words, 32 slots, 16 initial states, deadlock check true
@@ -131,7 +131,7 @@ specifications/allocator/SimpleAllocator.cfg	ok	400	1 words, 27 slots, 1 initial
 specifications/barriers/Barrier.cfg	ok	64	1 words, 7 slots, 1 initial states, deadlock check true
 specifications/barriers/Barriers.cfg	ok	29279	1 words, 90 slots, 1 initial states, deadlock check true
 specifications/bcastByz/bcastByz.cfg	ok	14424	1 words, 257 slots, 64 initial states, deadlock check true
-specifications/bcastByz/bcastByzNoBcast.cfg	rejected	45	generated code is 139 MB, over the 16 MB limit: runtime set operations unroll per element
+specifications/bcastByz/bcastByzNoBcast.cfg	ok	45	3 words, 41 slots, 45 initial states, deadlock check true
 specifications/bcastFolklore/bcastFolklore.cfg	ok		1 words, 252 slots, 16 initial states, deadlock check true
 specifications/bosco/bosco.cfg	ok		1 words, 3156 slots, 8 initial states, deadlock check true
 specifications/braf/BufferedRandomAccessFile.cfg	rejected	3316	module Common not found
@@ -156,7 +156,7 @@ specifications/detector_chan96/EnvironmentController.cfg	rejected		inTransit: ca
 specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/MC.cfg	ok		1 words, 63 slots, 3 initial states, deadlock check true
 specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg	ok		1 words, 92 slots, 4 initial states, deadlock check true
 specifications/diskpaxos/MC_HDiskSynod.cfg	rejected		Synod.tla: line 14 col 40: expected `==` (at Ident("Inner"))
-specifications/echo/MCEcho.cfg	rejected	75	invariant AncestorProperties: staged code passed 4000000 temporaries: runtime set operations unroll per element
+specifications/echo/MCEcho.cfg	ok	75	1 words, 40 slots, 1 initial states, deadlock check true
 specifications/ewd426/TokenRing.cfg	ok	46656	1 words, 6 slots, 46656 initial states, deadlock check false
 specifications/ewd687a/MCEWD687a.cfg	ok		1 words, 20 slots, 1 initial states, deadlock check false
 specifications/ewd840/EWD840.cfg	ok	302	1 words, 12 slots, 192 initial states, deadlock check false
@@ -172,9 +172,9 @@ specifications/ewd998/EWD998ChanID_shiviz.cfg	rejected		module TLCExt not found
 specifications/ewd998/EWD998ChanTrace.cfg	rejected		POSTCONDITION is not supported
 specifications/ewd998/EWD998PCal.cfg	rejected	321370	no `network \in S` or `network \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: network[_]: initial functions differ in domain
 specifications/ewd998/SmokeEWD998_SC.cfg	rejected		the cfg names neither SPECIFICATION nor INIT and NEXT
-specifications/glowingRaccoon/clean.cfg	ok	63	1 words, 34 slots, 1 initial states, deadlock check true
-specifications/glowingRaccoon/product.cfg	timeout	305	over 120 s
-specifications/glowingRaccoon/stages.cfg	ok	83	1 words, 34 slots, 1 initial states, deadlock check false
+specifications/glowingRaccoon/clean.cfg	ok	63	1 words, 4 slots, 1 initial states, deadlock check true
+specifications/glowingRaccoon/product.cfg	ok	305	2 words, 4 slots, 1 initial states, deadlock check false
+specifications/glowingRaccoon/stages.cfg	ok	83	1 words, 4 slots, 1 initial states, deadlock check false
 specifications/lamport_mutex/MCLamportMutex.cfg	ok	724274	4 words, 27 slots, 1 initial states, deadlock check true
 specifications/locks_auxiliary_vars/Lock.cfg	ok	12	1 words, 8 slots, 1 initial states, deadlock check true
 specifications/locks_auxiliary_vars/LockHS.cfg	ok	28	1 words, 10 slots, 1 initial states, deadlock check true

@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 /// The statements of `stmts` that `roots` depend on, in order
-fn needed(stmts: &[String], roots: &[&str]) -> Vec<String> {
+pub fn needed(stmts: &[String], roots: &[&str]) -> Vec<String> {
     fn temps(s: &str) -> Vec<String> {
         let b = s.as_bytes();
         let mut out = Vec::new();
@@ -55,6 +55,14 @@ fn needed(stmts: &[String], roots: &[&str]) -> Vec<String> {
     let mut idx: Vec<usize> = want.into_iter().collect();
     idx.sort();
     idx.into_iter().map(|i| stmts[i].clone()).collect()
+}
+
+/// Whether `root`, through the statements it depends on, reads temp `t`
+pub fn reads(stmts: &[String], root: &str, t: &str) -> bool {
+    let p = format!("let {t}:");
+    root.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|w| w == t)
+        || needed(stmts, &[root]).iter().any(|s| s.starts_with(&p))
 }
 
 fn conj(xs: &[String]) -> String {
@@ -106,10 +114,49 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
         "k".to_string()
     };
     roots.push(&k);
+    let fam: Vec<String> = sl
+        .cx
+        .family
+        .iter()
+        .map(|l| format!("{} {} {}", l.cur, l.has, l.next))
+        .collect();
+    roots.extend(fam.iter().map(|s| s.as_str()));
     let mut o = String::new();
     writeln!(o, "'b: {{").unwrap();
     for s in needed(&sl.cx.stmts, &roots) {
         writeln!(o, "{ind}    {s}").unwrap();
+    }
+    // a family slot steps its cursor like an odometer before anything can end the block:
+    // the innermost level with a value after its current one advances, the levels inside it
+    // restart; a level whose domain is empty has no values, nor do the levels inside it
+    let lv = &sl.cx.family;
+    if !lv.is_empty() {
+        for (j, l) in lv.iter().enumerate() {
+            let outer = if j == 0 {
+                String::new()
+            } else {
+                format!("fok{} && ", j - 1)
+            };
+            writeln!(o, "{ind}    let fok{j}: bool = {outer}{};", l.has).unwrap();
+        }
+        let m = if lv.len() > 1 { "mut " } else { "" };
+        writeln!(o, "{ind}    let {m}adv = false;").unwrap();
+        for (j, l) in lv.iter().enumerate().rev() {
+            // the outermost level is the last to step, so nothing reads adv after it
+            let set = if j == 0 { "" } else { " adv = nx != 0;" };
+            writeln!(
+                o,
+                "{ind}    if !adv {{ let nx: u64 = if fok{j} {{ {} }} else {{ 0 }}; it[{j}] = nx;{set} }}",
+                l.next
+            )
+            .unwrap();
+        }
+        writeln!(
+            o,
+            "{ind}    if !fok{} {{ break 'b DISABLED; }}",
+            lv.len() - 1
+        )
+        .unwrap();
     }
     if !post.is_empty() {
         writeln!(o, "{ind}    if !({}) {{ break 'b DISABLED; }}", conj(&post)).unwrap();
@@ -179,6 +226,89 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     write!(o, "{ind}}}").unwrap();
     o
 }
+
+/// `successors`: the enabled-mask loop with one emit site
+const SUCCESSORS: &str = r#"/// Every successor of `s`, one per enabled slot, all emitted from one call site;
+/// returns how many were generated (0 is a deadlock)
+#[inline(always)]
+pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
+    let m = enabled(s);
+    let mut n = 0u32;
+    let mut w = 0;
+    while w < MASK_WORDS {
+        let mut b = m[w];
+        while b != 0 {
+            let k = (w as u32) * 64 + b.trailing_zeros();
+            b &= b - 1;
+            let mut t = *s;
+            let r = build(s, &mut t, k);
+            let c = r & 3;
+            if c != DISABLED {
+                // one emit site; a slot whose fork TLC counts j times emits j times
+                let mut j = r >> 2;
+                while j > 0 {
+                    j -= 1;
+                    n += 1;
+                    sink.generated();
+                    if c == BUILT {
+                        sink.emit(&t);
+                    } else if c == OVERFLOW {
+                        sink.overflow();
+                    }
+                }
+            }
+        }
+        w += 1;
+    }
+    n
+}
+
+"#;
+
+/// `successors` for a model with family slots, which `build` revisits until their cursor
+/// is done; the emit site stays one
+const SUCCESSORS_FAMILY: &str = r#"/// Every successor of `s`, one per enabled slot or per value a family slot walks, all
+/// emitted from one call site; returns how many were generated (0 is a deadlock)
+#[inline(always)]
+pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
+    let m = enabled(s);
+    let mut n = 0u32;
+    let mut w = 0;
+    while w < MASK_WORDS {
+        let mut b = m[w];
+        while b != 0 {
+            let k = (w as u32) * 64 + b.trailing_zeros();
+            b &= b - 1;
+            let mut it = [0u64; FAM];
+            loop {
+                let mut t = *s;
+                let r = build(s, &mut t, k, &mut it);
+                let c = r & 3;
+                if c != DISABLED {
+                    // one emit site; a slot whose fork TLC counts j times emits j times
+                    let mut j = r >> 2;
+                    while j > 0 {
+                        j -= 1;
+                        n += 1;
+                        sink.generated();
+                        if c == BUILT {
+                            sink.emit(&t);
+                        } else if c == OVERFLOW {
+                            sink.overflow();
+                        }
+                    }
+                }
+                if cursor_done(&it) {
+                    break;
+                }
+            }
+        }
+        w += 1;
+    }
+    n
+}
+
+"#;
 
 pub fn file(m: &Model, r: &Report) -> String {
     let w = m.layout.words;
@@ -300,54 +430,35 @@ const OVERFLOW: u32 = 3;
     writeln!(o, "    m\n}}\n").unwrap();
 
     // build
-    writeln!(o, "/// Builds enabled slot `k`'s successor into `t`, a copy of `s`\n#[inline(always)]\nfn build(s: &State, t: &mut State, k: u32) -> u32 {{\n    match k {{").unwrap();
+    let fam = m.slots.iter().map(|s| s.cx.family.len()).max().unwrap_or(0);
+    let families = fam > 0;
+    if families {
+        // an explicit test, as comparing arrays could become a call to bcmp on the device
+        let done: Vec<String> = (0..fam).map(|j| format!("it[{j}] == 0")).collect();
+        writeln!(o, "/// The loop levels a family slot nests\nconst FAM: usize = {fam};\n\n/// Whether a family slot's cursor has walked every value\n#[inline(always)]\nfn cursor_done(it: &[u64; FAM]) -> bool {{\n    {}\n}}\n", done.join(" && ")).unwrap();
+        writeln!(o, "/// Builds enabled slot `k`'s successor into `t`, a copy of `s`; a family slot builds\n/// the one its cursor `it` is at and steps `it`, which is all 0 once it has built them all\n#[inline(always)]\nfn build(s: &State, t: &mut State, k: u32, it: &mut [u64; FAM]) -> u32 {{\n    match k {{").unwrap();
+    } else {
+        writeln!(o, "/// Builds enabled slot `k`'s successor into `t`, a copy of `s`\n#[inline(always)]\nfn build(s: &State, t: &mut State, k: u32) -> u32 {{\n    match k {{").unwrap();
+    }
     for k in 0..n {
         writeln!(o, "        {k} => {},", slot_body(m, k, "        ")).unwrap();
     }
     writeln!(o, "        _ => OVERFLOW,\n    }}\n}}\n").unwrap();
 
-    o.push_str(
-        r#"/// Every successor of `s`, one per enabled slot, all emitted from one call site;
-/// returns how many were generated (0 is a deadlock)
-#[inline(always)]
-pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
-    let m = enabled(s);
-    let mut n = 0u32;
-    let mut w = 0;
-    while w < MASK_WORDS {
-        let mut b = m[w];
-        while b != 0 {
-            let k = (w as u32) * 64 + b.trailing_zeros();
-            b &= b - 1;
-            let mut t = *s;
-            let r = build(s, &mut t, k);
-            let c = r & 3;
-            if c != DISABLED {
-                // one emit site; a slot whose fork TLC counts j times emits j times
-                let mut j = r >> 2;
-                while j > 0 {
-                    j -= 1;
-                    n += 1;
-                    sink.generated();
-                    if c == BUILT {
-                        sink.emit(&t);
-                    } else if c == OVERFLOW {
-                        sink.overflow();
-                    }
-                }
-            }
-        }
-        w += 1;
-    }
-    n
-}
-
-"#,
-    );
+    o.push_str(if families {
+        SUCCESSORS_FAMILY
+    } else {
+        SUCCESSORS
+    });
 
     // inline ablation
     writeln!(o, "/// `successors` with the emit code at every slot, the ablation\n#[inline(always)]\npub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {{\n    let m = enabled(s);\n    let mut n = 0u32;").unwrap();
     for k in 0..n {
+        if !m.slots[k].cx.family.is_empty() {
+            writeln!(o, "    if (m[{}] >> {}) & 1 != 0 {{\n        let mut it = [0u64; FAM];\n        let it = &mut it;\n        loop {{\n        let mut t = *s;\n        let t = &mut t;\n        let r: u32 = {};", k / 64, k % 64, slot_body(m, k, "        ")).unwrap();
+            writeln!(o, "        let c = r & 3;\n        if c != DISABLED {{\n            let mut j = r >> 2;\n            while j > 0 {{\n                j -= 1;\n                n += 1;\n                sink.generated();\n                if c == BUILT {{\n                    sink.emit(t);\n                }} else if c == OVERFLOW {{\n                    sink.overflow();\n                }}\n            }}\n        }}\n        if cursor_done(it) {{\n            break;\n        }}\n        }}\n    }}").unwrap();
+            continue;
+        }
         writeln!(o, "    if (m[{}] >> {}) & 1 != 0 {{\n        let mut t = *s;\n        let t = &mut t;\n        let r: u32 = {};", k / 64, k % 64, slot_body(m, k, "        ")).unwrap();
         writeln!(o, "        let c = r & 3;\n        if c != DISABLED {{\n            let mut j = r >> 2;\n            while j > 0 {{\n                j -= 1;\n                n += 1;\n                sink.generated();\n                if c == BUILT {{\n                    sink.emit(t);\n                }} else if c == OVERFLOW {{\n                    sink.overflow();\n                }}\n            }}\n        }}\n    }}").unwrap();
     }

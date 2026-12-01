@@ -9,9 +9,20 @@
 //! enabled mask), guards that read primed variables, and the primed assignments
 
 use crate::cv::{CV, EVAL_ERROR, R};
-use crate::stage::{Bind, Cx, Env, Gen, Kind, V, lookup};
+use crate::stage::{
+    Bind, Cx, Env, FAMILY_LEVELS, FAMILY_MIN, FAMILY_SPAN, Gen, Kind, Level, SetX, V, bind, lookup,
+};
 use std::rc::Rc;
-use tla_mc::ast::Ast;
+use tla_mc::ast::{Ast, Bound};
+
+/// The code of an integer value
+fn int_code(v: &V) -> String {
+    match v {
+        V::C(CV::Int(n)) => format!("{n}i64"),
+        V::I(c) => c.clone(),
+        _ => unreachable!("an integer"),
+    }
+}
 
 /// The operator `\\cdot` is read as, since tla-mc does not parse it
 pub const CDOT: &str = "\\oslash";
@@ -135,6 +146,129 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// For an `\E x \in D` over a large runtime domain, the branch with x bound to the
+    /// value a new loop level of the slot is at, so one family slot walks the domain at run
+    /// time instead of one slot per value. D is `SUBSET S` for a runtime set S of more than
+    /// `FAMILY_MIN` candidates, or a range `a..b`, or a product of ranges, with runtime ends
+    /// spanning more than `FAMILY_SPAN` values (a level per range)
+    ///
+    /// A subset level walks the subsets in increasing order from the empty set, as TLC's
+    /// normalized enumeration does: its cursor is 0 before the empty set and after each
+    /// subset holds the next with bit 63 set. A range level's cursor is 0 before `a`, or
+    /// one more than the offset from `a`
+    fn family(&self, br: &Cx, env: &Env<'a>, bounds: &'a [Bound]) -> R<Option<(Cx, Env<'a>)>> {
+        if br.init || br.no_family {
+            return Ok(None);
+        }
+        let [b] = bounds else { return Ok(None) };
+        if b.tuple || b.names.len() != 1 {
+            return Ok(None);
+        }
+        let name = &b.names[0];
+        let mut b0 = br.clone();
+        b0.used_prime = false;
+        let ranges: Option<Vec<(&'a Ast, &'a Ast)>> = match &b.set {
+            Ast::Bin("..", lo, hi) => Some(vec![(&**lo, &**hi)]),
+            Ast::Product(ps) => ps
+                .iter()
+                .map(|p| match p {
+                    Ast::Bin("..", lo, hi) => Some((&**lo, &**hi)),
+                    _ => None,
+                })
+                .collect(),
+            _ => None,
+        };
+        let value = if let Some(ranges) = ranges {
+            if br.family.len() + ranges.len() > FAMILY_LEVELS {
+                return Ok(None);
+            }
+            let mut ends = Vec::new();
+            let mut span = 1i64;
+            for (lo, hi) in &ranges {
+                let lo = self.ev(&mut b0, env, lo)?;
+                let hi = self.ev(&mut b0, env, hi)?;
+                if !matches!(lo, V::C(CV::Int(_)) | V::I(_))
+                    || !matches!(hi, V::C(CV::Int(_)) | V::I(_))
+                {
+                    return Ok(None);
+                }
+                span = match (self.irange(&lo), self.irange(&hi)) {
+                    (Some((l, _)), Some((_, h))) => span.saturating_mul((h - l + 1).max(0)),
+                    _ => i64::MAX,
+                };
+                ends.push((lo, hi));
+            }
+            if span <= FAMILY_SPAN
+                || ends
+                    .iter()
+                    .all(|(l, h)| matches!((l, h), (V::C(_), V::C(_))))
+            {
+                return Ok(None);
+            }
+            let mut xs = Vec::new();
+            for (lo, hi) in ends {
+                let j = b0.family.len();
+                let (Some((lmin, _)), Some((_, hmax))) = (self.irange(&lo), self.irange(&hi))
+                else {
+                    return Ok(None);
+                };
+                let (lo, hi) = (int_code(&lo), int_code(&hi));
+                let x = self.ti(
+                    &mut b0,
+                    format!("if it[{j}] == 0 {{ {lo} }} else {{ {lo} + (it[{j}] - 1) as i64 }}"),
+                    Some((lmin, hmax.max(lmin))),
+                );
+                let V::I(cur) = &x else { unreachable!() };
+                let has = self.t(&mut b0, "bool", format!("{lo} <= {hi}"));
+                let next = format!("if {cur} < {hi} {{ ({cur} - {lo} + 2) as u64 }} else {{ 0 }}");
+                b0.family.push(Level {
+                    cur: cur.clone(),
+                    has,
+                    next,
+                });
+                xs.push(x);
+            }
+            if xs.len() == 1 {
+                xs.pop().unwrap()
+            } else {
+                V::Tup(xs)
+            }
+        } else {
+            if br.family.len() >= FAMILY_LEVELS {
+                return Ok(None);
+            }
+            let V::X(sx) = self.ev(&mut b0, env, &b.set)? else {
+                return Ok(None);
+            };
+            let SetX::Subset(inner) = *sx else {
+                return Ok(None);
+            };
+            let V::Set(u, ws) = self.materialize(&mut b0, &inner)? else {
+                return Ok(None);
+            };
+            // bit 63 of the cursor marks a walk in progress
+            if u.len() > 63 || ws.len() != 1 || ws[0].1.count_ones() <= FAMILY_MIN {
+                return Ok(None);
+            }
+            let j = b0.family.len();
+            let (code, may) = ws[0].clone();
+            let avail = self.t(&mut b0, "u64", code);
+            let sub = self.t(&mut b0, "u64", format!("it[{j}] & !(1u64 << 63)"));
+            b0.family.push(Level {
+                cur: sub.clone(),
+                has: "true".into(),
+                // the next submask up: carry through the bits outside S
+                next: format!(
+                    "if {sub} == {avail} {{ 0 }} else {{ (({sub} | !{avail}).wrapping_add(1) & {avail}) | (1u64 << 63) }}"
+                ),
+            });
+            V::Set(u, vec![(sub, may)])
+        };
+        b0.used_prime = br.used_prime;
+        b0.label.push(format!("{name}=*"));
+        let e2 = bind(env, name, Bind::Val(value));
+        Ok(Some((b0, e2)))
+    }
     pub fn enumerate(&self, e: &'a Ast, env: &Env<'a>, br: Cx) -> R<Vec<Cx>> {
         // in Init an unprimed `x \in S` assigns, so only Next folds primeless forks
         if !br.init
@@ -179,6 +313,8 @@ impl<'a> Gen<'a> {
                 if br.over.is_some() || br.init {
                     return Err("\\cdot inside the second action of \\cdot, or in Init".into());
                 }
+                let mut br = br;
+                br.no_family = true;
                 let before = br.assigns.clone();
                 let mut out = Vec::new();
                 for ab in self.enumerate(a, env, br)? {
@@ -198,6 +334,7 @@ impl<'a> Gen<'a> {
                     let mid = std::mem::replace(&mut b0.assigns, before.clone());
                     b0.over = Some(Rc::new(mid));
                     b0.src = None;
+                    b0.memo.clear();
                     b0.used_prime = false;
                     out.extend(self.enumerate(b, env, b0)?);
                 }
@@ -211,6 +348,13 @@ impl<'a> Gen<'a> {
                 Ok(out)
             }
             Ast::Quant(false, bounds, body) => {
+                // a body the loop cannot stage, or whose forks it would undercount, unrolls
+                if let Some((b, e2)) = self.family(&br, env, bounds)?
+                    && let Ok(out) = self.enumerate(body, &e2, b)
+                    && !out.iter().any(|b| b.collapsed)
+                {
+                    return Ok(out);
+                }
                 let mut b0 = br;
                 let combos = self.bindings(&mut b0, env, bounds)?;
                 let mut out = Vec::new();

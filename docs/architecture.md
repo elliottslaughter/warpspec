@@ -40,12 +40,16 @@ Constants and constant-level definitions are folded at generation time (`gen/src
 - sets whose members are known only at run time become bitsets over a universe built from every value the operands may take
 - Cartesian products, function sets, record sets and `SUBSET` of a runtime set stay as descriptions, enumerated only when a membership test or a quantifier needs them (at most 2^16 members)
 - a RECURSIVE operator or recursive function whose argument is small and runtime-valued is split into at most 256 constant cases, each unrolled at generation time
+- a LET definition, operator argument, zero-arity definition or call with constant arguments is staged once per branch and reused at every later reference (call by need), together with the checks its staging raised
+- a quantifier, set filter or set map over a runtime bitset whose body is constant for each element becomes one mask operation per bitset word, not a chain over the elements, and a primeless `\E` counts its witnesses with one popcount per word
 
 Constant arithmetic is checked, so overflow or division by zero fails generation.
 
 ## One emit site
 
 `Next` is unrolled into slots following TLC's forking rules: `\/`, `\E`, `x' \in S`, IF and CASE fork. A fork whose subformula has no primes gives the same successor on every branch, so it becomes a guard plus a multiplicity, and the generated count still matches TLC's. Each state computes an enabled-action bitmask. A loop then runs one builder per set bit and sends every successor through a single fingerprint, insert and append site.
+
+An action-level `\E` over a large runtime domain does not unroll. When the domain is `SUBSET S` of a runtime set with more than 4 candidates (out of a universe of at most 63 elements), a runtime range `a..b`, or a product of runtime ranges, spanning more than 8 values in all, the branch becomes one family slot with a loop level per domain (at most 4 nested). The builder of a family slot reads the value of each level from a cursor, builds that successor and steps the cursor like an odometer; subsets are walked in increasing order from the empty set, as TLC enumerates them. The emit loop calls the builder again until the cursor is done, so there is still one emit site. Guards that read a level's value move from the enabled mask into the builder. A body the loop cannot stage, or one whose fork count would depend on a LET function or recursive operator applied to a level's value, unrolls as before, and an `\E` inside ENABLED or inside a primeless subformula (which is counted, not forked) never loops. In bcastByzNoBcast, `\E newMessages \in SUBSET (sent \cup ByzMsgs)` over 10 candidate messages becomes a loop in each of 40 slots instead of 1,024 slots each.
 
 The obvious design, with an emit at every action, was instruction-cache bound on the GPU and 7× slower on LamportMutex. `--inline` runs that design for comparison.
 
