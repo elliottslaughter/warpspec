@@ -5,7 +5,8 @@ checker and writes results/gen/sweep-check.tsv
 
 Run scripts/gen_sweep.py first; this reads the ok rows of results/gen/sweep.tsv, plus the
 generator's regression fixtures in specs/regress/, whose manifest.json gives TLC's counts in the
-same format and whose rows are counted apart from the corpus.
+same format, or for an invariant whose evaluation fails TLC's `evaluation error: <name>`, and
+whose rows are counted apart from the corpus.
 
 The oracle for a model is, in order: a single-worker TLC log in results/tlc/examples/ (written by
 scripts/tlc_examples_oracle.py), a log named in `local_oracle`, then the model's manifest entry;
@@ -80,6 +81,9 @@ def tlc_result(log):
     m = re.search(r"Error: Invariant (\S+) is violated", text)
     if m:
         return f"safety failure: {m.group(1)}", None
+    m = re.search(r"Error: Evaluating invariant (\S+) failed", text)
+    if m:
+        return f"evaluation error: {m.group(1)}", None
     if "Error: Deadlock reached" in text:
         return "deadlock failure", None
     if "Temporal properties were violated" in text or re.search(r"Error: Temporal property \S+ was violated", text):
@@ -173,7 +177,7 @@ def check(host, name, cfg):
     """The TSV row for one generated model, run on the CPU and compared with TLC"""
     res, counts, src = oracle(cfg)
     # a manifest result of "unknown" means TLC never finished, so there is nothing to compare
-    if res not in ("success", "safety failure", "deadlock failure", "liveness failure") and not res.startswith("safety failure: "):
+    if res not in ("success", "safety failure", "deadlock failure", "liveness failure") and not res.startswith(("safety failure: ", "evaluation error: ")):
         return f"{cfg}\t{name}\t{res or '?'}\tnot run\tNO ORACLE"
     try:
         # 16M slots first; a model that fills them gets 256M (2 GB) once
@@ -198,6 +202,10 @@ def check(host, name, cfg):
         # TLC's log names the invariant, which must be the one reported
         exp = res
         verdict = "PASS" if got == "invariant violated: " + res.removeprefix("safety failure: ") else "FAIL"
+    elif res.startswith("evaluation error: "):
+        # an Assert or out-of-domain application failed while TLC evaluated this invariant
+        exp = res
+        verdict = "PASS" if got == "error evaluating invariant " + res.removeprefix("evaluation error: ") else "FAIL"
     else:
         exp = res
         # the one error TLC reports and nothing else, so a capacity error is no verdict

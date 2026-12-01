@@ -139,11 +139,14 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
             };
             writeln!(o, "{ind}    let fok{j}: bool = {outer}{};", l.has).unwrap();
         }
-        writeln!(o, "{ind}    let mut adv = false;").unwrap();
+        let m = if lv.len() > 1 { "mut " } else { "" };
+        writeln!(o, "{ind}    let {m}adv = false;").unwrap();
         for (j, l) in lv.iter().enumerate().rev() {
+            // the outermost level is the last to step, so nothing reads adv after it
+            let set = if j == 0 { "" } else { " adv = nx != 0;" };
             writeln!(
                 o,
-                "{ind}    if !adv {{ let nx: u64 = if fok{j} {{ {} }} else {{ 0 }}; it[{j}] = nx; adv = nx != 0; }}",
+                "{ind}    if !adv {{ let nx: u64 = if fok{j} {{ {} }} else {{ 0 }}; it[{j}] = nx;{set} }}",
                 l.next
             )
             .unwrap();

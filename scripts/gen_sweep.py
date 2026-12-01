@@ -7,7 +7,7 @@ import json, os, pathlib, re, subprocess, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 ex = root / "corpus/examples"
-gen = os.environ.get("SWEEP_GEN", pathlib.Path.home() / ".cache/tla-gpu/target-gen/release/tla-gpu-gen")
+gen = os.path.abspath(os.environ.get("SWEEP_GEN", pathlib.Path.home() / ".cache/tla-gpu/target-gen/release/tla-gpu-gen"))
 lib = root / "third_party/CommunityModules/modules"
 out = root / "results/gen/sweep.tsv"
 rows = []

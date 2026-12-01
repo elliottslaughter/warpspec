@@ -133,6 +133,10 @@ pub struct Cx {
     /// Set where a branch cannot be a family slot, as inside ENABLED, which needs each
     /// branch's guards whole
     pub no_family: bool,
+    /// Set when counting a fork collapsed a function or recursive operator applied to a
+    /// loop level's value into one boolean, which counts its forks only for a constant
+    /// argument; the family then unrolls instead
+    pub collapsed: bool,
 }
 
 impl Cx {
@@ -620,10 +624,30 @@ impl<'a> Gen<'a> {
         if ok == "true" {
             return;
         }
+        self.log_check(cx, &ok, kind);
+        let guard = if cx.conds.is_empty() {
+            None
+        } else {
+            let all = cx.conds.join(" && ");
+            Some(match cx.guard_tmps.get(&all) {
+                Some(t) => t.clone(),
+                None => {
+                    let t = self.t(cx, "bool", all.clone());
+                    cx.guard_tmps.insert(all, t.clone());
+                    t
+                }
+            })
+        };
+        self.add_check(cx, guard, ok, kind);
+    }
+
+    /// Records a check raised under the current conds in every memoized staging in
+    /// progress, so a later use of that staging raises it again under its own guards
+    fn log_check(&self, cx: &mut Cx, ok: &str, kind: Kind) {
         for i in 0..cx.logs.len() {
             let inner = cx.conds[cx.logs[i].base..].to_vec();
             cx.logs[i].count += 1;
-            let key = (ok.clone(), kind);
+            let key = (ok.to_string(), kind);
             match cx.logs[i].ix.get(&key).copied() {
                 Some(j) if !cx.no_merge => {
                     // either set of conds raises it: one cond, their disjunction
@@ -648,25 +672,11 @@ impl<'a> Gen<'a> {
                 _ => {
                     let l = &mut cx.logs[i];
                     l.ix.insert(key, l.entries.len());
-                    l.entries.push((inner, ok.clone(), kind));
+                    l.entries.push((inner, ok.to_string(), kind));
                 }
             }
         }
         cx.raised += 1;
-        let guard = if cx.conds.is_empty() {
-            None
-        } else {
-            let all = cx.conds.join(" && ");
-            Some(match cx.guard_tmps.get(&all) {
-                Some(t) => t.clone(),
-                None => {
-                    let t = self.t(cx, "bool", all.clone());
-                    cx.guard_tmps.insert(all, t.clone());
-                    t
-                }
-            })
-        };
-        self.add_check(cx, guard, ok, kind);
     }
 
     /// Records that `ok` must hold when `guard` does, merged into the check of the same
@@ -831,14 +841,36 @@ impl<'a> Gen<'a> {
     }
 
     /// How many of many booleans hold, the bits of one bitset word counted with one popcount
+    /// per word and repeat count; a bit tested k times counts k times
     fn count(&self, cx: &mut Cx, xs: Vec<V>) -> R<V> {
         let n = xs.len() as i64;
-        let ByWord {
-            words,
-            rest,
-            consts,
-        } = self.by_word(xs.clone())?;
-        if words.iter().all(|(_, m)| m.count_ones() == 1) {
+        let mut sure = 0i64;
+        // per word, how many times each bit is tested
+        let mut words: Vec<(String, Vec<(u32, i64)>)> = Vec::new();
+        let mut rest = Vec::new();
+        for x in &xs {
+            match x {
+                V::C(CV::Bool(b)) => sure += *b as i64,
+                _ => match self.bit_of(x) {
+                    Some((w, k)) => {
+                        let i = match words.iter().position(|(c, _)| *c == w) {
+                            Some(i) => i,
+                            None => {
+                                words.push((w, Vec::new()));
+                                words.len() - 1
+                            }
+                        };
+                        let bits = &mut words[i].1;
+                        match bits.iter_mut().find(|(b, _)| *b == k) {
+                            Some((_, c)) => *c += 1,
+                            None => bits.push((k, 1)),
+                        }
+                    }
+                    None => rest.push(bv(x)?),
+                },
+            }
+        }
+        if words.iter().all(|(_, bits)| bits.len() == 1) {
             let mut acc = V::C(CV::Int(0));
             for x in xs {
                 let one = self.select(cx, &x, V::C(CV::Int(1)), V::C(CV::Int(0)))?;
@@ -846,16 +878,25 @@ impl<'a> Gen<'a> {
             }
             return Ok(acc);
         }
-        let sure = consts.iter().filter(|b| **b).count();
-        let mut parts: Vec<String> = words
-            .iter()
-            .map(|(w, m)| format!("(({w} & {m:#x}u64).count_ones() as i64)"))
-            .collect();
+        let mut parts: Vec<String> = Vec::new();
+        for (w, bits) in &words {
+            let mut reps: Vec<i64> = bits.iter().map(|(_, c)| *c).collect();
+            reps.sort();
+            reps.dedup();
+            for r in reps {
+                let m: u64 = bits
+                    .iter()
+                    .filter(|(_, c)| *c == r)
+                    .fold(0, |m, (b, _)| m | 1 << b);
+                let pc = format!("(({w} & {m:#x}u64).count_ones() as i64)");
+                parts.push(if r == 1 { pc } else { format!("{pc} * {r}") });
+            }
+        }
         parts.extend(rest.into_iter().map(|c| format!("({c} as i64)")));
         if sure > 0 {
             parts.push(format!("{sure}i64"));
         }
-        Ok(self.ti(cx, parts.join(" + "), Some((sure as i64, n))))
+        Ok(self.ti(cx, parts.join(" + "), Some((sure, n))))
     }
 
     fn arith(&self, cx: &mut Cx, op: &str, a: V, b: V) -> R<V> {
@@ -2752,14 +2793,18 @@ impl<'a> Gen<'a> {
             }
             cx.used_prime |= m.used_prime;
             // the checks staging raised must hold under this use's guards, as staging again
-            // would make them; under the same guards or more they hold already
-            if !cx.conds.starts_with(&m.conds) {
-                for (inner, c, k) in m.checks {
-                    let n = cx.conds.len();
-                    cx.conds.extend(inner);
+            // would make them; under the same guards or more they hold already, but a
+            // staging in progress must still log them for its own later uses
+            let held = cx.conds.starts_with(&m.conds);
+            for (inner, c, k) in m.checks {
+                let n = cx.conds.len();
+                cx.conds.extend(inner);
+                if held {
+                    self.log_check(cx, &c, k);
+                } else {
                     self.check(cx, c, k);
-                    cx.conds.truncate(n);
                 }
+                cx.conds.truncate(n);
             }
             return Ok(m.v);
         }
@@ -2826,14 +2871,14 @@ impl<'a> Gen<'a> {
                 return Ok(V::C(c.clone()));
             }
             let before = self.state_reads.get();
-            let raised = cx.checks.len();
+            let raised = (cx.raised, cx.unlogged);
             let v = self.memo_ev(cx, format!("D{n}"), |cx| self.ev(cx, &None, &d.body))?;
             // a constant that came from reading a constant-valued variable (in Init, or a
             // primed read of an assigned constant) holds only in this branch, and one whose
             // evaluation raised checks must raise them again at each use, under its guards
             if let V::C(c) = &v
                 && self.state_reads.get() == before
-                && cx.checks.len() == raised
+                && (cx.raised, cx.unlogged) == raised
             {
                 self.memo.borrow_mut().insert(n.to_string(), c.clone());
             }
@@ -3099,6 +3144,7 @@ impl<'a> Gen<'a> {
                     }
                 }
                 if ks.len() != ps.len() || ps.len() != args.len() {
+                    self.mark_collapse(cx, env, args)?;
                     self.mult_leaf(cx, env, e)?
                 } else {
                     let mut e3 = bind(&e2, n, op.clone());
@@ -3134,6 +3180,10 @@ impl<'a> Gen<'a> {
                         let m = self.mult(cx, &e3, body);
                         cx.fn_depth -= 1;
                         m?
+                    }
+                    (Some(_), _) => {
+                        self.mark_collapse(cx, env, args)?;
+                        self.mult_leaf(cx, env, e)?
                     }
                     _ => self.mult_leaf(cx, env, e)?,
                 }
@@ -3182,6 +3232,34 @@ impl<'a> Gen<'a> {
     /// Whether `e` applies a LET-defined function, whose body TLC walks as an action
     pub fn is_let_fn_app(&self, env: &Env<'a>, e: &Ast) -> bool {
         matches!(e, Ast::App(f, args) if args.len() == 1 && matches!(&**f, Ast::Ident(n) if self.let_fn(env, n).is_some()))
+    }
+
+    /// Sets `collapsed` when an argument whose value is not constant reads a loop level
+    fn mark_collapse(&self, cx: &mut Cx, env: &Env<'a>, args: &'a [Ast]) -> R<()> {
+        if cx.family.is_empty() || cx.collapsed {
+            return Ok(());
+        }
+        for a in args {
+            let mut probe = cx.clone();
+            let code = match self.ev(&mut probe, env, a) {
+                Ok(V::C(_)) => continue,
+                Ok(v) => format!("{v:?}"),
+                // an argument that cannot be staged may still read a level
+                Err(_) => {
+                    cx.collapsed = true;
+                    return Ok(());
+                }
+            };
+            if cx
+                .family
+                .iter()
+                .any(|l| crate::emit::reads(&probe.stmts, &code, &l.cur))
+            {
+                cx.collapsed = true;
+                return Ok(());
+            }
+        }
+        Ok(())
     }
 
     fn mult_leaf(&self, cx: &mut Cx, env: &Env<'a>, e: &'a Ast) -> R<V> {
@@ -4670,7 +4748,13 @@ impl<'a> Gen<'a> {
             stmts: Vec::new(),
             src: cx.src,
             cache: cx.cache.clone(),
-            memo: cx.memo.clone(),
+            // a value that read a primed variable read the outer action's successor
+            memo: cx
+                .memo
+                .iter()
+                .filter(|(_, m)| !m.used_prime)
+                .map(|(k, m)| (k.clone(), m.clone()))
+                .collect(),
             conds: cx.conds.clone(),
             no_family: true,
             ..Default::default()

@@ -16,7 +16,7 @@ specifications/GameOfLife/GameOfLife.cfg	s_gameoflife_gameoflife	success 65536/1
 specifications/GermanProtocol/MCGermanCMPWithMutex.cfg	s_germanprotocol_mcgermancmpwithmutex	success 1107/3281/19	success 1107/3281/19	PASS
 specifications/GermanProtocol/MCGermanControl.cfg	s_germanprotocol_mcgermancontrol	success 735/1946/19	success 735/1946/19	PASS (safety only)
 specifications/GermanProtocol/MCGermanData.cfg	s_germanprotocol_mcgermandata	success 852/2493/19	success 852/2493/19	PASS (safety only)
-specifications/KeyValueStore/MCKVSSafetyLarge.cfg	s_keyvaluestore_mckvssafetylarge	success	over 600 s	TIMEOUT
+specifications/KeyValueStore/MCKVSSafetyLarge.cfg	s_keyvaluestore_mckvssafetylarge	success ?/?/?	crash: 	FAIL
 specifications/KeyValueStore/MCKVSSafetyMedium.cfg	s_keyvaluestore_mckvssafetymedium	success 17220672/365609473/22 [kvs-safety-medium-w1.log]	success 17220672/365609473/22	PASS
 specifications/KeyValueStore/MCKVSSafetySmall.cfg	s_keyvaluestore_mckvssafetysmall	success 3409605/56349379/23 [kvs-safety-small-w8.log]	success 3409605/56349379/23	PASS
 specifications/MisraReachability/MCParReach.cfg	s_misrareachability_mcparreach	success 393/747/18	success 393/747/18	PASS (safety only)
@@ -127,3 +127,6 @@ specs/regress/SetJoin.cfg	s_specs_regress_setjoin	success 128/568/8	success 128/
 specs/regress/GuardedOps.cfg	s_specs_regress_guardedops	success 13/21/5	success 13/21/5	PASS
 specs/regress/FamilyLoops.cfg	s_specs_regress_familyloops	success 42/1476/11	success 42/1476/11	PASS
 specs/regress/GuardedCount.cfg	s_specs_regress_guardedcount	success 2/7/2	success 2/7/2	PASS
+specs/regress/LoopCounts.cfg	s_specs_regress_loopcounts	success 10/341/2	success 10/341/2	PASS
+specs/regress/MemoChecks.cfg	s_specs_regress_memochecks	evaluation error: Inv	error evaluating invariant Inv	PASS
+specs/regress/MemoChecks2.cfg	s_specs_regress_memochecks2	evaluation error: Inv2	error evaluating invariant Inv2	PASS

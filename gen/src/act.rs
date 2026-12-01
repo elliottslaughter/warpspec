@@ -111,9 +111,10 @@ impl<'a> Gen<'a> {
     /// `FAMILY_MIN` candidates, or a range `a..b`, or a product of ranges, with runtime ends
     /// spanning more than `FAMILY_SPAN` values (a level per range)
     ///
-    /// A subset level's cursor is 0 before the first subset, S itself, and after each subset
-    /// holds the next one with bit 63 set, ending with the empty set (the usual `(sub - 1) & S`
-    /// walk). A range level's cursor is 0 before `a`, or one more than the offset from `a`
+    /// A subset level walks the subsets in increasing order from the empty set, as TLC's
+    /// normalized enumeration does: its cursor is 0 before the empty set and after each
+    /// subset holds the next with bit 63 set. A range level's cursor is 0 before `a`, or
+    /// one more than the offset from `a`
     fn family(&self, br: &Cx, env: &Env<'a>, bounds: &'a [Bound]) -> R<Option<(Cx, Env<'a>)>> {
         if br.init || br.no_family {
             return Ok(None);
@@ -211,16 +212,13 @@ impl<'a> Gen<'a> {
             let j = b0.family.len();
             let (code, may) = ws[0].clone();
             let avail = self.t(&mut b0, "u64", code);
-            let sub = self.t(
-                &mut b0,
-                "u64",
-                format!("if it[{j}] == 0 {{ {avail} }} else {{ it[{j}] & !(1u64 << 63) }}"),
-            );
+            let sub = self.t(&mut b0, "u64", format!("it[{j}] & !(1u64 << 63)"));
             b0.family.push(Level {
                 cur: sub.clone(),
                 has: "true".into(),
+                // the next submask up: carry through the bits outside S
                 next: format!(
-                    "if {sub} == 0 {{ 0 }} else {{ (({sub} - 1) & {avail}) | (1u64 << 63) }}"
+                    "if {sub} == {avail} {{ 0 }} else {{ (({sub} | !{avail}).wrapping_add(1) & {avail}) | (1u64 << 63) }}"
                 ),
             });
             V::Set(u, vec![(sub, may)])
@@ -263,8 +261,12 @@ impl<'a> Gen<'a> {
                 Ok(out)
             }
             Ast::Quant(false, bounds, body) => {
-                if let Some((b, e2)) = self.family(&br, env, bounds)? {
-                    return self.enumerate(body, &e2, b);
+                // a body the loop cannot stage, or whose forks it would undercount, unrolls
+                if let Some((b, e2)) = self.family(&br, env, bounds)?
+                    && let Ok(out) = self.enumerate(body, &e2, b)
+                    && !out.iter().any(|b| b.collapsed)
+                {
+                    return Ok(out);
                 }
                 let mut b0 = br;
                 let combos = self.bindings(&mut b0, env, bounds)?;

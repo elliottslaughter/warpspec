@@ -107,6 +107,31 @@
           "stateDepth": 2
         }
       ]
+    },
+    {
+      "path": "specs/regress/LoopCounts.tla",
+      "models": [
+        {
+          "path": "specs/regress/LoopCounts.cfg",
+          "result": "success",
+          "distinctStates": 10,
+          "totalStates": 341,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MemoChecks.tla",
+      "models": [
+        {
+          "path": "specs/regress/MemoChecks.cfg",
+          "result": "evaluation error: Inv"
+        },
+        {
+          "path": "specs/regress/MemoChecks2.cfg",
+          "result": "evaluation error: Inv2"
+        }
+      ]
     }
   ]
 }

@@ -41,11 +41,11 @@ The 9 violations, with the invariant both report: DieHard and MCDieHarder (`NotS
 
 The 3 not compared:
 
-- `MCKVSSafetyLarge` ran past the CPU sweep's 600 s limit (an earlier capacity-limited CPU check in `results/gen/sweep-check-kvs-large.tsv` hit `table full`). Its GPU counts are in the table above.
+- `MCKVSSafetyLarge` does not fit the CPU sweep: its 594,616,815 states outgrow the sweep's hash table, and the last sweep's run was killed for memory (an earlier capacity-limited CPU check in `results/gen/sweep-check-kvs-large.tsv` hit `table full`). Its GPU counts are in the table above.
 - SpecificationRefinement's `bad` config fails its `Refinement` PROPERTY, an action property the manifest records as a liveness failure. This checker skips such properties with `--skip-liveness`, so it reports success on the invariants alone and is not compared.
 - `c1cs` has no TLC result to compare with.
 
-No generated model gives a count or verdict that differs from TLC's. The generator's own regression fixtures (`specs/regress/`: 9 with TLC counts and 1, `SymBounds`, that must be refused) also pass.
+No generated model gives a count or verdict that differs from TLC's. The generator's own regression fixtures (`specs/regress/`: 10 with TLC counts, 2 where TLC fails evaluating an invariant, and 1, `SymBounds`, that must be refused) also pass.
 
 ### What the refused models need
 
