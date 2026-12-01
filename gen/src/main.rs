@@ -585,6 +585,9 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
                 v => bail!("constraint {c} on an initial state is not constant: {v:?}"),
             }
         }
+        if let Some((c, _)) = cx.checks.first() {
+            bail!("a CONSTRAINT on an initial state raises a check that may fail: {c}");
+        }
         for (n, l) in &lay.vars {
             let Some(V::C(v)) = b.assigns.get(n) else {
                 bail!("Init leaves {n} unassigned or not constant")
@@ -625,10 +628,12 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
                     .defs
                     .get(n.as_str())
                     .ok_or(eyre!("no action constraint {n}"))?;
-                match g
+                let r = g
                     .ev(&mut b, &None, &d.body)
-                    .map_err(|m| eyre!("ACTION_CONSTRAINT {n}: {m}"))?
-                {
+                    .map_err(|m| eyre!("ACTION_CONSTRAINT {n}: {m}"))?;
+                // an Assert in the constraint is already a Kind::Error check, which fires before
+                // the pruning; encoding checks stay after it, since TLC has no encoding
+                match r {
                     V::C(CV::Bool(true)) => {}
                     V::C(CV::Bool(false)) => {
                         b.checks.push(("false".into(), stage::Kind::Constrained))

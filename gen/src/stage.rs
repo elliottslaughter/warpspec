@@ -62,6 +62,9 @@ pub enum Kind {
     Constrained,
     /// outside the encoding: the run must stop with an error
     Overflow,
+    /// an error TLC raises while building the successor, such as a failed Assert: the run
+    /// stops even if a CONSTRAINT or ACTION_CONSTRAINT would prune the successor
+    Error,
 }
 
 /// One evaluation context: a block of statements, plus, in an action, the branch so far
@@ -1433,6 +1436,21 @@ impl<'a> Gen<'a> {
             }
             Ok(acc)
         };
+        // an enum (say of records with different fields) is in the set when it is one of its
+        // members that is
+        if let E(u, _) = x {
+            let mut acc = C(CV::Bool(false));
+            for m in u.list.clone() {
+                let inside = self.mem_x(cx, &C(m.clone()), sx)?;
+                if matches!(inside, C(CV::Bool(false))) {
+                    continue;
+                }
+                let hit = self.eq(cx, x, &C(m))?;
+                let both = self.and(cx, hit, inside)?;
+                acc = self.or(cx, acc, both)?;
+            }
+            return Ok(acc);
+        }
         match sx {
             SetX::Product(ss) => {
                 let Some(g) = seq_graph(x) else {
@@ -2891,10 +2909,10 @@ impl<'a> Gen<'a> {
                 let c = self.ev(cx, env, &args[0])?;
                 match c {
                     V::C(CV::Bool(true)) => {}
-                    V::C(CV::Bool(false)) => self.check(cx, "false".into(), Kind::Overflow),
+                    V::C(CV::Bool(false)) => self.check(cx, "false".into(), Kind::Error),
                     _ => {
                         let c = bv(&c)?;
-                        self.check(cx, c, Kind::Overflow);
+                        self.check(cx, c, Kind::Error);
                     }
                 }
                 return Ok(V::C(CV::Bool(true)));
@@ -3620,6 +3638,7 @@ impl<'a> Gen<'a> {
             Ast::Prime(x) => match &**x {
                 Ast::Ident(v) if self.vars.contains(v) => {
                     cx.used_prime = true;
+                    self.state_reads.set(self.state_reads.get() + 1);
                     cx.assigns
                         .get(v)
                         .cloned()
@@ -3639,6 +3658,7 @@ impl<'a> Gen<'a> {
                 let mut acc = C(CV::Bool(true));
                 for v in self.unchanged_vars(env, x)? {
                     cx.used_prime = true;
+                    self.state_reads.set(self.state_reads.get() + 1);
                     let new = cx
                         .assigns
                         .get(&v)
@@ -4057,7 +4077,7 @@ impl<'a> Gen<'a> {
             // evaluating the branch may fail where TLC's would; the successor itself is never
             // built, so its CONSTRAINT and encoding are no concern
             for (ok, k) in &b.checks {
-                if *k == Kind::Overflow {
+                if *k != Kind::Constrained {
                     let ng = self.not(cx, g.clone())?;
                     let c = format!("({}) || ({ok})", bv(&ng)?);
                     cx.checks.push((c, Kind::Overflow));

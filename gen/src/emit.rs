@@ -83,9 +83,17 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
         .filter(|(_, k)| *k == Kind::Overflow)
         .map(|(c, _)| format!("({c})"))
         .collect();
+    let err: Vec<String> = sl
+        .cx
+        .checks
+        .iter()
+        .filter(|(_, k)| *k == Kind::Error)
+        .map(|(c, _)| format!("({c})"))
+        .collect();
     let post: Vec<String> = sl.cx.post.iter().map(|c| format!("({c})")).collect();
     let mut roots: Vec<&str> = Vec::new();
     roots.extend(post.iter().map(|s| s.as_str()));
+    roots.extend(err.iter().map(|s| s.as_str()));
     roots.extend(cons.iter().map(|s| s.as_str()));
     roots.extend(ovf.iter().map(|s| s.as_str()));
     roots.extend(sl.writes.iter().map(|w| w.3.as_str()));
@@ -108,6 +116,15 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     }
     if !sl.cx.mult.is_empty() {
         writeln!(o, "{ind}    let k: u32 = {k};").unwrap();
+    }
+    // TLC's own errors come before any pruning
+    if !err.is_empty() {
+        writeln!(
+            o,
+            "{ind}    if !({}) {{ break 'b ({kc} << 2) | OVERFLOW; }}",
+            conj(&err)
+        )
+        .unwrap();
     }
     if !cons.is_empty() {
         writeln!(
