@@ -106,6 +106,14 @@ pub struct Cx {
     /// a successor of the first action of `A \\cdot B`, which TLC counts as generated, and
     /// so against a deadlock, but does not explore
     pub ghost: bool,
+    /// each Error check raised, with how many guards over the current state and over primed
+    /// variables preceded it: TLC raises it before evaluating the guards after it
+    pub err_at: Vec<(String, usize, usize)>,
+    /// the branch ends at a guard that is false wherever it is evaluated, after raising errors
+    /// that hold under the guards before them, so it yields only those errors
+    pub dead: bool,
+    /// a slot that only raises errors under a prefix of a branch's guards, and never builds
+    pub probe: bool,
 }
 
 impl Cx {
@@ -185,7 +193,6 @@ const BUILTIN_OPS: &[&str] = &[
     "PrintT",
     "Assert",
     "SelectSeq",
-    "LongestCommonPrefix",
 ];
 
 /// Infix operators the evaluator implements itself, which a module's definition of the same
@@ -233,6 +240,9 @@ pub struct Gen<'a> {
     /// Whether the `^^`, `&` and `|` in scope are CommunityModules Bitwise's, whose definitions
     /// recurse on the bits and which TLC overrides in Java with the machine operations
     pub bitwise_override: bool,
+    /// Whether the LongestCommonPrefix in scope is CommunityModules SequencesExt's, which the
+    /// evaluator implements; any other definition of that name is staged as written
+    pub lcp_override: bool,
     pub vars: Vec<String>,
     pub consts: HashMap<String, CV>,
     pub subst: HashMap<String, String>,
@@ -252,6 +262,8 @@ pub struct Gen<'a> {
     pub state_reads: Cell<u64>,
     /// whether more conjuncts follow the action being enumerated
     pub cont: Cell<bool>,
+    /// whether a module writes `\\cdot`, so `act::CDOT` is action composition
+    pub cdot: bool,
 }
 
 /// Staging unrolls every call, so recursion must bottom out on generation-time values;
@@ -557,6 +569,9 @@ impl<'a> Gen<'a> {
         };
         // the same check raised again, as re-staging an expression does, adds nothing
         if !cx.checks.iter().any(|(c, k)| *c == ok && *k == kind) {
+            if kind == Kind::Error {
+                cx.err_at.push((ok.clone(), cx.pre.len(), cx.post.len()));
+            }
             cx.checks.push((ok, kind));
         }
     }
@@ -594,20 +609,28 @@ impl<'a> Gen<'a> {
         let b = self.int_of(cx, b)?;
         if let (V::C(CV::Int(x)), V::C(CV::Int(y))) = (&a, &b) {
             let (x, y) = (*x, *y);
-            let ovf = || format!("integer overflow or division by zero in {x} {op} {y}");
+            let ovf = || {
+                crate::cv::eval_error(format!(
+                    "integer overflow or division by zero in {x} {op} {y}"
+                ))
+            };
+            // TLC's integers are 32-bit, and leaving that range is its error
+            let fit = |r: i64| {
+                i32::try_from(r).map(i64::from).map_err(|_| {
+                    crate::cv::eval_error(format!("{x} {op} {y} overflows TLC's integers"))
+                })
+            };
             return Ok(V::C(match op {
-                "+" => CV::Int(x.checked_add(y).ok_or_else(ovf)?),
-                "-" => CV::Int(x.checked_sub(y).ok_or_else(ovf)?),
-                "*" => CV::Int(x.checked_mul(y).ok_or_else(ovf)?),
+                "+" => CV::Int(fit(x.checked_add(y).ok_or_else(ovf)?)?),
+                "-" => CV::Int(fit(x.checked_sub(y).ok_or_else(ovf)?)?),
+                "*" => CV::Int(fit(x.checked_mul(y).ok_or_else(ovf)?)?),
                 "\\div" if y != 0 => CV::Int(x.div_euclid(y)),
-                "%" if y != 0 => CV::Int(x.rem_euclid(y)),
+                "%" if y > 0 => CV::Int(x.rem_euclid(y)),
                 "\\div" | "%" => return Err(ovf()),
-                "^" => CV::Int(
-                    u32::try_from(y)
-                        .ok()
-                        .and_then(|e| x.checked_pow(e))
-                        .ok_or_else(ovf)?,
-                ),
+                "^" => CV::Int(fit(u32::try_from(y)
+                    .ok()
+                    .and_then(|e| x.checked_pow(e))
+                    .ok_or_else(ovf)?)?),
                 "<" => CV::Bool(x < y),
                 "<=" | "=<" | "\\leq" => CV::Bool(x <= y),
                 ">" => CV::Bool(x > y),
@@ -658,7 +681,7 @@ impl<'a> Gen<'a> {
                         Some((*ps.iter().min()?, *ps.iter().max()?))
                     }
                 });
-                self.ti(
+                let v = self.ti(
                     cx,
                     format!(
                         "{x}.wrapping_{}({y})",
@@ -669,11 +692,57 @@ impl<'a> Gen<'a> {
                         }
                     ),
                     r,
-                )
+                );
+                // TLC's integers are 32-bit, and leaving that range is its error; operands in
+                // that range cannot wrap an i64
+                let (lo, hi) = (i64::from(i32::MIN), i64::from(i32::MAX));
+                if !r.is_some_and(|(a, b)| a >= lo && b <= hi) {
+                    let c = iv(&v)?;
+                    self.check(
+                        cx,
+                        format!("({lo}i64 <= {c} && {c} <= {hi}i64)"),
+                        Kind::Error,
+                    );
+                }
+                v
             }
-            // TLA+ \div and % floor towards minus infinity; a zero divisor yields 0 where TLC errors
+            // TLA+ \div and % floor towards minus infinity; a zero divisor is TLC's error
+            // TLC's \\div stops on a zero divisor and its % on one that is not positive
+            "\\div" | "%" => {
+                let (ok, known) = match op {
+                    "\\div" => (
+                        format!("{y} != 0"),
+                        rb.is_some_and(|(lo, hi)| lo > 0 || hi < 0),
+                    ),
+                    _ => (format!("0 < {y}"), rb.is_some_and(|(lo, _)| lo > 0)),
+                };
+                if !known {
+                    self.check(cx, ok, Kind::Error);
+                }
+                return self.arith_div(cx, op, x, y, ra, &b);
+            }
+            "<" => V::B(self.t(cx, "bool", format!("{x} < {y}"))),
+            "<=" | "=<" | "\\leq" => V::B(self.t(cx, "bool", format!("{x} <= {y}"))),
+            // written as < and <= so either spelling of one comparison shares a temp
+            ">" => V::B(self.t(cx, "bool", format!("{y} < {x}"))),
+            ">=" | "\\geq" => V::B(self.t(cx, "bool", format!("{y} <= {x}"))),
+            _ => return Err(format!("integer operator {op} on runtime values")),
+        })
+    }
+
+    /// A runtime \\div or %, its divisor already checked nonzero
+    fn arith_div(
+        &self,
+        cx: &mut Cx,
+        op: &str,
+        x: String,
+        y: String,
+        ra: Option<(i64, i64)>,
+        b: &V,
+    ) -> R<V> {
+        Ok(match op {
             "\\div" => {
-                let r = match (ra, &b) {
+                let r = match (ra, b) {
                     (Some((lo, hi)), V::C(CV::Int(d))) if *d > 0 => {
                         Some((lo.div_euclid(*d), hi.div_euclid(*d)))
                     }
@@ -686,7 +755,7 @@ impl<'a> Gen<'a> {
                 )
             }
             "%" => {
-                let r = match &b {
+                let r = match b {
                     V::C(CV::Int(d)) if *d > 0 => Some((0, d - 1)),
                     _ => None,
                 };
@@ -696,12 +765,7 @@ impl<'a> Gen<'a> {
                     r,
                 )
             }
-            "<" => V::B(self.t(cx, "bool", format!("{x} < {y}"))),
-            "<=" | "=<" | "\\leq" => V::B(self.t(cx, "bool", format!("{x} <= {y}"))),
-            // written as < and <= so either spelling of one comparison shares a temp
-            ">" => V::B(self.t(cx, "bool", format!("{y} < {x}"))),
-            ">=" | "\\geq" => V::B(self.t(cx, "bool", format!("{y} <= {x}"))),
-            _ => return Err(format!("integer operator {op} on runtime values")),
+            _ => unreachable!("{op} is not a division"),
         })
     }
 
@@ -2952,7 +3016,11 @@ impl<'a> Gen<'a> {
 
     /// Whether the evaluator implements `n` itself rather than staging its definition
     fn builtin(&self, n: &str) -> bool {
-        BUILTIN_OPS.contains(&n) || (n == "AreConnectedIn" && self.graphs_override)
+        match n {
+            "LongestCommonPrefix" => self.lcp_override,
+            "AreConnectedIn" => self.graphs_override,
+            _ => BUILTIN_OPS.contains(&n),
+        }
     }
 
     /// The operator `n` names in scope
@@ -3341,7 +3409,9 @@ impl<'a> Gen<'a> {
             }
             ("Cardinality", [s]) => self.card(cx, s),
             ("AreConnectedIn", [m, k, g]) => self.are_connected(cx, m, k, g),
-            ("IsFiniteSet", [_]) => Ok(V::C(CV::Bool(true))),
+            ("IsFiniteSet", [V::C(x)]) => Ok(V::C(CV::Bool(x.finite()?))),
+            // a set staged at runtime ranges over a finite universe
+            ("IsFiniteSet", [V::Set(..) | V::Elems(_)]) => Ok(V::C(CV::Bool(true))),
             // TLC's Permutations(S): every bijection on a constant set, as functions
             ("Permutations", [V::C(s)]) => {
                 let xs = s.elems()?;
@@ -3427,28 +3497,48 @@ impl<'a> Gen<'a> {
                     .count();
                 Ok(V::C(CV::Tup(first[..n].to_vec())))
             }
+            // packed sequences of one element type, whose caps may differ: the prefix is no
+            // longer than the shortest cap, and the result takes the first member's type
             ("LongestCommonPrefix", [V::Elems(xs)])
-                if xs.iter().all(|x| matches!(x, V::Seq(t, _) if Some(t) == xs.first().and_then(|f| if let V::Seq(t0, _) = f { Some(t0) } else { None }))) =>
+                if xs.iter().all(|x| match (x, &xs[0]) {
+                    (V::Seq(t, _), V::Seq(t0, _)) => matches!(
+                        (&**t, &**t0),
+                        (Ty::Seq { elem, cap: Some(_), .. }, Ty::Seq { elem: e0, .. }) if elem == e0
+                    ),
+                    _ => false,
+                }) =>
             {
-                let V::Seq(t, c0) = &xs[0] else { unreachable!() };
-                let (lw, ew, cap) = Self::seq_parts(t);
-                let lens: Vec<String> = xs
+                let V::Seq(t, c0) = &xs[0] else {
+                    unreachable!()
+                };
+                let parts: Vec<(&str, u32, u32, usize)> = xs
                     .iter()
                     .map(|x| {
-                        let V::Seq(_, c) = x else { unreachable!() };
-                        format!("({c} & {:#x})", mask(lw))
+                        let V::Seq(t, c) = x else { unreachable!() };
+                        let (lw, ew, cap) = Self::seq_parts(t);
+                        (c.as_str(), lw, ew, cap)
                     })
                     .collect();
+                let (_, lw, ew, _) = parts[0];
+                let cap = parts.iter().map(|p| p.3).min().unwrap_or(0);
+                let at = |(c, lw, ew, _): (&str, u32, u32, usize), i: usize| {
+                    format!(
+                        "(({c} >> {}) & {:#x})",
+                        lw as usize + ew as usize * (i - 1),
+                        mask(ew)
+                    )
+                };
                 let mut run = "true".to_string();
                 let mut count = Vec::new();
                 for i in 1..=cap {
-                    let at = |c: &str| format!("(({c} >> {}) & {:#x})", lw as usize + ew as usize * (i - 1), mask(ew));
-                    let mut parts: Vec<String> = lens.iter().map(|l| format!("{l} >= {i}")).collect();
-                    for x in &xs[1..] {
-                        let V::Seq(_, c) = x else { unreachable!() };
-                        parts.push(format!("{} == {}", at(c), at(c0)));
+                    let mut conds: Vec<String> = parts
+                        .iter()
+                        .map(|(c, lw, _, _)| format!("({c} & {:#x}) >= {i}", mask(*lw)))
+                        .collect();
+                    for p in &parts[1..] {
+                        conds.push(format!("{} == {}", at(*p, i), at(parts[0], i)));
                     }
-                    run = self.t(cx, "bool", format!("{run} && {}", parts.join(" && ")));
+                    run = self.t(cx, "bool", format!("{run} && {}", conds.join(" && ")));
                     count.push(format!("({run} as i64)"));
                 }
                 if count.is_empty() {
@@ -3463,7 +3553,11 @@ impl<'a> Gen<'a> {
                 );
                 Ok(V::Seq(
                     t.clone(),
-                    self.t(cx, "u64", format!("if {l} == 0 {{ 0 }} else {{ ({body} << {lw}) | {l} }}")),
+                    self.t(
+                        cx,
+                        "u64",
+                        format!("if {l} == 0 {{ 0 }} else {{ ({body} << {lw}) | {l} }}"),
+                    ),
                 ))
             }
             _ => Err(format!("unsupported operator {n} on {a:?}")),
@@ -3700,11 +3794,15 @@ impl<'a> Gen<'a> {
         if let V::E(u, c) = f {
             let mut acc = None;
             for (i, x) in u.list.iter().enumerate().rev() {
-                // a member it cannot apply to is an error TLC reports if the value is it
-                let v = match self.apply(cx, &V::C(x.clone()), k) {
+                // a member it cannot apply to is an error TLC reports if the value is it, and
+                // the checks applying a member raises hold only when the value is that member
+                cx.conds.push(format!("{c} == {i}"));
+                let r = self.apply(cx, &V::C(x.clone()), k);
+                cx.conds.pop();
+                let v = match r {
                     Ok(v) => v,
                     Err(_) => {
-                        self.check(cx, format!("{c} != {i}"), Kind::Overflow);
+                        self.check(cx, format!("{c} != {i}"), Kind::Error);
                         continue;
                     }
                 };
@@ -4402,8 +4500,15 @@ impl<'a> Gen<'a> {
             Ast::Quant(forall, bounds, body) => {
                 let mut acc = C(CV::Bool(*forall));
                 for (e2, g, _) in self.bindings(cx, env, bounds)? {
-                    // an element's checks hold only when it is a member
-                    let Some(v) = self.member_ev(cx, &e2, &g, body)? else {
+                    // an element's checks hold only when it is a member and TLC reaches it,
+                    // which it does only while no earlier element decided the quantifier
+                    let open = if *forall {
+                        acc.clone()
+                    } else {
+                        self.not(cx, acc.clone())?
+                    };
+                    let reached = self.and(cx, g.clone(), open)?;
+                    let Some(v) = self.member_ev(cx, &e2, &reached, body)? else {
                         continue;
                     };
                     if *forall {
@@ -4787,17 +4892,15 @@ impl<'a> Gen<'a> {
 
     fn bin(&self, cx: &mut Cx, env: &Env<'a>, op: &str, a: &'a Ast, b: &'a Ast) -> R<V> {
         use V::C;
-        // Bitwise's operators on naturals, as TLC's Java overrides compute them; a negative
-        // operand, on which the TLA+ definitions never terminate, is an error
+        // Bitwise's operators as TLC's Java overrides compute them, on 32-bit signed integers
+        // (Bitwise.java And, Or, Xor); the generated code's sign-extended i64 operands give
+        // the same bits
         if self.bitwise_override && matches!(op, "^^" | "&" | "\\ominus") {
             let x = self.ev(cx, env, a)?;
             let x = self.int_of(cx, x)?;
             let y = self.ev(cx, env, b)?;
             let y = self.int_of(cx, y)?;
             if let (C(CV::Int(p)), C(CV::Int(q))) = (&x, &y) {
-                if *p < 0 || *q < 0 {
-                    return Err(format!("Bitwise {op} of a negative integer"));
-                }
                 return Ok(C(CV::Int(match op {
                     "^^" => p ^ q,
                     "&" => p & q,
@@ -4805,25 +4908,24 @@ impl<'a> Gen<'a> {
                 })));
             }
             let (xs, ys) = (iv(&x)?, iv(&y)?);
-            self.check(cx, format!("({xs}) >= 0 && ({ys}) >= 0"), Kind::Error);
             let hi = match (self.irange(&x), self.irange(&y)) {
-                (Some((_, h1)), Some((_, h2))) if h1 >= 0 && h2 >= 0 => {
+                (Some((l1, h1)), Some((l2, h2))) if l1 >= 0 && l2 >= 0 => {
                     let m = h1.max(h2) as u64;
                     let all = if m == 0 {
                         0
                     } else {
                         (u64::MAX >> m.leading_zeros()) as i64
                     };
-                    Some(if op == "&" { h1.min(h2) } else { all })
+                    (0, if op == "&" { h1.min(h2) } else { all })
                 }
-                _ => None,
+                _ => (i32::MIN as i64, i32::MAX as i64),
             };
             let sym = match op {
                 "^^" => "^",
                 "&" => "&",
                 _ => "|",
             };
-            return Ok(self.ti(cx, format!("({xs}) {sym} ({ys})"), hi.map(|h| (0, h))));
+            return Ok(self.ti(cx, format!("({xs}) {sym} ({ys})"), Some(hi)));
         }
         // a user-defined infix operator, such as `a \prec b == ...`
         if !BUILTIN_INFIX.contains(&op)
@@ -4910,7 +5012,7 @@ impl<'a> Gen<'a> {
                 kv.sort_by(|a, b| a.0.cmp(&b.0));
                 Ok(norm(V::Fun(kv)))
             }
-            op if op == crate::act::CDOT => Err("\\cdot outside an action".into()),
+            op if op == crate::act::CDOT && self.cdot => Err("\\cdot outside an action".into()),
             _ => Err(format!("unsupported operator {op}")),
         }
     }
@@ -4925,8 +5027,9 @@ impl<'a> Gen<'a> {
         if matches!(x, V::Seq(..)) || matches!(y, V::Seq(..)) {
             return self.seq_concat(cx, &x, &y);
         }
-        let (Some(g), Some(h)) = (graph(&x), graph(&y)) else {
-            return Err("\\o on non-sequences".into());
+        // a record or a function on another domain is no sequence: TLC's error
+        let (Some(g), Some(h)) = (seq_graph(&x), seq_graph(&y)) else {
+            return Err(crate::cv::eval_error(format!("\\o of {x:?} and {y:?}")));
         };
         Ok(norm(V::Tup(
             g.into_iter().chain(h).map(|(_, v)| v).collect(),
@@ -4948,7 +5051,14 @@ impl<'a> Gen<'a> {
             cx.conds.push(hit.clone());
             let v = f(self, cx, m.clone());
             cx.conds.pop();
-            let v = v?;
+            // a member TLC could not evaluate f on is its error, when the value is that member
+            let v = match v {
+                Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => {
+                    self.check(cx, format!("{c} != {i}"), Kind::Error);
+                    continue;
+                }
+                v => v?,
+            };
             acc = Some(match acc {
                 None => v,
                 Some(rest) => self.select(cx, &V::B(hit), v, rest)?,

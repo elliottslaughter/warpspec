@@ -167,6 +167,93 @@
           "stateDepth": 4
         }
       ]
+    },
+    {
+      "path": "specs/regress/LcpSeq.tla",
+      "models": [
+        {
+          "path": "specs/regress/LcpSeq.cfg",
+          "result": "success",
+          "distinctStates": 22,
+          "totalStates": 35,
+          "stateDepth": 7
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/GuardErr.tla",
+      "models": [
+        {
+          "path": "specs/regress/GuardErr.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/DeadErr.tla",
+      "models": [
+        {
+          "path": "specs/regress/DeadErr.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/IntOverflow.tla",
+      "models": [
+        {
+          "path": "specs/regress/IntOverflow.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/QuantErr.tla",
+      "models": [
+        {
+          "path": "specs/regress/QuantErr.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/AcCdot.tla",
+      "models": [
+        {
+          "path": "specs/regress/AcCdot.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/UserLcp.tla",
+      "models": [
+        {
+          "path": "specs/regress/UserLcp.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/PrunedInit.tla",
+      "models": [
+        {
+          "path": "specs/regress/PrunedInit.cfg",
+          "result": "success",
+          "distinctStates": 5,
+          "totalStates": 12,
+          "stateDepth": 1
+        }
+      ]
     }
   ]
 }

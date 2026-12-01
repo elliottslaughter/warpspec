@@ -5,7 +5,8 @@ checker and writes results/gen/sweep-check.tsv
 
 Run scripts/gen_sweep.py first; this reads the ok rows of results/gen/sweep.tsv, plus the
 generator's regression fixtures in specs/regress/, whose manifest.json gives TLC's counts in the
-same format and whose rows are counted apart from the corpus.
+same format and whose rows are counted apart from the corpus. A fixture's "evaluation error" result
+is a run TLC stops with an evaluation error, which the checker must stop on too.
 
 The oracle for a model is, in order: a single-worker TLC log in results/tlc/examples/ (written by
 scripts/tlc_examples_oracle.py), a log named in `local_oracle`, then the model's manifest entry;
@@ -144,6 +145,10 @@ def outcome_matches(res, got):
     """Whether the checker's error is TLC's failure `res`, whose violated invariant is unnamed"""
     if res == "safety failure":
         return got.startswith("invariant violated: ") and ", " not in got
+    # the generated checker stops on TLC's evaluation errors in an action as on an encoding
+    # overflow, and names the invariant whose evaluation failed
+    if res == "evaluation error":
+        return got == "encoding overflow" or got.startswith("error evaluating invariant ")
     return got == {"deadlock failure": "deadlock"}.get(res, res)
 
 
@@ -173,7 +178,7 @@ def check(host, name, cfg):
     """The TSV row for one generated model, run on the CPU and compared with TLC"""
     res, counts, src = oracle(cfg)
     # a manifest result of "unknown" means TLC never finished, so there is nothing to compare
-    if res not in ("success", "safety failure", "deadlock failure", "liveness failure") and not res.startswith("safety failure: "):
+    if res not in ("success", "safety failure", "deadlock failure", "liveness failure", "evaluation error") and not res.startswith("safety failure: "):
         return f"{cfg}\t{name}\t{res or '?'}\tnot run\tNO ORACLE"
     try:
         # 16M slots first; a model that fills them gets 256M (2 GB) once

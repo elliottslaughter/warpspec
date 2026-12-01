@@ -114,6 +114,17 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     if !post.is_empty() {
         writeln!(o, "{ind}    if !({}) {{ break 'b DISABLED; }}", conj(&post)).unwrap();
     }
+    if sl.cx.probe {
+        // an error TLC raises before evaluating the branch's later guards, which may be false
+        writeln!(
+            o,
+            "{ind}    if !({}) {{ break 'b (1 << 2) | OVERFLOW; }}",
+            conj(&err)
+        )
+        .unwrap();
+        write!(o, "{ind}    DISABLED\n{ind}}}").unwrap();
+        return o;
+    }
     if !sl.cx.mult.is_empty() {
         writeln!(o, "{ind}    let k: u32 = {k};").unwrap();
     }

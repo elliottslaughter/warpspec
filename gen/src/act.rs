@@ -20,7 +20,12 @@ impl<'a> Gen<'a> {
     fn guard(&self, mut br: Cx, v: V) -> R<Option<Cx>> {
         Ok(match v {
             V::C(CV::Bool(true)) => Some(br),
-            V::C(CV::Bool(false)) => None,
+            // errors raised before a guard that never holds are still TLC's
+            V::C(CV::Bool(false)) if br.err_at.is_empty() => None,
+            V::C(CV::Bool(false)) => {
+                br.dead = true;
+                Some(br)
+            }
             V::B(c) => {
                 if br.used_prime {
                     br.post.push(c);
@@ -39,7 +44,7 @@ impl<'a> Gen<'a> {
         br.used_prime = false;
         let m = self.mult(&mut br, env, e)?;
         match m {
-            V::C(CV::Int(0)) => Ok(None),
+            V::C(CV::Int(0)) => self.guard(br, V::C(CV::Bool(false))),
             V::C(CV::Int(1)) => Ok(Some(br)),
             V::C(CV::Int(_)) => {
                 br.mult.push(m);
@@ -71,11 +76,12 @@ impl<'a> Gen<'a> {
     /// raises only when the branch's guards so far hold. A branch with no guard would raise it
     /// in every state, more likely a gap in the staging than in the spec, so it stays fatal
     fn ev_branch(&self, br: &mut Cx, env: &Env<'a>, e: &'a Ast) -> R<Option<V>> {
-        let n = br.checks.len();
+        let (n, ne) = (br.checks.len(), br.err_at.len());
         match self.ev(br, env, e) {
             Ok(v) => Ok(Some(v)),
             Err(m) if m.starts_with(EVAL_ERROR) && !(br.pre.is_empty() && br.post.is_empty()) => {
                 br.checks.truncate(n);
+                br.err_at.truncate(ne);
                 br.checks.push(("false".into(), Kind::Error));
                 br.failed = Some(m[EVAL_ERROR.len()..].to_string());
                 Ok(None)
@@ -145,7 +151,7 @@ impl<'a> Gen<'a> {
                 for (i, x) in xs.iter().enumerate() {
                     let mut next = Vec::new();
                     for b in brs {
-                        if b.failed.is_some() {
+                        if b.failed.is_some() || b.dead {
                             next.push(b);
                             continue;
                         }
@@ -164,7 +170,7 @@ impl<'a> Gen<'a> {
             // TLC (with tlc2.tool.impl.Tool.cdot) collects A's successors, counting each as
             // generated, then takes B from each as the current state, starting again from the
             // assignments made before the composition (Tool.java getNextStatesApplSwitch)
-            Ast::Bin(op, a, b) if *op == CDOT => {
+            Ast::Bin(op, a, b) if *op == CDOT && self.cdot => {
                 // TLC walks the conjuncts after the composition once after A and again after
                 // B, from the intermediate state
                 if self.cont.get() {
@@ -176,7 +182,11 @@ impl<'a> Gen<'a> {
                 let before = br.assigns.clone();
                 let mut out = Vec::new();
                 for ab in self.enumerate(a, env, br)? {
-                    if ab.failed.is_some() {
+                    // TLC's count for a composition inside A differs from one per branch
+                    if ab.ghost {
+                        return Err("\\cdot inside the first action of \\cdot".into());
+                    }
+                    if ab.failed.is_some() || ab.dead {
                         out.push(ab);
                         continue;
                     }
@@ -208,6 +218,10 @@ impl<'a> Gen<'a> {
                     let Some(mut b) = self.guard(b0.clone(), g)? else {
                         continue;
                     };
+                    if b.dead {
+                        out.push(b);
+                        continue;
+                    }
                     b.label.extend(lab);
                     out.extend(self.enumerate(body, &e2, b)?);
                 }
@@ -262,12 +276,16 @@ impl<'a> Gen<'a> {
                         return Ok(out);
                     };
                     let used = b0.used_prime;
-                    if let Some(b) = self.guard(b0.clone(), cv.clone())? {
+                    // a constant condition leaves one live side, which keeps the errors raised
+                    // so far, so the other side is dropped rather than kept as a dead branch
+                    if let Some(b) = self.guard(b0.clone(), cv.clone())?
+                        && !b.dead
+                    {
                         out.extend(self.enumerate(x, env, b)?);
                     }
                     let ncv = self.not(&mut b0, cv)?;
                     b0.used_prime = used;
-                    rest = self.guard(b0, ncv)?;
+                    rest = self.guard(b0, ncv)?.filter(|b| !b.dead);
                 }
                 match (rest, other) {
                     (Some(b), Some(o)) => out.extend(self.enumerate(o, env, b)?),
@@ -374,7 +392,7 @@ impl<'a> Gen<'a> {
                 Ok(out.into_iter().collect())
             }
             Ast::Bool(true) => Ok(vec![br]),
-            Ast::Bool(false) => Ok(vec![]),
+            Ast::Bool(false) => Ok(self.guard(br, V::C(CV::Bool(false)))?.into_iter().collect()),
             Ast::Temporal(..) | Ast::BoxAction(..) => {
                 Err("temporal operator inside an action".into())
             }
@@ -393,7 +411,7 @@ impl<'a> Gen<'a> {
         for (e2, g, _) in combos {
             let mut next = Vec::new();
             for b in brs {
-                if b.failed.is_some() {
+                if b.failed.is_some() || b.dead {
                     next.push(b);
                     continue;
                 }

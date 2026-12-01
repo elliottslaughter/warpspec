@@ -59,33 +59,79 @@ const STANDARD: &[&str] = &[
     "Reals",
 ];
 
-/// The starts of `w` in `src` not followed by a letter, as the lexer ends a `\\word`
-fn word_starts<'s>(src: &'s str, w: &'s str) -> impl Iterator<Item = usize> + 's {
-    src.match_indices(w).map(|(i, _)| i).filter(move |&i| {
-        !src[i + w.len()..]
-            .bytes()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic())
-    })
+/// Operators the loaded modules write that tla-mc cannot parse as written, and the operators
+/// they are read as, which must then appear nowhere else
+#[derive(Default)]
+struct Uses {
+    /// a module writes `\\cdot`, read as `act::CDOT`
+    cdot: Option<String>,
+    /// a module writes `\\oslash` or `(/)` itself
+    oslash: Option<String>,
+    /// a module writes the infix `|`, read as `\\ominus`
+    bar: Option<String>,
+    /// a module writes `\\ominus` or `(-)` itself
+    ominus: Option<String>,
 }
 
-fn has_word(src: &str, w: &str) -> bool {
-    word_starts(src, w).next().is_some()
-}
-
-fn replace_word(src: &str, w: &str, to: &str) -> String {
-    let mut out = String::with_capacity(src.len());
-    let mut last = 0;
-    for i in word_starts(src, w) {
-        out.push_str(&src[last..i]);
-        out.push_str(to);
-        last = i + w.len();
+/// `src` with each `\\cdot` outside strings and comments written as `act::CDOT`, and whether
+/// it wrote `\\cdot`, and `\\oslash` or `(/)`, there
+fn rewrite_cdot(src: &str) -> (String, bool, bool) {
+    // scanned as bytes, since every token matched is ASCII and a UTF-8 continuation byte
+    // never equals an ASCII byte; slices are taken only at those tokens
+    let b = src.as_bytes();
+    let at = |i: usize, w: &str| b[i..].starts_with(w.as_bytes());
+    let word = |i: usize, w: &str| {
+        at(i, w) && !b.get(i + w.len()).is_some_and(|c| c.is_ascii_alphabetic())
+    };
+    let (mut out, mut cdot, mut oslash) = (String::with_capacity(src.len()), false, false);
+    let (mut i, mut last, mut depth) = (0, 0, 0usize);
+    while i < b.len() {
+        if depth > 0 {
+            if at(i, "*)") {
+                depth -= 1;
+                i += 2;
+            } else if at(i, "(*") {
+                depth += 1;
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else if b[i] == b'"' {
+            i += 1;
+            while i < b.len() && b[i] != b'"' {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+        } else if at(i, "(*") {
+            depth += 1;
+            i += 2;
+        } else if at(i, "\\*") {
+            i = b[i..]
+                .iter()
+                .position(|&c| c == b'\n')
+                .map_or(b.len(), |n| i + n);
+        } else if word(i, "\\cdot") {
+            cdot = true;
+            out.push_str(&src[last..i]);
+            out.push_str(act::CDOT);
+            i += "\\cdot".len();
+            last = i;
+        } else {
+            oslash |= word(i, "\\oslash") || at(i, "(/)");
+            i += 1;
+        }
     }
-    out.push_str(&src[last..]);
-    out
+    out.push_str(&src[last.min(b.len())..]);
+    (out, cdot, oslash)
 }
 
-fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Result<()> {
+fn load(
+    dir: &Path,
+    libs: &[PathBuf],
+    name: &str,
+    out: &mut Vec<Module>,
+    uses: &mut Uses,
+) -> Result<()> {
     if out.iter().any(|m| m.name == name) || STANDARD.contains(&name) {
         return Ok(());
     }
@@ -100,23 +146,23 @@ fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Resu
         .find(|p| p.is_file())
         .ok_or(eyre!("module {name} not found"))?;
     let src = std::fs::read_to_string(&path)?;
-    // tla-mc does not lex action composition, so `\\cdot` is read as `\\oslash`, which has a
-    // fitting precedence and is used nowhere else here
-    let src = if has_word(&src, "\\cdot") {
-        if has_word(&src, "\\oslash") || src.contains("(/)") {
-            bail!("{}: uses both \\cdot and \\oslash", path.display());
-        }
-        replace_word(&src, "\\cdot", act::CDOT)
-    } else {
-        src
-    };
-    let mut toks = lexer::lex_module(&src).map_err(|e| eyre!("{}: {e}", path.display()))?;
+    let shown = path.display().to_string();
+    // tla-mc does not lex action composition, so `\\cdot` is read as `act::CDOT`
+    let (src, cdot, oslash) = rewrite_cdot(&src);
+    if cdot {
+        uses.cdot.get_or_insert(shown.clone());
+    }
+    if oslash {
+        uses.oslash.get_or_insert(shown.clone());
+    }
+    let mut toks = lexer::lex_module(&src).map_err(|e| eyre!("{shown}: {e}"))?;
+    if toks.iter().any(|t| t.tok == lexer::Tok::Op("\\ominus")) {
+        uses.ominus.get_or_insert(shown.clone());
+    }
     // tla-mc cannot define the infix `|` (CommunityModules Bitwise's Or), so it is read as
-    // \ominus, which has the same precedence and is defined nowhere else here
+    // \ominus, which has the same precedence
     if toks.iter().any(|t| t.tok == lexer::Tok::Op("|")) {
-        if toks.iter().any(|t| t.tok == lexer::Tok::Op("\\ominus")) {
-            bail!("{}: defines both | and \\ominus", path.display());
-        }
+        uses.bar.get_or_insert(shown.clone());
         for t in &mut toks {
             if t.tok == lexer::Tok::Op("|") {
                 t.tok = lexer::Tok::Op("\\ominus");
@@ -127,12 +173,12 @@ fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Resu
         .module()
         .map_err(|e| eyre!("{}: {e}", path.display()))?;
     for e in m.extends.clone() {
-        load(dir, libs, &e, out)?;
+        load(dir, libs, &e, out, uses)?;
     }
     for inst in m.instances.clone() {
         let mut group = Vec::new();
         // an INSTANCE the model never uses may fail to load or expand; skip it then
-        if let Err(e) = load(dir, libs, &inst.module, &mut group) {
+        if let Err(e) = load(dir, libs, &inst.module, &mut group, uses) {
             eprintln!("note: INSTANCE {} not loaded: {e}", inst.module);
             continue;
         }
@@ -445,7 +491,15 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let dir = args.spec.parent().unwrap_or(Path::new(".")).to_path_buf();
     let name = args.spec.file_stem().unwrap().to_string_lossy().to_string();
     let mut modules = Vec::new();
-    load(&dir, &args.lib, &name, &mut modules)?;
+    let mut uses = Uses::default();
+    load(&dir, &args.lib, &name, &mut modules, &mut uses)?;
+    // the operators \\cdot and | are read as must mean nothing else in the spec
+    if let (Some(a), Some(b)) = (&uses.cdot, &uses.oslash) {
+        bail!("{a} uses \\cdot and {b} uses \\oslash or (/), which \\cdot is read as");
+    }
+    if let (Some(a), Some(b)) = (&uses.bar, &uses.ominus) {
+        bail!("{a} uses | and {b} uses \\ominus or (-), which | is read as");
+    }
     let cfg_src = std::fs::read_to_string(&args.cfg)?;
     let cfg =
         parser::parse_cfg(lexer::lex(&cfg_src).map_err(|e| eyre!(e))?).map_err(|e| eyre!(e))?;
@@ -453,6 +507,9 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         scope_subst(&mut modules, m, x, y)?;
     }
     if cfg.view.is_some() {
+        // TLC keeps the first state it reaches with each view, so which state stands for a
+        // view, and what its successors and invariants give, depends on an exploration order
+        // a parallel search does not reproduce
         bail!("VIEW is not supported");
     }
 
@@ -475,10 +532,16 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         .rev()
         .find(|m| m.defs.iter().any(|d| d.name == "^^"))
         .is_some_and(|m| m.name == "Bitwise");
+    let lcp_override = modules
+        .iter()
+        .rev()
+        .find(|m| m.defs.iter().any(|d| d.name == "LongestCommonPrefix"))
+        .is_some_and(|m| m.name == "SequencesExt");
     let mut g = Gen {
         defs,
         graphs_override,
         bitwise_override,
+        lcp_override,
         vars,
         consts: cfg
             .constants
@@ -495,6 +558,7 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         ibounds: Default::default(),
         state_reads: Default::default(),
         cont: Default::default(),
+        cdot: uses.cdot.is_some(),
     };
     let e = |s: String| eyre!(s);
     let (init_ast, next_ast): (&Ast, &Ast) = match (&cfg.spec, &cfg.init, &cfg.next) {
@@ -713,13 +777,37 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         if let Some((c, _)) = cx.checks.first() {
             bail!("a CONSTRAINT on an initial state raises a check that may fail: {c}");
         }
-        // an initial state the CONSTRAINT prunes need not fit bounds the CONSTRAINT set
+        for (n, _) in &lay.vars {
+            if !matches!(b.assigns.get(n), Some(V::C(_))) {
+                bail!("Init leaves {n} unassigned or not constant")
+            }
+        }
+        // an initial state the CONSTRAINT prunes need not fit bounds the CONSTRAINT set, but
+        // TLC still checks the invariants on it
         if !ok {
+            let invs = cfg
+                .invariants
+                .iter()
+                .map(|n| (n.clone(), &g.defs[n.as_str()].body))
+                .chain(prop_invs.iter().map(|(n, p)| (n.clone(), *p)));
+            for (n, p) in invs {
+                let mut cx = Cx {
+                    init: true,
+                    assigns: b.assigns.clone(),
+                    ..Default::default()
+                };
+                let held = g.ev(&mut cx, &None, p);
+                if !matches!(held, Ok(V::C(CV::Bool(true)))) || !cx.checks.is_empty() {
+                    bail!(
+                        "invariant {n} may fail on an initial state the CONSTRAINT prunes, which TLC still checks"
+                    );
+                }
+            }
             continue;
         }
         for (n, l) in &lay.vars {
             let Some(V::C(v)) = b.assigns.get(n) else {
-                bail!("Init leaves {n} unassigned or not constant")
+                unreachable!()
             };
             g.pack_const(l, v, &mut words).map_err(e)?;
         }
@@ -731,7 +819,37 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let mut slots = Vec::new();
     let mut incomplete = Vec::new();
     let mut failing = Vec::new();
+    let mut probes = BTreeSet::new();
     for mut b in brs {
+        // TLC raises an error before evaluating the guards after it, so an error that precedes
+        // some of the branch's guards gets a slot of its own under only the guards before it
+        let full = (b.pre.len(), b.post.len());
+        let mut at: BTreeMap<(usize, usize), Vec<String>> = BTreeMap::new();
+        for (ok, np, nq) in &b.err_at {
+            if b.dead || (*np, *nq) != full {
+                at.entry((*np, *nq)).or_default().push(ok.clone());
+            }
+        }
+        for ((np, nq), oks) in at {
+            let key = (b.pre[..np].to_vec(), b.post[..nq].to_vec(), oks.clone());
+            if !probes.insert(key) {
+                continue;
+            }
+            let mut p = b.clone();
+            p.pre.truncate(np);
+            p.post.truncate(nq);
+            p.checks = oks.into_iter().map(|c| (c, stage::Kind::Error)).collect();
+            p.mult.clear();
+            p.probe = true;
+            slots.push(Slot {
+                label: format!("{} (error before a later guard)", b.label.join(" ")),
+                cx: p,
+                writes: Vec::new(),
+            });
+        }
+        if b.dead {
+            continue;
+        }
         let mut writes = Vec::new();
         let label = b.label.join(" ");
         let lay = g.layout.as_ref().unwrap();
@@ -760,7 +878,11 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             b.checks.push(("false".into(), stage::Kind::Overflow));
             writes.clear();
         } else {
-            // an ACTION_CONSTRAINT prunes the transition as a CONSTRAINT prunes the state
+            // an ACTION_CONSTRAINT prunes the transition as a CONSTRAINT prunes the state; its
+            // unprimed variables are the source state's, even after a composition
+            if b.over.take().is_some() {
+                b.src = Some("s");
+            }
             for n in &cfg.action_constraints {
                 let d = g
                     .defs
@@ -793,6 +915,12 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             incomplete.len(),
             incomplete.join("; ")
         ));
+    }
+    if g.cdot {
+        notes.push(
+            "\\cdot follows TLC run with -Dtlc2.tool.impl.Tool.cdot=true; without it TLC reports an error"
+                .into(),
+        );
     }
     if !failing.is_empty() {
         notes.push(format!(
@@ -979,6 +1107,9 @@ fn scope_subst(modules: &mut [Module], m: &str, x: &str, y: &str) -> Result<()> 
             if n != x {
                 continue;
             }
+            if d.params.iter().any(|p| p == y) {
+                bail!("CONSTANT {x} <-[{m}] {y}: {} binds {y} itself", d.name);
+            }
             if d.params.is_empty() {
                 Ast::Ident(y.to_string())
             } else {
@@ -988,8 +1119,11 @@ fn scope_subst(modules: &mut [Module], m: &str, x: &str, y: &str) -> Result<()> 
                 )
             }
         } else {
-            if d.params.iter().any(|p| p == x) {
-                bail!("CONSTANT {x} <-[{m}] {y}: {} binds {x} itself", d.name);
+            if d.params.iter().any(|p| p == x || p == y) {
+                bail!(
+                    "CONSTANT {x} <-[{m}] {y}: {} binds {x} or {y} itself",
+                    d.name
+                );
             }
             rename(&d.body, x, y).map_err(|w| eyre!("CONSTANT {x} <-[{m}] {y}: {w}"))?
         };
@@ -1003,21 +1137,25 @@ fn scope_subst(modules: &mut [Module], m: &str, x: &str, y: &str) -> Result<()> 
     Ok(())
 }
 
-/// `a` with every free use of the name x renamed y; a binder of x inside is refused
+/// `a` with every free use of the name x renamed y; a binder of x inside is refused, and so is
+/// one of y, which would capture the y the cfg means
 fn rename(a: &Ast, x: &str, y: &str) -> std::result::Result<Ast, String> {
+    let named = |n: &str| n == x || n == y;
     let shadows = match a {
         Ast::Quant(_, bs, _) | Ast::SetMap(_, bs) | Ast::FuncCons(bs, _) => {
-            bs.iter().any(|b| b.names.iter().any(|n| n == x))
+            bs.iter().any(|b| b.names.iter().any(|n| named(n)))
         }
-        Ast::Choose(b, _) | Ast::SetFilter(b, _) => b.names.iter().any(|n| n == x),
-        Ast::Lambda(ps, _) => ps.iter().any(|p| p == x),
+        Ast::Choose(b, _) | Ast::SetFilter(b, _) => b.names.iter().any(|n| named(n)),
+        Ast::Lambda(ps, _) => ps.iter().any(|p| named(p)),
         Ast::Let(ds, _) => ds
             .iter()
-            .any(|d| d.name == x || d.params.iter().any(|p| p == x)),
+            .any(|d| named(&d.name) || d.params.iter().any(|p| named(p))),
         _ => false,
     };
     if shadows {
-        return Err(format!("a binder of {x} shadows it"));
+        return Err(format!(
+            "a binder of {x} or {y} inside would change what it names"
+        ));
     }
     let mut err = None;
     let out = match a {

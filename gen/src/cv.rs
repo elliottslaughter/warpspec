@@ -260,14 +260,66 @@ impl CV {
         }
     }
 
+    /// Whether a constant set is finite, as TLC's IsFiniteSet
+    pub fn finite(&self) -> R<bool> {
+        Ok(match self {
+            CV::Set(_) => true,
+            CV::Sym(sym) => match &**sym {
+                Sym::Nat | Sym::Int | Sym::Str => false,
+                // only <<>> is a sequence over the empty set
+                Sym::Seq(e) => e.elems().is_ok_and(|x| x.is_empty()),
+                Sym::FuncSet(d, c) => {
+                    let empty = |x: &CV| x.elems().is_ok_and(|x| x.is_empty());
+                    empty(d) || empty(c) || (d.finite()? && c.finite()?)
+                }
+                Sym::Subset(b) => b.finite()?,
+                Sym::RecSet(fs) => {
+                    let mut all = true;
+                    for (_, x) in fs {
+                        if x.elems().is_ok_and(|x| x.is_empty()) {
+                            return Ok(true);
+                        }
+                        all &= x.finite()?;
+                    }
+                    all
+                }
+                Sym::Product(xs) => {
+                    let mut all = true;
+                    for x in xs {
+                        if x.elems().is_ok_and(|x| x.is_empty()) {
+                            return Ok(true);
+                        }
+                        all &= x.finite()?;
+                    }
+                    all
+                }
+                Sym::Cup(xs) => {
+                    let mut all = true;
+                    for x in xs {
+                        all &= x.finite()?;
+                    }
+                    all
+                }
+            },
+            _ => return Err(eval_error(format!("IsFiniteSet of a non-set {self}"))),
+        })
+    }
+
     /// Membership in a constant set, symbolic or listed
     pub fn member(&self, s: &CV) -> R<bool> {
         match s {
             CV::Set(xs) => Ok(xs.binary_search(self).is_ok()),
             CV::Sym(sym) => match &**sym {
-                Sym::Nat => Ok(matches!(self, CV::Int(i) if *i >= 0)),
-                Sym::Int => Ok(matches!(self, CV::Int(_))),
-                Sym::Str => Ok(matches!(self, CV::Str(_))),
+                // TLC compares a model value with anything, and stops on any other value of
+                // the wrong kind
+                Sym::Nat | Sym::Int | Sym::Str => match (&**sym, self) {
+                    (Sym::Nat, CV::Int(i)) => Ok(*i >= 0),
+                    (Sym::Int, CV::Int(_)) | (Sym::Str, CV::Str(_)) => Ok(true),
+                    (_, CV::Model(_)) => Ok(false),
+                    _ => Err(eval_error(format!(
+                        "{self} compared with the members of {s}"
+                    ))),
+                },
                 Sym::Seq(e) => match self {
                     CV::Tup(xs) => {
                         for x in xs {
