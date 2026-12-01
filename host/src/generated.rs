@@ -11,7 +11,8 @@ use std::time::Instant;
 use color_eyre::eyre::{Report, Result, bail, eyre};
 use serde_json::{Value, json};
 
-use super::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, ERR_TABLE_FULL, MAX_PROBE, Totals, check_err, check_err_inv, cset};
+use super::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, ERR_TABLE_FULL, MAX_PROBE, Totals, check_err, cset, err_message};
+use crate::trace;
 
 /// What the drivers need from one generated model
 pub trait Spec: 'static {
@@ -52,6 +53,18 @@ pub trait Spec: 'static {
     /// Sets the bits of the step atoms that hold on `s -> t`, a transition Next generated when
     /// `real` is set; nonzero names an atom that failed
     fn live_step(s: &Self::St, t: &Self::St, real: bool, out: &mut [u64]) -> u32;
+    /// The state variables, as `decode_var` numbers them
+    const VAR_NAMES: &'static [&'static str];
+    /// The TLC action of each slot
+    const SLOT_NAMES: &'static [&'static str];
+    /// Variable `i` of `s` as a TLA+ value
+    fn decode_var(s: &Self::St, i: usize) -> Result<trace::Val>;
+    /// Variable `i` of `s` as TLA+ text
+    fn fmt_var(s: &Self::St, i: usize, out: &mut String) -> Result<()>;
+    /// `s` as TLC prints a state
+    fn fmt_state(s: &Self::St, out: &mut String) -> Result<()>;
+    /// Calls `f` with each successor of `s` and the slot that built it
+    fn traced_successors(s: &Self::St, f: &mut dyn FnMut(u32, &Self::St));
 }
 
 /// A liveness check as a generated model lists it: the property, the tableau's nodes as
@@ -77,7 +90,7 @@ pub enum InvFailure {
 }
 
 impl InvFailure {
-    fn parse<P: Spec>(code: u32) -> Result<Self> {
+    pub fn parse<P: Spec>(code: u32) -> Result<Self> {
         let i = code & !(P::INV_EVAL_ERROR | P::INV_OVERFLOW);
         let name = (i as usize).checked_sub(1).and_then(|i| P::INVARIANT_NAMES.get(i)).ok_or_else(|| eyre!("invariant code {code:#x} names none of {} invariants", P::INVARIANT_NAMES.len()))?;
         Ok(if code & P::INV_OVERFLOW != 0 {
@@ -110,17 +123,76 @@ pub(crate) fn first_failure(a: u32, b: u32) -> u32 {
     }
 }
 
-/// `check_err` for a generated model, naming the invariant `inv` codes when one failed
+/// A run the spec stopped: a state failed an invariant or Next generated nothing from one,
+/// maybe with other errors in the same level. Its trace, when one was asked for, leads to
+/// the failure
+#[derive(Debug)]
+pub struct Stopped {
+    /// The run's error bits
+    pub err: u64,
+    /// The `invariants_hold` code of the first invariant that failed, or 0
+    pub code: u32,
+    pub inv: Option<InvFailure>,
+    pub trace: Option<trace::Rendered>,
+}
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let inv = self.inv.map_or_else(|| "invariant violated".into(), |i| i.to_string());
+        f.write_str(&err_message(self.err, &inv).unwrap_or_default())
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+/// `check_err` for a generated model, naming the invariant `inv` codes when one failed; a
+/// failed invariant or a deadlock stops the run as `Stopped`
 pub(crate) fn check<P: Spec>(err: u64, inv: u32) -> Result<()> {
-    if err & ERR_INVARIANT == 0 {
+    if err & (ERR_INVARIANT | ERR_DEADLOCK) == 0 {
         return check_err(err);
     }
 
-    check_err_inv(err, &InvFailure::parse::<P>(inv)?.to_string())
+    let (code, inv) = if err & ERR_INVARIANT != 0 { (inv, Some(InvFailure::parse::<P>(inv)?)) } else { (0, None) };
+    Err(Report::new(Stopped { err, code, inv, trace: None }))
+}
+
+/// Whether and how a run that stops on the spec looks for its counterexample
+#[derive(clap::Args, Clone, Copy)]
+pub struct TraceArgs {
+    /// Print the shortest counterexample trace when an invariant fails or a state deadlocks
+    /// (the default): the model is explored again on the CPU, up to the failing depth
+    #[arg(long, overrides_with = "no_trace")]
+    pub trace: bool,
+    /// Print no counterexample trace
+    #[arg(long, overrides_with = "trace")]
+    pub no_trace: bool,
+    /// The most states the trace search may keep
+    #[arg(long, default_value_t = 1 << 26)]
+    pub trace_limit: u64,
+}
+
+/// `res` with a counterexample trace attached when the run stopped on the spec
+fn traced<P: Spec>(res: Result<Value>, t: TraceArgs, threads: usize) -> Result<Value> {
+    let e = match res {
+        Err(e) if !t.no_trace => e,
+        other => return other,
+    };
+    let mut stop = e.downcast::<Stopped>()?;
+    // the run reports a failed invariant before a deadlock in the same level
+    let target = if stop.err & ERR_INVARIANT != 0 { trace::Target::Invariant(stop.code) } else { trace::Target::Deadlock };
+    match trace::reconstruct::<P>(target, threads, t.trace_limit).and_then(|p| trace::render::<P>(&p, stop.inv)) {
+        Ok(r) => stop.trace = Some(r),
+        Err(e) => eprintln!("no counterexample trace: {e}"),
+    }
+
+    Err(Report::new(stop))
 }
 
 /// Forwards a generated module's `Sink` calls to a `GenSink`
 pub struct Adapter<'a, K>(pub &'a mut K);
+
+/// Forwards a generated module's `trace::Visit` calls to a `trace::Builder`
+pub struct Visitor(trace::Builder);
 
 macro_rules! models {
     ($($name:ident => $path:literal),* $(,)?) => {
@@ -139,6 +211,41 @@ macro_rules! models {
 
                 fn overflow(&mut self) {
                     self.0.overflow();
+                }
+            }
+
+            impl $name::trace::Visit for Visitor {
+                fn int(&mut self, v: i64) {
+                    self.0.int(v);
+                }
+
+                fn boolean(&mut self, v: bool) {
+                    self.0.boolean(v);
+                }
+
+                fn string(&mut self, s: &'static str) {
+                    self.0.string(s);
+                }
+
+                fn model_value(&mut self, name: &'static str) {
+                    self.0.model_value(name);
+                }
+
+                fn open(&mut self, k: $name::trace::Kind) {
+                    self.0.open(match k {
+                        $name::trace::Kind::Set => trace::Kind::Set,
+                        $name::trace::Kind::Seq => trace::Kind::Seq,
+                        $name::trace::Kind::Rec => trace::Kind::Rec,
+                        $name::trace::Kind::Fun => trace::Kind::Fun,
+                    });
+                }
+
+                fn field(&mut self, name: &'static str) {
+                    self.0.field(name);
+                }
+
+                fn close(&mut self) {
+                    self.0.close();
                 }
             }
 
@@ -173,6 +280,27 @@ macro_rules! models {
 
                 fn fingerprint(s: &Self::St) -> u64 {
                     $name::fingerprint(s)
+                }
+
+                const VAR_NAMES: &'static [&'static str] = $name::VAR_NAMES;
+                const SLOT_NAMES: &'static [&'static str] = $name::SLOT_NAMES;
+
+                fn decode_var(s: &Self::St, i: usize) -> Result<trace::Val> {
+                    let mut b = Visitor(trace::Builder::default());
+                    $name::trace::var(s, i, &mut b);
+                    b.0.finish()
+                }
+
+                fn fmt_var(s: &Self::St, i: usize, out: &mut String) -> Result<()> {
+                    Ok($name::trace::fmt_var(s, i, out)?)
+                }
+
+                fn fmt_state(s: &Self::St, out: &mut String) -> Result<()> {
+                    Ok($name::trace::fmt_state(s, out)?)
+                }
+
+                fn traced_successors(s: &Self::St, f: &mut dyn FnMut(u32, &Self::St)) {
+                    $name::trace::successors(s, f)
                 }
 
                 fn slot_of(fp: u64, cap: u64) -> u64 {
@@ -242,6 +370,14 @@ models! {
     german_cmp => "../../model/gen/german_cmp.rs",
     kvs_medium_nosym => "../../model/gen/kvs_medium_nosym.rs",
     pc_a4 => "../../model/gen/pc_a4.rs",
+    trace_diehard => "../../model/gen/trace_diehard.rs",
+    trace_mcdieharder => "../../model/gen/trace_mcdieharder.rs",
+    trace_missionaries => "../../model/gen/trace_missionaries.rs",
+    trace_hanoi => "../../model/gen/trace_hanoi.rs",
+    trace_deadlock => "../../model/gen/trace_deadlock.rs",
+    trace_rich => "../../model/gen/trace_rich.rs",
+    trace_values => "../../model/gen/trace_values.rs",
+    trace_twoinv => "../../model/gen/trace_twoinv.rs",
 }
 
 // a batch of the corpus models that generate, listed by scripts/sweep_check.py in the file
@@ -261,6 +397,8 @@ pub struct GenArgs {
     /// PROPERTIES unchecked
     #[arg(long)]
     pub skip_liveness: bool,
+    #[command(flatten)]
+    pub trace: TraceArgs,
 }
 
 /// Open-addressing set of nonzero 64-bit fingerprints, the CPU twin of the kernel's set
@@ -540,7 +678,7 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64) ->
         });
         let mut cands = Vec::with_capacity(sinks.len());
         for s in sinks {
-            check_err(s.err)?;
+            check::<P>(s.err, 0)?;
             tot.gen_all += s.gen_all;
             tot.gen_in += s.gen_in;
             cands.extend(s.cand.0);
@@ -613,17 +751,18 @@ pub(crate) fn summary<P: Spec>(mode: &str, t: &Totals, secs: f64, extra: Value) 
 }
 
 pub fn cpu_bfs(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>) -> Result<Value> {
+    let t = args.trace;
     if !args.skip_liveness && with_model!(args.model.as_str(), P, Ok::<bool, Report>(P::LIVE))? {
         if compact.is_some() {
             bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
         }
 
-        return with_model!(args.model.as_str(), P, crate::liveness::run::<P>(args.inline, threads));
+        return with_model!(args.model.as_str(), P, traced::<P>(crate::liveness::run::<P>(args.inline, threads), t, threads));
     }
 
     match compact {
-        Some(nb) => with_model!(args.model.as_str(), P, cpu_compact_of::<P>(args.inline, threads, slots, nb)),
-        None => with_model!(args.model.as_str(), P, cpu_bfs_of::<P>(args.inline, threads, slots)),
+        Some(nb) => with_model!(args.model.as_str(), P, traced::<P>(cpu_compact_of::<P>(args.inline, threads, slots, nb), t, threads)),
+        None => with_model!(args.model.as_str(), P, traced::<P>(cpu_bfs_of::<P>(args.inline, threads, slots), t, threads)),
     }
 }
 
@@ -724,10 +863,22 @@ pub mod gpu {
             bail!("the GPU driver checks safety only; run gen-cpu-bfs for the model's liveness PROPERTIES, or pass --skip-liveness");
         }
 
+        // the trace search runs on the host, so the kernels stay as they are
+        let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
         match compact {
-            Some(nb) => with_model!(args.model.as_str(), P, compact_of::<P>(args.inline, slots, frontier, cands, levels, nb)),
-            None => with_model!(args.model.as_str(), P, bfs_of::<P>(args.inline, slots, frontier, levels)),
+            Some(nb) => with_model!(args.model.as_str(), P, kernels::<P>().and_then(|()| traced::<P>(compact_of::<P>(args.inline, slots, frontier, cands, levels, nb), t, threads))),
+            None => with_model!(args.model.as_str(), P, kernels::<P>().and_then(|()| traced::<P>(bfs_of::<P>(args.inline, slots, frontier, levels), t, threads))),
         }
+    }
+
+    /// Fails unless the PTX holds the model's kernels: kernels/src/lib.rs builds only some
+    /// of the models the host compiles, such as none of the CPU-only trace fixtures
+    fn kernels<P: Spec>() -> Result<()> {
+        if !PTX.contains(&format!(".entry {}_seed(", P::NAME)) {
+            bail!("model {} has no GPU kernels; kernels/src/lib.rs does not build it", P::NAME);
+        }
+
+        Ok(())
     }
 
     /// The three-phase BFS over the compact set: per level, expand `cur` into `cand` through

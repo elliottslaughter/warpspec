@@ -19,6 +19,7 @@ use ewd998::{Params, Sink};
 mod generated;
 mod lamport;
 mod liveness;
+mod trace;
 
 // model/cset.rs asks cuda-oxide to unroll its scan; nothing to do on the CPU
 macro_rules! unroll_full {
@@ -241,13 +242,17 @@ fn check_err(err: u64) -> Result<()> {
 
 /// `check_err`, reporting `inv` for a failed invariant
 fn check_err_inv(err: u64, inv: &str) -> Result<()> {
+    match err_message(err, inv) {
+        Some(m) => bail!("{m}"),
+        None => Ok(()),
+    }
+}
+
+/// The error a run with error bits `err` stops with, naming a failed invariant `inv`
+fn err_message(err: u64, inv: &str) -> Option<String> {
     let names = [(ERR_INVARIANT, inv), (ERR_FRONTIER_FULL, "frontier full"), (ERR_ENCODING, "encoding overflow"), (ERR_TABLE_FULL, "table full"), (ERR_DEADLOCK, "deadlock"), (ERR_SET_FULL, "compact set full")];
     let hit: Vec<_> = names.iter().filter(|(b, _)| err & b != 0).map(|(_, s)| *s).collect();
-    if !hit.is_empty() {
-        bail!("checker error: {}", hit.join(", "));
-    }
-
-    Ok(())
+    (!hit.is_empty()).then(|| format!("checker error: {}", hit.join(", ")))
 }
 
 /// Open-addressing set of tagged u64 keys, the CPU twin of the kernel's set
@@ -717,7 +722,33 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let out = match cmd {
+    let out = match run(cmd) {
+        Ok(out) => out,
+        Err(e) => {
+            // a counterexample goes to stderr as TLC prints it and to stdout as the run's JSON
+            if let Some(stop) = e.downcast_ref::<generated::Stopped>()
+                && let Some(t) = &stop.trace
+            {
+                eprint!("{}", t.text);
+                println!("{}", t.json);
+            }
+
+            return Err(e);
+        }
+    };
+
+    println!("{out}");
+    // a violated property is the run's verdict, printed above; the exit code tells it apart
+    if out.get("status").and_then(Value::as_str).is_some_and(|s| s != "ok") {
+        std::process::exit(1);
+    }
+
+    Ok(())
+}
+
+/// Runs one command; its JSON result
+fn run(cmd: Cmd) -> Result<Value> {
+    Ok(match cmd {
         Cmd::CpuBfs { model, threads, slots } => cpu_bfs(model.params()?, threads, slots)?,
         Cmd::LmCpuBfs { model, threads, slots } => lamport::cpu_bfs(model.params()?, model.inline, threads, slots)?,
         #[cfg(feature = "gpu")]
@@ -733,13 +764,5 @@ fn main() -> Result<()> {
         Cmd::PcieBench { bytes, reps } => gpu::pcie_bench(bytes, reps)?,
         #[cfg(not(feature = "gpu"))]
         Cmd::GpuBfs { .. } | Cmd::FpBench { .. } | Cmd::LmGpuBfs { .. } | Cmd::GenGpuBfs { .. } | Cmd::PcieBench { .. } => unreachable!("validate refuses GPU commands without the gpu feature"),
-    };
-
-    println!("{out}");
-    // a violated property is the run's verdict, printed above; the exit code tells it apart
-    if out.get("status").and_then(Value::as_str).is_some_and(|s| s != "ok") {
-        std::process::exit(1);
-    }
-
-    Ok(())
+    })
 }

@@ -141,6 +141,8 @@ pub struct Cx {
     /// a successor of the first action of `A \\cdot B`, which TLC counts as generated, and
     /// so against a deadlock, but does not explore
     pub ghost: bool,
+    /// The TLC action this branch belongs to, for counterexample traces
+    pub act: Act,
     /// each Error check raised, with how many guards over the current state, over primed
     /// variables, and how many family levels preceded it: TLC raises it before evaluating
     /// the guards and domains after it
@@ -166,6 +168,27 @@ pub struct Cx {
     /// loop level's value into one boolean, which counts its forks only for a constant
     /// argument; the family then unrolls instead
     pub collapsed: bool,
+}
+
+/// The name TLC gives an action: the cfg's NEXT, or the last operator Next reaches through
+/// disjunctions, existentials over constant domains, LETs and calls with constant arguments,
+/// as TLC splits Next (Tool.getActions); a conjunction, IF, CASE, `\A` or `\E` over a domain
+/// known only at run time ends the split, as does a call with a state-dependent argument
+/// after naming the action for its operator, so operators entered past it leave the name
+#[derive(Clone, Debug, Default)]
+pub struct Act {
+    pub name: Option<String>,
+    pub fixed: bool,
+}
+
+impl Act {
+    /// Entering the body of operator call `n`, named with its arguments; an argument
+    /// only known at run time, in a family slot, is `_`
+    pub fn enter(&mut self, n: &str) {
+        if !self.fixed {
+            self.name = Some(n.to_string());
+        }
+    }
 }
 
 impl Cx {

@@ -122,6 +122,10 @@ pub const SLOTS: usize = 71;
 pub const MASK_WORDS: usize = 2;
 /// The cfg's CHECK_DEADLOCK
 pub const CHECK_DEADLOCK: bool = true;
+/// The state variables, in the order `trace::var` numbers them
+pub const VAR_NAMES: &[&str] = &["rmState", "aState", "msgs"];
+/// The TLC action each slot belongs to, the name a counterexample trace gives its step
+pub const SLOT_NAMES: &[&str] = &["RMPrepare(r1)", "RMChooseToAbort(r1)", "RMRcvCommitMsg(r1)", "RMRcvAbortMsg(r1)", "RMPrepare(r2)", "RMChooseToAbort(r2)", "RMRcvCommitMsg(r2)", "RMRcvAbortMsg(r2)", "RMPrepare(r3)", "RMChooseToAbort(r3)", "RMRcvCommitMsg(r3)", "RMRcvAbortMsg(r3)", "Phase1a(1,r1)", "Phase2a(1,r1)", "Phase2a(1,r1)", "Phase2a(1,r1)", "Phase1a(1,r2)", "Phase2a(1,r2)", "Phase2a(1,r2)", "Phase2a(1,r2)", "Phase1a(1,r3)", "Phase2a(1,r3)", "Phase2a(1,r3)", "Phase2a(1,r3)", "Decide", "Decide", "Phase1b(a1)", "Phase1b(a1)", "Phase1b(a1)", "Phase2b(a1)", "Phase2b(a1)", "Phase2b(a1)", "Phase2b(a1)", "Phase2b(a1)", "Phase2b(a1)", "Phase2b(a1)", "Phase2b(a1)", "Phase2b(a1)", "Phase2b(a1)", "Phase2b(a1)", "Phase2b(a1)", "Phase1b(a2)", "Phase1b(a2)", "Phase1b(a2)", "Phase2b(a2)", "Phase2b(a2)", "Phase2b(a2)", "Phase2b(a2)", "Phase2b(a2)", "Phase2b(a2)", "Phase2b(a2)", "Phase2b(a2)", "Phase2b(a2)", "Phase2b(a2)", "Phase2b(a2)", "Phase2b(a2)", "Phase1b(a3)", "Phase1b(a3)", "Phase1b(a3)", "Phase2b(a3)", "Phase2b(a3)", "Phase2b(a3)", "Phase2b(a3)", "Phase2b(a3)", "Phase2b(a3)", "Phase2b(a3)", "Phase2b(a3)", "Phase2b(a3)", "Phase2b(a3)", "Phase2b(a3)", "Phase2b(a3)"];
 
 pub type State = [u64; W];
 
@@ -7797,6 +7801,451 @@ pub fn fingerprint(s: &State) -> u64 {
     h = fmix(h ^ s[3]);
     h = fmix(h ^ s[4]);
     if h == 0 { 1 } else { h }
+}
+
+
+/// State decoding and slot-tagged successors for counterexample traces, compiled for the
+/// host only so the device code is unchanged
+#[cfg(not(target_arch = "nvptx64"))]
+pub mod trace {
+    use super::{State, MASK_WORDS};
+    use core::fmt::{self, Write};
+
+    /// How deep values nest in this model's states
+    pub const DEPTH: usize = 3;
+
+    /// The kind of a compound TLA+ value
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        Set,
+        Seq,
+        Rec,
+        Fun,
+    }
+
+    /// Receives a decoded TLA+ value, depth first
+    pub trait Visit {
+        fn int(&mut self, v: i64);
+        fn boolean(&mut self, v: bool);
+        fn string(&mut self, s: &'static str);
+        fn model_value(&mut self, name: &'static str);
+        /// Starts a compound value; a function's members follow as key, then value
+        fn open(&mut self, k: Kind);
+        /// Names the record field whose value follows
+        fn field(&mut self, name: &'static str);
+        /// Ends the innermost compound value
+        fn close(&mut self);
+    }
+
+    /// Decodes variable `i` (an index into `VAR_NAMES`) of `s`
+    pub fn var<V: Visit>(s: &State, i: usize, v: &mut V) {
+        match i {
+            0 => { v.open(Kind::Fun); v.model_value("r1"); u0(((s[3] >> 23) & 0x3), v); v.model_value("r2"); u0(((s[3] >> 25) & 0x3), v); v.model_value("r3"); u0(((s[3] >> 27) & 0x3), v); v.close(); }
+            1 => { v.open(Kind::Fun); v.model_value("r1"); v.open(Kind::Fun); v.model_value("a1"); v.open(Kind::Rec); v.field("bal"); v.int((((s[3] >> 29) & 0x3)) as i64 + -1); v.field("mbal"); v.int((((s[3] >> 63) & 0x1)) as i64 + 0); v.field("val"); u1(((s[3] >> 31) & 0x3), v); v.close(); v.model_value("a2"); v.open(Kind::Rec); v.field("bal"); v.int((((s[3] >> 33) & 0x3)) as i64 + -1); v.field("mbal"); v.int((((s[4] >> 2) & 0x1)) as i64 + 0); v.field("val"); u1(((s[3] >> 35) & 0x3), v); v.close(); v.model_value("a3"); v.open(Kind::Rec); v.field("bal"); v.int((((s[3] >> 37) & 0x3)) as i64 + -1); v.field("mbal"); v.int((((s[4] >> 3) & 0x1)) as i64 + 0); v.field("val"); u1(((s[3] >> 39) & 0x3), v); v.close(); v.close(); v.model_value("r2"); v.open(Kind::Fun); v.model_value("a1"); v.open(Kind::Rec); v.field("bal"); v.int((((s[3] >> 41) & 0x3)) as i64 + -1); v.field("mbal"); v.int((((s[4] >> 4) & 0x1)) as i64 + 0); v.field("val"); u1(((s[3] >> 43) & 0x3), v); v.close(); v.model_value("a2"); v.open(Kind::Rec); v.field("bal"); v.int((((s[3] >> 45) & 0x3)) as i64 + -1); v.field("mbal"); v.int((((s[4] >> 5) & 0x1)) as i64 + 0); v.field("val"); u1(((s[3] >> 47) & 0x3), v); v.close(); v.model_value("a3"); v.open(Kind::Rec); v.field("bal"); v.int((((s[3] >> 49) & 0x3)) as i64 + -1); v.field("mbal"); v.int((((s[4] >> 6) & 0x1)) as i64 + 0); v.field("val"); u1(((s[3] >> 51) & 0x3), v); v.close(); v.close(); v.model_value("r3"); v.open(Kind::Fun); v.model_value("a1"); v.open(Kind::Rec); v.field("bal"); v.int((((s[3] >> 53) & 0x3)) as i64 + -1); v.field("mbal"); v.int((((s[4] >> 7) & 0x1)) as i64 + 0); v.field("val"); u1(((s[3] >> 55) & 0x3), v); v.close(); v.model_value("a2"); v.open(Kind::Rec); v.field("bal"); v.int((((s[3] >> 57) & 0x3)) as i64 + -1); v.field("mbal"); v.int((((s[4] >> 8) & 0x1)) as i64 + 0); v.field("val"); u1(((s[3] >> 59) & 0x3), v); v.close(); v.model_value("a3"); v.open(Kind::Rec); v.field("bal"); v.int((((s[3] >> 61) & 0x3)) as i64 + -1); v.field("mbal"); v.int((((s[4] >> 9) & 0x1)) as i64 + 0); v.field("val"); u1(((s[4] >> 0) & 0x3), v); v.close(); v.close(); v.close(); }
+            2 => { v.open(Kind::Set); { let b0: u64 = ((s[0] >> 0) & 0xffffffffffffffff); let mut i0 = 0u64; while i0 < 64 { if (b0 >> i0) & 1 != 0 { u2(0 + i0, v); } i0 += 1; } } { let b0: u64 = ((s[1] >> 0) & 0xffffffffffffffff); let mut i0 = 0u64; while i0 < 64 { if (b0 >> i0) & 1 != 0 { u2(64 + i0, v); } i0 += 1; } } { let b0: u64 = ((s[2] >> 0) & 0xffffffffffffffff); let mut i0 = 0u64; while i0 < 64 { if (b0 >> i0) & 1 != 0 { u2(128 + i0, v); } i0 += 1; } } { let b0: u64 = ((s[3] >> 0) & 0x7fffff); let mut i0 = 0u64; while i0 < 23 { if (b0 >> i0) & 1 != 0 { u2(192 + i0, v); } i0 += 1; } } v.close(); }
+            _ => {}
+        }
+    }
+
+    fn u0<V: Visit>(i: u64, v: &mut V) {
+        match i {
+            0 => { v.string("aborted"); }
+            1 => { v.string("committed"); }
+            2 => { v.string("prepared"); }
+            3 => { v.string("working"); }
+            _ => v.model_value("?"),
+        }
+    }
+
+    fn u1<V: Visit>(i: u64, v: &mut V) {
+        match i {
+            0 => { v.string("aborted"); }
+            1 => { v.string("none"); }
+            2 => { v.string("prepared"); }
+            _ => v.model_value("?"),
+        }
+    }
+
+    fn u2<V: Visit>(i: u64, v: &mut V) {
+        match i {
+            0 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            1 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            2 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            3 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            4 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            5 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            6 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            7 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            8 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            9 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            10 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            11 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            12 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            13 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            14 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            15 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            16 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            17 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            18 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            19 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            20 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            21 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            22 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            23 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            24 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            25 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            26 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            27 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            28 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            29 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            30 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            31 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            32 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            33 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            34 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            35 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            36 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            37 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            38 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            39 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            40 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            41 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            42 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            43 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            44 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            45 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            46 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            47 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            48 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            49 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            50 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            51 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            52 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            53 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            54 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            55 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            56 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            57 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            58 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            59 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            60 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            61 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            62 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            63 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            64 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            65 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a1"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            66 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            67 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            68 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            69 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            70 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            71 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            72 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            73 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            74 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            75 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            76 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            77 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            78 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            79 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            80 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            81 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            82 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            83 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            84 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            85 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            86 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            87 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            88 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            89 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            90 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            91 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            92 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            93 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            94 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            95 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            96 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            97 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            98 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            99 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            100 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            101 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            102 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            103 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            104 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            105 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            106 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            107 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            108 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            109 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            110 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            111 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            112 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            113 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            114 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            115 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            116 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            117 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            118 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            119 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            120 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            121 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            122 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            123 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            124 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            125 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            126 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            127 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            128 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            129 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            130 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            131 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a2"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            132 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            133 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            134 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            135 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            136 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            137 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            138 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            139 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            140 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            141 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            142 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            143 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            144 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            145 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            146 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            147 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            148 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            149 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(-1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            150 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            151 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            152 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            153 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            154 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            155 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            156 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            157 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            158 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            159 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            160 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            161 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            162 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            163 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            164 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            165 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            166 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            167 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            168 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            169 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            170 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            171 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            172 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            173 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            174 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            175 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            176 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            177 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            178 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            179 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            180 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            181 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            182 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            183 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            184 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            185 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            186 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            187 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            188 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            189 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            190 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            191 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            192 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(0); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            193 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("aborted"); v.close(); }
+            194 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("none"); v.close(); }
+            195 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("mbal"); v.int(1); v.field("type"); v.string("phase1b"); v.field("val"); v.string("prepared"); v.close(); }
+            196 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("aborted"); v.close(); }
+            197 => { v.open(Kind::Rec); v.field("acc"); v.model_value("a3"); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2b"); v.field("val"); v.string("prepared"); v.close(); }
+            198 => { v.open(Kind::Rec); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2a"); v.field("val"); v.string("aborted"); v.close(); }
+            199 => { v.open(Kind::Rec); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2a"); v.field("val"); v.string("prepared"); v.close(); }
+            200 => { v.open(Kind::Rec); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2a"); v.field("val"); v.string("aborted"); v.close(); }
+            201 => { v.open(Kind::Rec); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2a"); v.field("val"); v.string("prepared"); v.close(); }
+            202 => { v.open(Kind::Rec); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2a"); v.field("val"); v.string("aborted"); v.close(); }
+            203 => { v.open(Kind::Rec); v.field("bal"); v.int(0); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2a"); v.field("val"); v.string("prepared"); v.close(); }
+            204 => { v.open(Kind::Rec); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase1a"); v.close(); }
+            205 => { v.open(Kind::Rec); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2a"); v.field("val"); v.string("aborted"); v.close(); }
+            206 => { v.open(Kind::Rec); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r1"); v.field("type"); v.string("phase2a"); v.field("val"); v.string("prepared"); v.close(); }
+            207 => { v.open(Kind::Rec); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase1a"); v.close(); }
+            208 => { v.open(Kind::Rec); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2a"); v.field("val"); v.string("aborted"); v.close(); }
+            209 => { v.open(Kind::Rec); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r2"); v.field("type"); v.string("phase2a"); v.field("val"); v.string("prepared"); v.close(); }
+            210 => { v.open(Kind::Rec); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase1a"); v.close(); }
+            211 => { v.open(Kind::Rec); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2a"); v.field("val"); v.string("aborted"); v.close(); }
+            212 => { v.open(Kind::Rec); v.field("bal"); v.int(1); v.field("ins"); v.model_value("r3"); v.field("type"); v.string("phase2a"); v.field("val"); v.string("prepared"); v.close(); }
+            213 => { v.open(Kind::Rec); v.field("type"); v.string("Abort"); v.close(); }
+            214 => { v.open(Kind::Rec); v.field("type"); v.string("Commit"); v.close(); }
+            _ => v.model_value("?"),
+        }
+    }
+
+    /// Writes a decoded value as TLA+ text, the way TLC prints it
+    pub struct Text<'a, W: Write> {
+        w: &'a mut W,
+        stack: [(Kind, u32); DEPTH],
+        top: usize,
+        res: fmt::Result,
+    }
+
+    impl<'a, W: Write> Text<'a, W> {
+        pub fn new(w: &'a mut W) -> Self {
+            Text { w, stack: [(Kind::Set, 0); DEPTH], top: 0, res: Ok(()) }
+        }
+
+        /// The first write error, if any
+        pub fn finish(self) -> fmt::Result {
+            self.res
+        }
+
+        fn put(&mut self, s: &str) {
+            if self.res.is_ok() {
+                self.res = self.w.write_str(s);
+            }
+        }
+
+        /// The separator before the next member of the innermost compound value
+        fn item(&mut self) {
+            if self.top == 0 {
+                return;
+            }
+            let (k, n) = self.stack[self.top - 1];
+            match k {
+                Kind::Set | Kind::Seq if n > 0 => self.put(", "),
+                Kind::Fun if n % 2 == 1 => self.put(" :> "),
+                Kind::Fun if n > 0 => self.put(" @@ "),
+                _ => {}
+            }
+            // a record counts its fields as they are named
+            if k != Kind::Rec {
+                self.stack[self.top - 1].1 = n + 1;
+            }
+        }
+    }
+
+    impl<W: Write> Visit for Text<'_, W> {
+        fn int(&mut self, v: i64) {
+            self.item();
+            if self.res.is_ok() {
+                self.res = write!(self.w, "{v}");
+            }
+        }
+
+        fn boolean(&mut self, v: bool) {
+            self.item();
+            self.put(if v { "TRUE" } else { "FALSE" });
+        }
+
+        fn string(&mut self, s: &'static str) {
+            self.item();
+            self.put("\"");
+            // TLC escapes a string's quotes, backslashes and control characters
+            let mut rest = s;
+            while let Some(i) = rest.find(|c: char| matches!(c, '"' | '\\' | '\n' | '\r' | '\t' | '\x0c')) {
+                self.put(&rest[..i]);
+                let c = rest[i..].chars().next().unwrap_or('"');
+                self.put(match c {
+                    '"' => "\\\"",
+                    '\\' => "\\\\",
+                    '\n' => "\\n",
+                    '\r' => "\\r",
+                    '\t' => "\\t",
+                    _ => "\\f",
+                });
+                rest = &rest[i + 1..];
+            }
+            self.put(rest);
+            self.put("\"");
+        }
+
+        fn model_value(&mut self, name: &'static str) {
+            self.item();
+            self.put(name);
+        }
+
+        fn open(&mut self, k: Kind) {
+            self.item();
+            self.put(match k {
+                Kind::Set => "{",
+                Kind::Seq => "<<",
+                Kind::Rec => "[",
+                Kind::Fun => "(",
+            });
+            self.stack[self.top] = (k, 0);
+            self.top += 1;
+        }
+
+        fn field(&mut self, name: &'static str) {
+            let n = self.stack[self.top - 1].1;
+            if n > 0 {
+                self.put(", ");
+            }
+            self.put(name);
+            self.put(" |-> ");
+            self.stack[self.top - 1].1 = n + 1;
+        }
+
+        fn close(&mut self) {
+            self.top -= 1;
+            self.put(match self.stack[self.top].0 {
+                Kind::Set => "}",
+                Kind::Seq => ">>",
+                Kind::Rec => "]",
+                Kind::Fun => ")",
+            });
+        }
+    }
+
+    /// Writes variable `i` of `s` as TLA+ text
+    pub fn fmt_var<W: Write>(s: &State, i: usize, w: &mut W) -> fmt::Result {
+        let mut t = Text::new(w);
+        var(s, i, &mut t);
+        t.finish()
+    }
+
+    /// Writes `s` as TLC prints a state, one `/\ name = value` line per variable, or just
+    /// `name = value` for a lone variable
+    pub fn fmt_state<W: Write>(s: &State, w: &mut W) -> fmt::Result {
+        let n = super::VAR_NAMES.len();
+        for i in 0..n {
+            if i > 0 {
+                w.write_str("\n")?;
+            }
+            if n > 1 {
+                w.write_str("/\\ ")?;
+            }
+            write!(w, "{} = ", super::VAR_NAMES[i])?;
+            fmt_var(s, i, w)?;
+        }
+        Ok(())
+    }
+
+    /// Every successor of `s` that Next builds and the CONSTRAINT keeps, each with the slot
+    /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them
+    pub fn successors<F: FnMut(u32, &State)>(s: &State, mut f: F) {
+        let m = super::enabled(s);
+        let mut w = 0;
+        while w < MASK_WORDS {
+            let mut b = m[w];
+            while b != 0 {
+                let k = (w as u32) * 64 + b.trailing_zeros();
+                b &= b - 1;
+                let mut t = *s;
+                let r = super::build(s, &mut t, k);
+                if r & 3 == super::BUILT && r >> 2 > 0 {
+                    f(k, &t);
+                }
+            }
+            w += 1;
+        }
+    }
 }
 
 /// Slot for fingerprint `fp` in a table of `cap` slots (cap <= 2^32)

@@ -209,9 +209,10 @@ def check(host, name, cfg):
     if res not in ("success", "safety failure", "deadlock failure", "liveness failure", "evaluation error", "initial property failure", "action property failure") and not res.startswith(("safety failure: ", "evaluation error: ", "liveness failure: ", "action property failure: ")):
         return f"{cfg}\t{name}\t{res or '?'}\tnot run\tNO ORACLE"
     try:
-        # 16M slots first; a model that fills them gets 256M (2 GB) once
+        # 16M slots first; a model that fills them gets 256M (2 GB) once. The verdict needs no
+        # counterexample, whose states could also read as a diagnostic here
         for slots in (1 << 24, 1 << 28):
-            p = subprocess.run([host, "gen-cpu-bfs", "--model", name, "--threads", threads, "--slots", str(slots)], capture_output=True, text=True, timeout=limit)
+            p = subprocess.run([host, "gen-cpu-bfs", "--model", name, "--threads", threads, "--slots", str(slots), "--no-trace"], capture_output=True, text=True, timeout=limit)
             if "table full" not in p.stdout + p.stderr:
                 break
     except subprocess.TimeoutExpired:

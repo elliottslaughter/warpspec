@@ -37,6 +37,15 @@ models=(
   "german_control sym/GermanProtocol MCGermanControl.tla MCGermanControl.cfg --skip-liveness"
   "german_data sym/GermanProtocol MCGermanData.tla MCGermanData.cfg --skip-liveness"
   "german_cmp sym/GermanProtocol MCGermanCMPWithMutex.tla MCGermanCMPWithMutex.cfg --skip-liveness"
+  # counterexample trace fixtures (host/src/trace.rs tests); the corpus ones need corpus/examples
+  "trace_diehard ../corpus/examples/specifications/DieHard DieHard.tla DieHard.cfg"
+  "trace_mcdieharder ../corpus/examples/specifications/DieHard MCDieHarder.tla MCDieHarder.cfg"
+  "trace_missionaries ../corpus/examples/specifications/MissionariesAndCannibals MissionariesAndCannibals.tla MissionariesAndCannibals.cfg"
+  "trace_hanoi ../corpus/examples/specifications/tower_of_hanoi/Hanoi.toolbox/Model_1 MC.tla MC.cfg"
+  "trace_deadlock regress TraceDeadlock.tla TraceDeadlock.cfg"
+  "trace_rich regress TraceRich.tla TraceRich.cfg"
+  "trace_values regress TraceValues.tla TraceValues.cfg"
+  "trace_twoinv regress TraceTwoInv.tla TraceTwoInv.cfg"
 )
 for m in "${models[@]}"; do
   read -r name dir spec cfg extra <<<"$m"

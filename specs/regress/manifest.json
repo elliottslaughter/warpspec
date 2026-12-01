@@ -670,6 +670,33 @@
           "stateDepth": 1
         }
       ]
+    },
+    {
+      "path": "specs/regress/TraceDeadlock.tla",
+      "models": [
+        {
+          "path": "specs/regress/TraceDeadlock.cfg",
+          "result": "deadlock failure"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/TraceRich.tla",
+      "models": [
+        {
+          "path": "specs/regress/TraceRich.cfg",
+          "result": "safety failure: Safe"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/TraceValues.tla",
+      "models": [
+        {
+          "path": "specs/regress/TraceValues.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
     }
   ]
 }

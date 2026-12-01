@@ -1,0 +1,90 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 77 and seed 5818541666877566176 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 1134333] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-traces-5d9f9ff76e847c52/specs/regress/TraceRich.tla
+Parsing file /tmp/tlc-12273597672908588146/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-12273597672908588146/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-12273597672908588146/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-12273597672908588146/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-12273597672908588146/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-12273597672908588146/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-12273597672908588146/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module TraceRich
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module TraceRich
+Starting... (2026-12-01 12:56:49)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-01 12:56:50.
+Error: Invariant Safe is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ msgs = {}
+/\ seen = <<FALSE, FALSE>>
+/\ trail = <<>>
+/\ pc = (p1 :> "idle" @@ p2 :> "idle" @@ p3 :> "idle")
+/\ pair = <<0, "x">>
+/\ info = [count |-> 0, last |-> p1, ok |-> FALSE]
+/\ hist = (p1 :> {} @@ p2 :> {} @@ p3 :> {})
+/\ queue = <<>>
+
+State 2: <Enqueue(p1) line 24, col 15 to line 29, col 60 of module TraceRich>
+/\ msgs = {}
+/\ seen = <<TRUE, FALSE>>
+/\ trail = <<>>
+/\ pc = (p1 :> "wait" @@ p2 :> "idle" @@ p3 :> "idle")
+/\ pair = <<0, "x">>
+/\ info = [count |-> 0, last |-> p1, ok |-> FALSE]
+/\ hist = (p1 :> {} @@ p2 :> {} @@ p3 :> {})
+/\ queue = <<p1>>
+
+State 3: <Enqueue(p2) line 24, col 15 to line 29, col 60 of module TraceRich>
+/\ msgs = {}
+/\ seen = <<TRUE, FALSE>>
+/\ trail = <<>>
+/\ pc = (p1 :> "wait" @@ p2 :> "wait" @@ p3 :> "idle")
+/\ pair = <<0, "x">>
+/\ info = [count |-> 0, last |-> p1, ok |-> FALSE]
+/\ hist = (p1 :> {} @@ p2 :> {} @@ p3 :> {})
+/\ queue = <<p1, p2>>
+
+State 4: <Enqueue(p3) line 24, col 15 to line 29, col 60 of module TraceRich>
+/\ msgs = {}
+/\ seen = <<TRUE, FALSE>>
+/\ trail = <<>>
+/\ pc = (p1 :> "wait" @@ p2 :> "wait" @@ p3 :> "wait")
+/\ pair = <<0, "x">>
+/\ info = [count |-> 0, last |-> p1, ok |-> FALSE]
+/\ hist = (p1 :> {} @@ p2 :> {} @@ p3 :> {})
+/\ queue = <<p1, p2, p3>>
+
+State 5: <Send(p1,0) line 30, col 15 to line 39, col 32 of module TraceRich>
+/\ msgs = {[from |-> p1, val |-> 0]}
+/\ seen = <<TRUE, TRUE>>
+/\ trail = <<[who |-> p1, n |-> 0]>>
+/\ pc = (p1 :> "done" @@ p2 :> "wait" @@ p3 :> "wait")
+/\ pair = <<0, "x">>
+/\ info = [count |-> 1, last |-> p1, ok |-> TRUE]
+/\ hist = (p1 :> {0, 7} @@ p2 :> {} @@ p3 :> {})
+/\ queue = <<p1, p2, p3>>
+
+State 6: <Send(p2,0) line 30, col 15 to line 39, col 32 of module TraceRich>
+/\ msgs = {[from |-> p1, val |-> 0], [from |-> p2, val |-> 1]}
+/\ seen = <<TRUE, FALSE>>
+/\ trail = <<[who |-> p1, n |-> 0], [who |-> p2, n |-> 0]>>
+/\ pc = (p1 :> "done" @@ p2 :> "done" @@ p3 :> "wait")
+/\ pair = <<0, "x">>
+/\ info = [count |-> 2, last |-> p2, ok |-> TRUE]
+/\ hist = (p1 :> {0, 7} @@ p2 :> {1, 7} @@ p3 :> {})
+/\ queue = <<p1, p2, p3>>
+
+167 states generated, 131 distinct states found, 83 states left on queue.
+The depth of the complete state graph search is 6.
+Finished in 00s at (2026-12-01 12:56:50)
+Trace exploration spec path: ./TraceRich_TTrace_1796151409.tla
