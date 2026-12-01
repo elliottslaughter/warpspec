@@ -14,11 +14,26 @@ replaced an environment variable of the old scripts still reads that variable.
 | `scripts/gen_models.sh` | `cargo xtask gen models` (`--check` diffs against `model/gen` instead of writing) |
 | `scripts/gen_sweep.py` | `cargo xtask gen sweep` |
 | `scripts/sweep_check.py` | `cargo xtask verify sweep-check` (`SWEEP_*` variables or `--cfgs`, `--jobs`, ...) |
+| `scripts/trace_check.py` | `cargo xtask verify traces` (`TRACE_CFGS`, `TRACE_TSV`) |
 | `scripts/compact_check.py` | `cargo xtask verify compact [--gpu] [--wide] [--load L] HOST MODEL[:SLOTS[:FRONTIER]]...` |
 | `scripts/gpu_verify.py build` | `cargo xtask verify gpu-build` |
 | `scripts/gpu_verify.py run` | `./xtask verify gpu-run` inside the unpacked bundle |
 | `modal run scripts/gpu_verify_modal.py` | `cargo xtask verify gpu-modal` (the Modal entrypoint stays in Python) |
 | `scripts/gpu-run.sh TAG [PHASES]` | `cargo xtask verify gpu-suite TAG [PHASES]` |
+| `scripts/tlc.sh` | `cargo xtask tlc run` |
+| `scripts/tlc_bench.sh` | `cargo xtask tlc bench` |
+| `scripts/tlc_profile.sh` | `cargo xtask tlc profile` (runs `scripts/JfrSplit.java`) |
+| `scripts/tlc_examples_oracle.py` | `cargo xtask tlc examples-oracle` |
+| `scripts/tlc_oracle_missing.sh` | `cargo xtask tlc oracle-missing` |
+| `scripts/pc_r3_oracles.sh` | `cargo xtask tlc pc-r3-oracles` |
+| `scripts/cpu_bench.sh` | `cargo xtask bench cpu` |
+| `scripts/gen_cpu_suite.sh` | `cargo xtask bench gen-cpu-suite` |
+| `scripts/lm_cpu_suite.sh` | `cargo xtask bench lm-cpu-suite` |
+| `scripts/size_cpu_arm.sh` | `cargo xtask bench size-cpu-arm` |
+| `scripts/tlamc_bench.sh` | `cargo xtask bench tlamc` |
+| `scripts/scan_features.py` | `cargo xtask scan-features examples\|industrial` |
+| `scripts/cpu-submit.sh` | `cargo xtask submit cpu` |
+| `scripts/gpu-submit.sh` | `cargo xtask submit gpu` |
 
 ## The sharded GPU verification bundle
 

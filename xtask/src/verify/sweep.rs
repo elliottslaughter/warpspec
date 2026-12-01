@@ -119,7 +119,9 @@ pub fn judge(oracle: &Oracle, got: &Got, safety_only: bool) -> (String, String) 
         Agreement::Exact => match o {
             Outcome::Success(_)
             | Outcome::SafetyFailure(Some(_))
-            | Outcome::EvaluationError(Some(_)) => "PASS",
+            | Outcome::EvaluationError(Some(_))
+            | Outcome::LivenessFailure(Some(_))
+            | Outcome::ActionPropertyFailure(Some(_)) => "PASS",
             _ => "PASS (outcome only)",
         },
         Agreement::OutcomeOnly => "PASS (outcome only)",
@@ -127,14 +129,14 @@ pub fn judge(oracle: &Oracle, got: &Got, safety_only: bool) -> (String, String) 
     }
     .to_string();
     if safety_only {
-        if *o == Outcome::Liveness {
-            exp = "liveness failure".into();
+        if o.is_property_failure() {
+            let res = o.result_text();
+            exp = res.clone();
             verdict = if matches!(got, Got::Success(_)) {
-                "SAFETY ONLY (TLC: liveness failure)"
+                format!("SAFETY ONLY (TLC: {res})")
             } else {
-                "FAIL"
-            }
-            .into();
+                "FAIL".into()
+            };
         } else if verdict.starts_with("PASS") {
             verdict.push_str(" (safety only)");
         }
@@ -161,7 +163,6 @@ struct Sweep<'a> {
     catalog: &'a Catalog,
     opts: &'a SweepOpts,
     out_dir: PathBuf,
-    lib: PathBuf,
 }
 
 /// A generated model waiting for its batch
@@ -183,7 +184,9 @@ impl Sweep<'_> {
         Oracle::find(self.root, cfg, m.result.as_deref(), m.counts)
     }
 
-    /// Writes one cfg's model; a generator failure becomes the cfg's row
+    /// Writes one cfg's model; a generator failure becomes the cfg's row. A model whose
+    /// PROPERTIES the generator cannot lower for the liveness pass is generated again with
+    /// `--skip-liveness`, and its row is marked SAFETY ONLY
     fn generate(&self, cfg: &str, int_bits: u32) -> Result<Result<Generated, CheckRow>> {
         let m = self.catalog.get(cfg)?;
         let name = format!("s_{}", util::slug(cfg));
@@ -195,17 +198,21 @@ impl Sweep<'_> {
             .spec
             .file_name()
             .ok_or_else(|| eyre!("{cfg}: spec has no name"))?;
-        let mut cmd = Command::new(&self.opts.gen_bin);
-        cmd.arg(spec)
-            .arg(&m.cfg)
-            .arg(self.out_dir.join(format!("{name}.rs")))
-            .arg("--lib")
-            .arg(&self.lib)
-            .arg("--skip-liveness")
-            .arg("--int-bits")
-            .arg(int_bits.to_string())
-            .current_dir(dir);
-        let c = util::capture_now(&mut cmd)?;
+        let run = |extra: &[&str]| -> Result<util::Captured> {
+            let mut cmd = Command::new(&self.opts.gen_bin);
+            cmd.arg(spec)
+                .arg(&m.cfg)
+                .arg(self.out_dir.join(format!("{name}.rs")))
+                .arg("--int-bits")
+                .arg(int_bits.to_string())
+                .args(extra)
+                .current_dir(dir);
+            util::capture_now(&mut cmd)
+        };
+        let mut c = run(&[])?;
+        if !c.status.success() && c.both().contains("--skip-liveness") {
+            c = run(&["--skip-liveness"])?;
+        }
         if c.status.success() {
             return Ok(Ok(Generated {
                 name,
@@ -294,7 +301,8 @@ impl Sweep<'_> {
             ));
         }
 
-        // 16M slots first; a model that fills them gets 256M (2 GB) once
+        // 16M slots first; a model that fills them gets 256M (2 GB) once. The verdict needs
+        // no counterexample, whose states could also read as a diagnostic here
         let mut last = None;
         for slots in [1u64 << 24, 1 << 28] {
             let mut cmd = Command::new(host);
@@ -306,6 +314,7 @@ impl Sweep<'_> {
                 &self.opts.threads.to_string(),
                 "--slots",
                 &slots.to_string(),
+                "--no-trace",
             ]);
             match capture(&mut cmd, Some(self.opts.timeout))? {
                 Waited::Done(c) => {
@@ -473,7 +482,6 @@ pub fn sweep_check(root: &Path, opts: &SweepOpts) -> Result<Vec<CheckRow>> {
         catalog: &catalog,
         opts,
         out_dir: root.join("model/sweep"),
-        lib: util::community_modules(root),
     };
     fs::create_dir_all(&sweep.out_dir)?;
     let first = sweep.run(&cfgs, 5)?;

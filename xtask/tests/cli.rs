@@ -148,8 +148,8 @@ fn command_lines_parse_into_typed_options() {
 }
 
 const FAKE_GEN: &str = r#"#!/bin/sh
-# args: spec cfg out --lib lib [extra...]
-spec=$1 cfg=$2 out=$3; shift 5
+# args: spec cfg out [extra...]
+spec=$1 cfg=$2 out=$3; shift 3
 [ -n "$FAKE_FAIL" ] && [ "$cfg" = "$FAKE_FAIL" ] && { echo "note: parsing $cfg"; echo "error: 0: unsupported operator"; exit 1; }
 echo "// $spec $cfg $*" > "$out"
 echo "note: lowering $spec"
@@ -176,7 +176,7 @@ fn gen_models_writes_every_model_and_drops_notes() {
         None,
     );
     assert!(o.status.success(), "{}", text(&o.stderr));
-    assert_eq!(fs::read_dir(&out).unwrap().count(), 24);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 32);
     assert_eq!(
         fs::read_to_string(out.join("ewd998_n4.rs")).unwrap(),
         "// EWD998.tla EWD998_N4_safety.cfg --int-bits 6\n"
@@ -247,7 +247,7 @@ fn gen_models_check_reports_files_that_differ_from_model_gen() {
         err.contains("differs from model/gen: ewd998_n3.rs"),
         "{err}"
     );
-    assert_eq!(err.matches("differs from model/gen").count(), 24);
+    assert_eq!(err.matches("differs from model/gen").count(), 32);
     assert!(tmp.path().join("gen-models-check/pc_r3.rs").is_file());
 }
 

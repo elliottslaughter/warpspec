@@ -227,10 +227,29 @@ fn sweep_check_judges_rows_as_the_python_script_did() {
         )
     );
     assert_eq!(
-        judge(&manifest(Outcome::Liveness), &ok, true),
+        judge(&manifest(Outcome::LivenessFailure(None)), &ok, true),
         (
             "liveness failure".into(),
             "SAFETY ONLY (TLC: liveness failure)".into()
+        )
+    );
+    assert_eq!(
+        judge(
+            &log(Outcome::LivenessFailure(Some("Live".into()))),
+            &Got::Error("liveness violated: Live".into()),
+            false
+        ),
+        ("liveness failure: Live [x-w1.log]".into(), "PASS".into())
+    );
+    assert_eq!(
+        judge(
+            &log(Outcome::ActionPropertyFailure(Some("NoStep".into()))),
+            &Got::Error("action property violated: NoStep".into()),
+            false
+        ),
+        (
+            "action property failure: NoStep [x-w1.log]".into(),
+            "PASS".into()
         )
     );
     assert_eq!(
@@ -283,7 +302,19 @@ fn tlc_logs_give_the_verdict_or_none() {
     );
     assert_eq!(
         tlc_log_outcome("Error: Temporal property Live was violated.\n"),
-        Some(Outcome::Liveness)
+        Some(Outcome::LivenessFailure(Some("Live".into())))
+    );
+    assert_eq!(
+        tlc_log_outcome("Error: Temporal properties were violated.\n"),
+        Some(Outcome::LivenessFailure(None))
+    );
+    assert_eq!(
+        tlc_log_outcome("Error: Action property NoStep is violated.\n"),
+        Some(Outcome::ActionPropertyFailure(Some("NoStep".into())))
+    );
+    assert_eq!(
+        tlc_log_outcome("Error: Property P is violated by the initial state:\n"),
+        Some(Outcome::InitialPropertyFailure)
     );
     // a run that timed out has progress lines and no verdict
     assert_eq!(

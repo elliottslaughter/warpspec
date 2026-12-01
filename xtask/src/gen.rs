@@ -205,6 +205,63 @@ pub const GEN_MODELS: &[GenModel] = &[
         "MCGermanCMPWithMutex.cfg",
         SAFETY,
     ),
+    // counterexample trace fixtures (host/src/trace.rs tests); the corpus ones need corpus/examples
+    m(
+        "trace_diehard",
+        "../corpus/examples/specifications/DieHard",
+        "DieHard.tla",
+        "DieHard.cfg",
+        &[],
+    ),
+    m(
+        "trace_mcdieharder",
+        "../corpus/examples/specifications/DieHard",
+        "MCDieHarder.tla",
+        "MCDieHarder.cfg",
+        &[],
+    ),
+    m(
+        "trace_missionaries",
+        "../corpus/examples/specifications/MissionariesAndCannibals",
+        "MissionariesAndCannibals.tla",
+        "MissionariesAndCannibals.cfg",
+        &[],
+    ),
+    m(
+        "trace_hanoi",
+        "../corpus/examples/specifications/tower_of_hanoi/Hanoi.toolbox/Model_1",
+        "MC.tla",
+        "MC.cfg",
+        &[],
+    ),
+    m(
+        "trace_deadlock",
+        "regress",
+        "TraceDeadlock.tla",
+        "TraceDeadlock.cfg",
+        &[],
+    ),
+    m(
+        "trace_rich",
+        "regress",
+        "TraceRich.tla",
+        "TraceRich.cfg",
+        &[],
+    ),
+    m(
+        "trace_values",
+        "regress",
+        "TraceValues.tla",
+        "TraceValues.cfg",
+        &[],
+    ),
+    m(
+        "trace_twoinv",
+        "regress",
+        "TraceTwoInv.tla",
+        "TraceTwoInv.cfg",
+        &[],
+    ),
 ];
 
 /// Builds tla-gpu-gen from `root/gen` into `target` and returns the binary
@@ -238,7 +295,6 @@ pub fn models(root: &Path, opts: &ModelsOpts) -> Result<bool> {
         Some(b) => util::absolute(b)?,
         None => build_generator(root, &opts.target)?,
     };
-    let lib = util::community_modules(root);
     let committed = root.join("model/gen");
     let out = match (&opts.out, opts.check) {
         (Some(o), _) => util::absolute(o)?,
@@ -255,8 +311,6 @@ pub fn models(root: &Path, opts: &ModelsOpts) -> Result<bool> {
         let mut cmd = Command::new(&bin);
         cmd.args([g.spec, g.cfg])
             .arg(out.join(format!("{}.rs", g.name)))
-            .arg("--lib")
-            .arg(&lib)
             .args(g.extra)
             .current_dir(root.join("specs").join(g.dir));
         let (status, log) = merged_now(&mut cmd)?;
@@ -385,7 +439,6 @@ pub const SWEEP_HEADER: &str = "cfg\toutcome\ttlc_distinct\tdetail";
 /// model the tlaplus/Examples manifests list, and writes one row per model to `out`
 pub fn sweep(root: &Path, gen_bin: &Path, out: &Path, limit: Duration) -> Result<()> {
     let gen_bin = util::absolute(gen_bin)?;
-    let lib = util::community_modules(root);
     let ex = root.join("corpus/examples");
     let mut rows = Vec::new();
     for man in util::corpus_manifests(root)? {
@@ -406,8 +459,6 @@ pub fn sweep(root: &Path, gen_bin: &Path, out: &Path, limit: Duration) -> Result
             cmd.arg(spec_name)
                 .arg(&model.cfg)
                 .arg("/dev/null")
-                .arg("--lib")
-                .arg(&lib)
                 .arg("--skip-liveness")
                 .current_dir(spec_dir);
             let outcome = match capture(&mut cmd, Some(limit))? {

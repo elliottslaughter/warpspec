@@ -1,12 +1,15 @@
-//! The repository's build, generation and verification tasks, run as `cargo xtask <task>`
-//! (see `cargo xtask --help`); the library half exists so the integration tests can drive
-//! the same code the binary runs
+//! Repository automation for warpspec, run as `cargo xtask <task>` (see `cargo xtask --help`);
+//! the library half exists so the integration tests can drive the same code the binary runs
 
+pub mod bench;
 pub mod build;
 pub mod cli;
 // `gen` is a reserved word in edition 2024
 #[path = "gen.rs"]
 pub mod generate;
 pub mod gpu_run;
+pub mod scan;
+pub mod submit;
+pub mod tlc;
 pub mod util;
 pub mod verify;

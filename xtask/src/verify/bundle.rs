@@ -344,8 +344,14 @@ pub fn gpu_build(root: &Path, opts: &BuildOpts) -> Result<()> {
         .collect::<Result<_>>()?;
     let vdir = src.join("model/verify");
     fs::create_dir_all(&vdir)?;
-    let lib = util::community_modules(root);
-    let passed: Vec<&CheckRow> = rows.iter().filter(|r| r.passed()).collect();
+    // GPU BFS checks safety only (--skip-liveness), so skip models whose expected verdict is a
+    // temporal, action or initial property failure checked only on the CPU liveness pass
+    let passed: Vec<&CheckRow> = rows
+        .iter()
+        .filter(|r| {
+            r.passed() && !Outcome::from_expected(&gpu_expectation(r)).is_property_failure()
+        })
+        .collect();
     // the generator is single-threaded, so the models generate in parallel
     let generated: Vec<Result<u64>> = passed
         .par_iter()
@@ -369,8 +375,6 @@ pub fn gpu_build(root: &Path, opts: &BuildOpts) -> Result<()> {
             cmd.arg(spec)
                 .arg(&m.cfg)
                 .arg(&file)
-                .arg("--lib")
-                .arg(&lib)
                 .args(["--skip-liveness", "--int-bits", bits])
                 .current_dir(dir);
             let c = capture_now(&mut cmd)?;

@@ -1,5 +1,5 @@
-//! The command line: `cargo xtask build|gen|verify <task>`. Each flag that replaced an
-//! environment variable of the old scripts still reads that variable
+//! The command line: `cargo xtask <group> <task>`. Each flag that replaced an environment
+//! variable of the old scripts still reads that variable
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,20 +8,26 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand};
 use color_eyre::eyre::{Result, bail};
 
+use crate::bench::host::RepoRoot;
+use crate::bench::{self, BenchCommand};
 use crate::build::{self, Arch};
 use crate::generate::{self, ModelsOpts};
 use crate::gpu_run::{self, LmOpts, Phases, SuiteOpts};
+use crate::scan::{self, ScanArgs};
+use crate::submit::{self, SubmitCommand};
+use crate::tlc::{self, TlcCommand};
 use crate::util;
 use crate::verify::bundle::{self, BuildOpts, MaxBytes};
 use crate::verify::compact::{self, CompactOpts, DirectHost, ModelSpec};
 use crate::verify::sweep::{self, SweepOpts};
+use crate::verify::traces::{self, TraceOpts};
 
-/// Build, generation and verification tasks for tla-gpu-model-checker
+/// Build, generation, verification, TLC, benchmark, scan and submission tasks for warpspec
 #[derive(Debug, Parser)]
 #[command(name = "cargo xtask", version)]
 pub struct Cli {
     /// The checkout to work on (default: the one around the working directory)
-    #[arg(long, global = true)]
+    #[arg(long, alias = "repo-root", env = "XTASK_REPO_ROOT", global = true)]
     pub root: Option<PathBuf>,
     #[command(subcommand)]
     pub cmd: Cmd,
@@ -39,6 +45,17 @@ pub enum Cmd {
     /// Checks against TLC on the CPU and the GPU
     #[command(subcommand)]
     Verify(VerifyCmd),
+    /// Run, time, profile and collect oracle counts from TLC
+    #[command(subcommand)]
+    Tlc(TlcCommand),
+    /// CPU benchmark arms: the hand-compiled and generated checkers and tla-mc
+    #[command(subcommand)]
+    Bench(BenchCommand),
+    /// Scan TLA+ specs and TLC configs for the features a new checker must support
+    ScanFeatures(ScanArgs),
+    /// Submit CPU tasks and GPU queue jobs through homebased
+    #[command(subcommand)]
+    Submit(SubmitCommand),
 }
 
 /// `cargo xtask build`
@@ -103,6 +120,9 @@ pub enum VerifyCmd {
     /// Check every corpus model the generator accepts, and the regression fixtures, on the
     /// CPU against TLC; writes results/gen/sweep-check.tsv
     SweepCheck(SweepArgs),
+    /// Compare generated CPU counterexample traces against single-worker TLC logs;
+    /// writes results/gen/trace-check.tsv
+    Traces(TracesArgs),
     /// Check the compact visited set against the 8-byte table
     Compact {
         /// Run gen-gpu-bfs instead of gen-cpu-bfs
@@ -171,6 +191,20 @@ pub struct SweepArgs {
     /// The output file (default results/gen/sweep-check.tsv)
     #[arg(long, env = "SWEEP_TSV")]
     pub tsv: Option<PathBuf>,
+}
+
+/// `cargo xtask verify traces`
+#[derive(Debug, Args)]
+pub struct TracesArgs {
+    /// Check these comma-separated cfg paths instead of every cfg with a counterexample log
+    #[arg(long, env = "TRACE_CFGS", value_delimiter = ',')]
+    pub cfgs: Option<Vec<String>>,
+    /// The output file (default results/gen/trace-check.tsv)
+    #[arg(long, env = "TRACE_TSV")]
+    pub tsv: Option<PathBuf>,
+    /// Per-model timeout in seconds
+    #[arg(long, default_value_t = 600)]
+    pub timeout: u64,
 }
 
 /// `cargo xtask verify gpu-build`
@@ -244,9 +278,30 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(code(bundle::gpu_run(&bundle)?));
     }
 
-    let root = util::repo_root(cli.root.as_deref())?;
+    // scan-features resolves its own paths and needs no repository root
+    if let Cmd::ScanFeatures(args) = cli.cmd {
+        scan::run(args)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    // a non-empty root override wins; an empty XTASK_REPO_ROOT means the default checkout
+    let root_arg = cli.root.filter(|p| !p.as_os_str().is_empty());
+    let root = util::repo_root(root_arg.as_deref())?;
     let cache = util::cache_dir()?;
     match cli.cmd {
+        Cmd::ScanFeatures(_) => unreachable!("handled before the root is needed"),
+        Cmd::Tlc(command) => {
+            let repo = RepoRoot::resolve(Some(root))?;
+            tlc::run(&repo, command)?;
+        }
+        Cmd::Bench(command) => {
+            let repo = RepoRoot::resolve(Some(root))?;
+            bench::run(&repo, command)?;
+        }
+        Cmd::Submit(command) => {
+            let repo = RepoRoot::resolve(Some(root))?;
+            submit::run(&repo, command)?;
+        }
         Cmd::Build(b) => match b {
             BuildCmd::Env { check } => return Ok(code(build::env(&root, check)?)),
             BuildCmd::InstallOxide => build::install_oxide(&root)?,
@@ -303,6 +358,14 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                     cfgs: a.cfgs.filter(|c| c.iter().any(|s| !s.is_empty())),
                 };
                 sweep::sweep_check(&root, &opts)?;
+            }
+            VerifyCmd::Traces(a) => {
+                let opts = TraceOpts {
+                    cfgs: a.cfgs.filter(|c| c.iter().any(|s| !s.is_empty())),
+                    tsv: a.tsv.unwrap_or(root.join("results/gen/trace-check.tsv")),
+                    timeout: Duration::from_secs(a.timeout),
+                };
+                return Ok(code(traces::trace_check(&root, &opts)?));
             }
             VerifyCmd::Compact {
                 gpu,

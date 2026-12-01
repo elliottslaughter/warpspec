@@ -4,6 +4,7 @@
 pub mod bundle;
 pub mod compact;
 pub mod sweep;
+pub mod traces;
 
 use std::fmt;
 use std::path::Path;
@@ -27,8 +28,12 @@ pub enum Outcome {
     EvaluationError(Option<String>),
     /// TLC found a deadlock
     Deadlock,
-    /// TLC found a liveness violation
-    Liveness,
+    /// TLC found a liveness violation, named when TLC's log names it
+    LivenessFailure(Option<String>),
+    /// TLC found an action property violation, named when TLC's log names it
+    ActionPropertyFailure(Option<String>),
+    /// TLC found an initial property violation
+    InitialPropertyFailure,
     /// Any other result, such as `unknown` for a run that never finished: nothing to
     /// compare against
     Other(String),
@@ -43,12 +48,18 @@ impl Outcome {
             "safety failure" => Self::SafetyFailure(None),
             "evaluation error" => Self::EvaluationError(None),
             "deadlock failure" => Self::Deadlock,
-            "liveness failure" => Self::Liveness,
+            "liveness failure" => Self::LivenessFailure(None),
+            "action property failure" => Self::ActionPropertyFailure(None),
+            "initial property failure" => Self::InitialPropertyFailure,
             r => {
                 if let Some(inv) = r.strip_prefix("safety failure: ") {
                     Self::SafetyFailure(Some(inv.to_string()))
                 } else if let Some(inv) = r.strip_prefix("evaluation error: ") {
                     Self::EvaluationError(Some(inv.to_string()))
+                } else if let Some(prop) = r.strip_prefix("liveness failure: ") {
+                    Self::LivenessFailure(Some(prop.to_string()))
+                } else if let Some(prop) = r.strip_prefix("action property failure: ") {
+                    Self::ActionPropertyFailure(Some(prop.to_string()))
                 } else {
                     Self::Other(r.to_string())
                 }
@@ -74,7 +85,11 @@ impl Outcome {
             Self::EvaluationError(None) => "evaluation error".into(),
             Self::EvaluationError(Some(inv)) => format!("evaluation error: {inv}"),
             Self::Deadlock => "deadlock failure".into(),
-            Self::Liveness => "liveness failure".into(),
+            Self::LivenessFailure(None) => "liveness failure".into(),
+            Self::LivenessFailure(Some(prop)) => format!("liveness failure: {prop}"),
+            Self::ActionPropertyFailure(None) => "action property failure".into(),
+            Self::ActionPropertyFailure(Some(prop)) => format!("action property failure: {prop}"),
+            Self::InitialPropertyFailure => "initial property failure".into(),
             Self::Other(s) => s.clone(),
         }
     }
@@ -82,6 +97,16 @@ impl Outcome {
     /// Whether this is a verdict a checker run can be compared with
     pub fn comparable(&self) -> bool {
         !matches!(self, Self::Other(_))
+    }
+
+    /// Whether this is a temporal/property failure that `--skip-liveness` does not check
+    pub fn is_property_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::LivenessFailure(_)
+                | Self::ActionPropertyFailure(_)
+                | Self::InitialPropertyFailure
+        )
     }
 
     /// How `got` compares with this verdict
@@ -103,12 +128,28 @@ impl Outcome {
                 Agreement::outcome(text.starts_with("invariant violated: ") && !text.contains(", "))
             }
             // the generated checker stops on TLC's evaluation errors in an action as on an
-            // encoding overflow, and names the invariant whose evaluation failed
+            // encoding overflow, and names the invariant or liveness atom whose evaluation failed
             Self::EvaluationError(None) => Agreement::outcome(
-                text == "encoding overflow" || text.starts_with("error evaluating invariant "),
+                text == "encoding overflow"
+                    || text.starts_with("error evaluating invariant ")
+                    || text.starts_with("error evaluating liveness atom "),
             ),
             Self::Deadlock => Agreement::outcome(text == "deadlock"),
-            Self::Liveness => Agreement::outcome(text == "liveness failure"),
+            Self::LivenessFailure(Some(prop)) => {
+                Agreement::exact(text == format!("liveness violated: {prop}"))
+            }
+            Self::LivenessFailure(None) => {
+                Agreement::outcome(text.starts_with("liveness violated: "))
+            }
+            Self::ActionPropertyFailure(Some(prop)) => {
+                Agreement::exact(text == format!("action property violated: {prop}"))
+            }
+            Self::ActionPropertyFailure(None) => {
+                Agreement::outcome(text.starts_with("action property violated: "))
+            }
+            Self::InitialPropertyFailure => {
+                Agreement::outcome(text.starts_with("initial property violated: "))
+            }
             Self::Other(s) => Agreement::outcome(text == *s),
         }
     }
@@ -186,14 +227,43 @@ pub fn summary_counts(json: &str) -> Result<(Counts, Value)> {
     Ok((c, v))
 }
 
-/// Parses a host run (`gen-cpu-bfs` or `gen-gpu-bfs`): its JSON summary when it exited 0,
-/// else its checker error, else a crash with the last `crash_chars` of its output
+/// Parses a host run (`gen-cpu-bfs` or `gen-gpu-bfs`): its JSON summary (including liveness
+/// and property violations, which exit nonzero), else its checker error, else a crash with
+/// the last `crash_chars` of its output
 pub fn parse_run(
     success: bool,
     stdout: &str,
     both: &str,
     crash_chars: usize,
 ) -> Result<(Got, Option<Value>)> {
+    // the liveness pass prints its verdict as JSON even when it exits nonzero
+    let json_line = stdout.lines().rev().find(|l| l.starts_with('{'));
+    if let Some(line) = json_line
+        && let Ok(v) = serde_json::from_str::<Value>(line)
+    {
+        let status = v.get("status").and_then(Value::as_str).unwrap_or("ok");
+        if success && status == "ok" {
+            let (c, v) = summary_counts(line)?;
+            return Ok((Got::Success(c), Some(v)));
+        }
+        if status == "liveness_violated"
+            && let Some(prop) = v.get("property").and_then(Value::as_str)
+        {
+            return Ok((Got::Error(format!("liveness violated: {prop}")), Some(v)));
+        }
+        if status == "property_violated"
+            && let (Some(kind), Some(prop)) = (
+                v.get("kind").and_then(Value::as_str),
+                v.get("property").and_then(Value::as_str),
+            )
+        {
+            return Ok((
+                Got::Error(format!("{kind} property violated: {prop}")),
+                Some(v),
+            ));
+        }
+    }
+
     if success {
         let (c, v) = summary_counts(stdout)?;
         return Ok((Got::Success(c), Some(v)));
@@ -217,8 +287,17 @@ static INV_VIOLATED: LazyLock<Regex> =
 static INV_EVAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"Error: Evaluating invariant (\S+) failed").expect("static regex")
 });
+static ACTION_PROP_EVAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"Error: Evaluating action property .+ failed").expect("static regex")
+});
+static ACTION_PROP_VIOLATED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"Error: Action property (.+?) is violated").expect("static regex")
+});
+static INIT_PROP_VIOLATED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"Error: Property .* is violated by the initial state").expect("static regex")
+});
 static TEMPORAL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"Error: Temporal property \S+ was violated").expect("static regex")
+    Regex::new(r"Error: Temporal property (\S+) was violated").expect("static regex")
 });
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^(\d+) states generated, (\d+) distinct states found, 0 states left on queue")
@@ -227,8 +306,8 @@ static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
 static DEPTH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"search is (\d+)").expect("static regex"));
 
-/// TLC's verdict in a log, naming the violated invariant, with counts for a completed
-/// search; `None` for a log without one, such as a run that timed out
+/// TLC's verdict in a log, naming the violated invariant or property, with counts for a
+/// completed search; `None` for a log without one, such as a run that timed out
 pub fn tlc_log_outcome(text: &str) -> Option<Outcome> {
     if let Some(c) = INV_VIOLATED.captures(text) {
         return Some(Outcome::SafetyFailure(Some(c[1].to_string())));
@@ -242,8 +321,28 @@ pub fn tlc_log_outcome(text: &str) -> Option<Outcome> {
         return Some(Outcome::Deadlock);
     }
 
-    if text.contains("Temporal properties were violated") || TEMPORAL.is_match(text) {
-        return Some(Outcome::Liveness);
+    if ACTION_PROP_EVAL.is_match(text) {
+        return Some(Outcome::EvaluationError(None));
+    }
+
+    if let Some(c) = ACTION_PROP_VIOLATED.captures(text) {
+        // a conjunct of an instantiated module's formula is named by its location, not a name
+        let prop = c[1].to_string();
+        return Some(Outcome::ActionPropertyFailure(
+            (!prop.starts_with("line ")).then_some(prop),
+        ));
+    }
+
+    if INIT_PROP_VIOLATED.is_match(text) {
+        return Some(Outcome::InitialPropertyFailure);
+    }
+
+    if let Some(c) = TEMPORAL.captures(text) {
+        return Some(Outcome::LivenessFailure(Some(c[1].to_string())));
+    }
+
+    if text.contains("Temporal properties were violated") {
+        return Some(Outcome::LivenessFailure(None));
     }
 
     // the final summary line; Progress lines before it carry the same words with commas

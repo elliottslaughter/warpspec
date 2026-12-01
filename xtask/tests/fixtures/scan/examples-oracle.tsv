@@ -1,0 +1,4 @@
+cfg	distinct	total	depth	runtime	result	workers
+specifications/beta/Beta.cfg	340			00:00:02	success	1
+specifications/alpha/Missing.cfg	99			00:00:00	failure	2
+specifications/alpha/Alpha.cfg	12	30	4	00:00:01	success	
