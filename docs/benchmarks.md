@@ -30,23 +30,22 @@ The generator was written without looking at PaxosCommit. On RM = 3, GPU search 
 | Outcome | Models |
 |---|---:|
 | Same distinct, generated and depth as TLC | 130 |
-| Stops on the invariant TLC reports violated | 12 |
+| Stops on the invariant or property TLC reports violated | 13 |
 | Fail-closed runtime encoding overflow (`EWD998Chan`, variant records) | 1 |
-| Not compared (below) | 4 |
+| Not compared (below) | 3 |
 | **Generated** | **147** |
 | Refused at generation | 44 |
 
-72 of the 130 exact matches have liveness properties, so they match for safety only.
+`sweep_check.py` generates each model again with its liveness properties and checks them on the CPU. Of the 77 configurations with a PROPERTY or fairness, 67 match TLC's counts and verdict with liveness checked, and SpecificationRefinement's `bad` matches TLC's verdict. 7 have properties the generator refuses, and they match for safety only: MCWriteThroughCache, MCLiveWriteThroughCache and AllocatorImplementation (over 16 MB of generated Rust), MCAlternatingBit (an initial-state conjunct under CONSTRAINT), DijkstraMutex's `LSpec-model` (ENABLED over a model value), glowingRaccoon's `product` (ENABLED over more than 256 candidates), and EWD998 (a state graph over the liveness memory budget). EWD998Chan overflows its encoding before liveness, and `c1cs` has no TLC result.
 
-The 12 violations, with the invariant both report: DieHard, MCDieHarder and MCDieHardest (`NotSolved`), MissionariesAndCannibals (`Solution`), FourQueens (`NoSolutions`), MCCheckpointCoordinationFailure (`SafetyInvariant`), StaleShrinkV3Cascade and StaleShrinkV6TooShort (`Safety`), ACP_NB_WRONG_TLC (`AC1`), MC_spanning (`TypeOK`), and both Tower of Hanoi configs (`NotSolved`). EWD998 runs at `--int-bits 8`.
+The 13 violations, with the invariant or property both report: DieHard, MCDieHarder and MCDieHardest (`NotSolved`), MissionariesAndCannibals (`Solution`), FourQueens (`NoSolutions`), MCCheckpointCoordinationFailure (`SafetyInvariant`), StaleShrinkV3Cascade and StaleShrinkV6TooShort (`Safety`), ACP_NB_WRONG_TLC (`AC1`), MC_spanning (`TypeOK`), both Tower of Hanoi configs (`NotSolved`), and SpecificationRefinement's `bad` (its `Refinement` action property). EWD998 runs at `--int-bits 8`.
 
-The 4 not compared:
+The 3 not compared:
 
 - `MCKVSSafetyLarge` does not fit the CPU sweep (over 600 s on 4 threads; its 594,616,815-state GPU counts are in the table above).
-- SpecificationRefinement's `bad` config fails its `Refinement` PROPERTY, an action property the manifest records as a liveness failure. This checker skips such properties with `--skip-liveness`, so it reports success on the invariants alone and is not compared.
 - `c1cs` and `CarTalkPuzzle/Model_3` have no TLC result to compare with.
 
-No generated model gives a count or verdict that differs from TLC's (`EWD998Chan` stops cleanly at run time with `encoding overflow` because its channels mix two record shapes). All 36 regression fixtures in `specs/regress/` (31 with TLC counts and 5 where TLC stops with an evaluation error) also pass.
+No generated model gives a count or verdict that differs from TLC's (`EWD998Chan` stops cleanly at run time with `encoding overflow` because its channels mix two record shapes). All 59 regression fixtures in `specs/regress/` also pass: 36 safety fixtures (31 with TLC counts and 5 where TLC stops with an evaluation error) and 23 liveness fixtures (`Live*.cfg`).
 
 ### What the refused models need
 

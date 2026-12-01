@@ -8,138 +8,138 @@ specifications/Chameneos/Chameneos.cfg	s_chameneos_chameneos	success 34534/10469
 specifications/CheckpointCoordination/MCCheckpointCoordination.cfg	s_checkpointcoordination_mccheckpointcoordination	success 901692/23112567/29 [checkpointcoordination_mccheckpointcoordination-w1.log]	success 901692/23112567/29	PASS
 specifications/CheckpointCoordination/MCCheckpointCoordinationFailure.cfg	s_checkpointcoordination_mccheckpointcoordinationfailure	safety failure: SafetyInvariant [checkpointcoordination_mccheckpointcoordinationfailure-w1.log]	invariant violated: SafetyInvariant	PASS
 specifications/CigaretteSmokers/CigaretteSmokers.cfg	s_cigarettesmokers_cigarettesmokers	success 6/15/2	success 6/15/2	PASS
-specifications/CoffeeCan/CoffeeCan1000Beans.cfg	s_coffeecan_coffeecan1000beans	success 501500/2000002/1	success 501500/2000002/1	PASS (safety only)
-specifications/CoffeeCan/CoffeeCan100Beans.cfg	s_coffeecan_coffeecan100beans	success 5150/20002/1	success 5150/20002/1	PASS (safety only)
+specifications/CoffeeCan/CoffeeCan1000Beans.cfg	s_coffeecan_coffeecan1000beans	success 501500/2000002/1 [coffeecan_coffeecan1000beans-w1.log]	success 501500/2000002/1	PASS
+specifications/CoffeeCan/CoffeeCan100Beans.cfg	s_coffeecan_coffeecan100beans	success 5150/20002/1 [coffeecan_coffeecan100beans-w1.log]	success 5150/20002/1	PASS
 specifications/DieHard/DieHard.cfg	s_diehard_diehard	safety failure: NotSolved [diehard_diehard-w1.log]	invariant violated: NotSolved	PASS
 specifications/DieHard/MCDieHarder.cfg	s_diehard_mcdieharder	safety failure: NotSolved [diehard_mcdieharder-w1.log]	invariant violated: NotSolved	PASS
 specifications/DieHard/MCDieHardest.cfg	s_diehard_mcdiehardest	safety failure: NotSolved [diehard_mcdiehardest-w1.log]	invariant violated: NotSolved	PASS
-specifications/DiningPhilosophers/DiningPhilosophers.cfg	s_diningphilosophers_diningphilosophers	success 58/174/6	success 58/174/6	PASS (safety only)
-specifications/DiningPhilosophers/DiningPhilosophersPCal.cfg	s_diningphilosophers_diningphilosopherspcal	success 67/336/29	success 67/336/29	PASS (safety only)
+specifications/DiningPhilosophers/DiningPhilosophers.cfg	s_diningphilosophers_diningphilosophers	success 58/174/6 [diningphilosophers_diningphilosophers-w1.log]	success 58/174/6	PASS
+specifications/DiningPhilosophers/DiningPhilosophersPCal.cfg	s_diningphilosophers_diningphilosopherspcal	success 67/336/29 [diningphilosophers_diningphilosopherspcal-w1.log]	success 67/336/29	PASS
 specifications/DiningPhilosophers/DiningPhilosophers_anim.cfg	s_diningphilosophers_diningphilosophers_anim	success 58/174/6	success 58/174/6	PASS
 specifications/Disruptor/MCDisruptor_MPMC.cfg	s_disruptor_mcdisruptor_mpmc	success 112929/422781/81	success 112929/422781/81	PASS
-specifications/Disruptor/MCDisruptor_MPMC_liveliness.cfg	s_disruptor_mcdisruptor_mpmc_liveliness	success 14365/44581/61	success 14365/44581/61	PASS (safety only)
-specifications/Disruptor/MCDisruptor_SPMC.cfg	s_disruptor_mcdisruptor_spmc	success 8496/28049/82	success 8496/28049/82	PASS (safety only)
-specifications/FiniteMonotonic/MCCRDT.cfg	s_finitemonotonic_mccrdt	success 25000/1350001/16	success 25000/1350001/16	PASS (safety only)
-specifications/FiniteMonotonic/MCReplicatedLog.cfg	s_finitemonotonic_mcreplicatedlog	success 1363/17425/13	success 1363/17425/13	PASS (safety only)
+specifications/Disruptor/MCDisruptor_MPMC_liveliness.cfg	s_disruptor_mcdisruptor_mpmc_liveliness	success 14365/44581/61 [disruptor_mcdisruptor_mpmc_liveliness-w1.log]	success 14365/44581/61	PASS
+specifications/Disruptor/MCDisruptor_SPMC.cfg	s_disruptor_mcdisruptor_spmc	success 8496/28049/82 [disruptor_mcdisruptor_spmc-w1.log]	success 8496/28049/82	PASS
+specifications/FiniteMonotonic/MCCRDT.cfg	s_finitemonotonic_mccrdt	success 25000/1350001/16 [finitemonotonic_mccrdt-w1.log]	success 25000/1350001/16	PASS
+specifications/FiniteMonotonic/MCReplicatedLog.cfg	s_finitemonotonic_mcreplicatedlog	success 1363/17425/13 [finitemonotonic_mcreplicatedlog-w1.log]	success 1363/17425/13	PASS
 specifications/FlashProtocol/MCFlashWithMutex.cfg	s_flashprotocol_mcflashwithmutex	success 2024/7552/21	success 2024/7552/21	PASS
-specifications/FlashProtocol/MCFlashWithMutexLive.cfg	s_flashprotocol_mcflashwithmutexlive	success 8096/30196/21	success 8096/30196/21	PASS (safety only)
+specifications/FlashProtocol/MCFlashWithMutexLive.cfg	s_flashprotocol_mcflashwithmutexlive	success 8096/30196/21 [flashprotocol_mcflashwithmutexlive-w1.log]	success 8096/30196/21	PASS
 specifications/GameOfLife/GameOfLife.cfg	s_gameoflife_gameoflife	success 65536/131072/1	success 65536/131072/1	PASS
 specifications/GermanProtocol/MCGermanCMPWithMutex.cfg	s_germanprotocol_mcgermancmpwithmutex	success 1107/3281/19	success 1107/3281/19	PASS
-specifications/GermanProtocol/MCGermanControl.cfg	s_germanprotocol_mcgermancontrol	success 735/1946/19	success 735/1946/19	PASS (safety only)
-specifications/GermanProtocol/MCGermanData.cfg	s_germanprotocol_mcgermandata	success 852/2493/19	success 852/2493/19	PASS (safety only)
-specifications/KeyValueStore/MCKVSSafetyLarge.cfg	s_keyvaluestore_mckvssafetylarge	success	over 600 s	TIMEOUT
+specifications/GermanProtocol/MCGermanControl.cfg	s_germanprotocol_mcgermancontrol	success 735/1946/19 [germanprotocol_mcgermancontrol-w1.log]	success 735/1946/19	PASS
+specifications/GermanProtocol/MCGermanData.cfg	s_germanprotocol_mcgermandata	success 852/2493/19 [germanprotocol_mcgermandata-w1.log]	success 852/2493/19	PASS
+specifications/KeyValueStore/MCKVSSafetyLarge.cfg	s_keyvaluestore_mckvssafetylarge	success	over 1800 s	TIMEOUT
 specifications/KeyValueStore/MCKVSSafetyMedium.cfg	s_keyvaluestore_mckvssafetymedium	success 17220672/365609473/22 [kvs-safety-medium-w1.log]	success 17220672/365609473/22	PASS
 specifications/KeyValueStore/MCKVSSafetySmall.cfg	s_keyvaluestore_mckvssafetysmall	success 3409605/56349379/23 [kvs-safety-small-w8.log]	success 3409605/56349379/23	PASS
 specifications/LearnProofs/MCFindHighest.cfg	s_learnproofs_mcfindhighest	success 742/1523/5	success 742/1523/5	PASS
-specifications/LoopInvariance/MCBinarySearch.cfg	s_loopinvariance_mcbinarysearch	success 27953/34383/6	success 27953/34383/6	PASS (safety only)
+specifications/LoopInvariance/MCBinarySearch.cfg	s_loopinvariance_mcbinarysearch	success 27953/34383/6 [loopinvariance_mcbinarysearch-w1.log]	success 27953/34383/6	PASS
 specifications/Majority/MCMajority.cfg	s_majority_mcmajority	success 2733/3459/6	success 2733/3459/6	PASS
-specifications/MisraReachability/MCParReach.cfg	s_misrareachability_mcparreach	success 393/747/18	success 393/747/18	PASS (safety only)
+specifications/MisraReachability/MCParReach.cfg	s_misrareachability_mcparreach	success 393/747/18 [misrareachability_mcparreach-w1.log]	success 393/747/18	PASS
 specifications/MisraReachability/MCReachabilityTestAllGraphs.cfg	s_misrareachability_mcreachabilitytestallgraphs	success 0/0/0	success 0/0/0	PASS
-specifications/MisraReachability/MCReachable.cfg	s_misrareachability_mcreachable	success 8/11/6 [misrareachability_mcreachable-w1.log]	success 8/11/6	PASS (safety only)
+specifications/MisraReachability/MCReachable.cfg	s_misrareachability_mcreachable	success 8/11/6 [misrareachability_mcreachable-w1.log]	success 8/11/6	PASS
 specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	s_missionariesandcannibals_missionariesandcannibals	safety failure: Solution [missionariesandcannibals_missionariesandcannibals-w1.log]	invariant violated: Solution	PASS
-specifications/Moving_Cat_Puzzle/CatEvenBoxes.cfg	s_moving_cat_puzzle_catevenboxes	success 48/128/1	success 48/128/1	PASS (safety only)
-specifications/Moving_Cat_Puzzle/CatOddBoxes.cfg	s_moving_cat_puzzle_catoddboxes	success 30/78/1	success 30/78/1	PASS (safety only)
-specifications/MultiCarElevator/ElevatorLivenessLarge.cfg	s_multicarelevator_elevatorlivenesslarge	success 50653/230899/39 [multicarelevator_elevatorlivenesslarge-w1.log]	success 50653/230899/39	PASS (safety only)
-specifications/MultiCarElevator/ElevatorLivenessMedium.cfg	s_multicarelevator_elevatorlivenessmedium	success 4122/14296/36	success 4122/14296/36	PASS (safety only)
+specifications/Moving_Cat_Puzzle/CatEvenBoxes.cfg	s_moving_cat_puzzle_catevenboxes	success 48/128/1 [moving_cat_puzzle_catevenboxes-w1.log]	success 48/128/1	PASS
+specifications/Moving_Cat_Puzzle/CatOddBoxes.cfg	s_moving_cat_puzzle_catoddboxes	success 30/78/1 [moving_cat_puzzle_catoddboxes-w1.log]	success 30/78/1	PASS
+specifications/MultiCarElevator/ElevatorLivenessLarge.cfg	s_multicarelevator_elevatorlivenesslarge	success 50653/230899/39 [multicarelevator_elevatorlivenesslarge-w1.log]	success 50653/230899/39	PASS
+specifications/MultiCarElevator/ElevatorLivenessMedium.cfg	s_multicarelevator_elevatorlivenessmedium	success 4122/14296/36 [multicarelevator_elevatorlivenessmedium-w1.log]	success 4122/14296/36	PASS
 specifications/MultiCarElevator/ElevatorSafetyLarge.cfg	s_multicarelevator_elevatorsafetylarge	success 59007145/545537067/44 [multicarelevator_elevatorsafetylarge-w1.log]	success 59007145/545537067/44	PASS
 specifications/MultiCarElevator/ElevatorSafetyMedium.cfg	s_multicarelevator_elevatorsafetymedium	success 17997111/120792180/54 [multicarelevator_elevatorsafetymedium-w1.log]	success 17997111/120792180/54	PASS
 specifications/MultiCarElevator/ElevatorSafetySmall.cfg	s_multicarelevator_elevatorsafetysmall	success 4122/14296/36 [multicarelevator_elevatorsafetysmall-w1.log]	success 4122/14296/36	PASS
 specifications/N-Queens/Queens.toolbox/FourQueens/MC.cfg	s_n_queens_queens_toolbox_fourqueens_mc	safety failure: NoSolutions [n_queens_queens_toolbox_fourqueens_mc-w1.log]	invariant violated: NoSolutions	PASS
 specifications/Paxos/MCConsensus.cfg	s_paxos_mcconsensus	success 4/7/1	success 4/7/1	PASS
-specifications/Paxos/MCPaxos.cfg	s_paxos_mcpaxos	success 25/82/9	success 25/82/9	PASS (safety only)
-specifications/Paxos/MCVoting.cfg	s_paxos_mcvoting	success 77/451/11	success 77/451/11	PASS (safety only)
+specifications/Paxos/MCPaxos.cfg	s_paxos_mcpaxos	success 25/82/9 [paxos_mcpaxos-w1.log]	success 25/82/9	PASS
+specifications/Paxos/MCVoting.cfg	s_paxos_mcvoting	success 77/451/11 [paxos_mcvoting-w1.log]	success 77/451/11	PASS
 specifications/PaxosHowToWinATuringAward/MCConsensus.cfg	s_paxoshowtowinaturingaward_mcconsensus	success 4/4/2	success 4/4/2	PASS
-specifications/PaxosHowToWinATuringAward/MCPaxosSmall.cfg	s_paxoshowtowinaturingaward_mcpaxossmall	success 185369/1361380/25 [paxoshowtowinaturingaward_mcpaxossmall-w1.log]	success 185369/1361380/25	PASS (safety only)
-specifications/PaxosHowToWinATuringAward/MCPaxosTiny.cfg	s_paxoshowtowinaturingaward_mcpaxostiny	success 3921/23563/17	success 3921/23563/17	PASS (safety only)
-specifications/PaxosHowToWinATuringAward/MCVoting.cfg	s_paxoshowtowinaturingaward_mcvoting	success 6752/41017/16	success 6752/41017/16	PASS (safety only)
-specifications/Prisoners/Prisoners.cfg	s_prisoners_prisoners	success 214/860/14	success 214/860/14	PASS (safety only)
-specifications/Prisoners_Single_Switch/Prisoner.cfg	s_prisoners_single_switch_prisoner	success 16/49/5	success 16/49/5	PASS (safety only)
-specifications/Prisoners_Single_Switch/PrisonerLightUnknown.cfg	s_prisoners_single_switch_prisonerlightunknown	success 62/188/10 [prisonerlightunknown-w1.log]	success 62/188/10	PASS (safety only)
-specifications/Prisoners_Single_Switch/PrisonerSolo.cfg	s_prisoners_single_switch_prisonersolo	success 2/3/2	success 2/3/2	PASS (safety only)
-specifications/Prisoners_Single_Switch/PrisonerSoloLightUnknown.cfg	s_prisoners_single_switch_prisonersololightunknown	success 4/6/2	success 4/6/2	PASS (safety only)
-specifications/ReadersWriters/MC.cfg	s_readerswriters_mc	success 21527/59674/13	success 21527/59674/13	PASS (safety only)
-specifications/SimplifiedFastPaxos/FastPaxos.cfg	s_simplifiedfastpaxos_fastpaxos	success 25617/320053/22	success 25617/320053/22	PASS (safety only)
-specifications/SimplifiedFastPaxos/Paxos.cfg	s_simplifiedfastpaxos_paxos	success 1207/13290/22	success 1207/13290/22	PASS (safety only)
-specifications/SingleLaneBridge/MC.cfg	s_singlelanebridge_mc	success 3605/20181/29	success 3605/20181/29	PASS (safety only)
+specifications/PaxosHowToWinATuringAward/MCPaxosSmall.cfg	s_paxoshowtowinaturingaward_mcpaxossmall	success 185369/1361380/25 [paxoshowtowinaturingaward_mcpaxossmall-w1.log]	success 185369/1361380/25	PASS
+specifications/PaxosHowToWinATuringAward/MCPaxosTiny.cfg	s_paxoshowtowinaturingaward_mcpaxostiny	success 3921/23563/17 [paxoshowtowinaturingaward_mcpaxostiny-w1.log]	success 3921/23563/17	PASS
+specifications/PaxosHowToWinATuringAward/MCVoting.cfg	s_paxoshowtowinaturingaward_mcvoting	success 6752/41017/16 [paxoshowtowinaturingaward_mcvoting-w1.log]	success 6752/41017/16	PASS
+specifications/Prisoners/Prisoners.cfg	s_prisoners_prisoners	success 214/860/14 [prisoners_prisoners-w1.log]	success 214/860/14	PASS
+specifications/Prisoners_Single_Switch/Prisoner.cfg	s_prisoners_single_switch_prisoner	success 16/49/5 [prisoners_single_switch_prisoner-w1.log]	success 16/49/5	PASS
+specifications/Prisoners_Single_Switch/PrisonerLightUnknown.cfg	s_prisoners_single_switch_prisonerlightunknown	success 62/188/10 [prisoners_single_switch_prisonerlightunknown-w1.log]	success 62/188/10	PASS
+specifications/Prisoners_Single_Switch/PrisonerSolo.cfg	s_prisoners_single_switch_prisonersolo	success 2/3/2 [prisoners_single_switch_prisonersolo-w1.log]	success 2/3/2	PASS
+specifications/Prisoners_Single_Switch/PrisonerSoloLightUnknown.cfg	s_prisoners_single_switch_prisonersololightunknown	success 4/6/2 [prisoners_single_switch_prisonersololightunknown-w1.log]	success 4/6/2	PASS
+specifications/ReadersWriters/MC.cfg	s_readerswriters_mc	success 21527/59674/13 [readerswriters_mc-w1.log]	success 21527/59674/13	PASS
+specifications/SimplifiedFastPaxos/FastPaxos.cfg	s_simplifiedfastpaxos_fastpaxos	success 25617/320053/22 [simplifiedfastpaxos_fastpaxos-w1.log]	success 25617/320053/22	PASS
+specifications/SimplifiedFastPaxos/Paxos.cfg	s_simplifiedfastpaxos_paxos	success 1207/13290/22 [simplifiedfastpaxos_paxos-w1.log]	success 1207/13290/22	PASS
+specifications/SingleLaneBridge/MC.cfg	s_singlelanebridge_mc	success 3605/20181/29 [singlelanebridge_mc-w1.log]	success 3605/20181/29	PASS
 specifications/SlushProtocol/SlushLarge.cfg	s_slushprotocol_slushlarge	success 244335240/1968189705/59 [slushprotocol_slushlarge-w1.log]	success 244335240/1968189705/59	PASS
 specifications/SlushProtocol/SlushMedium.cfg	s_slushprotocol_slushmedium	success 9886336/65138523/90 [slushprotocol_slushmedium-w1.log]	success 9886336/65138523/90	PASS
 specifications/SlushProtocol/SlushSmall.cfg	s_slushprotocol_slushsmall	success 274678/1621541/43	success 274678/1621541/43	PASS
-specifications/SpanningTree/SpanTree.cfg	s_spanningtree_spantree	success 1236/10278/5 [spanningtree_spantree-w1.log]	success 1236/10278/5	PASS (safety only)
+specifications/SpanningTree/SpanTree.cfg	s_spanningtree_spantree	success 1236/10278/5 [spanningtree_spantree-w1.log]	success 1236/10278/5	PASS
 specifications/SpecificationRefinement/abstract.cfg	s_specificationrefinement_abstract	success 4/5/3	success 4/5/3	PASS
-specifications/SpecificationRefinement/bad.cfg	s_specificationrefinement_bad	liveness failure	success 13/15/5	SAFETY ONLY (TLC: liveness failure)
-specifications/SpecificationRefinement/good.cfg	s_specificationrefinement_good	success 9/9/5	success 9/9/5	PASS (safety only)
-specifications/SpecifyingSystems/AdvancedExamples/MCInnerSequential.cfg	s_specifyingsystems_advancedexamples_mcinnersequential	success 3528/24368/9	success 3528/24368/9	PASS (safety only)
+specifications/SpecificationRefinement/bad.cfg	s_specificationrefinement_bad	action property failure [specificationrefinement_bad-w1.log]	action property violated: Mapping!Spec	PASS (outcome only)
+specifications/SpecificationRefinement/good.cfg	s_specificationrefinement_good	success 9/9/5 [specificationrefinement_good-w1.log]	success 9/9/5	PASS
+specifications/SpecifyingSystems/AdvancedExamples/MCInnerSequential.cfg	s_specifyingsystems_advancedexamples_mcinnersequential	success 3528/24368/9 [specifyingsystems_advancedexamples_mcinnersequential-w1.log]	success 3528/24368/9	PASS
 specifications/SpecifyingSystems/AsynchronousInterface/AsynchInterface.cfg	s_specifyingsystems_asynchronousinterface_asynchinterface	success 12/30/2	success 12/30/2	PASS
 specifications/SpecifyingSystems/AsynchronousInterface/Channel.cfg	s_specifyingsystems_asynchronousinterface_channel	success 12/30/2	success 12/30/2	PASS
 specifications/SpecifyingSystems/AsynchronousInterface/PrintValues.cfg	s_specifyingsystems_asynchronousinterface_printvalues	success 0/0/0	success 0/0/0	PASS
 specifications/SpecifyingSystems/CachingMemory/MCInternalMemory.cfg	s_specifyingsystems_cachingmemory_mcinternalmemory	success 4408/21400/10	success 4408/21400/10	PASS
-specifications/SpecifyingSystems/CachingMemory/MCWriteThroughCache.cfg	s_specifyingsystems_cachingmemory_mcwritethroughcache	success 5196/28170/18	success 5196/28170/18	PASS (safety only)
+specifications/SpecifyingSystems/CachingMemory/MCWriteThroughCache.cfg	s_specifyingsystems_cachingmemory_mcwritethroughcache	success 5196/28170/18 [specifyingsystems_cachingmemory_mcwritethroughcache-w1.log]	success 5196/28170/18	PASS (safety only)
 specifications/SpecifyingSystems/FIFO/MCInnerFIFO.cfg	s_specifyingsystems_fifo_mcinnerfifo	success 3864/9660/11	success 3864/9660/11	PASS
 specifications/SpecifyingSystems/HourClock/HourClock.cfg	s_specifyingsystems_hourclock_hourclock	success 12/24/1	success 12/24/1	PASS
-specifications/SpecifyingSystems/HourClock/HourClock2.cfg	s_specifyingsystems_hourclock_hourclock2	success 12/24/1	success 12/24/1	PASS (safety only)
-specifications/SpecifyingSystems/Liveness/LiveHourClock.cfg	s_specifyingsystems_liveness_livehourclock	success 12/24/1	success 12/24/1	PASS (safety only)
-specifications/SpecifyingSystems/Liveness/MCLiveInternalMemory.cfg	s_specifyingsystems_liveness_mcliveinternalmemory	success 4408/21400/10	success 4408/21400/10	PASS (safety only)
-specifications/SpecifyingSystems/Liveness/MCLiveWriteThroughCache.cfg	s_specifyingsystems_liveness_mclivewritethroughcache	success 5196/28170/18	success 5196/28170/18	PASS (safety only)
+specifications/SpecifyingSystems/HourClock/HourClock2.cfg	s_specifyingsystems_hourclock_hourclock2	success 12/24/1 [specifyingsystems_hourclock_hourclock2-w1.log]	success 12/24/1	PASS
+specifications/SpecifyingSystems/Liveness/LiveHourClock.cfg	s_specifyingsystems_liveness_livehourclock	success 12/24/1 [specifyingsystems_liveness_livehourclock-w1.log]	success 12/24/1	PASS
+specifications/SpecifyingSystems/Liveness/MCLiveInternalMemory.cfg	s_specifyingsystems_liveness_mcliveinternalmemory	success 4408/21400/10 [specifyingsystems_liveness_mcliveinternalmemory-w1.log]	success 4408/21400/10	PASS
+specifications/SpecifyingSystems/Liveness/MCLiveWriteThroughCache.cfg	s_specifyingsystems_liveness_mclivewritethroughcache	success 5196/28170/18 [specifyingsystems_liveness_mclivewritethroughcache-w1.log]	success 5196/28170/18	PASS (safety only)
 specifications/SpecifyingSystems/SimpleMath/SimpleMath.cfg	s_specifyingsystems_simplemath_simplemath	success 0/0/0	success 0/0/0	PASS
 specifications/SpecifyingSystems/TLC/ABCorrectness.cfg	s_specifyingsystems_tlc_abcorrectness	success 20/36/3	success 20/36/3	PASS
-specifications/SpecifyingSystems/TLC/MCAlternatingBit.cfg	s_specifyingsystems_tlc_mcalternatingbit	success 240/1392/10	success 240/1392/10	PASS (safety only)
+specifications/SpecifyingSystems/TLC/MCAlternatingBit.cfg	s_specifyingsystems_tlc_mcalternatingbit	success 240/1392/10 [specifyingsystems_tlc_mcalternatingbit-w1.log]	success 240/1392/10	PASS (safety only)
 specifications/StaleViewShrink/StaleShrink.cfg	s_staleviewshrink_staleshrink	success 16848/48663/52	success 16848/48663/52	PASS
+specifications/StaleViewShrink/StaleShrinkV6Wait2x.cfg	s_staleviewshrink_staleshrinkv6wait2x	success 43348/111445/64	success 43348/111445/64	PASS
 specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	s_staleviewshrink_staleshrinkv3cascade	safety failure: Safety [staleviewshrink_staleshrinkv3cascade-w1.log]	invariant violated: Safety	PASS
 specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	s_staleviewshrink_staleshrinkv6tooshort	safety failure: Safety [staleviewshrink_staleshrinkv6tooshort-w1.log]	invariant violated: Safety	PASS
-specifications/StaleViewShrink/StaleShrinkV6Wait2x.cfg	s_staleviewshrink_staleshrinkv6wait2x	success 43348/111445/64	success 43348/111445/64	PASS
 specifications/Stones/Stones.cfg	s_stones_stones	success 0/0/0	success 0/0/0	PASS
 specifications/TeachingConcurrency/Simple.cfg	s_teachingconcurrency_simple	success 723/1842/11	success 723/1842/11	PASS
 specifications/TeachingConcurrency/SimpleRegular.cfg	s_teachingconcurrency_simpleregular	success 277726/1454776/25	success 277726/1454776/25	PASS
 specifications/TwoPhase/MCTwoPhase.cfg	s_twophase_mctwophase	success 4/5/4	success 4/5/4	PASS
-specifications/YoYo/MCYoYoNoPruning.cfg	s_yoyo_mcyoyonopruning	success 60/110/19	success 60/110/19	PASS (safety only)
-specifications/aba-asyn-byz/aba_asyn_byz.cfg	s_aba_asyn_byz_aba_asyn_byz	success 5843977/85612896/45 [aba_asyn_byz_aba_asyn_byz-w1.log]	success 5843977/85612896/45	PASS (safety only)
-specifications/acp/ACP_NB_TLC.cfg	s_acp_acp_nb_tlc	success 4284/23988/19	success 4284/23988/19	PASS (safety only)
+specifications/YoYo/MCYoYoNoPruning.cfg	s_yoyo_mcyoyonopruning	success 60/110/19 [yoyo_mcyoyonopruning-w1.log]	success 60/110/19	PASS
+specifications/aba-asyn-byz/aba_asyn_byz.cfg	s_aba_asyn_byz_aba_asyn_byz	success 5843977/85612896/45 [aba_asyn_byz_aba_asyn_byz-w1.log]	success 5843977/85612896/45	PASS
+specifications/acp/ACP_NB_TLC.cfg	s_acp_acp_nb_tlc	success 4284/23988/19 [acp_acp_nb_tlc-w1.log]	success 4284/23988/19	PASS
 specifications/acp/ACP_NB_WRONG_TLC.cfg	s_acp_acp_nb_wrong_tlc	safety failure: AC1 [acp_acp_nb_wrong_tlc-w1.log]	invariant violated: AC1	PASS
-specifications/acp/ACP_SB_TLC.cfg	s_acp_acp_sb_tlc	success 54944/218352/21	success 54944/218352/21	PASS
+specifications/acp/ACP_SB_TLC.cfg	s_acp_acp_sb_tlc	success 54944/218352/21 [acp_acp_sb_tlc-w1.log]	success 54944/218352/21	PASS
 specifications/allocator/AllocatorImplementation.cfg	s_allocator_allocatorimplementation	success 17701/64414/16 [allocator_allocatorimplementation-w1.log]	success 17701/64414/16	PASS (safety only)
-specifications/allocator/AllocatorRefinement.cfg	s_allocator_allocatorrefinement	success 1690/5854/7	success 1690/5854/7	PASS (safety only)
-specifications/allocator/SchedulingAllocator.cfg	s_allocator_schedulingallocator	success 1690/5854/7	success 1690/5854/7	PASS (safety only)
-specifications/allocator/SimpleAllocator.cfg	s_allocator_simpleallocator	success 400/1633/6	success 400/1633/6	PASS (safety only)
-specifications/barriers/Barrier.cfg	s_barriers_barrier	success 64/194/7	success 64/194/7	PASS (safety only)
-specifications/barriers/Barriers.cfg	s_barriers_barriers	success 29279/104515/93	success 29279/104515/93	PASS (safety only)
-specifications/bcastByz/bcastByz.cfg	s_bcastbyz_bcastbyz	success 14424/227344/7	success 14424/227344/7	PASS (safety only)
-specifications/bcastByz/bcastByzNoBcast.cfg	s_bcastbyz_bcastbyznobcast	success 45/90/1	success 45/90/1	PASS (safety only)
-specifications/bcastFolklore/bcastFolklore.cfg	s_bcastfolklore_bcastfolklore	success 501552/9718336/9 [bcastfolklore_bcastfolklore-w1.log]	success 501552/9718336/9	PASS (safety only)
+specifications/allocator/AllocatorRefinement.cfg	s_allocator_allocatorrefinement	success 1690/5854/7 [allocator_allocatorrefinement-w1.log]	success 1690/5854/7	PASS
+specifications/allocator/SchedulingAllocator.cfg	s_allocator_schedulingallocator	success 1690/5854/7 [allocator_schedulingallocator-w1.log]	success 1690/5854/7	PASS
+specifications/allocator/SimpleAllocator.cfg	s_allocator_simpleallocator	success 400/1633/6 [allocator_simpleallocator-w1.log]	success 400/1633/6	PASS
+specifications/barriers/Barrier.cfg	s_barriers_barrier	success 64/194/7 [barriers_barrier-w1.log]	success 64/194/7	PASS
+specifications/barriers/Barriers.cfg	s_barriers_barriers	success 29279/104515/93 [barriers_barriers-w1.log]	success 29279/104515/93	PASS
+specifications/bcastByz/bcastByz.cfg	s_bcastbyz_bcastbyz	success 14424/227344/7 [bcastbyz_bcastbyz-w1.log]	success 14424/227344/7	PASS
+specifications/bcastByz/bcastByzNoBcast.cfg	s_bcastbyz_bcastbyznobcast	success 45/90/1 [bcastbyz_bcastbyznobcast-w1.log]	success 45/90/1	PASS
+specifications/bcastFolklore/bcastFolklore.cfg	s_bcastfolklore_bcastfolklore	success 501552/9718336/9 [bcastfolklore_bcastfolklore-w1.log]	success 501552/9718336/9	PASS
 specifications/bosco/bosco.cfg	s_bosco_bosco	success 1072452/29223200/10 [bosco-w8.log]	success 1072452/29223200/10	PASS
 specifications/btree/kvstore.cfg	s_btree_kvstore	success 2641/28585/9 [btree_kvstore-w1.log]	success 2641/28585/9	PASS
 specifications/byihive/VoucherCancel.cfg	s_byihive_vouchercancel	success 4199/26848/11	success 4199/26848/11	PASS
-specifications/byihive/VoucherIssue.cfg	s_byihive_voucherissue	success 4199/26848/11	success 4199/26848/11	PASS (safety only)
+specifications/byihive/VoucherIssue.cfg	s_byihive_voucherissue	success 4199/26848/11 [byihive_voucherissue-w1.log]	success 4199/26848/11	PASS
 specifications/byihive/VoucherLifeCycle.cfg	s_byihive_voucherlifecycle	success 64/193/7	success 64/193/7	PASS
 specifications/byihive/VoucherRedeem.cfg	s_byihive_voucherredeem	success 4199/26848/11	success 4199/26848/11	PASS
 specifications/byihive/VoucherTransfer.cfg	s_byihive_vouchertransfer	success 4197/26848/11	success 4197/26848/11	PASS
-specifications/byzpaxos/Consensus.cfg	s_byzpaxos_consensus	success 4/4/2	success 4/4/2	PASS (safety only)
+specifications/byzpaxos/Consensus.cfg	s_byzpaxos_consensus	success 4/4/2 [byzpaxos_consensus-w1.log]	success 4/4/2	PASS
 specifications/byzpaxos/PConProof.cfg	s_byzpaxos_pconproof	success 1009133/115774725/28 [byzpaxos_pconproof-w1.log]	success 1009133/115774725/28	PASS
-specifications/byzpaxos/VoteProof.cfg	s_byzpaxos_voteproof	success 6962/318877/14 [voteproof-w1.log]	success 6962/318877/14	PASS (safety only)
+specifications/byzpaxos/VoteProof.cfg	s_byzpaxos_voteproof	success 6962/318877/14 [byzpaxos_voteproof-w1.log]	success 6962/318877/14	PASS
 specifications/c1cs/c1cs.cfg	s_c1cs_c1cs	unknown	not run	NO ORACLE
-specifications/cf1s-folklore/cf1s_folklore.cfg	s_cf1s_folklore_cf1s_folklore	success 2057174/22438432/25 [cf1s_folklore_cf1s_folklore-w1.log]	success 2057174/22438432/25	PASS (safety only)
-specifications/chang_roberts/MCChangRoberts.cfg	s_chang_roberts_mcchangroberts	success 137/227/10	success 137/227/10	PASS (safety only)
+specifications/cf1s-folklore/cf1s_folklore.cfg	s_cf1s_folklore_cf1s_folklore	success 2057174/22438432/25 [cf1s_folklore_cf1s_folklore-w1.log]	success 2057174/22438432/25	PASS
+specifications/chang_roberts/MCChangRoberts.cfg	s_chang_roberts_mcchangroberts	success 137/227/10 [chang_roberts_mcchangroberts-w1.log]	success 137/227/10	PASS
 specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/MC.cfg	s_dijkstra_mutex_dijkstramutex_toolbox_lspec_model_mc	success 90882/282810/54 [dijkstra_mutex_dijkstramutex_toolbox_lspec_model_mc-w1.log]	success 90882/282810/54	PASS (safety only)
 specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg	s_dijkstra_mutex_dijkstramutex_toolbox_safety_4_processors_mc	success 33288512/146157716/89 [dijkstra_mutex_dijkstramutex_toolbox_safety_4_processors_mc-w1.log]	success 33288512/146157716/89	PASS
 specifications/echo/MCEcho.cfg	s_echo_mcecho	success 75/116/16	success 75/116/16	PASS
-specifications/ewd426/TokenRing.cfg	s_ewd426_tokenring	success 46656/248832/1	success 46656/248832/1	PASS (safety only)
-specifications/ewd687a/MCEWD687a.cfg	s_ewd687a_mcewd687a	success 18028/137161/27 [ewd687a_mcewd687a-w1.log]	success 18028/137161/27	PASS (safety only)
-specifications/ewd840/EWD840.cfg	s_ewd840_ewd840	success 302/2001/9 [ewd840_ewd840-w1.log]	success 302/2001/9	PASS (safety only)
-specifications/ewd840/SyncTerminationDetection.cfg	s_ewd840_syncterminationdetection	success 129/3722/1 [ewd840_syncterminationdetection-w1.log]	success 129/3722/1	PASS (safety only)
-specifications/ewd998/AsyncTerminationDetection.cfg	s_ewd998_asyncterminationdetection	success 4097/53271/14 [ewd998_asyncterminationdetection-w1.log]	success 4097/53271/14	PASS (safety only)
+specifications/ewd426/TokenRing.cfg	s_ewd426_tokenring	success 46656/248832/1 [ewd426_tokenring-w1.log]	success 46656/248832/1	PASS
+specifications/ewd687a/MCEWD687a.cfg	s_ewd687a_mcewd687a	success 18028/137161/27 [ewd687a_mcewd687a-w1.log]	success 18028/137161/27	PASS
+specifications/ewd840/EWD840.cfg	s_ewd840_ewd840	success 302/2001/9 [ewd840_ewd840-w1.log]	success 302/2001/9	PASS
+specifications/ewd840/SyncTerminationDetection.cfg	s_ewd840_syncterminationdetection	success 129/3722/1 [ewd840_syncterminationdetection-w1.log]	success 129/3722/1	PASS
+specifications/ewd998/AsyncTerminationDetection.cfg	s_ewd998_asyncterminationdetection	success 4097/53271/14 [ewd998_asyncterminationdetection-w1.log]	success 4097/53271/14	PASS
 specifications/ewd998/EWD998.cfg	s_ewd998_ewd998	success 248006200/2696907118/104 [ewd998-n4-w1.log]	success 248006200/2696907118/104	PASS (safety only) (--int-bits 8)
-specifications/ewd998/EWD998Chan.cfg	s_ewd998_ewd998chan	success ?/?/?	encoding overflow	FAIL (--int-bits 8)
 specifications/ewd998/EWD998Small.cfg	s_ewd998_ewd998small	success 1520618/11238019/59 [ewd998small-w8.log]	success 1520618/11238019/59	PASS
-specifications/glowingRaccoon/clean.cfg	s_glowingraccoon_clean	success 63/99/10	success 63/99/10	PASS (safety only)
-specifications/glowingRaccoon/product.cfg	s_glowingraccoon_product	success 305/376/23	success 305/376/23	PASS (safety only)
-specifications/glowingRaccoon/stages.cfg	s_glowingraccoon_stages	success 83/93/23	success 83/93/23	PASS (safety only)
+specifications/ewd998/EWD998Chan.cfg	s_ewd998_ewd998chan	success 1524022/12882257/58 [ewd998_ewd998chan-w1.log]	encoding overflow	FAIL (--int-bits 8)
+specifications/glowingRaccoon/clean.cfg	s_glowingraccoon_clean	success 63/99/10 [glowingraccoon_clean-w1.log]	success 63/99/10	PASS
+specifications/glowingRaccoon/product.cfg	s_glowingraccoon_product	success 305/376/23 [glowingraccoon_product-w1.log]	success 305/376/23	PASS (safety only)
+specifications/glowingRaccoon/stages.cfg	s_glowingraccoon_stages	success 83/93/23 [glowingraccoon_stages-w1.log]	success 83/93/23	PASS
 specifications/lamport_mutex/MCLamportMutex.cfg	s_lamport_mutex_mclamportmutex	success 724274/2729079/61	success 724274/2729079/61	PASS
 specifications/locks_auxiliary_vars/Lock.cfg	s_locks_auxiliary_vars_lock	success 12/21/5	success 12/21/5	PASS
-specifications/locks_auxiliary_vars/LockHS.cfg	s_locks_auxiliary_vars_lockhs	success 28/41/10	success 28/41/10	PASS (safety only)
-specifications/locks_auxiliary_vars/Peterson.cfg	s_locks_auxiliary_vars_peterson	success 42/77/11	success 42/77/11	PASS (safety only)
+specifications/locks_auxiliary_vars/LockHS.cfg	s_locks_auxiliary_vars_lockhs	success 28/41/10 [locks_auxiliary_vars_lockhs-w1.log]	success 28/41/10	PASS
+specifications/locks_auxiliary_vars/Peterson.cfg	s_locks_auxiliary_vars_peterson	success 42/77/11 [locks_auxiliary_vars_peterson-w1.log]	success 42/77/11	PASS
 specifications/nbacc_ray97/nbacc_ray97.cfg	s_nbacc_ray97_nbacc_ray97	success 3016/49592/7	success 3016/49592/7	PASS
-specifications/nbacg_guer01/nbacg_guer01.cfg	s_nbacg_guer01_nbacg_guer01	success 24922/159538/16	success 24922/159538/16	PASS (safety only)
+specifications/nbacg_guer01/nbacg_guer01.cfg	s_nbacg_guer01_nbacg_guer01	success 24922/159538/16 [nbacg_guer01_nbacg_guer01-w1.log]	success 24922/159538/16	PASS
 specifications/spanning/MC_spanning.cfg	s_spanning_mc_spanning	safety failure: TypeOK [spanning_mc_spanning-w1.log]	invariant violated: TypeOK	PASS
-specifications/tcp/MCtcp.cfg	s_tcp_mctcp	success 1182/6322/14	success 1182/6322/14	PASS (safety only)
+specifications/tcp/MCtcp.cfg	s_tcp_mctcp	success 1182/6322/14 [tcp_mctcp-w1.log]	success 1182/6322/14	PASS
 specifications/tower_of_hanoi/Hanoi.toolbox/Model_1/MC.cfg	s_tower_of_hanoi_hanoi_toolbox_model_1_mc	safety failure: NotSolved [tower_of_hanoi_hanoi_toolbox_model_1_mc-w1.log]	invariant violated: NotSolved	PASS
 specifications/tower_of_hanoi/Hanoi_anim.cfg	s_tower_of_hanoi_hanoi_anim	safety failure: NotSolved [tower_of_hanoi_hanoi_anim-w1.log]	invariant violated: NotSolved	PASS
 specifications/transaction_commit/2PCwithBTM.cfg	s_transaction_commit_2pcwithbtm	success 1245/5841/15	success 1245/5841/15	PASS
@@ -182,3 +182,26 @@ specs/regress/SeqMember.cfg	s_specs_regress_seqmember	success 32/177/7	success 3
 specs/regress/SeqTailWord.cfg	s_specs_regress_seqtailword	success 7/22/4	success 7/22/4	PASS
 specs/regress/AcCdotMemo.cfg	s_specs_regress_accdotmemo	success 2/3/2	success 2/3/2	PASS
 specs/regress/FamilySeqErr.cfg	s_specs_regress_familyseqerr	success 1/2/1	success 1/2/1	PASS
+specs/regress/LiveCounter.cfg	s_specs_regress_livecounter	success 4/5/4	success 4/5/4	PASS
+specs/regress/LiveCounterUnfair.cfg	s_specs_regress_livecounterunfair	liveness failure: ReachesN	liveness violated: ReachesN	PASS
+specs/regress/LiveCounterUnfairInf.cfg	s_specs_regress_livecounterunfairinf	liveness failure: InfOftenZero	liveness violated: InfOftenZero	PASS
+specs/regress/LiveCounterUnfairLeads.cfg	s_specs_regress_livecounterunfairleads	liveness failure: ZeroLeadsToN	liveness violated: ZeroLeadsToN	PASS
+specs/regress/LiveCounterStaysLow.cfg	s_specs_regress_livecounterstayslow	liveness failure: StaysLow	liveness violated: StaysLow	PASS
+specs/regress/LiveCounterAction.cfg	s_specs_regress_livecounteraction	action property failure: OnlyInc	action property violated: OnlyInc	PASS
+specs/regress/LiveCounterInit.cfg	s_specs_regress_livecounterinit	initial property failure	initial property violated: StartsHigh	PASS (outcome only)
+specs/regress/LiveTerm.cfg	s_specs_regress_liveterm	success 7/10/3	success 7/10/3	PASS
+specs/regress/LiveTermEachDone.cfg	s_specs_regress_livetermeachdone	liveness failure: EachDone	liveness violated: EachDone	PASS
+specs/regress/LiveStrong.cfg	s_specs_regress_livestrong	success 3/4/3	success 3/4/3	PASS
+specs/regress/LiveWeak.cfg	s_specs_regress_liveweak	liveness failure: EventuallyHit	liveness violated: EventuallyHit	PASS
+specs/regress/LiveReviewFairOrder.cfg	s_specs_regress_livereviewfairorder	success 2/3/2	success 2/3/2	PASS
+specs/regress/LiveReviewInitOnly.cfg	s_specs_regress_livereviewinitonly	success 2/5/2	success 2/5/2	PASS
+specs/regress/LiveReviewImpliedStutter.cfg	s_specs_regress_livereviewimpliedstutter	success 2/3/2	success 2/3/2	PASS
+specs/regress/LiveReviewImpliedError.cfg	s_specs_regress_livereviewimpliederror	evaluation error	error evaluating liveness atom BoxCheck: [A]_v	PASS (outcome only)
+specs/regress/LiveReviewAngleStutter.cfg	s_specs_regress_livereviewanglestutter	liveness failure: RepeatedAngle	liveness violated: RepeatedAngle	PASS
+specs/regress/LiveReviewNamed.cfg	s_specs_regress_livereviewnamed	action property failure: NoStep	action property violated: NoStep	PASS
+specs/regress/LiveReviewAngle.cfg	s_specs_regress_livereviewangle	success 2/3/2	success 2/3/2	PASS
+specs/regress/LiveReviewEnabled.cfg	s_specs_regress_livereviewenabled	success 2/3/2	success 2/3/2	PASS
+specs/regress/LiveReviewIf.cfg	s_specs_regress_livereviewif	success 2/3/2	success 2/3/2	PASS
+specs/regress/LiveReviewInitMany.cfg	s_specs_regress_livereviewinitmany	initial property failure	initial property violated: NoZero	PASS (outcome only)
+specs/regress/LiveReviewMixed.cfg	s_specs_regress_livereviewmixed	action property failure: NoStep	action property violated: NoStep	PASS
+specs/regress/LiveReviewActionFirst.cfg	s_specs_regress_livereviewactionfirst	action property failure: NoStep	action property violated: NoStep	PASS
