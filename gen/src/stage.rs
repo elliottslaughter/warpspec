@@ -2456,7 +2456,10 @@ impl<'a> Gen<'a> {
             // a state-dependent value is staged once per source state: lazy operator
             // arguments re-evaluate the name at every use, and a check that keeps the uses live
             // would otherwise repeat the whole staging each time
-            let key = cx.src.filter(|_| !cx.init && !cx.primed).map(|s| format!("{s}#{n}"));
+            let key = cx
+                .src
+                .filter(|_| !cx.init && !cx.primed)
+                .map(|s| format!("{s}#{n}"));
             if let Some(x) = key.as_ref().and_then(|k| cx.cache.get(k)) {
                 return Ok(x.clone());
             }
@@ -4520,7 +4523,11 @@ impl<'a> Gen<'a> {
             let hi = match (self.irange(&x), self.irange(&y)) {
                 (Some((_, h1)), Some((_, h2))) if h1 >= 0 && h2 >= 0 => {
                     let m = h1.max(h2) as u64;
-                    let all = if m == 0 { 0 } else { (u64::MAX >> m.leading_zeros()) as i64 };
+                    let all = if m == 0 {
+                        0
+                    } else {
+                        (u64::MAX >> m.leading_zeros()) as i64
+                    };
                     Some(if op == "&" { h1.min(h2) } else { all })
                 }
                 _ => None,
