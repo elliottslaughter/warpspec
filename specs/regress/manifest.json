@@ -254,6 +254,30 @@
           "stateDepth": 1
         }
       ]
+    },
+    {
+      "path": "specs/regress/ParamInst.tla",
+      "models": [
+        {
+          "path": "specs/regress/ParamInst.cfg",
+          "result": "success",
+          "distinctStates": 11,
+          "totalStates": 32,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ParamAssume.tla",
+      "models": [
+        {
+          "path": "specs/regress/ParamAssume.cfg",
+          "result": "success",
+          "distinctStates": 0,
+          "totalStates": 0,
+          "stateDepth": 0
+        }
+      ]
     }
   ]
 }

@@ -10,6 +10,7 @@
 mod act;
 mod cv;
 mod emit;
+mod pinst;
 mod stage;
 mod sym;
 mod ty;
@@ -20,7 +21,7 @@ use cv::CV;
 use stage::{Cx, Env, Gen, V};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use tla_mc::ast::{Ast, Module};
+use tla_mc::ast::{Ast, Def, Module};
 use tla_mc::parser::CfgVal;
 use tla_mc::{lexer, parser};
 use ty::{Layout, Step, Ty};
@@ -125,12 +126,60 @@ fn rewrite_cdot(src: &str) -> (String, bool, bool) {
     (out, cdot, oslash)
 }
 
+/// Ends each `THEOREM Name == e` statement before its proof, which tla-mc would otherwise read
+/// on into, taking a step `<1>` for a comparison; the proof's first token becomes `==`, which no
+/// expression continues past and the parser's skip over the proof passes. A proof starts with
+/// PROOF, BY, OBVIOUS or OMITTED, or with a step number `<n>`, `<*>` or `<+>` that begins a line,
+/// which no expression holds, since TLA+'s comparisons do not chain
+fn end_theorem_statements(toks: &mut [lexer::Token]) {
+    use lexer::Tok;
+    let kw = |t: &Tok, ks: &[&str]| matches!(t, Tok::Ident(s) if ks.contains(&s.as_str()));
+    let mut i = 0;
+    while i < toks.len() {
+        let named = kw(
+            &toks[i].tok,
+            &["THEOREM", "LEMMA", "PROPOSITION", "COROLLARY"],
+        ) && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_)))
+            && matches!(toks.get(i + 2).map(|t| &t.tok), Some(Tok::Op("==")));
+        if !named {
+            i += 1;
+            continue;
+        }
+        let col = toks[i].col;
+        let mut j = i + 3;
+        while j < toks.len() {
+            let t = &toks[j];
+            let line_start = toks[j - 1].line != t.line;
+            let step = line_start
+                && t.tok == Tok::Op("<")
+                && matches!(
+                    toks.get(j + 1).map(|t| &t.tok),
+                    Some(Tok::Num(_) | Tok::Op("*" | "+"))
+                )
+                && matches!(toks.get(j + 2).map(|t| &t.tok), Some(Tok::Op(">")));
+            if step || kw(&t.tok, &["PROOF", "BY", "OBVIOUS", "OMITTED"]) {
+                toks[j].tok = Tok::Op("==");
+                break;
+            }
+            // the next unit, at the theorem's column or left of it; a proof can start there
+            if line_start && t.col <= col || matches!(t.tok, Tok::Sep | Tok::End | Tok::Eof) {
+                break;
+            }
+            j += 1;
+        }
+        i = j;
+    }
+}
+
+/// Loads module `name` and those it extends into `out`, expanding its instances; an instance
+/// that fails to load or expand is named in `skipped`
 fn load(
     dir: &Path,
     libs: &[PathBuf],
     name: &str,
     out: &mut Vec<Module>,
     uses: &mut Uses,
+    skipped: &mut Vec<String>,
 ) -> Result<()> {
     if out.iter().any(|m| m.name == name) || STANDARD.contains(&name) {
         return Ok(());
@@ -169,28 +218,133 @@ fn load(
             }
         }
     }
+    end_theorem_statements(&mut toks);
+    let params = pinst::rewrite(&mut toks).map_err(|e| eyre!("{}: {e}", path.display()))?;
     let mut m = parser::Parser::new(toks)
         .module()
         .map_err(|e| eyre!("{}: {e}", path.display()))?;
     for e in m.extends.clone() {
-        load(dir, libs, &e, out, uses)?;
+        load(dir, libs, &e, out, uses, skipped)?;
     }
     for inst in m.instances.clone() {
         let mut group = Vec::new();
         // an INSTANCE the model never uses may fail to load or expand; skip it then
-        if let Err(e) = load(dir, libs, &inst.module, &mut group, uses) {
+        if let Err(e) = load(dir, libs, &inst.module, &mut group, uses, skipped) {
             eprintln!("note: INSTANCE {} not loaded: {e}", inst.module);
+            skipped.push(inst.module.clone());
             continue;
         }
-        match tla_mc::instance::expand(&inst, &group) {
+        // TLC substitutes each constant of M that WITH does not by the symbol of that name here
+        let visible: BTreeSet<&str> = std::iter::once(&m)
+            .chain(out.iter())
+            .flat_map(|x| {
+                x.constants
+                    .iter()
+                    .chain(&x.variables)
+                    .map(String::as_str)
+                    .chain(x.defs.iter().map(|d| d.name.as_str()))
+            })
+            .collect();
+        let own = params.get(&inst.name).map_or(&[][..], Vec::as_slice);
+        let implicit = group.iter().flat_map(|x| &x.constants).find(|c| {
+            !visible.contains(c.as_str())
+                && !own.contains(c)
+                && !inst.subs.iter().any(|(x, _)| x == *c)
+        });
+        if let Some(c) = implicit {
+            eprintln!(
+                "note: INSTANCE {} not expanded: no {c} to substitute",
+                inst.module
+            );
+            skipped.push(inst.module.clone());
+            continue;
+        }
+        let expanded = match params.get(&inst.name) {
+            Some(ps) => pinst::expand(&inst, ps, &group),
+            None => pinst::check_group(&inst, &group)
+                .and_then(|()| tla_mc::instance::expand(&inst, &group)),
+        };
+        match expanded {
             Ok(x) => {
                 m.defs.extend(x.defs);
                 m.origins.extend(x.origins);
             }
-            Err(e) => eprintln!("note: INSTANCE {} not expanded: {e}", inst.module),
+            Err(e) => {
+                eprintln!("note: INSTANCE {} not expanded: {e}", inst.module);
+                skipped.push(inst.module.clone());
+            }
         }
     }
     out.push(m);
+    Ok(())
+}
+
+/// Checks the ASSUMEs of the root module and of those it extends, as TLC does before it
+/// computes a state (it skips those of instantiated modules). One that stages to FALSE is
+/// refused; with `strict`, so is one that does not stage to a constant, and otherwise such an
+/// ASSUME is left unchecked and named in the returned notes
+fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result<Vec<String>> {
+    let mut notes = Vec::new();
+    for (i, a) in modules.iter().flat_map(|m| &m.assumes).enumerate() {
+        let mut cx = Cx::default();
+        let why = match g.ev(&mut cx, &None, a) {
+            // a check raised while staging is an error TLC would report if it were reached
+            Ok(_) if !cx.checks.is_empty() => "it raises runtime checks".to_string(),
+            Ok(V::C(CV::Bool(true))) => continue,
+            Ok(V::C(CV::Bool(false))) => bail!("ASSUME {} is false", i + 1),
+            Ok(v) => format!("it is not a constant boolean: {v:?}"),
+            Err(m) => m,
+        };
+        if strict {
+            bail!("ASSUME {}: {why}", i + 1);
+        }
+        notes.push(format!("ASSUME {} not checked: {why}", i + 1));
+    }
+    Ok(notes)
+}
+
+/// Checks a cfg with no behavior, which TLC runs only to check the ASSUMEs: it names nothing
+/// else to check, every constant has a value, and every instance loaded, since TLC stops on any
+/// of these before the ASSUMEs
+fn check_no_behavior(
+    modules: &[Module],
+    defs: &HashMap<String, &Def>,
+    cfg: &parser::Cfg,
+    skipped: &[String],
+) -> Result<()> {
+    let listed = [
+        ("INVARIANT", cfg.invariants.len()),
+        ("PROPERTY", cfg.properties.len()),
+        ("CONSTRAINT", cfg.constraints.len()),
+        ("ACTION_CONSTRAINT", cfg.action_constraints.len()),
+        ("SYMMETRY", usize::from(cfg.symmetry.is_some())),
+    ];
+    if let Some((what, _)) = listed.iter().find(|(_, n)| *n > 0) {
+        bail!("the cfg names {what} but neither SPECIFICATION nor INIT and NEXT");
+    }
+    if let Some(m) = skipped.first() {
+        bail!("INSTANCE {m} did not load or expand");
+    }
+    let given: BTreeSet<&str> = cfg
+        .constants
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .chain(cfg.substitutions.iter().map(|(n, _)| n.as_str()))
+        .collect();
+    if let Some(c) = modules
+        .iter()
+        .flat_map(|m| &m.constants)
+        .find(|c| !given.contains(c.as_str()))
+    {
+        bail!("constant {c} has no value in the cfg");
+    }
+    if let Some((x, y)) = cfg
+        .substitutions
+        .iter()
+        .find(|(_, y)| !defs.contains_key(y.as_str()))
+    {
+        bail!("the cfg substitutes {y}, which is not defined, for {x}");
+    }
     Ok(())
 }
 
@@ -492,7 +646,15 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let name = args.spec.file_stem().unwrap().to_string_lossy().to_string();
     let mut modules = Vec::new();
     let mut uses = Uses::default();
-    load(&dir, &args.lib, &name, &mut modules, &mut uses)?;
+    let mut skipped = Vec::new();
+    load(
+        &dir,
+        &args.lib,
+        &name,
+        &mut modules,
+        &mut uses,
+        &mut skipped,
+    )?;
     // the operators \\cdot and | are read as must mean nothing else in the spec
     if let (Some(a), Some(b)) = (&uses.cdot, &uses.oslash) {
         bail!("{a} uses \\cdot and {b} uses \\oslash or (/), which \\cdot is read as");
@@ -561,18 +723,26 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         cdot: uses.cdot.is_some(),
     };
     let e = |s: String| eyre!(s);
+    let no_behavior = cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none();
+    let assume_notes = check_assumes(&g, &modules, no_behavior)?;
     let (init_ast, next_ast): (&Ast, &Ast) = match (&cfg.spec, &cfg.init, &cfg.next) {
         (Some(s), _, _) => g.spec_parts(s).map_err(e)?,
         (None, Some(i), Some(n)) => (
             &g.defs.get(i.as_str()).ok_or(eyre!("no {i}"))?.body,
             &g.defs.get(n.as_str()).ok_or(eyre!("no {n}"))?.body,
         ),
+        (None, None, None) if g.vars.is_empty() => {
+            check_no_behavior(&modules, &g.defs, &cfg, &skipped)?;
+            // with no variables and no behavior, TLC checks the ASSUMEs and finds no state
+            let none: &'static Ast = Box::leak(Box::new(Ast::Bool(false)));
+            (none, none)
+        }
         _ => bail!("the cfg names neither SPECIFICATION nor INIT and NEXT"),
     };
 
     // a PROPERTY that is []P for a state predicate P is an invariant to TLC as well; the
     // rest need liveness or action checking
-    let mut notes = Vec::new();
+    let mut notes = assume_notes;
     let mut prop_invs: Vec<(String, &Ast)> = Vec::new();
     let mut unchecked = Vec::new();
     for n in &cfg.properties {
@@ -1239,5 +1409,147 @@ mod tests {
             format!("{err:?}").contains("its type differs from its symmetric image's"),
             "{err:?}"
         );
+    }
+
+    /// With Strict TRUE, the lemma G(Succ)!Grows fails for the graph with no edges, and TLC
+    /// stops on the false ASSUME; with Strict FALSE it holds and TLC finds no state
+    #[test]
+    fn parameterized_instance_assume_is_staged() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
+        let run = |cfg: &str| {
+            let out = std::env::temp_dir().join(format!("tla-gpu-gen-{cfg}.rs"));
+            let args = Args::parse_from([
+                "tla-gpu-gen",
+                &format!("{dir}/ParamAssume.tla"),
+                &format!("{dir}/{cfg}.cfg"),
+                out.to_str().unwrap(),
+            ]);
+            compile(&args, &BTreeMap::new())
+        };
+        let err = run("ParamAssumeFalse")
+            .err()
+            .expect("a false ASSUME must be refused");
+        assert!(format!("{err:?}").contains("ASSUME 1 is false"), "{err:?}");
+        let (model, _) = run("ParamAssume").expect("a true ASSUME generates");
+        assert_eq!((model.init.len(), model.init_generated), (0, 0));
+        assert!(model.slots.is_empty());
+    }
+
+    /// Writes `files` (module name, body) and the cfg into a fresh directory and compiles Main
+    fn compile_main(case: &str, files: &[(&str, &str)], cfg: &str) -> color_eyre::Result<()> {
+        let dir = std::env::temp_dir().join(format!("tla-gpu-gen-{case}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, body) in files {
+            let src = format!("---- MODULE {name} ----\n{body}\n====\n");
+            std::fs::write(dir.join(format!("{name}.tla")), src).unwrap();
+        }
+        std::fs::write(dir.join("Main.cfg"), cfg).unwrap();
+        let args = Args::parse_from([
+            "tla-gpu-gen",
+            dir.join("Main.tla").to_str().unwrap(),
+            dir.join("Main.cfg").to_str().unwrap(),
+            dir.join("out.rs").to_str().unwrap(),
+        ]);
+        let r = compile(&args, &BTreeMap::new()).map(|_| ());
+        std::fs::remove_dir_all(&dir).unwrap();
+        r
+    }
+
+    /// A case name, its modules (name, body), its cfg, and what the refusal must mention
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str);
+
+    /// Each Main here is one TLC v1.8.0 rejects or finds a false ASSUME in, where expanding the
+    /// instance as tla-mc does, or skipping a check, would let the model pass
+    #[test]
+    fn unsound_instances_and_assumes_are_refused() {
+        let m = ("M", "EXTENDS Naturals\nCONSTANT k\nGet == k");
+        let cases: &[Case] = &[
+            // TLC: P takes one argument
+            (
+                "arity",
+                &[("Main", "P(k) == INSTANCE M\nASSUME P(1, 2)!Get = 1"), m],
+                "",
+                "P/2!Get",
+            ),
+            // TLC: assumption false; tla-mc calls the root's F instead of Inc
+            (
+                "opsubst",
+                &[
+                    (
+                        "Main",
+                        "EXTENDS Naturals\nF(v) == v + 1\nInc(v) == v + 2\nP(k) == INSTANCE N WITH F <- Inc\nASSUME P(1)!Get = 2",
+                    ),
+                    ("N", "CONSTANTS k, F(_)\nGet == F(k)"),
+                ],
+                "",
+                "P/1!Get",
+            ),
+            // TLC: assumption false; Parent's LOCAL Scale is not Child's
+            (
+                "local",
+                &[
+                    ("Main", "P(k) == INSTANCE Child\nASSUME P(0)!Value = 2"),
+                    (
+                        "Parent",
+                        "EXTENDS Naturals\nCONSTANT k\nLOCAL Scale(v) == v + 1\nValue == Scale(k)",
+                    ),
+                    ("Child", "EXTENDS Parent, Naturals\nScale(v) == v + 2"),
+                ],
+                "",
+                "P/1!Value",
+            ),
+            // TLC: assumption false; \oplus inside N is N's
+            (
+                "infix",
+                &[
+                    (
+                        "Main",
+                        "EXTENDS Naturals\na \\oplus b == a + b\nP(k) == INSTANCE N\nASSUME P(1)!Get = 3",
+                    ),
+                    (
+                        "N",
+                        "EXTENDS Naturals\nCONSTANT k\na \\oplus b == a * b\nGet == k \\oplus 2",
+                    ),
+                ],
+                "",
+                "P/1!Get",
+            ),
+            // TLC: the assumption is false before any state is computed
+            (
+                "behavior",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nP(k) == INSTANCE M\nASSUME FALSE\nInit == x = P(1)!Get\nNext == UNCHANGED x",
+                    ),
+                    m,
+                ],
+                "INIT Init\nNEXT Next\n",
+                "ASSUME 1 is false",
+            ),
+            // TLC: Unused has no value
+            (
+                "unassigned",
+                &[("Main", "CONSTANT Unused\nASSUME TRUE")],
+                "",
+                "constant Unused",
+            ),
+            // TLC: N's C has nothing to be substituted by
+            (
+                "implicit",
+                &[
+                    ("Main", "P(k) == INSTANCE N\nASSUME TRUE"),
+                    ("N", "CONSTANTS k, C\nGet == C"),
+                ],
+                "",
+                "did not load or expand",
+            ),
+        ];
+        for (case, files, cfg, want) in cases {
+            let err = compile_main(case, files, cfg)
+                .err()
+                .unwrap_or_else(|| panic!("{case} must be refused"));
+            assert!(format!("{err:?}").contains(want), "{case}: {err:?}");
+        }
     }
 }
