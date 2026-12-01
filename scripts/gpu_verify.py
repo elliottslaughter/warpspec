@@ -30,7 +30,6 @@ def slug(cfg):
 def build():
     out = pathlib.Path(os.environ.get("GPU_VERIFY_OUT", home / ".cache/tla-gpu/gpu-verify"))
     gen = home / ".cache/tla-gpu/target-gen/release/tla-gpu-gen"
-    lib = here / "third_party/CommunityModules/modules"
     ex = here / "corpus/examples"
     # only ever delete a directory this script made
     if out.exists():
@@ -65,7 +64,7 @@ def build():
             continue
         spec, cfg_path = manifest[cfg]
         bits = "8" if "--int-bits 8" in verdict else "5"
-        p = subprocess.run([gen, spec.name, str(cfg_path), str(vdir / f"{name}.rs"), "--lib", str(lib),
+        p = subprocess.run([gen, spec.name, str(cfg_path), str(vdir / f"{name}.rs"),
                             "--skip-liveness", "--int-bits", bits], cwd=spec.parent, capture_output=True, text=True)
         if p.returncode != 0:
             sys.exit(f"{cfg}: the generator now refuses it: {(p.stdout + p.stderr).strip().splitlines()[-1:]}")

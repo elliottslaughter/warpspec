@@ -125,7 +125,7 @@ impl Ty {
                     out.sort_by(|a, b| a.0.cmp(&b.0));
                     Ty::Rec(out)
                 }
-                Sym::Cup(_) => {
+                Sym::Cup(_) | Sym::Diff(..) => {
                     return Err(format!(
                         "{s} mixes an infinite set with other values and has no encoding of its own"
                     ));
@@ -304,7 +304,16 @@ impl Ty {
             {
                 let t = format!("{path}[_]");
                 let elems: Vec<CV> = vals.iter().flat_map(|v| if let CV::Tup(x) = v { x.clone() } else { unreachable!() }).collect();
-                let elem = if elems.is_empty() { atoms(&t, vec![]) } else { Ty::infer(&t, &elems, extra)? };
+                // with no element in Init, the records Next stores type the elements, as a
+                // record in Init would; other values widen an enum of exactly those values
+                let stored = more(&t);
+                let elem = if !elems.is_empty() {
+                    Ty::infer(&t, &elems, extra)?
+                } else if stored.iter().any(|v| matches!(v, CV::Rec(_))) {
+                    Ty::infer(&t, &stored, extra)?
+                } else {
+                    atoms(&t, vec![])
+                };
                 Ty::Seq { elem: Box::new(elem), cap: None, cap_c: false }
             }
             CV::Fun(_) | CV::Tup(_) => {

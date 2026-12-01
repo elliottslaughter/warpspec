@@ -357,16 +357,10 @@ const BUILTIN_INFIX: &[&str] = &[
 
 pub struct Gen<'a> {
     pub defs: HashMap<String, &'a Def>,
-    /// Whether the AreConnectedIn in scope is CommunityModules Graphs' own, whose definition
-    /// ranges over the infinite Seq(G.node) and which TLC overrides in Java with directed
-    /// reachability; any other definition of that name is staged as written
-    pub graphs_override: bool,
-    /// Whether the `^^`, `&` and `|` in scope are CommunityModules Bitwise's, whose definitions
-    /// recurse on the bits and which TLC overrides in Java with the machine operations
-    pub bitwise_override: bool,
-    /// Whether the LongestCommonPrefix in scope is CommunityModules SequencesExt's, which the
-    /// evaluator implements; any other definition of that name is staged as written
-    pub lcp_override: bool,
+    /// The operators in scope that are the ones TLC overrides in Java and the evaluator
+    /// implements itself (`bundled::NATIVE`); any other definition of such a name is staged
+    /// as written
+    pub natives: HashSet<&'static str>,
     pub vars: Vec<String>,
     pub consts: HashMap<String, CV>,
     pub subst: HashMap<String, String>,
@@ -497,6 +491,43 @@ pub fn want(u: &Univ, x: &CV) {
     {
         WIDEN.with(|w| w.borrow_mut().push((t.clone(), x.clone())));
     }
+}
+
+/// One constant of the same shape as a runtime value, to infer its type from: the least
+/// value a runtime integer can take (or zero when unbounded), and the first of an enum
+fn shape(g: &Gen, v: &V) -> Option<CV> {
+    Some(match v {
+        V::C(c) => c.clone(),
+        V::I(_) => CV::Int(g.irange(v).map_or(0, |(lo, _)| lo)),
+        V::B(_) => CV::Bool(false),
+        V::E(u, _) => u.list.first()?.clone(),
+        V::Rec(fs) => CV::rec(
+            fs.iter()
+                .map(|(k, f)| Some((k.clone(), shape(g, f)?)))
+                .collect::<Option<_>>()?,
+        ),
+        V::Tup(xs) => CV::Tup(xs.iter().map(|x| shape(g, x)).collect::<Option<_>>()?),
+        _ => return None,
+    })
+}
+
+/// The non-negative greatest common divisor, 0 only for gcd(0, 0)
+/// Whether every value `v` can take is a set
+fn surely_set(v: &V) -> bool {
+    match v {
+        V::C(c) => matches!(c, CV::Set(_) | CV::Sym(_)),
+        V::Set(..) | V::Elems(_) | V::X(_) => true,
+        V::E(u, _) => u.list.iter().all(|c| matches!(c, CV::Set(_) | CV::Sym(_))),
+        V::I(_) | V::B(_) | V::Rec(_) | V::Fun(_) | V::Tup(_) | V::Seq(..) => false,
+    }
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    let (mut a, mut b) = (a.abs(), b.abs());
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }
 
 /// The most values `possible` lists for one runtime value
@@ -1549,8 +1580,18 @@ impl<'a> Gen<'a> {
             _ => {
                 // any other runtime value with few possible values: its index by comparison,
                 // or by offset for an integer whose whole range lies in a run of u
-                let ps = possible(self, v)
-                    .ok_or_else(|| format!("expected a value of {:?}, got {v:?}", u.list))?;
+                let Some(ps) = possible(self, v) else {
+                    // an inferred universe that holds nothing yet takes the shape of the first
+                    // record stored into it: the next round types its elements as records
+                    // rather than listing every value one may take
+                    if u.list.is_empty()
+                        && matches!(v, V::Rec(_))
+                        && let Some(rep) = shape(self, v)
+                    {
+                        want(u, &rep);
+                    }
+                    return Err(format!("expected a value of {:?}, got {v:?}", u.list));
+                };
                 ps.iter().for_each(|x| want(u, x));
                 if let (V::I(c), Some(CV::Int(lo)), Some(CV::Int(hi))) = (v, ps.first(), ps.last())
                     && let Some(&base) = u.idx.get(&CV::Int(*lo))
@@ -1896,6 +1937,9 @@ impl<'a> Gen<'a> {
             if op == "\\cup" && (x.elems().is_err() || y.elems().is_err()) {
                 return Ok(V::C(CV::cup(x.clone(), y.clone())?));
             }
+            if op == "\\" && !x.finite()? && y.elems().is_ok() {
+                return Ok(V::C(CV::Sym(Box::new(Sym::Diff(x.clone(), y.clone())))));
+            }
             let (x, y) = (x.elems()?, y.elems()?);
             return Ok(V::C(CV::set(match op {
                 "\\cup" => x.into_iter().chain(y).collect(),
@@ -2166,19 +2210,23 @@ impl<'a> Gen<'a> {
                 all(self, cx, g.into_iter().map(|(_, v)| v).zip(ss).collect())
             }
             SetX::FuncSet(d, c) => {
-                let C(d) = d else {
-                    return Err("function set over a runtime domain".into());
-                };
                 let Some(g) = graph(x) else {
                     return match x {
                         Seq(..) => Err("membership of a packed sequence in a function set".into()),
                         _ => Ok(C(CV::Bool(false))),
                     };
                 };
-                if !set_eq(&CV::set(g.iter().map(|(k, _)| k.clone()).collect()), d)? {
-                    return Ok(C(CV::Bool(false)));
+                let keys = CV::set(g.iter().map(|(k, _)| k.clone()).collect());
+                // a runtime domain must equal the function's constant one
+                let same = match d {
+                    C(d) => C(CV::Bool(set_eq(&keys, d)?)),
+                    _ => self.eq(cx, d, &C(keys))?,
+                };
+                if matches!(same, C(CV::Bool(false))) {
+                    return Ok(same);
                 }
-                all(self, cx, g.into_iter().map(|(_, v)| (v, c)).collect())
+                let vals = all(self, cx, g.into_iter().map(|(_, v)| (v, c)).collect())?;
+                self.and(cx, same, vals)
             }
             SetX::Subset(s) => self.subseteq(cx, x, s),
             SetX::RecSet(fs) => {
@@ -2222,7 +2270,15 @@ impl<'a> Gen<'a> {
     /// x \subseteq y: every element x may hold is in y
     pub fn subseteq(&self, cx: &mut Cx, x: &V, y: &V) -> R<V> {
         if let (V::C(p), V::C(q)) = (x, y) {
-            let qs = q.elems()?;
+            // a described q, such as `Nat \ {0}`, is tested element by element
+            let Ok(qs) = q.elems() else {
+                for e in p.elems()? {
+                    if !e.member(q)? {
+                        return Ok(V::C(CV::Bool(false)));
+                    }
+                }
+                return Ok(V::C(CV::Bool(true)));
+            };
             return Ok(V::C(CV::Bool(p.elems()?.iter().all(|e| qs.contains(e)))));
         }
         let listed = matches!(y, V::Set(..)) || matches!(y, V::C(c) if c.elems().is_ok());
@@ -2322,6 +2378,12 @@ impl<'a> Gen<'a> {
                     acc = self.or(cx, acc, inside)?;
                 }
                 acc
+            }
+            Sym::Diff(a, b) => {
+                let inside = self.mem(cx, x, &C(a.clone()))?;
+                let out = self.mem(cx, x, &C(b.clone()))?;
+                let out = self.not(cx, out)?;
+                self.and(cx, inside, out)?
             }
             Sym::Seq(e) => match x {
                 Seq(t, c) => {
@@ -4008,8 +4070,7 @@ impl<'a> Gen<'a> {
     /// Whether the evaluator implements `n` itself rather than staging its definition
     fn builtin(&self, n: &str) -> bool {
         match n {
-            "LongestCommonPrefix" => self.lcp_override,
-            "AreConnectedIn" => self.graphs_override,
+            _ if self.natives.contains(n) => true,
             _ => BUILTIN_OPS.contains(&n),
         }
     }
@@ -4030,6 +4091,25 @@ impl<'a> Gen<'a> {
             .get(n)
             .filter(|d| !d.params.is_empty())
             .map(|d| Bind::Op(&d.params, Some(&d.op_arity), &d.body, None))
+    }
+
+    /// The number of arguments of `f`, when the `f` in scope is the function `f[x \in S, ..]
+    /// == e` that defines operator `app` (`f!app`), and not a parameter, a cfg value, or
+    /// another definition of `f` that a `LOCAL` one's `f!app` outlives
+    fn function_arity(&self, env: &Env<'a>, f: &str, app: &str) -> Option<usize> {
+        let body = match lookup(env, f) {
+            // a LET's function definition binds f and f!app together
+            Some(Bind::Lazy(body, _)) => body,
+            Some(_) => return None,
+            None if self.subst.contains_key(f) || self.consts.contains_key(f) => return None,
+            None => &self.defs.get(f)?.body,
+        };
+        match body {
+            Ast::FuncCons(bounds, body) if matches!(&**body, Ast::Apply(x, _) if x == app) => {
+                Some(bounds.len())
+            }
+            _ => None,
+        }
     }
 
     /// Whether the body of operator `n` calls `n`
@@ -4266,6 +4346,13 @@ impl<'a> Gen<'a> {
             Ok(())
         };
         match n {
+            crate::bundled::JAVA_OVERRIDE => {
+                let op = match args {
+                    [Ast::Str(op)] => op.as_str(),
+                    _ => "an operator",
+                };
+                return Err(crate::bundled::override_error(op));
+            }
             // TLC's output and assertion operators: values only, checks for Assert
             "PrintT" if args.len() == 1 => return Ok(V::C(CV::Bool(true))),
             "Print" if args.len() == 2 => return self.ev(cx, env, &args[1]),
@@ -4296,12 +4383,21 @@ impl<'a> Gen<'a> {
                 };
                 let dom = self.domain(cx, env, set)?;
                 for (x, g) in dom {
-                    let item = match &f {
-                        Some(f) => self.apply(cx, f, &V::C(x))?,
-                        None => V::C(x),
+                    let step = |cx: &mut Cx| -> R<V> {
+                        let item = match &f {
+                            Some(f) => self.apply(cx, f, &V::C(x))?,
+                            None => V::C(x),
+                        };
+                        // the fold's order doesn't matter for the commutative ops TLC requires here
+                        self.call_vals(cx, &op, vec![item, acc.clone()])
                     };
-                    // the fold's order doesn't matter for the commutative ops TLC requires here
-                    let next = self.call_vals(cx, &op, vec![item, acc.clone()])?;
+                    // an element outside a runtime domain, such as a sequence's slot past its
+                    // length, is never folded, so the checks its step raises must not fail
+                    let next = match &g {
+                        V::C(CV::Bool(false)) => continue,
+                        V::B(cs) => Self::under(cx, cs, true, step)?,
+                        _ => step(cx)?,
+                    };
                     acc = self.select(cx, &g, next, acc)?;
                 }
                 return Ok(acc);
@@ -4410,6 +4506,9 @@ impl<'a> Gen<'a> {
             }
             ("Cardinality", [s]) => self.card(cx, s),
             ("AreConnectedIn", [m, k, g]) => self.are_connected(cx, m, k, g),
+            ("Reduce", [r]) => self.dyadic_reduce(cx, r),
+            ("shiftR", [n, k]) if self.natives.contains("shiftR") => self.shift_r(cx, n, k),
+            ("Not", [n]) if self.natives.contains("Not") => self.bit_not(cx, n),
             ("IsFiniteSet", [x]) => Ok(V::C(CV::Bool(self.is_finite_v(x)?))),
             // TLC's Permutations(S): every bijection on a constant set, as functions
             ("Permutations", [V::C(s)]) => {
@@ -4699,16 +4798,42 @@ impl<'a> Gen<'a> {
                     .collect())
             }
             SetX::FuncSet(d, c) => {
-                let V::C(d) = d else {
-                    return Err("function set over a runtime domain".into());
+                // a runtime domain is split into the few constant sets it can be, each
+                // function guarded by the domain being its own
+                let doms: Vec<(CV, V)> = match d {
+                    V::C(d) => vec![(d.clone(), V::C(CV::Bool(true)))],
+                    _ => {
+                        let space = self
+                            .small_space(d)
+                            .ok_or("function set over a runtime domain with many values")?;
+                        let mut out = Vec::new();
+                        for dk in space {
+                            let hit = self.eq(cx, d, &V::C(dk.clone()))?;
+                            if !matches!(hit, V::C(CV::Bool(false))) {
+                                out.push((dk, hit));
+                            }
+                        }
+                        out
+                    }
                 };
-                let keys = d.elems()?;
                 let dc = self.domain_of(cx, c)?;
-                let parts = keys.iter().map(|_| dc.clone()).collect();
-                Ok(product(self, cx, parts)?
-                    .into_iter()
-                    .map(|(xs, g)| (CV::fun(keys.iter().cloned().zip(xs).collect()), g))
-                    .collect())
+                let mut out = Vec::new();
+                for (dk, hit) in doms {
+                    let keys = dk.elems()?;
+                    let parts = keys.iter().map(|_| dc.clone()).collect();
+                    for (xs, g) in product(self, cx, parts)? {
+                        let g = self.and(cx, hit.clone(), g)?;
+                        if !matches!(g, V::C(CV::Bool(false))) {
+                            out.push((CV::fun(keys.iter().cloned().zip(xs).collect()), g));
+                        }
+                    }
+                }
+                if out.len() > MAX_RANGE {
+                    return Err(format!(
+                        "ranging over a runtime set of over {MAX_RANGE} candidates"
+                    ));
+                }
+                Ok(out)
             }
             SetX::RecSet(fs) => {
                 let mut parts = Vec::new();
@@ -4775,6 +4900,9 @@ impl<'a> Gen<'a> {
                             let CV::Tup(parts) = &x else {
                                 return Err("tuple bound over non-tuples".into());
                             };
+                            if parts.len() != names.len() {
+                                return Err("tuple bound over tuples of another length".into());
+                            }
                             for (n, p) in names.iter().zip(parts) {
                                 e2 = bind(&e2, n, Bind::Val(V::C(p.clone())));
                                 l2.push(format!("{n}={p}"));
@@ -5130,6 +5258,109 @@ impl<'a> Gen<'a> {
             acc = self.or(cx, acc, hit)?;
         }
         Ok(acc)
+    }
+
+    /// DyadicRationals' Reduce as TLC's Java override computes it: the record [num, den]
+    /// divided through by the gcd of its fields, which is the same record when that is 1
+    fn dyadic_reduce(&self, cx: &mut Cx, r: &V) -> R<V> {
+        let fields: Vec<&str> = match r {
+            V::Rec(fs) => fs.iter().map(|(n, _)| n.as_str()).collect(),
+            V::C(CV::Rec(fs)) => fs.iter().map(|(n, _)| n.as_str()).collect(),
+            _ => return Err(format!("DyadicRationals!Reduce of {r:?}")),
+        };
+        if fields != ["den", "num"] {
+            return Err(format!(
+                "DyadicRationals!Reduce of a record with fields {fields:?}"
+            ));
+        }
+        let n = self.field(cx, r, "num")?;
+        let d = self.field(cx, r, "den")?;
+        if let (V::C(CV::Int(n)), V::C(CV::Int(d))) = (&n, &d) {
+            let g = gcd(*n, *d);
+            // ArithmeticUtils.gcd fails on a gcd of 2^31, which only two operands of -2^31
+            // give
+            if g > i32::MAX as i64 {
+                return Err(crate::cv::eval_error(
+                    "DyadicRationals!Reduce: the gcd overflows an int".into(),
+                ));
+            }
+            if g == 0 {
+                return Err(crate::cv::eval_error(
+                    "DyadicRationals!Reduce of 0/0".into(),
+                ));
+            }
+            return Ok(V::C(CV::rec(vec![
+                ("den".into(), CV::Int(d / g)),
+                ("num".into(), CV::Int(n / g)),
+            ])));
+        }
+        let (ni, di) = (iv(&n)?, iv(&d)?);
+        // Euclid's algorithm on magnitudes, as ArithmeticUtils.gcd; 0 only for 0/0, which
+        // Java's division then stops on, and 2^31 only for two operands of -2^31, which
+        // ArithmeticUtils.gcd stops on
+        let g = self.ti(
+            cx,
+            format!(
+                "{{ let (mut a, mut b) = (({ni}).abs(), ({di}).abs()); while b != 0 {{ let t = a % b; a = b; b = t; }} a }}"
+            ),
+            None,
+        );
+        let gi = iv(&g)?;
+        self.check(cx, format!("{gi} != 0 && {gi} <= 2147483647"), Kind::Error);
+        // dividing by a positive gcd moves a field toward zero and keeps its sign
+        let shrink = |v: &V| self.irange(v).map(|(lo, hi)| (lo.min(0), hi.max(0)));
+        let (nr, dr) = (shrink(&n), shrink(&d));
+        let n2 = self.ti(cx, format!("({ni}) / ({gi}).max(1)"), nr);
+        let d2 = self.ti(cx, format!("({di}) / ({gi}).max(1)"), dr);
+        Ok(V::Rec(vec![("den".into(), d2), ("num".into(), n2)]))
+    }
+
+    /// Bitwise's shiftR as TLC's Java computes it: `n >>> pos` on 32-bit ints, with the
+    /// shift distance taken mod 32
+    fn shift_r(&self, cx: &mut Cx, n: &V, k: &V) -> R<V> {
+        let n = self.int_of(cx, n.clone())?;
+        let k = self.int_of(cx, k.clone())?;
+        if let (V::C(CV::Int(a)), V::C(CV::Int(b))) = (&n, &k) {
+            return Ok(V::C(CV::Int(
+                ((*a as i32 as u32) >> (*b as i32 as u32 & 31)) as i32 as i64,
+            )));
+        }
+        let range = match self.irange(&n) {
+            Some((lo, hi)) if lo >= 0 => (0, hi),
+            _ => (i32::MIN as i64, i32::MAX as i64),
+        };
+        let (ns, ks) = (iv(&n)?, iv(&k)?);
+        Ok(self.ti(
+            cx,
+            format!("((({ns}) as i32 as u32) >> (({ks}) as i32 as u32 & 31)) as i32 as i64"),
+            Some(range),
+        ))
+    }
+
+    /// Bitwise's Not as TLC's Java computes it: the complement of the bits up to the
+    /// highest set one, and 0 for a negative or zero argument
+    fn bit_not(&self, cx: &mut Cx, n: &V) -> R<V> {
+        fn not(x: i32) -> i64 {
+            // Java's `MAX_VALUE >> nlz - 1` takes the distance mod 32
+            let mask = i32::MAX >> ((x.leading_zeros() as i32 - 1) & 31);
+            (!x & mask) as i64
+        }
+        let n = self.int_of(cx, n.clone())?;
+        if let V::C(CV::Int(a)) = &n {
+            return Ok(V::C(CV::Int(not(*a as i32))));
+        }
+        let hi = match self.irange(&n) {
+            Some((lo, hi)) if lo >= 0 && hi > 0 => (u64::MAX >> (hi as u64).leading_zeros()) as i64,
+            _ => i32::MAX as i64,
+        };
+        let ns = iv(&n)?;
+        Ok(self.ti(
+            cx,
+            format!(
+                "{{ let x = ({ns}) as i32; (!x & (i32::MAX >> ((x.leading_zeros() as i32 - 1) & 31))) as i64 }}"
+            ),
+            Some((0, hi)),
+        ))
     }
 
     /// SelectSeq(s, Test): the elements of s that pass Test, in order
@@ -5616,13 +5847,19 @@ impl<'a> Gen<'a> {
                         continue;
                     };
                     let ok = self.and(cx, g, v)?;
-                    if b.tuple {
-                        return Err("tuple bound in a set filter".into());
+                    // the element a bound names, or the tuple a tuple bound takes apart
+                    let mut parts = Vec::new();
+                    for n in &b.names {
+                        let Some(Bind::Val(V::C(x))) = lookup(&e2, n) else {
+                            unreachable!()
+                        };
+                        parts.push(x.clone());
                     }
-                    let Some(Bind::Val(V::C(x))) = lookup(&e2, &b.names[0]) else {
-                        unreachable!()
+                    let x = if b.tuple {
+                        CV::Tup(parts)
+                    } else {
+                        parts.swap_remove(0)
                     };
-                    let x = x.clone();
                     picked.push((x, ok));
                 }
                 self.set_from_bits(cx, &s, picked)?
@@ -5738,8 +5975,14 @@ impl<'a> Gen<'a> {
             }
             Ast::FuncSet(d, c) => match (self.ev(cx, env, d)?, self.ev(cx, env, c)?) {
                 (C(d), C(c)) => C(CV::Sym(Box::new(Sym::FuncSet(d, c)))),
-                (C(d), c) => V::X(Box::new(SetX::FuncSet(C(d), c))),
-                _ => return Err("function set over a runtime domain".into()),
+                // TLC stops on a domain that is not a set when it compares it, where equality
+                // with a function's domain would read as false
+                (d, _) if !surely_set(&d) => {
+                    return Err(format!(
+                        "a function set over a runtime domain that may not be a set: {d:?}"
+                    ));
+                }
+                (d, c) => V::X(Box::new(SetX::FuncSet(d, c))),
             },
             Ast::Record(fs) => {
                 let mut out = Vec::new();
@@ -5774,12 +6017,26 @@ impl<'a> Gen<'a> {
                 v
             }
             Ast::App(f, args) => {
-                // a recursive function f[x \in S] == e is the operator f!app; applying it
-                // directly skips building the whole function, whose domain may be runtime
-                if let (Ast::Ident(fname), [a]) = (&**f, &args[..]) {
+                // a function f[x \in S] == e is the operator f!app; applying it directly skips
+                // building the whole function, whose domain may be runtime or infinite. A
+                // recursive one's `f[a, b]` applies it to the tuple <<a, b>>, as its body's
+                // own applications do
+                if let Ast::Ident(fname) = &**f {
                     let app = format!("{fname}!app");
-                    if let Some(op) = self.op_named(env, &app) {
-                        let k = self.ev(cx, env, a)?;
+                    if let Some(arity) = self.function_arity(env, fname, &app)
+                        && let Some(op @ Bind::Op(_, _, body, _)) = self.op_named(env, &app)
+                        && (args.len() == 1
+                            || (args.len() == arity && self.is_recursive(&app, body)))
+                    {
+                        let mut ks = Vec::new();
+                        for a in args {
+                            ks.push(self.ev(cx, env, a)?);
+                        }
+                        let k = if ks.len() == 1 {
+                            ks.pop().unwrap()
+                        } else {
+                            norm(V::Tup(ks))
+                        };
                         return self.call_rec(cx, &op, &app, vec![k]);
                     }
                 }
@@ -5875,6 +6132,94 @@ impl<'a> Gen<'a> {
         Ok(acc)
     }
 
+    /// `a \in s` read through the syntax of `s` where its value would be a runtime set that
+    /// cannot be built: `SUBSET y` of a runtime `y` is a subset test, and a filter
+    /// `{v \in T : P}`, written out or named by a definition without parameters, is
+    /// `a \in T /\ P(a)`, which is how TLC tests membership in it, P unevaluated when `a`
+    /// is not in T. None when `s` is none of these, or when its value can be built, so a set
+    /// that stages as a value keeps that lowering
+    fn mem_syntax(&self, cx: &mut Cx, env: &Env<'a>, a: &'a Ast, s: &'a Ast) -> R<Option<V>> {
+        if !self.set_syntax(env, s) {
+            return Ok(None);
+        }
+        let mut probe = cx.clone();
+        if self.ev(&mut probe, env, s).is_ok() {
+            return Ok(None);
+        }
+        let x = self.ev(cx, env, a)?;
+        self.mem_through(cx, env, &x, s)
+    }
+
+    /// Whether `s` is a set `mem_through` reads through
+    fn set_syntax(&self, env: &Env<'a>, s: &'a Ast) -> bool {
+        match s {
+            Ast::Prefix("SUBSET", _) => true,
+            Ast::SetFilter(b, _) => !b.tuple && b.names.len() == 1,
+            Ast::Ident(n) => self.global_set_def(env, n).is_some(),
+            _ => false,
+        }
+    }
+
+    /// The body of the definition `n` names when that is a module-level one without
+    /// parameters, not shadowed, substituted or given a value by the cfg
+    fn global_set_def(&self, env: &Env<'a>, n: &str) -> Option<&'a Ast> {
+        if lookup(env, n).is_some() || self.subst.contains_key(n) || self.consts.contains_key(n) {
+            return None;
+        }
+        let d = self.defs.get(n).filter(|d| d.params.is_empty())?;
+        Some(&d.body).filter(|b| self.set_syntax(&None, b))
+    }
+
+    /// x \in s, for `s` that `set_syntax` accepts, or None when its value is a constant
+    fn mem_through(&self, cx: &mut Cx, env: &Env<'a>, x: &V, s: &'a Ast) -> R<Option<V>> {
+        // the membership of `x` in `t`, through its syntax when that applies
+        let mem_in = |cx: &mut Cx, env: &Env<'a>, x: &V, t: &'a Ast| -> R<V> {
+            if self.set_syntax(env, t)
+                && let Some(r) = self.mem_through(cx, env, x, t)?
+            {
+                return Ok(r);
+            }
+            let tv = self.ev(cx, env, t)?;
+            self.mem(cx, x, &tv)
+        };
+        match s {
+            Ast::Prefix("SUBSET", y) => {
+                if self.set_syntax(env, y) {
+                    // every element of x is in y
+                    let mut acc = V::C(CV::Bool(true));
+                    for (e, g) in self.domain_of(cx, x)? {
+                        let inside = mem_in(cx, env, &V::C(e), y)?;
+                        let ng = self.not(cx, g)?;
+                        let ok = self.or(cx, ng, inside)?;
+                        acc = self.and(cx, acc, ok)?;
+                    }
+                    return Ok(Some(acc));
+                }
+                // x \in SUBSET y is x \subseteq y, which needs no SUBSET of a runtime y
+                let yv = self.ev(cx, env, y)?;
+                if matches!(yv, V::C(_)) {
+                    return Ok(None);
+                }
+                let r = self.set_op(cx, "\\", x.clone(), yv)?;
+                Ok(Some(self.eq(cx, &r, &V::C(CV::Set(vec![])))?))
+            }
+            Ast::SetFilter(b, pred) => {
+                let inside = mem_in(cx, env, x, &b.set)?;
+                if matches!(inside, V::C(CV::Bool(false))) {
+                    return Ok(Some(inside));
+                }
+                let e2 = bind(env, &b.names[0], Bind::Val(x.clone()));
+                let p = self.ev_after(cx, &e2, &inside, true, pred)?;
+                Ok(Some(self.and(cx, inside, p)?))
+            }
+            Ast::Ident(n) => match self.global_set_def(env, n) {
+                Some(body) => self.mem_through(cx, &None, x, body),
+                None => Ok(None),
+            },
+            _ => Ok(None),
+        }
+    }
+
     pub fn bind_let(&self, env: &Env<'a>, defs: &'a [Rc<Def>]) -> Env<'a> {
         let mut env2 = env.clone();
         for d in defs {
@@ -5902,7 +6247,14 @@ impl<'a> Gen<'a> {
         let list: Vec<CV> = match s {
             V::Set(u, _) => u.list.clone(),
             V::C(c) => c.elems()?,
-            _ => return Err("filter over a set literal with runtime elements".into()),
+            // a set of runtime elements was ranged over as the constants they can be, each
+            // listed once, so those are the universe
+            _ => {
+                let mut l: Vec<CV> = picked.iter().map(|(x, _)| x.clone()).collect();
+                l.sort();
+                l.dedup();
+                l
+            }
         };
         let u = Rc::new(Univ::new(list));
         let mut bits = vec![V::C(CV::Bool(false)); u.len()];
@@ -5977,7 +6329,7 @@ impl<'a> Gen<'a> {
         // Bitwise's operators as TLC's Java overrides compute them, on 32-bit signed integers
         // (Bitwise.java And, Or, Xor); the generated code's sign-extended i64 operands give
         // the same bits
-        if self.bitwise_override && matches!(op, "^^" | "&" | "\\ominus") {
+        if matches!(op, "^^" | "&" | "\\ominus") && self.natives.contains(op) {
             let x = self.ev(cx, env, a)?;
             let x = self.int_of(cx, x)?;
             let y = self.ev(cx, env, b)?;
@@ -6025,15 +6377,10 @@ impl<'a> Gen<'a> {
             self.depth.set(d);
             return r;
         }
-        // x \in SUBSET y is x \subseteq y, which needs no SUBSET of a runtime y
-        if let ("\\in" | "\\notin", Ast::Prefix("SUBSET", y)) = (op, b) {
-            let yv = self.ev(cx, env, y)?;
-            if !matches!(yv, C(_)) {
-                let x = self.ev(cx, env, a)?;
-                let r = self.set_op(cx, "\\", x, yv)?;
-                let r = self.eq(cx, &r, &C(CV::Set(vec![])))?;
-                return if op == "\\in" { Ok(r) } else { self.not(cx, r) };
-            }
+        if matches!(op, "\\in" | "\\notin")
+            && let Some(r) = self.mem_syntax(cx, env, a, b)?
+        {
+            return if op == "\\in" { Ok(r) } else { self.not(cx, r) };
         }
         // short-circuit forms first: TLC evaluates `=>` lazily
         if op == "=>" {

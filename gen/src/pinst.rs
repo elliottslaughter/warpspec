@@ -219,8 +219,8 @@ fn applies(a: &Ast, n: &str) -> bool {
 
 /// Refuses an instance whose expansion by tla-mc would not mean what TLA+ does: a definition
 /// name two of `M`'s modules share (a LOCAL one, which tla-mc does not keep apart), one that
-/// clashes with tla-mc's `__sub_` helpers, a WITH substitution for an operator constant, which
-/// tla-mc substitutes only where it is not applied, and, for a named instance, an infix or prefix
+/// clashes with tla-mc's `__sub_` helpers, a WITH substitution for an operator constant other
+/// than by the operator of the same name, which tla-mc substitutes only where it is not applied, and, for a named instance, an infix or prefix
 /// operator, which is looked up by its symbol rather than through the instance
 pub fn check_group(inst: &Instance, group: &[Module]) -> Result<(), String> {
     let m = &inst.module;
@@ -244,7 +244,13 @@ pub fn check_group(inst: &Instance, group: &[Module]) -> Result<(), String> {
                 d.name
             ));
         }
-        if let Some((x, _)) = inst.subs.iter().find(|(x, _)| applies(&d.body, x)) {
+        // `x <- x` leaves an applied x naming the instantiating module's operator, which is
+        // what TLA+ means by it
+        if let Some((x, _)) = inst
+            .subs
+            .iter()
+            .find(|(x, e)| !matches!(e, Ast::Ident(y) if y == x) && applies(&d.body, x))
+        {
             return Err(format!(
                 "INSTANCE {m}: WITH substitutes {x}, which {} applies as an operator",
                 d.name

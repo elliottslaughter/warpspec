@@ -1,0 +1,60 @@
+# java -XX:+UseParallelGC -Xmx6g -cp /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/tools/tla2tools.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/tools/CommunityModules-deps.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/corpus/examples/specifications/N-Queens/QueensPluscal.toolbox/FourQueens/MC.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/n_queens_queenspluscal_toolbox_fourqueens_mc MC.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 51 and seed 8941989158162143673 with 1 worker on 24 cores with 5461MB heap and 64MB offheap memory [pid: 78659] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/corpus/examples/specifications/N-Queens/QueensPluscal.toolbox/FourQueens/MC.tla
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/corpus/examples/specifications/N-Queens/QueensPluscal.toolbox/FourQueens/QueensPluscal.tla
+Parsing file /tmp/tlc-17783546020520045171/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-17783546020520045171/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-17783546020520045171/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-17783546020520045171/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-17783546020520045171/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-17783546020520045171/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-17783546020520045171/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module QueensPluscal
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MC
+Linting of module QueensPluscal
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MC
+Starting... (2026-12-01 12:52:55)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-01 12:52:55.
+Error: Invariant NoSolutions is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ todo = {<<>>}
+/\ sols = {}
+/\ pc = "nxtQ"
+
+State 2: <nxtQ line 78, col 9 to line 92, col 48 of module QueensPluscal>
+/\ todo = {<<1>>, <<2>>, <<3>>, <<4>>}
+/\ sols = {}
+/\ pc = "nxtQ"
+
+State 3: <nxtQ line 78, col 9 to line 92, col 48 of module QueensPluscal>
+/\ todo = {<<1>>, <<3>>, <<4>>, <<2, 4>>}
+/\ sols = {}
+/\ pc = "nxtQ"
+
+State 4: <nxtQ line 78, col 9 to line 92, col 48 of module QueensPluscal>
+/\ todo = {<<1>>, <<3>>, <<4>>, <<2, 4, 1>>}
+/\ sols = {}
+/\ pc = "nxtQ"
+
+State 5: <nxtQ line 78, col 9 to line 92, col 48 of module QueensPluscal>
+/\ todo = {<<1>>, <<3>>, <<4>>}
+/\ sols = {<<2, 4, 1, 3>>}
+/\ pc = "nxtQ"
+
+62 states generated, 40 distinct states found, 25 states left on queue.
+The depth of the complete state graph search is 5.
+Finished in 00s at (2026-12-01 12:52:55)
+Trace exploration spec path: ./MC_TTrace_1796151175.tla

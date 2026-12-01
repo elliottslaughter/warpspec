@@ -36,6 +36,9 @@ pub enum Sym {
     /// a union with an infinite operand, such as `Int \cup {NULL}`: two or more sets, none of
     /// them itself a union, which is only ever tested for membership
     Cup(Vec<CV>),
+    /// `a \ b` with `a` infinite and `b` listed, such as `Nat \ {0}`, which is only ever
+    /// tested for membership, as TLC tests it: in `a` and not in `b`
+    Diff(CV, CV),
 }
 
 pub type R<T> = Result<T, String>;
@@ -252,7 +255,7 @@ impl CV {
                     };
                     Ok(xs)
                 }
-                Sym::Nat | Sym::Int | Sym::Str | Sym::Seq(_) | Sym::Cup(_) => {
+                Sym::Nat | Sym::Int | Sym::Str | Sym::Seq(_) | Sym::Cup(_) | Sym::Diff(..) => {
                     Err(format!("cannot enumerate the infinite set {self}"))
                 }
             },
@@ -300,6 +303,8 @@ impl CV {
                     }
                     all
                 }
+                // an infinite set less finitely many elements
+                Sym::Diff(..) => false,
             },
             _ => return Err(eval_error(format!("IsFiniteSet of a non-set {self}"))),
         })
@@ -381,6 +386,7 @@ impl CV {
                     }
                     Ok(false)
                 }
+                Sym::Diff(a, b) => Ok(self.member(a)? && !self.member(b)?),
                 Sym::Product(ss) => match self {
                     CV::Tup(xs) if xs.len() == ss.len() => {
                         for (x, s) in xs.iter().zip(ss) {

@@ -7,7 +7,6 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 target=${GEN_TARGET:-$HOME/.cache/tla-gpu/target-gen}
 (cd "$root/gen" && CARGO_TARGET_DIR=$target cargo build -q --release)
 bin=$target/release/tla-gpu-gen
-lib=$root/third_party/CommunityModules/modules
 out=$root/model/gen
 mkdir -p "$out"
 
@@ -43,7 +42,7 @@ for m in "${models[@]}"; do
   read -r name dir spec cfg extra <<<"$m"
   # shellcheck disable=SC2086
   # a model the generator now refuses must fail the run, not keep its old file
-  if ! log=$(cd "$root/specs/$dir" && "$bin" "$spec" "$cfg" "$out/$name.rs" --lib "$lib" $extra 2>&1); then
+  if ! log=$(cd "$root/specs/$dir" && "$bin" "$spec" "$cfg" "$out/$name.rs" $extra 2>&1); then
     echo "$name: $log" >&2; failed=1
   fi
   grep -v '^note:' <<<"$log" || true

@@ -1,0 +1,32 @@
+# java -XX:+UseParallelGC -Xmx6g -cp /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/tools/tla2tools.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/tools/CommunityModules-deps.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/corpus/examples/specifications/TransitiveClosure/TransitiveClosure.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/transitiveclosure_transitiveclosure TransitiveClosure.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 100 and seed 6883638521269208723 with 1 worker on 24 cores with 5461MB heap and 64MB offheap memory [pid: 78662] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/corpus/examples/specifications/TransitiveClosure/TransitiveClosure.tla
+Parsing file /tmp/tlc-4919752118826707404/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-4919752118826707404/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-4919752118826707404/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-4919752118826707404/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-4919752118826707404/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-4919752118826707404/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-4919752118826707404/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module TransitiveClosure
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module TransitiveClosure
+Starting... (2026-12-01 12:52:55)
+Computing initial states...
+Finished computing initial states: 0 distinct states generated at 2026-12-01 12:52:55.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 0.0
+0 states generated, 0 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 0.
+Finished in 00s at (2026-12-01 12:52:55)

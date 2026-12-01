@@ -27,7 +27,6 @@ ex = root / "corpus/examples"
 home = pathlib.Path.home()
 gen = os.environ.get("SWEEP_GEN", home / ".cache/tla-gpu/target-gen/release/tla-gpu-gen")
 target = os.environ.get("SWEEP_TARGET", str(home / ".cache/tla-gpu/target-host-sweep"))
-lib = root / "third_party/CommunityModules/modules"
 out_dir = root / "model/sweep"
 threads = os.environ.get("SWEEP_THREADS", "4")
 batch = int(os.environ.get("SWEEP_BATCH", "4"))
@@ -121,7 +120,7 @@ def generate(cfg, int_bits):
     with --skip-liveness, and its row is marked SAFETY ONLY"""
     spec_path, cfg_path, model = manifest[cfg]
     name = "s_" + slug(cfg)
-    run = lambda *extra: subprocess.run([gen, spec_path.name, str(cfg_path), str(out_dir / f"{name}.rs"), "--lib", str(lib), "--int-bits", str(int_bits), *extra], cwd=spec_path.parent, capture_output=True, text=True)
+    run = lambda *extra: subprocess.run([gen, spec_path.name, str(cfg_path), str(out_dir / f"{name}.rs"), "--int-bits", str(int_bits), *extra], cwd=spec_path.parent, capture_output=True, text=True)
     p = run()
     if p.returncode != 0 and "--skip-liveness" in p.stdout + p.stderr:
         p = run("--skip-liveness")

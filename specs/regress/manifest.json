@@ -550,6 +550,126 @@
           "result": "action property failure: NoStep"
         }
       ]
+    },
+    {
+      "path": "specs/regress/DyadicMsgs.tla",
+      "models": [
+        {
+          "path": "specs/regress/DyadicMsgs.cfg",
+          "result": "success",
+          "distinctStates": 10,
+          "totalStates": 22,
+          "stateDepth": 6
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/FuncSetDomain.tla",
+      "models": [
+        {
+          "path": "specs/regress/FuncSetDomain.cfg",
+          "result": "success",
+          "distinctStates": 207,
+          "totalStates": 1013,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MemFilter.tla",
+      "models": [
+        {
+          "path": "specs/regress/MemFilter.cfg",
+          "result": "success",
+          "distinctStates": 7,
+          "totalStates": 8,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/NatDiff.tla",
+      "models": [
+        {
+          "path": "specs/regress/NatDiff.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/TheoremTuple.tla",
+      "models": [
+        {
+          "path": "specs/regress/TheoremTuple.cfg",
+          "result": "success",
+          "distinctStates": 0,
+          "totalStates": 0,
+          "stateDepth": 0
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/IdentityInst.tla",
+      "models": [
+        {
+          "path": "specs/regress/IdentityInst.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/BundledExt.tla",
+      "models": [
+        {
+          "path": "specs/regress/BundledExt.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/FoldPad.tla",
+      "models": [
+        {
+          "path": "specs/regress/FoldPad.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/JavaBits.tla",
+      "models": [
+        {
+          "path": "specs/regress/JavaBits.cfg",
+          "result": "success",
+          "distinctStates": 5,
+          "totalStates": 5,
+          "stateDepth": 5
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SpecAlias.tla",
+      "models": [
+        {
+          "path": "specs/regress/SpecAlias.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
     }
   ]
 }

@@ -8,7 +8,6 @@
 //! - token: [color: enum of 2, pos: 0..1, q: -19..12[c]]
 //!
 //! Notes:
-//! - ASSUME 1 not checked: cannot enumerate the infinite set Nat
 //! - counter[0]: no lower bound; encoded down to -27 (overflow is detected)
 //! - counter[1]: no lower bound; encoded down to -27 (overflow is detected)
 //! - token.q: no lower bound; encoded down to -19 (overflow is detected)

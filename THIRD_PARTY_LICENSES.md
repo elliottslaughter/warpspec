@@ -38,9 +38,13 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### TLA+ standard module `Bags.tla` (MIT)
+### TLA+ modules built into the generator (MIT)
 
-`gen/modules/Bags.tla` is the standard module from the [TLA+ tools](https://github.com/tlaplus/tlaplus), with `EXTENDS TLC` added, as vendored by tla-mc 0.2.2. Its license and copyright notice are in [`gen/modules/NOTICE.md`](gen/modules/NOTICE.md).
+The generator compiles these module sources into its binary (`gen/src/bundled.rs`), so specs that extend them need no `--lib`. Their licenses and copyright notices are in [`gen/modules/NOTICE.md`](gen/modules/NOTICE.md) and [`gen/modules/CommunityModules/LICENSE`](gen/modules/CommunityModules/LICENSE).
+
+- `gen/modules/Bags.tla` is the standard module from the [TLA+ tools](https://github.com/tlaplus/tlaplus), with `EXTENDS TLC` added, as vendored by tla-mc 0.2.2.
+- `gen/modules/tla2tools/{TLCExt,Randomization}.tla` are unmodified copies of the standard modules in `tla2tools.jar` v1.8.0 (rev `40a7882`) from the TLA+ tools.
+- `gen/modules/CommunityModules/*.tla` are unmodified copies of the non-theorem modules of [CommunityModules](https://github.com/tlaplus/CommunityModules) at commit `cbf7a66`, MIT licensed, Copyright (c) 2019 TLA+.
 
 ### Committed PTX (Apache-2.0)
 

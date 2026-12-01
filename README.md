@@ -55,4 +55,4 @@ cargo run --release --manifest-path host/Cargo.toml --features gpu -- gen-gpu-bf
 
 ## License
 
-Copyright 2026 Praveen Perera. Licensed under the [Apache License, Version 2.0](LICENSE). Specs copied from tlaplus/Examples, the vendored `Bags.tla` and the cuda-rust code in the committed PTX keep their own licenses; see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+Copyright 2026 Praveen Perera. Licensed under the [Apache License, Version 2.0](LICENSE). Specs copied from tlaplus/Examples, the TLA+ modules built into the generator (`gen/modules/`) and the cuda-rust code in the committed PTX keep their own licenses; see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
