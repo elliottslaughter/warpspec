@@ -4,20 +4,21 @@ tla-gpu-model-checker compiles a TLA+ spec and its TLC config into a `no_std` Ru
 
 ## Checking your own spec
 
-Generate a model into `model/gen/`, add it to the `models!` list in `host/src/generated.rs`, then run it:
+Generating a model needs a C compiler (tla-mc pulls in mimalloc). Generate a model into `model/gen/`, add it to the `models!` list in `host/src/generated.rs`, then run it:
 
 ```bash
+REPO=/path/to/tla-gpu-model-checker
 cd path/to/spec
-cargo run --release --manifest-path $REPO/gen/Cargo.toml -- Spec.tla Spec.cfg $REPO/model/gen/my_spec.rs
+cargo run --release --manifest-path "$REPO/gen/Cargo.toml" -- Spec.tla Spec.cfg "$REPO/model/gen/my_spec.rs"
 # in host/src/generated.rs:   my_spec => "../../model/gen/my_spec.rs",
-cargo run --release --manifest-path $REPO/host/Cargo.toml -- gen-cpu-bfs --model my_spec --threads 8
+cargo run --release --manifest-path "$REPO/host/Cargo.toml" -- gen-cpu-bfs --model my_spec --threads 8
 ```
 
 A spec that EXTENDS CommunityModules needs `--lib <CommunityModules>/modules`, and one with liveness properties needs `--skip-liveness`. To run it on the GPU, also add it to `gen_kernels!` in `kernels/src/lib.rs` and rebuild the PTX (below).
 
 ## Front end
 
-`gen/` (`tla-gpu-gen SPEC CFG OUT.rs`) parses the spec with tla-mc's parser. There is no SANY front end. The generator reads INIT and NEXT (or a SPECIFICATION of the form `Init /\ [][Next]_vars`), CONSTANTS, INVARIANTS, `[]P` PROPERTIES, CONSTRAINT, ACTION_CONSTRAINT and SYMMETRY. Liveness properties and fairness are refused unless `--skip-liveness` is given, in which case they are not checked. VIEW is refused, because TLC keeps the first state to reach each view, so its generated count depends on its exploration order.
+`gen/` (`tla-gpu-gen SPEC CFG OUT.rs`) parses the spec with [tla-mc](https://crates.io/crates/tla-mc)'s parser. There is no SANY front end. The generator reads INIT and NEXT (or a SPECIFICATION of the form `Init /\ [][Next]_vars`), CONSTANTS, INVARIANTS, `[]P` PROPERTIES, CONSTRAINT, ACTION_CONSTRAINT and SYMMETRY. Liveness properties and fairness are refused unless `--skip-liveness` is given, in which case they are not checked. VIEW is refused, because TLC keeps the first state to reach each view, so its generated count depends on its exploration order.
 
 ## State layout
 
@@ -40,18 +41,17 @@ Constant arithmetic is checked, so overflow or division by zero fails generation
 
 `Next` is unrolled into slots following TLC's forking rules: `\/`, `\E`, `x' \in S`, IF and CASE fork. A fork whose subformula has no primes gives the same successor on every branch, so it becomes a guard plus a multiplicity, and the generated count still matches TLC's. Each state computes an enabled-action bitmask. A loop then runs one builder per set bit and sends every successor through a single fingerprint, insert and append site.
 
-The obvious design, with an emit at every action, was instruction-cache bound on the GPU and 7× slower on LamportMutex. `--inline` builds that design for comparison.
+The obvious design, with an emit at every action, was instruction-cache bound on the GPU and 7× slower on LamportMutex. `--inline` runs that design for comparison.
 
 ## Errors and refusals
 
-A construct the generator can't lower stops generation with an error that names it. It never produces a model with different counts. At run time:
+A construct the generator can't lower stops generation with an error that names it rather than emitting an approximate model. At run time:
 
 - a value outside its encoding, a full fingerprint table or a full frontier stops the run
-- an `Assert` that fails, or a function applied outside its domain, stops the run. Inside an invariant it is reported as that invariant's violation
-- inside an action, such an error is checked only when the action's guards hold, so TLC can report an error in a conjunct before a false guard where this checker reports none. Specs that TLC checks without error get the same counts
+- an `Assert` that fails, or a function applied outside its domain, stops the run
 - ACTION_CONSTRAINT prunes a transition after it is generated, as TLC does
 
-A violation names the failing invariant, deadlock or error, but there is no counterexample trace.
+Inside an invariant, a failed `Assert` or out-of-domain function application is reported as that invariant's violation. Inside an action, those errors are checked only when the action's guards hold, so TLC can report an error in a conjunct before a false guard where this checker reports none; specs that TLC checks without error get the same counts. A violation names the failing invariant, deadlock or error, but there is no counterexample trace.
 
 ## Visited set
 
@@ -70,7 +70,7 @@ The cfg's permutations are closed into a group, as TLC does, and `fingerprint` h
 
 ## Building for the GPU
 
-The PTX is committed as `kernels/ptx/tla_gpu.sm_120.ptx` (sm_120, the RTX 50 series), so the GPU host builds with stable Rust and an NVIDIA driver for CUDA 12.8 or newer:
+The PTX is committed as `kernels/ptx/tla_gpu.sm_120.ptx` (sm_120, the RTX 50 series), so the GPU host builds with stable Rust and runs on an RTX 50-series GPU with a driver for CUDA 12.8 or newer (older GPUs cannot load sm_120 PTX and need the PTX rebuilt):
 
 ```bash
 cargo run --release --manifest-path host/Cargo.toml --features gpu -- gen-gpu-bfs --model lm_c6
