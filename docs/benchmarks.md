@@ -1,10 +1,10 @@
 # Benchmarks and TLC parity
 
-Wherever TLC v1.8.0 has a result, the generated model must give the same distinct-state count, generated-state count (TLC's "states generated") and search depth. Raw JSON for every run is in `results/`, and TLC's logs are in `results/tlc/`.
+Wherever TLC 1.8.0 (dev rev `c058b21` for headline timings; release `40a7882` in newer corpus logs) has a result, the generated model is checked for the same distinct-state count, generated-state count (TLC's "states generated") and search depth. Raw JSON for every run is in `results/`, and TLC's logs are in `results/tlc/`.
 
 ## Speed
 
-The machine has one NVIDIA RTX 5090 (32 GB) and an Intel Core Ultra 7 270K Plus (24 cores, 56 GB RAM). The generated CPU checker ran with 24 threads; CPU and GPU times are medians of 2 to 6 runs of search time, without allocation or module load. TLC ran with 24 workers, and its times are single runs of its reported total.
+The machine has one NVIDIA RTX 5090 (32 GB) and an Intel Core Ultra 7 270K Plus (24 cores, 56 GB RAM). The generated CPU checker ran with 24 threads; CPU and GPU times are medians of 2 to 6 runs of search time, without allocation or module load. TLC (`c058b21`) ran with 24 workers and default `MSBDiskFPSet`, and its times are single runs of its reported total. (With `OffHeapDiskFPSet`, TLC runs EWD998 N = 4 in 330.1 s; see `results/tlc/ewd998-n4-w24-offheap.log`.)
 
 | Model | Distinct states | Generated | Depth | TLC | CPU | GPU |
 |---|---:|---:|---:|---:|---:|---:|
@@ -21,7 +21,7 @@ The machine has one NVIDIA RTX 5090 (32 GB) and an Intel Core Ultra 7 270K Plus 
 
 On these models the GPU runs the same generated code 20 to 49 times faster than the 24-core CPU build. The last row uses the compact visited set at 0.9 load, 5.93 bytes a state.
 
-The generator was written without looking at PaxosCommit. On RM = 3 the GPU is 20.5× the generated CPU checker and about 4,600× TLC.
+The generator was written without looking at PaxosCommit. On RM = 3, GPU search took 3.65 s against 74.9 s for the 24-core generated CPU search (20.5×) and 4 h 40 min for TLC total.
 
 ## tlaplus/Examples coverage
 
@@ -30,7 +30,7 @@ The generator was written without looking at PaxosCommit. On RM = 3 the GPU is 2
 | Outcome | Models |
 |---|---:|
 | Same distinct, generated and depth as TLC | 87 |
-| Same violation as TLC | 9 |
+| Invariant violation where TLC reports one (matched by violation category) | 9 |
 | Success, where the manifest records success but no counts | 11 |
 | Not compared (below) | 4 |
 | **Generated** | **111** |
@@ -38,16 +38,16 @@ The generator was written without looking at PaxosCommit. On RM = 3 the GPU is 2
 
 46 of the 87 exact matches have liveness properties, so they match for safety only.
 
-The 9 violations are DieHard, MCDieHarder, MissionariesAndCannibals, StaleShrinkV3Cascade, StaleShrinkV6TooShort, ACP_NB_WRONG_TLC, MC_spanning and both Tower of Hanoi configs (`Hanoi.toolbox/Model_1/MC.cfg` and `Hanoi_anim.cfg`). The 11 count-less successes are MCKVSSafetyMedium, three Elevator configs, MCPaxosSmall, two Slush configs, aba_asyn_byz, bcastFolklore, PConProof and EWD998 at `--int-bits 8`.
+The 9 violations are DieHard, MCDieHarder, MissionariesAndCannibals, StaleShrinkV3Cascade, StaleShrinkV6TooShort, ACP_NB_WRONG_TLC, MC_spanning and both Tower of Hanoi configs (`Hanoi.toolbox/Model_1/MC.cfg` and `Hanoi_anim.cfg`). The 11 count-less successes are MCKVSSafetyMedium, three Elevator configs, MCPaxosSmall, two Slush configs, aba_asyn_byz, bcastFolklore, PConProof and EWD998 at `--int-bits 8` (`MCKVSSafetyMedium` and `EWD998` also match exact TLC logs in `results/tlc/`, though the automated sweep consulted only the manifest for them).
 
 The 4 not compared:
 
-- `MCKVSSafetyLarge` ran past the CPU sweep's 600 s limit. Its GPU counts are in the table above.
+- `MCKVSSafetyLarge` ran past the CPU sweep's 600 s limit (an earlier capacity-limited CPU check in `results/gen/sweep-check-kvs-large.tsv` hit `table full`). Its GPU counts are in the table above.
 - SimplifiedFastPaxos `FastPaxos.cfg` generates 13.6 MB of Rust, which did not compile within 40 minutes.
 - SpecificationRefinement's `bad` config fails a liveness property under TLC, which this checker doesn't test. Its safety part agrees.
 - `c1cs` has no TLC result to compare with.
 
-No generated model gives a count or verdict that differs from TLC's. The generator's own regression fixtures (`specs/regress/`) also match TLC.
+No generated model gives a count or verdict that differs from TLC's. The generator's own regression fixtures (`specs/regress/`: 5 with TLC counts and 1, `SymBounds`, that must be refused) also pass.
 
 ### What the refused models need
 
@@ -72,8 +72,8 @@ A model's reference counts come from, in order: a single-worker TLC v1.8.0 log i
 
 The CPU results above were also checked on a GPU of a different generation: an NVIDIA L40S (48 GB, Ada, sm_89) on Modal (about 7 minutes total), running PTX built for sm_89. Results are in `results/gpu/modal-l40s/`.
 
-- 96 tlaplus/Examples models and the 5 regression fixtures (`specs/regress/`) gave the same result as on the CPU: TLC's counts or violation, or the CPU checker's counts where TLC recorded none. The 11 models with more than 1 MB of generated Rust were left out of the bundle (`MCBakery`, `bosco`, `PConProof`, `VoteProof`, `CoffeeCan1000Beans`, `ElevatorSafetyLarge`, `ElevatorSafetyMedium`, `MCPaxosSmall`, `SpanTree`, `Hanoi.toolbox/Model_1/MC.cfg` and `PaxosCommit`).
-- All 21 benchmark models in `scripts/gpu-run.sh` matched TLC with both the mask-loop and `--inline` successor code, and `compute-sanitizer` memcheck was clean on the 20 runs it covers.
+- 96 tlaplus/Examples configurations and the 5 regression fixtures (`specs/regress/`) reproduced the CPU results: 81 against TLC reference counts, 8 by violation category, and 7 against CPU reference counts where TLC recorded none. The 11 configurations with more than 1 MB of generated Rust were left out of the bundle (`MCBakery`, `bosco`, `PConProof`, `VoteProof`, `CoffeeCan1000Beans`, `ElevatorSafetyLarge`, `ElevatorSafetyMedium`, `MCPaxosSmall`, `SpanTree`, `Hanoi.toolbox/Model_1/MC.cfg` and `PaxosCommit`).
+- In the 21-configuration benchmark suite in `scripts/gpu-run.sh`, 20 matched TLC reference counts and 1 (`kvs_medium_nosym`) matched CPU reference counts, with both the mask-loop and `--inline` successor code, and `compute-sanitizer` memcheck was clean on all 20 runs it covers.
 - `MCKVSSafetyLarge` gave 594,616,815 / 13,385,471,536 / 30, the same as on the RTX 5090.
 - PaxosCommit RM = 3 took 4.70 s, against 3.65 s on the RTX 5090.
 
@@ -83,15 +83,16 @@ Benchmark models on the CPU, and their regeneration:
 
 ```bash
 scripts/gen_models.sh && git diff --exit-code model/gen
-cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model pc_r3 --threads 24
+cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model pc_r3 --slots 1800000000 --threads 24
 ```
 
 The tlaplus/Examples sweep, which needs `corpus/examples`, CommunityModules and, for new TLC references, `tla2tools.jar`:
 
 ```bash
-scripts/gen_sweep.py                # results/gen/sweep.tsv
-scripts/tlc_examples_oracle.py      # optional: single-worker TLC logs
-scripts/sweep_check.py              # results/gen/sweep-check.tsv
+cargo build --release --manifest-path gen/Cargo.toml
+python3 scripts/gen_sweep.py                # results/gen/sweep.tsv
+python3 scripts/tlc_examples_oracle.py      # optional: single-worker TLC logs
+python3 scripts/sweep_check.py              # results/gen/sweep-check.tsv
 ```
 
 GPU timing and regression runs: after `scripts/build-gpu.sh` (or with `TLAGPU_BIN` set), run `scripts/gpu-run.sh <tag> <phases>`, where `gencheck`, `genbench`, `genpc`, `kvs` and `sym` are the phases for generated models. Results land in `results/gpu/<tag>/`.
@@ -99,7 +100,7 @@ GPU timing and regression runs: after `scripts/build-gpu.sh` (or with `TLAGPU_BI
 GPU verification of the corpus. Build the bundle on a CPU machine with cuda-oxide installed, then run it on the GPU machine:
 
 ```bash
-GPU_VERIFY_ARCH=sm_89 scripts/gpu_verify.py build   # ~/.cache/tla-gpu/gpu-verify.tgz
+GPU_VERIFY_ARCH=sm_89 python3 scripts/gpu_verify.py build   # ~/.cache/tla-gpu/gpu-verify.tgz
 # on the GPU machine
 tar xzf gpu-verify.tgz && python3 gpu-verify/gpu_verify.py run
 # or on Modal, one L40S, with a 20-minute cap

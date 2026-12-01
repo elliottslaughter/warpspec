@@ -4,7 +4,7 @@ tla-gpu-model-checker compiles a TLA+ spec and its TLC config into a `no_std` Ru
 
 ## Checking your own spec
 
-Generating a model needs a C compiler (tla-mc pulls in mimalloc). Generate a model into `model/gen/`, add it to the `models!` list in `host/src/generated.rs`, then run it:
+Generating a model needs Rust 1.88 or newer and a C compiler (tla-mc pulls in mimalloc). Generate a model into `model/gen/`, add it to the `models!` list in `host/src/generated.rs`, then run it:
 
 ```bash
 REPO=/path/to/tla-gpu-model-checker
@@ -45,13 +45,13 @@ The obvious design, with an emit at every action, was instruction-cache bound on
 
 ## Errors and refusals
 
-A construct the generator can't lower stops generation with an error that names it rather than emitting an approximate model. At run time:
+The generator is designed to stop with an error naming any construct it cannot lower rather than emitting an approximate model; the TLC sweep checks that goal on the corpus. At run time:
 
 - a value outside its encoding, a full fingerprint table or a full frontier stops the run
 - an `Assert` that fails, or a function applied outside its domain, stops the run
 - ACTION_CONSTRAINT prunes a transition after it is generated, as TLC does
 
-Inside an invariant, a failed `Assert` or out-of-domain function application is reported as that invariant's violation. Inside an action, those errors are checked only when the action's guards hold, so TLC can report an error in a conjunct before a false guard where this checker reports none; specs that TLC checks without error get the same counts. A violation names the failing invariant, deadlock or error, but there is no counterexample trace.
+Inside an invariant, a failed `Assert` or out-of-domain function application is reported as `invariant violated`. Inside an action, those errors are checked only when the action's guards hold, so TLC can report an error in a conjunct before a false guard where this checker reports none; specs that TLC checks without error get the same counts. Violations report `invariant violated`, `deadlock` or the runtime error, without naming the invariant or printing a counterexample trace.
 
 ## Visited set
 
@@ -62,7 +62,7 @@ There are two exact 64-bit fingerprint sets, shared by the CPU and GPU drivers:
 
 Each BFS level is expanded, filtered against the set and then inserted, so inserts take no locks. A full table stops the run rather than dropping states.
 
-States that fit in one word are stored exactly. Wider states use a 64-bit hash, as TLC does, so a hash collision could hide a state. The collision odds are not reported.
+States packed into fewer than 64 bits are stored directly as their own key (collision-free). Full 64-bit and multi-word states use a 64-bit fingerprint (mapping zero to one), so a hash collision could hide a state. The collision odds are not reported.
 
 ## SYMMETRY
 

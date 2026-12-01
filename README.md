@@ -1,10 +1,10 @@
 # tla-gpu-model-checker
 
-An explicit-state model checker for TLA+ that compiles a spec and its TLC config to Rust, then runs breadth-first search on an NVIDIA GPU or on every core of a CPU. Its counts are compared against TLC v1.8.0: the same distinct states, generated states and search depth. This is research code.
+An explicit-state model checker for TLA+ that compiles a spec and its TLC config to Rust, then runs breadth-first search on an NVIDIA GPU or on every core of a CPU. Its counts are compared against TLC 1.8.0 (dev rev `c058b21` and release `40a7882`): the same distinct states, generated states and search depth. This is research code.
 
 ## Benchmarks
 
-One RTX 5090 against TLC v1.8.0 with 24 workers and the same generated code on 24 CPU threads. CPU and GPU times are search time; TLC's are its reported total.
+One RTX 5090 against TLC (`c058b21`, 24 workers, default `MSBDiskFPSet`) and the same generated code on 24 CPU threads. CPU and GPU times are search time; TLC's are its reported total.
 
 | Model | Distinct states | TLC | CPU | GPU |
 |---|---:|---:|---:|---:|
@@ -14,15 +14,15 @@ One RTX 5090 against TLC v1.8.0 with 24 workers and the same generated code on 2
 | KeyValueStore `MCKVSSafetyLarge` | 594,616,815 | — | — | 3.93 s |
 | EWD998, N = 4, pending ≤ 5 | 2,127,805,446 | — | — | 3.91 s |
 
-Every count TLC reported matches exactly. [docs/benchmarks.md](docs/benchmarks.md) has generated-state counts, depths, how each number was measured and where the counts for the two rows TLC didn't run come from.
+Every count TLC reported matches exactly (with `OffHeapDiskFPSet`, TLC runs EWD998 N = 4 in 330.1 s). [docs/benchmarks.md](docs/benchmarks.md) has generated-state counts, depths, how each number was measured and where the counts for the two rows TLC didn't run come from.
 
 ## tlaplus/Examples
 
-The generator compiles 111 of the 191 exhaustive models in [tlaplus/Examples](https://github.com/tlaplus/Examples). Of those, 107 agree with TLC on the CPU: 87 with the same counts, 9 with the same violation and 11 that succeed where TLC recorded no counts. The other 4 could not be compared. No model gives a different count or verdict. On an NVIDIA L40S, the 96 of those with under 1 MB of generated Rust gave the same results on the GPU, as did the 21 benchmark and regression models; see [docs/benchmarks.md](docs/benchmarks.md#gpu-verification).
+With liveness skipped, the generator produces Rust for 111 of the 191 exhaustive-search configurations in [tlaplus/Examples](https://github.com/tlaplus/Examples). On the CPU, 87 match TLC's distinct, generated and depth counts, 9 report an invariant violation where TLC does, and 11 succeed where the manifest records no counts. Four could not be compared, and none disagrees. On an NVIDIA L40S, the 96 configurations under 1 MB of generated Rust reproduced the CPU results (81 against TLC counts, 8 violation category, 7 CPU counts), and in the 21-case benchmark suite 20 matched TLC counts and 1 matched CPU counts; see [docs/benchmarks.md](docs/benchmarks.md#gpu-verification).
 
 ## Quickstart
 
-Needs Rust 1.85 or newer (edition 2024). Each run uses about 1 GiB of RAM.
+Needs Rust 1.88 or newer. Each run uses about 1 GiB of RAM.
 
 ```bash
 git clone https://github.com/praveenperera/tla-gpu-model-checker && cd tla-gpu-model-checker
@@ -50,8 +50,8 @@ cargo run --release --manifest-path host/Cargo.toml --features gpu -- gen-gpu-bf
 - Safety only: invariants and `[]P` properties are checked. Liveness and fairness are refused unless `--skip-liveness` is given, and VIEW is refused.
 - There is no SANY front end. Each variable needs a type from a TypeOK-style `x \in S` invariant or from its Init values.
 - The visited set and frontier must fit in GPU memory, or in RAM on the CPU.
-- A violation names the failing invariant but gives no counterexample trace.
-- Anything the generator can't compile stops generation with an error, and a full table or an out-of-range value stops the run.
+- A violation reports `invariant violated` (or `deadlock`), without naming the invariant or printing a counterexample trace.
+- Anything the generator can't lower stops generation with an error, and a full table or an out-of-range value stops the run.
 
 ## License
 
