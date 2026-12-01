@@ -1817,7 +1817,13 @@ impl<'a> Gen<'a> {
         let Ty::Seq { elem, .. } = t else {
             unreachable!()
         };
+        let cap = Self::seq_parts(t).2 as i64;
         let raw = match i {
+            // past the capacity is past the length, which TLC reports as an error
+            V::C(CV::Int(k)) if *k < 1 || *k > cap => {
+                self.check(cx, "false".into(), Kind::Error);
+                "0u64".to_string()
+            }
             V::C(CV::Int(k)) => self.t(
                 cx,
                 "u64",
@@ -1840,6 +1846,18 @@ impl<'a> Gen<'a> {
             }
         };
         self.decode(cx, elem, &raw)
+    }
+
+    /// s[i] as TLA+ reads it: an index outside 1..Len(s) is TLC's error
+    fn seq_get(&self, cx: &mut Cx, t: &Ty, c: &str, i: &V) -> R<V> {
+        let len = self.seq_len(cx, t, c);
+        let lo = self.arith(cx, "<=", V::C(CV::Int(1)), i.clone())?;
+        let hi = self.arith(cx, "<=", i.clone(), len)?;
+        match self.and(cx, lo, hi)? {
+            V::C(CV::Bool(true)) => {}
+            ok => self.check(cx, bv(&ok)?, Kind::Error),
+        }
+        self.seq_at(cx, t, c, i)
     }
 
     fn seq_tail(&self, cx: &mut Cx, t: &Rc<Ty>, c: &str) -> V {
@@ -3092,7 +3110,7 @@ impl<'a> Gen<'a> {
                 ))),
             },
             ("Head", [s]) => match s {
-                V::Seq(t, c) => self.seq_at(cx, t, c, &V::C(CV::Int(1))),
+                V::Seq(t, c) => self.seq_get(cx, t, c, &V::C(CV::Int(1))),
                 _ => Ok(graph(s)
                     .ok_or("Head of a non-sequence")?
                     .into_iter()
@@ -3101,7 +3119,13 @@ impl<'a> Gen<'a> {
                     .1),
             },
             ("Tail", [s]) => match s {
-                V::Seq(t, c) => Ok(self.seq_tail(cx, t, c)),
+                V::Seq(t, c) => {
+                    // Tail(<<>>) is TLC's error
+                    let len = self.seq_len(cx, t, c);
+                    let ok = self.arith(cx, ">=", len, V::C(CV::Int(1)))?;
+                    self.check(cx, bv(&ok)?, Kind::Error);
+                    Ok(self.seq_tail(cx, t, c))
+                }
                 _ => Ok(norm(V::Tup(
                     graph(s)
                         .ok_or("Tail of a non-sequence")?
@@ -3435,7 +3459,7 @@ impl<'a> Gen<'a> {
             return Ok(V::C(fc.apply(kc)?));
         }
         if let V::Seq(t, c) = f {
-            return self.seq_at(cx, t, c, k);
+            return self.seq_get(cx, t, c, k);
         }
         if let V::E(u, c) = f {
             let mut acc = None;

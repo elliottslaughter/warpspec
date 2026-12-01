@@ -148,6 +148,23 @@ impl Ty {
         if xs.iter().all(|x| matches!(x, CV::Bool(_))) {
             return Ok(Ty::Bool);
         }
+        // tuples of different lengths, such as a cfg's bounded Seq(S): sequences up to the
+        // longest, over every element they hold
+        if xs.iter().all(|x| matches!(x, CV::Tup(_))) && xs.iter().any(|x| !matches!(x, CV::Tup(t) if !t.is_empty() && t.len() == first_len(&xs))) {
+            let mut cap = 0;
+            let mut elems = Vec::new();
+            for x in &xs {
+                if let CV::Tup(t) = x {
+                    cap = cap.max(t.len());
+                    elems.extend(t.iter().cloned());
+                }
+            }
+            return Ok(Ty::Seq {
+                elem: Box::new(Ty::of_set(&CV::set(elems))?),
+                cap: Some(cap),
+                cap_c: false,
+            });
+        }
         // records with one field set: a record type whose fields range over the values seen
         if let CV::Rec(f0) = &xs[0] {
             let names: Vec<&String> = f0.iter().map(|(n, _)| n).collect();
