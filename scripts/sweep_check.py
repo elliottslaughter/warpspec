@@ -141,19 +141,31 @@ def build(names, b, slot):
 tsv = pathlib.Path(os.environ.get("SWEEP_TSV", root / "results/gen/sweep-check.tsv"))
 
 
-def check(host, name, cfg):
-    """The TSV row for one generated model, run on the CPU and compared with TLC"""
+def oracle(cfg):
+    """TLC's outcome for a cfg, its counts when it completed, and where they come from"""
     *_, model = manifest[cfg]
     res = model.get("result", "")
     counts = None
     if all(k in model for k in ("distinctStates", "totalStates", "stateDepth")):
         counts = (model["distinctStates"], model["totalStates"], model["stateDepth"])
     log = tlc_log(cfg)
-    src = "manifest"
     if log is not None:
         lres, lcounts = tlc_result(log)
         if lres != "unknown":
-            res, counts, src = lres, lcounts, log.name
+            return lres, lcounts, log.name
+    return res, counts, "manifest"
+
+
+def expected(cfg):
+    """The expected column for a cfg whose model did not run"""
+    res, counts, src = oracle(cfg)
+    exp = f"success {'/'.join(map(str, counts))}" if res == "success" and counts else (res or "?")
+    return exp + (f" [{src}]" if src != "manifest" else "")
+
+
+def check(host, name, cfg):
+    """The TSV row for one generated model, run on the CPU and compared with TLC"""
+    res, counts, src = oracle(cfg)
     # a manifest result of "unknown" means TLC never finished, so there is nothing to compare
     if res not in ("success", "safety failure", "deadlock failure", "liveness failure") and not res.startswith("safety failure: "):
         return f"{cfg}\t{name}\t{res or '?'}\tnot run\tNO ORACLE"
@@ -222,9 +234,9 @@ def sweep(cfgs, int_bits):
                 if host:
                     out[cfg] = check(host, name, cfg)
                 elif err[0].startswith("build over"):
-                    out[cfg] = f"{cfg}\t{name}\t?\t{err[0]}\tBUILD TIMEOUT"
+                    out[cfg] = f"{cfg}\t{name}\t{expected(cfg)}\t{err[0]}\tBUILD TIMEOUT"
                 else:
-                    out[cfg] = f"{cfg}\t{name}\t?\tbuild failed: {err[0][:120]}\tBUILD FAIL"
+                    out[cfg] = f"{cfg}\t{name}\t{expected(cfg)}\tbuild failed: {err[0][:120]}\tBUILD FAIL"
                 print(out[cfg], flush=True)
             return out
         finally:

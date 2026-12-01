@@ -131,7 +131,7 @@ specifications/allocator/SimpleAllocator.cfg	ok	400	1 words, 27 slots, 1 initial
 specifications/barriers/Barrier.cfg	ok	64	1 words, 7 slots, 1 initial states, deadlock check true
 specifications/barriers/Barriers.cfg	ok	29279	1 words, 90 slots, 1 initial states, deadlock check true
 specifications/bcastByz/bcastByz.cfg	ok	14424	1 words, 257 slots, 64 initial states, deadlock check true
-specifications/bcastByz/bcastByzNoBcast.cfg	timeout	45	over 120 s
+specifications/bcastByz/bcastByzNoBcast.cfg	rejected	45	generated code is 139 MB, over the 16 MB limit: runtime set operations unroll per element
 specifications/bcastFolklore/bcastFolklore.cfg	ok		1 words, 252 slots, 16 initial states, deadlock check true
 specifications/bosco/bosco.cfg	ok		1 words, 3156 slots, 8 initial states, deadlock check true
 specifications/braf/BufferedRandomAccessFile.cfg	rejected	3316	module Common not found
