@@ -155,6 +155,10 @@ def run():
         elif exp.startswith("safety failure: "):
             # the invariant TLC names, and no other error, such as a full table
             ok = got == "invariant violated: " + exp.removeprefix("safety failure: ")
+        elif exp.startswith("evaluation error: "):
+            ok = got == "error evaluating invariant " + exp.removeprefix("evaluation error: ")
+        elif exp == "evaluation error":
+            ok = got == "encoding overflow" or got.startswith("error evaluating invariant ")
         elif exp == "safety failure":
             ok = got.startswith("invariant violated: ") and ", " not in got
         else:

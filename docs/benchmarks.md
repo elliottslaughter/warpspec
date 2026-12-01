@@ -29,37 +29,37 @@ The generator was written without looking at PaxosCommit. On RM = 3, GPU search 
 
 | Outcome | Models |
 |---|---:|
-| Same distinct, generated and depth as TLC | 107 |
-| Stops on the invariant TLC reports violated | 9 |
-| Not compared (below) | 3 |
-| **Generated** | **119** |
-| Refused at generation | 72 |
+| Same distinct, generated and depth as TLC | 130 |
+| Stops on the invariant TLC reports violated | 12 |
+| Fail-closed runtime encoding overflow (`EWD998Chan`, variant records) | 1 |
+| Not compared (below) | 4 |
+| **Generated** | **147** |
+| Refused at generation | 44 |
 
-59 of the 107 exact matches have liveness properties, so they match for safety only.
+72 of the 130 exact matches have liveness properties, so they match for safety only.
 
-The 9 violations, with the invariant both report: DieHard and MCDieHarder (`NotSolved`), MissionariesAndCannibals (`Solution`), StaleShrinkV3Cascade and StaleShrinkV6TooShort (`Safety`), ACP_NB_WRONG_TLC (`AC1`), MC_spanning (`TypeOK`), and both Tower of Hanoi configs (`NotSolved`). EWD998 runs at `--int-bits 8`.
+The 12 violations, with the invariant both report: DieHard, MCDieHarder and MCDieHardest (`NotSolved`), MissionariesAndCannibals (`Solution`), FourQueens (`NoSolutions`), MCCheckpointCoordinationFailure (`SafetyInvariant`), StaleShrinkV3Cascade and StaleShrinkV6TooShort (`Safety`), ACP_NB_WRONG_TLC (`AC1`), MC_spanning (`TypeOK`), and both Tower of Hanoi configs (`NotSolved`). EWD998 runs at `--int-bits 8`.
 
-The 3 not compared:
+The 4 not compared:
 
-- `MCKVSSafetyLarge` does not fit the CPU sweep: its 594,616,815 states outgrow the sweep's hash table, and the last sweep's run was killed for memory (an earlier capacity-limited CPU check in `results/gen/sweep-check-kvs-large.tsv` hit `table full`). Its GPU counts are in the table above.
+- `MCKVSSafetyLarge` does not fit the CPU sweep (over 600 s on 4 threads; its 594,616,815-state GPU counts are in the table above).
 - SpecificationRefinement's `bad` config fails its `Refinement` PROPERTY, an action property the manifest records as a liveness failure. This checker skips such properties with `--skip-liveness`, so it reports success on the invariants alone and is not compared.
-- `c1cs` has no TLC result to compare with.
+- `c1cs` and `CarTalkPuzzle/Model_3` have no TLC result to compare with.
 
-No generated model gives a count or verdict that differs from TLC's. The generator's own regression fixtures (`specs/regress/`: 10 with TLC counts, 2 where TLC fails evaluating an invariant, and 1, `SymBounds`, that must be refused) also pass.
+No generated model gives a count or verdict that differs from TLC's (`EWD998Chan` stops cleanly at run time with `encoding overflow` because its channels mix two record shapes). All 36 regression fixtures in `specs/regress/` (31 with TLC counts and 5 where TLC stops with an evaluation error) also pass.
 
 ### What the refused models need
 
 | Cause | Models |
 |---|---:|
-| A variable with no TypeOK type whose Init gives no usable shape (empty functions or sequences, `Nat`, `Seq(S)`, strings) | 21 |
-| A config with neither SPECIFICATION nor INIT/NEXT | 10 |
-| Modules the generator doesn't load (TLCExt, Randomization, braf's Common) | 7 |
-| Parser gaps: `\cdot`, parameterized INSTANCE, Bitwise `\|`, a definition form in diskpaxos's `Synod.tla` | 7 |
+| Missing/unbounded type shape or runtime-domain function sets | 11 |
+| Unloaded modules & TLC/random extensions (`TLCExt`, `Randomization`, `RandomElement`, `Common`, `POSTCONDITION`) | 9 |
 | VIEW | 5 |
-| Infinite sets in invariants or actions (`Seq(S)`, `Nat`, `Int`) | 5 |
+| Runtime recursion or generation over 120 s (`CoffeeCan3000Beans`, `MCbtree`, `TLCSailfish1/2`) | 4 |
+| Infinite sets in actions or ASSUMEs (`Seq(S)`, `Int`) | 3 |
 | Bitsets over more than 4,096 elements | 3 |
-| Generation over 120 s | 1 |
-| Other single constructs | 13 |
+| Temporal / Init-only specs | 3 |
+| Other single constructs | 6 |
 
 ### TLC references
 
@@ -67,12 +67,16 @@ A model's reference counts come from, in order: a single-worker TLC v1.8.0 log i
 
 ## GPU verification
 
-The CPU results above were also checked on a GPU of a different generation: an NVIDIA L40S (48 GB, Ada, sm_89) on Modal (about 7 minutes total), running PTX built for sm_89. Results are in `results/gpu/modal-l40s/`.
+The CPU results above were also checked on a GPU of a different generation: an NVIDIA L40S (48 GB, Ada, sm_89) on Modal (424 s in the container), running PTX built for sm_89 with `GPU_VERIFY_MAX_BYTES=250000`. Results are in `results/gpu/modal-l40s/`.
 
-- 97 tlaplus/Examples configurations and 6 regression fixtures (`specs/regress/`) reproduced the CPU results: 89 against TLC reference counts and 8 by the invariant TLC names. The 12 configurations and 1 fixture with more than 1 MB of generated Rust were left out of the bundle (`MCBakery`, `bosco`, `PConProof`, `VoteProof`, `CoffeeCan1000Beans`, `ElevatorSafetyLarge`, `ElevatorSafetyMedium`, `MCPaxosSmall`, `SpanTree`, `AllocatorImplementation`, `Hanoi.toolbox/Model_1/MC.cfg`, `PaxosCommit` and `SetJoin`).
+- All 104 tlaplus/Examples configurations under 250 KB of generated Rust reproduced the CPU results on the GPU: 95 against TLC reference counts and 9 by the invariant TLC names, with 0 mismatches. All 35 regression fixtures under 250 KB also matched TLC on the GPU (30 by exact counts and 5 by matching evaluation error).
 - All 21 configurations of the benchmark suite in `scripts/gpu-run.sh` matched TLC reference counts with both the mask-loop and `--inline` successor code, and `compute-sanitizer` memcheck was clean on all 20 runs it covers.
-- `MCKVSSafetyLarge` gave 594,616,815 / 13,385,471,536 / 30, the same as on the RTX 5090.
-- PaxosCommit RM = 3 took 4.77 s, against 3.65 s on the RTX 5090.
+- `MCKVSSafetyLarge` gave 594,616,815 / 13,385,471,536 / 30 in 4.90 s, matching the RTX 5090.
+- PaxosCommit RM = 3 took 4.80 s with the enabled-mask loop (vs 40.23 s `--inline`, 8.4×), against 3.65 s on the RTX 5090.
+
+### Code size and compile-time improvements
+
+Call-by-need staging, word-parallel bitset lowering and runtime family loops cut generated Rust size 5×–10× on the larger models and eliminated compile-time blowups: `pc_r2` 1.23 MB → 229 KB (host compile 8.2 s → 1.1 s), `pc_r3` 1.87 MB → 363 KB (20.0 s → 1.5 s), `pc_a4` 3.20 MB → 344 KB (76.7 s → 1.4 s), `FastPaxos` 13.6 MB → 5.03 MB (3,158 s → 16 s), and `bcastByzNoBcast` ~139 MB refused → 140 KB. Full `sm_120` PTX build time dropped from 518 s to 285 s, and `pc_a4_expand` register spills dropped from 152 B to 16 B.
 
 ## Reproducing
 

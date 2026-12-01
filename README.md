@@ -18,7 +18,7 @@ Every count TLC reported matches exactly (with `OffHeapDiskFPSet`, TLC runs EWD9
 
 ## tlaplus/Examples
 
-With liveness skipped, the generator produces Rust for 119 of the 191 exhaustive-search configurations in [tlaplus/Examples](https://github.com/tlaplus/Examples). On the CPU, 107 match TLC's distinct, generated and depth counts, and 9 stop on the same violated invariant TLC names. Three could not be compared, and none disagrees. On an NVIDIA L40S, the 97 configurations under 1 MB of generated Rust reproduced the CPU results (89 against TLC counts, 8 by invariant name), and all 21 cases of the benchmark suite matched TLC counts; see [docs/benchmarks.md](docs/benchmarks.md#gpu-verification).
+With liveness skipped, the generator produces Rust for 147 of the 191 exhaustive-search configurations in [tlaplus/Examples](https://github.com/tlaplus/Examples). On the CPU, 130 match TLC's distinct, generated and depth counts, and 12 stop on the same violated invariant TLC names. One fails closed at run time with an encoding overflow (`EWD998Chan`, whose channels mix two record shapes), 4 could not be compared, and none gives a wrong count or verdict. On an NVIDIA L40S, all 104 configurations under 250 KB of generated Rust reproduced the CPU results (95 against TLC counts, 9 by invariant name), all 35 regression fixtures under 250 KB matched TLC, and all 21 cases of the benchmark suite matched TLC counts; see [docs/benchmarks.md](docs/benchmarks.md#gpu-verification).
 
 ## Quickstart
 
