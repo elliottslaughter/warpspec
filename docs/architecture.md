@@ -90,18 +90,18 @@ cargo run --release --manifest-path host/Cargo.toml --features gpu -- gen-gpu-bf
 Rebuilding the PTX needs cuda-oxide at the pinned `NVIDIA/cuda-rust` revision, Rust 1.99.1, LLVM tools for that toolchain and a CUDA toolkit:
 
 ```bash
-scripts/install-oxide.sh
-scripts/build-ptx.sh sm_120   # or sm_89 for an L40S; older-arch PTX JITs forward onto newer GPUs
+cargo xtask build install-oxide
+cargo xtask build ptx sm_120   # or sm_89 for an L40S; older-arch PTX JITs forward onto newer GPUs
 ```
 
-The build refuses PTX that contains a `call`, and writes `ptxas -v` register and spill counts next to the PTX. The host embeds `tla_gpu.sm_120.ptx`, so to run PTX built for another arch, copy it over that file before building the host (`scripts/gpu_verify.py` does this when `GPU_VERIFY_ARCH` is set).
+The build refuses PTX that contains a `call`, and writes `ptxas -v` register and spill counts next to the PTX. The host embeds `tla_gpu.sm_120.ptx`, so to run PTX built for another arch, copy it over that file before building the host (`cargo xtask verify gpu-build --arch` does this, and points the host at each model's shard PTX through `TLAGPU_PTX`).
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
 | `gen/` | The generator: spec and cfg to a `no_std` Rust model |
-| `model/gen/` | Generated models; `scripts/gen_models.sh` rewrites them |
+| `model/gen/` | Generated models; `cargo xtask gen models` rewrites them |
 | `model/ewd998.rs`, `model/lamport.rs` | Hand-written models the generator was measured against |
 | `model/cset.rs` | The compact visited set |
 | `host/` | CLI with the CPU and GPU (`--features gpu`) BFS drivers; prints one JSON object per run |

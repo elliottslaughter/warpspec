@@ -25,7 +25,7 @@ The generator was written without looking at PaxosCommit. On RM = 3, GPU search 
 
 ## tlaplus/Examples coverage
 
-`scripts/gen_sweep.py` runs the generator on all 191 exhaustive models listed in the tlaplus/Examples manifests (commit `ca16805`), with liveness skipped. `scripts/sweep_check.py` then runs each generated model on the CPU and compares it with TLC. The results are in `results/gen/sweep.tsv` and `results/gen/sweep-check.tsv`.
+`cargo xtask gen sweep` runs the generator on all 191 exhaustive models listed in the tlaplus/Examples manifests (commit `ca16805`), with liveness skipped. `cargo xtask verify sweep-check` then runs each generated model on the CPU and compares it with TLC. The results are in `results/gen/sweep.tsv` and `results/gen/sweep-check.tsv`.
 
 | Outcome | Models |
 |---|---:|
@@ -63,14 +63,14 @@ No generated model gives a count or verdict that differs from TLC's (`EWD998Chan
 
 ### TLC references
 
-A model's reference counts come from, in order: a single-worker TLC v1.8.0 log in `results/tlc/examples/`, a log in `results/tlc/` named in `scripts/sweep_check.py`'s `local_oracle`, then the tlaplus/Examples manifest. Every model compared above has a TLC log or manifest counts; EWD998's log comes from `specs/ewd998/EWD998_N4_safety.cfg`, the same cfg without its liveness PROPERTIES. With one worker, TLC's reported depth is the BFS depth. Several manifests record a deeper depth from multi-worker runs: EWD840 10 against 9, ElevatorSafetySmall 37 against 36, and btree's `kvstore.cfg` 11 against 9. In each case the single-worker log agrees with the generated model. `scripts/tlc_examples_oracle.py` writes those logs.
+A model's reference counts come from, in order: a single-worker TLC v1.8.0 log in `results/tlc/examples/`, a log in `results/tlc/` named in `LOCAL_ORACLES` in `xtask/src/verify.rs`, then the tlaplus/Examples manifest. Every model compared above has a TLC log or manifest counts; EWD998's log comes from `specs/ewd998/EWD998_N4_safety.cfg`, the same cfg without its liveness PROPERTIES. With one worker, TLC's reported depth is the BFS depth. Several manifests record a deeper depth from multi-worker runs: EWD840 10 against 9, ElevatorSafetySmall 37 against 36, and btree's `kvstore.cfg` 11 against 9. In each case the single-worker log agrees with the generated model. `scripts/tlc_examples_oracle.py` writes those logs.
 
 ## GPU verification
 
 The CPU results above were also checked on a GPU of a different generation: an NVIDIA L40S (48 GB, Ada, sm_89) on Modal (424 s in the container), running PTX built for sm_89 with `GPU_VERIFY_MAX_BYTES=250000`. Results are in `results/gpu/modal-l40s/`.
 
 - All 104 tlaplus/Examples configurations under 250 KB of generated Rust reproduced the CPU results on the GPU: 95 against TLC reference counts and 9 by the invariant TLC names, with 0 mismatches. All 35 regression fixtures under 250 KB also matched TLC on the GPU (30 by exact counts and 5 by matching evaluation error).
-- All 21 configurations of the benchmark suite in `scripts/gpu-run.sh` matched TLC reference counts with both the mask-loop and `--inline` successor code, and `compute-sanitizer` memcheck was clean on all 20 runs it covers.
+- All 21 configurations of the benchmark suite in `cargo xtask verify gpu-suite` matched TLC reference counts with both the mask-loop and `--inline` successor code, and `compute-sanitizer` memcheck was clean on all 20 runs it covers.
 - `MCKVSSafetyLarge` gave 594,616,815 / 13,385,471,536 / 30 in 4.90 s, matching the RTX 5090.
 - PaxosCommit RM = 3 took 4.80 s with the enabled-mask loop (vs 40.23 s `--inline`, 8.4×), against 3.65 s on the RTX 5090.
 
@@ -83,7 +83,7 @@ Call-by-need staging, word-parallel bitset lowering and runtime family loops cut
 Benchmark models on the CPU, and their regeneration:
 
 ```bash
-scripts/gen_models.sh && git diff --exit-code model/gen
+cargo xtask gen models --check
 cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model pc_r3 --slots 1800000000 --threads 24
 ```
 
@@ -91,19 +91,19 @@ The tlaplus/Examples sweep, which needs `corpus/examples`, CommunityModules and,
 
 ```bash
 cargo build --release --manifest-path gen/Cargo.toml
-python3 scripts/gen_sweep.py                # results/gen/sweep.tsv
+cargo xtask gen sweep                       # results/gen/sweep.tsv
 python3 scripts/tlc_examples_oracle.py      # optional: single-worker TLC logs
-python3 scripts/sweep_check.py              # results/gen/sweep-check.tsv
+cargo xtask verify sweep-check              # results/gen/sweep-check.tsv
 ```
 
-GPU timing and regression runs: after `scripts/build-gpu.sh` (or with `TLAGPU_BIN` set), run `scripts/gpu-run.sh <tag> <phases>`, where `gencheck`, `genbench`, `genpc`, `kvs` and `sym` are the phases for generated models. Results land in `results/gpu/<tag>/`.
+GPU timing and regression runs: after `cargo xtask build gpu` (or with `TLAGPU_BIN` set), run `cargo xtask verify gpu-suite <tag> <phases>`, where `gencheck`, `genbench`, `genpc`, `kvs` and `sym` are the phases for generated models. Results land in `results/gpu/<tag>/`.
 
 GPU verification of the corpus. Build the bundle on a CPU machine with cuda-oxide installed, then run it on the GPU machine:
 
 ```bash
-GPU_VERIFY_ARCH=sm_89 python3 scripts/gpu_verify.py build   # ~/.cache/tla-gpu/gpu-verify.tgz
+cargo xtask verify gpu-build --arch sm_89   # ~/.cache/tla-gpu/gpu-verify.tgz
 # on the GPU machine
-tar xzf gpu-verify.tgz && python3 gpu-verify/gpu_verify.py run
+tar xzf gpu-verify.tgz && gpu-verify/xtask verify gpu-run
 # or on Modal, one L40S, with a 20-minute cap
-modal run scripts/gpu_verify_modal.py
+cargo xtask verify gpu-modal
 ```

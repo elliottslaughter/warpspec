@@ -397,7 +397,7 @@ pub unsafe fn lamport_expand_inline(
     unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
 }
 
-// models tla-gpu-gen wrote from the specs and cfgs (scripts/gen_models.sh); each gets a
+// models tla-gpu-gen wrote from the specs and cfgs (cargo xtask gen models); each gets a
 // seed, an expand and an expand_inline kernel from `gen_kernels!`
 const ERR_DEADLOCK: u64 = 16;
 /// The compact visited set had no free entry for a new state; the level table's own

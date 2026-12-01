@@ -203,7 +203,7 @@ models! {
     pc_a4 => "../../model/gen/pc_a4.rs",
 }
 
-// a batch of the corpus models that generate, listed by scripts/sweep_check.py in the file
+// a batch of the corpus models that generate, listed by cargo xtask verify sweep-check in the file
 // TLA_SWEEP_MODELS names at build time
 #[cfg(feature = "sweep")]
 include!(env!("TLA_SWEEP_MODELS"));
@@ -656,6 +656,18 @@ pub mod gpu {
     const PTX: &str = include_str!("../../kernels/ptx/tla_gpu.sm_120.ptx");
     const BLOCK: u32 = 256;
 
+    /// The PTX the generated kernels load from: the file `TLAGPU_PTX` names (a shard that
+    /// `cargo xtask verify gpu-build` compiled apart from this binary), else the embedded build
+    fn ptx() -> Result<Ptx> {
+        match std::env::var_os("TLAGPU_PTX") {
+            Some(path) => {
+                let src = std::fs::read_to_string(&path).map_err(|e| eyre!("TLAGPU_PTX={}: {e}", path.to_string_lossy()))?;
+                Ok(Ptx::from_src(src))
+            }
+            None => Ok(Ptx::from_src(PTX)),
+        }
+    }
+
     /// The `invariants_hold` code in stats[4], which the kernels keep as the most of
     /// `u32::MAX - code`, so that zero means none and the lowest code wins
     fn inv_code(key: u64) -> u32 {
@@ -683,7 +695,7 @@ pub mod gpu {
         let t_setup = Instant::now();
         let ctx = CudaContext::new(0)?;
         let stream = ctx.default_stream();
-        let module = ctx.load_module(Ptx::from_src(PTX))?;
+        let module = ctx.load_module(ptx()?)?;
         let seed_fn = module.load_function(&format!("{}_seed", P::NAME))?;
         let expand_fn = module.load_function(&format!("{}_expand{}", P::NAME, if inline { "_inline" } else { "" }))?;
         let filter_fn = module.load_function(&format!("{}_filter", P::NAME))?;
@@ -798,7 +810,7 @@ pub mod gpu {
         let t_setup = Instant::now();
         let ctx = CudaContext::new(0)?;
         let stream = ctx.default_stream();
-        let module = ctx.load_module(Ptx::from_src(PTX))?;
+        let module = ctx.load_module(ptx()?)?;
         let seed_fn = module.load_function(&format!("{}_seed", P::NAME))?;
         let expand_fn = module.load_function(&format!("{}_expand{}", P::NAME, if inline { "_inline" } else { "" }))?;
         let init = P::init();

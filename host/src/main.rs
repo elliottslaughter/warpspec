@@ -171,7 +171,7 @@ enum Cmd {
 
 impl Cmd {
     /// Checks the arguments without touching the GPU, a checker or a file, so that
-    /// `TLAGPU_ARGS_ONLY` (scripts/gpu-run.sh's dry pass) refuses exactly what a real run refuses
+    /// `TLAGPU_ARGS_ONLY` (cargo xtask verify gpu-suite's dry pass) refuses exactly what a real run refuses
     fn validate(&self) -> Result<()> {
         match self {
             Cmd::CpuBfs { model, .. } | Cmd::GpuBfs { model, .. } => {
@@ -711,7 +711,7 @@ fn main() -> Result<()> {
     color_eyre::install()?;
     let cmd = Cli::parse().cmd;
     cmd.validate()?;
-    // scripts/gpu-run.sh's dry pass: the command line is fine, and nothing else runs
+    // cargo xtask verify gpu-suite's dry pass: the command line is fine, and nothing else runs
     if std::env::var_os("TLAGPU_ARGS_ONLY").is_some() {
         return Ok(());
     }
