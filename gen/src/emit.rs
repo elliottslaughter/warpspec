@@ -641,8 +641,9 @@ pub mod live {{
     writeln!(
         o,
         "    /// Sets bit k of `out` when state atom k holds in `s`; returns 0, or 1 + the index of
-    /// the first atom whose evaluation raised an error
-    pub fn state(s: &State, out: &mut [u64]) -> u32 {{"
+    /// the first atom whose evaluation raised an error. Atoms only initial-state conjuncts
+    /// read are evaluated where `init` is set
+    pub fn state(s: &State, init: bool, out: &mut [u64]) -> u32 {{"
     )
     .unwrap();
     let mut roots: Vec<&str> = Vec::new();
@@ -654,10 +655,16 @@ pub mod live {{
         writeln!(o, "        {st}").unwrap();
     }
     for (k, (h, oks)) in l.state.iter().enumerate() {
+        // TLC evaluates an initial-state conjunct on the initial states alone
+        let only = if l.init_only.get(k).copied().unwrap_or(false) {
+            "init && "
+        } else {
+            ""
+        };
         if !oks.is_empty() {
             writeln!(
                 o,
-                "        if !({}) {{\n            return {};\n        }}",
+                "        if {only}!({}) {{\n            return {};\n        }}",
                 conj(oks),
                 k + 1
             )
@@ -665,7 +672,7 @@ pub mod live {{
         }
         writeln!(
             o,
-            "        if {h} {{\n            out[{}] |= 1 << {};\n        }}",
+            "        if {only}{h} {{\n            out[{}] |= 1 << {};\n        }}",
             k / 64,
             k % 64
         )
@@ -677,14 +684,20 @@ pub mod live {{
     writeln!(
         o,
         "    /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
-    /// the index of the first atom whose evaluation raised an error
-    pub fn step(s: &State, t: &State, out: &mut [u64]) -> u32 {{"
+    /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
+    /// conjunct is evaluated where `real` is set, on a transition Next generated
+    pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {{"
     )
     .unwrap();
     for (k, (stmts, h, oks)) in l.step.iter().enumerate() {
         let mut roots: Vec<&str> = vec![h];
         roots.extend(oks.iter().map(|c| c.as_str()));
-        writeln!(o, "        {{").unwrap();
+        // TLC checks a PROPERTY's [][A]_v only on the transitions it generates
+        if l.real_only.get(k).copied().unwrap_or(false) {
+            writeln!(o, "        if real {{").unwrap();
+        } else {
+            writeln!(o, "        {{").unwrap();
+        }
         for st in needed(stmts, &roots) {
             writeln!(o, "            {st}").unwrap();
         }

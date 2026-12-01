@@ -2446,14 +2446,16 @@ pub mod live {
     pub const ATOM_NAMES: &[&str] = &[];
 
     /// Sets bit k of `out` when state atom k holds in `s`; returns 0, or 1 + the index of
-    /// the first atom whose evaluation raised an error
-    pub fn state(s: &State, out: &mut [u64]) -> u32 {
+    /// the first atom whose evaluation raised an error. Atoms only initial-state conjuncts
+    /// read are evaluated where `init` is set
+    pub fn state(s: &State, init: bool, out: &mut [u64]) -> u32 {
         0
     }
 
     /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
-    /// the index of the first atom whose evaluation raised an error
-    pub fn step(s: &State, t: &State, out: &mut [u64]) -> u32 {
+    /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
+    /// conjunct is evaluated where `real` is set, on a transition Next generated
+    pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
         0
     }
 

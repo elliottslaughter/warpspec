@@ -87,6 +87,8 @@ def tlc_result(log):
         return f"evaluation error: {m.group(1)}", None
     if "Error: Deadlock reached" in text:
         return "deadlock failure", None
+    if re.search(r"Error: Evaluating action property .+ failed", text):
+        return "evaluation error", None
     m = re.search(r"Error: Action property (.+?) is violated", text)
     if m:
         # a conjunct of an instantiated module's formula is named by its location, not a name
@@ -175,7 +177,7 @@ def outcome_matches(res, got):
     # the generated checker stops on TLC's evaluation errors in an action as on an encoding
     # overflow, and names the invariant whose evaluation failed
     if res == "evaluation error":
-        return got == "encoding overflow" or got.startswith("error evaluating invariant ")
+        return got == "encoding overflow" or got.startswith(("error evaluating invariant ", "error evaluating liveness atom "))
     return got == {"deadlock failure": "deadlock"}.get(res, res)
 
 

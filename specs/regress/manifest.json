@@ -479,6 +479,77 @@
           "result": "liveness failure: EventuallyHit"
         }
       ]
+    },
+    {
+      "path": "specs/regress/LiveReview.tla",
+      "models": [
+        {
+          "path": "specs/regress/LiveReviewFairOrder.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        },
+        {
+          "path": "specs/regress/LiveReviewInitOnly.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 5,
+          "stateDepth": 2
+        },
+        {
+          "path": "specs/regress/LiveReviewImpliedStutter.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        },
+        {
+          "path": "specs/regress/LiveReviewImpliedError.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/LiveReviewAngleStutter.cfg",
+          "result": "liveness failure: RepeatedAngle"
+        },
+        {
+          "path": "specs/regress/LiveReviewNamed.cfg",
+          "result": "action property failure: NoStep"
+        },
+        {
+          "path": "specs/regress/LiveReviewAngle.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        },
+        {
+          "path": "specs/regress/LiveReviewEnabled.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        },
+        {
+          "path": "specs/regress/LiveReviewIf.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        },
+        {
+          "path": "specs/regress/LiveReviewInitMany.cfg",
+          "result": "initial property failure"
+        },
+        {
+          "path": "specs/regress/LiveReviewMixed.cfg",
+          "result": "action property failure: NoStep"
+        },
+        {
+          "path": "specs/regress/LiveReviewActionFirst.cfg",
+          "result": "action property failure: NoStep"
+        }
+      ]
     }
   ]
 }

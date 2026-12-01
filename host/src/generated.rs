@@ -46,10 +46,12 @@ pub trait Spec: 'static {
     const LIVE_ACTION: &'static [(&'static str, u32)];
     /// One tableau per liveness check
     const LIVE_CHECKS: &'static [LiveCheck];
-    /// Sets the bits of the state atoms that hold in `s`; nonzero names an atom that failed
-    fn live_state(s: &Self::St, out: &mut [u64]) -> u32;
-    /// Sets the bits of the step atoms that hold on `s -> t`; nonzero names an atom that failed
-    fn live_step(s: &Self::St, t: &Self::St, out: &mut [u64]) -> u32;
+    /// Sets the bits of the state atoms that hold in `s`, an initial state when `init` is set;
+    /// nonzero names an atom that failed
+    fn live_state(s: &Self::St, init: bool, out: &mut [u64]) -> u32;
+    /// Sets the bits of the step atoms that hold on `s -> t`, a transition Next generated when
+    /// `real` is set; nonzero names an atom that failed
+    fn live_step(s: &Self::St, t: &Self::St, real: bool, out: &mut [u64]) -> u32;
 }
 
 /// A liveness check as a generated model lists it: the property, the tableau's nodes as
@@ -186,12 +188,12 @@ macro_rules! models {
                 const LIVE_ACTION: &'static [(&'static str, u32)] = $name::live::ACTION;
                 const LIVE_CHECKS: &'static [LiveCheck] = $name::live::CHECKS;
 
-                fn live_state(s: &Self::St, out: &mut [u64]) -> u32 {
-                    $name::live::state(s, out)
+                fn live_state(s: &Self::St, init: bool, out: &mut [u64]) -> u32 {
+                    $name::live::state(s, init, out)
                 }
 
-                fn live_step(s: &Self::St, t: &Self::St, out: &mut [u64]) -> u32 {
-                    $name::live::step(s, t, out)
+                fn live_step(s: &Self::St, t: &Self::St, real: bool, out: &mut [u64]) -> u32 {
+                    $name::live::step(s, t, real, out)
                 }
             }
         )*

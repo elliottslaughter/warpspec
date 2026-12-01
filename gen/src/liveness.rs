@@ -346,6 +346,8 @@ pub enum AtomKind<'a> {
     Angle(&'a Ast),
     /// the step `[A]_v`
     Box(&'a Ast),
+    /// a PROPERTY's `[][A]_v` conjunct, `A \/ UNCHANGED v` checked on each transition
+    Implied(&'a Ast),
 }
 
 /// An atom: a state predicate or an action, the scope it is evaluated in, and what it tests
@@ -407,6 +409,12 @@ pub struct LiveCode {
     pub actions: Vec<(String, usize)>,
     /// each check's property name and tableau
     pub checks: Vec<(String, Tableau)>,
+    /// for each state atom, whether only initial-state conjuncts read it, so it is evaluated
+    /// on the initial states alone, as TLC evaluates them
+    pub init_only: Vec<bool>,
+    /// for each step atom, whether it is a PROPERTY's `[][A]_v` conjunct, which TLC evaluates
+    /// on generated transitions only, never on the stuttering steps behaviors add
+    pub real_only: Vec<bool>,
 }
 
 impl LiveCode {
@@ -421,15 +429,30 @@ fn leak(a: Ast) -> &'static Ast {
     Box::leak(Box::new(a))
 }
 
-/// Stages `<<A>>_v`, or `[A]_v` when `boxed`, for the atom's action A over the branches A
-/// takes from `base`; its statements go to `out` (`seen` holds those already there), and it
-/// returns the value and the checks that must hold for it to be defined
+/// What `action` stages A as
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    /// `ENABLED <<A>>_v` over a state: A searched from it, v compared last
+    Enabled,
+    /// `<<A>>_v` on a step
+    Angle,
+    /// `[A]_v` on a step, inside a temporal formula: v compared first
+    Box,
+    /// `[A]_v` as a PROPERTY conjunct TLC checks on each transition: `A \/ UNCHANGED v`,
+    /// A evaluated first
+    Implied,
+}
+
+/// Stages the atom's action A as `form` over the branches A takes from `base`; its statements
+/// go to `out` (`seen` holds those already there), and it returns the value and the checks
+/// that must hold for it to be defined. A branch's checks apply only where no earlier branch
+/// witnessed A, as TLC's search stops at the first witness
 fn action<'a>(
     g: &Gen<'a>,
     at: &Atom<'a>,
     v: &'a Ast,
     base: Cx,
-    boxed: bool,
+    form: Form,
     out: &mut Cx,
     seen: &mut std::collections::HashSet<String>,
 ) -> R<(String, Vec<String>)> {
@@ -443,8 +466,11 @@ fn action<'a>(
     };
     let mut acc = V::C(CV::Bool(false));
     let mut oks = Vec::new();
-    if boxed {
-        // [A]_v holds on a step that leaves v unchanged, whatever A says
+    // on a step TLC compares v first: a step leaving v unchanged makes [A]_v true and
+    // <<A>>_v false without evaluating A
+    let step = form != Form::Enabled;
+    let mut moved = V::C(CV::Bool(true));
+    if matches!(form, Form::Angle | Form::Box) {
         let mut b = base.clone();
         let same = g.ev(&mut b, &at.env, unch)?;
         merge(out, &b.stmts);
@@ -454,15 +480,19 @@ fn action<'a>(
                 .filter(|(ok, k)| *k != Kind::Constrained && ok != "true")
                 .map(|(ok, _)| format!("({ok})")),
         );
-        acc = same;
+        moved = g.not(out, same.clone())?;
+        if form == Form::Box {
+            acc = same;
+        }
     }
+    let base_after = base.clone();
     for mut b in g.enumerate(at.ast, &at.env, base)? {
         if b.ghost || b.over.is_some() {
             return Err("\\cdot in a liveness action".into());
         }
         let mut error_only = b.dead || b.failed.is_some();
         let mut changed = None;
-        if !error_only && !boxed {
+        if !error_only && !step {
             let n = b.checks.len();
             match g.ev(&mut b, &at.env, unch) {
                 Ok(same) => changed = Some(g.not(&mut b, same)?),
@@ -480,8 +510,12 @@ fn action<'a>(
         for c in b.pre.iter().chain(&b.post) {
             gd = g.and(out, gd, V::B(c.clone()))?;
         }
-        let gc = code(gd.clone())?;
-        // a check that fails where the branch's guards hold is an error TLC raises too
+        // a check that fails where the branch's guards hold is an error TLC raises too, unless
+        // an earlier branch already witnessed the action, which ends TLC's search
+        let reached = g.not(out, acc.clone())?;
+        let reached = g.and(out, moved.clone(), reached)?;
+        let reached = g.and(out, gd.clone(), reached)?;
+        let gc = code(reached)?;
         for (ok, k) in &b.checks {
             if *k != Kind::Constrained && ok != "true" {
                 oks.push(format!("!({gc}) || ({ok})"));
@@ -493,7 +527,24 @@ fn action<'a>(
         if let Some(c) = changed {
             gd = g.and(out, gd, c)?;
         }
+        if form == Form::Angle {
+            gd = g.and(out, gd, moved.clone())?;
+        }
         acc = g.or(out, acc, gd)?;
+    }
+    if form == Form::Implied {
+        // UNCHANGED v, evaluated only where A is false
+        let mut b = base_after;
+        let same = g.ev(&mut b, &at.env, unch)?;
+        merge(out, &b.stmts);
+        let open = code(g.not(out, acc.clone())?)?;
+        oks.extend(
+            b.checks
+                .iter()
+                .filter(|(ok, k)| *k != Kind::Constrained && ok != "true")
+                .map(|(ok, _)| format!("!({open}) || ({ok})")),
+        );
+        acc = g.or(out, acc, same)?;
     }
     Ok((code(acc)?, oks))
 }
@@ -553,9 +604,18 @@ impl<'a> Live<'a> {
                     .unwrap_or(Level::State)
             };
             match a {
-                Ast::Temporal("ENABLED", _) => match kids(seen) {
-                    Level::Temporal => Level::Temporal,
-                    _ => Level::State,
+                // ENABLED <<A>>_v: <<A>>_v is an action under its subscript
+                Ast::Temporal("ENABLED", xs) => match xs.as_slice() {
+                    [Ast::Temporal("<<>>_", ys)] if ys.len() == 2 => {
+                        match walk(g, &ys[0], env, seen).max(walk(g, &ys[1], env, seen)) {
+                            Level::Temporal => Level::Temporal,
+                            _ => Level::State,
+                        }
+                    }
+                    _ => match kids(seen) {
+                        Level::Temporal => Level::Temporal,
+                        _ => Level::State,
+                    },
                 },
                 Ast::Temporal(..) | Ast::BoxAction(..) => Level::Temporal,
                 Ast::Prime(_) | Ast::Unchanged(_) => kids(seen).max(Level::Action),
@@ -647,20 +707,46 @@ impl<'a> Live<'a> {
 
     /// Adds PROPERTY `name`'s formula `a`, split into its conjuncts' kinds
     pub fn property(&mut self, g: &Gen<'a>, name: &str, a: &'a Ast, env: &Env<'a>) -> R<()> {
+        self.conjunct(g, name, name, a, env, true)
+    }
+
+    /// One conjunct of PROPERTY `name`; `inner` is the innermost definition it came from, which
+    /// TLC names a violated initial or action conjunct by
+    fn conjunct(
+        &mut self,
+        g: &Gen<'a>,
+        name: &str,
+        inner: &str,
+        a: &'a Ast,
+        env: &Env<'a>,
+        top: bool,
+    ) -> R<()> {
         let level = Self::level(g, a, env);
         match a {
             Ast::And(xs) => {
-                return xs.iter().try_for_each(|x| self.property(g, name, x, env));
+                return xs
+                    .iter()
+                    .try_for_each(|x| self.conjunct(g, name, inner, x, env, false));
             }
             Ast::Quant(true, bounds, body) if level == Level::Temporal => {
-                for e in Self::instances(g, env, bounds)? {
-                    self.property(g, name, body, &e)?;
+                let all = Self::instances(g, env, bounds)?;
+                if top && all.is_empty() {
+                    return Err(format!(
+                        "PROPERTY {name} is a \\A over an empty domain, a tautology TLC refuses"
+                    ));
+                }
+                for e in all {
+                    self.conjunct(g, name, inner, body, &e, false)?;
                 }
                 return Ok(());
             }
             _ if level == Level::Temporal => {
                 if let Some((b, e)) = Self::unfold(g, a, env)? {
-                    return self.through(g, a, env, |s| s.property(g, name, b, &e));
+                    let def = match a {
+                        Ast::Ident(n) | Ast::Apply(n, _) if lookup(env, n).is_none() => n,
+                        _ => inner,
+                    };
+                    return self.through(g, a, env, |s| s.conjunct(g, name, def, b, &e, top));
                 }
             }
             _ => {}
@@ -669,7 +755,7 @@ impl<'a> Live<'a> {
             Level::State => {
                 let k =
                     self.state_atom(a, AtomKind::Pred, env, format!("{name}: initial predicate"));
-                self.inits.push((name.to_string(), k));
+                self.inits.push((inner.to_string(), k));
             }
             Level::Action => {
                 return Err(format!(
@@ -679,9 +765,13 @@ impl<'a> Live<'a> {
             Level::Temporal => match a {
                 Ast::Temporal("[]", xs) if xs.len() == 1 => match &xs[0] {
                     Ast::BoxAction(act, v) => {
-                        let k =
-                            self.step_atom(act, AtomKind::Box(v), env, format!("{name}: [A]_v"));
-                        self.actions.push((name.to_string(), k));
+                        let k = self.step_atom(
+                            act,
+                            AtomKind::Implied(v),
+                            env,
+                            format!("{name}: [A]_v"),
+                        );
+                        self.actions.push((inner.to_string(), k));
                     }
                     p if Self::level(g, p, env) == Level::State => {
                         self.invs.push((name.to_string(), p, env.clone()));
@@ -720,6 +810,18 @@ impl<'a> Live<'a> {
 
     /// `a` as a temporal formula; anything outside the supported fragment is an error
     fn tr(&mut self, g: &Gen<'a>, name: &str, a: &'a Ast, env: &Env<'a>) -> R<Tf> {
+        if let Ast::Temporal("ENABLED", xs) = a
+            && let [Ast::Temporal("<<>>_", ys)] = xs.as_slice()
+            && ys.len() == 2
+        {
+            let k = self.state_atom(
+                &ys[0],
+                AtomKind::Enabled(&ys[1]),
+                env,
+                format!("{name}: ENABLED <<A>>_v"),
+            );
+            return Ok(Tf::State(k, true));
+        }
         match Self::level(g, a, env) {
             Level::State => {
                 let n = self.state.len();
@@ -761,17 +863,26 @@ impl<'a> Live<'a> {
                     let k = self.step_atom(act, AtomKind::Box(v), env, format!("{name}: [A]_v"));
                     Tf::always(Tf::Step(k, true))
                 }
+                // []<><<A>>_v, the one form TLC takes <><<A>>_v in
+                Ast::Temporal("<>", ys) if ys.len() == 1 => match &ys[0] {
+                    Ast::Temporal("<<>>_", zs) if zs.len() == 2 => {
+                        let k = self.step_atom(
+                            &zs[0],
+                            AtomKind::Angle(&zs[1]),
+                            env,
+                            format!("{name}: <<A>>_v"),
+                        );
+                        Tf::always(Tf::eventually(Tf::Step(k, true)))
+                    }
+                    x => Tf::always(Tf::eventually(tr1(self, x)?)),
+                },
                 x => Tf::always(tr1(self, x)?),
             },
             Ast::Temporal("<>", xs) if xs.len() == 1 => match &xs[0] {
-                Ast::Temporal("<<>>_", ys) if ys.len() == 2 => {
-                    let k = self.step_atom(
-                        &ys[0],
-                        AtomKind::Angle(&ys[1]),
-                        env,
-                        format!("{name}: <<A>>_v"),
-                    );
-                    Tf::eventually(Tf::Step(k, true))
+                Ast::Temporal("<<>>_", _) => {
+                    return Err(format!(
+                        "PROPERTY {name}: TLC takes <><<A>>_v only as []<><<A>>_v"
+                    ));
                 }
                 x => Tf::eventually(tr1(self, x)?),
             },
@@ -898,7 +1009,7 @@ impl<'a> Live<'a> {
                     for st in &cx.stmts {
                         seen.insert(st.clone());
                     }
-                    action(g, at, v, base, false, &mut cx, &mut seen)
+                    action(g, at, v, base, Form::Enabled, &mut cx, &mut seen)
                 }
                 _ => unreachable!("a step atom among the state atoms"),
             };
@@ -919,14 +1030,15 @@ impl<'a> Live<'a> {
                 let v = g.read_lay(&mut base, "t", l)?;
                 base.assigns.insert(n.clone(), v);
             }
-            let (v, boxed) = match at.kind {
-                AtomKind::Angle(v) => (v, false),
-                AtomKind::Box(v) => (v, true),
+            let (v, form) = match at.kind {
+                AtomKind::Angle(v) => (v, Form::Angle),
+                AtomKind::Box(v) => (v, Form::Box),
+                AtomKind::Implied(v) => (v, Form::Implied),
                 _ => unreachable!("a state atom among the step atoms"),
             };
             let mut acc_cx = Cx::on("s");
             let mut seen = Default::default();
-            let (h, oks) = action(g, at, v, base, boxed, &mut acc_cx, &mut seen)
+            let (h, oks) = action(g, at, v, base, form, &mut acc_cx, &mut seen)
                 .map_err(|m| format!("{}: {m}", at.label))?;
             step.push((acc_cx.stmts, h, oks));
         }
@@ -976,6 +1088,7 @@ impl<'a> Live<'a> {
                 used_sp.insert(f.step);
             }
         }
+        let graph_st = used_st.clone();
         for (_, k) in &self.inits {
             used_st.insert(*k);
         }
@@ -1058,6 +1171,11 @@ impl<'a> Live<'a> {
                 .map(|(n, k)| (n.clone(), sp_map[k]))
                 .collect(),
             checks,
+            init_only: used_st.iter().map(|k| !graph_st.contains(k)).collect(),
+            real_only: used_sp
+                .iter()
+                .map(|&k| matches!(self.step[k].kind, AtomKind::Implied(_)))
+                .collect(),
         };
         Ok((lc, notes))
     }

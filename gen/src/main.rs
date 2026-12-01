@@ -802,9 +802,31 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             if !d.params.is_empty() {
                 bail!("PROPERTY {n} takes parameters");
             }
-            live.property(&g, n, &d.body, &None)
-                .map_err(|m| eyre!("PROPERTY {n}: {m} (--skip-liveness checks safety only)"))?;
+            live.property(&g, n, &d.body, &None).map_err(|m| {
+                let m = if m.starts_with("PROPERTY ") {
+                    m
+                } else {
+                    format!("PROPERTY {n}: {m}")
+                };
+                eyre!("{m} (--skip-liveness checks safety only)")
+            })?;
         }
+    }
+    // TLC checks these conjuncts on initial states and steps that CONSTRAINT and
+    // ACTION_CONSTRAINT prune, which the generated search never builds
+    if let Some((n, _)) = live.inits.first()
+        && !cfg.constraints.is_empty()
+    {
+        bail!(
+            "PROPERTY {n}: an initial-state conjunct under CONSTRAINT is not supported (--skip-liveness checks safety only)"
+        );
+    }
+    if let Some((n, _)) = live.actions.first()
+        && !(cfg.constraints.is_empty() && cfg.action_constraints.is_empty())
+    {
+        bail!(
+            "PROPERTY {n}: a [][A]_v conjunct under CONSTRAINT or ACTION_CONSTRAINT is not supported (--skip-liveness checks safety only)"
+        );
     }
     for (n, p, env) in std::mem::take(&mut live.invs) {
         notes.push(format!(

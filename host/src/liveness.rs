@@ -158,7 +158,9 @@ struct EdgeSink<'a, P: Spec> {
 }
 
 impl<P: Spec> EdgeSink<'_, P> {
-    fn push(&mut self, t: &P::St, check_actions: bool) {
+    /// Records the step to `t`; `real` for a transition Next generated, not the stuttering
+    /// step every behavior may take
+    fn push(&mut self, t: &P::St, real: bool) {
         let fp = P::fingerprint(t);
         self.out.fps.push(fp);
         if self.known.contains_key(&fp) {
@@ -169,11 +171,11 @@ impl<P: Spec> EdgeSink<'_, P> {
         }
         let at = self.out.ebits.len();
         self.out.ebits.resize(at + self.ew, 0);
-        let e = P::live_step(&self.cur, t, &mut self.out.ebits[at..]);
+        let e = P::live_step(&self.cur, t, real, &mut self.out.ebits[at..]);
         if e != 0 && self.out.atom_err == 0 {
             self.out.atom_err = e;
         }
-        if check_actions && self.out.action.is_none() {
+        if real && self.out.action.is_none() {
             let bits = &self.out.ebits[at..];
             self.out.action = P::LIVE_ACTION
                 .iter()
@@ -303,8 +305,10 @@ pub fn run<P: Spec>(inline: bool, threads: usize) -> Result<Value> {
     }
 
     tot.gen_all += P::INIT_GENERATED;
-    let (err, inv) = admit::<P>(&mut g, 0, threads)?;
+    let (err, inv, aerr) = admit::<P>(&mut g, 0, threads)?;
+    // an invariant's failure comes before an atom's, as TLC checks invariants first
     check::<P>(err, inv)?;
+    atom_error::<P>(0, aerr)?;
     tot.distinct = g.states.len() as u64;
     // TLC checks a property's state-predicate conjuncts on the initial states before it
     // explores any
@@ -415,10 +419,11 @@ pub fn run<P: Spec>(inline: bool, threads: usize) -> Result<Value> {
             }
         }
 
-        let (ierr, inv) = admit::<P>(&mut g, hi, threads)?;
+        let (ierr, inv, aerr) = admit::<P>(&mut g, hi, threads)?;
         check::<P>(err | ierr, inv)?;
-        atom_error::<P>(P::LIVE_STATE_ATOMS, atom_err)?;
         tot.distinct = g.states.len() as u64;
+        // TLC checks a [][A]_v conjunct on each transition as it generates it, before it
+        // evaluates any liveness predicate on the states reached
         if let Some(k) = action {
             let v = Violation {
                 status: "property_violated",
@@ -428,6 +433,8 @@ pub fn run<P: Spec>(inline: bool, threads: usize) -> Result<Value> {
             };
             return Ok(report::<P>(&tot, &g, start, v.json(), None));
         }
+        atom_error::<P>(P::LIVE_STATE_ATOMS, atom_err)?;
+        atom_error::<P>(0, aerr)?;
 
         lo = hi;
     }
@@ -469,8 +476,9 @@ pub fn run<P: Spec>(inline: bool, threads: usize) -> Result<Value> {
 }
 
 /// Checks the invariants of states `from..` and records their state atoms; returns the error
-/// bits and the first failed invariant's code, as the safety driver's sink would
-fn admit<P: Spec>(g: &mut Graph<P::St>, from: usize, threads: usize) -> Result<(u64, u32)> {
+/// bits and the first failed invariant's code, as the safety driver's sink would, and the
+/// first state atom whose evaluation failed (1-based), which the caller reports in TLC's order
+fn admit<P: Spec>(g: &mut Graph<P::St>, from: usize, threads: usize) -> Result<(u64, u32, u32)> {
     let sw = g.sw;
     let n = g.states.len();
     let parts = {
@@ -490,7 +498,8 @@ fn admit<P: Spec>(g: &mut Graph<P::St>, from: usize, threads: usize) -> Result<(
 
                 let at = bits.len();
                 bits.resize(at + sw, 0);
-                let e = P::live_state(s, &mut bits[at..]);
+                // only the first call admits the initial states
+                let e = P::live_state(s, from == 0, &mut bits[at..]);
                 if e != 0 && *aerr == 0 {
                     *aerr = e;
                 }
@@ -507,12 +516,7 @@ fn admit<P: Spec>(g: &mut Graph<P::St>, from: usize, threads: usize) -> Result<(
         }
     }
 
-    // an invariant's failure comes before an atom's, as TLC checks invariants first
-    if err == 0 {
-        atom_error::<P>(0, aerr)?;
-    }
-
-    Ok((err, inv))
+    Ok((err, inv, aerr))
 }
 
 fn report<P: Spec>(
