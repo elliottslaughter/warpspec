@@ -45,16 +45,52 @@ fn closing(toks: &[Token], open: usize) -> Option<usize> {
     None
 }
 
-/// Rewrites a module's tokens so tla-mc parses its parameterized instances: each definition
-/// `P(x, y) == INSTANCE M` loses its parameters, which are returned, and each use `P(a)!Op` or
-/// `P(a)!Op(b)` becomes `P!Op(a)` or `P!Op(a, b)`. A use whose result is itself instance-qualified,
-/// such as `P(a)!Q(b)!Op`, or that is itself qualified, such as `I!P(a)!Op`, is an error
+/// The name a parameterized instance `P` with `n` parameters is parsed under, `P/n`; no TLA+
+/// name holds a `/`, so a use with the wrong number of arguments names nothing
+fn arity_name(name: &str, n: usize) -> String {
+    format!("{name}/{n}")
+}
+
+/// How many expressions the tokens `toks` (an argument list without its parentheses) hold, as
+/// tla-mc parses them
+fn count_args(toks: &[Token]) -> Option<usize> {
+    let (first, last) = (toks.first()?, toks.last()?);
+    let at = |t: &Token, tok: Tok| Token {
+        tok,
+        line: t.line,
+        col: t.col,
+    };
+    let mut tuple = vec![at(first, Tok::Op("<<"))];
+    tuple.extend(toks.iter().cloned());
+    tuple.push(at(last, Tok::Op(">>")));
+    tuple.push(at(last, Tok::Eof));
+    let mut p = tla_mc::parser::Parser::new(tuple);
+    // the list's parentheses were matched, so the tuple ends at the closing `>>`
+    match p.expr(0) {
+        Ok(Ast::Tuple(xs)) => Some(xs.len()),
+        _ => None,
+    }
+}
+
+/// Rewrites a module's tokens so tla-mc parses its parameterized instances: each module-level
+/// definition `P(x, y) == INSTANCE M` becomes `P/2 == INSTANCE M`, its parameters returned, and
+/// each use `P(a)!Op` or `P(a)!Op(b)` becomes `P/1!Op(a)` or `P/1!Op(a, b)`. A use whose result is
+/// itself instance-qualified, such as `P(a)!Q(b)!Op`, or that is itself qualified, such as
+/// `I!P(a)!Op`, or whose arguments do not parse, is an error
 pub fn rewrite(toks: &mut Vec<Token>) -> Result<Params, String> {
     let mut params = Params::new();
     let mut i = 0;
     while i < toks.len() {
-        // a definition `P(x, y) == INSTANCE`, whose parameters are plain names
-        if let (Some(name), true) = (ident(toks.get(i)), is_op(toks.get(i + 1), "("))
+        // a module-level definition `[LOCAL] P(x, y) == INSTANCE`, whose parameters are plain
+        // names; one inside a LET is left for the parser to refuse
+        let line_start = |j: usize| j == 0 || toks[j - 1].line != toks[j].line;
+        let unit = (line_start(i) && toks[i].col == 0)
+            || (i > 0
+                && ident(toks.get(i - 1)) == Some("LOCAL")
+                && line_start(i - 1)
+                && toks[i - 1].col == 0);
+        if unit
+            && let (Some(name), true) = (ident(toks.get(i)), is_op(toks.get(i + 1), "("))
             && let Some(close) = closing(toks, i + 1)
             && is_op(toks.get(close + 1), "==")
             && ident(toks.get(close + 2)) == Some("INSTANCE")
@@ -67,7 +103,12 @@ pub fn rewrite(toks: &mut Vec<Token>) -> Result<Params, String> {
                 .collect();
             let commas = inner.iter().skip(1).step_by(2).all(|t| is_op(Some(t), ","));
             if inner.len() % 2 == 1 && commas && names.len() == inner.len().div_ceil(2) {
-                params.insert(name.to_string(), names);
+                let key = arity_name(name, names.len());
+                if params.contains_key(&key) {
+                    return Err(format!("parameterized instance {name} is defined twice"));
+                }
+                toks[i].tok = Tok::Ident(key.clone());
+                params.insert(key, names);
                 toks.drain(i + 1..=close);
                 i += 1;
                 continue;
@@ -78,19 +119,30 @@ pub fn rewrite(toks: &mut Vec<Token>) -> Result<Params, String> {
     let mut i = 0;
     while i < toks.len() {
         // a use `P(a)!Op`, `P(a)!Op(b)`
-        if ident(toks.get(i)).is_some()
+        if let Some(name) = ident(toks.get(i))
             && is_op(toks.get(i + 1), "(")
             && let Some(close) = closing(toks, i + 1)
             && is_op(toks.get(close + 1), "!")
             && ident(toks.get(close + 2)).is_some()
         {
+            let t = &toks[i];
             if i > 0 && is_op(toks.get(i - 1), "!") {
-                let t = &toks[i];
                 return Err(format!(
                     "line {} col {}: an instance-qualified parameterized instance is not supported",
                     t.line, t.col
                 ));
             }
+            let n = count_args(&toks[i + 2..close]).ok_or_else(|| {
+                format!(
+                    "line {} col {}: the arguments of parameterized instance {name} do not parse",
+                    t.line, t.col
+                )
+            })?;
+            let head = Token {
+                tok: Tok::Ident(arity_name(name, n)),
+                line: t.line,
+                col: t.col,
+            };
             let bang = toks[close + 1].clone();
             let op = toks[close + 2].clone();
             // the moved `!Op` sits where the `(` was, so it stays inside any junction item
@@ -101,7 +153,7 @@ pub fn rewrite(toks: &mut Vec<Token>) -> Result<Params, String> {
             };
             let open = &toks[i + 1];
             let mut out = vec![
-                toks[i].clone(),
+                head,
                 at(open, bang.tok),
                 at(open, op.tok),
                 toks[i + 1].clone(),
@@ -111,10 +163,7 @@ pub fn rewrite(toks: &mut Vec<Token>) -> Result<Params, String> {
                 let close2 = closing(toks, close + 3)
                     .ok_or_else(|| format!("line {}: unclosed (", toks[close + 3].line))?;
                 if close2 > close + 4 {
-                    // `P()!Op(b)` has no instance arguments, so no comma joins them
-                    if close > i + 2 {
-                        out.push(at(&toks[close], Tok::Op(",")));
-                    }
+                    out.push(at(&toks[close], Tok::Op(",")));
                     out.extend(toks[close + 4..close2].iter().cloned());
                 }
                 out.push(toks[close2].clone());
@@ -124,10 +173,9 @@ pub fn rewrite(toks: &mut Vec<Token>) -> Result<Params, String> {
                 close + 2
             };
             if is_op(toks.get(end + 1), "!") && ident(toks.get(end + 2)).is_some() {
-                let t = &toks[i];
                 return Err(format!(
                     "line {} col {}: a parameterized instance whose operator is itself an instance is not supported",
-                    t.line, t.col
+                    toks[i].line, toks[i].col
                 ));
             }
             let n = out.len();
@@ -138,6 +186,69 @@ pub fn rewrite(toks: &mut Vec<Token>) -> Result<Params, String> {
         i += 1;
     }
     Ok(params)
+}
+
+/// Every name `a` binds: quantified, CHOOSE, set and function variables, LAMBDA parameters, and
+/// LET definitions with their parameters
+fn bound_names(a: &Ast, out: &mut HashSet<String>) {
+    let mut bs = |v: &[tla_mc::ast::Bound]| out.extend(v.iter().flat_map(|b| b.names.clone()));
+    match a {
+        Ast::Quant(_, v, _) | Ast::SetMap(_, v) | Ast::FuncCons(v, _) => bs(v),
+        Ast::Choose(b, _) | Ast::SetFilter(b, _) => bs(std::slice::from_ref(&**b)),
+        Ast::Lambda(ps, _) => out.extend(ps.iter().cloned()),
+        Ast::Let(ds, _) => {
+            for d in ds {
+                out.insert(d.name.clone());
+                out.extend(d.params.iter().cloned());
+            }
+        }
+        _ => {}
+    }
+    for c in tla_mc::compile::children(a) {
+        bound_names(c, out);
+    }
+}
+
+/// Whether `a` calls `n` with arguments
+fn applies(a: &Ast, n: &str) -> bool {
+    matches!(a, Ast::Apply(x, _) if x == n)
+        || tla_mc::compile::children(a)
+            .into_iter()
+            .any(|c| applies(c, n))
+}
+
+/// Refuses an instance whose expansion by tla-mc would not mean what TLA+ does: a definition
+/// name two of `M`'s modules share (a LOCAL one, which tla-mc does not keep apart), one that
+/// clashes with tla-mc's `__sub_` helpers, a WITH substitution for an operator constant, which
+/// tla-mc substitutes only where it is not applied, and, for a named instance, an infix or prefix
+/// operator, which is looked up by its symbol rather than through the instance
+pub fn check_group(inst: &Instance, group: &[Module]) -> Result<(), String> {
+    let m = &inst.module;
+    let mut seen = HashSet::new();
+    for d in group.iter().flat_map(|g| &g.defs) {
+        if !seen.insert(d.name.as_str()) {
+            return Err(format!("INSTANCE {m}: {} is defined twice", d.name));
+        }
+        if d.name.starts_with("__sub_") {
+            return Err(format!("INSTANCE {m}: {} is a reserved name", d.name));
+        }
+        let symbolic = !d
+            .name
+            .starts_with(|c: char| c.is_alphanumeric() || c == '_');
+        if !inst.name.is_empty() && symbolic {
+            return Err(format!(
+                "INSTANCE {m}: the operator {} cannot be scoped to the instance",
+                d.name
+            ));
+        }
+        if let Some((x, _)) = inst.subs.iter().find(|(x, _)| applies(&d.body, x)) {
+            return Err(format!(
+                "INSTANCE {m}: WITH substitutes {x}, which {} applies as an operator",
+                d.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The definitions `P(x)!Op` of the parameterized instance `inst` of the modules `group`, each
@@ -163,6 +274,18 @@ pub fn expand(inst: &Instance, ps: &[String], group: &[Module]) -> Result<Expand
         if inst.subs.iter().any(|(x, _)| x == p) {
             return Err(format!(
                 "parameter {p} of INSTANCE {m} is also substituted by WITH"
+            ));
+        }
+    }
+    check_group(inst, group)?;
+    // M cannot bind a constant's name, but tla-mc does not check that
+    for d in group.iter().flat_map(|g| &g.defs) {
+        let mut bound: HashSet<String> = d.params.iter().cloned().collect();
+        bound_names(&d.body, &mut bound);
+        if let Some(p) = ps.iter().find(|p| bound.contains(*p)) {
+            return Err(format!(
+                "{} of INSTANCE {m} binds the parameter {p}",
+                d.name
             ));
         }
     }
