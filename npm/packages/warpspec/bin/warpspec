@@ -1,0 +1,146 @@
+#!/usr/bin/env node
+// @ts-check
+"use strict";
+
+// Runs the warpspec binary from this platform's optional dependency in place, so it finds
+// tla-gpu-gen beside itself. There is no postinstall step: it works under --ignore-scripts,
+// npx, pnpm dlx and bunx alike
+
+const { spawn } = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const INSTALL_SH =
+  "curl -LSfs https://github.com/praveenperera/tla-gpu-model-checker/releases/latest/download/install.sh | sh";
+const FROM_SOURCE =
+  "cargo install --locked --git https://github.com/praveenperera/tla-gpu-model-checker warpspec tla-gpu-gen";
+const SUPPORTED = "Linux x64 and arm64 with glibc 2.28 or newer, and macOS on Apple silicon";
+
+/** @param {string[]} lines */
+function fail(lines) {
+  for (const line of lines) {
+    console.error(line ? `warpspec: ${line}` : "");
+  }
+  process.exit(1);
+}
+
+/** glibc's version on Linux, or null under musl and other libcs */
+function glibcVersion() {
+  // @ts-ignore: the report's header is untyped
+  const header = process.report && process.report.getReport().header;
+  return (header && header.glibcVersionRuntime) || null;
+}
+
+/** @param {string} have @param {string} need */
+function versionAtLeast(have, need) {
+  const a = have.split(".").map(Number);
+  const b = need.split(".").map(Number);
+  for (let i = 0; i < b.length; i++) {
+    if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i];
+  }
+  return true;
+}
+
+function unsupported(/** @type {string} */ why) {
+  fail([
+    why,
+    `npm packages cover ${SUPPORTED}.`,
+    "",
+    "Build from source instead (needs Rust 1.89 or newer):",
+    `  ${FROM_SOURCE}`,
+  ]);
+}
+
+/** The platform package that holds this machine's binaries */
+function packageName() {
+  const { platform, arch } = process;
+  if (platform === "darwin") {
+    if (arch === "arm64") return "warpspec-darwin-arm64";
+    if (arch === "x64") {
+      unsupported(
+        "Intel Macs have no release binary; on Apple silicon, run an arm64 Node rather than one under Rosetta."
+      );
+    }
+  }
+  if (platform === "linux" && (arch === "x64" || arch === "arm64")) {
+    const glibc = glibcVersion();
+    if (!glibc) {
+      unsupported(`no glibc found (musl, as on Alpine, is not supported) on linux ${arch}.`);
+    }
+    if (!versionAtLeast(glibc, "2.28")) {
+      unsupported(`glibc ${glibc} is older than 2.28, the oldest the binaries run on.`);
+    }
+    return `warpspec-linux-${arch}-gnu`;
+  }
+  return unsupported(`no binary for ${platform} ${arch}.`);
+}
+
+function binaryPath() {
+  const name = packageName();
+  let dir;
+  try {
+    dir = path.dirname(require.resolve(`${name}/package.json`));
+  } catch {
+    return fail([
+      `the ${name} package is not installed.`,
+      "It is an optional dependency, so --omit=optional, --no-optional or a lockfile made",
+      "on another platform leaves it out. Reinstall without those, or install with:",
+      `  ${INSTALL_SH}`,
+    ]);
+  }
+
+  const bin = path.join(dir, "warpspec");
+  for (const file of [bin, path.join(dir, "tla-gpu-gen")]) {
+    if (!fs.existsSync(file)) {
+      fail([`${name} has no ${path.basename(file)} at ${file}; reinstall warpspec.`]);
+    }
+    // some package managers drop the executable bit when they unpack
+    try {
+      fs.accessSync(file, fs.constants.X_OK);
+    } catch {
+      try {
+        fs.chmodSync(file, 0o755);
+      } catch {
+        fail([`${file} is not executable and could not be made so.`]);
+      }
+    }
+  }
+  return bin;
+}
+
+const child = spawn(binaryPath(), process.argv.slice(2), { stdio: "inherit" });
+
+// a terminal's Ctrl-C reaches the child through the process group; a signal sent to this
+// process alone is passed on, and the child's exit decides how this one exits
+/** @type {NodeJS.Signals[]} */
+const forwarded = ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
+const handlers = forwarded.map((signal) => {
+  const handler = () => {
+    try {
+      child.kill(signal);
+    } catch {
+      // the child has exited already
+    }
+  };
+  process.on(signal, handler);
+  return /** @type {const} */ ([signal, handler]);
+});
+
+child.on("error", (err) => {
+  fail([`could not run ${child.spawnfile}: ${err.message}`]);
+});
+
+child.on("exit", (code, signal) => {
+  for (const [s, handler] of handlers) {
+    process.removeListener(s, handler);
+  }
+  if (signal) {
+    // die by the same signal, so the caller sees what the child saw, and exit 128 + its
+    // number in case the signal is delivered late
+    process.kill(process.pid, signal);
+    setTimeout(() => process.exit(128 + (os.constants.signals[signal] || 0)), 1000);
+    return;
+  }
+  process.exit(code === null ? 1 : code);
+});

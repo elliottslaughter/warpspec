@@ -1,0 +1,13 @@
+# The stable-Rust workspace: the `tla-gpu` CLI and the `tla-gpu-gen` generator. host/ stays
+# standalone because `tla-gpu check` builds it against each generated model, and kernels/
+# needs cuda-oxide's pinned nightly toolchain
+[workspace]
+resolver = "3"
+members = ["cli", "gen"]
+exclude = ["host", "kernels"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/praveenperera/tla-gpu-model-checker"

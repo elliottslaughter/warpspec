@@ -1,0 +1,459 @@
+//! `warpspec check` end to end on the CPU: the generator, the cached runner build and the
+//! search, compared against TLC's counts and exit codes
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use serde_json::Value;
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("cli/ sits in the repository root")
+        .to_path_buf()
+}
+
+/// The workspace's target directory, where the tests keep their generator build and cache
+fn target() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo().join("target"))
+}
+
+/// A release `tla-gpu-gen` built from this checkout, in a target directory of its own so the
+/// nested cargo never waits on the one running the tests
+fn generator() -> &'static Path {
+    static GEN: OnceLock<PathBuf> = OnceLock::new();
+    GEN.get_or_init(|| {
+        let dir = target().join("cli-test-gen");
+        let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .args([
+                "build",
+                "--release",
+                "--quiet",
+                "-p",
+                "tla-gpu-gen",
+                "--manifest-path",
+            ])
+            .arg(repo().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", &dir)
+            .env("CARGO_BUILD_BUILD_DIR", &dir)
+            .status()
+            .expect("run cargo build for tla-gpu-gen");
+        assert!(status.success(), "building tla-gpu-gen failed");
+        dir.join("release/tla-gpu-gen")
+    })
+}
+
+/// The cache every test shares, so the runner's dependencies compile once per checkout
+fn cache_dir() -> PathBuf {
+    target().join("cli-test-cache")
+}
+
+fn warpspec(args: &[&str]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
+    cmd.args(args)
+        .arg("--cache-dir")
+        .arg(cache_dir())
+        .env("WARPSPEC_GEN", generator())
+        .env_remove("WARPSPEC_CACHE_DIR")
+        .current_dir(repo());
+    cmd
+}
+
+fn run(args: &[&str]) -> Output {
+    warpspec(args).output().expect("run warpspec")
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn json(o: &Output) -> Value {
+    serde_json::from_str(stdout(o).trim()).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not one JSON object ({e}): {}\nstderr: {}",
+            stdout(o),
+            String::from_utf8_lossy(&o.stderr)
+        )
+    })
+}
+
+/// distinct, generated and depth from a JSON report
+fn counts(v: &Value) -> (u64, u64, u64) {
+    let s = &v["stats"];
+    (
+        s["distinct"].as_u64().expect("distinct"),
+        s["generated"].as_u64().expect("generated"),
+        s["depth"].as_u64().expect("depth"),
+    )
+}
+
+/// CommunityModules' modules, which EWD998 extends; scripts/gen_models.sh reads the same copy
+fn community_modules() -> String {
+    let dir = repo().join("third_party/CommunityModules/modules");
+    assert!(
+        dir.join("Functions.tla").is_file(),
+        "clone tlaplus/CommunityModules into third_party/CommunityModules"
+    );
+    dir.to_str().expect("utf-8 path").to_string()
+}
+
+#[test]
+fn ewd998_n3_matches_tlc_in_human_and_json_output() {
+    let lib = community_modules();
+    let args = [
+        "check",
+        "specs/ewd998/EWD998.tla",
+        "specs/ewd998/EWD998_N3_safety.cfg",
+        "--lib",
+        &lib,
+        "--cpu",
+        "--threads",
+        "8",
+    ];
+    let human = run(&args);
+    let text = stdout(&human);
+    assert_eq!(human.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("Model checking completed. No error has been found."),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "11238019 states generated, 1520618 distinct states found, 0 states left on queue."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("The depth of the complete state graph search is 59."),
+        "{text}"
+    );
+    assert!(text.contains("on the CPU (8 threads)"), "{text}");
+
+    let out = run(&[&args[..], &["--json"]].concat());
+    assert_eq!(out.status.code(), Some(0));
+    let v = json(&out);
+    assert_eq!(v["result"], "ok");
+    assert_eq!(v["exit_code"], 0);
+    assert_eq!(v["backend"], "cpu");
+    assert_eq!(v["threads"], 8);
+    assert_eq!(counts(&v), (1_520_618, 11_238_019, 59));
+    // the human run just compiled this model
+    assert_eq!(v["cache"]["hit"], true);
+    assert!(v["violation"].is_null() && v["error"].is_null());
+}
+
+#[test]
+fn lamport_mutex_finds_its_cfg_and_matches_tlc() {
+    let out = run(&[
+        "check",
+        "specs/lamport_mutex/MCLamportMutex.tla",
+        "--cpu",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert!(
+        v["cfg"]
+            .as_str()
+            .expect("cfg")
+            .ends_with("specs/lamport_mutex/MCLamportMutex.cfg"),
+        "{v}"
+    );
+    assert_eq!(counts(&v), (724_274, 2_729_079, 61));
+}
+
+#[test]
+fn invariant_violation_exits_12_and_names_the_invariant() {
+    let json_run = run(&["check", "cli/tests/specs/Jugs.tla", "--cpu", "--json"]);
+    assert_eq!(json_run.status.code(), Some(12));
+    let v = json(&json_run);
+    assert_eq!(v["result"], "violation");
+    assert_eq!(v["exit_code"], 12);
+    assert_eq!(v["violation"]["property"], "NotSolved");
+    assert!(v["stats"].is_null());
+
+    let human = run(&["check", "cli/tests/specs/Jugs.tla", "--cpu"]);
+    assert_eq!(human.status.code(), Some(12));
+    assert!(
+        stdout(&human).contains("Error: Invariant NotSolved is violated."),
+        "{}",
+        stdout(&human)
+    );
+}
+
+#[test]
+fn deadlock_exits_11() {
+    let out = run(&["check", "cli/tests/specs/Countdown.tla", "--cpu", "--json"]);
+    assert_eq!(out.status.code(), Some(11));
+    assert_eq!(json(&out)["result"], "deadlock");
+
+    let human = run(&["check", "cli/tests/specs/Countdown.tla", "--cpu"]);
+    assert_eq!(human.status.code(), Some(11));
+    assert!(stdout(&human).contains("Error: Deadlock reached."));
+}
+
+#[test]
+fn false_assumption_exits_10() {
+    let out = run(&[
+        "check",
+        "specs/regress/ParamAssume.tla",
+        "specs/regress/ParamAssumeFalse.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(10));
+    let v = json(&out);
+    assert_eq!(v["result"], "error");
+    assert_eq!(v["error"]["kind"], "assumption");
+    assert_eq!(v["error"]["message"], "Error: ASSUME 1 is false.");
+}
+
+#[test]
+fn unsupported_construct_exits_1_with_the_generators_reason() {
+    let out = run(&[
+        "check",
+        "cli/tests/specs/Countdown.tla",
+        "cli/tests/specs/CountdownView.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let v = json(&out);
+    assert_eq!(v["result"], "stopped");
+    assert_eq!(v["error"]["kind"], "generation");
+    assert_eq!(v["error"]["message"], "VIEW is not supported");
+}
+
+#[test]
+fn missing_gpu_gives_a_setup_hint() {
+    let out = warpspec(&["check", "cli/tests/specs/Jugs.tla", "--gpu", "--json"])
+        .env("WARPSPEC_NO_GPU", "1")
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(1));
+    let v = json(&out);
+    assert_eq!(v["error"]["kind"], "gpu_unavailable");
+    assert!(
+        v["error"]["hint"]
+            .as_str()
+            .expect("hint")
+            .contains("scripts/install-oxide.sh"),
+        "{v}"
+    );
+}
+
+#[test]
+fn second_run_reuses_the_cached_runner() {
+    // a constant no other run used, so the first check must compile; the search itself
+    // stays four states long whatever the constant
+    let dir = tempfile::tempdir().expect("temp dir");
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos()
+        % 1_000_000_000
+        + 10;
+    let spec = "---- MODULE Countdown ----\nEXTENDS Integers\nCONSTANT N\nVARIABLE x\nTypeOK == x \\in N - 3..N\nInit == x = N\nNext == x > N - 3 /\\ x' = x - 1\n====\n";
+    std::fs::write(dir.path().join("Countdown.tla"), spec).expect("write spec");
+    std::fs::write(
+        dir.path().join("Countdown.cfg"),
+        format!("CONSTANT N = {nonce}\nINIT Init\nNEXT Next\nINVARIANT TypeOK\n"),
+    )
+    .expect("write cfg");
+    let spec = dir.path().join("Countdown.tla");
+    let args = [
+        "check",
+        spec.to_str().expect("utf-8 path"),
+        "--cpu",
+        "--json",
+    ];
+
+    let t = Instant::now();
+    let cold = json(&run(&args));
+    let cold_s = t.elapsed().as_secs_f64();
+    let t = Instant::now();
+    let warm = json(&run(&args));
+    let warm_s = t.elapsed().as_secs_f64();
+
+    assert_eq!(cold["result"], "deadlock");
+    assert_eq!(warm["result"], "deadlock");
+    assert_eq!(cold["cache"]["hit"], false, "{cold}");
+    assert!(cold["timings"]["build_s"].as_f64().expect("build_s") > 0.0);
+    assert_eq!(warm["cache"]["hit"], true, "{warm}");
+    assert_eq!(warm["timings"]["build_s"], 0.0);
+    assert_eq!(warm["cache"]["key"], cold["cache"]["key"]);
+    assert!(
+        warm_s < 2.0 && warm_s < cold_s,
+        "cached run took {warm_s:.2} s, cold {cold_s:.2} s"
+    );
+}
+
+#[test]
+fn gen_writes_the_model() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let out_rs = dir.path().join("jugs.rs");
+    let out = warpspec(&[
+        "gen",
+        "cli/tests/specs/Jugs.tla",
+        "cli/tests/specs/Jugs.cfg",
+        out_rs.to_str().expect("utf-8 path"),
+    ])
+    .output()
+    .expect("run warpspec gen");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let src = std::fs::read_to_string(&out_rs).expect("generated model");
+    assert!(
+        src.contains("pub const INVARIANT_NAMES"),
+        "no invariant table in the generated model"
+    );
+    assert!(src.contains("\"NotSolved\""));
+}
+
+#[test]
+fn skill_example_passes_and_its_documented_bug_is_caught() {
+    let out = run(&[
+        "check",
+        "skills/warpspec/examples/Lock.tla",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(counts(&json(&out)), (20, 49, 5));
+
+    // SKILL.md: without the `~lock` guard, MutualExclusion fails
+    let dir = tempfile::tempdir().expect("temp dir");
+    let spec = std::fs::read_to_string(repo().join("skills/warpspec/examples/Lock.tla"))
+        .expect("read Lock.tla");
+    let buggy = spec.replace("              /\\ ~lock\n", "");
+    assert_ne!(
+        buggy, spec,
+        "Lock.tla no longer has the guard SKILL.md tells readers to delete"
+    );
+    std::fs::write(dir.path().join("Lock.tla"), buggy).expect("write spec");
+    std::fs::copy(
+        repo().join("skills/warpspec/examples/Lock.cfg"),
+        dir.path().join("Lock.cfg"),
+    )
+    .expect("copy cfg");
+    let out = run(&[
+        "check",
+        dir.path().join("Lock.tla").to_str().expect("utf-8 path"),
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(12));
+    assert_eq!(json(&out)["violation"]["property"], "MutualExclusion");
+}
+
+#[test]
+fn unchecked_assumption_is_reported_on_a_pass() {
+    let out = run(&[
+        "check",
+        "cli/tests/specs/AssertAssume.tla",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let v = json(&out);
+    assert_eq!(v["result"], "ok");
+    assert_eq!(
+        v["unchecked_assumptions"],
+        serde_json::json!(["ASSUME 1 not checked: it raises runtime checks"])
+    );
+
+    let human = run(&["check", "cli/tests/specs/AssertAssume.tla", "--cpu"]);
+    assert!(
+        stdout(&human).contains(
+            "Warning: ASSUME 1 not checked: it raises runtime checks. TLC evaluates every ASSUME first"
+        ),
+        "{}",
+        stdout(&human)
+    );
+}
+
+#[test]
+fn usage_error_with_json_prints_one_object() {
+    let out = run(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--json",
+        "--threads",
+        "0",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let v = json(&out);
+    assert_eq!(v["result"], "stopped");
+    assert_eq!(v["exit_code"], 1);
+    assert_eq!(v["error"]["kind"], "usage");
+    assert_eq!(v["spec"], Value::Null);
+    let message = v["error"]["message"].as_str().expect("a message");
+    assert!(message.contains("--threads"), "{message}");
+}
+
+#[test]
+fn relative_generator_path_survives_the_spec_directory() {
+    let gen_path = generator();
+    let out = warpspec(&["check", "--cpu", "--json"])
+        .arg(repo().join("cli/tests/specs/Countdown.tla"))
+        .env(
+            "WARPSPEC_GEN",
+            Path::new(".").join(gen_path.file_name().expect("a name")),
+        )
+        .current_dir(gen_path.parent().expect("a directory"))
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(11), "{}", stdout(&out));
+    assert_eq!(json(&out)["result"], "deadlock");
+}
+
+/// A cargo config's build.target moves the runner under target/<triple>/, which must not
+/// leave warpspec copying a missing or stale binary
+#[test]
+fn cargo_build_target_config_still_runs_this_spec() {
+    let host = Command::new("rustc")
+        .arg("-vV")
+        .output()
+        .expect("run rustc -vV");
+    let host = String::from_utf8_lossy(&host.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
+        .expect("rustc reports its host");
+    let cache = target().join("cli-test-cache-build-target");
+    std::fs::create_dir_all(cache.join(".cargo")).expect("create the cache's .cargo");
+    std::fs::write(
+        cache.join(".cargo/config.toml"),
+        format!("[build]\ntarget = \"{host}\"\n"),
+    )
+    .expect("write the cargo config");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+        .args([
+            "check",
+            "cli/tests/specs/Jugs.tla",
+            "--cpu",
+            "--json",
+            "--no-cache",
+        ])
+        .arg("--cache-dir")
+        .arg(&cache)
+        .env("WARPSPEC_GEN", generator())
+        .env_remove("WARPSPEC_CACHE_DIR")
+        .current_dir(repo())
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(12), "{}", stdout(&out));
+    assert_eq!(json(&out)["violation"]["property"], "NotSolved");
+    assert!(
+        cache.join("target").join(&host).join("release").is_dir(),
+        "the config moved the build under target/{host}"
+    );
+}

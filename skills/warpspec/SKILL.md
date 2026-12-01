@@ -1,0 +1,113 @@
+---
+name: warpspec
+description: Model-check a protocol, state machine or concurrent algorithm by writing it as a TLA+ spec and running `warpspec check --json`, which explores every reachable state on the CPU or an NVIDIA GPU. Use when designing or debugging distributed protocols, locks, consensus, caches, queues or any logic where interleavings matter and tests can't cover every ordering.
+---
+
+# Model checking with warpspec
+
+`warpspec check Spec.tla` explores every reachable state of a TLA+ spec and checks its invariants. It reports TLC's distinct, generated and depth counts and uses TLC's exit codes. Use it to find interleavings that break a design before writing or changing the code.
+
+## Install
+
+```bash
+# --skill-dir also installs this skill, as DIR/warpspec
+curl -LSfs https://github.com/praveenperera/tla-gpu-model-checker/releases/latest/download/install.sh | sh -s -- --skill-dir ~/.claude/skills
+# or with npm (Node 18 or newer):  npm install -g warpspec
+# or without installing:           npx warpspec check Spec.tla --json
+# or with cargo-binstall, one crate at a time:
+#   cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker warpspec
+#   cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker tla-gpu-gen
+# or from a checkout:      cargo install --path cli && cargo install --path gen  # Rust 1.89 or newer
+```
+
+Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler, because the checker compiles every spec to native code. Only the first run builds dependencies; after that a new spec compiles in a second or two, and an unchanged one starts immediately.
+
+## Workflow
+
+1. Write `Spec.tla` and `Spec.cfg` in their own directory (template below).
+2. Run `warpspec check Spec.tla --json` with small constants first, such as 2–3 processes and messages bounded at 2–3.
+3. Read `result` and `exit_code`:
+
+| exit | `result` | Meaning | What to do |
+|---:|---|---|---|
+| 0 | `ok` | Every reachable state satisfies every invariant | Increase the bounds, or add invariants |
+| 12 | `violation` | `violation.property` is false in some reachable state | Find the bug in the design (or in the invariant) |
+| 11 | `deadlock` | A reachable state has no successor | Add the missing action, or `CHECK_DEADLOCK FALSE` if stopping is intended |
+| 10 | `error` | `error.kind` is `assumption`: an ASSUME is false | Fix the constants in the cfg, or the ASSUME |
+| 76 | `error` | `error.kind`: `evaluation` (an invariant raised an error, such as a failed Assert) or `encoding_overflow` with `error.invariant` set | See `error.hint` |
+| 75 | `error` | `error.kind` is `encoding_overflow`: computing a successor failed, or a value outgrew its inferred type | See `error.hint` |
+| 1 | `stopped` | `error.kind`: `generation` (unsupported construct; message names it), `capacity` (table full), `build`, `gpu_unavailable` or `usage` | Rewrite the construct, raise `--slots` / use `--compact`, or pass `--cpu` |
+
+4. On success, `stats.distinct`, `stats.generated` and `stats.depth` match TLC exactly. Use them to check that the model explores what you meant: a tiny `distinct` usually means the guards are too strict. If `unchecked_assumptions` is not empty, the generator could not evaluate those ASSUMEs, which TLC checks before the search; the pass holds only if they are TRUE, so confirm them with TLC or rewrite them as constant expressions.
+
+No counterexample trace is printed, only the invariant's name. To find the bad state, split the invariant into smaller named conjuncts, or temporarily add an invariant that names the suspected situation and see whether it fails.
+
+## Spec template
+
+`examples/Lock.tla` and `examples/Lock.cfg` next to this file check a simple lock across three processes (20 distinct states, exit 0). Delete the `~lock` guard from `Acquire` and the check exits 12 with `violation.property = "MutualExclusion"`.
+
+```tla
+---- MODULE Lock ----
+EXTENDS Naturals
+
+CONSTANTS Procs              \* model values, set in the cfg
+
+VARIABLES pc, lock
+
+\* one conjunct per variable gives the checker each variable's type
+TypeOK == /\ pc \in [Procs -> {"idle", "waiting", "cs"}]
+          /\ lock \in BOOLEAN
+
+Init == pc = [p \in Procs |-> "idle"] /\ lock = FALSE
+
+Request(p) == /\ pc[p] = "idle"
+              /\ pc' = [pc EXCEPT ![p] = "waiting"]
+              /\ UNCHANGED lock
+
+Acquire(p) == /\ pc[p] = "waiting"
+              /\ ~lock
+              /\ lock' = TRUE
+              /\ pc' = [pc EXCEPT ![p] = "cs"]
+
+Release(p) == /\ pc[p] = "cs"
+              /\ lock' = FALSE
+              /\ pc' = [pc EXCEPT ![p] = "idle"]
+
+Next == \E p \in Procs : Request(p) \/ Acquire(p) \/ Release(p)
+
+\* the safety property: never two processes in the critical section
+MutualExclusion == \A p, q \in Procs : (pc[p] = "cs" /\ pc[q] = "cs") => p = q
+====
+```
+
+```
+CONSTANTS Procs = {p1, p2, p3}
+INIT Init
+NEXT Next
+INVARIANTS TypeOK MutualExclusion
+```
+
+## Modelling rules that matter here
+
+- Give every variable a type in a `TypeOK`-style invariant (`x \in S`, `f \in [D -> R]`, `s \in Seq(S)` together with a length bound such as `Len(s) <= 3`, `m \in SUBSET Msgs`). Otherwise the generator infers types from Init and Next.
+- Keep the state finite. Bound counters with a `CONSTRAINT` (`StateConstraint == clock[p] <= MaxClock`) or in `TypeOK`. An unbounded integer gets 5 bits (`--int-bits N` widens it), and a value outside its type is reported as `encoding_overflow`.
+- Use model values (`p1`, `p2`) for process ids, and `SYMMETRY` in the cfg to cut the state space when the processes are interchangeable.
+- Only safety is checked: invariants and `[]P` properties. Liveness properties and fairness are refused unless you pass `--skip-liveness`, which skips them. VIEW is refused.
+- To use CommunityModules, pass `--lib path/to/CommunityModules/modules`.
+- A `generation` error names the construct the generator couldn't lower. Rewrite that expression in plainer TLA+ (an explicit set, a bounded quantifier, no unbounded `Seq(S)` membership without a length bound) and rerun.
+
+## Scaling up
+
+- Increase one constant at a time; distinct states usually grow geometrically. The JSON gives `stats.seconds` and `stats.distinct_per_s` so you can extrapolate.
+- `--threads N` sets the CPU thread count (default: all cores). `--slots N` (or `2^k`) sizes the fingerprint table: 8 bytes a slot, and the default is 2^27 slots (1 GiB). Keep it at least 1.5× the expected distinct states. `--compact 2^k` stores states in about 6 bytes each instead.
+- `--gpu` runs on an NVIDIA GPU, 10–40× faster than the CPU on large models. The first run of each spec compiles kernels with cuda-oxide (installed by `scripts/install-oxide.sh` in a checkout), which takes minutes. If anything is missing, the error is a one-line setup hint. Without `--cpu` or `--gpu`, the checker uses a GPU when one and the toolchain are present, and the CPU otherwise.
+
+## Useful flags
+
+```
+warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--threads N|auto] [--slots N] [--compact BUCKETS]
+              [--skip-liveness] [--lib DIR]... [--int-bits N] [--json] [--cache-dir DIR] [--no-cache]
+warpspec gen Spec.tla Spec.cfg Out.rs      # only the generated Rust, to see how a spec was lowered
+```
+
+Compiled models are cached in `~/.cache/warpspec` (override with `--cache-dir` or `WARPSPEC_CACHE_DIR`). Delete that directory to reclaim space.

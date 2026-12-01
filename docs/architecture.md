@@ -4,23 +4,34 @@ tla-gpu-model-checker compiles a TLA+ spec and its TLC config into a `no_std` Ru
 
 ## Checking your own spec
 
-Generating a model needs Rust 1.88 or newer and a C compiler (tla-mc pulls in mimalloc). Generate a model into `model/gen/`, add it to the `models!` list in `host/src/generated.rs`, then run it:
+`warpspec check Spec.tla [Spec.cfg]` (the `cli/` crate) does the whole pipeline. It runs `tla-gpu-gen` into scratch space and keys a cache entry on the SHA-256 of the generated Rust, the backend and the embedded driver sources. Unless the cache holds that entry already, it compiles a runner: `host/` built with its `sweep` feature, whose model list (`TLA_SWEEP_MODELS`) names only this model. The runner runs `gen-cpu-bfs` or `gen-gpu-bfs`, and the CLI reads the runner's JSON or `checker error:` line into a verdict and a TLC exit code. The CLI embeds `host/`, `model/*.rs`, `kernels/` and `gen/modules/` at build time (`cli/build.rs`) and writes them under the cache, so an installed binary needs no checkout. Generation takes milliseconds and always reruns, so a changed module the spec extends can never reuse a stale runner.
+
+The cache (`~/.cache/warpspec`, or `--cache-dir`, `WARPSPEC_CACHE_DIR` or `$XDG_CACHE_HOME/warpspec`) holds:
+
+| Path | Contents |
+|---|---|
+| `runtime/<hash>/` | The embedded driver sources, one tree per CLI build |
+| `models/<key>/` | `model.rs`, its `models.rs` list and the compiled `runner`; GPU entries also hold `gpu-src/` with the model's PTX |
+| `target/` | The cargo target directory every runner shares, so a new model recompiles only the host crate |
+| `target-oxide/<arch>/` | cuda-oxide's target directory for kernel builds |
+| `build.lock` | Serializes runner builds, which share `target/release/tla-gpu-host` |
+
+For `--gpu`, the CLI replaces the `gen_kernels!` list at the end of `kernels/src/lib.rs` with the one model and builds the PTX with `cargo +1.99.1 oxide build --arch <sm_XX>`, as `scripts/build-ptx.sh` does. It writes the PTX where `host/` embeds it and builds the host with `gpu,sweep`. The arch comes from `nvidia-smi`, or from `WARPSPEC_ARCH` when building ahead with `--build-only`.
+
+To add a model to the committed regression set instead, generate it into `model/gen/` and list it in `host/src/generated.rs` (`models!`) and `kernels/src/lib.rs` (`gen_kernels!`):
 
 ```bash
-REPO=/path/to/tla-gpu-model-checker
-cd path/to/spec
-cargo run --release --manifest-path "$REPO/gen/Cargo.toml" -- Spec.tla Spec.cfg "$REPO/model/gen/my_spec.rs"
-# in host/src/generated.rs:   my_spec => "../../model/gen/my_spec.rs",
-cargo run --release --manifest-path "$REPO/host/Cargo.toml" -- gen-cpu-bfs --model my_spec --threads 8
+cargo run --release -p tla-gpu-gen -- Spec.tla Spec.cfg model/gen/my_spec.rs
+cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model my_spec --threads 8
 ```
 
-CommunityModules and TLC's `TLCExt`, `Randomization` and `Bags` are built into the generator, so a spec that extends them needs no `--lib`. A `--lib DIR` module, or one in the spec's own directory, replaces the built-in module of the same name. Liveness properties are checked by `gen-cpu-bfs` only; to run such a spec on the GPU, or with `--compact`, generate and run it with `--skip-liveness`, which checks safety only. To run it on the GPU, also add it to `gen_kernels!` in `kernels/src/lib.rs` and rebuild the PTX (below).
+CommunityModules and TLC's `TLCExt`, `Randomization` and `Bags` are built into the generator, so a spec that extends them needs no `--lib`. A `--lib DIR` module, or one in the spec's own directory, replaces the built-in module of the same name. Liveness properties are checked by `gen-cpu-bfs` only; to run such a spec on the GPU, or with `--compact`, generate and run it with `--skip-liveness`, which checks safety only.
 
 ## Front end
 
 `gen/` (`tla-gpu-gen SPEC CFG OUT.rs`) parses the spec with [tla-mc](https://crates.io/crates/tla-mc)'s parser. There is no SANY front end. The generator reads INIT and NEXT (or a SPECIFICATION of the form `Init /\ [][Next]_vars`, with any fairness conjuncts, possibly through definitions such as `LiveSpec == Spec /\ Fairness`), CONSTANTS, INVARIANTS, PROPERTIES, CONSTRAINT, ACTION_CONSTRAINT and SYMMETRY. PROPERTIES beyond `[]P` and the SPECIFICATION's fairness go to the liveness pass (below); `--skip-liveness` leaves them unchecked and names them in the model's notes. VIEW is refused, because TLC keeps the first state to reach each view, so its generated count depends on its exploration order.
 
-TLC checks the ASSUMEs of the root module and of the modules it extends before it computes a state, and skips those of instantiated modules. The generator evaluates them at generation time and refuses one that is FALSE. An ASSUME it cannot evaluate, such as `N \in Nat`, is left unchecked and named in the model's notes, unless it calls an operator refused below, which refuses the model. A cfg with neither SPECIFICATION nor INIT and NEXT, for a spec with no variables, only checks the ASSUMEs. There every ASSUME must evaluate to TRUE, every constant must have a value, every cfg substitution must name a definition and every INSTANCE must load, as TLC requires. The model then has no states.
+TLC checks the ASSUMEs of the root module and of the modules it extends before it computes a state, and skips those of instantiated modules. The generator evaluates them at generation time and refuses one that is FALSE. An ASSUME it cannot evaluate, such as `N \in Nat` or one calling `Assert`, is left unchecked and named in the model's notes (unless it calls an operator refused below, which refuses the model); `warpspec check` reports these as `unchecked_assumptions` and warns after a pass. A cfg with neither SPECIFICATION nor INIT and NEXT, for a spec with no variables, only checks the ASSUMEs. There every ASSUME must evaluate to TRUE, every constant must have a value, every cfg substitution must name a definition and every INSTANCE must load, as TLC requires. The model then has no states.
 
 A parameterized instance `P(x) == INSTANCE M`, defined at module level, is supported when `M` declares no variables and each parameter is a constant of `M` that `WITH` does not substitute and `M` never binds. Each definition `Op` of `M` becomes `P/n!Op` for `n` parameters, with the parameters first. So `P(a)!Op(b)` reads `P/1!Op(a, b)`, and a use with the wrong number of arguments names nothing. `P(a)!Thm` names the statement of a theorem `Thm` of `M`. Nested uses such as `P(a)!Op(P(b)!Op2)` are refused.
 
@@ -154,14 +165,23 @@ scripts/build-ptx.sh sm_120   # or sm_89 for an L40S; older-arch PTX JITs forwar
 
 | Path | Contents |
 |---|---|
-| `gen/` | The generator: spec and cfg to a `no_std` Rust model |
+| `gen/` | The generator `tla-gpu-gen`: spec and cfg to a `no_std` Rust model |
 | `model/gen/` | Generated models; `scripts/gen_models.sh` rewrites them |
 | `model/ewd998.rs`, `model/lamport.rs` | Hand-written models the generator was measured against |
 | `model/cset.rs` | The compact visited set |
-| `host/` | CLI with the CPU and GPU (`--features gpu`) BFS drivers; prints one JSON object per run |
+| `cli/` | `warpspec`, the one-command CLI: generate, compile into a cached runner, run and report |
+| `host/` | The CPU and GPU (`--features gpu`) BFS drivers; prints one JSON object per run |
 | `kernels/` | The cuda-oxide kernel crate and the committed PTX |
 | `specs/` | Specs and configs from tlaplus/Examples, local configs, and generator regression fixtures (`specs/regress/`) |
+<<<<<<< HEAD
 | `scripts/` | Benchmark, TLC oracle, corpus sweep, trace comparison and GPU verification scripts |
+||||||| 9742971
+| `scripts/` | Benchmark, TLC oracle, corpus sweep and GPU verification scripts |
+=======
+| `npm/` | The `warpspec` npm package, its three platform packages and `npm/scripts/npm.mjs`, which versions, stages, smoke-tests and publishes them |
+| `skills/warpspec/` | Agent skill for modelling and checking with `warpspec check --json` |
+| `scripts/` | `install.sh`, and benchmark, TLC oracle, corpus sweep and GPU verification scripts |
+>>>>>>> ux-cli-install
 | `results/` | Raw JSON, TLC logs, sweep tables and profiles behind the published numbers |
 
 The TLC and tla-mc oracle scripts expect `tla2tools.jar` v1.8.0, CommunityModules and tla-mc in the gitignored `tools/` and `third_party/`, and the tlaplus/Examples checkout in `corpus/examples`.

@@ -1,0 +1,369 @@
+# Publish the warpspec command as a GitHub release when a version tag is pushed
+#
+#   bump the workspace version in Cargo.toml, move the CHANGELOG.md "Unreleased" entries
+#   under a "## [X.Y.Z] - YYYY-MM-DD" heading, merge to master, then
+#   git tag vX.Y.Z
+#   git push origin vX.Y.Z
+#
+# The tag must match the crates' and every npm package's version (node npm/scripts/npm.mjs
+# version X.Y.Z sets them all) and have a CHANGELOG.md entry, or the release fails before
+# anything is built.
+#
+# Asset names match scripts/install.sh and the [package.metadata.binstall] sections of
+# cli/Cargo.toml and gen/Cargo.toml, each archive with a .sha256 beside it:
+#   warpspec-<tag>-x86_64-unknown-linux-gnu.tar.gz
+#   warpspec-<tag>-aarch64-unknown-linux-gnu.tar.gz
+#   warpspec-<tag>-aarch64-apple-darwin.tar.gz
+#   install.sh
+#
+# npm gets the same binaries once the release is published: warpspec-linux-x64-gnu,
+# warpspec-linux-arm64-gnu and warpspec-darwin-arm64 each hold one archive's warpspec and
+# tla-gpu-gen, and the unscoped warpspec package lists them as optionalDependencies and runs
+# the right one from a Node shim (npm/README.md). npm trusts this workflow and its npm
+# environment through OIDC, so no token is stored; each publish skips versions npm already
+# has, so "Re-run failed jobs" finishes a partial release. Running the workflow by hand with
+# an existing published tag publishes only npm, from that release's archives.
+#
+# Each archive holds warpspec and the generator it runs, tla-gpu-gen. warpspec compiles
+# every spec with the user's cargo, and its GPU mode loads the CUDA driver at run time, so
+# neither binary links CUDA. Linux ships as glibc: cargo-zigbuild links against glibc 2.28
+# instead of the runner's newer one. Intel Macs and Windows aren't tested, so neither
+# ships.
+#
+# Pull requests that touch the release files, the npm packages or the CLI build and check the
+# archives, then pack and install the npm packages and run warpspec through them, without
+# uploading or publishing anything.
+
+name: Release
+
+permissions:
+  contents: read
+
+# one run per tag at a time, so a second run can't pass the published-release check
+# while the first is still publishing
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - master
+    paths:
+      - .github/workflows/release.yml
+      - scripts/install.sh
+      - npm/**
+      - cli/**
+      # the sources warpspec embeds or runs, so a pull request that breaks a check of the
+      # skill's example fails here rather than on the tag
+      - gen/**
+      - host/**
+      - model/*.rs
+      - kernels/**
+      - Cargo.toml
+      - Cargo.lock
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing published release tag to publish to npm, such as v0.2.0
+        required: true
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: -D warnings
+  # the shipped binaries keep no symbols or line tables
+  CARGO_PROFILE_RELEASE_DEBUG: "false"
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+
+jobs:
+  # the crates and the npm packages must carry one version, and on a tag or a manual run,
+  # the tag's
+  check-versions:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # qualified, since checkout prefers a branch over a tag with the same name
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
+          persist-credentials: false
+
+      - name: Check the versions
+        env:
+          TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+        run: node npm/scripts/npm.mjs check-versions ${TAG:+"$TAG"}
+
+      # a manual run publishes npm from the release's archives, so it must be published
+      - name: Check the release is published
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != false ]; then
+            echo "the $TAG release is not published; push the tag or rerun its release run instead" >&2
+            exit 1
+          fi
+
+  create-release:
+    needs: check-versions
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # the action deletes any release the tag already has, assets and all, so a rerun
+      # of a finished tag would take the published release down while it rebuilds; a
+      # draft left by a failed run is still replaced
+      - name: Refuse to replace a published release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if draft="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" \
+            && [ "$draft" = false ]; then
+            echo "$GITHUB_REF_NAME is already published; delete it by hand to rebuild it" >&2
+            exit 1
+          fi
+
+      # stays a draft until every asset uploads, so install.sh never resolves a latest
+      # release that is missing its archive
+      - uses: taiki-e/create-gh-release-action@eba8ea96c86cca8a37f1b56e94b4d13301fba651 # v1.11.0
+        with:
+          draft: true
+          # the tag's CHANGELOG.md entry becomes the release notes; a tag without one fails
+          changelog: CHANGELOG.md
+
+  upload-assets:
+    name: upload-assets (${{ matrix.target }})
+    needs: [check-versions, create-release]
+    # runs on pull requests too, where create-release is skipped; a manual run only publishes npm
+    if: ${{ !failure() && !cancelled() && github.event_name != 'workflow_dispatch' }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            # the .2.28 suffix asks cargo-zigbuild for that glibc floor
+            build-target: x86_64-unknown-linux-gnu.2.28
+            build-tool: cargo-zigbuild
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            build-target: aarch64-unknown-linux-gnu.2.28
+            build-tool: cargo-zigbuild
+          - os: macos-15
+            target: aarch64-apple-darwin
+            build-target: aarch64-apple-darwin
+            build-tool: cargo
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - name: Install cargo-zigbuild
+        if: matrix.build-tool == 'cargo-zigbuild'
+        uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
+        with:
+          tool: cargo-zigbuild@0.24.0
+
+      - name: Install Zig
+        if: matrix.build-tool == 'cargo-zigbuild'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.0
+          # a release build never restores objects a pull request may have cached
+          use-cache: false
+
+      - id: upload
+        uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1.30.2
+        with:
+          bin: warpspec,tla-gpu-gen
+          target: ${{ matrix.build-target }}
+          build-tool: ${{ matrix.build-tool }}
+          archive: warpspec-$tag-$target
+          include: LICENSE,THIRD_PARTY_LICENSES.md
+          tar: unix
+          checksum: sha256
+          locked: true
+          dry-run: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+          dry-run-intended: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+      # the archive must run on the oldest glibc install.sh promises, so fail on any
+      # symbol versioned above 2.28, and the CUDA driver loads at run time, so the
+      # binaries may link only glibc's own libraries
+      - name: Check glibc floor and libraries
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.upload.outputs.tar }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/archive"
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP/archive"
+          for bin in "$RUNNER_TEMP/archive/warpspec" "$RUNNER_TEMP/archive/tla-gpu-gen"; do
+            newest="$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n 1)"
+            echo "$(basename "$bin"): newest glibc symbol $newest"
+            test "$(printf '%s\n2.28\n' "$newest" | sort -V | tail -n 1)" = 2.28
+            needed="$(objdump -p "$bin" | awk '$1 == "NEEDED" { print $2 }')"
+            echo "$needed"
+            if grep -Ev '^(libc|libm|libdl|libpthread|librt|libgcc_s|ld-linux-(x86-64|aarch64))\.so\.[0-9]+$' <<< "$needed"; then
+              echo "$bin links a library outside glibc" >&2
+              exit 1
+            fi
+          done
+
+      # Apple silicon kills an unsigned binary, so check the linker's ad-hoc signature
+      # survived the strip, and that each binary links only system libraries
+      - name: Check signature and libraries
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.upload.outputs.tar }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/archive"
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP/archive"
+          for bin in "$RUNNER_TEMP/archive/warpspec" "$RUNNER_TEMP/archive/tla-gpu-gen"; do
+            codesign --verify --strict "$bin"
+            otool -L "$bin"
+            if otool -L "$bin" | tail -n +2 | grep -Ev '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
+              echo "$bin links a library outside the system" >&2
+              exit 1
+            fi
+          done
+
+      # the archived binaries check the skill's example and a violating spec from a
+      # directory outside the checkout, so a release never ships a warpspec that can't
+      # find its generator or compile a runner from its embedded sources
+      - name: Check specs with the archived binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/archive/warpspec"
+          work="$RUNNER_TEMP/specs"
+          mkdir -p "$work"
+          cp skills/warpspec/examples/Lock.tla skills/warpspec/examples/Lock.cfg \
+            cli/tests/specs/Jugs.tla cli/tests/specs/Jugs.cfg "$work/"
+          cd "$work"
+          "$bin" --version
+          "$bin" check Lock.tla --cpu --json --cache-dir "$RUNNER_TEMP/cache" > lock.json
+          cat lock.json
+          jq -e '.result == "ok" and .stats.distinct == 20 and .stats.generated == 49 and .stats.depth == 5' lock.json
+          status=0
+          "$bin" check Jugs.tla --cpu --json --cache-dir "$RUNNER_TEMP/cache" > jugs.json || status=$?
+          cat jugs.json
+          test "$status" = 12
+          jq -e '.violation.property == "NotSolved"' jugs.json
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      # the archive's binaries go into this target's npm package, which is packed and installed
+      # beside the packed warpspec package, then run through npx, the shim and npm install -g
+      - name: Check the npm packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          node npm/scripts/npm.mjs stage "${{ matrix.target }}" "$RUNNER_TEMP/archive"
+          node npm/scripts/npm.mjs smoke --cache-dir "$RUNNER_TEMP/cache"
+
+  upload-install-script:
+    needs: create-release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Upload install.sh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" scripts/install.sh --clobber --repo "$GITHUB_REPOSITORY"
+
+  publish-release:
+    needs: [upload-assets, upload-install-script]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Publish draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        # GitHub refuses to mark a prerelease such as v0.2.0-rc.1 latest
+        run: |
+          latest=(--latest)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then latest=(); fi
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false "${latest[@]}"
+
+  # downloads each archive from the published release, checks its sha256 and the binary's
+  # version, and publishes the platform packages before the warpspec package. The first
+  # publish needs the npm environment in this repository's settings and a trusted publisher
+  # for this workflow on each of the four packages at npmjs.com; a package that doesn't exist
+  # yet can't have one, so its first version goes up by hand (npm/README.md)
+  npm-publish:
+    name: Publish to npm
+    needs: [check-versions, publish-release]
+    # a manual run has no publish-release, while a failed build on a tag push must stop npm
+    if: >-
+      !cancelled() && needs.check-versions.result == 'success'
+      && (github.event_name == 'workflow_dispatch' || needs.publish-release.result == 'success')
+    runs-on: ubuntu-24.04
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/warpspec
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      # no registry-url: its placeholder token in .npmrc would be sent with the npm view
+      # lookups, and the trusted publishing exchange needs no .npmrc
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      # trusted publishing needs npm 11.5.1 or newer, which some Node 24 releases predate
+      - name: Install npm
+        run: npm install -g npm@11.21.3
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Prepare the platform packages
+        run: node npm/scripts/npm.mjs prepare "$TAG"
+
+      - name: Publish
+        run: node npm/scripts/npm.mjs publish

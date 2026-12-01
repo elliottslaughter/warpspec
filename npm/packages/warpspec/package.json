@@ -1,0 +1,40 @@
+{
+  "name": "warpspec",
+  "version": "0.1.0",
+  "description": "Explicit-state TLA+ model checking on an NVIDIA GPU or every CPU core",
+  "keywords": [
+    "tla+",
+    "tlaplus",
+    "model checking",
+    "tlc",
+    "formal methods",
+    "gpu"
+  ],
+  "homepage": "https://github.com/praveenperera/tla-gpu-model-checker#readme",
+  "bugs": {
+    "url": "https://github.com/praveenperera/tla-gpu-model-checker/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/praveenperera/tla-gpu-model-checker.git"
+  },
+  "license": "Apache-2.0",
+  "author": "Praveen Perera",
+  "bin": {
+    "warpspec": "bin/warpspec"
+  },
+  "files": [
+    "bin/",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_LICENSES.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "warpspec-linux-x64-gnu": "0.1.0",
+    "warpspec-linux-arm64-gnu": "0.1.0",
+    "warpspec-darwin-arm64": "0.1.0"
+  }
+}

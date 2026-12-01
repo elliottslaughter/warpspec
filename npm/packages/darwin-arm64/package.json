@@ -1,0 +1,23 @@
+{
+  "name": "warpspec-darwin-arm64",
+  "version": "0.1.0",
+  "description": "The macOS on Apple silicon binaries for warpspec: warpspec and its generator, tla-gpu-gen",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "warpspec",
+    "tla-gpu-gen",
+    "LICENSE",
+    "THIRD_PARTY_LICENSES.md"
+  ],
+  "license": "Apache-2.0",
+  "preferUnplugged": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/praveenperera/tla-gpu-model-checker.git"
+  }
+}

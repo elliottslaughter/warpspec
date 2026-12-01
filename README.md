@@ -22,28 +22,58 @@ With liveness skipped, the generator produces Rust for 147 of the 191 exhaustive
 
 ## Quickstart
 
-Needs Rust 1.88 or newer. Each run uses about 1 GiB of RAM.
+Install `warpspec` and the generator `tla-gpu-gen` (Linux x86_64 and aarch64, macOS on Apple silicon). Each check compiles the spec to native code with `cargo`, so a Rust toolchain (1.88 or newer) and a C compiler are needed too. `install.sh` puts both binaries in `~/.local/bin` (`--to DIR` to change it, `--skill-dir ~/.claude/skills` to add the agent skill). npm ships the same binaries, so `npx warpspec check Spec.tla` runs a check without installing anything:
 
 ```bash
-git clone https://github.com/praveenperera/tla-gpu-model-checker && cd tla-gpu-model-checker
-cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model ewd998_n3 --threads 8
-cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model pc_r2 --threads 8
+curl -LSfs https://github.com/praveenperera/tla-gpu-model-checker/releases/latest/download/install.sh | sh
+# or with npm (Node 18 or newer):  npm install -g warpspec
+# or with cargo-binstall, one crate at a time:
+#   cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker warpspec
+#   cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker tla-gpu-gen
+# or from a checkout:      cargo install --path cli && cargo install --path gen  # Rust 1.89 or newer
 ```
 
-Each run prints one JSON line. TLC gives the same numbers:
-
-| Model | `distinct` | `generated_all` | `depth` |
-|---|---:|---:|---:|
-| `ewd998_n3` | 1,520,618 | 11,238,019 | 59 |
-| `pc_r2` | 1,321,761 | 16,959,159 | 28 |
-
-On an RTX 50-series GPU, with a driver for CUDA 12.8 or newer (other GPUs need the PTX rebuilt; see [Building for the GPU](docs/architecture.md#building-for-the-gpu)):
+Then check a spec. The cfg defaults to the `.cfg` beside the spec:
 
 ```bash
+warpspec check specs/lamport_mutex/MCLamportMutex.tla
+warpspec check specs/ewd998/EWD998.tla specs/ewd998/EWD998_N3_safety.cfg --lib third_party/CommunityModules/modules
+```
+
+```
+Model checking completed. No error has been found.
+2729079 states generated, 724274 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 61.
+```
+
+TLC gives the same numbers:
+
+| Spec | Distinct | Generated | Depth |
+|---|---:|---:|---:|
+| MCLamportMutex | 724,274 | 2,729,079 | 61 |
+| EWD998, N = 3 | 1,520,618 | 11,238,019 | 59 |
+
+`warpspec check` runs the generator, compiles the generated model against the CPU and GPU drivers in `host/`, and caches the compiled runner under `~/.cache/warpspec`. The first check also builds the drivers' dependencies (6 s on a 24-core machine). After that, a new spec compiles in a second or two, and an unchanged one starts at once. Its exit codes are TLC 1.8.0's: 0 for no error, 12 for a violated invariant or property, 11 for deadlock, 10 for a false assumption, 76 for an error evaluating an invariant and 75 for one computing a successor. It exits 1 when the check couldn't run (usage, an unsupported construct, a build failure or a full table). TLC instead exits 14 for a failed `Assert` in an action; warpspec can't tell that from other action errors and exits 75. `--json` prints one JSON object for scripts and coding agents, and [skills/warpspec/SKILL.md](skills/warpspec/SKILL.md) is an agent skill for using it.
+
+| Flag | |
+|---|---|
+| `--cpu`, `--gpu` | Pick the driver. By default the GPU is used when an NVIDIA GPU and the cuda-oxide toolchain are present, and the CPU otherwise |
+| `--threads N\|auto` | CPU threads (default: one per core) |
+| `--slots N`, `--compact BUCKETS` | Size the fingerprint table (8 bytes a slot, 2^27 by default), or use the compact table (about 6 bytes a state); both take `2^k` |
+| `--lib DIR`, `--int-bits N`, `--skip-liveness` | Passed to the generator |
+| `--json` | One JSON object on stdout |
+| `--cache-dir DIR`, `--no-cache`, `--build-only` | Cache location (or `WARPSPEC_CACHE_DIR`), a scratch build that is thrown away, and a build that caches the runner without running it |
+
+`warpspec gen Spec.tla Spec.cfg Out.rs` only writes the generated Rust.
+
+A GPU check needs an RTX 50-series or other NVIDIA GPU, a driver for CUDA 12.8 or newer, and cuda-oxide (`scripts/install-oxide.sh`). It compiles the spec's kernels to PTX on the first run, which takes minutes for a large model. Without these, `--gpu` stops with a one-line setup hint. To build ahead on a machine without the GPU, run `WARPSPEC_ARCH=sm_120 warpspec check --gpu --build-only Spec.tla`. The committed regression models also run straight from `host/`:
+
+```bash
+cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model ewd998_n3 --threads 8
 cargo run --release --manifest-path host/Cargo.toml --features gpu -- gen-gpu-bfs --model ewd998_n3
 ```
 
-[docs/architecture.md](docs/architecture.md) shows how to check your own spec and covers the generator, building the PTX and the repository layout.
+[docs/architecture.md](docs/architecture.md) covers the generator, the drivers, building the PTX and the repository layout.
 
 ## Limitations
 
