@@ -336,9 +336,9 @@ function publish(/** @type {boolean} */ dryRun) {
   checkVersions(version);
   verifyPrepared(version);
   // a prerelease such as 0.2.0-rc.1 goes to the "rc" dist-tag, never "latest"; npm refuses a
-  // tag that parses as a version range, so a numeric one such as 0.2.0-1 goes to "next"
+  // tag that parses as a version range, so a numeric one such as 0.2.0-1 (or "latest") goes to "next"
   const id = version.split("-")[1]?.split(".")[0];
-  const pre = id && (/^[A-Za-z][0-9A-Za-z-]*$/.test(id) ? id : "next");
+  const pre = id && (/^[A-Za-z][0-9A-Za-z-]*$/.test(id) && id.toLowerCase() !== "latest" ? id : "next");
   const args = ["publish", "--access", "public", ...(pre ? ["--tag", pre] : []), ...(dryRun ? ["--dry-run"] : [])];
 
   // the main package last, so it never names a platform package npm lacks

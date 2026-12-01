@@ -493,13 +493,14 @@ fn action<'a>(
         let mut error_only = b.dead || b.failed.is_some();
         let mut changed = None;
         if !error_only && !step {
-            let n = b.checks.len();
+            let (n, ne) = (b.checks.len(), b.err_at.len());
             match g.ev(&mut b, &at.env, unch) {
                 Ok(same) => changed = Some(g.not(&mut b, same)?),
                 // a branch that raises an error wherever its guards hold, such as a CASE with
                 // no arm true, never builds a step, so its subscript is never compared
                 Err(_) if b.checks[..n].iter().any(|(_, k)| *k == Kind::Error) => {
                     b.checks.truncate(n);
+                    b.err_at.truncate(ne);
                     error_only = true;
                 }
                 Err(m) => return Err(m),
@@ -510,14 +511,28 @@ fn action<'a>(
         for c in b.pre.iter().chain(&b.post) {
             gd = g.and(out, gd, V::B(c.clone()))?;
         }
-        // a check that fails where the branch's guards hold is an error TLC raises too, unless
+        // a check that fails where the guards before it hold is an error TLC raises too, unless
         // an earlier branch already witnessed the action, which ends TLC's search
-        let reached = g.not(out, acc.clone())?;
-        let reached = g.and(out, moved.clone(), reached)?;
-        let reached = g.and(out, gd.clone(), reached)?;
-        let gc = code(reached)?;
+        let not_acc = g.not(out, acc.clone())?;
+        let open = g.and(out, moved.clone(), not_acc)?;
+        // Kind::Error checks fire under only the guards that preceded them, matching TLC's
+        // left-to-right evaluation so a later false guard cannot suppress an earlier Assert
+        for (ok, np, nq, _) in &b.err_at {
+            if ok != "true" {
+                let mut pg = V::C(CV::Bool(true));
+                for c in b.pre[..*np].iter().chain(&b.post[..*nq]) {
+                    pg = g.and(out, pg, V::B(c.clone()))?;
+                }
+                let gc = code(g.and(out, pg, open.clone())?)?;
+                oks.push(format!("!({gc}) || ({ok})"));
+            }
+        }
+        let gc = code(g.and(out, gd.clone(), open)?)?;
+        if b.failed.is_some() {
+            oks.push(format!("!({gc}) || (false)"));
+        }
         for (ok, k) in &b.checks {
-            if *k != Kind::Constrained && ok != "true" {
+            if *k == Kind::Overflow && ok != "true" {
                 oks.push(format!("!({gc}) || ({ok})"));
             }
         }
@@ -697,7 +712,10 @@ impl<'a> Live<'a> {
         let combos = g.bindings(&mut cx, env, bounds)?;
         let mut out = Vec::new();
         for (e, guard, _) in combos {
-            if !matches!(guard, V::C(CV::Bool(true))) || !cx.stmts.is_empty() {
+            if !matches!(guard, V::C(CV::Bool(true)))
+                || !cx.stmts.is_empty()
+                || !cx.checks.is_empty()
+            {
                 return Err("a quantifier over a domain that is not constant".into());
             }
             out.push(e);
@@ -912,9 +930,10 @@ impl<'a> Live<'a> {
             }
             // IF c THEN F ELSE G, with c a state predicate read at the first position
             Ast::If(c, x, y) if Self::level(g, c, env) == Level::State => {
-                match g.ev(&mut Cx::default(), env, c) {
-                    Ok(V::C(CV::Bool(true))) => tr1(self, x)?,
-                    Ok(V::C(CV::Bool(false))) => tr1(self, y)?,
+                let mut cx = Cx::default();
+                match g.ev(&mut cx, env, c) {
+                    Ok(V::C(CV::Bool(true))) if cx.checks.is_empty() => tr1(self, x)?,
+                    Ok(V::C(CV::Bool(false))) if cx.checks.is_empty() => tr1(self, y)?,
                     _ => {
                         let c = tr1(self, c)?;
                         let (x, y) = (tr1(self, x)?, tr1(self, y)?);

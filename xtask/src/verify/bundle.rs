@@ -672,6 +672,7 @@ pub fn gpu_run(bundle: &Path) -> Result<bool> {
                 "gen-gpu-bfs",
                 "--model",
                 &row.model,
+                "--no-trace",
                 "--slots",
                 &slots.to_string(),
                 "--frontier",

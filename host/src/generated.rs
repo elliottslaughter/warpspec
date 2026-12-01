@@ -849,15 +849,22 @@ pub mod gpu {
     const BLOCK: u32 = 256;
 
     /// The PTX the generated kernels load from: the file `TLAGPU_PTX` names (a shard that
-    /// `cargo xtask verify gpu-build` compiled apart from this binary), else the embedded build
-    fn ptx() -> Result<Ptx> {
-        match std::env::var_os("TLAGPU_PTX") {
+    /// `cargo xtask verify gpu-build` compiled apart from this binary), else the embedded build.
+    /// Fails unless that PTX holds the model's kernels: kernels/src/lib.rs builds only some
+    /// of the models the host compiles, such as none of the CPU-only trace fixtures
+    fn ptx_for<P: Spec>() -> Result<Ptx> {
+        let (src, origin) = match std::env::var_os("TLAGPU_PTX").filter(|p| !p.is_empty()) {
             Some(path) => {
-                let src = std::fs::read_to_string(&path).map_err(|e| eyre!("TLAGPU_PTX={}: {e}", path.to_string_lossy()))?;
-                Ok(Ptx::from_src(src))
+                let label = format!("TLAGPU_PTX={}", path.to_string_lossy());
+                let src = std::fs::read_to_string(&path).map_err(|e| eyre!("{label}: {e}"))?;
+                (std::borrow::Cow::Owned(src), label)
             }
-            None => Ok(Ptx::from_src(PTX)),
+            None => (std::borrow::Cow::Borrowed(PTX), "embedded PTX".to_string()),
+        };
+        if !src.contains(&format!(".entry {}_seed(", P::NAME)) {
+            bail!("model {} has no GPU kernels in {origin}", P::NAME);
         }
+        Ok(Ptx::from_src(src))
     }
 
     /// The `invariants_hold` code in stats[4], which the kernels keep as the most of
@@ -878,24 +885,14 @@ pub mod gpu {
         // the trace search runs on the host, so the kernels stay as they are
         let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
         match compact {
-            Some(nb) => with_model!(args.model.as_str(), P, kernels::<P>().and_then(|()| traced::<P>(compact_of::<P>(args.inline, slots, frontier, cands, levels, nb), t, threads))),
-            None => with_model!(args.model.as_str(), P, kernels::<P>().and_then(|()| traced::<P>(bfs_of::<P>(args.inline, slots, frontier, levels), t, threads))),
+            Some(nb) => with_model!(args.model.as_str(), P, ptx_for::<P>().and_then(|ptx| traced::<P>(compact_of::<P>(ptx, args.inline, slots, frontier, cands, levels, nb), t, threads))),
+            None => with_model!(args.model.as_str(), P, ptx_for::<P>().and_then(|ptx| traced::<P>(bfs_of::<P>(ptx, args.inline, slots, frontier, levels), t, threads))),
         }
-    }
-
-    /// Fails unless the PTX holds the model's kernels: kernels/src/lib.rs builds only some
-    /// of the models the host compiles, such as none of the CPU-only trace fixtures
-    fn kernels<P: Spec>() -> Result<()> {
-        if !PTX.contains(&format!(".entry {}_seed(", P::NAME)) {
-            bail!("model {} has no GPU kernels; kernels/src/lib.rs does not build it", P::NAME);
-        }
-
-        Ok(())
     }
 
     /// The three-phase BFS over the compact set: per level, expand `cur` into `cand` through
     /// the level table, filter `cand` into `next` against the set, and add `next` to it
-    fn compact_of<P: Spec>(inline: bool, slots: u64, frontier: u64, cands: u64, levels: bool, nb: u64) -> Result<Value> {
+    fn compact_of<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, cands: u64, levels: bool, nb: u64) -> Result<Value> {
         let w = P::W;
         // main's validate has checked nb against cset::MIN_NB..=2^32
         let g = cset::Geo::new(nb);
@@ -903,7 +900,7 @@ pub mod gpu {
         let t_setup = Instant::now();
         let ctx = CudaContext::new(0)?;
         let stream = ctx.default_stream();
-        let module = ctx.load_module(ptx()?)?;
+        let module = ctx.load_module(ptx)?;
         let seed_fn = module.load_function(&format!("{}_seed", P::NAME))?;
         let expand_fn = module.load_function(&format!("{}_expand{}", P::NAME, if inline { "_inline" } else { "" }))?;
         let filter_fn = module.load_function(&format!("{}_filter", P::NAME))?;
@@ -1013,12 +1010,12 @@ pub mod gpu {
         Ok(summary::<P>("gpu", &tot, secs, json!({"device": dev, "inline": inline, "level_slots": slots, "frontier": frontier, "candidates": cands, "setup_s": setup_s, "levels_s": levels_s, "levels": per_level, "compact": {"buckets": g.nb, "entry_bits": g.wbits, "per_bucket": g.per, "bytes": g.bytes(), "bytes_per_state": g.bytes() as f64 / tot.distinct.max(1) as f64, "load": tot.distinct as f64 / (g.nb * g.per as u64) as f64}})))
     }
 
-    fn bfs_of<P: Spec>(inline: bool, slots: u64, frontier: u64, levels: bool) -> Result<Value> {
+    fn bfs_of<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, levels: bool) -> Result<Value> {
         let w = P::W;
         let t_setup = Instant::now();
         let ctx = CudaContext::new(0)?;
         let stream = ctx.default_stream();
-        let module = ctx.load_module(ptx()?)?;
+        let module = ctx.load_module(ptx)?;
         let seed_fn = module.load_function(&format!("{}_seed", P::NAME))?;
         let expand_fn = module.load_function(&format!("{}_expand{}", P::NAME, if inline { "_inline" } else { "" }))?;
         let init = P::init();

@@ -229,7 +229,7 @@ fn missing_gpu_gives_a_setup_hint() {
         v["error"]["hint"]
             .as_str()
             .expect("hint")
-            .contains("scripts/install-oxide.sh"),
+            .contains("cargo xtask build install-oxide"),
         "{v}"
     );
 }
@@ -514,4 +514,70 @@ fn liveness_and_action_properties_check_with_tlc_exit_codes() {
     assert_eq!(v["result"], "violation");
     assert_eq!(v["violation"]["kind"], "action");
     assert_eq!(v["violation"]["property"], "OnlyInc");
+}
+
+#[test]
+fn liveness_action_guard_and_temporal_if_preserve_eval_errors() {
+    let dir = target().join(format!("cli-test-live-eval-err-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp spec dir");
+
+    // a later false guard (x' = 1 on 0 -> 0) must not hide an earlier Assert(FALSE, ...)
+    let act_tla = dir.join("ActAssert.tla");
+    let act_cfg = dir.join("ActAssert.cfg");
+    std::fs::write(
+        &act_tla,
+        "\
+---- MODULE ActAssert ----
+EXTENDS Naturals, TLC
+VARIABLE x
+Init == x = 0
+Next == x' \\in 0..1
+Prop == [][Assert(FALSE, \"boom\") /\\ x' = 1]_x
+====
+",
+    )
+    .expect("write ActAssert.tla");
+    std::fs::write(&act_cfg, "INIT Init\nNEXT Next\nPROPERTY Prop\n").expect("write ActAssert.cfg");
+    let act = run(&[
+        "check",
+        act_tla.to_str().unwrap(),
+        act_cfg.to_str().unwrap(),
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(act.status.code(), Some(76), "{}", stdout(&act));
+    let act_v = json(&act);
+    assert_eq!(act_v["result"], "error");
+    assert_eq!(act_v["error"]["kind"], "evaluation");
+
+    // folding IF Assert(FALSE, ...) THEN ... ELSE ... must not drop the failed Assert
+    let if_tla = dir.join("IfAssert.tla");
+    let if_cfg = dir.join("IfAssert.cfg");
+    std::fs::write(
+        &if_tla,
+        "\
+---- MODULE IfAssert ----
+EXTENDS Naturals, TLC
+VARIABLE x
+Init == x = 0
+Next == x' = x
+Prop == IF Assert(FALSE, \"boom\") THEN <>(x = 0) ELSE <>(x = 1)
+====
+",
+    )
+    .expect("write IfAssert.tla");
+    std::fs::write(&if_cfg, "INIT Init\nNEXT Next\nPROPERTY Prop\n").expect("write IfAssert.cfg");
+    let if_out = run(&[
+        "check",
+        if_tla.to_str().unwrap(),
+        if_cfg.to_str().unwrap(),
+        "--cpu",
+        "--json",
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(if_out.status.code(), Some(76), "{}", stdout(&if_out));
+    let if_v = json(&if_out);
+    assert_eq!(if_v["result"], "error");
+    assert_eq!(if_v["error"]["kind"], "evaluation");
 }

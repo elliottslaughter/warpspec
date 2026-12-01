@@ -44,8 +44,8 @@ pub struct GpuToolchain {
     pub device: String,
     /// The PTX target, such as `sm_120`
     pub arch: String,
-    /// `CARGO_HOME` holding the pinned `cargo-oxide`, when scripts/install-oxide.sh put it
-    /// in its own home; `None` uses the one on PATH
+    /// `CARGO_HOME` holding the pinned `cargo-oxide`, when `cargo xtask build install-oxide` put
+    /// it in its own home; `None` uses the one on PATH
     pub cargo_home: Option<PathBuf>,
     /// The toolchain's own `llc`, so a stray one on PATH cannot change codegen
     pub llc: PathBuf,

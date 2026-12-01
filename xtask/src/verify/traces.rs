@@ -13,7 +13,7 @@ use color_eyre::eyre::{Result, WrapErr};
 use regex::Regex;
 use serde_json::Value;
 
-use crate::util::{self, Waited, capture, py_splitlines, py_strip, say, strip_ansi};
+use crate::util::{self, Catalog, Waited, capture, py_splitlines, py_strip, say, strip_ansi};
 
 /// The header of `results/gen/trace-check.tsv`
 pub const TRACE_HEADER: &str = "cfg\ttlc states\tour states\tnote\tverdict";
@@ -58,8 +58,43 @@ fn log_of(root: &Path, cfg: &str) -> PathBuf {
 }
 
 static SAFETY_TRACE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"Error: (Invariant \S+ is violated|Deadlock reached)").expect("static regex")
+    Regex::new(r"Error: (?:Invariant (\S+) is violated|Deadlock reached)").expect("static regex")
 });
+
+/// The safety failure a counterexample ends at
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Violation {
+    Invariant(String),
+    Deadlock,
+}
+
+impl std::fmt::Display for Violation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invariant(name) => write!(f, "invariant {name}"),
+            Self::Deadlock => f.write_str("deadlock"),
+        }
+    }
+}
+
+fn parse_tlc_violation(text: &str) -> Option<Violation> {
+    let caps = SAFETY_TRACE.captures(text)?;
+    match caps.get(1) {
+        Some(name) => Some(Violation::Invariant(name.as_str().to_string())),
+        None => Some(Violation::Deadlock),
+    }
+}
+
+fn parse_our_violation(ours: &Value) -> Option<Violation> {
+    let v = ours.get("violation")?;
+    match v.get("kind").and_then(Value::as_str)? {
+        "invariant" => Some(Violation::Invariant(
+            v.get("name").and_then(Value::as_str)?.to_string(),
+        )),
+        "deadlock" => Some(Violation::Deadlock),
+        _ => None,
+    }
+}
 
 fn has_safety_trace(root: &Path, cfg: &str) -> bool {
     let log = log_of(root, cfg);
@@ -67,7 +102,7 @@ fn has_safety_trace(root: &Path, cfg: &str) -> bool {
         return false;
     };
     let text = String::from_utf8_lossy(&bytes);
-    SAFETY_TRACE.is_match(&text)
+    parse_tlc_violation(&text).is_some()
 }
 
 /// Parses the states of the counterexample a TLC log prints
@@ -277,14 +312,205 @@ fn run_host(hosts: &[PathBuf], cfg: &str, timeout: Duration) -> Result<Result<Va
     Ok(Err("model not built".into()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StateMatch {
+    /// TLC printed an ALIAS whose fields do not overlap the model's state variables
+    Alias,
+    /// Every shared variable matches canonically on every step
+    Exact,
+    /// At least one shared variable differs
+    Differ,
+}
+
+fn compare_states(steps: &[Value], tlc: &[TlcState]) -> StateMatch {
+    // under an ALIAS TLC prints the alias's fields, so only the names both print compare
+    let mut shared = 0usize;
+    let mut all_same = true;
+    for (step, tlc_step) in steps.iter().zip(tlc) {
+        if let Some(tla) = step.get("tla").and_then(Value::as_object) {
+            for (var, expected) in &tlc_step.vars {
+                if let Some(got) = tla.get(var).and_then(Value::as_str) {
+                    shared += 1;
+                    if canon_tla(got) != canon_tla(expected) {
+                        all_same = false;
+                    }
+                }
+            }
+        }
+    }
+    if shared == 0 {
+        StateMatch::Alias
+    } else if all_same {
+        StateMatch::Exact
+    } else {
+        StateMatch::Differ
+    }
+}
+
+/// Checks an alternate shortest invariant trace by asking TLC to replay the exact printed
+/// TLA+ states under `CONSTRAINT`/`ACTION_CONSTRAINT` on the original spec and cfg
+fn verify_alternate_with_tlc(
+    root: &Path,
+    cfg: &str,
+    steps: &[Value],
+    expected: &Violation,
+    timeout: Duration,
+) -> std::result::Result<(), String> {
+    if !matches!(expected, Violation::Invariant(_)) {
+        return Err("alternate path verification supports invariants only".into());
+    }
+    let jar = root.join("tools/tla2tools.jar");
+    if !jar.is_file() {
+        return Err("tools/tla2tools.jar missing".into());
+    }
+    let catalog = Catalog::load(root).map_err(|e| format!("catalog: {e}"))?;
+    let model = catalog.get(cfg).map_err(|e| format!("model lookup: {e}"))?;
+    let spec_dir = model
+        .spec
+        .parent()
+        .ok_or_else(|| "spec has no parent dir".to_string())?;
+    let module = model
+        .spec
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "spec name is not utf-8".to_string())?;
+
+    let mut tla_src = format!("---- MODULE _TC ----\nEXTENDS {module}\n");
+    for (idx, step) in steps.iter().enumerate() {
+        let Some(tla) = step.get("tla").and_then(Value::as_object) else {
+            return Err(format!("state {} missing tla map", idx + 1));
+        };
+        if tla.is_empty() {
+            return Err(format!("state {} has empty tla map", idx + 1));
+        }
+        let mut conj = Vec::with_capacity(tla.len());
+        for (var, val) in tla {
+            let Some(expr) = val.as_str() else {
+                return Err(format!("state {} var {var} is not a string", idx + 1));
+            };
+            conj.push(format!("({var} = ({expr}))"));
+        }
+        tla_src.push_str(&format!("_TC_S{} == {}\n", idx + 1, conj.join(" /\\ ")));
+    }
+    let state_disj: Vec<String> = (1..=steps.len()).map(|i| format!("_TC_S{i}")).collect();
+    tla_src.push_str(&format!("_TC_State == {}\n", state_disj.join(" \\/ ")));
+    if steps.len() > 1 {
+        let step_disj: Vec<String> = (1..steps.len())
+            .map(|i| format!("(_TC_S{i} /\\ (_TC_S{})')", i + 1))
+            .collect();
+        tla_src.push_str(&format!("_TC_Step == {}\n", step_disj.join(" \\/ ")));
+    }
+    tla_src.push_str("====\n");
+
+    let mut cfg_src = fs::read_to_string(&model.cfg).map_err(|e| format!("reading cfg: {e}"))?;
+    if !cfg_src.ends_with('\n') {
+        cfg_src.push('\n');
+    }
+    cfg_src.push_str("CONSTRAINT _TC_State\n");
+    if steps.len() > 1 {
+        cfg_src.push_str("ACTION_CONSTRAINT _TC_Step\n");
+    }
+
+    let tmp = std::env::temp_dir().join(format!(
+        "warpspec-trace-check-{}-{}",
+        std::process::id(),
+        util::slug(cfg)
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).map_err(|e| format!("creating temp dir: {e}"))?;
+    let res = (|| -> std::result::Result<(), String> {
+        let tla_path = tmp.join("_TC.tla");
+        let cfg_path = tmp.join("_TC.cfg");
+        let meta = tmp.join("meta");
+        fs::write(&tla_path, &tla_src).map_err(|e| format!("writing _TC.tla: {e}"))?;
+        fs::write(&cfg_path, &cfg_src).map_err(|e| format!("writing _TC.cfg: {e}"))?;
+
+        let mut cp = vec![jar.display().to_string()];
+        for extra in ["tools/CommunityModules-deps.jar", "tools/tlapm-lib"] {
+            let p = root.join(extra);
+            if p.exists() {
+                cp.push(p.display().to_string());
+            }
+        }
+        let mut cmd = Command::new("java");
+        cmd.arg(format!("-DTLA-Library={}", spec_dir.display()))
+            .args(["-XX:+UseParallelGC", "-Xmx2g", "-cp", &cp.join(":")])
+            .args(["tlc2.TLC", "-workers", "1", "-nowarning", "-cleanup"])
+            .arg("-metadir")
+            .arg(&meta)
+            .arg("-config")
+            .arg(&cfg_path)
+            .arg(&tla_path)
+            .current_dir(&tmp);
+        let c = match capture(&mut cmd, Some(timeout)).map_err(|e| format!("spawning java: {e}"))? {
+            Waited::Done(c) => c,
+            Waited::TimedOut => {
+                return Err(format!(
+                    "TLC replay timed out after {} s",
+                    timeout.as_secs()
+                ));
+            }
+        };
+        let combined = c.both();
+        let got_viol = parse_tlc_violation(&combined)
+            .ok_or_else(|| "TLC replay did not reproduce a safety violation".to_string())?;
+        if &got_viol != expected {
+            return Err(format!("TLC replay hit {got_viol}, expected {expected}"));
+        }
+        let replayed = parse_tlc_trace(&combined);
+        if replayed.len() != steps.len() {
+            return Err(format!(
+                "TLC replay length {} differs from {}",
+                replayed.len(),
+                steps.len()
+            ));
+        }
+        for (k, (step, r)) in steps.iter().zip(&replayed).enumerate() {
+            let action = step.get("action").and_then(Value::as_str).unwrap_or("");
+            if action != r.action {
+                return Err(format!(
+                    "TLC replay state {}: action {action} vs {}",
+                    k + 1,
+                    r.action
+                ));
+            }
+        }
+        if compare_states(steps, &replayed) != StateMatch::Exact {
+            return Err("TLC replay states did not match printed values".into());
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&tmp);
+    res
+}
+
 fn check_one(root: &Path, hosts: &[PathBuf], cfg: &str, timeout: Duration) -> Result<String> {
     let log = log_of(root, cfg);
     let raw = fs::read(&log).wrap_err_with(|| format!("reading TLC log {}", log.display()))?;
-    let tlc = parse_tlc_trace(&String::from_utf8_lossy(&raw));
+    let log_text = String::from_utf8_lossy(&raw);
+    let tlc_viol = parse_tlc_violation(&log_text);
+    let tlc = parse_tlc_trace(&log_text);
     let ours = match run_host(hosts, cfg, timeout)? {
         Ok(v) => v,
         Err(why) => return Ok(format!("{cfg}\t{}\t-\t{why}\tFAIL", tlc.len())),
     };
+    if let Some(expected) = &tlc_viol {
+        match parse_our_violation(&ours) {
+            Some(got) if &got == expected => {}
+            Some(got) => {
+                return Ok(format!(
+                    "{cfg}\t{}\t-\tviolation {got} where TLC has {expected}\tFAIL",
+                    tlc.len()
+                ));
+            }
+            None => {
+                return Ok(format!(
+                    "{cfg}\t{}\t-\tmissing violation field (TLC has {expected})\tFAIL",
+                    tlc.len()
+                ));
+            }
+        }
+    }
     let Some(steps) = ours.get("trace").and_then(Value::as_array) else {
         return Ok(format!("{cfg}\t{}\t-\tno trace field\tFAIL", tlc.len()));
     };
@@ -307,35 +533,34 @@ fn check_one(root: &Path, hosts: &[PathBuf], cfg: &str, timeout: Duration) -> Re
             ));
         }
     }
-    // under an ALIAS TLC prints the alias's fields, so only the names both print compare
-    let mut shared = Vec::new();
-    for (step, tlc_step) in steps.iter().zip(&tlc) {
-        if let Some(tla) = step.get("tla").and_then(Value::as_object) {
-            for (var, expected) in &tlc_step.vars {
-                if let Some(got) = tla.get(var).and_then(Value::as_str) {
-                    shared.push((got, expected.as_str()));
-                }
-            }
-        }
-    }
-    if shared.is_empty() {
-        return Ok(format!(
+    match compare_states(steps, &tlc) {
+        StateMatch::Alias => Ok(format!(
             "{cfg}\t{}\t{}\tTLC prints an ALIAS; length and actions agree\tPASS",
             tlc.len(),
             steps.len()
-        ));
+        )),
+        StateMatch::Exact => Ok(format!(
+            "{cfg}\t{}\t{}\tsame states\tPASS",
+            tlc.len(),
+            steps.len()
+        )),
+        StateMatch::Differ => match tlc_viol
+            .as_ref()
+            .ok_or_else(|| "no TLC violation".to_string())
+            .and_then(|v| verify_alternate_with_tlc(root, cfg, steps, v, timeout))
+        {
+            Ok(()) => Ok(format!(
+                "{cfg}\t{}\t{}\tverified alternate shortest path\tPASS",
+                tlc.len(),
+                steps.len()
+            )),
+            Err(why) => Ok(format!(
+                "{cfg}\t{}\t{}\tstate values differ ({why})\tFAIL",
+                tlc.len(),
+                steps.len()
+            )),
+        },
     }
-    let same = shared.iter().all(|(a, b)| canon_tla(a) == canon_tla(b));
-    let note = if same {
-        "same states"
-    } else {
-        "another shortest path"
-    };
-    Ok(format!(
-        "{cfg}\t{}\t{}\t{note}\tPASS",
-        tlc.len(),
-        steps.len()
-    ))
 }
 
 /// Runs the counterexample trace parity check and writes `opts.tsv`; returns whether all passed
@@ -408,5 +633,29 @@ State 2: <Step line 10, col 1 to line 12, col 5 of module M>
             canon_tla(&trace[0].vars["r"]),
             canon_tla(&trace[1].vars["r"])
         );
+        assert_eq!(
+            parse_tlc_violation(log),
+            Some(Violation::Invariant("Safe".into()))
+        );
+        assert_eq!(
+            parse_tlc_violation("Error: Deadlock reached."),
+            Some(Violation::Deadlock)
+        );
+    }
+
+    #[test]
+    fn compare_states_distinguishes_exact_differ_and_alias() {
+        let tlc = vec![TlcState {
+            action: "Initial predicate".into(),
+            vars: BTreeMap::from([("x".into(), "{1, 2}".into())]),
+        }];
+        let exact =
+            vec![serde_json::json!({"action": "Initial predicate", "tla": {"x": "{2, 1}"}})];
+        let differ =
+            vec![serde_json::json!({"action": "Initial predicate", "tla": {"x": "{1, 3}"}})];
+        let alias = vec![serde_json::json!({"action": "Initial predicate", "tla": {"y": "1"}})];
+        assert_eq!(compare_states(&exact, &tlc), StateMatch::Exact);
+        assert_eq!(compare_states(&differ, &tlc), StateMatch::Differ);
+        assert_eq!(compare_states(&alias, &tlc), StateMatch::Alias);
     }
 }

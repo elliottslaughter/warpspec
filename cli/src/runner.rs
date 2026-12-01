@@ -358,6 +358,7 @@ pub fn run(runner: &Path, plan: &RunPlan) -> Result<RunOutput, Stop> {
         cmd.arg("--trace-limit").arg(limit.to_string());
     }
     cmd.env("RUST_BACKTRACE", "0")
+        .env_remove("TLAGPU_PTX")
         .env("RUST_LIB_BACKTRACE", "0")
         .stdin(Stdio::null());
     let start = Instant::now();
