@@ -1063,6 +1063,13 @@ fn bounded_seq_subset<'a>(
         };
     }
     let Some(hi) = hi else { return Ok(None) };
+    // every length up to hi is staged, so a bound past what a bitset can hold is refused first
+    if hi > ty::MAX_SET_BITS as i64 {
+        return Err(format!(
+            "{v}: its members' lengths reach {hi}, past the {} a bitset can hold",
+            ty::MAX_SET_BITS
+        ));
+    }
     let es = elem.elems()?;
     let mut all = Vec::new();
     let mut layer: Vec<Vec<CV>> = vec![vec![]];

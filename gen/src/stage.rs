@@ -1960,6 +1960,17 @@ impl<'a> Gen<'a> {
     fn seq_tail(&self, cx: &mut Cx, t: &Rc<Ty>, c: &str) -> V {
         let (lw, ew, _) = Self::seq_parts(t);
         let m = mask(lw);
+        // a one-element sequence filling the word has no second element to shift down
+        if lw + ew >= 64 {
+            return V::Seq(
+                t.clone(),
+                self.t(
+                    cx,
+                    "u64",
+                    format!("({c} & {m:#x}).wrapping_sub(1) & {m:#x}"),
+                ),
+            );
+        }
         V::Seq(
             t.clone(),
             self.t(
@@ -2349,6 +2360,12 @@ impl<'a> Gen<'a> {
         };
         if nhi < 1 {
             return Ok(Some(V::C(CV::Tup(vec![]))));
+        }
+        // past 64 elements no packed sequence fits a word; refused before any is staged
+        if nhi > 64 {
+            return Err(format!(
+                "[j \\in 1..n |-> e] with n up to {nhi} does not fit a word"
+            ));
         }
         let cap = nhi as usize;
         let mut elems = Vec::new();

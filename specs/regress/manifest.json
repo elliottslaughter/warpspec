@@ -179,6 +179,18 @@
           "stateDepth": 7
         }
       ]
+    },
+    {
+      "path": "specs/regress/SeqTailWord.tla",
+      "models": [
+        {
+          "path": "specs/regress/SeqTailWord.cfg",
+          "result": "success",
+          "distinctStates": 7,
+          "totalStates": 22,
+          "stateDepth": 4
+        }
+      ]
     }
   ]
 }
