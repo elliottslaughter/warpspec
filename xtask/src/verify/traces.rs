@@ -347,6 +347,47 @@ fn compare_states(steps: &[Value], tlc: &[TlcState]) -> StateMatch {
     }
 }
 
+/// Extracts bare TLA+ identifiers from printed state values that are model values (excluding
+/// string literals, booleans and record field names before `|->`)
+fn model_values_in(steps: &[Value]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for step in steps {
+        let Some(tla) = step.get("tla").and_then(Value::as_object) else {
+            continue;
+        };
+        for val in tla.values().filter_map(Value::as_str) {
+            let b = val.as_bytes();
+            let mut i = 0;
+            while i < b.len() {
+                if b[i] == b'"' {
+                    i += 1;
+                    while i < b.len() && b[i] != b'"' {
+                        i += if b[i] == b'\\' { 2 } else { 1 };
+                    }
+                    i = (i + 1).min(b.len());
+                } else if b[i].is_ascii_alphabetic() || b[i] == b'_' {
+                    let start = i;
+                    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                        i += 1;
+                    }
+                    let ident = &val[start..i];
+                    let mut j = i;
+                    while j < b.len() && b[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    let is_record_field = val[j..].starts_with("|->");
+                    if !is_record_field && ident != "TRUE" && ident != "FALSE" {
+                        out.insert(ident.to_string());
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Checks an alternate shortest invariant trace by asking TLC to replay the exact printed
 /// TLA+ states under `CONSTRAINT`/`ACTION_CONSTRAINT` on the original spec and cfg
 fn verify_alternate_with_tlc(
@@ -375,7 +416,23 @@ fn verify_alternate_with_tlc(
         .and_then(|s| s.to_str())
         .ok_or_else(|| "spec name is not utf-8".to_string())?;
 
+    let mut cfg_src = fs::read_to_string(&model.cfg).map_err(|e| format!("reading cfg: {e}"))?;
+    // declare any model values appearing in the printed trace that are not already constants in cfg
+    let mvs: Vec<String> = model_values_in(steps)
+        .into_iter()
+        .filter(|mv| {
+            !cfg_src.lines().any(|l| {
+                let t = l.trim_start();
+                t.strip_prefix(mv.as_str())
+                    .is_some_and(|rest| rest.trim_start().starts_with(['=', '<']))
+            })
+        })
+        .collect();
+
     let mut tla_src = format!("---- MODULE _TC ----\nEXTENDS {module}\n");
+    if !mvs.is_empty() {
+        tla_src.push_str(&format!("CONSTANTS {}\n", mvs.join(", ")));
+    }
     for (idx, step) in steps.iter().enumerate() {
         let Some(tla) = step.get("tla").and_then(Value::as_object) else {
             return Err(format!("state {} missing tla map", idx + 1));
@@ -402,9 +459,14 @@ fn verify_alternate_with_tlc(
     }
     tla_src.push_str("====\n");
 
-    let mut cfg_src = fs::read_to_string(&model.cfg).map_err(|e| format!("reading cfg: {e}"))?;
     if !cfg_src.ends_with('\n') {
         cfg_src.push('\n');
+    }
+    if !mvs.is_empty() {
+        cfg_src.push_str("CONSTANTS\n");
+        for mv in &mvs {
+            cfg_src.push_str(&format!("  {mv} = {mv}\n"));
+        }
     }
     cfg_src.push_str("CONSTRAINT _TC_State\n");
     if steps.len() > 1 {

@@ -333,6 +333,9 @@ pub fn gpu_build(root: &Path, opts: &BuildOpts) -> Result<()> {
     }
 
     prepare_out(&out)?;
+    // the runner, so the GPU box needs no Rust toolchain to check the bundle; copied first,
+    // since a rebuild of this binary during the hours of PTX builds deletes its path
+    util::copy(&std::env::current_exe()?, &out.join("xtask"))?;
     let src = out.join("src");
     archive_head(root, &src)?;
     let gen_bin = crate::generate::build_generator(&src, &opts.gen_target)?;
@@ -591,8 +594,6 @@ pub fn gpu_build(root: &Path, opts: &BuildOpts) -> Result<()> {
     let host = host.expect("no failures means the host built");
     fs::write(out.join("arch.txt"), format!("{arch}\n"))?;
     util::copy(&host, &out.join("tla-gpu-host"))?;
-    // the runner: the GPU box needs no Rust toolchain to check the bundle
-    util::copy(&std::env::current_exe()?, &out.join("xtask"))?;
     // the model paths in models.rs, for a rebuild on a box where the binary will not start
     fs::write(out.join("src-prefix.txt"), format!("{}\n", src.display()))?;
     let tgz = parent.join("gpu-verify.tgz");

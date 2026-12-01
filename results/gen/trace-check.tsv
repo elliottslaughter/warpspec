@@ -3,8 +3,9 @@ specifications/CheckpointCoordination/MCCheckpointCoordinationFailure.cfg	12	12	
 specifications/DieHard/DieHard.cfg	7	7	same states	PASS
 specifications/DieHard/MCDieHarder.cfg	7	7	same states	PASS
 specifications/DieHard/MCDieHardest.cfg	12	12	same states	PASS
-specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	12	12	another shortest path	PASS
+specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	12	12	verified alternate shortest path	PASS
 specifications/N-Queens/Queens.toolbox/FourQueens/MC.cfg	5	5	same states	PASS
+specifications/N-Queens/QueensPluscal.toolbox/FourQueens/MC.cfg	5	5	same states	PASS
 specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	16	16	same states	PASS
 specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	10	10	same states	PASS
 specifications/acp/ACP_NB_WRONG_TLC.cfg	13	13	same states	PASS

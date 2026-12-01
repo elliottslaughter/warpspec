@@ -29,36 +29,36 @@ The generator was written without looking at PaxosCommit. On RM = 3, GPU search 
 
 | Outcome | Models |
 |---|---:|
-| Same distinct, generated and depth as TLC | 130 |
-| Stops on the invariant or property TLC reports violated | 13 |
+| Same distinct, generated and depth as TLC | 134 |
+| Stops on the invariant or property TLC reports violated | 14 |
 | Fail-closed runtime encoding overflow (`EWD998Chan`, variant records) | 1 |
 | Not compared (below) | 3 |
-| **Generated** | **147** |
-| Refused at generation | 44 |
+| **Generated** | **152** |
+| Refused at generation | 39 |
 
-`sweep_check.py` generates each model again with its liveness properties and checks them on the CPU. Of the 77 configurations with a PROPERTY or fairness, 67 match TLC's counts and verdict with liveness checked, and SpecificationRefinement's `bad` matches TLC's verdict. 7 have properties the generator refuses, and they match for safety only: MCWriteThroughCache, MCLiveWriteThroughCache and AllocatorImplementation (over 16 MB of generated Rust), MCAlternatingBit (an initial-state conjunct under CONSTRAINT), DijkstraMutex's `LSpec-model` (ENABLED over a model value), glowingRaccoon's `product` (ENABLED over more than 256 candidates), and EWD998 (a state graph over the liveness memory budget). EWD998Chan overflows its encoding before liveness, and `c1cs` has no TLC result.
+`cargo xtask verify sweep-check` generates each model with its liveness properties enabled and checks them on the CPU, falling back to `--skip-liveness` only for models whose temporal properties the generator refuses. Of the 152 generated configurations, 145 run with liveness enabled and 7 fall back to safety only: MCWriteThroughCache, MCLiveWriteThroughCache and AllocatorImplementation (over 16 MB of generated Rust), MCAlternatingBit (an initial-state conjunct under CONSTRAINT), DijkstraMutex's `LSpec-model` (ENABLED over a model value), glowingRaccoon's `product` (ENABLED over more than 256 candidates), and EWD998 (a state graph over the liveness memory budget).
 
-The 13 violations, with the invariant or property both report: DieHard, MCDieHarder and MCDieHardest (`NotSolved`), MissionariesAndCannibals (`Solution`), FourQueens (`NoSolutions`), MCCheckpointCoordinationFailure (`SafetyInvariant`), StaleShrinkV3Cascade and StaleShrinkV6TooShort (`Safety`), ACP_NB_WRONG_TLC (`AC1`), MC_spanning (`TypeOK`), both Tower of Hanoi configs (`NotSolved`), and SpecificationRefinement's `bad` (its `Refinement` action property). EWD998 runs at `--int-bits 8`.
+The 14 violations, with the invariant or property both report: DieHard, MCDieHarder and MCDieHardest (`NotSolved`), MissionariesAndCannibals (`Solution`), FourQueens and QueensPluscal (`NoSolutions`), MCCheckpointCoordinationFailure (`SafetyInvariant`), StaleShrinkV3Cascade and StaleShrinkV6TooShort (`Safety`), ACP_NB_WRONG_TLC (`AC1`), MC_spanning (`TypeOK`), both Tower of Hanoi configs (`NotSolved`), and SpecificationRefinement's `bad` (action property). EWD998 runs at `--int-bits 8`. All 16 single-worker TLC counterexample traces (`cargo xtask verify traces`, 13 corpus + 3 trace fixtures) match TLC (15 identical canonical states, plus MissionariesAndCannibals's alternate shortest path re-verified by TLC).
 
 The 3 not compared:
 
 - `MCKVSSafetyLarge` does not fit the CPU sweep (over 600 s on 4 threads; its 594,616,815-state GPU counts are in the table above).
 - `c1cs` and `CarTalkPuzzle/Model_3` have no TLC result to compare with.
 
-No generated model gives a count or verdict that differs from TLC's (`EWD998Chan` stops cleanly at run time with `encoding overflow` because its channels mix two record shapes). All 59 regression fixtures in `specs/regress/` also pass: 36 safety fixtures (31 with TLC counts and 5 where TLC stops with an evaluation error) and 23 liveness fixtures (`Live*.cfg`).
+No generated model gives a count or verdict that differs from TLC's (`EWD998Chan` stops cleanly at run time with `encoding overflow` because its channels mix two record shapes). All 72 regression fixtures in `specs/regress/` also pass: safety, liveness (`Live*.cfg`), bundled-module/front-end, and counterexample-trace fixtures.
 
 ### What the refused models need
 
 | Cause | Models |
 |---|---:|
-| Missing/unbounded type shape or runtime-domain function sets | 11 |
-| Unloaded modules & TLC/random extensions (`TLCExt`, `Randomization`, `RandomElement`, `Common`, `POSTCONDITION`) | 9 |
+| Missing/unbounded type shape or runtime-domain function sets | 8 |
+| Java overrides, I/O, randomness or missing module (`IOEnv`, `JsonSerialize`, `CSVWrite`, `RandomElement`, `TLCGet`, `POSTCONDITION`, `Common`) | 8 |
 | VIEW | 5 |
-| Runtime recursion or generation over 120 s (`CoffeeCan3000Beans`, `MCbtree`, `TLCSailfish1/2`) | 4 |
-| Infinite sets in actions or ASSUMEs (`Seq(S)`, `Int`) | 3 |
+| Runtime recursion or generation over 120 s (`CoffeeCan3000Beans`, `MCQuicksort`, `MCbtree`, `TLCSailfish1/2`) | 5 |
+| Infinite sets or huge `SUBSET` (`Seq(S)`, `Int`, `SUBSET` of 32 elements) | 3 |
 | Bitsets over more than 4,096 elements | 3 |
-| Temporal / Init-only specs | 3 |
-| Other single constructs | 6 |
+| Temporal inside action or non-SPECIFICATION fairness | 2 |
+| Other single constructs | 5 |
 
 ### TLC references
 
