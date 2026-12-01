@@ -155,6 +155,30 @@
           "stateDepth": 8
         }
       ]
+    },
+    {
+      "path": "specs/regress/SeqSelect.tla",
+      "models": [
+        {
+          "path": "specs/regress/SeqSelect.cfg",
+          "result": "success",
+          "distinctStates": 622,
+          "totalStates": 2307,
+          "stateDepth": 5
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SeqMember.tla",
+      "models": [
+        {
+          "path": "specs/regress/SeqMember.cfg",
+          "result": "success",
+          "distinctStates": 32,
+          "totalStates": 177,
+          "stateDepth": 7
+        }
+      ]
     }
   ]
 }

@@ -719,7 +719,8 @@ impl<'a> Gen<'a> {
                 acc
             }
             (Seq(t, c), other) | (other, Seq(t, c)) => {
-                let Some(g) = graph(other) else {
+                // a function whose domain is not 1..n is no sequence
+                let Some(g) = seq_graph(other) else {
                     return Ok(C(CV::Bool(false)));
                 };
                 let n = g.len();
@@ -895,8 +896,22 @@ impl<'a> Gen<'a> {
                 // the wider of two sequence types, so neither branch's cast checks a length
                 let t = match (&a, &b) {
                     (Seq(x, _), Seq(y, _)) if Self::seq_kin(x, y) => Self::seq_wider(x, y),
+                    // different element types: one holding both arms' elements, when it fits
+                    (Seq(x, _), Seq(y, _)) => Self::ty_join(x, y)
+                        .filter(|j| j.width().is_ok_and(|w| w <= 64))
+                        .map(Rc::new)
+                        .ok_or_else(|| {
+                            format!("IF between sequences of types {x:?} and {y:?} with no common packed type")
+                        })?,
                     _ => t.clone(),
                 };
+                // a literal arm with an element that type's elements cannot hold widens them
+                let t = [&a, &b]
+                    .into_iter()
+                    .filter(|v| !matches!(v, Seq(..)))
+                    .filter_map(seq_graph)
+                    .flatten()
+                    .fold(t, |t, (_, x)| self.seq_holding(&t, &x));
                 // a literal arm longer than that type widens it, so the store checks the
                 // length against the variable's own bound and a CONSTRAINT prunes the state
                 let t = [&a, &b]
@@ -1532,11 +1547,11 @@ impl<'a> Gen<'a> {
         }
         match sx {
             SetX::Product(ss) => {
+                if let Seq(t, code) = x {
+                    return self.seq_in(cx, t, code, ss);
+                }
                 let Some(g) = seq_graph(x) else {
-                    return match x {
-                        Seq(..) => Err("membership of a packed sequence in a product".into()),
-                        _ => Ok(C(CV::Bool(false))),
-                    };
+                    return Ok(C(CV::Bool(false)));
                 };
                 if g.len() != ss.len() {
                     return Ok(C(CV::Bool(false)));
@@ -1732,6 +1747,19 @@ impl<'a> Gen<'a> {
                 },
             },
             Sym::FuncSet(d, c) => {
+                if let Seq(t, code) = x {
+                    // a sequence's domain is 1..Len, so d must be 1..k for some k
+                    let ds = d.elems()?;
+                    if ds
+                        .iter()
+                        .enumerate()
+                        .any(|(i, k)| *k != CV::Int(i as i64 + 1))
+                    {
+                        return Ok(C(CV::Bool(false)));
+                    }
+                    let sets = vec![C(c.clone()); ds.len()];
+                    return self.seq_in(cx, t, code, &sets);
+                }
                 let Some(g) = graph(x) else {
                     return Ok(C(CV::Bool(false)));
                 };
@@ -1747,12 +1775,24 @@ impl<'a> Gen<'a> {
             }
             Sym::Subset(b) => match x {
                 Set(u, ws) => {
-                    // by membership, so an infinite base such as Seq(S) is never listed
+                    // an infinite base such as Seq(S) is never listed. Its members are tested
+                    // one by one, and a possible member outside it is refused: TLC can report
+                    // testing it as an error (FALSE \in Seq({0})), which a false here would hide
+                    let base = b.elems().ok();
+                    let inside = |x: &CV| -> R<bool> {
+                        match &base {
+                            Some(list) => Ok(list.binary_search(x).is_ok()),
+                            None if x.member(b)? => Ok(true),
+                            None => Err(format!(
+                                "{x} may be a member of a subset of {b} it is not in"
+                            )),
+                        }
+                    };
                     let mut acc = C(CV::Bool(true));
                     for (w, (code, m)) in ws.iter().enumerate() {
                         let mut outside = 0u64;
                         for i in 0..64.min(u.len() - 64 * w) {
-                            if m >> i & 1 == 1 && !u.list[64 * w + i].member(b)? {
+                            if m >> i & 1 == 1 && !inside(&u.list[64 * w + i])? {
                                 outside |= 1 << i;
                             }
                         }
@@ -1808,6 +1848,10 @@ impl<'a> Gen<'a> {
                 _ => C(CV::Bool(false)),
             },
             Sym::Product(ss) => {
+                if let Seq(t, code) = x {
+                    let sets: Vec<V> = ss.iter().map(|s| C(s.clone())).collect();
+                    return self.seq_in(cx, t, code, &sets);
+                }
                 let Some(g) = graph(x) else {
                     return Ok(C(CV::Bool(false)));
                 };
@@ -1894,6 +1938,23 @@ impl<'a> Gen<'a> {
             ok => self.check(cx, bv(&ok)?, Kind::Error),
         }
         self.seq_at(cx, t, c, i)
+    }
+
+    /// Whether packed sequence `c` has one element per set in `sets`, each in its set: its
+    /// membership in `S1 \X ... \X Sn`, or in `[1..n -> S]`
+    fn seq_in(&self, cx: &mut Cx, t: &Ty, c: &str, sets: &[V]) -> R<V> {
+        let (_, _, cap) = Self::seq_parts(t);
+        if sets.len() > cap {
+            return Ok(V::C(CV::Bool(false)));
+        }
+        let len = self.seq_len(cx, t, c);
+        let mut acc = self.eq(cx, &len, &V::C(CV::Int(sets.len() as i64)))?;
+        for (k, s) in sets.iter().enumerate() {
+            let x = self.seq_at(cx, t, c, &V::C(CV::Int(k as i64 + 1)))?;
+            let inside = self.mem(cx, &x, s)?;
+            acc = self.and(cx, acc, inside)?;
+        }
+        Ok(acc)
     }
 
     fn seq_tail(&self, cx: &mut Cx, t: &Rc<Ty>, c: &str) -> V {
@@ -2120,10 +2181,93 @@ impl<'a> Gen<'a> {
         })
     }
 
-    /// The narrowest packed type holding the values of both types, when they have one
+    /// `t`, a packed sequence type, with elements wide enough to hold `x` too, when `x` has a
+    /// packed type and the result fits a word; else `t`, whose encoding checks `x`
+    fn seq_holding(&self, t: &Rc<Ty>, x: &V) -> Rc<Ty> {
+        let Ty::Seq { elem, cap, .. } = &**t else {
+            return t.clone();
+        };
+        let Some(xt) = self.ty_of(x) else {
+            return t.clone();
+        };
+        if Self::ty_fits(&xt, elem) {
+            return t.clone();
+        }
+        match Self::ty_join(elem, &xt) {
+            Some(j) => {
+                let w = Ty::Seq {
+                    elem: Box::new(j),
+                    cap: *cap,
+                    cap_c: false,
+                };
+                if w.width().is_ok_and(|b| b <= 64) {
+                    Rc::new(w)
+                } else {
+                    t.clone()
+                }
+            }
+            None => t.clone(),
+        }
+    }
+
+    /// Whether every value of type `a` has an encoding in type `b`
+    fn ty_fits(a: &Ty, b: &Ty) -> bool {
+        match (a, b) {
+            _ if a == b => true,
+            (
+                Ty::Int {
+                    lo: Some(alo),
+                    hi: Some(ahi),
+                    ..
+                },
+                Ty::Int {
+                    lo: Some(blo),
+                    hi: Some(bhi),
+                    ..
+                },
+            ) => blo <= alo && ahi <= bhi,
+            (Ty::Bool, Ty::Bool) => true,
+            (Ty::Enum(u), Ty::Enum(w)) | (Ty::Set(u), Ty::Set(w)) => {
+                u.list.iter().all(|x| w.idx.contains_key(x))
+            }
+            (Ty::Rec(x), Ty::Rec(y)) => {
+                x.len() == y.len()
+                    && x.iter()
+                        .zip(y)
+                        .all(|((n, s), (m, t))| n == m && Self::ty_fits(s, t))
+            }
+            (Ty::Fun(x), Ty::Fun(y)) => {
+                x.len() == y.len()
+                    && x.iter()
+                        .zip(y)
+                        .all(|((n, s), (m, t))| n == m && Self::ty_fits(s, t))
+            }
+            (
+                Ty::Seq {
+                    elem: x,
+                    cap: Some(c),
+                    ..
+                },
+                Ty::Seq {
+                    elem: y,
+                    cap: Some(d),
+                    ..
+                },
+            ) => c <= d && Self::ty_fits(x, y),
+            _ => false,
+        }
+    }
+
+    /// The narrowest packed type holding the values of both types, when they have one; an
+    /// operand that already holds the other's values is kept as it is
     fn ty_join(a: &Ty, b: &Ty) -> Option<Ty> {
+        if Self::ty_fits(b, a) {
+            return Some(a.clone());
+        }
+        if Self::ty_fits(a, b) {
+            return Some(b.clone());
+        }
         Some(match (a, b) {
-            _ if a == b => a.clone(),
             (
                 Ty::Int {
                     lo: Some(alo),
