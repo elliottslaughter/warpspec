@@ -45,6 +45,8 @@ models=(
   "trace_hanoi ../corpus/examples/specifications/tower_of_hanoi/Hanoi.toolbox/Model_1 MC.tla MC.cfg"
   "trace_deadlock regress TraceDeadlock.tla TraceDeadlock.cfg"
   "trace_rich regress TraceRich.tla TraceRich.cfg"
+  "trace_values regress TraceValues.tla TraceValues.cfg"
+  "trace_twoinv regress TraceTwoInv.tla TraceTwoInv.cfg"
 )
 for m in "${models[@]}"; do
   read -r name dir spec cfg extra <<<"$m"

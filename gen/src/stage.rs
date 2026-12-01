@@ -160,11 +160,11 @@ pub struct Cx {
     pub collapsed: bool,
 }
 
-/// The name TLC gives an action: the last operator Next reaches through disjunctions,
-/// existentials over constant domains, LETs and calls with constant arguments, as TLC splits
-/// Next (Tool.getActions); a conjunction, IF, CASE, `\A`, `\E` over a domain known only at
-/// run time or call with such an argument ends the split, so operators entered past it leave
-/// the name as it was
+/// The name TLC gives an action: the cfg's NEXT, or the last operator Next reaches through
+/// disjunctions, existentials over constant domains, LETs and calls with constant arguments,
+/// as TLC splits Next (Tool.getActions); a conjunction, IF, CASE, `\A` or `\E` over a domain
+/// known only at run time ends the split, as does a call with a state-dependent argument
+/// after naming the action for its operator, so operators entered past it leave the name
 #[derive(Clone, Debug, Default)]
 pub struct Act {
     pub name: Option<String>,

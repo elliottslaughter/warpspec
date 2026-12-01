@@ -1547,7 +1547,22 @@ pub mod trace {
         fn string(&mut self, s: &'static str) {
             self.item();
             self.put("\"");
-            self.put(s);
+            // TLC escapes a string's quotes, backslashes and control characters
+            let mut rest = s;
+            while let Some(i) = rest.find(|c: char| matches!(c, '"' | '\\' | '\n' | '\r' | '\t' | '\x0c')) {
+                self.put(&rest[..i]);
+                let c = rest[i..].chars().next().unwrap_or('"');
+                self.put(match c {
+                    '"' => "\\\"",
+                    '\\' => "\\\\",
+                    '\n' => "\\n",
+                    '\r' => "\\r",
+                    '\t' => "\\t",
+                    _ => "\\f",
+                });
+                rest = &rest[i + 1..];
+            }
+            self.put(rest);
             self.put("\"");
         }
 

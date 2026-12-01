@@ -472,8 +472,10 @@ impl<'a> Gen<'a> {
                         }
                     }
                     // TLC splits Next into a call only when its arguments are constants, and
-                    // names the step `Op(a,b)` with their values
+                    // names the step `Op(a,b)` with their values; a call with any other
+                    // argument is one action named for the operator
                     if argl.iter().any(|a| a == "_") {
+                        b.act.enter(n);
                         b.act.fixed = true;
                     } else if argl.is_empty() {
                         b.act.enter(n);

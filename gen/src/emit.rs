@@ -5,7 +5,7 @@
 //! needs), `successors_inline` (emit code at every slot, the ablation), `invariants_hold`
 //! and `fingerprint`. Constants are baked in, so `Params` is empty, and Init is a table
 
-use crate::cv::{CV, Univ};
+use crate::cv::{CV, Sym, Univ};
 use crate::stage::Kind;
 use crate::ty::{Lay, Pos, Ty};
 use crate::{Model, Report};
@@ -653,7 +653,60 @@ fn cv_depth(c: &CV) -> usize {
                 .max()
                 .unwrap_or(0)
         }
+        CV::Sym(_) => listed(c).map_or(0, |xs| cv_depth(&CV::Set(xs))),
         _ => 0,
+    }
+}
+
+/// A state holds at most this many members of a described set before it prints as its
+/// description rather than listed
+const LISTED_MAX: usize = 1 << 12;
+
+/// The members of described set `c`, when it is finite and small enough to list
+fn listed(c: &CV) -> Option<Vec<CV>> {
+    c.elems().ok().filter(|xs| xs.len() <= LISTED_MAX)
+}
+
+/// Constant `c` as TLA+ text, with described sets written as TLA+ expressions
+fn cv_tla(c: &CV) -> String {
+    let join = |xs: &[CV], sep: &str| xs.iter().map(cv_tla).collect::<Vec<_>>().join(sep);
+    let CV::Sym(sym) = c else {
+        return match c {
+            CV::Tup(xs) => format!("<<{}>>", join(xs, ", ")),
+            CV::Set(xs) => format!("{{{}}}", join(xs, ", ")),
+            CV::Rec(fs) => {
+                let fs: Vec<String> = fs
+                    .iter()
+                    .map(|(n, x)| format!("{n} |-> {}", cv_tla(x)))
+                    .collect();
+                format!("[{}]", fs.join(", "))
+            }
+            CV::Fun(kv) => {
+                let kv: Vec<String> = kv
+                    .iter()
+                    .map(|(k, x)| format!("{} :> {}", cv_tla(k), cv_tla(x)))
+                    .collect();
+                format!("({})", kv.join(" @@ "))
+            }
+            _ => c.to_string(),
+        };
+    };
+    match &**sym {
+        Sym::Nat => "Nat".into(),
+        Sym::Int => "Int".into(),
+        Sym::Str => "STRING".into(),
+        Sym::Seq(e) => format!("Seq({})", cv_tla(e)),
+        Sym::FuncSet(d, r) => format!("[{} -> {}]", cv_tla(d), cv_tla(r)),
+        Sym::Subset(b) => format!("SUBSET {}", cv_tla(b)),
+        Sym::RecSet(fs) => {
+            let fs: Vec<String> = fs
+                .iter()
+                .map(|(n, x)| format!("{n} : {}", cv_tla(x)))
+                .collect();
+            format!("[{}]", fs.join(", "))
+        }
+        Sym::Product(xs) => format!("({})", join(xs, " \\X ")),
+        Sym::Cup(xs) => format!("({})", join(xs, " \\cup ")),
     }
 }
 
@@ -692,8 +745,11 @@ fn cv_calls(c: &CV, o: &mut String) {
             }
             o.push_str("v.close(); ");
         }
-        // a described set is never a state's value; it prints as its description
-        CV::Sym(_) => write!(o, "v.model_value({:?}); ", c.to_string()).unwrap(),
+        // a state can hold a described set, such as SUBSET {a}; TLC lists its members
+        CV::Sym(_) => match listed(c) {
+            Some(xs) => cv_calls(&CV::Set(xs), o),
+            None => write!(o, "v.model_value({:?}); ", cv_tla(c)).unwrap(),
+        },
     }
 }
 
@@ -714,7 +770,7 @@ impl Shape {
             .all(|(i, k)| **k == CV::Int(i as i64 + 1))
         {
             Shape::Seq
-        } else if keys.iter().all(|k| matches!(k, CV::Str(_))) {
+        } else if keys.iter().all(|k| matches!(k, CV::Str(n) if is_name(n))) {
             Shape::Rec
         } else {
             Shape::Fun
@@ -743,6 +799,14 @@ impl Shape {
             }
         }
     }
+}
+
+/// Whether TLC prints a function with string `n` in its domain as a record field
+/// (FcnRcdValue.isName): letters, digits and underscores with a letter, and no WF_ or SF_
+fn is_name(n: &str) -> bool {
+    n.chars().all(|c| c == '_' || c.is_alphanumeric())
+        && n.chars().any(char::is_alphabetic)
+        && (n.len() < 4 || !(n.starts_with("WF_") || n.starts_with("SF_")))
 }
 
 /// A record's fields or a function's domain, as keys
@@ -1017,7 +1081,22 @@ pub mod trace {
         fn string(&mut self, s: &'static str) {
             self.item();
             self.put("\"");
-            self.put(s);
+            // TLC escapes a string's quotes, backslashes and control characters
+            let mut rest = s;
+            while let Some(i) = rest.find(|c: char| matches!(c, '"' | '\\' | '\n' | '\r' | '\t' | '\x0c')) {
+                self.put(&rest[..i]);
+                let c = rest[i..].chars().next().unwrap_or('"');
+                self.put(match c {
+                    '"' => "\\\"",
+                    '\\' => "\\\\",
+                    '\n' => "\\n",
+                    '\r' => "\\r",
+                    '\t' => "\\t",
+                    _ => "\\f",
+                });
+                rest = &rest[i + 1..];
+            }
+            self.put(rest);
             self.put("\"");
         }
 

@@ -994,7 +994,12 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     }
 
     // Next: one slot per branch
-    let brs = g.enumerate(next_ast, &None, Cx::on("s")).map_err(e)?;
+    let mut cx = Cx::on("s");
+    // TLC names Next's actions after the cfg's NEXT until it splits Next at another operator
+    if let (None, Some(n)) = (&cfg.spec, &cfg.next) {
+        cx.act.enter(n);
+    }
+    let brs = g.enumerate(next_ast, &None, cx).map_err(e)?;
     let mut slots = Vec::new();
     let mut incomplete = Vec::new();
     let mut failing = Vec::new();

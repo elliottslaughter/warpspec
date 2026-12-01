@@ -429,6 +429,15 @@
           "result": "safety failure: Safe"
         }
       ]
+    },
+    {
+      "path": "specs/regress/TraceValues.tla",
+      "models": [
+        {
+          "path": "specs/regress/TraceValues.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
     }
   ]
 }
