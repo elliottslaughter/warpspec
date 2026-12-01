@@ -1,0 +1,50 @@
+# java -XX:+UseParallelGC -Xmx4g -cp /home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/MultiCarElevator/ElevatorLivenessLarge.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/multicarelevator_elevatorlivenesslarge Elevator.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 93 and seed 530416361269124424 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1728791] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/MultiCarElevator/Elevator.tla
+Parsing file /tmp/tlc-14537994168749228965/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-14537994168749228965/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-14537994168749228965/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-14537994168749228965/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-14537994168749228965/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-14537994168749228965/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-14537994168749228965/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module Elevator
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module Elevator
+Starting... (2026-11-30 23:10:43)
+Implied-temporal checking--satisfiability problem has 8 branches.
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Computed 8 initial states...
+Computed 16 initial states...
+Computed 32 initial states...
+Computed 64 initial states...
+Computed 128 initial states...
+Computed 256 initial states...
+Computed 512 initial states...
+Finished computing initial states: 729 distinct states generated at 2026-11-30 23:10:44.
+Checking 8 branches of temporal properties for the current state space with 18088 total distinct states at (2026-11-30 23:10:47)
+Finished checking temporal properties in 12s at 2026-11-30 23:10:59
+Progress(3) at 2026-11-30 23:10:59: 7,829 states generated (7,829 s/min), 2,261 distinct states found (2,261 ds/min), 905 states left on queue.
+Progress(39) at 2026-11-30 23:11:47: 230,899 states generated, 50,653 distinct states found, 0 states left on queue.
+Checking 8 branches of temporal properties for the complete state space with 405224 total distinct states at (2026-11-30 23:11:47)
+Finished checking temporal properties in 26min 22s at 2026-11-30 23:38:10
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 4.9E-10
+  based on the actual fingerprints:  val = 2.8E-10
+230899 states generated, 50653 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 39.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 6 and the 95th percentile is 2).
+Finished in 27min 27s at (2026-11-30 23:38:10)

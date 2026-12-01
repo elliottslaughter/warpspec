@@ -369,7 +369,7 @@ if has sym; then
   # the Examples SYMMETRY models against TLC's manifest counts (tlaplus/Examples ca16805),
   # pre-registered in research symmetry-2026-11-08.md; voting and german_data
   # permute two sets. fastpaxos (13.6 MB of Rust) did not get through the PTX build in 2 h. kvs_medium (TLC w1) is gated by the kvs phase. kvs_medium_nosym is the
-  # same cfg without SYMMETRY, the overhead A/B's control; its counts come from the CPU checker
+  # same cfg without SYMMETRY, the overhead A/B's control (TLC w1: results/tlc/kvs-safety-medium-nosym-w1.log)
   sym_bad=0
   for row in "voting 77/451/11" "german_data 852/2493/19" "german_control 735/1946/19" \
              "german_cmp 1107/3281/19" "kvs_medium_nosym 34433280/731042817/22"; do

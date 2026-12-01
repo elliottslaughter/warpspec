@@ -1,0 +1,79 @@
+# java -XX:+UseParallelGC -Xmx4g -cp /home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/missionariesandcannibals_missionariesandcannibals MissionariesAndCannibals.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 49 and seed -3666319371336911481 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1728789] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/MissionariesAndCannibals/MissionariesAndCannibals.tla
+Parsing file /tmp/tlc-7061525365138857344/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-7061525365138857344/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-7061525365138857344/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-7061525365138857344/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-7061525365138857344/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-7061525365138857344/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-7061525365138857344/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MissionariesAndCannibals
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MissionariesAndCannibals
+Starting... (2026-11-30 23:10:43)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-30 23:10:44.
+Error: Invariant Solution is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ bank_of_boat = "E"
+/\ who_is_on_bank = [E |-> {m1, m2, m3, c1, c2, c3}, W |-> {}]
+
+State 2: <Next line 188, col 9 to line 189, col 33 of module MissionariesAndCannibals>
+/\ bank_of_boat = "W"
+/\ who_is_on_bank = [E |-> {m2, m3, c2, c3}, W |-> {m1, c1}]
+
+State 3: <Next line 188, col 9 to line 189, col 33 of module MissionariesAndCannibals>
+/\ bank_of_boat = "E"
+/\ who_is_on_bank = [E |-> {m1, m2, m3, c2, c3}, W |-> {c1}]
+
+State 4: <Next line 188, col 9 to line 189, col 33 of module MissionariesAndCannibals>
+/\ bank_of_boat = "W"
+/\ who_is_on_bank = [E |-> {m1, m2, m3}, W |-> {c1, c2, c3}]
+
+State 5: <Next line 188, col 9 to line 189, col 33 of module MissionariesAndCannibals>
+/\ bank_of_boat = "E"
+/\ who_is_on_bank = [E |-> {m1, m2, m3, c1}, W |-> {c2, c3}]
+
+State 6: <Next line 188, col 9 to line 189, col 33 of module MissionariesAndCannibals>
+/\ bank_of_boat = "W"
+/\ who_is_on_bank = [E |-> {m3, c1}, W |-> {m1, m2, c2, c3}]
+
+State 7: <Next line 188, col 9 to line 189, col 33 of module MissionariesAndCannibals>
+/\ bank_of_boat = "E"
+/\ who_is_on_bank = [E |-> {m1, m3, c1, c2}, W |-> {m2, c3}]
+
+State 8: <Next line 188, col 9 to line 189, col 33 of module MissionariesAndCannibals>
+/\ bank_of_boat = "W"
+/\ who_is_on_bank = [E |-> {c1, c2}, W |-> {m1, m2, m3, c3}]
+
+State 9: <Next line 188, col 9 to line 189, col 33 of module MissionariesAndCannibals>
+/\ bank_of_boat = "E"
+/\ who_is_on_bank = [E |-> {c1, c2, c3}, W |-> {m1, m2, m3}]
+
+State 10: <Next line 188, col 9 to line 189, col 33 of module MissionariesAndCannibals>
+/\ bank_of_boat = "W"
+/\ who_is_on_bank = [E |-> {c3}, W |-> {m1, m2, m3, c1, c2}]
+
+State 11: <Next line 188, col 9 to line 189, col 33 of module MissionariesAndCannibals>
+/\ bank_of_boat = "E"
+/\ who_is_on_bank = [E |-> {m1, c3}, W |-> {m2, m3, c1, c2}]
+
+State 12: <Next line 188, col 9 to line 189, col 33 of module MissionariesAndCannibals>
+/\ bank_of_boat = "W"
+/\ who_is_on_bank = [E |-> {}, W |-> {m1, m2, m3, c1, c2, c3}]
+
+225 states generated, 61 distinct states found, 11 states left on queue.
+The depth of the complete state graph search is 12.
+Finished in 00s at (2026-11-30 23:10:44)
+Trace exploration spec path: ./MissionariesAndCannibals_TTrace_1796101843.tla

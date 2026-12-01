@@ -1,0 +1,64 @@
+# java -XX:+UseParallelGC -Xmx4g -cp /home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/PaxosHowToWinATuringAward/MCPaxosSmall.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/paxoshowtowinaturingaward_mcpaxossmall MCPaxos.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 7 and seed 1604606126845853898 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1728792] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/PaxosHowToWinATuringAward/MCPaxos.tla
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/PaxosHowToWinATuringAward/Paxos.tla
+Parsing file /tmp/tlc-18039042464564603676/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-18039042464564603676/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-18039042464564603676/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-18039042464564603676/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/PaxosHowToWinATuringAward/Voting.tla
+Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/TLAPS.tla
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/PaxosHowToWinATuringAward/Consensus.tla
+Parsing file /tmp/tlc-18039042464564603676/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/FiniteSetTheorems.tla
+Parsing file /tmp/tlc-18039042464564603676/Functions.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/Functions.tla)
+Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/WellFoundedInduction.tla
+Parsing file /tmp/tlc-18039042464564603676/Folds.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/Folds.tla)
+Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/NaturalsInduction.tla
+Parsing file /tmp/tlc-18039042464564603676/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-18039042464564603676/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module TLAPS
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module Folds
+Semantic processing of module Functions
+Semantic processing of module NaturalsInduction
+Semantic processing of module WellFoundedInduction
+Semantic processing of module FiniteSetTheorems
+Semantic processing of module Consensus
+Semantic processing of module Voting
+Semantic processing of module Paxos
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MCPaxos
+Linting of module TLAPS
+Linting of module Folds
+Linting of module Functions
+Linting of module NaturalsInduction
+Linting of module WellFoundedInduction
+Linting of module FiniteSetTheorems
+Linting of module Consensus
+Linting of module Voting
+Linting of module Paxos
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MCPaxos
+Starting... (2026-11-30 23:10:43)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-30 23:10:44.
+Progress(10) at 2026-11-30 23:10:47: 14,631 states generated (14,631 s/min), 3,856 distinct states found (3,856 ds/min), 2,046 states left on queue.
+Progress(17) at 2026-11-30 23:11:47: 675,320 states generated (660,689 s/min), 111,373 distinct states found (107,517 ds/min), 25,215 states left on queue.
+Progress(22) at 2026-11-30 23:12:47: 1,329,693 states generated (654,373 s/min), 183,936 distinct states found (72,563 ds/min), 3,671 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.2E-8
+  based on the actual fingerprints:  val = 2.7E-9
+1361380 states generated, 185369 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 25.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 9 and the 95th percentile is 3).
+Finished in 02min 05s at (2026-11-30 23:12:49)

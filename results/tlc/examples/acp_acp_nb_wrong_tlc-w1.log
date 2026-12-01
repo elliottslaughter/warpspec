@@ -1,0 +1,321 @@
+# java -XX:+UseParallelGC -Xmx4g -cp /home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/acp/ACP_NB_WRONG_TLC.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/acp_acp_nb_wrong_tlc ACP_NB_WRONG_TLC.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 114 and seed -6071084237732092446 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1734573] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/acp/ACP_NB_WRONG_TLC.tla
+Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/acp/ACP_SB.tla
+Parsing file /tmp/tlc-16849247268676567640/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-16849247268676567640/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-16849247268676567640/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-16849247268676567640/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-16849247268676567640/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-16849247268676567640/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-16849247268676567640/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module ACP_SB
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module ACP_NB_WRONG_TLC
+Linting of module ACP_SB
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module ACP_NB_WRONG_TLC
+Starting... (2026-11-30 23:12:49)
+Computing initial states...
+Computed 2 initial states...
+Finished computing initial states: 4 distinct states generated at 2026-11-30 23:12:50.
+Error: Invariant AC1 is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ participant = ( p0 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> FALSE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] @@
+  p1 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> FALSE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] )
+/\ coordinator = [ vote |-> (p0 :> waiting @@ p1 :> waiting),
+  alive |-> TRUE,
+  decision |-> undecided,
+  faulty |-> FALSE,
+  broadcast |-> (p0 :> notsent @@ p1 :> notsent),
+  request |-> (p0 :> FALSE @@ p1 :> FALSE) ]
+
+State 2: <request(p0) line 100, col 15 to line 105, col 41 of module ACP_SB>
+/\ participant = ( p0 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> FALSE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] @@
+  p1 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> FALSE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] )
+/\ coordinator = [ vote |-> (p0 :> waiting @@ p1 :> waiting),
+  alive |-> TRUE,
+  decision |-> undecided,
+  faulty |-> FALSE,
+  broadcast |-> (p0 :> notsent @@ p1 :> notsent),
+  request |-> (p0 :> TRUE @@ p1 :> FALSE) ]
+
+State 3: <sendVote(p0) line 211, col 16 to line 216, col 42 of module ACP_SB>
+/\ participant = ( p0 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] @@
+  p1 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> FALSE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] )
+/\ coordinator = [ vote |-> (p0 :> waiting @@ p1 :> waiting),
+  alive |-> TRUE,
+  decision |-> undecided,
+  faulty |-> FALSE,
+  broadcast |-> (p0 :> notsent @@ p1 :> notsent),
+  request |-> (p0 :> TRUE @@ p1 :> FALSE) ]
+
+State 4: <request(p1) line 100, col 15 to line 105, col 41 of module ACP_SB>
+/\ participant = ( p0 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] @@
+  p1 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> FALSE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] )
+/\ coordinator = [ vote |-> (p0 :> waiting @@ p1 :> waiting),
+  alive |-> TRUE,
+  decision |-> undecided,
+  faulty |-> FALSE,
+  broadcast |-> (p0 :> notsent @@ p1 :> notsent),
+  request |-> (p0 :> TRUE @@ p1 :> TRUE) ]
+
+State 5: <sendVote(p1) line 211, col 16 to line 216, col 42 of module ACP_SB>
+/\ participant = ( p0 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] @@
+  p1 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] )
+/\ coordinator = [ vote |-> (p0 :> waiting @@ p1 :> waiting),
+  alive |-> TRUE,
+  decision |-> undecided,
+  faulty |-> FALSE,
+  broadcast |-> (p0 :> notsent @@ p1 :> notsent),
+  request |-> (p0 :> TRUE @@ p1 :> TRUE) ]
+
+State 6: <getVote(p0) line 118, col 15 to line 126, col 41 of module ACP_SB>
+/\ participant = ( p0 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] @@
+  p1 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] )
+/\ coordinator = [ vote |-> (p0 :> yes @@ p1 :> waiting),
+  alive |-> TRUE,
+  decision |-> undecided,
+  faulty |-> FALSE,
+  broadcast |-> (p0 :> notsent @@ p1 :> notsent),
+  request |-> (p0 :> TRUE @@ p1 :> TRUE) ]
+
+State 7: <getVote(p1) line 118, col 15 to line 126, col 41 of module ACP_SB>
+/\ participant = ( p0 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] @@
+  p1 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] )
+/\ coordinator = [ vote |-> (p0 :> yes @@ p1 :> yes),
+  alive |-> TRUE,
+  decision |-> undecided,
+  faulty |-> FALSE,
+  broadcast |-> (p0 :> notsent @@ p1 :> notsent),
+  request |-> (p0 :> TRUE @@ p1 :> TRUE) ]
+
+State 8: <makeDecision line 162, col 17 to line 169, col 43 of module ACP_SB>
+/\ participant = ( p0 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] @@
+  p1 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] )
+/\ coordinator = [ vote |-> (p0 :> yes @@ p1 :> yes),
+  alive |-> TRUE,
+  decision |-> commit,
+  faulty |-> FALSE,
+  broadcast |-> (p0 :> notsent @@ p1 :> notsent),
+  request |-> (p0 :> TRUE @@ p1 :> TRUE) ]
+
+State 9: <coordBroadcast(p0) line 180, col 22 to line 186, col 48 of module ACP_SB>
+/\ participant = ( p0 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] @@
+  p1 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] )
+/\ coordinator = [ vote |-> (p0 :> yes @@ p1 :> yes),
+  alive |-> TRUE,
+  decision |-> commit,
+  faulty |-> FALSE,
+  broadcast |-> (p0 :> commit @@ p1 :> notsent),
+  request |-> (p0 :> TRUE @@ p1 :> TRUE) ]
+
+State 10: <decide(p0) line 265, col 14 to line 271, col 40 of module ACP_SB>
+/\ participant = ( p0 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> commit,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] @@
+  p1 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] )
+/\ coordinator = [ vote |-> (p0 :> yes @@ p1 :> yes),
+  alive |-> TRUE,
+  decision |-> commit,
+  faulty |-> FALSE,
+  broadcast |-> (p0 :> commit @@ p1 :> notsent),
+  request |-> (p0 :> TRUE @@ p1 :> TRUE) ]
+
+State 11: <parDie(p0) line 280, col 14 to line 284, col 40 of module ACP_SB>
+/\ participant = ( p0 :>
+      [ vote |-> yes,
+        alive |-> FALSE,
+        decision |-> commit,
+        faulty |-> TRUE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] @@
+  p1 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] )
+/\ coordinator = [ vote |-> (p0 :> yes @@ p1 :> yes),
+  alive |-> TRUE,
+  decision |-> commit,
+  faulty |-> FALSE,
+  broadcast |-> (p0 :> commit @@ p1 :> notsent),
+  request |-> (p0 :> TRUE @@ p1 :> TRUE) ]
+
+State 12: <coordDie line 196, col 13 to line 198, col 39 of module ACP_SB>
+/\ participant = ( p0 :>
+      [ vote |-> yes,
+        alive |-> FALSE,
+        decision |-> commit,
+        faulty |-> TRUE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] @@
+  p1 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> undecided,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] )
+/\ coordinator = [ vote |-> (p0 :> yes @@ p1 :> yes),
+  alive |-> FALSE,
+  decision |-> commit,
+  faulty |-> TRUE,
+  broadcast |-> (p0 :> commit @@ p1 :> notsent),
+  request |-> (p0 :> TRUE @@ p1 :> TRUE) ]
+
+State 13: <abortOnTimeout(p1) line 95, col 22 to line 101, col 48 of module ACP_NB_WRONG_TLC>
+/\ participant = ( p0 :>
+      [ vote |-> yes,
+        alive |-> FALSE,
+        decision |-> commit,
+        faulty |-> TRUE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] @@
+  p1 :>
+      [ vote |-> yes,
+        alive |-> TRUE,
+        decision |-> abort,
+        faulty |-> FALSE,
+        voteSent |-> TRUE,
+        forward |-> (p0 :> notsent @@ p1 :> notsent) ] )
+/\ coordinator = [ vote |-> (p0 :> yes @@ p1 :> yes),
+  alive |-> FALSE,
+  decision |-> commit,
+  faulty |-> TRUE,
+  broadcast |-> (p0 :> commit @@ p1 :> notsent),
+  request |-> (p0 :> TRUE @@ p1 :> TRUE) ]
+
+59286 states generated, 11852 distinct states found, 1248 states left on queue.
+The depth of the complete state graph search is 13.
+Finished in 01s at (2026-11-30 23:12:51)
+Trace exploration spec path: ./ACP_NB_WRONG_TLC_TTrace_1796101969.tla
