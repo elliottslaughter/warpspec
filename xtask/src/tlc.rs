@@ -1,0 +1,792 @@
+//! TLC runs: one-off checks, timed benchmark runs with kept logs, JFR profiles, and the
+//! oracle counts the GPU checker is compared against
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io::Read;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use clap::{Args, Subcommand};
+use color_eyre::eyre::{Result, WrapErr, bail, eyre};
+use regex::Regex;
+use serde::Deserialize;
+
+use crate::bench::host::{
+    self, IdleGate, LineSink, RepoRoot, RunLog, StdoutSink, Tag, TailSink, WallClock, Workers,
+};
+use crate::bench::tlamc::{self, TlamcRun};
+use crate::scan::Manifest;
+
+#[derive(Debug, Subcommand)]
+pub enum TlcCommand {
+    /// Run TLC with the pinned jars (replaces the process, like `exec`)
+    Run(RunArgs),
+    /// Time one TLC run and keep its filtered log in results/tlc/<tag>.log
+    Bench(BenchArgs),
+    /// Single-worker TLC logs for tlaplus/Examples models whose manifest records no counts
+    ExamplesOracle(OracleArgs),
+    /// TLC counts for the specs/ configs that had no TLC log yet (oracle only, not timing)
+    OracleMissing(JvmOptions),
+    /// TLC under Java Flight Recorder, then the JfrSplit summary of where the time went
+    Profile(ProfileArgs),
+    /// CPU reference arms for PaxosCommit RM = 3 once a GPU job has left the queue
+    PcR3Oracles(PcR3Args),
+}
+
+/// Dispatches one `tlc` subcommand
+pub fn run(root: &RepoRoot, command: TlcCommand) -> Result<()> {
+    match command {
+        TlcCommand::Run(args) => {
+            let invocation = TlcInvocation {
+                root,
+                workers: args.workers,
+                spec: &args.spec,
+                cfg: &args.cfg,
+                jvm: args.jvm.resolve()?,
+                extra: &args.extra,
+            };
+            host::exec("java", invocation.command())
+        }
+        TlcCommand::Bench(args) => {
+            let jvm = args.jvm.resolve()?;
+            bench(root, &args.run, &args.extra, jvm, &mut StdoutSink)
+        }
+        TlcCommand::ExamplesOracle(args) => examples_oracle(root, &args),
+        TlcCommand::OracleMissing(jvm) => oracle_missing(root, &jvm),
+        TlcCommand::Profile(args) => profile(root, &args),
+        TlcCommand::PcR3Oracles(args) => pc_r3_oracles(root, &args),
+    }
+}
+
+/// JVM settings shared by every TLC run; each flag falls back to the variable the scripts
+/// read when that is set and non-empty, then to the scripts' default
+#[derive(Debug, Clone, Args)]
+pub struct JvmOptions {
+    /// Maximum JVM heap [env: TLC_HEAP] [default: 24g]
+    #[arg(long)]
+    heap: Option<String>,
+    /// Extra JVM options, split on whitespace, placed before TLC's own [env: TLC_JAVA_OPTS]
+    #[arg(long, allow_hyphen_values = true)]
+    java_opts: Option<String>,
+    /// Directory each run's TLC metadir is created under [env: TLC_METADIR]
+    /// [default: /var/tmp/tlc-states]
+    #[arg(long)]
+    metadir: Option<PathBuf>,
+}
+
+impl JvmOptions {
+    fn resolve(&self) -> Result<ResolvedJvm> {
+        let heap = host::flag_or_env(self.heap.clone(), "TLC_HEAP")?;
+        let java_opts: Option<String> = host::flag_or_env(self.java_opts.clone(), "TLC_JAVA_OPTS")?;
+        let metadir = host::flag_or_env(self.metadir.clone(), "TLC_METADIR")?;
+        Ok(ResolvedJvm {
+            heap: heap.unwrap_or_else(|| "24g".to_owned()),
+            java_opts: java_opts
+                .map(|opts| opts.split_whitespace().map(str::to_owned).collect())
+                .unwrap_or_default(),
+            metadir: metadir.unwrap_or_else(|| PathBuf::from("/var/tmp/tlc-states")),
+        })
+    }
+}
+
+/// [`JvmOptions`] with the extra options split into words
+#[derive(Debug, Clone)]
+struct ResolvedJvm {
+    heap: String,
+    java_opts: Vec<String>,
+    metadir: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    #[command(flatten)]
+    jvm: JvmOptions,
+    /// TLC worker count, or auto
+    workers: Workers,
+    /// Root module; TLC runs in its directory
+    spec: PathBuf,
+    /// Model config, relative to the spec's directory
+    cfg: String,
+    /// Extra TLC arguments, such as -deadlock
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    extra: Vec<String>,
+}
+
+/// The positional arguments of a timed run
+#[derive(Debug, Clone, Args)]
+pub struct BenchRun {
+    /// TLC worker count, or auto
+    pub workers: Workers,
+    /// Root module, relative to the repository root
+    pub spec: PathBuf,
+    /// Model config, relative to the spec's directory
+    pub cfg: String,
+    /// Run name: the log goes to results/tlc/<tag>.log
+    pub tag: Tag,
+}
+
+#[derive(Debug, Args)]
+pub struct BenchArgs {
+    #[command(flatten)]
+    jvm: JvmOptions,
+    #[command(flatten)]
+    run: BenchRun,
+    /// Extra TLC arguments, such as -deadlock
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    extra: Vec<String>,
+}
+
+/// One TLC process with the pinned jars, as scripts/tlc.sh ran it
+struct TlcInvocation<'a> {
+    root: &'a RepoRoot,
+    workers: Workers,
+    spec: &'a Path,
+    cfg: &'a str,
+    jvm: ResolvedJvm,
+    extra: &'a [String],
+}
+
+impl TlcInvocation<'_> {
+    fn command(&self) -> Command {
+        let tools = self.root.join("tools");
+        let metadir = self.jvm.metadir.join(format!(
+            "{}-w{}-{}",
+            cfg_stem(self.cfg),
+            self.workers,
+            std::process::id()
+        ));
+        let mut cmd = Command::new("java");
+        cmd.current_dir(spec_dir(self.spec))
+            .arg("-XX:+UseParallelGC")
+            .arg(format!("-Xmx{}", self.jvm.heap))
+            .arg("-XX:MaxDirectMemorySize=24g")
+            .args(&self.jvm.java_opts)
+            .arg(format!(
+                "-DTLA-Library={}",
+                tools.join("tlapm-lib").display()
+            ))
+            .arg("-cp")
+            .arg(format!(
+                "{}:{}",
+                tools.join("tla2tools.jar").display(),
+                tools.join("CommunityModules-deps.jar").display()
+            ))
+            .arg("tlc2.TLC")
+            .arg("-workers")
+            .arg(self.workers.to_string())
+            .arg("-config")
+            .arg(self.cfg)
+            .args(["-nowarning", "-cleanup", "-metadir"])
+            .arg(metadir)
+            .args(self.extra)
+            .arg(spec_file_name(self.spec));
+        cmd
+    }
+}
+
+/// The directory a spec runs in, as `dirname` gives it
+fn spec_dir(spec: &Path) -> &Path {
+    match spec.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
+fn spec_file_name(spec: &Path) -> &std::ffi::OsStr {
+    spec.file_name().unwrap_or(spec.as_os_str())
+}
+
+/// `basename "$cfg" .cfg`
+fn cfg_stem(cfg: &str) -> &str {
+    let name = cfg.trim_end_matches('/').rsplit('/').next().unwrap_or(cfg);
+    match name.strip_suffix(".cfg") {
+        Some(stem) if !stem.is_empty() => stem,
+        _ => name,
+    }
+}
+
+/// TLC's chatter that a kept log leaves out
+fn is_tlc_noise(line: &str) -> bool {
+    line.starts_with("Progress")
+        || line.starts_with("Checkpointing")
+        || ["Semantic processing", "Linting of", "Parsing file"]
+            .iter()
+            .any(|needle| line.contains(needle))
+}
+
+/// Times one TLC run, keeping its filtered output in results/tlc/<tag>.log, as
+/// scripts/tlc_bench.sh did
+fn bench(
+    root: &RepoRoot,
+    run: &BenchRun,
+    extra: &[String],
+    jvm: ResolvedJvm,
+    sink: &mut dyn LineSink,
+) -> Result<()> {
+    let log_path = root.join(format!("results/tlc/{}.log", run.tag));
+    let header = format!(
+        "host={} date={} workers={} cfg={}\n{}",
+        host::hostname()?,
+        host::chicago_date("%F %T %Z")?,
+        run.workers,
+        run.cfg,
+        host::uptime()?
+    );
+    let mut log = RunLog::create(log_path, &header)?;
+    let spec = root.join(&run.spec);
+    let invocation = TlcInvocation {
+        root,
+        workers: run.workers,
+        spec: &spec,
+        cfg: &run.cfg,
+        jvm,
+        extra,
+    };
+    let clock = WallClock::start();
+    let status = host::run_merged(invocation.command(), |line| {
+        if is_tlc_noise(line) {
+            Ok(())
+        } else {
+            log.tee(line, sink)
+        }
+    })?;
+    host::check_status("TLC", status)?;
+    log.tee(&clock.line(), sink)
+}
+
+#[derive(Debug, Args)]
+pub struct ProfileArgs {
+    #[command(flatten)]
+    jvm: JvmOptions,
+    #[command(flatten)]
+    run: BenchRun,
+}
+
+/// A TLC bench run under JFR; the recording goes to results/tlc/<tag>.jfr and the JfrSplit
+/// summary to results/tlc/<tag>-split.md
+fn profile(root: &RepoRoot, args: &ProfileArgs) -> Result<()> {
+    let out = root.join("results/tlc");
+    fs::create_dir_all(&out)?;
+    let jfr = out.join(format!("{}.jfr", args.run.tag));
+    let mut jvm = args.jvm.resolve()?;
+    jvm.java_opts.insert(
+        0,
+        format!(
+            "-XX:StartFlightRecording=filename={},settings=profile",
+            jfr.display()
+        ),
+    );
+    bench(root, &args.run, &[], jvm, &mut StdoutSink)?;
+    let split = jfr_split(root, &jfr)?;
+    let split_path = out.join(format!("{}-split.md", args.run.tag));
+    fs::write(&split_path, &split)
+        .wrap_err_with(|| format!("could not write {}", split_path.display()))?;
+    print!("\n{split}");
+    Ok(())
+}
+
+/// Runs scripts/JfrSplit.java (the JRE ships no `jfr` CLI) on a recording
+fn jfr_split(root: &RepoRoot, jfr: &Path) -> Result<String> {
+    let out = Command::new("java")
+        .arg(root.join("scripts/JfrSplit.java"))
+        .arg(jfr)
+        .stderr(Stdio::inherit())
+        .output()
+        .wrap_err("could not run JfrSplit")?;
+    host::check_status("JfrSplit", out.status)?;
+    String::from_utf8(out.stdout).wrap_err("JfrSplit printed non-UTF-8 output")
+}
+
+/// The specs/ configs that had no TLC log, run on 8 workers
+fn oracle_missing(root: &RepoRoot, jvm: &JvmOptions) -> Result<()> {
+    let mut runs = vec![
+        (
+            "specs/ewd998/EWD998.tla",
+            "EWD998_N3_safety.cfg".to_owned(),
+            "ewd998-n3-w8".to_owned(),
+        ),
+        (
+            "specs/ewd998/MC_EWD998_big.tla",
+            "MC_EWD998_big_N2.cfg".to_owned(),
+            "ewd998big-n2-w8".to_owned(),
+        ),
+    ];
+    for c in [8, 9, 10] {
+        runs.push((
+            "specs/lamport_mutex/MCLamportMutex.tla",
+            format!("MC_c{c}.cfg"),
+            format!("lm-c{c}-w8"),
+        ));
+    }
+
+    for (spec, cfg, tag) in runs {
+        let run = BenchRun {
+            workers: "8".parse().map_err(|e: String| eyre!(e))?,
+            spec: spec.into(),
+            cfg,
+            tag: tag.parse().map_err(|e: String| eyre!(e))?,
+        };
+        bench(root, &run, &[], jvm.resolve()?, &mut StdoutSink)?;
+    }
+
+    Ok(())
+}
+
+#[derive(Debug, Args)]
+pub struct PcR3Args {
+    #[command(flatten)]
+    jvm: JvmOptions,
+    /// GPU queue job whose timing these arms must not overlap
+    job: String,
+}
+
+/// `homebased --json resource job show` output, down to the field read
+#[derive(Debug, Deserialize)]
+struct JobShow {
+    job: JobRecord,
+}
+
+#[derive(Debug, Deserialize)]
+struct JobRecord {
+    state: JobStateRecord,
+}
+
+#[derive(Debug, Deserialize)]
+struct JobStateRecord {
+    state: String,
+}
+
+fn job_state(job: &str) -> Result<String> {
+    let out = Command::new("homebased")
+        .args(["--json", "resource", "job", "show", job])
+        .stderr(Stdio::inherit())
+        .output()
+        .wrap_err("could not run homebased")?;
+    host::check_status("homebased resource job show", out.status)?;
+    let show: JobShow = serde_json::from_slice(&out.stdout)
+        .wrap_err("could not read `homebased resource job show` output")?;
+    Ok(show.job.state.state)
+}
+
+/// Waits for the GPU job to leave the queue and for an idle box, then runs tla-mc and TLC
+/// on PaxosCommit RM = 3 with 24 workers each
+fn pc_r3_oracles(root: &RepoRoot, args: &PcR3Args) -> Result<()> {
+    while matches!(job_state(&args.job)?.as_str(), "queued" | "active") {
+        thread::sleep(Duration::from_secs(60));
+    }
+
+    println!(
+        "gpu job {} is {} at {}",
+        args.job,
+        job_state(&args.job)?,
+        host::chicago_date("%F %T %Z")?
+    );
+    IdleGate::LOAD_UNDER_2.wait_bounded(120, Duration::from_secs(60))?;
+    host::print_uptime()?;
+
+    let workers: Workers = "24".parse().map_err(|e: String| eyre!(e))?;
+    let tag: Tag = "pc-r3-w24".parse().map_err(|e: String| eyre!(e))?;
+    let spec = PathBuf::from("specs/paxos_commit/PaxosCommit.tla");
+    let cfg = "PaxosCommit_rm3.cfg".to_owned();
+
+    let mut tail = TailSink::new(5, Some("progress"));
+    let tlamc_run = TlamcRun {
+        workers,
+        spec: spec.clone(),
+        cfg: cfg.clone(),
+        tag: tag.clone(),
+    };
+    tlamc::run(root, &tlamc_run, &tlamc::Mode::from_env(), &mut tail)?;
+    tail.finish();
+
+    // the same TLC settings as every other oracle run; the box has 56 GB
+    let mut tail = TailSink::new(8, None);
+    let run = BenchRun {
+        workers,
+        spec,
+        cfg,
+        tag,
+    };
+    bench(root, &run, &[], args.jvm.resolve()?, &mut tail)?;
+    tail.finish();
+    Ok(())
+}
+
+#[derive(Debug, Args)]
+pub struct OracleArgs {
+    /// Comma-separated cfg paths to run instead of the models without manifest counts
+    /// [env: ORACLE_CFGS]
+    #[arg(long)]
+    cfgs: Option<String>,
+    /// TLC processes at once [env: ORACLE_JOBS] [default: 4]
+    #[arg(long)]
+    jobs: Option<NonZeroUsize>,
+    /// Each run's limit in seconds [env: ORACLE_TIMEOUT] [default: 3600]
+    #[arg(long)]
+    timeout: Option<u64>,
+    /// Each JVM's heap [env: ORACLE_HEAP] [default: 6g]
+    #[arg(long)]
+    heap: Option<String>,
+}
+
+/// [`OracleArgs`] with the environment and defaults applied
+#[derive(Debug)]
+struct OracleSettings {
+    cfgs: Option<String>,
+    jobs: NonZeroUsize,
+    timeout: u64,
+    heap: String,
+}
+
+impl OracleArgs {
+    fn resolve(&self) -> Result<OracleSettings> {
+        Ok(OracleSettings {
+            cfgs: host::flag_or_env(self.cfgs.clone(), "ORACLE_CFGS")?,
+            jobs: host::flag_or_env(self.jobs, "ORACLE_JOBS")?
+                .unwrap_or(NonZeroUsize::new(4).expect("4 is positive")),
+            timeout: host::flag_or_env(self.timeout, "ORACLE_TIMEOUT")?.unwrap_or(3600),
+            heap: host::flag_or_env(self.heap.clone(), "ORACLE_HEAP")?
+                .unwrap_or_else(|| "6g".to_owned()),
+        })
+    }
+}
+
+/// One exhaustive tlaplus/Examples model, as its manifest lists it
+#[derive(Debug, Clone)]
+struct ExampleModel {
+    cfg: String,
+    spec: String,
+    action_composition: bool,
+}
+
+/// How far an oracle log got
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OracleLog {
+    /// TLC printed its verdict: final counts or an error
+    Finished,
+    /// The run hit the oracle's time limit, so it is retried
+    TimedOut,
+    /// No verdict, as from a run that died mid-way
+    Unfinished,
+}
+
+impl OracleLog {
+    /// Classifies a log's text
+    pub fn classify(text: &str) -> Self {
+        static VERDICT: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+            Regex::new("Model checking completed|Error:").expect("verdict regex")
+        });
+        if text.contains("ORACLE TIMEOUT") {
+            Self::TimedOut
+        } else if VERDICT.is_match(text) {
+            Self::Finished
+        } else {
+            Self::Unfinished
+        }
+    }
+}
+
+/// The last line naming the result: TLC's final counts, an error or the time limit
+pub fn verdict_line(text: &str) -> Option<&str> {
+    text.lines().rev().find(|line| {
+        line.contains("states generated") || line.contains("Error") || line.contains("TIMEOUT")
+    })
+}
+
+/// The log name for a cfg: its path below specifications/ in lowercase snake case
+pub fn oracle_slug(cfg: &str) -> String {
+    static NON_ALNUM: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new("[^a-z0-9]+").expect("slug regex"));
+    let trimmed = cfg.strip_prefix("specifications/").unwrap_or(cfg);
+    let trimmed = trimmed.strip_suffix(".cfg").unwrap_or(trimmed);
+    NON_ALNUM
+        .replace_all(&trimmed.to_lowercase(), "_")
+        .into_owned()
+}
+
+fn example_models(examples: &Path, wanted: Option<&str>) -> Result<Vec<ExampleModel>> {
+    let mut manifests: Vec<PathBuf> = fs::read_dir(examples.join("specifications"))
+        .wrap_err_with(|| format!("could not list {}/specifications", examples.display()))?
+        .filter_map(|entry| entry.ok().map(|e| e.path().join("manifest.json")))
+        .filter(|path| path.is_file())
+        .collect();
+    manifests.sort();
+
+    let mut models = Vec::new();
+    for path in manifests {
+        let manifest = Manifest::read(&path)?;
+        for module in manifest.modules {
+            for model in module.models {
+                if model.mode.as_str() != Some("exhaustive search") {
+                    continue;
+                }
+
+                let counted = model.distinct_states.is_some()
+                    && model.total_states.is_some()
+                    && model.state_depth.is_some();
+                models.push((
+                    ExampleModel {
+                        cfg: model.path,
+                        spec: module.path.clone(),
+                        action_composition: module
+                            .features
+                            .iter()
+                            .any(|f| f == "action composition"),
+                    },
+                    counted,
+                ));
+            }
+        }
+    }
+
+    Ok(match wanted {
+        Some(wanted) => {
+            let names: HashSet<&str> = wanted.split(',').collect();
+            models
+                .into_iter()
+                .filter(|(m, _)| names.contains(m.cfg.as_str()))
+                .map(|(m, _)| m)
+                .collect()
+        }
+        None => models
+            .into_iter()
+            .filter(|(_, counted)| !counted)
+            .map(|(m, _)| m)
+            .collect(),
+    })
+}
+
+/// Runs TLC with one worker on each selected tlaplus/Examples model, `jobs` at a time, and
+/// prints each result in model order, as scripts/tlc_examples_oracle.py did
+fn examples_oracle(root: &RepoRoot, args: &OracleArgs) -> Result<()> {
+    let examples = root.join("corpus/examples");
+    let out = root.join("results/tlc/examples");
+    let args = &args.resolve()?;
+    let models = example_models(&examples, args.cfgs.as_deref())?;
+    fs::create_dir_all(&out)?;
+
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::channel();
+    let mut failed = 0usize;
+    thread::scope(|scope| {
+        for _ in 0..args.jobs.get().min(models.len().max(1)) {
+            let tx = tx.clone();
+            let (next, models, examples, out) = (&next, &models, &examples, &out);
+            scope.spawn(move || {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(model) = models.get(index) else {
+                        break;
+                    };
+
+                    let result = oracle_run(root, examples, out, model, args);
+                    if tx.send((index, result)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        drop(tx);
+        // print in model order as results arrive, like `pool.map`
+        let mut pending = BTreeMap::new();
+        let mut printed = 0;
+        for (index, result) in rx {
+            pending.insert(index, result);
+            while let Some(result) = pending.remove(&printed) {
+                match result {
+                    Ok(line) => println!("{line}"),
+                    Err(report) => {
+                        failed += 1;
+                        eprintln!("{}: {report:?}", models[printed].cfg);
+                    }
+                }
+
+                printed += 1;
+            }
+        }
+    });
+
+    if failed > 0 {
+        bail!("{failed} oracle runs failed");
+    }
+
+    Ok(())
+}
+
+fn oracle_run(
+    root: &RepoRoot,
+    examples: &Path,
+    out: &Path,
+    model: &ExampleModel,
+    args: &OracleSettings,
+) -> Result<String> {
+    let slug = oracle_slug(&model.cfg);
+    let log = out.join(format!("{slug}-w1.log"));
+    if log.is_file() {
+        let text = String::from_utf8_lossy(&fs::read(&log)?).into_owned();
+        if OracleLog::classify(&text) == OracleLog::Finished {
+            return Ok(format!("{}: cached", model.cfg));
+        }
+    }
+
+    let spec = examples.join(&model.spec);
+    let tools = root.join("tools");
+    let mut argv = vec![
+        "java".to_owned(),
+        "-XX:+UseParallelGC".to_owned(),
+        format!("-Xmx{}", args.heap),
+    ];
+    if model.action_composition {
+        argv.push("-Dtlc2.tool.impl.Tool.cdot=true".to_owned());
+    }
+
+    argv.extend([
+        "-cp".to_owned(),
+        format!(
+            "{}:{}:{}",
+            tools.join("tla2tools.jar").display(),
+            tools.join("CommunityModules-deps.jar").display(),
+            tools.join("tlapm-lib").display()
+        ),
+        "tlc2.TLC".to_owned(),
+        "-workers".to_owned(),
+        "1".to_owned(),
+        "-config".to_owned(),
+        examples.join(&model.cfg).display().to_string(),
+        "-nowarning".to_owned(),
+        "-cleanup".to_owned(),
+        "-metadir".to_owned(),
+        format!("/var/tmp/tlc-oracle/{slug}"),
+        spec_file_name(&spec).to_string_lossy().into_owned(),
+    ]);
+
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]).current_dir(spec_dir(&spec));
+    let text = match run_with_limit(cmd, Duration::from_secs(args.timeout))? {
+        Limited::Finished { stdout, stderr } => universal_newlines(&format!("{stdout}{stderr}")),
+        Limited::TimedOut { stdout } => {
+            format!("{stdout}\nORACLE TIMEOUT after {} s\n", args.timeout)
+        }
+    };
+    fs::write(&log, format!("# {}\n{text}", argv.join(" ")))
+        .wrap_err_with(|| format!("could not write {}", log.display()))?;
+    Ok(format!(
+        "{}: {}",
+        model.cfg,
+        verdict_line(&text).unwrap_or("no result")
+    ))
+}
+
+/// Python's text-mode newline translation of captured output
+fn universal_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// A child's captured output, whole or cut off at the time limit
+enum Limited {
+    Finished { stdout: String, stderr: String },
+    TimedOut { stdout: String },
+}
+
+/// Runs `cmd` with captured output, killing it once `limit` passes
+fn run_with_limit(mut cmd: Command, limit: Duration) -> Result<Limited> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .wrap_err("could not start java")?;
+    let mut stdout_pipe = child.stdout.take().ok_or_else(|| eyre!("no stdout pipe"))?;
+    let mut stderr_pipe = child.stderr.take().ok_or_else(|| eyre!("no stderr pipe"))?;
+    let deadline = Instant::now() + limit;
+    thread::scope(|scope| {
+        let stdout = scope.spawn(move || {
+            let mut buf = Vec::new();
+            stdout_pipe.read_to_end(&mut buf).map(|_| buf)
+        });
+        let stderr = scope.spawn(move || {
+            let mut buf = Vec::new();
+            stderr_pipe.read_to_end(&mut buf).map(|_| buf)
+        });
+        let timed_out = loop {
+            if child.try_wait()?.is_some() {
+                break false;
+            }
+
+            if Instant::now() >= deadline {
+                child.kill()?;
+                child.wait()?;
+                break true;
+            }
+
+            thread::sleep(Duration::from_millis(200));
+        };
+        let join = |handle: thread::ScopedJoinHandle<'_, std::io::Result<Vec<u8>>>| {
+            handle
+                .join()
+                .map_err(|_| eyre!("output reader panicked"))?
+                .map(|buf| String::from_utf8_lossy(&buf).into_owned())
+                .wrap_err("could not read child output")
+        };
+        let stdout = join(stdout)?;
+        let stderr = join(stderr)?;
+        Ok(if timed_out {
+            Limited::TimedOut { stdout }
+        } else {
+            Limited::Finished { stdout, stderr }
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cfg_stem_matches_basename_suffix_strip() {
+        assert_eq!(cfg_stem("MC_c8.cfg"), "MC_c8");
+        assert_eq!(cfg_stem("dir/EWD998_N3_safety.cfg"), "EWD998_N3_safety");
+        assert_eq!(cfg_stem("plain"), "plain");
+        assert_eq!(cfg_stem(".cfg"), ".cfg");
+    }
+
+    #[test]
+    fn noise_filter_matches_the_grep() {
+        assert!(is_tlc_noise(
+            "Progress(12) at 2026-01-01: 1 states generated"
+        ));
+        assert!(is_tlc_noise("Checkpointing of run states"));
+        assert!(is_tlc_noise("Semantic processing of module Naturals"));
+        assert!(is_tlc_noise("Parsing file /x/EWD998.tla"));
+        assert!(!is_tlc_noise(
+            "Model checking completed. No error has been found."
+        ));
+        assert!(!is_tlc_noise(" Progress is not at the start"));
+    }
+
+    #[test]
+    fn oracle_logs_classify_and_summarize() {
+        let done = "x\n13 states generated, 7 distinct states found, 0 states left on queue.\n\
+                    Model checking completed. No error has been found.\n";
+        assert_eq!(OracleLog::classify(done), OracleLog::Finished);
+        assert_eq!(
+            verdict_line(done),
+            Some("13 states generated, 7 distinct states found, 0 states left on queue.")
+        );
+        let timeout = "Progress\n\nORACLE TIMEOUT after 5 s\n";
+        assert_eq!(OracleLog::classify(timeout), OracleLog::TimedOut);
+        assert_eq!(verdict_line(timeout), Some("ORACLE TIMEOUT after 5 s"));
+        assert_eq!(OracleLog::classify("Starting...\n"), OracleLog::Unfinished);
+        assert_eq!(
+            oracle_slug("specifications/ewd840/EWD840_anim.cfg"),
+            "ewd840_ewd840_anim"
+        );
+    }
+}
