@@ -36,6 +36,15 @@ pub enum Ty {
     },
 }
 
+/// The length of the first value when it is a nonempty tuple, else 0, so an empty tuple never
+/// counts as a fixed-length one
+fn first_len(vals: &[CV]) -> usize {
+    match vals.first() {
+        Some(CV::Tup(x)) => x.len(),
+        _ => 0,
+    }
+}
+
 /// The widest bitset a state variable may pack, in elements
 pub const MAX_SET_BITS: usize = 4096;
 
@@ -252,6 +261,18 @@ impl Ty {
                     out.push((n.clone(), Ty::infer(&format!("{path}.{n}"), &col, extra)?));
                 }
                 Ty::Rec(out)
+            }
+            // a tuple that is empty or whose length differs between initial states is a
+            // sequence; its elements' type widens from what Next appends, and its length is
+            // bounded by an invariant or CONSTRAINT, or else by what one word holds
+            CV::Tup(_)
+                if vals.iter().all(|v| matches!(v, CV::Tup(_)))
+                    && vals.iter().any(|v| !matches!(v, CV::Tup(x) if !x.is_empty() && x.len() == first_len(vals))) =>
+            {
+                let t = format!("{path}[_]");
+                let elems: Vec<CV> = vals.iter().flat_map(|v| if let CV::Tup(x) = v { x.clone() } else { unreachable!() }).collect();
+                let elem = if elems.is_empty() { atoms(&t, vec![]) } else { Ty::infer(&t, &elems, extra)? };
+                Ty::Seq { elem: Box::new(elem), cap: None, cap_c: false }
             }
             CV::Fun(_) | CV::Tup(_) => {
                 // a function (or 1..n tuple) with the same domain in every initial state; all

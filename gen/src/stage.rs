@@ -1993,7 +1993,9 @@ impl<'a> Gen<'a> {
                 Some((lo.unwrap(), hi.unwrap())),
             ),
             Ty::Bool => V::B(self.t(cx, "bool", format!("{raw} != 0"))),
-            Ty::Enum(u) if w == 0 => V::C(u.list[0].clone()),
+            // an empty universe (an inferred one Next has not widened yet) has no value to
+            // fold to, so the read stays a runtime enum no constant equals
+            Ty::Enum(u) if w == 0 && u.len() == 1 => V::C(u.list[0].clone()),
             Ty::Enum(u) => V::E(u.clone(), raw.to_string()),
             Ty::Set(u) => V::Set(u.clone(), vec![(raw.to_string(), mask(u.len() as u32))]),
             Ty::Seq { .. } => V::Seq(Rc::new(t.clone()), raw.to_string()),
@@ -3073,6 +3075,70 @@ impl<'a> Gen<'a> {
             ("Cardinality", [s]) => self.card(cx, s),
             ("AreConnectedIn", [m, k, g]) => self.are_connected(cx, m, k, g),
             ("IsFiniteSet", [_]) => Ok(V::C(CV::Bool(true))),
+            // TLC's Permutations(S): every bijection on a constant set, as functions
+            ("Permutations", [V::C(s)]) => {
+                let xs = s.elems()?;
+                if xs.len() > 8 {
+                    return Err(format!(
+                        "Permutations of {} elements is too large to list",
+                        xs.len()
+                    ));
+                }
+                let mut perms: Vec<Vec<usize>> = vec![vec![]];
+                for _ in 0..xs.len() {
+                    let mut next = Vec::new();
+                    for p in &perms {
+                        for i in (0..xs.len()).filter(|i| !p.contains(i)) {
+                            next.push([p.clone(), vec![i]].concat());
+                        }
+                    }
+                    perms = next;
+                }
+                Ok(V::C(CV::set(
+                    perms
+                        .into_iter()
+                        .map(|p| {
+                            CV::fun(
+                                xs.iter()
+                                    .cloned()
+                                    .zip(p.into_iter().map(|i| xs[i].clone()))
+                                    .collect(),
+                            )
+                        })
+                        .collect(),
+                )))
+            }
+            ("Range", [V::Seq(t, c)]) => {
+                // the elements present, over the universe of every value an element can take
+                let Ty::Seq { cap, .. } = &**t else {
+                    unreachable!()
+                };
+                let len = self.seq_len(cx, t, c);
+                let mut els = Vec::new();
+                for k in 1..=cap.unwrap() {
+                    els.push(self.seq_at(cx, t, c, &V::C(CV::Int(k as i64)))?);
+                }
+                let Some(first) = els.first() else {
+                    return Ok(V::C(CV::Set(vec![])));
+                };
+                let ps = possible(self, first).ok_or_else(|| {
+                    format!("Range of a sequence whose elements have no known range: {first:?}")
+                })?;
+                let u = Rc::new(Univ::new(ps));
+                let mut bits = Vec::new();
+                for y in u.list.clone() {
+                    let mut any = V::C(CV::Bool(false));
+                    for (k, e) in els.iter().enumerate() {
+                        let hit = self.eq(cx, e, &V::C(y.clone()))?;
+                        let present =
+                            self.arith(cx, "<=", V::C(CV::Int(k as i64 + 1)), len.clone())?;
+                        let both = self.and(cx, present, hit)?;
+                        any = self.or(cx, any, both)?;
+                    }
+                    bits.push(any);
+                }
+                self.bits_to_set(cx, u, bits)
+            }
             ("Range", [f]) => {
                 let g = graph(f).ok_or("Range of a non-function")?;
                 Ok(norm(V::Elems(g.into_iter().map(|(_, v)| v).collect())))
@@ -3327,7 +3393,9 @@ impl<'a> Gen<'a> {
                     }
                 });
             }
-            return acc.ok_or("application of an empty universe".into());
+            // an inferred universe Next has not widened yet holds no value, so neither can
+            // what applying one gives
+            return Ok(acc.unwrap_or_else(|| V::E(Rc::new(Univ::new(vec![])), "0u64".into())));
         }
         let g = graph(f).ok_or(format!("application of a non-function {f:?}"))?;
         if let V::C(kc) = k {
