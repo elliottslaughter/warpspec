@@ -164,6 +164,40 @@ fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Resu
     Ok(())
 }
 
+/// Checks a cfg with no behavior, which TLC runs by evaluating the ASSUMEs of the root module
+/// and of those it extends; each must stage to TRUE at generation time
+fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], cfg: &parser::Cfg) -> Result<()> {
+    let listed = [
+        ("INVARIANT", cfg.invariants.len()),
+        ("PROPERTY", cfg.properties.len()),
+        ("CONSTRAINT", cfg.constraints.len()),
+        ("ACTION_CONSTRAINT", cfg.action_constraints.len()),
+        ("SYMMETRY", usize::from(cfg.symmetry.is_some())),
+    ];
+    if let Some((what, _)) = listed.iter().find(|(_, n)| *n > 0) {
+        bail!("the cfg names {what} but neither SPECIFICATION nor INIT and NEXT");
+    }
+    for (i, a) in modules.iter().flat_map(|m| &m.assumes).enumerate() {
+        let mut cx = Cx::default();
+        let v = g
+            .ev(&mut cx, &None, a)
+            .map_err(|m| eyre!("ASSUME {}: {m}", i + 1))?;
+        // a check raised while staging is an error TLC would report if it were reached
+        if !cx.checks.is_empty() {
+            bail!(
+                "ASSUME {}: raises runtime checks, so it is not a constant",
+                i + 1
+            );
+        }
+        match v {
+            V::C(CV::Bool(true)) => {}
+            V::C(CV::Bool(false)) => bail!("ASSUME {} is false", i + 1),
+            v => bail!("ASSUME {} is not a constant boolean: {v:?}", i + 1),
+        }
+    }
+    Ok(())
+}
+
 fn cfg_cv(v: &CfgVal) -> CV {
     match v {
         CfgVal::Int(i) => CV::Int(*i),
@@ -518,6 +552,12 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             &g.defs.get(i.as_str()).ok_or(eyre!("no {i}"))?.body,
             &g.defs.get(n.as_str()).ok_or(eyre!("no {n}"))?.body,
         ),
+        (None, None, None) if g.vars.is_empty() => {
+            check_assumes(&g, &modules, &cfg)?;
+            // with no variables and no behavior, TLC checks the ASSUMEs and finds no state
+            let none: &'static Ast = Box::leak(Box::new(Ast::Bool(false)));
+            (none, none)
+        }
         _ => bail!("the cfg names neither SPECIFICATION nor INIT and NEXT"),
     };
 
@@ -1098,5 +1138,29 @@ mod tests {
             format!("{err:?}").contains("its type differs from its symmetric image's"),
             "{err:?}"
         );
+    }
+
+    /// With Strict TRUE, the lemma G(Succ)!Grows fails for the graph with no edges, and TLC
+    /// stops on the false ASSUME; with Strict FALSE it holds and TLC finds no state
+    #[test]
+    fn parameterized_instance_assume_is_staged() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
+        let run = |cfg: &str| {
+            let out = std::env::temp_dir().join(format!("tla-gpu-gen-{cfg}.rs"));
+            let args = Args::parse_from([
+                "tla-gpu-gen",
+                &format!("{dir}/ParamAssume.tla"),
+                &format!("{dir}/{cfg}.cfg"),
+                out.to_str().unwrap(),
+            ]);
+            compile(&args, &BTreeMap::new())
+        };
+        let err = run("ParamAssumeFalse")
+            .err()
+            .expect("a false ASSUME must be refused");
+        assert!(format!("{err:?}").contains("ASSUME 1 is false"), "{err:?}");
+        let (model, _) = run("ParamAssume").expect("a true ASSUME generates");
+        assert_eq!((model.init.len(), model.init_generated), (0, 0));
+        assert!(model.slots.is_empty());
     }
 }

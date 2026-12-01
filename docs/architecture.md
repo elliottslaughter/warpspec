@@ -20,6 +20,8 @@ A spec that EXTENDS CommunityModules needs `--lib <CommunityModules>/modules`, a
 
 `gen/` (`tla-gpu-gen SPEC CFG OUT.rs`) parses the spec with [tla-mc](https://crates.io/crates/tla-mc)'s parser. There is no SANY front end. The generator reads INIT and NEXT (or a SPECIFICATION of the form `Init /\ [][Next]_vars`), CONSTANTS, INVARIANTS, `[]P` PROPERTIES, CONSTRAINT, ACTION_CONSTRAINT and SYMMETRY. Liveness properties and fairness are refused unless `--skip-liveness` is given, in which case they are not checked. VIEW is refused, because TLC keeps the first state to reach each view, so its generated count depends on its exploration order.
 
+A cfg with neither SPECIFICATION nor INIT and NEXT, for a spec with no variables, is checked the way TLC checks it: the ASSUMEs of the root module and of the modules it extends must evaluate to TRUE at generation time (a false one is refused), and the model has no states. TLC skips the ASSUMEs of instantiated modules, and so does the generator. In a spec with a behavior, ASSUMEs are not evaluated.
+
 A parameterized instance `P(x) == INSTANCE M` is supported when `M` declares no variables and each parameter is a constant of `M` that `WITH` does not substitute. Each definition `Op` of `M` becomes `P!Op` with the parameters first, so `P(a)!Op(b)` reads `P!Op(a, b)`. `P(a)!Thm` names the statement of a theorem `Thm` of `M`.
 
 ## State layout

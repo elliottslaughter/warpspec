@@ -143,6 +143,18 @@
           "stateDepth": 3
         }
       ]
+    },
+    {
+      "path": "specs/regress/ParamAssume.tla",
+      "models": [
+        {
+          "path": "specs/regress/ParamAssume.cfg",
+          "result": "success",
+          "distinctStates": 0,
+          "totalStates": 0,
+          "stateDepth": 0
+        }
+      ]
     }
   ]
 }
