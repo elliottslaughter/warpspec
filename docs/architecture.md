@@ -51,7 +51,7 @@ The generator is designed to stop with an error naming any construct it cannot l
 - an `Assert` that fails, or a function applied outside its domain, stops the run
 - ACTION_CONSTRAINT prunes a transition after it is generated, as TLC does
 
-Inside an invariant, a failed `Assert` or out-of-domain function application is reported as `invariant violated`. Inside an action, those errors are checked only when the action's guards hold, so TLC can report an error in a conjunct before a false guard where this checker reports none; specs that TLC checks without error get the same counts. Violations report `invariant violated`, `deadlock` or the runtime error, without naming the invariant or printing a counterexample trace.
+Invariants are checked in cfg order, `[]P` properties after them. `invariants_hold` returns 0 or the index of the first that fails into the model's `INVARIANT_NAMES`, so a violation reports `invariant violated: <name>`. A failed `Assert` or out-of-domain function application inside an invariant reports `error evaluating invariant <name>`. Checks raised inside `/\`, `\/`, `=>`, IF and CASE are guarded by the operands TLC evaluates first. Inside an action, those errors are checked only when the action's guards hold, and are reported as `encoding overflow`, so TLC can report an error in a conjunct before a false guard where this checker reports none; specs that TLC checks without error get the same counts. No counterexample trace is printed.
 
 ## Visited set
 

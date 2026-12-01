@@ -1,11 +1,11 @@
 name, driver_version, memory.total [MiB]
-NVIDIA L40S, 620.70.06, 49140 MiB
+NVIDIA L40S, 620.70.06, 46068 MiB
 s_bakery_boulangerie_mcboulanger	specifications/Bakery-Boulangerie/MCBoulanger.cfg	success 7866982/63482135/84	success 7866982/63482135/84	PASS	0.012
 s_chameneos_chameneos	specifications/Chameneos/Chameneos.cfg	success 34534/104697/13	success 34534/104697/13	PASS	0.000
 s_cigarettesmokers_cigarettesmokers	specifications/CigaretteSmokers/CigaretteSmokers.cfg	success 6/15/2	success 6/15/2	PASS	0.000
 s_coffeecan_coffeecan100beans	specifications/CoffeeCan/CoffeeCan100Beans.cfg	success 5150/20002/1	success 5150/20002/1	PASS	0.000
-s_diehard_diehard	specifications/DieHard/DieHard.cfg	safety failure	invariant violated	PASS	
-s_diehard_mcdieharder	specifications/DieHard/MCDieHarder.cfg	safety failure	invariant violated	PASS	
+s_diehard_diehard	specifications/DieHard/DieHard.cfg	safety failure: NotSolved	invariant violated: NotSolved	PASS	
+s_diehard_mcdieharder	specifications/DieHard/MCDieHarder.cfg	safety failure: NotSolved	invariant violated: NotSolved	PASS	
 s_diningphilosophers_diningphilosophers	specifications/DiningPhilosophers/DiningPhilosophers.cfg	success 58/174/6	success 58/174/6	PASS	0.000
 s_diningphilosophers_diningphilosopherspcal	specifications/DiningPhilosophers/DiningPhilosophersPCal.cfg	success 67/336/29	success 67/336/29	PASS	0.001
 s_diningphilosophers_diningphilosophers_anim	specifications/DiningPhilosophers/DiningPhilosophers_anim.cfg	success 58/174/6	success 58/174/6	PASS	0.000
@@ -15,10 +15,10 @@ s_gameoflife_gameoflife	specifications/GameOfLife/GameOfLife.cfg	success 65536/1
 s_germanprotocol_mcgermancmpwithmutex	specifications/GermanProtocol/MCGermanCMPWithMutex.cfg	success 1107/3281/19	success 1107/3281/19	PASS	0.001
 s_germanprotocol_mcgermancontrol	specifications/GermanProtocol/MCGermanControl.cfg	success 735/1946/19	success 735/1946/19	PASS	0.001
 s_germanprotocol_mcgermandata	specifications/GermanProtocol/MCGermanData.cfg	success 852/2493/19	success 852/2493/19	PASS	0.001
-s_keyvaluestore_mckvssafetymedium	specifications/KeyValueStore/MCKVSSafetyMedium.cfg	success 17220672/365609473/22	success 17220672/365609473/22	PASS	0.028
+s_keyvaluestore_mckvssafetymedium	specifications/KeyValueStore/MCKVSSafetyMedium.cfg	success 17220672/365609473/22	success 17220672/365609473/22	PASS	0.031
 s_keyvaluestore_mckvssafetysmall	specifications/KeyValueStore/MCKVSSafetySmall.cfg	success 3409605/56349379/23	success 3409605/56349379/23	PASS	0.003
 s_misrareachability_mcparreach	specifications/MisraReachability/MCParReach.cfg	success 393/747/18	success 393/747/18	PASS	0.000
-s_missionariesandcannibals_missionariesandcannibals	specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	safety failure	invariant violated	PASS	
+s_missionariesandcannibals_missionariesandcannibals	specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	safety failure: Solution	invariant violated: Solution	PASS	
 s_moving_cat_puzzle_catevenboxes	specifications/Moving_Cat_Puzzle/CatEvenBoxes.cfg	success 48/128/1	success 48/128/1	PASS	0.000
 s_moving_cat_puzzle_catoddboxes	specifications/Moving_Cat_Puzzle/CatOddBoxes.cfg	success 30/78/1	success 30/78/1	PASS	0.000
 s_multicarelevator_elevatorlivenesslarge	specifications/MultiCarElevator/ElevatorLivenessLarge.cfg	success 50653/230899/39	success 50653/230899/39	PASS	0.001
@@ -34,7 +34,7 @@ s_prisoners_single_switch_prisoner	specifications/Prisoners_Single_Switch/Prison
 s_prisoners_single_switch_prisonerlightunknown	specifications/Prisoners_Single_Switch/PrisonerLightUnknown.cfg	success 62/188/10	success 62/188/10	PASS	0.000
 s_prisoners_single_switch_prisonersolo	specifications/Prisoners_Single_Switch/PrisonerSolo.cfg	success 2/3/2	success 2/3/2	PASS	0.000
 s_prisoners_single_switch_prisonersololightunknown	specifications/Prisoners_Single_Switch/PrisonerSoloLightUnknown.cfg	success 4/6/2	success 4/6/2	PASS	0.000
-s_slushprotocol_slushlarge	specifications/SlushProtocol/SlushLarge.cfg	success 244335240/1968189705/59	success 244335240/1968189705/59	PASS	0.636
+s_slushprotocol_slushlarge	specifications/SlushProtocol/SlushLarge.cfg	success 244335240/1968189705/59	success 244335240/1968189705/59	PASS	0.657
 s_slushprotocol_slushmedium	specifications/SlushProtocol/SlushMedium.cfg	success 9886336/65138523/90	success 9886336/65138523/90	PASS	0.011
 s_slushprotocol_slushsmall	specifications/SlushProtocol/SlushSmall.cfg	success 274678/1621541/43	success 274678/1621541/43	PASS	0.001
 s_specificationrefinement_abstract	specifications/SpecificationRefinement/abstract.cfg	success 4/5/3	success 4/5/3	PASS	0.000
@@ -51,14 +51,14 @@ s_specifyingsystems_liveness_mcliveinternalmemory	specifications/SpecifyingSyste
 s_specifyingsystems_tlc_abcorrectness	specifications/SpecifyingSystems/TLC/ABCorrectness.cfg	success 20/36/3	success 20/36/3	PASS	0.000
 s_staleviewshrink_staleshrink	specifications/StaleViewShrink/StaleShrink.cfg	success 16848/48663/52	success 16848/48663/52	PASS	0.001
 s_staleviewshrink_staleshrinkv6wait2x	specifications/StaleViewShrink/StaleShrinkV6Wait2x.cfg	success 43348/111445/64	success 43348/111445/64	PASS	0.002
-s_staleviewshrink_staleshrinkv3cascade	specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	safety failure	invariant violated	PASS	
-s_staleviewshrink_staleshrinkv6tooshort	specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	safety failure	invariant violated	PASS	
+s_staleviewshrink_staleshrinkv3cascade	specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	safety failure: Safety	invariant violated: Safety	PASS	
+s_staleviewshrink_staleshrinkv6tooshort	specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	safety failure: Safety	invariant violated: Safety	PASS	
 s_teachingconcurrency_simple	specifications/TeachingConcurrency/Simple.cfg	success 723/1842/11	success 723/1842/11	PASS	0.000
 s_teachingconcurrency_simpleregular	specifications/TeachingConcurrency/SimpleRegular.cfg	success 277726/1454776/25	success 277726/1454776/25	PASS	0.001
 s_twophase_mctwophase	specifications/TwoPhase/MCTwoPhase.cfg	success 4/5/4	success 4/5/4	PASS	0.000
 s_aba_asyn_byz_aba_asyn_byz	specifications/aba-asyn-byz/aba_asyn_byz.cfg	success 5843977/85612896/45	success 5843977/85612896/45	PASS	0.006
 s_acp_acp_nb_tlc	specifications/acp/ACP_NB_TLC.cfg	success 4284/23988/19	success 4284/23988/19	PASS	0.001
-s_acp_acp_nb_wrong_tlc	specifications/acp/ACP_NB_WRONG_TLC.cfg	safety failure	invariant violated	PASS	
+s_acp_acp_nb_wrong_tlc	specifications/acp/ACP_NB_WRONG_TLC.cfg	safety failure: AC1	invariant violated: AC1	PASS	
 s_acp_acp_sb_tlc	specifications/acp/ACP_SB_TLC.cfg	success 54944/218352/21	success 54944/218352/21	PASS	0.001
 s_allocator_simpleallocator	specifications/allocator/SimpleAllocator.cfg	success 400/1633/6	success 400/1633/6	PASS	0.000
 s_barriers_barrier	specifications/barriers/Barrier.cfg	success 64/194/7	success 64/194/7	PASS	0.000
@@ -74,25 +74,26 @@ s_byihive_vouchertransfer	specifications/byihive/VoucherTransfer.cfg	success 419
 s_byzpaxos_consensus	specifications/byzpaxos/Consensus.cfg	success 4/4/2	success 4/4/2	PASS	0.000
 s_cf1s_folklore_cf1s_folklore	specifications/cf1s-folklore/cf1s_folklore.cfg	success 2057174/22438432/25	success 2057174/22438432/25	PASS	0.002
 s_chang_roberts_mcchangroberts	specifications/chang_roberts/MCChangRoberts.cfg	success 137/227/10	success 137/227/10	PASS	0.000
-s_dijkstra_mutex_dijkstramutex_toolbox_lspec_model_mc	specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/MC.cfg	success 90882/282810/54	success 90882/282810/54	PASS	0.001
-s_dijkstra_mutex_dijkstramutex_toolbox_safety_4_processors_mc	specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg	success 33288512/146157716/89	success 33288512/146157716/89	PASS	0.019
-s_ewd426_tokenring	specifications/ewd426/TokenRing.cfg	success 46656/248832/1	success 46656/248832/1	PASS	0.000
+s_dijkstra_mutex_dijkstramutex_toolbox_lspec_model_mc	specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/MC.cfg	success 90882/282810/54	success 90882/282810/54	PASS	0.002
+s_dijkstra_mutex_dijkstramutex_toolbox_safety_4_processors_mc	specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg	success 33288512/146157716/89	success 33288512/146157716/89	PASS	0.024
+s_ewd426_tokenring	specifications/ewd426/TokenRing.cfg	success 46656/248832/1	success 46656/248832/1	PASS	0.001
+s_ewd687a_mcewd687a	specifications/ewd687a/MCEWD687a.cfg	success 18028/137161/27	success 18028/137161/27	PASS	0.001
 s_ewd840_ewd840	specifications/ewd840/EWD840.cfg	success 302/2001/9	success 302/2001/9	PASS	0.000
 s_ewd840_syncterminationdetection	specifications/ewd840/SyncTerminationDetection.cfg	success 129/3722/1	success 129/3722/1	PASS	0.000
 s_ewd998_asyncterminationdetection	specifications/ewd998/AsyncTerminationDetection.cfg	success 4097/53271/14	success 4097/53271/14	PASS	0.001
-s_ewd998_ewd998	specifications/ewd998/EWD998.cfg	success 248006200/2696907118/104	success 248006200/2696907118/104	PASS	0.592
-s_ewd998_ewd998small	specifications/ewd998/EWD998Small.cfg	success 1520618/11238019/59	success 1520618/11238019/59	PASS	0.002
+s_ewd998_ewd998	specifications/ewd998/EWD998.cfg	success 248006200/2696907118/104	success 248006200/2696907118/104	PASS	0.626
+s_ewd998_ewd998small	specifications/ewd998/EWD998Small.cfg	success 1520618/11238019/59	success 1520618/11238019/59	PASS	0.003
 s_glowingraccoon_clean	specifications/glowingRaccoon/clean.cfg	success 63/99/10	success 63/99/10	PASS	0.000
 s_glowingraccoon_stages	specifications/glowingRaccoon/stages.cfg	success 83/93/23	success 83/93/23	PASS	0.001
-s_lamport_mutex_mclamportmutex	specifications/lamport_mutex/MCLamportMutex.cfg	success 724274/2729079/61	success 724274/2729079/61	PASS	0.002
+s_lamport_mutex_mclamportmutex	specifications/lamport_mutex/MCLamportMutex.cfg	success 724274/2729079/61	success 724274/2729079/61	PASS	0.003
 s_locks_auxiliary_vars_lock	specifications/locks_auxiliary_vars/Lock.cfg	success 12/21/5	success 12/21/5	PASS	0.000
 s_locks_auxiliary_vars_lockhs	specifications/locks_auxiliary_vars/LockHS.cfg	success 28/41/10	success 28/41/10	PASS	0.000
 s_locks_auxiliary_vars_peterson	specifications/locks_auxiliary_vars/Peterson.cfg	success 42/77/11	success 42/77/11	PASS	0.000
 s_nbacc_ray97_nbacc_ray97	specifications/nbacc_ray97/nbacc_ray97.cfg	success 3016/49592/7	success 3016/49592/7	PASS	0.000
 s_nbacg_guer01_nbacg_guer01	specifications/nbacg_guer01/nbacg_guer01.cfg	success 24922/159538/16	success 24922/159538/16	PASS	0.001
-s_spanning_mc_spanning	specifications/spanning/MC_spanning.cfg	safety failure	invariant violated	PASS	
-s_tcp_mctcp	specifications/tcp/MCtcp.cfg	success 1182/6322/14	success 1182/6322/14	PASS	0.000
-s_tower_of_hanoi_hanoi_anim	specifications/tower_of_hanoi/Hanoi_anim.cfg	safety failure	invariant violated	PASS	
+s_spanning_mc_spanning	specifications/spanning/MC_spanning.cfg	safety failure: TypeOK	invariant violated: TypeOK	PASS	
+s_tcp_mctcp	specifications/tcp/MCtcp.cfg	success 1182/6322/14	success 1182/6322/14	PASS	0.001
+s_tower_of_hanoi_hanoi_anim	specifications/tower_of_hanoi/Hanoi_anim.cfg	safety failure: NotSolved	invariant violated: NotSolved	PASS	
 s_transaction_commit_2pcwithbtm	specifications/transaction_commit/2PCwithBTM.cfg	success 1245/5841/15	success 1245/5841/15	PASS	0.000
 s_transaction_commit_tcommit	specifications/transaction_commit/TCommit.cfg	success 34/94/7	success 34/94/7	PASS	0.000
 s_transaction_commit_twophase	specifications/transaction_commit/TwoPhase.cfg	success 288/1146/11	success 288/1146/11	PASS	0.000
@@ -103,7 +104,7 @@ s_specs_regress_symconstraint	specs/regress/SymConstraint.cfg	success 3/7/1	succ
 s_specs_regress_stagememo	specs/regress/StageMemo.cfg	success 9/13/4	success 9/13/4	PASS	0.000
 gpu-run dry pass: 76 host command lines and 1 GPU tool flag sets accepted
 name, driver_version, memory.used [MiB], memory.total [MiB], utilization.gpu [%], clocks.current.sm [MHz], clocks.current.memory [MHz]
-NVIDIA L40S, 620.70.06, 8 MiB, 49140 MiB, 0 %, 270 MHz, 405 MHz
+NVIDIA L40S, 620.70.06, 5 MiB, 46068 MiB, 0 %, 480 MHz, 9001 MHz
 PASS ewd998_n3 mask 1520618/11238019/59 want 1520618/11238019/59
 PASS ewd998_n4 mask 248006200/2696907118/104 want 248006200/2696907118/104
 PASS ewd998big_n2 mask 16354/83308/35 want 16354/83308/35
@@ -137,8 +138,8 @@ PASS kvs_small inline 3409605/56349379/23 want 3409605/56349379/23
 PASS kvs_medium mask 17220672/365609473/22 want 17220672/365609473/22
 PASS kvs_medium inline 17220672/365609473/22 want 17220672/365609473/22
 oversized --candidates refused
-kvs_large levels 594616815 13385471536 30 4.869 s load 0.1846
-kvs_large r1 594616815 13385471536 30 4.873 s load 0.1846
+kvs_large levels 594616815 13385471536 30 5.041 s load 0.1846
+kvs_large r1 594616815 13385471536 30 5.036 s load 0.1846
 PASS voting mask 77/451/11 want 77/451/11
 compact: PASS voting mask 77/451/11 want 77/451/11
 memcheck clean (voting mask plain)
@@ -176,10 +177,10 @@ PASS kvs_medium_nosym inline 34433280/731042817/22 want 34433280/731042817/22
 PASS pc_a4 mask 21180165/299056063/34 want 21180165/299056063/34
 PASS pc_a4 inline 21180165/299056063/34 want 21180165/299056063/34
 PASS pc_r3 mask 1357590081/25802622634/41 want 1357590081/25802622634/41
-pc_r3 mask distinct 1357590081 generated 25802622634 depth 41 s 4.6981
-pc_r3 inline distinct 1357590081 generated 25802622634 depth 41 s 39.3579
-pc_r3 mask distinct 1357590081 generated 25802622634 depth 41 s 4.6978
-pc_r3 inline distinct 1357590081 generated 25802622634 depth 41 s 39.4224
-101/101 corpus models agree with TLC on the GPU
+pc_r3 mask distinct 1357590081 generated 25802622634 depth 41 s 4.7702
+pc_r3 inline distinct 1357590081 generated 25802622634 depth 41 s 39.2642
+pc_r3 mask distinct 1357590081 generated 25802622634 depth 41 s 4.7703
+pc_r3 inline distinct 1357590081 generated 25802622634 depth 41 s 39.2156
+102/102 corpus models and fixtures agree with TLC on the GPU
 
-exit 0, 405 s in the container
+exit 0, 391 s in the container

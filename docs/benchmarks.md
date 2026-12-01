@@ -4,7 +4,7 @@ Wherever TLC 1.8.0 (dev rev `c058b21` for headline timings; release `40a7882` in
 
 ## Speed
 
-The machine has one NVIDIA RTX 5090 (32 GB) and an Intel Core Ultra 7 270K Plus (24 cores, 56 GB RAM). The generated CPU checker ran with 24 threads; CPU and GPU times are medians of 2 to 6 runs of search time, without allocation or module load. TLC (`c058b21`) ran with 24 workers and default `MSBDiskFPSet`, and its times are single runs of its reported total. (With `OffHeapDiskFPSet`, TLC runs EWD998 N = 4 in 330.1 s; see `results/tlc/ewd998-n4-w24-offheap.log`.)
+The machine has one NVIDIA RTX 5090 (32 GB) and an Intel Core Ultra 7 270K Plus (24 cores, 56 GB RAM). The generated CPU checker ran with 24 threads; CPU and GPU times are medians of 2 to 6 runs of search time, without allocation or module load. TLC (`c058b21`) ran with 24 workers and default `MSBDiskFPSet`, and its times are single runs of its reported total. (With `OffHeapDiskFPSet`, TLC runs EWD998 N = 4 in 330.1 s; see `results/tlc/ewd998-n4-w24-offheap.log`.) The RTX 5090 and CPU timings predate the invariant-name change in `0cab135`, which also touches the generated code; on the L40S, PaxosCommit RM = 3 took 4.70 s before it and 4.77 s after.
 
 | Model | Distinct states | Generated | Depth | TLC | CPU | GPU |
 |---|---:|---:|---:|---:|---:|---:|
@@ -29,16 +29,15 @@ The generator was written without looking at PaxosCommit. On RM = 3, GPU search 
 
 | Outcome | Models |
 |---|---:|
-| Same distinct, generated and depth as TLC | 89 |
-| Invariant violation where TLC reports one (matched by violation category) | 9 |
-| Success, where the manifest records success but no counts | 11 |
+| Same distinct, generated and depth as TLC | 100 |
+| Stops on the invariant TLC reports violated | 9 |
 | Not compared (below) | 4 |
 | **Generated** | **113** |
 | Refused at generation | 78 |
 
-48 of the 89 exact matches have liveness properties, so they match for safety only.
+53 of the 100 exact matches have liveness properties, so they match for safety only.
 
-The 9 violations are DieHard, MCDieHarder, MissionariesAndCannibals, StaleShrinkV3Cascade, StaleShrinkV6TooShort, ACP_NB_WRONG_TLC, MC_spanning and both Tower of Hanoi configs (`Hanoi.toolbox/Model_1/MC.cfg` and `Hanoi_anim.cfg`). The 11 count-less successes are MCKVSSafetyMedium, three Elevator configs, MCPaxosSmall, two Slush configs, aba_asyn_byz, bcastFolklore, PConProof and EWD998 at `--int-bits 8` (`MCKVSSafetyMedium` and `EWD998` also match exact TLC logs in `results/tlc/`, though the automated sweep consulted only the manifest for them).
+The 9 violations, with the invariant both report: DieHard and MCDieHarder (`NotSolved`), MissionariesAndCannibals (`Solution`), StaleShrinkV3Cascade and StaleShrinkV6TooShort (`Safety`), ACP_NB_WRONG_TLC (`AC1`), MC_spanning (`TypeOK`), and both Tower of Hanoi configs (`NotSolved`). EWD998 runs at `--int-bits 8`.
 
 The 4 not compared:
 
@@ -59,23 +58,23 @@ No generated model gives a count or verdict that differs from TLC's. The generat
 | Parser gaps: `\cdot`, parameterized INSTANCE, Bitwise `\|`, a definition form in diskpaxos's `Synod.tla` | 7 |
 | VIEW | 5 |
 | Infinite sets in invariants or actions (`Seq(S)`, `Nat`, `Int`) | 5 |
-| Runtime set operations that unroll past the code-size or staging cap | 4 |
+| Runtime set operations that unroll past the code-size or staging cap | 5 |
 | Bitsets over more than 4,096 elements | 3 |
-| Generation over 120 s | 3 |
+| Generation over 120 s | 2 |
 | Other single constructs | 13 |
 
 ### TLC references
 
-A model's reference counts come from, in order: a single-worker TLC v1.8.0 log in `results/tlc/examples/`, a log named in the manifest's `local_oracle`, then the tlaplus/Examples manifest. With one worker, TLC's reported depth is the BFS depth. Several manifests record a deeper depth from multi-worker runs: EWD840 10 against 9, ElevatorSafetySmall 37 against 36, and btree's `kvstore.cfg` 11 against 9. In each case the single-worker log agrees with the generated model. `scripts/tlc_examples_oracle.py` writes those logs.
+A model's reference counts come from, in order: a single-worker TLC v1.8.0 log in `results/tlc/examples/`, a log in `results/tlc/` named in `scripts/sweep_check.py`'s `local_oracle`, then the tlaplus/Examples manifest. Every model compared above has a TLC log or manifest counts; EWD998's log comes from `specs/ewd998/EWD998_N4_safety.cfg`, the same cfg without its liveness PROPERTIES. With one worker, TLC's reported depth is the BFS depth. Several manifests record a deeper depth from multi-worker runs: EWD840 10 against 9, ElevatorSafetySmall 37 against 36, and btree's `kvstore.cfg` 11 against 9. In each case the single-worker log agrees with the generated model. `scripts/tlc_examples_oracle.py` writes those logs.
 
 ## GPU verification
 
 The CPU results above were also checked on a GPU of a different generation: an NVIDIA L40S (48 GB, Ada, sm_89) on Modal (about 7 minutes total), running PTX built for sm_89. Results are in `results/gpu/modal-l40s/`.
 
-- 96 tlaplus/Examples configurations and the 5 regression fixtures (`specs/regress/`) reproduced the CPU results: 81 against TLC reference counts, 8 by violation category, and 7 against CPU reference counts where TLC recorded none. The 11 configurations with more than 1 MB of generated Rust were left out of the bundle (`MCBakery`, `bosco`, `PConProof`, `VoteProof`, `CoffeeCan1000Beans`, `ElevatorSafetyLarge`, `ElevatorSafetyMedium`, `MCPaxosSmall`, `SpanTree`, `Hanoi.toolbox/Model_1/MC.cfg` and `PaxosCommit`).
-- In the 21-configuration benchmark suite in `scripts/gpu-run.sh`, 20 matched TLC reference counts and 1 (`kvs_medium_nosym`) matched CPU reference counts, with both the mask-loop and `--inline` successor code, and `compute-sanitizer` memcheck was clean on all 20 runs it covers.
+- 97 tlaplus/Examples configurations and 5 regression fixtures (`specs/regress/`) reproduced the CPU results: 89 against TLC reference counts and 8 by the invariant TLC names. The 12 configurations and 1 fixture with more than 1 MB of generated Rust were left out of the bundle (`MCBakery`, `bosco`, `PConProof`, `VoteProof`, `CoffeeCan1000Beans`, `ElevatorSafetyLarge`, `ElevatorSafetyMedium`, `MCPaxosSmall`, `SpanTree`, `AllocatorImplementation`, `Hanoi.toolbox/Model_1/MC.cfg`, `PaxosCommit` and `SetJoin`).
+- All 21 configurations of the benchmark suite in `scripts/gpu-run.sh` matched TLC reference counts with both the mask-loop and `--inline` successor code, and `compute-sanitizer` memcheck was clean on all 20 runs it covers.
 - `MCKVSSafetyLarge` gave 594,616,815 / 13,385,471,536 / 30, the same as on the RTX 5090.
-- PaxosCommit RM = 3 took 4.70 s, against 3.65 s on the RTX 5090.
+- PaxosCommit RM = 3 took 4.77 s, against 3.65 s on the RTX 5090.
 
 ## Reproducing
 

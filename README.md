@@ -18,7 +18,7 @@ Every count TLC reported matches exactly (with `OffHeapDiskFPSet`, TLC runs EWD9
 
 ## tlaplus/Examples
 
-With liveness skipped, the generator produces Rust for 113 of the 191 exhaustive-search configurations in [tlaplus/Examples](https://github.com/tlaplus/Examples). On the CPU, 89 match TLC's distinct, generated and depth counts, 9 report an invariant violation where TLC does, and 11 succeed where the manifest records no counts. Four could not be compared, and none disagrees. On an NVIDIA L40S, the 96 configurations under 1 MB of generated Rust reproduced the CPU results (81 against TLC counts, 8 violation category, 7 CPU counts), and in the 21-case benchmark suite 20 matched TLC counts and 1 matched CPU counts; see [docs/benchmarks.md](docs/benchmarks.md#gpu-verification).
+With liveness skipped, the generator produces Rust for 113 of the 191 exhaustive-search configurations in [tlaplus/Examples](https://github.com/tlaplus/Examples). On the CPU, 100 match TLC's distinct, generated and depth counts, and 9 stop on the same violated invariant TLC names. Four could not be compared, and none disagrees. On an NVIDIA L40S, the 97 configurations under 1 MB of generated Rust reproduced the CPU results (89 against TLC counts, 8 by invariant name), and all 21 cases of the benchmark suite matched TLC counts; see [docs/benchmarks.md](docs/benchmarks.md#gpu-verification).
 
 ## Quickstart
 
@@ -50,7 +50,7 @@ cargo run --release --manifest-path host/Cargo.toml --features gpu -- gen-gpu-bf
 - Safety only: invariants and `[]P` properties are checked. Liveness and fairness are refused unless `--skip-liveness` is given, and VIEW is refused.
 - There is no SANY front end. Each variable needs a type from a TypeOK-style `x \in S` invariant or from its Init values.
 - The visited set and frontier must fit in GPU memory, or in RAM on the CPU.
-- A violation reports `invariant violated` (or `deadlock`), without naming the invariant or printing a counterexample trace.
+- A violation names the invariant (`invariant violated: TypeOK`) or reports `deadlock`, without printing a counterexample trace.
 - Anything the generator can't lower stops generation with an error, and a full table or an out-of-range value stops the run.
 
 ## License

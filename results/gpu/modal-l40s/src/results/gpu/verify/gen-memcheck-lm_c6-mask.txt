@@ -1,3 +1,3 @@
 ========= COMPUTE-SANITIZER
-{"depth":61,"distinct":724274,"distinct_per_s":75421623.36319414,"extra":{"device":"NVIDIA L40S","frontier":4194304,"inline":false,"levels":[],"levels_s":0.00934238,"setup_s":0.536020714,"slots":8388608},"generated_all":2729079,"generated_in_model":2496351,"generated_model":true,"generated_per_s":284190193.85812896,"init":1,"mode":"gpu","seconds":0.009603002,"spec":"lm_c6","state_bytes":32,"widest_level":42559}
+{"depth":61,"distinct":724274,"distinct_per_s":74726703.29710013,"extra":{"device":"NVIDIA L40S","frontier":4194304,"inline":false,"levels":[],"levels_s":0.009451616,"setup_s":0.554644798,"slots":8388608},"generated_all":2729079,"generated_in_model":2496351,"generated_model":true,"generated_per_s":281571721.07150984,"init":1,"mode":"gpu","seconds":0.009692305,"spec":"lm_c6","state_bytes":32,"widest_level":42559}
 ========= ERROR SUMMARY: 0 errors
