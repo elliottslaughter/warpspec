@@ -202,6 +202,9 @@ pub struct Gen<'a> {
     /// ranges over the infinite Seq(G.node) and which TLC overrides in Java with directed
     /// reachability; any other definition of that name is staged as written
     pub graphs_override: bool,
+    /// Whether the `^^`, `&` and `|` in scope are CommunityModules Bitwise's, whose definitions
+    /// recurse on the bits and which TLC overrides in Java with the machine operations
+    pub bitwise_override: bool,
     pub vars: Vec<String>,
     pub consts: HashMap<String, CV>,
     pub subst: HashMap<String, String>,
@@ -4478,6 +4481,40 @@ impl<'a> Gen<'a> {
 
     fn bin(&self, cx: &mut Cx, env: &Env<'a>, op: &str, a: &'a Ast, b: &'a Ast) -> R<V> {
         use V::C;
+        // Bitwise's operators on naturals, as TLC's Java overrides compute them; a negative
+        // operand, on which the TLA+ definitions never terminate, is an error
+        if self.bitwise_override && matches!(op, "^^" | "&" | "\\ominus") {
+            let x = self.ev(cx, env, a)?;
+            let x = self.int_of(cx, x)?;
+            let y = self.ev(cx, env, b)?;
+            let y = self.int_of(cx, y)?;
+            if let (C(CV::Int(p)), C(CV::Int(q))) = (&x, &y) {
+                if *p < 0 || *q < 0 {
+                    return Err(format!("Bitwise {op} of a negative integer"));
+                }
+                return Ok(C(CV::Int(match op {
+                    "^^" => p ^ q,
+                    "&" => p & q,
+                    _ => p | q,
+                })));
+            }
+            let (xs, ys) = (iv(&x)?, iv(&y)?);
+            self.check(cx, format!("({xs}) >= 0 && ({ys}) >= 0"), Kind::Error);
+            let hi = match (self.irange(&x), self.irange(&y)) {
+                (Some((_, h1)), Some((_, h2))) if h1 >= 0 && h2 >= 0 => {
+                    let m = h1.max(h2) as u64;
+                    let all = if m == 0 { 0 } else { (u64::MAX >> m.leading_zeros()) as i64 };
+                    Some(if op == "&" { h1.min(h2) } else { all })
+                }
+                _ => None,
+            };
+            let sym = match op {
+                "^^" => "^",
+                "&" => "&",
+                _ => "|",
+            };
+            return Ok(self.ti(cx, format!("({xs}) {sym} ({ys})"), hi.map(|h| (0, h))));
+        }
         // a user-defined infix operator, such as `a \prec b == ...`
         if !BUILTIN_INFIX.contains(&op)
             && let Some(Bind::Op(ps, _, body, e)) = self.op_named(env, op)

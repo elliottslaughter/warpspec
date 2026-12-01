@@ -74,7 +74,19 @@ fn load(dir: &Path, libs: &[PathBuf], name: &str, out: &mut Vec<Module>) -> Resu
         .find(|p| p.is_file())
         .ok_or(eyre!("module {name} not found"))?;
     let src = std::fs::read_to_string(&path)?;
-    let toks = lexer::lex_module(&src).map_err(|e| eyre!("{}: {e}", path.display()))?;
+    let mut toks = lexer::lex_module(&src).map_err(|e| eyre!("{}: {e}", path.display()))?;
+    // tla-mc cannot define the infix `|` (CommunityModules Bitwise's Or), so it is read as
+    // \ominus, which has the same precedence and is defined nowhere else here
+    if toks.iter().any(|t| t.tok == lexer::Tok::Op("|")) {
+        if toks.iter().any(|t| t.tok == lexer::Tok::Op("\\ominus")) {
+            bail!("{}: defines both | and \\ominus", path.display());
+        }
+        for t in &mut toks {
+            if t.tok == lexer::Tok::Op("|") {
+                t.tok = lexer::Tok::Op("\\ominus");
+            }
+        }
+    }
     let mut m = parser::Parser::new(toks)
         .module()
         .map_err(|e| eyre!("{}: {e}", path.display()))?;
@@ -422,9 +434,15 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         .rev()
         .find(|m| m.defs.iter().any(|d| d.name == "AreConnectedIn"))
         .is_some_and(|m| m.name == "Graphs");
+    let bitwise_override = modules
+        .iter()
+        .rev()
+        .find(|m| m.defs.iter().any(|d| d.name == "^^"))
+        .is_some_and(|m| m.name == "Bitwise");
     let mut g = Gen {
         defs,
         graphs_override,
+        bitwise_override,
         vars,
         consts: cfg
             .constants
@@ -564,7 +582,28 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             Gen::apply_bound(&mut types, &path, is_len, lo, hi, false);
         }
     }
+    // Init's values, when Init enumerates before a layout, so an open integer bound covers them
+    let init_cvs: HashMap<String, Vec<CV>> = match &init_vals {
+        Some(m) => m.clone(),
+        None => g
+            .enumerate(init_ast, &None, Cx { init: true, ..Default::default() })
+            .map(|brs| {
+                let mut m: HashMap<String, Vec<CV>> = HashMap::new();
+                for b in &brs {
+                    for (n, x) in &b.assigns {
+                        if let V::C(c) = x {
+                            m.entry(n.clone()).or_default().push(c.clone());
+                        }
+                    }
+                }
+                m
+            })
+            .unwrap_or_default(),
+    };
     for (n, t) in &mut types {
+        if let Some(vals) = init_cvs.get(n) {
+            t.fit_init(args.int_bits, n, vals, &mut notes);
+        }
         t.close(args.int_bits, n, &mut notes).map_err(e)?;
     }
     let type_lines: Vec<String> = types
@@ -630,15 +669,17 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         if let Some((c, _)) = cx.checks.first() {
             bail!("a CONSTRAINT on an initial state raises a check that may fail: {c}");
         }
+        // an initial state the CONSTRAINT prunes need not fit bounds the CONSTRAINT set
+        if !ok {
+            continue;
+        }
         for (n, l) in &lay.vars {
             let Some(V::C(v)) = b.assigns.get(n) else {
                 bail!("Init leaves {n} unassigned or not constant")
             };
             g.pack_const(l, v, &mut words).map_err(e)?;
         }
-        if ok {
-            init.push(words);
-        }
+        init.push(words);
     }
 
     // Next: one slot per branch

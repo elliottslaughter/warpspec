@@ -119,6 +119,18 @@
           "stateDepth": 5
         }
       ]
+    },
+    {
+      "path": "specs/regress/BitsFit.tla",
+      "models": [
+        {
+          "path": "specs/regress/BitsFit.cfg",
+          "result": "success",
+          "distinctStates": 5,
+          "totalStates": 5,
+          "stateDepth": 5
+        }
+      ]
     }
   ]
 }

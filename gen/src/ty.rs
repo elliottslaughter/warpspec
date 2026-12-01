@@ -261,7 +261,8 @@ impl Ty {
         };
         Ok(match first {
             CV::Int(_) if vals.iter().all(|v| matches!(v, CV::Int(_))) => {
-                Ty::Int { lo: vals.iter().map(|v| v.as_int().unwrap()).min(), hi: None, lo_c: false, hi_c: false }
+                // a counter that starts above zero may count back down to it
+                Ty::Int { lo: vals.iter().map(|v| v.as_int().unwrap()).min().map(|m| m.min(0)), hi: None, lo_c: false, hi_c: false }
             }
             CV::Bool(_) if vals.iter().all(|v| matches!(v, CV::Bool(_))) => Ty::Bool,
             CV::Set(_) if vals.iter().all(|v| matches!(v, CV::Set(_))) => {
@@ -310,6 +311,54 @@ impl Ty {
             _ if vals.iter().all(|v| !matches!(v, CV::Int(_) | CV::Bool(_) | CV::Set(_) | CV::Fun(_) | CV::Tup(_) | CV::Sym(_))) => atoms(path, vals.to_vec()),
             _ => return Err(format!("{path}: Init gives it values of different kinds")),
         })
+    }
+
+    /// Before `close`: an integer bound the type leaves open, which `close` would place a
+    /// fixed span from the other bound or from zero, is moved past the extreme value Init gives
+    /// that leaf when that value would not fit, keeping the same span beyond it
+    pub fn fit_init(&mut self, slack: u32, path: &str, vals: &[CV], notes: &mut Vec<String>) {
+        if vals.is_empty() {
+            return;
+        }
+        match self {
+            Ty::Int { lo, hi, .. } => {
+                let ints: Vec<i64> = vals.iter().filter_map(|v| v.as_int().ok()).collect();
+                let (Some(&min), Some(&max)) = (ints.iter().min(), ints.iter().max()) else {
+                    return;
+                };
+                let span = (1i64 << slack) - 1;
+                let (dlo, dhi) = match (*lo, *hi) {
+                    (Some(_), Some(_)) => return,
+                    (Some(l), None) => (l, l + span),
+                    (None, Some(h)) => (h - span, h),
+                    (None, None) => (-(1 << (slack - 1)), (1 << (slack - 1)) - 1),
+                };
+                if min >= dlo && max <= dhi {
+                    return;
+                }
+                let (l, h) = (dlo.min(min - if lo.is_none() { span } else { 0 }), dhi.max(max + if hi.is_none() { span } else { 0 }));
+                notes.push(format!("{path}: Init's values reach {min}..{max}; encoded as {l}..{h} (overflow is detected)"));
+                *lo = Some(lo.unwrap_or(l));
+                *hi = Some(hi.unwrap_or(h));
+            }
+            Ty::Rec(fs) => {
+                for (n, t) in fs {
+                    let sub: Vec<CV> = vals.iter().filter_map(|v| v.field(n).ok()).collect();
+                    t.fit_init(slack, &format!("{path}.{n}"), &sub, notes);
+                }
+            }
+            Ty::Fun(kv) => {
+                for (k, t) in kv {
+                    let sub: Vec<CV> = vals.iter().filter_map(|v| v.apply(k).ok()).collect();
+                    t.fit_init(slack, &format!("{path}[{k}]"), &sub, notes);
+                }
+            }
+            Ty::Seq { elem, .. } => {
+                let sub: Vec<CV> = vals.iter().filter_map(|v| v.graph()).flatten().map(|(_, x)| x).collect();
+                elem.fit_init(slack, &format!("{path}[_]"), &sub, notes);
+            }
+            Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
+        }
     }
 
     pub fn close(&mut self, slack: u32, path: &str, notes: &mut Vec<String>) -> R<()> {
