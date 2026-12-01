@@ -131,6 +131,18 @@
           "stateDepth": 5
         }
       ]
+    },
+    {
+      "path": "specs/regress/SeqCons.tla",
+      "models": [
+        {
+          "path": "specs/regress/SeqCons.cfg",
+          "result": "success",
+          "distinctStates": 303450,
+          "totalStates": 2327641,
+          "stateDepth": 17
+        }
+      ]
     }
   ]
 }
