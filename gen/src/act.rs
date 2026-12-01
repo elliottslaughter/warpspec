@@ -266,6 +266,8 @@ impl<'a> Gen<'a> {
         };
         b0.used_prime = br.used_prime;
         b0.label.push(format!("{name}=*"));
+        // TLC splits Next at an \E only over a constant domain
+        b0.act.fixed = true;
         let e2 = bind(env, name, Bind::Val(value));
         Ok(Some((b0, e2)))
     }
@@ -281,6 +283,8 @@ impl<'a> Gen<'a> {
         match e {
             Ast::And(xs) => {
                 let outer = self.cont.get();
+                let mut br = br;
+                br.act.fixed |= xs.len() > 1;
                 let mut brs = vec![br];
                 for (i, x) in xs.iter().enumerate() {
                     let mut next = Vec::new();
@@ -315,6 +319,7 @@ impl<'a> Gen<'a> {
                 }
                 let mut br = br;
                 br.no_family = true;
+                br.act.fixed = true;
                 let before = br.assigns.clone();
                 let mut out = Vec::new();
                 for ab in self.enumerate(a, env, br)? {
@@ -360,6 +365,7 @@ impl<'a> Gen<'a> {
                 let combos = self.bindings(&mut b0, env, bounds)?;
                 let mut out = Vec::new();
                 for (e2, g, lab) in combos {
+                    let constant = matches!(g, V::C(CV::Bool(true)));
                     let Some(mut b) = self.guard(b0.clone(), g)? else {
                         continue;
                     };
@@ -368,6 +374,8 @@ impl<'a> Gen<'a> {
                         continue;
                     }
                     b.label.extend(lab);
+                    // a domain known only at run time ends TLC's split of Next
+                    b.act.fixed |= !constant;
                     out.extend(self.enumerate(body, &e2, b)?);
                 }
                 Ok(out)
@@ -377,6 +385,7 @@ impl<'a> Gen<'a> {
             // (Tool.java getNextStates, case OPCODE_bf)
             Ast::Quant(true, bounds, body) => {
                 let mut b0 = br;
+                b0.act.fixed = true;
                 let combos = self.bindings(&mut b0, env, bounds)?;
                 // the instances are conjoined, so each one may have others after it
                 let outer = self.cont.replace(true);
@@ -386,6 +395,7 @@ impl<'a> Gen<'a> {
             }
             Ast::If(c, a, b) => {
                 let mut b0 = br;
+                b0.act.fixed = true;
                 b0.used_prime = false;
                 let Some(cv) = self.ev_branch(&mut b0, env, c)? else {
                     return Ok(vec![b0]);
@@ -412,6 +422,8 @@ impl<'a> Gen<'a> {
             Ast::Case(arms, other) => {
                 // TLC takes the first arm whose guard holds
                 let mut out = Vec::new();
+                let mut br = br;
+                br.act.fixed = true;
                 let mut rest = Some(br);
                 for (c, x) in arms {
                     let Some(mut b0) = rest.take() else { break };
@@ -459,6 +471,15 @@ impl<'a> Gen<'a> {
                             _ => argl.push("_".into()),
                         }
                     }
+                    // TLC splits Next into a call only when its arguments are constants, and
+                    // names the step `Op(a,b)` with their values
+                    if argl.iter().any(|a| a == "_") {
+                        b.act.fixed = true;
+                    } else if argl.is_empty() {
+                        b.act.enter(n);
+                    } else {
+                        b.act.enter(&format!("{n}({})", argl.join(",")));
+                    }
                     b.label.push(format!("{n}({})", argl.join(", ")));
                     self.enumerate(body, &e2, b)
                 }
@@ -476,6 +497,7 @@ impl<'a> Gen<'a> {
                     {
                         let mut b = br;
                         b.label.push(n.clone());
+                        b.act.enter(n);
                         return self.enumerate(&d.body, &None, b);
                     }
                 }

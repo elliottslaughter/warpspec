@@ -5,10 +5,13 @@
 //! needs), `successors_inline` (emit code at every slot, the ablation), `invariants_hold`
 //! and `fingerprint`. Constants are baked in, so `Params` is empty, and Init is a table
 
+use crate::cv::{CV, Univ};
 use crate::stage::Kind;
+use crate::ty::{Lay, Pos, Ty};
 use crate::{Model, Report};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::rc::Rc;
 
 /// The statements of `stmts` that `roots` depend on, in order
 pub fn needed(stmts: &[String], roots: &[&str]) -> Vec<String> {
@@ -360,6 +363,29 @@ pub fn file(m: &Model, r: &Report) -> String {
         m.check_deadlock
     )
     .unwrap();
+    let names: Vec<String> = m
+        .layout
+        .vars
+        .iter()
+        .map(|(n, _)| format!("{n:?}"))
+        .collect();
+    writeln!(
+        o,
+        "/// The state variables, in the order `trace::var` numbers them\npub const VAR_NAMES: &[&str] = &[{}];",
+        names.join(", ")
+    )
+    .unwrap();
+    let acts: Vec<String> = m
+        .slots
+        .iter()
+        .map(|s| format!("{:?}", s.cx.act.name.as_deref().unwrap_or("Next")))
+        .collect();
+    writeln!(
+        o,
+        "/// The TLC action each slot belongs to, the name a counterexample trace gives its step\npub const SLOT_NAMES: &[&str] = &[{}];",
+        acts.join(", ")
+    )
+    .unwrap();
     o.push_str(
         r#"
 pub type State = [u64; W];
@@ -585,8 +611,10 @@ pub fn fingerprint(s: &State) -> u64 {
         }
         o.push_str("    if h == 0 { 1 } else { h }\n}\n\n");
     }
+    o.push_str(&trace_module(m, families));
     o.push_str(
-        r#"/// Slot for fingerprint `fp` in a table of `cap` slots (cap <= 2^32)
+        r#"
+/// Slot for fingerprint `fp` in a table of `cap` slots (cap <= 2^32)
 #[inline(always)]
 pub fn slot_of(fp: u64, cap: u64) -> u64 {
     ((fp >> 32) * cap) >> 32
@@ -595,3 +623,480 @@ pub fn slot_of(fp: u64, cap: u64) -> u64 {
     );
     o
 }
+
+/// The constants of the enum and set universes a decoder reads, each emitted once as a
+/// `u<k>` function from index to value
+#[derive(Default)]
+struct Univs(Vec<Rc<Univ>>);
+
+impl Univs {
+    fn ix(&mut self, u: &Rc<Univ>) -> usize {
+        match self.0.iter().position(|x| x.list == u.list) {
+            Some(k) => k,
+            None => {
+                self.0.push(u.clone());
+                self.0.len() - 1
+            }
+        }
+    }
+}
+
+/// How deep `Visit::open` calls nest for constant `c`
+fn cv_depth(c: &CV) -> usize {
+    match c {
+        CV::Tup(xs) | CV::Set(xs) => 1 + xs.iter().map(cv_depth).max().unwrap_or(0),
+        CV::Rec(fs) => 1 + fs.iter().map(|(_, x)| cv_depth(x)).max().unwrap_or(0),
+        CV::Fun(kv) => {
+            1 + kv
+                .iter()
+                .map(|(k, x)| cv_depth(k).max(cv_depth(x)))
+                .max()
+                .unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
+/// The `Visit` calls that rebuild constant `c`
+fn cv_calls(c: &CV, o: &mut String) {
+    match c {
+        CV::Bool(b) => write!(o, "v.boolean({b}); ").unwrap(),
+        CV::Int(i) => write!(o, "v.int({i}); ").unwrap(),
+        CV::Str(s) => write!(o, "v.string({s:?}); ").unwrap(),
+        CV::Model(s) => write!(o, "v.model_value({s:?}); ").unwrap(),
+        CV::Tup(xs) | CV::Set(xs) => {
+            let k = if matches!(c, CV::Tup(_)) {
+                "Seq"
+            } else {
+                "Set"
+            };
+            write!(o, "v.open(Kind::{k}); ").unwrap();
+            xs.iter().for_each(|x| cv_calls(x, o));
+            o.push_str("v.close(); ");
+        }
+        CV::Rec(fs) => {
+            o.push_str("v.open(Kind::Rec); ");
+            for (n, x) in fs {
+                write!(o, "v.field({n:?}); ").unwrap();
+                cv_calls(x, o);
+            }
+            o.push_str("v.close(); ");
+        }
+        CV::Fun(kv) => {
+            let keys: Vec<&CV> = kv.iter().map(|(k, _)| k).collect();
+            let shape = Shape::of(&keys);
+            write!(o, "v.open(Kind::{}); ", shape.kind()).unwrap();
+            for (k, x) in kv {
+                shape.key(k, o);
+                cv_calls(x, o);
+            }
+            o.push_str("v.close(); ");
+        }
+        // a described set is never a state's value; it prints as its description
+        CV::Sym(_) => write!(o, "v.model_value({:?}); ", c.to_string()).unwrap(),
+    }
+}
+
+/// How a function prints, as TLC prints it: one on 1..n, or on nothing, as a sequence, one
+/// on strings as a record, any other as `k :> v` pairs
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Seq,
+    Rec,
+    Fun,
+}
+
+impl Shape {
+    fn of(keys: &[&CV]) -> Shape {
+        if keys
+            .iter()
+            .enumerate()
+            .all(|(i, k)| **k == CV::Int(i as i64 + 1))
+        {
+            Shape::Seq
+        } else if keys.iter().all(|k| matches!(k, CV::Str(_))) {
+            Shape::Rec
+        } else {
+            Shape::Fun
+        }
+    }
+
+    fn kind(self) -> &'static str {
+        match self {
+            Shape::Seq => "Seq",
+            Shape::Rec => "Rec",
+            Shape::Fun => "Fun",
+        }
+    }
+
+    /// The calls that name key `k` before its value; returns how deep they nest
+    fn key(self, k: &CV, o: &mut String) -> usize {
+        match (self, k) {
+            (Shape::Seq, _) => 0,
+            (Shape::Rec, CV::Str(n)) => {
+                write!(o, "v.field({n:?}); ").unwrap();
+                0
+            }
+            _ => {
+                cv_calls(k, o);
+                cv_depth(k)
+            }
+        }
+    }
+}
+
+/// A record's fields or a function's domain, as keys
+fn keys_of(t: &Ty) -> Vec<(CV, &Ty)> {
+    match t {
+        Ty::Rec(fs) => fs.iter().map(|(n, t)| (CV::Str(n.clone()), t)).collect(),
+        Ty::Fun(kv) => kv.iter().map(|(k, t)| (k.clone(), t)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Decodes a value of type `t` from `raw`, a u64 holding exactly `t.width()` bits; returns
+/// how deep its `open` calls nest. `l` keeps the locals of nested values apart
+fn ty_calls(t: &Ty, raw: &str, l: usize, us: &mut Univs, o: &mut String) -> usize {
+    let mask = |w: u32| crate::stage::mask(w);
+    match t {
+        Ty::Int { lo, .. } => {
+            write!(o, "v.int(({raw}) as i64 + {}); ", lo.unwrap_or(0)).unwrap();
+            0
+        }
+        Ty::Bool => {
+            write!(o, "v.boolean(({raw}) != 0); ").unwrap();
+            0
+        }
+        Ty::Enum(u) => {
+            write!(o, "u{}({raw}, v); ", us.ix(u)).unwrap();
+            u.list.iter().map(cv_depth).max().unwrap_or(0)
+        }
+        Ty::Set(u) => {
+            let k = us.ix(u);
+            write!(
+                o,
+                "{{ let b{l}: u64 = {raw}; v.open(Kind::Set); let mut i{l} = 0u64; while i{l} < {} {{ if (b{l} >> i{l}) & 1 != 0 {{ u{k}(i{l}, v); }} i{l} += 1; }} v.close(); }} ",
+                u.len()
+            )
+            .unwrap();
+            1 + u.list.iter().map(cv_depth).max().unwrap_or(0)
+        }
+        Ty::Seq { elem, cap, .. } => {
+            let cap = cap.unwrap_or(0);
+            let lw = crate::ty::clog2(cap as u128 + 1);
+            let ew = elem.width().unwrap_or(0);
+            write!(
+                o,
+                "{{ let r{l}: u64 = {raw}; let n{l} = (r{l} & {:#x}).min({cap}) as u32; v.open(Kind::Seq); let mut i{l} = 0u32; while i{l} < n{l} {{ let e{l}: u64 = (r{l} >> ({lw} + {ew} * i{l})) & {:#x}; ",
+                mask(lw),
+                mask(ew)
+            )
+            .unwrap();
+            let d = ty_calls(elem, &format!("e{l}"), l + 1, us, o);
+            write!(o, "i{l} += 1; }} v.close(); }} ").unwrap();
+            1 + d
+        }
+        Ty::Rec(_) | Ty::Fun(_) => {
+            let kids = keys_of(t);
+            let shape = Shape::of(&kids.iter().map(|k| &k.0).collect::<Vec<_>>());
+            write!(
+                o,
+                "{{ let r{l}: u64 = {raw}; v.open(Kind::{}); ",
+                shape.kind()
+            )
+            .unwrap();
+            let mut off = 0;
+            let mut d = 0;
+            for (k, ft) in kids {
+                d = d.max(shape.key(&k, o));
+                let fw = ft.width().unwrap_or(0);
+                let sub = if fw == 0 {
+                    "0u64".to_string()
+                } else {
+                    format!("((r{l} >> {off}) & {:#x})", mask(fw))
+                };
+                d = d.max(ty_calls(ft, &sub, l + 1, us, o));
+                off += fw;
+            }
+            o.push_str("v.close(); } ");
+            1 + d
+        }
+    }
+}
+
+/// Decodes the part of the state `lay` places; returns how deep its `open` calls nest
+fn lay_calls(lay: &Lay, l: usize, us: &mut Univs, o: &mut String) -> usize {
+    let mask = |w: u32| crate::stage::mask(w);
+    let leaf = |p: &Pos| {
+        if p.width == 0 {
+            "0u64".to_string()
+        } else {
+            format!("((s[{}] >> {}) & {:#x})", p.w, p.off, mask(p.width))
+        }
+    };
+    match lay {
+        Lay::Leaf(p, t) => ty_calls(t, &leaf(p), l, us, o),
+        Lay::Set(u, ps) => {
+            let k = us.ix(u);
+            o.push_str("v.open(Kind::Set); ");
+            for (c, p) in ps.iter().enumerate() {
+                write!(
+                    o,
+                    "{{ let b{l}: u64 = {}; let mut i{l} = 0u64; while i{l} < {} {{ if (b{l} >> i{l}) & 1 != 0 {{ u{k}({} + i{l}, v); }} i{l} += 1; }} }} ",
+                    leaf(p),
+                    p.width,
+                    64 * c
+                )
+                .unwrap();
+            }
+            o.push_str("v.close(); ");
+            1 + u.list.iter().map(cv_depth).max().unwrap_or(0)
+        }
+        Lay::Rec(_) | Lay::Fun(_) => {
+            let kids: Vec<(CV, &Lay)> = match lay {
+                Lay::Rec(fs) => fs.iter().map(|(n, x)| (CV::Str(n.clone()), x)).collect(),
+                Lay::Fun(kv) => kv.iter().map(|(k, x)| (k.clone(), x)).collect(),
+                _ => unreachable!(),
+            };
+            let shape = Shape::of(&kids.iter().map(|k| &k.0).collect::<Vec<_>>());
+            write!(o, "v.open(Kind::{}); ", shape.kind()).unwrap();
+            let mut d = 0;
+            for (k, x) in kids {
+                d = d.max(shape.key(&k, o));
+                d = d.max(lay_calls(x, l, us, o));
+            }
+            o.push_str("v.close(); ");
+            1 + d
+        }
+    }
+}
+
+/// The host-only `trace` module: state decoding into TLA+ values and successors tagged
+/// with the slot that built them, for counterexample traces
+fn trace_module(m: &Model, families: bool) -> String {
+    let mut us = Univs::default();
+    let mut depth = 1;
+    let mut arms = String::new();
+    for (i, (_, lay)) in m.layout.vars.iter().enumerate() {
+        let mut calls = String::new();
+        depth = depth.max(lay_calls(lay, 0, &mut us, &mut calls));
+        writeln!(arms, "            {i} => {{ {calls}}}").unwrap();
+    }
+    let mut univs = String::new();
+    for (k, u) in us.0.iter().enumerate() {
+        writeln!(
+            univs,
+            "    fn u{k}<V: Visit>(i: u64, v: &mut V) {{\n        match i {{"
+        )
+        .unwrap();
+        for (i, c) in u.list.iter().enumerate() {
+            let mut calls = String::new();
+            cv_calls(c, &mut calls);
+            writeln!(univs, "            {i} => {{ {calls}}}").unwrap();
+        }
+        // a code past the universe is no value the encoding writes
+        writeln!(
+            univs,
+            "            _ => v.model_value(\"?\"),\n        }}\n    }}\n"
+        )
+        .unwrap();
+    }
+    let build = if families {
+        "let mut it = [0u64; super::FAM];\n                loop {\n                    let mut t = *s;\n                    let r = super::build(s, &mut t, k, &mut it);\n                    if r & 3 == super::BUILT && r >> 2 > 0 {\n                        f(k, &t);\n                    }\n                    if super::cursor_done(&it) {\n                        break;\n                    }\n                }"
+    } else {
+        "let mut t = *s;\n                let r = super::build(s, &mut t, k);\n                if r & 3 == super::BUILT && r >> 2 > 0 {\n                    f(k, &t);\n                }"
+    };
+    TRACE_MODULE
+        .replace("@DEPTH@", &depth.to_string())
+        .replace("@ARMS@", arms.trim_end())
+        .replace("@UNIVS@", univs.trim_end())
+        .replace("@BUILD@", build)
+}
+
+/// The `trace` module's fixed part; `trace_module` fills in the model's decoders
+const TRACE_MODULE: &str = r#"
+/// State decoding and slot-tagged successors for counterexample traces, compiled for the
+/// host only so the device code is unchanged
+#[cfg(not(target_arch = "nvptx64"))]
+pub mod trace {
+    use super::{State, MASK_WORDS};
+    use core::fmt::{self, Write};
+
+    /// How deep values nest in this model's states
+    pub const DEPTH: usize = @DEPTH@;
+
+    /// The kind of a compound TLA+ value
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        Set,
+        Seq,
+        Rec,
+        Fun,
+    }
+
+    /// Receives a decoded TLA+ value, depth first
+    pub trait Visit {
+        fn int(&mut self, v: i64);
+        fn boolean(&mut self, v: bool);
+        fn string(&mut self, s: &'static str);
+        fn model_value(&mut self, name: &'static str);
+        /// Starts a compound value; a function's members follow as key, then value
+        fn open(&mut self, k: Kind);
+        /// Names the record field whose value follows
+        fn field(&mut self, name: &'static str);
+        /// Ends the innermost compound value
+        fn close(&mut self);
+    }
+
+    /// Decodes variable `i` (an index into `VAR_NAMES`) of `s`
+    pub fn var<V: Visit>(s: &State, i: usize, v: &mut V) {
+        match i {
+@ARMS@
+            _ => {}
+        }
+    }
+
+@UNIVS@
+
+    /// Writes a decoded value as TLA+ text, the way TLC prints it
+    pub struct Text<'a, W: Write> {
+        w: &'a mut W,
+        stack: [(Kind, u32); DEPTH],
+        top: usize,
+        res: fmt::Result,
+    }
+
+    impl<'a, W: Write> Text<'a, W> {
+        pub fn new(w: &'a mut W) -> Self {
+            Text { w, stack: [(Kind::Set, 0); DEPTH], top: 0, res: Ok(()) }
+        }
+
+        /// The first write error, if any
+        pub fn finish(self) -> fmt::Result {
+            self.res
+        }
+
+        fn put(&mut self, s: &str) {
+            if self.res.is_ok() {
+                self.res = self.w.write_str(s);
+            }
+        }
+
+        /// The separator before the next member of the innermost compound value
+        fn item(&mut self) {
+            if self.top == 0 {
+                return;
+            }
+            let (k, n) = self.stack[self.top - 1];
+            match k {
+                Kind::Set | Kind::Seq if n > 0 => self.put(", "),
+                Kind::Fun if n % 2 == 1 => self.put(" :> "),
+                Kind::Fun if n > 0 => self.put(" @@ "),
+                _ => {}
+            }
+            // a record counts its fields as they are named
+            if k != Kind::Rec {
+                self.stack[self.top - 1].1 = n + 1;
+            }
+        }
+    }
+
+    impl<W: Write> Visit for Text<'_, W> {
+        fn int(&mut self, v: i64) {
+            self.item();
+            if self.res.is_ok() {
+                self.res = write!(self.w, "{v}");
+            }
+        }
+
+        fn boolean(&mut self, v: bool) {
+            self.item();
+            self.put(if v { "TRUE" } else { "FALSE" });
+        }
+
+        fn string(&mut self, s: &'static str) {
+            self.item();
+            self.put("\"");
+            self.put(s);
+            self.put("\"");
+        }
+
+        fn model_value(&mut self, name: &'static str) {
+            self.item();
+            self.put(name);
+        }
+
+        fn open(&mut self, k: Kind) {
+            self.item();
+            self.put(match k {
+                Kind::Set => "{",
+                Kind::Seq => "<<",
+                Kind::Rec => "[",
+                Kind::Fun => "(",
+            });
+            self.stack[self.top] = (k, 0);
+            self.top += 1;
+        }
+
+        fn field(&mut self, name: &'static str) {
+            let n = self.stack[self.top - 1].1;
+            if n > 0 {
+                self.put(", ");
+            }
+            self.put(name);
+            self.put(" |-> ");
+            self.stack[self.top - 1].1 = n + 1;
+        }
+
+        fn close(&mut self) {
+            self.top -= 1;
+            self.put(match self.stack[self.top].0 {
+                Kind::Set => "}",
+                Kind::Seq => ">>",
+                Kind::Rec => "]",
+                Kind::Fun => ")",
+            });
+        }
+    }
+
+    /// Writes variable `i` of `s` as TLA+ text
+    pub fn fmt_var<W: Write>(s: &State, i: usize, w: &mut W) -> fmt::Result {
+        let mut t = Text::new(w);
+        var(s, i, &mut t);
+        t.finish()
+    }
+
+    /// Writes `s` as TLC prints a state, one `/\ name = value` line per variable, or just
+    /// `name = value` for a lone variable
+    pub fn fmt_state<W: Write>(s: &State, w: &mut W) -> fmt::Result {
+        let n = super::VAR_NAMES.len();
+        for i in 0..n {
+            if i > 0 {
+                w.write_str("\n")?;
+            }
+            if n > 1 {
+                w.write_str("/\\ ")?;
+            }
+            write!(w, "{} = ", super::VAR_NAMES[i])?;
+            fmt_var(s, i, w)?;
+        }
+        Ok(())
+    }
+
+    /// Every successor of `s` that Next builds and the CONSTRAINT keeps, each with the slot
+    /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them
+    pub fn successors<F: FnMut(u32, &State)>(s: &State, mut f: F) {
+        let m = super::enabled(s);
+        let mut w = 0;
+        while w < MASK_WORDS {
+            let mut b = m[w];
+            while b != 0 {
+                let k = (w as u32) * 64 + b.trailing_zeros();
+                b &= b - 1;
+                @BUILD@
+            }
+            w += 1;
+        }
+    }
+}
+"#;
