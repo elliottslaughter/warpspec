@@ -436,10 +436,27 @@ fn fmix(mut x: u64) -> u64 {
     } else {
         ""
     };
-    // with one word whose top bit is free, seeding with a top-bit-set constant makes
-    // the preimage of 0 (which is the seed itself, as fmix(0) = 0) an unreachable
-    // word, so the fingerprint is a bijection on states that never yields 0
-    if w == 1 && m.layout.used_bits(0) < 64 {
+    if let Some((stmts, parts)) = &m.view {
+        o.push_str(
+            r#"/// 64-bit fingerprint of the state's VIEW value, never 0 (0 marks an empty slot):
+/// states with equal views share it, as TLC keeps one state per view
+#[inline(always)]
+pub fn fingerprint(s: &State) -> u64 {
+"#,
+        );
+        let roots: Vec<&str> = parts.iter().map(|x| x.as_str()).collect();
+        for st in needed(stmts, &roots) {
+            writeln!(o, "    {st}").unwrap();
+        }
+        o.push_str("    let mut h = 0x243f_6a88_85a3_08d3u64;\n");
+        for x in parts {
+            writeln!(o, "    h = fmix(h ^ {x});").unwrap();
+        }
+        o.push_str("    if h == 0 { 1 } else { h }\n}\n\n");
+    } else if w == 1 && m.layout.used_bits(0) < 64 {
+        // with one word whose top bit is free, seeding with a top-bit-set constant makes
+        // the preimage of 0 (which is the seed itself, as fmix(0) = 0) an unreachable
+        // word, so the fingerprint is a bijection on states that never yields 0
         o.push_str(
             r#"/// 64-bit fingerprint of the one packed word: a bijection on states, never 0
 /// (0 marks an empty slot) because the only word mapping to 0 has bit 63 set

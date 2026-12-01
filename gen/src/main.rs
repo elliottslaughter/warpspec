@@ -150,6 +150,9 @@ pub struct Model {
     pub check_deadlock: bool,
     /// source for `canon`, when the cfg names a SYMMETRY set
     pub canon: Option<String>,
+    /// The cfg's VIEW staged over `s`: its statements and the words that encode its value,
+    /// which the fingerprint hashes in place of the state
+    pub view: Option<(Vec<String>, Vec<String>)>,
 }
 
 /// The cfg's INVARIANTs, then its `[]P` PROPERTIES, staged over `s`: the shared statements,
@@ -416,8 +419,8 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     for (m, x, y) in &cfg.scoped_substitutions {
         scope_subst(&mut modules, m, x, y)?;
     }
-    if cfg.view.is_some() {
-        bail!("VIEW is not supported");
+    if cfg.view.is_some() && cfg.symmetry.is_some() {
+        bail!("VIEW together with SYMMETRY is not supported");
     }
 
     let mut defs = HashMap::new();
@@ -824,6 +827,30 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         each,
     };
 
+    // TLC keeps one state per VIEW value, so the fingerprint hashes that value's encoding
+    let view = match &cfg.view {
+        None => None,
+        Some(n) => {
+            let d = g
+                .defs
+                .get(n.as_str())
+                .ok_or(eyre!("no VIEW definition {n}"))?;
+            let mut cx = Cx::on("s");
+            let v = g
+                .ev(&mut cx, &None, &d.body)
+                .map_err(|m| eyre!("VIEW {n}: {m}"))?;
+            // the fingerprint has no way to stop the run, so an evaluation that may fail is
+            // refused
+            if let Some((c, _)) = cx.checks.first() {
+                bail!("VIEW {n}: evaluating it raises a check that may fail: {c}");
+            }
+            let mut parts = Vec::new();
+            view_words(&v, &mut parts).map_err(|m| eyre!("VIEW {n}: {m}"))?;
+            notes.push(format!("VIEW {n}: states with equal views are one state"));
+            Some((cx.stmts, parts))
+        }
+    };
+
     let model = Model {
         layout: g.layout.take().unwrap(),
         init,
@@ -833,6 +860,7 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         invariants,
         check_deadlock: cfg.check_deadlock,
         canon,
+        view,
     };
     let report = Report {
         spec: args.spec.display().to_string(),
@@ -886,6 +914,35 @@ fn main() -> Result<()> {
     );
     for n in &report.notes {
         eprintln!("note: {n}");
+    }
+    Ok(())
+}
+
+/// The u64 words that encode a staged value, one value per sequence of words: the value's
+/// shape comes from the expression alone, and each runtime part encodes its value in one way
+fn view_words(v: &V, out: &mut Vec<String>) -> std::result::Result<(), String> {
+    match v {
+        V::C(_) => {}
+        V::I(c) => out.push(format!("(({c}) as u64)")),
+        V::B(c) => out.push(format!("(({c}) as u64)")),
+        V::E(_, c) | V::Seq(_, c) => out.push(c.clone()),
+        V::Set(_, ws) => out.extend(ws.iter().map(|(c, _)| c.clone())),
+        V::Rec(fs) => {
+            for (_, x) in fs {
+                view_words(x, out)?;
+            }
+        }
+        V::Fun(kv) => {
+            for (_, x) in kv {
+                view_words(x, out)?;
+            }
+        }
+        V::Tup(xs) => {
+            for x in xs {
+                view_words(x, out)?;
+            }
+        }
+        V::Elems(_) | V::X(_) => return Err(format!("its value {v:?} has no single encoding")),
     }
     Ok(())
 }
