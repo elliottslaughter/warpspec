@@ -6906,7 +6906,8 @@ pub mod live {
 
     /// Sets bit k of `out` when step atom k holds on the step `s -> t`; returns 0, or 1 +
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
-    /// conjunct is evaluated where `real` is set, on a transition Next generated
+    /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
+    /// generated
     pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
         0
     }

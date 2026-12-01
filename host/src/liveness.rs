@@ -143,10 +143,17 @@ struct Expansion<St> {
     gen_all: u64,
     gen_in: u64,
     err: u64,
-    /// the first `[][A]_v` property a step violated, by index into `LIVE_ACTION`
-    action: Option<usize>,
+    /// the first `[][A]_v` property a step violated or failed to evaluate
+    action: Option<ActionFail>,
     /// a step atom whose evaluation raised an error (1-based)
     atom_err: u32,
+}
+
+/// How a step failed a PROPERTY's `[][A]_v` conjunct, by index into `LIVE_ACTION`
+#[derive(Clone, Copy)]
+enum ActionFail {
+    Violated(usize),
+    Error(usize),
 }
 
 /// The sink one expansion worker hands the model: it records each successor of `cur`
@@ -176,10 +183,18 @@ impl<P: Spec> EdgeSink<'_, P> {
             self.out.atom_err = e;
         }
         if real && self.out.action.is_none() {
+            // the model evaluates the conjuncts first and in order, stopping at an error, so
+            // the first conjunct that errs or fails is the one TLC reports
             let bits = &self.out.ebits[at..];
-            self.out.action = P::LIVE_ACTION
-                .iter()
-                .position(|&(_, a)| bits[a as usize / 64] >> (a % 64) & 1 == 0);
+            self.out.action = P::LIVE_ACTION.iter().enumerate().find_map(|(k, &(_, a))| {
+                if e == a + 1 {
+                    Some(ActionFail::Error(k))
+                } else if bits[a as usize / 64] >> (a % 64) & 1 == 0 {
+                    Some(ActionFail::Violated(k))
+                } else {
+                    None
+                }
+            });
         }
     }
 }
@@ -424,14 +439,20 @@ pub fn run<P: Spec>(inline: bool, threads: usize) -> Result<Value> {
         tot.distinct = g.states.len() as u64;
         // TLC checks a [][A]_v conjunct on each transition as it generates it, before it
         // evaluates any liveness predicate on the states reached
-        if let Some(k) = action {
-            let v = Violation {
-                status: "property_violated",
-                kind: "action",
-                property: P::LIVE_ACTION[k].0,
-                lasso: None,
-            };
-            return Ok(report::<P>(&tot, &g, start, v.json(), None));
+        match action {
+            Some(ActionFail::Violated(k)) => {
+                let v = Violation {
+                    status: "property_violated",
+                    kind: "action",
+                    property: P::LIVE_ACTION[k].0,
+                    lasso: None,
+                };
+                return Ok(report::<P>(&tot, &g, start, v.json(), None));
+            }
+            Some(ActionFail::Error(k)) => {
+                atom_error::<P>(P::LIVE_STATE_ATOMS, P::LIVE_ACTION[k].1 + 1)?;
+            }
+            None => {}
         }
         atom_error::<P>(P::LIVE_STATE_ATOMS, atom_err)?;
         atom_error::<P>(0, aerr)?;
