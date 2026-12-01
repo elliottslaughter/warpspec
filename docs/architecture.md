@@ -30,7 +30,7 @@ An INSTANCE is not expanded, so its definitions are unknown, when tla-mc's expan
 
 Each variable's type comes from a TypeOK-style `v \in S` invariant conjunct. Failing that, the generator uses the variable's Init values, widened by the values Next assigns until they stop growing. Integer ranges are tightened from CONSTRAINT and invariant bounds. An integer with no bound gets `--int-bits` bits (5 by default) and a runtime overflow check.
 
-Bounded integers, enums, Booleans, bitsets over finite universes and bounded sequences are packed first-fit decreasing into a few `u64` words (`gen/src/ty.rs`). PaxosCommit's `msgs \in SUBSET Message`, for example, becomes a 215-bit set over the 215 messages its constants allow.
+Bounded integers, enums, Booleans, bitsets over finite universes and bounded sequences are packed first-fit decreasing into a few `u64` words (`gen/src/ty.rs`). PaxosCommit's `msgs \in SUBSET Message`, for example, becomes a 215-bit set over the 215 messages its constants allow. A set of sequences, `v \in SUBSET Seq(S)`, takes its universe from invariant conjuncts that bound its members' lengths, such as `\A s \in v : Len(s) < N`; a member outside those lengths cannot be encoded and stops the run.
 
 ## Staged evaluation
 
@@ -39,6 +39,7 @@ Constants and constant-level definitions are folded at generation time (`gen/src
 - integers carry an interval through arithmetic, IF arms, `Len` and `Cardinality`, so comparisons the interval decides fold away
 - sets whose members are known only at run time become bitsets over a universe built from every value the operands may take
 - Cartesian products, function sets, record sets and `SUBSET` of a runtime set stay as descriptions, enumerated only when a membership test or a quantifier needs them (at most 2^16 members)
+- a function `[j \in 1..n |-> e]` with `n` a runtime integer becomes a packed sequence of `max(n, 0)` elements, each evaluated with its checks guarded by `j <= n`; it is stored, compared or selected against sequences of another element type element by element
 - a RECURSIVE operator or recursive function whose argument is small and runtime-valued is split into at most 256 constant cases, each unrolled at generation time
 - a LET definition, operator argument, zero-arity definition or call with constant arguments is staged once per branch and reused at every later reference (call by need), together with the checks its staging raised
 - a quantifier, set filter or set map over a runtime bitset whose body is constant for each element becomes one mask operation per bitset word, not a chain over the elements, and a primeless `\E` counts its witnesses with one popcount per word

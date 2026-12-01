@@ -327,6 +327,66 @@
           "result": "evaluation error: Inv2"
         }
       ]
+    },
+    {
+      "path": "specs/regress/SeqCons.tla",
+      "models": [
+        {
+          "path": "specs/regress/SeqCons.cfg",
+          "result": "success",
+          "distinctStates": 303450,
+          "totalStates": 2327641,
+          "stateDepth": 17
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SeqSubset.tla",
+      "models": [
+        {
+          "path": "specs/regress/SeqSubset.cfg",
+          "result": "success",
+          "distinctStates": 65,
+          "totalStates": 338,
+          "stateDepth": 8
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SeqSelect.tla",
+      "models": [
+        {
+          "path": "specs/regress/SeqSelect.cfg",
+          "result": "success",
+          "distinctStates": 622,
+          "totalStates": 2307,
+          "stateDepth": 5
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SeqMember.tla",
+      "models": [
+        {
+          "path": "specs/regress/SeqMember.cfg",
+          "result": "success",
+          "distinctStates": 32,
+          "totalStates": 177,
+          "stateDepth": 7
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SeqTailWord.tla",
+      "models": [
+        {
+          "path": "specs/regress/SeqTailWord.cfg",
+          "result": "success",
+          "distinctStates": 7,
+          "totalStates": 22,
+          "stateDepth": 4
+        }
+      ]
     }
   ]
 }

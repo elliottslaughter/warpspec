@@ -1196,8 +1196,25 @@ impl<'a> Gen<'a> {
                 let y = self.seq_cast(cx, t2, d, &w);
                 B(self.t(cx, "bool", format!("{x} == {y}")))
             }
+            (Seq(t, c), Seq(t2, d)) => {
+                // different element types: equal lengths, then equal elements up to the length
+                let (la, lb) = (self.seq_len(cx, t, c), self.seq_len(cx, t2, d));
+                let mut acc = self.eq(cx, &la, &lb)?;
+                for k in 1..=Self::seq_parts(t).2.min(Self::seq_parts(t2).2) {
+                    let k = C(CV::Int(k as i64));
+                    let inside = self.arith(cx, "<=", k.clone(), la.clone())?;
+                    let x = self.seq_at(cx, t, c, &k)?;
+                    let y = self.seq_at(cx, t2, d, &k)?;
+                    let same = self.eq(cx, &x, &y)?;
+                    let outside = self.not(cx, inside)?;
+                    let ok = self.or(cx, outside, same)?;
+                    acc = self.and(cx, acc, ok)?;
+                }
+                acc
+            }
             (Seq(t, c), other) | (other, Seq(t, c)) => {
-                let Some(g) = graph(other) else {
+                // a function whose domain is not 1..n is no sequence
+                let Some(g) = seq_graph(other) else {
                     return Ok(C(CV::Bool(false)));
                 };
                 let n = g.len();
@@ -1373,8 +1390,22 @@ impl<'a> Gen<'a> {
                 // the wider of two sequence types, so neither branch's cast checks a length
                 let t = match (&a, &b) {
                     (Seq(x, _), Seq(y, _)) if Self::seq_kin(x, y) => Self::seq_wider(x, y),
+                    // different element types: one holding both arms' elements, when it fits
+                    (Seq(x, _), Seq(y, _)) => Self::ty_join(x, y)
+                        .filter(|j| j.width().is_ok_and(|w| w <= 64))
+                        .map(Rc::new)
+                        .ok_or_else(|| {
+                            format!("IF between sequences of types {x:?} and {y:?} with no common packed type")
+                        })?,
                     _ => t.clone(),
                 };
+                // a literal arm with an element that type's elements cannot hold widens them
+                let t = [&a, &b]
+                    .into_iter()
+                    .filter(|v| !matches!(v, Seq(..)))
+                    .filter_map(seq_graph)
+                    .flatten()
+                    .fold(t, |t, (_, x)| self.seq_holding(&t, &x));
                 // a literal arm longer than that type widens it, so the store checks the
                 // length against the variable's own bound and a CONSTRAINT prunes the state
                 let t = [&a, &b]
@@ -2044,11 +2075,11 @@ impl<'a> Gen<'a> {
         }
         match sx {
             SetX::Product(ss) => {
+                if let Seq(t, code) = x {
+                    return self.seq_in(cx, t, code, ss);
+                }
                 let Some(g) = seq_graph(x) else {
-                    return match x {
-                        Seq(..) => Err("membership of a packed sequence in a product".into()),
-                        _ => Ok(C(CV::Bool(false))),
-                    };
+                    return Ok(C(CV::Bool(false)));
                 };
                 if g.len() != ss.len() {
                     return Ok(C(CV::Bool(false)));
@@ -2246,6 +2277,19 @@ impl<'a> Gen<'a> {
                 },
             },
             Sym::FuncSet(d, c) => {
+                if let Seq(t, code) = x {
+                    // a sequence's domain is 1..Len, so d must be 1..k for some k
+                    let ds = d.elems()?;
+                    if ds
+                        .iter()
+                        .enumerate()
+                        .any(|(i, k)| *k != CV::Int(i as i64 + 1))
+                    {
+                        return Ok(C(CV::Bool(false)));
+                    }
+                    let sets = vec![C(c.clone()); ds.len()];
+                    return self.seq_in(cx, t, code, &sets);
+                }
                 let Some(g) = graph(x) else {
                     return Ok(C(CV::Bool(false)));
                 };
@@ -2261,12 +2305,24 @@ impl<'a> Gen<'a> {
             }
             Sym::Subset(b) => match x {
                 Set(u, ws) => {
-                    let base = b.elems()?;
+                    // an infinite base such as Seq(S) is never listed. Its members are tested
+                    // one by one, and a possible member outside it is refused: TLC can report
+                    // testing it as an error (FALSE \in Seq({0})), which a false here would hide
+                    let base = b.elems().ok();
+                    let inside = |x: &CV| -> R<bool> {
+                        match &base {
+                            Some(list) => Ok(list.binary_search(x).is_ok()),
+                            None if x.member(b)? => Ok(true),
+                            None => Err(format!(
+                                "{x} may be a member of a subset of {b} it is not in"
+                            )),
+                        }
+                    };
                     let mut acc = C(CV::Bool(true));
                     for (w, (code, m)) in ws.iter().enumerate() {
                         let mut outside = 0u64;
                         for i in 0..64.min(u.len() - 64 * w) {
-                            if m >> i & 1 == 1 && base.binary_search(&u.list[64 * w + i]).is_err() {
+                            if m >> i & 1 == 1 && !inside(&u.list[64 * w + i])? {
                                 outside |= 1 << i;
                             }
                         }
@@ -2322,6 +2378,10 @@ impl<'a> Gen<'a> {
                 _ => C(CV::Bool(false)),
             },
             Sym::Product(ss) => {
+                if let Seq(t, code) = x {
+                    let sets: Vec<V> = ss.iter().map(|s| C(s.clone())).collect();
+                    return self.seq_in(cx, t, code, &sets);
+                }
                 let Some(g) = graph(x) else {
                     return Ok(C(CV::Bool(false)));
                 };
@@ -2417,9 +2477,37 @@ impl<'a> Gen<'a> {
         self.seq_at(cx, t, c, i)
     }
 
+    /// Whether packed sequence `c` has one element per set in `sets`, each in its set: its
+    /// membership in `S1 \X ... \X Sn`, or in `[1..n -> S]`
+    fn seq_in(&self, cx: &mut Cx, t: &Ty, c: &str, sets: &[V]) -> R<V> {
+        let (_, _, cap) = Self::seq_parts(t);
+        if sets.len() > cap {
+            return Ok(V::C(CV::Bool(false)));
+        }
+        let len = self.seq_len(cx, t, c);
+        let mut acc = self.eq(cx, &len, &V::C(CV::Int(sets.len() as i64)))?;
+        for (k, s) in sets.iter().enumerate() {
+            let x = self.seq_at(cx, t, c, &V::C(CV::Int(k as i64 + 1)))?;
+            let inside = self.mem(cx, &x, s)?;
+            acc = self.and(cx, acc, inside)?;
+        }
+        Ok(acc)
+    }
+
     fn seq_tail(&self, cx: &mut Cx, t: &Rc<Ty>, c: &str) -> V {
         let (lw, ew, _) = Self::seq_parts(t);
         let m = mask(lw);
+        // a one-element sequence filling the word has no second element to shift down
+        if lw + ew >= 64 {
+            return V::Seq(
+                t.clone(),
+                self.t(
+                    cx,
+                    "u64",
+                    format!("({c} & {m:#x}).wrapping_sub(1) & {m:#x}"),
+                ),
+            );
+        }
         V::Seq(
             t.clone(),
             self.t(
@@ -2557,6 +2645,326 @@ impl<'a> Gen<'a> {
         )
     }
 
+    /// `c`, a packed sequence of type `from`, repacked as `to`, a sequence type with another
+    /// element type: each element up to the length is decoded and encoded again, so one `to`
+    /// cannot hold fails that encoding's check, and a value longer than `to` holds fails a
+    /// check of `to`'s kind
+    fn seq_recast(&self, cx: &mut Cx, from: &Ty, c: &str, to: &Ty) -> R<String> {
+        let (fl, _, fcap) = Self::seq_parts(from);
+        let (tl, tew, tcap) = Self::seq_parts(to);
+        let Ty::Seq {
+            elem: telem, cap_c, ..
+        } = to
+        else {
+            unreachable!()
+        };
+        let len = self.t(cx, "u64", format!("{c} & {:#x}", mask(fl)));
+        if fcap > tcap {
+            self.check(
+                cx,
+                format!("{len} <= {tcap}"),
+                if *cap_c {
+                    Kind::Constrained
+                } else {
+                    Kind::Overflow
+                },
+            );
+        }
+        let mut parts = vec![len.clone()];
+        for k in 1..=fcap.min(tcap) {
+            let inside = self.t(cx, "bool", format!("{k}u64 <= {len}"));
+            let raw = Self::under(cx, &inside, true, |cx| {
+                let x = self.seq_at(cx, from, c, &V::C(CV::Int(k as i64)))?;
+                self.encode(cx, telem, &x)
+            })?;
+            if tew > 0 {
+                parts.push(format!(
+                    "(if {inside} {{ ({raw}) << {} }} else {{ 0 }})",
+                    tl + tew * (k as u32 - 1)
+                ));
+            }
+        }
+        Ok(self.t(cx, "u64", parts.join(" | ")))
+    }
+
+    /// The packed type of a runtime value's every possible value, when it has one: integers
+    /// with known bounds, Booleans, enums, constants, packed sequences, bitsets and
+    /// aggregates of them
+    fn ty_of(&self, v: &V) -> Option<Ty> {
+        Some(match v {
+            V::C(CV::Int(i)) => Ty::int_range(*i, *i),
+            V::C(CV::Bool(_)) | V::B(_) => Ty::Bool,
+            V::C(x @ (CV::Str(_) | CV::Model(_))) => Ty::Enum(Rc::new(Univ::new(vec![x.clone()]))),
+            V::I(_) => {
+                let (lo, hi) = self.irange(v)?;
+                Ty::int_range(lo, hi)
+            }
+            V::E(u, _) => Ty::Enum(u.clone()),
+            V::Seq(t, _) => (**t).clone(),
+            V::Set(u, ws) if ws.len() == 1 => Ty::Set(u.clone()),
+            V::Rec(fs) => Ty::Rec(
+                fs.iter()
+                    .map(|(n, x)| Some((n.clone(), self.ty_of(x)?)))
+                    .collect::<Option<_>>()?,
+            ),
+            V::C(CV::Rec(_) | CV::Fun(_) | CV::Tup(_)) | V::Fun(_) | V::Tup(_) => {
+                let g = graph(v)?;
+                let kv: Vec<(CV, Ty)> = g
+                    .iter()
+                    .map(|(k, x)| Some((k.clone(), self.ty_of(x)?)))
+                    .collect::<Option<_>>()?;
+                match v {
+                    V::C(CV::Rec(_)) => Ty::Rec(
+                        kv.into_iter()
+                            .map(|(k, t)| match k {
+                                CV::Str(n) => (n, t),
+                                _ => unreachable!(),
+                            })
+                            .collect(),
+                    ),
+                    _ => Ty::Fun(kv),
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// `t`, a packed sequence type, with elements wide enough to hold `x` too, when `x` has a
+    /// packed type and the result fits a word; else `t`, whose encoding checks `x`
+    fn seq_holding(&self, t: &Rc<Ty>, x: &V) -> Rc<Ty> {
+        let Ty::Seq { elem, cap, .. } = &**t else {
+            return t.clone();
+        };
+        let Some(xt) = self.ty_of(x) else {
+            return t.clone();
+        };
+        if Self::ty_fits(&xt, elem) {
+            return t.clone();
+        }
+        match Self::ty_join(elem, &xt) {
+            Some(j) => {
+                let w = Ty::Seq {
+                    elem: Box::new(j),
+                    cap: *cap,
+                    cap_c: false,
+                };
+                if w.width().is_ok_and(|b| b <= 64) {
+                    Rc::new(w)
+                } else {
+                    t.clone()
+                }
+            }
+            None => t.clone(),
+        }
+    }
+
+    /// Whether every value of type `a` has an encoding in type `b`
+    fn ty_fits(a: &Ty, b: &Ty) -> bool {
+        match (a, b) {
+            _ if a == b => true,
+            (
+                Ty::Int {
+                    lo: Some(alo),
+                    hi: Some(ahi),
+                    ..
+                },
+                Ty::Int {
+                    lo: Some(blo),
+                    hi: Some(bhi),
+                    ..
+                },
+            ) => blo <= alo && ahi <= bhi,
+            (Ty::Bool, Ty::Bool) => true,
+            (Ty::Enum(u), Ty::Enum(w)) | (Ty::Set(u), Ty::Set(w)) => {
+                u.list.iter().all(|x| w.idx.contains_key(x))
+            }
+            (Ty::Rec(x), Ty::Rec(y)) => {
+                x.len() == y.len()
+                    && x.iter()
+                        .zip(y)
+                        .all(|((n, s), (m, t))| n == m && Self::ty_fits(s, t))
+            }
+            (Ty::Fun(x), Ty::Fun(y)) => {
+                x.len() == y.len()
+                    && x.iter()
+                        .zip(y)
+                        .all(|((n, s), (m, t))| n == m && Self::ty_fits(s, t))
+            }
+            (
+                Ty::Seq {
+                    elem: x,
+                    cap: Some(c),
+                    ..
+                },
+                Ty::Seq {
+                    elem: y,
+                    cap: Some(d),
+                    ..
+                },
+            ) => c <= d && Self::ty_fits(x, y),
+            _ => false,
+        }
+    }
+
+    /// The narrowest packed type holding the values of both types, when they have one; an
+    /// operand that already holds the other's values is kept as it is
+    fn ty_join(a: &Ty, b: &Ty) -> Option<Ty> {
+        if Self::ty_fits(b, a) {
+            return Some(a.clone());
+        }
+        if Self::ty_fits(a, b) {
+            return Some(b.clone());
+        }
+        Some(match (a, b) {
+            (
+                Ty::Int {
+                    lo: Some(alo),
+                    hi: Some(ahi),
+                    ..
+                },
+                Ty::Int {
+                    lo: Some(blo),
+                    hi: Some(bhi),
+                    ..
+                },
+            ) => Ty::int_range(*alo.min(blo), *ahi.max(bhi)),
+            (Ty::Enum(u), Ty::Enum(w)) => {
+                let CV::Set(list) = CV::set(u.list.iter().chain(&w.list).cloned().collect()) else {
+                    unreachable!()
+                };
+                Ty::Enum(Rc::new(Univ::new(list)))
+            }
+            (Ty::Rec(x), Ty::Rec(y)) if x.len() == y.len() => Ty::Rec(
+                x.iter()
+                    .zip(y)
+                    .map(|((n, s), (m, t))| {
+                        (n == m).then(|| Some((n.clone(), Self::ty_join(s, t)?)))?
+                    })
+                    .collect::<Option<_>>()?,
+            ),
+            (Ty::Fun(x), Ty::Fun(y)) if x.len() == y.len() => Ty::Fun(
+                x.iter()
+                    .zip(y)
+                    .map(|((n, s), (m, t))| {
+                        (n == m).then(|| Some((n.clone(), Self::ty_join(s, t)?)))?
+                    })
+                    .collect::<Option<_>>()?,
+            ),
+            (
+                Ty::Seq {
+                    elem: x,
+                    cap: Some(c),
+                    ..
+                },
+                Ty::Seq {
+                    elem: y,
+                    cap: Some(d),
+                    ..
+                },
+            ) => Ty::Seq {
+                elem: Box::new(Self::ty_join(x, y)?),
+                cap: Some(*c.max(d)),
+                cap_c: false,
+            },
+            _ => return None,
+        })
+    }
+
+    /// `[j \in 1..n |-> e]` with `n` a runtime integer: a packed sequence of `max(n, 0)`
+    /// elements, each evaluated with its checks guarded by `j <= n`. None for any other
+    /// function constructor, which the constant-domain path stages
+    fn seq_cons(
+        &self,
+        cx: &mut Cx,
+        env: &Env<'a>,
+        bounds: &'a [Bound],
+        body: &'a Ast,
+    ) -> R<Option<V>> {
+        let [b] = bounds else { return Ok(None) };
+        let (false, [name], Ast::Bin("..", lo, hi)) = (b.tuple, b.names.as_slice(), &b.set) else {
+            return Ok(None);
+        };
+        if !matches!(self.ev(cx, env, lo)?, V::C(CV::Int(1))) {
+            return Ok(None);
+        }
+        let n = self.ev(cx, env, hi)?;
+        let n = self.int_of(cx, n)?;
+        if !matches!(n, V::I(_)) {
+            return Ok(None);
+        }
+        let Some((_, nhi)) = self.irange(&n) else {
+            return Err("[j \\in 1..n |-> e] with n's range unknown".into());
+        };
+        if nhi < 1 {
+            return Ok(Some(V::C(CV::Tup(vec![]))));
+        }
+        // past 64 elements no packed sequence fits a word; refused before any is staged
+        if nhi > 64 {
+            return Err(format!(
+                "[j \\in 1..n |-> e] with n up to {nhi} does not fit a word"
+            ));
+        }
+        let cap = nhi as usize;
+        let mut elems = Vec::new();
+        let mut elem_ty: Option<Ty> = None;
+        for k in 1..=cap {
+            let inside = self.arith(cx, "<=", V::C(CV::Int(k as i64)), n.clone())?;
+            let e2 = bind(env, name, Bind::Val(V::C(CV::Int(k as i64))));
+            let x = match &inside {
+                V::B(g) => Self::under(cx, g, true, |cx| self.ev(cx, &e2, body))?,
+                _ => self.ev(cx, &e2, body)?,
+            };
+            let t = self.ty_of(&x).ok_or_else(|| {
+                format!("[j \\in 1..n |-> e] whose element has no packed type: {x:?}")
+            })?;
+            elem_ty = Some(match elem_ty {
+                None => t,
+                Some(u) => Self::ty_join(&u, &t).ok_or_else(|| {
+                    format!("[j \\in 1..n |-> e] whose elements have no common packed type: {u:?} and {t:?}")
+                })?,
+            });
+            elems.push((inside, x));
+        }
+        let t = Ty::Seq {
+            elem: Box::new(elem_ty.unwrap()),
+            cap: Some(cap),
+            cap_c: false,
+        };
+        if t.width()? > 64 {
+            return Err(format!(
+                "[j \\in 1..n |-> e] of up to {cap} elements does not fit a word"
+            ));
+        }
+        let (lw, ew, _) = Self::seq_parts(&t);
+        let Ty::Seq { elem, .. } = &t else {
+            unreachable!()
+        };
+        let ni = iv(&n)?;
+        let mut parts = vec![self.t(
+            cx,
+            "u64",
+            format!("if {ni} < 0 {{ 0 }} else {{ {ni} as u64 }}"),
+        )];
+        for (k, (inside, x)) in elems.iter().enumerate() {
+            let raw = match inside {
+                V::B(g) => Self::under(cx, g, true, |cx| self.encode(cx, elem, x))?,
+                _ => self.encode(cx, elem, x)?,
+            };
+            if ew == 0 {
+                continue;
+            }
+            let at = format!("(({raw}) << {})", lw + ew * k as u32);
+            parts.push(match inside {
+                V::B(g) => format!("(if {g} {{ {at} }} else {{ 0 }})"),
+                _ => at,
+            });
+        }
+        Ok(Some(V::Seq(
+            Rc::new(t),
+            self.t(cx, "u64", parts.join(" | ")),
+        )))
+    }
+
     /// A value read from `raw`, a u64 holding exactly `t.width()` bits
     pub fn decode(&self, cx: &mut Cx, t: &Ty, raw: &str) -> R<V> {
         let w = t.width()?;
@@ -2687,6 +3095,7 @@ impl<'a> Gen<'a> {
             Ty::Seq { elem, cap, cap_c } => match v {
                 V::Seq(t2, c) if **t2 == *t => c.clone(),
                 V::Seq(t2, c) if Self::seq_kin(t2, t) => self.seq_cast(cx, t2, c, t),
+                V::Seq(t2, c) => self.seq_recast(cx, t2, c, t)?,
                 _ => {
                     let (lw, ew, _) = Self::seq_parts(t);
                     let Some(g) = graph(v) else {
@@ -5183,6 +5592,9 @@ impl<'a> Gen<'a> {
                 }
             }
             Ast::FuncCons(bounds, body) => {
+                if let Some(v) = self.seq_cons(cx, env, bounds, body)? {
+                    return Ok(v);
+                }
                 let mut kv = Vec::new();
                 for (e2, g, _) in self.bindings(cx, env, bounds)? {
                     if !matches!(g, C(CV::Bool(true))) {

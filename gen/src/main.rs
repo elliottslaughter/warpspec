@@ -793,6 +793,14 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
                 // type to Init and Next, and the invariant is still checked as written
                 match Ty::of_set(&s) {
                     Ok(t) => found = Some(t),
+                    Err(_)
+                        if let Some(t) = bounded_seq_subset(&g, &inv_conj, v, &s).map_err(e)? =>
+                    {
+                        notes.push(format!(
+                            "{v}: SUBSET Seq(...) bounded by its members' lengths in an invariant"
+                        ));
+                        found = Some(t);
+                    }
                     Err(m)
                         if matches!(&s, CV::Sym(x) if matches!(**x, cv::Sym::Cup(_)))
                             || m.contains("has no encoding of its own") =>
@@ -1382,6 +1390,107 @@ fn rename(a: &Ast, x: &str, y: &str) -> std::result::Result<Ast, String> {
         Some(w) => Err(w),
         None => Ok(out),
     }
+}
+
+/// The type of `v \in SUBSET Seq(S)` when invariant conjuncts `\A x \in v : Len(x) op k`
+/// bound its members' lengths: a bitset over the sequences of S of those lengths. A member
+/// outside them cannot be encoded and stops the run, as for any bound an invariant gives
+fn bounded_seq_subset<'a>(
+    g: &Gen<'a>,
+    inv_conj: &[(&'a Ast, Env<'a>)],
+    v: &str,
+    s: &CV,
+) -> std::result::Result<Option<Ty>, String> {
+    let CV::Sym(sub) = s else { return Ok(None) };
+    let cv::Sym::Subset(CV::Sym(seq)) = &**sub else {
+        return Ok(None);
+    };
+    let cv::Sym::Seq(elem) = &**seq else {
+        return Ok(None);
+    };
+    let (mut lo, mut hi) = (0i64, None::<i64>);
+    for (a, env) in inv_conj {
+        let Ast::Quant(true, bounds, body) = a else {
+            continue;
+        };
+        let [b] = bounds.as_slice() else { continue };
+        let ([x], false, Ast::Ident(set)) = (b.names.as_slice(), b.tuple, &b.set) else {
+            continue;
+        };
+        if set != v || stage::lookup(env, v).is_some() {
+            continue;
+        }
+        let Ast::Bin(op, l, r) = &**body else {
+            continue;
+        };
+        let is_len = |a: &Ast| matches!(a, Ast::Apply(n, xs) if n == "Len" && matches!(xs.as_slice(), [Ast::Ident(y)] if y == x));
+        let (op, k) = match (is_len(l), is_len(r)) {
+            (true, false) => (*op, &**r),
+            (false, true) => (
+                match *op {
+                    "<" => ">",
+                    ">" => "<",
+                    "<=" | "=<" | "\\leq" => ">=",
+                    ">=" | "\\geq" => "<=",
+                    o => o,
+                },
+                &**l,
+            ),
+            _ => continue,
+        };
+        let Ok(V::C(CV::Int(k))) = g.ev(&mut Cx::default(), env, k) else {
+            continue;
+        };
+        let (l2, h2) = match op {
+            "<" => (None, Some(k - 1)),
+            "<=" | "=<" | "\\leq" => (None, Some(k)),
+            ">" => (Some(k + 1), None),
+            ">=" | "\\geq" => (Some(k), None),
+            "=" => (Some(k), Some(k)),
+            _ => continue,
+        };
+        lo = lo.max(l2.unwrap_or(0));
+        hi = match (hi, h2) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
+    let Some(hi) = hi else { return Ok(None) };
+    // every length up to hi is staged, so a bound past what a bitset can hold is refused first
+    if hi > ty::MAX_SET_BITS as i64 {
+        return Err(format!(
+            "{v}: its members' lengths reach {hi}, past the {} a bitset can hold",
+            ty::MAX_SET_BITS
+        ));
+    }
+    let es = elem.elems()?;
+    let mut all = Vec::new();
+    let mut layer: Vec<Vec<CV>> = vec![vec![]];
+    for n in 0..=hi {
+        if n >= lo {
+            all.extend(layer.iter().map(|t| CV::Tup(t.clone())));
+        }
+        if n == hi {
+            break;
+        }
+        if all.len() > ty::MAX_SET_BITS || layer.len() * es.len() > ty::MAX_SET_BITS {
+            return Err(format!(
+                "{v}: the sequences its members' length bounds allow are over {} values",
+                ty::MAX_SET_BITS
+            ));
+        }
+        layer = layer
+            .iter()
+            .flat_map(|t| {
+                es.iter().map(move |x| {
+                    let mut t = t.clone();
+                    t.push(x.clone());
+                    t
+                })
+            })
+            .collect();
+    }
+    Ty::of_set(&CV::Sym(Box::new(cv::Sym::Subset(CV::set(all))))).map(Some)
 }
 
 /// The constant set an invariant conjunct confines `v` to: `v \in S` gives S, `v \subseteq S`
