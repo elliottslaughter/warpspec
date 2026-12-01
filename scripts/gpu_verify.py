@@ -115,7 +115,7 @@ def build():
     # the model paths in models.rs, for a rebuild on a box where the binary will not start
     (out / "src-prefix.txt").write_text(f"{src}\n")
     subprocess.run(["tar", "-C", str(out.parent), "-czf", str(out.parent / "gpu-verify.tgz"), out.name], check=True)
-    print(f"{len(picked)} corpus models and {len(regress_models)} regression models; bundle {out.parent / 'gpu-verify.tgz'}")
+    print(f"{len(picked)} corpus models and fixtures, and {len(regress_models)} regression models; bundle {out.parent / 'gpu-verify.tgz'}")
 
 
 def run():
@@ -161,7 +161,7 @@ def run():
         print(lines[-1], flush=True)
     (b / "results").mkdir(exist_ok=True)
     (b / "results/verify.tsv").write_text("\n".join(lines) + "\n")
-    print(f"{len(rows) - bad}/{len(rows)} corpus models agree with TLC on the GPU")
+    print(f"{len(rows) - bad}/{len(rows)} corpus models and fixtures agree with TLC on the GPU")
     # the regression gates, with this binary
     env = {**os.environ, "TLAGPU_BIN": str(binp)}
     reg = subprocess.run(["bash", str(b / "src/scripts/gpu-run.sh"), "verify", "gencheck,kvs,sym,genpc"], cwd=b / "src", env=env)

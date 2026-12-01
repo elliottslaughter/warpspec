@@ -17,7 +17,9 @@ GATE_BUDGET = 17 * 60
 
 bundle = pathlib.Path(os.environ.get("GPU_VERIFY_BUNDLE", pathlib.Path.home() / ".cache/tla-gpu/gpu-verify.tgz"))
 image = (
-    modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu24.04")
+    # Modal runs the function on its own Python; gpu_verify.py and gpu-run.sh also need python3
+    modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu24.04", add_python="3.12")
+    .env({"DEBIAN_FRONTEND": "noninteractive"})
     .apt_install("python3")
     .add_local_file(bundle, "/root/gpu-verify.tgz")
 )
