@@ -71,7 +71,7 @@ A model's reference counts come from, in order: a single-worker TLC v1.8.0 log i
 
 The CPU results above were also checked on a GPU of a different generation: an NVIDIA L40S (48 GB, Ada, sm_89) on Modal (about 7 minutes total), running PTX built for sm_89. Results are in `results/gpu/modal-l40s/`.
 
-- 97 tlaplus/Examples configurations and 5 regression fixtures (`specs/regress/`) reproduced the CPU results: 89 against TLC reference counts and 8 by the invariant TLC names. The 12 configurations and 1 fixture with more than 1 MB of generated Rust were left out of the bundle (`MCBakery`, `bosco`, `PConProof`, `VoteProof`, `CoffeeCan1000Beans`, `ElevatorSafetyLarge`, `ElevatorSafetyMedium`, `MCPaxosSmall`, `SpanTree`, `AllocatorImplementation`, `Hanoi.toolbox/Model_1/MC.cfg`, `PaxosCommit` and `SetJoin`).
+- 97 tlaplus/Examples configurations and 6 regression fixtures (`specs/regress/`) reproduced the CPU results: 89 against TLC reference counts and 8 by the invariant TLC names. The 12 configurations and 1 fixture with more than 1 MB of generated Rust were left out of the bundle (`MCBakery`, `bosco`, `PConProof`, `VoteProof`, `CoffeeCan1000Beans`, `ElevatorSafetyLarge`, `ElevatorSafetyMedium`, `MCPaxosSmall`, `SpanTree`, `AllocatorImplementation`, `Hanoi.toolbox/Model_1/MC.cfg`, `PaxosCommit` and `SetJoin`).
 - All 21 configurations of the benchmark suite in `scripts/gpu-run.sh` matched TLC reference counts with both the mask-loop and `--inline` successor code, and `compute-sanitizer` memcheck was clean on all 20 runs it covers.
 - `MCKVSSafetyLarge` gave 594,616,815 / 13,385,471,536 / 30, the same as on the RTX 5090.
 - PaxosCommit RM = 3 took 4.77 s, against 3.65 s on the RTX 5090.

@@ -16,7 +16,7 @@ s_germanprotocol_mcgermancontrol	specifications/GermanProtocol/MCGermanControl.c
 s_germanprotocol_mcgermandata	specifications/GermanProtocol/MCGermanData.cfg	success 852/2493/19	success 852/2493/19	PASS	0.001
 s_keyvaluestore_mckvssafetymedium	specifications/KeyValueStore/MCKVSSafetyMedium.cfg	success 17220672/365609473/22	success 17220672/365609473/22	PASS	0.031
 s_keyvaluestore_mckvssafetysmall	specifications/KeyValueStore/MCKVSSafetySmall.cfg	success 3409605/56349379/23	success 3409605/56349379/23	PASS	0.003
-s_misrareachability_mcparreach	specifications/MisraReachability/MCParReach.cfg	success 393/747/18	success 393/747/18	PASS	0.000
+s_misrareachability_mcparreach	specifications/MisraReachability/MCParReach.cfg	success 393/747/18	success 393/747/18	PASS	0.001
 s_missionariesandcannibals_missionariesandcannibals	specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	safety failure: Solution	invariant violated: Solution	PASS	
 s_moving_cat_puzzle_catevenboxes	specifications/Moving_Cat_Puzzle/CatEvenBoxes.cfg	success 48/128/1	success 48/128/1	PASS	0.000
 s_moving_cat_puzzle_catoddboxes	specifications/Moving_Cat_Puzzle/CatOddBoxes.cfg	success 30/78/1	success 30/78/1	PASS	0.000
@@ -33,9 +33,9 @@ s_prisoners_single_switch_prisoner	specifications/Prisoners_Single_Switch/Prison
 s_prisoners_single_switch_prisonerlightunknown	specifications/Prisoners_Single_Switch/PrisonerLightUnknown.cfg	success 62/188/10	success 62/188/10	PASS	0.000
 s_prisoners_single_switch_prisonersolo	specifications/Prisoners_Single_Switch/PrisonerSolo.cfg	success 2/3/2	success 2/3/2	PASS	0.000
 s_prisoners_single_switch_prisonersololightunknown	specifications/Prisoners_Single_Switch/PrisonerSoloLightUnknown.cfg	success 4/6/2	success 4/6/2	PASS	0.000
-s_slushprotocol_slushlarge	specifications/SlushProtocol/SlushLarge.cfg	success 244335240/1968189705/59	success 244335240/1968189705/59	PASS	0.657
+s_slushprotocol_slushlarge	specifications/SlushProtocol/SlushLarge.cfg	success 244335240/1968189705/59	success 244335240/1968189705/59	PASS	0.656
 s_slushprotocol_slushmedium	specifications/SlushProtocol/SlushMedium.cfg	success 9886336/65138523/90	success 9886336/65138523/90	PASS	0.011
-s_slushprotocol_slushsmall	specifications/SlushProtocol/SlushSmall.cfg	success 274678/1621541/43	success 274678/1621541/43	PASS	0.001
+s_slushprotocol_slushsmall	specifications/SlushProtocol/SlushSmall.cfg	success 274678/1621541/43	success 274678/1621541/43	PASS	0.002
 s_specificationrefinement_abstract	specifications/SpecificationRefinement/abstract.cfg	success 4/5/3	success 4/5/3	PASS	0.000
 s_specificationrefinement_good	specifications/SpecificationRefinement/good.cfg	success 9/9/5	success 9/9/5	PASS	0.000
 s_specifyingsystems_advancedexamples_mcinnersequential	specifications/SpecifyingSystems/AdvancedExamples/MCInnerSequential.cfg	success 3528/24368/9	success 3528/24368/9	PASS	0.000
@@ -80,7 +80,7 @@ s_ewd687a_mcewd687a	specifications/ewd687a/MCEWD687a.cfg	success 18028/137161/27
 s_ewd840_ewd840	specifications/ewd840/EWD840.cfg	success 302/2001/9	success 302/2001/9	PASS	0.000
 s_ewd840_syncterminationdetection	specifications/ewd840/SyncTerminationDetection.cfg	success 129/3722/1	success 129/3722/1	PASS	0.000
 s_ewd998_asyncterminationdetection	specifications/ewd998/AsyncTerminationDetection.cfg	success 4097/53271/14	success 4097/53271/14	PASS	0.001
-s_ewd998_ewd998	specifications/ewd998/EWD998.cfg	success 248006200/2696907118/104	success 248006200/2696907118/104	PASS	0.626
+s_ewd998_ewd998	specifications/ewd998/EWD998.cfg	success 248006200/2696907118/104	success 248006200/2696907118/104	PASS	0.627
 s_ewd998_ewd998small	specifications/ewd998/EWD998Small.cfg	success 1520618/11238019/59	success 1520618/11238019/59	PASS	0.003
 s_glowingraccoon_clean	specifications/glowingRaccoon/clean.cfg	success 63/99/10	success 63/99/10	PASS	0.000
 s_glowingraccoon_stages	specifications/glowingRaccoon/stages.cfg	success 83/93/23	success 83/93/23	PASS	0.001
@@ -93,7 +93,7 @@ s_nbacg_guer01_nbacg_guer01	specifications/nbacg_guer01/nbacg_guer01.cfg	success
 s_spanning_mc_spanning	specifications/spanning/MC_spanning.cfg	safety failure: TypeOK	invariant violated: TypeOK	PASS	
 s_tcp_mctcp	specifications/tcp/MCtcp.cfg	success 1182/6322/14	success 1182/6322/14	PASS	0.001
 s_tower_of_hanoi_hanoi_anim	specifications/tower_of_hanoi/Hanoi_anim.cfg	safety failure: NotSolved	invariant violated: NotSolved	PASS	
-s_transaction_commit_2pcwithbtm	specifications/transaction_commit/2PCwithBTM.cfg	success 1245/5841/15	success 1245/5841/15	PASS	0.000
+s_transaction_commit_2pcwithbtm	specifications/transaction_commit/2PCwithBTM.cfg	success 1245/5841/15	success 1245/5841/15	PASS	0.001
 s_transaction_commit_tcommit	specifications/transaction_commit/TCommit.cfg	success 34/94/7	success 34/94/7	PASS	0.000
 s_transaction_commit_twophase	specifications/transaction_commit/TwoPhase.cfg	success 288/1146/11	success 288/1146/11	PASS	0.000
 s_specs_regress_selarm	specs/regress/SelArm.cfg	success 3/4/3	success 3/4/3	PASS	0.000
@@ -101,3 +101,4 @@ s_specs_regress_symsubset	specs/regress/SymSubset.cfg	success 1/3/1	success 1/3/
 s_specs_regress_symrecorder	specs/regress/SymRecOrder.cfg	success 1/3/1	success 1/3/1	PASS	0.000
 s_specs_regress_symconstraint	specs/regress/SymConstraint.cfg	success 3/7/1	success 3/7/1	PASS	0.000
 s_specs_regress_stagememo	specs/regress/StageMemo.cfg	success 9/13/4	success 9/13/4	PASS	0.000
+s_specs_regress_guardedops	specs/regress/GuardedOps.cfg	success 13/21/5	success 13/21/5	PASS	0.000
