@@ -368,6 +368,16 @@ fn possible(g: &Gen, v: &V) -> Option<Vec<CV>> {
             }
             acc.into_iter().map(CV::Tup).collect()
         }
+        _ => return None,
+    })
+}
+
+/// The values `v` may take, for encoding it into an enum: `possible`, plus every subset of the
+/// elements a runtime bitset may hold. Only encoding uses the subsets; ranging over or mapping
+/// them is refused
+fn possible_enc(g: &Gen, v: &V) -> Option<Vec<CV>> {
+    const MAX: usize = MAX_POSSIBLE;
+    Some(match v {
         V::Set(u, ws) => {
             // every subset of the elements the bitset may hold
             let may: Vec<&CV> = u
@@ -392,7 +402,7 @@ fn possible(g: &Gen, v: &V) -> Option<Vec<CV>> {
                 })
                 .collect()
         }
-        _ => return None,
+        _ => return possible(g, v),
     })
 }
 
@@ -968,7 +978,7 @@ impl<'a> Gen<'a> {
             _ => {
                 // any other runtime value with few possible values: its index by comparison,
                 // or by offset for an integer whose whole range lies in a run of u
-                let ps = possible(self, v)
+                let ps = possible_enc(self, v)
                     .ok_or_else(|| format!("expected a value of {:?}, got {v:?}", u.list))?;
                 ps.iter().for_each(|x| want(u, x));
                 if let (V::I(c), Some(CV::Int(lo)), Some(CV::Int(hi))) = (v, ps.first(), ps.last())
@@ -3836,20 +3846,8 @@ impl<'a> Gen<'a> {
             Ast::SetMap(x, bounds) => {
                 let mut picked: Vec<(V, V)> = Vec::new();
                 for (e2, g, _) in self.bindings(cx, env, bounds)? {
-                    let n = cx.checks.len();
-                    match self.ev(cx, &e2, x) {
-                        Ok(v) => picked.push((v, g)),
-                        // a member whose image cannot be staged, such as `e[2]` on an `<<>>`
-                        // the spec removed from the set, must be absent; TLC fails if not
-                        Err(_) if matches!(g, C(CV::Bool(false))) => cx.checks.truncate(n),
-                        Err(_) if !matches!(g, C(CV::Bool(true))) => {
-                            cx.checks.truncate(n);
-                            let ok = self.not(cx, g)?;
-                            let ok = bv(&ok)?;
-                            self.check(cx, ok, Kind::Overflow);
-                        }
-                        Err(m) => return Err(m),
-                    }
+                    let v = self.ev(cx, &e2, x)?;
+                    picked.push((v, g));
                 }
                 if picked.iter().all(|(v, g)| is_const(v) && is_const(g)) {
                     C(CV::set(
