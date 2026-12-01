@@ -65,14 +65,31 @@ impl<'a> Gen<'a> {
         self.vars.iter().any(|v| v == n)
     }
 
-    /// The variable an assignment target names: `x'` in Next, `x` in Init
-    fn target(&self, br: &Cx, lhs: &Ast) -> Option<String> {
+    /// The variable an assignment target names: `x'` in Next, `x` in Init, also through an
+    /// operator parameter that was passed one
+    fn target(&self, br: &Cx, env: &Env<'a>, lhs: &Ast) -> Option<String> {
         match lhs {
             Ast::Prime(x) if !br.init => match &**x {
-                Ast::Ident(v) if self.is_var(v) => Some(v.clone()),
+                Ast::Ident(v) if self.is_var(v) && lookup(env, v).is_none() => Some(v.clone()),
+                // q' for a parameter q passed a variable
+                Ast::Ident(n) => match lookup(env, n) {
+                    Some(Bind::Lazy(a @ Ast::Ident(_), e2)) => {
+                        let e2 = e2.clone();
+                        self.target(br, &e2, &Ast::Prime(Box::new((*a).clone())))
+                    }
+                    _ => None,
+                },
                 _ => None,
             },
-            Ast::Ident(v) if br.init && self.is_var(v) => Some(v.clone()),
+            Ast::Ident(n) => match lookup(env, n) {
+                Some(Bind::Lazy(a, e2)) => {
+                    let e2 = e2.clone();
+                    self.target(br, &e2, a)
+                }
+                Some(_) => None,
+                None if br.init && self.is_var(n) => Some(n.clone()),
+                None => None,
+            },
             _ => None,
         }
     }
@@ -236,7 +253,7 @@ impl<'a> Gen<'a> {
                 self.guard_expr(br, env, e).map(|b| b.into_iter().collect())
             }
             Ast::Bin("=", lhs, rhs) => {
-                if let Some(v) = self.target(&br, lhs)
+                if let Some(v) = self.target(&br, env, lhs)
                     && !br.assigns.contains_key(&v)
                 {
                     let mut b = br;
@@ -247,7 +264,7 @@ impl<'a> Gen<'a> {
                 self.guard_expr(br, env, e).map(|b| b.into_iter().collect())
             }
             Ast::Bin("\\in", lhs, rhs) => {
-                if let Some(v) = self.target(&br, lhs)
+                if let Some(v) = self.target(&br, env, lhs)
                     && !br.assigns.contains_key(&v)
                 {
                     let mut b0 = br;

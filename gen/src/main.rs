@@ -128,8 +128,9 @@ pub struct Model {
     pub init: Vec<Vec<u64>>,
     pub init_generated: usize,
     pub slots: Vec<Slot>,
-    /// code for the CONSTRAINT conjuncts not turned into bounds, over `t`
-    pub residual: Option<(Vec<String>, String)>,
+    /// Code for the CONSTRAINT conjuncts not turned into bounds, over `t`: statements, the
+    /// constraint, and the checks its evaluation raised
+    pub residual: Option<(Vec<String>, String, String)>,
     pub invariants: (Vec<String>, String),
     pub check_deadlock: bool,
     /// source for `canon`, when the cfg names a SYMMETRY set
@@ -380,13 +381,8 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     let cfg_src = std::fs::read_to_string(&args.cfg)?;
     let cfg =
         parser::parse_cfg(lexer::lex(&cfg_src).map_err(|e| eyre!(e))?).map_err(|e| eyre!(e))?;
-    for (what, unsupported) in [
-        ("VIEW", cfg.view.is_some()),
-        ("ACTION_CONSTRAINT", !cfg.action_constraints.is_empty()),
-    ] {
-        if unsupported {
-            bail!("{what} is not supported");
-        }
+    if cfg.view.is_some() {
+        bail!("VIEW is not supported");
     }
 
     let mut defs = HashMap::new();
@@ -412,6 +408,8 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         reads: Default::default(),
         depth: Default::default(),
         rec_cache: Default::default(),
+        ibounds: Default::default(),
+        state_reads: Default::default(),
     };
     let e = |s: String| eyre!(s);
     let (init_ast, next_ast): (&Ast, &Ast) = match (&cfg.spec, &cfg.init, &cfg.next) {
@@ -575,6 +573,10 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             assigns: b.assigns.clone(),
             ..Default::default()
         };
+        // an Init that fails an Assert or a range check is a TLC error, not a state
+        if let Some((c, _)) = b.checks.first() {
+            bail!("Init raises a check that may fail: {c}");
+        }
         let mut ok = true;
         for c in &cfg.constraints {
             let d = g.defs[c.as_str()];
@@ -597,21 +599,63 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     // Next: one slot per branch
     let brs = g.enumerate(next_ast, &None, Cx::on("s")).map_err(e)?;
     let mut slots = Vec::new();
+    let mut incomplete = Vec::new();
     for mut b in brs {
         let mut writes = Vec::new();
         let label = b.label.join(" ");
         let lay = g.layout.as_ref().unwrap();
+        let mut missing = Vec::new();
         for (n, l) in &lay.vars {
-            let Some(v) = b.assigns.get(n).cloned() else {
-                bail!("{label}: {n}' is never assigned, which TLC reports as an error")
-            };
-            g.write_lay(&mut b, l, &v, &mut writes).map_err(e)?;
+            match b.assigns.get(n).cloned() {
+                Some(v) => g.write_lay(&mut b, l, &v, &mut writes).map_err(e)?,
+                None => missing.push(n.clone()),
+            }
+        }
+        if !missing.is_empty() {
+            // TLC reports a successor that leaves a variable unspecified as an error, so the
+            // slot stops the run once its guards hold, before any CONSTRAINT could prune it
+            incomplete.push(format!("{label} ({})", missing.join(", ")));
+            b.checks.clear();
+            b.checks.push(("false".into(), stage::Kind::Overflow));
+            writes.clear();
+        } else {
+            // an ACTION_CONSTRAINT prunes the transition as a CONSTRAINT prunes the state
+            for n in &cfg.action_constraints {
+                let d = g
+                    .defs
+                    .get(n.as_str())
+                    .ok_or(eyre!("no action constraint {n}"))?;
+                match g
+                    .ev(&mut b, &None, &d.body)
+                    .map_err(|m| eyre!("ACTION_CONSTRAINT {n}: {m}"))?
+                {
+                    V::C(CV::Bool(true)) => {}
+                    V::C(CV::Bool(false)) => {
+                        b.checks.push(("false".into(), stage::Kind::Constrained))
+                    }
+                    V::B(c) => g.check(&mut b, c, stage::Kind::Constrained),
+                    v => bail!("ACTION_CONSTRAINT {n} is not a boolean: {v:?}"),
+                }
+            }
         }
         slots.push(Slot {
             label,
             cx: b,
             writes,
         });
+    }
+    if !incomplete.is_empty() {
+        notes.push(format!(
+            "{} slots leave a variable unassigned and stop the run if enabled, as TLC does: {}",
+            incomplete.len(),
+            incomplete.join("; ")
+        ));
+    }
+    if !cfg.action_constraints.is_empty() {
+        notes.push(format!(
+            "ACTION_CONSTRAINT {} prunes transitions after they are generated",
+            cfg.action_constraints.join(", ")
+        ));
     }
 
     let residual = if residual.is_empty() {
@@ -631,14 +675,17 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             "{} CONSTRAINT conjuncts are checked on each successor, not as bounds",
             residual.len()
         ));
-        Some((
-            cx.stmts,
-            if parts.is_empty() {
-                "true".into()
+        // a check raised while evaluating the constraint stops the run, as TLC's error
+        // would, rather than pruning the successor
+        let ovf: Vec<String> = cx.checks.iter().map(|(c, _)| format!("({c})")).collect();
+        let join = |xs: &[String]| {
+            if xs.is_empty() {
+                "true".to_string()
             } else {
-                parts.join(" && ")
-            },
-        ))
+                xs.join(" && ")
+            }
+        };
+        Some((cx.stmts, join(&parts), join(&ovf)))
     };
 
     let mut cx = Cx::on("s");
@@ -659,6 +706,15 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             V::B(c) => parts.push(c),
             v => bail!("invariant {n} is not a boolean: {v:?}"),
         }
+    }
+    // a check raised while evaluating an invariant (an Assert, a value outside its encoding)
+    // is a TLC error; the run stops on it as on a violation rather than passing silently
+    if !cx.checks.is_empty() {
+        notes.push(format!(
+            "{} checks raised in the INVARIANTs report as a violation if they fail",
+            cx.checks.len()
+        ));
+        parts.extend(cx.checks.iter().map(|(c, _)| format!("({c})")));
     }
     let invariants = (
         cx.stmts,

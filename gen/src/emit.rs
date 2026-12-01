@@ -133,7 +133,14 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
         )
         .unwrap();
     }
-    if m.residual.is_some() {
+    if let Some((_, _, ovf)) = &m.residual {
+        if ovf != "true" {
+            writeln!(
+                o,
+                "{ind}    if !constraint_checks_hold(t) {{ break 'b ({kc} << 2) | OVERFLOW; }}"
+            )
+            .unwrap();
+        }
         writeln!(
             o,
             "{ind}    if !constraint_holds(t) {{ break 'b ({kc} << 2) | CONSTRAINED; }}"
@@ -318,12 +325,19 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
     }
     writeln!(o, "    n\n}}\n").unwrap();
 
-    if let Some((stmts, expr)) = &m.residual {
+    if let Some((stmts, expr, ovf)) = &m.residual {
         writeln!(o, "/// The CONSTRAINT conjuncts not compiled into bounds\n#[inline(always)]\nfn constraint_holds(t: &State) -> bool {{").unwrap();
         for s in needed(stmts, &[expr]) {
             writeln!(o, "    {s}").unwrap();
         }
         writeln!(o, "    {expr}\n}}\n").unwrap();
+        if ovf != "true" {
+            writeln!(o, "/// The checks evaluating the residual CONSTRAINT raised\n#[inline(always)]\nfn constraint_checks_hold(t: &State) -> bool {{").unwrap();
+            for s in needed(stmts, &[ovf]) {
+                writeln!(o, "    {s}").unwrap();
+            }
+            writeln!(o, "    {ovf}\n}}\n").unwrap();
+        }
     }
 
     writeln!(o, "/// The cfg's INVARIANTs\n#[inline(always)]\npub fn invariants_hold(s: &State, p: &Params) -> bool {{").unwrap();

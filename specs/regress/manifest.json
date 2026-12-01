@@ -47,6 +47,18 @@
           "stateDepth": 1
         }
       ]
+    },
+    {
+      "path": "specs/regress/StageMemo.tla",
+      "models": [
+        {
+          "path": "specs/regress/StageMemo.cfg",
+          "result": "success",
+          "distinctStates": 9,
+          "totalStates": 13,
+          "stateDepth": 4
+        }
+      ]
     }
   ]
 }

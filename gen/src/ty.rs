@@ -36,6 +36,9 @@ pub enum Ty {
     },
 }
 
+/// The widest bitset a state variable may pack, in elements
+pub const MAX_SET_BITS: usize = 4096;
+
 pub fn clog2(n: u128) -> u32 {
     if n <= 1 {
         0
@@ -400,6 +403,12 @@ impl Layout {
                         .collect::<R<_>>()?,
                 ),
                 Ty::Set(u) => {
+                    if u.len() > MAX_SET_BITS {
+                        return Err(format!(
+                            "{path}: a set over a universe of {} values is too wide to pack as a bitset (limit {MAX_SET_BITS})",
+                            u.len()
+                        ));
+                    }
                     let mut ps = Vec::new();
                     for c in 0..u.words() {
                         let width = (u.len() - 64 * c).min(64) as u32;
