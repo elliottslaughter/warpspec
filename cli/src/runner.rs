@@ -100,8 +100,9 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
         "--locked",
         "--features",
         features,
+        // diagnostics still go to stderr, and stdout names the binary cargo built
         "--message-format",
-        "short",
+        "json-render-diagnostics",
     ])
     .current_dir(tree.host_dir())
     .env("CARGO_TARGET_DIR", &target)
@@ -111,11 +112,16 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
     // deeply nested generated successor code overflows rustc's default stack
     .env("RUST_MIN_STACK", (256u64 << 20).to_string())
     .env("TLA_SWEEP_MODELS", &list);
-    run_build(cmd, "compiling the runner")?;
+    let stdout = run_build(cmd, "compiling the runner")?;
 
-    let built = target
-        .join("release")
-        .join(format!("tla-gpu-host{}", std::env::consts::EXE_SUFFIX));
+    // a cargo config's build.target moves the binary under target/<triple>/, so the path
+    // comes from cargo rather than from the target directory's usual layout
+    let built = built_executable(&stdout, "tla-gpu-host").ok_or_else(|| {
+        Stop::new(
+            StopKind::Build,
+            "cargo reported no tla-gpu-host executable for the runner",
+        )
+    })?;
     cache::copy_atomic(&built, &bin).map_err(|e| io("store the runner", e))?;
     Ok(Runner {
         path: bin,
@@ -138,14 +144,24 @@ fn cargo() -> Command {
     cmd
 }
 
-/// Runs a build, returning its error lines on failure
-fn run_build(mut cmd: Command, what: &str) -> Result<(), Stop> {
+/// The executable cargo's JSON messages report for the binary target `name`
+fn built_executable(messages: &str, name: &str) -> Option<PathBuf> {
+    messages
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == name)
+        .filter_map(|m| m["executable"].as_str().map(PathBuf::from))
+        .next_back()
+}
+
+/// Runs a build, returning its stdout, or its error lines on failure
+fn run_build(mut cmd: Command, what: &str) -> Result<String, Stop> {
     let out = cmd
         .stdin(Stdio::null())
         .output()
         .map_err(|e| Stop::new(StopKind::Build, format!("{what}: run cargo: {e}")))?;
     if out.status.success() {
-        return Ok(());
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
 
     let text = crate::outcome::strip_ansi(&String::from_utf8_lossy(&out.stderr));
@@ -226,11 +242,12 @@ fn gpu_tree(plan: &BuildPlan, tc: &GpuToolchain, model: &Path) -> Result<Tree, S
             tc.cuda_home.join("nvvm/libdevice/libdevice.10.bc"),
         )
         .env("CUDA_HOME", &tc.cuda_home);
+    // CARGO_TARGET_DIR stays set above, so every model's kernels share one build of their
+    // dependencies per arch
     for var in [
         "RUSTUP_TOOLCHAIN",
         "CARGO",
         "RUSTC",
-        "CARGO_TARGET_DIR",
         "CARGO_BUILD_BUILD_DIR",
     ] {
         cmd.env_remove(var);
@@ -346,6 +363,24 @@ pub fn run(runner: &Path, plan: &RunPlan) -> Result<RunOutput, Stop> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn executable_comes_from_cargo_messages() {
+        let messages = concat!(
+            r#"{"reason":"compiler-artifact","target":{"name":"serde"},"executable":null}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","target":{"name":"tla-gpu-host"},"executable":"/t/x86_64-unknown-linux-gnu/release/tla-gpu-host"}"#,
+            "\n",
+            r#"{"reason":"build-finished","success":true}"#,
+        );
+        assert_eq!(
+            built_executable(messages, "tla-gpu-host"),
+            Some(PathBuf::from(
+                "/t/x86_64-unknown-linux-gnu/release/tla-gpu-host"
+            ))
+        );
+        assert_eq!(built_executable(messages, "other"), None);
+    }
 
     #[test]
     fn kernels_list_names_only_the_model() {

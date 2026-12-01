@@ -98,13 +98,18 @@ impl std::fmt::Display for Stop {
 }
 
 impl Verdict {
-    /// TLC's exit code for this result
+    /// TLC 1.8.0's exit code for this result (`EC.ExitStatus`), and 1 when the check never
+    /// reached one
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Passed(_) | Self::Built => 0,
+            Self::Error(EvalError::Assumption(_)) => 10,
             Self::Deadlock => 11,
             Self::Violated { .. } => 12,
-            Self::Error(_) => 13,
+            // TLC's "Evaluating invariant X failed"
+            Self::Error(EvalError::Invariant(_) | EvalError::EncodingOverflow(Some(_))) => 76,
+            // TLC's exit for an error raised while computing a successor
+            Self::Error(EvalError::EncodingOverflow(None)) => 75,
             Self::Stopped(_) => 1,
         }
     }

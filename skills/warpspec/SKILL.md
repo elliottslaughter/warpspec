@@ -12,8 +12,10 @@ description: Model-check a protocol, state machine or concurrent algorithm by wr
 ```bash
 # --skill-dir also installs this skill, as DIR/warpspec
 curl -LSfs https://github.com/praveenperera/tla-gpu-model-checker/releases/latest/download/install.sh | sh -s -- --skill-dir ~/.claude/skills
-# or with cargo-binstall:  cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker warpspec tla-gpu-gen
-# or from a checkout:      cargo install --path cli && cargo install --path gen
+# or with cargo-binstall, one crate at a time:
+#   cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker warpspec
+#   cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker tla-gpu-gen
+# or from a checkout:      cargo install --path cli && cargo install --path gen  # Rust 1.89 or newer
 ```
 
 Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler, because the checker compiles every spec to native code. Only the first run builds dependencies; after that a new spec compiles in a second or two, and an unchanged one starts immediately.
@@ -29,10 +31,12 @@ Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler, because the c
 | 0 | `ok` | Every reachable state satisfies every invariant | Increase the bounds, or add invariants |
 | 12 | `violation` | `violation.property` is false in some reachable state | Find the bug in the design (or in the invariant) |
 | 11 | `deadlock` | A reachable state has no successor | Add the missing action, or `CHECK_DEADLOCK FALSE` if stopping is intended |
-| 13 | `error` | `error.kind`: `assumption` (an ASSUME is false), `evaluation` (an invariant raised an error) or `encoding_overflow` (a value outgrew its inferred type) | See `error.hint` |
+| 10 | `error` | `error.kind` is `assumption`: an ASSUME is false | Fix the constants in the cfg, or the ASSUME |
+| 76 | `error` | `error.kind`: `evaluation` (an invariant raised an error, such as a failed Assert) or `encoding_overflow` with `error.invariant` set | See `error.hint` |
+| 75 | `error` | `error.kind` is `encoding_overflow`: computing a successor failed, or a value outgrew its inferred type | See `error.hint` |
 | 1 | `stopped` | `error.kind`: `generation` (unsupported construct; message names it), `capacity` (table full), `build`, `gpu_unavailable` or `usage` | Rewrite the construct, raise `--slots` / use `--compact`, or pass `--cpu` |
 
-4. On success, `stats.distinct`, `stats.generated` and `stats.depth` match TLC exactly. Use them to check that the model explores what you meant: a tiny `distinct` usually means the guards are too strict.
+4. On success, `stats.distinct`, `stats.generated` and `stats.depth` match TLC exactly. Use them to check that the model explores what you meant: a tiny `distinct` usually means the guards are too strict. If `unchecked_assumptions` is not empty, the generator could not evaluate those ASSUMEs, which TLC checks before the search; the pass holds only if they are TRUE, so confirm them with TLC or rewrite them as constant expressions.
 
 No counterexample trace is printed, only the invariant's name. To find the bad state, split the invariant into smaller named conjuncts, or temporarily add an invariant that names the suspected situation and see whether it fails.
 

@@ -26,8 +26,10 @@ Install `warpspec` and the generator `tla-gpu-gen` (Linux x86_64 and aarch64, ma
 
 ```bash
 curl -LSfs https://github.com/praveenperera/tla-gpu-model-checker/releases/latest/download/install.sh | sh
-# or with cargo-binstall:  cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker warpspec tla-gpu-gen
-# or from a checkout:      cargo install --path cli && cargo install --path gen
+# or with cargo-binstall, one crate at a time:
+#   cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker warpspec
+#   cargo binstall --git https://github.com/praveenperera/tla-gpu-model-checker tla-gpu-gen
+# or from a checkout:      cargo install --path cli && cargo install --path gen  # Rust 1.89 or newer
 ```
 
 Then check a spec. The cfg defaults to the `.cfg` beside the spec:
@@ -50,7 +52,7 @@ TLC gives the same numbers:
 | MCLamportMutex | 724,274 | 2,729,079 | 61 |
 | EWD998, N = 3 | 1,520,618 | 11,238,019 | 59 |
 
-`warpspec check` runs the generator, compiles the generated model against the CPU and GPU drivers in `host/`, and caches the compiled runner under `~/.cache/warpspec`. The first check also builds the drivers' dependencies (6 s on a 24-core machine). After that, a new spec compiles in a second or two, and an unchanged one starts at once. Its exit codes are TLC's: 0 for no error, 12 for a violated invariant or property, 11 for deadlock, 13 for an assumption, evaluation or encoding error, and 1 when the check couldn't run (usage, an unsupported construct, a build failure or a full table). `--json` prints one JSON object for scripts and coding agents, and [skills/warpspec/SKILL.md](skills/warpspec/SKILL.md) is an agent skill for using it.
+`warpspec check` runs the generator, compiles the generated model against the CPU and GPU drivers in `host/`, and caches the compiled runner under `~/.cache/warpspec`. The first check also builds the drivers' dependencies (6 s on a 24-core machine). After that, a new spec compiles in a second or two, and an unchanged one starts at once. Its exit codes are TLC 1.8.0's: 0 for no error, 12 for a violated invariant or property, 11 for deadlock, 10 for a false assumption, 76 for an error evaluating an invariant and 75 for one computing a successor. It exits 1 when the check couldn't run (usage, an unsupported construct, a build failure or a full table). TLC instead exits 14 for a failed `Assert` in an action; warpspec can't tell that from other action errors and exits 75. `--json` prints one JSON object for scripts and coding agents, and [skills/warpspec/SKILL.md](skills/warpspec/SKILL.md) is an agent skill for using it.
 
 | Flag | |
 |---|---|

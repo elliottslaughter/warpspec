@@ -2,9 +2,10 @@
 //! generator, compiles the generated model against the host driver into a cached runner,
 //! runs it on the GPU or the CPU and prints a TLC-style summary or one JSON object
 //!
-//! Exit codes follow TLC's: 0 no error, 11 deadlock, 12 invariant or property violated,
-//! 13 an assumption, evaluation or encoding error, and 1 for anything that stopped the
-//! check itself (usage, an unsupported construct, a build failure, a full table)
+//! Exit codes are TLC 1.8.0's: 0 no error, 10 a false assumption, 11 deadlock, 12 invariant or
+//! property violated, 76 an error evaluating an invariant, 75 one computing a successor, and
+//! 1 for anything that stopped the check itself (usage, an unsupported construct, a build
+//! failure, a full table)
 
 mod backend;
 mod cache;
@@ -22,6 +23,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::backend::BackendChoice;
 use crate::check::CheckOptions;
+use crate::outcome::{Stop, StopKind};
 
 #[derive(Parser)]
 #[command(
@@ -117,7 +119,18 @@ fn main() -> ExitCode {
             // clap's own exit code for a usage error is 2, which TLC reserves for nothing; the
             // CLI's errors are 1
             let _ = e.print();
-            return ExitCode::from(if e.use_stderr() { 1 } else { 0 });
+            if !e.use_stderr() {
+                return ExitCode::SUCCESS;
+            }
+            // a script that asked for JSON gets its one object even when the flags are wrong
+            if std::env::args_os().skip(1).any(|a| a == "--json") {
+                let report = report::Report {
+                    draft: report::Draft::new(None),
+                    verdict: Stop::new(StopKind::Usage, usage_message(&e)).into(),
+                };
+                println!("{}", report.to_json());
+            }
+            return ExitCode::from(1);
         }
     };
 
@@ -171,4 +184,15 @@ fn main() -> ExitCode {
             }
         }
     }
+}
+
+/// clap's error without its `error: ` prefix and closing `--help` advice
+fn usage_message(e: &clap::Error) -> String {
+    let text = e.render().to_string();
+    let text = text.strip_prefix("error: ").unwrap_or(&text);
+    text.split("\n\nFor more information")
+        .next()
+        .unwrap_or(text)
+        .trim()
+        .to_string()
 }

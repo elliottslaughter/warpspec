@@ -197,7 +197,7 @@ fn deadlock_exits_11() {
 }
 
 #[test]
-fn false_assumption_exits_13() {
+fn false_assumption_exits_10() {
     let out = run(&[
         "check",
         "specs/regress/ParamAssume.tla",
@@ -205,7 +205,7 @@ fn false_assumption_exits_13() {
         "--cpu",
         "--json",
     ]);
-    assert_eq!(out.status.code(), Some(13));
+    assert_eq!(out.status.code(), Some(10));
     let v = json(&out);
     assert_eq!(v["result"], "error");
     assert_eq!(v["error"]["kind"], "assumption");
@@ -352,4 +352,108 @@ fn skill_example_passes_and_its_documented_bug_is_caught() {
     ]);
     assert_eq!(out.status.code(), Some(12));
     assert_eq!(json(&out)["violation"]["property"], "MutualExclusion");
+}
+
+#[test]
+fn unchecked_assumption_is_reported_on_a_pass() {
+    let out = run(&[
+        "check",
+        "cli/tests/specs/AssertAssume.tla",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let v = json(&out);
+    assert_eq!(v["result"], "ok");
+    assert_eq!(
+        v["unchecked_assumptions"],
+        serde_json::json!(["ASSUME 1 not checked: it raises runtime checks"])
+    );
+
+    let human = run(&["check", "cli/tests/specs/AssertAssume.tla", "--cpu"]);
+    assert!(
+        stdout(&human).contains(
+            "Warning: ASSUME 1 not checked: it raises runtime checks. TLC evaluates every ASSUME first"
+        ),
+        "{}",
+        stdout(&human)
+    );
+}
+
+#[test]
+fn usage_error_with_json_prints_one_object() {
+    let out = run(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--json",
+        "--threads",
+        "0",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let v = json(&out);
+    assert_eq!(v["result"], "stopped");
+    assert_eq!(v["exit_code"], 1);
+    assert_eq!(v["error"]["kind"], "usage");
+    assert_eq!(v["spec"], Value::Null);
+    let message = v["error"]["message"].as_str().expect("a message");
+    assert!(message.contains("--threads"), "{message}");
+}
+
+#[test]
+fn relative_generator_path_survives_the_spec_directory() {
+    let gen_path = generator();
+    let out = warpspec(&["check", "--cpu", "--json"])
+        .arg(repo().join("cli/tests/specs/Countdown.tla"))
+        .env(
+            "WARPSPEC_GEN",
+            Path::new(".").join(gen_path.file_name().expect("a name")),
+        )
+        .current_dir(gen_path.parent().expect("a directory"))
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(11), "{}", stdout(&out));
+    assert_eq!(json(&out)["result"], "deadlock");
+}
+
+/// A cargo config's build.target moves the runner under target/<triple>/, which must not
+/// leave warpspec copying a missing or stale binary
+#[test]
+fn cargo_build_target_config_still_runs_this_spec() {
+    let host = Command::new("rustc")
+        .arg("-vV")
+        .output()
+        .expect("run rustc -vV");
+    let host = String::from_utf8_lossy(&host.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
+        .expect("rustc reports its host");
+    let cache = target().join("cli-test-cache-build-target");
+    std::fs::create_dir_all(cache.join(".cargo")).expect("create the cache's .cargo");
+    std::fs::write(
+        cache.join(".cargo/config.toml"),
+        format!("[build]\ntarget = \"{host}\"\n"),
+    )
+    .expect("write the cargo config");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+        .args([
+            "check",
+            "cli/tests/specs/Jugs.tla",
+            "--cpu",
+            "--json",
+            "--no-cache",
+        ])
+        .arg("--cache-dir")
+        .arg(&cache)
+        .env("WARPSPEC_GEN", generator())
+        .env_remove("WARPSPEC_CACHE_DIR")
+        .current_dir(repo())
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(12), "{}", stdout(&out));
+    assert_eq!(json(&out)["violation"]["property"], "NotSolved");
+    assert!(
+        cache.join("target").join(&host).join("release").is_dir(),
+        "the config moved the build under target/{host}"
+    );
 }

@@ -110,7 +110,7 @@ impl Inputs {
 /// Runs a whole check; every failure ends up as the report's verdict
 pub fn run(opts: CheckOptions) -> Report {
     let start = Instant::now();
-    let mut draft = Draft::new(&opts.spec);
+    let mut draft = Draft::new(Some(&opts.spec));
     let verdict = run_into(&opts, &mut draft).unwrap_or_else(Verdict::Stopped);
     draft.timings.total_s = start.elapsed().as_secs_f64();
     Report { draft, verdict }
@@ -165,6 +165,12 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         }
         report.notes.push(n.clone());
     }
+    for a in &generated.unchecked_assumptions {
+        if opts.progress {
+            eprintln!("warpspec: note: {a}");
+        }
+    }
+    report.unchecked_assumptions = generated.unchecked_assumptions.clone();
 
     let arch = match &backend {
         Backend::Cpu => "cpu".to_string(),

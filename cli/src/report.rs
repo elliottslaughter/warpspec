@@ -31,14 +31,16 @@ pub struct Timings {
 /// Everything known about a check before its verdict
 #[derive(Debug)]
 pub struct Draft {
-    /// The spec as given, until it resolves
-    pub spec_arg: PathBuf,
+    /// The spec as given, until it resolves; `None` when the arguments did not parse
+    pub spec_arg: Option<PathBuf>,
     pub spec: Option<PathBuf>,
     pub cfg: Option<PathBuf>,
     pub backend: Option<&'static str>,
     pub threads: Option<usize>,
     pub device: Option<String>,
     pub notes: Vec<String>,
+    /// ASSUMEs the generator left unchecked, which TLC would evaluate
+    pub unchecked_assumptions: Vec<String>,
     pub model_summary: Option<String>,
     pub cache: Option<CacheInfo>,
     pub timings: Timings,
@@ -54,15 +56,16 @@ pub struct Report {
 }
 
 impl Draft {
-    pub fn new(spec: &Path) -> Self {
+    pub fn new(spec: Option<&Path>) -> Self {
         Self {
-            spec_arg: spec.to_path_buf(),
+            spec_arg: spec.map(Path::to_path_buf),
             spec: None,
             cfg: None,
             backend: None,
             threads: None,
             device: None,
             notes: Vec::new(),
+            unchecked_assumptions: Vec::new(),
             model_summary: None,
             cache: None,
             timings: Timings::default(),
@@ -103,7 +106,7 @@ impl Report {
             "version": env!("CARGO_PKG_VERSION"),
             "result": self.verdict.label(),
             "exit_code": self.verdict.exit_code(),
-            "spec": path(&self.draft.spec).unwrap_or_else(|| self.draft.spec_arg.display().to_string()),
+            "spec": path(&self.draft.spec).or_else(|| path(&self.draft.spec_arg)),
             "cfg": path(&self.draft.cfg),
             "backend": self.draft.backend,
             "threads": self.draft.threads,
@@ -112,6 +115,7 @@ impl Report {
             "violation": violation,
             "error": error,
             "notes": self.draft.notes,
+            "unchecked_assumptions": self.draft.unchecked_assumptions,
             "model": self.draft.model_summary,
             "cache": self.draft.cache.as_ref().map(|c| json!({ "key": c.key, "hit": c.hit, "dir": c.dir.as_ref().map(|d| d.display().to_string()) })),
             "timings": {
@@ -152,7 +156,14 @@ impl Report {
         }
 
         match &self.verdict {
-            Verdict::Passed(s) => print_stats(s),
+            Verdict::Passed(s) => {
+                print_stats(s);
+                for a in &self.draft.unchecked_assumptions {
+                    println!(
+                        "Warning: {a}. TLC evaluates every ASSUME first, so this result holds only if it is TRUE."
+                    );
+                }
+            }
             Verdict::Stopped(s) => {
                 println!("warpspec: {}", describe(&self.verdict));
                 if let Some(h) = &s.hint {

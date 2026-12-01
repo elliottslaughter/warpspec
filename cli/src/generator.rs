@@ -18,15 +18,25 @@ pub struct GenFlags {
 #[derive(Debug)]
 pub struct Generated {
     pub source: String,
-    /// The generator's `note:` lines, such as ASSUMEs left unchecked or liveness skipped
+    /// The generator's `note:` lines other than unchecked ASSUMEs, such as liveness skipped
     pub notes: Vec<String>,
+    /// ASSUMEs the generator could not evaluate (`ASSUME 1 not checked: why`), which TLC
+    /// checks before the search; a pass holds only if they are TRUE
+    pub unchecked_assumptions: Vec<String>,
     /// Words, slots, initial states and whether deadlock is checked
     pub summary: Option<String>,
     pub seconds: f64,
 }
 
-/// `$WARPSPEC_GEN`, else `tla-gpu-gen` next to this executable, else on PATH
+/// `$WARPSPEC_GEN`, else `tla-gpu-gen` next to this executable, else on PATH, as an
+/// absolute path because the generator runs in the spec's directory
 pub fn locate() -> Result<PathBuf, Stop> {
+    let found = find()?;
+    std::path::absolute(&found)
+        .map_err(|e| Stop::new(StopKind::Usage, format!("{}: {e}", found.display())))
+}
+
+fn find() -> Result<PathBuf, Stop> {
     if let Some(p) = std::env::var_os("WARPSPEC_GEN").filter(|v| !v.is_empty()) {
         let p = PathBuf::from(p);
         return if p.is_file() {
@@ -60,7 +70,7 @@ pub fn locate() -> Result<PathBuf, Stop> {
         StopKind::Usage,
         "tla-gpu-gen not found next to warpspec or on PATH",
     )
-    .with_hint("install both binaries with scripts/install.sh or `cargo binstall warpspec tla-gpu-gen`, or set WARPSPEC_GEN"))
+    .with_hint("install both binaries with scripts/install.sh, or set WARPSPEC_GEN"))
 }
 
 /// Generates the model for `spec` and `cfg` into `out`. `bundled` is the directory holding
@@ -107,11 +117,11 @@ pub fn generate(
     }
 
     let text = strip_ansi(&stderr);
-    let notes = text
+    let (unchecked_assumptions, notes) = text
         .lines()
         .filter_map(|l| l.strip_prefix("note: "))
         .map(str::to_string)
-        .collect();
+        .partition(|n| n.starts_with("ASSUME ") && n.contains(" not checked"));
     // `<out>: 4 words, 45 slots, 1 initial states, deadlock check true`
     let summary = text
         .lines()
@@ -127,6 +137,7 @@ pub fn generate(
     Ok(Generated {
         source,
         notes,
+        unchecked_assumptions,
         summary,
         seconds,
     })

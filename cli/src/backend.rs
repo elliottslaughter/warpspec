@@ -173,28 +173,47 @@ pub fn detect_gpu() -> Result<GpuToolchain, String> {
     })
 }
 
-/// GPU 0's name and PTX target, from nvidia-smi
+/// The GPU's name and PTX target, from nvidia-smi
 fn probe_gpu() -> Result<(String, String), String> {
     let smi = Command::new("nvidia-smi")
         .args(["--query-gpu=name,compute_cap", "--format=csv,noheader"])
         .output();
-    let line = match smi {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string(),
-        Ok(_) => return Err("no NVIDIA GPU found (nvidia-smi cannot reach a driver)".to_string()),
-        Err(_) => return Err("no NVIDIA GPU found (nvidia-smi is not installed)".to_string()),
+    match smi {
+        Ok(o) if o.status.success() => gpu_target(&String::from_utf8_lossy(&o.stdout)),
+        Ok(_) => Err("no NVIDIA GPU found (nvidia-smi cannot reach a driver)".to_string()),
+        Err(_) => Err("no NVIDIA GPU found (nvidia-smi is not installed)".to_string()),
+    }
+}
+
+/// The device and PTX target from nvidia-smi's `name, compute_cap` rows. The runner uses
+/// CUDA device 0, whose nvidia-smi row depends on CUDA_VISIBLE_DEVICES and
+/// CUDA_DEVICE_ORDER, so GPUs of different architectures need WARPSPEC_ARCH
+fn gpu_target(rows: &str) -> Result<(String, String), String> {
+    let gpus = rows
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            l.rsplit_once(", ")
+                .map(|(name, cap)| {
+                    (
+                        name.trim().to_string(),
+                        format!("sm_{}", cap.trim().replace('.', "")),
+                    )
+                })
+                .ok_or_else(|| format!("unexpected nvidia-smi output {l:?}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let Some((device, arch)) = gpus.first().cloned() else {
+        return Err("no NVIDIA GPU found (nvidia-smi lists none)".to_string());
     };
-    let (device, cap) = line
-        .rsplit_once(", ")
-        .ok_or_else(|| format!("unexpected nvidia-smi output {line:?}"))?;
-    Ok((
-        device.trim().to_string(),
-        format!("sm_{}", cap.trim().replace('.', "")),
-    ))
+    if let Some((_, other)) = gpus.iter().find(|(_, a)| *a != arch) {
+        return Err(format!(
+            "GPUs of different architectures ({arch}, {other}): set WARPSPEC_ARCH to the one CUDA device 0 is"
+        ));
+    }
+
+    Ok((device, arch))
 }
 
 /// The `CARGO_HOME` scripts/install-oxide.sh installs cargo-oxide into, when its stamp
@@ -213,4 +232,21 @@ fn which(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|d| d.join(name))
         .find(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_target_needs_one_architecture() {
+        assert_eq!(
+            gpu_target("NVIDIA GeForce RTX 5090, 12.0\nNVIDIA GeForce RTX 5090, 12.0\n"),
+            Ok(("NVIDIA GeForce RTX 5090".to_string(), "sm_120".to_string()))
+        );
+        let mixed = gpu_target("NVIDIA GeForce RTX 5090, 12.0\nNVIDIA A100-SXM4-80GB, 8.0\n")
+            .expect_err("mixed architectures are ambiguous");
+        assert!(mixed.contains("sm_120, sm_80"), "{mixed}");
+        assert!(gpu_target("").is_err());
+    }
 }
