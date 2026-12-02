@@ -1413,7 +1413,10 @@ fn trace_module(m: &Model, families: bool) -> String {
                 .shown
                 .get(n)
                 .expect("a built successor assigns every variable");
-            depth = depth.max(v_calls(x, 0, &mut us, &mut calls));
+            // a value the trace cannot print visits nothing, which the host reports as such
+            if let Ok(x) = x {
+                depth = depth.max(v_calls(x, 0, &mut us, &mut calls));
+            }
             vars.push(calls);
         }
         let roots: Vec<&str> = vars.iter().map(|c| c.as_str()).collect();

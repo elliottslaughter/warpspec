@@ -1412,6 +1412,24 @@
           "result": "safety failure: Inv"
         }
       ]
+    },
+    {
+      "path": "specs/regress/PrunedUnshown.tla",
+      "models": [
+        {
+          "path": "specs/regress/PrunedUnshown.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/PrunedKeptTrace.tla",
+      "models": [
+        {
+          "path": "specs/regress/PrunedKeptTrace.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
     }
   ]
 }

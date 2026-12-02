@@ -1054,6 +1054,7 @@ mod tests {
     use super::*;
     use crate::generated::{
         live_anglestutter, live_eachdone, live_loop, live_stayslow, live_unfair, live_weak,
+        pruned_seq_prop,
     };
     use crate::trace::tests::{TlcLoop, canon, tlc_lasso};
 
@@ -1227,5 +1228,18 @@ mod tests {
         assert_eq!((l.stem, l.cycle), (vec![s(0)], vec![s(1), s(2)]));
         let stutter = Lasso::new(vec![s(0)], vec![s(0), s(0)]).unwrap();
         assert_eq!((stutter.stem_steps(), stutter.cycle_steps()), (0, 1));
+    }
+
+    #[test]
+    fn truncated_append_on_a_pruned_step_stops_the_run() {
+        // TLC finds Prop violated on the step CONSTRAINT prunes, where Append(s, 1) passes the
+        // sequence cap; the checker cannot hold that value, so it stops rather than passing
+        let e = search::<pruned_seq_prop::Params>(false, 1, None)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            "checker error: error evaluating liveness atom Prop: [A]_v"
+        );
     }
 }

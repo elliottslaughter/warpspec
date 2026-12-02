@@ -13,6 +13,31 @@ use crate::runtime::{self, Tree};
 /// The model's name inside the runner: its module, and the prefix of its GPU kernels
 pub const MODEL_NAME: &str = "user_spec";
 
+/// The cache key of the runner built for `source` on `arch`: everything that changes the
+/// binary, Rust flags included, since `--cfg warpspec_gpu_pruned_checks` in them turns the
+/// GPU's checks of pruned states on
+pub fn cache_key(arch: &str, source: &str) -> String {
+    let var = |n| std::env::var(n).unwrap_or_default();
+    key_of(
+        arch,
+        source,
+        &var("RUSTFLAGS"),
+        &var("CARGO_ENCODED_RUSTFLAGS"),
+    )
+}
+
+fn key_of(arch: &str, source: &str, rustflags: &str, encoded_rustflags: &str) -> String {
+    cache::hash_parts([
+        runtime::hash().as_bytes(),
+        arch.as_bytes(),
+        MODEL_NAME.as_bytes(),
+        source.as_bytes(),
+        rustflags.as_bytes(),
+        encoded_rustflags.as_bytes(),
+    ])[..20]
+        .to_string()
+}
+
 /// A runner ready to run, and whether the cache already held it
 #[derive(Debug)]
 pub struct Runner {
@@ -402,6 +427,29 @@ pub fn command(runner: &Path, plan: &RunPlan) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rust_flags_select_their_own_runner() {
+        let plain = key_of("gpu-sm_120", "model", "", "");
+        let checked = key_of(
+            "gpu-sm_120",
+            "model",
+            "--cfg warpspec_gpu_pruned_checks",
+            "",
+        );
+        let encoded = key_of(
+            "gpu-sm_120",
+            "model",
+            "",
+            "--cfg\x1fwarpspec_gpu_pruned_checks",
+        );
+        assert_eq!(plain.len(), 20);
+        assert_eq!(plain, key_of("gpu-sm_120", "model", "", ""));
+        assert_ne!(plain, checked);
+        assert_ne!(plain, encoded);
+        assert_ne!(checked, encoded);
+        assert_ne!(plain, key_of("cpu", "model", "", ""));
+    }
 
     #[test]
     fn executable_comes_from_cargo_messages() {

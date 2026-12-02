@@ -233,3 +233,5 @@ specs/regress/PrunedChecksOk.cfg	s_specs_regress_prunedchecksok	success 5/7/5	su
 specs/regress/PrunedStartInv.cfg	s_specs_regress_prunedstartinv	safety failure: Low	invariant violated: Low	PASS
 specs/regress/PrunedStartProp.cfg	s_specs_regress_prunedstartprop	initial property failure	initial property violated: Low	PASS (outcome only)
 specs/regress/TracePruned.cfg	s_specs_regress_tracepruned	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/PrunedUnshown.cfg	s_specs_regress_prunedunshown	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/PrunedKeptTrace.cfg	s_specs_regress_prunedkepttrace	safety failure: Inv	invariant violated: Inv	PASS

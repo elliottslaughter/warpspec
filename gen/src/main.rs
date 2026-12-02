@@ -986,8 +986,9 @@ pub struct Pruned {
     /// hold for it to be defined
     pub actions: Vec<(String, Vec<String>)>,
     /// The successor's value of each variable as a trace prints it, every runtime set literal
-    /// placed in a universe so its members print once and in order
-    pub shown: BTreeMap<String, V>,
+    /// placed in a universe so its members print once and in order, or why it cannot be
+    /// printed, which costs only a trace ending in this successor
+    pub shown: BTreeMap<String, Result<V, String>>,
     /// `stmts`, then those `shown` adds, which only the trace module runs
     pub shown_stmts: Vec<String>,
 }
@@ -2062,6 +2063,17 @@ fn compile_staged(
             if live.actions.is_empty() { "" } else { " and [][A]_v conjuncts" }
         ));
     }
+    for s in &slots {
+        let Some(p) = &s.pruned else { continue };
+        for (n, v) in &p.shown {
+            if let Err(m) = v {
+                notes.push(format!(
+                    "{}: a counterexample trace ending in a successor it builds and CONSTRAINT or ACTION_CONSTRAINT prunes cannot print {n} ({m}); the check itself still runs",
+                    s.label
+                ));
+            }
+        }
+    }
     let model = Model {
         layout: g.layout.take().unwrap(),
         init,
@@ -2144,8 +2156,11 @@ fn stage_pruned<'a>(
     let stmts = cx.stmts.clone();
     let mut shown = BTreeMap::new();
     for (n, v) in &b.assigns {
-        let v = show(g, &mut cx, v)
-            .map_err(|m| eyre!("{n} on a successor CONSTRAINT or ACTION_CONSTRAINT prunes: {m}"))?;
+        let at = cx.stmts.len();
+        let v = show(g, &mut cx, v);
+        if v.is_err() {
+            cx.stmts.truncate(at);
+        }
         shown.insert(n.clone(), v);
     }
     Ok(Pruned {
@@ -3364,6 +3379,29 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
         assert!(
             format!("{:?}", wrong.err()).contains("ASSUME 1 is false"),
             "different powersets must differ"
+        );
+    }
+
+    /// TLC checks invariants on the successors CONSTRAINT prunes, so one the generator cannot
+    /// stage over a pruned successor's values is refused rather than skipped
+    #[test]
+    fn unstageable_pruned_checks_are_refused() {
+        // TLC: ENABLED Next holds on the pruned x = 2, so the model passes; the bound narrows x
+        // to 0..1, so neither the staged values nor a packed state can evaluate it there
+        let err = compile_main(
+            "prunedenabled",
+            &[(
+                "Main",
+                "EXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = x + 1\nBound == x <= 1\nInv == ENABLED Next",
+            )],
+            "INIT Init\nNEXT Next\nCONSTRAINT Bound\nINVARIANT Inv\n",
+        )
+        .expect_err("ENABLED on a pruned successor must be refused");
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("invariant Inv on a successor CONSTRAINT or ACTION_CONSTRAINT prunes, which TLC checks")
+                && msg.contains("ENABLED"),
+            "{msg}"
         );
     }
 

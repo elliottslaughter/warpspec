@@ -251,15 +251,26 @@ pub struct TraceArgs {
 }
 
 /// `res` with a counterexample trace attached when the run stopped on the spec
-fn traced<P: Spec>(res: Result<Value>, t: TraceArgs, threads: usize) -> Result<Value> {
+fn traced<P: Spec>(
+    res: Result<Value>,
+    t: TraceArgs,
+    checks: trace::PrunedChecks,
+    threads: usize,
+) -> Result<Value> {
     let e = match res {
         Err(e) if !t.no_trace => e,
         other => return other,
     };
     let mut stop = e.downcast::<Stopped>()?;
     // the run reports a failed invariant before a deadlock in the same level
-    let target = if stop.err & ERR_INVARIANT != 0 { trace::Target::Invariant(stop.code) } else { trace::Target::Deadlock };
-    match trace::reconstruct::<P>(target, threads, t.trace_limit).and_then(|p| trace::render::<P>(&p, stop.inv)) {
+    let target = if stop.err & ERR_INVARIANT != 0 {
+        trace::Target::Invariant(stop.code)
+    } else {
+        trace::Target::Deadlock
+    };
+    match trace::reconstruct::<P>(target, checks, threads, t.trace_limit)
+        .and_then(|p| trace::render::<P>(&p, stop.inv))
+    {
         Ok(r) => stop.trace = Some(r),
         Err(e) => eprintln!("no counterexample trace: {e}"),
     }
@@ -501,6 +512,9 @@ models! {
     live_anglestutter => "../../model/gen/live_anglestutter.rs",
     trace_pruned => "../../model/gen/trace_pruned.rs",
     trace_pruned_init => "../../model/gen/trace_pruned_init.rs",
+    pruned_seq_prop => "../../model/gen/pruned_seq_prop.rs",
+    pruned_unshown => "../../model/gen/pruned_unshown.rs",
+    pruned_kept_trace => "../../model/gen/pruned_kept_trace.rs",
 }
 
 // a batch of the corpus models that generate, listed by cargo xtask verify sweep-check in the file
@@ -944,14 +958,23 @@ pub fn cpu_bfs(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>,
             bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
         }
 
-        return with_model!(args.model.as_str(), P, traced::<P>(crate::liveness::run::<P>(args.inline, threads, !t.no_trace), t, threads));
+        return with_model!(
+            args.model.as_str(),
+            P,
+            traced::<P>(
+                crate::liveness::run::<P>(args.inline, threads, !t.no_trace),
+                t,
+                trace::PrunedChecks::Checked,
+                threads
+            )
+        );
     }
 
     match (compact, spill.config()?) {
-        (Some(nb), Some(cfg)) => with_model!(args.model.as_str(), P, traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, slots, nb, &cfg), t, threads)),
-        (Some(nb), None) => with_model!(args.model.as_str(), P, traced::<P>(cpu_compact_of::<P>(args.inline, threads, slots, nb), t, threads)),
+        (Some(nb), Some(cfg)) => with_model!(args.model.as_str(), P, traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, slots, nb, &cfg), t, trace::PrunedChecks::Checked, threads)),
+        (Some(nb), None) => with_model!(args.model.as_str(), P, traced::<P>(cpu_compact_of::<P>(args.inline, threads, slots, nb), t, trace::PrunedChecks::Checked, threads)),
         (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
-        (None, None) => with_model!(args.model.as_str(), P, traced::<P>(cpu_bfs_of::<P>(args.inline, threads, slots), t, threads)),
+        (None, None) => with_model!(args.model.as_str(), P, traced::<P>(cpu_bfs_of::<P>(args.inline, threads, slots), t, trace::PrunedChecks::Checked, threads)),
     }
 }
 
@@ -1100,13 +1123,19 @@ pub mod gpu {
             bail!("the GPU driver checks safety only; run gen-cpu-bfs for the model's liveness PROPERTIES, or pass --skip-liveness");
         }
 
-        // the trace search runs on the host, so the kernels stay as they are
+        // the trace search runs on the host, so the kernels stay as they are; it looks at pruned
+        // states only when the kernels checked them
         let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
+        let checks = if PRUNED_CHECKS {
+            trace::PrunedChecks::Checked
+        } else {
+            trace::PrunedChecks::Unchecked
+        };
         match (compact, spill.config()?) {
-            (Some(nb), Some(cfg)) => with_model!(args.model.as_str(), P, ptx_for::<P>().and_then(|ptx| traced::<P>(crate::spill::gpu::run::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, &cfg), t, threads))),
-            (Some(nb), None) => with_model!(args.model.as_str(), P, ptx_for::<P>().and_then(|ptx| traced::<P>(compact_of::<P>(ptx, args.inline, slots, frontier, cands, levels, nb), t, threads))),
+            (Some(nb), Some(cfg)) => with_model!(args.model.as_str(), P, ptx_for::<P>().and_then(|ptx| traced::<P>(crate::spill::gpu::run::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, &cfg), t, checks, threads))),
+            (Some(nb), None) => with_model!(args.model.as_str(), P, ptx_for::<P>().and_then(|ptx| traced::<P>(compact_of::<P>(ptx, args.inline, slots, frontier, cands, levels, nb), t, checks, threads))),
             (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
-            (None, None) => with_model!(args.model.as_str(), P, ptx_for::<P>().and_then(|ptx| traced::<P>(bfs_of::<P>(ptx, args.inline, slots, frontier, levels), t, threads))),
+            (None, None) => with_model!(args.model.as_str(), P, ptx_for::<P>().and_then(|ptx| traced::<P>(bfs_of::<P>(ptx, args.inline, slots, frontier, levels), t, checks, threads))),
         }
     }
 

@@ -7079,8 +7079,10 @@ impl<'a> Gen<'a> {
         if b.failed.is_some() {
             oks.push((format!("!({all}) || (false)"), Kind::Error));
         }
+        // an Append past a CONSTRAINT cap (Kind::Truncated) drops its element, so a property
+        // reading it would see the wrong value: the run stops instead, as on an overflow
         for (ok, k) in &b.checks {
-            if *k == Kind::Overflow && ok != "true" {
+            if matches!(k, Kind::Overflow | Kind::Truncated) && ok != "true" {
                 oks.push((format!("!({all}) || ({ok})"), Kind::Overflow));
             }
         }

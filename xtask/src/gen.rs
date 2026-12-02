@@ -313,6 +313,27 @@ pub const GEN_MODELS: &[GenModel] = &[
         "PrunedStartInv.cfg",
         &[],
     ),
+    m(
+        "pruned_unshown",
+        "regress",
+        "PrunedUnshown.tla",
+        "PrunedUnshown.cfg",
+        &[],
+    ),
+    m(
+        "pruned_kept_trace",
+        "regress",
+        "PrunedKeptTrace.tla",
+        "PrunedKeptTrace.cfg",
+        &[],
+    ),
+    m(
+        "pruned_seq_prop",
+        "regress",
+        "PrunedSeqProp.tla",
+        "PrunedSeqProp.cfg",
+        &[],
+    ),
 ];
 
 /// Builds tla-gpu-gen from `root/gen` into `target` and returns the binary

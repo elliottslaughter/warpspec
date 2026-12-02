@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use color_eyre::eyre::{Result, bail, eyre};
+use color_eyre::eyre::{Result, WrapErr, bail, eyre};
 use serde_json::{Map, Value, json};
 
 use crate::generated::{GenSink, InvFailure, Spec};
@@ -311,16 +311,38 @@ fn expand<P: Spec>(
     Expanded { chunks: outs.into_iter().map(|(_, o)| o).collect(), full: held.into_inner() > cap }
 }
 
+/// Whether the run a trace explains checked the states CONSTRAINT or ACTION_CONSTRAINT prunes
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrunedChecks {
+    /// It checked them as TLC does, so its failure may be on one
+    Checked,
+    /// It never did (a GPU build without `--cfg warpspec_gpu_pruned_checks`), so its failure
+    /// is on a kept state, even where a pruned one fails first
+    #[cfg_attr(
+        not(feature = "gpu"),
+        allow(dead_code, reason = "only the GPU driver skips pruned checks")
+    )]
+    Unchecked,
+}
+
 /// Finds a shortest path to a state that fails as `target` says, keeping at most `limit`
 /// states, and buffering at most `limit` successors of a level, on `threads` workers.
 /// A state failing the reported invariant ends the path even when another invariant fails
 /// at the same depth: the run may have stopped on it before it saw the rest of its level
-pub fn reconstruct<P: Spec>(target: Target, threads: usize, limit: u64) -> Result<Path<P::St>> {
+pub fn reconstruct<P: Spec>(
+    target: Target,
+    checks: PrunedChecks,
+    threads: usize,
+    limit: u64,
+) -> Result<Path<P::St>> {
     let want = match target {
         Target::Invariant(c) => Some(c),
         Target::Deadlock => None,
     };
     let hit = |code: u32| want == Some(code);
+    // the failure a pruned state must show to end the path, if the run looked at them
+    let want_pruned = want.filter(|_| checks == PrunedChecks::Checked);
+    let hit_pruned = |code: u32| want_pruned == Some(code);
     let over = || eyre!("the trace search passed --trace-limit ({limit} states)");
     let cap = usize::try_from(limit).unwrap_or(usize::MAX);
     let mut seen = FpSet::default();
@@ -341,7 +363,7 @@ pub fn reconstruct<P: Spec>(target: Target, threads: usize, limit: u64) -> Resul
     // TLC checks Init's pruned states with the rest, so a kept one failing the same way
     // makes as short a trace
     if bad.is_none()
-        && let Some(j) = P::INIT_PRUNED.iter().position(|&c| hit(c))
+        && let Some(j) = P::INIT_PRUNED.iter().position(|&c| hit_pruned(c))
     {
         return Ok(Path {
             target,
@@ -371,7 +393,7 @@ pub fn reconstruct<P: Spec>(target: Target, threads: usize, limit: u64) -> Resul
         }
 
         let deadlock = target == Target::Deadlock;
-        let level = expand::<P>(&levels[d], &seen, threads, cap, deadlock, want);
+        let level = expand::<P>(&levels[d], &seen, threads, cap, deadlock, want_pruned);
         // the run reports a deadlock only when the level's successors hold every invariant,
         // so a deadlocked state in this level already ends the path
         if let (true, Some(i)) = (deadlock, level.chunks.iter().find_map(|o| o.dead)) {
@@ -428,7 +450,7 @@ pub fn reconstruct<P: Spec>(target: Target, threads: usize, limit: u64) -> Resul
         let last = states.last().expect("a path holds its initial state");
         let mut found = None;
         P::traced_pruned(last, &mut |k, code, it| {
-            if found.is_none() && want == Some(code) {
+            if found.is_none() && hit_pruned(code) {
                 found = Some(PrunedEnd::Successor {
                     slot: k,
                     it: it.to_vec(),
@@ -479,7 +501,14 @@ impl<St> Shown<'_, St> {
     fn decode<P: Spec<St = St>>(&self, i: usize) -> Result<Val> {
         match *self {
             Shown::Kept(s) => P::decode_var(s, i),
-            Shown::Pruned { from, slot, it } => P::decode_pruned_var(from, slot, it, i),
+            // the generator leaves a value it cannot print undecoded, so its decoder visits nothing
+            Shown::Pruned { from, slot, it } => P::decode_pruned_var(from, slot, it, i)
+                .wrap_err_with(|| {
+                    format!(
+                        "the pruned successor's {} cannot be printed",
+                        P::VAR_NAMES[i]
+                    )
+                }),
             Shown::Init(j) => P::decode_init_pruned_var(j, i),
         }
     }
@@ -487,7 +516,11 @@ impl<St> Shown<'_, St> {
     fn fmt<P: Spec<St = St>>(&self, i: usize, out: &mut String) -> Result<()> {
         match *self {
             Shown::Kept(s) => P::fmt_var(s, i, out),
-            Shown::Pruned { from, slot, it } => P::fmt_pruned_var(from, slot, it, i, out),
+            Shown::Pruned { from, slot, it } => {
+                // its text would be empty rather than fail
+                self.decode::<P>(i)?;
+                P::fmt_pruned_var(from, slot, it, i, out)
+            }
             Shown::Init(j) => P::fmt_init_pruned_var(j, i, out),
         }
     }
@@ -721,8 +754,9 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::generated::{
-        trace_deadlock, trace_diehard, trace_hanoi, trace_mcdieharder, trace_missionaries,
-        trace_pruned, trace_pruned_init, trace_rich, trace_twoinv, trace_values,
+        pruned_kept_trace, pruned_unshown, trace_deadlock, trace_diehard, trace_hanoi,
+        trace_mcdieharder, trace_missionaries, trace_pruned, trace_pruned_init, trace_rich,
+        trace_twoinv, trace_values,
     };
 
     /// One state of a TLC counterexample: the action into it and each variable's value
@@ -962,9 +996,9 @@ pub(crate) mod tests {
             Want::Invariant(n) => Target::Invariant(1 + P::INVARIANT_NAMES.iter().position(|x| *x == n).unwrap() as u32),
             Want::Deadlock => Target::Deadlock,
         };
-        let path = reconstruct::<P>(target, 1, 1 << 20).unwrap();
+        let path = reconstruct::<P>(target, PrunedChecks::Checked, 1, 1 << 20).unwrap();
         // the trace does not depend on how many threads search
-        let par = reconstruct::<P>(target, 4, 1 << 20).unwrap();
+        let par = reconstruct::<P>(target, PrunedChecks::Checked, 4, 1 << 20).unwrap();
         assert_eq!(path.slots, par.slots);
         assert!(path.states.iter().zip(&par.states).all(|(a, b)| a.as_ref() == b.as_ref()));
         assert_eq!(path.states.len(), path.slots.len() + 1);
@@ -1125,8 +1159,10 @@ pub(crate) mod tests {
         // search never keeps, printed from the slot's own values
         type P = trace_pruned::Params;
         let code = 1 + P::INVARIANT_NAMES.iter().position(|x| *x == "Inv").unwrap() as u32;
-        let path = reconstruct::<P>(Target::Invariant(code), 1, 1 << 20).unwrap();
-        let par = reconstruct::<P>(Target::Invariant(code), 4, 1 << 20).unwrap();
+        let path =
+            reconstruct::<P>(Target::Invariant(code), PrunedChecks::Checked, 1, 1 << 20).unwrap();
+        let par =
+            reconstruct::<P>(Target::Invariant(code), PrunedChecks::Checked, 4, 1 << 20).unwrap();
         assert_eq!(path.slots, par.slots);
         assert_eq!(path.pruned, par.pruned);
         let Some(PrunedEnd::Successor { slot, .. }) = &path.pruned else {
@@ -1170,7 +1206,8 @@ pub(crate) mod tests {
     fn trace_of_pruned_initial_state() {
         // TLC checks Low on x = 3, an initial state CONSTRAINT prunes
         type P = trace_pruned_init::Params;
-        let path = reconstruct::<P>(Target::Invariant(1), 1, 1 << 20).unwrap();
+        let path =
+            reconstruct::<P>(Target::Invariant(1), PrunedChecks::Checked, 1, 1 << 20).unwrap();
         assert!(path.states.is_empty());
         assert_eq!(path.pruned, Some(PrunedEnd::Init(0)));
         let r = render::<P>(&path, Some(InvFailure::Violated("Low"))).unwrap();
@@ -1188,12 +1225,64 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn trace_ends_where_its_run_stopped() {
+        // Inv fails first on the pruned x = 3, which TLC reports, then on the kept x = 2, where
+        // a GPU run that skips pruned states stops instead
+        type P = pruned_kept_trace::Params;
+        let x = |s: &<P as Spec>::St| match P::decode_var(s, 0).unwrap() {
+            Val::Int(x) => x,
+            v => panic!("x is not an integer: {v:?}"),
+        };
+        let checked =
+            reconstruct::<P>(Target::Invariant(1), PrunedChecks::Checked, 2, 1 << 20).unwrap();
+        assert_eq!(checked.states.iter().map(x).collect::<Vec<_>>(), [0]);
+        let Some(PrunedEnd::Successor { slot, .. }) = checked.pruned else {
+            panic!(
+                "the checked run's trace should end in the pruned x = 3, not {:?}",
+                checked.pruned
+            );
+        };
+        assert_eq!(P::SLOT_NAMES[slot as usize], "Jump");
+        let r = render::<P>(&checked, Some(InvFailure::Violated("Inv"))).unwrap();
+        assert!(r.text.ends_with("State 2: <Jump>\nx = 3\n\n"), "{}", r.text);
+
+        let unchecked =
+            reconstruct::<P>(Target::Invariant(1), PrunedChecks::Unchecked, 2, 1 << 20).unwrap();
+        assert_eq!(
+            unchecked.states.iter().map(x).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        assert_eq!(unchecked.pruned, None);
+    }
+
+    #[test]
+    fn unprintable_pruned_value_costs_only_the_trace() {
+        // Inv fails on the pruned y = 2, whose vals is a set literal over x's 0..10000, which
+        // the trace cannot print; the path is still found and the render says why it fails
+        type P = pruned_unshown::Params;
+        let code = 1 + P::INVARIANT_NAMES.iter().position(|x| *x == "Inv").unwrap() as u32;
+        let path =
+            reconstruct::<P>(Target::Invariant(code), PrunedChecks::Checked, 1, 1 << 20).unwrap();
+        assert_eq!(path.states.len(), 2);
+        assert!(
+            matches!(path.pruned, Some(PrunedEnd::Successor { .. })),
+            "{:?}",
+            path.pruned
+        );
+        let e = render::<P>(&path, Some(InvFailure::Violated("Inv"))).unwrap_err();
+        assert!(
+            format!("{e:#}").contains("the pruned successor's vals cannot be printed"),
+            "{e:#}"
+        );
+    }
+
+    #[test]
     fn trace_to_reported_invariant() {
         // TLC stops at x = 1 and reports B, though A (the lower code) fails at the same depth
         type P = trace_twoinv::Params;
         let p = check::<P>(Want::Invariant("B"), "regress/trace_twoinv-w1.log", true);
         assert_eq!(p.states.len(), 2);
-        let a = reconstruct::<P>(Target::Invariant(1), 1, 16).unwrap();
+        let a = reconstruct::<P>(Target::Invariant(1), PrunedChecks::Checked, 1, 16).unwrap();
         let x = |path: &Path<<P as Spec>::St>| P::decode_var(&path.states[1], 0).unwrap();
         assert_eq!(x(&a), Val::Int(2));
         assert_eq!(x(&p), Val::Int(1));
@@ -1203,7 +1292,10 @@ pub(crate) mod tests {
     fn trace_limit() {
         type P = trace_deadlock::Params;
         // the deadlock is at depth 2, and its trace needs no state past it
-        let kept = |limit| reconstruct::<P>(Target::Deadlock, 2, limit).map(|p| p.states.len());
+        let kept = |limit| {
+            reconstruct::<P>(Target::Deadlock, PrunedChecks::Checked, 2, limit)
+                .map(|p| p.states.len())
+        };
         let through = failing_states::<P>(Target::Deadlock);
         assert_eq!(kept(through as u64).unwrap(), 3);
         let e = kept(1).unwrap_err().to_string();

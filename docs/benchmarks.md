@@ -62,7 +62,7 @@ The 3 not compared:
 - `MCKVSSafetyLarge` does not fit the CPU sweep (over 600 s on 4 threads; its 594,616,815-state GPU counts are in the table above).
 - `c1cs` and `CarTalkPuzzle/Model_3` have no TLC result to compare with.
 
-No generated model gives a count or verdict that differs from TLC's; `EWD998Chan`, whose channels mix two record shapes, packs them as variant records and matches TLC's counts. All 82 regression fixtures in `specs/regress/` also pass: safety, liveness (`Live*.cfg`), CONSTRAINT-pruned checks (`Pruned*.cfg`), bundled-module/front-end, and counterexample-trace fixtures.
+No generated model gives a count or verdict that differs from TLC's; `EWD998Chan`, whose channels mix two record shapes, packs them as variant records and matches TLC's counts. All 84 regression fixtures in `specs/regress/` also pass: safety, liveness (`Live*.cfg`), CONSTRAINT-pruned checks (`Pruned*.cfg`), bundled-module/front-end, and counterexample-trace fixtures.
 
 ### What the refused models need
 
