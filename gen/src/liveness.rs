@@ -356,9 +356,6 @@ pub struct Atom<'a> {
     pub kind: AtomKind<'a>,
     pub env: Env<'a>,
     pub label: String,
-    /// Stated by an instantiated module, so its `ENABLED` primes substituted variables as
-    /// variables of their own (`Cx::fresh`)
-    pub fresh: bool,
 }
 
 /// One fairness constraint of the SPECIFICATION: strong or weak, its `ENABLED <<A>>_v` state
@@ -389,8 +386,6 @@ pub struct Live<'a> {
     /// SPECIFICATION conjuncts that constrain behaviors as fairness does but are not WF or SF,
     /// such as `<>[][A]_v`, conjoined into every check
     pub assume: Vec<Tf>,
-    /// whether the formula being translated was reached through a definition INSTANCE produced
-    pub in_inst: bool,
 }
 
 /// The lowered liveness section of a model
@@ -585,7 +580,6 @@ impl<'a> Live<'a> {
             kind,
             env: env.clone(),
             label,
-            fresh: self.in_inst,
         });
         self.state.len() - 1
     }
@@ -602,7 +596,6 @@ impl<'a> Live<'a> {
             kind,
             env: env.clone(),
             label,
-            fresh: self.in_inst,
         });
         self.step.len() - 1
     }
@@ -684,28 +677,6 @@ impl<'a> Live<'a> {
         })
     }
 
-    /// Runs `f` on the body `a` unfolds to, marked as stated by an instantiated module when
-    /// `a` names a definition INSTANCE produced
-    fn through<T>(
-        &mut self,
-        g: &Gen<'a>,
-        a: &'a Ast,
-        env: &Env<'a>,
-        f: impl FnOnce(&mut Self) -> R<T>,
-    ) -> R<T> {
-        let named = match a {
-            Ast::Ident(n) | Ast::Apply(n, _) if lookup(env, n).is_none() => {
-                g.inst_defs.contains(g.subst.get(n).unwrap_or(n))
-            }
-            _ => false,
-        };
-        let was = self.in_inst;
-        self.in_inst |= named;
-        let r = f(self);
-        self.in_inst = was;
-        r
-    }
-
     /// The scopes of a bounded quantifier over constant domains
     fn instances(g: &Gen<'a>, env: &Env<'a>, bounds: &'a [tla_mc::ast::Bound]) -> R<Vec<Env<'a>>> {
         let mut cx = Cx::default();
@@ -764,7 +735,7 @@ impl<'a> Live<'a> {
                         Ast::Ident(n) | Ast::Apply(n, _) if lookup(env, n).is_none() => n,
                         _ => inner,
                     };
-                    return self.through(g, a, env, |s| s.conjunct(g, name, def, b, &e, top));
+                    return self.conjunct(g, name, def, b, &e, top);
                 }
             }
             _ => {}
@@ -942,7 +913,7 @@ impl<'a> Live<'a> {
                 }
             }
             _ => match Self::unfold(g, a, env)? {
-                Some((b, e)) => self.through(g, a, env, |s| s.tr(g, name, b, &e))?,
+                Some((b, e)) => self.tr(g, name, b, &e)?,
                 None => {
                     return Err(format!(
                         "PROPERTY {name}: temporal formula outside the supported fragment: {:.200}",
@@ -974,7 +945,7 @@ impl<'a> Live<'a> {
                 Ok(())
             }
             _ => match Self::unfold(g, a, env)? {
-                Some((b, e)) => self.through(g, a, env, |s| s.fairness(g, b, &e, out)),
+                Some((b, e)) => self.fairness(g, b, &e, out),
                 None => {
                     // any other temporal conjunct is an assumption each check carries
                     let f = self.tr(g, "SPECIFICATION", a, env).map_err(|m| {
@@ -1024,7 +995,9 @@ impl<'a> Live<'a> {
                     let mut base = Cx::on("s");
                     base.no_family = true;
                     base.live = true;
-                    base.fresh = at.fresh;
+                    // an instance substitutes into the action before the ENABLED its code
+                    // states sees it, primes excepted, as for `ENABLED` itself
+                    base.fresh = g.inst_scope.get(&(at.ast as *const Ast as usize)).cloned();
                     for st in &cx.stmts {
                         seen.insert(st.clone());
                     }

@@ -3,9 +3,14 @@
 //! Before parsing, the definition loses its parameters and each use `P(a)!Op(b)` becomes
 //! `P!Op(a, b)`; after parsing, `M`'s definitions expand as for `P == INSTANCE M` and each takes
 //! the instance's parameters first, and `P(a)!Thm` names the statement of a theorem `Thm` of `M`.
-//! A parameter must be a constant of `M` that the `WITH` clause
-//! does not substitute, so `M`'s own definitions read it and cannot bind its name, and `M` must
-//! declare no variables, which TLC does not support either
+//! A parameter is either a constant of `M` that the `WITH` clause does not substitute, so `M`'s
+//! own definitions read it and cannot bind it, or a name `M` does not declare, which only the
+//! `WITH` clause reads, and which `M` may then use for names of its own. The definitions take
+//! the parameters under names no TLA+ source can write (`param_name`), so neither meaning
+//! captures the other. `M` may declare variables: the definition `P!__sub_v` of a
+//! substitution `v <- e` takes the parameters too when `e` reads one, so `v` reads `e` with the
+//! instance's arguments, `v' = e2` assigns the variable `e` names through them, and
+//! `UNCHANGED v` keeps it
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -104,8 +109,21 @@ pub fn rewrite(toks: &mut Vec<Token>) -> Result<Params, String> {
             let commas = inner.iter().skip(1).step_by(2).all(|t| is_op(Some(t), ","));
             if inner.len() % 2 == 1 && commas && names.len() == inner.len().div_ceil(2) {
                 let key = arity_name(name, names.len());
-                if params.contains_key(&key) {
+                // TLA+ gives a name one definition whatever its arity, as the P/n names do not
+                if params
+                    .keys()
+                    .any(|k| k.rsplit_once('/').map(|(b, _)| b) == Some(name))
+                {
                     return Err(format!("parameterized instance {name} is defined twice"));
+                }
+                if let Some(p) = names
+                    .iter()
+                    .enumerate()
+                    .find_map(|(k, p)| names[..k].contains(p).then_some(p))
+                {
+                    return Err(format!(
+                        "parameterized instance {name} declares the parameter {p} twice"
+                    ));
                 }
                 toks[i].tok = Tok::Ident(key.clone());
                 params.insert(key, names);
@@ -217,11 +235,64 @@ fn applies(a: &Ast, n: &str) -> bool {
             .any(|c| applies(c, n))
 }
 
+/// Refuses a WITH that names something other than a constant or variable of `M`, or one twice,
+/// and an instance that substitutes a variable of `M` by an action or temporal formula,
+/// written in WITH or, when WITH leaves the variable out, the definition of its name in
+/// `outer`, the definitions the instantiating module sees. TLA+ rejects such a module, so
+/// unlike `check_group` this holds whether the instance is used or not
+pub fn check_with(
+    inst: &Instance,
+    group: &[Module],
+    outer: &HashMap<&str, &Def>,
+    cdot: bool,
+) -> Result<(), String> {
+    let m = &inst.module;
+    // WITH names each constant or variable of M at most once
+    for (k, (x, _)) in inst.subs.iter().enumerate() {
+        if !group
+            .iter()
+            .any(|g| g.constants.contains(x) || g.variables.contains(x))
+        {
+            return Err(format!(
+                "INSTANCE {m}: WITH {x} <- e names no constant or variable of {m}"
+            ));
+        }
+        if inst.subs[..k].iter().any(|(y, _)| y == x) {
+            return Err(format!("INSTANCE {m}: WITH substitutes {x} twice"));
+        }
+    }
+    // a variable stands for a state function, so its substitution cannot prime or be temporal
+    let vars: HashSet<&str> = group
+        .iter()
+        .flat_map(|g| g.variables.iter().map(String::as_str))
+        .collect();
+    if let Some((x, _)) = inst.subs.iter().find(|(x, e)| {
+        vars.contains(x.as_str()) && action_level(e, outer, cdot, &mut HashSet::new())
+    }) {
+        return Err(format!(
+            "INSTANCE {m}: WITH {x} <- e substitutes a variable by an action or temporal formula"
+        ));
+    }
+    // a variable WITH leaves out is substituted by the definition of that name, if any
+    if let Some(v) = vars.iter().find(|v| {
+        !inst.subs.iter().any(|(x, _)| x == *v)
+            && outer.get(*v).is_some_and(|d| {
+                d.params.is_empty() && action_level(&d.body, outer, cdot, &mut HashSet::new())
+            })
+    }) {
+        return Err(format!(
+            "INSTANCE {m}: the definition {v} that substitutes {m}'s variable {v} is an action or temporal formula"
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses an instance whose expansion by tla-mc would not mean what TLA+ does: a definition
 /// name two of `M`'s modules share (a LOCAL one, which tla-mc does not keep apart), one that
 /// clashes with tla-mc's `__sub_` helpers, a WITH substitution for an operator constant other
-/// than by the operator of the same name, which tla-mc substitutes only where it is not applied, and, for a named instance, an infix or prefix
-/// operator, which is looked up by its symbol rather than through the instance
+/// than by the operator of the same name, which tla-mc substitutes only where it is not
+/// applied, and, for a named instance, an infix or prefix operator, which is looked up by its
+/// symbol rather than through the instance
 pub fn check_group(inst: &Instance, group: &[Module]) -> Result<(), String> {
     let m = &inst.module;
     let mut seen: HashMap<&str, String> = HashMap::new();
@@ -260,24 +331,67 @@ pub fn check_group(inst: &Instance, group: &[Module]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `a` writes a prime, UNCHANGED, action composition (when a module writes `\cdot`,
+/// read as `act::CDOT`) or a temporal operator, directly or through the definitions `defs` it
+/// names; `ENABLED` of an action is a state predicate
+fn action_level(
+    a: &Ast,
+    defs: &HashMap<&str, &Def>,
+    cdot: bool,
+    seen: &mut HashSet<String>,
+) -> bool {
+    match a {
+        Ast::Prime(_) | Ast::Unchanged(_) | Ast::BoxAction(..) => return true,
+        Ast::Bin(op, ..) if cdot && *op == crate::act::CDOT => return true,
+        Ast::Temporal(k, _) => return *k != "ENABLED",
+        Ast::Ident(n) | Ast::Apply(n, _)
+            if seen.insert(n.clone())
+                && defs
+                    .get(n.as_str())
+                    .is_some_and(|d| action_level(&d.body, defs, cdot, seen)) =>
+        {
+            return true;
+        }
+        _ => {}
+    }
+    tla_mc::compile::children(a)
+        .into_iter()
+        .any(|c| action_level(c, defs, cdot, seen))
+}
+
+/// Whether `a` holds the name `n` anywhere, bound or free
+fn mentions(a: &Ast, n: &str) -> bool {
+    matches!(a, Ast::Ident(x) | Ast::Apply(x, _) if x == n)
+        || tla_mc::compile::children(a)
+            .into_iter()
+            .any(|c| mentions(c, n))
+}
+
+/// The name the definitions of the parameterized instance `inst` take its parameter `p`
+/// under, which no TLA+ source can write, bind or define
+fn param_name(inst: &Instance, p: &str) -> String {
+    format!("{}!/{p}", inst.name)
+}
+
 /// The definitions `P(x)!Op` of the parameterized instance `inst` of the modules `group`, each
 /// taking the instance's parameters `ps` before its own; `M`'s ASSUMEs are dropped, since they
 /// read the parameters and TLC checks only the root module's and those it extends
 pub fn expand(inst: &Instance, ps: &[String], group: &[Module]) -> Result<Expanded, String> {
     let m = &inst.module;
-    if let Some(v) = group.iter().flat_map(|g| &g.variables).next() {
-        return Err(format!(
-            "parameterized INSTANCE {m} declares variable {v}; only constant modules are supported"
-        ));
-    }
     let consts: HashSet<&str> = group
         .iter()
         .flat_map(|g| g.constants.iter().map(String::as_str))
         .collect();
+    let vars: HashSet<&str> = group
+        .iter()
+        .flat_map(|g| g.variables.iter().map(String::as_str))
+        .collect();
     for p in ps {
-        if !consts.contains(p.as_str()) {
+        // `P(v) == INSTANCE M` for a variable v of M substitutes v by the parameter, whose
+        // priming under ENABLED TLC treats as a variable of M's own
+        if vars.contains(p.as_str()) {
             return Err(format!(
-                "parameter {p} of INSTANCE {m} is not a constant of {m}"
+                "parameter {p} of INSTANCE {m} is a variable of {m}; substitute it with WITH {p} <- e"
             ));
         }
         if inst.subs.iter().any(|(x, _)| x == p) {
@@ -287,33 +401,65 @@ pub fn expand(inst: &Instance, ps: &[String], group: &[Module]) -> Result<Expand
         }
     }
     check_group(inst, group)?;
-    // M cannot bind a constant's name, but tla-mc does not check that
+    // M cannot bind a constant's name, but tla-mc does not check that; the renaming below
+    // relies on it
     for d in group.iter().flat_map(|g| &g.defs) {
         let mut bound: HashSet<String> = d.params.iter().cloned().collect();
         bound_names(&d.body, &mut bound);
-        if let Some(p) = ps.iter().find(|p| bound.contains(*p)) {
+        if let Some(p) = ps
+            .iter()
+            .find(|p| consts.contains(p.as_str()) && bound.contains(*p))
+        {
             return Err(format!(
-                "{} of INSTANCE {m} binds the parameter {p}",
+                "{} of INSTANCE {m} binds the parameter {p}, a constant of {m}",
                 d.name
             ));
         }
     }
+    // a substitution that reads no parameter stays a nullary definition, so its variable is
+    // assigned, kept and primed under ENABLED as for an unparameterized instance
+    let constant_subs: HashSet<String> = inst
+        .subs
+        .iter()
+        .filter(|(_, e)| !ps.iter().any(|p| mentions(e, p)))
+        .map(|(x, _)| format!("{}!__sub_{x}", inst.name))
+        .collect();
     let x = tla_mc::instance::expand(inst, group)?;
     let arity: HashMap<String, usize> = x
         .defs
         .iter()
+        .filter(|d| !constant_subs.contains(&d.name))
         .map(|d| (d.name.clone(), d.params.len()))
         .collect();
+    let subs: HashSet<String> = inst
+        .subs
+        .iter()
+        .map(|(x, _)| format!("{}!__sub_{x}", inst.name))
+        .collect();
+    let qs: Vec<String> = ps.iter().map(|p| param_name(inst, p)).collect();
     let mut defs = Vec::new();
     for d in &x.defs {
+        if constant_subs.contains(&d.name) {
+            defs.push(d.clone());
+            continue;
+        }
+        // a substitution reads each parameter, and M's definitions read only those that are
+        // constants of M; a name M binds for itself stays its own
+        let mut body = d.body.clone();
+        for p in ps {
+            if subs.contains(&d.name) || consts.contains(p.as_str()) {
+                body = crate::rename(&body, p, &param_name(inst, p))
+                    .map_err(|w| format!("{}: {w}", d.name))?;
+            }
+        }
         let mut err = None;
-        let body = thread(&d.body, ps, &arity, &mut err);
+        let body = thread(&body, &qs, &arity, &mut err);
         if let Some(e) = err {
             return Err(format!("{}: {e}", d.name));
         }
         defs.push(Rc::new(Def {
             name: d.name.clone(),
-            params: ps.iter().cloned().chain(d.params.iter().cloned()).collect(),
+            params: qs.iter().cloned().chain(d.params.iter().cloned()).collect(),
             op_arity: std::iter::repeat_n(0, ps.len())
                 .chain(d.op_arity.iter().copied())
                 .collect(),

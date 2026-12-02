@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Support parameterized instances of modules with variables, such as `C(c) == INSTANCE Chan WITH ch <- c` used as `C(a)!Send /\ C(b)!Idle`. Primed substituted variables are assigned through the instance's arguments as TLC assigns them, and `UNCHANGED` keeps them. A parameter may now be a name the instantiated module does not declare, which that module may bind for itself, and stateful instances may nest. `ENABLED` stated inside such a module over a substitution that reads a parameter is refused
+- Support the cfg's `X = [M]v`, which gives module M's definition X the value v wherever M is extended or instantiated (MCNano's `NoHash = [Nano]NoHashVal`). The generator used to read it as a plain `X = v`, which replaced every definition named X and left a named instance's `I!X` in place. When the cfg gives one definition both `X = [M]v` and `X <-[M] Y`, the substitution wins, as in TLC
+- Fix invariants and other state predicates that read an `ENABLED` stated inside an instantiated module: each variable that the `WITH` of an enclosing instance substitutes is now primed as a variable of its own, as TLC does and as fairness already was, where `I!CanGo` for `CanGo == ENABLED (c' = 1 /\ d' = 2)` under `WITH c <- x, d <- x` used to read `ENABLED (x' = 1 /\ x' = 2)` and fail
+- Fix `ENABLED` and fairness inside an instantiated module when an action or formula comes from outside it. The substitution now applies to an action a caller passes, even one naming the same instance, as in `P(0)!Check(P(1)!Step)`. Fairness that `I!Spec` states inline now primes the substituted variables as its own. A variable that a constant of the same name substitutes implicitly is also primed as its own
+- Refuse inputs TLC rejects that the generated model used to run:
+  - an INSTANCE that leaves a constant or variable of the instantiated module without a substitution, now even when nothing uses the instance, including inside a module that an unused instance loads, and judging only by the names the instantiating module and the modules it extends see;
+  - an INSTANCE that substitutes a variable by an action, through a definition or `\cdot`, or by a definition with parameters;
+  - a `WITH` that names something other than a constant or variable, or substitutes one twice;
+  - a parameterized instance whose name repeats, also as a plain instance or definition, or whose parameters repeat or redeclare a name;
+  - a cfg set or tuple value without commas between its members
+- Accept an INSTANCE whose constant is implicitly substituted by a standard module's operator of the same name, such as Naturals' `Nat`
 - Fix spec strings that spell a trace-template placeholder (`@UNIVS@`, `@ARMS@`, `@BUILD@`) being expanded inside a generated string literal, which broke the build or could splice spec text into code; all spec-derived text in generated Rust now goes through one escaping module
 - `--int-bits` accepts only 1 to 32 (TLC's integers are 32-bit) in both `warpspec` (which took up to 63) and `tla-gpu-gen` (which had no limit, so 64 or more wrapped the integer bounds computed from it)
 - Add `warpspec check --frontier N` to size the GPU frontier buffers (states per buffer, `2^24` by default; it also sizes the candidate buffer under `--compact`). A full frontier or candidate buffer now stops as a capacity error with a hint to raise it

@@ -12,6 +12,7 @@
 
 mod act;
 mod bundled;
+mod cfg;
 mod cv;
 mod emit;
 mod liveness;
@@ -68,6 +69,58 @@ const STANDARD: &[&str] = &[
     "Reals",
 ];
 
+/// A module TLA+ itself rejects, which an INSTANCE of it the model never uses does not excuse,
+/// unlike a module the generator cannot load or expand
+#[derive(Debug)]
+struct Rejected(String);
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Rejected {}
+
+fn rejected(msg: String) -> color_eyre::eyre::Report {
+    Rejected(msg).into()
+}
+
+/// The named operators a standard module gives a module that extends it, which an INSTANCE
+/// there substitutes implicitly for constants of the same name
+fn standard_names(module: &str) -> &'static [&'static str] {
+    match module {
+        "Naturals" => &["Nat"],
+        "Integers" => &["Nat", "Int"],
+        "Reals" => &["Nat", "Int", "Real", "Infinity"],
+        "Sequences" => &[
+            "Seq",
+            "Len",
+            "Append",
+            "Head",
+            "Tail",
+            "SubSeq",
+            "SelectSeq",
+        ],
+        "FiniteSets" => &["IsFiniteSet", "Cardinality"],
+        "TLC" => &[
+            "Print",
+            "PrintT",
+            "Assert",
+            "JavaTime",
+            "TLCGet",
+            "TLCSet",
+            "Permutations",
+            "SortSeq",
+            "RandomElement",
+            "Any",
+            "ToString",
+            "TLCEval",
+        ],
+        _ => &[],
+    }
+}
+
 /// Operators the loaded modules write that tla-mc cannot parse as written, and the operators
 /// they are read as, which must then appear nowhere else
 #[derive(Default)]
@@ -82,8 +135,10 @@ struct Uses {
     ominus: Option<String>,
     /// the definition `I!__sub_x` of each variable x an INSTANCE substitutes
     abstract_vars: HashSet<String>,
-    /// the definitions INSTANCE expansion produced
-    inst_defs: HashSet<String>,
+    /// (module, definition) -> the substituted variables an `ENABLED` stated in that
+    /// definition, which INSTANCE produced, primes as variables of their own: those of each
+    /// instance that encloses the statement (`Cx::fresh`)
+    fresh: HashMap<(String, String), BTreeSet<String>>,
     /// the modules whose source is the built-in text, wherever it was read from
     builtin_text: HashSet<String>,
     /// (module, x) for each `INSTANCE .. WITH x <- x` a module writes, where x must mean
@@ -242,10 +297,18 @@ fn load(
         }
     }
     end_theorem_statements(&mut toks);
-    let params = pinst::rewrite(&mut toks).map_err(|e| eyre!("{shown}: {e}"))?;
+    let params = pinst::rewrite(&mut toks).map_err(|e| rejected(format!("{shown}: {e}")))?;
     let mut m = parser::Parser::new(toks)
         .module()
         .map_err(|e| eyre!("{shown}: {e}"))?;
+    // TLA+ gives a name one definition, whether or not it takes parameters
+    if let Some(b) = params
+        .keys()
+        .filter_map(|k| k.rsplit_once('/').map(|(b, _)| b))
+        .find(|b| m.instances.iter().any(|i| i.name == *b) || m.defs.iter().any(|d| d.name == *b))
+    {
+        return Err(rejected(format!("{shown}: {b} is defined twice")));
+    }
     bundled::refuse_overrides(&mut m);
     // tla-mc keeps `THEOREM T == e` as the definition `T!:`; TLA+ also lets `T` name e, as
     // `ASSUME T` does
@@ -272,34 +335,66 @@ fn load(
         let mut group = Vec::new();
         // an INSTANCE the model never uses may fail to load or expand; skip it then
         if let Err(e) = load(dir, libs, &inst.module, &mut group, uses, skipped) {
+            if e.downcast_ref::<Rejected>().is_some() {
+                return Err(e);
+            }
             eprintln!("note: INSTANCE {} not loaded: {e}", inst.module);
             skipped.push(inst.module.clone());
             continue;
         }
+        // the modules whose names the INSTANCE sees: this one and those it extends
+        let mut scope: Vec<&Module> = vec![&m];
+        let mut k = 0;
+        while k < scope.len() {
+            for e in &scope[k].extends {
+                if let Some(x) = out.iter().find(|x| x.name == *e)
+                    && !scope.iter().any(|s| s.name == x.name)
+                {
+                    scope.push(x);
+                }
+            }
+            k += 1;
+        }
         // TLC substitutes each constant of M that WITH does not by the symbol of that name here
-        let visible: BTreeSet<&str> = std::iter::once(&m)
-            .chain(out.iter())
+        let visible: BTreeSet<&str> = scope
+            .iter()
             .flat_map(|x| {
                 x.constants
                     .iter()
                     .chain(&x.variables)
                     .map(String::as_str)
                     .chain(x.defs.iter().map(|d| d.name.as_str()))
+                    .chain(x.extends.iter().flat_map(|e| standard_names(e)).copied())
             })
             .collect();
         let own = params.get(&inst.name).map_or(&[][..], Vec::as_slice);
-        let implicit = group.iter().flat_map(|x| &x.constants).find(|c| {
-            !visible.contains(c.as_str())
-                && !own.contains(c)
-                && !inst.subs.iter().any(|(x, _)| x == *c)
-        });
+        let implicit = group
+            .iter()
+            .flat_map(|x| x.constants.iter().chain(&x.variables))
+            .find(|c| {
+                !visible.contains(c.as_str())
+                    && !own.contains(c)
+                    && !inst.subs.iter().any(|(x, _)| x == *c)
+            });
+        // TLA+ rejects the module, so this holds whether the instance is used or not
         if let Some(c) = implicit {
-            eprintln!(
-                "note: INSTANCE {} not expanded: no {c} to substitute",
+            return Err(rejected(format!(
+                "{shown}: INSTANCE {}: nothing substitutes its {c}",
                 inst.module
-            );
-            skipped.push(inst.module.clone());
-            continue;
+            )));
+        }
+        // a variable takes no arguments, so neither does what substitutes it
+        if let Some(v) = group.iter().flat_map(|x| &x.variables).find(|v| {
+            !inst.subs.iter().any(|(x, _)| x == *v)
+                && scope
+                    .iter()
+                    .flat_map(|x| &x.defs)
+                    .any(|d| d.name == **v && !d.params.is_empty())
+        }) {
+            return Err(rejected(format!(
+                "{shown}: INSTANCE {}: the definition {v} that substitutes its variable {v} takes arguments",
+                inst.module
+            )));
         }
         uses.identity.extend(
             inst.subs
@@ -307,6 +402,24 @@ fn load(
                 .filter(|(x, e)| matches!(e, Ast::Ident(y) if y == x))
                 .map(|(x, _)| (m.name.clone(), x.clone())),
         );
+        // the definitions a WITH clause may name
+        let outer: HashMap<&str, &Def> = scope
+            .iter()
+            .flat_map(|x| &x.defs)
+            .map(|d| (d.name.as_str(), &**d))
+            .collect();
+        pinst::check_with(&inst, &group, &outer, uses.cdot.is_some())
+            .map_err(|e| rejected(format!("{shown}: {e}")))?;
+        // TLA+ forbids a parameter to redeclare a name of the module that defines it
+        if let Some(p) = params
+            .get(&inst.name)
+            .and_then(|ps| ps.iter().find(|p| visible.contains(p.as_str())))
+        {
+            return Err(rejected(format!(
+                "{shown}: parameter {p} of INSTANCE {} is already a name of {}",
+                inst.module, m.name
+            )));
+        }
         let expanded = match params.get(&inst.name) {
             Some(ps) => pinst::expand(&inst, ps, &group),
             None => pinst::check_group(&inst, &group)
@@ -324,19 +437,61 @@ fn load(
                 } else {
                     &inst.name
                 };
+                // this instance's substituted variables
+                let mut direct = BTreeSet::new();
+                let mut by_constant = Vec::new();
                 for v in &group_vars {
+                    let here = || scope.iter();
                     if inst.subs.iter().any(|(x, _)| x == v) {
                         // tla-mc's name for the substitution's definition
-                        uses.abstract_vars.insert(format!("{owner}!__sub_{v}"));
-                    } else if std::iter::once(&m)
-                        .chain(out.iter())
+                        direct.insert(format!("{owner}!__sub_{v}"));
+                    } else if here()
                         .any(|x| x.defs.iter().any(|d| d.name == *v && d.params.is_empty()))
                     {
                         // implicitly substituted by a definition of the same name here
-                        uses.abstract_vars.insert(v.to_string());
+                        direct.insert(v.to_string());
+                    } else if here().any(|x| x.constants.iter().any(|c| c == v)) {
+                        // or by a constant, which M's ENABLED still primes as a variable
+                        by_constant.push(v.to_string());
                     }
                 }
-                uses.inst_defs.extend(x.defs.iter().map(|d| d.name.clone()));
+                uses.abstract_vars.extend(direct.iter().cloned());
+                direct.extend(by_constant);
+                // tla-mc prefixes each definition of a named instance, and none of a bare one
+                let prefix = if inst.name.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}!", inst.name)
+                };
+                let own_subs: HashSet<String> = inst
+                    .subs
+                    .iter()
+                    .map(|(x, _)| format!("{owner}!__sub_{x}"))
+                    .collect();
+                for d in &x.defs {
+                    let Some(inner) = d.name.strip_prefix(&prefix) else {
+                        continue;
+                    };
+                    // a substituted variable of an instance M makes stays one in each copy
+                    if !prefix.is_empty() && uses.abstract_vars.contains(inner) {
+                        uses.abstract_vars.insert(d.name.clone());
+                    }
+                    // the WITH expressions are stated here, not in M
+                    if own_subs.contains(&d.name) {
+                        continue;
+                    }
+                    let carried = group
+                        .iter()
+                        .find(|g| g.defs.iter().any(|gd| gd.name == inner))
+                        .and_then(|g| uses.fresh.get(&(g.name.clone(), inner.to_string())))
+                        .into_iter()
+                        .flatten()
+                        .map(|v| format!("{prefix}{v}"));
+                    let set: BTreeSet<String> = direct.iter().cloned().chain(carried).collect();
+                    if !set.is_empty() {
+                        uses.fresh.insert((m.name.clone(), d.name.clone()), set);
+                    }
+                }
                 m.defs.extend(x.defs);
                 m.origins.extend(x.origins);
             }
@@ -783,7 +938,6 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         &mut skipped,
     )?;
     check_identity(&modules, &uses.identity)?;
-    check_one_definition(&modules)?;
     // the operators \\cdot and | are read as must mean nothing else in the spec
     if let (Some(a), Some(b)) = (&uses.cdot, &uses.oslash) {
         bail!("{a} uses \\cdot and {b} uses \\oslash or (/), which \\cdot is read as");
@@ -792,11 +946,35 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         bail!("{a} uses | and {b} uses \\ominus or (-), which | is read as");
     }
     let cfg_src = std::fs::read_to_string(&args.cfg)?;
-    let cfg =
-        parser::parse_cfg(lexer::lex(&cfg_src).map_err(|e| eyre!(e))?).map_err(|e| eyre!(e))?;
+    let cfg::Cfg {
+        base: cfg,
+        scoped_values,
+    } = cfg::parse(&cfg_src).map_err(|e| eyre!(e))?;
     for (m, x, y) in &cfg.scoped_substitutions {
         scope_subst(&mut modules, m, x, y)?;
     }
+    for s in &scoped_values {
+        // TLC lets the substitution override the value, in either order
+        if cfg
+            .scoped_substitutions
+            .iter()
+            .any(|(m, x, _)| *m == s.module && *x == s.name)
+        {
+            continue;
+        }
+        // a module that did not load defines nothing, which its note explains
+        if skipped.contains(&s.module) {
+            bail!(
+                "CONSTANT {} = [{}]: INSTANCE {} did not load or expand",
+                s.name,
+                s.module,
+                s.module
+            );
+        }
+        cfg::scope_value(&mut modules, s).map_err(|e| eyre!(e))?;
+    }
+    // after the cfg's scoped overrides, which can tell apart two definitions that were alike
+    check_one_definition(&modules)?;
     if cfg.view.is_some() {
         // TLC keeps the first state it reaches with each view, so which state stands for a
         // view, and what its successors and invariants give, depends on an exploration order
@@ -817,8 +995,23 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
         .scoped_substitutions
         .iter()
         .map(|(m, _, _)| m.as_str())
+        .chain(scoped_values.iter().map(|s| s.module.as_str()))
         .collect();
     let natives = bundled::natives(&modules, &uses.builtin_text, &substituted, &scoped);
+    // each final definition's fresh variables; a name two modules share is refused above
+    let fresh_sets: HashMap<String, Rc<HashSet<String>>> = modules
+        .iter()
+        .flat_map(|md| {
+            md.defs
+                .iter()
+                .map(move |d| (md.name.clone(), d.name.clone()))
+        })
+        .filter_map(|k| {
+            let set = uses.fresh.get(&k)?;
+            Some((k.1, Rc::new(set.iter().cloned().collect())))
+        })
+        .collect();
+    let inst_scope = stage::instance_scopes(&defs, &fresh_sets);
     let mut g = Gen {
         defs,
         natives,
@@ -827,10 +1020,15 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             .constants
             .iter()
             .map(|(n, v)| (n.clone(), cfg_cv(v)))
+            .chain(
+                scoped_values
+                    .iter()
+                    .map(|s| (cfg::value_name(&s.module, &s.name), cfg_cv(&s.value))),
+            )
             .collect(),
         subst: cfg.substitutions.iter().cloned().collect(),
         abstract_vars: std::mem::take(&mut uses.abstract_vars),
-        inst_defs: std::mem::take(&mut uses.inst_defs),
+        inst_scope,
         memo: Default::default(),
         layout: None,
         tmp: Default::default(),
@@ -1705,6 +1903,7 @@ mod tests {
     use super::{Args, compile};
     use clap::Parser;
     use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// f[a] and f[b] get different integer encodings from the invariant, so permuting a and
     /// b can't copy bits between them; TLC counts 3/7/1 here, and copying gave 4/8/1
@@ -1753,7 +1952,11 @@ mod tests {
 
     /// Writes `files` (module name, body) and the cfg into a fresh directory and compiles Main
     fn compile_main(case: &str, files: &[(&str, &str)], cfg: &str) -> color_eyre::Result<()> {
-        let dir = std::env::temp_dir().join(format!("tla-gpu-gen-{case}-{}", std::process::id()));
+        // tests run in parallel and may reuse a case name, so each call gets its own directory
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("tla-gpu-gen-{case}-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for (name, body) in files {
             let src = format!("---- MODULE {name} ----\n{body}\n====\n");
@@ -1858,7 +2061,7 @@ mod tests {
                     ("N", "CONSTANTS k, C\nGet == C"),
                 ],
                 "",
-                "did not load or expand",
+                "INSTANCE N: nothing substitutes its C",
             ),
         ];
         for (case, files, cfg, want) in cases {
@@ -1988,6 +2191,322 @@ mod tests {
                 )],
                 behavior,
                 "may not be a set",
+            ),
+        ];
+        for (case, files, cfg, want) in cases {
+            let err = compile_main(case, files, cfg)
+                .err()
+                .unwrap_or_else(|| panic!("{case} must be refused"));
+            assert!(format!("{err:?}").contains(want), "{case}: {err:?}");
+        }
+    }
+
+    /// Stateful parameterized instances and `X = [M]v` cfg values the generator cannot model
+    /// as TLC does are refused, never checked some other way
+    #[test]
+    fn stateful_instances_and_scoped_values_it_cannot_model_are_refused() {
+        let behavior = "INIT Init\nNEXT Next\n";
+        let c = (
+            "C",
+            "EXTENDS Naturals\nVARIABLE ctr\nInit == ctr = 0\nInc == ctr < 2 /\\ ctr' = ctr + 1\nFair == WF_ctr(Inc)",
+        );
+        let cases: &[Case] = &[
+            // the parameter would stand for C's variable, which ENABLED primes as C's own
+            (
+                "paramvar",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nP(ctr) == INSTANCE C\nInit == x = 0\nNext == P(x)!Inc",
+                    ),
+                    c,
+                ],
+                behavior,
+                "P/1!Inc",
+            ),
+            // a variable stands for a state function, never x'
+            (
+                "primedsub",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nP(k) == INSTANCE C WITH ctr <- x'\nInit == x = 0\nNext == P(1)!Inc",
+                    ),
+                    c,
+                ],
+                behavior,
+                "substitutes a variable by an action",
+            ),
+            // TLC primes ctr under C's ENABLED as a variable of its own
+            (
+                "enabled",
+                &[
+                    (
+                        "Main",
+                        "EXTENDS Naturals\nVARIABLE x\nP(k) == INSTANCE C WITH ctr <- k\nInit == x = 0\nNext == P(x)!Inc\nSpec == Init /\\ [][Next]_x\nLive == P(x)!Fair",
+                    ),
+                    c,
+                ],
+                "SPECIFICATION Spec\nPROPERTY Live\n",
+                "under ENABLED of a parameterized instance is not supported",
+            ),
+            (
+                "nodef",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nI == INSTANCE N\nInit == x = I!Get\nNext == UNCHANGED x",
+                    ),
+                    ("N", "Get == 1"),
+                ],
+                "CONSTANT Nope = [N]v\nINIT Init\nNEXT Next\n",
+                "no loaded module N defines Nope",
+            ),
+            (
+                "args",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nI == INSTANCE N\nInit == x = I!Get(1)\nNext == UNCHANGED x",
+                    ),
+                    ("N", "Get(a) == a"),
+                ],
+                "CONSTANT Get = [N]v\nINIT Init\nNEXT Next\n",
+                "I!Get takes arguments",
+            ),
+            // TLC primes C's variables under C's ENABLED as variables of their own, where
+            // substituting both by x' would make CanGo false
+            (
+                "enabledinv",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nP(k) == INSTANCE D WITH c <- k, d <- k\nInit == x = 0\nNext == UNCHANGED x\nInv == P(x)!CanGo",
+                    ),
+                    (
+                        "D",
+                        "VARIABLES c, d\nStep == c' = 1 /\\ d' = 2\nCanGo == ENABLED Step",
+                    ),
+                ],
+                "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+                "under ENABLED of a parameterized instance is not supported",
+            ),
+            // TLC: semantic error, x' is action-level
+            (
+                "viadef",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nBad == x'\nP(k) == INSTANCE C WITH ctr <- Bad\nInit == x = 0\nNext == x' = 0 /\\ P(1)!Inc",
+                    ),
+                    c,
+                ],
+                behavior,
+                "substitutes a variable by an action",
+            ),
+            // TLC: semantic error, nothing substitutes C's v
+            (
+                "implicitvar",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nP(k) == INSTANCE E WITH c <- k\nInit == x = P(1)!Read\nNext == UNCHANGED x",
+                    ),
+                    ("E", "VARIABLES c, v\nRead == c"),
+                ],
+                behavior,
+                "INSTANCE E: nothing substitutes its v",
+            ),
+            // TLC: semantic error, the parameter redeclares Main's x
+            (
+                "shadow",
+                &[
+                    (
+                        "Main",
+                        "VARIABLES x, y\nP(y) == INSTANCE C WITH ctr <- y\nInit == x = 0 /\\ y = 0\nNext == P(x)!Inc /\\ UNCHANGED y",
+                    ),
+                    c,
+                ],
+                behavior,
+                "parameter y of INSTANCE C is already a name of Main",
+            ),
+            // the value tells A's LOCAL Val apart from B's, which one namespace cannot
+            (
+                "local",
+                &[
+                    (
+                        "Main",
+                        "EXTENDS A, B\nVARIABLE x\nInit == x = Read\nNext == UNCHANGED x",
+                    ),
+                    ("A", "LOCAL Val == 0\nRead == Val"),
+                    ("B", "Val == 0"),
+                ],
+                "CONSTANT Val = [A]1\nINIT Init\nNEXT Next\n",
+                "Val is defined in both A and B",
+            ),
+            // TLC: semantic errors even though nothing uses P
+            (
+                "unusedlevel",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nBad == x'\nP(k) == INSTANCE C WITH ctr <- Bad\nInit == x = 0\nNext == UNCHANGED x",
+                    ),
+                    c,
+                ],
+                behavior,
+                "substitutes a variable by an action",
+            ),
+            (
+                "implicitlevel",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nctr == x'\nP(k) == INSTANCE C\nInit == x = 0\nNext == UNCHANGED x",
+                    ),
+                    c,
+                ],
+                behavior,
+                "the definition ctr that substitutes C's variable ctr is an action",
+            ),
+            (
+                "unusedmissing",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nP(k) == INSTANCE E WITH c <- k\nInit == x = 0\nNext == UNCHANGED x",
+                    ),
+                    ("E", "VARIABLES c, v\nRead == c"),
+                ],
+                behavior,
+                "INSTANCE E: nothing substitutes its v",
+            ),
+            (
+                "dupparam",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nP(k, k) == INSTANCE C WITH ctr <- k\nInit == x = 0\nNext == UNCHANGED x",
+                    ),
+                    c,
+                ],
+                behavior,
+                "declares the parameter k twice",
+            ),
+            (
+                "dupinst",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nP(k) == INSTANCE C WITH ctr <- k\nP(k, q) == INSTANCE C WITH ctr <- k\nInit == x = 0\nNext == UNCHANGED x",
+                    ),
+                    c,
+                ],
+                behavior,
+                "parameterized instance P is defined twice",
+            ),
+            // TLC gives M's Val, which M takes from N, the value
+            (
+                "inherited",
+                &[
+                    (
+                        "Main",
+                        "EXTENDS M\nVARIABLE x\nInit == x = Val\nNext == UNCHANGED x",
+                    ),
+                    ("M", "EXTENDS N"),
+                    ("N", "Val == 0"),
+                ],
+                "CONSTANT Val = [M]1\nINIT Init\nNEXT Next\n",
+                "M does not define Val itself",
+            ),
+            (
+                "dupwith",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nP(k) == INSTANCE C WITH ctr <- 0, ctr <- 1\nInit == x = 0\nNext == UNCHANGED x",
+                    ),
+                    c,
+                ],
+                behavior,
+                "WITH substitutes ctr twice",
+            ),
+            (
+                "badtarget",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nI == INSTANCE C WITH nope <- x, ctr <- x\nInit == x = 0\nNext == UNCHANGED x",
+                    ),
+                    c,
+                ],
+                behavior,
+                "WITH nope <- e names no constant or variable of C",
+            ),
+            (
+                "cdot",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nP(k) == INSTANCE C WITH ctr <- (TRUE \\cdot TRUE)\nInit == x = 0\nNext == UNCHANGED x",
+                    ),
+                    c,
+                ],
+                behavior,
+                "substitutes a variable by an action",
+            ),
+            (
+                "plainparam",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nP(k) == INSTANCE C WITH ctr <- k\nP == INSTANCE C WITH ctr <- 0\nInit == x = 0\nNext == UNCHANGED x",
+                    ),
+                    c,
+                ],
+                behavior,
+                "P is defined twice",
+            ),
+            // TLC rejects N, though Main never uses its instance of it
+            (
+                "nestedmissing",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nP(k) == INSTANCE N\nInit == x = 0\nNext == UNCHANGED x",
+                    ),
+                    ("N", "INSTANCE C"),
+                    c,
+                ],
+                behavior,
+                "INSTANCE C: nothing substitutes its ctr",
+            ),
+            (
+                "arity",
+                &[
+                    (
+                        "Main",
+                        "VARIABLE x\nctr(k) == k\nP(k) == INSTANCE C\nInit == x = 0\nNext == UNCHANGED x",
+                    ),
+                    c,
+                ],
+                behavior,
+                "the definition ctr that substitutes its variable ctr takes arguments",
+            ),
+            // B's INSTANCE sees only B's names, not those of A, which Main also extends
+            (
+                "sibling",
+                &[
+                    (
+                        "Main",
+                        "EXTENDS A, B\nVARIABLE x\nInit == x = 0\nNext == UNCHANGED x",
+                    ),
+                    ("A", "ctr == 0"),
+                    ("B", "I == INSTANCE C"),
+                    c,
+                ],
+                behavior,
+                "B.tla: INSTANCE C: nothing substitutes its ctr",
             ),
         ];
         for (case, files, cfg, want) in cases {

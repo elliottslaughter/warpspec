@@ -718,6 +718,109 @@
           "stateDepth": 4
         }
       ]
+    },
+    {
+      "path": "specs/regress/ParamStateInst.tla",
+      "models": [
+        {
+          "path": "specs/regress/ParamStateInst.cfg",
+          "result": "success",
+          "distinctStates": 648,
+          "totalStates": 2224,
+          "stateDepth": 17
+        },
+        {
+          "path": "specs/regress/ParamStateTrace.cfg",
+          "result": "safety failure: NotBothFull"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ScopedValue.tla",
+      "models": [
+        {
+          "path": "specs/regress/ScopedValue.cfg",
+          "result": "success",
+          "distinctStates": 11,
+          "totalStates": 14,
+          "stateDepth": 8
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ScopedBoth.tla",
+      "models": [
+        {
+          "path": "specs/regress/ScopedBoth.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ParamStateLive.tla",
+      "models": [
+        {
+          "path": "specs/regress/ParamStateLive.cfg",
+          "result": "success",
+          "distinctStates": 9,
+          "totalStates": 17,
+          "stateDepth": 7
+        },
+        {
+          "path": "specs/regress/ParamStateLiveBack.cfg",
+          "result": "liveness failure: Back"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ParamNest.tla",
+      "models": [
+        {
+          "path": "specs/regress/ParamNest.cfg",
+          "result": "success",
+          "distinctStates": 18,
+          "totalStates": 43,
+          "stateDepth": 6
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/EnabledScope.tla",
+      "models": [
+        {
+          "path": "specs/regress/EnabledScope.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/FairScope.tla",
+      "models": [
+        {
+          "path": "specs/regress/FairScope.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/FairScopeArgs.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/FairScopeOwn.cfg",
+          "result": "liveness failure: Own"
+        }
+      ]
     }
   ]
 }
