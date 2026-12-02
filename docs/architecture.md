@@ -16,7 +16,7 @@ The cache (`~/.cache/warpspec`, or `--cache-dir`, `WARPSPEC_CACHE_DIR` or `$XDG_
 | `target-oxide/<arch>/` | cuda-oxide's target directory for kernel builds |
 | `build.lock` | Serializes runner builds, which share `target/release/tla-gpu-host` |
 
-For `--gpu`, the CLI replaces the `gen_kernels!` list at the end of `kernels/src/lib.rs` with the one model and builds the PTX with `cargo +1.99.1 oxide build --arch <sm_XX>`, as `scripts/build-ptx.sh` does. It writes the PTX where `host/` embeds it and builds the host with `gpu,sweep`. The arch comes from `nvidia-smi`, or from `WARPSPEC_ARCH` when building ahead with `--build-only`.
+For `--gpu`, the CLI replaces the `gen_kernels!` list at the end of `kernels/src/lib.rs` with the one model and builds the PTX with `cargo +1.99.1 oxide build --arch <sm_XX>`, as `cargo xtask build ptx` does. It writes the PTX where `host/` embeds it and builds the host with `gpu,sweep`. The arch comes from `nvidia-smi`, or from `WARPSPEC_ARCH` when building ahead with `--build-only`.
 
 To add a model to the committed regression set instead, generate it into `model/gen/` and list it in `host/src/generated.rs` (`models!`) and `kernels/src/lib.rs` (`gen_kernels!`):
 
@@ -74,6 +74,7 @@ The generator is designed to stop with an error naming any construct it cannot l
 - a value outside its encoding, a full fingerprint table or a full frontier stops the run
 - an `Assert` that fails, or a function applied outside its domain, stops the run
 - ACTION_CONSTRAINT prunes a transition after it is generated, as TLC does
+- CONSTRAINT prunes a successor state before invariant checking (unlike TLC, which checks invariants on a successor before pruning it from the queue)
 
 Invariants are checked in cfg order, `[]P` properties after them. `invariants_hold` returns 0 or the index of the first that fails into the model's `INVARIANT_NAMES`, so a violation reports `invariant violated: <name>`; a `[]P` property reports the PROPERTY's name. When states at the same depth fail different invariants, the CPU and GPU drivers report the one earliest in the cfg, which can differ from the one TLC reaches first. A failed `Assert`, out-of-domain function or sequence read, 32-bit integer overflow, division or modulo by zero or a negative, or CASE with no true arm and no OTHER inside an invariant reports `error evaluating invariant <name>`. Such checks are guarded as TLC's evaluation order guards them: by the operands of `/\`, `\/` and `=>` evaluated first, by the conditions of the IF and CASE arms they sit in, and in a quantifier, CHOOSE, set filter or set map by membership and short-circuiting. Inside an action, errors raised before later guards are checked in probe slots under only the guards that preceded them, and are reported as `encoding overflow`. A failed invariant or a deadlock prints a counterexample trace (below); an `encoding overflow` does not.
 
