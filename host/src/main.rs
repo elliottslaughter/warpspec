@@ -190,9 +190,9 @@ impl Cmd {
                 model.params()?;
             }
             Cmd::GenCpuBfs { model, compact, .. } => check_gen(model, *compact)?,
-            Cmd::GenGpuBfs { model, compact, candidates, .. } => {
+            Cmd::GenGpuBfs { model, compact, candidates, slots, .. } => {
                 check_gen(model, *compact)?;
-                generated::gpu_liveness(model, *compact)?;
+                generated::gpu_liveness(model, *compact, *slots)?;
                 if candidates.is_some() && compact.is_none() {
                     bail!("--candidates sizes the compact run's candidate buffer; it needs --compact");
                 }

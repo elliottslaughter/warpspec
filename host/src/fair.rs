@@ -37,12 +37,32 @@ pub enum LiveEngine {
 /// Buffer sizes of the coloring pass's recording
 #[derive(clap::Args, Clone, Copy, Debug)]
 pub struct LiveCaps {
-    /// Most states the coloring pass records
-    #[arg(long, default_value_t = 1 << 24)]
+    /// Most states the coloring pass records, up to 2^32 - 1 since state ids are 32 bits
+    #[arg(long, default_value_t = 1 << 24, value_parser = clap::value_parser!(u64).range(1..=u32::MAX as u64))]
     pub live_states: u64,
     /// Most edges the coloring pass records, stuttering steps included
-    #[arg(long, default_value_t = 1 << 27)]
+    #[arg(long, default_value_t = 1 << 27, value_parser = clap::value_parser!(u64).range(1..))]
     pub live_edges: u64,
+}
+
+/// Length in elements of a buffer of `n` entries of `words` elements of `T`, refusing one
+/// whose bytes overflow, so the descriptor never claims more than the allocation holds
+pub(crate) fn buf_len<T>(n: u64, words: u64, what: &str) -> Result<usize> {
+    n.checked_mul(words)
+        .filter(|&x| {
+            x.checked_mul(size_of::<T>() as u64)
+                .is_some_and(|b| b <= isize::MAX as u64)
+        })
+        .and_then(|x| usize::try_from(x).ok())
+        .ok_or_else(|| eyre!("{what}: {n} entries of {words} words do not fit in memory"))
+}
+
+/// Refuses a table the recording cannot probe
+pub(crate) fn check_slots(slots: u64) -> Result<()> {
+    if slots == 0 {
+        bail!("--slots must be at least 1 for the coloring pass's state table");
+    }
+    Ok(())
 }
 
 /// `core::sync::atomic` on raw pointers
@@ -770,9 +790,8 @@ fn par<S: Send>(
 
 /// A zeroed buffer of `n` elements; calloc leaves untouched pages unmapped, so generous
 /// capacities cost only what is used
-fn zeroed<T: Clone + Default>(n: u64, what: &str) -> Result<Vec<T>> {
-    let n = usize::try_from(n).map_err(|_| eyre!("{what}: {n} entries do not fit in memory"))?;
-    Ok(vec![T::default(); n])
+fn zeroed<T: Clone + Default>(n: u64, words: u64, what: &str) -> Result<Vec<T>> {
+    Ok(vec![T::default(); buf_len::<T>(n, words, what)?])
 }
 
 /// The steps on CPU threads, over buffers in host memory
@@ -804,6 +823,7 @@ impl<P: Spec> CpuDev<P> {
             words(P::LIVE_STATE_ATOMS) as u64,
             words(P::LIVE_STEP_ATOMS) as u64,
         );
+        check_slots(slots)?;
         let mut ctl = vec![0u64; ctl::LEN];
         for i in ctl::MINS {
             ctl[i] = ctl::NONE;
@@ -811,18 +831,15 @@ impl<P: Spec> CpuDev<P> {
         let mut dev = CpuDev {
             threads,
             inline,
-            table: zeroed(slots, "--slots")?,
-            ids: zeroed(slots, "--slots")?,
-            states: zeroed(
-                caps.live_states.saturating_mul(P::W as u64),
-                "--live-states",
-            )?,
-            sbits: zeroed(caps.live_states.saturating_mul(sw), "--live-states")?,
-            src: zeroed(caps.live_edges, "--live-edges")?,
-            dref: zeroed(caps.live_edges, "--live-edges")?,
+            table: zeroed(slots, 1, "--slots")?,
+            ids: zeroed(slots, 1, "--slots")?,
+            states: zeroed(caps.live_states, P::W as u64, "--live-states")?,
+            sbits: zeroed(caps.live_states, sw, "--live-states")?,
+            src: zeroed(caps.live_edges, 1, "--live-edges")?,
+            dref: zeroed(caps.live_edges, 1, "--live-edges")?,
             dst: Vec::new(),
-            ebits: zeroed(caps.live_edges.saturating_mul(ew), "--live-edges")?,
-            init: zeroed(P::init().len() as u64, "Init")?,
+            ebits: zeroed(caps.live_edges, ew, "--live-edges")?,
+            init: zeroed(P::init().len() as u64, 1, "Init")?,
             ctl,
             tab: None,
             fair: P::LIVE_FAIR
@@ -949,7 +966,7 @@ impl<P: Spec> Dev for CpuDev<P> {
     }
 
     fn resolve(&mut self, n_states: u64, n_edges: u64, n_init: u64) -> Result<()> {
-        self.dst = zeroed(n_edges, "edges")?;
+        self.dst = zeroed(n_edges, 1, "edges")?;
         self.d.n_states = n_states;
         self.d.n_edges = n_edges;
         self.d.n_init = n_init;
@@ -960,10 +977,10 @@ impl<P: Spec> Dev for CpuDev<P> {
     fn product(&mut self, t: &Tableau) -> Result<()> {
         let cells = self.d.n_states * t.k;
         for c in &mut self.cells {
-            *c = zeroed(cells, "product")?;
+            *c = zeroed(cells, 1, "product")?;
         }
         let fw = Flags::words(t.n_acc, P::LIVE_FAIR.len() as u64);
-        self.flags = zeroed(cells * fw, "product flags")?;
+        self.flags = zeroed(cells, fw, "product flags")?;
         self.tab = Some(Tableau {
             k: t.k,
             init: t.init.clone(),
@@ -1113,10 +1130,9 @@ pub mod gpu {
         p
     }
 
-    fn len(n: u64, words: u64, what: &str) -> Result<usize> {
-        n.checked_mul(words)
-            .and_then(|x| usize::try_from(x.max(1)).ok())
-            .ok_or_else(|| eyre!("{what}: {n} entries of {words} words do not fit"))
+    /// A device buffer's length; `buf_len` with room for one element when empty
+    fn len<T>(n: u64, words: u64, what: &str) -> Result<usize> {
+        Ok(buf_len::<T>(n, words, what)?.max(1))
     }
 
     /// What the host keeps of the recorded graph once it checks a lasso
@@ -1160,6 +1176,7 @@ pub mod gpu {
 
     impl<P: Spec> GpuDev<P> {
         pub fn new(ctx: &Arc<CudaContext>, ptx: Ptx, slots: u64, caps: &LiveCaps) -> Result<Self> {
+            check_slots(slots)?;
             let stream = ctx.default_stream();
             let module = ctx.load_module(ptx)?;
             let mut kernels = HashMap::new();
@@ -1190,18 +1207,26 @@ pub mod gpu {
                 .flat_map(|&(s, e, a)| [s as u32, e, a])
                 .collect();
             let mut dev = GpuDev {
-                table: stream.alloc_zeros::<u64>(len(slots, 1, "--slots")?)?,
-                ids: stream.alloc_zeros::<u32>(len(slots, 1, "--slots")?)?,
-                states: stream.alloc_zeros::<u64>(len(
+                table: stream.alloc_zeros::<u64>(len::<u64>(slots, 1, "--slots")?)?,
+                ids: stream.alloc_zeros::<u32>(len::<u32>(slots, 1, "--slots")?)?,
+                states: stream.alloc_zeros::<u64>(len::<u64>(
                     caps.live_states,
                     P::W as u64,
                     "--live-states",
                 )?)?,
-                sbits: stream.alloc_zeros::<u64>(len(caps.live_states, sw, "--live-states")?)?,
-                src: stream.alloc_zeros::<u32>(len(caps.live_edges, 1, "--live-edges")?)?,
-                dref: stream.alloc_zeros::<u64>(len(caps.live_edges, 1, "--live-edges")?)?,
+                sbits: stream.alloc_zeros::<u64>(len::<u64>(
+                    caps.live_states,
+                    sw,
+                    "--live-states",
+                )?)?,
+                src: stream.alloc_zeros::<u32>(len::<u32>(caps.live_edges, 1, "--live-edges")?)?,
+                dref: stream.alloc_zeros::<u64>(len::<u64>(caps.live_edges, 1, "--live-edges")?)?,
                 dst: None,
-                ebits: stream.alloc_zeros::<u64>(len(caps.live_edges, ew, "--live-edges")?)?,
+                ebits: stream.alloc_zeros::<u64>(len::<u64>(
+                    caps.live_edges,
+                    ew,
+                    "--live-edges",
+                )?)?,
                 init: stream.alloc_zeros::<u32>(init.len().max(1))?,
                 init_states,
                 ctl: stream.clone_htod(&ctl)?,
@@ -1331,7 +1356,10 @@ pub mod gpu {
         }
 
         fn resolve(&mut self, n_states: u64, n_edges: u64, n_init: u64) -> Result<()> {
-            self.dst = Some(self.stream.alloc_zeros::<u32>(len(n_edges, 1, "edges")?)?);
+            self.dst = Some(
+                self.stream
+                    .alloc_zeros::<u32>(len::<u32>(n_edges, 1, "edges")?)?,
+            );
             self.d.n_states = n_states;
             self.d.n_edges = n_edges;
             self.d.n_init = n_init;
@@ -1349,13 +1377,16 @@ pub mod gpu {
             self.cells.clear();
             self.flags = None;
             for _ in 0..6 {
-                self.cells
-                    .push(self.stream.alloc_zeros::<u32>(len(cells, 1, "product")?)?);
+                self.cells.push(
+                    self.stream
+                        .alloc_zeros::<u32>(len::<u32>(cells, 1, "product")?)?,
+                );
             }
-            self.flags = Some(
-                self.stream
-                    .alloc_zeros::<u64>(len(cells, fw, "product flags")?)?,
-            );
+            self.flags = Some(self.stream.alloc_zeros::<u64>(len::<u64>(
+                cells,
+                fw,
+                "product flags",
+            )?)?);
             let up = |v: &[u32]| {
                 self.stream
                     .clone_htod(if v.is_empty() { &[0u32][..] } else { v })
@@ -1538,6 +1569,32 @@ mod tests {
     fn passes_agree_on_threads() {
         // 4097 states, so the steps run on several workers
         assert_eq!(agree::<live_ewd998_atd::Params>(4), ok(4097, 53271));
+    }
+
+    #[test]
+    fn sizes_that_overrun_are_refused() {
+        type P = live_counter::Params;
+        let e = CpuDev::<P>::new(1, false, 0, &CAPS)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(e.contains("--slots must be at least 1"), "{e}");
+        // 2^62 + 1 edges of 4 bytes wrap a 64-bit byte count to 4
+        let wide = LiveCaps {
+            live_states: 1 << 16,
+            live_edges: (1 << 62) + 1,
+        };
+        let e = CpuDev::<P>::new(1, false, 1 << 16, &wide)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            e.contains("--live-edges: 4611686018427387905 entries of 1 words do not fit"),
+            "{e}"
+        );
+        assert_eq!(buf_len::<u32>(1 << 60, 1, "x").unwrap(), 1 << 60);
+        assert!(buf_len::<u32>(1 << 62, 1, "x").is_err());
+        assert!(buf_len::<u64>(1 << 32, 1 << 32, "x").is_err());
     }
 
     /// The coloring pass's lasso for check 0 of a model it finds violated, with the dev

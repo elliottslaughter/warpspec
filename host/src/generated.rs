@@ -780,14 +780,14 @@ pub(crate) fn summary<P: Spec>(mode: &str, t: &Totals, secs: f64, extra: Value) 
 /// Whether gen-gpu-bfs runs the coloring liveness pass for these arguments, refusing the
 /// combinations it cannot run. The args-only check calls it too, so the GPU suite's dry pass
 /// refuses what a real run would
-pub fn gpu_liveness(args: &GenArgs, compact: Option<u64>) -> Result<bool> {
+pub fn gpu_liveness(args: &GenArgs, compact: Option<u64>, slots: u64) -> Result<bool> {
     use crate::fair::LiveEngine;
     if args.skip_liveness || !with_model!(args.model.as_str(), P, Ok::<bool, Report>(P::LIVE))? {
         return Ok(false);
     }
 
     match (args.liveness_engine, compact, args.inline) {
-        (LiveEngine::Coloring, None, false) => Ok(true),
+        (LiveEngine::Coloring, None, false) => crate::fair::check_slots(slots).map(|()| true),
         (LiveEngine::Coloring, None, true) => bail!("the GPU liveness pass has no inline ablation; drop --inline"),
         (LiveEngine::Coloring, Some(_), _) => bail!("the GPU liveness pass keeps its own state graph; --compact needs --skip-liveness"),
         (LiveEngine::Cross, ..) => bail!("--liveness-engine cross runs both CPU passes; use it with gen-cpu-bfs"),
@@ -958,7 +958,7 @@ pub mod gpu {
     pub fn bfs(args: &GenArgs, slots: u64, frontier: u64, cands: u64, levels: bool, compact: Option<u64>) -> Result<Value> {
         // the trace search runs on the host, so the kernels stay as they are
         let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
-        if super::gpu_liveness(args, compact)?
+        if super::gpu_liveness(args, compact, slots)?
             && let Some(out) = with_model!(args.model.as_str(), P, Ok::<_, Report>(gpu_live::<P>(args, slots, threads)))?
         {
             return out;
