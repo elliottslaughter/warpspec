@@ -629,7 +629,6 @@ pub fn slot_of(fp: u64, cap: u64) -> u64 {
 
 /// The liveness pass: atoms over states and steps, the SPECIFICATION's fairness and a tableau
 /// per check; see gen/src/liveness.rs
-#[cfg(not(target_arch = "nvptx64"))]
 pub mod live {
     use super::*;
 
@@ -645,6 +644,7 @@ pub mod live {
     /// Sets bit k of `out` when state atom k holds in `s`; returns 0, or 1 + the index of
     /// the first atom whose evaluation raised an error. Atoms only initial-state conjuncts
     /// read are evaluated where `init` is set
+    #[inline(always)]
     pub fn state(s: &State, init: bool, out: &mut [u64]) -> u32 {
         0
     }
@@ -653,6 +653,7 @@ pub mod live {
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
     /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
     /// generated
+    #[inline(always)]
     pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
         0
     }
@@ -663,6 +664,8 @@ pub mod live {
     pub const INIT: &[(&str, u32)] = &[];
     /// `[][A]_v` property conjuncts checked on every step: (property, step atom)
     pub const ACTION: &[(&str, u32)] = &[];
+    /// The step atoms of `ACTION`, in order
+    pub const ACTION_ATOMS: [u32; 0] = [];
     /// One tableau per check: the property, its nodes as (initial, literals, successors) with
     /// a literal `atom << 2 | step << 1 | positive`, and its acceptance sets
     pub const CHECKS: &[(&str, &[(bool, &[u32], &[u32])], &[&[u32]])] = &[
