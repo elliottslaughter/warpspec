@@ -84,6 +84,10 @@ fn the_repo_kernels_crate_splits_before_its_model_gen_kernels() {
     assert!(prelude.contains("macro_rules! gen_kernels"));
     assert!(!prelude.contains("model/gen/ewd998_n3.rs"));
     assert!(lib[prelude.len()..].starts_with("gen_kernels! {\n    ewd998_n3 =>"));
+    // the liveness list names the built-in live_* models a shard does not declare
+    assert!(prelude.contains("macro_rules! gen_live_kernels"));
+    assert!(!prelude.contains("\ngen_live_kernels! {"));
+    assert!(!prelude.contains("live_counter_lseed"));
 }
 
 #[test]

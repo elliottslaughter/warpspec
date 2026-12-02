@@ -282,7 +282,7 @@ fn gpu_tree(plan: &BuildPlan, tc: &GpuToolchain, model: &Path) -> Result<Tree, S
     Ok(tree)
 }
 
-/// kernels/src/lib.rs with its closing `gen_kernels!` list replaced by the one model and its
+/// kernels/src/lib.rs with its `gen_kernels!` list replaced by the one model and its
 /// `gen_live_kernels!` list dropped, since that list names built-in models by module and the
 /// runner's crate has only the user's
 fn kernels_lib_for(lib: &str, model: &Path) -> Result<String, Stop> {

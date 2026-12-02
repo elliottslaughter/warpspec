@@ -947,23 +947,6 @@ macro_rules! gen_live_kernels {
     };
 }
 
-gen_live_kernels! {
-    live_counter: live_counter_lseed, live_counter_lexpand;
-    live_counter_unfair: live_counter_unfair_lseed, live_counter_unfair_lexpand;
-    live_counter_action: live_counter_action_lseed, live_counter_action_lexpand;
-    live_counter_init: live_counter_init_lseed, live_counter_init_lexpand;
-    live_strong: live_strong_lseed, live_strong_lexpand;
-    live_weak: live_weak_lseed, live_weak_lexpand;
-    live_term: live_term_lseed, live_term_lexpand;
-    live_term_each_done: live_term_each_done_lseed, live_term_each_done_lexpand;
-    live_review_enabled: live_review_enabled_lseed, live_review_enabled_lexpand;
-    live_review_mixed: live_review_mixed_lseed, live_review_mixed_lexpand;
-    live_strong_only: live_strong_only_lseed, live_strong_only_lexpand;
-    live_action_order: live_action_order_lseed, live_action_order_lexpand;
-    live_ewd998_atd: live_ewd998_atd_lseed, live_ewd998_atd_lexpand;
-    live_aba_asyn_byz: live_aba_asyn_byz_lseed, live_aba_asyn_byz_lexpand;
-}
-
 gen_kernels! {
     ewd998_n3 => "../../model/gen/ewd998_n3.rs": ewd998_n3_seed, ewd998_n3_expand, ewd998_n3_expand_inline, ewd998_n3_filter, ewd998_n3_vinsert;
     ewd998_n4 => "../../model/gen/ewd998_n4.rs": ewd998_n4_seed, ewd998_n4_expand, ewd998_n4_expand_inline, ewd998_n4_filter, ewd998_n4_vinsert;
@@ -1003,4 +986,24 @@ gen_kernels! {
     live_action_order => "../../model/gen/live_action_order.rs": live_action_order_seed, live_action_order_expand, live_action_order_expand_inline, live_action_order_filter, live_action_order_vinsert;
     live_ewd998_atd => "../../model/gen/live_ewd998_atd.rs": live_ewd998_atd_seed, live_ewd998_atd_expand, live_ewd998_atd_expand_inline, live_ewd998_atd_filter, live_ewd998_atd_vinsert;
     live_aba_asyn_byz => "../../model/gen/live_aba_asyn_byz.rs": live_aba_asyn_byz_seed, live_aba_asyn_byz_expand, live_aba_asyn_byz_expand_inline, live_aba_asyn_byz_filter, live_aba_asyn_byz_vinsert;
+}
+
+// below gen_kernels!, whose entries declare these models' modules: the safety-only kernels
+// crates of cargo xtask verify gpu-build keep only the code above gen_kernels!, and
+// warpspec check --gpu drops this list
+gen_live_kernels! {
+    live_counter: live_counter_lseed, live_counter_lexpand;
+    live_counter_unfair: live_counter_unfair_lseed, live_counter_unfair_lexpand;
+    live_counter_action: live_counter_action_lseed, live_counter_action_lexpand;
+    live_counter_init: live_counter_init_lseed, live_counter_init_lexpand;
+    live_strong: live_strong_lseed, live_strong_lexpand;
+    live_weak: live_weak_lseed, live_weak_lexpand;
+    live_term: live_term_lseed, live_term_lexpand;
+    live_term_each_done: live_term_each_done_lseed, live_term_each_done_lexpand;
+    live_review_enabled: live_review_enabled_lseed, live_review_enabled_lexpand;
+    live_review_mixed: live_review_mixed_lseed, live_review_mixed_lexpand;
+    live_strong_only: live_strong_only_lseed, live_strong_only_lexpand;
+    live_action_order: live_action_order_lseed, live_action_order_lexpand;
+    live_ewd998_atd: live_ewd998_atd_lseed, live_ewd998_atd_lexpand;
+    live_aba_asyn_byz: live_aba_asyn_byz_lseed, live_aba_asyn_byz_lexpand;
 }
