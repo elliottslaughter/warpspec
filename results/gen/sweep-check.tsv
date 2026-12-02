@@ -235,3 +235,14 @@ specs/regress/PrunedStartProp.cfg	s_specs_regress_prunedstartprop	initial proper
 specs/regress/TracePruned.cfg	s_specs_regress_tracepruned	safety failure: Inv	invariant violated: Inv	PASS
 specs/regress/PrunedUnshown.cfg	s_specs_regress_prunedunshown	safety failure: Inv	invariant violated: Inv	PASS
 specs/regress/PrunedKeptTrace.cfg	s_specs_regress_prunedkepttrace	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/ParamStateInst.cfg	s_specs_regress_paramstateinst	success 648/2224/17	success 648/2224/17	PASS
+specs/regress/ParamStateTrace.cfg	s_specs_regress_paramstatetrace	safety failure: NotBothFull	invariant violated: NotBothFull	PASS
+specs/regress/ScopedValue.cfg	s_specs_regress_scopedvalue	success 11/14/8	success 11/14/8	PASS
+specs/regress/ScopedBoth.cfg	s_specs_regress_scopedboth	success 1/2/1	success 1/2/1	PASS
+specs/regress/ParamStateLive.cfg	s_specs_regress_paramstatelive	success 9/17/7	success 9/17/7	PASS
+specs/regress/ParamStateLiveBack.cfg	s_specs_regress_paramstateliveback	liveness failure: Back	liveness violated: Back	PASS
+specs/regress/ParamNest.cfg	s_specs_regress_paramnest	success 18/43/6	success 18/43/6	PASS
+specs/regress/EnabledScope.cfg	s_specs_regress_enabledscope	success 2/3/2	success 2/3/2	PASS
+specs/regress/FairScope.cfg	s_specs_regress_fairscope	success 1/2/1	success 1/2/1	PASS
+specs/regress/FairScopeArgs.cfg	s_specs_regress_fairscopeargs	success 1/2/1	success 1/2/1	PASS
+specs/regress/FairScopeOwn.cfg	s_specs_regress_fairscopeown	liveness failure: Own	liveness violated: Own	PASS
