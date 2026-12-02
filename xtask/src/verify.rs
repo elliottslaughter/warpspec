@@ -383,6 +383,13 @@ pub const LOCAL_ORACLES: &[(&str, &str)] = &[
     // specs/ewd998/EWD998_N4_safety.cfg is this cfg without its PROPERTIES, which the sweep
     // skips as liveness; the spec is the same file
     ("specifications/ewd998/EWD998.cfg", "ewd998-n4-w1"),
+    // TLC cannot list Init's SUBSET (SUBSET Nodes) of 2^32 sets, so this log is of the same
+    // spec with that filter written as the equal SUBSET of the edges, the set the generator
+    // computes (spantreetest5nodes-subset/)
+    (
+        "specifications/SpanningTree/SpanTreeTest5Nodes.cfg",
+        "spantreetest5nodes-subset-w1",
+    ),
 ];
 
 /// Where an oracle came from

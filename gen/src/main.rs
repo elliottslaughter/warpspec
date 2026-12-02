@@ -2760,6 +2760,88 @@ mod tests {
         }
     }
 
+    /// `{E \in SUBSET Y : \A e \in E : P}` becomes `SUBSET {e \in Y : P}` only when P cannot
+    /// read E and is a Boolean that raises nothing on each member of Y, so any other predicate
+    /// still has to enumerate the subsets
+    #[test]
+    fn subset_filter_reads_only_members() {
+        let cfg = "INIT Init\nNEXT Next\n";
+        let main = |pred: &str| {
+            format!(
+                "EXTENDS Naturals, TLC\nVARIABLE s\nInit == s \\in {{E \\in SUBSET (1..21) : \\A e \\in E : {pred}}}\nNext == s' = s"
+            )
+        };
+        compile_main("subsetmembers", &[("Main", &main("e % 7 = 0"))], cfg)
+            .expect("a predicate on members is SUBSET of the members that satisfy it");
+        // TLC: a membership test evaluates P only on the members of the set tested, so an
+        // error P raises on some other member of Y is never reached; and a predicate that
+        // is not a Boolean is TLC's error, not a false one
+        for (case, pred) in [
+            ("subsetwhole", "e \\in E"),
+            ("subsetassert", "Assert(e # 2, \"e = 2\")"),
+            ("subsetint", "e"),
+        ] {
+            let err = compile_main(case, &[("Main", &main(pred))], cfg)
+                .expect_err("only a Boolean predicate on members that raises nothing is rewritten");
+            assert!(
+                format!("{err:?}").contains("too large to enumerate"),
+                "{case}: {err:?}"
+            );
+        }
+        // P reads s', which Next fixes to 1 and Other to 2, so the filter is not one value
+        let prime = "EXTENDS Naturals, FiniteSets\nVARIABLE s\nF == {E \\in SUBSET (1..21) : \\A e \\in E : e = s'}\nInit == s = 0\nOther == s' = 2 /\\ {2} \\in F\nNext == s' = 1 /\\ Cardinality(F) = 2 /\\ ENABLED Other\nInv == s = 0";
+        let err = compile_main(
+            "subsetprime",
+            &[("Main", prime)],
+            &format!("{cfg}INVARIANT Inv\n"),
+        )
+        .expect_err("a predicate that reads the state is not rewritten");
+        assert!(
+            format!("{err:?}").contains("too large to enumerate"),
+            "subsetprime: {err:?}"
+        );
+        // the Assert on member 2 raises the check an earlier Assert raised, which merges
+        // into it rather than adding one
+        let merged = "EXTENDS Naturals, TLC, FiniteSets\nVARIABLE s\nInit == s = 0\nNext == s' = s\nInv == /\\ IF s = 1 THEN Assert(FALSE, \"earlier\") ELSE TRUE\n       /\\ Cardinality({E \\in SUBSET (1..21) : \\A e \\in E : Assert(e # 2, \"e = 2\") /\\ e = 1}) = 2";
+        let err = compile_main(
+            "subsetmerged",
+            &[("Main", merged)],
+            &format!("{cfg}INVARIANT Inv\n"),
+        )
+        .expect_err("a check merged into an earlier one is still raised");
+        assert!(
+            format!("{err:?}").contains("too large to enumerate"),
+            "subsetmerged: {err:?}"
+        );
+    }
+
+    /// One powerset is one value whichever way it is reached: listed by SUBSET, by a filter
+    /// or by listing its members, and held as SUBSET past 12 members of its base
+    #[test]
+    fn powersets_take_one_form() {
+        let main = r#"EXTENDS Naturals, FiniteSets
+ASSUME Cardinality({SUBSET {1}, {{}, {1}}}) = 1
+ASSUME {E \in SUBSET (1..13) : TRUE} = SUBSET (1..13)
+ASSUME Cardinality({{E \in SUBSET (1..13) : TRUE}, SUBSET (1..13)}) = 1
+ASSUME (SUBSET {1}) \in SUBSET SUBSET {1, 2}
+ASSUME Cardinality({{E \in SUBSET [a : 1..21] : \A e \in E : e.a = 1}, SUBSET [a : {1}]}) = 1
+ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}"#;
+        let ok = compile_main("powersets", &[("Main", main)], "");
+        assert!(ok.is_ok(), "{ok:?}");
+        let wrong = compile_main(
+            "powersetsdiffer",
+            &[(
+                "Main",
+                "EXTENDS Naturals\nASSUME SUBSET (1..13) = SUBSET (1..14)",
+            )],
+            "",
+        );
+        assert!(
+            format!("{:?}", wrong.err()).contains("ASSUME 1 is false"),
+            "different powersets must differ"
+        );
+    }
+
     /// CommunityModules and TLCExt load from the generator itself when no --lib is given, and
     /// a module of the same name in the spec's directory replaces the built-in one
     #[test]

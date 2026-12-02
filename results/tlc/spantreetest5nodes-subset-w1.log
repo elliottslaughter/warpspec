@@ -1,0 +1,42 @@
+# TLC on results/tlc/spantreetest5nodes-subset/SpanTreeTest.tla: the corpus spec with Init's {E \in SUBSET (SUBSET Nodes) : \A e \in E : Cardinality(e) = 2} written as the equal set SUBSET {e \in SUBSET Nodes : Cardinality(e) = 2}, which TLC enumerates without listing 2^32 sets
+# cargo xtask tlc run 1 results/tlc/spantreetest5nodes-subset/SpanTreeTest.tla SpanTreeTest5Nodes.cfg
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 63 and seed 4877680289371602204 with 1 worker on 24 cores with 7282MB heap and 24576MB offheap memory [pid: 3820130] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file _scratch/cov/st5/SpanTreeTest.tla
+Parsing file /tmp/tlc-12561491210123250175/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/FiniteSets.tla (file:tools/tlapm-lib/FiniteSets.tla)
+Parsing file /tmp/tlc-12561491210123250175/Randomization.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Randomization.tla)
+Parsing file /tmp/tlc-12561491210123250175/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-12561491210123250175/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-12561491210123250175/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-12561491210123250175/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-12561491210123250175/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module Randomization
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module SpanTreeTest
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module SpanTreeTest
+Starting... (2026-12-02 10:20:19)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1024 distinct states generated at 2026-12-02 10:20:19.
+Checking temporal properties for the current state space with 108386 total distinct states at (2026-12-02 10:20:22)
+Finished checking temporal properties in 00s at 2026-12-02 10:20:23
+Checking temporal properties for the complete state space with 410112 total distinct states at (2026-12-02 10:20:55)
+Finished checking temporal properties in 02s at 2026-12-02 10:20:57
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 6.1E-8
+  based on the actual fingerprints:  val = 3.5E-9
+3150464 states generated, 410112 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 21 and the 95th percentile is 6).
+Finished in 38s at (2026-12-02 10:20:57)

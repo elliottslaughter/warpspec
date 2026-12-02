@@ -54,6 +54,16 @@ pub enum Sym {
 
 pub type R<T> = Result<T, String>;
 
+/// The most elements a set may have for its SUBSET to be listed
+pub const MAX_SUBSET_BASE: usize = 20;
+
+/// The most elements a set may have for its SUBSET to be held listed rather than as `SUBSET b`:
+/// each powerset then has one form, so equal sets compare, dedup and test membership as equal
+pub const LISTED_SUBSET_BASE: usize = 12;
+
+/// The most members a described finite set may have for a SUBSET of it to list it as its base
+const MAX_LISTED_BASE: u128 = 1 << 16;
+
 /// The start of a message for an error TLC's evaluation reports too, such as applying a
 /// function outside its domain, as opposed to something the generator cannot lower
 pub const EVAL_ERROR: &str = "evaluation error: ";
@@ -123,10 +133,61 @@ impl CV {
         }
     }
 
-    pub fn set(mut xs: Vec<CV>) -> CV {
+    /// The set of `xs`; a powerset of more than `LISTED_SUBSET_BASE` elements takes its
+    /// `SUBSET b` form, the one `CV::powerset` gives it
+    pub fn set(xs: Vec<CV>) -> CV {
+        let s = CV::listed(xs);
+        match s.powerset_base() {
+            Some(b) if b.len() > LISTED_SUBSET_BASE => CV::Sym(Box::new(Sym::Subset(CV::Set(b)))),
+            _ => s,
+        }
+    }
+
+    /// The set of `xs`, listed whatever it is
+    pub fn listed(mut xs: Vec<CV>) -> CV {
         xs.sort();
         xs.dedup();
         CV::Set(xs)
+    }
+
+    /// `SUBSET b`, listed when `b` is listed with at most `LISTED_SUBSET_BASE` elements and
+    /// held as `SUBSET b` otherwise, so the two forms never hold the same value
+    pub fn powerset(b: CV) -> CV {
+        // a finite base held as a description, such as [a : {1}], is listed first, so equal
+        // powersets share one base
+        let b = match b {
+            CV::Sym(_) if b.count().is_some_and(|n| n <= MAX_LISTED_BASE) => {
+                b.elems().map(CV::Set).unwrap_or(b)
+            }
+            b => b,
+        };
+        let small = matches!(&b, CV::Set(xs) if xs.len() <= LISTED_SUBSET_BASE);
+        let sub = CV::Sym(Box::new(Sym::Subset(b)));
+        if !small {
+            return sub;
+        }
+        match sub.elems() {
+            Ok(xs) => CV::Set(xs),
+            Err(_) => sub,
+        }
+    }
+
+    /// The members of `b` when this listed set is `SUBSET b`: its members are sets, and there
+    /// are 2^n of them for the n values they hold between them
+    pub fn powerset_base(&self) -> Option<Vec<CV>> {
+        let CV::Set(xs) = self else { return None };
+        if !xs.len().is_power_of_two() {
+            return None;
+        }
+        let mut all = Vec::new();
+        for x in xs {
+            let CV::Set(ys) = x else { return None };
+            all.extend(ys.iter().cloned());
+        }
+        let CV::Set(b) = CV::listed(all) else {
+            unreachable!()
+        };
+        (b.len() < usize::BITS as usize && xs.len() == 1 << b.len()).then_some(b)
     }
 
     /// The union of two constant sets, kept described when either is infinite
@@ -299,7 +360,7 @@ impl CV {
                 }
                 Sym::Subset(s) => {
                     let base = s.elems()?;
-                    if base.len() > 20 {
+                    if base.len() > MAX_SUBSET_BASE {
                         return Err(format!(
                             "SUBSET of {} elements is too large to enumerate",
                             base.len()
@@ -315,7 +376,7 @@ impl CV {
                                 .collect(),
                         ));
                     }
-                    let CV::Set(xs) = CV::set(out) else {
+                    let CV::Set(xs) = CV::listed(out) else {
                         unreachable!()
                     };
                     Ok(xs)
@@ -438,6 +499,16 @@ impl CV {
                 Sym::Subset(b) => match self {
                     CV::Set(xs) => {
                         for x in xs {
+                            if !x.member(b)? {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    }
+                    // a described set, such as SUBSET (1..13), by its members, refused when it
+                    // has too many to list
+                    CV::Sym(_) => {
+                        for x in self.elems()? {
                             if !x.member(b)? {
                                 return Ok(false);
                             }

@@ -253,6 +253,10 @@ impl Ty {
                 }
             });
         }
+        // a listed SUBSET encodes as one, a bitset over its members
+        if let Some(b) = s.powerset_base() {
+            return Ok(Ty::Set(Rc::new(Univ::new(b))));
+        }
         let xs = s.elems()?;
         if xs.is_empty() {
             return Err("the empty set has no element type".into());

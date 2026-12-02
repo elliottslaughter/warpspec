@@ -1054,6 +1054,66 @@
           "result": "evaluation error"
         }
       ]
+    },
+    {
+      "path": "specs/regress/SubsetFilter.tla",
+      "models": [
+        {
+          "path": "specs/regress/SubsetFilter.cfg",
+          "result": "success",
+          "distinctStates": 8,
+          "totalStates": 20,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SubsetFilterEqual.tla",
+      "models": [
+        {
+          "path": "specs/regress/SubsetFilterEqual.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SubsetFilterForms.tla",
+      "models": [
+        {
+          "path": "specs/regress/SubsetFilterForms.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SubsetListedMember.tla",
+      "models": [
+        {
+          "path": "specs/regress/SubsetListedMember.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 5,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/EnumLargeSubset.tla",
+      "models": [
+        {
+          "path": "specs/regress/EnumLargeSubset.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 5,
+          "stateDepth": 2
+        }
+      ]
     }
   ]
 }

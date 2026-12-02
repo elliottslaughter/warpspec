@@ -438,6 +438,14 @@ pub fn mask(width: u32) -> u64 {
     }
 }
 
+/// Whether `a` names `n` anywhere, bound or free
+fn mentions(a: &Ast, n: &str) -> bool {
+    matches!(a, Ast::Ident(x) | Ast::Apply(x, _) if x == n)
+        || tla_mc::compile::children(a)
+            .into_iter()
+            .any(|c| mentions(c, n))
+}
+
 fn bv(v: &V) -> R<String> {
     match v {
         V::C(CV::Bool(b)) => Ok(b.to_string()),
@@ -2329,6 +2337,12 @@ impl<'a> Gen<'a> {
                 if let CV::Sym(sym) = sc {
                     return self.mem_sym(cx, x, sym);
                 }
+                // a listed SUBSET is tested as one, by a set's members, not member by member
+                if matches!(x, Set(..))
+                    && let Some(b) = sc.powerset_base()
+                {
+                    return self.mem_sym(cx, x, &Sym::Subset(CV::Set(b)));
+                }
                 let xs = sc.elems()?;
                 match x {
                     I(c) => {
@@ -2776,6 +2790,18 @@ impl<'a> Gen<'a> {
                         acc = self.and(cx, acc, inside)?;
                     }
                     acc
+                }
+                // an enum is in the powerset when its value is one of the universe's members
+                // that is, listed rather than canonical so the test does not come back here
+                E(u, _) => {
+                    let s = CV::Sym(Box::new(sym.clone()));
+                    let mut sub = Vec::new();
+                    for v in &u.list {
+                        if v.member(&s)? {
+                            sub.push(v.clone());
+                        }
+                    }
+                    return self.mem(cx, x, &C(CV::listed(sub)));
                 }
                 _ => C(CV::Bool(false)),
             },
@@ -5452,6 +5478,70 @@ impl<'a> Gen<'a> {
         acc.ok_or("application of an empty function".into())
     }
 
+    /// `{E \in SUBSET Y : \A e \in E : P}`, where P does not name E, as `SUBSET {e \in Y : P}`:
+    /// a subset of Y has only members satisfying P exactly when it is a subset of the members of
+    /// Y that do. Taken only when Y is a listed constant set whose SUBSET is too large to list,
+    /// which the filter would otherwise enumerate. TLC evaluates P on every member of Y when it
+    /// enumerates the filter, through the singletons, but a membership test evaluates P only on
+    /// the members of the set tested, so P must also be a constant Boolean that raises nothing
+    /// on each member of Y
+    fn subset_filter(
+        &self,
+        cx: &mut Cx,
+        env: &Env<'a>,
+        b: &'a Bound,
+        pred: &'a Ast,
+    ) -> R<Option<V>> {
+        let ([set_name], false) = (b.names.as_slice(), b.tuple) else {
+            return Ok(None);
+        };
+        let (Ast::Prefix("SUBSET", y), Ast::Quant(true, qs, body)) = (&b.set, pred) else {
+            return Ok(None);
+        };
+        let [q] = qs.as_slice() else {
+            return Ok(None);
+        };
+        let ([elem], false, Ast::Ident(over)) = (q.names.as_slice(), q.tuple, &q.set) else {
+            return Ok(None);
+        };
+        if over != set_name || elem == set_name || mentions(body, set_name) {
+            return Ok(None);
+        }
+        let V::C(base) = self.ev(cx, env, y)? else {
+            return Ok(None);
+        };
+        let Ok(ys) = base.elems() else {
+            return Ok(None);
+        };
+        if ys.len() <= crate::cv::MAX_SUBSET_BASE {
+            return Ok(None);
+        }
+        let mut keep = Vec::new();
+        for x in ys {
+            // a probe, so evaluating P leaves no checks or memos behind
+            let mut probe = cx.clone();
+            probe.used_prime = false;
+            // counted per check raised, as one merged into an earlier check of the same
+            // condition leaves `checks` as long as it was; and a P that reads the state is
+            // constant only on this branch, which a memo of the filter would not record
+            let raised = (probe.raised, probe.unlogged, probe.err_at.len());
+            let reads = self.state_reads.get();
+            let env2 = bind(env, elem, Bind::Val(V::C(x.clone())));
+            let quiet = |p: &Cx| {
+                (p.raised, p.unlogged, p.err_at.len()) == raised
+                    && !p.used_prime
+                    && self.state_reads.get() == reads
+            };
+            match self.ev(&mut probe, &env2, body) {
+                Ok(V::C(CV::Bool(true))) if quiet(&probe) => keep.push(x),
+                Ok(V::C(CV::Bool(false))) if quiet(&probe) => {}
+                _ => return Ok(None),
+            }
+        }
+        // in the one form any SUBSET of the same set takes, so it equals the sets it equals
+        Ok(Some(V::C(CV::powerset(CV::set(keep)))))
+    }
+
     /// Raises TLC's error for a runtime argument outside a function's domain `dom`: a range
     /// test for an integer over a contiguous integer domain, one bitmask test for an enum,
     /// else a test per value the argument can take outside the domain
@@ -6162,7 +6252,7 @@ impl<'a> Gen<'a> {
             Ast::Prefix(op, x) => {
                 let v = self.ev(cx, env, x)?;
                 match (*op, v) {
-                    ("SUBSET", C(c)) => C(CV::Sym(Box::new(Sym::Subset(c)))),
+                    ("SUBSET", C(c)) => C(CV::powerset(c)),
                     ("SUBSET", v @ (V::Set(..) | V::Elems(_))) => V::X(Box::new(SetX::Subset(v))),
                     // a member that is infinite keeps the union described
                     ("UNION", C(c)) => {
@@ -6347,6 +6437,9 @@ impl<'a> Gen<'a> {
                 norm(V::Elems(vs))
             }
             Ast::SetFilter(b, pred) => {
+                if let Some(v) = self.subset_filter(cx, env, b, pred)? {
+                    return Ok(v);
+                }
                 let s = self.ev(cx, env, &b.set)?;
                 let mut picked = Vec::new();
                 for (e2, g, _) in self.bindings(cx, env, std::slice::from_ref(&**b))? {
