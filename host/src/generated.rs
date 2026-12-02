@@ -513,6 +513,7 @@ models! {
     trace_pruned => "../../model/gen/trace_pruned.rs",
     trace_pruned_init => "../../model/gen/trace_pruned_init.rs",
     pruned_seq_prop => "../../model/gen/pruned_seq_prop.rs",
+    seq_cap_enabled => "../../model/gen/seq_cap_enabled.rs",
     pruned_unshown => "../../model/gen/pruned_unshown.rs",
     pruned_kept_trace => "../../model/gen/pruned_kept_trace.rs",
 }
@@ -1333,5 +1334,22 @@ pub mod gpu {
         let levels_s = start_levels.elapsed().as_secs_f64();
         let dev = ctx.name()?;
         Ok(summary::<P>("gpu", &tot, secs, json!({"device": dev, "inline": inline, "slots": slots, "frontier": frontier, "setup_s": setup_s, "levels_s": levels_s, "levels": per_level})))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enabled_over_a_cut_short_append_stops_the_run() {
+        // TLC finds Inv violated in the initial state, where ENABLED tests Len(Append(s, 1))
+        // of a sequence at its cap; the checker cannot hold that value, so it stops rather
+        // than evaluate ENABLED on the cut-short one and pass
+        let e = cpu_bfs_of::<seq_cap_enabled::Params>(false, 1, 1 << 10).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "checker error: encoding overflow in invariant Inv"
+        );
     }
 }

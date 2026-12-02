@@ -3405,6 +3405,27 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
         );
     }
 
+    /// A guard over an Append past a CONSTRAINT cap reads a cut-short value, so one that the
+    /// cap alone makes false is refused rather than dropped with the check that catches it
+    #[test]
+    fn guard_false_only_by_a_cut_short_append_is_refused() {
+        // TLC: ENABLED holds on the pruned step, where Len(Append(s, 1)) = 13, so Prop fails
+        let err = compile_main(
+            "cutshortguard",
+            &[(
+                "Main",
+                "EXTENDS Integers, Sequences\nVARIABLES s, x\nInit == s = <<0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>> /\\ x = 0\nNext == UNCHANGED s /\\ x' = 1\nBound == Len(s) <= 12 /\\ x <= 0\nTypeOK == s \\in Seq(Int)\nFits == ~(ENABLED (Len(Append(s, 1)) > 12 /\\ x' = 1))\nProp == [][Fits]_x",
+            )],
+            "INIT Init\nNEXT Next\nCONSTRAINT Bound\nINVARIANT TypeOK\nPROPERTY Prop\n",
+        )
+        .expect_err("a guard false only by the cap must be refused");
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("a guard that appends past the sequence capacity a CONSTRAINT bounds"),
+            "{msg}"
+        );
+    }
+
     /// CommunityModules and TLCExt load from the generator itself when no --lib is given, and
     /// a module of the same name in the spec's directory replaces the built-in one
     #[test]

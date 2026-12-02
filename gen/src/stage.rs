@@ -119,6 +119,9 @@ pub struct Cx {
     /// How many checks were raised through `check`, and how many were pushed past it
     pub raised: usize,
     pub unlogged: usize,
+    /// How many `Kind::Truncated` checks were raised, so a guard can tell it read a value an
+    /// Append past a CONSTRAINT cap cut short
+    pub truncs: usize,
     /// The temp holding each conjunction of conds a check was guarded by
     pub guard_tmps: HashMap<String, String>,
     /// The temp already bound to each `type = expr` on this branch, so a repeat reuses it
@@ -975,6 +978,9 @@ impl<'a> Gen<'a> {
             }
         }
         cx.raised += 1;
+        if kind == Kind::Truncated {
+            cx.truncs += 1;
+        }
     }
 
     /// Records that `ok` must hold when `guard` does, merged into the check of the same

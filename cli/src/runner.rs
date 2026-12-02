@@ -13,27 +13,56 @@ use crate::runtime::{self, Tree};
 /// The model's name inside the runner: its module, and the prefix of its GPU kernels
 pub const MODEL_NAME: &str = "user_spec";
 
+/// The Rust flags cargo hands rustc for a build started from this environment, in cargo's
+/// order of precedence
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RustFlags {
+    /// `CARGO_ENCODED_RUSTFLAGS`, which wins whenever it is set, even empty
+    Encoded(String),
+    /// `RUSTFLAGS`, which wins over cargo's config whenever it is set, even empty
+    Plain(String),
+    /// Neither variable, so cargo's config files decide
+    Config,
+}
+
+impl RustFlags {
+    fn from_env() -> Self {
+        let var = |n| std::env::var_os(n).map(|v| v.to_string_lossy().into_owned());
+        Self::from_vars(var("CARGO_ENCODED_RUSTFLAGS"), var("RUSTFLAGS"))
+    }
+
+    fn from_vars(encoded: Option<String>, plain: Option<String>) -> Self {
+        match (encoded, plain) {
+            (Some(f), _) => Self::Encoded(f),
+            (None, Some(f)) => Self::Plain(f),
+            (None, None) => Self::Config,
+        }
+    }
+
+    /// Bytes that tell every variant and value apart
+    fn key(&self) -> String {
+        match self {
+            Self::Encoded(f) => format!("encoded\0{f}"),
+            Self::Plain(f) => format!("plain\0{f}"),
+            Self::Config => "config".into(),
+        }
+    }
+}
+
 /// The cache key of the runner built for `source` on `arch`: everything that changes the
 /// binary, Rust flags included, since `--cfg warpspec_gpu_pruned_checks` in them turns the
 /// GPU's checks of pruned states on
 pub fn cache_key(arch: &str, source: &str) -> String {
-    let var = |n| std::env::var(n).unwrap_or_default();
-    key_of(
-        arch,
-        source,
-        &var("RUSTFLAGS"),
-        &var("CARGO_ENCODED_RUSTFLAGS"),
-    )
+    key_of(arch, source, &RustFlags::from_env())
 }
 
-fn key_of(arch: &str, source: &str, rustflags: &str, encoded_rustflags: &str) -> String {
+fn key_of(arch: &str, source: &str, flags: &RustFlags) -> String {
     cache::hash_parts([
         runtime::hash().as_bytes(),
         arch.as_bytes(),
         MODEL_NAME.as_bytes(),
         source.as_bytes(),
-        rustflags.as_bytes(),
-        encoded_rustflags.as_bytes(),
+        flags.key().as_bytes(),
     ])[..20]
         .to_string()
 }
@@ -430,25 +459,34 @@ mod tests {
 
     #[test]
     fn rust_flags_select_their_own_runner() {
-        let plain = key_of("gpu-sm_120", "model", "", "");
-        let checked = key_of(
-            "gpu-sm_120",
-            "model",
-            "--cfg warpspec_gpu_pruned_checks",
-            "",
+        use RustFlags::{Config, Encoded, Plain};
+        let cfg = "--cfg warpspec_gpu_pruned_checks";
+        let key = |f: RustFlags| key_of("gpu-sm_120", "model", &f);
+        let keys = [
+            key(Config),
+            key(Plain(String::new())),
+            key(Plain(cfg.into())),
+            // cargo ignores RUSTFLAGS once CARGO_ENCODED_RUSTFLAGS is set, even empty
+            key(Encoded(String::new())),
+            key(Encoded("--cfg\x1fwarpspec_gpu_pruned_checks".into())),
+        ];
+        for (i, a) in keys.iter().enumerate() {
+            assert_eq!(a.len(), 20);
+            for b in &keys[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        assert_eq!(keys[2], key(Plain(cfg.into())));
+        assert_eq!(
+            RustFlags::from_vars(Some(String::new()), Some(cfg.into())),
+            Encoded(String::new())
         );
-        let encoded = key_of(
-            "gpu-sm_120",
-            "model",
-            "",
-            "--cfg\x1fwarpspec_gpu_pruned_checks",
+        assert_eq!(
+            RustFlags::from_vars(None, Some(cfg.into())),
+            Plain(cfg.into())
         );
-        assert_eq!(plain.len(), 20);
-        assert_eq!(plain, key_of("gpu-sm_120", "model", "", ""));
-        assert_ne!(plain, checked);
-        assert_ne!(plain, encoded);
-        assert_ne!(checked, encoded);
-        assert_ne!(plain, key_of("cpu", "model", "", ""));
+        assert_eq!(RustFlags::from_vars(None, None), Config);
+        assert_ne!(keys[0], key_of("cpu", "model", &Config));
     }
 
     #[test]

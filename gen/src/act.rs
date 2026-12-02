@@ -78,7 +78,15 @@ impl<'a> Gen<'a> {
     /// Evaluates `e` as a guard in branch `br`
     fn guard_expr(&self, mut br: Cx, env: &Env<'a>, e: &'a Ast) -> R<Option<Cx>> {
         br.used_prime = false;
+        let truncs = br.truncs;
         match self.ev_branch(&mut br, env, e)? {
+            // the cap that cut the Append short also bounds its length, so a guard such as
+            // `Len(Append(s, x)) > N` folds to false whatever TLC finds, and dropping the
+            // branch would drop the check that catches the cut
+            Some(V::C(CV::Bool(false))) if br.truncs > truncs => Err(
+                "a guard that appends past the sequence capacity a CONSTRAINT bounds, and is false by that bound alone, is not supported"
+                    .into(),
+            ),
             Some(v) => self.guard(br, v),
             None => Ok(Some(br)),
         }
