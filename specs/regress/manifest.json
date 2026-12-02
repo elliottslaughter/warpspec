@@ -1411,6 +1411,15 @@
           "stateDepth": 6
         }
       ]
+    },
+    {
+      "path": "specs/regress/MapBound.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapBound.cfg",
+          "result": "safety failure: TypeOK"
+        }
+      ]
     }
   ]
 }

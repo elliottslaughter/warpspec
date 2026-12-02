@@ -651,8 +651,7 @@ impl Ty {
                 .iter_mut()
                 .for_each(|(k, t)| t.claimed(&format!("{path}[{k}]"))),
             Ty::Seq { elem, .. } => elem.claimed(&format!("{path}[_]")),
-            // a map's value bounds stay encoding bounds, so a step past one is an overflow
-            Ty::Map { .. } => {}
+            Ty::Map { val, .. } => val.claimed(&format!("{path}[_]")),
             Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
         }
     }
@@ -757,7 +756,9 @@ impl Ty {
                     notes.extend(said);
                 }
             }
-            Ty::Map { .. } => {}
+            // a map's values are decoded and encoded again wherever they move, so unlike a
+            // sequence's elements they may widen past their bit width
+            Ty::Map { val, .. } => val.widen(slack, reach, notes),
             Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
         }
     }

@@ -73,6 +73,7 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
         "specs/regress/MapZSeqTrace.cfg",
         "regress/map_zseq_trace-w1.log",
     ),
+    ("specs/regress/MapBound.cfg", "regress/map_bound-w1.log"),
 ];
 
 /// Options for `cargo xtask verify traces`
