@@ -1362,6 +1362,55 @@
           "stateDepth": 1
         }
       ]
+    },
+    {
+      "path": "specs/regress/MapZSeq.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapZSeq.cfg",
+          "result": "success",
+          "distinctStates": 547,
+          "totalStates": 667,
+          "stateDepth": 5
+        },
+        {
+          "path": "specs/regress/MapZSeqTrace.cfg",
+          "result": "safety failure: Bad"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapBag.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapBag.cfg",
+          "result": "success",
+          "distinctStates": 85,
+          "totalStates": 277,
+          "stateDepth": 7
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapApplyErr.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapApplyErr.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SymMapBag.tla",
+      "models": [
+        {
+          "path": "specs/regress/SymMapBag.cfg",
+          "result": "success",
+          "distinctStates": 9,
+          "totalStates": 38,
+          "stateDepth": 6
+        }
+      ]
     }
   ]
 }

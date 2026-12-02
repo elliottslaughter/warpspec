@@ -1,0 +1,64 @@
+# java -XX:+UseParallelGC -Xmx4g -cp /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-cov-maps-a388b1d083a9b25d/tools/tla2tools.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-cov-maps-a388b1d083a9b25d/tools/CommunityModules-deps.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-cov-maps-a388b1d083a9b25d/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-cov-maps-a388b1d083a9b25d/corpus/examples/specifications/LeastCircularSubstring/MCLeastCircularSubstringMedium.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/leastcircularsubstring_mcleastcircularsubstringmedium MCLeastCircularSubstring.tla
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 112 and seed 4650265296116538230 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 3626508] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-cov-maps-a388b1d083a9b25d/corpus/examples/specifications/LeastCircularSubstring/MCLeastCircularSubstring.tla
+Parsing file /tmp/tlc-14462057242056513357/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-cov-maps-a388b1d083a9b25d/corpus/examples/specifications/LeastCircularSubstring/LeastCircularSubstring.tla
+Parsing file /tmp/tlc-14462057242056513357/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-14462057242056513357/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-cov-maps-a388b1d083a9b25d/corpus/examples/specifications/LeastCircularSubstring/ZSequences.tla
+Parsing file /tmp/tlc-14462057242056513357/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-14462057242056513357/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-14462057242056513357/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-14462057242056513357/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module ZSequences
+Semantic processing of module LeastCircularSubstring
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MCLeastCircularSubstring
+Linting of module ZSequences
+Linting of module LeastCircularSubstring
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MCLeastCircularSubstring
+Starting... (2026-12-02 12:39:37)
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Computed 8 initial states...
+Computed 16 initial states...
+Computed 32 initial states...
+Computed 64 initial states...
+Computed 128 initial states...
+Computed 256 initial states...
+Computed 512 initial states...
+Computed 1024 initial states...
+Computed 2048 initial states...
+Computed 4096 initial states...
+Computed 8192 initial states...
+Finished computing initial states: 9841 distinct states generated at 2026-12-02 12:39:45.
+Progress(2) at 2026-12-02 12:39:48: 14,912 states generated (14,912 s/min), 14,912 distinct states found (14,912 ds/min), 9,840 states left on queue.
+Progress(12) at 2026-12-02 12:40:48: 115,995 states generated (101,083 s/min), 115,991 distinct states found (101,079 ds/min), 9,836 states left on queue.
+Progress(21) at 2026-12-02 12:41:48: 198,913 states generated (82,918 s/min), 198,906 distinct states found (82,915 ds/min), 9,833 states left on queue.
+Progress(29) at 2026-12-02 12:42:48: 277,323 states generated (78,410 s/min), 277,310 distinct states found (78,404 ds/min), 9,827 states left on queue.
+Progress(35) at 2026-12-02 12:43:48: 340,902 states generated (63,579 s/min), 340,881 distinct states found (63,571 ds/min), 9,819 states left on queue.
+Progress(45) at 2026-12-02 12:44:48: 435,629 states generated (94,727 s/min), 435,586 distinct states found (94,705 ds/min), 9,797 states left on queue.
+Progress(55) at 2026-12-02 12:45:48: 539,520 states generated (103,891 s/min), 539,419 distinct states found (103,833 ds/min), 9,739 states left on queue.
+Progress(64) at 2026-12-02 12:46:48: 624,727 states generated (85,207 s/min), 624,542 distinct states found (85,123 ds/min), 9,655 states left on queue.
+Progress(75) at 2026-12-02 12:47:48: 731,298 states generated (106,571 s/min), 730,866 distinct states found (106,324 ds/min), 9,408 states left on queue.
+Progress(89) at 2026-12-02 12:48:48: 854,580 states generated (123,282 s/min), 853,269 distinct states found (122,403 ds/min), 8,529 states left on queue.
+Progress(106) at 2026-12-02 12:49:48: 980,508 states generated (125,928 s/min), 975,707 distinct states found (122,438 ds/min), 5,039 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 5.4E-10
+  based on the actual fingerprints:  val = 3.5E-8
+1017073 states generated, 1007232 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 131.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+Finished in 10min 36s at (2026-12-02 12:50:12)

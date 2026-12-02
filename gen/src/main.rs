@@ -1252,6 +1252,11 @@ fn describe(t: &Ty) -> String {
             cap.map_or("?".into(), |c| c.to_string()),
             if *cap_c { "[c]" } else { "" }
         ),
+        Ty::Map { keys, val } => format!(
+            "function over a subset of {} keys -> {}",
+            keys.len(),
+            describe(val)
+        ),
     }
 }
 

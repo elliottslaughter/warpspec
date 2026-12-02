@@ -50,6 +50,14 @@ pub enum Ty {
         shapes: Rc<Univ>,
         fields: Vec<(String, Ty)>,
     },
+    /// a function whose domain varies between values, such as a bag or a zero-based sequence:
+    /// packed as its domain, a bitset over the finite universe `keys`, then one value per key
+    /// in universe order. A key outside the domain packs as zero bits, so equal functions
+    /// pack equally
+    Map {
+        keys: Rc<Univ>,
+        val: Box<Ty>,
+    },
 }
 
 /// Where an integer bound came from, which decides what a value past it means
@@ -212,6 +220,7 @@ impl Ty {
                 elem, cap: Some(c), ..
             } => clog2(*c as u128 + 1) + *c as u32 * elem.width()?,
             Ty::Seq { .. } => return Err("sequence without a length bound".into()),
+            Ty::Map { keys, val } => keys.len() as u32 * (1 + val.width()?),
         })
     }
 
@@ -372,6 +381,25 @@ impl Ty {
                     out.push((k.clone(), Ty::of_set(&vals)?));
                 }
                 return Ok(Ty::Fun(out));
+            }
+        }
+        // functions whose domains differ, such as the zero-based sequences up to some length:
+        // a map over every key any of them has, unless they are few enough for an enum
+        if xs.len() > MAX_SEQ_ENUM && xs.iter().all(|x| matches!(x, CV::Fun(_) | CV::Tup(_))) {
+            let (mut keys, mut vals) = (Vec::new(), Vec::new());
+            for x in &xs {
+                for (k, v) in x.graph().unwrap() {
+                    keys.push(k);
+                    vals.push(v);
+                }
+            }
+            if let CV::Set(keys) = CV::set(keys)
+                && !keys.is_empty()
+            {
+                return Ok(Ty::Map {
+                    keys: Rc::new(Univ::new(keys)),
+                    val: Box::new(Ty::of_set(&CV::set(vals))?),
+                });
             }
         }
         // strings, model values and anything mixed: an index into the listed set
@@ -576,7 +604,19 @@ impl Ty {
                 let graphs: Vec<Vec<(CV, CV)>> = vals.iter().map(|v| v.graph().ok_or(format!("{path}: mixed initial values"))).collect::<R<_>>()?;
                 let dom: Vec<CV> = graphs[0].iter().map(|(k, _)| k.clone()).collect();
                 if graphs.iter().any(|g| !g.iter().map(|(k, _)| k).eq(dom.iter())) {
-                    return Err(format!("{path}: initial functions differ in domain"));
+                    // domains that differ between initial states, as a bag's or a zero-based
+                    // sequence's do: a map over every key Init gives, widened by the keys Next
+                    // stores, its values sharing one inferred type
+                    let t = format!("{path}[dom]");
+                    let mut keys: Vec<CV> = graphs.iter().flat_map(|g| g.iter().map(|(k, _)| k.clone())).chain(more(&t)).collect();
+                    keys.sort();
+                    keys.dedup();
+                    let col: Vec<CV> = graphs.iter().flat_map(|g| g.iter().map(|(_, v)| v.clone())).collect();
+                    if col.is_empty() {
+                        return Err(format!("{path}: Init gives only empty functions; give it a TypeOK conjunct"));
+                    }
+                    let val = Ty::infer(&format!("{path}[_]"), &col, extra)?;
+                    return Ok(Ty::Map { keys: Rc::new(Univ::tagged(keys, t)), val: Box::new(val) });
                 }
                 if dom.is_empty() {
                     return Err(format!("{path}: Init gives an empty function or sequence; give it a TypeOK conjunct"));
@@ -611,6 +651,8 @@ impl Ty {
                 .iter_mut()
                 .for_each(|(k, t)| t.claimed(&format!("{path}[{k}]"))),
             Ty::Seq { elem, .. } => elem.claimed(&format!("{path}[_]")),
+            // a map's value bounds stay encoding bounds, so a step past one is an overflow
+            Ty::Map { .. } => {}
             Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
         }
     }
@@ -631,6 +673,7 @@ impl Ty {
             }
             Ty::Fun(kv) => kv.iter_mut().for_each(|(_, t)| t.unclaim()),
             Ty::Seq { elem, .. } => elem.unclaim(),
+            Ty::Map { val, .. } => val.unclaim(),
             Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
         }
     }
@@ -714,6 +757,7 @@ impl Ty {
                     notes.extend(said);
                 }
             }
+            Ty::Map { .. } => {}
             Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
         }
     }
@@ -783,6 +827,15 @@ impl Ty {
                     .map(|(_, x)| x)
                     .collect();
                 elem.fit_init(slack, &format!("{path}[_]"), &sub, notes);
+            }
+            Ty::Map { val, .. } => {
+                let sub: Vec<CV> = vals
+                    .iter()
+                    .filter_map(|v| v.graph())
+                    .flatten()
+                    .map(|(_, x)| x)
+                    .collect();
+                val.fit_init(slack, &format!("{path}[_]"), &sub, notes);
             }
             Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
         }
@@ -854,6 +907,7 @@ impl Ty {
                 }
                 Ok(())
             }
+            Ty::Map { val, .. } => val.close(slack, &format!("{path}[_]"), notes),
             Ty::Bool | Ty::Enum(_) | Ty::Set(_) => Ok(()),
         }
     }
@@ -885,6 +939,14 @@ pub enum Lay {
     Set(Rc<Univ>, Vec<Pos>),
     Rec(Vec<(String, Lay)>),
     Fun(Vec<(CV, Lay)>),
+    /// a map's domain as bitset chunks over `keys`, then each key's value in one leaf of
+    /// type `val`, zero where the key is outside the domain
+    Map {
+        keys: Rc<Univ>,
+        dom: Vec<Pos>,
+        vals: Vec<Pos>,
+        val: Ty,
+    },
 }
 
 pub struct Layout {
@@ -903,6 +965,7 @@ impl Lay {
             Lay::Set(_, ps) => out.extend(ps.iter().copied()),
             Lay::Rec(xs) => xs.iter().for_each(|(_, l)| l.positions(out)),
             Lay::Fun(xs) => xs.iter().for_each(|(_, l)| l.positions(out)),
+            Lay::Map { dom, vals, .. } => out.extend(dom.iter().chain(vals).copied()),
         }
     }
 }
@@ -934,6 +997,54 @@ impl Layout {
                         .map(|(k, t)| Ok((k.clone(), shape(t, format!("{path}[{k}]"), leaves)?)))
                         .collect::<R<_>>()?,
                 ),
+                Ty::Map { keys, val } => {
+                    if keys.len() > MAX_SET_BITS {
+                        return Err(format!(
+                            "{path}: a function over a universe of {} keys is too wide to pack (limit {MAX_SET_BITS})",
+                            keys.len()
+                        ));
+                    }
+                    let vw = val.width()?;
+                    if vw > 64 {
+                        return Err(format!(
+                            "{path}: a function whose domain varies, with {vw}-bit values that do not fit one word"
+                        ));
+                    }
+                    let mut dom = Vec::new();
+                    for c in 0..keys.words() {
+                        let width = (keys.len() - 64 * c).min(64) as u32;
+                        dom.push(Pos {
+                            id: leaves.len(),
+                            w: 0,
+                            off: 0,
+                            width,
+                        });
+                        leaves.push((
+                            width,
+                            format!(
+                                "{path} (domain bits {}..{})",
+                                64 * c,
+                                64 * c + width as usize
+                            ),
+                        ));
+                    }
+                    let mut vals = Vec::new();
+                    for k in &keys.list {
+                        vals.push(Pos {
+                            id: leaves.len(),
+                            w: 0,
+                            off: 0,
+                            width: vw,
+                        });
+                        leaves.push((vw, format!("{path}[{k}]")));
+                    }
+                    Lay::Map {
+                        keys: keys.clone(),
+                        dom,
+                        vals,
+                        val: (**val).clone(),
+                    }
+                }
                 Ty::Set(u) => {
                     if u.len() > MAX_SET_BITS {
                         return Err(format!(
@@ -1035,6 +1146,10 @@ impl Layout {
                 Lay::Set(_, ps) => ps.iter_mut().for_each(|p| (p.w, p.off) = place[p.id]),
                 Lay::Rec(fs) => fs.iter_mut().for_each(|(_, l)| fix(l, place)),
                 Lay::Fun(kv) => kv.iter_mut().for_each(|(_, l)| fix(l, place)),
+                Lay::Map { dom, vals, .. } => dom
+                    .iter_mut()
+                    .chain(vals.iter_mut())
+                    .for_each(|p| (p.w, p.off) = place[p.id]),
             }
         }
         for (_, l) in &mut lays {

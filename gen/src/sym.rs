@@ -144,6 +144,10 @@ fn encoding(t: &Ty) -> Ty {
             cap: *cap,
             cap_c: false,
         },
+        Ty::Map { keys, val } => Ty::Map {
+            keys: keys.clone(),
+            val: Box::new(encoding(val)),
+        },
         Ty::Bool | Ty::Enum(_) | Ty::Set(_) => t.clone(),
     }
 }
@@ -261,6 +265,7 @@ impl Emit<'_> {
                 }
                 true
             }
+            Ty::Map { keys, val } => is_id(&remap(keys, self.p, path)?) && self.fixed(val, path)?,
         })
     }
 
@@ -368,6 +373,57 @@ impl Emit<'_> {
                         width: 1,
                     };
                     self.copy(&a, &b, u32::MAX, NO_COND);
+                }
+            }
+            (Lay::Map { keys: u, .. }, Lay::Map { keys: u2, .. }) if u != u2 => {
+                return Err(format!(
+                    "{path}: a function over different keys than its symmetric image's, so SYMMETRY does not apply"
+                ));
+            }
+            (
+                Lay::Map {
+                    keys,
+                    dom,
+                    vals,
+                    val,
+                },
+                Lay::Map {
+                    dom: dom2,
+                    vals: vals2,
+                    ..
+                },
+            ) => {
+                // a key's domain bit and value move to its image's; a value is remapped only
+                // where its key is present, so an absent key's zero bits stay zero
+                let m = remap(keys, self.p, path)?;
+                let fixed = val.width()? == 0 || self.fixed(val, path)?;
+                let tab = match (fixed, val) {
+                    (true, _) => u32::MAX,
+                    (false, Ty::Enum(u)) => {
+                        let r = remap(u, self.p, path)?;
+                        self.table(&r, val.width()?)
+                    }
+                    (false, t) => {
+                        return Err(format!(
+                            "{path}: SYMMETRY over function values of {t:?} is not supported"
+                        ));
+                    }
+                };
+                let bit = |ps: &[Pos], i: usize| Pos {
+                    id: ps[i / 64].id,
+                    w: ps[i / 64].w,
+                    off: ps[i / 64].off + (i % 64) as u32,
+                    width: 1,
+                };
+                for (i, j) in m.iter().enumerate() {
+                    let (a, b) = (bit(dom, i), bit(dom2, *j));
+                    self.copy(&a, &b, u32::MAX, NO_COND);
+                    let cond = if tab == u32::MAX {
+                        NO_COND
+                    } else {
+                        (a.w, a.off, 1, 0)
+                    };
+                    self.copy(&vals[i], &vals2[*j], tab, cond);
                 }
             }
             (Lay::Rec(fs), Lay::Rec(gs)) => {

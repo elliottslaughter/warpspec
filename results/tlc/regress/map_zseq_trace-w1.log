@@ -1,0 +1,51 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 0 and seed 3713479091276805475 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 3549617] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-cov-maps-a388b1d083a9b25d/specs/regress/MapZSeq.tla
+Parsing file /tmp/tlc-7101478493228454569/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-7101478493228454569/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-7101478493228454569/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-7101478493228454569/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-7101478493228454569/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-7101478493228454569/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-7101478493228454569/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MapZSeq
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MapZSeq
+Starting... (2026-12-02 12:26:25)
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Computed 8 initial states...
+Computed 16 initial states...
+Computed 32 initial states...
+Computed 64 initial states...
+Finished computing initial states: 121 distinct states generated at 2026-12-02 12:26:30.
+Error: Invariant Bad is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ f = (0 :> -1 @@ 1 :> -1 @@ 2 :> -1 @@ 3 :> -1)
+/\ i = 0
+/\ s = (0 :> 2 @@ 1 :> 2 @@ 2 :> 2)
+
+State 2: <Step line 14, col 9 to line 17, col 22 of module MapZSeq>
+/\ f = (0 :> -1 @@ 1 :> 2 @@ 2 :> -1 @@ 3 :> -1)
+/\ i = 1
+/\ s = (0 :> 2 @@ 1 :> 2 @@ 2 :> 2)
+
+State 3: <Step line 14, col 9 to line 17, col 22 of module MapZSeq>
+/\ f = (0 :> -1 @@ 1 :> 2 @@ 2 :> 5 @@ 3 :> -1)
+/\ i = 2
+/\ s = (0 :> 2 @@ 1 :> 2 @@ 2 :> 2)
+
+280 states generated, 277 distinct states found, 116 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 13s at (2026-12-02 12:26:33)
+Trace exploration spec path: ./MapZSeq_TTrace_1796235979.tla
