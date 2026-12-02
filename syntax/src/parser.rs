@@ -37,11 +37,11 @@ pub type PResult<T> = Result<T, ParseError>;
 /// Parses the outermost module in `src`
 pub fn parse(src: &str) -> PResult<Module> {
     let lexed = lex(src);
-    let cut = lexed.error.as_ref().map(|_| lexed.tokens.len() - 1);
     let mut parser = Parser {
         src,
-        cut,
+        cut: lexed.error.is_some(),
         reached_cut: Cell::new(false),
+        deferred: None,
         toks: lexed.tokens,
         pos: 0,
         junctions: Vec::new(),
@@ -54,7 +54,10 @@ pub fn parse(src: &str) -> PResult<Module> {
     parser.belch_def();
     let result = parser.module();
     let Some(lex_error) = lexed.error else {
-        return result;
+        return match (result, parser.deferred) {
+            (Ok(_), Some(deferred)) => Err(deferred),
+            (result, _) => result,
+        };
     };
     match result {
         // the parser failed without looking at the bad text, so SANY's on-demand lexer never
@@ -83,11 +86,13 @@ struct Junction {
 pub(crate) struct Parser<'a> {
     src: &'a str,
     toks: Vec<Token>,
-    /// The index of the end token standing in for a lexical error, if there was one
-    cut: Option<usize>,
-    /// Whether the parser has looked at the token at `cut`, at which point SANY's lexer
-    /// would have reported the error
+    /// Whether the last token stands in for a lexical error
+    cut: bool,
+    /// Whether the parser has looked at the last token while `cut`, at which point SANY's
+    /// lexer would have reported the error
     reached_cut: Cell<bool>,
+    /// The first semantic error found while parsing, see [`Parser::defer_semantic`]
+    deferred: Option<ParseError>,
     pos: usize,
     junctions: Vec<Junction>,
     /// For each open junction item, the leftmost column of the tokens it holds (outside
@@ -111,7 +116,8 @@ impl<'a> Parser<'a> {
 
     /// The token at `index`, noting a look at the lexical error's stand-in
     fn tok_at(&self, index: usize) -> Token {
-        if self.cut == Some(index) {
+        // the stand-in stays last when DEFBREAK markers are inserted before it
+        if self.cut && index == self.toks.len() - 1 {
             self.reached_cut.set(true);
         }
         self.toks[index]
@@ -167,13 +173,16 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// An error SANY reports from its semantic pass for a tree its parser builds
-    fn semantic_error_at<T>(&self, tok: Token, message: impl Into<String>) -> PResult<T> {
-        Err(ParseError {
-            range: Some(tok.range()),
-            message: message.into(),
-            phase: Phase::Semantic,
-        })
+    /// Records an error SANY reports from its semantic pass for a tree its parser builds;
+    /// [`parse`] returns the first one if the module parses
+    fn defer_semantic(&mut self, range: Range, message: &str) {
+        if self.deferred.is_none() {
+            self.deferred = Some(ParseError {
+                range: Some(range),
+                message: message.to_owned(),
+                phase: Phase::Semantic,
+            });
+        }
     }
 
     fn unexpected<T>(&self, expecting: &str) -> PResult<T> {

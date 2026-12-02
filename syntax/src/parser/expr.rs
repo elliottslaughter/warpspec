@@ -188,10 +188,10 @@ impl<'a> Parser<'a> {
     fn label(&mut self, colons: Token) -> PResult<()> {
         self.bump();
         let label = match self.stack.top_elem() {
-            Some(Elem::Expr(expr)) => label_shape(expr),
+            Some(Elem::Expr(expr)) => label_shape(expr).map(|shape| (shape, expr.range)),
             _ => None,
         };
-        let Some((name, params)) = label else {
+        let Some(((name, params), label_range)) = label else {
             return self.error_at(colons, "`::` does not follow a label");
         };
         if &*name.name == "@" || params.iter().any(|param| &*param.name == "@") {
@@ -205,7 +205,7 @@ impl<'a> Parser<'a> {
                 && !label_op.is_some_and(|label_op| ops::Operator::prec(occ.op, label_op))
             {
                 return Err(ParseError {
-                    range: Some(name.range),
+                    range: Some(label_range),
                     message: "removing the label would change expression parsing".to_owned(),
                     phase: Phase::Parse,
                 });
@@ -448,17 +448,24 @@ impl<'a> Parser<'a> {
         Ok((guard, value))
     }
 
+    /// `[e, ...]` with no function before it: SANY's parser builds a function application
+    /// with no function, which its semantic pass rejects at the bracket, so the error is
+    /// deferred until the module has parsed and the tree gets a stand-in
+    fn bare_bracket(&mut self, open: Token, args: Vec<Expr>, close: Range) -> Expr {
+        self.defer_semantic(open.range(), "unsupported expression type `[`");
+        Expr {
+            range: span(open.range(), close),
+            kind: ExprKind::Tuple(args),
+        }
+    }
+
     fn parentheses_expression(&mut self) -> PResult<Expr> {
         let open = self.peek();
         match self.kind() {
             Tk::LParen => self.paren_expr(),
             Tk::LBc => self.brace_cases(),
             Tk::LSb => match self.s_bracket_cases()? {
-                // SANY builds a function application with no function here, which its
-                // semantic pass rejects at the bracket
-                Bracket::FcnArgs(..) => {
-                    self.semantic_error_at(open, "unsupported expression type `[`")
-                }
+                Bracket::FcnArgs(args, close) => Ok(self.bare_bracket(open, args, close)),
                 Bracket::Expr(expr) => Ok(expr),
             },
             Tk::Lab => self.tuple_or_action(),
@@ -856,13 +863,15 @@ impl<'a> Parser<'a> {
             }
             Tk::LParen => Ok((self.paren_expr()?, None)),
             Tk::LBc => Ok((self.brace_cases()?, None)),
-            Tk::LSb => match self.s_bracket_cases()? {
-                Bracket::Expr(expr) => Ok((expr, None)),
-                Bracket::FcnArgs(..) => self.error_at(
-                    self.toks[self.pos - 1],
-                    "a bracketed list is not an expression here",
-                ),
-            },
+            Tk::LSb => {
+                let open = self.peek();
+                match self.s_bracket_cases()? {
+                    Bracket::Expr(expr) => Ok((expr, None)),
+                    Bracket::FcnArgs(args, close) => {
+                        Ok((self.bare_bracket(open, args, close), None))
+                    }
+                }
+            }
             Tk::Lab => Ok((self.tuple_or_action()?, None)),
             _ => self.unexpected("an identifier or bracketed expression"),
         }
@@ -914,13 +923,17 @@ impl<'a> Parser<'a> {
                 let action = match args.pop().expect("one argument") {
                     OpOrExpr::Expr(expr) => expr,
                     // SANY's parser takes any argument here and its semantic pass rejects
-                    // an operator
+                    // an operator, so the error waits for the end of the parse
                     other => {
-                        return Err(ParseError {
-                            range: Some(other.range()),
-                            message: "an operator used where an expression is required".to_owned(),
-                            phase: Phase::Semantic,
-                        });
+                        let range = other.range();
+                        self.defer_semantic(
+                            range,
+                            "an operator used where an expression is required",
+                        );
+                        Expr {
+                            range,
+                            kind: ExprKind::Tuple(Vec::new()),
+                        }
                     }
                 };
                 Ok(Expr {

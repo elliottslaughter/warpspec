@@ -320,6 +320,9 @@ pub struct Step {
     /// the proof's level, leading zeros dropped and trailing dots removed (`<01>2.` is
     /// `<1>2`), and any other step as written, such as `<2>` or `<1>*.`
     pub label: Ident,
+    /// The step number as written, which SANY's semantic pass checks: a named step may not
+    /// use `<*>` or `<+>`
+    pub written: Rc<str>,
     /// What the step says
     pub body: StepBody,
     /// The step's own proof, when it has one

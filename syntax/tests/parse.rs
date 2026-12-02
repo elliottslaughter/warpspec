@@ -170,6 +170,11 @@ const SANY_CASES: &[(&str, &str, Option<SanyError>)] = &[
         Some((Phase::Parse, 2, 8)),
     ),
     (
+        "LabelParams",
+        "X == ~ tag(y) :: FALSE \\/ \\E y \\in {TRUE} : y",
+        Some((Phase::Parse, 2, 8)),
+    ),
+    (
         "StarStep",
         "THEOREM TRUE\n<1>a. TRUE OBVIOUS\n<1> QED BY <*>a",
         None,
@@ -188,8 +193,37 @@ const SANY_CASES: &[(&str, &str, Option<SanyError>)] = &[
         "THEOREM (TRUE TRUE)\nTHEOREM \"a\\q\"",
         Some((Phase::Parse, 2, 15)),
     ),
-    // a bad escape is reported at the escaped character
+    // a bad escape is reported at the escaped character, tab stops applied
     ("BadEscape", "A == \"a\\qb\"", Some((Phase::Parse, 2, 9))),
+    ("TabEscape", "A == \"a\\\tb\"", Some((Phase::Parse, 2, 16))),
+    // and a definition marker before the error does not hide it
+    (
+        "DefThenLex",
+        "A == TRUE\nTHEOREM (TRUE TRUE)\nTHEOREM \"a\\q\"",
+        Some((Phase::Parse, 3, 15)),
+    ),
+    // a semantic error waits until the whole module has parsed
+    (
+        "DeferBracket",
+        "X == [TRUE]\nTHEOREM (TRUE TRUE)",
+        Some((Phase::Parse, 3, 15)),
+    ),
+    (
+        "DeferFair",
+        "VARIABLE v\nX == WF_v(LAMBDA x: x)\nTHEOREM (TRUE TRUE)",
+        Some((Phase::Parse, 4, 15)),
+    ),
+    (
+        "SubBracket",
+        "X == [TRUE]_[TRUE]",
+        Some((Phase::Semantic, 2, 13)),
+    ),
+    // SANY's parser takes a named step with an implicit level; its semantic pass rejects it
+    (
+        "StarNamed",
+        "THEOREM TRUE\n<1> TRUE OBVIOUS\n<*>a. TRUE OBVIOUS\n<1> QED",
+        None,
+    ),
 ];
 
 #[test]
@@ -241,6 +275,8 @@ fn proof_trees_keep_what_semantic_analysis_needs() {
     };
     let labels: Vec<&str> = steps.iter().map(|step| &*step.label.name).collect();
     assert_eq!(labels, ["<1>a", "<01>"]);
+    let written: Vec<&str> = steps.iter().map(|step| &*step.written).collect();
+    assert_eq!(written, ["<1>a.", "<01>"]);
     let Some(Proof::By(by)) = &steps[1].proof else {
         panic!("{:?}", steps[1].proof);
     };

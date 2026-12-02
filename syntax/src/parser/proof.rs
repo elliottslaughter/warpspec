@@ -357,6 +357,7 @@ impl<'a> Parser<'a> {
             name: self.step_name(tok),
             range: tok.range(),
         };
+        let written = Rc::from(self.text(tok));
         let mut may_have_proof = false;
         let body = if qed {
             self.expect(Tk::Kw(Kw::Qed), "QED")?;
@@ -433,6 +434,7 @@ impl<'a> Parser<'a> {
         let end = self.toks[self.pos - 1].range();
         Ok(Step {
             label,
+            written,
             body,
             proof,
             range: span(tok.range(), end),
