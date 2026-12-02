@@ -41,7 +41,7 @@ An INSTANCE is not expanded, so its definitions are unknown, when tla-mc's expan
 
 ## State layout
 
-Each variable's type comes from a TypeOK-style `v \in S` invariant conjunct. Failing that, the generator uses the variable's Init values, widened by the values Next assigns until they stop growing. Integer ranges are tightened from CONSTRAINT and invariant bounds. An integer with no bound gets `--int-bits` bits (5 by default) and a runtime overflow check.
+Each variable's type comes from a TypeOK-style `v \in S` invariant conjunct. Failing that, the generator uses the variable's Init values, widened by the values Next assigns until they stop growing. Integer ranges are tightened from CONSTRAINT and invariant bounds. An integer with no bound gets `--int-bits` bits (5 by default, at most 32 as TLC's integers are 32-bit) and a runtime overflow check.
 
 Bounded integers, enums, Booleans, bitsets over finite universes and bounded sequences are packed first-fit decreasing into a few `u64` words (`gen/src/ty.rs`). PaxosCommit's `msgs \in SUBSET Message`, for example, becomes a 215-bit set over the 215 messages its constants allow. A set of sequences, `v \in SUBSET Seq(S)`, takes its universe from invariant conjuncts that bound its members' lengths, such as `\A s \in v : Len(s) < N`; a member outside those lengths cannot be encoded and stops the run.
 
@@ -69,7 +69,7 @@ The obvious design, with an emit at every action, was instruction-cache bound on
 
 ## Errors and refusals
 
-The generator is designed to stop with an error naming any construct it cannot lower rather than emitting an approximate model; the TLC sweep checks that goal on the corpus. At run time:
+The generator is designed to stop with an error naming any construct it cannot lower rather than emitting an approximate model; the TLC sweep checks that goal on the corpus. Text from the spec or cfg (labels, notes, names, string and model values) reaches the generated Rust only through `gen/src/text.rs`: comments escape everything outside printable ASCII, string literals escape quotes and backslashes too, and the trace module's template is filled in one pass, so no spec text can end a comment or literal and be compiled (`specs/regress/HostileText.tla` and `gen/tests/hostile_text.rs` check this). At run time:
 
 - a value outside its encoding, a full fingerprint table or a full frontier stops the run
 - an `Assert` that fails, or a function applied outside its domain, stops the run

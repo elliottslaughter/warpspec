@@ -697,6 +697,18 @@
           "result": "safety failure: Inv"
         }
       ]
+    },
+    {
+      "path": "specs/regress/HostileText.tla",
+      "models": [
+        {
+          "path": "specs/regress/HostileText.cfg",
+          "result": "success",
+          "distinctStates": 6,
+          "totalStates": 9,
+          "stateDepth": 4
+        }
+      ]
     }
   ]
 }
