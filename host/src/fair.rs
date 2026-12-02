@@ -9,6 +9,7 @@
 //! Both drivers share this file's level loop, check loop and lasso search through `Dev`, and
 //! every lasso is checked against the recorded graph before it is reported
 
+use std::alloc::{Layout, alloc_zeroed};
 use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -910,10 +911,32 @@ fn par<S: Send>(
     })
 }
 
-/// A zeroed buffer of `n` elements; calloc leaves untouched pages unmapped, so generous
-/// capacities cost only what is used
-fn zeroed<T: Clone + Default>(n: u64, words: u64, what: &str) -> Result<Vec<T>> {
-    Ok(vec![T::default(); buf_len::<T>(n, words, what)?])
+/// An element type whose all-zero bytes are a valid value
+trait Zero: Copy {}
+impl Zero for u32 {}
+impl Zero for u64 {}
+
+/// A zeroed buffer of `n` entries of `words` elements. The zeroed allocation leaves untouched
+/// pages unmapped, so generous capacities cost only what is used, and one the system refuses
+/// is an error rather than an abort
+fn zeroed<T: Zero>(n: u64, words: u64, what: &str) -> Result<Vec<T>> {
+    let len = buf_len::<T>(n, words, what)?;
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let layout = Layout::array::<T>(len)
+        .map_err(|_| eyre!("{what}: {n} entries of {words} words do not fit in memory"))?;
+    // SAFETY: the layout's size is nonzero since `len` is and T is u32 or u64
+    let p = unsafe { alloc_zeroed(layout) }.cast::<T>();
+    if p.is_null() {
+        bail!(
+            "{what}: {n} entries of {words} words need {} bytes, which the system refused",
+            layout.size()
+        );
+    }
+    // SAFETY: `p` holds `len` zeroed elements, a valid value of T, allocated by the global
+    // allocator with the layout a Vec of capacity `len` frees with
+    Ok(unsafe { Vec::from_raw_parts(p, len, len) })
 }
 
 /// The steps on CPU threads, over buffers in host memory
@@ -1744,6 +1767,20 @@ mod tests {
             .to_string();
         assert!(
             e.contains("--live-edges: 4611686018427387905 entries of 1 words do not fit"),
+            "{e}"
+        );
+        // 2^60 edges of 4 bytes fit a byte count, but no system holds 4 EiB: an error, not an
+        // abort
+        let huge = LiveCaps {
+            live_states: 1 << 16,
+            live_edges: 1 << 60,
+        };
+        let e = CpuDev::<P>::new(1, false, 1 << 16, &huge)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            e.contains("--live-edges: 1152921504606846976 entries of 1 words need 4611686018427387904 bytes, which the system refused"),
             "{e}"
         );
         assert_eq!(buf_len::<u32>(1 << 60, 1, "x").unwrap(), 1 << 60);
