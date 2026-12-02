@@ -378,6 +378,12 @@ models! {
     trace_rich => "../../model/gen/trace_rich.rs",
     trace_values => "../../model/gen/trace_values.rs",
     trace_twoinv => "../../model/gen/trace_twoinv.rs",
+    live_stayslow => "../../model/gen/live_stayslow.rs",
+    live_weak => "../../model/gen/live_weak.rs",
+    live_unfair => "../../model/gen/live_unfair.rs",
+    live_eachdone => "../../model/gen/live_eachdone.rs",
+    live_loop => "../../model/gen/live_loop.rs",
+    live_anglestutter => "../../model/gen/live_anglestutter.rs",
 }
 
 // a batch of the corpus models that generate, listed by cargo xtask verify sweep-check in the file
@@ -757,7 +763,7 @@ pub fn cpu_bfs(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>)
             bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
         }
 
-        return with_model!(args.model.as_str(), P, traced::<P>(crate::liveness::run::<P>(args.inline, threads), t, threads));
+        return with_model!(args.model.as_str(), P, traced::<P>(crate::liveness::run::<P>(args.inline, threads, !t.no_trace), t, threads));
     }
 
     match compact {

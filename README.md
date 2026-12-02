@@ -44,7 +44,7 @@ Model checking completed. No error has been found.
 The depth of the complete state graph search is 61.
 ```
 
-`warpspec check` compiles the spec into a cached native runner under `~/.cache/warpspec`. The first run builds shared driver dependencies; after that, a new spec compiles in a couple of seconds and an unchanged one starts immediately. On safety or deadlock violations, it prints a shortest counterexample trace. Exit codes follow TLC (`0` clean, `11` deadlock, `12` safety violation, `13` liveness violation, `1` tool or build error). Pass `--json` for machine-readable output, or use [skills/warpspec/SKILL.md](skills/warpspec/SKILL.md) with a coding agent.
+`warpspec check` compiles the spec into a cached native runner under `~/.cache/warpspec`. The first run builds shared driver dependencies; after that, a new spec compiles in a couple of seconds and an unchanged one starts immediately. On safety or deadlock violations, it prints a shortest counterexample trace; on liveness violations, the lasso's states as TLC prints them, ending in `Back to state N` or `Stuttering`. Exit codes follow TLC (`0` clean, `11` deadlock, `12` safety violation, `13` liveness violation, `1` tool or build error). Pass `--json` for machine-readable output, or use [skills/warpspec/SKILL.md](skills/warpspec/SKILL.md) with a coding agent.
 
 | Flag | |
 |---|---|
@@ -53,7 +53,7 @@ The depth of the complete state graph search is 61.
 | `--slots N`, `--compact BUCKETS` | Fingerprint table size (8 bytes/slot, `2^27` default) or compact table (~6 bytes/state); both take `2^k` |
 | `--frontier N` | GPU frontier buffer size in states per buffer (`2^24` default; also sizes the candidate buffer with `--compact`); takes `2^k` |
 | `--lib DIR`, `--int-bits N` (1 to 32), `--skip-liveness` | Generator options |
-| `--no-trace`, `--trace-limit N` | Skip counterexample traces, or cap the number of states printed |
+| `--no-trace`, `--trace-limit N` | Skip counterexample traces and lassos, or cap the states a trace search keeps |
 | `--json` | Emit one JSON object on stdout |
 | `--cache-dir DIR`, `--no-cache`, `--build-only` | Override cache directory (`WARPSPEC_CACHE_DIR`), skip caching, or build without running |
 
@@ -67,7 +67,7 @@ A remote GPU service for checking without a local GPU is in [remote/](remote/REA
 
 ## Limitations
 
-- Liveness properties, fairness (`WF`/`SF`), and action properties run on the CPU only and hold the state graph in RAM. A liveness violation reports the property name and the lasso's stem and cycle lengths, not its states. GPU runs check safety only (`--skip-liveness`). Liveness under `SYMMETRY`, `VIEW`, and temporal formulas outside the supported fragment ([docs/architecture.md](docs/architecture.md#liveness)) are refused.
+- Liveness properties, fairness (`WF`/`SF`), and action properties run on the CPU only and hold the state graph in RAM. A liveness violation prints the lasso the search found, which is not always the shortest. GPU runs check safety only (`--skip-liveness`). Liveness under `SYMMETRY`, `VIEW`, and temporal formulas outside the supported fragment ([docs/architecture.md](docs/architecture.md#liveness)) are refused.
 - There is no SANY front end. Each variable needs a type from a `TypeOK`-style `x \in S` invariant or from its `Init` values.
 - The visited set and frontier must fit in GPU memory, or in RAM on the CPU. A GPU level wider than the frontier stops with a hint to raise `--frontier`.
 - Unsupported constructs fail at generation time; full tables and out-of-range values stop the run.

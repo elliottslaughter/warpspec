@@ -297,13 +297,17 @@ pub fn parse_generator_failure(stderr: &str) -> Verdict {
 }
 
 /// What the runner printed: its verdict, the raw JSON summary when it finished, any
-/// counterexample trace (structured JSON and TLC-format text), and the lines it wrote to
-/// stderr before any error or trace, such as level progress
+/// counterexample (a safety trace or a liveness lasso as structured JSON, and TLC-format
+/// text), and the lines it wrote to stderr before any error or counterexample, such as level
+/// progress
 #[derive(Debug)]
 pub struct RunnerOutcome {
     pub verdict: Verdict,
     pub raw: Option<Value>,
+    /// The states of a safety counterexample
     pub trace: Option<Value>,
+    /// The stem, cycle and closing step of a liveness counterexample
+    pub lasso_trace: Option<Value>,
     pub trace_text: Option<String>,
     pub log: Vec<String>,
 }
@@ -325,6 +329,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
                 verdict: Verdict::Passed(stats),
                 raw,
                 trace: None,
+                lasso_trace: None,
                 trace_text: None,
                 log,
             },
@@ -336,6 +341,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
                 .into(),
                 raw,
                 trace: None,
+                lasso_trace: None,
                 trace_text: None,
                 log,
             },
@@ -348,7 +354,8 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         && let Some(status) = v.get("status").and_then(Value::as_str)
         && status != "ok"
     {
-        let log = strip_ansi(stderr).lines().map(str::to_string).collect();
+        let lines = strip_ansi(stderr).lines().map(str::to_string).collect();
+        let (log, trace_text) = split_trace_text(lines);
         let prop = v
             .get("property")
             .and_then(Value::as_str)
@@ -380,11 +387,13 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             },
             other => Stop::new(StopKind::Runner, format!("runner status: {other}")).into(),
         };
+        let lasso_trace = v.get("counterexample").cloned();
         return RunnerOutcome {
             verdict,
             raw,
             trace: None,
-            trace_text: None,
+            lasso_trace,
+            trace_text,
             log,
         };
     }
@@ -414,6 +423,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         verdict,
         raw,
         trace,
+        lasso_trace: None,
         trace_text,
         log,
     }
@@ -426,6 +436,7 @@ fn split_trace_text(before: Vec<String>) -> (Vec<String>, Option<String>) {
         l.starts_with("Error: Invariant ")
             || l.starts_with("Error: Deadlock reached.")
             || l.starts_with("Error: The behavior up to this point is:")
+            || l.starts_with("Error: Temporal property ")
     });
     match start {
         Some(idx) => {
@@ -656,6 +667,24 @@ mod tests {
                 stats: Some(_),
             } if property == "ReachesN"
         ));
+
+        // a decoded lasso: TLC's text on stderr and the states in the summary's counterexample
+        let lasso_stderr = concat!(
+            "Error: Temporal property StaysLow was violated.\n\n",
+            "Error: The following behavior constitutes a counter-example:\n\n",
+            "State 1: <Initial predicate>\nx = 0\n\n",
+            "Back to state 1: <Reset>\n\n",
+        );
+        let lasso_stdout = r#"{"init":1,"distinct":4,"generated_all":5,"depth":3,"widest_level":1,"seconds":0.01,"status":"liveness_violated","kind":"temporal","property":"StaysLow","lasso":{"stem":0,"cycle":1},"counterexample":{"stem":[],"cycle":[{"state":1,"action":"Initial predicate","vars":{"x":0},"tla":{"x":"0"}}],"back_to":{"state":1,"action":"Reset","slot":1}}}"#;
+        let lasso = parse_runner(false, lasso_stdout, lasso_stderr);
+        assert!(lasso.log.is_empty(), "{:?}", lasso.log);
+        let text = lasso.trace_text.expect("the lasso's text");
+        assert!(text.starts_with("Error: Temporal property StaysLow was violated."));
+        assert!(text.ends_with("Back to state 1: <Reset>"));
+        let ce = lasso.lasso_trace.expect("the lasso's states");
+        assert_eq!(ce["cycle"][0]["vars"]["x"], 0);
+        assert_eq!(ce["back_to"]["action"], "Reset");
+        assert!(lasso.trace.is_none());
 
         let act_stdout = r#"{"init":1,"distinct":4,"generated_all":5,"depth":3,"widest_level":1,"seconds":0.01,"distinct_per_s":400.0,"generated_per_s":500.0,"status":"property_violated","kind":"action","property":"OnlyInc"}"#;
         let act = parse_runner(false, act_stdout, "");

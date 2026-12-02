@@ -262,6 +262,43 @@ pub const GEN_MODELS: &[GenModel] = &[
         "TraceTwoInv.cfg",
         &[],
     ),
+    // liveness counterexample fixtures (host/src/liveness.rs tests)
+    m(
+        "live_stayslow",
+        "regress",
+        "LiveCounter.tla",
+        "LiveCounterStaysLow.cfg",
+        &[],
+    ),
+    m(
+        "live_weak",
+        "regress",
+        "LiveStrong.tla",
+        "LiveWeak.cfg",
+        &[],
+    ),
+    m(
+        "live_unfair",
+        "regress",
+        "LiveCounter.tla",
+        "LiveCounterUnfair.cfg",
+        &[],
+    ),
+    m(
+        "live_eachdone",
+        "regress",
+        "LiveTerm.tla",
+        "LiveTermEachDone.cfg",
+        &[],
+    ),
+    m("live_loop", "regress", "LiveLoop.tla", "LiveLoop.cfg", &[]),
+    m(
+        "live_anglestutter",
+        "regress",
+        "LiveReview.tla",
+        "LiveReviewAngleStutter.cfg",
+        &[],
+    ),
 ];
 
 /// Builds tla-gpu-gen from `root/gen` into `target` and returns the binary

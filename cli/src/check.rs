@@ -251,6 +251,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
     report.trace = parsed.trace;
+    report.lasso_trace = parsed.lasso_trace;
     report.trace_text = parsed.trace_text;
     Ok(parsed.verdict)
 }

@@ -7,6 +7,7 @@
 - Add `warpspec check --frontier N` to size the GPU frontier buffers (states per buffer, `2^24` by default; it also sizes the candidate buffer under `--compact`). A full frontier or candidate buffer now stops as a capacity error with a hint to raise it
 - Add the remote GPU service in `remote/` (a Cloudflare Worker gateway, a Modal backend and a Rust client) and `warpspec check --remote [--remote-url URL] [--gpu-tier l40s|h100]`, behind the CLI's non-default `remote` feature. The service is not hosted yet, so the default CLI is unchanged
 - `warpspec check --json` writes `stats` with `distinct`, `generated` and `depth` first; a remote check's `stats` hold only those three
+- Print the states of a liveness counterexample: the stem and cycle as TLC prints them, ending in `Back to state N: <Action>` or `State N: Stuttering`, and as `lasso_trace` (`stem`, `cycle`, `back_to`) in `--json`. `--no-trace` skips it. `violation.lasso` lengths now count distinct steps, leaving out stuttering steps the tableau product took
 
 ## [0.1.0] - 2026-12-01
 

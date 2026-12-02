@@ -515,7 +515,56 @@ fn liveness_and_action_properties_check_with_tlc_exit_codes() {
     assert_eq!(v["result"], "violation");
     assert_eq!(v["violation"]["kind"], "temporal");
     assert_eq!(v["violation"]["property"], "ReachesN");
-    assert!(v["violation"]["lasso"]["cycle"].as_u64().is_some());
+    // x climbs to 2 and stutters there forever, the lasso TLC prints too
+    assert_eq!(
+        v["violation"]["lasso"],
+        serde_json::json!({"stem": 2, "cycle": 1})
+    );
+    let lasso = &v["lasso_trace"];
+    assert_eq!(lasso["stem"].as_array().map(Vec::len), Some(2), "{v}");
+    assert_eq!(lasso["stem"][1]["action"], "Inc");
+    assert_eq!(lasso["cycle"][0]["vars"]["x"], 2);
+    assert_eq!(
+        lasso["back_to"],
+        serde_json::json!({"state": 3, "action": "Stuttering"})
+    );
+    assert!(v["trace"].is_null());
+
+    let stays_low = run(&[
+        "check",
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounterStaysLow.cfg",
+        "--cpu",
+    ]);
+    assert_eq!(stays_low.status.code(), Some(13));
+    let text = stdout(&stays_low);
+    assert!(
+        text.contains(concat!(
+            "Error: Temporal property StaysLow was violated.\n\n",
+            "Error: The following behavior constitutes a counter-example:\n\n",
+            "State 1: <Initial predicate>\nx = 0\n\n",
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains("State 4: <Inc>\nx = 3\n\nBack to state 1: <Reset>\n"),
+        "{text}"
+    );
+    let quiet = run(&[
+        "check",
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounterStaysLow.cfg",
+        "--cpu",
+        "--json",
+        "--no-trace",
+    ]);
+    assert_eq!(quiet.status.code(), Some(13));
+    let v = json(&quiet);
+    assert!(v["lasso_trace"].is_null(), "{v}");
+    assert_eq!(
+        v["violation"]["lasso"],
+        serde_json::json!({"stem": 0, "cycle": 4})
+    );
 
     let act_fail = run(&[
         "check",

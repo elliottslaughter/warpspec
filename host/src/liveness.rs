@@ -25,6 +25,7 @@ use color_eyre::eyre::{Result, bail};
 use serde_json::{Value, json};
 
 use crate::generated::{GenSink, Spec, check, first_failure, summary};
+use crate::trace::{Lasso, render_lasso};
 use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, Totals};
 
 /// Fingerprints are hashes already, so the map uses them as they are
@@ -289,8 +290,24 @@ fn atom_error<P: Spec>(base: usize, code: u32) -> Result<()> {
 
 /// The liveness pass: the search with the graph recorded, then each check; one JSON object
 /// whose `status` is `ok`, `property_violated` (an initial-state or `[][A]_v` conjunct) or
-/// `liveness_violated`
-pub fn run<P: Spec>(inline: bool, threads: usize) -> Result<Value> {
+/// `liveness_violated`. With `decode`, a violated temporal property's lasso is printed to
+/// stderr as TLC prints it and its decoded states go in the object's `counterexample`
+pub fn run<P: Spec>(inline: bool, threads: usize, decode: bool) -> Result<Value> {
+    let mut text = None;
+    let out = search::<P>(inline, threads, decode.then_some(&mut text))?;
+    if let Some(text) = text {
+        eprint!("{text}");
+    }
+
+    Ok(out)
+}
+
+/// `run`, writing the lasso's text to `text` in place of printing it
+fn search<P: Spec>(
+    inline: bool,
+    threads: usize,
+    text: Option<&mut Option<String>>,
+) -> Result<Value> {
     let start = Instant::now();
     let sw = P::LIVE_STATE_ATOMS.div_ceil(64).max(1);
     let ew = P::LIVE_STEP_ATOMS.div_ceil(64).max(1);
@@ -468,12 +485,14 @@ pub fn run<P: Spec>(inline: bool, threads: usize) -> Result<Value> {
     for (k, c) in P::LIVE_CHECKS.iter().enumerate() {
         let r = check_one::<P>(&g, c)?;
         product_nodes = product_nodes.max(r.nodes as u64);
-        if let Some(lasso) = r.lasso {
+        if let Some((stem, cycle)) = r.lasso {
+            let at = |ids: Vec<u32>| ids.into_iter().map(|i| g.states[i as usize]).collect();
+            let lasso = Lasso::new(at(stem), at(cycle))?;
             let v = Violation {
                 status: "liveness_violated",
                 kind: "temporal",
                 property: c.0,
-                lasso: Some(lasso),
+                lasso: Some((lasso.stem_steps(), lasso.cycle_steps())),
             };
             let mut out = report::<P>(
                 &tot,
@@ -483,6 +502,17 @@ pub fn run<P: Spec>(inline: bool, threads: usize) -> Result<Value> {
                 Some((search_s, t_live.elapsed().as_secs_f64(), product_nodes)),
             );
             out["check"] = json!(k);
+            if let Some(text) = text {
+                // the counterexample goes to stderr as TLC prints it and into the JSON
+                match render_lasso::<P>(c.0, &lasso) {
+                    Ok(r) => {
+                        *text = Some(r.text);
+                        out["counterexample"] = r.json;
+                    }
+                    Err(e) => eprintln!("no counterexample trace: {e}"),
+                }
+            }
+
             return Ok(out);
         }
     }
@@ -565,7 +595,8 @@ fn report<P: Spec>(
 
 struct CheckResult {
     nodes: usize,
-    lasso: Option<(u64, u64)>,
+    /// The graph states of a counterexample's stem and cycle
+    lasso: Option<(Vec<u32>, Vec<u32>)>,
 }
 
 /// The product of the graph with one tableau: nodes (state, tableau node) reachable from an
@@ -574,6 +605,9 @@ struct Product {
     st: Vec<u32>,
     q: Vec<u32>,
     dist: Vec<u32>,
+    /// the node a breadth-first search from the initial pairs first reached this one from, or
+    /// `u32::MAX` for an initial pair
+    parent: Vec<u32>,
     off: Vec<usize>,
     dst: Vec<u32>,
     edge: Vec<usize>,
@@ -592,18 +626,24 @@ fn build_product<St>(g: &Graph<St>, nodes: &[(bool, &[u32], &[u32])]) -> Result<
         st: Vec::new(),
         q: Vec::new(),
         dist: Vec::new(),
+        parent: Vec::new(),
         off: vec![0],
         dst: Vec::new(),
         edge: Vec::new(),
     };
     let state_ok = |q: usize, s: u32| nodes[q].1.iter().all(|&l| l & 2 != 0 || g.lit(l, s, 0));
-    let add = |p: &mut Product, map: &mut Vec<u32>, s: u32, q: usize, d: u32| -> u32 {
+    let add = |p: &mut Product, map: &mut Vec<u32>, s: u32, q: usize, from: u32| -> u32 {
         let c = s as usize * k + q;
         if map[c] == u32::MAX {
             map[c] = p.st.len() as u32;
             p.st.push(s);
             p.q.push(q as u32);
-            p.dist.push(d);
+            p.dist.push(if from == u32::MAX {
+                0
+            } else {
+                p.dist[from as usize] + 1
+            });
+            p.parent.push(from);
         }
 
         map[c]
@@ -611,14 +651,14 @@ fn build_product<St>(g: &Graph<St>, nodes: &[(bool, &[u32], &[u32])]) -> Result<
     for &s in &g.init {
         for (q, node) in nodes.iter().enumerate() {
             if node.0 && state_ok(q, s) {
-                add(&mut p, &mut map, s, q, 0);
+                add(&mut p, &mut map, s, q, u32::MAX);
             }
         }
     }
 
     let mut i = 0;
     while i < p.st.len() {
-        let (s, q, d) = (p.st[i], p.q[i] as usize, p.dist[i]);
+        let (s, q) = (p.st[i], p.q[i] as usize);
         let steps: Vec<u32> = nodes[q].1.iter().copied().filter(|l| l & 2 != 0).collect();
         for e in g.off[s as usize]..g.off[s as usize + 1] {
             if !steps.iter().all(|&l| g.lit(l, s, e)) {
@@ -628,7 +668,7 @@ fn build_product<St>(g: &Graph<St>, nodes: &[(bool, &[u32], &[u32])]) -> Result<
             let t = g.dst[e];
             for &q2 in nodes[q].2 {
                 if state_ok(q2 as usize, t) {
-                    let id = add(&mut p, &mut map, t, q2 as usize, d + 1);
+                    let id = add(&mut p, &mut map, t, q2 as usize, i as u32);
                     p.dst.push(id);
                     p.edge.push(e);
                 }
@@ -724,7 +764,7 @@ enum Need<'a> {
 }
 
 /// Searches one check's product for a fair accepting cycle; returns the lasso's stem and cycle
-/// lengths in steps when there is one
+/// as graph states when there is one
 fn check_one<P: Spec>(g: &Graph<P::St>, c: &crate::generated::LiveCheck) -> Result<CheckResult> {
     let (_, nodes, accept) = *c;
     let p = build_product(g, nodes)?;
@@ -830,9 +870,10 @@ fn check_one<P: Spec>(g: &Graph<P::St>, c: &crate::generated::LiveCheck) -> Resu
     })
 }
 
-/// The stem and cycle lengths of a lasso through component `comp` (label `cl`): the shortest
-/// path from an initial pair into it, then a cycle from there through a node of every
-/// acceptance set and a witness of every fairness constraint
+/// The graph states of a lasso through component `comp` (label `cl`): the stem, a shortest
+/// path from an initial pair up to the component, then the cycle, from there through a node of
+/// every acceptance set and a witness of every fairness constraint, its last state stepping back
+/// to its first
 fn lasso<P: Spec>(
     g: &Graph<P::St>,
     p: &Product,
@@ -840,12 +881,18 @@ fn lasso<P: Spec>(
     cl: u32,
     label: &[u32],
     in_accept: &[Vec<bool>],
-) -> (u64, u64) {
+) -> (Vec<u32>, Vec<u32>) {
     let start = *comp
         .iter()
         .min_by_key(|&&v| (p.dist[v as usize], v))
         .expect("a nonempty component");
-    let stem = u64::from(p.dist[start as usize]);
+    let mut stem = Vec::new();
+    let mut v = p.parent[start as usize];
+    while v != u32::MAX {
+        stem.push(p.st[v as usize]);
+        v = p.parent[v as usize];
+    }
+    stem.reverse();
     let accs: Vec<Box<dyn Fn(u32) -> bool + '_>> = in_accept
         .iter()
         .map(|acc| {
@@ -881,39 +928,58 @@ fn lasso<P: Spec>(
     }
 
     // walk to each need in turn, then back to the start, inside the component
-    let mut cur = start;
-    let mut len = 0u64;
+    let mut walk = vec![start];
     for need in &needs {
-        let (d, at) = seek(p, label, cl, cur, need);
-        len += d;
-        cur = at;
+        walk.extend(seek(
+            p,
+            label,
+            cl,
+            *walk.last().expect("the walk starts at start"),
+            need,
+        ));
     }
 
-    if cur == start && len == 0 {
+    if walk.len() == 1 {
         // any internal edge, then back
-        let (d, at) = seek(p, label, cl, cur, &Need::Edge(&|_| true));
-        len += d;
-        cur = at;
+        walk.extend(seek(p, label, cl, start, &Need::Edge(&|_| true)));
     }
 
-    let (d, _) = seek(p, label, cl, cur, &Need::Node(&|v| v == start));
-    (stem, len + d)
+    let back = seek(
+        p,
+        label,
+        cl,
+        *walk.last().expect("a nonempty walk"),
+        &Need::Node(&|v| v == start),
+    );
+    walk.extend(back);
+    // the walk ends where it began, which the cycle's last step returns to
+    walk.pop();
+    (stem, walk.iter().map(|&v| p.st[v as usize]).collect())
+}
+
+/// The nodes after `v` on the breadth-first path that `parent` recorded from where it began
+fn path_to(parent: &HashMap<u32, u32>, mut v: u32) -> Vec<u32> {
+    let mut path = Vec::new();
+    while let Some(&u) = parent.get(&v) {
+        path.push(v);
+        v = u;
+    }
+    path.reverse();
+    path
 }
 
 /// Breadth-first from `from` inside the component labeled `cl` to the nearest node meeting
-/// `need`, or across the nearest edge meeting it; returns the steps taken and where it ends
-fn seek(p: &Product, label: &[u32], cl: u32, from: u32, need: &Need) -> (u64, u32) {
-    let mut dist: HashMap<u32, u64> = HashMap::new();
+/// `need`, or across the nearest edge meeting it; returns the nodes stepped to, in order
+fn seek(p: &Product, label: &[u32], cl: u32, from: u32, need: &Need) -> Vec<u32> {
+    let mut parent: HashMap<u32, u32> = HashMap::new();
     let mut queue = VecDeque::from([from]);
-    dist.insert(from, 0);
     while let Some(v) = queue.pop_front() {
-        let d = dist[&v];
         let node_ok = match need {
             Need::Node(f) | Need::NodeOrEdge(f, _) => f(v),
             Need::Edge(_) => false,
         };
         if node_ok {
-            return (d, v);
+            return path_to(&parent, v);
         }
 
         let lo = p.off[v as usize];
@@ -927,15 +993,201 @@ fn seek(p: &Product, label: &[u32], cl: u32, from: u32, need: &Need) -> (u64, u3
                 Need::Node(_) => false,
             };
             if edge_ok {
-                return (d + 1, w);
+                let mut path = path_to(&parent, v);
+                path.push(w);
+                return path;
             }
 
-            if let std::collections::hash_map::Entry::Vacant(e) = dist.entry(w) {
-                e.insert(d + 1);
+            if w != from && !parent.contains_key(&w) {
+                parent.insert(w, v);
                 queue.push_back(w);
             }
         }
     }
 
     unreachable!("a strongly connected component reaches every need it was found to meet")
+}
+
+// the tests run the liveness fixtures, which a sweep build leaves out
+#[cfg(all(test, not(feature = "sweep")))]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+    use crate::generated::{
+        live_anglestutter, live_eachdone, live_loop, live_stayslow, live_unfair, live_weak,
+    };
+    use crate::trace::tests::{TlcLoop, canon, tlc_lasso};
+
+    /// Runs the fixture's liveness pass and compares its counterexample with TLC's in `log`:
+    /// the same number of states, the same actions and the same way back into the cycle, and
+    /// with `same`, when no other lasso of that shape exists, the same action arguments and
+    /// states too
+    fn check_lasso<P: Spec>(property: &str, log: &str, same: bool) -> Value {
+        let mut text = None;
+        let out = search::<P>(false, 2, Some(&mut text)).unwrap();
+        let text = text.expect("a lasso's text");
+        assert!(
+            text.starts_with(&format!(
+                "Error: Temporal property {property} was violated.\n"
+            )),
+            "{text}"
+        );
+        assert_eq!(out["status"], "liveness_violated", "{out}");
+        assert_eq!(out["property"], property);
+        // the counterexample does not depend on how many threads search
+        assert_eq!(
+            run::<P>(false, 1, true).unwrap()["counterexample"],
+            out["counterexample"]
+        );
+
+        let ce = &out["counterexample"];
+        let ours: Vec<&Value> = ce["stem"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(ce["cycle"].as_array().unwrap())
+            .collect();
+        assert_eq!(out["lasso"]["stem"], ce["stem"].as_array().unwrap().len());
+        assert_eq!(out["lasso"]["cycle"], ce["cycle"].as_array().unwrap().len());
+        let (tlc, back) = tlc_lasso(log);
+        assert_eq!(ours.len(), tlc.len(), "TLC's lasso length: {ce}");
+        for (i, (s, t)) in ours.iter().zip(&tlc).enumerate() {
+            assert_eq!(s["state"], i + 1);
+            // another lasso of the same shape may take an action with other arguments
+            let family = |a: &str| {
+                if same {
+                    a.to_string()
+                } else {
+                    a.split('(').next().unwrap().to_string()
+                }
+            };
+            assert_eq!(
+                family(s["action"].as_str().unwrap()),
+                family(&t.action),
+                "state {}",
+                i + 1
+            );
+            let tla = s["tla"].as_object().unwrap();
+            assert_eq!(tla.len(), t.vars.len());
+            if same {
+                for (name, v) in &t.vars {
+                    assert_eq!(
+                        canon(tla[name].as_str().unwrap()),
+                        canon(v),
+                        "state {} variable {name}",
+                        i + 1
+                    );
+                }
+            }
+        }
+
+        match back {
+            TlcLoop::Back(k, action) => {
+                assert_eq!(ce["back_to"]["state"], k);
+                assert_eq!(ce["back_to"]["action"], action.as_str());
+                assert!(
+                    text.ends_with(&format!("\n\nBack to state {k}: <{action}>\n\n")),
+                    "{text}"
+                );
+            }
+            TlcLoop::Stuttering => {
+                assert!(
+                    text.ends_with(&format!("\n\nState {}: Stuttering\n", ours.len() + 1)),
+                    "{text}"
+                );
+                assert_eq!(
+                    ce["back_to"],
+                    json!({"state": ours.len(), "action": "Stuttering"})
+                );
+                assert_eq!(out["lasso"]["cycle"], 1);
+            }
+        }
+
+        out
+    }
+
+    #[test]
+    fn cycle_back_to_initial_state() {
+        let out =
+            check_lasso::<live_stayslow::Params>("StaysLow", "regress/live_stayslow-w1.log", true);
+        assert_eq!(out["lasso"], json!({"stem": 0, "cycle": 4}));
+        assert_eq!(out["counterexample"]["cycle"][3]["vars"], json!({"x": 3}));
+        assert_eq!(
+            out["counterexample"]["back_to"],
+            json!({"state": 1, "action": "Reset", "slot": 1})
+        );
+    }
+
+    #[test]
+    fn cycle_back_to_a_later_state() {
+        let out = check_lasso::<live_loop::Params>("BackHome", "regress/live_loop-w1.log", true);
+        assert_eq!(out["lasso"], json!({"stem": 1, "cycle": 2}));
+        assert_eq!(
+            out["counterexample"]["back_to"],
+            json!({"state": 2, "action": "Step", "slot": 0})
+        );
+    }
+
+    #[test]
+    fn unchanged_action_closes_as_stuttering() {
+        // Next is a no-op action, yet TLC names the repeated state stuttering
+        let out = check_lasso::<live_anglestutter::Params>(
+            "RepeatedAngle",
+            "regress/live_anglestutter-w1.log",
+            true,
+        );
+        assert_eq!(
+            out["counterexample"]["back_to"],
+            json!({"state": 1, "action": "Stuttering"})
+        );
+    }
+
+    #[test]
+    fn cycle_of_two_variables() {
+        let out =
+            check_lasso::<live_weak::Params>("EventuallyHit", "regress/live_weak-w1.log", true);
+        assert_eq!(
+            out["counterexample"]["cycle"][1]["vars"],
+            json!({"x": 1, "hit": false})
+        );
+        assert_eq!(
+            out["counterexample"]["cycle"][1]["tla"],
+            json!({"x": "1", "hit": "FALSE"})
+        );
+    }
+
+    #[test]
+    fn stuttering_cycle() {
+        let out =
+            check_lasso::<live_unfair::Params>("ReachesN", "regress/live_unfair-w1.log", true);
+        assert_eq!(out["lasso"], json!({"stem": 2, "cycle": 1}));
+    }
+
+    #[test]
+    fn stuttering_after_a_function_valued_stem() {
+        // TLC lets p3 then p2 step; which two of the three is a free choice
+        let out =
+            check_lasso::<live_eachdone::Params>("EachDone", "regress/live_eachdone-w1.log", false);
+        let last = &out["counterexample"]["cycle"][0]["vars"];
+        assert_eq!(last["x"], 2);
+        assert_eq!(
+            last["done"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|d| **d == json!(true))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn lasso_drops_stuttering_steps() {
+        let s = |x: u64| [x];
+        let l = Lasso::new(vec![s(0), s(0), s(1)], vec![s(1), s(2), s(2), s(1)]).unwrap();
+        assert_eq!((l.stem, l.cycle), (vec![s(0)], vec![s(1), s(2)]));
+        let stutter = Lasso::new(vec![s(0)], vec![s(0), s(0)]).unwrap();
+        assert_eq!((stutter.stem_steps(), stutter.cycle_steps()), (0, 1));
+    }
 }

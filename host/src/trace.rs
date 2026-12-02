@@ -347,16 +347,21 @@ pub fn reconstruct<P: Spec>(target: Target, threads: usize, limit: u64) -> Resul
     states.reverse();
     let mut slots = Vec::with_capacity(states.len().saturating_sub(1));
     for (j, w) in states.windows(2).enumerate() {
-        let mut slot = None;
-        P::traced_successors(&w[0], &mut |k, t| {
-            if slot.is_none() && t.as_ref() == w[1].as_ref() {
-                slot = Some(k);
-            }
-        });
-        slots.push(slot.ok_or_else(|| eyre!("no slot builds trace state {} from state {}", j + 2, j + 1))?);
+        slots.push(slot_between::<P>(&w[0], &w[1]).ok_or_else(|| eyre!("no slot builds trace state {} from state {}", j + 2, j + 1))?);
     }
 
     Ok(Path { target, states, slots })
+}
+
+/// The first slot that builds `to` from `from`, or None when no action of Next does
+fn slot_between<P: Spec>(from: &P::St, to: &P::St) -> Option<u32> {
+    let mut slot = None;
+    P::traced_successors(from, &mut |k, t| {
+        if slot.is_none() && t.as_ref() == to.as_ref() {
+            slot = Some(k);
+        }
+    });
+    slot
 }
 
 /// The values of every variable of `s`, by name
@@ -416,21 +421,114 @@ pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Re
 
         text.push_str(&state);
         text.push_str("\n\n");
-        let (vars, tla) = vars_json::<P>(s)?;
-        let mut step = json!({"state": i + 1, "action": action::<P>(path, i), "vars": vars, "tla": tla});
-        if i > 0 {
-            step["slot"] = json!(path.slots[i - 1]);
-        }
-
-        steps.push(step);
+        steps.push(step_json::<P>(s, i + 1, action::<P>(path, i), i.checked_sub(1).map(|j| path.slots[j]))?);
     }
 
     Ok(Rendered { text, json: json!({"violation": {"kind": kind, "name": name}, "trace": steps}) })
 }
 
+/// A liveness counterexample: a behavior that runs from an initial state through `stem` into
+/// `cycle` and then repeats `cycle` forever. Neither part holds a stuttering step, so a cycle of
+/// one state that no action of Next maps to itself is the behavior stuttering there
+#[derive(Debug)]
+pub struct Lasso<St> {
+    /// The states before the cycle, starting with an initial state when not empty
+    pub stem: Vec<St>,
+    /// The states of the cycle, never empty: the last steps back to the first
+    pub cycle: Vec<St>,
+}
+
+impl<St: AsRef<[u64]>> Lasso<St> {
+    /// The lasso through the states of a behavior's path: `stem` leads into `cycle`, whose last
+    /// state steps back to its first. Stuttering steps (a state repeated) are dropped, as a TLA+
+    /// property cannot tell a behavior from one with stuttering steps added or removed
+    pub fn new(stem: Vec<St>, cycle: Vec<St>) -> Result<Self> {
+        let same = |a: &St, b: &St| a.as_ref() == b.as_ref();
+        let mut cycle = cycle;
+        cycle.dedup_by(|b, a| same(a, b));
+        while cycle.len() > 1 && same(&cycle[0], &cycle[cycle.len() - 1]) {
+            cycle.pop();
+        }
+
+        let Some(first) = cycle.first() else { bail!("a lasso needs a cycle") };
+        let mut stem = stem;
+        stem.dedup_by(|b, a| same(a, b));
+        if stem.last().is_some_and(|s| same(s, first)) {
+            stem.pop();
+        }
+
+        Ok(Self { stem, cycle })
+    }
+
+    /// Steps from an initial state to the first state of the cycle
+    pub fn stem_steps(&self) -> u64 {
+        self.stem.len() as u64
+    }
+
+    /// Steps once around the cycle, 1 for a state that stutters forever
+    pub fn cycle_steps(&self) -> u64 {
+        self.cycle.len() as u64
+    }
+}
+
+/// One decoded state of a counterexample as JSON, `number` counting from 1 as TLC does
+fn step_json<P: Spec>(s: &P::St, number: usize, action: &str, slot: Option<u32>) -> Result<Value> {
+    let (vars, tla) = vars_json::<P>(s)?;
+    let mut step = json!({"state": number, "action": action, "vars": vars, "tla": tla});
+    if let Some(k) = slot {
+        step["slot"] = json!(k);
+    }
+
+    Ok(step)
+}
+
+/// The action TLC names slot `k` by
+fn slot_name<P: Spec>(k: u32) -> &'static str {
+    P::SLOT_NAMES.get(k as usize).copied().unwrap_or("Next")
+}
+
+/// `lasso`, a counterexample to the temporal property `property`, as TLC prints it and as
+/// JSON: `{"stem": [state], "cycle": [state], "back_to": {"state", "action", "slot"}}` where
+/// each state is shaped like a safety trace's and `back_to` is the step that closes the cycle,
+/// with `"action": "Stuttering"` and no slot when the last state stutters forever
+pub fn render_lasso<P: Spec>(property: &str, lasso: &Lasso<P::St>) -> Result<Rendered> {
+    let mut text = format!("Error: Temporal property {property} was violated.\n\nError: The following behavior constitutes a counter-example:\n\n");
+    let all: Vec<&P::St> = lasso.stem.iter().chain(&lasso.cycle).collect();
+    let (mut stem, mut cycle) = (Vec::new(), Vec::new());
+    for (i, s) in all.iter().enumerate() {
+        let slot = match i {
+            0 => None,
+            _ => Some(slot_between::<P>(all[i - 1], s).ok_or_else(|| eyre!("no slot builds lasso state {} from state {i}", i + 1))?),
+        };
+        let action = slot.map_or("Initial predicate", slot_name::<P>);
+        text.push_str(&format!("State {}: <{action}>\n", i + 1));
+        P::fmt_state(s, &mut text)?;
+        text.push_str("\n\n");
+        let step = step_json::<P>(s, i + 1, action, slot)?;
+        if i < lasso.stem.len() { stem.push(step) } else { cycle.push(step) }
+    }
+
+    let (first, last) = (lasso.stem.len() + 1, all.len());
+    // a one-state cycle repeats that state, which TLC prints as stuttering even when an
+    // action of Next leaves it unchanged
+    let back_to = match (lasso.cycle.len(), slot_between::<P>(all[last - 1], &lasso.cycle[0])) {
+        (1, _) => {
+            text.push_str(&format!("State {}: Stuttering\n", last + 1));
+            json!({"state": last, "action": "Stuttering"})
+        }
+        (_, None) => bail!("no slot builds lasso state {first} from state {last}"),
+        (_, Some(k)) => {
+            text.push_str(&format!("Back to state {first}: <{}>\n\n", slot_name::<P>(k)));
+            json!({"state": first, "action": slot_name::<P>(k), "slot": k})
+        }
+    };
+
+    Ok(Rendered { text, json: json!({"stem": stem, "cycle": cycle, "back_to": back_to}) })
+}
+
 // the tests run the trace fixtures, which a sweep build leaves out
 #[cfg(all(test, not(feature = "sweep")))]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
@@ -438,20 +536,45 @@ mod tests {
 
     /// One state of a TLC counterexample: the action into it and each variable's value
     #[derive(Debug)]
-    struct TlcState {
-        action: String,
-        vars: BTreeMap<String, String>,
+    pub(crate) struct TlcState {
+        pub action: String,
+        pub vars: BTreeMap<String, String>,
+    }
+
+    /// How a TLC liveness counterexample closes its cycle
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) enum TlcLoop {
+        /// `Back to state N: <A>`
+        Back(usize, String),
+        /// `State N: Stuttering`, the last state repeating forever
+        Stuttering,
+    }
+
+    /// The text of the TLC log `log` under results/tlc
+    fn tlc_log(log: &str) -> String {
+        let path = format!("{}/../results/tlc/{log}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
     }
 
     /// The counterexample a single-worker TLC log prints
     fn tlc_trace(log: &str) -> Vec<TlcState> {
-        let path = format!("{}/../results/tlc/{log}", env!("CARGO_MANIFEST_DIR"));
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        tlc_states(&tlc_log(log)).0
+    }
+
+    /// The liveness counterexample a single-worker TLC log prints, with how its cycle closes
+    pub(crate) fn tlc_lasso(log: &str) -> (Vec<TlcState>, TlcLoop) {
+        let (states, back) = tlc_states(&tlc_log(log));
+        (states, back.expect("a TLC liveness counterexample closes its cycle"))
+    }
+
+    /// The states of a TLC counterexample, and the line that closes a liveness one's cycle
+    fn tlc_states(text: &str) -> (Vec<TlcState>, Option<TlcLoop>) {
         let mut out: Vec<TlcState> = Vec::new();
         let mut last: Option<String> = None;
         let mut on = false;
+        let mut back = None;
         for line in text.lines() {
-            if line.starts_with("Error: The behavior up to this point is:") {
+            if line.starts_with("Error: The behavior up to this point is:") || line.starts_with("Error: The following behavior constitutes a counter-example:") {
                 on = true;
                 continue;
             }
@@ -461,6 +584,17 @@ mod tests {
             }
 
             if line.starts_with(|c: char| c.is_ascii_digit()) || line.starts_with("Finished") {
+                break;
+            }
+
+            if let Some(rest) = line.strip_prefix("Back to state ") {
+                let (n, a) = rest.split_once(": <").unwrap();
+                back = Some(TlcLoop::Back(n.parse().unwrap(), a.split(" line ").next().unwrap().trim_end_matches('>').to_string()));
+                break;
+            }
+
+            if line.starts_with("State ") && line.ends_with(": Stuttering") {
+                back = Some(TlcLoop::Stuttering);
                 break;
             }
 
@@ -485,12 +619,12 @@ mod tests {
             }
         }
 
-        out
+        (out, back)
     }
 
     /// TLA+ value text with set members, record fields and function pairs sorted, so two
     /// printings of one value compare equal whatever order each chose
-    fn canon(text: &str) -> String {
+    pub(crate) fn canon(text: &str) -> String {
         fn list(t: &[char], i: &mut usize, close: &str, sep: &str) -> Vec<String> {
             let mut xs = Vec::new();
             loop {

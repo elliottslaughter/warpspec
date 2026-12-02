@@ -48,6 +48,8 @@ pub struct Draft {
     pub runner: Option<Value>,
     /// Counterexample trace steps as JSON, when a violation or deadlock was traced
     pub trace: Option<Value>,
+    /// A liveness counterexample's decoded stem, cycle and closing step, when one was traced
+    pub lasso_trace: Option<Value>,
     /// TLC-formatted counterexample trace text for human output
     pub trace_text: Option<String>,
 }
@@ -76,6 +78,7 @@ impl Draft {
             runner_log: Vec::new(),
             runner: None,
             trace: None,
+            lasso_trace: None,
             trace_text: None,
         }
     }
@@ -130,6 +133,7 @@ impl Report {
             "stats": stats,
             "violation": violation,
             "trace": self.draft.trace,
+            "lasso_trace": self.draft.lasso_trace,
             "error": error,
             "notes": self.draft.notes,
             "unchecked_assumptions": self.draft.unchecked_assumptions,
@@ -193,7 +197,7 @@ impl Report {
                     println!("hint: {h}");
                 }
             }
-            Verdict::Violated { .. } | Verdict::Deadlock => {
+            Verdict::Violated { .. } | Verdict::Deadlock | Verdict::LivenessViolated { .. } => {
                 if let Some(t) = &self.draft.trace_text {
                     println!("{t}");
                 } else {

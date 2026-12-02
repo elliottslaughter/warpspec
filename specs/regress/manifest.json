@@ -465,6 +465,15 @@
       ]
     },
     {
+      "path": "specs/regress/LiveLoop.tla",
+      "models": [
+        {
+          "path": "specs/regress/LiveLoop.cfg",
+          "result": "liveness failure: BackHome"
+        }
+      ]
+    },
+    {
       "path": "specs/regress/LiveStrong.tla",
       "models": [
         {
