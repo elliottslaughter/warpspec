@@ -385,6 +385,21 @@ fn usage_error_with_json_prints_one_object() {
     assert_eq!(v["spec"], Value::Null);
     let message = v["error"]["message"].as_str().expect("a message");
     assert!(message.contains("--threads"), "{message}");
+
+    // the CPU driver has no frontier buffers to size
+    let frontier = run(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--json",
+        "--cpu",
+        "--frontier",
+        "2^20",
+    ]);
+    assert_eq!(frontier.status.code(), Some(1));
+    let v = json(&frontier);
+    assert_eq!(v["error"]["kind"], "usage");
+    let message = v["error"]["message"].as_str().expect("a message");
+    assert!(message.contains("--frontier"), "{message}");
 }
 
 #[test]

@@ -58,6 +58,8 @@ pub struct CheckOptions {
     pub threads: Threads,
     pub slots: Option<u64>,
     pub compact: Option<u64>,
+    /// GPU frontier buffer capacity in states; the runner's default when `None`
+    pub frontier: Option<u64>,
     pub generator: GenFlags,
     pub no_trace: bool,
     pub trace_limit: Option<u64>,
@@ -132,6 +134,14 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
 
     let (backend, note) = Backend::resolve(opts.backend)?;
     if let Some(n) = note {
+        if opts.progress {
+            eprintln!("warpspec: note: {n}");
+        }
+        report.notes.push(n);
+    }
+    if matches!(backend, Backend::Cpu) && opts.frontier.is_some() {
+        // only the auto choice gets here: clap refuses --frontier with --cpu
+        let n = "--frontier sizes the GPU frontier; the CPU run ignores it".to_string();
         if opts.progress {
             eprintln!("warpspec: note: {n}");
         }
@@ -235,6 +245,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         threads: opts.threads.count(),
         slots: opts.slots,
         compact: opts.compact,
+        frontier: opts.frontier,
         gpu: gpu.is_some(),
         skip_liveness: opts.generator.skip_liveness,
         no_trace: opts.no_trace,

@@ -37,7 +37,7 @@ Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler, because the c
 | 10 | `error` | `error.kind` is `assumption`: an ASSUME is false | Fix the constants in the cfg, or the ASSUME |
 | 76 | `error` | `error.kind`: `evaluation` (an invariant raised an error, such as a failed Assert) or `encoding_overflow` with `error.invariant` set | See `error.hint` |
 | 75 | `error` | `error.kind` is `encoding_overflow`: computing a successor failed, or a value outgrew its inferred type | See `error.hint` |
-| 1 | `stopped` | `error.kind`: `generation` (unsupported construct; message names it), `capacity` (table full), `build`, `gpu_unavailable` or `usage` | Rewrite the construct, raise `--slots` / use `--compact`, or pass `--cpu` |
+| 1 | `stopped` | `error.kind`: `generation` (unsupported construct; message names it), `capacity` (table or GPU frontier full), `build`, `gpu_unavailable` or `usage` | Rewrite the construct, raise `--slots` / use `--compact` (or `--frontier` for a full frontier), or pass `--cpu` |
 
 4. On success, `stats.distinct`, `stats.generated` and `stats.depth` match TLC exactly. Use them to check that the model explores what you meant: a tiny `distinct` usually means the guards are too strict. If `unchecked_assumptions` is not empty, the generator could not evaluate those ASSUMEs, which TLC checks before the search; the pass holds only if they are TRUE, so confirm them with TLC or rewrite them as constant expressions.
 
@@ -107,7 +107,7 @@ INVARIANTS TypeOK MutualExclusion
 
 ```
 warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--threads N|auto] [--slots N] [--compact BUCKETS]
-              [--skip-liveness] [--no-trace] [--trace-limit N] [--lib DIR]... [--int-bits N]
+              [--frontier N] [--skip-liveness] [--no-trace] [--trace-limit N] [--lib DIR]... [--int-bits N]
               [--json] [--cache-dir DIR] [--no-cache]
 warpspec gen Spec.tla Spec.cfg Out.rs      # only the generated Rust, to see how a spec was lowered
 ```

@@ -315,6 +315,8 @@ pub struct RunPlan {
     pub threads: usize,
     pub slots: Option<u64>,
     pub compact: Option<u64>,
+    /// GPU frontier buffer capacity in states; the CPU driver has no frontier buffers
+    pub frontier: Option<u64>,
     pub gpu: bool,
     pub skip_liveness: bool,
     pub no_trace: bool,
@@ -330,6 +332,21 @@ pub struct RunOutput {
 }
 
 pub fn run(runner: &Path, plan: &RunPlan) -> Result<RunOutput, Stop> {
+    let mut cmd = command(runner, plan);
+    let start = Instant::now();
+    let out = cmd
+        .output()
+        .map_err(|e| Stop::new(StopKind::Runner, format!("run {}: {e}", runner.display())))?;
+    Ok(RunOutput {
+        success: out.status.success(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        seconds: start.elapsed().as_secs_f64(),
+    })
+}
+
+/// The runner's command line for `plan`
+fn command(runner: &Path, plan: &RunPlan) -> Command {
     let mut cmd = Command::new(runner);
     if plan.gpu {
         cmd.args(["gen-gpu-bfs", "--model", MODEL_NAME]);
@@ -348,6 +365,9 @@ pub fn run(runner: &Path, plan: &RunPlan) -> Result<RunOutput, Stop> {
     if let Some(c) = plan.compact {
         cmd.arg("--compact").arg(c.to_string());
     }
+    if let (true, Some(f)) = (plan.gpu, plan.frontier) {
+        cmd.arg("--frontier").arg(f.to_string());
+    }
     if plan.skip_liveness {
         cmd.arg("--skip-liveness");
     }
@@ -361,16 +381,7 @@ pub fn run(runner: &Path, plan: &RunPlan) -> Result<RunOutput, Stop> {
         .env_remove("TLAGPU_PTX")
         .env("RUST_LIB_BACKTRACE", "0")
         .stdin(Stdio::null());
-    let start = Instant::now();
-    let out = cmd
-        .output()
-        .map_err(|e| Stop::new(StopKind::Runner, format!("run {}: {e}", runner.display())))?;
-    Ok(RunOutput {
-        success: out.status.success(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        seconds: start.elapsed().as_secs_f64(),
-    })
+    cmd
 }
 
 #[cfg(test)]
@@ -393,6 +404,35 @@ mod tests {
             ))
         );
         assert_eq!(built_executable(messages, "other"), None);
+    }
+
+    #[test]
+    fn frontier_reaches_only_the_gpu_driver() {
+        let args = |gpu| {
+            let plan = RunPlan {
+                threads: 4,
+                slots: None,
+                compact: Some(64),
+                frontier: Some(1 << 20),
+                gpu,
+                skip_liveness: true,
+                no_trace: false,
+                trace_limit: None,
+            };
+            command(Path::new("/r"), &plan)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(
+            args(true),
+            "gen-gpu-bfs --model user_spec --compact 64 --frontier 1048576 --skip-liveness"
+        );
+        assert_eq!(
+            args(false),
+            "gen-cpu-bfs --model user_spec --threads 4 --compact 64 --skip-liveness"
+        );
     }
 
     #[test]

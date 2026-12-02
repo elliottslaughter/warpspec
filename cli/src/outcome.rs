@@ -381,6 +381,15 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
     let msg = report.message();
     let verdict = match msg.split_once("checker error: ") {
         Some((_, errs)) => checker_errors(errs),
+        // the GPU driver's own checks on its frontier buffers, outside the kernels' error bits
+        None if msg.starts_with("frontier overflow")
+            || msg.starts_with("frontier smaller than Init")
+            || msg.starts_with("frontier or candidate buffer smaller than Init") =>
+        {
+            Stop::new(StopKind::Capacity, msg)
+                .with_hint(FRONTIER_HINT)
+                .into()
+        }
         None if msg.contains("--skip-liveness") => Stop::new(StopKind::Runner, msg)
             .with_hint("rerun with --skip-liveness to check safety only")
             .into(),
@@ -429,6 +438,9 @@ fn stats_of(v: &Value) -> Option<Stats> {
         generated_per_s: f("generated_per_s").unwrap_or(0.0),
     })
 }
+
+/// What to do when a GPU level outgrows its frontier buffers
+const FRONTIER_HINT: &str = "the GPU frontier filled: raise --frontier (states per buffer, default 2^24), or check with --cpu";
 
 /// One error the drivers report in a `checker error:` list
 #[derive(Debug, PartialEq)]
@@ -491,7 +503,7 @@ fn checker_errors(errs: &str) -> Verdict {
     }
     if let Some(CheckerError::Capacity(what)) = find(|e| matches!(e, CheckerError::Capacity(_))) {
         let hint = if what == "frontier full" {
-            "the GPU frontier filled; check with --cpu or a smaller model"
+            FRONTIER_HINT
         } else {
             "raise --slots or use --compact"
         };
@@ -518,6 +530,29 @@ mod tests {
         let stderr_gen = "Error: \n   0: \u{1b}[91mASSUME 1 is false\u{1b}[0m\n\nLocation:\n   gen/src/main.rs:294\n";
         assert!(
             matches!(parse_generator_failure(stderr_gen), Verdict::Error(EvalError::Assumption(ref m)) if m == "ASSUME 1 is false")
+        );
+    }
+
+    #[test]
+    fn frontier_overflow_hints_at_the_flag() {
+        let stderr = "Error: \n   0: \u{1b}[91mfrontier overflow: 20000000 > 16777216\u{1b}[0m\n";
+        let Verdict::Stopped(stop) = parse_runner(false, "", stderr).verdict else {
+            panic!("a stop")
+        };
+        assert_eq!(stop.kind, StopKind::Capacity);
+        assert_eq!(stop.message, "frontier overflow: 20000000 > 16777216");
+        assert!(
+            stop.hint
+                .as_deref()
+                .is_some_and(|h| h.contains("raise --frontier"))
+        );
+        let Verdict::Stopped(full) = checker_errors("frontier full") else {
+            panic!("a stop")
+        };
+        assert!(
+            full.hint
+                .as_deref()
+                .is_some_and(|h| h.contains("raise --frontier"))
         );
     }
 

@@ -51,6 +51,7 @@ The depth of the complete state graph search is 61.
 | `--cpu`, `--gpu` | Pick the driver (defaults to GPU when CUDA and `cuda-oxide` are installed, CPU otherwise) |
 | `--threads N\|auto` | CPU threads (default: one per core) |
 | `--slots N`, `--compact BUCKETS` | Fingerprint table size (8 bytes/slot, `2^27` default) or compact table (~6 bytes/state); both take `2^k` |
+| `--frontier N` | GPU frontier buffer size in states per buffer (`2^24` default; also sizes the candidate buffer with `--compact`); takes `2^k` |
 | `--lib DIR`, `--int-bits N` (1 to 32), `--skip-liveness` | Generator options |
 | `--no-trace`, `--trace-limit N` | Skip counterexample traces, or cap the number of states printed |
 | `--json` | Emit one JSON object on stdout |
@@ -66,7 +67,7 @@ A GPU check needs an NVIDIA GPU, a CUDA 12.8+ driver, and `cuda-oxide` (`cargo x
 
 - Liveness properties, fairness (`WF`/`SF`), and action properties run on the CPU only and hold the state graph in RAM. A liveness violation reports the property name and the lasso's stem and cycle lengths, not its states. GPU runs check safety only (`--skip-liveness`). Liveness under `SYMMETRY`, `VIEW`, and temporal formulas outside the supported fragment ([docs/architecture.md](docs/architecture.md#liveness)) are refused.
 - There is no SANY front end. Each variable needs a type from a `TypeOK`-style `x \in S` invariant or from its `Init` values.
-- The visited set and frontier must fit in GPU memory, or in RAM on the CPU.
+- The visited set and frontier must fit in GPU memory, or in RAM on the CPU. A GPU level wider than the frontier stops with a hint to raise `--frontier`.
 - Unsupported constructs fail at generation time; full tables and out-of-range values stop the run.
 
 ## License

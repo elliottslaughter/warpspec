@@ -82,6 +82,10 @@ struct CheckArgs {
     /// 2^k), about 6 bytes a state, instead of 8-byte slots
     #[arg(long, value_name = "BUCKETS", value_parser = check::parse_count)]
     compact: Option<u64>,
+    /// GPU runs: capacity of each of the two frontier buffers, in states (a number or 2^k;
+    /// default 2^24); with --compact it also sizes the candidate buffer
+    #[arg(long, value_name = "N", value_parser = check::parse_count, conflicts_with = "cpu")]
+    frontier: Option<u64>,
     #[command(flatten)]
     generator: GeneratorFlags,
     /// Do not reconstruct or print a counterexample trace on violation or deadlock
@@ -151,6 +155,7 @@ fn main() -> ExitCode {
                 threads: args.threads,
                 slots: args.slots,
                 compact: args.compact,
+                frontier: args.frontier,
                 generator: generator::GenFlags {
                     libs: args.generator.libs,
                     int_bits: args.generator.int_bits,
