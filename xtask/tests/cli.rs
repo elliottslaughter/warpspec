@@ -7,6 +7,7 @@ use std::process::{Command, Output};
 
 use clap::Parser;
 use xtask::cli::{Cli, Cmd, GenCmd, VerifyCmd};
+use xtask::generate::GEN_MODELS;
 use xtask::gpu_run::{Phase, Phases};
 use xtask::verify::bundle::MaxBytes;
 use xtask::verify::compact::ModelSpec;
@@ -176,7 +177,7 @@ fn gen_models_writes_every_model_and_drops_notes() {
         None,
     );
     assert!(o.status.success(), "{}", text(&o.stderr));
-    assert_eq!(fs::read_dir(&out).unwrap().count(), 32);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), GEN_MODELS.len());
     assert_eq!(
         fs::read_to_string(out.join("ewd998_n4.rs")).unwrap(),
         "// EWD998.tla EWD998_N4_safety.cfg --int-bits 6\n"
@@ -247,7 +248,10 @@ fn gen_models_check_reports_files_that_differ_from_model_gen() {
         err.contains("differs from model/gen: ewd998_n3.rs"),
         "{err}"
     );
-    assert_eq!(err.matches("differs from model/gen").count(), 32);
+    assert_eq!(
+        err.matches("differs from model/gen").count(),
+        GEN_MODELS.len()
+    );
     assert!(tmp.path().join("gen-models-check/pc_r3.rs").is_file());
 }
 

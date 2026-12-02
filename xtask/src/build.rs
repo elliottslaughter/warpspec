@@ -405,12 +405,16 @@ impl PtxJob {
         }
 
         fs::create_dir_all(&tmp)?;
+        // a rustc wrapper like sccache in ~/.cargo/config.toml skips the cuda-oxide backend on a
+        // cache hit and emits no PTX; empty env vars override the config entry
         let mut build = ox.cargo()?;
         build
             .args(["oxide", "build", "--arch", &self.arch.to_string()])
             .current_dir(&self.crate_dir)
             .env("CARGO_TARGET_DIR", &self.target_dir)
-            .env("CUDA_OXIDE_PTX_DIR", &tmp);
+            .env("CUDA_OXIDE_PTX_DIR", &tmp)
+            .env("RUSTC_WRAPPER", "")
+            .env("CARGO_BUILD_RUSTC_WRAPPER", "");
         with_llvm(&mut build);
         let (status, text) = merged_now(&mut build)?;
         report.push_str(&tail_lines(&text, 30));
