@@ -12,6 +12,8 @@ vars == <<x, hit>>
 
 Weak == Init /\ [][Next]_vars /\ WF_vars(Toggle) /\ WF_vars(Hit)
 Strong == Init /\ [][Next]_vars /\ WF_vars(Toggle) /\ SF_vars(Hit)
+\* without Toggle's fairness x may stay 0 forever, where Hit is never enabled
+StrongOnly == Init /\ [][Next]_vars /\ SF_vars(Hit)
 
 EventuallyHit == <>hit
 ====

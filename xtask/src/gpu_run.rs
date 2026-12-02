@@ -432,7 +432,7 @@ fn gen_models() -> Vec<(&'static str, String, String, &'static str)> {
 
 /// Liveness models and the CPU pass's verdict: status, violated property (`-` for none) and
 /// distinct/generated/depth
-const LIVE_MODELS: [(&str, &str); 11] = [
+const LIVE_MODELS: [(&str, &str); 13] = [
     ("live_counter", "ok - 4/5/4"),
     ("live_counter_unfair", "liveness_violated ReachesN 4/5/4"),
     ("live_counter_action", "property_violated OnlyInc 4/5/4"),
@@ -443,6 +443,8 @@ const LIVE_MODELS: [(&str, &str); 11] = [
     ("live_term_each_done", "liveness_violated EachDone 7/10/3"),
     ("live_review_enabled", "ok - 2/3/2"),
     ("live_review_mixed", "property_violated NoStep 2/3/1"),
+    ("live_strong_only", "liveness_violated EventuallyHit 3/4/3"),
+    ("live_action_order", "property_violated Second 3/3/1"),
     ("live_ewd998_atd", "ok - 4097/53271/14"),
 ];
 

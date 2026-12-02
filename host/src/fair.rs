@@ -303,6 +303,113 @@ fn atom_error<P: Spec>(base: usize, code: u64) -> Result<()> {
     Ok(())
 }
 
+/// The failures of one level that the Tarjan pass reports, each the first a one-worker
+/// search meets: the first `[][A]_v` conjunct a step fails (`true`) or errs on (`false`),
+/// the first step atom error and the first state atom error (1-based codes, 0 for none)
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Firsts {
+    action: Option<(usize, bool)>,
+    step: u64,
+    state: u64,
+}
+
+/// A one-worker search's sink: it remembers the first failures of the steps it sees, and the
+/// new states in the order it meets them
+struct FirstSink<'a, P: Spec> {
+    cur: P::St,
+    seen: &'a mut HashSet<u64>,
+    next: &'a mut Vec<P::St>,
+    bits: Vec<u64>,
+    f: Firsts,
+}
+
+impl<P: Spec> FirstSink<'_, P> {
+    fn step(&mut self, t: &P::St, real: bool) {
+        self.bits.fill(0);
+        let e = P::live_step(&self.cur, t, real, &mut self.bits);
+        if e != 0 && self.f.step == 0 {
+            self.f.step = u64::from(e);
+        }
+        if real && self.f.action.is_none() {
+            // the model evaluates the conjuncts in order and stops at an error
+            self.f.action = P::LIVE_ACTION.iter().enumerate().find_map(|(k, &(_, a))| {
+                if e == a + 1 {
+                    Some((k, false))
+                } else if self.bits[a as usize / 64] >> (a % 64) & 1 == 0 {
+                    Some((k, true))
+                } else {
+                    None
+                }
+            });
+        }
+    }
+}
+
+impl<P: Spec> GenSink<P::St> for FirstSink<'_, P> {
+    fn generated(&mut self) {}
+
+    fn emit(&mut self, t: &P::St) {
+        self.step(t, true);
+        if self.seen.insert(P::fingerprint(t)) {
+            self.next.push(*t);
+        }
+    }
+
+    fn overflow(&mut self) {}
+}
+
+/// The first failures of the level reached after `depth` expansions, from an ordered search
+/// on one host thread. The sweeps record in no fixed order, so the pass replays the levels up
+/// to a failing one to report what the Tarjan pass would; this runs only when one fails
+fn firsts<P: Spec>(depth: u64) -> Firsts {
+    let mut seen = HashSet::new();
+    let mut level: Vec<P::St> = P::init()
+        .iter()
+        .filter(|s| seen.insert(P::fingerprint(s)))
+        .copied()
+        .collect();
+    let mut bits = vec![0u64; words(P::LIVE_STATE_ATOMS)];
+    let first_state = |states: &[P::St], init: bool, bits: &mut Vec<u64>| {
+        states.iter().find_map(|s| {
+            bits.fill(0);
+            let e = P::live_state(s, init, bits);
+            (e != 0).then_some(u64::from(e))
+        })
+    };
+    if depth == 0 {
+        return Firsts {
+            state: first_state(&level, true, &mut bits).unwrap_or(0),
+            ..Firsts::default()
+        };
+    }
+
+    let mut f = Firsts::default();
+    for _ in 0..depth {
+        let mut next = Vec::new();
+        let mut sink = FirstSink::<P> {
+            cur: level[0],
+            seen: &mut seen,
+            next: &mut next,
+            bits: vec![0u64; words(P::LIVE_STEP_ATOMS)],
+            f: Firsts::default(),
+        };
+        for s in &level {
+            sink.cur = *s;
+            // the stuttering step first, as the Tarjan pass takes it
+            sink.step(s, false);
+            P::successors(s, false, &mut sink);
+        }
+        f = sink.f;
+        f.state = first_state(&next, false, &mut bits).unwrap_or(0);
+        level = next;
+        if level.is_empty() {
+            break;
+        }
+    }
+
+    f
+}
+
 /// Stops on a full recording buffer, naming the flag that sizes it
 fn check_room(err: u64, caps: &LiveCaps, slots: u64) -> Result<()> {
     if err & crate::fairstep::ERR_STATES_FULL != 0 {
@@ -359,7 +466,9 @@ pub fn run<P: Spec, D: Dev>(
     tot.gen_all = P::INIT_GENERATED;
     // an invariant's failure comes before an atom's, as TLC checks invariants first
     check::<P>(c[ctl::ERR], inv_code(c[ctl::INV]))?;
-    atom_error::<P>(0, c[ctl::STATE_ERR])?;
+    if c[ctl::STATE_ERR] != ctl::NONE {
+        atom_error::<P>(0, firsts::<P>(0).state)?;
+    }
     tot.distinct = c[ctl::STATES];
     let report = |tot: &Totals, status: Value, edges: u64, live: Option<(f64, f64, u64, Value)>| {
         let mut extra = json!({"device": device, "liveness": {"engine": "coloring", "states": tot.distinct, "edges": edges, "checks": P::LIVE_CHECKS.len(), "fairness": P::LIVE_FAIR.len()}});
@@ -407,23 +516,36 @@ pub fn run<P: Spec, D: Dev>(
         tot.gen_in = init.len() as u64 + c[ctl::GEN_IN];
         check::<P>(c[ctl::ERR], inv_code(c[ctl::INV]))?;
         tot.distinct = c[ctl::STATES];
-        // TLC checks a [][A]_v conjunct on each transition as it generates it, before it
-        // evaluates any liveness predicate on the states reached
-        let key = c[ctl::ACTION];
-        if key != ctl::NONE {
-            let k = (key / 2) as usize;
-            if key % 2 == 0 {
-                return Ok(report(
-                    &tot,
-                    violation("action", P::LIVE_ACTION[k].0),
-                    c[ctl::EDGES],
-                    None,
-                ));
+        // the sweeps tell whether the level has an action failure or an atom error, but not
+        // which one a one-worker search meets first, which the Tarjan pass reports
+        if [ctl::ACTION, ctl::STEP_ERR, ctl::STATE_ERR]
+            .iter()
+            .any(|&i| c[i] != ctl::NONE)
+        {
+            let f = firsts::<P>(tot.depth);
+            // TLC checks a [][A]_v conjunct on each transition as it generates it, before it
+            // evaluates any liveness predicate on the states reached
+            match f.action {
+                Some((k, true)) => {
+                    return Ok(report(
+                        &tot,
+                        violation("action", P::LIVE_ACTION[k].0),
+                        c[ctl::EDGES],
+                        None,
+                    ));
+                }
+                Some((k, false)) => {
+                    atom_error::<P>(P::LIVE_STATE_ATOMS, u64::from(P::LIVE_ACTION[k].1) + 1)?;
+                }
+                None => {}
             }
-            atom_error::<P>(P::LIVE_STATE_ATOMS, u64::from(P::LIVE_ACTION[k].1) + 1)?;
+            atom_error::<P>(P::LIVE_STATE_ATOMS, f.step)?;
+            atom_error::<P>(0, f.state)?;
+            bail!(
+                "checker error: the liveness sweeps found a failure at depth {} that the ordered search did not",
+                tot.depth
+            );
         }
-        atom_error::<P>(P::LIVE_STATE_ATOMS, c[ctl::STEP_ERR])?;
-        atom_error::<P>(0, c[ctl::STATE_ERR])?;
         lo = hi;
     }
 
@@ -1496,9 +1618,9 @@ pub mod gpu {
 mod tests {
     use super::*;
     use crate::generated::{
-        live_counter, live_counter_action, live_counter_init, live_counter_unfair, live_ewd998_atd,
-        live_review_enabled, live_review_mixed, live_strong, live_term, live_term_each_done,
-        live_weak,
+        live_action_order, live_counter, live_counter_action, live_counter_init,
+        live_counter_unfair, live_ewd998_atd, live_review_enabled, live_review_mixed, live_strong,
+        live_strong_only, live_term, live_term_each_done, live_weak,
     };
 
     const CAPS: LiveCaps = LiveCaps {
@@ -1562,6 +1684,38 @@ mod tests {
         assert_eq!(
             agree::<live_review_mixed::Params>(1),
             failed("property_violated", "NoStep", 2, 3)
+        );
+        assert_eq!(
+            agree::<live_strong_only::Params>(1),
+            failed("liveness_violated", "EventuallyHit", 3, 4)
+        );
+        // GoOne's step breaks Second before GoTwo's breaks First, and TLC reports Second
+        assert_eq!(
+            agree::<live_action_order::Params>(1),
+            failed("property_violated", "Second", 3, 3)
+        );
+        assert_eq!(
+            firsts::<live_action_order::Params>(1),
+            Firsts {
+                action: Some((1, true)),
+                step: 0,
+                state: 0
+            }
+        );
+    }
+
+    #[test]
+    fn strong_fairness_keeps_the_pruned_states() {
+        // without Toggle's fairness x may stay 0, where Hit is never enabled: pruning the
+        // states that enable Hit must leave x = 0's stuttering loop to be found
+        type P = live_strong_only::Params;
+        let (mut dev, t, l) = lasso_of::<P>();
+        validate(&dev.graph().unwrap(), &t, P::LIVE_FAIR, &l).unwrap();
+        let (stem, cycle) = l.states();
+        assert_eq!(stem, vec![0]);
+        assert!(
+            !cycle.is_empty() && cycle.iter().all(|&s| s == 0),
+            "{cycle:?}"
         );
     }
 

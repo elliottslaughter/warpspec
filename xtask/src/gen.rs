@@ -329,6 +329,20 @@ pub const GEN_MODELS: &[GenModel] = &[
         &[],
     ),
     m(
+        "live_strong_only",
+        "regress",
+        "LiveStrong.tla",
+        "LiveStrongOnly.cfg",
+        &[],
+    ),
+    m(
+        "live_action_order",
+        "regress",
+        "LiveActionOrder.tla",
+        "LiveActionOrder.cfg",
+        &[],
+    ),
+    m(
         "live_ewd998_atd",
         "../corpus/examples/specifications/ewd998",
         "AsyncTerminationDetection.tla",

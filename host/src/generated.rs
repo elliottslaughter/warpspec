@@ -398,6 +398,8 @@ models! {
     live_term_each_done => "../../model/gen/live_term_each_done.rs",
     live_review_enabled => "../../model/gen/live_review_enabled.rs",
     live_review_mixed => "../../model/gen/live_review_mixed.rs",
+    live_strong_only => "../../model/gen/live_strong_only.rs",
+    live_action_order => "../../model/gen/live_action_order.rs",
     live_ewd998_atd => "../../model/gen/live_ewd998_atd.rs",
     live_aba_asyn_byz => "../../model/gen/live_aba_asyn_byz.rs",
 }
