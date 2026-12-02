@@ -448,22 +448,40 @@ const LIVE_MODELS: [(&str, &str); 13] = [
     ("live_ewd998_atd", "ok - 4097/53271/14"),
 ];
 
-/// PASS or FAIL for a liveness run against its expected verdict and counts; a run of the
-/// wrong pass (the host's mode) fails too
-fn live_gate(path: &Path, want: &str) -> Result<String> {
-    let d = json(&read(path))?;
+/// PASS or FAIL for a liveness run against its expected verdict and counts, from the JSON
+/// line of the host's output (the last, as compute-sanitizer prints around it). A run of the
+/// wrong pass (the host's mode) fails, and so does a temporal failure without a lasso: a
+/// cycle and the state ids of its stem and cycle
+fn live_gate(text: &str, want: &str) -> Result<String> {
+    let line = text
+        .lines()
+        .rev()
+        .find(|l| l.starts_with('{'))
+        .ok_or_else(|| eyre!("the host printed no JSON"))?;
+    let d = json(line)?;
     let property = d
         .get("property")
         .and_then(Value::as_str)
         .unwrap_or("-")
         .to_owned();
-    let got = format!("{} {property} {}", s(&d, "status")?, triple(&d)?);
+    let status = s(&d, "status")?;
+    let got = format!("{status} {property} {}", triple(&d)?);
     let mode = s(&d, "mode")?;
-    let pass = got == want && mode == "gpu-coloring-liveness";
+    let ids = |part: &str| {
+        d.pointer(&format!("/extra/liveness/lasso_states/{part}"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len)
+    };
+    let lasso = status != "liveness_violated"
+        || (d.pointer("/lasso/cycle").and_then(Value::as_u64) > Some(0)
+            && ids("stem") > 0
+            && ids("cycle") > 0);
+    let pass = got == want && mode == "gpu-coloring-liveness" && lasso;
     Ok(format!(
-        "{} {} {mode} {got} want {want}",
+        "{} {} {mode} {got}{} want {want}",
         if pass { "PASS" } else { "FAIL" },
-        s(&d, "spec")?
+        s(&d, "spec")?,
+        if lasso { "" } else { " (no lasso)" }
     ))
 }
 
@@ -1914,7 +1932,7 @@ impl Suite<'_> {
                 continue;
             }
 
-            match live_gate(&js, want) {
+            match live_gate(&read(&js), want) {
                 Ok(line) => {
                     ok &= line.starts_with("PASS");
                     self.echo(&line);
@@ -1928,9 +1946,16 @@ impl Suite<'_> {
 
         for name in ["live_weak", "live_ewd998_atd"] {
             let mc = self.file(&format!("live-memcheck-{name}.txt"));
-            // a lasso exits nonzero, so the sanitizer's summary decides
+            // a lasso exits nonzero, so the run's verdict and the sanitizer's summary decide:
+            // a run that stopped early is no clean run
             self.memcheck(&live(name, &["--slots", &p2(16)]), &mc)?;
-            if self.dry() || read(&mc).contains("ERROR SUMMARY: 0 errors") {
+            let want = LIVE_MODELS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or("", |(_, w)| w);
+            let text = read(&mc);
+            let verdict = live_gate(&text, want).is_ok_and(|g| g.starts_with("PASS"));
+            if self.dry() || (verdict && text.contains("ERROR SUMMARY: 0 errors")) {
                 self.echo(&format!("memcheck clean ({name})"));
             } else {
                 ok = false;
@@ -1953,7 +1978,7 @@ impl Suite<'_> {
                 continue;
             }
 
-            match live_gate(&js, "ok - 5843977/85612896/45") {
+            match live_gate(&read(&js), "ok - 5843977/85612896/45") {
                 Ok(line) => {
                     ok &= line.starts_with("PASS");
                     let secs = t(&read(&js)).unwrap_or_default();
