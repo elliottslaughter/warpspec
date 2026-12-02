@@ -79,6 +79,8 @@ pub enum Phase {
     Genncu,
     /// PaxosCommit
     Genpc,
+    /// The coloring liveness pass on the liveness models, against the CPU pass
+    Genlive,
 }
 
 const PHASE_NAMES: &[(&str, Phase)] = &[
@@ -106,6 +108,7 @@ const PHASE_NAMES: &[(&str, Phase)] = &[
     ("sym", Phase::Sym),
     ("genncu", Phase::Genncu),
     ("genpc", Phase::Genpc),
+    ("genlive", Phase::Genlive),
 ];
 
 /// The phases to run, from a comma-separated list; they always run in the suite's order
@@ -425,6 +428,41 @@ fn gen_models() -> Vec<(&'static str, String, String, &'static str)> {
         ("lm_n4c5", p2(30), p2(26), "561679480/4003020830/65"),
         ("pc_r2", p2(22), p2(20), "1321761/16959159/28"),
     ]
+}
+
+/// Liveness models and the CPU pass's verdict: status, violated property (`-` for none) and
+/// distinct/generated/depth
+const LIVE_MODELS: [(&str, &str); 11] = [
+    ("live_counter", "ok - 4/5/4"),
+    ("live_counter_unfair", "liveness_violated ReachesN 4/5/4"),
+    ("live_counter_action", "property_violated OnlyInc 4/5/4"),
+    ("live_counter_init", "property_violated StartsHigh 1/1/0"),
+    ("live_strong", "ok - 3/4/3"),
+    ("live_weak", "liveness_violated EventuallyHit 3/4/3"),
+    ("live_term", "ok - 7/10/3"),
+    ("live_term_each_done", "liveness_violated EachDone 7/10/3"),
+    ("live_review_enabled", "ok - 2/3/2"),
+    ("live_review_mixed", "property_violated NoStep 2/3/1"),
+    ("live_ewd998_atd", "ok - 4097/53271/14"),
+];
+
+/// PASS or FAIL for a liveness run against its expected verdict and counts; a run of the
+/// wrong pass (the host's mode) fails too
+fn live_gate(path: &Path, want: &str) -> Result<String> {
+    let d = json(&read(path))?;
+    let property = d
+        .get("property")
+        .and_then(Value::as_str)
+        .unwrap_or("-")
+        .to_owned();
+    let got = format!("{} {property} {}", s(&d, "status")?, triple(&d)?);
+    let mode = s(&d, "mode")?;
+    let pass = got == want && mode == "gpu-coloring-liveness";
+    Ok(format!(
+        "{} {} {mode} {got} want {want}",
+        if pass { "PASS" } else { "FAIL" },
+        s(&d, "spec")?
+    ))
 }
 
 impl Suite<'_> {
@@ -861,6 +899,10 @@ impl Suite<'_> {
 
         if ph.has(Phase::Genpc) {
             self.genpc()?;
+        }
+
+        if ph.has(Phase::Genlive) {
+            self.genlive()?;
         }
 
         Ok(())
@@ -1839,6 +1881,92 @@ impl Suite<'_> {
         for (f_, ..) in &runs {
             self.echo(&format!("== ncu {f_}"));
             self.ncu_metrics(&self.file(&format!("ncu-{f_}.txt")), &NCU_GEN, usize::MAX)?;
+        }
+
+        Ok(())
+    }
+
+    /// Runs the coloring liveness pass on every liveness model and gates each verdict
+    /// against the CPU pass (a violation exits nonzero, so the JSON decides), memchecks a
+    /// lasso and a passing run, then times AbaAsynByz with its three liveness properties
+    fn genlive(&mut self) -> Result<()> {
+        let live = |name: &str, extra: &[&str]| {
+            let mut a = args(&[
+                "gen-gpu-bfs",
+                "--model",
+                name,
+                "--liveness-engine",
+                "coloring",
+            ]);
+            a.extend(args(extra));
+            a
+        };
+        let mut ok = true;
+        for (name, want) in LIVE_MODELS {
+            let (js, err) = (
+                self.file(&format!("live-{name}.json")),
+                self.file(&format!("live-{name}.err")),
+            );
+            self.host_to(&live(name, &["--slots", &p2(16)]), &js, &err)?;
+            if self.dry() {
+                continue;
+            }
+
+            match live_gate(&js, want) {
+                Ok(line) => {
+                    ok &= line.starts_with("PASS");
+                    self.echo(&line);
+                }
+                Err(e) => {
+                    ok = false;
+                    self.echo(&format!("FAIL {name}: {e}: {}", tail_sub(&err, 3)));
+                }
+            }
+        }
+
+        for name in ["live_weak", "live_ewd998_atd"] {
+            let mc = self.file(&format!("live-memcheck-{name}.txt"));
+            // a lasso exits nonzero, so the sanitizer's summary decides
+            self.memcheck(&live(name, &["--slots", &p2(16)]), &mc)?;
+            if self.dry() || read(&mc).contains("ERROR SUMMARY: 0 errors") {
+                self.echo(&format!("memcheck clean ({name})"));
+            } else {
+                ok = false;
+                self.echo(&format!("memcheck failed ({name})"));
+                self.tail(&mc, 30);
+            }
+        }
+
+        // 5.8M states and about 90M graph edges: 2^24 slots at a load of 0.35, and the
+        // default 2^27 edge capacity
+        let aba = live(
+            "live_aba_asyn_byz",
+            &["--slots", &p2(24), "--live-states", &p2(23)],
+        );
+        for r in 1..=2 {
+            let js = self.file(&format!("live-aba-r{r}.json"));
+            let err = self.file(&format!("live-aba-r{r}.err"));
+            self.host_to(&aba, &js, &err)?;
+            if self.dry() {
+                continue;
+            }
+
+            match live_gate(&js, "ok - 5843977/85612896/45") {
+                Ok(line) => {
+                    ok &= line.starts_with("PASS");
+                    let secs = t(&read(&js)).unwrap_or_default();
+                    self.echo(&format!("aba r{r} {line} | {secs}"));
+                }
+                Err(e) => {
+                    ok = false;
+                    self.echo(&format!("FAIL aba r{r}: {e}: {}", tail_sub(&err, 3)));
+                }
+            }
+        }
+
+        if !ok {
+            self.echo("genlive phase FAILED");
+            self.compact_failed = true;
         }
 
         Ok(())

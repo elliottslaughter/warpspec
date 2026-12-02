@@ -239,7 +239,8 @@ pub struct SuiteArgs {
     /// The results directory's name under results/gpu
     pub tag: String,
     /// Comma-separated phases: check,bench,size,sizeprobe,n5,ncu,fp,hostfp,pciediag,pcie,
-    /// lmcheck,lmbench,lmbig,lmncu,compact,gencheck,genbench,genbig,sizetest,kvs,sym,genncu,genpc
+    /// lmcheck,lmbench,lmbig,lmncu,compact,gencheck,genbench,genbig,sizetest,kvs,sym,genncu,genpc,
+    /// genlive
     #[arg(default_value = "check,bench,fp")]
     pub phases: Phases,
     /// The host binary (default ~/.cache/tla-gpu/target-host-gpu/release/tla-gpu-host)

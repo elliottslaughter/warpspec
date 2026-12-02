@@ -3,7 +3,8 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
 
 use clap::Parser;
 use xtask::cli::{Cli, Cmd, GenCmd, VerifyCmd};
@@ -18,8 +19,14 @@ fn repo() -> PathBuf {
         .to_path_buf()
 }
 
+/// Held while a test writes a script or spawns xtask: a child forked while another test's
+/// script is still open for writing keeps that descriptor until it execs, and running the
+/// script then fails with ETXTBSY
+static SPAWN: Mutex<()> = Mutex::new(());
+
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let p = dir.join(name);
+    let _held = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
     fs::write(&p, body).unwrap();
     fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
     p
@@ -50,7 +57,14 @@ fn xtask_env(args: &[&str], path_prefix: Option<&Path>, envs: &[(&str, &str)]) -
     }
 
     cmd.envs(envs.iter().copied());
-    cmd.output().unwrap()
+    let child = {
+        let _held = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    child.wait_with_output().unwrap()
 }
 
 fn text(b: &[u8]) -> String {
@@ -342,6 +356,73 @@ fn gpu_suite_runs_the_dry_pass_then_the_gates() {
             .unwrap()
             .contains("\"distinct\": 724274")
     );
+}
+
+/// A host binary for the genlive phase: live_weak and AbaAsynByz match the CPU pass,
+/// live_counter reports the CPU pass's mode, the rest report the wrong counts
+const FAKE_LIVE_HOST: &str = r#"#!/bin/sh
+[ -n "$TLAGPU_ARGS_ONLY" ] && exit 0
+model= prev=
+for a in "$@"; do
+  [ "$prev" = --model ] && model=$a
+  prev=$a
+done
+mode=gpu-coloring-liveness status=ok prop= d=10 g=20 dep=3
+case "$model" in
+  live_weak) status=liveness_violated prop=', "property": "EventuallyHit"' d=3 g=4 dep=3;;
+  live_counter) mode=cpu-coloring-liveness d=4 g=5 dep=4;;
+  live_aba_asyn_byz) d=5843977 g=85612896 dep=45;;
+esac
+printf '{"spec": "%s", "mode": "%s", "status": "%s"%s, "distinct": %s, "generated_all": %s, "depth": %s, "seconds": 0.5}\n' "$model" $mode $status "$prop" $d $g $dep
+[ $status = ok ]
+"#;
+
+#[test]
+fn gpu_suite_gates_the_liveness_models_on_the_cpu_verdict() {
+    let tmp = tempfile::tempdir().unwrap();
+    gpu_tools(tmp.path());
+    // a sanitizer that runs the program and then prints its clean summary
+    script(
+        tmp.path(),
+        "compute-sanitizer",
+        "#!/bin/sh\nwhile [ $# -gt 0 ] && case \"$1\" in */*) false;; *) true;; esac; do shift; done\n[ $# -eq 0 ] && exit 0\n\"$@\"; s=$?\necho '========= ERROR SUMMARY: 0 errors'\nexit $s\n",
+    );
+    let host = script(tmp.path(), "fake-host", FAKE_LIVE_HOST);
+    let root = tmp.path().join("root");
+    fs::create_dir_all(&root).unwrap();
+    let o = xtask(
+        &[
+            "--root",
+            root.to_str().unwrap(),
+            "verify",
+            "gpu-suite",
+            "t1",
+            "genlive",
+            "--bin",
+            host.to_str().unwrap(),
+        ],
+        Some(tmp.path()),
+    );
+    let (out, err) = (text(&o.stdout), text(&o.stderr));
+    // 11 models, 2 memchecks and 2 timed AbaAsynByz runs
+    assert!(
+        err.contains("gpu-run dry pass: 15 host command lines and 1 GPU tool flag sets accepted"),
+        "{err}"
+    );
+    // a violation exits nonzero, and its JSON still passes the gate
+    assert!(out.contains("PASS live_weak gpu-coloring-liveness liveness_violated EventuallyHit 3/4/3 want liveness_violated EventuallyHit 3/4/3\n"), "{out}");
+    assert!(
+        out.contains("FAIL live_counter cpu-coloring-liveness ok - 4/5/4 want ok - 4/5/4\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("FAIL live_strong gpu-coloring-liveness ok - 10/20/3 want ok - 3/4/3\n"),
+        "{out}"
+    );
+    assert!(out.contains("memcheck clean (live_weak)\n"), "{out}");
+    assert!(out.contains("aba r2 PASS live_aba_asyn_byz gpu-coloring-liveness ok - 5843977/85612896/45 want ok - 5843977/85612896/45 | 0.5 5843977 85612896 45\n"), "{out}");
+    assert!(out.contains("genlive phase FAILED\n"), "{out}");
+    assert_eq!(o.status.code(), Some(1));
 }
 
 #[test]

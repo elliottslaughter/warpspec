@@ -151,7 +151,7 @@ Checking. The product with each check's tableau is never built: cell `s * k + q`
 
 `--live-states` and `--live-edges` size the recording (2^24 states and 2^27 edges by default); on the CPU threads the buffers take memory only as they fill. An edge takes 12 bytes and a word per 64 step atoms while recording; on the GPU, resolving trades its 8-byte slot reference for a 4-byte id. A state takes its words and a word per 64 state atoms, and each `--slots` slot 12 bytes. Each check's product takes 24 bytes per cell and a word per 64 component flags, for one check at a time.
 
-`gen-cpu-bfs --liveness-engine cross` runs the search above and the coloring pass and fails unless they agree on the status, the property, the check and the state, transition and depth counts. `cargo xtask verify sweep-check --liveness-engine cross` does that for every model it checks.
+`gen-cpu-bfs --liveness-engine cross` runs the search above and the coloring pass and fails unless they agree on the status, the property, the check and the state, transition and depth counts. `cargo xtask verify sweep-check --liveness-engine cross` does that for every model it checks. The `genlive` phase of `cargo xtask verify gpu-suite` runs the GPU pass on every `live_*` model, gates each verdict and count against the CPU pass, runs compute-sanitizer on a lasso and a passing run, and times AbaAsynByz (5,843,977 states, three liveness properties).
 
 ## SYMMETRY
 
