@@ -84,7 +84,7 @@ specifications/SpecifyingSystems/Liveness/MCLiveInternalMemory.cfg	s_specifyings
 specifications/SpecifyingSystems/Liveness/MCLiveWriteThroughCache.cfg	s_specifyingsystems_liveness_mclivewritethroughcache	success 5196/28170/18 [specifyingsystems_liveness_mclivewritethroughcache-w1.log]	success 5196/28170/18	PASS (safety only)
 specifications/SpecifyingSystems/SimpleMath/SimpleMath.cfg	s_specifyingsystems_simplemath_simplemath	success 0/0/0	success 0/0/0	PASS
 specifications/SpecifyingSystems/TLC/ABCorrectness.cfg	s_specifyingsystems_tlc_abcorrectness	success 20/36/3	success 20/36/3	PASS
-specifications/SpecifyingSystems/TLC/MCAlternatingBit.cfg	s_specifyingsystems_tlc_mcalternatingbit	success 240/1392/10 [specifyingsystems_tlc_mcalternatingbit-w1.log]	success 240/1392/10	PASS (safety only)
+specifications/SpecifyingSystems/TLC/MCAlternatingBit.cfg	s_specifyingsystems_tlc_mcalternatingbit	success 240/1392/10 [specifyingsystems_tlc_mcalternatingbit-w1.log]	success 240/1392/10	PASS
 specifications/StaleViewShrink/StaleShrink.cfg	s_staleviewshrink_staleshrink	success 16848/48663/52	success 16848/48663/52	PASS
 specifications/StaleViewShrink/StaleShrinkV6Wait2x.cfg	s_staleviewshrink_staleshrinkv6wait2x	success 43348/111445/64	success 43348/111445/64	PASS
 specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	s_staleviewshrink_staleshrinkv3cascade	safety failure: Safety [staleviewshrink_staleshrinkv3cascade-w1.log]	invariant violated: Safety	PASS
@@ -196,6 +196,7 @@ specs/regress/LiveCounterAction.cfg	s_specs_regress_livecounteraction	action pro
 specs/regress/LiveCounterInit.cfg	s_specs_regress_livecounterinit	initial property failure	initial property violated: StartsHigh	PASS (outcome only)
 specs/regress/LiveTerm.cfg	s_specs_regress_liveterm	success 7/10/3	success 7/10/3	PASS
 specs/regress/LiveTermEachDone.cfg	s_specs_regress_livetermeachdone	liveness failure: EachDone	liveness violated: EachDone	PASS
+specs/regress/LiveLoop.cfg	s_specs_regress_liveloop	liveness failure: BackHome	liveness violated: BackHome	PASS
 specs/regress/LiveStrong.cfg	s_specs_regress_livestrong	success 3/4/3	success 3/4/3	PASS
 specs/regress/LiveWeak.cfg	s_specs_regress_liveweak	liveness failure: EventuallyHit	liveness violated: EventuallyHit	PASS
 specs/regress/LiveReviewFairOrder.cfg	s_specs_regress_livereviewfairorder	success 2/3/2	success 2/3/2	PASS
@@ -223,3 +224,12 @@ specs/regress/SpecAlias.cfg	s_specs_regress_specalias	success 1/2/1	success 1/2/
 specs/regress/TraceDeadlock.cfg	s_specs_regress_tracedeadlock	deadlock failure	deadlock	PASS (outcome only)
 specs/regress/TraceRich.cfg	s_specs_regress_tracerich	safety failure: Safe	invariant violated: Safe	PASS
 specs/regress/TraceValues.cfg	s_specs_regress_tracevalues	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/HostileText.cfg	s_specs_regress_hostiletext	success 6/9/4	success 6/9/4	PASS
+specs/regress/PrunedChecksBound.cfg	s_specs_regress_prunedchecksbound	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/PrunedChecksResidual.cfg	s_specs_regress_prunedchecksresidual	safety failure: SumInv	invariant violated: SumInv	PASS
+specs/regress/PrunedChecksAction.cfg	s_specs_regress_prunedchecksaction	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/PrunedChecksProp.cfg	s_specs_regress_prunedchecksprop	action property failure: NoBigStep	action property violated: NoBigStep	PASS
+specs/regress/PrunedChecksOk.cfg	s_specs_regress_prunedchecksok	success 5/7/5	success 5/7/5	PASS
+specs/regress/PrunedStartInv.cfg	s_specs_regress_prunedstartinv	safety failure: Low	invariant violated: Low	PASS
+specs/regress/PrunedStartProp.cfg	s_specs_regress_prunedstartprop	initial property failure	initial property violated: Low	PASS (outcome only)
+specs/regress/TracePruned.cfg	s_specs_regress_tracepruned	safety failure: Inv	invariant violated: Inv	PASS
