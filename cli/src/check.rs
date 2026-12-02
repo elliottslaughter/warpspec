@@ -241,16 +241,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         return Ok(Verdict::Built);
     }
 
-    let plan = RunPlan {
-        threads: opts.threads.count(),
-        slots: opts.slots,
-        compact: opts.compact,
-        frontier: opts.frontier,
-        gpu: gpu.is_some(),
-        skip_liveness: opts.generator.skip_liveness,
-        no_trace: opts.no_trace,
-        trace_limit: opts.trace_limit,
-    };
+    let plan = run_plan(opts, gpu.is_some());
     let output = runner::run(&built.path, &plan)?;
     report.timings.run_s = output.seconds;
     let parsed = parse_runner(output.success, &output.stdout, &output.stderr);
@@ -262,6 +253,20 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     report.trace = parsed.trace;
     report.trace_text = parsed.trace_text;
     Ok(parsed.verdict)
+}
+
+/// How to run the runner for `opts`, on the GPU driver when `gpu`
+pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
+    RunPlan {
+        threads: opts.threads.count(),
+        slots: opts.slots,
+        compact: opts.compact,
+        frontier: opts.frontier,
+        gpu,
+        skip_liveness: opts.generator.skip_liveness,
+        no_trace: opts.no_trace,
+        trace_limit: opts.trace_limit,
+    }
 }
 
 /// `warpspec gen`: the generator alone, with the bundled modules on its search path

@@ -148,26 +148,7 @@ fn main() -> ExitCode {
     match cli.cmd {
         Cmd::Check(args) => {
             let json = args.json;
-            let opts = CheckOptions {
-                spec: args.spec,
-                cfg: args.cfg,
-                backend: BackendChoice::from_flags(args.cpu, args.gpu),
-                threads: args.threads,
-                slots: args.slots,
-                compact: args.compact,
-                frontier: args.frontier,
-                generator: generator::GenFlags {
-                    libs: args.generator.libs,
-                    int_bits: args.generator.int_bits,
-                    skip_liveness: args.generator.skip_liveness,
-                },
-                no_trace: args.no_trace,
-                trace_limit: args.trace_limit,
-                cache_dir: args.cache_dir,
-                no_cache: args.no_cache,
-                build_only: args.build_only,
-                progress: !json,
-            };
+            let opts = check_options(args);
             let report = check::run(opts);
             if json {
                 println!("{}", report.to_json());
@@ -200,6 +181,30 @@ fn main() -> ExitCode {
     }
 }
 
+/// The options `warpspec check` runs with, from its arguments
+fn check_options(args: CheckArgs) -> CheckOptions {
+    CheckOptions {
+        spec: args.spec,
+        cfg: args.cfg,
+        backend: BackendChoice::from_flags(args.cpu, args.gpu),
+        threads: args.threads,
+        slots: args.slots,
+        compact: args.compact,
+        frontier: args.frontier,
+        generator: generator::GenFlags {
+            libs: args.generator.libs,
+            int_bits: args.generator.int_bits,
+            skip_liveness: args.generator.skip_liveness,
+        },
+        no_trace: args.no_trace,
+        trace_limit: args.trace_limit,
+        cache_dir: args.cache_dir,
+        no_cache: args.no_cache,
+        build_only: args.build_only,
+        progress: !args.json,
+    }
+}
+
 /// clap's error without its `error: ` prefix and closing `--help` advice
 fn usage_message(e: &clap::Error) -> String {
     let text = e.render().to_string();
@@ -209,4 +214,29 @@ fn usage_message(e: &clap::Error) -> String {
         .unwrap_or(text)
         .trim()
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn frontier_reaches_the_gpu_runner() {
+        let cli = Cli::try_parse_from(["warpspec", "check", "S.tla", "--frontier", "2^20"])
+            .expect("the arguments parse");
+        let Cmd::Check(args) = cli.cmd else {
+            panic!("a check")
+        };
+        let plan = check::run_plan(&check_options(args), true);
+        let args: Vec<String> = runner::command(Path::new("/r"), &plan)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2).any(|w| w == ["--frontier", "1048576"]),
+            "{args:?}"
+        );
+    }
 }

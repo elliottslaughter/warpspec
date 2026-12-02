@@ -383,6 +383,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         Some((_, errs)) => checker_errors(errs),
         // the GPU driver's own checks on its frontier buffers, outside the kernels' error bits
         None if msg.starts_with("frontier overflow")
+            || msg.starts_with("candidate overflow")
             || msg.starts_with("frontier smaller than Init")
             || msg.starts_with("frontier or candidate buffer smaller than Init") =>
         {
@@ -439,8 +440,9 @@ fn stats_of(v: &Value) -> Option<Stats> {
     })
 }
 
-/// What to do when a GPU level outgrows its frontier buffers
-const FRONTIER_HINT: &str = "the GPU frontier filled: raise --frontier (states per buffer, default 2^24), or check with --cpu";
+/// What to do when a GPU level outgrows its frontier buffers, or under --compact its candidate
+/// buffer, which --frontier also sizes
+const FRONTIER_HINT: &str = "a GPU frontier or candidate buffer filled: raise --frontier (states per buffer, default 2^24; under --compact it sizes the candidate buffer too), or rerun on the CPU with --cpu in place of --gpu and without --frontier";
 
 /// One error the drivers report in a `checker error:` list
 #[derive(Debug, PartialEq)]
@@ -554,6 +556,14 @@ mod tests {
                 .as_deref()
                 .is_some_and(|h| h.contains("raise --frontier"))
         );
+        let cand = "Error: \n   0: candidate overflow: 9 > 8\n";
+        assert!(matches!(
+            parse_runner(false, "", cand).verdict,
+            Verdict::Stopped(Stop {
+                kind: StopKind::Capacity,
+                ..
+            })
+        ));
     }
 
     #[test]

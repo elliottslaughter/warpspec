@@ -346,7 +346,7 @@ pub fn run(runner: &Path, plan: &RunPlan) -> Result<RunOutput, Stop> {
 }
 
 /// The runner's command line for `plan`
-fn command(runner: &Path, plan: &RunPlan) -> Command {
+pub fn command(runner: &Path, plan: &RunPlan) -> Command {
     let mut cmd = Command::new(runner);
     if plan.gpu {
         cmd.args(["gen-gpu-bfs", "--model", MODEL_NAME]);
