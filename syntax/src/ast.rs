@@ -208,8 +208,11 @@ pub enum AssumeProveOrExpr {
 pub struct AssumeProve {
     /// The label in front of it, when it has one
     pub label: Option<Ident>,
-    /// Whether it is written inside a label's parentheses
+    /// Whether it opens with `[]ASSUME`
     pub boxed: bool,
+    /// Whether it closes with `[]PROVE`; SANY reports a semantic error when this differs
+    /// from [`AssumeProve::boxed`]
+    pub box_prove: bool,
     /// The hypotheses, in order
     pub assumes: Vec<Assumption>,
     /// The goal after PROVE
@@ -313,7 +316,9 @@ pub enum Fact {
 /// One proof step
 #[derive(Clone, Debug)]
 pub struct Step {
-    /// The step number as written, such as `<1>2` or `<2>`
+    /// The step number as SANY names the step: a numbered step's `<*>` or `<+>` replaced by
+    /// the proof's level, leading zeros dropped and trailing dots removed (`<01>2.` is
+    /// `<1>2`), and any other step as written, such as `<2>` or `<1>*.`
     pub label: Ident,
     /// What the step says
     pub body: StepBody,

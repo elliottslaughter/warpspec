@@ -9,40 +9,39 @@ mod expr;
 mod opstack;
 mod proof;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::ast::{
     Decl, Def, DefKind, Fact, Ident, Instance, Lambda, Module, OpOrExpr, QuantBound, Subst, Unit,
     UseKind, UseOrHide,
 };
-use crate::diag::Range;
+use crate::diag::{Phase, Range};
 use crate::lexer::{Bullet, Kw, OpClass, StepKind, Tk, Token, lex};
 use crate::ops::{self, Operator};
 
 use opstack::OpStack;
 
-/// A syntax error at a token
+/// An error found while parsing
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
     pub range: Option<Range>,
     pub message: String,
+    /// [`Phase::Parse`] for a syntax or lexical error, or [`Phase::Semantic`] for the few
+    /// constructs SANY's parser accepts but has no tree for, which its semantic pass rejects
+    pub phase: Phase,
 }
 
 pub type PResult<T> = Result<T, ParseError>;
 
 /// Parses the outermost module in `src`
 pub fn parse(src: &str) -> PResult<Module> {
-    let lexed = lex(src).map_err(|err| ParseError {
-        range: Some(Range {
-            begin_line: err.line,
-            begin_col: err.col,
-            end_line: err.line,
-            end_col: err.col,
-        }),
-        message: err.message,
-    })?;
+    let lexed = lex(src);
+    let cut = lexed.error.as_ref().map(|_| lexed.tokens.len() - 1);
     let mut parser = Parser {
         src,
+        cut,
+        reached_cut: Cell::new(false),
         toks: lexed.tokens,
         pos: 0,
         junctions: Vec::new(),
@@ -53,7 +52,25 @@ pub fn parse(src: &str) -> PResult<Module> {
         proof_levels: Vec::new(),
     };
     parser.belch_def();
-    parser.module()
+    let result = parser.module();
+    let Some(lex_error) = lexed.error else {
+        return result;
+    };
+    match result {
+        // the parser failed without looking at the bad text, so SANY's on-demand lexer never
+        // got there and the syntax error is the one SANY reports
+        Err(err) if !parser.reached_cut.get() => Err(err),
+        _ => Err(ParseError {
+            range: Some(Range {
+                begin_line: lex_error.line,
+                begin_col: lex_error.col,
+                end_line: lex_error.line,
+                end_col: lex_error.col,
+            }),
+            message: lex_error.message,
+            phase: Phase::Parse,
+        }),
+    }
 }
 
 /// One open junction list: its bullet kind and column
@@ -66,6 +83,11 @@ struct Junction {
 pub(crate) struct Parser<'a> {
     src: &'a str,
     toks: Vec<Token>,
+    /// The index of the end token standing in for a lexical error, if there was one
+    cut: Option<usize>,
+    /// Whether the parser has looked at the token at `cut`, at which point SANY's lexer
+    /// would have reported the error
+    reached_cut: Cell<bool>,
     pos: usize,
     junctions: Vec<Junction>,
     /// For each open junction item, the leftmost column of the tokens it holds (outside
@@ -84,6 +106,14 @@ impl<'a> Parser<'a> {
 
     fn peek_at(&self, k: usize) -> Token {
         let index = (self.pos + k).min(self.toks.len() - 1);
+        self.tok_at(index)
+    }
+
+    /// The token at `index`, noting a look at the lexical error's stand-in
+    fn tok_at(&self, index: usize) -> Token {
+        if self.cut == Some(index) {
+            self.reached_cut.set(true);
+        }
         self.toks[index]
     }
 
@@ -103,6 +133,19 @@ impl<'a> Parser<'a> {
         tok.text(self.src)
     }
 
+    /// The source spelling of the token that starts at `range`, such as an operator whose
+    /// identifier holds only the canonical name
+    fn spelling_at(&self, range: Range) -> &'a str {
+        let key = (range.begin_line, range.begin_col);
+        match self
+            .toks
+            .binary_search_by_key(&key, |tok| (tok.begin_line, tok.begin_col))
+        {
+            Ok(i) => self.text(self.toks[i]),
+            Err(_) => "",
+        }
+    }
+
     fn bump(&mut self) -> Token {
         let tok = self.peek();
         if self.pos < self.toks.len() - 1 {
@@ -120,6 +163,16 @@ impl<'a> Parser<'a> {
         Err(ParseError {
             range: Some(tok.range()),
             message: message.into(),
+            phase: Phase::Parse,
+        })
+    }
+
+    /// An error SANY reports from its semantic pass for a tree its parser builds
+    fn semantic_error_at<T>(&self, tok: Token, message: impl Into<String>) -> PResult<T> {
+        Err(ParseError {
+            range: Some(tok.range()),
+            message: message.into(),
+            phase: Phase::Semantic,
         })
     }
 
@@ -222,8 +275,12 @@ impl<'a> Parser<'a> {
             )
         };
         loop {
-            let current = self.toks[cur].kind;
-            let next = self.toks.get(cur + 1).map_or(Tk::Eof, |tok| tok.kind);
+            let current = self.tok_at(cur).kind;
+            let next = if cur + 1 < self.toks.len() {
+                self.tok_at(cur + 1).kind
+            } else {
+                Tk::Eof
+            };
             if stop(next) || matches!(current, Tk::Kw(Kw::Theorem) | Tk::Kw(Kw::Proposition)) {
                 return;
             }
@@ -511,6 +568,16 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Consumes a `\\in` that the grammar matches as the `<IN>` token rather than as an infix
+    /// operator, which leaves the last operator, used by the label check, unchanged
+    fn in_token(&mut self) -> Ident {
+        let tok = self.bump();
+        Ident {
+            name: Rc::from("\\in"),
+            range: tok.range(),
+        }
+    }
+
     /// `OperatorOrFunctionDefinition`, entered at `LOCAL` or DEFBREAK
     fn definition(&mut self) -> PResult<Def> {
         let local = self.eat(Tk::Kw(Kw::Local));
@@ -669,7 +736,7 @@ impl<'a> Parser<'a> {
         if !self.kind().is_op("\\in") {
             return self.unexpected("\\in");
         }
-        self.op_symbol();
+        self.in_token();
         let set = self.expression()?;
         Ok(QuantBound {
             range: span(start, set.range),
@@ -760,8 +827,10 @@ impl<'a> Parser<'a> {
             )
             && self.next_above()
         {
+            let spelling = self.text(tok);
             let symbol = self.op_symbol();
-            if &*symbol.name == "\\times" {
+            // SANY tests the spelling, so the unicode `×` is allowed here
+            if spelling == "\\X" || spelling == "\\times" {
                 return self.error_at(tok, "\\X may not be used as an infix operator");
             }
             return Ok(OpOrExpr::Op(symbol));
@@ -863,7 +932,8 @@ impl<'a> Parser<'a> {
 
     fn fact(&mut self) -> PResult<Fact> {
         if self.eat(Tk::Kw(Kw::Module)).is_some() {
-            Ok(Fact::Module(self.name_or_field_keyword()?))
+            // unlike EXTENDS and INSTANCE, SANY takes a plain identifier here
+            Ok(Fact::Module(self.identifier()?))
         } else {
             Ok(Fact::Expr(self.expression()?))
         }

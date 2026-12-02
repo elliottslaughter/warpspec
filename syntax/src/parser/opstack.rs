@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use crate::ast::{Expr, ExprKind, Ident};
-use crate::diag::Range;
+use crate::diag::{Phase, Range};
 use crate::ops::{self, Operator};
 
 use super::{PResult, ParseError, span};
@@ -49,6 +49,7 @@ fn err<T>(range: Range, message: String) -> PResult<T> {
     Err(ParseError {
         range: Some(range),
         message,
+        phase: Phase::Parse,
     })
 }
 

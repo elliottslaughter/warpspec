@@ -59,16 +59,17 @@ impl<'a> Parser<'a> {
         while self.eat(Tk::Comma).is_some() {
             assumes.push(self.assumption_item()?);
         }
-        match self.kind() {
-            Tk::Kw(Kw::Prove | Kw::BoxProve) => {
-                self.bump();
-            }
+        let box_prove = match self.kind() {
+            Tk::Kw(Kw::Prove) => false,
+            Tk::Kw(Kw::BoxProve) => true,
             _ => return self.unexpected("PROVE"),
-        }
+        };
+        self.bump();
         let prove = self.expression()?;
         Ok(AssumeProve {
             label,
             boxed,
+            box_prove,
             assumes,
             range: span(start.range(), prove.range),
             prove,
@@ -138,7 +139,7 @@ impl<'a> Parser<'a> {
         };
         let mut set = None;
         if kind == NewKind::Constant && self.kind().is_op("\\in") && decl.arity == 0 {
-            self.op_symbol();
+            self.in_token();
             set = Some(self.expression()?);
         } else if kind == NewKind::Constant && self.kind().is_op("\\in") {
             return self.error_at(self.peek(), "declared symbol with arguments before \\in");
@@ -184,6 +185,43 @@ impl<'a> Parser<'a> {
                 let close = text.find('>').unwrap_or(text.len());
                 text[1..close].parse().unwrap_or(0)
             }
+        }
+    }
+
+    /// SANY's `correctedStepNum`: the canonical spelling of a step number, with `<*>` and
+    /// `<+>` replaced by the current proof level and leading zeros dropped from the level
+    pub(super) fn corrected_step_num(&self, tok: Token) -> Rc<str> {
+        let text = self.text(tok);
+        if !matches!(
+            tok.kind,
+            Tk::Step(StepKind::Numbered | StepKind::Implicit | StepKind::Dot)
+        ) {
+            return Rc::from(text);
+        }
+        if matches!(text.as_bytes().get(1), Some(b'*' | b'+')) {
+            let mut level = if self.proof_depth < 0 {
+                self.proof_depth
+            } else {
+                self.proof_levels[self.proof_depth as usize]
+            };
+            // a step number in a BY of a proof whose level is not yet known names a step of
+            // the enclosing proof
+            if level < 0 && self.proof_depth > 0 {
+                level = self.proof_levels[self.proof_depth as usize - 1];
+            }
+            return Rc::from(format!("<{level}{}", &text[2..]));
+        }
+        let close = text.find('>').unwrap_or(text.len());
+        Rc::from(format!("<{}{}", self.step_token_level(tok), &text[close..]))
+    }
+
+    /// The name a step defines: its corrected number, without the dots of `<1>2.` (SANY's
+    /// Generator drops them)
+    fn step_name(&self, tok: Token) -> Rc<str> {
+        let name = self.corrected_step_num(tok);
+        match (tok.kind, name.find('.')) {
+            (Tk::Step(StepKind::Dot), Some(dot)) => Rc::from(&name[..dot]),
+            _ => name,
         }
     }
 
@@ -316,7 +354,7 @@ impl<'a> Parser<'a> {
             );
         }
         let label = Ident {
-            name: Rc::from(self.text(tok)),
+            name: self.step_name(tok),
             range: tok.range(),
         };
         let mut may_have_proof = false;

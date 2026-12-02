@@ -7,12 +7,12 @@ use crate::ast::{
     ExceptComponent, ExceptSpec, Expr, ExprKind, GeneralId, Ident, LetItem, OpOrExpr, PathElem,
     PathKind, Quant, QuantBound,
 };
-use crate::diag::Range;
+use crate::diag::{Phase, Range};
 use crate::lexer::{Bullet, Kw, OpClass, StepKind, Tk, Token};
 use crate::ops;
 
 use super::opstack::{Elem, OpOcc};
-use super::{Junction, PResult, Parser, span};
+use super::{Junction, PResult, ParseError, Parser, span};
 
 impl<'a> Parser<'a> {
     fn is_prefix_op_token(kind: Tk) -> bool {
@@ -204,7 +204,11 @@ impl<'a> Parser<'a> {
             if let Some(Elem::Op(occ)) = self.stack.top_elem()
                 && !label_op.is_some_and(|label_op| ops::Operator::prec(occ.op, label_op))
             {
-                return self.error_at(colons, "removing the label would change expression parsing");
+                return Err(ParseError {
+                    range: Some(name.range),
+                    message: "removing the label would change expression parsing".to_owned(),
+                    phase: Phase::Parse,
+                });
             }
         }
         let range = span(name.range, body.range);
@@ -338,7 +342,7 @@ impl<'a> Parser<'a> {
                 };
                 let mut set = None;
                 if self.kind().is_op("\\in") {
-                    self.op_symbol();
+                    self.in_token();
                     set = Some(Box::new(self.expression()?));
                 }
                 self.expect(Tk::Colon, ":")?;
@@ -445,19 +449,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parentheses_expression(&mut self) -> PResult<Expr> {
+        let open = self.peek();
         match self.kind() {
             Tk::LParen => self.paren_expr(),
             Tk::LBc => self.brace_cases(),
             Tk::LSb => match self.s_bracket_cases()? {
                 // SANY builds a function application with no function here, which its
-                // semantic pass rejects
-                Bracket::FcnArgs(_, close) => self.error_at(
-                    self.toks[self.pos - 1],
-                    format!(
-                        "malformed bracket expression ending at line {}",
-                        close.end_line
-                    ),
-                ),
+                // semantic pass rejects at the bracket
+                Bracket::FcnArgs(..) => {
+                    self.semantic_error_at(open, "unsupported expression type `[`")
+                }
                 Bracket::Expr(expr) => Ok(expr),
             },
             Tk::Lab => self.tuple_or_action(),
@@ -508,7 +509,7 @@ impl<'a> Parser<'a> {
             if !self.kind().is_op("\\in") {
                 return self.unexpected("\\in");
             }
-            let in_symbol = self.op_symbol();
+            let in_symbol = self.in_token();
             let set = self.expression()?;
             if self.eat(Tk::Colon).is_some() {
                 let pred = self.expression()?;
@@ -552,8 +553,9 @@ impl<'a> Parser<'a> {
             let first = self.expression()?;
             if self.kind() == Tk::Colon {
                 let colon = self.bump();
+                // SANY tests the spelling, so `{a ∈ b : c}` is allowed
                 if let ExprKind::Infix(op, ..) = &first.kind
-                    && &*op.name == "\\in"
+                    && self.spelling_at(op.range) == "\\in"
                 {
                     return self.error_at(colon, "form {a \\in b : c \\in d} is not allowed");
                 }
@@ -576,7 +578,7 @@ impl<'a> Parser<'a> {
     /// SANY's `matchFcnConst`, with the opening bracket already consumed: whether the next
     /// tokens are `<<ids>> \in` or `id, ..., id \in` with no `@`
     fn match_fcn_const_from(&self, first: usize) -> bool {
-        let tok = |k: usize| self.toks[(first + k).min(self.toks.len() - 1)];
+        let tok = |k: usize| self.tok_at((first + k).min(self.toks.len() - 1));
         let text = |k: usize| self.text(tok(k));
         match tok(0).kind {
             Tk::Lab => {
@@ -911,14 +913,14 @@ impl<'a> Parser<'a> {
             Some(mut args) if args.len() == 1 => {
                 let action = match args.pop().expect("one argument") {
                     OpOrExpr::Expr(expr) => expr,
+                    // SANY's parser takes any argument here and its semantic pass rejects
+                    // an operator
                     other => {
-                        return self.error_at(
-                            tok,
-                            format!(
-                                "error in fairness expression at line {}",
-                                other.range().begin_line
-                            ),
-                        );
+                        return Err(ParseError {
+                            range: Some(other.range()),
+                            message: "an operator used where an expression is required".to_owned(),
+                            phase: Phase::Semantic,
+                        });
                     }
                 };
                 Ok(Expr {
@@ -1021,7 +1023,16 @@ impl<'a> Parser<'a> {
                 if self.text(tok).as_bytes().get(1) == Some(&b'+') {
                     return self.error_at(tok, "<+> step number used in an expression");
                 }
-                PathKind::Name(self.ident_of(tok))
+                // SANY rewrites only `<*>a` here, so `<01>a` keeps its spelling
+                let name = if tok.kind == Tk::Step(StepKind::Implicit) {
+                    self.corrected_step_num(tok)
+                } else {
+                    Rc::from(self.text(tok))
+                };
+                PathKind::Name(Ident {
+                    name,
+                    range: tok.range(),
+                })
             }
             Tk::Op {
                 class: OpClass::Infix | OpClass::Postfix | OpClass::PrefixMinus,

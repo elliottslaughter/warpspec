@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::Path;
 
-use warpspec_syntax::ast::{DefKind, ExprKind, Unit};
+use warpspec_syntax::ast::{AssumeProveOrExpr, DefKind, ExprKind, Fact, Proof, Theorem, Unit};
 use warpspec_syntax::{Phase, parse};
 
 /// Fixtures SANY's parser rejects
@@ -145,4 +145,110 @@ fn errors_carry_sany_positions() {
         (range.begin_line, range.begin_col, err.module.as_str()),
         (3, 1, "Bad")
     );
+}
+
+/// Small modules whose verdicts and error positions were taken from SANY: `None` when SANY
+/// accepts the module, else the phase and the line and column it reports
+/// What SANY reports for a module: the phase, line and column of its first error
+type SanyError = (Phase, u32, u32);
+
+const SANY_CASES: &[(&str, &str, Option<SanyError>)] = &[
+    // SANY tests the spelling `\X`/`\times`, so `×` may be an operator argument
+    ("UniTimes", "F(G(_, _)) == TRUE\nX == F(×)", None),
+    // and the spelling `\in`, so `∈` may come before the colon
+    ("UniIn", "X == {1 ∈ {1} : x ∈ {1}}", None),
+    (
+        "AsciiIn",
+        "X == {1 \\in {1} : x \\in {1}}",
+        Some((Phase::Parse, 2, 17)),
+    ),
+    ("BoxMatch", "THEOREM []ASSUME TRUE []PROVE TRUE", None),
+    // the binding `\in` is not an operator, so the label check uses `\/`
+    (
+        "LabelQuant",
+        "X == ~ tag :: FALSE \\/ \\E y \\in {TRUE} : y",
+        Some((Phase::Parse, 2, 8)),
+    ),
+    (
+        "StarStep",
+        "THEOREM TRUE\n<1>a. TRUE OBVIOUS\n<1> QED BY <*>a",
+        None,
+    ),
+    // SANY's parser takes these and its semantic pass rejects them
+    ("BracketBare", "X == [TRUE]", Some((Phase::Semantic, 2, 6))),
+    (
+        "FairLambda",
+        "VARIABLE v\nX == WF_v(LAMBDA x: x)",
+        Some((Phase::Semantic, 3, 11)),
+    ),
+    ("UseModuleIf", "USE MODULE IF", Some((Phase::Parse, 2, 12))),
+    // the syntax error comes before the lexer reaches the bad string
+    (
+        "LexAfterSyntax",
+        "THEOREM (TRUE TRUE)\nTHEOREM \"a\\q\"",
+        Some((Phase::Parse, 2, 15)),
+    ),
+    // a bad escape is reported at the escaped character
+    ("BadEscape", "A == \"a\\qb\"", Some((Phase::Parse, 2, 9))),
+];
+
+#[test]
+fn small_modules_match_sany_verdicts_and_positions() {
+    let mut mismatches = Vec::new();
+    for &(name, body, expected) in SANY_CASES {
+        let src = format!("---- MODULE {name} ----\n{body}\n====\n");
+        let got = match parse(name, &src) {
+            Ok(_) => None,
+            Err(err) => {
+                let range = err.range.expect("a located error");
+                Some((err.phase, range.begin_line, range.begin_col))
+            }
+        };
+        if got != expected {
+            mismatches.push(format!("{name}: got {got:?}, SANY {expected:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
+#[test]
+fn proof_trees_keep_what_semantic_analysis_needs() {
+    let src = "---- MODULE Proofs ----\n\
+               THEOREM []ASSUME TRUE PROVE TRUE\n\
+               THEOREM TRUE\n<1>a. TRUE OBVIOUS\n<01> QED BY <*>a\n\
+               ====\n";
+    let module = parse("Proofs", src).unwrap();
+    let theorems: Vec<&Theorem> = module
+        .units
+        .iter()
+        .filter_map(|unit| match unit {
+            Unit::Theorem(theorem) => Some(&**theorem),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(theorems.len(), 2);
+
+    // SANY reports the mismatched `[]ASSUME ... PROVE` in its semantic pass
+    let AssumeProveOrExpr::AssumeProve(ap) = &theorems[0].body else {
+        panic!("{:?}", theorems[0].body);
+    };
+    assert_eq!((ap.boxed, ap.box_prove), (true, false));
+
+    // numbered steps are canonical, so `<1>a.` defines `<1>a` and `<*>a` names it, while a
+    // bare `<01>` keeps its spelling
+    let Some(Proof::Steps { steps, .. }) = &theorems[1].proof else {
+        panic!("{:?}", theorems[1].proof);
+    };
+    let labels: Vec<&str> = steps.iter().map(|step| &*step.label.name).collect();
+    assert_eq!(labels, ["<1>a", "<01>"]);
+    let Some(Proof::By(by)) = &steps[1].proof else {
+        panic!("{:?}", steps[1].proof);
+    };
+    let [Fact::Expr(fact)] = by.facts.as_slice() else {
+        panic!("{:?}", by.facts);
+    };
+    let ExprKind::Name(id) = &fact.kind else {
+        panic!("{fact:?}");
+    };
+    assert_eq!(&*id.simple().expect("a plain name").name, "<1>a");
 }

@@ -18,5 +18,5 @@ pub use diag::{Diagnostic, Phase, Range};
 /// module header and after the closing `====` is ignored, as SANY ignores it
 pub fn parse(module: &str, src: &str) -> Result<ast::Module, Diagnostic> {
     parser::parse(src)
-        .map_err(|err| Diagnostic::new(Phase::Parse, module.to_owned(), err.range, err.message))
+        .map_err(|err| Diagnostic::new(err.phase, module.to_owned(), err.range, err.message))
 }

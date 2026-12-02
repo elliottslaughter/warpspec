@@ -1,4 +1,5 @@
-//! Parses each file given on the command line and reports syntax errors (a development aid)
+//! Parses each file given on the command line and reports syntax errors and unreadable files,
+//! exiting with status 1 when there are any (a development aid)
 
 use std::fs;
 use std::time::Instant;
@@ -11,6 +12,7 @@ fn main() {
         let src = match fs::read_to_string(file) {
             Ok(src) => src,
             Err(err) => {
+                failed += 1;
                 println!("{file}\tREAD\t{err}");
                 continue;
             }
@@ -25,4 +27,7 @@ fn main() {
         files.len(),
         start.elapsed()
     );
+    if failed > 0 {
+        std::process::exit(1);
+    }
 }

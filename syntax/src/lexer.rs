@@ -232,10 +232,13 @@ pub struct LexError {
     pub message: String,
 }
 
-/// The tokens of a file's outermost module and the module header's position
+/// The tokens of a file's outermost module, up to the first lexical error if there is one
 #[derive(Debug)]
 pub struct Lexed {
+    /// The tokens, always ending with an end-of-file token
     pub tokens: Vec<Token>,
+    /// The lexical error that cut the tokens short
+    pub error: Option<LexError>,
 }
 
 static KEYWORDS: &[(&str, Kw)] = &[
@@ -542,6 +545,7 @@ fn symbol_tokens() -> &'static [(&'static str, Tk)] {
     })
 }
 
+#[derive(Clone)]
 struct Cursor<'a> {
     src: &'a str,
     pos: usize,
@@ -722,22 +726,24 @@ fn step_len(s: &str) -> Option<(usize, StepKind)> {
     Some(best)
 }
 
-/// The length of a string literal at the start of `s` (which begins with `"`), or `None`
-/// when it is unterminated or holds an escape SANY does not allow
-fn string_len(s: &str) -> Option<usize> {
+/// The length of a string literal at the start of `s` (which begins with `"`), or the byte
+/// offset of the character that makes it malformed: a line break, the character after a `\`
+/// that SANY does not allow, or the end of the text
+fn string_len(s: &str) -> Result<usize, usize> {
     let mut chars = s.char_indices().skip(1);
     while let Some((i, ch)) = chars.next() {
         match ch {
-            '"' => return Some(i + 1),
-            '\n' | '\r' => return None,
+            '"' => return Ok(i + 1),
+            '\n' | '\r' => return Err(i),
             '\\' => match chars.next() {
                 Some((_, 'n' | 't' | 'r' | 'f' | '\\' | '"')) => {}
-                _ => return None,
+                Some((j, _)) => return Err(j),
+                None => return Err(s.len()),
             },
             _ => {}
         }
     }
-    None
+    Err(s.len())
 }
 
 /// The length of a `\o`, `\b` or `\h` number literal at the start of `s`
@@ -760,9 +766,38 @@ fn radix_number_len(s: &str) -> usize {
 }
 
 /// Tokenizes the outermost module of `src`
-pub fn lex(src: &str) -> Result<Lexed, LexError> {
-    let mut cur = Cursor::new(src);
+///
+/// On a lexical error the tokens before it are kept, ended by an end-of-file token at the
+/// error, since SANY's lexer runs only as far as the parser asks and a syntax error before the
+/// bad text is the one SANY reports
+pub fn lex(src: &str) -> Lexed {
     let mut tokens = Vec::new();
+    match lex_into(src, &mut tokens) {
+        Ok(()) => Lexed {
+            tokens,
+            error: None,
+        },
+        Err(error) => {
+            let at = tokens.last().map_or(0, |tok| tok.end);
+            tokens.push(Token {
+                kind: Tk::Eof,
+                start: at,
+                end: at,
+                begin_line: error.line,
+                begin_col: error.col,
+                end_line: error.line,
+                end_col: error.col,
+            });
+            Lexed {
+                tokens,
+                error: Some(error),
+            }
+        }
+    }
+}
+
+fn lex_into(src: &str, tokens: &mut Vec<Token>) -> Result<(), LexError> {
+    let mut cur = Cursor::new(src);
 
     // default mode: skip to the first `---- MODULE`
     loop {
@@ -774,7 +809,7 @@ pub fn lex(src: &str) -> Result<Lexed, LexError> {
             });
         }
         if let Some(len) = begin_module_len(cur.rest()) {
-            push(&mut tokens, &mut cur, len, Tk::BeginModule);
+            push(tokens, &mut cur, len, Tk::BeginModule);
             break;
         }
         cur.bump();
@@ -787,7 +822,7 @@ pub fn lex(src: &str) -> Result<Lexed, LexError> {
         let rest = cur.rest();
         let Some(first) = rest.chars().next() else {
             tokens.push(eof(&cur));
-            return Ok(Lexed { tokens });
+            return Ok(());
         };
 
         // candidates: (length, kind); the first longest wins
@@ -848,11 +883,17 @@ pub fn lex(src: &str) -> Result<Lexed, LexError> {
             }
         } else if first == '"' {
             match string_len(rest) {
-                Some(len) => offer(len, Tk::Str),
-                None => {
+                Ok(len) => offer(len, Tk::Str),
+                Err(bad) => {
+                    // JavaCC reports the first character no token can take
+                    let mut at = cur.clone();
+                    while at.pos < cur.pos + bad {
+                        at.bump();
+                    }
+                    let (line, col) = at.next_pos();
                     return Err(LexError {
-                        line: cur.next_pos().0,
-                        col: cur.next_pos().1,
+                        line,
+                        col,
                         message: "malformed or unterminated string".to_owned(),
                     });
                 }
@@ -883,14 +924,14 @@ pub fn lex(src: &str) -> Result<Lexed, LexError> {
                 message: format!("lexical error: unexpected character {first:?}"),
             });
         };
-        push(&mut tokens, &mut cur, len, kind);
+        push(tokens, &mut cur, len, kind);
         match kind {
             Tk::BeginModule => depth += 1,
             Tk::EndModule => {
                 depth -= 1;
                 if depth == 0 {
                     tokens.push(eof(&cur));
-                    return Ok(Lexed { tokens });
+                    return Ok(());
                 }
             }
             _ => {}
@@ -981,7 +1022,8 @@ mod tests {
     use super::*;
 
     fn kinds(src: &str) -> Vec<(Tk, String)> {
-        let lexed = lex(src).expect("lexes");
+        let lexed = lex(src);
+        assert_eq!(lexed.error, None);
         lexed
             .tokens
             .iter()
@@ -1022,7 +1064,7 @@ mod tests {
     #[test]
     fn columns_follow_tab_stops_and_comments_nest() {
         let src = "---- MODULE M ----\n(* a (* b *) c *)\n\tx \\* tail\n====";
-        let lexed = lex(src).unwrap();
+        let lexed = lex(src);
         let x = lexed.tokens[3];
         assert_eq!(x.text(src), "x");
         assert_eq!((x.begin_line, x.begin_col), (3, 9));
