@@ -282,8 +282,11 @@ fn gpu_tree(plan: &BuildPlan, tc: &GpuToolchain, model: &Path) -> Result<Tree, S
     Ok(tree)
 }
 
-/// kernels/src/lib.rs with its closing `gen_kernels!` list replaced by the one model
+/// kernels/src/lib.rs with its closing `gen_kernels!` list replaced by the one model and its
+/// `gen_live_kernels!` list dropped, since that list names built-in models by module and the
+/// runner's crate has only the user's
 fn kernels_lib_for(lib: &str, model: &Path) -> Result<String, Stop> {
+    let lib = &without_list(lib, "\ngen_live_kernels! {")?;
     let start = lib.rfind("\ngen_kernels! {").ok_or_else(|| {
         Stop::new(
             StopKind::Build,
@@ -308,6 +311,26 @@ fn kernels_lib_for(lib: &str, model: &Path) -> Result<String, Stop> {
         &lib[..start],
         &lib[end..]
     ))
+}
+
+/// `lib` without the macro invocation list that starts with `head`, if it has one
+fn without_list(lib: &str, head: &str) -> Result<String, Stop> {
+    let Some(start) = lib.find(head) else {
+        return Ok(lib.to_owned());
+    };
+    let end = lib[start + 1..]
+        .find("\n}")
+        .map(|i| start + 1 + i + 2)
+        .ok_or_else(|| {
+            Stop::new(
+                StopKind::Build,
+                format!(
+                    "kernels/src/lib.rs: unterminated {} list",
+                    head.trim().trim_end_matches(" {")
+                ),
+            )
+        })?;
+    Ok(format!("{}{}", &lib[..start], &lib[end..]))
 }
 
 /// How to run a runner
@@ -404,11 +427,23 @@ mod tests {
             out,
             "use x;\ngen_kernels! {\n    user_spec => \"/c/models/k/model.rs\": user_spec_seed, user_spec_expand, user_spec_expand_inline, user_spec_filter, user_spec_vinsert;\n}\n// tail\n"
         );
-        // the embedded lib.rs has the list the replacement expects
-        assert!(
-            kernels_lib_for(runtime::kernels_lib(), Path::new("/m.rs"))
-                .expect("embedded list")
-                .contains("user_spec_vinsert")
+        // the embedded lib.rs has the list the replacement expects, and the runner's crate
+        // names no built-in model, whose file it does not carry
+        let embedded =
+            kernels_lib_for(runtime::kernels_lib(), Path::new("/m.rs")).expect("embedded list");
+        assert!(embedded.contains("user_spec_vinsert"));
+        assert!(!embedded.contains("model/gen/"), "a built-in model is left");
+        assert!(!embedded.contains("\ngen_live_kernels! {"));
+        assert!(embedded.contains("macro_rules! gen_live_kernels"));
+    }
+
+    #[test]
+    fn kernels_list_drops_the_liveness_list() {
+        let lib = "use x;\ngen_live_kernels! {\n    a: a_lseed, a_lexpand;\n}\n\ngen_kernels! {\n    a => \"a.rs\": a_seed, a_expand, a_expand_inline, a_filter, a_vinsert;\n}\n";
+        let out = kernels_lib_for(lib, Path::new("/m.rs")).expect("lists to rewrite");
+        assert_eq!(
+            out,
+            "use x;\n\ngen_kernels! {\n    user_spec => \"/m.rs\": user_spec_seed, user_spec_expand, user_spec_expand_inline, user_spec_filter, user_spec_vinsert;\n}\n"
         );
     }
 }

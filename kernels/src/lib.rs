@@ -834,13 +834,12 @@ unsafe fn flush_tally(d: &fair::Desc, t: &fair::Tally) {
     }
 }
 
-// a liveness model's recording kernels: the search of gen_kernels!, recording the graph
+// a liveness model's recording kernels: the search of gen_kernels!, recording the graph. The
+// model's module comes from its gen_kernels! entry, which also gives it the safety kernels
+// `--skip-liveness` runs
 macro_rules! gen_live_kernels {
-    ($($m:ident => $path:literal: $lseed:ident, $lexpand:ident;)*) => {
+    ($($m:ident: $lseed:ident, $lexpand:ident;)*) => {
         $(
-            #[path = $path]
-            mod $m;
-
             impl fair::LiveModel for $m::Params {
                 type St = $m::State;
                 const N_ACTION: usize = $m::live::ACTION_ATOMS.len();
@@ -949,18 +948,20 @@ macro_rules! gen_live_kernels {
 }
 
 gen_live_kernels! {
-    live_counter => "../../model/gen/live_counter.rs": live_counter_lseed, live_counter_lexpand;
-    live_counter_unfair => "../../model/gen/live_counter_unfair.rs": live_counter_unfair_lseed, live_counter_unfair_lexpand;
-    live_counter_action => "../../model/gen/live_counter_action.rs": live_counter_action_lseed, live_counter_action_lexpand;
-    live_counter_init => "../../model/gen/live_counter_init.rs": live_counter_init_lseed, live_counter_init_lexpand;
-    live_strong => "../../model/gen/live_strong.rs": live_strong_lseed, live_strong_lexpand;
-    live_weak => "../../model/gen/live_weak.rs": live_weak_lseed, live_weak_lexpand;
-    live_term => "../../model/gen/live_term.rs": live_term_lseed, live_term_lexpand;
-    live_term_each_done => "../../model/gen/live_term_each_done.rs": live_term_each_done_lseed, live_term_each_done_lexpand;
-    live_review_enabled => "../../model/gen/live_review_enabled.rs": live_review_enabled_lseed, live_review_enabled_lexpand;
-    live_review_mixed => "../../model/gen/live_review_mixed.rs": live_review_mixed_lseed, live_review_mixed_lexpand;
-    live_ewd998_atd => "../../model/gen/live_ewd998_atd.rs": live_ewd998_atd_lseed, live_ewd998_atd_lexpand;
-    live_aba_asyn_byz => "../../model/gen/live_aba_asyn_byz.rs": live_aba_asyn_byz_lseed, live_aba_asyn_byz_lexpand;
+    live_counter: live_counter_lseed, live_counter_lexpand;
+    live_counter_unfair: live_counter_unfair_lseed, live_counter_unfair_lexpand;
+    live_counter_action: live_counter_action_lseed, live_counter_action_lexpand;
+    live_counter_init: live_counter_init_lseed, live_counter_init_lexpand;
+    live_strong: live_strong_lseed, live_strong_lexpand;
+    live_weak: live_weak_lseed, live_weak_lexpand;
+    live_term: live_term_lseed, live_term_lexpand;
+    live_term_each_done: live_term_each_done_lseed, live_term_each_done_lexpand;
+    live_review_enabled: live_review_enabled_lseed, live_review_enabled_lexpand;
+    live_review_mixed: live_review_mixed_lseed, live_review_mixed_lexpand;
+    live_strong_only: live_strong_only_lseed, live_strong_only_lexpand;
+    live_action_order: live_action_order_lseed, live_action_order_lexpand;
+    live_ewd998_atd: live_ewd998_atd_lseed, live_ewd998_atd_lexpand;
+    live_aba_asyn_byz: live_aba_asyn_byz_lseed, live_aba_asyn_byz_lexpand;
 }
 
 gen_kernels! {
@@ -988,4 +989,18 @@ gen_kernels! {
     german_control => "../../model/gen/german_control.rs": german_control_seed, german_control_expand, german_control_expand_inline, german_control_filter, german_control_vinsert;
     german_cmp => "../../model/gen/german_cmp.rs": german_cmp_seed, german_cmp_expand, german_cmp_expand_inline, german_cmp_filter, german_cmp_vinsert;
     kvs_medium_nosym => "../../model/gen/kvs_medium_nosym.rs": kvs_medium_nosym_seed, kvs_medium_nosym_expand, kvs_medium_nosym_expand_inline, kvs_medium_nosym_filter, kvs_medium_nosym_vinsert;
+    live_counter => "../../model/gen/live_counter.rs": live_counter_seed, live_counter_expand, live_counter_expand_inline, live_counter_filter, live_counter_vinsert;
+    live_counter_unfair => "../../model/gen/live_counter_unfair.rs": live_counter_unfair_seed, live_counter_unfair_expand, live_counter_unfair_expand_inline, live_counter_unfair_filter, live_counter_unfair_vinsert;
+    live_counter_action => "../../model/gen/live_counter_action.rs": live_counter_action_seed, live_counter_action_expand, live_counter_action_expand_inline, live_counter_action_filter, live_counter_action_vinsert;
+    live_counter_init => "../../model/gen/live_counter_init.rs": live_counter_init_seed, live_counter_init_expand, live_counter_init_expand_inline, live_counter_init_filter, live_counter_init_vinsert;
+    live_strong => "../../model/gen/live_strong.rs": live_strong_seed, live_strong_expand, live_strong_expand_inline, live_strong_filter, live_strong_vinsert;
+    live_weak => "../../model/gen/live_weak.rs": live_weak_seed, live_weak_expand, live_weak_expand_inline, live_weak_filter, live_weak_vinsert;
+    live_term => "../../model/gen/live_term.rs": live_term_seed, live_term_expand, live_term_expand_inline, live_term_filter, live_term_vinsert;
+    live_term_each_done => "../../model/gen/live_term_each_done.rs": live_term_each_done_seed, live_term_each_done_expand, live_term_each_done_expand_inline, live_term_each_done_filter, live_term_each_done_vinsert;
+    live_review_enabled => "../../model/gen/live_review_enabled.rs": live_review_enabled_seed, live_review_enabled_expand, live_review_enabled_expand_inline, live_review_enabled_filter, live_review_enabled_vinsert;
+    live_review_mixed => "../../model/gen/live_review_mixed.rs": live_review_mixed_seed, live_review_mixed_expand, live_review_mixed_expand_inline, live_review_mixed_filter, live_review_mixed_vinsert;
+    live_strong_only => "../../model/gen/live_strong_only.rs": live_strong_only_seed, live_strong_only_expand, live_strong_only_expand_inline, live_strong_only_filter, live_strong_only_vinsert;
+    live_action_order => "../../model/gen/live_action_order.rs": live_action_order_seed, live_action_order_expand, live_action_order_expand_inline, live_action_order_filter, live_action_order_vinsert;
+    live_ewd998_atd => "../../model/gen/live_ewd998_atd.rs": live_ewd998_atd_seed, live_ewd998_atd_expand, live_ewd998_atd_expand_inline, live_ewd998_atd_filter, live_ewd998_atd_vinsert;
+    live_aba_asyn_byz => "../../model/gen/live_aba_asyn_byz.rs": live_aba_asyn_byz_seed, live_aba_asyn_byz_expand, live_aba_asyn_byz_expand_inline, live_aba_asyn_byz_filter, live_aba_asyn_byz_vinsert;
 }
