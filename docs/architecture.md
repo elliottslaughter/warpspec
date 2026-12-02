@@ -171,6 +171,7 @@ cargo xtask build ptx sm_120   # or sm_89 for an L40S; older-arch PTX JITs forwa
 | Path | Contents |
 |---|---|
 | `gen/` | The generator `tla-gpu-gen`: spec and cfg to a `no_std` Rust model |
+| `syntax/` | `warpspec-syntax`, a Rust port of SANY's parser ([docs/syntax.md](syntax.md)); not yet used by `gen/` |
 | `model/gen/` | Generated models; `cargo xtask gen models` rewrites them |
 | `model/ewd998.rs`, `model/lamport.rs` | Hand-written models the generator was measured against |
 | `model/cset.rs` | The compact visited set |

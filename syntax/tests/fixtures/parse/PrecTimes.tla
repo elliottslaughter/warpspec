@@ -1,0 +1,3 @@
+---- MODULE PrecTimes ----
+A == {1} \X {2} \X {3}
+====

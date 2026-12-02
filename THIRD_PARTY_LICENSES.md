@@ -46,6 +46,10 @@ The generator compiles these module sources into its binary (`gen/src/bundled.rs
 - `gen/modules/tla2tools/{TLCExt,Randomization}.tla` are unmodified copies of the standard modules in `tla2tools.jar` v1.8.0 (rev `40a7882`) from the TLA+ tools.
 - `gen/modules/CommunityModules/*.tla` are unmodified copies of the non-theorem modules of [CommunityModules](https://github.com/tlaplus/CommunityModules) at commit `cbf7a66`, MIT licensed, Copyright (c) 2019 TLA+.
 
+### The SANY port and its standard modules (MIT)
+
+`syntax/` ports SANY's grammar and operator tables from the [TLA+ tools](https://github.com/tlaplus/tlaplus) (rev `40a7882`) to Rust, and `syntax/stdlib/*.tla` are unmodified copies of the standard modules in `tla2tools.jar` v1.8.0 (rev `40a7882`). The license and copyright notices are in [`syntax/NOTICE.md`](syntax/NOTICE.md).
+
 ### Committed PTX (Apache-2.0)
 
 `kernels/ptx/tla_gpu.sm_120.ptx` is compiler output built from `kernels/` together with the `cuda-device` crate of [NVIDIA/cuda-rust](https://github.com/NVIDIA/cuda-rust) at `8d82548`, which is licensed under Apache-2.0.

@@ -8,6 +8,7 @@
 - Add the remote GPU service in `remote/` (a Cloudflare Worker gateway, a Modal backend and a Rust client) and `warpspec check --remote [--remote-url URL] [--gpu-tier l40s|h100]`, behind the CLI's non-default `remote` feature. The service is not hosted yet, so the default CLI is unchanged
 - `warpspec check --json` writes `stats` with `distinct`, `generated` and `depth` first; a remote check's `stats` hold only those three
 - Print the states of a liveness counterexample: the stem and cycle as TLC prints them, ending in `Back to state N: <Action>` or `State N: Stuttering`, and as `lasso_trace` (`stem`, `cycle`, `back_to`) in `--json`. `--no-trace` skips it. `violation.lasso` lengths now count distinct steps, leaving out stuttering steps the tableau product took
+- Add `warpspec-syntax` (`syntax/`), a TLA+ lexer and parser ported from SANY's grammar. It accepts and rejects what SANY's parser does, including user-defined operators, precedence conflicts, indentation-sensitive `/\` and `\/` lists, proofs and unicode symbols, and parses every module in the repository in under half a second. It is not yet used by the generator
 
 ## [0.1.0] - 2026-12-01
 

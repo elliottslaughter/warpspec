@@ -1,0 +1,590 @@
+//! The syntax tree the parser builds, one node kind per construct SANY's parser distinguishes
+
+use std::rc::Rc;
+
+use crate::diag::Range;
+
+/// A name as written, with where it is
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ident {
+    /// The name; operator symbols are kept as written, such as `\cup` or `(+)`
+    pub name: Rc<str>,
+    /// Where it is
+    pub range: Range,
+}
+
+/// A module, possibly nested inside another
+#[derive(Clone, Debug)]
+pub struct Module {
+    /// The name after `MODULE`
+    pub name: Ident,
+    /// The modules named by EXTENDS, in order
+    pub extends: Vec<Ident>,
+    /// The body, in order
+    pub units: Vec<Unit>,
+    /// From the opening dashes through the closing `====`
+    pub range: Range,
+}
+
+/// A declared operator's shape: an identifier with `arity` underscores, or an operator symbol
+#[derive(Clone, Debug)]
+pub struct Decl {
+    /// The declared name or symbol
+    pub name: Ident,
+    /// How many arguments it takes
+    pub arity: usize,
+    /// The whole declaration, such as `F(_, _)` or `_ + _`
+    pub range: Range,
+}
+
+/// One top-level item of a module body
+#[derive(Clone, Debug)]
+pub enum Unit {
+    /// `VARIABLES x, y`
+    Variables(Vec<Ident>),
+    /// `CONSTANTS N, F(_)`
+    Constants(Vec<Decl>),
+    /// `RECURSIVE F(_)`
+    Recursive(Vec<Decl>),
+    /// An operator, function or named-instance definition
+    Def(Def),
+    /// `INSTANCE M WITH ...`, possibly LOCAL
+    Instance {
+        /// Whether it is LOCAL
+        local: bool,
+        /// What it instantiates
+        instance: Instance,
+    },
+    /// `ASSUME e` or `ASSUME name == e`
+    Assume {
+        /// The assumption's name, when it has one
+        name: Option<Ident>,
+        /// What is assumed
+        expr: Expr,
+        /// The whole assumption
+        range: Range,
+    },
+    /// A THEOREM, LEMMA, PROPOSITION or COROLLARY with its proof
+    Theorem(Box<Theorem>),
+    /// A module nested in this one
+    Module(Box<Module>),
+    /// A top-level USE or HIDE
+    UseOrHide(UseOrHide),
+    /// A `----` line between units
+    Separator,
+}
+
+/// A definition: operator, function, or named instance
+#[derive(Clone, Debug)]
+pub struct Def {
+    /// Whether it is LOCAL
+    pub local: bool,
+    /// The defined name or operator symbol
+    pub name: Ident,
+    /// What it defines
+    pub kind: DefKind,
+    /// The whole definition
+    pub range: Range,
+}
+
+/// What a definition defines
+#[derive(Clone, Debug)]
+pub enum DefKind {
+    /// `F(a, b) == e`, `a + b == e`, `-. a == e`, `a ^+ == e`
+    Op {
+        /// The formal parameters, in order
+        params: Vec<Decl>,
+        /// The right-hand side
+        body: Expr,
+    },
+    /// `f[x \in S] == e`
+    Fcn {
+        /// The bound variables and their domains
+        bounds: Vec<QuantBound>,
+        /// The right-hand side
+        body: Expr,
+    },
+    /// `I(a) == INSTANCE M WITH ...`
+    Instance {
+        /// The formal parameters, in order
+        params: Vec<Decl>,
+        /// What it instantiates
+        instance: Instance,
+    },
+}
+
+/// `INSTANCE M WITH a <- e, ...`
+#[derive(Clone, Debug)]
+pub struct Instance {
+    /// The instantiated module's name
+    pub module: Ident,
+    /// The explicit substitutions, in order
+    pub substs: Vec<Subst>,
+    /// From INSTANCE through the last substitution
+    pub range: Range,
+}
+
+/// `a <- e` in an INSTANCE
+#[derive(Clone, Debug)]
+pub struct Subst {
+    /// The substituted constant or variable
+    pub target: Ident,
+    /// What replaces it
+    pub value: OpOrExpr,
+    /// The whole substitution
+    pub range: Range,
+}
+
+/// An operator argument: an expression, an operator name, or a LAMBDA
+#[derive(Clone, Debug)]
+pub enum OpOrExpr {
+    /// An ordinary expression
+    Expr(Expr),
+    /// A bare operator symbol such as `+` passed as an argument
+    Op(Ident),
+    /// `LAMBDA x : e`
+    Lambda(Lambda),
+}
+
+impl OpOrExpr {
+    /// Where it is
+    pub fn range(&self) -> Range {
+        match self {
+            OpOrExpr::Expr(expr) => expr.range,
+            OpOrExpr::Op(ident) => ident.range,
+            OpOrExpr::Lambda(lambda) => lambda.range,
+        }
+    }
+}
+
+/// `LAMBDA x, y : e`
+#[derive(Clone, Debug)]
+pub struct Lambda {
+    /// The parameters, in order
+    pub params: Vec<Ident>,
+    /// The body after the colon
+    pub body: Box<Expr>,
+    /// From LAMBDA through the body
+    pub range: Range,
+}
+
+/// `x \in S`, `x, y \in S`, or `<<x, y>> \in S`
+#[derive(Clone, Debug)]
+pub struct QuantBound {
+    /// The bound names, in order
+    pub names: Vec<Ident>,
+    /// Whether the names are a tuple `<<x, y>>`
+    pub tuple: bool,
+    /// The set they range over
+    pub set: Expr,
+    /// The whole bound
+    pub range: Range,
+}
+
+/// THEOREM, LEMMA, PROPOSITION, COROLLARY
+#[derive(Clone, Debug)]
+pub struct Theorem {
+    /// The theorem's name, when it has one (`THEOREM T == ...`)
+    pub name: Option<Ident>,
+    /// What it states
+    pub body: AssumeProveOrExpr,
+    /// Its proof, when it has one
+    pub proof: Option<Proof>,
+    /// The statement and its proof
+    pub range: Range,
+}
+
+/// A theorem or step body
+#[derive(Clone, Debug)]
+pub enum AssumeProveOrExpr {
+    /// A plain formula
+    Expr(Expr),
+    /// `ASSUME ... PROVE ...`
+    AssumeProve(AssumeProve),
+}
+
+/// `ASSUME a, NEW x PROVE g`, possibly labelled
+#[derive(Clone, Debug)]
+pub struct AssumeProve {
+    /// The label in front of it, when it has one
+    pub label: Option<Ident>,
+    /// Whether it is written inside a label's parentheses
+    pub boxed: bool,
+    /// The hypotheses, in order
+    pub assumes: Vec<Assumption>,
+    /// The goal after PROVE
+    pub prove: Expr,
+    /// From ASSUME through the goal
+    pub range: Range,
+}
+
+/// One hypothesis of an ASSUME/PROVE
+#[derive(Clone, Debug)]
+pub enum Assumption {
+    /// A formula
+    Expr(Expr),
+    /// A `NEW` declaration
+    New(NewSymb),
+    /// A nested ASSUME/PROVE
+    AssumeProve(AssumeProve),
+}
+
+/// `NEW x \in S`, `NEW CONSTANT F(_)`, `NEW VARIABLE v`, `NEW ACTION A` ...
+#[derive(Clone, Debug)]
+pub struct NewSymb {
+    /// What kind of symbol it declares
+    pub kind: NewKind,
+    /// The declared name and arity
+    pub decl: Decl,
+    /// The set in `NEW x \in S`
+    pub set: Option<Expr>,
+    /// The whole declaration
+    pub range: Range,
+}
+
+/// The kind of symbol a `NEW` declares
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewKind {
+    /// `NEW x` or `NEW CONSTANT x`
+    Constant,
+    /// `NEW VARIABLE x`
+    Variable,
+    /// `NEW STATE x`
+    State,
+    /// `NEW ACTION x`
+    Action,
+    /// `NEW TEMPORAL x`
+    Temporal,
+}
+
+/// A proof
+#[derive(Clone, Debug)]
+pub enum Proof {
+    /// `OBVIOUS`
+    Obvious(Range),
+    /// `OMITTED`
+    Omitted(Range),
+    /// `BY ...`
+    By(UseOrHide),
+    /// A sequence of steps ending in QED
+    Steps {
+        /// The steps, in order
+        steps: Vec<Step>,
+        /// From the first step through the last
+        range: Range,
+    },
+}
+
+/// `USE`, `HIDE` or `BY` with its facts and DEF list
+#[derive(Clone, Debug)]
+pub struct UseOrHide {
+    /// Which of the three it is
+    pub kind: UseKind,
+    /// Whether it says ONLY
+    pub only: bool,
+    /// The facts, in order
+    pub facts: Vec<Fact>,
+    /// The names after DEF or DEFS, in order
+    pub defs: Vec<Fact>,
+    /// The whole statement
+    pub range: Range,
+}
+
+/// Which statement a [`UseOrHide`] is
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UseKind {
+    /// `USE`
+    Use,
+    /// `HIDE`
+    Hide,
+    /// `BY`
+    By,
+}
+
+/// A fact or definition name in USE, HIDE or BY
+#[derive(Clone, Debug)]
+pub enum Fact {
+    /// `MODULE M`
+    Module(Ident),
+    /// A formula or a name
+    Expr(Expr),
+}
+
+/// One proof step
+#[derive(Clone, Debug)]
+pub struct Step {
+    /// The step number as written, such as `<1>2` or `<2>`
+    pub label: Ident,
+    /// What the step says
+    pub body: StepBody,
+    /// The step's own proof, when it has one
+    pub proof: Option<Proof>,
+    /// The step and its proof
+    pub range: Range,
+}
+
+/// What a proof step says
+#[derive(Clone, Debug)]
+pub enum StepBody {
+    /// `USE` or `HIDE`
+    UseOrHide(UseOrHide),
+    /// `INSTANCE M`
+    Instance(Instance),
+    /// `DEFINE` or a bare definition
+    Define(Vec<Def>),
+    /// `HAVE e`
+    Have(Expr),
+    /// `TAKE x \in S`
+    Take(TakeOrPick),
+    /// `WITNESS e, f`
+    Witness(Vec<Expr>),
+    /// `PICK x \in S : P`
+    Pick(TakeOrPick, Expr),
+    /// `CASE e`
+    Case(Expr),
+    /// An assertion, possibly SUFFICES
+    Assert {
+        /// Whether it says SUFFICES
+        suffices: bool,
+        /// What it asserts
+        body: AssumeProveOrExpr,
+    },
+    /// `QED`
+    Qed,
+}
+
+/// The bound identifiers of TAKE or PICK
+#[derive(Clone, Debug)]
+pub enum TakeOrPick {
+    /// `TAKE x, y`
+    Unbounded(Vec<Ident>),
+    /// `TAKE x \in S, y \in T`
+    Bounded(Vec<QuantBound>),
+}
+
+/// An expression
+#[derive(Clone, Debug)]
+pub struct Expr {
+    /// What it is
+    pub kind: ExprKind,
+    /// Where it is
+    pub range: Range,
+}
+
+/// A step of a `!`-separated name: `I(a)!` or a structural selector
+#[derive(Clone, Debug)]
+pub struct PathElem {
+    /// The selector
+    pub kind: PathKind,
+    /// The parenthesized arguments after it, when it has some
+    pub args: Option<Vec<OpOrExpr>>,
+    /// The selector and its arguments
+    pub range: Range,
+}
+
+/// The selector of a [`PathElem`]
+#[derive(Clone, Debug)]
+pub enum PathKind {
+    /// An identifier or operator symbol
+    Name(Ident),
+    /// `!(args)` with no name
+    Args,
+    /// `<<`, `>>`, `:`, `@` or a number selecting a subexpression
+    Struct(Rc<str>),
+}
+
+/// A possibly qualified name with optional arguments: `I!J!Op(a)`; the last element is the
+/// name itself, the ones before it are the `!`-separated prefix
+#[derive(Clone, Debug)]
+pub struct GeneralId {
+    /// The elements, outermost first
+    pub path: Vec<PathElem>,
+    /// The whole name with its arguments
+    pub range: Range,
+}
+
+impl GeneralId {
+    /// The final element
+    pub fn last(&self) -> &PathElem {
+        self.path
+            .last()
+            .expect("a general id has at least one element")
+    }
+
+    /// The plain identifier this is, when it has no prefix and no arguments
+    pub fn simple(&self) -> Option<&Ident> {
+        match self.path.as_slice() {
+            [
+                PathElem {
+                    kind: PathKind::Name(ident),
+                    args: None,
+                    ..
+                },
+            ] => Some(ident),
+            _ => None,
+        }
+    }
+}
+
+/// How a quantifier binds
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quant {
+    /// `\E` or `\EE`
+    Exists,
+    /// `\A` or `\AA`
+    Forall,
+}
+
+/// The kinds of expression
+#[derive(Clone, Debug)]
+pub enum ExprKind {
+    /// A name, possibly qualified and applied to arguments
+    Name(GeneralId),
+    /// A prefix operator applied; unary minus is named `-.`
+    Prefix(Ident, Box<Expr>),
+    /// An infix operator applied
+    Infix(Ident, Box<Expr>, Box<Expr>),
+    /// A postfix operator applied
+    Postfix(Ident, Box<Expr>),
+    /// `a \X b \X c`
+    Times(Vec<Expr>),
+    /// `f[a, b]`
+    FcnAppl(Box<Expr>, Vec<Expr>),
+    /// `r.f`
+    Select(Box<Expr>, Ident),
+    /// A natural number as written, including `\b`, `\o` and `\h` forms
+    Number(Rc<str>),
+    /// `1.5`: the integer and fraction digits
+    Decimal(Rc<str>, Rc<str>),
+    /// A string literal's value, with escapes resolved
+    Str(Rc<str>),
+    /// `(e)`
+    Paren(Box<Expr>),
+    /// `{a, b}`
+    SetEnum(Vec<Expr>),
+    /// `{x \in S : P}`
+    SubsetOf(Box<QuantBound>, Box<Expr>),
+    /// `{e : x \in S}`
+    SetOfAll(Box<Expr>, Vec<QuantBound>),
+    /// `[x \in S |-> e]`
+    FcnConst(Vec<QuantBound>, Box<Expr>),
+    /// `[S -> T]`
+    SetOfFcns(Box<Expr>, Box<Expr>),
+    /// `[a |-> e, ...]`
+    Record(Vec<(Ident, Expr)>),
+    /// `[a : S, ...]`
+    RecordSet(Vec<(Ident, Expr)>),
+    /// `[f EXCEPT ![a] = e, ...]`
+    Except(Box<Expr>, Vec<ExceptSpec>),
+    /// `[A]_v` (square) or `<<A>>_v`
+    Action {
+        /// Whether it is `[A]_v` rather than `<<A>>_v`
+        square: bool,
+        /// The action
+        action: Box<Expr>,
+        /// The subscript
+        sub: Box<Expr>,
+    },
+    /// `<<a, b>>`
+    Tuple(Vec<Expr>),
+    /// `WF_v(A)`, `SF_v(A)`
+    Fairness {
+        /// Whether it is SF rather than WF
+        strong: bool,
+        /// The subscript
+        sub: Box<Expr>,
+        /// The action
+        action: Box<Expr>,
+    },
+    /// `\E x \in S : P`, `\A x \in S : P`
+    Quant {
+        /// Which quantifier
+        quant: Quant,
+        /// The bound variables and their sets
+        bounds: Vec<QuantBound>,
+        /// The formula after the colon
+        body: Box<Expr>,
+    },
+    /// `\E x, y : P`, `\A x : P`
+    UnboundQuant {
+        /// Which quantifier
+        quant: Quant,
+        /// The bound names
+        names: Vec<Ident>,
+        /// The formula after the colon
+        body: Box<Expr>,
+    },
+    /// `\EE x : P`, `\AA x : P`
+    TemporalQuant {
+        /// Which quantifier
+        quant: Quant,
+        /// The bound names
+        names: Vec<Ident>,
+        /// The formula after the colon
+        body: Box<Expr>,
+    },
+    /// `IF c THEN a ELSE b`
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// `CASE p -> a [] q -> b [] OTHER -> c`
+    Case {
+        /// The guarded arms, in order
+        arms: Vec<(Expr, Expr)>,
+        /// The OTHER arm
+        other: Option<Box<Expr>>,
+    },
+    /// `LET defs IN e`
+    Let(Vec<LetItem>, Box<Expr>),
+    /// `CHOOSE x : P`, `CHOOSE x \in S : P`, `CHOOSE <<x, y>> : P`
+    Choose {
+        /// The bound names
+        names: Vec<Ident>,
+        /// Whether the names are a tuple
+        tuple: bool,
+        /// The set after `\in`, when bounded
+        set: Option<Box<Expr>>,
+        /// The formula after the colon
+        body: Box<Expr>,
+    },
+    /// A bulleted conjunction list
+    Conj(Vec<Expr>),
+    /// A bulleted disjunction list
+    Disj(Vec<Expr>),
+    /// `lab(x) :: e`
+    Label {
+        /// The label
+        name: Ident,
+        /// The label's parameters
+        params: Vec<Ident>,
+        /// The labelled expression
+        body: Box<Expr>,
+    },
+}
+
+/// A LET definition or RECURSIVE declaration
+#[derive(Clone, Debug)]
+pub enum LetItem {
+    /// An operator, function or named-instance definition
+    Def(Def),
+    /// `RECURSIVE F(_)`
+    Recursive(Vec<Decl>),
+}
+
+/// `!.f[i] = e` in an EXCEPT
+#[derive(Clone, Debug)]
+pub struct ExceptSpec {
+    /// The selectors after `!`, in order
+    pub path: Vec<ExceptComponent>,
+    /// The new value
+    pub value: Expr,
+    /// The whole spec
+    pub range: Range,
+}
+
+/// One selector of an EXCEPT spec
+#[derive(Clone, Debug)]
+pub enum ExceptComponent {
+    /// `.f`
+    Field(Ident),
+    /// `[a, b]`
+    Index(Vec<Expr>),
+}

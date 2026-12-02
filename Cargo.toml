@@ -4,7 +4,7 @@
 # needs cuda-oxide's pinned nightly toolchain
 [workspace]
 resolver = "3"
-members = ["cli", "gen", "remote/client"]
+members = ["cli", "gen", "remote/client", "syntax"]
 exclude = ["host", "kernels"]
 
 [workspace.package]
