@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an opt-in GPU liveness pass, `gen-gpu-bfs --liveness-engine coloring`, not yet verified on a GPU: the GPU records the state graph during the search and finds fair cycles by coloring-based strongly connected component decomposition. `gen-cpu-bfs --liveness-engine coloring` runs the same steps on CPU threads, and `--liveness-engine cross` runs them beside the CPU pass and fails unless both agree
+
 ## [0.1.0] - 2026-12-01
 
 - Add the `warpspec` command: `warpspec check Spec.tla [Spec.cfg]` generates the model, compiles it into a cached runner (`~/.cache/warpspec`) and checks it on an NVIDIA GPU or every CPU core, printing a TLC-style summary (and shortest counterexample trace on safety/deadlock violations) or, with `--json`, one JSON object. Its exit codes are TLC's: 0 for no error, 12 for a violated invariant or safety/action property, 13 for a violated liveness property, 11 for deadlock, 10 for a false assumption, 76 for an error evaluating an invariant and 75 for one computing a successor, and 1 when the check couldn't run. `warpspec gen` writes only the generated Rust

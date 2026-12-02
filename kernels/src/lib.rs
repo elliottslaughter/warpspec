@@ -10,7 +10,7 @@
 //! already holds, and an insert kernel adds the rest to it
 #![no_std]
 
-use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU64};
+use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32, DeviceAtomicU64};
 use cuda_device::{kernel, thread, warp};
 
 #[path = "../../model/ewd998.rs"]
@@ -29,6 +29,9 @@ macro_rules! unroll_full {
 
 #[path = "../../model/cset.rs"]
 mod cset;
+
+#[path = "../../model/fair.rs"]
+mod fair;
 
 use ewd998::{Params, Sink};
 
@@ -718,6 +721,246 @@ macro_rules! gen_kernels {
             }
         )*
     };
+}
+
+/// The device's atomics for the liveness pass's steps (model/fair.rs)
+struct Dv;
+
+impl fair::At for Dv {
+    #[inline(always)]
+    unsafe fn ld32(p: *mut u32) -> u32 {
+        unsafe { DeviceAtomicU32::from_ptr(p) }.load(AtomicOrdering::Relaxed)
+    }
+
+    #[inline(always)]
+    unsafe fn st32(p: *mut u32, v: u32) {
+        unsafe { DeviceAtomicU32::from_ptr(p) }.store(v, AtomicOrdering::Relaxed)
+    }
+
+    #[inline(always)]
+    unsafe fn cas32(p: *mut u32, old: u32, new: u32) -> bool {
+        unsafe { DeviceAtomicU32::from_ptr(p) }.compare_exchange(old, new, AtomicOrdering::Relaxed, AtomicOrdering::Relaxed).is_ok()
+    }
+
+    #[inline(always)]
+    unsafe fn max32(p: *mut u32, v: u32) {
+        unsafe { DeviceAtomicU32::from_ptr(p) }.fetch_max(v, AtomicOrdering::Relaxed);
+    }
+
+    #[inline(always)]
+    unsafe fn ld64(p: *mut u64) -> u64 {
+        unsafe { DeviceAtomicU64::from_ptr(p) }.load(AtomicOrdering::Relaxed)
+    }
+
+    #[inline(always)]
+    unsafe fn st64(p: *mut u64, v: u64) {
+        unsafe { DeviceAtomicU64::from_ptr(p) }.store(v, AtomicOrdering::Relaxed)
+    }
+
+    #[inline(always)]
+    unsafe fn add64(p: *mut u64, v: u64) -> u64 {
+        unsafe { DeviceAtomicU64::from_ptr(p) }.fetch_add(v, AtomicOrdering::Relaxed)
+    }
+
+    #[inline(always)]
+    unsafe fn or64(p: *mut u64, v: u64) {
+        unsafe { DeviceAtomicU64::from_ptr(p) }.fetch_or(v, AtomicOrdering::Relaxed);
+    }
+
+    #[inline(always)]
+    unsafe fn min64(p: *mut u64, v: u64) {
+        unsafe { DeviceAtomicU64::from_ptr(p) }.fetch_min(v, AtomicOrdering::Relaxed);
+    }
+
+    #[inline(always)]
+    unsafe fn cas64(p: *mut u64, old: u64, new: u64) -> u64 {
+        match unsafe { DeviceAtomicU64::from_ptr(p) }.compare_exchange(old, new, AtomicOrdering::Relaxed, AtomicOrdering::Relaxed) {
+            Ok(v) | Err(v) => v,
+        }
+    }
+}
+
+// the liveness pass's model-independent steps, one kernel each, all with the signature
+// (descriptor, threads, a, b) the host's GPU driver launches (host/src/fair.rs)
+macro_rules! lv_steps {
+    ($($k:ident => $f:ident;)*) => {
+        $(
+            #[kernel]
+            pub unsafe fn $k(desc: *const u64, n: u64, a: u64, b: u64) {
+                let tid = thread::index_1d().get() as u64;
+                if tid < n {
+                    // SAFETY: desc points to the run's descriptor, and tid < n, the step's
+                    // thread count
+                    unsafe {
+                        let d = fair::Desc::read(desc);
+                        fair::$f::<Dv>(&d, tid, a, b);
+                    }
+                }
+            }
+        )*
+    };
+}
+
+lv_steps! {
+    lv_resolve => resolve;
+    lv_reach_init => reach_init;
+    lv_reach_step => reach_step;
+    lv_lab_init => lab_init;
+    lv_col_init => col_init;
+    lv_col_step => col_step;
+    lv_mark_init => mark_init;
+    lv_mark_step => mark_step;
+    lv_settle => settle;
+    lv_flags_clear => flags_clear;
+    lv_flags_cell => flags_cell;
+    lv_flags_edge => flags_edge;
+    lv_verdict => verdict;
+    lv_prune => prune;
+    lv_start => start;
+    lv_seek_init => seek_init;
+    lv_seek_step => seek_step;
+}
+
+/// A recording thread's counts into the control words: the sums and error bits warp-reduced
+/// as `flush` does, the first failures by atomic minimum
+///
+/// Every lane of the warp must reach this
+#[inline(always)]
+unsafe fn flush_tally(d: &fair::Desc, t: &fair::Tally) {
+    let ctl = d.ctl as *mut u64;
+    unsafe {
+        flush(ctl.add(fair::ctl::GEN_ALL), t.gen_all, t.gen_in, 0, t.err);
+        t.flush_mins::<Dv>(d);
+    }
+}
+
+// a liveness model's recording kernels: the search of gen_kernels!, recording the graph
+macro_rules! gen_live_kernels {
+    ($($m:ident => $path:literal: $lseed:ident, $lexpand:ident;)*) => {
+        $(
+            #[path = $path]
+            mod $m;
+
+            impl fair::LiveModel for $m::Params {
+                type St = $m::State;
+                const N_ACTION: usize = $m::live::ACTION_ATOMS.len();
+
+                #[inline(always)]
+                fn action_atom(k: usize) -> u32 {
+                    let atoms = $m::live::ACTION_ATOMS;
+                    if k < atoms.len() { atoms[k] } else { 0 }
+                }
+
+                #[inline(always)]
+                fn fingerprint(s: &Self::St) -> u64 {
+                    $m::fingerprint(s)
+                }
+
+                #[inline(always)]
+                fn slot_of(fp: u64, cap: u64) -> u64 {
+                    $m::slot_of(fp, cap)
+                }
+
+                #[inline(always)]
+                unsafe fn store(p: *mut u64, s: &Self::St) {
+                    unsafe { $m::store(p, s) }
+                }
+
+                #[inline(always)]
+                fn invariants_hold(s: &Self::St) -> u32 {
+                    $m::invariants_hold(s, &$m::Params)
+                }
+
+                #[inline(always)]
+                unsafe fn live_state(s: &Self::St, init: bool, out: *mut u64) -> u32 {
+                    const SW: usize = if $m::live::STATE_ATOMS == 0 { 1 } else { $m::live::STATE_ATOMS.div_ceil(64) };
+                    // SAFETY: the caller's out holds SW words
+                    $m::live::state(s, init, unsafe { core::slice::from_raw_parts_mut(out, SW) })
+                }
+
+                #[inline(always)]
+                unsafe fn live_step(s: &Self::St, t: &Self::St, real: bool, out: *mut u64) -> u32 {
+                    const EW: usize = if $m::live::STEP_ATOMS == 0 { 1 } else { $m::live::STEP_ATOMS.div_ceil(64) };
+                    // SAFETY: the caller's out holds EW words
+                    $m::live::step(s, t, real, unsafe { core::slice::from_raw_parts_mut(out, EW) })
+                }
+            }
+
+            impl $m::Sink for fair::Rec<'_, $m::Params, Dv> {
+                #[inline(always)]
+                fn generated(&mut self) {
+                    self.t.gen_all += 1;
+                }
+
+                #[inline(always)]
+                fn emit(&mut self, s: &$m::State) {
+                    // SAFETY: the descriptor points at the run's buffers
+                    unsafe { fair::Rec::emit(self, s) };
+                }
+
+                #[inline(always)]
+                fn overflow(&mut self) {
+                    self.t.err |= ERR_ENCODING;
+                }
+            }
+
+            /// Adds the `n` initial states at address `a` (W words each)
+            #[kernel]
+            pub unsafe fn $lseed(desc: *const u64, n: u64, a: u64, _b: u64) {
+                let tid = thread::index_1d().get() as u64;
+                // SAFETY: desc points to the run's descriptor
+                let d = unsafe { fair::Desc::read(desc) };
+                let mut t = fair::Tally::default();
+                if tid < n {
+                    // SAFETY: a holds n states of W words
+                    let s = unsafe { $m::load((a as *const u64).add(tid as usize * $m::W)) };
+                    let mut rec = fair::Rec::<$m::Params, Dv>::new(&d, 0, s);
+                    unsafe { rec.intern(&s, true) };
+                    t = rec.t;
+                }
+
+                unsafe { flush_tally(&d, &t) };
+            }
+
+            /// Expands states `a..a + n`, the last level, recording their edges and the new
+            /// states they reach
+            #[kernel]
+            pub unsafe fn $lexpand(desc: *const u64, n: u64, a: u64, _b: u64) {
+                let tid = thread::index_1d().get() as u64;
+                // SAFETY: desc points to the run's descriptor
+                let d = unsafe { fair::Desc::read(desc) };
+                let mut t = fair::Tally::default();
+                if tid < n {
+                    let id = a + tid;
+                    // SAFETY: id < the states recorded, whose words an earlier launch wrote
+                    let s = unsafe { $m::load((d.states as *const u64).add(id as usize * $m::W)) };
+                    let mut rec = fair::Rec::<$m::Params, Dv>::new(&d, id, s);
+                    unsafe { rec.stutter() };
+                    if $m::successors(&s, &$m::Params, &mut rec) == 0 && $m::CHECK_DEADLOCK {
+                        rec.t.err |= ERR_DEADLOCK;
+                    }
+                    t = rec.t;
+                }
+
+                unsafe { flush_tally(&d, &t) };
+            }
+        )*
+    };
+}
+
+gen_live_kernels! {
+    live_counter => "../../model/gen/live_counter.rs": live_counter_lseed, live_counter_lexpand;
+    live_counter_unfair => "../../model/gen/live_counter_unfair.rs": live_counter_unfair_lseed, live_counter_unfair_lexpand;
+    live_counter_action => "../../model/gen/live_counter_action.rs": live_counter_action_lseed, live_counter_action_lexpand;
+    live_counter_init => "../../model/gen/live_counter_init.rs": live_counter_init_lseed, live_counter_init_lexpand;
+    live_strong => "../../model/gen/live_strong.rs": live_strong_lseed, live_strong_lexpand;
+    live_weak => "../../model/gen/live_weak.rs": live_weak_lseed, live_weak_lexpand;
+    live_term => "../../model/gen/live_term.rs": live_term_lseed, live_term_lexpand;
+    live_term_each_done => "../../model/gen/live_term_each_done.rs": live_term_each_done_lseed, live_term_each_done_lexpand;
+    live_review_enabled => "../../model/gen/live_review_enabled.rs": live_review_enabled_lseed, live_review_enabled_lexpand;
+    live_review_mixed => "../../model/gen/live_review_mixed.rs": live_review_mixed_lseed, live_review_mixed_lexpand;
+    live_ewd998_atd => "../../model/gen/live_ewd998_atd.rs": live_ewd998_atd_lseed, live_ewd998_atd_lexpand;
+    live_aba_asyn_byz => "../../model/gen/live_aba_asyn_byz.rs": live_aba_asyn_byz_lseed, live_aba_asyn_byz_lexpand;
 }
 
 gen_kernels! {

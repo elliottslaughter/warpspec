@@ -16,10 +16,17 @@ mod ewd998;
 
 use ewd998::{Params, Sink};
 
+mod fair;
 mod generated;
 mod lamport;
 mod liveness;
 mod trace;
+
+// the GPU liveness pass's steps, which the kernels run too; some items serve only them, or
+// only the gpu feature
+#[allow(dead_code)]
+#[path = "../../model/fair.rs"]
+mod fairstep;
 
 // model/cset.rs asks cuda-oxide to unroll its scan; nothing to do on the CPU
 macro_rules! unroll_full {
@@ -185,6 +192,7 @@ impl Cmd {
             Cmd::GenCpuBfs { model, compact, .. } => check_gen(model, *compact)?,
             Cmd::GenGpuBfs { model, compact, candidates, .. } => {
                 check_gen(model, *compact)?;
+                generated::gpu_liveness(model, *compact)?;
                 if candidates.is_some() && compact.is_none() {
                     bail!("--candidates sizes the compact run's candidate buffer; it needs --compact");
                 }

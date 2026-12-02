@@ -191,6 +191,9 @@ pub struct SweepArgs {
     /// The output file (default results/gen/sweep-check.tsv)
     #[arg(long, env = "SWEEP_TSV")]
     pub tsv: Option<PathBuf>,
+    /// Run each liveness model with this `--liveness-engine` instead of the host's default
+    #[arg(long, value_enum, env = "SWEEP_LIVENESS_ENGINE")]
+    pub liveness_engine: Option<sweep::LiveEngine>,
 }
 
 /// `cargo xtask verify traces`
@@ -356,6 +359,7 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                     build_timeout: Duration::from_secs(a.build_timeout),
                     tsv: a.tsv.unwrap_or(root.join("results/gen/sweep-check.tsv")),
                     cfgs: a.cfgs.filter(|c| c.iter().any(|s| !s.is_empty())),
+                    liveness_engine: a.liveness_engine,
                 };
                 sweep::sweep_check(&root, &opts)?;
             }

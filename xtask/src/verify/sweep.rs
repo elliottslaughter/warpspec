@@ -36,6 +36,29 @@ pub struct SweepOpts {
     pub tsv: PathBuf,
     /// Check these cfgs instead of the generated ones and the fixtures (`SWEEP_CFGS`)
     pub cfgs: Option<Vec<String>>,
+    /// The liveness pass's `--liveness-engine`, when not the host's default
+    pub liveness_engine: Option<LiveEngine>,
+}
+
+/// The host's `--liveness-engine`: how a liveness model's run looks for a fair cycle
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum LiveEngine {
+    /// The CPU pass
+    Tarjan,
+    /// The GPU pass's steps on CPU threads
+    Coloring,
+    /// Both, failing a model whose two passes disagree
+    Cross,
+}
+
+impl LiveEngine {
+    fn arg(self) -> &'static str {
+        match self {
+            LiveEngine::Tarjan => "tarjan",
+            LiveEngine::Coloring => "coloring",
+            LiveEngine::Cross => "cross",
+        }
+    }
 }
 
 /// The host is shared with timing jobs that wait for a quiet box
@@ -316,6 +339,9 @@ impl Sweep<'_> {
                 &slots.to_string(),
                 "--no-trace",
             ]);
+            if let Some(e) = self.opts.liveness_engine {
+                cmd.args(["--liveness-engine", e.arg()]);
+            }
             match capture(&mut cmd, Some(self.opts.timeout))? {
                 Waited::Done(c) => {
                     let full = c.both().contains("table full");

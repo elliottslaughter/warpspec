@@ -262,6 +262,86 @@ pub const GEN_MODELS: &[GenModel] = &[
         "TraceTwoInv.cfg",
         &[],
     ),
+    // liveness fixtures for the coloring pass (host/src/fair.rs), whose GPU kernels
+    // kernels/src/lib.rs builds; the corpus ones need corpus/examples
+    m(
+        "live_counter",
+        "regress",
+        "LiveCounter.tla",
+        "LiveCounter.cfg",
+        &[],
+    ),
+    m(
+        "live_counter_unfair",
+        "regress",
+        "LiveCounter.tla",
+        "LiveCounterUnfair.cfg",
+        &[],
+    ),
+    m(
+        "live_counter_action",
+        "regress",
+        "LiveCounter.tla",
+        "LiveCounterAction.cfg",
+        &[],
+    ),
+    m(
+        "live_counter_init",
+        "regress",
+        "LiveCounter.tla",
+        "LiveCounterInit.cfg",
+        &[],
+    ),
+    m(
+        "live_strong",
+        "regress",
+        "LiveStrong.tla",
+        "LiveStrong.cfg",
+        &[],
+    ),
+    m(
+        "live_weak",
+        "regress",
+        "LiveStrong.tla",
+        "LiveWeak.cfg",
+        &[],
+    ),
+    m("live_term", "regress", "LiveTerm.tla", "LiveTerm.cfg", &[]),
+    m(
+        "live_term_each_done",
+        "regress",
+        "LiveTerm.tla",
+        "LiveTermEachDone.cfg",
+        &[],
+    ),
+    m(
+        "live_review_enabled",
+        "regress",
+        "LiveReview.tla",
+        "LiveReviewEnabled.cfg",
+        &[],
+    ),
+    m(
+        "live_review_mixed",
+        "regress",
+        "LiveReview.tla",
+        "LiveReviewMixed.cfg",
+        &[],
+    ),
+    m(
+        "live_ewd998_atd",
+        "../corpus/examples/specifications/ewd998",
+        "AsyncTerminationDetection.tla",
+        "AsyncTerminationDetection.cfg",
+        &[],
+    ),
+    m(
+        "live_aba_asyn_byz",
+        "../corpus/examples/specifications/aba-asyn-byz",
+        "aba_asyn_byz.tla",
+        "aba_asyn_byz.cfg",
+        &[],
+    ),
 ];
 
 /// Builds tla-gpu-gen from `root/gen` into `target` and returns the binary
