@@ -3,6 +3,8 @@
 
 pub mod bundle;
 pub mod compact;
+pub mod sany_parity;
+pub mod sany_xml;
 pub mod sweep;
 pub mod traces;
 

@@ -34,14 +34,36 @@ pub struct ParseError {
 
 pub type PResult<T> = Result<T, ParseError>;
 
-/// Parses the outermost module in `src`
+/// Parses the outermost module in `src`, failing on the first error SANY reports for it,
+/// including the semantic errors of constructs SANY's parser accepts
 pub fn parse(src: &str) -> PResult<Module> {
+    let parsed = parse_tree(src)?;
+    match parsed.semantic {
+        Some(error) => Err(error),
+        None => Ok(parsed.module),
+    }
+}
+
+/// A module whose syntax SANY's parser accepts
+pub struct Parsed {
+    /// The outermost module
+    pub module: Module,
+    /// The first error SANY's semantic pass reports for a construct in the tree that its
+    /// parser accepts, such as a bare bracket; the semantic pass reports it again, in order
+    /// with its other errors, when it reaches the construct
+    pub semantic: Option<ParseError>,
+}
+
+/// Parses the outermost module in `src`, keeping the constructs SANY's parser accepts and its
+/// semantic pass rejects in the tree
+pub fn parse_tree(src: &str) -> PResult<Parsed> {
     let lexed = lex(src);
     let mut parser = Parser {
         src,
         cut: lexed.error.is_some(),
         reached_cut: Cell::new(false),
         deferred: None,
+        instantiated: Vec::new(),
         toks: lexed.tokens,
         pos: 0,
         junctions: Vec::new(),
@@ -54,10 +76,10 @@ pub fn parse(src: &str) -> PResult<Module> {
     parser.belch_def();
     let result = parser.module();
     let Some(lex_error) = lexed.error else {
-        return match (result, parser.deferred) {
-            (Ok(_), Some(deferred)) => Err(deferred),
-            (result, _) => result,
-        };
+        return result.map(|module| Parsed {
+            module,
+            semantic: parser.deferred.map(|deferred| deferred.error),
+        });
     };
     match result {
         // the parser failed without looking at the bad text, so SANY's on-demand lexer never
@@ -83,16 +105,25 @@ struct Junction {
     column: u32,
 }
 
+/// A semantic error found while parsing, with the node SANY's generator finds it at
+struct Deferred {
+    node: Range,
+    error: ParseError,
+}
+
 pub(crate) struct Parser<'a> {
     src: &'a str,
     toks: Vec<Token>,
     /// Whether the last token stands in for a lexical error
     cut: bool,
+    /// For each module being parsed, innermost last, the modules its INSTANCEs name
+    instantiated: Vec<Vec<Ident>>,
     /// Whether the parser has looked at the last token while `cut`, at which point SANY's
     /// lexer would have reported the error
     reached_cut: Cell<bool>,
-    /// The first semantic error found while parsing, see [`Parser::defer_semantic`]
-    deferred: Option<ParseError>,
+    /// The semantic error found while parsing that SANY reports first, see
+    /// [`Parser::defer_semantic`]
+    deferred: Option<Deferred>,
     pos: usize,
     junctions: Vec<Junction>,
     /// For each open junction item, the leftmost column of the tokens it holds (outside
@@ -173,14 +204,24 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// Records an error SANY reports from its semantic pass for a tree its parser builds;
-    /// [`parse`] returns the first one if the module parses
-    fn defer_semantic(&mut self, range: Range, message: &str) {
-        if self.deferred.is_none() {
-            self.deferred = Some(ParseError {
-                range: Some(range),
-                message: message.to_owned(),
-                phase: Phase::Semantic,
+    /// Records an error at `at` that SANY reports from its semantic pass for the tree `node`
+    /// its parser builds; [`parse`] returns the one SANY reports first if the module parses
+    fn defer_semantic(&mut self, node: Range, at: Range, message: &str) {
+        // SANY's generator walks top-down and stops at such a node, so an error at a node
+        // enclosing the one found so far comes first, while the parser finishes inner nodes
+        // first
+        let first = self.deferred.as_ref().is_none_or(|found| {
+            (node.begin_line, node.begin_col) <= (found.node.begin_line, found.node.begin_col)
+                && (node.end_line, node.end_col) >= (found.node.end_line, found.node.end_col)
+        });
+        if first {
+            self.deferred = Some(Deferred {
+                node,
+                error: ParseError {
+                    range: Some(at),
+                    message: message.to_owned(),
+                    phase: Phase::Semantic,
+                },
             });
         }
     }
@@ -408,12 +449,15 @@ impl<'a> Parser<'a> {
                 extends.push(self.name_or_field_keyword()?);
             }
         }
+        self.instantiated.push(Vec::new());
         let units = self.body()?;
         let end = self.expect(Tk::EndModule, "==== or more module body")?;
+        let instantiated = self.instantiated.pop().expect("pushed above");
         Ok(Module {
             name,
             extends,
             units,
+            instantiated,
             range: span(begin.range(), end.range()),
         })
     }
@@ -427,20 +471,22 @@ impl<'a> Parser<'a> {
                     Unit::Separator
                 }
                 Tk::Kw(Kw::Variable) => {
-                    self.bump();
+                    let keyword = self.bump().range();
                     let mut names = vec![self.identifier()?];
                     while self.eat(Tk::Comma).is_some() {
                         names.push(self.identifier()?);
                     }
-                    Unit::Variables(names)
+                    let range = span(keyword, names[names.len() - 1].range);
+                    Unit::Variables { names, range }
                 }
                 Tk::Kw(Kw::Constant) => {
-                    self.bump();
+                    let keyword = self.bump().range();
                     let mut decls = vec![self.constant_decl()?];
                     while self.eat(Tk::Comma).is_some() {
                         decls.push(self.constant_decl()?);
                     }
-                    Unit::Constants(decls)
+                    let range = span(keyword, decls[decls.len() - 1].range);
+                    Unit::Constants { decls, range }
                 }
                 Tk::DefBreak => Unit::Def(self.definition()?),
                 Tk::Kw(Kw::Local) if self.kind_at(1) == Tk::DefBreak => {
@@ -448,10 +494,14 @@ impl<'a> Parser<'a> {
                 }
                 Tk::Kw(Kw::Recursive) => Unit::Recursive(self.recursive()?),
                 Tk::Kw(Kw::Local) if self.kind_at(1) == Tk::Kw(Kw::Instance) => {
-                    self.bump();
+                    let local = self.bump().range();
+                    let mut instance = self.instantiation()?;
+                    // SANY's `Instance` node, whose location the copied definitions and the
+                    // substitution errors take, starts at LOCAL
+                    instance.range = span(local, instance.range);
                     Unit::Instance {
                         local: true,
-                        instance: self.instantiation()?,
+                        instance,
                     }
                 }
                 Tk::Kw(Kw::Instance) => Unit::Instance {
@@ -786,6 +836,9 @@ impl<'a> Parser<'a> {
                 end = subst.range;
                 substs.push(subst);
             }
+        }
+        if let Some(names) = self.instantiated.last_mut() {
+            names.push(module.clone());
         }
         Ok(Instance {
             module,

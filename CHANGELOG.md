@@ -9,6 +9,7 @@
 - `warpspec check --json` writes `stats` with `distinct`, `generated` and `depth` first; a remote check's `stats` hold only those three
 - Print the states of a liveness counterexample: the stem and cycle as TLC prints them, ending in `Back to state N: <Action>` or `State N: Stuttering`, and as `lasso_trace` (`stem`, `cycle`, `back_to`) in `--json`. `--no-trace` skips it. `violation.lasso` lengths now count distinct steps, leaving out stuttering steps the tableau product took
 - Add `warpspec-syntax` (`syntax/`), a TLA+ lexer and parser ported from SANY's grammar. It accepts and rejects what SANY's parser does, including user-defined operators, precedence conflicts, indentation-sensitive `/\` and `\/` lists, proofs and unicode symbols, and parses the 681 modules of the repository, the TLA+ Examples, CommunityModules and the TLAPS library in about half a second. It is not yet used by the generator
+- Add SANY's semantic pass to `warpspec-syntax`: `check_file` loads a spec's modules as SANY does (including modules written after the root module in the same file), resolves names, checks arity and levels, and reports SANY's semantic and level errors. `cargo xtask verify sany-parity` compares its verdicts and semantic graphs with SANY's on 825 modules; all verdicts agree, and every graph SANY can export matches
 
 ## [0.1.0] - 2026-12-01
 

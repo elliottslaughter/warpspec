@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use crate::ast::{
-    ExceptComponent, ExceptSpec, Expr, ExprKind, GeneralId, Ident, LetItem, OpOrExpr, PathElem,
-    PathKind, Quant, QuantBound,
+    ExceptComponent, ExceptSpec, Expr, ExprKind, GeneralId, Ident, LetItem, OpArgs, OpOrExpr,
+    PathElem, PathKind, Quant, QuantBound,
 };
 use crate::diag::{Phase, Range};
 use crate::lexer::{Bullet, Kw, OpClass, StepKind, Tk, Token};
@@ -452,10 +452,17 @@ impl<'a> Parser<'a> {
     /// with no function, which its semantic pass rejects at the bracket, so the error is
     /// deferred until the module has parsed and the tree gets a stand-in
     fn bare_bracket(&mut self, open: Token, args: Vec<Expr>, close: Range) -> Expr {
-        self.defer_semantic(open.range(), "unsupported expression type `[`");
+        let range = span(open.range(), close);
+        self.defer_semantic(range, open.range(), "unsupported expression type `[`");
+        // SANY's `SBracketCases` makes function application the last operator, which a
+        // label's precedence check reads
+        self.last_op = Some(ops::fcn_op());
         Expr {
-            range: span(open.range(), close),
-            kind: ExprKind::Tuple(args),
+            range,
+            kind: ExprKind::BareBracket {
+                open: open.range(),
+                args,
+            },
         }
     }
 
@@ -815,9 +822,8 @@ impl<'a> Parser<'a> {
         Ok(self.reduced_expression_hooked()?.0)
     }
 
-    /// `ReducedExpression`, also returning SANY's `FairnessHook`: the arguments of the last
-    /// name of a `NoOpExtension`, which `WF_v(A)` lexes as `v(A)`
-    fn reduced_expression_hooked(&mut self) -> PResult<(Expr, Option<Vec<OpOrExpr>>)> {
+    /// `ReducedExpression`, also returning what SANY's `FairnessHook` holds
+    fn reduced_expression_hooked(&mut self) -> PResult<(Expr, Hook)> {
         match self.kind() {
             Tk::Ident => {
                 let start = self.peek().range();
@@ -847,7 +853,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let last = path.last_mut().expect("one element");
-                let hook = last.args.take();
+                let hook = last.args.take().map_or(Hook::Unlinkable, Hook::Args);
                 last.range = match &last.kind {
                     PathKind::Name(ident) => ident.range,
                     _ => last.range,
@@ -861,18 +867,18 @@ impl<'a> Parser<'a> {
                     hook,
                 ))
             }
-            Tk::LParen => Ok((self.paren_expr()?, None)),
-            Tk::LBc => Ok((self.brace_cases()?, None)),
+            Tk::LParen => Ok((self.paren_expr()?, Hook::Linkable)),
+            Tk::LBc => Ok((self.brace_cases()?, Hook::Linkable)),
             Tk::LSb => {
                 let open = self.peek();
                 match self.s_bracket_cases()? {
-                    Bracket::Expr(expr) => Ok((expr, None)),
+                    Bracket::Expr(expr) => Ok((expr, Hook::Linkable)),
                     Bracket::FcnArgs(args, close) => {
-                        Ok((self.bare_bracket(open, args, close), None))
+                        Ok((self.bare_bracket(open, args, close), Hook::Unlinkable))
                     }
                 }
             }
-            Tk::Lab => Ok((self.tuple_or_action()?, None)),
+            Tk::Lab => Ok((self.tuple_or_action()?, Hook::Linkable)),
             _ => self.unexpected("an identifier or bracketed expression"),
         }
     }
@@ -886,7 +892,7 @@ impl<'a> Parser<'a> {
             let action = self.expression()?;
             let close = self.expect(Tk::RParen, ")")?;
             let sub = match hook {
-                Some(args) => {
+                Hook::Args(args) => {
                     // `WF_f(x)(A)`: the hooked arguments belong to the subscript
                     let ExprKind::Name(mut gid) = sub.kind else {
                         unreachable!("a hook only comes from a name")
@@ -898,14 +904,12 @@ impl<'a> Parser<'a> {
                         range: sub.range,
                     }
                 }
-                None => {
-                    if matches!(sub.kind, ExprKind::Name(_)) {
-                        return self.error_at(
-                            tok,
-                            "error in fairness expression: could not link arguments",
-                        );
-                    }
-                    sub
+                Hook::Linkable => sub,
+                Hook::Unlinkable => {
+                    return self.error_at(
+                        tok,
+                        "error in fairness expression: could not link arguments",
+                    );
                 }
             };
             return Ok(Expr {
@@ -913,31 +917,28 @@ impl<'a> Parser<'a> {
                 kind: ExprKind::Fairness {
                     strong,
                     sub: Box::new(sub),
-                    action: Box::new(action),
+                    action: Box::new(OpOrExpr::Expr(action)),
                 },
             });
         }
         match hook {
-            None => self.error_at(tok, "ill-structured fairness expression"),
-            Some(mut args) if args.len() == 1 => {
-                let action = match args.pop().expect("one argument") {
-                    OpOrExpr::Expr(expr) => expr,
-                    // SANY's parser takes any argument here and its semantic pass rejects
-                    // an operator, so the error waits for the end of the parse
-                    other => {
-                        let range = other.range();
-                        self.defer_semantic(
-                            range,
-                            "an operator used where an expression is required",
-                        );
-                        Expr {
-                            range,
-                            kind: ExprKind::Tuple(Vec::new()),
-                        }
-                    }
-                };
+            Hook::Linkable | Hook::Unlinkable => {
+                self.error_at(tok, "ill-structured fairness expression")
+            }
+            Hook::Args(mut args) if args.items.len() == 1 => {
+                let action = args.items.pop().expect("one argument");
+                // SANY's parser takes any argument here and its semantic pass rejects an
+                // operator, so the error waits for the end of the parse
+                if !matches!(action, OpOrExpr::Expr(_)) {
+                    let range = action.range();
+                    self.defer_semantic(
+                        range,
+                        range,
+                        "an operator used where an expression is required",
+                    );
+                }
                 Ok(Expr {
-                    range: span(tok.range(), action.range),
+                    range: span(tok.range(), action.range()),
                     kind: ExprKind::Fairness {
                         strong,
                         sub: Box::new(sub),
@@ -945,19 +946,20 @@ impl<'a> Parser<'a> {
                     },
                 })
             }
-            Some(_) => self.error_at(tok, "error in fairness expression"),
+            Hook::Args(_) => self.error_at(tok, "error in fairness expression"),
         }
     }
 
     /// `OpArgs`: `( OpOrExpr, ... )`
-    pub(super) fn op_args(&mut self) -> PResult<(Vec<OpOrExpr>, Range)> {
-        self.expect(Tk::LParen, "(")?;
-        let mut args = vec![self.op_or_expr()?];
+    pub(super) fn op_args(&mut self) -> PResult<(OpArgs, Range)> {
+        let open = self.expect(Tk::LParen, "(")?;
+        let mut items = vec![self.op_or_expr()?];
         while self.eat(Tk::Comma).is_some() {
-            args.push(self.op_or_expr()?);
+            items.push(self.op_or_expr()?);
         }
-        let close = self.expect(Tk::RParen, ")")?;
-        Ok((args, close.range()))
+        let close = self.expect(Tk::RParen, ")")?.range();
+        let range = span(open.range(), close);
+        Ok((OpArgs { items, range }, close))
     }
 
     /// Whether `OpArgs` starts here under JavaCC's LOOKAHEAD(2): `(` and a token that can
@@ -1134,6 +1136,17 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// What SANY's `FairnessHook` holds after a `ReducedExpression`, which decides what may
+/// follow `WF_v` or `SF_v`
+enum Hook {
+    /// The arguments of the last name of a `NoOpExtension`, as `WF_v(A)` lexes `v(A)`
+    Args(OpArgs),
+    /// Nothing, after a kind of expression SANY attaches a following `(A)` to
+    Linkable,
+    /// Nothing, after a name or a bare bracket, which a following `(A)` can't attach to
+    Unlinkable,
+}
+
 /// What `SBracketCases` produced: a full expression, or the argument list of a function
 /// application that the operator stack attaches to the expression before it
 pub(super) enum Bracket {
@@ -1171,6 +1184,7 @@ fn label_shape(expr: &Expr) -> Option<(Ident, Vec<Ident>)> {
     let params = match &elem.args {
         None => Vec::new(),
         Some(args) => args
+            .items
             .iter()
             .map(|arg| match arg {
                 OpOrExpr::Expr(Expr {

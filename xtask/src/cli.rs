@@ -19,6 +19,7 @@ use crate::tlc::{self, TlcCommand};
 use crate::util;
 use crate::verify::bundle::{self, BuildOpts, MaxBytes};
 use crate::verify::compact::{self, CompactOpts, DirectHost, ModelSpec};
+use crate::verify::sany_parity::{self, ParityOpts};
 use crate::verify::sweep::{self, SweepOpts};
 use crate::verify::traces::{self, TraceOpts};
 
@@ -123,6 +124,9 @@ pub enum VerifyCmd {
     /// Compare generated CPU counterexample traces against single-worker TLC logs;
     /// writes results/gen/trace-check.tsv
     Traces(TracesArgs),
+    /// Compare the warpspec-syntax front end with SANY on every TLA+ module in the repo;
+    /// writes results/syntax/sany-parity.tsv
+    SanyParity(SanyParityArgs),
     /// Check the compact visited set against the 8-byte table
     Compact {
         /// Run gen-gpu-bfs instead of gen-cpu-bfs
@@ -205,6 +209,31 @@ pub struct TracesArgs {
     /// Per-model timeout in seconds
     #[arg(long, default_value_t = 600)]
     pub timeout: u64,
+}
+
+/// `cargo xtask verify sany-parity`
+#[derive(Debug, Args)]
+pub struct SanyParityArgs {
+    /// Keep only modules whose repo-relative path contains one of these
+    #[arg(long)]
+    pub only: Vec<String>,
+    /// SANY runs at once
+    #[arg(long, default_value_t = 12)]
+    pub jobs: usize,
+    /// Rerun SANY even where target/sany-cache has a result
+    #[arg(long)]
+    pub no_cache: bool,
+    /// Exit 0 even when unlisted mismatches remain
+    #[arg(long)]
+    pub no_fail: bool,
+    /// Per-JVM timeout in seconds
+    #[arg(long, default_value_t = 60)]
+    pub timeout: u64,
+    /// The output file (default results/syntax/sany-parity.tsv)
+    #[arg(long)]
+    pub tsv: Option<PathBuf>,
+    /// Check these modules instead of sweeping the repo
+    pub files: Vec<PathBuf>,
 }
 
 /// `cargo xtask verify gpu-build`
@@ -358,6 +387,18 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                     cfgs: a.cfgs.filter(|c| c.iter().any(|s| !s.is_empty())),
                 };
                 sweep::sweep_check(&root, &opts)?;
+            }
+            VerifyCmd::SanyParity(a) => {
+                let opts = ParityOpts {
+                    files: a.files,
+                    only: a.only,
+                    jobs: a.jobs,
+                    no_cache: a.no_cache,
+                    timeout: Duration::from_secs(a.timeout),
+                    tsv: a.tsv.unwrap_or(root.join("results/syntax/sany-parity.tsv")),
+                };
+                let rows = sany_parity::sany_parity(&root, &opts)?;
+                return Ok(code(a.no_fail || !rows.iter().any(|r| r.is_failure())));
             }
             VerifyCmd::Traces(a) => {
                 let opts = TraceOpts {

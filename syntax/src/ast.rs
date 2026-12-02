@@ -4,10 +4,11 @@ use std::rc::Rc;
 
 use crate::diag::Range;
 
-/// A name as written, with where it is
+/// A name with where it is
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ident {
-    /// The name; operator symbols are kept as written, such as `\cup` or `(+)`
+    /// The name as written, except that an operator symbol holds its canonical spelling
+    /// after SANY's synonyms, such as `\union` for `\cup` and `∪`
     pub name: Rc<str>,
     /// Where it is
     pub range: Range,
@@ -22,6 +23,9 @@ pub struct Module {
     pub extends: Vec<Ident>,
     /// The body, in order
     pub units: Vec<Unit>,
+    /// The modules named by every INSTANCE in the body outside inner modules, including
+    /// those in LET and proofs, in order; SANY loads the ones that are not inner modules
+    pub instantiated: Vec<Ident>,
     /// From the opening dashes through the closing `====`
     pub range: Range,
 }
@@ -41,9 +45,19 @@ pub struct Decl {
 #[derive(Clone, Debug)]
 pub enum Unit {
     /// `VARIABLES x, y`
-    Variables(Vec<Ident>),
+    Variables {
+        /// The declared names
+        names: Vec<Ident>,
+        /// From the keyword to the last name
+        range: Range,
+    },
     /// `CONSTANTS N, F(_)`
-    Constants(Vec<Decl>),
+    Constants {
+        /// The declarations
+        decls: Vec<Decl>,
+        /// From the keyword to the last declaration
+        range: Range,
+    },
     /// `RECURSIVE F(_)`
     Recursive(Vec<Decl>),
     /// An operator, function or named-instance definition
@@ -120,7 +134,7 @@ pub struct Instance {
     pub module: Ident,
     /// The explicit substitutions, in order
     pub substs: Vec<Subst>,
-    /// From INSTANCE through the last substitution
+    /// From INSTANCE, or the LOCAL before a top-level one, through the last substitution
     pub range: Range,
 }
 
@@ -385,8 +399,17 @@ pub struct PathElem {
     /// The selector
     pub kind: PathKind,
     /// The parenthesized arguments after it, when it has some
-    pub args: Option<Vec<OpOrExpr>>,
+    pub args: Option<OpArgs>,
     /// The selector and its arguments
+    pub range: Range,
+}
+
+/// SANY's `N_OpArgs`: a parenthesized argument list `(a, b)`
+#[derive(Clone, Debug)]
+pub struct OpArgs {
+    /// The arguments in order
+    pub items: Vec<OpOrExpr>,
+    /// From `(` to `)`
     pub range: Range,
 }
 
@@ -501,8 +524,17 @@ pub enum ExprKind {
         strong: bool,
         /// The subscript
         sub: Box<Expr>,
-        /// The action
-        action: Box<Expr>,
+        /// The action, which SANY's parser lets be an operator that its semantic pass
+        /// then rejects
+        action: Box<OpOrExpr>,
+    },
+    /// `[e, ...]` with no function before it, which SANY's parser accepts as a function
+    /// application and its semantic pass rejects at the bracket
+    BareBracket {
+        /// The `[`
+        open: Range,
+        /// The bracketed expressions
+        args: Vec<Expr>,
     },
     /// `\E x \in S : P`, `\A x \in S : P`
     Quant {

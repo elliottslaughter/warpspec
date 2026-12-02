@@ -68,7 +68,7 @@ A remote GPU service for checking without a local GPU is in [remote/](remote/REA
 ## Limitations
 
 - Liveness properties, fairness (`WF`/`SF`), and action properties run on the CPU only and hold the state graph in RAM. A liveness violation prints the lasso the search found, which is not always the shortest. GPU runs check safety only (`--skip-liveness`). Liveness under `SYMMETRY`, `VIEW`, and temporal formulas outside the supported fragment ([docs/architecture.md](docs/architecture.md#liveness)) are refused.
-- The generator has no SANY front end yet (`syntax/` is a Rust port of SANY's parser in progress; see [docs/syntax.md](docs/syntax.md)). Each variable needs a type from a `TypeOK`-style `x \in S` invariant or from its `Init` values.
+- The generator has no SANY front end yet (`syntax/` is a Rust port of SANY's parser and semantic checks that `gen/` does not use yet; see [docs/syntax.md](docs/syntax.md)). Each variable needs a type from a `TypeOK`-style `x \in S` invariant or from its `Init` values.
 - The visited set and frontier must fit in GPU memory, or in RAM on the CPU. A GPU level wider than the frontier stops with a hint to raise `--frontier`.
 - Unsupported constructs fail at generation time; full tables and out-of-range values stop the run.
 

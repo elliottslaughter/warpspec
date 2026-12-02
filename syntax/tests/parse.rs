@@ -224,13 +224,58 @@ const SANY_CASES: &[(&str, &str, Option<SanyError>)] = &[
         "THEOREM TRUE\n<1> TRUE OBVIOUS\n<*>a. TRUE OBVIOUS\n<1> QED",
         None,
     ),
+    // a bare bracket makes function application the last operator, which binds tighter than
+    // `~`, so the label stands and the bracket fails in the semantic pass
+    (
+        "LabelBracket",
+        "X == ~tag :: FALSE \\/ [TRUE]",
+        Some((Phase::Semantic, 2, 23)),
+    ),
+    // SANY's generator stops at the outer of two nested bare brackets
+    (
+        "NestedBracket",
+        "X == [[TRUE]]",
+        Some((Phase::Semantic, 2, 6)),
+    ),
+    // and the outer bracket also comes before an operator as a fairness action inside it
+    (
+        "BracketFair",
+        "VARIABLE v\nX == [WF_v(LAMBDA x: x)]",
+        Some((Phase::Semantic, 3, 6)),
+    ),
+    // an action can't be attached to a bare bracket after `WF_`, as with a name
+    (
+        "FairBracket",
+        "X == WF_[TRUE](TRUE)",
+        Some((Phase::Parse, 2, 6)),
+    ),
+];
+
+/// Modules that end inside a string: at the end of the text, JavaCC reports one column
+/// past the last character, or column 0 of the next line after a line break
+const SANY_EOF_CASES: &[(&str, &str, Option<SanyError>)] = &[
+    ("EofString", "X == \"abc", Some((Phase::Parse, 2, 10))),
+    ("EofEscape", "X == \"abc\\q", Some((Phase::Parse, 2, 12))),
+    ("EofNewline", "X == \"abc\n", Some((Phase::Parse, 3, 0))),
+    ("LineEscape", "X == \"abc\\q\n", Some((Phase::Parse, 2, 11))),
 ];
 
 #[test]
 fn small_modules_match_sany_verdicts_and_positions() {
     let mut mismatches = Vec::new();
-    for &(name, body, expected) in SANY_CASES {
-        let src = format!("---- MODULE {name} ----\n{body}\n====\n");
+    let modules = SANY_CASES
+        .iter()
+        .map(|&(name, body, expected)| {
+            (
+                name,
+                format!("---- MODULE {name} ----\n{body}\n====\n"),
+                expected,
+            )
+        })
+        .chain(SANY_EOF_CASES.iter().map(|&(name, body, expected)| {
+            (name, format!("---- MODULE {name} ----\n{body}"), expected)
+        }));
+    for (name, src, expected) in modules {
         let got = match parse(name, &src) {
             Ok(_) => None,
             Err(err) => {
