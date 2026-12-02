@@ -32,7 +32,7 @@ use std::rc::Rc;
 use tla_mc::ast::{Ast, Def, Module};
 use tla_mc::parser::CfgVal;
 use tla_mc::{lexer, parser};
-use ty::{Layout, Step, Ty};
+use ty::{Edge, Layout, Reach, Step, Ty};
 
 #[derive(clap::Parser)]
 struct Args {
@@ -828,15 +828,18 @@ impl<'a> Gen<'a> {
         Some((path, is_len, lo, hi))
     }
 
-    /// Tightens a type by one bound; false when the bound doesn't apply to it
+    /// Tightens a type by one bound, from a CONSTRAINT or an invariant as `edge` says; false
+    /// when the bound doesn't apply to it. At a tie the CONSTRAINT's bound wins, as a state
+    /// past it is pruned rather than stopping the run
     fn apply_bound(
         types: &mut [(String, Ty)],
         (var, path): &(String, Vec<Step>),
         is_len: bool,
         lo: Option<i64>,
         hi: Option<i64>,
-        from_constraint: bool,
+        edge: Edge,
     ) -> bool {
+        let from_constraint = edge.is_constraint();
         let Some((_, t)) = types.iter_mut().find(|(n, _)| n == var) else {
             return false;
         };
@@ -857,8 +860,8 @@ impl<'a> Gen<'a> {
                 Ty::Int {
                     lo: l,
                     hi: h,
-                    lo_c,
-                    hi_c,
+                    lo_e,
+                    hi_e,
                 },
                 false,
             ) => {
@@ -866,13 +869,13 @@ impl<'a> Gen<'a> {
                     && l.is_none_or(|y| x > y || (x == y && from_constraint))
                 {
                     *l = Some(x);
-                    *lo_c = from_constraint;
+                    *lo_e = edge.clone();
                 }
                 if let Some(x) = hi
                     && h.is_none_or(|y| x < y || (x == y && from_constraint))
                 {
                     *h = Some(x);
-                    *hi_c = from_constraint;
+                    *hi_e = edge;
                 }
                 true
             }
@@ -883,12 +886,12 @@ impl<'a> Gen<'a> {
 
 fn describe(t: &Ty) -> String {
     match t {
-        Ty::Int { lo, hi, lo_c, hi_c } => format!(
+        Ty::Int { lo, hi, lo_e, hi_e } => format!(
             "{}{}..{}{}",
-            if *lo_c { "[c]" } else { "" },
+            if lo_e.is_constraint() { "[c]" } else { "" },
             lo.map_or("?".into(), |x| x.to_string()),
             hi.map_or("?".into(), |x| x.to_string()),
-            if *hi_c { "[c]" } else { "" }
+            if hi_e.is_constraint() { "[c]" } else { "" }
         ),
         Ty::Bool => "BOOLEAN".into(),
         Ty::Enum(u) => format!("enum of {}", u.len()),
@@ -923,7 +926,13 @@ fn describe(t: &Ty) -> String {
     }
 }
 
-fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model, Report)> {
+/// Generates the model. `extra` widens the universes inferred from Init, and `reach` the
+/// invariant integer bounds, by how far successors were staged to reach past them
+fn compile(
+    args: &Args,
+    extra: &BTreeMap<String, BTreeSet<CV>>,
+    reach: &BTreeMap<Rc<str>, Reach>,
+) -> Result<(Model, Report)> {
     let dir = args.spec.parent().unwrap_or(Path::new(".")).to_path_buf();
     let name = args.spec.file_stem().unwrap().to_string_lossy().to_string();
     let mut modules = Vec::new();
@@ -1170,7 +1179,11 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             }
         }
         let t = match found {
-            Some(t) => t,
+            // the invariant claims the type, so a value outside it violates that invariant
+            Some(mut t) => {
+                t.claimed(v);
+                t
+            }
             None => {
                 if init_vals.is_none() {
                     let brs = g.enumerate(init_ast, &None, Cx { init: true, ..Default::default() }).map_err(|m| eyre!("{v}: no TypeOK type, and Init does not enumerate before a layout: {m}"))?;
@@ -1209,13 +1222,14 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     for (a, env) in &con_conj {
         match g.bound_atom(env, a) {
             Some((path, is_len, lo, hi))
-                if Gen::apply_bound(&mut types, &path, is_len, lo, hi, true) => {}
+                if Gen::apply_bound(&mut types, &path, is_len, lo, hi, Edge::Constraint) => {}
             _ => residual.push((*a, env.clone())),
         }
     }
     for (a, env) in &inv_conj {
         if let Some((path, is_len, lo, hi)) = g.bound_atom(env, a) {
-            Gen::apply_bound(&mut types, &path, is_len, lo, hi, false);
+            let leaf = Edge::Invariant(leaf_name(&path).into());
+            Gen::apply_bound(&mut types, &path, is_len, lo, hi, leaf);
         }
     }
     // Init's values, when Init enumerates before a layout, so an open integer bound covers them
@@ -1243,11 +1257,21 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
             })
             .unwrap_or_default(),
     };
+    // a CONSTRAINT conjunct checked at run time prunes a successor before its invariants
+    // are checked, where TLC checks them first; a successor widened past an invariant bound
+    // could then be pruned and its violation missed, so the bounds stay as written and such
+    // a successor stops the run as an overflow
+    if !residual.is_empty() {
+        types.iter_mut().for_each(|(_, t)| t.unclaim());
+    }
     for (n, t) in &mut types {
         if let Some(vals) = init_cvs.get(n) {
             t.fit_init(args.int_bits, n, vals, &mut notes);
         }
         t.close(args.int_bits, n, &mut notes).map_err(e)?;
+        // after `close`, so the slack an open side gets still counts from the invariant's
+        // bound rather than from past it
+        t.widen(args.int_bits, reach, &mut notes);
     }
     let type_lines: Vec<String> = types
         .iter()
@@ -1609,27 +1633,76 @@ fn compile(args: &Args, extra: &BTreeMap<String, BTreeSet<CV>>) -> Result<(Model
     Ok((model, report))
 }
 
-fn main() -> Result<()> {
-    color_eyre::install()?;
-    let args = Args::parse();
+/// Generates the model, regenerating while inferred universes or invariant bounds widen
+fn generate(args: &Args) -> Result<(Model, Report)> {
     // inferred universes grow until no successor stores a value outside them
     let mut extra: BTreeMap<String, BTreeSet<CV>> = BTreeMap::new();
     let mut round = 0;
-    let (model, report) = loop {
+    let none = BTreeMap::new();
+    let out = loop {
         stage::WIDEN.with(|w| w.borrow_mut().clear());
-        let res = compile(&args, &extra);
+        stage::REACH.with(|r| r.borrow_mut().clear());
+        let res = compile(args, &extra, &none);
         let mut grew = false;
         for (t, x) in stage::WIDEN.with(|w| w.take()) {
             grew |= extra.entry(t).or_default().insert(x);
         }
         if !grew {
-            break res?;
+            let reach = stage::REACH.with(|r| r.take());
+            if reach.is_empty() || res.is_err() {
+                break res?;
+            }
+            // staged with every invariant bound as written, which every explored state is
+            // inside, the successors reach `reach` past them; generating again with the
+            // bounds widened that far encodes those successors so their violation is
+            // checked. A value such a successor stores into an inferred universe, as
+            // `seen' = {s'[2]}` does, grows it as before. The wider bounds can still fail a
+            // check the first run passed, such as a symmetry whose keys widened apart; then
+            // the bounds stay as written, and a successor past one stops the run as an
+            // overflow, as before widening
+            let mut wide_extra = extra.clone();
+            let mut wide_round = 0;
+            let wide = loop {
+                stage::WIDEN.with(|w| w.borrow_mut().clear());
+                let out = compile(args, &wide_extra, &reach);
+                let mut grew = false;
+                for (t, x) in stage::WIDEN.with(|w| w.take()) {
+                    grew |= wide_extra.entry(t).or_default().insert(x);
+                }
+                wide_round += 1;
+                if out.is_err() || !grew || wide_round > 64 {
+                    break out.and_then(|o| {
+                        if grew {
+                            bail!("inferred types still widening after 64 rounds")
+                        } else {
+                            Ok(o)
+                        }
+                    });
+                }
+            };
+            break match wide {
+                Ok(out) => out,
+                Err(e) => {
+                    let (model, mut report) = res?;
+                    report.notes.push(format!(
+                        "invariant bounds kept as written, so a successor past one stops the run as an overflow: widening them failed: {e}"
+                    ));
+                    (model, report)
+                }
+            };
         }
         round += 1;
         if round > 64 {
             bail!("inferred types still widening after 64 rounds");
         }
     };
+    Ok(out)
+}
+
+fn main() -> Result<()> {
+    color_eyre::install()?;
+    let args = Args::parse();
+    let (model, report) = generate(&args)?;
     let src = emit::file(&model, &report);
     // past this size rustc takes many minutes or more; the usual cause is a set operation
     // over a runtime set that the prototype unrolls instead of lowering to a loop
@@ -1868,6 +1941,18 @@ fn bounded_seq_subset<'a>(
     Ty::of_set(&CV::Sym(Box::new(cv::Sym::Subset(CV::set(all))))).map(Some)
 }
 
+/// The name `Ty::claimed` gives the leaf at `path`
+fn leaf_name((var, path): &(String, Vec<Step>)) -> String {
+    let mut out = var.clone();
+    for s in path {
+        match s {
+            Step::Key(k) => out.push_str(&format!("[{k}]")),
+            Step::Field(f) => out.push_str(&format!(".{f}")),
+        }
+    }
+    out
+}
+
 /// The constant set an invariant conjunct confines `v` to: `v \in S` gives S, `v \subseteq S`
 /// gives SUBSET S, `v = e` gives {e}, and a disjunction of those gives their union
 fn type_set<'a>(g: &Gen<'a>, env: &Env<'a>, v: &str, a: &'a Ast) -> Option<CV> {
@@ -1900,9 +1985,11 @@ fn type_set<'a>(g: &Gen<'a>, env: &Env<'a>, v: &str, a: &'a Ast) -> Option<CV> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, compile};
+    use super::{Args, compile, generate};
+    use crate::ty::{Edge, Past, Reach, Ty};
     use clap::Parser;
     use std::collections::BTreeMap;
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// f[a] and f[b] get different integer encodings from the invariant, so permuting a and
@@ -1917,7 +2004,7 @@ mod tests {
             &format!("{dir}/SymBounds.cfg"),
             out.to_str().unwrap(),
         ]);
-        let err = compile(&args, &BTreeMap::new())
+        let err = compile(&args, &BTreeMap::new(), &BTreeMap::new())
             .err()
             .expect("SymBounds must be refused");
         assert!(
@@ -1939,7 +2026,7 @@ mod tests {
                 &format!("{dir}/{cfg}.cfg"),
                 out.to_str().unwrap(),
             ]);
-            compile(&args, &BTreeMap::new())
+            compile(&args, &BTreeMap::new(), &BTreeMap::new())
         };
         let err = run("ParamAssumeFalse")
             .err()
@@ -1969,7 +2056,7 @@ mod tests {
             dir.join("Main.cfg").to_str().unwrap(),
             dir.join("out.rs").to_str().unwrap(),
         ]);
-        let r = compile(&args, &BTreeMap::new()).map(|_| ());
+        let r = compile(&args, &BTreeMap::new(), &BTreeMap::new()).map(|_| ());
         std::fs::remove_dir_all(&dir).unwrap();
         r
     }
@@ -2546,5 +2633,98 @@ mod tests {
         );
         let err = format!("{:?}", missing.expect_err("an unknown module is refused"));
         assert!(err.contains("module NoSuchModule not found"), "{err}");
+    }
+
+    /// The types each InvBound fixture generates with: every invariant bound Next or Init
+    /// steps past is widened so the violating state is encoded, and only those bounds
+    fn fixture_types(name: &str) -> Vec<String> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
+        let out = std::env::temp_dir().join(format!("tla-gpu-gen-{name}.rs"));
+        let args = Args::parse_from([
+            "tla-gpu-gen",
+            &format!("{dir}/{name}.tla"),
+            &format!("{dir}/{name}.cfg"),
+            out.to_str().unwrap(),
+        ]);
+        generate(&args).expect(name).1.types
+    }
+
+    #[test]
+    fn invariant_bounds_widen_to_what_next_reaches() {
+        // x < 2 and x \in 0..1 with x' = x + 1 under x < 3: one step reaches 2
+        assert_eq!(fixture_types("InvBoundLt"), ["x: 0..2"]);
+        assert_eq!(fixture_types("InvBoundIn"), ["x: 0..2"]);
+        // x' \in 0..3 reaches 3 from any state
+        assert_eq!(fixture_types("InvBoundLe"), ["x: 0..3"]);
+        // x \in Nat decremented reaches -1, keeping the 31 values of slack above 0; f[1] <= 1
+        // incremented reaches 2, while f[2], which Next leaves alone, keeps TypeOK's 0..3
+        assert_eq!(
+            fixture_types("InvBoundNat"),
+            ["x: -1..31", "f: [1: 0..2, 2: 0..3]"]
+        );
+        // an initial state past the bound widens it to that state, and Next adds nothing
+        assert_eq!(fixture_types("InvBoundInit"), ["x: 0..5"]);
+    }
+
+    #[test]
+    fn bounds_next_stays_inside_are_not_widened() {
+        // (x + 1) % 4 stays in TypeOK's 0..3
+        assert_eq!(fixture_types("InvBoundKept"), ["x: 0..3"]);
+    }
+
+    #[test]
+    fn invariant_bounds_widen_past_a_looser_constraint() {
+        // TLC checks invariants on a successor before pruning it, so x' = 3, past Inv's
+        // x <= 1 and CONSTRAINT x <= 2 alike, is encoded and reported as violating Inv
+        assert_eq!(fixture_types("InvBoundCon"), ["x: 0..3"]);
+        // x + 1 reaches 2, inside CONSTRAINT x <= 5
+        assert_eq!(fixture_types("InvBoundConViol"), ["x: 0..2"]);
+    }
+
+    #[test]
+    fn invariant_bounds_stay_under_a_runtime_constraint() {
+        // x \in 0..2 stays a runtime CONSTRAINT predicate, which prunes before invariants
+        // are checked, so widening Inv's x <= 1 would let it hide x = 3's violation
+        assert_eq!(fixture_types("InvBoundConPred"), ["x: 0..1"]);
+    }
+
+    #[test]
+    fn a_widened_successor_grows_inferred_universes() {
+        // s'[2] = 3 lies past TypeOK's 0..2, and seen' = {s'[2]} stores it in the same step,
+        // so seen's universe grows from 0..2 to 0..3
+        assert_eq!(
+            fixture_types("InvBoundSeen"),
+            ["s: Seq(0..3) cap 2[c]", "seen: subset of 4 values"]
+        );
+    }
+
+    #[test]
+    fn sequence_elements_widen_only_within_their_bits() {
+        let int = |lo, hi| Ty::Int {
+            lo: Some(lo),
+            hi: Some(hi),
+            lo_e: Edge::Invariant("s[_]".into()),
+            hi_e: Edge::Invariant("s[_]".into()),
+        };
+        let seq = |elem| Ty::Seq {
+            elem: Box::new(elem),
+            cap: Some(3),
+            cap_c: true,
+        };
+        let reach = BTreeMap::from([(
+            Rc::from("s[_]"),
+            Reach {
+                below: None,
+                above: Some(Past::To(3)),
+            },
+        )]);
+        // 0..2 and 0..3 both take 2 bits
+        let mut t = seq(int(0, 2));
+        t.widen(5, &reach, &mut Vec::new());
+        assert_eq!(t, seq(int(0, 3)));
+        // 0..1 takes 1 bit and 0..3 would take 2
+        let mut t = seq(int(0, 1));
+        t.widen(5, &reach, &mut Vec::new());
+        assert_eq!(t, seq(int(0, 1)));
     }
 }

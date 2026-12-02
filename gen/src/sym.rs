@@ -6,7 +6,7 @@
 //! either side compares in
 
 use crate::cv::{CV, R, Sym, Univ};
-use crate::ty::{Lay, Layout, Pos, Ty};
+use crate::ty::{Edge, Lay, Layout, Pos, Ty};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
@@ -120,16 +120,15 @@ fn apply_sym(s: &Sym, p: &Perm) -> Sym {
     }
 }
 
-/// `t` without the flags that say a bound came from a CONSTRAINT: they change what crossing
-/// the bound means, not how a value is stored, so two leaves that differ only in them can
-/// trade bits
+/// `t` without where its bounds came from: that changes what crossing a bound means, not how
+/// a value is stored, so two leaves that differ only in it can trade bits
 fn encoding(t: &Ty) -> Ty {
     match t {
         Ty::Int { lo, hi, .. } => Ty::Int {
             lo: *lo,
             hi: *hi,
-            lo_c: false,
-            hi_c: false,
+            lo_e: Edge::Encoding,
+            hi_e: Edge::Encoding,
         },
         Ty::Rec(fs) => Ty::Rec(fs.iter().map(|(n, t)| (n.clone(), encoding(t))).collect()),
         Ty::Fun(kv) => Ty::Fun(kv.iter().map(|(k, t)| (k.clone(), encoding(t))).collect()),

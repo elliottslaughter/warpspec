@@ -821,6 +821,90 @@
           "result": "liveness failure: Own"
         }
       ]
+    },
+    {
+      "path": "specs/regress/InvBoundLt.tla",
+      "models": [
+        {
+          "path": "specs/regress/InvBoundLt.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/InvBoundLe.tla",
+      "models": [
+        {
+          "path": "specs/regress/InvBoundLe.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/InvBoundIn.tla",
+      "models": [
+        {
+          "path": "specs/regress/InvBoundIn.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/InvBoundNat.tla",
+      "models": [
+        {
+          "path": "specs/regress/InvBoundNat.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/InvBoundInit.tla",
+      "models": [
+        {
+          "path": "specs/regress/InvBoundInit.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/InvBoundKept.tla",
+      "models": [
+        {
+          "path": "specs/regress/InvBoundKept.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 5,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/InvBoundCon.tla",
+      "models": [
+        {
+          "path": "specs/regress/InvBoundCon.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/InvBoundConViol.tla",
+      "models": [
+        {
+          "path": "specs/regress/InvBoundConViol.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/InvBoundSeen.tla",
+      "models": [
+        {
+          "path": "specs/regress/InvBoundSeen.cfg",
+          "result": "safety failure: TypeOK"
+        }
+      ]
     }
   ]
 }

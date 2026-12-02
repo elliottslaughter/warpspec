@@ -3,9 +3,13 @@
 //! A type comes from the set a TypeOK-style invariant puts the variable in, evaluated
 //! with the cfg's constants. Integer and sequence bounds the type leaves open come
 //! from CONSTRAINT conjuncts (a value past them is constrained, so it is generated but
-//! not explored) or from invariant conjuncts (a value past them cannot be encoded and
-//! is reported as overflow). Every scalar becomes a leaf of a fixed bit width, and
-//! leaves are packed into u64 words first-fit-decreasing, never straddling a word
+//! not explored) or from invariant conjuncts. Every explored state is inside an
+//! invariant's integer bounds, so they are widened to what one step of Next reaches
+//! past them, and a successor there is encoded and reported as violating the invariant
+//! (see `Edge::Invariant`); a sequence longer than an invariant's length bound cannot be
+//! encoded and is reported as overflow. Every scalar becomes a leaf of a fixed bit
+//! width, and leaves are packed into u64 words first-fit-decreasing, never straddling a
+//! word
 
 use crate::cv::{CV, R, Sym, Univ};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,12 +20,12 @@ const MAX_SEQ_ENUM: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
-    /// `lo_c` / `hi_c`: the bound came from a CONSTRAINT, so crossing it means "constrained"
+    /// `lo_e` / `hi_e`: where each bound came from, which decides what crossing it means
     Int {
         lo: Option<i64>,
         hi: Option<i64>,
-        lo_c: bool,
-        hi_c: bool,
+        lo_e: Edge,
+        hi_e: Edge,
     },
     Bool,
     /// one of a finite set of constants, stored as its index
@@ -37,6 +41,85 @@ pub enum Ty {
         cap: Option<usize>,
         cap_c: bool,
     },
+}
+
+/// Where an integer bound came from, which decides what a value past it means
+#[derive(Clone, Debug)]
+pub enum Edge {
+    /// The encoding's own limit, from Init's values or `--int-bits` slack: a value past it
+    /// stops the run as an overflow
+    Encoding,
+    /// A CONSTRAINT: a state past it is generated but not explored
+    Constraint,
+    /// A conjunct of an INVARIANT, a TypeOK set or an inequality, so every explored state is
+    /// inside it. A successor past it violates that invariant, which TLC reports, so the
+    /// encoding is widened past it to what one step of Next reaches (see `widen`). The string
+    /// names the leaf that requests to widen it are filed under (`stage::REACH`)
+    Invariant(Rc<str>),
+}
+
+impl Edge {
+    pub fn is_constraint(&self) -> bool {
+        matches!(self, Edge::Constraint)
+    }
+}
+
+/// Edges compare by what crossing them does to a run, as types compare by what they store and
+/// mean: a CONSTRAINT edge prunes, while crossing either other edge stops the run, so types
+/// that differ only in the leaf an invariant edge names, or in whether a bound came from the
+/// encoding or an invariant, store and check values alike
+impl PartialEq for Edge {
+    fn eq(&self, o: &Self) -> bool {
+        self.is_constraint() == o.is_constraint()
+    }
+}
+
+/// How far one step of Next was staged to reach past one side of an invariant bound
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Past {
+    /// to this value
+    To(i64),
+    /// to a value whose bounds staging does not know
+    Unknown,
+}
+
+impl Past {
+    /// The farther of two reaches below a bound
+    fn below(self, o: Past) -> Past {
+        match (self, o) {
+            (Past::To(a), Past::To(b)) => Past::To(a.min(b)),
+            _ => Past::Unknown,
+        }
+    }
+
+    /// The farther of two reaches above a bound
+    fn above(self, o: Past) -> Past {
+        match (self, o) {
+            (Past::To(a), Past::To(b)) => Past::To(a.max(b)),
+            _ => Past::Unknown,
+        }
+    }
+}
+
+/// How far one step of Next reaches past one leaf's invariant bounds, by side; None where it
+/// stays inside
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reach {
+    pub below: Option<Past>,
+    pub above: Option<Past>,
+}
+
+impl Reach {
+    pub fn join(&mut self, o: Reach) {
+        self.below = match (self.below, o.below) {
+            (Some(a), Some(b)) => Some(a.below(b)),
+            (a, b) => a.or(b),
+        };
+        self.above = match (self.above, o.above) {
+            (Some(a), Some(b)) => Some(a.above(b)),
+            (a, b) => a.or(b),
+        };
+    }
 }
 
 /// The length of the first value when it is a nonempty tuple, else 0, so an empty tuple never
@@ -64,8 +147,8 @@ impl Ty {
         Ty::Int {
             lo: Some(lo),
             hi: Some(hi),
-            lo_c: false,
-            hi_c: false,
+            lo_e: Edge::Encoding,
+            hi_e: Edge::Encoding,
         }
     }
 
@@ -97,14 +180,14 @@ impl Ty {
                 Sym::Nat => Ty::Int {
                     lo: Some(0),
                     hi: None,
-                    lo_c: false,
-                    hi_c: false,
+                    lo_e: Edge::Encoding,
+                    hi_e: Edge::Encoding,
                 },
                 Sym::Int => Ty::Int {
                     lo: None,
                     hi: None,
-                    lo_c: false,
-                    hi_c: false,
+                    lo_e: Edge::Encoding,
+                    hi_e: Edge::Encoding,
                 },
                 Sym::Str => return Err("STRING has no finite encoding".into()),
                 Sym::Seq(e) => Ty::Seq {
@@ -250,8 +333,6 @@ impl Ty {
         next.at_mut(rest)
     }
 
-    /// Fills integer bounds the type and constraints left open: `slack` bits counted from
-    /// the known side, or centred on zero when neither side is known
     /// A type for a variable TypeOK does not describe, from the constants Init gives it.
     /// Finite universes are tagged with their path and grow by `extra`, the values later
     /// generation rounds found Next storing; an integer starts at its least initial value
@@ -277,7 +358,7 @@ impl Ty {
         Ok(match first {
             CV::Int(_) if vals.iter().all(|v| matches!(v, CV::Int(_))) => {
                 // a counter that starts above zero may count back down to it
-                Ty::Int { lo: vals.iter().map(|v| v.as_int().unwrap()).min().map(|m| m.min(0)), hi: None, lo_c: false, hi_c: false }
+                Ty::Int { lo: vals.iter().map(|v| v.as_int().unwrap()).min().map(|m| m.min(0)), hi: None, lo_e: Edge::Encoding, hi_e: Edge::Encoding }
             }
             CV::Bool(_) if vals.iter().all(|v| matches!(v, CV::Bool(_))) => Ty::Bool,
             CV::Set(_) if vals.iter().all(|v| matches!(v, CV::Set(_))) => {
@@ -337,19 +418,158 @@ impl Ty {
         })
     }
 
-    /// Before `close`: an integer bound the type leaves open, which `close` would place a
-    /// fixed span from the other bound or from zero, is moved past the extreme value Init gives
-    /// that leaf when that value would not fit, keeping the same span beyond it
+    /// Marks every integer bound of a type an invariant conjunct gives, such as TypeOK's
+    /// `v \in S`, as coming from that invariant, naming each leaf by its path from `path`
+    pub fn claimed(&mut self, path: &str) {
+        match self {
+            Ty::Int { lo, hi, lo_e, hi_e } => {
+                let leaf: Rc<str> = path.into();
+                if lo.is_some() {
+                    *lo_e = Edge::Invariant(leaf.clone());
+                }
+                if hi.is_some() {
+                    *hi_e = Edge::Invariant(leaf);
+                }
+            }
+            Ty::Rec(fs) => fs
+                .iter_mut()
+                .for_each(|(n, t)| t.claimed(&format!("{path}.{n}"))),
+            Ty::Fun(kv) => kv
+                .iter_mut()
+                .for_each(|(k, t)| t.claimed(&format!("{path}[{k}]"))),
+            Ty::Seq { elem, .. } => elem.claimed(&format!("{path}[_]")),
+            Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
+        }
+    }
+
+    /// Turns every invariant bound back into a plain encoding bound, so it is neither widened
+    /// nor moved out to Init's values and a value past it stops the run as an overflow
+    pub fn unclaim(&mut self) {
+        match self {
+            Ty::Int { lo_e, hi_e, .. } => {
+                for e in [lo_e, hi_e] {
+                    if matches!(e, Edge::Invariant(_)) {
+                        *e = Edge::Encoding;
+                    }
+                }
+            }
+            Ty::Rec(fs) => fs.iter_mut().for_each(|(_, t)| t.unclaim()),
+            Ty::Fun(kv) => kv.iter_mut().for_each(|(_, t)| t.unclaim()),
+            Ty::Seq { elem, .. } => elem.unclaim(),
+            Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
+        }
+    }
+
+    /// Moves each invariant bound past which one step of Next was staged to reach (`reach`,
+    /// by leaf) out to that value, so a successor that violates the invariant there is
+    /// encoded, checked and reported as a violation. A reach staging could not bound, or one
+    /// farther than `slack` bits of values past the bound, moves it `2^slack - 1` past, and a
+    /// value beyond that still stops the run as an overflow. A sequence's elements widen only
+    /// within their bit width, so every packed sequence and the room a word leaves an Append
+    /// stay the same; past that a violation there still stops the run as an overflow
+    pub fn widen(&mut self, slack: u32, reach: &BTreeMap<Rc<str>, Reach>, notes: &mut Vec<String>) {
+        match self {
+            Ty::Int { lo, hi, lo_e, hi_e } => {
+                let span = (1i64 << slack) - 1;
+                // the bound one side moves to; it stays where nothing reaches past it
+                let side = |bound: Option<i64>, edge: &Edge, below: bool| -> Option<i64> {
+                    let (Some(b), Edge::Invariant(leaf)) = (bound, edge) else {
+                        return bound;
+                    };
+                    let past = reach
+                        .get(leaf)
+                        .and_then(|r| if below { r.below } else { r.above });
+                    let far = if below {
+                        b.checked_sub(span)
+                    } else {
+                        b.checked_add(span)
+                    };
+                    let (Some(p), Some(far)) = (past, far) else {
+                        return bound;
+                    };
+                    Some(match (p, below) {
+                        (Past::To(x), true) => x.max(far).min(b),
+                        (Past::To(x), false) => x.min(far).max(b),
+                        (Past::Unknown, _) => far,
+                    })
+                };
+                let (new_lo, new_hi) = (side(*lo, lo_e, true), side(*hi, hi_e, false));
+                let wide = Ty::Int {
+                    lo: new_lo,
+                    hi: new_hi,
+                    lo_e: lo_e.clone(),
+                    hi_e: hi_e.clone(),
+                };
+                let fits = match (new_lo, new_hi) {
+                    (Some(l), Some(h)) => h.checked_sub(l).is_some_and(|d| d < i64::MAX),
+                    _ => true,
+                };
+                if (new_lo, new_hi) == (*lo, *hi) || !fits {
+                    return;
+                }
+                let leaf = match (&*lo_e, &*hi_e) {
+                    (Edge::Invariant(n), _) | (_, Edge::Invariant(n)) => n.to_string(),
+                    _ => unreachable!("only an invariant edge widens"),
+                };
+                let show = |x: Option<i64>| x.map_or("?".into(), |x| x.to_string());
+                notes.push(format!(
+                    "{leaf}: Next steps past the invariant's {}..{}; encoded as {}..{} so the violation is checked",
+                    show(*lo),
+                    show(*hi),
+                    show(new_lo),
+                    show(new_hi)
+                ));
+                *self = wide;
+            }
+            Ty::Rec(fs) => fs
+                .iter_mut()
+                .for_each(|(_, t)| t.widen(slack, reach, notes)),
+            Ty::Fun(kv) => kv
+                .iter_mut()
+                .for_each(|(_, t)| t.widen(slack, reach, notes)),
+            Ty::Seq { elem, .. } => {
+                // a wider element leaves an Append or `\o` less room in a word, and where
+                // that room runs out a CONSTRAINT cap prunes a successor that a later Tail
+                // would have trimmed back in range
+                let mut wide = elem.clone();
+                let mut said = Vec::new();
+                wide.widen(slack, reach, &mut said);
+                if matches!((wide.width(), elem.width()), (Ok(a), Ok(b)) if a == b) {
+                    *elem = wide;
+                    notes.extend(said);
+                }
+            }
+            Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
+        }
+    }
+
+    /// Before `close`: an invariant bound is moved out to the values Init gives that leaf, as
+    /// an initial state past it violates the invariant, which TLC reports. An integer bound
+    /// the type leaves open, which `close` would place a fixed span from the other bound or
+    /// from zero, is moved past the extreme value Init gives that leaf when that value would
+    /// not fit, keeping the same span beyond it
     pub fn fit_init(&mut self, slack: u32, path: &str, vals: &[CV], notes: &mut Vec<String>) {
         if vals.is_empty() {
             return;
         }
         match self {
-            Ty::Int { lo, hi, .. } => {
+            Ty::Int { lo, hi, lo_e, hi_e } => {
                 let ints: Vec<i64> = vals.iter().filter_map(|v| v.as_int().ok()).collect();
                 let (Some(&min), Some(&max)) = (ints.iter().min(), ints.iter().max()) else {
                     return;
                 };
+                if let (Some(l), Edge::Invariant(_)) = (*lo, &*lo_e)
+                    && min < l
+                {
+                    notes.push(format!("{path}: an initial value {min} is below the invariant's bound {l}; encoded down to it so the violation is checked"));
+                    *lo = Some(min);
+                }
+                if let (Some(h), Edge::Invariant(_)) = (*hi, &*hi_e)
+                    && max > h
+                {
+                    notes.push(format!("{path}: an initial value {max} is above the invariant's bound {h}; encoded up to it so the violation is checked"));
+                    *hi = Some(max);
+                }
                 let span = (1i64 << slack) - 1;
                 let (dlo, dhi) = match (*lo, *hi) {
                     (Some(_), Some(_)) => return,
@@ -393,6 +613,8 @@ impl Ty {
         }
     }
 
+    /// Fills integer bounds the type and constraints left open: `slack` bits counted from
+    /// the known side, or centred on zero when neither side is known
     pub fn close(&mut self, slack: u32, path: &str, notes: &mut Vec<String>) -> R<()> {
         match self {
             Ty::Int { lo, hi, .. } => {

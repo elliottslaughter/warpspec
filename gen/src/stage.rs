@@ -11,7 +11,7 @@
 //! stays linear in the spec; LLVM removes what a block doesn't use and merges repeats
 
 use crate::cv::{CV, R, Sym, Univ, set_eq};
-use crate::ty::{Lay, Layout, Ty};
+use crate::ty::{Edge, Lay, Layout, Past, Reach, Ty};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -510,6 +510,44 @@ thread_local! {
     /// Values a successor stored into an inferred universe that does not hold them, as
     /// (tag, value); the driver widens those universes and generates again
     pub static WIDEN: RefCell<Vec<(String, CV)>> = const { RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    /// How far successors were staged to reach past invariant integer bounds, by leaf; the
+    /// driver widens those bounds and generates again (see `Ty::widen`)
+    pub static REACH: RefCell<BTreeMap<Rc<str>, Reach>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Files a request to widen the invariant bounds of an integer leaf that a value in
+/// `range` (None when unknown) is stored to and may cross
+fn reach(range: Option<(i64, i64)>, lo: i64, hi: i64, lo_e: &Edge, hi_e: &Edge) {
+    let file = |leaf: &Rc<str>, r: Reach| {
+        REACH.with(|m| m.borrow_mut().entry(leaf.clone()).or_default().join(r));
+    };
+    if let Edge::Invariant(leaf) = lo_e
+        && range.is_none_or(|(a, _)| a < lo)
+    {
+        let below = range.map_or(Past::Unknown, |(a, _)| Past::To(a));
+        file(
+            leaf,
+            Reach {
+                below: Some(below),
+                above: None,
+            },
+        );
+    }
+    if let Edge::Invariant(leaf) = hi_e
+        && range.is_none_or(|(_, b)| b > hi)
+    {
+        let above = range.map_or(Past::Unknown, |(_, b)| Past::To(b));
+        file(
+            leaf,
+            Reach {
+                below: None,
+                above: Some(above),
+            },
+        );
+    }
 }
 
 /// Files a request to widen `u` with `x`, when `u` was inferred and lacks it
@@ -3215,23 +3253,32 @@ impl<'a> Gen<'a> {
             return Ok(acc.unwrap_or_else(|| "0u64".into()));
         }
         Ok(match t {
-            Ty::Int { lo, hi, lo_c, hi_c } => {
+            Ty::Int { lo, hi, lo_e, hi_e } => {
                 let (lo, hi) = (lo.unwrap(), hi.unwrap());
-                let kind = |c: bool| if c { Kind::Constrained } else { Kind::Overflow };
+                let kind = |e: &Edge| {
+                    if e.is_constraint() {
+                        Kind::Constrained
+                    } else {
+                        Kind::Overflow
+                    }
+                };
                 let v = &self.int_of(cx, v.clone())?;
+                if matches!(v, V::C(CV::Int(_)) | V::I(_)) {
+                    reach(self.irange(v), lo, hi, lo_e, hi_e);
+                }
                 match v {
                     V::C(CV::Int(x)) => {
                         if *x < lo {
-                            self.check(cx, "false".into(), kind(*lo_c));
+                            self.check(cx, "false".into(), kind(lo_e));
                         }
                         if *x > hi {
-                            self.check(cx, "false".into(), kind(*hi_c));
+                            self.check(cx, "false".into(), kind(hi_e));
                         }
                         format!("{}u64", (x - lo).clamp(0, hi - lo))
                     }
                     V::I(c) => {
-                        self.check(cx, format!("{c} >= {lo}"), kind(*lo_c));
-                        self.check(cx, format!("{c} <= {hi}"), kind(*hi_c));
+                        self.check(cx, format!("{c} >= {lo}"), kind(lo_e));
+                        self.check(cx, format!("{c} <= {hi}"), kind(hi_e));
                         if w == 0 {
                             "0u64".into()
                         } else {

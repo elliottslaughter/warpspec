@@ -26,6 +26,38 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
     ),
     ("specs/regress/TraceRich.cfg", "regress/trace_rich-w1.log"),
     (
+        "specs/regress/InvBoundLt.cfg",
+        "regress/inv_bound_lt-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundLe.cfg",
+        "regress/inv_bound_le-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundIn.cfg",
+        "regress/inv_bound_in-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundNat.cfg",
+        "regress/inv_bound_nat-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundInit.cfg",
+        "regress/inv_bound_init-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundCon.cfg",
+        "regress/inv_bound_con-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundConViol.cfg",
+        "regress/inv_bound_con_viol-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundSeen.cfg",
+        "regress/inv_bound_seen-w1.log",
+    ),
+    (
         "specs/regress/TraceValues.cfg",
         "regress/trace_values-w1.log",
     ),
@@ -117,6 +149,17 @@ pub fn parse_tlc_trace(text: &str) -> Vec<TlcState> {
     for line in text.lines() {
         if line.starts_with("Error: The behavior up to this point is:") {
             on = true;
+            continue;
+        }
+        // an initial state that violates an invariant is printed alone, with no State header
+        if line.starts_with("Error: Invariant ")
+            && line.ends_with(" is violated by the initial state:")
+        {
+            on = true;
+            states.push(TlcState {
+                action: "Initial predicate".into(),
+                vars: BTreeMap::new(),
+            });
             continue;
         }
         if !on {
@@ -669,6 +712,25 @@ pub fn trace_check(root: &Path, opts: &TraceOpts) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_tlc_initial_state_violation() {
+        let log = "\
+Computing initial states...
+Error: Invariant Inv is violated by the initial state:
+x = 5
+
+Finished in 00s at (2026-12-02 11:39:48)
+";
+        let trace = parse_tlc_trace(log);
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0].action, "Initial predicate");
+        assert_eq!(trace[0].vars["x"], "5");
+        assert_eq!(
+            parse_tlc_violation(log),
+            Some(Violation::Invariant("Inv".into()))
+        );
+    }
 
     #[test]
     fn parses_tlc_trace_with_multiline_values() {
