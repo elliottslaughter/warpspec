@@ -11,5 +11,10 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
+# generated models inline their pruned-state checks, and the GPU drivers run them, only under
+# RUSTFLAGS="--cfg warpspec_gpu_pruned_checks"
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(warpspec_gpu_pruned_checks)"] }
+
 [dependencies]
 cuda-device = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "8d825486993f806903d8968232214ddafa8ed7da" }

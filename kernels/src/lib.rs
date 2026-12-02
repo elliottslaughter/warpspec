@@ -403,6 +403,11 @@ const ERR_DEADLOCK: u64 = 16;
 /// The compact visited set had no free entry for a new state; the level table's own
 /// exhaustion stays ERR_TABLE_FULL
 const ERR_SET_FULL: u64 = 32;
+/// Whether the kernels fail a run on an invariant that a successor CONSTRAINT or
+/// ACTION_CONSTRAINT prunes, as TLC and the CPU driver do; off unless the PTX is built with
+/// `--cfg warpspec_gpu_pruned_checks`, until a GPU run has verified it. The same cfg inlines
+/// the generated `pruned_<k>` checks, as the PTX build refuses a `call`
+const PRUNED_CHECKS: bool = cfg!(warpspec_gpu_pruned_checks);
 
 /// What the kernels need from one generated model
 trait Spec {
@@ -613,6 +618,19 @@ macro_rules! gen_kernels {
                 #[inline(always)]
                 fn overflow(&mut self) {
                     self.err |= ERR_ENCODING;
+                }
+
+                const PRUNED: bool = PRUNED_CHECKS;
+
+                #[inline(always)]
+                fn pruned(&mut self, code: u32) {
+                    if code == $m::PRUNED_TRUNCATED {
+                        self.err |= ERR_ENCODING;
+                    } else if code & $m::PRUNED_PROPERTY == 0 {
+                        // property codes belong to the liveness pass, which the GPU driver skips
+                        self.err |= ERR_INVARIANT;
+                        self.inv = if self.inv == 0 { code } else { self.inv.min(code) };
+                    }
                 }
             }
 

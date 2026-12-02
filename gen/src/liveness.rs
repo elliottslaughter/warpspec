@@ -438,6 +438,23 @@ enum Form {
     Implied,
 }
 
+/// Stages the PROPERTY's `[][A]_v` conjunct `at` on the step to the successor whose values
+/// `base` assigns, as TLC checks it on each transition it generates, a pruned one included;
+/// its statements go to `out` (`seen` holds those already there), and it returns the value and
+/// the checks that must hold for it to be defined
+pub fn implied_step<'a>(
+    g: &Gen<'a>,
+    at: &Atom<'a>,
+    base: Cx,
+    out: &mut Cx,
+    seen: &mut std::collections::HashSet<String>,
+) -> R<(String, Vec<String>)> {
+    match at.kind {
+        AtomKind::Implied(v) => action(g, at, v, base, Form::Implied, out, seen),
+        _ => Err(format!("{}: not a [][A]_v conjunct", at.label)),
+    }
+}
+
 /// Stages the atom's action A as `form` over the branches A takes from `base`; its statements
 /// go to `out` (`seen` holds those already there), and it returns the value and the checks
 /// that must hold for it to be defined. A branch's checks apply only where no earlier branch
@@ -472,7 +489,7 @@ fn action<'a>(
         oks.extend(
             b.checks
                 .iter()
-                .filter(|(ok, k)| *k != Kind::Constrained && ok != "true")
+                .filter(|(ok, k)| !k.prunes() && ok != "true")
                 .map(|(ok, _)| format!("({ok})")),
         );
         moved = g.not(out, same.clone())?;
@@ -535,7 +552,7 @@ fn action<'a>(
         oks.extend(
             b.checks
                 .iter()
-                .filter(|(ok, k)| *k != Kind::Constrained && ok != "true")
+                .filter(|(ok, k)| !k.prunes() && ok != "true")
                 .map(|(ok, _)| format!("!({open}) || ({ok})")),
         );
         acc = g.or(out, acc, same)?;
@@ -970,7 +987,7 @@ impl<'a> Live<'a> {
                 AtomKind::Pred => g.ev(&mut cx, &at.env, at.ast).and_then(|v| {
                     let oks = cx.checks[first..]
                         .iter()
-                        .filter(|(_, k)| *k != Kind::Constrained)
+                        .filter(|(_, k)| !k.prunes())
                         .map(|(c, _)| format!("({c})"))
                         .collect();
                     Ok((code(v)?, oks))

@@ -24,7 +24,7 @@ use std::time::Instant;
 use color_eyre::eyre::{Result, bail};
 use serde_json::{Value, json};
 
-use crate::generated::{GenSink, Spec, check, first_failure, summary};
+use crate::generated::{GenSink, PrunedFail, Spec, check, first_failure, init_pruned_inv, summary};
 use crate::trace::{Lasso, render_lasso};
 use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, Totals};
 
@@ -141,6 +141,8 @@ struct Expansion<St> {
     gen_all: u64,
     gen_in: u64,
     err: u64,
+    /// the lowest invariant code a pruned successor failed
+    inv: u32,
     /// the first `[][A]_v` property a step violated or failed to evaluate
     action: Option<ActionFail>,
     /// a step atom whose evaluation raised an error (1-based)
@@ -209,6 +211,23 @@ impl<P: Spec> GenSink<P::St> for EdgeSink<'_, P> {
 
     fn overflow(&mut self) {
         self.out.err |= ERR_ENCODING;
+    }
+
+    fn pruned(&mut self, code: u32) {
+        // TLC checks a pruned successor's invariants and the [][A]_v conjuncts on the step to
+        // it, though the step joins no behavior
+        match PrunedFail::parse::<P>(code) {
+            PrunedFail::Property { k, error } => {
+                if self.out.action.is_none() {
+                    self.out.action = Some(if error {
+                        ActionFail::Error(k)
+                    } else {
+                        ActionFail::Violated(k)
+                    });
+                }
+            }
+            f => f.fold_safety(&mut self.out.err, &mut self.out.inv),
+        }
     }
 }
 
@@ -335,8 +354,15 @@ fn search<P: Spec>(
 
     tot.gen_all += P::INIT_GENERATED;
     let (err, inv, aerr) = admit::<P>(&mut g, 0, threads)?;
-    // an invariant's failure comes before an atom's, as TLC checks invariants first
-    check::<P>(err, inv)?;
+    // an invariant's failure comes before an atom's, as TLC checks invariants first, on the
+    // initial states CONSTRAINT prunes too
+    let pruned = init_pruned_inv::<P>();
+    let err = if pruned != 0 {
+        err | ERR_INVARIANT
+    } else {
+        err
+    };
+    check::<P>(err, first_failure(inv, pruned))?;
     atom_error::<P>(0, aerr)?;
     tot.distinct = g.states.len() as u64;
     // TLC checks a property's state-predicate conjuncts on the initial states before it
@@ -347,6 +373,18 @@ fn search<P: Spec>(
                 status: "property_violated",
                 kind: "initial",
                 property: name,
+                lasso: None,
+            };
+            return Ok(report::<P>(&tot, &g, start, v.json(), None));
+        }
+    }
+    for &c in P::INIT_PRUNED {
+        if let PrunedFail::Property { k, .. } = PrunedFail::parse::<P>(c) {
+            // the generator refuses a conjunct that is not a constant boolean here, so this one is false
+            let v = Violation {
+                status: "property_violated",
+                kind: "initial",
+                property: P::LIVE_INIT[k].0,
                 lasso: None,
             };
             return Ok(report::<P>(&tot, &g, start, v.json(), None));
@@ -374,6 +412,7 @@ fn search<P: Spec>(
                     gen_all: 0,
                     gen_in: 0,
                     err: 0,
+                    inv: 0,
                     action: None,
                     atom_err: 0,
                 },
@@ -403,10 +442,12 @@ fn search<P: Spec>(
 
         // successors get ids in the order a one-worker search would meet them
         let mut err = 0;
+        let mut pruned = 0;
         let mut action = None;
         let mut atom_err = 0;
         for (_, p) in &parts {
             err |= p.err;
+            pruned = first_failure(pruned, p.inv);
             tot.gen_all += p.gen_all;
             tot.gen_in += p.gen_in;
             action = action.or(p.action);
@@ -449,7 +490,7 @@ fn search<P: Spec>(
         }
 
         let (ierr, inv, aerr) = admit::<P>(&mut g, hi, threads)?;
-        check::<P>(err | ierr, inv)?;
+        check::<P>(err | ierr, first_failure(inv, pruned))?;
         tot.distinct = g.states.len() as u64;
         // TLC checks a [][A]_v conjunct on each transition as it generates it, before it
         // evaluates any liveness predicate on the states reached

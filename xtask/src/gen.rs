@@ -299,6 +299,20 @@ pub const GEN_MODELS: &[GenModel] = &[
         "LiveReviewAngleStutter.cfg",
         &[],
     ),
+    m(
+        "trace_pruned",
+        "regress",
+        "TracePruned.tla",
+        "TracePruned.cfg",
+        &[],
+    ),
+    m(
+        "trace_pruned_init",
+        "regress",
+        "PrunedStart.tla",
+        "PrunedStartInv.cfg",
+        &[],
+    ),
 ];
 
 /// Builds tla-gpu-gen from `root/gen` into `target` and returns the binary

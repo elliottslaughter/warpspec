@@ -6,10 +6,10 @@
 //! and `fingerprint`. Constants are baked in, so `Params` is empty, and Init is a table
 
 use crate::cv::{CV, Sym, Univ};
-use crate::stage::Kind;
+use crate::stage::{Kind, V};
 use crate::text;
 use crate::ty::{Lay, Pos, Ty};
-use crate::{Model, Report};
+use crate::{InitFail, Model, Pruned, Report, Slot};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::rc::Rc;
@@ -81,27 +81,17 @@ fn conj(xs: &[String]) -> String {
 /// shifted left 2 over BUILT, CONSTRAINED or OVERFLOW; `t` starts as a copy of `s`
 fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     let sl = &m.slots[k];
-    let cons: Vec<String> = sl
-        .cx
-        .checks
-        .iter()
-        .filter(|(_, k)| *k == Kind::Constrained)
-        .map(|(c, _)| format!("({c})"))
-        .collect();
-    let ovf: Vec<String> = sl
-        .cx
-        .checks
-        .iter()
-        .filter(|(_, k)| *k == Kind::Overflow)
-        .map(|(c, _)| format!("({c})"))
-        .collect();
-    let err: Vec<String> = sl
-        .cx
-        .checks
-        .iter()
-        .filter(|(_, k)| *k == Kind::Error)
-        .map(|(c, _)| format!("({c})"))
-        .collect();
+    let pick = |want: &dyn Fn(Kind) -> bool| -> Vec<String> {
+        sl.cx
+            .checks
+            .iter()
+            .filter(|(_, k)| want(*k))
+            .map(|(c, _)| format!("({c})"))
+            .collect()
+    };
+    let cons = pick(&|k| k.prunes());
+    let ovf = pick(&|k| k == Kind::Overflow);
+    let err = pick(&|k| k == Kind::Error);
     let post: Vec<String> = sl.cx.post.iter().map(|c| format!("({c})")).collect();
     let mut roots: Vec<&str> = Vec::new();
     roots.extend(post.iter().map(|s| s.as_str()));
@@ -231,6 +221,96 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     o
 }
 
+/// `pruned_<k>`: the checks TLC still makes on the successor slot `k` builds from `s`, with
+/// its cursor at `it`, when CONSTRAINT or ACTION_CONSTRAINT prunes it. They run on the values
+/// the slot computes rather than on a packed state, since a value past a CONSTRAINT bound
+/// need not fit the layout, and apart from `build` so its hot path stays as it was. The
+/// kernels inline it, as the PTX build refuses calls
+fn pruned_fn(k: usize, sl: &Slot, p: &Pruned) -> String {
+    let trunc: Vec<String> = sl
+        .cx
+        .checks
+        .iter()
+        .filter(|(_, c)| *c == Kind::Truncated)
+        .map(|(c, _)| format!("({c})"))
+        .collect();
+    let mut roots: Vec<String> = trunc.clone();
+    for i in &p.invs {
+        roots.push(i.holds.clone());
+        roots.extend(i.errors.iter().cloned());
+        roots.extend(i.overflows.iter().cloned());
+    }
+    for (h, oks) in &p.actions {
+        roots.push(h.clone());
+        roots.extend(oks.iter().cloned());
+    }
+    let roots: Vec<&str> = roots.iter().map(|s| s.as_str()).collect();
+    let mut o = String::new();
+    writeln!(
+        o,
+        "#[cfg_attr(warpspec_gpu_pruned_checks, inline(always))]\n#[cfg_attr(not(warpspec_gpu_pruned_checks), cold, inline(never))]\nfn pruned_{k}(s: &State, it: &[u64]) -> u32 {{"
+    )
+    .unwrap();
+    if sl.cx.family.is_empty() {
+        o.push_str("    let _ = it;\n");
+    }
+    for st in needed(&p.stmts, &roots) {
+        writeln!(o, "    {st}").unwrap();
+    }
+    // a sequence the slot cut short holds no value to check, so the run stops
+    if !trunc.is_empty() {
+        writeln!(
+            o,
+            "    if !({}) {{\n        return PRUNED_TRUNCATED;\n    }}",
+            conj(&trunc)
+        )
+        .unwrap();
+    }
+    // the order `invariants_hold` checks them in, then the `[][A]_v` conjuncts in order
+    for (i, inv) in p.invs.iter().enumerate() {
+        let i = i + 1;
+        if !inv.overflows.is_empty() {
+            writeln!(
+                o,
+                "    if !({}) {{\n        return INV_OVERFLOW | {i};\n    }}",
+                conj(&inv.overflows)
+            )
+            .unwrap();
+        }
+        if !inv.errors.is_empty() {
+            writeln!(
+                o,
+                "    if !({}) {{\n        return INV_EVAL_ERROR | {i};\n    }}",
+                conj(&inv.errors)
+            )
+            .unwrap();
+        }
+        if inv.holds != "true" {
+            writeln!(o, "    if !({}) {{\n        return {i};\n    }}", inv.holds).unwrap();
+        }
+    }
+    for (a, (h, oks)) in p.actions.iter().enumerate() {
+        let a = a + 1;
+        if !oks.is_empty() {
+            writeln!(
+                o,
+                "    if !({}) {{\n        return PRUNED_PROPERTY | INV_EVAL_ERROR | {a};\n    }}",
+                conj(oks)
+            )
+            .unwrap();
+        }
+        if h != "true" {
+            writeln!(
+                o,
+                "    if !({h}) {{\n        return PRUNED_PROPERTY | {a};\n    }}"
+            )
+            .unwrap();
+        }
+    }
+    o.push_str("    0\n}\n");
+    o
+}
+
 /// `successors`: the enabled-mask loop with one emit site
 const SUCCESSORS: &str = r#"/// Every successor of `s`, one per enabled slot, all emitted from one call site;
 /// returns how many were generated (0 is a deadlock)
@@ -260,6 +340,12 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                         sink.overflow();
                     }
                 }
+                if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+                    let code = pruned(s, k, &[]);
+                    if code != 0 {
+                        sink.pruned(code);
+                    }
+                }
             }
         }
         w += 1;
@@ -285,6 +371,7 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             b &= b - 1;
             let mut it = [0u64; FAM];
             loop {
+                let from = it;
                 let mut t = *s;
                 let r = build(s, &mut t, k, &mut it);
                 let c = r & 3;
@@ -299,6 +386,12 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                             sink.emit(&t);
                         } else if c == OVERFLOW {
                             sink.overflow();
+                        }
+                    }
+                    if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+                        let code = pruned(s, k, &from);
+                        if code != 0 {
+                            sink.pruned(code);
                         }
                     }
                 }
@@ -404,6 +497,12 @@ pub trait Sink {
     fn emit(&mut self, s: &State);
     /// A value left the range its encoding holds
     fn overflow(&mut self);
+    /// Whether `successors` runs the checks TLC still makes on a successor CONSTRAINT or
+    /// ACTION_CONSTRAINT prunes, and reports their failures to `pruned`
+    const PRUNED: bool;
+    /// A successor CONSTRAINT or ACTION_CONSTRAINT pruned failed a check TLC still makes on
+    /// it, with the code `pruned` gives
+    fn pruned(&mut self, code: u32);
 }
 
 const BUILT: u32 = 0;
@@ -436,6 +535,15 @@ const OVERFLOW: u32 = 3;
         .unwrap();
     }
     writeln!(o, "];\n/// Init's states as TLC counts them generated, before the CONSTRAINT\npub const INIT_GENERATED: u64 = {};\n", m.init_generated).unwrap();
+    let init_pruned: Vec<String> = m
+        .init_pruned
+        .iter()
+        .map(|(f, _)| match f {
+            InitFail::Invariant(i) => (i + 1).to_string(),
+            InitFail::Property(k) => format!("PRUNED_PROPERTY | {}", k + 1),
+        })
+        .collect();
+    writeln!(o, "/// Init's states the CONSTRAINT prunes that fail a check TLC still makes on them, one\n/// code each: an `invariants_hold` code, or `PRUNED_PROPERTY` | 1 + an index into `live::INIT`\npub const INIT_PRUNED: &[u32] = &[{}];\n", init_pruned.join(", ")).unwrap();
 
     // enabled
     writeln!(o, "/// Bit k of word k / 64 set when slot k's guards over the current state hold\n#[inline(always)]\npub fn enabled(s: &State) -> [u64; MASK_WORDS] {{\n    let mut m = [0u64; MASK_WORDS];").unwrap();
@@ -472,6 +580,18 @@ const OVERFLOW: u32 = 3;
         writeln!(o, "        {k} => {},", slot_body(m, k, "        ")).unwrap();
     }
     writeln!(o, "        _ => OVERFLOW,\n    }}\n}}\n").unwrap();
+    writeln!(o, "/// The code of the first check TLC still makes that fails on the successor slot `k`\n/// builds from `s`, with its cursor at `it`, when CONSTRAINT or ACTION_CONSTRAINT prunes it:\n/// an `invariants_hold` code, `PRUNED_PROPERTY` | 1 + an index into `live::ACTION`, or\n/// `PRUNED_TRUNCATED`; 0 when every check holds\n#[cfg_attr(warpspec_gpu_pruned_checks, inline(always))]\npub fn pruned(s: &State, k: u32, it: &[u64]) -> u32 {{\n    match k {{").unwrap();
+    for (k, sl) in m.slots.iter().enumerate() {
+        if sl.pruned.is_some() {
+            writeln!(o, "        {k} => pruned_{k}(s, it),").unwrap();
+        }
+    }
+    writeln!(o, "        _ => 0,\n    }}\n}}\n").unwrap();
+    for (k, sl) in m.slots.iter().enumerate() {
+        if let Some(p) = &sl.pruned {
+            writeln!(o, "{}", pruned_fn(k, sl, p)).unwrap();
+        }
+    }
 
     o.push_str(if families {
         SUCCESSORS_FAMILY
@@ -482,13 +602,29 @@ const OVERFLOW: u32 = 3;
     // inline ablation
     writeln!(o, "/// `successors` with the emit code at every slot, the ablation\n#[inline(always)]\npub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {{\n    let m = enabled(s);\n    let mut n = 0u32;").unwrap();
     for k in 0..n {
+        // a slot with nothing to check when pruned needs no call, as `pruned` returns 0 for it
+        let checked = m.slots[k].pruned.is_some();
+        let pruned_call = |k: usize, it: &str| {
+            if checked {
+                format!(
+                    "            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {{\n                let code = pruned_{k}(s, {it});\n                if code != 0 {{\n                    sink.pruned(code);\n                }}\n            }}\n"
+                )
+            } else {
+                String::new()
+            }
+        };
         if !m.slots[k].cx.family.is_empty() {
-            writeln!(o, "    if (m[{}] >> {}) & 1 != 0 {{\n        let mut it = [0u64; FAM];\n        let it = &mut it;\n        loop {{\n        let mut t = *s;\n        let t = &mut t;\n        let r: u32 = {};", k / 64, k % 64, slot_body(m, k, "        ")).unwrap();
-            writeln!(o, "        let c = r & 3;\n        if c != DISABLED {{\n            let mut j = r >> 2;\n            while j > 0 {{\n                j -= 1;\n                n += 1;\n                sink.generated();\n                if c == BUILT {{\n                    sink.emit(t);\n                }} else if c == OVERFLOW {{\n                    sink.overflow();\n                }}\n            }}\n        }}\n        if cursor_done(it) {{\n            break;\n        }}\n        }}\n    }}").unwrap();
+            let from = if checked {
+                "        let from = *it;\n"
+            } else {
+                ""
+            };
+            writeln!(o, "    if (m[{}] >> {}) & 1 != 0 {{\n        let mut it = [0u64; FAM];\n        let it = &mut it;\n        loop {{\n{from}        let mut t = *s;\n        let t = &mut t;\n        let r: u32 = {};", k / 64, k % 64, slot_body(m, k, "        ")).unwrap();
+            writeln!(o, "        let c = r & 3;\n        if c != DISABLED {{\n            let mut j = r >> 2;\n            while j > 0 {{\n                j -= 1;\n                n += 1;\n                sink.generated();\n                if c == BUILT {{\n                    sink.emit(t);\n                }} else if c == OVERFLOW {{\n                    sink.overflow();\n                }}\n            }}\n{}        }}\n        if cursor_done(it) {{\n            break;\n        }}\n        }}\n    }}", pruned_call(k, "&from")).unwrap();
             continue;
         }
         writeln!(o, "    if (m[{}] >> {}) & 1 != 0 {{\n        let mut t = *s;\n        let t = &mut t;\n        let r: u32 = {};", k / 64, k % 64, slot_body(m, k, "        ")).unwrap();
-        writeln!(o, "        let c = r & 3;\n        if c != DISABLED {{\n            let mut j = r >> 2;\n            while j > 0 {{\n                j -= 1;\n                n += 1;\n                sink.generated();\n                if c == BUILT {{\n                    sink.emit(t);\n                }} else if c == OVERFLOW {{\n                    sink.overflow();\n                }}\n            }}\n        }}\n    }}").unwrap();
+        writeln!(o, "        let c = r & 3;\n        if c != DISABLED {{\n            let mut j = r >> 2;\n            while j > 0 {{\n                j -= 1;\n                n += 1;\n                sink.generated();\n                if c == BUILT {{\n                    sink.emit(t);\n                }} else if c == OVERFLOW {{\n                    sink.overflow();\n                }}\n            }}\n{}        }}\n    }}", pruned_call(k, "&[]")).unwrap();
     }
     writeln!(o, "    n\n}}\n").unwrap();
 
@@ -522,6 +658,12 @@ pub const INV_EVAL_ERROR: u32 = 1 << 30;
 /// Set in an `invariants_hold` code when evaluating the invariant gave a value outside the
 /// state encoding
 pub const INV_OVERFLOW: u32 = 1 << 29;
+/// Set in the code of a failed check on a pruned state (`Sink::pruned`, `INIT_PRUNED`) when it
+/// names a PROPERTY conjunct rather than an invariant
+pub const PRUNED_PROPERTY: u32 = 1 << 28;
+/// The code `Sink::pruned` takes for a pruned successor whose sequence the slot cut short at
+/// its capacity, so no check can run on it: an encoding overflow
+pub const PRUNED_TRUNCATED: u32 = 1 << 27;
 
 /// The cfg's INVARIANTs in order: 0 when every one holds, else the 1-based index into
 /// `INVARIANT_NAMES` of the first that fails, with `INV_OVERFLOW` or `INV_EVAL_ERROR` set
@@ -1176,6 +1318,77 @@ fn lay_calls(lay: &Lay, l: usize, us: &mut Univs, o: &mut String) -> usize {
     }
 }
 
+/// Decodes `v`, a value as an action stages it rather than as the layout packs it; returns
+/// how deep its `open` calls nest. A set described by runtime parts has no members to list
+fn v_calls(v: &V, l: usize, us: &mut Univs, o: &mut String) -> usize {
+    match v {
+        V::C(c) => {
+            cv_calls(c, o);
+            cv_depth(c)
+        }
+        V::I(e) => {
+            write!(o, "v.int({e}); ").unwrap();
+            0
+        }
+        V::B(e) => {
+            write!(o, "v.boolean({e}); ").unwrap();
+            0
+        }
+        V::E(u, code) => {
+            write!(o, "u{}({code}, v); ", us.ix(u)).unwrap();
+            u.list.iter().map(cv_depth).max().unwrap_or(0)
+        }
+        V::Seq(t, c) => ty_calls(t, c, l, us, o),
+        V::Set(u, ws) => {
+            let k = us.ix(u);
+            o.push_str("v.open(Kind::Set); ");
+            for (c, (code, _)) in ws.iter().enumerate() {
+                let n = u.len().saturating_sub(64 * c).min(64);
+                write!(
+                    o,
+                    "{{ let b{l}: u64 = {code}; let mut i{l} = 0u64; while i{l} < {n} {{ if (b{l} >> i{l}) & 1 != 0 {{ u{k}({} + i{l}, v); }} i{l} += 1; }} }} ",
+                    64 * c
+                )
+                .unwrap();
+            }
+            o.push_str("v.close(); ");
+            1 + u.list.iter().map(cv_depth).max().unwrap_or(0)
+        }
+        V::Rec(fs) => {
+            o.push_str("v.open(Kind::Rec); ");
+            let mut d = 0;
+            for (n, x) in fs {
+                write!(o, "v.field({}); ", text::str_lit(n)).unwrap();
+                d = d.max(v_calls(x, l + 1, us, o));
+            }
+            o.push_str("v.close(); ");
+            1 + d
+        }
+        V::Fun(kv) => {
+            let keys: Vec<&CV> = kv.iter().map(|(k, _)| k).collect();
+            let shape = Shape::of(&keys);
+            write!(o, "v.open(Kind::{}); ", shape.kind()).unwrap();
+            let mut d = 0;
+            for (k, x) in kv {
+                d = d.max(shape.key(k, o));
+                d = d.max(v_calls(x, l + 1, us, o));
+            }
+            o.push_str("v.close(); ");
+            1 + d
+        }
+        V::Tup(xs) => {
+            o.push_str("v.open(Kind::Seq); ");
+            let mut d = 0;
+            for x in xs {
+                d = d.max(v_calls(x, l + 1, us, o));
+            }
+            o.push_str("v.close(); ");
+            1 + d
+        }
+        V::Elems(_) | V::X(_) => unreachable!("show places every runtime set in a universe"),
+    }
+}
+
 /// The host-only `trace` module: state decoding into TLA+ values and successors tagged
 /// with the slot that built them, for counterexample traces
 fn trace_module(m: &Model, families: bool) -> String {
@@ -1186,6 +1399,46 @@ fn trace_module(m: &Model, families: bool) -> String {
         let mut calls = String::new();
         depth = depth.max(lay_calls(lay, 0, &mut us, &mut calls));
         writeln!(arms, "            {i} => {{ {calls}}}").unwrap();
+    }
+    // a pruned successor decodes from the values its slot staged, which need not fit the layout
+    let mut pruned_arms = String::new();
+    for (k, sl) in m.slots.iter().enumerate() {
+        let Some(p) = &sl.pruned else {
+            continue;
+        };
+        let mut vars = Vec::new();
+        for (n, _) in &m.layout.vars {
+            let mut calls = String::new();
+            let x = p
+                .shown
+                .get(n)
+                .expect("a built successor assigns every variable");
+            depth = depth.max(v_calls(x, 0, &mut us, &mut calls));
+            vars.push(calls);
+        }
+        let roots: Vec<&str> = vars.iter().map(|c| c.as_str()).collect();
+        writeln!(pruned_arms, "            {k} => {{").unwrap();
+        for st in needed(&p.shown_stmts, &roots) {
+            writeln!(pruned_arms, "                {st}").unwrap();
+        }
+        writeln!(pruned_arms, "                match i {{").unwrap();
+        for (i, calls) in vars.iter().enumerate() {
+            writeln!(pruned_arms, "                    {i} => {{ {calls}}}").unwrap();
+        }
+        writeln!(
+            pruned_arms,
+            "                    _ => {{}}\n                }}\n            }}"
+        )
+        .unwrap();
+    }
+    let mut init_arms = String::new();
+    for (j, (_, vals)) in m.init_pruned.iter().enumerate() {
+        for (i, c) in vals.iter().enumerate() {
+            let mut calls = String::new();
+            cv_calls(c, &mut calls);
+            depth = depth.max(cv_depth(c));
+            writeln!(init_arms, "            ({j}, {i}) => {{ {calls}}}").unwrap();
+        }
     }
     let mut univs = String::new();
     for (k, u) in us.0.iter().enumerate() {
@@ -1211,6 +1464,11 @@ fn trace_module(m: &Model, families: bool) -> String {
     } else {
         "let mut t = *s;\n                let r = super::build(s, &mut t, k);\n                if r & 3 == super::BUILT && r >> 2 > 0 {\n                    f(k, &t);\n                }"
     };
+    let pruned_build = if families {
+        "let mut it = [0u64; super::FAM];\n                loop {\n                    let from = it;\n                    let mut t = *s;\n                    let r = super::build(s, &mut t, k, &mut it);\n                    let code = if r & 3 == super::CONSTRAINED && r >> 2 > 0 { super::pruned(s, k, &from) } else { 0 };\n                    if code != 0 {\n                        f(k, code, &from);\n                    }\n                    if super::cursor_done(&it) {\n                        break;\n                    }\n                }"
+    } else {
+        "let mut t = *s;\n                let r = super::build(s, &mut t, k);\n                let code = if r & 3 == super::CONSTRAINED && r >> 2 > 0 { super::pruned(s, k, &[]) } else { 0 };\n                if code != 0 {\n                    f(k, code, &[]);\n                }"
+    };
     // one pass, as the arms and universes quote spec strings that may spell a placeholder
     text::fill(
         TRACE_MODULE,
@@ -1219,6 +1477,9 @@ fn trace_module(m: &Model, families: bool) -> String {
             ("@ARMS@", arms.trim_end()),
             ("@UNIVS@", univs.trim_end()),
             ("@BUILD@", build),
+            ("@PRUNED_BUILD@", pruned_build),
+            ("@PRUNED_ARMS@", pruned_arms.trim_end()),
+            ("@INIT_ARMS@", init_arms.trim_end()),
         ],
     )
 }
@@ -1391,23 +1652,6 @@ pub mod trace {
         t.finish()
     }
 
-    /// Writes `s` as TLC prints a state, one `/\ name = value` line per variable, or just
-    /// `name = value` for a lone variable
-    pub fn fmt_state<W: Write>(s: &State, w: &mut W) -> fmt::Result {
-        let n = super::VAR_NAMES.len();
-        for i in 0..n {
-            if i > 0 {
-                w.write_str("\n")?;
-            }
-            if n > 1 {
-                w.write_str("/\\ ")?;
-            }
-            write!(w, "{} = ", super::VAR_NAMES[i])?;
-            fmt_var(s, i, w)?;
-        }
-        Ok(())
-    }
-
     /// Every successor of `s` that Next builds and the CONSTRAINT keeps, each with the slot
     /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them
     pub fn successors<F: FnMut(u32, &State)>(s: &State, mut f: F) {
@@ -1422,6 +1666,55 @@ pub mod trace {
             }
             w += 1;
         }
+    }
+
+    /// Every successor of `s` that CONSTRAINT or ACTION_CONSTRAINT prunes and that fails a
+    /// check TLC still makes on it: its slot, the failure's code as `Sink::pruned` takes it and
+    /// the cursor its slot started from, in the order `successors` reaches them
+    pub fn pruned<F: FnMut(u32, u32, &[u64])>(s: &State, mut f: F) {
+        let m = super::enabled(s);
+        let mut w = 0;
+        while w < MASK_WORDS {
+            let mut b = m[w];
+            while b != 0 {
+                let k = (w as u32) * 64 + b.trailing_zeros();
+                b &= b - 1;
+                @PRUNED_BUILD@
+            }
+            w += 1;
+        }
+    }
+
+    /// Decodes variable `i` (an index into `VAR_NAMES`) of the successor slot `k` builds from
+    /// `s` with its cursor at `it`, from the values the slot computes before encoding them, so a
+    /// successor past a CONSTRAINT bound decodes too
+    pub fn pruned_var<V: Visit>(s: &State, k: u32, it: &[u64], i: usize, v: &mut V) {
+        match k {
+@PRUNED_ARMS@
+            _ => {}
+        }
+    }
+
+    /// Decodes variable `i` of the initial state at index `j` of `INIT_PRUNED`
+    pub fn init_pruned_var<V: Visit>(j: usize, i: usize, v: &mut V) {
+        match (j, i) {
+@INIT_ARMS@
+            _ => {}
+        }
+    }
+
+    /// Writes `pruned_var` as TLA+ text
+    pub fn fmt_pruned_var<W: Write>(s: &State, k: u32, it: &[u64], i: usize, w: &mut W) -> fmt::Result {
+        let mut t = Text::new(w);
+        pruned_var(s, k, it, i, &mut t);
+        t.finish()
+    }
+
+    /// Writes `init_pruned_var` as TLA+ text
+    pub fn fmt_init_pruned_var<W: Write>(j: usize, i: usize, w: &mut W) -> fmt::Result {
+        let mut t = Text::new(w);
+        init_pruned_var(j, i, &mut t);
+        t.finish()
     }
 }
 "#;

@@ -1362,6 +1362,56 @@
           "stateDepth": 1
         }
       ]
+    },
+    {
+      "path": "specs/regress/PrunedChecks.tla",
+      "models": [
+        {
+          "path": "specs/regress/PrunedChecksBound.cfg",
+          "result": "safety failure: Inv"
+        },
+        {
+          "path": "specs/regress/PrunedChecksResidual.cfg",
+          "result": "safety failure: SumInv"
+        },
+        {
+          "path": "specs/regress/PrunedChecksAction.cfg",
+          "result": "safety failure: Inv"
+        },
+        {
+          "path": "specs/regress/PrunedChecksProp.cfg",
+          "result": "action property failure: NoBigStep"
+        },
+        {
+          "path": "specs/regress/PrunedChecksOk.cfg",
+          "result": "success",
+          "distinctStates": 5,
+          "totalStates": 7,
+          "stateDepth": 5
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/PrunedStart.tla",
+      "models": [
+        {
+          "path": "specs/regress/PrunedStartInv.cfg",
+          "result": "safety failure: Low"
+        },
+        {
+          "path": "specs/regress/PrunedStartProp.cfg",
+          "result": "initial property failure"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/TracePruned.tla",
+      "models": [
+        {
+          "path": "specs/regress/TracePruned.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
     }
   ]
 }
