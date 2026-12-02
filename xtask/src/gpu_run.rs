@@ -448,11 +448,11 @@ const LIVE_MODELS: [(&str, &str); 13] = [
     ("live_ewd998_atd", "ok - 4097/53271/14"),
 ];
 
-/// PASS or FAIL for a liveness run against its expected verdict and counts, from the JSON
-/// line of the host's output (the last, as compute-sanitizer prints around it). A run of the
-/// wrong pass (the host's mode) fails, and so does a temporal failure without a lasso: a
-/// cycle and the state ids of its stem and cycle
-fn live_gate(text: &str, want: &str) -> Result<String> {
+/// PASS or FAIL for `model`'s liveness run against its expected verdict and counts, from the
+/// JSON line of the host's output (the last, as compute-sanitizer prints around it). A run of
+/// another model or the wrong pass (the host's mode) fails, and so does a temporal failure
+/// without a whole lasso
+fn live_gate(text: &str, model: &str, want: &str) -> Result<String> {
     let line = text
         .lines()
         .rev()
@@ -466,23 +466,46 @@ fn live_gate(text: &str, want: &str) -> Result<String> {
         .to_owned();
     let status = s(&d, "status")?;
     let got = format!("{status} {property} {}", triple(&d)?);
-    let mode = s(&d, "mode")?;
-    let ids = |part: &str| {
-        d.pointer(&format!("/extra/liveness/lasso_states/{part}"))
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len)
-    };
-    let lasso = status != "liveness_violated"
-        || (d.pointer("/lasso/cycle").and_then(Value::as_u64) > Some(0)
-            && ids("stem") > 0
-            && ids("cycle") > 0);
-    let pass = got == want && mode == "gpu-coloring-liveness" && lasso;
+    let (mode, spec) = (s(&d, "mode")?, s(&d, "spec")?);
+    let lasso = status != "liveness_violated" || whole_lasso(&d);
+    let pass = got == want && spec == model && mode == "gpu-coloring-liveness" && lasso;
     Ok(format!(
-        "{} {} {mode} {got}{} want {want}",
+        "{} {spec} {mode} {got}{} want {want}",
         if pass { "PASS" } else { "FAIL" },
-        s(&d, "spec")?,
         if lasso { "" } else { " (no lasso)" }
     ))
+}
+
+/// Whether a temporal failure's report carries its lasso whole: the state ids of a stem from
+/// an initial state and of a cycle from the stem's end back to it, one more id than each
+/// reported length, all below the distinct count
+fn whole_lasso(d: &Value) -> bool {
+    let ids = |part: &str| -> Option<Vec<u64>> {
+        d.pointer(&format!("/extra/liveness/lasso_states/{part}"))?
+            .as_array()?
+            .iter()
+            .map(Value::as_u64)
+            .collect()
+    };
+    let len = |part: &str| d.pointer(&format!("/lasso/{part}")).and_then(Value::as_u64);
+    let num = |key: &str| d.get(key).and_then(Value::as_u64);
+    let (Some(stem), Some(cycle), Some(n_stem), Some(n_cycle), Some(distinct), Some(init)) = (
+        ids("stem"),
+        ids("cycle"),
+        len("stem"),
+        len("cycle"),
+        num("distinct"),
+        num("init"),
+    ) else {
+        return false;
+    };
+    n_cycle > 0
+        && stem.len() as u64 == n_stem + 1
+        && cycle.len() as u64 == n_cycle + 1
+        && stem.first().is_some_and(|&s| s < init)
+        && stem.last() == cycle.first()
+        && cycle.first() == cycle.last()
+        && stem.iter().chain(&cycle).all(|&s| s < distinct)
 }
 
 impl Suite<'_> {
@@ -1932,7 +1955,7 @@ impl Suite<'_> {
                 continue;
             }
 
-            match live_gate(&read(&js), want) {
+            match live_gate(&read(&js), name, want) {
                 Ok(line) => {
                     ok &= line.starts_with("PASS");
                     self.echo(&line);
@@ -1954,7 +1977,7 @@ impl Suite<'_> {
                 .find(|(n, _)| *n == name)
                 .map_or("", |(_, w)| w);
             let text = read(&mc);
-            let verdict = live_gate(&text, want).is_ok_and(|g| g.starts_with("PASS"));
+            let verdict = live_gate(&text, name, want).is_ok_and(|g| g.starts_with("PASS"));
             if self.dry() || (verdict && text.contains("ERROR SUMMARY: 0 errors")) {
                 self.echo(&format!("memcheck clean ({name})"));
             } else {
@@ -1978,7 +2001,7 @@ impl Suite<'_> {
                 continue;
             }
 
-            match live_gate(&read(&js), "ok - 5843977/85612896/45") {
+            match live_gate(&read(&js), "live_aba_asyn_byz", "ok - 5843977/85612896/45") {
                 Ok(line) => {
                     ok &= line.starts_with("PASS");
                     let secs = t(&read(&js)).unwrap_or_default();

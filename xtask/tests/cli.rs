@@ -359,8 +359,9 @@ fn gpu_suite_runs_the_dry_pass_then_the_gates() {
 }
 
 /// A host binary for the genlive phase: live_weak (with its lasso) and AbaAsynByz match the
-/// CPU pass, live_strong_only fails without a lasso, live_counter reports the CPU pass's mode,
-/// the rest report the wrong counts
+/// CPU pass; live_term_each_done has no lasso, live_strong_only's stops short of its length,
+/// live_counter_init reports another model, live_counter the CPU pass's mode, and the rest
+/// the wrong counts
 const FAKE_LIVE_HOST: &str = r#"#!/bin/sh
 [ -n "$TLAGPU_ARGS_ONLY" ] && exit 0
 model= prev=
@@ -368,14 +369,16 @@ for a in "$@"; do
   [ "$prev" = --model ] && model=$a
   prev=$a
 done
-mode=gpu-coloring-liveness status=ok prop= d=10 g=20 dep=3
+spec=$model mode=gpu-coloring-liveness status=ok prop= d=10 g=20 dep=3
 case "$model" in
   live_weak) status=liveness_violated prop=', "property": "EventuallyHit", "lasso": {"stem": 0, "cycle": 2}, "extra": {"liveness": {"lasso_states": {"stem": [0], "cycle": [0, 1, 0]}}}' d=3 g=4 dep=3;;
-  live_strong_only) status=liveness_violated prop=', "property": "EventuallyHit"' d=3 g=4 dep=3;;
+  live_strong_only) status=liveness_violated prop=', "property": "EventuallyHit", "lasso": {"stem": 0, "cycle": 2}, "extra": {"liveness": {"lasso_states": {"stem": [0], "cycle": [0]}}}' d=3 g=4 dep=3;;
+  live_term_each_done) status=liveness_violated prop=', "property": "EachDone"' d=7 g=10 dep=3;;
+  live_counter_init) spec=live_counter status=property_violated prop=', "property": "StartsHigh"' d=1 g=1 dep=0;;
   live_counter) mode=cpu-coloring-liveness d=4 g=5 dep=4;;
   live_aba_asyn_byz) d=5843977 g=85612896 dep=45;;
 esac
-printf '{"spec": "%s", "mode": "%s", "status": "%s"%s, "distinct": %s, "generated_all": %s, "depth": %s, "seconds": 0.5}\n' "$model" $mode $status "$prop" $d $g $dep
+printf '{"spec": "%s", "mode": "%s", "status": "%s"%s, "init": 1, "distinct": %s, "generated_all": %s, "depth": %s, "seconds": 0.5}\n' "$spec" $mode $status "$prop" $d $g $dep
 [ $status = ok ]
 "#;
 
@@ -422,6 +425,9 @@ fn gpu_suite_gates_the_liveness_models_on_the_cpu_verdict() {
         "{out}"
     );
     assert!(out.contains("FAIL live_strong_only gpu-coloring-liveness liveness_violated EventuallyHit 3/4/3 (no lasso) want liveness_violated EventuallyHit 3/4/3\n"), "{out}");
+    assert!(out.contains("FAIL live_term_each_done gpu-coloring-liveness liveness_violated EachDone 7/10/3 (no lasso) want liveness_violated EachDone 7/10/3\n"), "{out}");
+    // the right verdict from another model's run
+    assert!(out.contains("FAIL live_counter gpu-coloring-liveness property_violated StartsHigh 1/1/0 want property_violated StartsHigh 1/1/0\n"), "{out}");
     assert!(out.contains("memcheck clean (live_weak)\n"), "{out}");
     // the fake host's counts for live_ewd998_atd are wrong, so its memcheck run is no clean run
     assert!(out.contains("memcheck failed (live_ewd998_atd)\n"), "{out}");
