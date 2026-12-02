@@ -797,23 +797,34 @@ pub fn gpu_liveness(args: &GenArgs, compact: Option<u64>) -> Result<bool> {
 
 pub fn cpu_bfs(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>) -> Result<Value> {
     let t = args.trace;
-    if !args.skip_liveness && with_model!(args.model.as_str(), P, Ok::<bool, Report>(P::LIVE))? {
-        if compact.is_some() {
-            bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
-        }
-
-        use crate::fair::LiveEngine;
-        let (inline, caps) = (args.inline, &args.live_caps);
-        return match args.liveness_engine {
-            LiveEngine::Tarjan => with_model!(args.model.as_str(), P, traced::<P>(crate::liveness::run::<P>(inline, threads), t, threads)),
-            LiveEngine::Coloring => with_model!(args.model.as_str(), P, traced::<P>(crate::fair::cpu::<P>(inline, threads, slots, caps), t, threads)),
-            LiveEngine::Cross => with_model!(args.model.as_str(), P, traced::<P>(crate::fair::cross::<P>(inline, threads, slots, caps), t, threads)),
-        };
+    if !args.skip_liveness
+        && let Some(out) = with_model!(args.model.as_str(), P, Ok::<_, Report>(cpu_live::<P>(args, threads, slots, compact)))?
+    {
+        return out;
     }
 
     match compact {
         Some(nb) => with_model!(args.model.as_str(), P, traced::<P>(cpu_compact_of::<P>(args.inline, threads, slots, nb), t, threads)),
         None => with_model!(args.model.as_str(), P, traced::<P>(cpu_bfs_of::<P>(args.inline, threads, slots), t, threads)),
+    }
+}
+
+/// A liveness model's run with the chosen pass, or None for a model without liveness checks.
+/// `P::LIVE` is a constant once `P` is known, so the build compiles no liveness pass for a
+/// safety-only model, which keeps a batch of large generated models within its build time
+fn cpu_live<P: Spec>(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>) -> Option<Result<Value>> {
+    if P::LIVE {
+        use crate::fair::LiveEngine;
+        let (inline, caps, t) = (args.inline, &args.live_caps, args.trace);
+        let run = match (compact, args.liveness_engine) {
+            (Some(_), _) => Err(eyre!("the liveness pass keeps its own state graph; --compact needs --skip-liveness")),
+            (None, LiveEngine::Tarjan) => crate::liveness::run::<P>(inline, threads),
+            (None, LiveEngine::Coloring) => crate::fair::cpu::<P>(inline, threads, slots, caps),
+            (None, LiveEngine::Cross) => crate::fair::cross::<P>(inline, threads, slots, caps),
+        };
+        Some(if compact.is_some() { run } else { traced::<P>(run, t, threads) })
+    } else {
+        None
     }
 }
 
@@ -933,12 +944,24 @@ pub mod gpu {
         LaunchConfig { grid_dim: (threads.div_ceil(BLOCK as u64).max(1) as u32, 1, 1), block_dim: (BLOCK, 1, 1), shared_mem_bytes: 0 }
     }
 
+    /// The coloring pass's run, or None for a model without liveness checks; as `cpu_live`,
+    /// a safety-only model's build has none of it
+    fn gpu_live<P: Spec>(args: &GenArgs, slots: u64, threads: usize) -> Option<Result<Value>> {
+        if P::LIVE {
+            let run = ptx_with(&format!("{}_lexpand", P::NAME), P::NAME).and_then(|ptx| crate::fair::gpu::run::<P>(ptx, slots, &args.live_caps));
+            Some(traced::<P>(run, args.trace, threads))
+        } else {
+            None
+        }
+    }
+
     pub fn bfs(args: &GenArgs, slots: u64, frontier: u64, cands: u64, levels: bool, compact: Option<u64>) -> Result<Value> {
         // the trace search runs on the host, so the kernels stay as they are
         let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
-        if super::gpu_liveness(args, compact)? {
-            let caps = &args.live_caps;
-            return with_model!(args.model.as_str(), P, ptx_with(&format!("{}_lexpand", P::NAME), P::NAME).and_then(|ptx| traced::<P>(crate::fair::gpu::run::<P>(ptx, slots, caps), t, threads)));
+        if super::gpu_liveness(args, compact)?
+            && let Some(out) = with_model!(args.model.as_str(), P, Ok::<_, Report>(gpu_live::<P>(args, slots, threads)))?
+        {
+            return out;
         }
 
         match compact {
