@@ -24,7 +24,7 @@ To parse any set of modules and time it, run:
 
 ```sh
 cargo build --release -p warpspec-syntax --example parse
-target/release/examples/parse $(find corpus/examples specs third_party/CommunityModules tools/tlapm-lib -name '*.tla')
+target/release/examples/parse $(find -L corpus/examples specs third_party/CommunityModules tools/tlapm-lib -name '*.tla')
 ```
 
-On the 1,208 modules in `specs/`, the tlaplus/Examples checkout, CommunityModules and the TLAPS library, the parser fails on 3 Examples modules that SANY's parser also rejects (they mix `SUBSET` and `\` without parentheses) and takes about 1 s.
+On the 681 modules in `specs/`, the tlaplus/Examples checkout, CommunityModules and the TLAPS library, the parser fails on 3 Examples modules that SANY's parser also rejects (they mix `SUBSET` and `\` without parentheses) and takes about half a second.
