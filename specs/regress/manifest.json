@@ -1,6 +1,75 @@
 {
   "modules": [
     {
+      "path": "specs/regress/ChooseOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/ChooseOrder.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ChooseOrderVar.tla",
+      "models": [
+        {
+          "path": "specs/regress/ChooseOrderVar.cfg",
+          "result": "success",
+          "distinctStates": 216,
+          "totalStates": 494,
+          "stateDepth": 6
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ChooseOrderMixed.tla",
+      "models": [
+        {
+          "path": "specs/regress/ChooseOrderMixed.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 5,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ChooseOrderSets.tla",
+      "models": [
+        {
+          "path": "specs/regress/ChooseOrderSets.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/EmptyDomainOrderCycle.tla",
+      "models": [
+        {
+          "path": "specs/regress/EmptyDomainOrderCycle.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RecordInFunctionSubset.tla",
+      "models": [
+        {
+          "path": "specs/regress/RecordInFunctionSubset.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
       "path": "specs/regress/SelArm.tla",
       "models": [
         {

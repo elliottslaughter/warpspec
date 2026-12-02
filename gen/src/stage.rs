@@ -2176,9 +2176,7 @@ impl<'a> Gen<'a> {
             }
             V::X(sx) => {
                 let dom = self.domain_x(cx, sx)?;
-                let u = Rc::new(Univ::new(dom.iter().map(|(x, _)| x.clone()).collect()));
-                let bits = dom.into_iter().map(|(_, g)| g).collect();
-                self.bits_to_set(cx, u, bits)
+                self.dom_to_set(cx, dom)
             }
             _ => Ok(v.clone()),
         }
@@ -2271,8 +2269,19 @@ impl<'a> Gen<'a> {
             return Ok(v);
         }
         let dom = self.domain_of(cx, &v)?;
+        self.dom_to_set(cx, dom)
+    }
+
+    /// A bitset of the elements `dom` lists, each present under its condition
+    fn dom_to_set(&self, cx: &mut Cx, dom: Vec<(CV, V)>) -> R<V> {
         let u = Rc::new(Univ::new(dom.iter().map(|(x, _)| x.clone()).collect()));
-        let bits = dom.into_iter().map(|(_, g)| g).collect();
+        let mut bits = vec![V::C(CV::Bool(false)); u.len()];
+        for (x, g) in dom {
+            // a value listed twice is in the set under either condition
+            let i = u.idx[&x];
+            let had = std::mem::replace(&mut bits[i], V::C(CV::Bool(false)));
+            bits[i] = self.or(cx, had, g)?;
+        }
         self.bits_to_set(cx, u, bits)
     }
 
@@ -5202,8 +5211,17 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// The elements of a described runtime set, each with the condition that it is in it
+    /// The elements of a described runtime set in value order, each with the condition that
+    /// it is in it
     fn domain_x(&self, cx: &mut Cx, sx: &SetX) -> R<Vec<(CV, V)>> {
+        // subsets come in bitmask order, and functions over a runtime domain grouped by it
+        let mut out = self.domain_x_any(cx, sx)?;
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    }
+
+    /// The elements of a described runtime set in the order its parts give them
+    fn domain_x_any(&self, cx: &mut Cx, sx: &SetX) -> R<Vec<(CV, V)>> {
         // every combination of one element per part, the conditions conjoined
         let product = |g: &Self, cx: &mut Cx, parts: Vec<Vec<(CV, V)>>| -> R<Vec<(Vec<CV>, V)>> {
             let total = parts
@@ -6291,8 +6309,8 @@ impl<'a> Gen<'a> {
                 }
             }
             Ast::Choose(b, body) => {
-                // the first element in value order that satisfies the body; TLC picks by its
-                // own order, which agrees for integers and whenever the choice is unique
+                // the first element in value order that satisfies the body, as TLC picks;
+                // `domain` ranges over every set in that order
                 let mut cands = Vec::new();
                 for (e2, g, _) in self.bindings(cx, env, std::slice::from_ref(&**b))? {
                     let Some(v) = self.member_ev(cx, &e2, &g, body)? else {

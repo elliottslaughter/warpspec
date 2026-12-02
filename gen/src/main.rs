@@ -947,6 +947,24 @@ fn compile(
     extra: &BTreeMap<String, BTreeSet<CV>>,
     reach: &BTreeMap<Rc<str>, Reach>,
 ) -> Result<(Model, Report)> {
+    cv::UNDECIDED_ORDER.with(|u| u.take());
+    let res = compile_staged(args, extra, reach);
+    // a set ordered apart from TLC may decide a CHOOSE, the order a set is ranged over, or
+    // whether two forms of one set are equal, so neither the model nor an error such as a
+    // false ASSUME would be TLC's
+    if let Some(pair) = cv::UNDECIDED_ORDER.with(|u| u.take()) {
+        bail!(
+            "TLC orders the sets {pair} by their members, which are too many to list or held in two forms"
+        );
+    }
+    res
+}
+
+fn compile_staged(
+    args: &Args,
+    extra: &BTreeMap<String, BTreeSet<CV>>,
+    reach: &BTreeMap<Rc<str>, Reach>,
+) -> Result<(Model, Report)> {
     let dir = args.spec.parent().unwrap_or(Path::new(".")).to_path_buf();
     let name = args.spec.file_stem().unwrap().to_string_lossy().to_string();
     let mut modules = Vec::new();
@@ -2864,5 +2882,62 @@ mod tests {
         let mut t = seq(int(0, 1));
         t.widen(5, &reach, &mut Vec::new());
         assert_eq!(t, seq(int(0, 1)));
+    }
+
+    /// CHOOSE and set equality follow TLC's value order, which puts smaller tuples, sets,
+    /// records and functions first and makes a function on strings a record: each ASSUME of
+    /// `tlc` holds in TLC, and `lex` expects the pick lexicographic order would give
+    #[test]
+    fn choose_follows_tlc_value_order() {
+        let tlc = compile_main(
+            "tlcorder",
+            &[(
+                "Main",
+                r#"EXTENDS FiniteSets, Naturals
+ASSUME (CHOOSE t \in {<<0, 0>>, <<1>>} : TRUE) = <<1>>
+ASSUME (CHOOSE E \in SUBSET {1, 2} : 2 \in E) = {2}
+ASSUME (CHOOSE r \in {[a |-> 0, b |-> 0], [z |-> 1]} : TRUE) = [z |-> 1]
+ASSUME (CHOOSE f \in {[i \in {2, 3} |-> 0], [i \in {5} |-> 0]} : TRUE) = [i \in {5} |-> 0]
+ASSUME (CHOOSE f \in {<<0, 0>>, [i \in {7} |-> 0]} : TRUE) = [i \in {7} |-> 0]
+ASSUME [a |-> 0] = [i \in {"a"} |-> 0]
+ASSUME Cardinality({[a |-> 0], [i \in {"a"} |-> 0]}) = 1
+ASSUME Cardinality({[{} -> Nat], [{1} -> {0, 1}]} \cup {{<<0>>, <<1>>, <<2>>}, [{} -> Nat]}) = 3
+ASSUME (CHOOSE S \in {{<<0>>}, [{} -> Nat], [{1} -> {0, 1}]} : TRUE) = {<<>>}"#,
+            )],
+            "",
+        );
+        assert!(tlc.is_ok(), "{tlc:?}");
+        let lex = compile_main(
+            "lexorder",
+            &[(
+                "Main",
+                r#"ASSUME (CHOOSE E \in SUBSET {1, 2} : 2 \in E) = {1, 2}"#,
+            )],
+            "",
+        );
+        let err = format!(
+            "{:?}",
+            lex.expect_err("the lexicographic pick is not TLC's")
+        );
+        assert!(err.contains("ASSUME 1 is false"), "{err}");
+        // TLC orders these by members this order cannot see: sets of one size too large to
+        // list, and one set in two forms
+        for (name, body) in [
+            (
+                "large",
+                r#"ASSUME (CHOOSE S \in {(1..512) \X (1..256), (2..257) \X (1..512)} : TRUE) # {}"#,
+            ),
+            (
+                "forms",
+                r#"ASSUME <<{0} \X {0}>> \in {<<{<<0, 0>>}>>, <<{<<1, 1>>, <<2, 2>>}>>}"#,
+            ),
+        ] {
+            let err = format!(
+                "{:?}",
+                compile_main(name, &[("Main", &format!("EXTENDS Naturals\n{body}"))], "")
+                    .expect_err("the order is not TLC's")
+            );
+            assert!(err.contains("TLC orders the sets"), "{name}: {err}");
+        }
     }
 }

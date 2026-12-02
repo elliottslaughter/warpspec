@@ -864,15 +864,17 @@ fn cv_tla(c: &CV) -> String {
         return match c {
             CV::Tup(xs) => format!("<<{}>>", join(xs, ", ")),
             CV::Set(xs) => format!("{{{}}}", join(xs, ", ")),
-            CV::Rec(fs) => {
+            CV::Rec(fs) if fs.iter().all(|(n, _)| is_name(n)) => {
                 let fs: Vec<String> = fs
                     .iter()
                     .map(|(n, x)| format!("{n} |-> {}", cv_tla(x)))
                     .collect();
                 format!("[{}]", fs.join(", "))
             }
-            CV::Fun(kv) => {
-                let kv: Vec<String> = kv
+            CV::Rec(_) | CV::Fun(_) => {
+                let kv: Vec<String> = c
+                    .graph()
+                    .unwrap()
                     .iter()
                     .map(|(k, x)| format!("{} :> {}", cv_tla(k), cv_tla(x)))
                     .collect();
@@ -918,19 +920,14 @@ fn cv_calls(c: &CV, o: &mut String) {
             xs.iter().for_each(|x| cv_calls(x, o));
             o.push_str("v.close(); ");
         }
-        CV::Rec(fs) => {
-            o.push_str("v.open(Kind::Rec); ");
-            for (n, x) in fs {
-                write!(o, "v.field({}); ", text::str_lit(n)).unwrap();
-                cv_calls(x, o);
-            }
-            o.push_str("v.close(); ");
-        }
-        CV::Fun(kv) => {
+        // a record holds any function on strings, which TLC prints as pairs when a string
+        // is no name
+        CV::Rec(_) | CV::Fun(_) => {
+            let kv = c.graph().unwrap();
             let keys: Vec<&CV> = kv.iter().map(|(k, _)| k).collect();
             let shape = Shape::of(&keys);
             write!(o, "v.open(Kind::{}); ", shape.kind()).unwrap();
-            for (k, x) in kv {
+            for (k, x) in &kv {
                 shape.key(k, o);
                 cv_calls(x, o);
             }
