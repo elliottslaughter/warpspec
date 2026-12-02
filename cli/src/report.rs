@@ -230,12 +230,14 @@ fn print_stats(s: &Stats) {
         "The depth of the complete state graph search is {}.",
         s.depth
     );
-    println!(
-        "Search took {} ({} states/s, {} distinct states/s).",
-        secs(s.seconds),
-        rate(s.generated_per_s),
-        rate(s.distinct_per_s)
-    );
+    if let Some(m) = &s.search {
+        println!(
+            "Search took {} ({} states/s, {} distinct states/s).",
+            secs(m.seconds),
+            rate(m.generated_per_s),
+            rate(m.distinct_per_s)
+        );
+    }
 }
 
 /// One line naming what happened, in TLC's words where TLC has them

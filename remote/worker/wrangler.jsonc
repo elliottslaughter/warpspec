@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "warpspec-remote-gateway",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "RATE_LIMITER", "class_name": "RateLimiterDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RateLimiterDO"] }],
+  // limits; see remote/README.md for what each costs at Modal's rates. Secrets are set with
+  // `wrangler secret put`: MODAL_ENDPOINT_URL, MODAL_AUTH_TOKEN and, to require keys, API_KEYS
+  "vars": {
+    "RATE_LIMIT_PER_MINUTE": "10",
+    "GLOBAL_RATE_LIMIT_PER_MINUTE": "120",
+    "MAX_IN_FLIGHT": "2",
+    "DAILY_GPU_SECONDS_PER_KEY": "1800",
+    "DAILY_GPU_SECONDS_PER_IP": "300",
+    "GLOBAL_DAILY_GPU_SECONDS": "14400",
+    "RESERVE_GPU_SECONDS": "135",
+    "GPU_OVERHEAD_SECONDS": "15",
+    "COMPILE_COST_WEIGHT": "0.25",
+    "UPSTREAM_TIMEOUT_SECONDS": "130",
+    "CORS_ORIGIN": "*"
+  }
+}

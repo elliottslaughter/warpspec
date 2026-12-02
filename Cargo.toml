@@ -1,9 +1,10 @@
-# The stable-Rust workspace: the `tla-gpu` CLI and the `tla-gpu-gen` generator. host/ stays
+# The stable-Rust workspace: the `warpspec` CLI, the `tla-gpu-gen` generator and the remote
+# GPU service's client, which the CLI's `remote` feature uses. host/ stays
 # standalone because `tla-gpu check` builds it against each generated model, and kernels/
 # needs cuda-oxide's pinned nightly toolchain
 [workspace]
 resolver = "3"
-members = ["cli", "gen"]
+members = ["cli", "gen", "remote/client"]
 exclude = ["host", "kernels"]
 
 [workspace.package]

@@ -6,12 +6,17 @@
 //! safety property violated, 13 temporal/liveness property violated, 76 an error evaluating an
 //! invariant, 75 one computing a successor, and 1 for anything that stopped the check itself
 //! (usage, an unsupported construct, a build failure, a full table)
+//!
+//! Built with the `remote` feature, `warpspec check --remote` checks the spec on the warpspec
+//! remote GPU service instead (`remote/`), with the same report and exit codes
 
 mod backend;
 mod cache;
 mod check;
 mod generator;
 mod outcome;
+#[cfg(feature = "remote")]
+mod remote;
 mod report;
 mod runner;
 mod runtime;
@@ -110,6 +115,29 @@ struct CheckArgs {
     /// a machine without the GPU
     #[arg(long, conflicts_with = "no_cache")]
     build_only: bool,
+    #[cfg(feature = "remote")]
+    #[command(flatten)]
+    remote: RemoteFlags,
+}
+
+/// Checking on the remote GPU service, which needs none of this machine's toolchains
+#[cfg(feature = "remote")]
+#[derive(Args)]
+struct RemoteFlags {
+    /// Check on the warpspec remote GPU service instead of this machine: safety only, no
+    /// counterexample trace; sends the spec, its cfg and the modules beside it
+    #[arg(
+        long,
+        conflicts_with_all = ["cpu", "gpu", "threads", "frontier", "libs", "trace_limit", "cache_dir", "no_cache", "build_only"]
+    )]
+    remote: bool,
+    /// The service's address [default: $WARPSPEC_REMOTE_URL]; the key comes from
+    /// $WARPSPEC_API_KEY
+    #[arg(long, value_name = "URL", requires = "remote")]
+    remote_url: Option<String>,
+    /// The GPU the remote check runs on
+    #[arg(long, value_enum, value_name = "TIER", requires = "remote")]
+    gpu_tier: Option<remote::Tier>,
 }
 
 #[derive(Args)]
@@ -148,15 +176,24 @@ fn main() -> ExitCode {
     match cli.cmd {
         Cmd::Check(args) => {
             let json = args.json;
-            let opts = check_options(args);
-            let report = check::run(opts);
-            if json {
-                println!("{}", report.to_json());
-            } else {
-                report.print_human();
+            #[cfg(feature = "remote")]
+            if args.remote.remote {
+                return finish(
+                    &remote::run(remote::RemoteCheck {
+                        spec: args.spec,
+                        cfg: args.cfg,
+                        url: args.remote.remote_url,
+                        tier: args.remote.gpu_tier.unwrap_or_default(),
+                        skip_liveness: args.generator.skip_liveness,
+                        int_bits: args.generator.int_bits,
+                        slots: args.slots,
+                        compact: args.compact,
+                        progress: !json,
+                    }),
+                    json,
+                );
             }
-
-            ExitCode::from(report.verdict.exit_code())
+            finish(&check::run(check_options(args)), json)
         }
         Cmd::Gen(args) => {
             let flags = generator::GenFlags {
@@ -203,6 +240,17 @@ fn check_options(args: CheckArgs) -> CheckOptions {
         build_only: args.build_only,
         progress: !args.json,
     }
+}
+
+/// Prints a finished check and gives its exit code
+fn finish(report: &report::Report, json: bool) -> ExitCode {
+    if json {
+        println!("{}", report.to_json());
+    } else {
+        report.print_human();
+    }
+
+    ExitCode::from(report.verdict.exit_code())
 }
 
 /// clap's error without its `error: ` prefix and closing `--help` advice

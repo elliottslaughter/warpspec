@@ -117,11 +117,11 @@ pub fn generate(
     }
 
     let text = strip_ansi(&stderr);
-    let (unchecked_assumptions, notes) = text
-        .lines()
-        .filter_map(|l| l.strip_prefix("note: "))
-        .map(str::to_string)
-        .partition(|n| n.starts_with("ASSUME ") && n.contains(" not checked"));
+    let (unchecked_assumptions, notes) = sort_notes(
+        text.lines()
+            .filter_map(|l| l.strip_prefix("note: "))
+            .map(str::to_string),
+    );
     // `<out>: 4 words, 45 slots, 1 initial states, deadlock check true`
     let summary = text
         .lines()
@@ -141,4 +141,12 @@ pub fn generate(
         summary,
         seconds,
     })
+}
+
+/// Splits the generator's notes (its `note: ` lines without the prefix) into the ASSUMEs it
+/// could not evaluate and everything else, in order
+pub fn sort_notes(notes: impl IntoIterator<Item = String>) -> (Vec<String>, Vec<String>) {
+    notes
+        .into_iter()
+        .partition(|n| n.starts_with("ASSUME ") && n.contains(" not checked"))
 }

@@ -61,6 +61,8 @@ The depth of the complete state graph search is 61.
 
 A GPU check needs an NVIDIA GPU, a CUDA 12.8+ driver, and `cuda-oxide` (`cargo xtask build install-oxide`). The first GPU run compiles the spec's kernels to PTX, which can take a few minutes for large models. To prebuild PTX on a machine without a GPU, run `WARPSPEC_ARCH=sm_120 warpspec check --gpu --build-only Spec.tla`.
 
+A remote GPU service for checking without a local GPU is in [remote/](remote/README.md), but it is not hosted yet. Its client flag, `warpspec check --remote [--remote-url URL] [--gpu-tier l40s|h100]`, exists only in a CLI built with the non-default `remote` feature (`cargo install --path cli --features remote`) and needs the address of a gateway you deploy yourself.
+
 [docs/architecture.md](docs/architecture.md) covers the generator, drivers, PTX builds, and repository layout.
 
 ## Limitations

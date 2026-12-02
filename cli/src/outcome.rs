@@ -7,11 +7,20 @@ use serde_json::Value;
 /// The search's totals, as TLC reports them
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Stats {
-    pub init: u64,
     pub distinct: u64,
     /// Every state Next generated, TLC's "states generated"
     pub generated: u64,
     pub depth: u64,
+    /// What a runner on this machine measures besides the totals; the remote service reports
+    /// only the totals
+    #[serde(flatten)]
+    pub search: Option<SearchStats>,
+}
+
+/// A local search's measurements beyond TLC's totals
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct SearchStats {
+    pub init: u64,
     pub widest_level: u64,
     /// Search time, without setup or compilation
     pub seconds: f64,
@@ -89,6 +98,9 @@ pub enum StopKind {
     Capacity,
     /// The runner failed in a way the CLI does not recognise
     Runner,
+    /// The remote service could not be reached, or refused or lost the check
+    #[cfg(feature = "remote")]
+    Remote,
 }
 
 impl Stop {
@@ -429,20 +441,36 @@ fn stats_of(v: &Value) -> Option<Stats> {
     let u = |k: &str| v.get(k).and_then(Value::as_u64);
     let f = |k: &str| v.get(k).and_then(Value::as_f64);
     Some(Stats {
-        init: u("init")?,
         distinct: u("distinct")?,
         generated: u("generated_all")?,
         depth: u("depth")?,
-        widest_level: u("widest_level").unwrap_or(0),
-        seconds: f("seconds")?,
-        distinct_per_s: f("distinct_per_s").unwrap_or(0.0),
-        generated_per_s: f("generated_per_s").unwrap_or(0.0),
+        search: Some(SearchStats {
+            init: u("init")?,
+            widest_level: u("widest_level").unwrap_or(0),
+            seconds: f("seconds")?,
+            distinct_per_s: f("distinct_per_s").unwrap_or(0.0),
+            generated_per_s: f("generated_per_s").unwrap_or(0.0),
+        }),
     })
 }
 
 /// What to do when a GPU level outgrows its frontier buffers, or under --compact its candidate
 /// buffer, which --frontier also sizes
 const FRONTIER_HINT: &str = "a GPU frontier or candidate buffer filled: raise --frontier (states per buffer, default 2^24; under --compact it sizes the candidate buffer too), or rerun on the CPU with --cpu in place of --gpu and without --frontier";
+
+/// The verdict for a remote check's `error` message. The service sends the runner's
+/// `checker error:` list as it is for a failed search, so it ranks the same way a local run's
+/// does; anything else, such as a failed build or a timeout, stops the check
+#[cfg(feature = "remote")]
+pub fn remote_run_error(message: &str) -> Verdict {
+    match checker_errors(message) {
+        Verdict::Stopped(Stop {
+            kind: StopKind::Runner,
+            ..
+        }) => Stop::new(StopKind::Runner, message).into(),
+        v => v,
+    }
+}
 
 /// One error the drivers report in a `checker error:` list
 #[derive(Debug, PartialEq)]

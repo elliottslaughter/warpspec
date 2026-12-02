@@ -5,6 +5,8 @@
 - Fix spec strings that spell a trace-template placeholder (`@UNIVS@`, `@ARMS@`, `@BUILD@`) being expanded inside a generated string literal, which broke the build or could splice spec text into code; all spec-derived text in generated Rust now goes through one escaping module
 - `--int-bits` accepts only 1 to 32 (TLC's integers are 32-bit) in both `warpspec` (which took up to 63) and `tla-gpu-gen` (which had no limit, so 64 or more wrapped the integer bounds computed from it)
 - Add `warpspec check --frontier N` to size the GPU frontier buffers (states per buffer, `2^24` by default; it also sizes the candidate buffer under `--compact`). A full frontier or candidate buffer now stops as a capacity error with a hint to raise it
+- Add the remote GPU service in `remote/` (a Cloudflare Worker gateway, a Modal backend and a Rust client) and `warpspec check --remote [--remote-url URL] [--gpu-tier l40s|h100]`, behind the CLI's non-default `remote` feature. The service is not hosted yet, so the default CLI is unchanged
+- `warpspec check --json` writes `stats` with `distinct`, `generated` and `depth` first; a remote check's `stats` hold only those three
 
 ## [0.1.0] - 2026-12-01
 
