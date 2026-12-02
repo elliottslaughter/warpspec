@@ -41,6 +41,13 @@ pub enum Ty {
         cap: Option<usize>,
         cap_c: bool,
     },
+    /// a record whose fields differ between values, such as one of several message kinds:
+    /// packed as the index of its field set in `shapes` (each a set of field names), then
+    /// every field any shape has, sorted, a field the value lacks packed as zero bits
+    Var {
+        shapes: Rc<Univ>,
+        fields: Vec<(String, Ty)>,
+    },
 }
 
 /// Where an integer bound came from, which decides what a value past it means
@@ -164,6 +171,10 @@ impl Ty {
             Ty::Bool => 1,
             Ty::Enum(u) => clog2(u.len() as u128),
             Ty::Rec(fs) => fs.iter().map(|(_, t)| t.width()).sum::<R<u32>>()?,
+            Ty::Var { shapes, fields } => {
+                clog2(shapes.len() as u128)
+                    + fields.iter().map(|(_, t)| t.width()).sum::<R<u32>>()?
+            }
             Ty::Fun(kv) => kv.iter().map(|(_, t)| t.width()).sum::<R<u32>>()?,
             Ty::Set(u) => u.len() as u32,
             Ty::Seq {
@@ -208,7 +219,27 @@ impl Ty {
                     out.sort_by(|a, b| a.0.cmp(&b.0));
                     Ty::Rec(out)
                 }
-                Sym::Cup(_) | Sym::Diff(..) => {
+                // a union of record sets, such as message kinds, holds records of each kind
+                // any other union keeps the error that sends the caller back to inferring
+                // the type from Init, as `{NULL} \cup Int` does
+                Sym::Cup(ss) => {
+                    let joined = ss.iter().try_fold(None::<Ty>, |acc, x| {
+                        let t = Ty::of_set(x).ok()?;
+                        Some(Some(match acc {
+                            None => t,
+                            Some(a) => a.union(&t)?,
+                        }))
+                    });
+                    match joined {
+                        Some(Some(t @ (Ty::Rec(_) | Ty::Var { .. }))) => t,
+                        _ => {
+                            return Err(format!(
+                                "{s} mixes an infinite set with other values and has no encoding of its own"
+                            ));
+                        }
+                    }
+                }
+                Sym::Diff(..) => {
                     return Err(format!(
                         "{s} mixes an infinite set with other values and has no encoding of its own"
                     ));
@@ -312,6 +343,113 @@ impl Ty {
         Ok(Ty::Enum(Rc::new(Univ::new(xs))))
     }
 
+    /// A type holding the values of both, when they have a common encoding: integer bounds
+    /// widen (an open side stays open), finite universes merge, and records with different
+    /// fields become a variant record
+    pub fn union(&self, other: &Ty) -> Option<Ty> {
+        let names =
+            |fs: &[(String, Ty)]| CV::set(fs.iter().map(|(n, _)| CV::Str(n.clone())).collect());
+        let merge = |u: &Univ, w: &Univ| {
+            let CV::Set(list) = CV::set(u.list.iter().chain(&w.list).cloned().collect()) else {
+                unreachable!()
+            };
+            Rc::new(Univ::new(list))
+        };
+        // every field of either side, each typed to hold both sides' values
+        let fields = |a: &[(String, Ty)], b: &[(String, Ty)]| -> Option<Vec<(String, Ty)>> {
+            let mut out: Vec<(String, Ty)> = a.to_vec();
+            for (n, t) in b {
+                match out.iter_mut().find(|(m, _)| m == n) {
+                    Some((_, s)) => *s = s.union(t)?,
+                    None => out.push((n.clone(), t.clone())),
+                }
+            }
+            out.sort_by(|x, y| x.0.cmp(&y.0));
+            Some(out)
+        };
+        let var = |shapes: Rc<Univ>, fields: Vec<(String, Ty)>| {
+            if shapes.len() == 1 {
+                Ty::Rec(fields)
+            } else {
+                Ty::Var { shapes, fields }
+            }
+        };
+        Some(match (self, other) {
+            (Ty::Int { lo: a, hi: b, .. }, Ty::Int { lo: c, hi: d, .. }) => Ty::Int {
+                lo: a.zip(*c).map(|(x, y)| x.min(y)),
+                hi: b.zip(*d).map(|(x, y)| x.max(y)),
+                lo_e: Edge::Encoding,
+                hi_e: Edge::Encoding,
+            },
+            (Ty::Bool, Ty::Bool) => Ty::Bool,
+            (Ty::Enum(u), Ty::Enum(w)) if u.tag.is_none() && w.tag.is_none() => {
+                Ty::Enum(merge(u, w))
+            }
+            (Ty::Set(u), Ty::Set(w)) if u.tag.is_none() && w.tag.is_none() => Ty::Set(merge(u, w)),
+            (Ty::Fun(x), Ty::Fun(y))
+                if x.len() == y.len() && x.iter().zip(y).all(|((k, _), (j, _))| k == j) =>
+            {
+                Ty::Fun(
+                    x.iter()
+                        .zip(y)
+                        .map(|((k, s), (_, t))| Some((k.clone(), s.union(t)?)))
+                        .collect::<Option<_>>()?,
+                )
+            }
+            (
+                Ty::Seq {
+                    elem: x, cap: c, ..
+                },
+                Ty::Seq {
+                    elem: y, cap: d, ..
+                },
+            ) => Ty::Seq {
+                elem: Box::new(x.union(y)?),
+                cap: c.zip(*d).map(|(c, d)| c.max(d)),
+                cap_c: false,
+            },
+            (Ty::Rec(x), Ty::Rec(y)) => {
+                let u = merge(&Univ::new(vec![names(x)]), &Univ::new(vec![names(y)]));
+                var(u, fields(x, y)?)
+            }
+            (Ty::Var { shapes, fields: x }, Ty::Rec(y))
+            | (Ty::Rec(y), Ty::Var { shapes, fields: x }) => {
+                var(merge(shapes, &Univ::new(vec![names(y)])), fields(x, y)?)
+            }
+            (
+                Ty::Var {
+                    shapes: u,
+                    fields: x,
+                },
+                Ty::Var {
+                    shapes: w,
+                    fields: y,
+                },
+            ) => var(merge(u, w), fields(x, y)?),
+            _ => return None,
+        })
+    }
+
+    /// Whether the path reads a field of a variant record, which a value may lack: TLC stops
+    /// on reading it there, so a bound on it is no bound on the packed field
+    pub fn reads_variant(&self, path: &[Step]) -> bool {
+        let Some((first, rest)) = path.split_first() else {
+            return false;
+        };
+        match (self, first) {
+            (Ty::Var { .. }, Step::Field(_)) => true,
+            (Ty::Fun(kv), Step::Key(k)) => kv
+                .iter()
+                .find(|(d, _)| d == k)
+                .is_some_and(|(_, t)| t.reads_variant(rest)),
+            (Ty::Rec(fs), Step::Field(f)) => fs
+                .iter()
+                .find(|(n, _)| n == f)
+                .is_some_and(|(_, t)| t.reads_variant(rest)),
+            _ => false,
+        }
+    }
+
     /// The type at a path of constant keys and field names
     pub fn at_mut(&mut self, path: &[Step]) -> R<&mut Ty> {
         let Some((first, rest)) = path.split_first() else {
@@ -323,7 +461,7 @@ impl Ty {
                 .find(|(d, _)| d == k)
                 .map(|(_, t)| t)
                 .ok_or(format!("{k} outside a function's domain"))?,
-            (Ty::Rec(fs), Step::Field(f)) => fs
+            (Ty::Rec(fs) | Ty::Var { fields: fs, .. }, Step::Field(f)) => fs
                 .iter_mut()
                 .find(|(n, _)| n == f)
                 .map(|(_, t)| t)
@@ -431,7 +569,7 @@ impl Ty {
                     *hi_e = Edge::Invariant(leaf);
                 }
             }
-            Ty::Rec(fs) => fs
+            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => fs
                 .iter_mut()
                 .for_each(|(n, t)| t.claimed(&format!("{path}.{n}"))),
             Ty::Fun(kv) => kv
@@ -453,7 +591,9 @@ impl Ty {
                     }
                 }
             }
-            Ty::Rec(fs) => fs.iter_mut().for_each(|(_, t)| t.unclaim()),
+            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => {
+                fs.iter_mut().for_each(|(_, t)| t.unclaim())
+            }
             Ty::Fun(kv) => kv.iter_mut().for_each(|(_, t)| t.unclaim()),
             Ty::Seq { elem, .. } => elem.unclaim(),
             Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
@@ -521,7 +661,7 @@ impl Ty {
                 ));
                 *self = wide;
             }
-            Ty::Rec(fs) => fs
+            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => fs
                 .iter_mut()
                 .for_each(|(_, t)| t.widen(slack, reach, notes)),
             Ty::Fun(kv) => kv
@@ -588,7 +728,7 @@ impl Ty {
                 *lo = Some(lo.unwrap_or(l));
                 *hi = Some(hi.unwrap_or(h));
             }
-            Ty::Rec(fs) => {
+            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => {
                 for (n, t) in fs {
                     let sub: Vec<CV> = vals.iter().filter_map(|v| v.field(n).ok()).collect();
                     t.fit_init(slack, &format!("{path}.{n}"), &sub, notes);
@@ -643,7 +783,7 @@ impl Ty {
                 }
                 Ok(())
             }
-            Ty::Rec(fs) => fs
+            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => fs
                 .iter_mut()
                 .try_for_each(|(n, t)| t.close(slack, &format!("{path}.{n}"), notes)),
             Ty::Fun(kv) => kv

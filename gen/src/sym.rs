@@ -131,6 +131,13 @@ fn encoding(t: &Ty) -> Ty {
             hi_e: Edge::Encoding,
         },
         Ty::Rec(fs) => Ty::Rec(fs.iter().map(|(n, t)| (n.clone(), encoding(t))).collect()),
+        Ty::Var { shapes, fields } => Ty::Var {
+            shapes: shapes.clone(),
+            fields: fields
+                .iter()
+                .map(|(n, t)| (n.clone(), encoding(t)))
+                .collect(),
+        },
         Ty::Fun(kv) => Ty::Fun(kv.iter().map(|(k, t)| (k.clone(), encoding(t))).collect()),
         Ty::Seq { elem, cap, .. } => Ty::Seq {
             elem: Box::new(encoding(elem)),
@@ -242,6 +249,18 @@ impl Emit<'_> {
                         .all(|x| x)
             }
             Ty::Seq { elem, .. } => self.fixed(elem, path)?,
+            // a variant record's fields share bits between shapes, which no per-leaf table
+            // remaps, so only one the permutation leaves alone is supported
+            Ty::Var { fields, .. } => {
+                for (n, t) in fields {
+                    if !self.fixed(t, path)? {
+                        return Err(format!(
+                            "{path}: SYMMETRY permutes field {n} of a record whose fields vary, which is not supported"
+                        ));
+                    }
+                }
+                true
+            }
         })
     }
 

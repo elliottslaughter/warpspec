@@ -905,6 +905,86 @@
           "result": "safety failure: TypeOK"
         }
       ]
+    },
+    {
+      "path": "specs/regress/VariantMsgs.tla",
+      "models": [
+        {
+          "path": "specs/regress/VariantMsgs.cfg",
+          "result": "success",
+          "distinctStates": 78,
+          "totalStates": 109,
+          "stateDepth": 13
+        },
+        {
+          "path": "specs/regress/VariantMsgsTrace.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VariantField.tla",
+      "models": [
+        {
+          "path": "specs/regress/VariantField.cfg",
+          "result": "evaluation error: Bound"
+        },
+        {
+          "path": "specs/regress/VariantFieldConstraint.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/VariantFieldExcept.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VariantConstraintOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/VariantConstraintOrder.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/VariantConstraintKey.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/VariantConstraintParam.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VariantConstraintLocal.tla",
+      "models": [
+        {
+          "path": "specs/regress/VariantConstraintLocal.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ConstraintErrorOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/ConstraintErrorOrder.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ConstraintBoundHidesField.tla",
+      "models": [
+        {
+          "path": "specs/regress/ConstraintBoundHidesField.cfg",
+          "result": "evaluation error"
+        }
+      ]
     }
   ]
 }

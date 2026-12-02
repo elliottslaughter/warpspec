@@ -18,7 +18,7 @@ Every TLC row matches on distinct states, generated states, and search depth. Se
 
 ## tlaplus/Examples
 
-`warpspec` compiles 152 of the 191 exhaustive-search models in [tlaplus/Examples](https://github.com/tlaplus/Examples). On the CPU, 148 agree with TLC 1.8.0 (134 on exact state counts and depth, 14 on the same violated invariant or action property), 1 stops cleanly with an encoding overflow (`EWD998Chan`), and 3 have no CPU reference (`MCKVSSafetyLarge` runs on GPU in 3.93 s; 2 have no TLC oracle). None gives a wrong count or verdict. All 16 counterexample traces match TLC, and 104 models plus the benchmark suite are cross-checked on an NVIDIA L40S. See [docs/benchmarks.md](docs/benchmarks.md) for the full breakdown.
+`warpspec` compiles 152 of the 191 exhaustive-search models in [tlaplus/Examples](https://github.com/tlaplus/Examples). On the CPU, 149 agree with TLC 1.8.0 (135 on exact state counts and depth, 14 on the same violated invariant or action property), and 3 have no CPU reference (`MCKVSSafetyLarge` runs on GPU in 3.93 s; 2 have no TLC oracle). None gives a wrong count or verdict. All 17 counterexample traces match TLC, and 104 models plus the benchmark suite are cross-checked on an NVIDIA L40S. See [docs/benchmarks.md](docs/benchmarks.md) for the full breakdown.
 
 ## Quickstart
 

@@ -65,6 +65,10 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
         "specs/regress/ParamStateTrace.cfg",
         "regress/param_state_trace-w1.log",
     ),
+    (
+        "specs/regress/VariantMsgsTrace.cfg",
+        "regress/variant_msgs_trace-w1.log",
+    ),
 ];
 
 /// Options for `cargo xtask verify traces`

@@ -1051,6 +1051,44 @@ fn ty_calls(t: &Ty, raw: &str, l: usize, us: &mut Univs, o: &mut String) -> usiz
             write!(o, "i{l} += 1; }} v.close(); }} ").unwrap();
             1 + d
         }
+        // the shape index in the low bits says which fields the record has
+        Ty::Var { shapes, fields } => {
+            let sw = crate::ty::clog2(shapes.len() as u128);
+            write!(
+                o,
+                "{{ let r{l}: u64 = {raw}; let k{l} = r{l} & {:#x}; v.open(Kind::Rec); ",
+                mask(sw)
+            )
+            .unwrap();
+            let mut off = sw;
+            let mut d = 0;
+            for (n, ft) in fields {
+                let has: Vec<String> = shapes
+                    .list
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, sh)| CV::Str(n.clone()).member(sh).unwrap_or(false))
+                    .map(|(i, _)| i.to_string())
+                    .collect();
+                let fw = ft.width().unwrap_or(0);
+                let sub = if fw == 0 {
+                    "0u64".to_string()
+                } else {
+                    format!("((r{l} >> {off}) & {:#x})", mask(fw))
+                };
+                write!(
+                    o,
+                    "if matches!(k{l}, {}) {{ v.field({n:?}); ",
+                    has.join(" | ")
+                )
+                .unwrap();
+                d = d.max(ty_calls(ft, &sub, l + 1, us, o));
+                o.push_str("} ");
+                off += fw;
+            }
+            o.push_str("v.close(); } ");
+            1 + d
+        }
         Ty::Rec(_) | Ty::Fun(_) => {
             let kids = keys_of(t);
             let shape = Shape::of(&kids.iter().map(|k| &k.0).collect::<Vec<_>>());

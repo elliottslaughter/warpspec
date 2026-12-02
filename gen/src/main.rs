@@ -843,6 +843,11 @@ impl<'a> Gen<'a> {
         let Some((_, t)) = types.iter_mut().find(|(n, _)| n == var) else {
             return false;
         };
+        // a constraint on a field a variant record may lack stays a constraint, evaluated as
+        // TLC evaluates it, rather than a bound that skips the values lacking the field
+        if from_constraint && t.reads_variant(path) {
+            return false;
+        }
         let Ok(t) = t.at_mut(path) else { return false };
         match (t, is_len) {
             (Ty::Seq { cap, cap_c, .. }, true) => {
@@ -898,6 +903,15 @@ fn describe(t: &Ty) -> String {
         Ty::Rec(fs) => format!(
             "[{}]",
             fs.iter()
+                .map(|(n, t)| format!("{n}: {}", describe(t)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Ty::Var { shapes, fields } => format!(
+            "one of {} records [{}]",
+            shapes.len(),
+            fields
+                .iter()
                 .map(|(n, t)| format!("{n}: {}", describe(t)))
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -1219,12 +1233,18 @@ fn compile(
         g.conjuncts(&d.body, &None, &mut con_conj).map_err(e)?;
     }
     let mut residual = Vec::new();
+    // TLC evaluates a constraint's conjuncts in order and stops at the first false one, so a
+    // conjunct is a bound only while every one before it is: a bound after a residual conjunct
+    // would prune a successor before TLC evaluates that conjunct on it, and narrow the types
+    // it is staged under, hiding an error TLC raises there
     for (a, env) in &con_conj {
-        match g.bound_atom(env, a) {
-            Some((path, is_len, lo, hi))
-                if Gen::apply_bound(&mut types, &path, is_len, lo, hi, Edge::Constraint) => {}
-            _ => residual.push((*a, env.clone())),
+        if residual.is_empty()
+            && let Some((path, is_len, lo, hi)) = g.bound_atom(env, a)
+            && Gen::apply_bound(&mut types, &path, is_len, lo, hi, Edge::Constraint)
+        {
+            continue;
         }
+        residual.push((*a, env.clone()));
     }
     for (a, env) in &inv_conj {
         if let Some((path, is_len, lo, hi)) = g.bound_atom(env, a) {
@@ -1985,7 +2005,7 @@ fn type_set<'a>(g: &Gen<'a>, env: &Env<'a>, v: &str, a: &'a Ast) -> Option<CV> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, compile, generate};
+    use super::{Args, Report, compile, generate};
     use crate::ty::{Edge, Past, Reach, Ty};
     use clap::Parser;
     use std::collections::BTreeMap;
@@ -2039,6 +2059,11 @@ mod tests {
 
     /// Writes `files` (module name, body) and the cfg into a fresh directory and compiles Main
     fn compile_main(case: &str, files: &[(&str, &str)], cfg: &str) -> color_eyre::Result<()> {
+        compile_report(case, files, cfg).map(|_| ())
+    }
+
+    /// `compile_main`, keeping the report of what the generator inferred
+    fn compile_report(case: &str, files: &[(&str, &str)], cfg: &str) -> color_eyre::Result<Report> {
         // tests run in parallel and may reuse a case name, so each call gets its own directory
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -2056,7 +2081,7 @@ mod tests {
             dir.join("Main.cfg").to_str().unwrap(),
             dir.join("out.rs").to_str().unwrap(),
         ]);
-        let r = compile(&args, &BTreeMap::new(), &BTreeMap::new()).map(|_| ());
+        let r = compile(&args, &BTreeMap::new(), &BTreeMap::new()).map(|(_, report)| report);
         std::fs::remove_dir_all(&dir).unwrap();
         r
     }
@@ -2598,6 +2623,119 @@ mod tests {
         ];
         for (case, files, cfg, want) in cases {
             let err = compile_main(case, files, cfg)
+                .err()
+                .unwrap_or_else(|| panic!("{case} must be refused"));
+            assert!(format!("{err:?}").contains(want), "{case}: {err:?}");
+        }
+    }
+
+    /// A union of record sets types its members as one variant record, while any other union
+    /// that mixes in an infinite set leaves the type to be inferred from Init, as before
+    #[test]
+    fn unions_type_records_as_variants_and_others_from_init() {
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\n";
+        let msgs = compile_report(
+            "unionrecs",
+            &[(
+                "Main",
+                "EXTENDS Naturals\nVARIABLE m\nMsg == [t : {\"a\"}] \\cup [t : {\"b\"}, q : Nat]\nInit == m = [t |-> \"a\"]\nNext == m' = IF m.t = \"a\" THEN [t |-> \"b\", q |-> 2] ELSE [t |-> \"a\"]\nTypeOK == m \\in Msg",
+            )],
+            cfg,
+        )
+        .expect("a union of record sets is a variant record");
+        assert!(
+            msgs.types.iter().any(|t| t.contains("one of 2 records")),
+            "{:?}",
+            msgs.types
+        );
+        let buf = compile_report(
+            "unionint",
+            &[(
+                "Main",
+                "EXTENDS Naturals\nVARIABLE b\nInit == b = [i \\in 1..2 |-> \"none\"]\nNext == b' = [b EXCEPT ![1] = \"none\"]\nTypeOK == b \\in [1..2 -> {\"none\"} \\cup Int]",
+            )],
+            cfg,
+        )
+        .expect("a union with Int falls back to Init's values");
+        assert!(
+            buf.notes
+                .iter()
+                .any(|n| n.contains("b: the invariant's set has no encoding")),
+            "{:?}",
+            buf.notes
+        );
+    }
+
+    /// A variant record compared with or tested against what TLC stops on, or permuted by a
+    /// SYMMETRY in a field, is refused rather than given a value TLC never computes
+    #[test]
+    fn variant_records_refuse_what_tlc_stops_on() {
+        let main = |extra: &str, inv: &str| {
+            format!(
+                "EXTENDS Naturals, TLC\nCONSTANT P\nVARIABLES m, d\nTypeOK == m \\in [q : Nat] \\cup [who : P]\nInit == m = [q |-> 0] /\\ d = {{\"q\"}}\nNext == m' = [who |-> CHOOSE p \\in P : TRUE] /\\ d' = d\n{extra}\nInv == {inv}"
+            )
+        };
+        let cfg = "CONSTANT P = {p1, p2}\nINIT Init\nNEXT Next\nINVARIANT TypeOK\nINVARIANT Inv\n";
+        let cases = [
+            // TLC: comparing a record with an integer is an error
+            (
+                "varint",
+                main("", "m /= 0"),
+                cfg.to_string(),
+                "which TLC stops on",
+            ),
+            // TLC: testing a record for membership in Nat is an error
+            (
+                "varnat",
+                main("", "m \\notin Nat"),
+                cfg.to_string(),
+                "membership of a record whose fields vary",
+            ),
+            // TLC: [q |-> 0] is in [d -> Nat] while d = {"q"}
+            (
+                "varfuncset",
+                main("", "m \\in [d -> Nat] \\/ m.who \\in P"),
+                cfg.to_string(),
+                "membership of a record whose fields vary",
+            ),
+            (
+                "varsymmetry",
+                main("Perms == Permutations(P)", "TRUE"),
+                format!("{cfg}SYMMETRY Perms\n"),
+                "SYMMETRY permutes field who",
+            ),
+            // TLC: comparing a record with a Boolean is an error, which the arm for Booleans
+            // must not take as unequal
+            (
+                "varbool",
+                main("", "m # (d = {})"),
+                cfg.to_string(),
+                "which TLC stops on",
+            ),
+            // TLC: comparing a record with a typed model value is an error
+            (
+                "vartyped",
+                main("", "m # (CHOOSE p \\in P : TRUE)"),
+                cfg.replace("{p1, p2}", "{a_1, a_2}"),
+                "which TLC stops on",
+            ),
+            // TLC types a model value by its first character whatever that is
+            (
+                "vardigit",
+                main("", "m # (CHOOSE p \\in P : TRUE)"),
+                cfg.replace("{p1, p2}", "{1_x, 2_x}"),
+                "which TLC stops on",
+            ),
+            // TLC: tests "val" \in Nat, its error, before it reaches the names x and z
+            (
+                "varsetorder",
+                "EXTENDS Naturals\nVARIABLES m, s\nTypeOK == m \\in [a : {\"val\"}, x : Nat] \\cup [a : {\"val\"}, y : BOOLEAN]\nInit == m \\in {[a |-> \"val\", x |-> 0], [a |-> \"val\", y |-> TRUE]} /\\ s = {0}\nNext == UNCHANGED <<m, s>>\nInv == m \\notin [a : Nat, z : s]".to_string(),
+                cfg.to_string(),
+                "compared with the members of Nat",
+            ),
+        ];
+        for (case, body, cfg, want) in cases {
+            let err = compile_main(case, &[("Main", &body)], &cfg)
                 .err()
                 .unwrap_or_else(|| panic!("{case} must be refused"));
             assert!(format!("{err:?}").contains(want), "{case}: {err:?}");
