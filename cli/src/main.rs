@@ -50,8 +50,9 @@ struct GeneratorFlags {
     /// CommunityModules/modules (repeatable)
     #[arg(long = "lib", value_name = "DIR")]
     libs: Vec<PathBuf>,
-    /// Bits for an integer whose type and constraints leave a side unbounded
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=63))]
+    /// Bits for an integer whose type and constraints leave a side unbounded: 1 to 32, as
+    /// TLC's integers are 32-bit
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=32))]
     int_bits: Option<u32>,
     /// Skip liveness, action and initial-state PROPERTY checks (required for --gpu or --compact)
     #[arg(long)]

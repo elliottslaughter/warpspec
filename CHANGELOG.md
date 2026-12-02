@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Fix spec strings that spell a trace-template placeholder (`@UNIVS@`, `@ARMS@`, `@BUILD@`) being expanded inside a generated string literal, which broke the build or could splice spec text into code; all spec-derived text in generated Rust now goes through one escaping module
-- `tla-gpu-gen --int-bits` accepts only 1 to 32, as wider values wrapped the integer bounds computed from it
+- `--int-bits` accepts only 1 to 32 (TLC's integers are 32-bit) in both `warpspec` (which took up to 63) and `tla-gpu-gen` (which had no limit, so 64 or more wrapped the integer bounds computed from it)
 
 ## [0.1.0] - 2026-12-01
 

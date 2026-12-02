@@ -51,7 +51,7 @@ The depth of the complete state graph search is 61.
 | `--cpu`, `--gpu` | Pick the driver (defaults to GPU when CUDA and `cuda-oxide` are installed, CPU otherwise) |
 | `--threads N\|auto` | CPU threads (default: one per core) |
 | `--slots N`, `--compact BUCKETS` | Fingerprint table size (8 bytes/slot, `2^27` default) or compact table (~6 bytes/state); both take `2^k` |
-| `--lib DIR`, `--int-bits N`, `--skip-liveness` | Generator options |
+| `--lib DIR`, `--int-bits N` (1 to 32), `--skip-liveness` | Generator options |
 | `--no-trace`, `--trace-limit N` | Skip counterexample traces, or cap the number of states printed |
 | `--json` | Emit one JSON object on stdout |
 | `--cache-dir DIR`, `--no-cache`, `--build-only` | Override cache directory (`WARPSPEC_CACHE_DIR`), skip caching, or build without running |

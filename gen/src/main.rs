@@ -38,8 +38,8 @@ struct Args {
     spec: PathBuf,
     cfg: PathBuf,
     out: PathBuf,
-    /// Bits for an integer whose type and constraints leave a side unbounded, at most 32 as
-    /// TLC's integers are 32-bit; a wider span would wrap the bounds computed from it
+    /// Bits for an integer whose type and constraints leave a side unbounded: 1 to 32, as
+    /// TLC's integers are 32-bit
     #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=32))]
     int_bits: u32,
     /// Extra directories to look for EXTENDS modules in, before the built-in CommunityModules
