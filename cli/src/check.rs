@@ -51,6 +51,27 @@ pub fn parse_count(s: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("expected a positive number or 2^k, not {s:?}"))
 }
 
+/// A byte count such as `0`, `4096`, `512M`, `64G` or `1TiB`
+pub fn parse_bytes(s: &str) -> Result<u64, String> {
+    let t = s.trim();
+    let t = t
+        .strip_suffix("iB")
+        .or_else(|| t.strip_suffix('B'))
+        .unwrap_or(t);
+    let (num, shift) = match t.chars().last() {
+        Some('K' | 'k') => (&t[..t.len() - 1], 10),
+        Some('M' | 'm') => (&t[..t.len() - 1], 20),
+        Some('G' | 'g') => (&t[..t.len() - 1], 30),
+        Some('T' | 't') => (&t[..t.len() - 1], 40),
+        _ => (t, 0),
+    };
+    num.replace('_', "")
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(1 << shift))
+        .ok_or_else(|| format!("expected a byte count such as 512M or 64G, not {s:?}"))
+}
+
 pub struct CheckOptions {
     pub spec: PathBuf,
     pub cfg: Option<PathBuf>,
@@ -60,6 +81,8 @@ pub struct CheckOptions {
     pub compact: Option<u64>,
     /// GPU frontier buffer capacity in states; the runner's default when `None`
     pub frontier: Option<u64>,
+    /// `--spill`, which needs `compact`
+    pub spill: Option<runner::Spill>,
     pub generator: GenFlags,
     pub no_trace: bool,
     pub trace_limit: Option<u64>,
@@ -263,6 +286,7 @@ pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
         slots: opts.slots,
         compact: opts.compact,
         frontier: opts.frontier,
+        spill: opts.spill.clone(),
         gpu,
         skip_liveness: opts.generator.skip_liveness,
         no_trace: opts.no_trace,

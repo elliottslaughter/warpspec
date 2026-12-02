@@ -100,14 +100,15 @@ INVARIANTS TypeOK MutualExclusion
 ## Scaling up
 
 - Increase one constant at a time; distinct states usually grow geometrically. The JSON gives `stats.seconds` and `stats.distinct_per_s` so you can extrapolate.
-- `--threads N` sets the CPU thread count (default: all cores). `--slots N` (or `2^k`) sizes the fingerprint table: 8 bytes a slot, and the default is 2^27 slots (1 GiB). Keep it at least 1.5× the expected distinct states. `--compact 2^k` stores states in about 6 bytes each instead.
+- `--threads N` sets the CPU thread count (default: all cores). `--slots N` (or `2^k`) sizes the fingerprint table: 8 bytes a slot, and the default is 2^27 slots (1 GiB). Keep it at least 1.5× the expected distinct states. `--compact 2^k` stores states in about 6 bytes each instead. For a model that outgrows even that, add `--spill DIR` (on a fast disk): the overflow goes to host memory, then to files, and the counts stay exact; it is slower, so use it only when the table would fill.
 - `--gpu` runs on an NVIDIA GPU, 10–40× faster than the CPU on large models. The first run of each spec compiles kernels with cuda-oxide (installed by `cargo xtask build install-oxide` in a checkout), which takes minutes. If anything is missing, the error is a one-line setup hint. Without `--cpu` or `--gpu`, the checker uses a GPU when one and the toolchain are present, and the CPU otherwise.
 
 ## Useful flags
 
 ```
 warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--threads N|auto] [--slots N] [--compact BUCKETS]
-              [--frontier N] [--skip-liveness] [--no-trace] [--trace-limit N] [--lib DIR]... [--int-bits N]
+              [--frontier N] [--spill DIR [--spill-ram BYTES]] [--skip-liveness] [--no-trace]
+              [--trace-limit N] [--lib DIR]... [--int-bits N]
               [--json] [--cache-dir DIR] [--no-cache]
 warpspec gen Spec.tla Spec.cfg Out.rs      # only the generated Rust, to see how a spec was lowered
 ```

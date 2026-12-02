@@ -52,6 +52,7 @@ The depth of the complete state graph search is 61.
 | `--threads N\|auto` | CPU threads (default: one per core) |
 | `--slots N`, `--compact BUCKETS` | Fingerprint table size (8 bytes/slot, `2^27` default) or compact table (~6 bytes/state); both take `2^k` |
 | `--frontier N` | GPU frontier buffer size in states per buffer (`2^24` default; also sizes the candidate buffer with `--compact`); takes `2^k` |
+| `--spill DIR`, `--spill-ram BYTES` | With `--compact`: once the visited set or frontier outgrows the compact table (on the GPU, device memory), keep the rest in host memory (`--spill-ram`; on Linux it defaults to half the available memory, elsewhere it is required) and then in files under `DIR`; counts match the run without it, and it is off by default |
 | `--lib DIR`, `--int-bits N` (1 to 32), `--skip-liveness` | Generator options |
 | `--no-trace`, `--trace-limit N` | Skip counterexample traces and lassos, or cap the states a trace search keeps |
 | `--json` | Emit one JSON object on stdout |

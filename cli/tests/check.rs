@@ -135,6 +135,51 @@ fn ewd998_n3_matches_tlc_in_human_and_json_output() {
 }
 
 #[test]
+fn spill_to_files_keeps_tlc_counts() {
+    // a compact set of 1,024 buckets holds about 8,000 states, so EWD998 N = 3 flushes it
+    // into runs many times, and 64 KiB of host memory sends most runs and chunks to files
+    let dir = target().join("spill-cli");
+    std::fs::create_dir_all(&dir).expect("spill dir");
+    let out = run(&[
+        "check",
+        "specs/ewd998/EWD998.tla",
+        "specs/ewd998/EWD998_N3_safety.cfg",
+        "--cpu",
+        "--threads",
+        "8",
+        "--compact",
+        "1024",
+        "--slots",
+        "2^16",
+        "--spill",
+        dir.to_str().expect("utf-8"),
+        "--spill-ram",
+        "64K",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (1_520_618, 11_238_019, 59));
+    let spill = &v["runner"]["extra"]["spill"];
+    assert!(spill["flushes"].as_u64().expect("flushes") > 100, "{v}");
+    assert!(spill["file_runs"].as_u64().expect("file runs") > 0, "{v}");
+    assert_eq!(std::fs::read_dir(&dir).expect("spill dir").count(), 0);
+
+    let usage = run(&[
+        "check",
+        "specs/ewd998/EWD998.tla",
+        "--cpu",
+        "--spill",
+        dir.to_str().expect("utf-8"),
+    ]);
+    assert_eq!(usage.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&usage.stderr).contains("--compact"),
+        "{usage:?}"
+    );
+}
+
+#[test]
 fn lamport_mutex_finds_its_cfg_and_matches_tlc() {
     let out = run(&[
         "check",

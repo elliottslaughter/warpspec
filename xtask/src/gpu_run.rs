@@ -79,6 +79,9 @@ pub enum Phase {
     Genncu,
     /// PaxosCommit
     Genpc,
+    /// The spill tier: every path forced against TLC, then the largest models with the hot
+    /// tier held to a fraction of their states
+    Spill,
 }
 
 const PHASE_NAMES: &[(&str, Phase)] = &[
@@ -106,6 +109,7 @@ const PHASE_NAMES: &[(&str, Phase)] = &[
     ("sym", Phase::Sym),
     ("genncu", Phase::Genncu),
     ("genpc", Phase::Genpc),
+    ("spill", Phase::Spill),
 ];
 
 /// The phases to run, from a comma-separated list; they always run in the suite's order
@@ -861,6 +865,10 @@ impl Suite<'_> {
 
         if ph.has(Phase::Genpc) {
             self.genpc()?;
+        }
+
+        if ph.has(Phase::Spill) {
+            self.spill()?;
         }
 
         Ok(())
@@ -1666,6 +1674,91 @@ impl Suite<'_> {
         Ok(())
     }
 
+    fn spill(&mut self) -> Result<()> {
+        // gen-gpu-bfs --spill gated on TLC's counts. The forced runs hold the hot tier to 2^12
+        // to 2^16 buckets (about 31K to 500K states before a flush), so every level flushes
+        // and looks misses up in the runs; kvs_small's 2^14-state candidate buffer is smaller
+        // than a 2^12-state span's successors, so its spans overflow and rerun shorter;
+        // --spill-ram 0 puts every run and frontier chunk in a file. The scale runs then hold
+        // the largest models' hot tiers to 2^25 or 2^26 buckets (about 314M or 684M states
+        // at the 0.85 flush load), a quarter to a third of their states, so runs of hundreds
+        // of millions of keys merge and answer lookups on the device's behalf
+        let dir = self.file("spill-files");
+        let dir = dir.to_string_lossy().into_owned();
+        let mut bad = false;
+        let cases: [(&str, u32, u32, u32, u32, &str, &str); 6] = [
+            ("ewd998_n3", 12, 16, 12, 16, "0", "1520618/11238019/59"),
+            ("lm_c6", 12, 16, 12, 16, "1G", "724274/2729079/61"),
+            ("kvs_small", 14, 16, 12, 14, "64M", "3409605/56349379/23"),
+            ("kvs_medium", 16, 20, 16, 20, "4G", "17220672/365609473/22"),
+            ("pc_r3", 25, 28, 24, 27, "", "1357590081/25802622634/41"),
+            (
+                "ewd998p5_n4",
+                26,
+                29,
+                26,
+                27,
+                "",
+                "2127805446/23823264566/136",
+            ),
+        ];
+        for (m, nb, slots, frontier, cands, ram, want) in cases {
+            let mut a = args(&[
+                "gen-gpu-bfs",
+                "--model",
+                m,
+                "--compact",
+                &p2(nb),
+                "--slots",
+                &p2(slots),
+                "--frontier",
+                &p2(frontier),
+                "--candidates",
+                &p2(cands),
+                "--spill",
+                &dir,
+            ]);
+            // the scale runs take the default budget, half the host's available memory
+            if !ram.is_empty() {
+                a.extend(args(&["--spill-ram", ram]));
+            }
+
+            let (js, err) = (
+                self.file(&format!("spill-{m}.json")),
+                self.file(&format!("spill-{m}.err")),
+            );
+            if !self.host_to(&a, &js, &err)? {
+                self.tail(&err, 3);
+                bad = true;
+                continue;
+            }
+
+            bad |= !gate_passes(&js, want);
+            self.show(gate(&js, want))?;
+            self.show(json(&read(&js)).and_then(|d| {
+                let sp = &d["extra"]["spill"];
+                let n = |k: &str| sp[k].as_u64().ok_or_else(|| eyre!("no spill.{k}"));
+                Ok(format!(
+                    "{m} spill {} s flushes {} runs {} file runs {} found in runs {} reruns {} peak ram {}",
+                    py_round(f(&d, &["seconds"])?, 3),
+                    n("flushes")?,
+                    n("runs")?,
+                    n("file_runs")?,
+                    n("found_in_runs")?,
+                    n("reruns")?,
+                    n("peak_ram")?
+                ))
+            }))?;
+        }
+
+        if bad {
+            self.echo("spill phase FAILED");
+            self.compact_failed = true;
+        }
+
+        Ok(())
+    }
+
     fn sym(&mut self) -> Result<()> {
         // the Examples SYMMETRY models against TLC's manifest counts (tlaplus/Examples
         // ca16805), pre-registered in research symmetry-2026-11-08.md; voting and german_data
@@ -1995,8 +2088,8 @@ fn dry_pass(opts: &SuiteOpts) -> Result<bool> {
 }
 
 /// Runs the suite: the dry pass, then (unless `dry_only`) the phases for real, with results
-/// in `results/gpu/<tag>`. Returns whether every gate held; a failed compact, sizetest, kvs
-/// or sym phase fails the job after the later phases have run
+/// in `results/gpu/<tag>`. Returns whether every gate held; a failed compact, sizetest, kvs,
+/// sym or spill phase fails the job after the later phases have run
 pub fn suite(opts: &SuiteOpts) -> Result<bool> {
     if opts.phases.has(Phase::Build) {
         return Err(BuildPhase.into());

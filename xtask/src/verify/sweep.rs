@@ -36,7 +36,14 @@ pub struct SweepOpts {
     pub tsv: PathBuf,
     /// Check these cfgs instead of the generated ones and the fixtures (`SWEEP_CFGS`)
     pub cfgs: Option<Vec<String>>,
+    /// Force the spill tier with a compact set of this many buckets (`SWEEP_SPILL`)
+    pub spill: Option<u64>,
 }
+
+/// The level table a forced-spill run gets: 2^14 slots, so frontier chunks of 2,048 states
+pub const SPILL_SLOTS: u64 = 1 << 14;
+/// The host memory a forced-spill run may fill before its runs and chunks go to files
+pub const SPILL_RAM: &str = "1M";
 
 /// The host is shared with timing jobs that wait for a quiet box
 pub const MAX_SWEEP_THREADS: u64 = 16;
@@ -302,9 +309,16 @@ impl Sweep<'_> {
         }
 
         // 16M slots first; a model that fills them gets 256M (2 GB) once. The verdict needs
-        // no counterexample, whose states could also read as a diagnostic here
+        // no counterexample, whose states could also read as a diagnostic here. A spilling run
+        // never fills its level table, so it runs once
+        let spill_dir = self.out_dir.join("spill");
+        let tries: &[u64] = if self.opts.spill.is_some() {
+            &[SPILL_SLOTS]
+        } else {
+            &[1 << 24, 1 << 28]
+        };
         let mut last = None;
-        for slots in [1u64 << 24, 1 << 28] {
+        for &slots in tries {
             let mut cmd = Command::new(host);
             cmd.args([
                 "gen-cpu-bfs",
@@ -316,6 +330,18 @@ impl Sweep<'_> {
                 &slots.to_string(),
                 "--no-trace",
             ]);
+            if let Some(buckets) = self.opts.spill {
+                // the tier checks safety; liveness keeps its own graph in memory
+                cmd.args([
+                    "--skip-liveness",
+                    "--compact",
+                    &buckets.to_string(),
+                    "--spill-ram",
+                    SPILL_RAM,
+                ])
+                .arg("--spill")
+                .arg(&spill_dir);
+            }
             match capture(&mut cmd, Some(self.opts.timeout))? {
                 Waited::Done(c) => {
                     let full = c.both().contains("table full");
@@ -337,7 +363,8 @@ impl Sweep<'_> {
         let c = last.expect("the loop runs at least once");
         let (got, _) = parse_run(c.status.success(), &c.stdout, &c.both(), 120)?;
         let head = fs::read_to_string(self.out_dir.join(format!("{}.rs", g.name)))?;
-        let safety_only = util::first_chars(&head, 4000).contains("SAFETY ONLY");
+        let safety_only =
+            self.opts.spill.is_some() || util::first_chars(&head, 4000).contains("SAFETY ONLY");
         let (expected, verdict) = judge(&oracle, &got, safety_only);
         Ok(row(expected, got.to_string(), &verdict))
     }

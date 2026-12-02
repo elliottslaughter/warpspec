@@ -22,6 +22,8 @@ pub trait Spec: 'static {
     const INIT_GENERATED: u64;
     type St: Copy + Send + Sync + AsRef<[u64]> + 'static;
     fn init() -> &'static [Self::St];
+    /// The state packed in the first `W` words of `w`
+    fn load(w: &[u64]) -> Self::St;
     /// Expands `s` into `sink`; returns the successors Next generated (0 is a deadlock)
     fn successors<K: GenSink<Self::St>>(s: &Self::St, inline: bool, sink: &mut K) -> u32;
     /// The cfg's invariants, in the order `invariants_hold` checks them
@@ -261,6 +263,12 @@ macro_rules! models {
                     INIT
                 }
 
+                fn load(w: &[u64]) -> Self::St {
+                    assert!(w.len() >= $name::W, "a state takes {} words", $name::W);
+                    // SAFETY: w holds at least W words, as asserted
+                    unsafe { $name::load(w.as_ptr()) }
+                }
+
                 fn successors<K: GenSink<Self::St>>(s: &Self::St, inline: bool, sink: &mut K) -> u32 {
                     let mut a = Adapter(sink);
                     if inline {
@@ -408,10 +416,10 @@ pub struct GenArgs {
 }
 
 /// Open-addressing set of nonzero 64-bit fingerprints, the CPU twin of the kernel's set
-struct FpTable(Box<[AtomicU64]>);
+pub(crate) struct FpTable(pub(crate) Box<[AtomicU64]>);
 
 impl FpTable {
-    fn new(cap: u64) -> Self {
+    pub(crate) fn new(cap: u64) -> Self {
         // a zeroed boxed slice comes from calloc, so untouched pages stay unmapped
         let zeros = vec![0u64; cap as usize].into_boxed_slice();
         // SAFETY: AtomicU64 has the size and alignment of u64, and the box owns the slice
@@ -426,9 +434,14 @@ impl FpTable {
 
     /// `insert`, with the slot the key sits in
     fn insert_at<P: Spec>(&self, fp: u64) -> (u32, usize) {
+        self.insert_within::<P>(fp, MAX_PROBE)
+    }
+
+    /// `insert_at`, reporting the table full after `probes` probes
+    fn insert_within<P: Spec>(&self, fp: u64, probes: u32) -> (u32, usize) {
         let cap = self.0.len() as u64;
         let mut i = P::slot_of(fp, cap);
-        for _ in 0..MAX_PROBE {
+        for _ in 0..probes {
             let slot = &self.0[i as usize];
             let cur = slot.load(Ordering::Relaxed);
             if cur == fp {
@@ -454,13 +467,13 @@ impl FpTable {
 }
 
 /// The compact visited set (model/cset.rs) in host memory
-struct CSet {
-    g: cset::Geo,
-    w: Box<[AtomicU64]>,
+pub(crate) struct CSet {
+    pub(crate) g: cset::Geo,
+    pub(crate) w: Box<[AtomicU64]>,
 }
 
 impl CSet {
-    fn new(nb: u64) -> Result<Self> {
+    pub(crate) fn new(nb: u64) -> Result<Self> {
         if !(cset::MIN_NB..=1 << 32).contains(&nb) {
             bail!("--compact takes {}..=2^32 buckets", cset::MIN_NB);
         }
@@ -471,17 +484,17 @@ impl CSet {
         Ok(Self { g: cset::Geo::new(nb), w })
     }
 
-    fn word(&self, j: u64, k: usize) -> &AtomicU64 {
+    pub(crate) fn word(&self, j: u64, k: usize) -> &AtomicU64 {
         &self.w[j as usize * cset::WORDS + k]
     }
 
     /// Whether the set holds `fp`; no insert may run concurrently
-    fn has(&self, fp: u64) -> bool {
+    pub(crate) fn has(&self, fp: u64) -> bool {
         self.g.has(|j| std::array::from_fn(|k| self.word(j, k).load(Ordering::Relaxed)), fp)
     }
 
     /// Adds `fp`, absent and distinct from every concurrent insert; false when full
-    fn add(&self, fp: u64) -> bool {
+    pub(crate) fn add(&self, fp: u64) -> bool {
         self.g.add(
             |j| cset::count(self.word(j, 7).load(Ordering::Relaxed)),
             |j| {
@@ -509,9 +522,9 @@ impl CSet {
 
 /// Runs `f` on every item of `segs` across `threads` workers, each with its own state from
 /// `init`, handing out work in chunks of `CHUNK`; returns the workers' states
-fn par_over<T: Sync, S: Send>(segs: &[Vec<T>], threads: usize, init: impl Fn() -> S + Sync, f: impl Fn(&mut S, &T) + Sync) -> Vec<S> {
+pub(crate) fn par_over<T: Sync, S: Send, V: AsRef<[T]> + Sync>(segs: &[V], threads: usize, init: impl Fn() -> S + Sync, f: impl Fn(&mut S, &T) + Sync) -> Vec<S> {
     const CHUNK: usize = 1024;
-    let chunks: Vec<(usize, usize)> = segs.iter().enumerate().flat_map(|(g, v)| (0..v.len()).step_by(CHUNK).map(move |a| (g, a))).collect();
+    let chunks: Vec<(usize, usize)> = segs.iter().enumerate().flat_map(|(g, v)| (0..v.as_ref().len()).step_by(CHUNK).map(move |a| (g, a))).collect();
     let idx = AtomicUsize::new(0);
     std::thread::scope(|sc| {
         let handles: Vec<_> = (0..threads)
@@ -521,7 +534,7 @@ fn par_over<T: Sync, S: Send>(segs: &[Vec<T>], threads: usize, init: impl Fn() -
                     loop {
                         let k = idx.fetch_add(1, Ordering::Relaxed);
                         let Some(&(g, a)) = chunks.get(k) else { break };
-                        let seg = &segs[g];
+                        let seg = segs[g].as_ref();
                         for x in &seg[a..(a + CHUNK).min(seg.len())] {
                             f(&mut st, x);
                         }
@@ -539,7 +552,7 @@ fn par_over<T: Sync, S: Send>(segs: &[Vec<T>], threads: usize, init: impl Fn() -
 /// Append-only storage in chunks of fixed capacity: a level's buffers stay within one chunk
 /// a thread of their length, where a vector that doubles briefly holds both copies, which is
 /// what a run under a memory cap has to budget for
-struct Chunks<T>(Vec<Vec<T>>);
+pub(crate) struct Chunks<T>(pub(crate) Vec<Vec<T>>);
 
 impl<T> Chunks<T> {
     const LEN: usize = 1 << 20;
@@ -562,17 +575,26 @@ impl<T> Chunks<T> {
 
 /// The expand phase's sink: dedups one level in the level table, keeping each first copy
 /// with its fingerprint and slot
-struct LevelSink<'a, P: Spec> {
+pub(crate) struct LevelSink<'a, P: Spec> {
     table: &'a FpTable,
-    cand: Chunks<(P::St, u64, usize)>,
-    gen_all: u64,
-    gen_in: u64,
-    err: u64,
+    /// Probes after which an insert finds the table full
+    probes: u32,
+    pub(crate) cand: Chunks<(P::St, u64, usize)>,
+    pub(crate) gen_all: u64,
+    pub(crate) gen_in: u64,
+    pub(crate) err: u64,
 }
 
 impl<'a, P: Spec> LevelSink<'a, P> {
-    fn new(table: &'a FpTable) -> Self {
-        Self { table, cand: Chunks::new(), gen_all: 0, gen_in: 0, err: 0 }
+    pub(crate) fn new(table: &'a FpTable) -> Self {
+        Self::bounded(table, MAX_PROBE)
+    }
+
+    /// A sink whose inserts give up after `probes` probes: a spilling run reruns a span that
+    /// fills its level table, and stopping at a few probes keeps that cheap, where linear
+    /// probing near full load costs up to the table's size per insert
+    pub(crate) fn bounded(table: &'a FpTable, probes: u32) -> Self {
+        Self { table, probes, cand: Chunks::new(), gen_all: 0, gen_in: 0, err: 0 }
     }
 }
 
@@ -583,8 +605,14 @@ impl<P: Spec> GenSink<P::St> for LevelSink<'_, P> {
 
     fn emit(&mut self, s: &P::St) {
         self.gen_in += 1;
+        // a full table fails each insert only after MAX_PROBE probes, and the level stops (or,
+        // spilling, runs again in parts) either way
+        if self.err & ERR_TABLE_FULL != 0 {
+            return;
+        }
+
         let fp = P::fingerprint(s);
-        match self.table.insert_at::<P>(fp) {
+        match self.table.insert_within::<P>(fp, self.probes) {
             (0, _) => {}
             (1, slot) => self.cand.push((*s, fp, slot)),
             _ => self.err |= ERR_TABLE_FULL,
@@ -756,7 +784,7 @@ pub(crate) fn summary<P: Spec>(mode: &str, t: &Totals, secs: f64, extra: Value) 
     })
 }
 
-pub fn cpu_bfs(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>) -> Result<Value> {
+pub fn cpu_bfs(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>, spill: &crate::spill::SpillArgs) -> Result<Value> {
     let t = args.trace;
     if !args.skip_liveness && with_model!(args.model.as_str(), P, Ok::<bool, Report>(P::LIVE))? {
         if compact.is_some() {
@@ -766,9 +794,11 @@ pub fn cpu_bfs(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>)
         return with_model!(args.model.as_str(), P, traced::<P>(crate::liveness::run::<P>(args.inline, threads, !t.no_trace), t, threads));
     }
 
-    match compact {
-        Some(nb) => with_model!(args.model.as_str(), P, traced::<P>(cpu_compact_of::<P>(args.inline, threads, slots, nb), t, threads)),
-        None => with_model!(args.model.as_str(), P, traced::<P>(cpu_bfs_of::<P>(args.inline, threads, slots), t, threads)),
+    match (compact, spill.config()?) {
+        (Some(nb), Some(cfg)) => with_model!(args.model.as_str(), P, traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, slots, nb, &cfg), t, threads)),
+        (Some(nb), None) => with_model!(args.model.as_str(), P, traced::<P>(cpu_compact_of::<P>(args.inline, threads, slots, nb), t, threads)),
+        (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
+        (None, None) => with_model!(args.model.as_str(), P, traced::<P>(cpu_bfs_of::<P>(args.inline, threads, slots), t, threads)),
     }
 }
 
@@ -858,7 +888,7 @@ pub mod gpu {
     /// `cargo xtask verify gpu-build` compiled apart from this binary), else the embedded build.
     /// Fails unless that PTX holds the model's kernels: kernels/src/lib.rs builds only some
     /// of the models the host compiles, such as none of the CPU-only trace fixtures
-    fn ptx_for<P: Spec>() -> Result<Ptx> {
+    pub(crate) fn ptx_for<P: Spec>() -> Result<Ptx> {
         let (src, origin) = match std::env::var_os("TLAGPU_PTX").filter(|p| !p.is_empty()) {
             Some(path) => {
                 let label = format!("TLAGPU_PTX={}", path.to_string_lossy());
@@ -875,24 +905,26 @@ pub mod gpu {
 
     /// The `invariants_hold` code in stats[4], which the kernels keep as the most of
     /// `u32::MAX - code`, so that zero means none and the lowest code wins
-    fn inv_code(key: u64) -> u32 {
+    pub(crate) fn inv_code(key: u64) -> u32 {
         if key == 0 { 0 } else { u32::MAX - key as u32 }
     }
 
-    fn cfg(threads: u64) -> LaunchConfig {
+    pub(crate) fn cfg(threads: u64) -> LaunchConfig {
         LaunchConfig { grid_dim: (threads.div_ceil(BLOCK as u64).max(1) as u32, 1, 1), block_dim: (BLOCK, 1, 1), shared_mem_bytes: 0 }
     }
 
-    pub fn bfs(args: &GenArgs, slots: u64, frontier: u64, cands: u64, levels: bool, compact: Option<u64>) -> Result<Value> {
+    pub fn bfs(args: &GenArgs, slots: u64, frontier: u64, cands: u64, levels: bool, compact: Option<u64>, spill: &crate::spill::SpillArgs) -> Result<Value> {
         if !args.skip_liveness && with_model!(args.model.as_str(), P, Ok::<bool, Report>(P::LIVE))? {
             bail!("the GPU driver checks safety only; run gen-cpu-bfs for the model's liveness PROPERTIES, or pass --skip-liveness");
         }
 
         // the trace search runs on the host, so the kernels stay as they are
         let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
-        match compact {
-            Some(nb) => with_model!(args.model.as_str(), P, ptx_for::<P>().and_then(|ptx| traced::<P>(compact_of::<P>(ptx, args.inline, slots, frontier, cands, levels, nb), t, threads))),
-            None => with_model!(args.model.as_str(), P, ptx_for::<P>().and_then(|ptx| traced::<P>(bfs_of::<P>(ptx, args.inline, slots, frontier, levels), t, threads))),
+        match (compact, spill.config()?) {
+            (Some(nb), Some(cfg)) => with_model!(args.model.as_str(), P, ptx_for::<P>().and_then(|ptx| traced::<P>(crate::spill::gpu::run::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, &cfg), t, threads))),
+            (Some(nb), None) => with_model!(args.model.as_str(), P, ptx_for::<P>().and_then(|ptx| traced::<P>(compact_of::<P>(ptx, args.inline, slots, frontier, cands, levels, nb), t, threads))),
+            (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
+            (None, None) => with_model!(args.model.as_str(), P, ptx_for::<P>().and_then(|ptx| traced::<P>(bfs_of::<P>(ptx, args.inline, slots, frontier, levels), t, threads))),
         }
     }
 

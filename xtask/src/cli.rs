@@ -192,9 +192,15 @@ pub struct SweepArgs {
     /// A batch build's limit in seconds
     #[arg(long, env = "SWEEP_BUILD_TIMEOUT", default_value_t = 2400)]
     pub build_timeout: u64,
-    /// The output file (default results/gen/sweep-check.tsv)
+    /// The output file (default results/gen/sweep-check.tsv, or sweep-check-spill.tsv with
+    /// --spill)
     #[arg(long, env = "SWEEP_TSV")]
     pub tsv: Option<PathBuf>,
+    /// Force the spill tier on every model, safety only: a compact set of this many buckets,
+    /// a 2^14-slot level table and 1 MiB of host memory, past which runs and frontier chunks
+    /// go to files under model/sweep/spill
+    #[arg(long, env = "SWEEP_SPILL", value_name = "BUCKETS")]
+    pub spill: Option<u64>,
 }
 
 /// `cargo xtask verify traces`
@@ -265,7 +271,7 @@ pub struct SuiteArgs {
     /// The results directory's name under results/gpu
     pub tag: String,
     /// Comma-separated phases: check,bench,size,sizeprobe,n5,ncu,fp,hostfp,pciediag,pcie,
-    /// lmcheck,lmbench,lmbig,lmncu,compact,gencheck,genbench,genbig,sizetest,kvs,sym,genncu,genpc
+    /// lmcheck,lmbench,lmbig,lmncu,compact,gencheck,genbench,genbig,sizetest,kvs,sym,genncu,genpc,spill
     #[arg(default_value = "check,bench,fp")]
     pub phases: Phases,
     /// The host binary (default ~/.cache/tla-gpu/target-host-gpu/release/tla-gpu-host)
@@ -383,8 +389,13 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                     jobs: a.jobs,
                     timeout: Duration::from_secs(a.timeout),
                     build_timeout: Duration::from_secs(a.build_timeout),
-                    tsv: a.tsv.unwrap_or(root.join("results/gen/sweep-check.tsv")),
+                    tsv: a.tsv.unwrap_or(root.join(if a.spill.is_some() {
+                        "results/gen/sweep-check-spill.tsv"
+                    } else {
+                        "results/gen/sweep-check.tsv"
+                    })),
                     cfgs: a.cfgs.filter(|c| c.iter().any(|s| !s.is_empty())),
+                    spill: a.spill,
                 };
                 sweep::sweep_check(&root, &opts)?;
             }

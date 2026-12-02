@@ -19,6 +19,7 @@ use ewd998::{Params, Sink};
 mod generated;
 mod lamport;
 mod liveness;
+mod spill;
 mod trace;
 
 // model/cset.rs asks cuda-oxide to unroll its scan; nothing to do on the CPU
@@ -122,6 +123,8 @@ enum Cmd {
         /// (model/cset.rs; 12 states a bucket at >= 2^28 buckets) instead of 8-byte slots
         #[arg(long)]
         compact: Option<u64>,
+        #[command(flatten)]
+        spill: spill::SpillArgs,
     },
     /// Breadth-first search of a generated model on GPU 0
     GenGpuBfs {
@@ -145,6 +148,8 @@ enum Cmd {
         /// Print one line per level to stderr
         #[arg(long)]
         levels: bool,
+        #[command(flatten)]
+        spill: spill::SpillArgs,
     },
     /// Insert pseudo-random keys into a GPU set in batches until a load factor
     FpBench {
@@ -182,9 +187,9 @@ impl Cmd {
             Cmd::LmCpuBfs { model, .. } | Cmd::LmGpuBfs { model, .. } => {
                 model.params()?;
             }
-            Cmd::GenCpuBfs { model, compact, .. } => check_gen(model, *compact)?,
-            Cmd::GenGpuBfs { model, compact, candidates, .. } => {
-                check_gen(model, *compact)?;
+            Cmd::GenCpuBfs { model, compact, spill, .. } => check_gen(model, *compact, spill)?,
+            Cmd::GenGpuBfs { model, compact, candidates, spill, .. } => {
+                check_gen(model, *compact, spill)?;
                 if candidates.is_some() && compact.is_none() {
                     bail!("--candidates sizes the compact run's candidate buffer; it needs --compact");
                 }
@@ -201,14 +206,18 @@ impl Cmd {
     }
 }
 
-/// A generated model's name and its compact set's bucket count
-fn check_gen(model: &generated::GenArgs, compact: Option<u64>) -> Result<()> {
+/// A generated model's name, its compact set's bucket count, and the spill tier that needs it
+fn check_gen(model: &generated::GenArgs, compact: Option<u64>, spill: &spill::SpillArgs) -> Result<()> {
     if !generated::NAMES.contains(&model.model.as_str()) {
         bail!("unknown generated model {}; have {}", model.model, generated::NAMES.join(", "));
     }
 
     if compact.is_some_and(|nb| !(cset::MIN_NB..=1 << 32).contains(&nb)) {
         bail!("--compact takes {}..=2^32 buckets", cset::MIN_NB);
+    }
+
+    if spill.spill.is_some() && compact.is_none() {
+        bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact");
     }
 
     Ok(())
@@ -755,9 +764,9 @@ fn run(cmd: Cmd) -> Result<Value> {
         Cmd::LmGpuBfs { model, slots, frontier, levels } => lamport::gpu::bfs(model.params()?, model.inline, slots, frontier, levels)?,
         #[cfg(feature = "gpu")]
         Cmd::GpuBfs { model, slots, frontier, levels } => gpu::bfs(model.params()?, slots, frontier, levels)?,
-        Cmd::GenCpuBfs { model, threads, slots, compact } => generated::cpu_bfs(&model, threads, slots, compact)?,
+        Cmd::GenCpuBfs { model, threads, slots, compact, spill } => generated::cpu_bfs(&model, threads, slots, compact, &spill)?,
         #[cfg(feature = "gpu")]
-        Cmd::GenGpuBfs { model, slots, frontier, candidates, levels, compact } => generated::gpu::bfs(&model, slots, frontier, candidates.unwrap_or(frontier), levels, compact)?,
+        Cmd::GenGpuBfs { model, slots, frontier, candidates, levels, compact, spill } => generated::gpu::bfs(&model, slots, frontier, candidates.unwrap_or(frontier), levels, compact, &spill)?,
         #[cfg(feature = "gpu")]
         Cmd::FpBench { slots, batch, max_load, host } => gpu::fp_bench(slots, batch, max_load, host)?,
         #[cfg(feature = "gpu")]

@@ -310,6 +310,14 @@ fn kernels_lib_for(lib: &str, model: &Path) -> Result<String, Stop> {
     ))
 }
 
+/// `--spill DIR [--spill-ram BYTES]`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spill {
+    pub dir: PathBuf,
+    /// Host memory it may fill before writing files; the runner's default without one
+    pub ram: Option<u64>,
+}
+
 /// How to run a runner
 pub struct RunPlan {
     pub threads: usize,
@@ -317,6 +325,7 @@ pub struct RunPlan {
     pub compact: Option<u64>,
     /// GPU frontier buffer capacity in states; the CPU driver has no frontier buffers
     pub frontier: Option<u64>,
+    pub spill: Option<Spill>,
     pub gpu: bool,
     pub skip_liveness: bool,
     pub no_trace: bool,
@@ -368,6 +377,12 @@ pub fn command(runner: &Path, plan: &RunPlan) -> Command {
     if let (true, Some(f)) = (plan.gpu, plan.frontier) {
         cmd.arg("--frontier").arg(f.to_string());
     }
+    if let Some(s) = &plan.spill {
+        cmd.arg("--spill").arg(&s.dir);
+        if let Some(r) = s.ram {
+            cmd.arg("--spill-ram").arg(r.to_string());
+        }
+    }
     if plan.skip_liveness {
         cmd.arg("--skip-liveness");
     }
@@ -407,13 +422,17 @@ mod tests {
     }
 
     #[test]
-    fn frontier_reaches_only_the_gpu_driver() {
+    fn frontier_reaches_only_the_gpu_driver_and_spill_both() {
         let args = |gpu| {
             let plan = RunPlan {
                 threads: 4,
                 slots: None,
                 compact: Some(64),
                 frontier: Some(1 << 20),
+                spill: Some(Spill {
+                    dir: "/s".into(),
+                    ram: Some(4096),
+                }),
                 gpu,
                 skip_liveness: true,
                 no_trace: false,
@@ -427,11 +446,11 @@ mod tests {
         };
         assert_eq!(
             args(true),
-            "gen-gpu-bfs --model user_spec --compact 64 --frontier 1048576 --skip-liveness"
+            "gen-gpu-bfs --model user_spec --compact 64 --frontier 1048576 --spill /s --spill-ram 4096 --skip-liveness"
         );
         assert_eq!(
             args(false),
-            "gen-cpu-bfs --model user_spec --threads 4 --compact 64 --skip-liveness"
+            "gen-cpu-bfs --model user_spec --threads 4 --compact 64 --spill /s --spill-ram 4096 --skip-liveness"
         );
     }
 

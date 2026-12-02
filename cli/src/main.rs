@@ -91,6 +91,14 @@ struct CheckArgs {
     /// default 2^24); with --compact it also sizes the candidate buffer
     #[arg(long, value_name = "N", value_parser = check::parse_count, conflicts_with = "cpu")]
     frontier: Option<u64>,
+    /// With --compact: once the visited set or the frontier outgrows the compact set (on the
+    /// GPU, device memory), keep the rest in host memory and then in files under DIR
+    #[arg(long, value_name = "DIR", requires = "compact")]
+    spill: Option<PathBuf>,
+    /// Host memory --spill may fill before it writes to files, such as 512M or 64G
+    /// [default on Linux: half the memory available when the run starts; required elsewhere]
+    #[arg(long, value_name = "BYTES", requires = "spill", value_parser = check::parse_bytes)]
+    spill_ram: Option<u64>,
     #[command(flatten)]
     generator: GeneratorFlags,
     /// Do not reconstruct or print a counterexample trace on violation or deadlock
@@ -128,7 +136,7 @@ struct RemoteFlags {
     /// counterexample trace; sends the spec, its cfg and the modules beside it
     #[arg(
         long,
-        conflicts_with_all = ["cpu", "gpu", "threads", "frontier", "libs", "trace_limit", "cache_dir", "no_cache", "build_only"]
+        conflicts_with_all = ["cpu", "gpu", "threads", "frontier", "spill", "libs", "trace_limit", "cache_dir", "no_cache", "build_only"]
     )]
     remote: bool,
     /// The service's address [default: $WARPSPEC_REMOTE_URL]; the key comes from
@@ -228,6 +236,10 @@ fn check_options(args: CheckArgs) -> CheckOptions {
         slots: args.slots,
         compact: args.compact,
         frontier: args.frontier,
+        spill: args.spill.map(|dir| runner::Spill {
+            dir,
+            ram: args.spill_ram,
+        }),
         generator: generator::GenFlags {
             libs: args.generator.libs,
             int_bits: args.generator.int_bits,
