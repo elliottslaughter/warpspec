@@ -31,6 +31,8 @@ specifications/KeyValueStore/MCKVSSafetyLarge.cfg	s_keyvaluestore_mckvssafetylar
 specifications/KeyValueStore/MCKVSSafetyMedium.cfg	s_keyvaluestore_mckvssafetymedium	success 17220672/365609473/22 [kvs-safety-medium-w1.log]	success 17220672/365609473/22	PASS
 specifications/KeyValueStore/MCKVSSafetySmall.cfg	s_keyvaluestore_mckvssafetysmall	success 3409605/56349379/23 [kvs-safety-small-w8.log]	success 3409605/56349379/23	PASS
 specifications/LearnProofs/MCFindHighest.cfg	s_learnproofs_mcfindhighest	success 742/1523/5	success 742/1523/5	PASS
+specifications/LeastCircularSubstring/MCLeastCircularSubstringMedium.cfg	s_leastcircularsubstring_mcleastcircularsubstringmedium	success 1007232/1017073/131 [leastcircularsubstring_mcleastcircularsubstringmedium-w1.log]	success 1007232/1017073/131	PASS
+specifications/LeastCircularSubstring/MCLeastCircularSubstringSmall.cfg	s_leastcircularsubstring_mcleastcircularsubstringsmall	success 8554/8681/95 [leastcircularsubstring_mcleastcircularsubstringsmall-w1.log]	success 8554/8681/95	PASS
 specifications/LoopInvariance/MCBinarySearch.cfg	s_loopinvariance_mcbinarysearch	success 27953/34383/6 [loopinvariance_mcbinarysearch-w1.log]	success 27953/34383/6	PASS
 specifications/Majority/MCMajority.cfg	s_majority_mcmajority	success 2733/3459/6	success 2733/3459/6	PASS
 specifications/MisraReachability/MCParReach.cfg	s_misrareachability_mcparreach	success 393/747/18 [misrareachability_mcparreach-w1.log]	success 393/747/18	PASS
@@ -223,3 +225,9 @@ specs/regress/SpecAlias.cfg	s_specs_regress_specalias	success 1/2/1	success 1/2/
 specs/regress/TraceDeadlock.cfg	s_specs_regress_tracedeadlock	deadlock failure	deadlock	PASS (outcome only)
 specs/regress/TraceRich.cfg	s_specs_regress_tracerich	safety failure: Safe	invariant violated: Safe	PASS
 specs/regress/TraceValues.cfg	s_specs_regress_tracevalues	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/HostileText.cfg	s_specs_regress_hostiletext	success 6/9/4	success 6/9/4	PASS
+specs/regress/MapZSeq.cfg	s_specs_regress_mapzseq	success 547/667/5	success 547/667/5	PASS
+specs/regress/MapZSeqTrace.cfg	s_specs_regress_mapzseqtrace	safety failure: Bad	invariant violated: Bad	PASS
+specs/regress/MapBag.cfg	s_specs_regress_mapbag	success 85/277/7	success 85/277/7	PASS
+specs/regress/MapApplyErr.cfg	s_specs_regress_mapapplyerr	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/SymMapBag.cfg	s_specs_regress_symmapbag	success 9/38/6	success 9/38/6	PASS

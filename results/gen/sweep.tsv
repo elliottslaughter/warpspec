@@ -35,8 +35,8 @@ specifications/KeyValueStore/MCKVSSafetyMedium.cfg	ok		1 words, 48 slots, 1 init
 specifications/KeyValueStore/MCKVSSafetySmall.cfg	ok		1 words, 39 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/KeyValueStore/MCKVsnap.cfg	rejected		ranging over a runtime set of over 65536 candidates
 specifications/LearnProofs/MCFindHighest.cfg	ok	742	1 words, 3 slots, 156 initial states, deadlock check true, 0 liveness checks
-specifications/LeastCircularSubstring/MCLeastCircularSubstringMedium.cfg	rejected		no `f \in S` or `f \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: f: initial functions differ in domain
-specifications/LeastCircularSubstring/MCLeastCircularSubstringSmall.cfg	rejected	8554	no `f \in S` or `f \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: f: initial functions differ in domain
+specifications/LeastCircularSubstring/MCLeastCircularSubstringMedium.cfg	ok		3 words, 22 slots, 9841 initial states, deadlock check true, 0 liveness checks
+specifications/LeastCircularSubstring/MCLeastCircularSubstringSmall.cfg	ok	8554	2 words, 22 slots, 127 initial states, deadlock check true, 0 liveness checks
 specifications/LoopInvariance/MCBinarySearch.cfg	ok	27953	1 words, 6 slots, 6430 initial states, deadlock check true, 0 liveness checks
 specifications/LoopInvariance/MCQuicksort.cfg	timeout	4548	over 120 s
 specifications/Majority/MCMajority.cfg	ok	2733	1 words, 5 slots, 1092 initial states, deadlock check false, 0 liveness checks
@@ -170,7 +170,7 @@ specifications/ewd998/EWD998ChanID.cfg	rejected	14	VIEW is not supported
 specifications/ewd998/EWD998ChanID_export.cfg	rejected		invariant PostInv: unknown name EWD998Chan!EWD998!terminationDetected
 specifications/ewd998/EWD998ChanID_shiviz.cfg	rejected		invariant Inv: unsupported operator TLCGet on [C(Str("level"))]
 specifications/ewd998/EWD998ChanTrace.cfg	rejected		POSTCONDITION is not supported
-specifications/ewd998/EWD998PCal.cfg	rejected	321370	no `network \in S` or `network \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: network[_]: initial functions differ in domain
+specifications/ewd998/EWD998PCal.cfg	timeout	321370	over 120 s
 specifications/ewd998/SmokeEWD998_SC.cfg	rejected		ASSUME 1: CSV!CSVWrite is implemented by TLC in Java (I/O, randomness, the trace or its own value order), which the generator does not reproduce
 specifications/glowingRaccoon/clean.cfg	ok	63	1 words, 4 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/glowingRaccoon/product.cfg	ok	305	2 words, 4 slots, 1 initial states, deadlock check false, 0 liveness checks

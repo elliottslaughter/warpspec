@@ -15,3 +15,4 @@ specifications/tower_of_hanoi/Hanoi_anim.cfg	8	8	same states	PASS
 specs/regress/TraceDeadlock.cfg	3	3	same states	PASS
 specs/regress/TraceRich.cfg	6	6	same states	PASS
 specs/regress/TraceValues.cfg	2	2	same states	PASS
+specs/regress/MapZSeqTrace.cfg	3	3	same states	PASS

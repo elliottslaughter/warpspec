@@ -50,10 +50,10 @@ All 158 regression fixtures in `specs/regress/` agree between Metal, the CPU and
 | Same distinct, generated and depth as TLC | 135 |
 | Stops on the invariant or property TLC reports violated | 14 |
 | Not compared (below) | 3 |
-| **Generated** | **152** |
-| Refused at generation | 39 |
+| **Generated** | **154** |
+| Refused at generation | 37 |
 
-`cargo xtask verify sweep-check` generates each model with its liveness properties enabled and checks them on the CPU, falling back to `--skip-liveness` only for models whose temporal properties the generator refuses. Of the 152 generated configurations, 145 run with liveness enabled and 7 fall back to safety only: MCWriteThroughCache, MCLiveWriteThroughCache and AllocatorImplementation (over 16 MB of generated Rust), MCAlternatingBit (an initial-state conjunct under CONSTRAINT), DijkstraMutex's `LSpec-model` (ENABLED over a model value), glowingRaccoon's `product` (ENABLED over more than 256 candidates), and EWD998 (a state graph over the liveness memory budget).
+`cargo xtask verify sweep-check` generates each model with its liveness properties enabled and checks them on the CPU, falling back to `--skip-liveness` only for models whose temporal properties the generator refuses. Of the 154 generated configurations, 147 run with liveness enabled and 7 fall back to safety only: MCWriteThroughCache, MCLiveWriteThroughCache and AllocatorImplementation (over 16 MB of generated Rust), MCAlternatingBit (an initial-state conjunct under CONSTRAINT), DijkstraMutex's `LSpec-model` (ENABLED over a model value), glowingRaccoon's `product` (ENABLED over more than 256 candidates), and EWD998 (a state graph over the liveness memory budget).
 
 The 14 violations, with the invariant or property both report: DieHard, MCDieHarder and MCDieHardest (`NotSolved`), MissionariesAndCannibals (`Solution`), FourQueens and QueensPluscal (`NoSolutions`), MCCheckpointCoordinationFailure (`SafetyInvariant`), StaleShrinkV3Cascade and StaleShrinkV6TooShort (`Safety`), ACP_NB_WRONG_TLC (`AC1`), MC_spanning (`TypeOK`), both Tower of Hanoi configs (`NotSolved`), and SpecificationRefinement's `bad` (action property). EWD998 runs at `--int-bits 8`. All 17 single-worker TLC counterexample traces (`cargo xtask verify traces`, 13 corpus + 4 trace fixtures) match TLC (16 identical canonical states, plus MissionariesAndCannibals's alternate shortest path re-verified by TLC).
 
@@ -68,7 +68,7 @@ No generated model gives a count or verdict that differs from TLC's; `EWD998Chan
 
 | Cause | Models |
 |---|---:|
-| Missing/unbounded type shape or runtime-domain function sets | 8 |
+| Missing/unbounded type shape, such as variant records (`EWD998PCal` runs past 120 s before its staging limit refuses it) | 6 |
 | Java overrides, I/O, randomness or missing module (`IOEnv`, `JsonSerialize`, `CSVWrite`, `RandomElement`, `TLCGet`, `POSTCONDITION`, `Common`) | 8 |
 | VIEW | 5 |
 | Runtime recursion or generation over 120 s (`CoffeeCan3000Beans`, `MCQuicksort`, `MCbtree`, `TLCSailfish1/2`) | 5 |
