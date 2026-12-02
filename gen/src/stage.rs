@@ -2385,9 +2385,12 @@ impl<'a> Gen<'a> {
                 let raised = cx.raised;
                 let logged: Vec<(usize, usize)> =
                     cx.logs.iter().map(|l| (l.entries.len(), l.count)).collect();
+                // nor does it ask an inferred universe to widen for them
+                let widen = WIDEN.with(|w| w.borrow().len());
                 let was = std::mem::replace(&mut cx.no_merge, true);
                 let r = self.to_mask(cx, v, u);
                 cx.no_merge = was;
+                WIDEN.with(|w| w.borrow_mut().truncate(widen));
                 cx.checks.truncate(n);
                 cx.err_at.truncate(ne);
                 cx.check_ix.retain(|_, (i, _, _)| *i < n);
