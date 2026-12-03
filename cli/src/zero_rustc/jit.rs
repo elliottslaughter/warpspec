@@ -1,9 +1,9 @@
 //! A model Cranelift compiles in this process, installed into the host drivers through the
-//! model ABI's table (`tla_gpu_host::model_abi`) as a C compiler's model library would be
+//! model ABI's table (`tla_gpu_host::model_abi`)
 //!
 //! The code is the generated Rust model lowered to warpspec-lir and compiled by
 //! warpspec-cranelift; the names, Init's states and the state decoder come from the
-//! description the generator wrote beside its C lowering ([`Description`]). The liveness
+//! description the generator wrote beside its CPU lowering ([`Description`]). The liveness
 //! pass's tables, when the PROPERTIES need one, come from the generated model's `live` module
 //! with the atoms `live_state` and `live_step` Cranelift compiles, and the description's must
 //! match them. Every table and the compiled code are leaked: the process runs

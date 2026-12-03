@@ -202,8 +202,8 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-/// The text before a dialect's emitted code in a host build: the MSL shim and prelude, the
-/// host CUDA prelude, or nothing for C, whose text carries its own prelude
+/// The text before a dialect's emitted code in a host build: the MSL shim and prelude, or the
+/// host CUDA prelude
 pub fn c_head(d: Dialect, words: u64) -> String {
     match d {
         Dialect::Msl => {
@@ -224,106 +224,7 @@ pub fn c_head(d: Dialect, words: u64) -> String {
             "#include <cstdio>\n#define WS_W {words}\n#include \"{}\"\n",
             host_dir().join("cuda_prelude.h").display()
         ),
-        Dialect::C => String::new(),
     }
-}
-
-/// The host C compiler: `CC`, else cc
-pub fn cc() -> String {
-    std::env::var("CC").unwrap_or_else(|_| "cc".into())
-}
-
-/// Builds the C translation unit `tu` as C99 with UBSan and ASan, every finding fatal, and
-/// runs it
-pub fn sanitized_c(tu: &str, dir: &Path, name: &str) -> Result<String, String> {
-    let (src, exe) = (dir.join(format!("{name}.c")), dir.join(name));
-    std::fs::write(&src, tu).unwrap();
-    let cc = cc();
-    let out = Command::new(&cc)
-        .args([
-            "-std=c99",
-            "-O1",
-            "-g",
-            "-w",
-            "-fsanitize=undefined,address",
-            "-fno-sanitize-recover=all",
-            "-fno-omit-frame-pointer",
-            "-o",
-        ])
-        .arg(&exe)
-        .arg(&src)
-        .output()
-        .map_err(|e| format!("run {cc} (set CC to a C99 compiler): {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let head: String = err.lines().take(60).collect::<Vec<_>>().join("\n");
-        return Err(format!("{cc} refused {}:\n{head}", src.display()));
-    }
-    run(&exe, name)
-}
-
-/// The argument rows of a case as a C initializer, two u64 halves per argument
-fn c_rows(c: &Case, suffix: &str) -> String {
-    let rows: Vec<String> = c
-        .rows
-        .iter()
-        .map(|r| {
-            let words: Vec<String> = r
-                .iter()
-                .flat_map(|&v| {
-                    let (h, l) = hi_lo(v);
-                    [format!("{h:#x}{suffix}"), format!("{l:#x}{suffix}")]
-                })
-                .collect();
-            format!(
-                "{{{}}}",
-                if words.is_empty() {
-                    "0".into()
-                } else {
-                    words.join(", ")
-                }
-            )
-        })
-        .collect();
-    rows.join(", ")
-}
-
-/// C's results: the emitted module and a C driver, built and run under the sanitizers
-fn c_dialect(m: &Module, cases: &[Case], dir: &Path) -> Result<Results, String> {
-    let code = emit(m, Dialect::C).map_err(|e| format!("C: emit: {e}"))?;
-    let mut drv = String::from(
-        "\n#include <stdio.h>\nstatic ws_u128 ws_arg(uint64_t hi, uint64_t lo) {\n    return ((ws_u128)hi << 64) | lo;\n}\n\nstatic void ws_put(unsigned c, unsigned k, ws_u128 b) {\n    printf(\"%u %u %016llx%016llx\\n\", c, k, (unsigned long long)(b >> 64), (unsigned long long)b);\n}\n\nint main(void) {\n",
-    );
-    for (ci, c) in cases.iter().enumerate() {
-        let args: Vec<String> = c
-            .params
-            .iter()
-            .enumerate()
-            .map(|(j, p)| {
-                format!(
-                    "({})ws_arg(r[{}], r[{}])",
-                    c_int(Dialect::C, *p),
-                    2 * j,
-                    2 * j + 1
-                )
-            })
-            .collect();
-        let call = format!("m_{}({})", c.name, args.join(", "));
-        // a signed result's bits sign-extended, as rustc's driver prints them
-        let bits = match c.ret {
-            Ret::Int(i) if i.signed() => format!("(ws_u128)(ws_i128){call}"),
-            _ => format!("(ws_u128){call}"),
-        };
-        writeln!(
-            drv,
-            "    {{\n        static const uint64_t rows[][{w}] = {{{rows}}};\n        unsigned k;\n        for (k = 0; k < sizeof rows / sizeof rows[0]; k++) {{\n            const uint64_t *r = rows[k];\n            (void)r;\n            ws_put({ci}u, k, {bits});\n        }}\n    }}",
-            w = 2 * c.params.len().max(1),
-            rows = c_rows(c, "ull"),
-        )
-        .unwrap();
-    }
-    drv.push_str("    return 0;\n}\n");
-    parse(&sanitized_c(&format!("{code}\n{drv}"), dir, "cases-c")?)
 }
 
 /// The host C++ compiler: `CXX`, else clang++, else c++
@@ -370,9 +271,6 @@ pub fn sanitized(tu: &str, dir: &Path, name: &str) -> Result<String, String> {
 
 /// A dialect's results: the emitted module and a driver, built and run under the sanitizers
 pub fn c_family(d: Dialect, m: &Module, cases: &[Case], dir: &Path) -> Result<Results, String> {
-    if d == Dialect::C {
-        return c_dialect(m, cases, dir);
-    }
     let code = emit(m, d).map_err(|e| format!("{d:?}: emit: {e}"))?;
     let mut drv = String::from(
         "\nstatic unsigned __int128 ws_arg(unsigned long long hi, unsigned long long lo) {\n    return ((unsigned __int128)hi << 64) | lo;\n}\n\ntemplate <typename T> static void ws_put(unsigned c, unsigned k, T v) {\n    unsigned __int128 b = (T)-1 < (T)0 ? (unsigned __int128)(__int128)v : (unsigned __int128)v;\n    printf(\"%u %u %016llx%016llx\\n\", c, k, (unsigned long long)(b >> 64), (unsigned long long)b);\n}\n\nint main() {\n",
@@ -421,7 +319,6 @@ pub fn c_family(d: Dialect, m: &Module, cases: &[Case], dir: &Path) -> Result<Re
     let name = match d {
         Dialect::Msl => "cases-msl",
         Dialect::Cuda => "cases-cuda",
-        Dialect::C => unreachable!("C has its own driver"),
     };
     parse(&sanitized(&tu, dir, name)?)
 }

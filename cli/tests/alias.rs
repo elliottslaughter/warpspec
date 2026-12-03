@@ -88,7 +88,7 @@ fn aliased_traces_match_tlc_on_every_cpu_backend() {
         ("Enabled", "alias_trace_enabled-w1.log"),
     ] {
         let want = tlc(log);
-        for backend in ["jit", "c", "rustc"] {
+        for backend in ["jit", "rustc"] {
             let out = check(&[
                 "check",
                 SPEC,

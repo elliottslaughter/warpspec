@@ -74,15 +74,16 @@ struct Args {
     /// --gpu-eligibility then says why
     #[arg(long)]
     emit_cuda: Option<PathBuf>,
-    /// Also lower the model to a C99 model library for the CPU runner, which a C compiler
-    /// builds with no rustc: writes this .c file, its metadata and state layout beside it as
-    /// .json and the IR it was written from as .lir (which the CPU JIT loads), unless the
-    /// lowering refuses the model, which --gpu-eligibility then says why
+    /// Also lower the model for the CPU runner's Cranelift JIT, which checks it with no rustc:
+    /// writes the IR to this .lir file (unless the model has a liveness pass, which the file
+    /// does not hold, so the JIT lowers the Rust model itself) and its metadata and state
+    /// layout beside it as .json, unless the lowering refuses the model, which
+    /// --gpu-eligibility then says why
     #[arg(long)]
-    emit_c: Option<PathBuf>,
+    emit_lir: Option<PathBuf>,
     /// Write what keeps the model off the GPU here, as `{"blockers": [...]}` (warpspec-lir's
     /// `gpu::Blocker`s): PROPERTIES that need the liveness pass and, with one of --emit-msl,
-    /// --emit-cuda or --emit-c, what that lowering refused; an empty list when nothing does
+    /// --emit-cuda or --emit-lir, what that lowering refused; an empty list when nothing does
     #[arg(long)]
     gpu_eligibility: Option<PathBuf>,
     /// The seed `RandomElement` draws from when it is evaluated on constants, which
@@ -118,7 +119,7 @@ struct Args {
     /// Instead of generating a model, print counterexample states through the cfg's ALIAS:
     /// reads `{"states": [{var: TLA+ text}], "steps": [[state, next state]]}` from this file
     /// and writes each step's aliased state to OUT as `{"alias", "steps": [...]}`
-    #[arg(long, conflicts_with_all = ["emit_msl", "emit_cuda", "emit_c", "gpu_eligibility"])]
+    #[arg(long, conflicts_with_all = ["emit_msl", "emit_cuda", "emit_lir", "gpu_eligibility"])]
     eval_alias: Option<PathBuf>,
 }
 
@@ -3703,21 +3704,13 @@ fn refuse_shared_outputs(args: &Args) -> Result<()> {
         .map(|(_, p)| p.with_extension("json"))
         .collect();
     let mut outputs: Vec<(&str, &Path)> = vec![("OUT", args.out.as_path())];
-    // the C lowering also writes the IR it was written from, which the CPU JIT loads
-    let lirs: Vec<Option<PathBuf>> = lowerings
-        .iter()
-        .map(|(d, p)| (*d == Dialect::C).then(|| p.with_extension("lir")))
-        .collect();
-    for (((dialect, code), meta), lir) in lowerings.iter().zip(&metas).zip(&lirs) {
-        let (flag, of_meta) = match dialect {
-            Dialect::Msl => ("--emit-msl", "--emit-msl's metadata"),
-            Dialect::Cuda => ("--emit-cuda", "--emit-cuda's metadata"),
-            Dialect::C => ("--emit-c", "--emit-c's metadata"),
+    for ((target, code), meta) in lowerings.iter().zip(&metas) {
+        let (flag, of_meta) = match target {
+            Target::Gpu(Dialect::Msl) => ("--emit-msl", "--emit-msl's metadata"),
+            Target::Gpu(Dialect::Cuda) => ("--emit-cuda", "--emit-cuda's metadata"),
+            Target::Cpu => ("--emit-lir", "--emit-lir's metadata"),
         };
         outputs.extend([(flag, code.as_path()), (of_meta, meta.as_path())]);
-        if let Some(lir) = lir {
-            outputs.push(("--emit-c's IR", lir.as_path()));
-        }
     }
     outputs.extend(
         args.gpu_eligibility
@@ -3761,7 +3754,7 @@ fn dispatch() -> Result<()> {
     // the file lists one backend's blockers, so it cannot say which of two lowerings refused
     if args.gpu_eligibility.is_some() && lowerings.len() > 1 {
         bail!(
-            "--gpu-eligibility lists one backend's blockers; pass one of --emit-msl, --emit-cuda and --emit-c"
+            "--gpu-eligibility lists one backend's blockers; pass one of --emit-msl, --emit-cuda and --emit-lir"
         );
     }
     let worker = std::thread::Builder::new()
@@ -3774,12 +3767,29 @@ fn dispatch() -> Result<()> {
     }
 }
 
-/// Each GPU lowering asked for, with the path its code goes to
-fn lowerings(args: &Args) -> Vec<(Dialect, &PathBuf)> {
+/// What a lowering is for: a GPU backend's dialect, or the CPU runner's JIT
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    Gpu(Dialect),
+    Cpu,
+}
+
+impl Target {
+    /// The backend that runs the lowering, as notes name it
+    fn backend(self) -> &'static str {
+        match self {
+            Target::Gpu(d) => d.backend(),
+            Target::Cpu => "zero-rustc CPU",
+        }
+    }
+}
+
+/// Each lowering asked for, with the path its code or IR goes to
+fn lowerings(args: &Args) -> Vec<(Target, &PathBuf)> {
     [
-        (Dialect::Msl, &args.emit_msl),
-        (Dialect::Cuda, &args.emit_cuda),
-        (Dialect::C, &args.emit_c),
+        (Target::Gpu(Dialect::Msl), &args.emit_msl),
+        (Target::Gpu(Dialect::Cuda), &args.emit_cuda),
+        (Target::Cpu, &args.emit_lir),
     ]
     .into_iter()
     .filter_map(|(d, p)| p.as_ref().map(|p| (d, p)))
@@ -3835,91 +3845,42 @@ fn run(args: &Args) -> Result<()> {
         .map_or_else(|| "model".into(), |s| s.to_string_lossy());
     // each lowering's own blockers: what it refused or, when it lowered the model, the
     // PROPERTIES whose liveness pass that backend cannot run
-    let mut refused: Vec<(Dialect, Vec<Blocker>)> = Vec::new();
+    let mut refused: Vec<(Target, Vec<Blocker>)> = Vec::new();
     let described = (!lowerings.is_empty()).then(|| layout::describe(&model));
-    for (dialect, path) in &lowerings {
-        // TLC's runtime operators run on the CPU only, the C model library among its backends
-        if let (Some(r), Dialect::Msl | Dialect::Cuda) = (&model.rt, dialect) {
-            // a caller that loads the paths must not find an earlier model's code there
+    for (target, path) in &lowerings {
+        // a caller that loads the paths must not find an earlier model's code there
+        let stale = || -> Result<()> {
             for p in [path.to_path_buf(), path.with_extension("json")] {
                 remove_stale(&p)?;
             }
-            refused.push((
-                *dialect,
-                rt::blockers(&r.ops, &args.spec, dialect.backend()),
-            ));
+            Ok(())
+        };
+        // TLC's runtime operators run on the CPU only, the JIT among the lowered backends
+        if let (Some(r), Target::Gpu(dialect)) = (&model.rt, target) {
+            stale()?;
+            refused.push((*target, rt::blockers(&r.ops, &args.spec, dialect.backend())));
             continue;
         }
         let described = described.as_ref().expect("described for every lowering");
         // only the Rust model stops at `INIT_ERROR` and refuses the modes a VIEW breaks
-        let view = gpu::view(&model, spec_src.as_ref(), *dialect);
-        let lowered = match dialect {
-            _ if let Some(b) = view => Err(b),
-            // a model library decodes its own counterexample states, so it needs the layout
-            Dialect::C => match described {
-                Ok(l) => warpspec_lir::lower_library(&src, &name, l),
-                Err(e) => Err(Blocker::new(
-                    Kind::UnsupportedConstruct,
-                    format!(
-                        "the state layout cannot be described for the model library's decoder: {e}"
-                    ),
-                    "none in the spec: report it with the spec",
-                )),
-            },
-            d => warpspec_lir::lower_model(&src, &name, *d),
-        };
-        // a model the lowering refuses still checks on the CPU, and the blockers say why
-        match lowered {
-            Ok(low) => {
-                std::fs::write(path, &low.code)?;
-                // the IR only saves its readers a lowering, so a module the file cannot hold
-                // leaves none, and they lower the Rust model themselves
-                if *dialect == Dialect::C {
-                    let lir = path.with_extension("lir");
-                    match warpspec_lir::wire::to_string(&low.module, &src) {
-                        Some(text) => std::fs::write(&lir, text)?,
-                        None => remove_stale(&lir)?,
-                    }
-                }
-                let mut meta = serde_json::to_value(&low.meta)?;
-                // the state layout rides along, so a GPU backend decodes a counterexample
-                // without compiling the Rust model's decoders; one the decoder cannot describe
-                // costs only the GPU trace, never the GPU search
-                match described
-                    .as_ref()
-                    .map_err(Clone::clone)
-                    .and_then(|l| serde_json::to_value(l).map_err(|e| e.to_string()))
-                {
-                    Ok(l) => meta["layout"] = l,
-                    Err(e) => meta["layout_error"] = e.into(),
-                }
-                std::fs::write(path.with_extension("json"), serde_json::to_string(&meta)?)?;
-                let live = low.live_off.as_ref().map_or_else(Vec::new, |off| {
-                    gpu::liveness(&model, spec_src.as_ref(), gpu::NoPass::Gpu(off))
-                });
-                refused.push((*dialect, live));
-            }
-            Err(b) => {
-                // a caller that loads the paths must not find an earlier model's code there;
-                // only the C lowering writes the IR, so only it removes a `.lir`
-                let lir = (*dialect == Dialect::C).then(|| path.with_extension("lir"));
-                for p in [path.to_path_buf(), path.with_extension("json")]
-                    .into_iter()
-                    .chain(lir)
-                {
-                    remove_stale(&p)?;
-                }
-                // a model library whose liveness atoms do not lower keeps the model off the
-                // library, said once per PROPERTY; any other refusal stands alone, since the
-                // liveness PROPERTIES would not lift it
-                let bs = if *dialect == Dialect::C && b.kind == Kind::Liveness {
-                    gpu::liveness(&model, spec_src.as_ref(), gpu::NoPass::Library(&b.reason))
-                } else {
-                    gpu::lowering(dialect.backend(), b, &model, spec_src.as_ref())
-                };
-                refused.push((*dialect, bs));
-            }
+        if let Some(b) = gpu::view(&model, spec_src.as_ref(), *target) {
+            stale()?;
+            refused.push((*target, vec![b]));
+            continue;
         }
+        let blockers = match target {
+            Target::Gpu(dialect) => lower_gpu(
+                &src,
+                &name,
+                *dialect,
+                path,
+                described,
+                &model,
+                spec_src.as_ref(),
+            )?,
+            Target::Cpu => lower_cpu(&src, &name, path, described, &model, spec_src.as_ref())?,
+        };
+        refused.push((*target, blockers));
     }
     match &args.gpu_eligibility {
         Some(path) => {
@@ -3943,11 +3904,11 @@ fn run(args: &Args) -> Result<()> {
             )?
         }
         None => {
-            for (dialect, bs) in &refused {
+            for (target, bs) in &refused {
                 for b in bs {
                     eprintln!(
                         "note: the {} backend cannot check this model: {b}; {}",
-                        dialect.backend(),
+                        target.backend(),
                         b.hint
                     );
                 }
@@ -3976,6 +3937,117 @@ fn run(args: &Args) -> Result<()> {
         eprintln!("effects: {e}");
     }
     Ok(())
+}
+
+/// Writes the GPU lowering of the generated Rust `src` to `dialect` at `path`, its metadata
+/// and the state layout `described` beside it as .json, and gives its blockers: what the
+/// lowering refused or, when it lowered the model, the PROPERTIES whose liveness pass that
+/// backend cannot run
+fn lower_gpu(
+    src: &str,
+    name: &str,
+    dialect: Dialect,
+    path: &Path,
+    described: &std::result::Result<warpspec_trace::Layout, String>,
+    model: &Model,
+    spec_src: Option<&locate::Source>,
+) -> Result<Vec<Blocker>> {
+    // a model the lowering refuses still checks on the CPU, and the blockers say why
+    match warpspec_lir::lower_model(src, name, dialect) {
+        Ok(low) => {
+            std::fs::write(path, &low.code)?;
+            let mut meta = serde_json::to_value(&low.meta)?;
+            // the state layout rides along, so a GPU backend decodes a counterexample without
+            // compiling the Rust model's decoders; one the decoder cannot describe costs only
+            // the GPU trace, never the GPU search
+            match described
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|l| serde_json::to_value(l).map_err(|e| e.to_string()))
+            {
+                Ok(l) => meta["layout"] = l,
+                Err(e) => meta["layout_error"] = e.into(),
+            }
+            std::fs::write(path.with_extension("json"), serde_json::to_string(&meta)?)?;
+            Ok(low.live_off.as_ref().map_or_else(Vec::new, |off| {
+                gpu::liveness(model, spec_src, gpu::NoPass::Gpu(off))
+            }))
+        }
+        Err(b) => {
+            // a caller that loads the paths must not find an earlier model's code there
+            for p in [path.to_path_buf(), path.with_extension("json")] {
+                remove_stale(&p)?;
+            }
+            Ok(gpu::lowering(dialect.backend(), b, model, spec_src))
+        }
+    }
+}
+
+/// Writes the CPU lowering of the generated Rust `src` at `path`: its IR there, which only
+/// saves the JIT a lowering, and its metadata and the state layout `described` beside it as
+/// .json, which the JIT reads for everything but the code; gives its blockers, which send the
+/// model to the rustc runner
+fn lower_cpu(
+    src: &str,
+    name: &str,
+    path: &Path,
+    described: &std::result::Result<warpspec_trace::Layout, String>,
+    model: &Model,
+    spec_src: Option<&locate::Source>,
+) -> Result<Vec<Blocker>> {
+    let meta_path = path.with_extension("json");
+    // the drivers decode counterexample states by the layout, so the CPU needs one
+    let lowered = described
+        .as_ref()
+        .map_err(|e| {
+            Blocker::new(
+                Kind::UnsupportedConstruct,
+                format!("the state layout cannot be described for the CPU runner's decoder: {e}"),
+                "none in the spec: report it with the spec",
+            )
+        })
+        .and_then(|layout| {
+            let low = warpspec_lir::lower_cpu(src, name)?;
+            if layout.words() != low.meta.words {
+                return Err(Blocker::new(
+                    Kind::UnsupportedConstruct,
+                    format!(
+                        "a {}-word state layout for {}-word states",
+                        layout.words(),
+                        low.meta.words
+                    ),
+                    "none in the spec: report it with the spec",
+                ));
+            }
+            Ok((low, layout))
+        });
+    match lowered {
+        Ok((low, layout)) => {
+            // a module the file cannot hold leaves none, and the JIT lowers the Rust model
+            match warpspec_lir::wire::to_string(&low.module, src) {
+                Some(text) => std::fs::write(path, text)?,
+                None => remove_stale(path)?,
+            }
+            let mut meta = serde_json::to_value(&low.meta)?;
+            meta["layout"] = serde_json::to_value(layout)?;
+            std::fs::write(&meta_path, serde_json::to_string(&meta)?)?;
+            Ok(Vec::new())
+        }
+        Err(b) => {
+            // a caller that loads the paths must not find an earlier model's lowering there
+            for p in [path, meta_path.as_path()] {
+                remove_stale(p)?;
+            }
+            // liveness atoms the lowering cannot translate keep the model off the JIT, said
+            // once per PROPERTY; any other refusal stands alone, since the liveness
+            // PROPERTIES would not lift it
+            Ok(if b.kind == Kind::Liveness {
+                gpu::liveness(model, spec_src, gpu::NoPass::Cpu(&b.reason))
+            } else {
+                gpu::lowering(Target::Cpu.backend(), b, model, spec_src)
+            })
+        }
+    }
 }
 
 /// Applies the cfg's `x <-[M] y`: a definition of x that module M makes (directly or through an
@@ -4741,7 +4813,7 @@ mod tests {
         let main = "EXTENDS Naturals, Sequences\nVARIABLES x, tag, hist\nInit == x \\in 0..2 /\\ tag \\in {\"a\", \"b\"} /\\ hist = <<>>\nNext == x < 3 /\\ x' = x + 1 /\\ UNCHANGED tag /\\ hist' = Append(hist, x)\nW == [i \\in 0..2 |-> i * 10]\nPlain == x\nPicky == W[x]\nPair == <<x, {x, 3 - x}, [k |-> tag]>>";
         let cfg = |view: &str| format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{view}");
         let (base, _) = compile_model("view-none", &[("Main", main)], &cfg("")).unwrap();
-        assert!(crate::gpu::view(&base, None, Dialect::C).is_none());
+        assert!(crate::gpu::view(&base, None, crate::Target::Cpu).is_none());
         for v in ["Plain", "Picky", "Pair"] {
             let (m, r) =
                 compile_model("view", &[("Main", main)], &cfg(&format!("VIEW {v}\n"))).unwrap();
@@ -4752,8 +4824,12 @@ mod tests {
             let vc = m.view.as_ref().expect("a VIEW model has view code");
             assert!(!vc.writes.is_empty(), "{v}: the view packs some bits");
             // every lowering leaves the VIEW to the Rust model, naming it
-            for d in [Dialect::Msl, Dialect::Cuda, Dialect::C] {
-                let b = crate::gpu::view(&m, None, d).expect("a lowering refuses a VIEW model");
+            for t in [
+                crate::Target::Gpu(Dialect::Msl),
+                crate::Target::Gpu(Dialect::Cuda),
+                crate::Target::Cpu,
+            ] {
+                let b = crate::gpu::view(&m, None, t).expect("a lowering refuses a VIEW model");
                 assert_eq!(b.subject.map(|s| s.name), Some(v.to_string()));
             }
             assert!(
@@ -5625,7 +5701,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A second run over the same inputs, such as the C lowering of a model a GPU check hands
+    /// A second run over the same inputs, such as the CPU lowering of a model a GPU check hands
     /// to the CPU, reads the files as the first run found them, not as it left them
     #[test]
     fn a_replayed_run_reads_what_the_first_run_read() {
@@ -6368,9 +6444,8 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
         generate(&args).expect(name).1.types
     }
 
-    /// Sparse sets lower to MSL for Metal, to CUDA C++ for NVRTC and to C99 for the C model
-    /// library: their helpers are spelled out per size, and a set member's order key reverses
-    /// its bits
+    /// Sparse sets lower to MSL for Metal and to CUDA C++ for NVRTC: their helpers are spelled
+    /// out per size, and a set member's order key reverses its bits
     #[test]
     fn sparse_sets_lower_to_every_dialect() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
@@ -6385,12 +6460,9 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
             let (model, report) = generate(&args).expect(name);
             let src = crate::emit::file(&model, &report);
             assert!(src.contains("fn sp_build_"), "{name}: no sparse helper");
-            // C99's text carries its prelude, which defines every width's reversal, so only
-            // a call on a 64-bit key is the model's own
             for (d, call) in [
                 (crate::Dialect::Msl, "ws_reverse_bits("),
                 (crate::Dialect::Cuda, "ws_reverse_bits("),
-                (crate::Dialect::C, "ws_reverse_bits_u64("),
             ] {
                 let low = warpspec_lir::lower_model(&src, name, d)
                     .unwrap_or_else(|e| panic!("{name} {d:?}: {}", e.reason));

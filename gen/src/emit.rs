@@ -981,7 +981,7 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     }
     o.push_str("    0\n}\n\n");
 
-    // a plain u32 index rather than a callback, so the GPU and C lowerings translate it too
+    // a plain u32 index rather than a callback, so the GPU and CPU lowerings translate it too
     o.push_str(
         r#"/// The `invariants_hold` code of the cfg's INVARIANT at the 1-based index `k` into
 /// `INVARIANT_NAMES` alone, 0 when it holds, so TLC's `-continue` can check every one on an

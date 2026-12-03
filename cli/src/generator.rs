@@ -6,11 +6,19 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use warpspec_lir::Dialect;
 use warpspec_lir::gpu::Blocker;
 
 use crate::eligibility;
 use crate::outcome::{Stop, StopKind, Verdict, parse_generator_failure, strip_ansi};
+
+/// A lowering the generator writes beside the model: MSL for Metal, CUDA C++ for NVRTC, or
+/// the IR the CPU runner's Cranelift JIT compiles
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lowering {
+    Msl,
+    Cuda,
+    Lir,
+}
 
 /// The generator flags `check` and `gen` share
 #[derive(Clone, Debug, Default)]
@@ -43,12 +51,12 @@ pub struct Generated {
     /// Words, slots, initial states and whether deadlock is checked
     pub summary: Option<String>,
     /// What keeps the model off the backend the run lowered it for (a GPU, or the zero-rustc
-    /// CPU backends for `--emit-c`), when the run was asked (`--gpu-eligibility`); a recorded
+    /// CPU backend for `--emit-lir`), when the run was asked (`--gpu-eligibility`); a recorded
     /// generation without it cannot stand in for such a check's
     #[serde(default)]
     pub gpu_blockers: Option<Vec<Blocker>>,
-    /// The SHA-256 of the C lowering, its description and its IR, when the run lowered the model for
-    /// the zero-rustc CPU backends; the cache stores them under it, since another generator
+    /// The SHA-256 of the CPU lowering's description and IR, when the run lowered the model
+    /// for the zero-rustc CPU backend; the cache stores them under it, since another generator
     /// may lower the same Rust model differently
     #[serde(default)]
     pub lowered: Option<String>,
@@ -125,7 +133,7 @@ const REINSTALL: &str = if cfg!(windows) {
 };
 
 /// Generates the model for `spec` and `cfg` into `out`; with `gpu` also what keeps it off
-/// the GPU there (`--gpu-eligibility`), and with `lowering` its MSL or CUDA C++ there
+/// the GPU there (`--gpu-eligibility`), and with `lowering` its MSL, CUDA C++ or IR there
 /// (metadata beside it as .json). `bundled` is the directory holding the generator's own modules,
 /// searched after the spec's directory and `--lib`. `cancel` kills the generator from another
 /// thread, which fails the generation
@@ -136,7 +144,7 @@ pub fn generate(
     cfg: &Path,
     out: &Path,
     gpu: Option<&Path>,
-    lowering: Option<(Dialect, &Path)>,
+    lowering: Option<(Lowering, &Path)>,
     flags: &GenFlags,
     bundled: &Path,
     cancel: Option<&crate::proc::Cancel>,
@@ -186,7 +194,7 @@ fn run(
     cfg: &Path,
     out: &Path,
     gpu: Option<&Path>,
-    lowering: Option<(Dialect, &Path)>,
+    lowering: Option<(Lowering, &Path)>,
     flags: &GenFlags,
     bundled: &Path,
     cancel: Option<&crate::proc::Cancel>,
@@ -224,17 +232,13 @@ fn run(
     if let Some(g) = gpu {
         cmd.arg("--gpu-eligibility").arg(g);
     }
-    match lowering {
-        Some((Dialect::Msl, p)) => {
-            cmd.arg("--emit-msl").arg(p);
-        }
-        Some((Dialect::Cuda, p)) => {
-            cmd.arg("--emit-cuda").arg(p);
-        }
-        Some((Dialect::C, p)) => {
-            cmd.arg("--emit-c").arg(p);
-        }
-        None => {}
+    if let Some((l, p)) = lowering {
+        let flag = match l {
+            Lowering::Msl => "--emit-msl",
+            Lowering::Cuda => "--emit-cuda",
+            Lowering::Lir => "--emit-lir",
+        };
+        cmd.arg(flag).arg(p);
     }
     for lib in lib_dirs(flags, bundled) {
         cmd.arg("--lib").arg(lib);
@@ -254,13 +258,13 @@ fn run(
         .map(str::to_string)
         .collect();
     if !output.status.success() {
-        // a generator older than the zero-rustc CPU backends refuses the flag they need
-        if matches!(lowering, Some((Dialect::C, _))) && stderr.contains("'--emit-c'") {
+        // a generator older than the zero-rustc CPU backend refuses the flag it needs
+        if matches!(lowering, Some((Lowering::Lir, _))) && stderr.contains("'--emit-lir'") {
             return Err(Verdict::Stopped(
                 Stop::new(
                     StopKind::Usage,
                     format!(
-                        "{} predates --emit-c, which the zero-rustc CPU backends need",
+                        "{} predates --emit-lir, which the zero-rustc CPU backend needs",
                         bin.display()
                     ),
                 )
@@ -286,8 +290,9 @@ fn run(
         .map(|(_, s)| s.to_string());
     let gpu_blockers = gpu.map(eligibility::read).transpose()?;
     let lowered = match lowering {
-        Some((Dialect::C, c)) if c.is_file() => Some(
-            lowering_hash(c, &c.with_extension("json"))
+        // the description says the lowering succeeded; a model with a liveness pass has no IR
+        Some((Lowering::Lir, lir)) if lir.with_extension("json").is_file() => Some(
+            lowering_hash(&lir.with_extension("json"), lir)
                 .map_err(|e| Stop::new(StopKind::Generation, e))?,
         ),
         _ => None,
@@ -432,7 +437,7 @@ pub fn input_key(
     cfg: &Path,
     flags: &GenFlags,
     bundled: &Path,
-    lowering: Option<Dialect>,
+    lowering: Option<Lowering>,
 ) -> Option<InputKey> {
     // a script launcher's bytes say nothing about the generator it runs
     if bin
@@ -520,23 +525,24 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The SHA-256 a C lowering `c` and its description `desc` are cached under
-/// ([`Generated::lowered`]), with the IR beside `c` when it is there
-pub fn lowering_hash(c: &Path, desc: &Path) -> Result<String, String> {
+/// The SHA-256 a CPU lowering's description `desc` and its IR `lir` are cached under
+/// ([`Generated::lowered`]); a lowering without IR, of a model with a liveness pass, hashes
+/// apart from one with it
+pub fn lowering_hash(desc: &Path, lir: &Path) -> Result<String, String> {
     let mut h = Sha256::new();
-    for p in [c, desc] {
-        let bytes =
-            std::fs::read(p).map_err(|e| format!("read the C lowering {}: {e}", p.display()))?;
-        // each file's length first, so no two pairs hash alike
-        h.update((bytes.len() as u64).to_le_bytes());
-        h.update(&bytes);
-    }
-    // the IR, which a generator older than it does not write, is hashed when it is there,
-    // so a lowering with it is cached apart from one without
-    if let Ok(bytes) = std::fs::read(c.with_extension("lir")) {
-        h.update(b"lir");
-        h.update((bytes.len() as u64).to_le_bytes());
-        h.update(&bytes);
+    let bytes = std::fs::read(desc)
+        .map_err(|e| format!("read the CPU lowering {}: {e}", desc.display()))?;
+    // each file's length first, so no two pairs hash alike
+    h.update((bytes.len() as u64).to_le_bytes());
+    h.update(&bytes);
+    match std::fs::read(lir) {
+        Ok(bytes) => {
+            h.update(b"lir");
+            h.update((bytes.len() as u64).to_le_bytes());
+            h.update(&bytes);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("read the CPU lowering {}: {e}", lir.display())),
     }
     Ok(hex(&h.finalize()))
 }

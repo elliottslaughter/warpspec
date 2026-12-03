@@ -675,7 +675,7 @@ fn row<T: std::fmt::Debug>(xs: impl IntoIterator<Item = T>) -> String {
 }
 
 /// A `const` array of `items`, or of the single `zero` when there are none: the `_AT` bounds
-/// never reach that entry, and the C lowering has no type for an empty array
+/// never reach that entry, and the C-family lowerings have no type for an empty array
 fn table_const(name: &str, ty: &str, items: Vec<String>, zero: &str) -> String {
     let items = if items.is_empty() {
         vec![zero.to_string()]

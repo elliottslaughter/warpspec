@@ -3,7 +3,7 @@
 //! Every backend's trace ends up in the report as JSON steps, each with its variables as TLA+
 //! text, and as TLC's text. The generator folds the ALIAS over those states
 //! (`tla-gpu-gen --eval-alias`, see gen/src/alias.rs) in one run after the check, so a trace
-//! the CPU runner, a model library, Metal or CUDA found is aliased the same way. Each step's
+//! the CPU runner, the Cranelift JIT, Metal or CUDA found is aliased the same way. Each step's
 //! `tla` and `vars` then hold the ALIAS's fields, its `unaliased` the state's variables, and
 //! each state's lines in the text are the ALIAS's
 //!

@@ -2,22 +2,22 @@
 //! with what only the generator knows (which state variable a wide value is, which PROPERTIES
 //! need the liveness pass) and where the spec declares them
 
+use warpspec_lir::LiveOff;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
-use warpspec_lir::{Dialect, LiveOff};
 
-use crate::Model;
 use crate::locate::Source;
 use crate::ty::{Lay, Ty, seq_fit};
+use crate::{Model, Target};
 
 /// The backend that runs no liveness pass for the cfg's PROPERTIES
 #[derive(Clone, Copy, Debug)]
 pub enum NoPass<'a> {
     /// A GPU backend, for the reason given
     Gpu(&'a LiveOff),
-    /// A model library (the C lowering), which the CPU runs without rustc, whose lowering
-    /// cannot translate the liveness atoms, for the reason given: only the rustc runner, which
-    /// runs the generated Rust atoms, can check them
-    Library(&'a str),
+    /// The CPU lowering (`--emit-lir`), which the CPU runs without rustc, that cannot translate
+    /// the liveness atoms, for the reason given: only the rustc runner, which runs the
+    /// generated Rust atoms, can check them
+    Cpu(&'a str),
 }
 
 /// One blocker for each PROPERTY whose liveness checks survived simplification, which the
@@ -38,9 +38,9 @@ pub fn liveness(model: &Model, src: Option<&Source>, off: NoPass) -> Vec<Blocker
     names.sort_by_key(|n| at(n).map(|l| (l.line, l.column)));
     let skip = "rerun with --skip-liveness to check safety on the GPU, leaving the liveness PROPERTIES unchecked";
     let (why, hint) = match off {
-        NoPass::Library(w) => (
+        NoPass::Cpu(w) => (
             format!(
-                "and the zero-rustc CPU backends cannot translate its atoms ({w}), so only the rustc runner checks it"
+                "and the zero-rustc CPU backend cannot translate its atoms ({w}), so only the rustc runner checks it"
             ),
             "rerun with --skip-liveness to check safety without rustc, leaving the liveness \
              PROPERTIES unchecked"
@@ -74,14 +74,14 @@ pub fn liveness(model: &Model, src: Option<&Source>, off: NoPass) -> Vec<Blocker
         .collect()
 }
 
-/// The blocker for `dialect` under the cfg's VIEW: a lowered model neither stops at
+/// The blocker for `target` under the cfg's VIEW: a lowered model neither stops at
 /// `INIT_ERROR` nor tells the runner to refuse the modes that need one state per fingerprint,
 /// so the Rust model checks the VIEW, on the CPU or through cuda-oxide
-pub fn view(model: &Model, src: Option<&Source>, dialect: Dialect) -> Option<Blocker> {
+pub(crate) fn view(model: &Model, src: Option<&Source>, target: Target) -> Option<Blocker> {
     let n = &model.view.as_ref()?.name;
-    let hint = match dialect {
-        Dialect::C => "--cpu-backend rustc checks it",
-        Dialect::Msl | Dialect::Cuda => "WARPSPEC_CUDA_BACKEND=oxide checks it on a CUDA GPU",
+    let hint = match target {
+        Target::Cpu => "--cpu-backend rustc checks it",
+        Target::Gpu(_) => "WARPSPEC_CUDA_BACKEND=oxide checks it on a CUDA GPU",
     };
     Some(
         Blocker::new(

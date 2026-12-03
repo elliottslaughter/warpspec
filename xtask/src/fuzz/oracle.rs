@@ -50,8 +50,7 @@ pub enum Unanswered {
     Timeout,
     /// TLC rejected the spec or crashed
     Tlc,
-    /// The asked-for zero-rustc CPU backend cannot lower the model, or the machine has no C
-    /// compiler for it
+    /// The asked-for zero-rustc CPU backend cannot lower or compile the model
     Backend,
 }
 
@@ -153,8 +152,6 @@ pub enum CpuBackend {
     Rustc,
     /// Cranelift in-process, driving the host's search through the model ABI
     Jit,
-    /// A C compiler's model library, driving the same search
-    C,
 }
 
 impl CpuBackend {
@@ -163,7 +160,6 @@ impl CpuBackend {
         match self {
             CpuBackend::Rustc => "rustc",
             CpuBackend::Jit => "jit",
-            CpuBackend::C => "c",
         }
     }
 }
@@ -476,7 +472,7 @@ pub fn parse_warpspec(json: &str, code: Option<i32>, backend: CpuBackend) -> Run
             "encoding_overflow" => Outcome::Unanswered(Unanswered::Encoding),
             _ => Outcome::EvalError,
         },
-        // the zero-rustc backends name themselves in a refusal of a model they cannot lower
+        // the zero-rustc backend names itself in a refusal of a model it cannot lower
         "stopped" if error.kind == "usage" && message.starts_with("--cpu-backend") => {
             Outcome::Unanswered(Unanswered::Backend)
         }
@@ -677,7 +673,7 @@ mod tests {
             parse_warpspec(panicked, Some(1), rustc).outcome,
             Outcome::Fault
         );
-        let lowering = r#"{"result":"stopped","exit_code":2,"error":{"kind":"usage","message":"--cpu-backend jit: the zero-rustc CPU backends cannot lower this model: SUBSET"}}"#;
+        let lowering = r#"{"result":"stopped","exit_code":2,"error":{"kind":"usage","message":"--cpu-backend jit: the zero-rustc CPU backend cannot lower this model: SUBSET"}}"#;
         assert_eq!(
             parse_warpspec(lowering, Some(2), CpuBackend::Jit).outcome,
             Outcome::Unanswered(Unanswered::Backend)

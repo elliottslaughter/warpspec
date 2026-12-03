@@ -1,6 +1,6 @@
 //! A lowered safety model as a file holds it: the generator writes the module it lowered the
-//! model to C from beside that C (`model.lir`), and the CPU JIT loads it rather than parsing the
-//! generated Rust again, which took most of a small spec's check
+//! model to for the CPU (`--emit-lir`, `model.lir`), and the CPU JIT loads it rather than
+//! parsing the generated Rust again, which took most of a small spec's check
 //!
 //! The file names the IR it holds by [`format`], a hash of the source that defines the IR's
 //! types, so a file another build of this crate wrote reads only when its IR is this one's, and

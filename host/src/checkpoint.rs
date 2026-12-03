@@ -7,7 +7,7 @@
 //! the padding a model the drivers run at a wider width has). The fingerprints do not depend
 //! on how the run kept them, so a checkpoint of the plain table, of the compact set or of the
 //! spill tier's runs resumes under any of the three, and a generated model's checkpoint
-//! resumes whether rustc, Cranelift or a C compiler compiled the model. `DIR/manifest.json` names the one valid
+//! resumes whether rustc or Cranelift compiled the model. `DIR/manifest.json` names the one valid
 //! checkpoint; its data sits in `DIR/ckpt-<seq>/`, written first under a `.tmp` name, synced
 //! and renamed, before a new manifest replaces the old one by a rename. A run killed while it
 //! saves leaves the last committed checkpoint whole, and the next save removes what it left.

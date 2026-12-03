@@ -2,7 +2,7 @@
 //! `TLCGet("level")`, `TLCGet(i)`, `TLCSet(i, v)`, `Print` and `PrintT` (gen/src/rt.rs)
 //!
 //! A model compiled into the runner calls these functions as `rt::name(..)`; a model built
-//! outside it (a C model library, Cranelift's code) calls them through [`HOOKS`], the same
+//! outside it (a model library, Cranelift's code) calls them through [`HOOKS`], the same
 //! functions behind the model ABI's `ws_runtime` table. The drivers say which level they
 //! expand ([`set_level`], or [`set_thread_level`] for a search whose threads are at different
 //! depths), mark where each state's expansion starts ([`expand_begin`], which the model
