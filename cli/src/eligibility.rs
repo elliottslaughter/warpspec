@@ -69,16 +69,41 @@ pub fn off_gpu(
     gpu: Gpu,
     blockers: Vec<Blocker>,
 ) -> Result<(), Stop> {
+    fall_back(opts, report, gpu, blockers, true)
+}
+
+/// [`off_gpu`] for a machine with no GPU for `gpu` at all, as most CPU-only machines are:
+/// under the auto choice the report and `--json` keep why, but stderr stays quiet, as the
+/// probe finding nothing is no news on every check such a machine runs
+pub fn no_gpu(
+    opts: &CheckOptions,
+    report: &mut Draft,
+    gpu: Gpu,
+    blocker: Blocker,
+) -> Result<(), Stop> {
+    fall_back(opts, report, gpu, vec![blocker], false)
+}
+
+fn fall_back(
+    opts: &CheckOptions,
+    report: &mut Draft,
+    gpu: Gpu,
+    blockers: Vec<Blocker>,
+    loud: bool,
+) -> Result<(), Stop> {
     if opts.backend == BackendChoice::Gpu {
         return Err(refuse(opts, report, gpu, blockers));
     }
-    // a machine without a GPU sees this on every check, so it says how to skip the probe
+    // a machine whose GPU setup is incomplete sees this on every check, so it says how to
+    // skip the probe
     let lead = if blockers.iter().all(|b| b.kind == Kind::Device) {
         "checking on the CPU (--cpu skips this probe)"
     } else {
         "checking on the CPU"
     };
-    print(opts, &format!("note: {lead}"), gpu, &blockers);
+    if loud {
+        print(opts, &format!("note: {lead}"), gpu, &blockers);
+    }
     report
         .notes
         .push(format!("{lead}: {}", summary(gpu, &blockers)));
@@ -146,7 +171,13 @@ pub fn leaves_gpu(opts: &CheckOptions, report: &mut Draft, gpu: Gpu) -> Result<b
 
 /// The stop under `--gpu` for what keeps `gpu` from the check
 pub fn refuse(opts: &CheckOptions, report: &mut Draft, gpu: Gpu, blockers: Vec<Blocker>) -> Stop {
-    print(opts, "error: --gpu", gpu, &blockers);
+    // the stop names a lone blocker with its place and every hint, so only several blockers,
+    // whose places the stop's one line leaves out, are listed first
+    if opts.progress && blockers.len() > 1 {
+        for line in lines(gpu, &blockers, &[]) {
+            eprintln!("warpspec: {}", line.replace("{lead}", "error: --gpu"));
+        }
+    }
     let message = format!("--gpu: {}", summary(gpu, &blockers));
     // --frontier sizes the GPU's frontier alone, so clap refuses it beside --cpu
     let cpu = if opts.frontier.is_some() {

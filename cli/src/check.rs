@@ -8,7 +8,7 @@ use warpspec_lir::Dialect;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
 use crate::alias::AliasRun;
-use crate::backend::{Backend, BackendChoice, GpuSetup};
+use crate::backend::{Backend, BackendChoice, GpuSetup, NoGpu};
 use crate::cache::{self, Cache};
 use crate::cpu_backend::{CpuBackend, CpuBackendChoice};
 use crate::download;
@@ -307,8 +307,12 @@ fn run_into(
     };
     let backend = match Backend::resolve(choice, setup) {
         Ok(b) => b,
-        Err((gpu, missing)) => {
-            eligibility::off_gpu(opts, report, gpu, vec![missing])?;
+        Err((gpu, NoGpu::Absent(b))) => {
+            eligibility::no_gpu(opts, report, gpu, b)?;
+            Backend::Cpu
+        }
+        Err((gpu, NoGpu::Unusable(b))) => {
+            eligibility::off_gpu(opts, report, gpu, vec![b])?;
             Backend::Cpu
         }
     };

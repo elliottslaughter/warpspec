@@ -1077,6 +1077,37 @@ fn missing_gpu_gives_a_setup_hint() {
             .any(|n| n == "checking on the CPU (--cpu skips this probe): WARPSPEC_NO_GPU is set"),
         "{v}"
     );
+
+    // a machine with no GPU is told nothing on stderr on every check it runs
+    let out = warpspec(&["check", "cli/tests/specs/Jugs.tla", "--no-trace"])
+        .env("WARPSPEC_NO_GPU", "1")
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(12));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !err.contains("WARPSPEC_NO_GPU") && !err.contains("skips this probe"),
+        "{err}"
+    );
+
+    // and --gpu names the reason and its hint once
+    let out = warpspec(&["check", "cli/tests/specs/Jugs.tla", "--gpu"])
+        .env("WARPSPEC_NO_GPU", "1")
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(1));
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(all.matches("WARPSPEC_NO_GPU is set").count(), 1, "{all}");
+    assert_eq!(
+        all.matches("unset WARPSPEC_NO_GPU (it keeps every check off the GPU)")
+            .count(),
+        1,
+        "{all}"
+    );
 }
 
 /// A one-word model whose sequence of a one-value type may grow past the 65,536 elements the

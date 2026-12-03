@@ -162,20 +162,21 @@ impl Backend {
     /// Resolves `choice`: the backend, or for a GPU this machine cannot use, which GPU backend
     /// this build has and what is missing for it. A build with the Metal backend (macOS) uses
     /// Metal as its GPU
-    pub fn resolve(choice: BackendChoice, setup: GpuSetup) -> Result<Self, (Gpu, Blocker)> {
+    pub fn resolve(choice: BackendChoice, setup: GpuSetup) -> Result<Self, (Gpu, NoGpu)> {
         if choice == BackendChoice::Cpu {
             return Ok(Self::Cpu);
         }
         #[cfg(all(feature = "metal", target_os = "macos"))]
         {
-            // Metal compiles models itself, with no NVRTC to find or install
+            // Metal compiles models itself, with no NVRTC to find or install. A Mac whose GPU
+            // Metal cannot use, an Intel Mac's among them, has no GPU for warpspec at all
             let _ = setup;
             return crate::metal::detect()
                 .map(Self::Metal)
-                .map_err(|b| (Gpu::Metal, b));
+                .map_err(|b| (Gpu::Metal, NoGpu::Absent(b)));
         }
         #[allow(unreachable_code)]
-        detect_gpu(setup).map(Self::Gpu).map_err(|b| (Gpu::Cuda, b))
+        detect_gpu(setup).map(Self::Gpu).map_err(|e| (Gpu::Cuda, e))
     }
 
     /// The GPU backend this is, if any
@@ -203,6 +204,22 @@ impl Backend {
             #[cfg(all(feature = "metal", target_os = "macos"))]
             Self::Metal(_) => "metal",
         }
+    }
+}
+
+/// Why this machine's GPU backend cannot run a check
+#[derive(Debug)]
+pub enum NoGpu {
+    /// There is no GPU for it, or `WARPSPEC_NO_GPU` keeps it off: under the auto choice the
+    /// check goes to the CPU without a note on stderr
+    Absent(Blocker),
+    /// A GPU whose setup is incomplete, or that a setting refuses, which the check says
+    Unusable(Blocker),
+}
+
+impl From<Blocker> for NoGpu {
+    fn from(b: Blocker) -> Self {
+        Self::Unusable(b)
     }
 }
 
@@ -257,9 +274,9 @@ fn compiler_choice(var: Option<&str>, simulate: bool) -> Result<Compiler, Blocke
 
 /// The GPU toolchain, or what is missing from it; NVRTC, when no install has one, downloaded
 /// into the cache with `setup`'s consent
-pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
+pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, NoGpu> {
     if let Some(b) = no_gpu_env() {
-        return Err(b);
+        return Err(NoGpu::Absent(b));
     }
     let compiler = compiler_choice(
         std::env::var("WARPSPEC_CUDA_BACKEND").ok().as_deref(),
@@ -281,7 +298,8 @@ pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
                     format!("WARPSPEC_ARCH={arch} is not a PTX target such as sm_120"),
                     "set WARPSPEC_ARCH to the GPU's compute capability as sm_XY, such as sm_120, or unset it to probe the GPU",
                 )
-                .about(SubjectKind::Env, "WARPSPEC_ARCH"));
+                .about(SubjectKind::Env, "WARPSPEC_ARCH")
+                .into());
             }
             ("GPU not probed (WARPSPEC_ARCH)".to_string(), arch)
         }
@@ -409,12 +427,12 @@ pub fn gpu_arch() -> Option<String> {
 }
 
 /// The GPU's name and PTX target, from nvidia-smi
-fn probe_gpu() -> Result<(String, String), Blocker> {
+fn probe_gpu() -> Result<(String, String), NoGpu> {
     let no_driver = || {
-        missing(
+        NoGpu::Absent(missing(
             "no NVIDIA GPU found (nvidia-smi cannot reach a driver)",
             "load the NVIDIA kernel driver; `nvidia-smi` should list the GPU",
-        )
+        ))
     };
     // nvidia-smi took longer to fail on a machine without the driver than a small check
     // takes, and needs the kernel driver, which Linux shows under /proc and /dev, or WSL's
@@ -426,12 +444,14 @@ fn probe_gpu() -> Result<(String, String), Blocker> {
         Command::new("nvidia-smi").args(["--query-gpu=name,compute_cap", "--format=csv,noheader"]),
     );
     match smi {
-        Ok(o) if o.status.success() => gpu_target(&String::from_utf8_lossy(&o.stdout)),
+        Ok(o) if o.status.success() => {
+            gpu_target(&String::from_utf8_lossy(&o.stdout)).map_err(NoGpu::Unusable)
+        }
         Ok(_) => Err(no_driver()),
-        Err(_) => Err(missing(
+        Err(_) => Err(NoGpu::Absent(missing(
             "no NVIDIA GPU found (nvidia-smi is not installed)",
             "install the NVIDIA driver, which provides nvidia-smi",
-        )),
+        ))),
     }
 }
 
