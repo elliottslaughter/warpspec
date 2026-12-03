@@ -3445,10 +3445,11 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
         generate(&args).expect(name).1.types
     }
 
-    /// Sparse sets lower to MSL for the Metal backend: their helpers are spelled out per size,
-    /// and a set member's order key reverses its bits
+    /// Sparse sets lower to MSL for Metal, to CUDA C++ for NVRTC and to C99 for the C model
+    /// library: their helpers are spelled out per size, and a set member's order key reverses
+    /// its bits
     #[test]
-    fn sparse_sets_lower_to_msl() {
+    fn sparse_sets_lower_to_every_dialect() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
         for (name, reverses) in [("SparseSet", false), ("SparseNested", true)] {
             let out = std::env::temp_dir().join(format!("tla-gpu-gen-msl-{name}.rs"));
@@ -3461,9 +3462,18 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
             let (model, report) = generate(&args).expect(name);
             let src = crate::emit::file(&model, &report);
             assert!(src.contains("fn sp_build_"), "{name}: no sparse helper");
-            let low = crate::emit_msl::lower(&src, name).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert!(low.msl.contains("sp_build_"), "{name}");
-            assert_eq!(low.msl.contains("ws_reverse_bits("), reverses, "{name}");
+            // C99's text carries its prelude, which defines every width's reversal, so only
+            // a call on a 64-bit key is the model's own
+            for (d, call) in [
+                (crate::Dialect::Msl, "ws_reverse_bits("),
+                (crate::Dialect::Cuda, "ws_reverse_bits("),
+                (crate::Dialect::C, "ws_reverse_bits_u64("),
+            ] {
+                let low = warpspec_lir::lower_model(&src, name, d)
+                    .unwrap_or_else(|e| panic!("{name} {d:?}: {}", e.reason));
+                assert!(low.code.contains("sp_build_"), "{name} {d:?}");
+                assert_eq!(low.code.contains(call), reverses, "{name} {d:?}");
+            }
         }
     }
 

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use warpspec_trace::Val;
-use warpspec_trace::layout::{Field, Lay, Layout, Map, Pos, Ty, Var, VarField};
+use warpspec_trace::layout::{Field, KeyPart, Lay, Layout, Map, Pos, Ty, Var, VarField};
 
 fn pos(word: usize, off: u32, width: u32) -> Pos {
     Pos { word, off, width }
@@ -161,6 +161,75 @@ fn layout() -> Layout {
                 },
             },
         },
+        // sparse sets whose count may pass their slots, with every kind of key part: a plain
+        // one, a complemented reversed bitset, an empty one at the word's end and one a whole
+        // word wide
+        Var {
+            name: "sp".into(),
+            lay: Lay::Sparse {
+                count: pos(0, 48, 3),
+                slots: (0..5).map(|k| pos(k % 4, 7 + 9 * k as u32, 9)).collect(),
+                key: vec![
+                    KeyPart {
+                        key_off: 0,
+                        off: 5,
+                        width: 4,
+                        set: false,
+                    },
+                    KeyPart {
+                        key_off: 4,
+                        off: 0,
+                        width: 5,
+                        set: true,
+                    },
+                    KeyPart {
+                        key_off: 64,
+                        off: 64,
+                        width: 0,
+                        set: true,
+                    },
+                ],
+                ty: Ty::Map(Map::Rec(vec![
+                    (
+                        "a".into(),
+                        Field {
+                            bits: 5,
+                            ty: Ty::Set { univ: 0, len: 5 },
+                        },
+                    ),
+                    (
+                        "n".into(),
+                        Field {
+                            bits: 4,
+                            ty: Ty::Int { lo: -2 },
+                        },
+                    ),
+                ])),
+            },
+        },
+        Var {
+            name: "spw".into(),
+            lay: Lay::Sparse {
+                count: pos(0, 51, 2),
+                slots: vec![pos(1, 0, 64), pos(2, 0, 64)],
+                key: vec![KeyPart {
+                    key_off: 0,
+                    off: 0,
+                    width: 64,
+                    set: true,
+                }],
+                ty: Ty::Int { lo: 5 },
+            },
+        },
+        Var {
+            name: "spe".into(),
+            lay: Lay::Sparse {
+                count: pos(0, 53, 2),
+                slots: vec![],
+                key: vec![],
+                ty: Ty::Bool,
+            },
+        },
         Var {
             name: "big".into(),
             lay: Lay::Set {
@@ -304,7 +373,7 @@ fn c_decoder_matches_the_layout() {
             calls(&v, &mut want);
             i += 1;
         }
-        assert_eq!(i, 10, "every variable decodes");
+        assert_eq!(i, 13, "every variable decodes");
         want.push_str("=\n");
     }
     // a file rather than a pipe, which would fill while the decoder's stdout waits

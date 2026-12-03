@@ -461,41 +461,78 @@ fn a_pruned_runtime_tree_is_rewritten() {
 #[test]
 fn sparse_set_past_its_capacity_stops_and_its_bound_matches_tlc() {
     let spec = "cli/tests/specs/SparseOverflow.tla";
-    // TLC accepts this spec; with no Cardinality bound the set holds 16 members, so the
-    // 17th must stop the run rather than vanish from the state
-    let out = run(&[
-        "check",
-        spec,
-        "cli/tests/specs/SparseOverflow.cfg",
-        "--cpu",
-        "--json",
-    ]);
-    assert_eq!(out.status.code(), Some(75));
-    let v = json(&out);
-    assert_eq!(v["error"]["kind"], "encoding_overflow");
-    assert!(v["stats"].is_null());
-    assert!(
-        v["error"]["hint"]
-            .as_str()
-            .unwrap()
-            .contains("Cardinality(s) <= k"),
-        "{v}"
-    );
-    assert_eq!(
-        v["notes"][0],
-        "s: no Cardinality bound; encoded up to 16 members (overflow is detected)"
-    );
+    for backend in ["jit", "c", "rustc"] {
+        // TLC accepts this spec; with no Cardinality bound the set holds 16 members, so the
+        // 17th must stop the run rather than vanish from the state
+        let out = run(&[
+            "check",
+            spec,
+            "cli/tests/specs/SparseOverflow.cfg",
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ]);
+        assert_eq!(out.status.code(), Some(75), "{backend}");
+        let v = json(&out);
+        assert_eq!(v["error"]["kind"], "encoding_overflow", "{backend}: {v}");
+        assert!(v["stats"].is_null(), "{backend}: {v}");
+        assert!(
+            v["error"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("Cardinality(s) <= k"),
+            "{backend}: {v}"
+        );
+        assert_eq!(
+            v["notes"][0],
+            "s: no Cardinality bound; encoded up to 16 members (overflow is detected)",
+            "{backend}"
+        );
 
-    // TLC 2026.11.28, one worker: 131072 generated, 131072 distinct, depth 18
-    let bounded = run(&[
-        "check",
-        spec,
-        "cli/tests/specs/SparseOverflowBounded.cfg",
-        "--cpu",
-        "--json",
-    ]);
-    assert_eq!(bounded.status.code(), Some(0));
-    assert_eq!(counts(&json(&bounded)), (131_072, 131_072, 18));
+        // TLC 2026.11.28, one worker: 131072 generated, 131072 distinct, depth 18
+        let bounded = json(&run(&[
+            "check",
+            spec,
+            "cli/tests/specs/SparseOverflowBounded.cfg",
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ]));
+        assert_eq!(bounded["result"], "ok", "{backend}: {bounded}");
+        assert_eq!(bounded["cpu_backend"], backend, "{bounded}");
+        assert_eq!(counts(&bounded), (131_072, 131_072, 18), "{backend}");
+    }
+}
+
+/// A counterexample through sparse sets of records with set fields prints the same states
+/// whichever backend decodes them: the C model library through its generated decoder, the
+/// others through the layout
+#[test]
+fn sparse_trace_decodes_alike_on_every_cpu_backend() {
+    let traces: Vec<Value> = ["jit", "c", "rustc"]
+        .into_iter()
+        .map(|backend| {
+            let v = json(&run(&[
+                "check",
+                "specs/regress/SparseNested.tla",
+                "specs/regress/SparseNestedTrace.cfg",
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ]));
+            assert_eq!(v["result"], "violation", "{backend}: {v}");
+            assert_eq!(v["cpu_backend"], backend, "{v}");
+            v["trace"].clone()
+        })
+        .collect();
+    let states = traces[0].as_array().expect("a trace");
+    assert_eq!(states.len(), 2, "{}", traces[0]);
+    assert!(traces[0].to_string().contains("<<"), "{}", traces[0]);
+    assert_eq!(traces[1], traces[0], "c");
+    assert_eq!(traces[2], traces[0], "rustc");
 }
 
 #[test]

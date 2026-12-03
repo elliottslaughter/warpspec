@@ -1275,7 +1275,8 @@ impl<'a> FnEmitter<'a> {
             Intrinsic::Abs
             | Intrinsic::CountOnes
             | Intrinsic::TrailingZeros
-            | Intrinsic::LeadingZeros => 1,
+            | Intrinsic::LeadingZeros
+            | Intrinsic::ReverseBits => 1,
             _ => 2,
         };
         if args.len() != arity {
@@ -1299,6 +1300,7 @@ impl<'a> FnEmitter<'a> {
             Intrinsic::CountOnes => "count_ones",
             Intrinsic::TrailingZeros => "trailing_zeros",
             Intrinsic::LeadingZeros => "leading_zeros",
+            Intrinsic::ReverseBits => "reverse_bits",
             Intrinsic::WrappingShl | Intrinsic::WrappingShr => unreachable!("handled above"),
         };
         Ok(format!("ws_{h}_{}({})", sfx(i), cs.join(", ")))

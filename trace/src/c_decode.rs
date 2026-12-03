@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 
-use crate::layout::{Field, Lay, Layout, Map, Pos, Ty};
+use crate::layout::{Field, KeyPart, Lay, Layout, Map, Pos, Ty};
 use crate::value::Val;
 
 /// The fixed helpers: a packed value of up to 128 bits as two words, and `bits` over it
@@ -46,6 +46,16 @@ static inline ws_raw ws_bits(ws_raw x, uint64_t off, uint64_t width) {
         r.hi &= (width == 64) ? 0 : ((((uint64_t)1) << (width - 64)) - 1);
     }
     return r;
+}
+
+/* x's bits in reverse order */
+static inline uint64_t ws_decode_rev64(uint64_t x) {
+    x = ((x >> 1) & 0x5555555555555555ULL) | ((x & 0x5555555555555555ULL) << 1);
+    x = ((x >> 2) & 0x3333333333333333ULL) | ((x & 0x3333333333333333ULL) << 2);
+    x = ((x >> 4) & 0x0f0f0f0f0f0f0f0fULL) | ((x & 0x0f0f0f0f0f0f0f0fULL) << 4);
+    x = ((x >> 8) & 0x00ff00ff00ff00ffULL) | ((x & 0x00ff00ff00ff00ffULL) << 8);
+    x = ((x >> 16) & 0x0000ffff0000ffffULL) | ((x & 0x0000ffff0000ffffULL) << 16);
+    return (x >> 32) | (x << 32);
 }
 
 static inline int ws_bit(ws_raw x, uint64_t i) {
@@ -354,8 +364,74 @@ impl Emitter {
                 }
                 self.line(ind, "v->close(user);");
             }
+            Lay::Sparse {
+                count,
+                slots,
+                key,
+                ty,
+            } => {
+                self.line(ind, "v->open(user, WS_KIND_SET);");
+                // C99 has no empty array, and a set with no slots has no member
+                if !slots.is_empty() {
+                    self.sparse(count, slots, key, ty, ind);
+                }
+                self.line(ind, "v->close(user);");
+            }
             Lay::Map(m) => self.map(m, ind, |e, x: &Lay, _| e.lay(x, ind)),
         }
+    }
+
+    /// Visits the members of a sparse set: the first `count` slots, each key mapped back to
+    /// the member's packed bits as `Layout::member_bits` maps it
+    fn sparse(&mut self, count: &Pos, slots: &[Pos], key: &[KeyPart], ty: &Ty, ind: usize) {
+        let (n, w, o, b, i, k, m) = (
+            self.fresh("n"),
+            self.fresh("w"),
+            self.fresh("o"),
+            self.fresh("b"),
+            self.fresh("i"),
+            self.fresh("k"),
+            self.fresh("m"),
+        );
+        let list = |f: &dyn Fn(&Pos) -> String| slots.iter().map(f).collect::<Vec<_>>().join(", ");
+        let len = slots.len();
+        self.line(ind, "{");
+        self.line(ind + 1, &format!("uint64_t {n} = {}.lo;", leaf(count)));
+        self.line(
+            ind + 1,
+            &format!(
+                "static const uint64_t {w}[{len}] = {{{}}}, {o}[{len}] = {{{}}}, {b}[{len}] = {{{}}};",
+                list(&|p| format!("{}u", p.word)),
+                list(&|p| format!("{}u", p.off)),
+                list(&|p| format!("{}u", p.width)),
+            ),
+        );
+        self.line(
+            ind + 1,
+            &format!("for (uint64_t {i} = 0; {i} < {len}u && {i} < {n}; {i}++) {{"),
+        );
+        self.line(
+            ind + 2,
+            &format!("uint64_t {k} = ws_bits(ws_raw_of(s[{w}[{i}]], 0), {o}[{i}], {b}[{i}]).lo;"),
+        );
+        self.line(ind + 2, &format!("uint64_t {m} = 0;"));
+        // an empty part adds no bits, and its offset may be 64, past any shift
+        for p in key.iter().filter(|p| p.width > 0) {
+            let part = format!("ws_bits(ws_raw_of({k}, 0), {}, {}).lo", p.key_off, p.width);
+            let part = if p.set {
+                let mask = u64::MAX >> (64 - p.width);
+                format!(
+                    "(ws_decode_rev64(~{part} & {mask:#x}ULL) >> {})",
+                    64 - p.width
+                )
+            } else {
+                part
+            };
+            self.line(ind + 2, &format!("{m} |= {part} << {};", p.off));
+        }
+        self.ty(ty, &format!("ws_raw_of({m}, 0)"), ind + 2);
+        self.line(ind + 1, "}");
+        self.line(ind, "}");
     }
 }
 
