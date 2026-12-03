@@ -379,6 +379,67 @@ pub enum ExprKind {
     },
 }
 
+impl Expr {
+    /// Whether evaluating it may do more than read: it calls a function or the sink, or runs
+    /// a block, whose statements may assign
+    pub fn has_call(&self) -> bool {
+        self.any(&|e| {
+            matches!(
+                e.kind,
+                ExprKind::Call { .. } | ExprKind::Sink(_) | ExprKind::Block { .. }
+            )
+        })
+    }
+
+    /// Whether `f` holds for it or any expression inside it, a block's statements aside
+    pub(crate) fn any(&self, f: &impl Fn(&Expr) -> bool) -> bool {
+        if f(self) {
+            return true;
+        }
+        match &self.kind {
+            ExprKind::Int(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::Block { .. }
+            | ExprKind::Sink(SinkCall::Generated | SinkCall::Overflow) => false,
+            ExprKind::Unary(_, x)
+            | ExprKind::Cast(x)
+            | ExprKind::Field(x, _)
+            | ExprKind::Fill(x)
+            | ExprKind::Sink(SinkCall::Emit(x)) => x.any(f),
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => a.any(f) || b.any(f),
+            ExprKind::Select(c, a, b) => c.any(f) || a.any(f) || b.any(f),
+            ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
+                xs.iter().any(|x| x.any(f))
+            }
+            ExprKind::Call { args, .. } => args.iter().any(|a| match a {
+                Arg::Value(x) => x.any(f),
+                Arg::Place(p) => p.any(f),
+            }),
+        }
+    }
+}
+
+impl Place {
+    /// Whether `f` holds for any of its index expressions
+    pub(crate) fn any(&self, f: &impl Fn(&Expr) -> bool) -> bool {
+        match self {
+            Place::Local(_) => false,
+            Place::Index(b, i) => b.any(f) || i.any(f),
+            Place::Field(b, _) => b.any(f),
+        }
+    }
+
+    /// The local it lies in
+    pub fn root(&self) -> Local {
+        match self {
+            Place::Local(l) => *l,
+            Place::Index(b, _) | Place::Field(b, _) => b.root(),
+        }
+    }
+}
+
 /// A module constant's value
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConstVal {
