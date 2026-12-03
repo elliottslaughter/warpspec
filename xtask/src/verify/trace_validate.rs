@@ -25,7 +25,7 @@ use serde_json::Value;
 use self::cfg::parse_cfg;
 use self::oracle::{Model, Oracle};
 use self::report::{Counterexample, Parsed, parse_report};
-use crate::util::{self, Catalog, Waited, capture, say};
+use crate::util::{self, Catalog, ManifestModel, Waited, capture, say};
 
 /// The header of `results/gen/trace-validate.tsv`
 pub const HEADER: &str = "cfg\tcounterexample\tstates\tverdict\tdetail";
@@ -44,6 +44,10 @@ pub enum Expect {
     Safety,
     /// TLC reports a liveness violation, so warpspec must print a lasso
     Lasso,
+    /// TLC reports an invariant violation or a deadlock whose trace warpspec cannot print, as
+    /// the fixture's manifest `untraced` records, so a trace it prints is validated and none
+    /// is skipped
+    Untraced,
     /// Validate whatever warpspec prints
     Any,
 }
@@ -55,6 +59,14 @@ impl Expect {
             Some(r) if r.starts_with("safety failure") || r == "deadlock failure" => Self::Safety,
             Some(r) if r.starts_with("liveness failure") => Self::Lasso,
             _ => Self::Any,
+        }
+    }
+
+    /// The expectation for a manifest model, which can waive the trace
+    pub fn of_model(m: &ManifestModel) -> Self {
+        match Self::from_result(m.result.as_deref()) {
+            Self::Safety if m.untraced.is_some() => Self::Untraced,
+            e => e,
         }
     }
 }
@@ -173,7 +185,7 @@ pub fn validate_report(
     };
     let cxs = match parsed {
         Parsed::NoTrace(why) => {
-            return if expect == Expect::Any {
+            return if matches!(expect, Expect::Any | Expect::Untraced) {
                 row("-".into(), "-".into(), RowVerdict::Skip, why)
             } else {
                 row(
@@ -207,7 +219,8 @@ pub fn validate_report(
     let kind_ok = cxs.iter().all(|cx| {
         !matches!(
             (expect, cx),
-            (Expect::Safety, Counterexample::Lasso(_)) | (Expect::Lasso, Counterexample::Safety(_))
+            (Expect::Safety | Expect::Untraced, Counterexample::Lasso(_))
+                | (Expect::Lasso, Counterexample::Safety(_))
         )
     });
     if !kind_ok {
@@ -398,7 +411,7 @@ pub fn default_cases(root: &Path) -> Result<Vec<Case>> {
             name: name.clone(),
             spec: m.spec.clone(),
             cfg: m.cfg.clone(),
-            expect: Expect::from_result(m.result.as_deref()),
+            expect: Expect::of_model(m),
             report: None,
         });
     }
@@ -479,7 +492,7 @@ pub fn named_cases(root: &Path, cfgs: &[String]) -> Result<Vec<Case>> {
                 name: name.clone(),
                 spec: m.spec.clone(),
                 cfg: m.cfg.clone(),
-                expect: Expect::from_result(m.result.as_deref()),
+                expect: Expect::of_model(m),
                 report: None,
             });
             continue;

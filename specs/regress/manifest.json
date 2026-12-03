@@ -1418,7 +1418,8 @@
       "models": [
         {
           "path": "specs/regress/PrunedUnshown.cfg",
-          "result": "safety failure: Inv"
+          "result": "safety failure: Inv",
+          "untraced": "the pruned successor's vals, a set literal over x's full range, cannot be printed"
         }
       ]
     },

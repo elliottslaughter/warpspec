@@ -526,6 +526,16 @@ fn rejects_malformed_and_missing_counterexamples() {
         &c.check_expecting(&missing, Expect::Safety),
         "warpspec printed none",
     );
+    // a fixture whose trace cannot be printed by design waives it, but not a wrong one
+    let waived = c.check_expecting(&missing, Expect::Untraced);
+    assert_eq!(waived.verdict, RowVerdict::Skip, "{waived:?}");
+    assert_fail(
+        &c.check_expecting(
+            &lasso("ReachesFive", &[], &counts(&[0, 1, 2, 3, 4, 5]), "Reset"),
+            Expect::Untraced,
+        ),
+        "the other kind of counterexample",
+    );
     let skipped = c.check(&json!({"result": "ok"}));
     assert_eq!(skipped.verdict, RowVerdict::Skip);
 }

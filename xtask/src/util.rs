@@ -426,6 +426,9 @@ pub struct ManifestModel {
     pub exhaustive: bool,
     /// TLC's `result` text, when recorded
     pub result: Option<String>,
+    /// Why warpspec prints no trace for the failure TLC traces, for a regression fixture
+    /// whose failing state the trace cannot print by design
+    pub untraced: Option<String>,
     /// TLC's counts, when all three are recorded
     pub counts: Option<Counts>,
     /// The recorded distinct-state count, as the sweep TSV prints it
@@ -451,6 +454,7 @@ struct RawModel {
     path: String,
     mode: Option<Value>,
     result: Option<Value>,
+    untraced: Option<String>,
     distinct_states: Option<Value>,
     total_states: Option<Value>,
     state_depth: Option<Value>,
@@ -482,6 +486,7 @@ pub fn load_manifest(base: &Path, path: &Path) -> Result<Vec<ManifestModel>> {
                 cfg: base.join(&m.path),
                 exhaustive: m.mode.as_ref().and_then(Value::as_str) == Some("exhaustive search"),
                 result: m.result.as_ref().map(py_str),
+                untraced: m.untraced,
                 counts,
                 distinct_text: m.distinct_states.as_ref().map(py_str),
                 cfg_path: m.path,
