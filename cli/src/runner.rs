@@ -23,21 +23,25 @@ enum RustFlags {
     Encoded(String),
     /// `RUSTFLAGS`, which wins over cargo's config whenever it is set, even empty
     Plain(String),
-    /// Neither variable, so cargo's config files decide
-    Config,
+    /// Neither variable, so cargo's config decides: a digest of its rustflags variables and
+    /// of the config files a build in the runner's directory reads
+    Config(String),
 }
 
 impl RustFlags {
-    fn from_env() -> Self {
+    /// The flags a build in `dir` gets
+    fn from_env(dir: &Path) -> Self {
         let var = |n| std::env::var_os(n).map(|v| v.to_string_lossy().into_owned());
         Self::from_vars(var("CARGO_ENCODED_RUSTFLAGS"), var("RUSTFLAGS"))
+            .unwrap_or_else(|| Self::Config(config_digest(dir, std::env::vars_os(), cargo_home())))
     }
 
-    fn from_vars(encoded: Option<String>, plain: Option<String>) -> Self {
+    /// The flags the two variables give, or none when cargo's config decides
+    fn from_vars(encoded: Option<String>, plain: Option<String>) -> Option<Self> {
         match (encoded, plain) {
-            (Some(f), _) => Self::Encoded(f),
-            (None, Some(f)) => Self::Plain(f),
-            (None, None) => Self::Config,
+            (Some(f), _) => Some(Self::Encoded(f)),
+            (None, Some(f)) => Some(Self::Plain(f)),
+            (None, None) => None,
         }
     }
 
@@ -46,16 +50,58 @@ impl RustFlags {
         match self {
             Self::Encoded(f) => format!("encoded\0{f}"),
             Self::Plain(f) => format!("plain\0{f}"),
-            Self::Config => "config".into(),
+            Self::Config(d) => format!("config\0{d}"),
         }
     }
 }
 
-/// The cache key of the runner built for `source` on `arch`: everything that changes the
-/// binary, Rust flags included, since `--cfg warpspec_gpu_pruned_checks` in them turns the
-/// GPU's checks of pruned states on
-pub fn cache_key(arch: &str, source: &str) -> String {
-    key_of(arch, source, &RustFlags::from_env())
+/// Where cargo keeps its own config
+fn cargo_home() -> Option<PathBuf> {
+    std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|h| h.join(".cargo")))
+}
+
+/// A digest of everything in cargo's config that can set a build's Rust flags: the
+/// `CARGO_BUILD_RUSTFLAGS` and `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` variables among `vars`, and
+/// the config files in `dir`, its ancestors and `home`, whole, since cargo merges them and one
+/// may set flags through another key or an include
+fn config_digest(
+    dir: &Path,
+    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    home: Option<PathBuf>,
+) -> String {
+    let mut flags: Vec<String> = vars
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let k = k.into_string().ok()?;
+            let rustflags = k == "CARGO_BUILD_RUSTFLAGS"
+                || (k.starts_with("CARGO_TARGET_") && k.ends_with("_RUSTFLAGS"));
+            rustflags.then(|| format!("{k}={}", v.to_string_lossy()))
+        })
+        .collect();
+    flags.sort();
+    let dirs = dir
+        .ancestors()
+        .map(|d| d.join(".cargo"))
+        .chain(home)
+        .flat_map(|d| [d.join("config.toml"), d.join("config")]);
+    let files: Vec<(String, Vec<u8>)> = dirs
+        .filter_map(|f| Some((f.display().to_string(), std::fs::read(&f).ok()?)))
+        .collect();
+    let parts = flags.iter().map(|f| f.as_bytes()).chain(
+        files
+            .iter()
+            .flat_map(|(name, text)| [name.as_bytes(), text.as_slice()]),
+    );
+    cache::hash_parts(parts)
+}
+
+/// The cache key of the runner built for `source` on `arch` from the driver sources in
+/// `host_dir`: everything that changes the binary, Rust flags included, since
+/// `--cfg warpspec_gpu_pruned_checks` in them turns the GPU's checks of pruned states on
+pub fn cache_key(arch: &str, source: &str, host_dir: &Path) -> String {
+    key_of(arch, source, &RustFlags::from_env(host_dir))
 }
 
 fn key_of(arch: &str, source: &str, flags: &RustFlags) -> String {
@@ -455,7 +501,8 @@ mod tests {
         let cfg = "--cfg warpspec_gpu_pruned_checks";
         let key = |f: RustFlags| key_of("gpu-sm_120", "model", &f);
         let keys = [
-            key(Config),
+            key(Config(String::new())),
+            key(Config("digest".into())),
             key(Plain(String::new())),
             key(Plain(cfg.into())),
             // cargo ignores RUSTFLAGS once CARGO_ENCODED_RUSTFLAGS is set, even empty
@@ -468,17 +515,56 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
-        assert_eq!(keys[2], key(Plain(cfg.into())));
+        assert_eq!(keys[3], key(Plain(cfg.into())));
         assert_eq!(
             RustFlags::from_vars(Some(String::new()), Some(cfg.into())),
-            Encoded(String::new())
+            Some(Encoded(String::new()))
         );
         assert_eq!(
             RustFlags::from_vars(None, Some(cfg.into())),
-            Plain(cfg.into())
+            Some(Plain(cfg.into()))
         );
-        assert_eq!(RustFlags::from_vars(None, None), Config);
-        assert_ne!(keys[0], key_of("cpu", "model", &Config));
+        assert_eq!(RustFlags::from_vars(None, None), None);
+        assert_ne!(keys[0], key_of("cpu", "model", &Config(String::new())));
+    }
+
+    /// Cargo's config sets flags through its variables and its files, so a change to either
+    /// gives another digest, and variables that set no flags give the same one
+    #[test]
+    fn config_digest_follows_cargo_config() {
+        let root = std::env::temp_dir().join(format!("warpspec-config-{}", std::process::id()));
+        let (dir, home) = (root.join("cache/runtime/host"), root.join("cargo-home"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let var = |k: &str, v: &str| (k.into(), v.into());
+        let digest = |vars: Vec<(std::ffi::OsString, std::ffi::OsString)>| {
+            config_digest(&dir, vars, Some(home.clone()))
+        };
+        let bare = digest(vec![var("PATH", "/bin")]);
+        assert_eq!(bare, digest(vec![]));
+        let build = digest(vec![var("CARGO_BUILD_RUSTFLAGS", cfg_flag())]);
+        let target = digest(vec![var(
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            cfg_flag(),
+        )]);
+        assert_ne!(bare, build);
+        assert_ne!(bare, target);
+        assert_ne!(build, target);
+        std::fs::create_dir_all(root.join("cache/.cargo")).unwrap();
+        std::fs::write(
+            root.join("cache/.cargo/config.toml"),
+            "[build]\nrustflags = [\"--cfg\", \"warpspec_gpu_pruned_checks\"]\n",
+        )
+        .unwrap();
+        let ancestor = digest(vec![]);
+        assert_ne!(bare, ancestor);
+        std::fs::write(home.join("config.toml"), "[build]\njobs = 2\n").unwrap();
+        assert_ne!(ancestor, digest(vec![]));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn cfg_flag() -> &'static str {
+        "--cfg warpspec_gpu_pruned_checks"
     }
 
     #[test]

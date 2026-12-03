@@ -314,7 +314,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
             #[cfg(all(feature = "metal", target_os = "macos"))]
             Backend::Metal(_) => unreachable!("the Metal stage hands over to the CPU"),
         };
-        let key = runner::cache_key(&arch, &generated.source);
+        let key = runner::cache_key(&arch, &generated.source, &tree.host_dir());
         let model_dir = if opts.no_cache {
             scratch.path().to_path_buf()
         } else {
