@@ -650,11 +650,31 @@ fn sparse_set_past_its_capacity_stops_and_its_bound_matches_tlc() {
 }
 
 /// A CONSTRAINT bound on a sparse set's size leaves room for one member more; a successor
-/// past even that stops the run as an overflow on every backend, never pruned before the
-/// invariants TLC checks on it
+/// past even that stops the run as an overflow, never pruned before the invariants TLC checks
+/// on it. Those checks of pruned states keep the model off the zero-rustc backends, which
+/// refuse it naming the constraint
 #[test]
 fn sparse_set_past_its_constraint_room_stops() {
-    for backend in ["jit", "c", "rustc"] {
+    for backend in ["jit", "c"] {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/SparseConstraintJump.tla",
+            "cli/tests/specs/SparseConstraintJump.cfg",
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(1), "{backend}: {v}");
+        assert_eq!(v["error"]["kind"], "usage", "{backend}: {v}");
+        let msg = v["error"]["message"].as_str().expect("a message");
+        assert!(
+            msg.contains("CONSTRAINT Bound prunes states TLC still checks (TypeOK)"),
+            "{backend}: {v}"
+        );
+    }
+    for backend in ["rustc"] {
         let out = run(&[
             "check",
             "cli/tests/specs/SparseConstraintJump.tla",
@@ -5965,6 +5985,9 @@ fn negative_arithmetic_and_initial_states_past_bounds_match_tlc() {
         property: Option<&'static str>,
         /// A pass's distinct, generated and depth
         counts: Option<(u64, u64, u64)>,
+        /// The CPU backends that check it: the zero-rustc ones, which a model that checks
+        /// the states its CONSTRAINT prunes stays off, leaving it the rustc runner
+        backends: &'static [&'static str],
     }
     let case = |module, cfg, result, code, property, counts| Case {
         module,
@@ -5973,6 +5996,7 @@ fn negative_arithmetic_and_initial_states_past_bounds_match_tlc() {
         code,
         property,
         counts,
+        backends: &["jit", "c"],
     };
     let cases = [
         case("FloorDiv", "FloorDiv", "ok", 0, None, Some((90, 180, 1))),
@@ -5994,14 +6018,18 @@ fn negative_arithmetic_and_initial_states_past_bounds_match_tlc() {
             None,
             Some((3, 6, 1)),
         ),
-        case(
-            "InitPastBound",
-            "InitPastBound",
-            "violation",
-            12,
-            Some("IntInv"),
-            None,
-        ),
+        // IntInv is checked on the states CONSTRAINT Bounds prunes too
+        Case {
+            backends: &["rustc"],
+            ..case(
+                "InitPastBound",
+                "InitPastBound",
+                "violation",
+                12,
+                Some("IntInv"),
+                None,
+            )
+        },
         case(
             "InitPastBound",
             "InitPastBoundSeq",
@@ -6014,7 +6042,7 @@ fn negative_arithmetic_and_initial_states_past_bounds_match_tlc() {
     // each check spends most of its time starting up, so they run side by side
     std::thread::scope(|scope| {
         for c in &cases {
-            for backend in ["jit", "c"] {
+            for &backend in c.backends {
                 scope.spawn(move || {
                     let spec = format!("specs/regress/{}.tla", c.module);
                     let cfg = format!("specs/regress/{}.cfg", c.cfg);
