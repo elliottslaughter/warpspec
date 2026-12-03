@@ -179,21 +179,10 @@ pub fn generate(
         .map(|(_, s)| s.to_string());
     let gpu_blockers = gpu.map(eligibility::read).transpose()?;
     let lowered = match lowering {
-        Some((Dialect::C, c)) if c.is_file() => {
-            let mut h = Sha256::new();
-            for p in [c.to_path_buf(), c.with_extension("json")] {
-                let bytes = std::fs::read(&p).map_err(|e| {
-                    Stop::new(
-                        StopKind::Generation,
-                        format!("read the C lowering {}: {e}", p.display()),
-                    )
-                })?;
-                // each file's length first, so no two pairs hash alike
-                h.update((bytes.len() as u64).to_le_bytes());
-                h.update(&bytes);
-            }
-            Some(hex(&h.finalize()))
-        }
+        Some((Dialect::C, c)) if c.is_file() => Some(
+            lowering_hash(c, &c.with_extension("json"))
+                .map_err(|e| Stop::new(StopKind::Generation, e))?,
+        ),
         _ => None,
     };
     let source = std::fs::read(out).map_err(|e| {
@@ -346,4 +335,18 @@ fn sort_notes(notes: impl IntoIterator<Item = String>) -> (Vec<String>, Vec<Stri
     notes
         .into_iter()
         .partition(|n| n.starts_with("ASSUME ") && n.contains(" not checked"))
+}
+
+/// The SHA-256 a C lowering `c` and its description `desc` are cached under
+/// ([`Generated::lowered`])
+pub fn lowering_hash(c: &Path, desc: &Path) -> Result<String, String> {
+    let mut h = Sha256::new();
+    for p in [c, desc] {
+        let bytes =
+            std::fs::read(p).map_err(|e| format!("read the C lowering {}: {e}", p.display()))?;
+        // each file's length first, so no two pairs hash alike
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
+    }
+    Ok(hex(&h.finalize()))
 }

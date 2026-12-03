@@ -1,10 +1,11 @@
 //! A lowered model as a model library: C99 that a C compiler builds into a shared library the
-//! CPU runner loads through the model ABI (host/src/model_abi.rs, version 1), so checking it
+//! CPU runner loads through the model ABI (host/src/model_abi.rs, version 2), so checking it
 //! runs no rustc
 //!
 //! [`lower_library`] writes the ABI's declarations (host/include/model_abi.h), the model in
 //! [`Dialect::C`], the state layout's decoder ([`Layout::c_decoder`]) and the glue that
-//! exports `warpspec_model_vtable`: the names, Init's states and a callback per entry point.
+//! exports `warpspec_model_vtable`: the names, Init's states, the liveness pass's tables when
+//! the PROPERTIES need one, and a callback per entry point.
 //! The model's sink counts what Next generates; the glue turns those counts into one ABI
 //! event per generated successor, as the runner counts them
 
@@ -13,6 +14,7 @@ use std::fmt::Write as _;
 use warpspec_trace::Layout;
 
 use crate::gpu::{Blocker, Kind};
+use crate::meta::{LiveMeta, Liveness};
 use crate::{Dialect, Lowered};
 
 /// The widest state, in 64-bit words, the model ABI's drivers run (`MAX_WORDS` there)
@@ -97,7 +99,27 @@ static uint32_t ws_abi_decode(void *ctx, const uint64_t *s, size_t var, const ws
     return ws_decode_var(s, var, v, user);
 }
 
-static const ws_model_vtable ws_abi_vtable = {
+"#;
+
+/// The liveness callbacks of a model whose atoms lowered, after the glue
+const LIVE_GLUE: &str = r#"
+static uint32_t ws_abi_live_state(void *ctx, const uint64_t *s, bool init, uint64_t *out) {
+    (void)ctx;
+    return ws_live_state(s, init, out);
+}
+
+static uint32_t ws_abi_live_step(void *ctx, const uint64_t *s, const uint64_t *t, bool real, uint64_t *out) {
+    (void)ctx;
+    return ws_live_step(s, t, real, out);
+}
+"#;
+
+/// The table and the entry point, with the liveness callbacks `live` names (`NULL` without)
+fn vtable(live: Option<(&str, &str)>) -> String {
+    let (state, step) = live.unwrap_or(("NULL", "NULL"));
+    format!(
+        r#"
+static const ws_model_vtable ws_abi_vtable = {{
     WS_ABI_VERSION,
     &ws_abi_meta,
     NULL,
@@ -108,15 +130,17 @@ static const ws_model_vtable ws_abi_vtable = {
     ws_abi_decode,
     ws_abi_fingerprint,
     NULL,
-    NULL,
-    NULL,
+    {state},
+    {step},
     ws_abi_overflow_slot,
-};
+}};
 
-WS_EXPORT const ws_model_vtable *warpspec_model_vtable(void) {
+WS_EXPORT const ws_model_vtable *warpspec_model_vtable(void) {{
     return &ws_abi_vtable;
+}}
+"#
+    )
 }
-"#;
 
 /// A C string initializer `{"...", len}` of `s`: every byte outside plain ASCII letters,
 /// digits and a few safe marks as a three-digit octal escape, which no later character can
@@ -150,6 +174,92 @@ fn names(out: &mut String, var: &str, names: &[String]) -> String {
     var.into()
 }
 
+/// `static const uint32_t NAME[] = {...};` of `xs` and its slice initializer, or a null slice
+/// for none, which C99 cannot declare as an empty array
+fn u32s(out: &mut String, var: &str, xs: &[u32]) -> String {
+    if xs.is_empty() {
+        return "{NULL, 0}".into();
+    }
+    let items: Vec<String> = xs.iter().map(|x| format!("{x}u")).collect();
+    writeln!(
+        out,
+        "static const uint32_t {var}[] = {{{}}};",
+        items.join(", ")
+    )
+    .unwrap();
+    format!("{{{var}, {}}}", xs.len())
+}
+
+/// `static const T NAME[] = {items};`, or a null pointer for no items
+fn array(out: &mut String, ty: &str, var: &str, items: &[String]) -> String {
+    if items.is_empty() {
+        return "NULL".into();
+    }
+    writeln!(out, "static const {ty} {var}[] = {{{}}};", items.join(", ")).unwrap();
+    var.into()
+}
+
+/// `ws_abi_liveness`, the liveness pass's tables as host/src/model_abi.rs `LivenessTables`
+/// reads them, and the arrays it points into
+fn live_tables(out: &mut String, l: &LiveMeta) {
+    let atom_names = names(out, "ws_abi_atom_names", &l.atom_names);
+    let fair: Vec<String> = l
+        .fair
+        .iter()
+        .map(|f| format!("{{{}, {}u, {}u}}", f.strong, f.enabled, f.step))
+        .collect();
+    let fairness = array(out, "ws_fairness", "ws_abi_fairness", &fair);
+    let props = |out: &mut String, var: &str, ps: &[(String, u32)]| {
+        let items: Vec<String> = ps
+            .iter()
+            .map(|(p, a)| format!("{{{}, {a}u}}", c_str(p)))
+            .collect();
+        array(out, "ws_property_atom", var, &items)
+    };
+    let init = props(out, "ws_abi_live_init", &l.init);
+    let action = props(out, "ws_abi_live_action", &l.action);
+    let mut checks = Vec::new();
+    for (c, check) in l.checks.iter().enumerate() {
+        let mut nodes = Vec::new();
+        for (n, node) in check.nodes.iter().enumerate() {
+            let lits = u32s(out, &format!("ws_abi_c{c}_n{n}_lits"), &node.lits);
+            let succ = u32s(out, &format!("ws_abi_c{c}_n{n}_succ"), &node.succ);
+            nodes.push(format!("{{{}, {lits}, {succ}}}", node.init));
+        }
+        let nodes_var = array(
+            out,
+            "ws_tableau_node",
+            &format!("ws_abi_c{c}_nodes"),
+            &nodes,
+        );
+        let accept: Vec<String> = check
+            .accept
+            .iter()
+            .enumerate()
+            .map(|(a, set)| u32s(out, &format!("ws_abi_c{c}_a{a}"), set))
+            .collect();
+        let accept_var = array(out, "ws_u32_slice", &format!("ws_abi_c{c}_accept"), &accept);
+        checks.push(format!(
+            "{{{}, {nodes_var}, {}, {accept_var}, {}}}",
+            c_str(&check.property),
+            check.nodes.len(),
+            check.accept.len()
+        ));
+    }
+    let checks_var = array(out, "ws_liveness_check", "ws_abi_checks", &checks);
+    writeln!(
+        out,
+        "static const ws_liveness_tables ws_abi_liveness = {{{}, {}, {atom_names}, {fairness}, {}, {init}, {}, {action}, {}, {checks_var}, {}}};",
+        l.state_atoms,
+        l.step_atoms,
+        l.fair.len(),
+        l.init.len(),
+        l.action.len(),
+        l.checks.len(),
+    )
+    .unwrap();
+}
+
 /// Lowers the generator's Rust model `src`, named `name` in reports, to a model library's C
 /// source, decoding states as `layout` does; or gives what keeps it from the C backend
 pub fn lower_library(src: &str, name: &str, layout: &Layout) -> Result<Lowered, Blocker> {
@@ -162,13 +272,23 @@ pub fn lower_library(src: &str, name: &str, layout: &Layout) -> Result<Lowered, 
             "none in the spec: report it with the spec",
         )
     };
-    if meta.liveness.is_some() {
-        return Err(Blocker::new(
-            Kind::Liveness,
-            "the model's PROPERTIES need the liveness pass, which the C backend does not lower",
-            "rerun with --skip-liveness to check safety only, leaving the liveness PROPERTIES unchecked",
-        ));
-    }
+    // a liveness pass the library cannot run is never left out: the model goes to the rustc
+    // runner, whose own `live` module runs it
+    let live = match &meta.liveness {
+        None => None,
+        // the table carries the atom names without a length, so it must hold every one
+        Some(Liveness::Lowered(l)) => match l.check() {
+            Ok(()) => Some(l),
+            Err(e) => return Err(refuse(format!("the liveness tables are inconsistent: {e}"))),
+        },
+        Some(Liveness::Unsupported(why)) => {
+            return Err(Blocker::new(
+                Kind::Liveness,
+                format!("the C lowering cannot translate the liveness atoms: {why}"),
+                "rerun with --skip-liveness to check safety only, leaving the liveness PROPERTIES unchecked",
+            ));
+        }
+    };
     // the drivers instantiate the model ABI for 1 to 64 words (`host/src/model_abi.rs`)
     if meta.words > ABI_MAX_WORDS {
         return Err(Blocker::new(
@@ -223,9 +343,16 @@ pub fn lower_library(src: &str, name: &str, layout: &Layout) -> Result<Lowered, 
     let var_names = names(&mut out, "ws_abi_var_names", &vars);
     let slot_names = names(&mut out, "ws_abi_slot_names", layout.slot_names());
     let inv_names = names(&mut out, "ws_abi_invariant_names", &meta.invariant_names);
+    let liveness = match live {
+        Some(l) => {
+            live_tables(&mut out, l);
+            "&ws_abi_liveness"
+        }
+        None => "NULL",
+    };
     writeln!(
         out,
-        "static const ws_model_meta ws_abi_meta = {{WS_WORDS, {}, {}, {}, false, {}ULL, {var_names}, {}, {slot_names}, {}, {inv_names}, {}, NULL}};",
+        "static const ws_model_meta ws_abi_meta = {{WS_WORDS, {}, {}, {}, false, {}ULL, {var_names}, {}, {slot_names}, {}, {inv_names}, {}, {liveness}}};",
         c_str(name),
         meta.check_deadlock,
         meta.symmetry,
@@ -236,6 +363,12 @@ pub fn lower_library(src: &str, name: &str, layout: &Layout) -> Result<Lowered, 
     )
     .unwrap();
     out.push_str(GLUE);
+    if live.is_some() {
+        out.push_str(LIVE_GLUE);
+        out.push_str(&vtable(Some(("ws_abi_live_state", "ws_abi_live_step"))));
+    } else {
+        out.push_str(&vtable(None));
+    }
     Ok(Lowered {
         code: out,
         meta,
