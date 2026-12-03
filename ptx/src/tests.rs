@@ -520,6 +520,22 @@ fn targets_parse_to_the_nearest_known_arch() {
     assert_eq!(t("gfx90a"), None);
 }
 
+/// The lowering drops the checks of the states CONSTRAINT prunes, so a search on the kernels
+/// would pass the violation TLC finds on pruned x = 4
+#[test]
+fn pruned_state_checks_are_a_blocker() {
+    let src = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../model/gen/trace_pruned.rs"),
+    )
+    .expect("read the model");
+    let m = warpspec_lir::lower(&src).expect("lowers");
+    assert!(m.meta.pruned_checks);
+    let target = Target::new(89).expect("sm_89");
+    let b = crate::emit(&m, target).expect_err("a blocker");
+    assert_eq!(b.kind, warpspec_lir::gpu::Kind::PrunedChecks);
+    assert!(crate::emit_skipping_pruned_checks(&m, target).is_ok());
+}
+
 #[test]
 fn wide_integers_are_a_blocker() {
     let src = std::fs::read_to_string(

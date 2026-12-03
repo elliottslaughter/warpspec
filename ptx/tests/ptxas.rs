@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use warpspec_ptx::{Target, emit_model};
+use warpspec_ptx::{Target, emit_skipping_pruned_checks};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -30,11 +30,14 @@ fn ptxas() -> Option<PathBuf> {
 
 const ARCHS: [&str; 3] = ["sm_75", "sm_80", "sm_89"];
 
-/// Assembles `ptx` for every arch in [`ARCHS`], giving ptxas's errors
+/// Assembles `ptx` for every arch in [`ARCHS`], giving ptxas's errors. The kernels of a model
+/// that checks pruned states assemble too, without those checks, which `emit` refuses to
+/// run a search on
 fn assemble(ptxas: &Path, dir: &Path, name: &str, src: &str) -> Result<(), String> {
+    let m = warpspec_lir::lower(src).map_err(|b| b.to_string())?;
     for arch in ARCHS {
         let target = Target::parse(arch).expect("a known arch");
-        let ptx = emit_model(src, target).map_err(|b| format!("{arch}: {b}"))?;
+        let ptx = emit_skipping_pruned_checks(&m, target).map_err(|b| format!("{arch}: {b}"))?;
         let path = dir.join(format!("{name}_{arch}.ptx"));
         std::fs::write(&path, &ptx).expect("write the PTX");
         let out = Command::new(ptxas)
