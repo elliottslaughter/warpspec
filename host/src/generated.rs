@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use super::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, ERR_TABLE_FULL, MAX_PROBE, Totals, check_err, cset, err_message};
 use crate::checkpoint::{self, CheckpointArgs, Mode, Session};
+pub(crate) use crate::spill::first_failure;
 use crate::trace;
 
 /// What the drivers need from one generated model
@@ -140,16 +141,6 @@ impl std::fmt::Display for InvFailure {
             Self::EvalError(n) => write!(f, "error evaluating invariant {n}"),
             Self::Overflow(n) => write!(f, "encoding overflow in invariant {n}"),
         }
-    }
-}
-
-/// The failure a level reports when several states fail: the lowest code, so a false
-/// invariant beats an evaluation error and earlier invariants in the cfg beat later ones,
-/// whichever thread saw them
-pub(crate) fn first_failure(a: u32, b: u32) -> u32 {
-    match (a, b) {
-        (0, x) | (x, 0) => x,
-        (a, b) => a.min(b),
     }
 }
 

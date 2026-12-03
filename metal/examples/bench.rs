@@ -1,17 +1,13 @@
-//! Times the Metal search of a checked-in model (model/gen/<name>.rs) through the generator's
+//! Times the Metal search of a checked-in model (model/gen/<name>.rs) through warpspec-lir's
 //! MSL lowering: `cargo run --release -p warpspec-metal --example bench -- <name> [slots_log2]
 //! [frontier] [group] [runs] [levels] [batch] [max_slots_log2]`; prints one JSON line per run
 
 #[cfg(target_os = "macos")]
-#[path = "../../gen/src/emit_msl.rs"]
-#[allow(dead_code)]
-mod emit_msl;
-
-#[cfg(target_os = "macos")]
 fn main() {
     use std::path::Path;
+    use warpspec_lir::Dialect;
+    use warpspec_metal::Model;
     use warpspec_metal::bfs::{self, Options};
-    use warpspec_metal::{Model, ModelMeta};
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let name = args.first().expect("a model name");
@@ -28,11 +24,10 @@ fn main() {
     let runs = arg(4, 3);
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../model/gen/{name}.rs"));
     let src = std::fs::read_to_string(&path).expect("read the model");
-    let low = emit_msl::lower(&src, name).expect("lower");
-    let meta: ModelMeta = serde_json::from_value(low.meta).expect("metadata");
+    let low = warpspec_lir::lower_model(&src, name, Dialect::Msl).expect("lower");
     let model = Model {
-        meta,
-        msl: low.msl,
+        meta: low.meta,
+        msl: low.code,
         defines: Vec::new(),
     };
     for _ in 0..runs {

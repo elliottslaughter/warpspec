@@ -771,16 +771,8 @@ enum CheckerError {
     Other(String),
 }
 
-/// The verdict for the comma-separated errors a level raised. A violation outranks the
-/// other errors of its level, as TLC stops at the first state it checks
-fn checker_errors(errs: &str) -> Verdict {
-    // the compact set's message carries commas of its own and comes alone
-    if errs.starts_with("compact set full") {
-        return Stop::new(StopKind::Capacity, errs.trim())
-            .with_hint("raise --compact")
-            .into();
-    }
-
+/// The errors of a `checker error:` list, in order
+fn parse_errors(errs: &str) -> Vec<CheckerError> {
     let mut parsed: Vec<CheckerError> = Vec::new();
     for part in errs.split(", ") {
         let part = part.trim();
@@ -803,6 +795,20 @@ fn checker_errors(errs: &str) -> Verdict {
         };
         parsed.push(e);
     }
+    parsed
+}
+
+/// The verdict for the comma-separated errors a level raised. A violation outranks the
+/// other errors of its level, as TLC stops at the first state it checks
+fn checker_errors(errs: &str) -> Verdict {
+    // the compact set's message carries commas of its own and comes alone
+    if errs.starts_with("compact set full") {
+        return Stop::new(StopKind::Capacity, errs.trim())
+            .with_hint("raise --compact")
+            .into();
+    }
+
+    let parsed = parse_errors(errs);
 
     let find = |f: fn(&CheckerError) -> bool| parsed.iter().find(|e| f(e));
     if let Some(CheckerError::Violated(n)) = find(|e| matches!(e, CheckerError::Violated(_))) {
@@ -832,9 +838,50 @@ fn checker_errors(errs: &str) -> Verdict {
     Stop::new(StopKind::Runner, format!("checker error: {errs}")).into()
 }
 
+/// Every failure in the `checker error:` list of a GPU search's `stderr`, each as the verdict
+/// it would be alone. A level that fails more than one way reports them all, while TLC, and so
+/// the CPU runner, stops at whichever its search order meets first
+pub fn level_failures(stderr: &str) -> Vec<Verdict> {
+    let msg = EyreReport::parse(stderr).message();
+    let Some((_, errs)) = msg.split_once("checker error: ") else {
+        return Vec::new();
+    };
+    parse_errors(errs)
+        .into_iter()
+        .filter_map(|e| match e {
+            CheckerError::Violated(property) => Some(Verdict::Violated { property }),
+            CheckerError::EvalError(n) => Some(Verdict::Error(EvalError::Invariant(n))),
+            CheckerError::Overflow(n) => Some(Verdict::Error(EvalError::EncodingOverflow(n))),
+            CheckerError::Deadlock => Some(Verdict::Deadlock),
+            CheckerError::Capacity(_) | CheckerError::Other(_) => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_level_lists_each_of_its_failures() {
+        let stderr = "Error: \n   0: \u{1b}[91mchecker error: invariant violated: Inv, encoding overflow, table full, deadlock\u{1b}[0m\n";
+        let got: Vec<String> = level_failures(stderr)
+            .iter()
+            .map(|v| format!("{v:?}"))
+            .collect();
+        let want: Vec<String> = [
+            Verdict::Violated {
+                property: "Inv".into(),
+            },
+            Verdict::Error(EvalError::EncodingOverflow(None)),
+            Verdict::Deadlock,
+        ]
+        .iter()
+        .map(|v| format!("{v:?}"))
+        .collect();
+        assert_eq!(got, want);
+        assert!(level_failures("Error: no GPU\n").is_empty());
+    }
 
     #[test]
     fn parses_color_eyre_reports() {

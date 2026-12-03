@@ -16,6 +16,7 @@ mod backend;
 mod cache;
 mod cc_toolchain;
 mod check;
+mod cuda;
 mod eligibility;
 mod generator;
 mod gpu_build;

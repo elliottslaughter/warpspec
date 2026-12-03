@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::backend::{GpuToolchain, OXIDE_TOOLCHAIN};
+use crate::backend::{GpuToolchain, OXIDE_TOOLCHAIN, Oxide};
 use crate::outcome::{Stop, StopKind};
 use crate::runner::{BuildError, BuildPlan, MODEL_NAME, run_build};
 use crate::runtime::{self, Tree};
@@ -36,7 +36,13 @@ pub fn tree(plan: &BuildPlan, tc: &GpuToolchain, model: &Path) -> Result<Tree, B
     let _ = std::fs::remove_dir_all(&ptx_tmp);
     std::fs::create_dir_all(&ptx_tmp).map_err(|e| io("create the PTX directory", e.into()))?;
     let target = plan.cache.root.join("target-oxide").join(&tc.arch);
-    let cmd = oxide_build(tc, &tree.kernels_dir(), &target, &ptx_tmp)?;
+    let oxide = tc.oxide().ok_or_else(|| {
+        Stop::new(
+            StopKind::Build,
+            "the per-spec GPU runner builds only with WARPSPEC_CUDA_BACKEND=oxide",
+        )
+    })?;
+    let cmd = oxide_build(&tc.arch, oxide, &tree.kernels_dir(), &target, &ptx_tmp)?;
     run_build(cmd, "building the GPU kernels").map_err(BuildError::Kernels)?;
 
     let ptx = std::fs::read_dir(&ptx_tmp)
@@ -69,7 +75,8 @@ pub fn tree(plan: &BuildPlan, tc: &GpuToolchain, model: &Path) -> Result<Tree, B
 /// `cargo oxide build` of the kernels crate at `kernels_dir`, without `builtin-models`, writing
 /// its PTX to `ptx_dir`
 fn oxide_build(
-    tc: &GpuToolchain,
+    arch: &str,
+    tc: &Oxide,
     kernels_dir: &Path,
     target: &Path,
     ptx_dir: &Path,
@@ -87,7 +94,7 @@ fn oxide_build(
     );
     let llvm = |tool: &str| tc.llc.with_file_name(tool);
     cmd.arg(format!("+{OXIDE_TOOLCHAIN}"))
-        .args(["oxide", "build", "--arch", &tc.arch])
+        .args(["oxide", "build", "--arch", arch])
         .current_dir(kernels_dir)
         .env(
             "PATH",
@@ -142,14 +149,13 @@ mod tests {
 
     #[test]
     fn oxide_build_bypasses_rustc_wrappers_and_shares_one_build_dir() {
-        let tc = GpuToolchain {
-            device: "test".into(),
-            arch: "sm_120".into(),
+        let tc = Oxide {
             cargo_home: None,
             llc: "/t/bin/llc".into(),
             cuda_home: "/cuda".into(),
         };
         let cmd = oxide_build(
+            "sm_120",
             &tc,
             Path::new("/m/gpu-src/kernels"),
             Path::new("/c/target-oxide/sm_120"),

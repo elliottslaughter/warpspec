@@ -8,7 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
+warpspec-lir = { path = "../lir" }
 
 # the backend itself exists only on macOS; elsewhere the crate is its platform-independent
 # model metadata, so Linux builds and tests never see objc2
@@ -34,7 +34,3 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
     "MTLResource",
     "MTLTypes",
 ] }
-
-# the integration tests include gen/src/emit_msl.rs by path to lower model/gen/*.rs
-[dev-dependencies]
-warpspec-lir = { path = "../lir" }

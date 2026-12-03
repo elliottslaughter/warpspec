@@ -1,6 +1,8 @@
 //! Choosing between the CPU and GPU drivers, and finding what a GPU run needs: on macOS a
-//! Metal device, which needs nothing more; elsewhere an NVIDIA GPU, and cuda-oxide at the
-//! pinned revision to compile the model's kernels to PTX
+//! Metal device, which needs nothing more; elsewhere an NVIDIA GPU and NVRTC, CUDA's runtime
+//! compiler, which compiles the model's CUDA C++ in this process. `WARPSPEC_CUDA_BACKEND=oxide`
+//! builds the model's Rust kernels with cuda-oxide at the pinned revision instead, the older
+//! path kept to compare against
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -44,18 +46,43 @@ pub enum Backend {
     Metal(String),
 }
 
-/// Everything a GPU run needs, found on this machine
+/// Everything a CUDA run needs, found on this machine
 #[derive(Clone, Debug)]
 pub struct GpuToolchain {
     pub device: String,
     /// The PTX target, such as `sm_120`
     pub arch: String,
+    pub build: CudaBuild,
+}
+
+/// How a CUDA check compiles the model's kernels
+#[derive(Clone, Debug)]
+pub enum CudaBuild {
+    /// The model lowered to CUDA C++ and compiled in this process by NVRTC; the library found
+    Nvrtc { library: String },
+    /// The model's Rust kernels built by cuda-oxide into a per-spec runner
+    Oxide(Oxide),
+}
+
+/// The cuda-oxide toolchain `WARPSPEC_CUDA_BACKEND=oxide` builds with
+#[derive(Clone, Debug)]
+pub struct Oxide {
     /// `CARGO_HOME` holding the pinned `cargo-oxide`, when `cargo xtask build install-oxide` put
     /// it in its own home; `None` uses the one on PATH
     pub cargo_home: Option<PathBuf>,
     /// The toolchain's own `llc`, so a stray one on PATH cannot change codegen
     pub llc: PathBuf,
     pub cuda_home: PathBuf,
+}
+
+impl GpuToolchain {
+    /// The cuda-oxide toolchain, for a check that builds the per-spec GPU runner
+    pub fn oxide(&self) -> Option<&Oxide> {
+        match &self.build {
+            CudaBuild::Oxide(o) => Some(o),
+            CudaBuild::Nvrtc { .. } => None,
+        }
+    }
 }
 
 /// The setup step that installs the pinned cargo-oxide and its toolchain
@@ -134,13 +161,24 @@ pub fn detect_gpu() -> Result<GpuToolchain, Blocker> {
     if let Some(b) = no_gpu_env() {
         return Err(b);
     }
-    // the GPU path (cuda-oxide, the CUDA toolkit layout, cargo-oxide's home) is built and
-    // tested on Linux only, so Windows checks on the CPU rather than probing for it
-    if cfg!(windows) {
+    let oxide = match std::env::var("WARPSPEC_CUDA_BACKEND").ok().as_deref() {
+        None | Some("" | "nvrtc") => false,
+        Some("oxide") => true,
+        Some(other) => {
+            return Err(missing(
+                format!("WARPSPEC_CUDA_BACKEND={other} is neither nvrtc nor oxide"),
+                "unset WARPSPEC_CUDA_BACKEND to compile with NVRTC, or set it to oxide to build with cuda-oxide",
+            )
+            .about(SubjectKind::Env, "WARPSPEC_CUDA_BACKEND"));
+        }
+    };
+    // cuda-oxide and its toolchain layout are built and tested on Linux only
+    if oxide && cfg!(windows) {
         return Err(missing(
-            "GPU checks are not supported on Windows",
-            "check on Linux with an NVIDIA GPU, or on an Apple silicon Mac",
-        ));
+            "cuda-oxide builds run on Linux only",
+            "unset WARPSPEC_CUDA_BACKEND to compile the model with NVRTC, which Windows has",
+        )
+        .about(SubjectKind::Env, "WARPSPEC_CUDA_BACKEND"));
     }
 
     // WARPSPEC_ARCH builds for that arch without probing a GPU, so a machine without one can
@@ -165,6 +203,28 @@ pub fn detect_gpu() -> Result<GpuToolchain, Blocker> {
         None => probe_gpu()?,
     };
 
+    let build = if oxide {
+        CudaBuild::Oxide(detect_oxide()?)
+    } else {
+        let nvrtc = warpspec_cuda::nvrtc::Nvrtc::load().map_err(|e| {
+            missing(
+                format!("no NVRTC, CUDA's runtime compiler: {e}"),
+                "install the CUDA toolkit (12 or later), or set WARPSPEC_NVRTC to its NVRTC library",
+            )
+        })?;
+        CudaBuild::Nvrtc {
+            library: nvrtc.path.clone(),
+        }
+    };
+    Ok(GpuToolchain {
+        device,
+        arch,
+        build,
+    })
+}
+
+/// The pinned cuda-oxide toolchain, or what is missing from it
+fn detect_oxide() -> Result<Oxide, Blocker> {
     let cargo_home = oxide_home();
     let on_path = which("cargo-oxide");
     if cargo_home.is_none() && on_path.is_none() {
@@ -221,9 +281,7 @@ pub fn detect_gpu() -> Result<GpuToolchain, Blocker> {
         .about(SubjectKind::Env, "CUDA_HOME"));
     }
 
-    Ok(GpuToolchain {
-        device,
-        arch,
+    Ok(Oxide {
         cargo_home,
         llc,
         cuda_home,

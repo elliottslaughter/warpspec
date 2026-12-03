@@ -1,27 +1,24 @@
-//! The generator's MSL lowering (gen/src/emit_msl.rs) of the checked-in models in model/gen,
+//! The generator's MSL lowering (warpspec_lir::lower_model) of the checked-in models in model/gen,
 //! run on Metal against TLC's counts
 #![cfg(target_os = "macos")]
 
-#[path = "../../gen/src/emit_msl.rs"]
-#[allow(dead_code)]
-mod emit_msl;
-
 use std::path::Path;
 
+use warpspec_lir::Dialect;
+use warpspec_metal::Model;
 use warpspec_metal::bfs::{self, Options};
 use warpspec_metal::runtime::Gpu;
 use warpspec_metal::trace::{MAX_RUN, Tracer};
-use warpspec_metal::{Model, ModelMeta};
 use warpspec_trace::Target;
 
 fn lowered(name: &str) -> Model {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../model/gen/{name}.rs"));
     let src = std::fs::read_to_string(&path).expect("read the model");
-    let low = emit_msl::lower(&src, name).unwrap_or_else(|e| panic!("{name}: {e}"));
-    let meta: ModelMeta = serde_json::from_value(low.meta).expect("metadata");
+    let low = warpspec_lir::lower_model(&src, name, Dialect::Msl)
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
     Model {
-        meta,
-        msl: low.msl,
+        meta: low.meta,
+        msl: low.code,
         defines: Vec::new(),
     }
 }
@@ -60,14 +57,12 @@ fn every_model_lowers_and_compiles() {
     let mut failed = Vec::new();
     for name in &names {
         let src = std::fs::read_to_string(dir.join(format!("{name}.rs"))).unwrap();
-        let res = emit_msl::lower(&src, name)
+        let res = warpspec_lir::lower_model(&src, name, Dialect::Msl)
             .map_err(|b| b.to_string())
             .and_then(|low| {
-                let meta: ModelMeta =
-                    serde_json::from_value(low.meta).map_err(|e| e.to_string())?;
                 let m = Model {
-                    meta,
-                    msl: low.msl,
+                    meta: low.meta,
+                    msl: low.code,
                     defines: Vec::new(),
                 };
                 gpu.compile(&m.source())

@@ -1,45 +1,10 @@
-//! Lowering a generated model to MSL for the Metal backend (metal/)
-//!
-//! warpspec-lir does the work: it reads the generator's Rust text into its typed IR and
-//! emits that as MSL, in the shape metal/msl/bfs.metal expects: `successors`,
-//! `invariants_hold`, `fingerprint` and `CHECK_DEADLOCK` over `State = array<ulong, WS_W>`.
-//! This module adds the JSON object of facts the host needs (Init's states, the invariants'
-//! names, words per state), which `warpspec_metal::ModelMeta` reads, and the
-//! `traced_successors` function metal/msl/trace.metal's counterexample kernels call
-//!
-//! This file depends only on warpspec-lir and serde_json, so metal/'s tests include it by
-//! path to lower the checked-in models without the TLA+ front end
+//! `traced_successors`, which metal/msl/trace.metal's counterexample kernels call: the
+//! model's successors with the slot that built each, in MSL, over the slot functions every
+//! generated model has
 
-use warpspec_lir::gpu::Kind;
-use warpspec_lir::ir::{ConstVal, Module};
-use warpspec_lir::{Blocker, Dialect};
-
-/// A model lowered to MSL, and the facts about it the host reads
-pub struct Lowered {
-    pub msl: String,
-    pub meta: serde_json::Value,
-}
-
-/// Lowers the generated model `src` (the generator's Rust output), named `name` in reports, or
-/// gives what keeps it off Metal
-pub fn lower(src: &str, name: &str) -> Result<Lowered, Blocker> {
-    let module = warpspec_lir::lower(src)?;
-    let msl = warpspec_lir::emit(&module, Dialect::Msl)? + &traced_successors(&module)?;
-    let m = &module.meta;
-    let meta = serde_json::json!({
-        "name": name,
-        "words": m.words,
-        "init": m.init,
-        "init_generated": m.init_generated,
-        "check_deadlock": m.check_deadlock,
-        "invariant_names": m.invariant_names,
-        "inv_eval_error": m.inv_eval_error,
-        "inv_overflow": m.inv_overflow,
-        "live": m.live,
-        "symmetry": m.symmetry,
-    });
-    Ok(Lowered { msl, meta })
-}
+use crate::Blocker;
+use crate::gpu::Kind;
+use crate::ir::{ConstVal, Module};
 
 /// `traced_successors` around the build of one slot `k`, which `TRACED` or `TRACED_FAMILY`
 /// supply
@@ -93,7 +58,7 @@ const TRACED_FAMILY: &str = "            array<ulong, @FAM@> it = ws_fill<ulong,
 /// them: `f.emit(k, t)` for each successor `t` slot `k` builds, returning what `successors`
 /// returns (0 is a deadlock). The kernels hold no copy of the Rust `trace` module, so this is
 /// written over the slot functions every generated model has, `enabled` and `build`
-fn traced_successors(m: &Module) -> Result<String, Blocker> {
+pub(crate) fn traced_successors(m: &Module) -> Result<String, Blocker> {
     for name in ["enabled", "build"] {
         if m.func(name).is_none() {
             return Err(unsupported(format!("the model has no {name}")));

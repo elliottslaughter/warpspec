@@ -326,6 +326,144 @@ fn long_seq_spec(dir: &Path) -> PathBuf {
     dir.join("LongSeq.tla")
 }
 
+/// WARPSPEC_CUDA_BACKEND picks how CUDA kernels compile, and a value that names neither way
+/// stops `--gpu` with the variable named
+#[test]
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+fn cuda_backend_names_a_compiler() {
+    let out = warpspec(&["check", "cli/tests/specs/Jugs.tla", "--gpu", "--json"])
+        .env("WARPSPEC_CUDA_BACKEND", "clang")
+        .env("WARPSPEC_ARCH", "sm_120")
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(1));
+    let v = json(&out);
+    assert_eq!(v["error"]["kind"], "gpu_unavailable", "{v}");
+    let b = &v["gpu_ineligible"]["blockers"][0];
+    assert_eq!(b["kind"], "device", "{v}");
+    assert_eq!(b["subject"]["name"], "WARPSPEC_CUDA_BACKEND", "{v}");
+    assert_eq!(
+        b["reason"], "WARPSPEC_CUDA_BACKEND=clang is neither nvrtc nor oxide",
+        "{v}"
+    );
+}
+
+/// `--build-only` for an arch, on a machine with NVRTC and no GPU: the model compiles in this
+/// process, with no runner built, and a second check of it loads the kernels from the cache
+#[test]
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+fn nvrtc_builds_kernels_ahead_without_a_gpu() {
+    let nvrtc = match warpspec_cuda::nvrtc::Nvrtc::load() {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("skipped: no NVRTC on this machine ({e})");
+            return;
+        }
+    };
+    // the newest target this NVRTC has, so the test runs with whichever toolkit is installed
+    let archs = nvrtc.supported_archs().expect("NVRTC lists its targets");
+    let arch = format!("sm_{}", archs.last().expect("a target"));
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let build = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+            .args([
+                "check",
+                "cli/tests/specs/Jugs.tla",
+                "--gpu",
+                "--build-only",
+                "--json",
+            ])
+            .arg("--cache-dir")
+            .arg(cache.path())
+            .env("WARPSPEC_GEN", generator())
+            .env("WARPSPEC_ARCH", &arch)
+            .env_remove("WARPSPEC_CUDA_BACKEND")
+            .env_remove("WARPSPEC_NO_GPU")
+            .current_dir(repo())
+            .output()
+            .expect("run warpspec");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        json(&out)
+    };
+    let cold = build();
+    assert_eq!(cold["result"], "built", "{cold}");
+    assert_eq!(cold["backend"], "gpu", "{cold}");
+    assert_eq!(cold["cache"]["hit"], false, "{cold}");
+    let key = cold["cache"]["key"].as_str().expect("a cache key");
+    let kernels = cache.path().join("cuda");
+    assert_eq!(
+        Path::new(cold["cache"]["dir"].as_str().expect("a dir")),
+        kernels
+    );
+    let cubin = std::fs::read(kernels.join(format!("{key}.cubin"))).expect("the CUBIN");
+    assert_eq!(&cubin[..4], b"\x7fELF");
+    let ptx = std::fs::read_to_string(kernels.join(format!("{key}.ptx"))).expect("the PTX");
+    for k in [
+        "ws_seed",
+        "ws_expand",
+        "ws_filter",
+        "ws_vinsert",
+        "ws_fingerprints",
+    ] {
+        assert!(
+            ptx.contains(&format!(".entry {k}(")),
+            "{k} is missing from the PTX"
+        );
+    }
+    // nothing of the per-spec runner: no model directory and no cargo target
+    assert!(!cache.path().join("models").exists());
+    assert!(!cache.path().join("target").exists());
+
+    let warm = build();
+    assert_eq!(warm["cache"]["hit"], true, "{warm}");
+    assert_eq!(warm["cache"]["key"], key, "{warm}");
+}
+
+/// A target the installed NVRTC does not compile for stops `--gpu` with the toolkit and the
+/// targets it has named, not as a fault in the model's lowering
+#[test]
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+fn nvrtc_names_a_target_it_does_not_support() {
+    if let Err(e) = warpspec_cuda::nvrtc::Nvrtc::load() {
+        eprintln!("skipped: no NVRTC on this machine ({e})");
+        return;
+    }
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+        .args([
+            "check",
+            "cli/tests/specs/Jugs.tla",
+            "--gpu",
+            "--build-only",
+            "--json",
+        ])
+        .arg("--cache-dir")
+        .arg(cache.path())
+        .env("WARPSPEC_GEN", generator())
+        .env("WARPSPEC_ARCH", "sm_10")
+        .env_remove("WARPSPEC_CUDA_BACKEND")
+        .env_remove("WARPSPEC_NO_GPU")
+        .current_dir(repo())
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(1));
+    let v = json(&out);
+    assert_eq!(v["error"]["kind"], "gpu_unavailable", "{v}");
+    let b = &v["gpu_ineligible"]["blockers"][0];
+    assert_eq!(b["kind"], "device", "{v}");
+    assert_eq!(b["subject"]["name"], "WARPSPEC_ARCH", "{v}");
+    let reason = b["reason"].as_str().expect("a reason");
+    assert!(
+        reason.contains("does not compile for sm_10; it supports sm_"),
+        "{v}"
+    );
+}
+
 /// The generator's `--gpu-eligibility`: what keeps a model off the GPU, named and placed in
 /// the spec, with how to make it GPU-eligible
 #[test]
@@ -2495,14 +2633,17 @@ fn cpu_checks_never_touch_the_gpu_toolchain() {
     assert_eq!(cpu["result"], "violation", "{cpu}");
     assert_eq!(cpu["violation"]["property"], "NotSolved", "{cpu}");
     assert_eq!(cpu["cache"]["hit"], true, "{cpu}");
-    // without --cpu, an arch that is not a PTX target sends the check to the CPU
-    let auto = check(&[], Some("not-an-arch"));
-    assert_eq!(auto["backend"], "cpu", "{auto}");
-    assert_eq!(auto["result"], "violation", "{auto}");
-    assert!(
-        auto["notes"].to_string().contains("checking on the CPU"),
-        "{auto}"
-    );
+    // without --cpu, an arch that is not a PTX target sends the check to the CPU; a Metal
+    // build checks on Metal instead and never reads WARPSPEC_ARCH
+    if !cfg!(all(target_os = "macos", feature = "metal")) {
+        let auto = check(&[], Some("not-an-arch"));
+        assert_eq!(auto["backend"], "cpu", "{auto}");
+        assert_eq!(auto["result"], "violation", "{auto}");
+        assert!(
+            auto["notes"].to_string().contains("checking on the CPU"),
+            "{auto}"
+        );
+    }
 
     assert!(
         !calls.exists(),

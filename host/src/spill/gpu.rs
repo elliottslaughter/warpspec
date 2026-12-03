@@ -53,7 +53,7 @@ impl<P: Spec> Gpu<P> {
     }
 }
 
-impl<P: Spec> Engine<P> for Gpu<P> {
+impl<P: Spec> Engine for Gpu<P> {
     fn chunk(&self) -> usize {
         self.frontier as usize
     }

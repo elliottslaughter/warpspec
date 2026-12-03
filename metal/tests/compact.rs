@@ -4,24 +4,20 @@
 //! memory budget of 0 puts every run and frontier chunk in a file
 #![cfg(target_os = "macos")]
 
-#[path = "../../gen/src/emit_msl.rs"]
-#[allow(dead_code)]
-mod emit_msl;
-
 use std::path::{Path, PathBuf};
 
+use warpspec_metal::Model;
 use warpspec_metal::bfs::{self, Options as Plain};
 use warpspec_metal::compact::{self, Options, Outcome, SpillOptions};
-use warpspec_metal::{Model, ModelMeta};
 
 fn lowered(name: &str) -> Model {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../model/gen/{name}.rs"));
     let src = std::fs::read_to_string(&path).expect("read the model");
-    let low = emit_msl::lower(&src, name).unwrap_or_else(|e| panic!("{name}: {e}"));
-    let meta: ModelMeta = serde_json::from_value(low.meta).expect("metadata");
+    let low = warpspec_lir::lower_model(&src, name, warpspec_lir::Dialect::Msl)
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
     Model {
-        meta,
-        msl: low.msl,
+        meta: low.meta,
+        msl: low.code,
         defines: Vec::new(),
     }
 }

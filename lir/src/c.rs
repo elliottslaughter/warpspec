@@ -49,6 +49,9 @@ impl Dialect {
     pub fn max_int_bits(self) -> u32 {
         match self {
             Dialect::Msl => 64,
+            // NVRTC takes __int128 (--device-int128) only where the host compiler has it,
+            // which MSVC does not
+            Dialect::Cuda if cfg!(windows) => 64,
             Dialect::Cuda => 128,
         }
     }

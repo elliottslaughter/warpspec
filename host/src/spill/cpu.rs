@@ -51,7 +51,7 @@ struct Fresh {
     inv: u32,
 }
 
-impl<P: Spec> Engine<P> for Cpu<P> {
+impl<P: Spec> Engine for Cpu<P> {
     fn chunk(&self) -> usize {
         self.chunk
     }

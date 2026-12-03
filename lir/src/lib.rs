@@ -17,8 +17,33 @@ pub mod c;
 pub mod gpu;
 pub mod interp;
 pub mod ir;
+pub mod meta;
+mod msl_trace;
 pub mod rust;
 
 pub use c::{Dialect, emit};
 pub use gpu::Blocker;
+pub use meta::ModelMeta;
 pub use rust::lower;
+
+/// A model lowered to a dialect, with the facts its host needs
+#[derive(Clone, Debug)]
+pub struct Lowered {
+    pub code: String,
+    pub meta: ModelMeta,
+}
+
+/// Lowers the generator's Rust model `src`, named `name` in reports, to `dialect`, or gives
+/// what keeps it off that backend
+pub fn lower_model(src: &str, name: &str, dialect: Dialect) -> Result<Lowered, Blocker> {
+    let module = lower(src)?;
+    let mut code = emit(&module, dialect)?;
+    // Metal reconstructs counterexample traces on the GPU, from the slot that built each state
+    if dialect == Dialect::Msl {
+        code += &msl_trace::traced_successors(&module)?;
+    }
+    Ok(Lowered {
+        code,
+        meta: ModelMeta::new(name, &module.meta),
+    })
+}
