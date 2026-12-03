@@ -58,6 +58,14 @@ pub enum Witness {
     InvariantError(String),
     /// The last state has no successor
     Deadlock,
+    /// Evaluating the named invariant in the last state, or with none computing one of its
+    /// successors (by the named action, when the report names one), went past warpspec's
+    /// state encoding or raised an error there. TLC shares no encoding, so only the path to
+    /// the last state is checked
+    Overflow {
+        invariant: Option<String>,
+        action: Option<String>,
+    },
 }
 
 impl fmt::Display for Witness {
@@ -66,6 +74,18 @@ impl fmt::Display for Witness {
             Self::Invariant(name) => write!(f, "invariant {name}"),
             Self::InvariantError(name) => write!(f, "evaluation error in {name}"),
             Self::Deadlock => f.write_str("deadlock"),
+            Self::Overflow {
+                invariant: Some(name),
+                ..
+            } => write!(f, "encoding overflow in {name}"),
+            Self::Overflow {
+                invariant: None,
+                action: Some(action),
+            } => write!(f, "encoding overflow computing a successor by {action}"),
+            Self::Overflow {
+                invariant: None,
+                action: None,
+            } => f.write_str("encoding overflow computing a successor"),
         }
     }
 }
@@ -427,6 +447,13 @@ fn parse_primary(report: &Value) -> Result<Parsed, String> {
             match (kind, error.and_then(|e| text(e, "invariant"))) {
                 ("evaluation", Some(name)) if field(report, "trace").is_some() => {
                     parse_safety(report, Witness::InvariantError(name.to_string()))
+                }
+                ("encoding_overflow", invariant) if field(report, "trace").is_some() => {
+                    let witness = Witness::Overflow {
+                        invariant: invariant.map(str::to_string),
+                        action: error.and_then(|e| text(e, "action")).map(str::to_string),
+                    };
+                    parse_safety(report, witness)
                 }
                 (kind, invariant) => Ok(Parsed::NoTrace(format!(
                     "{kind} error{} without a trace",

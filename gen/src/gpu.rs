@@ -2,16 +2,17 @@
 //! with what only the generator knows (which state variable a wide value is, which PROPERTIES
 //! need the liveness pass) and where the spec declares them
 
+use warpspec_lir::LiveOff;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
 use crate::Model;
 use crate::locate::Source;
 use crate::ty::{Lay, Ty, seq_fit};
 
-/// One blocker for each PROPERTY whose liveness checks survived simplification, which no GPU
-/// driver runs: the names come from the lowered checks, so a PROPERTY that folds to TRUE or
-/// to invariants blocks nothing
-pub fn liveness(model: &Model, src: Option<&Source>) -> Vec<Blocker> {
+/// One blocker for each PROPERTY whose liveness checks survived simplification, which the
+/// backend does not run, as `why` says: the names come from the lowered checks, so a
+/// PROPERTY that folds to TRUE or to invariants blocks nothing
+pub fn liveness(model: &Model, src: Option<&Source>, why: &LiveOff) -> Vec<Blocker> {
     let l = &model.live;
     let mut names: Vec<&str> = Vec::new();
     let all = l.inits.iter().map(|(n, _)| n);
@@ -24,13 +25,27 @@ pub fn liveness(model: &Model, src: Option<&Source>) -> Vec<Blocker> {
     let at = |n: &str| src.and_then(|s| s.definition(n));
     // in the spec's order where it is known, as the cfg usually lists them
     names.sort_by_key(|n| at(n).map(|l| (l.line, l.column)));
+    let skip = "rerun with --skip-liveness to check safety on the GPU, leaving the liveness PROPERTIES unchecked";
+    let (why, hint) = match why {
+        LiveOff::Backend => ("which runs on the CPU only".to_string(), skip.to_string()),
+        LiveOff::Atoms(w) => (
+            format!("and the Metal lowering cannot translate its atoms: {w}"),
+            skip.to_string(),
+        ),
+        LiveOff::Symmetry => (
+            "which the Metal backend does not run under the cfg's SYMMETRY: its pass keeps \
+             every state, not one per symmetry class"
+                .to_string(),
+            format!("{skip}, or drop SYMMETRY from the cfg"),
+        ),
+    };
     names
         .into_iter()
         .map(|n| {
             Blocker::new(
                 Kind::Liveness,
-                format!("PROPERTY {n} needs the liveness pass, which runs on the CPU only"),
-                "rerun with --skip-liveness to check safety on the GPU, leaving the liveness PROPERTIES unchecked",
+                format!("PROPERTY {n} needs the liveness pass, {why}"),
+                hint.clone(),
             )
             .about(SubjectKind::Property, n)
             .at(at(n))
@@ -40,10 +55,13 @@ pub fn liveness(model: &Model, src: Option<&Source>) -> Vec<Blocker> {
 
 /// The blockers for `backend` behind the lowering's blocker `b`: a wide integer becomes one
 /// blocker per state variable that packs wider than the backend's integers, named and with
-/// the length bound that would fit it
+/// the length bound that would fit it, and the checks on pruned states one per constraint,
+/// named with the checks it leaves to the CPU
 pub fn lowering(backend: &str, b: Blocker, model: &Model, src: Option<&Source>) -> Vec<Blocker> {
-    let Kind::WideInteger { limit, .. } = b.kind else {
-        return vec![b];
+    let limit = match b.kind {
+        Kind::WideInteger { limit, .. } => limit,
+        Kind::PrunedChecks => return pruned_checks(backend, b, model, src),
+        _ => return vec![b],
     };
     let mut wide = Vec::new();
     for (name, lay) in &model.layout.vars {
@@ -53,6 +71,55 @@ pub fn lowering(backend: &str, b: Blocker, model: &Model, src: Option<&Source>) 
     }
     // a 128-bit value the layout does not explain is still the lowering's to report
     if wide.is_empty() { vec![b] } else { wide }
+}
+
+/// One blocker per CONSTRAINT and ACTION_CONSTRAINT for a model whose pruned states have
+/// checks `backend` skips, naming those checks: the invariants and `[]P` properties on a
+/// pruned state, the `[][A]_v` properties on a pruned step, and the PROPERTY conjuncts a
+/// pruned initial state fails
+fn pruned_checks(backend: &str, b: Blocker, model: &Model, src: Option<&Source>) -> Vec<Blocker> {
+    let action = |j: usize| model.live.actions.get(j).map(|(n, _)| n.as_str());
+    let pruned = model.slots.iter().filter_map(|s| s.pruned.as_ref());
+    let on_successors = pruned.flat_map(|p| {
+        let invs = p.invs.iter().map(|i| i.name.as_str());
+        invs.chain((0..p.actions.len()).filter_map(action))
+    });
+    let on_init = model
+        .init_pruned
+        .iter()
+        .filter_map(|(fail, _)| match *fail {
+            crate::InitFail::Invariant(i) => model.invariants.each.get(i).map(|v| v.name.as_str()),
+            crate::InitFail::Property(k) => model.live.inits.get(k).map(|(n, _)| n.as_str()),
+        });
+    let mut checks: Vec<&str> = Vec::new();
+    for n in on_successors.chain(on_init) {
+        if !checks.contains(&n) {
+            checks.push(n);
+        }
+    }
+    // a slot that only cuts a sequence short has no check to name, but stops the run on the CPU
+    let what = match checks.as_slice() {
+        [] => "the sequences it cuts short".to_string(),
+        cs => cs.join(", "),
+    };
+    if model.constraints.is_empty() {
+        return vec![b];
+    }
+    model
+        .constraints
+        .iter()
+        .map(|(kw, c)| {
+            Blocker::new(
+                Kind::PrunedChecks,
+                format!(
+                    "{kw} {c} prunes states TLC still checks ({what}), which the {backend} kernels skip"
+                ),
+                b.hint.clone(),
+            )
+            .about(SubjectKind::Operator, c)
+            .at(src.and_then(|s| s.definition(c)))
+        })
+        .collect()
 }
 
 /// Calls `f` with the path, type and width of every wide sequence under `lay`

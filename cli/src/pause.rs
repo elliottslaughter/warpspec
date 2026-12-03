@@ -31,11 +31,15 @@ fn notice() -> &'static str {
 mod imp {
     use std::os::unix::process::CommandExt;
     use std::process::Command;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicI32, Ordering};
 
     static CHILD: AtomicI32 = AtomicI32::new(0);
     /// A signal that came before the runner's pid was known, to pass on once it is
     static PENDING: AtomicI32 = AtomicI32::new(0);
+    /// The SIGINT and SIGTERM handlers `install` replaced, which `restore` puts back
+    static SAVED: Mutex<Option<[libc::sigaction; 2]>> = Mutex::new(None);
+    const HELD: [libc::c_int; 2] = [libc::SIGINT, libc::SIGTERM];
 
     extern "C" fn on_int(sig: libc::c_int) {
         let msg = super::notice().as_bytes();
@@ -55,6 +59,13 @@ mod imp {
     }
 
     pub fn install() {
+        // SAFETY: sigaction only reads the current handlers into zeroed structs
+        let saved = HELD.map(|sig| unsafe {
+            let mut old: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(sig, std::ptr::null(), &mut old);
+            old
+        });
+        *SAVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(saved);
         // SAFETY: the handlers only read atomics and call write or kill, which are
         // async-signal-safe
         unsafe {
@@ -107,10 +118,13 @@ mod imp {
     pub fn restore() {
         CHILD.store(0, Ordering::SeqCst);
         PENDING.store(0, Ordering::SeqCst);
-        // SAFETY: restores the default dispositions
-        unsafe {
-            libc::signal(libc::SIGINT, libc::SIG_DFL);
-            libc::signal(libc::SIGTERM, libc::SIG_DFL);
+        // the handlers from before `install`, which kill the child groups `crate::proc` runs
+        let Some(saved) = SAVED.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return;
+        };
+        for (sig, old) in HELD.iter().zip(&saved) {
+            // SAFETY: `old` is a disposition sigaction gave back
+            unsafe { libc::sigaction(*sig, old, std::ptr::null_mut()) };
         }
     }
 }

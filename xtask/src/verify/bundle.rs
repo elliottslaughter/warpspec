@@ -638,6 +638,11 @@ pub fn gpu_run(bundle: &Path) -> Result<bool> {
     }
 
     let bin = bundle_host(&bundle)?;
+    // a bad tool list stops the run here, before the corpus pass spends the GPU
+    let sanitizers = match std::env::var("GPU_SANITIZERS") {
+        Ok(list) => list.parse()?,
+        Err(_) => gpu_run::CudaSanitizers::default(),
+    };
     match capture_now(Command::new("nvidia-smi").args([
         "--query-gpu=name,driver_version,memory.total",
         "--format=csv",
@@ -716,6 +721,7 @@ pub fn gpu_run(bundle: &Path) -> Result<bool> {
         bin,
         dry_only: false,
         lm: gpu_run::LmOpts::default(),
+        sanitizers,
     };
     let gates = match gpu_run::suite(&suite) {
         Ok(ok) => ok,
@@ -728,12 +734,22 @@ pub fn gpu_run(bundle: &Path) -> Result<bool> {
 }
 
 /// `cargo xtask verify gpu-modal`: runs the bundle on one Modal L40S through
-/// `scripts/gpu_verify_modal.py` and copies its results back to `out`
-pub fn gpu_modal(root: &Path, bundle: Option<&Path>, out: Option<&Path>) -> Result<bool> {
+/// `scripts/gpu_verify_modal.py` and copies its results back to `out`; the container's
+/// `verify gpu-run` gets `sanitizers` as its `GPU_SANITIZERS`
+pub fn gpu_modal(
+    root: &Path,
+    bundle: Option<&Path>,
+    out: Option<&Path>,
+    sanitizers: &gpu_run::CudaSanitizers,
+) -> Result<bool> {
     let mut cmd = Command::new("modal");
     cmd.arg("run")
         .arg(root.join("scripts/gpu_verify_modal.py"))
-        .current_dir(root);
+        .current_dir(root)
+        // the container sees none of this process's environment, so the list goes as an
+        // argument of the local entrypoint
+        .arg("--sanitizers")
+        .arg(sanitizers.to_string());
     if let Some(o) = out {
         cmd.arg("--out").arg(util::absolute(o)?);
     }

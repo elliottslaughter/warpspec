@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
+// model/spill.rs reaches eyre as `crate::eyre`
+use color_eyre::eyre;
 use color_eyre::eyre::{Result, bail};
 use serde_json::{Value, json};
 

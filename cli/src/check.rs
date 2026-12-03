@@ -4,12 +4,15 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use warpspec_lir::Dialect;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
-use crate::backend::{Backend, BackendChoice};
+use crate::backend::{Backend, BackendChoice, GpuSetup};
 use crate::cache::{self, Cache};
+use crate::cc_toolchain;
 use crate::eligibility::{self, Gpu};
 use crate::generator::{self, GenFlags, Generated};
+use crate::nvrtc_install;
 use crate::outcome::{Failure, Stop, StopKind, Verdict, parse_runner};
 use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
 use crate::runner::{self, BuildError, BuildPlan, RunPlan, Search, Simulate};
@@ -126,6 +129,8 @@ pub struct CheckOptions {
     pub generator: GenFlags,
     /// `--dfid`: search depth first to behaviors of at most this many states
     pub dfid: Option<NonZeroU32>,
+    /// Report no deadlock whatever the cfg says, a runner flag that keeps the cache key
+    pub no_deadlock: bool,
     pub no_trace: bool,
     pub trace_limit: Option<u64>,
     /// `--continue`: search on past every failure and report them all
@@ -134,6 +139,8 @@ pub struct CheckOptions {
     pub no_cache: bool,
     /// Compile and cache the runner without running it
     pub build_only: bool,
+    /// `--install-nvrtc`: download NVRTC from NVIDIA, when none is found, without asking
+    pub install_nvrtc: bool,
     /// Progress lines on stderr
     pub progress: bool,
 }
@@ -214,7 +221,16 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
                 (BackendChoice::Auto, Some(_)) => BackendChoice::Cpu,
                 (b, _) => b,
             };
-            let backend = match Backend::resolve(choice) {
+            let setup = GpuSetup {
+                cache_root: &cache.root,
+                nvrtc: nvrtc_consent(
+                    opts,
+                    std::env::var("WARPSPEC_INSTALL_NVRTC").ok().as_deref(),
+                    cc_toolchain::interactive(),
+                ),
+                progress: opts.progress,
+            };
+            let backend = match Backend::resolve(choice, setup) {
                 Ok(b) => b,
                 Err((gpu, missing)) => {
                     eligibility::off_gpu(opts, report, gpu, vec![missing])?;
@@ -227,6 +243,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     if let Some(n) = note {
         note_to(report, opts, n);
     }
+    let backend = eligibility::unless_unsupported(opts, report, backend)?;
     if matches!(backend, Backend::Cpu) && opts.frontier.is_some() {
         // only the auto choice gets here: clap refuses --frontier with --cpu
         let n = "--frontier sizes the GPU frontier; the CPU run ignores it".to_string();
@@ -246,12 +263,18 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
 
     // a recorded generation whose model is still cached stands in for the generator when
     // the inputs are unchanged; otherwise it writes into scratch space and the cache is keyed
-    // on what came out, which covers every module and flag it read. Metal reads the MSL
-    // lowering, which only a generator run writes, so a Metal check always generates
+    // on what came out, which covers every module and flag it read
     let scratch = cache.scratch("gen").map_err(|e| usage(format!("{e:#}")))?;
     let out = scratch.path().join("model.rs");
     let msl = scratch.path().join("model.metal");
+    let cu = scratch.path().join("model.cu");
     let eligible = scratch.path().join("gpu.json");
+    // a check that lowers the model reads the lowering, which only a generator run writes
+    let lowering = match &backend {
+        _ if backend.is_metal() => Some((Dialect::Msl, msl.as_path())),
+        Backend::Gpu(tc) if tc.oxide().is_none() => Some((Dialect::Cuda, cu.as_path())),
+        _ => None,
+    };
     let input_key = || {
         generator::input_key(
             &gen_bin,
@@ -261,7 +284,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
             &tree.modules_dir(),
         )
     };
-    let before = (!opts.no_cache && !backend.is_metal())
+    let before = (!opts.no_cache && lowering.is_none())
         .then(input_key)
         .flatten();
     let recorded = before
@@ -288,7 +311,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
             &inputs.cfg,
             &out,
             backend.gpu().is_some().then_some(eligible.as_path()),
-            backend.is_metal().then_some(msl.as_path()),
+            lowering,
             &opts.generator,
             &tree.modules_dir(),
         ) {
@@ -305,7 +328,17 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         let _ = cache.record(&k.key, &generated);
     }
     report.timings.generate_s = generated.seconds;
-    report.model_summary = generated.summary.clone();
+    // the summary states the cfg's deadlock check, which --no-deadlock overrides at run time
+    report.model_summary = generated.summary.as_ref().map(|s| {
+        if opts.no_deadlock {
+            s.replace(
+                "deadlock check true",
+                "deadlock check false (--no-deadlock)",
+            )
+        } else {
+            s.clone()
+        }
+    });
     for n in &generated.notes {
         if opts.progress {
             eprintln!("warpspec: note: {n}");
@@ -338,12 +371,17 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         None => backend,
     };
 
-    // the Metal search, and its counterexample trace, need no runner; the CPU one builds
-    // only for a model Metal leaves to it
+    // the Metal search, and its counterexample trace, need no runner; the NVRTC search needs
+    // the CPU one only to reconstruct the trace of a violation it found, with its verdict in
+    // hand
     #[cfg(all(feature = "metal", target_os = "macos"))]
     let backend = match crate::metal::stage(opts, &msl, report, backend)? {
         crate::metal::Stage::Done(v) => return Ok(v),
         crate::metal::Stage::Then(b) => b,
+    };
+    let (backend, cuda_found) = match crate::cuda::stage(opts, &cu, report, backend, &cache)? {
+        crate::cuda::Stage::Done(v) => return Ok(v),
+        crate::cuda::Stage::Then(b, f) => (b, f),
     };
 
     // cuda-oxide's refusal of the kernels is the GPU's limit, so the CPU runner builds instead
@@ -385,9 +423,9 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
             gpu,
             progress: opts.progress,
         });
-        match built {
-            Ok(b) => break (b, key, model_dir),
-            Err(BuildError::Kernels(stop)) => {
+        match (built, &cuda_found) {
+            (Ok(b), _) => break (b, key, model_dir),
+            (Err(BuildError::Kernels(stop)), _) => {
                 let b = Blocker::new(
                     Kind::KernelCompile,
                     format!(
@@ -400,7 +438,18 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
                 backend = Backend::Cpu;
                 describe(report, opts, &backend);
             }
-            Err(BuildError::Other(e)) => return Err(e),
+            // the trace is extra: the GPU's verdict stands without it
+            (Err(BuildError::Other(e)), Some(found)) => {
+                note_to(
+                    report,
+                    opts,
+                    format!(
+                        "no counterexample trace: the CPU runner that reconstructs it did not build: {e}"
+                    ),
+                );
+                return Ok(found.verdict.clone());
+            }
+            (Err(BuildError::Other(e)), None) => return Err(e),
         }
     };
     let gpu = matches!(backend, Backend::Gpu(_));
@@ -417,14 +466,37 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     }
 
     let plan = run_plan(opts, gpu);
-    let output = runner::run(&built.path, &plan)?;
+    let output = match (runner::run(&built.path, &plan), &cuda_found) {
+        (Ok(o), _) => o,
+        // the trace is extra: the GPU's verdict stands without it
+        (Err(e), Some(found)) => {
+            note_to(
+                report,
+                opts,
+                format!(
+                    "no counterexample trace: the CPU runner that reconstructs it did not run: {}",
+                    e.message
+                ),
+            );
+            return Ok(found.verdict.clone());
+        }
+        (Err(e), None) => return Err(e),
+    };
     let mut parsed = parse_runner(output.success, &output.stdout, &output.stderr);
     if opts.continue_search {
         continued(report, opts, &mut parsed.verdict);
     }
+    // a CUDA check reran the CPU runner for the trace, and keeps the GPU search's log
+    let settled = cuda_found.map(|f| f.settle(&parsed)).transpose()?;
     report.trace = parsed.trace;
     report.lasso_trace = parsed.lasso_trace;
     report.trace_text = parsed.trace_text;
+    if let Some((verdict, notes)) = settled {
+        for n in notes {
+            note_to(report, opts, n);
+        }
+        return Ok(verdict);
+    }
     report.timings.run_s = output.seconds;
     if let Some(stats) = parsed.verdict.stats() {
         report.timings.search_s = stats.search.seconds;
@@ -572,6 +644,7 @@ pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
     RunPlan {
         threads: opts.threads.count(),
         skip_liveness: opts.generator.skip_liveness,
+        no_deadlock: opts.no_deadlock,
         no_trace: opts.no_trace,
         search,
     }
@@ -613,6 +686,17 @@ pub fn gen_only(
     Ok(())
 }
 
+/// Consent to download NVRTC: `--install-nvrtc` or `WARPSPEC_INSTALL_NVRTC` (`env`) grant
+/// it, and only a run with progress on a terminal asks; `--json` turns progress off, so a JSON
+/// check never prompts, even at a terminal
+pub fn nvrtc_consent(
+    opts: &CheckOptions,
+    env: Option<&str>,
+    interactive: bool,
+) -> cc_toolchain::Consent {
+    nvrtc_install::consent(opts.install_nvrtc, env, opts.progress && interactive)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,16 +712,18 @@ mod tests {
         }
     }
 
-    /// A recorded generation stands in for a CUDA check's generator run only when that run
+    /// A recorded generation stands in for a cuda-oxide check's generator run only when that run
     /// wrote the GPU blockers, and its model is cached where the check will look for it
     #[test]
     fn a_recorded_generation_serves_a_gpu_check_only_with_its_blockers() {
         let cuda = Backend::Gpu(crate::backend::GpuToolchain {
             device: "test".into(),
             arch: "sm_120".into(),
-            cargo_home: None,
-            llc: PathBuf::new(),
-            cuda_home: PathBuf::new(),
+            build: crate::backend::CudaBuild::Oxide(crate::backend::Oxide {
+                cargo_home: None,
+                llc: PathBuf::new(),
+                cuda_home: PathBuf::new(),
+            }),
         });
         let blocker = Blocker::new(Kind::Mode, "a mode the GPU lacks", "drop it");
 

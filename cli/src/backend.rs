@@ -1,12 +1,17 @@
 //! Choosing between the CPU and GPU drivers, and finding what a GPU run needs: on macOS a
-//! Metal device, which needs nothing more; elsewhere an NVIDIA GPU, and cuda-oxide at the
-//! pinned revision to compile the model's kernels to PTX
+//! Metal device, which needs nothing more; elsewhere an NVIDIA GPU and NVRTC, CUDA's runtime
+//! compiler, which compiles the model's CUDA C++ in this process. `WARPSPEC_CUDA_BACKEND=oxide`
+//! builds the model's Rust kernels with cuda-oxide at the pinned revision instead, the older
+//! path kept to compare against
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
+use warpspec_cuda::nvrtc::Nvrtc;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
+use crate::cc_toolchain::Consent;
 use crate::eligibility::Gpu;
 
 /// The cuda-rust revision kernels/ builds against (scripts/env.sh)
@@ -44,18 +49,43 @@ pub enum Backend {
     Metal(String),
 }
 
-/// Everything a GPU run needs, found on this machine
+/// Everything a CUDA run needs, found on this machine
 #[derive(Clone, Debug)]
 pub struct GpuToolchain {
     pub device: String,
     /// The PTX target, such as `sm_120`
     pub arch: String,
+    pub build: CudaBuild,
+}
+
+/// How a CUDA check compiles the model's kernels
+#[derive(Clone, Debug)]
+pub enum CudaBuild {
+    /// The model lowered to CUDA C++ and compiled in this process by the NVRTC found
+    Nvrtc(Arc<Nvrtc>),
+    /// The model's Rust kernels built by cuda-oxide into a per-spec runner
+    Oxide(Oxide),
+}
+
+/// The cuda-oxide toolchain `WARPSPEC_CUDA_BACKEND=oxide` builds with
+#[derive(Clone, Debug)]
+pub struct Oxide {
     /// `CARGO_HOME` holding the pinned `cargo-oxide`, when `cargo xtask build install-oxide` put
     /// it in its own home; `None` uses the one on PATH
     pub cargo_home: Option<PathBuf>,
     /// The toolchain's own `llc`, so a stray one on PATH cannot change codegen
     pub llc: PathBuf,
     pub cuda_home: PathBuf,
+}
+
+impl GpuToolchain {
+    /// The cuda-oxide toolchain, for a check that builds the per-spec GPU runner
+    pub fn oxide(&self) -> Option<&Oxide> {
+        match &self.build {
+            CudaBuild::Oxide(o) => Some(o),
+            CudaBuild::Nvrtc(_) => None,
+        }
+    }
 }
 
 /// The setup step that installs the pinned cargo-oxide and its toolchain
@@ -71,20 +101,35 @@ fn missing(reason: impl Into<String>, hint: impl Into<String>) -> Blocker {
     Blocker::new(Kind::Device, reason, hint)
 }
 
+/// What finding the GPU toolchain may use beyond what is installed: the cache warpspec keeps
+/// its own NVRTC in, and whether it may download one there
+#[derive(Clone, Copy, Debug)]
+pub struct GpuSetup<'a> {
+    pub cache_root: &'a Path,
+    /// Consent to download NVRTC when none is found (`nvrtc_install::consent`)
+    pub nvrtc: Consent,
+    /// Progress lines on stderr
+    pub progress: bool,
+}
+
 impl Backend {
     /// Resolves `choice`: the backend, or for a GPU this machine cannot use, which GPU backend
     /// this build has and what is missing for it. A build with the Metal backend (macOS) uses
     /// Metal as its GPU
-    pub fn resolve(choice: BackendChoice) -> Result<Self, (Gpu, Blocker)> {
+    pub fn resolve(choice: BackendChoice, setup: GpuSetup) -> Result<Self, (Gpu, Blocker)> {
         if choice == BackendChoice::Cpu {
             return Ok(Self::Cpu);
         }
         #[cfg(all(feature = "metal", target_os = "macos"))]
-        return crate::metal::detect()
-            .map(Self::Metal)
-            .map_err(|b| (Gpu::Metal, b));
+        {
+            // Metal compiles models itself, with no NVRTC to find or install
+            let _ = setup;
+            return crate::metal::detect()
+                .map(Self::Metal)
+                .map_err(|b| (Gpu::Metal, b));
+        }
         #[allow(unreachable_code)]
-        detect_gpu().map(Self::Gpu).map_err(|b| (Gpu::Cuda, b))
+        detect_gpu(setup).map(Self::Gpu).map_err(|b| (Gpu::Cuda, b))
     }
 
     /// The GPU backend this is, if any
@@ -129,18 +174,30 @@ pub fn no_gpu_env() -> Option<Blocker> {
         })
 }
 
-/// The GPU toolchain, or what is missing from it
-pub fn detect_gpu() -> Result<GpuToolchain, Blocker> {
+/// The GPU toolchain, or what is missing from it; NVRTC, when no install has one, downloaded
+/// into the cache with `setup`'s consent
+pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
     if let Some(b) = no_gpu_env() {
         return Err(b);
     }
-    // the GPU path (cuda-oxide, the CUDA toolkit layout, cargo-oxide's home) is built and
-    // tested on Linux only, so Windows checks on the CPU rather than probing for it
-    if cfg!(windows) {
+    let oxide = match std::env::var("WARPSPEC_CUDA_BACKEND").ok().as_deref() {
+        None | Some("" | "nvrtc") => false,
+        Some("oxide") => true,
+        Some(other) => {
+            return Err(missing(
+                format!("WARPSPEC_CUDA_BACKEND={other} is neither nvrtc nor oxide"),
+                "unset WARPSPEC_CUDA_BACKEND to compile with NVRTC, or set it to oxide to build with cuda-oxide",
+            )
+            .about(SubjectKind::Env, "WARPSPEC_CUDA_BACKEND"));
+        }
+    };
+    // cuda-oxide and its toolchain layout are built and tested on Linux only
+    if oxide && cfg!(windows) {
         return Err(missing(
-            "GPU checks are not supported on Windows",
-            "check on Linux with an NVIDIA GPU, or on an Apple silicon Mac",
-        ));
+            "cuda-oxide builds run on Linux only",
+            "unset WARPSPEC_CUDA_BACKEND to compile the model with NVRTC, which Windows has",
+        )
+        .about(SubjectKind::Env, "WARPSPEC_CUDA_BACKEND"));
     }
 
     // WARPSPEC_ARCH builds for that arch without probing a GPU, so a machine without one can
@@ -165,43 +222,76 @@ pub fn detect_gpu() -> Result<GpuToolchain, Blocker> {
         None => probe_gpu()?,
     };
 
+    let build = if oxide {
+        CudaBuild::Oxide(detect_oxide()?)
+    } else {
+        let found = crate::nvrtc_install::find_or_install(
+            setup.cache_root,
+            &arch,
+            setup.nvrtc,
+            setup.progress,
+        )?;
+        if let Some(dir) = &found.installed
+            && setup.progress
+        {
+            eprintln!(
+                "warpspec: installed NVRTC {}.{} into {}",
+                found.nvrtc.version.0,
+                found.nvrtc.version.1,
+                dir.display()
+            );
+        }
+        CudaBuild::Nvrtc(Arc::new(found.nvrtc))
+    };
+    Ok(GpuToolchain {
+        device,
+        arch,
+        build,
+    })
+}
+
+/// The pinned cuda-oxide toolchain, or what is missing from it
+fn detect_oxide() -> Result<Oxide, Blocker> {
     let cargo_home = oxide_home();
     let on_path = which("cargo-oxide");
     if cargo_home.is_none() && on_path.is_none() {
         return Err(missing("cargo-oxide is not installed", install_oxide()));
     }
 
-    let sysroot = Command::new("rustc")
-        .arg(format!("+{OXIDE_TOOLCHAIN}"))
-        .args(["--print", "sysroot"])
-        .env_remove("RUSTUP_TOOLCHAIN")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
-        .ok_or_else(|| {
-            missing(
-                format!("Rust {OXIDE_TOOLCHAIN} is not installed"),
-                install_oxide(),
-            )
-        })?;
-    let host = Command::new("rustc")
-        .arg(format!("+{OXIDE_TOOLCHAIN}"))
-        .arg("-vV")
-        .env_remove("RUSTUP_TOOLCHAIN")
-        .output()
-        .ok()
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
-        })
-        .ok_or_else(|| {
-            missing(
-                format!("rustc +{OXIDE_TOOLCHAIN} reports no host triple"),
-                format!("reinstall the toolchain: rustup toolchain install {OXIDE_TOOLCHAIN}"),
-            )
-        })?;
+    // the probes run as process groups too, so a killed warpspec takes them with it
+    let sysroot = crate::proc::output(
+        Command::new("rustc")
+            .arg(format!("+{OXIDE_TOOLCHAIN}"))
+            .args(["--print", "sysroot"])
+            .env_remove("RUSTUP_TOOLCHAIN"),
+    )
+    .ok()
+    .filter(|o| o.status.success())
+    .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+    .ok_or_else(|| {
+        missing(
+            format!("Rust {OXIDE_TOOLCHAIN} is not installed"),
+            install_oxide(),
+        )
+    })?;
+    let host = crate::proc::output(
+        Command::new("rustc")
+            .arg(format!("+{OXIDE_TOOLCHAIN}"))
+            .arg("-vV")
+            .env_remove("RUSTUP_TOOLCHAIN"),
+    )
+    .ok()
+    .and_then(|o| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
+    })
+    .ok_or_else(|| {
+        missing(
+            format!("rustc +{OXIDE_TOOLCHAIN} reports no host triple"),
+            format!("reinstall the toolchain: rustup toolchain install {OXIDE_TOOLCHAIN}"),
+        )
+    })?;
     let llc = sysroot.join("lib/rustlib").join(host).join("bin/llc");
     if !llc.is_file() {
         return Err(missing(
@@ -221,20 +311,27 @@ pub fn detect_gpu() -> Result<GpuToolchain, Blocker> {
         .about(SubjectKind::Env, "CUDA_HOME"));
     }
 
-    Ok(GpuToolchain {
-        device,
-        arch,
+    Ok(Oxide {
         cargo_home,
         llc,
         cuda_home,
     })
 }
 
+/// The GPU's PTX target, such as `sm_120`, from WARPSPEC_ARCH or nvidia-smi, when either
+/// names one
+pub fn gpu_arch() -> Option<String> {
+    std::env::var("WARPSPEC_ARCH")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| probe_gpu().ok().map(|(_, arch)| arch))
+}
+
 /// The GPU's name and PTX target, from nvidia-smi
 fn probe_gpu() -> Result<(String, String), Blocker> {
-    let smi = Command::new("nvidia-smi")
-        .args(["--query-gpu=name,compute_cap", "--format=csv,noheader"])
-        .output();
+    let smi = crate::proc::output(
+        Command::new("nvidia-smi").args(["--query-gpu=name,compute_cap", "--format=csv,noheader"]),
+    );
     match smi {
         Ok(o) if o.status.success() => gpu_target(&String::from_utf8_lossy(&o.stdout)),
         Ok(_) => Err(missing(

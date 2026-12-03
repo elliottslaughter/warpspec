@@ -18,8 +18,9 @@
 //! this search takes them in the order Init lists them and Next emits them, so its counts and
 //! traces are the same from run to run
 //!
-//! When a successor fails an invariant or a state deadlocks, the stack holds the path from an
-//! initial state, which is a shortest one: that is the counterexample, with no second search
+//! When a successor fails an invariant, a state deadlocks or expanding it overflows, the stack
+//! holds the path from an initial state, which is a shortest one: that is the counterexample,
+//! with no second search
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -29,9 +30,9 @@ use std::time::Instant;
 use color_eyre::eyre::{Report, Result};
 use serde_json::{Value, json};
 
-use crate::generated::{GenSink, InvFailure, PrunedFail, Spec, Stopped, summary};
+use crate::generated::{Cause, GenSink, InvFailure, PrunedFail, Spec, Stopped, summary};
 use crate::trace::{self, Target};
-use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, Totals, check_err};
+use crate::Totals;
 
 /// Fingerprints are hashes already, so the map uses them as they are
 #[derive(Default)]
@@ -128,12 +129,14 @@ enum Failure<St> {
     PrunedInit(u32, usize),
     /// The last state of the path has no successor
     Deadlock(Vec<St>),
-    /// Expanding a state left the state encoding
-    Encoding,
+    /// Expanding the path's last state left the state encoding or raised an error
+    Encoding(Vec<St>),
 }
 
 struct Search<P: Spec> {
     inline: bool,
+    /// Whether a state with no successor stops the run
+    deadlock: bool,
     marks: Marks,
     tot: Totals,
     /// States found at each depth
@@ -147,9 +150,10 @@ struct Search<P: Spec> {
 }
 
 impl<P: Spec> Search<P> {
-    fn new(inline: bool) -> Self {
+    fn new(inline: bool, deadlock: bool) -> Self {
         Self {
             inline,
+            deadlock,
             marks: Marks::default(),
             tot: Totals::default(),
             widths: Vec::new(),
@@ -210,7 +214,7 @@ impl<P: Spec> Search<P> {
         self.tot.gen_in += self.sink.gen_in;
         // an error evaluating Next outranks the deadlock it leaves, as in the breadth-first
         // search and TLC, and a successor that fails an invariant outranks the error
-        if n == 0 && P::meta().check_deadlock && !self.sink.overflow {
+        if n == 0 && self.deadlock && !self.sink.overflow {
             return Err(Failure::Deadlock(self.path(None)));
         }
 
@@ -248,7 +252,8 @@ impl<P: Spec> Search<P> {
         }
 
         if self.sink.overflow {
-            return Err(Failure::Encoding);
+            // the state still heads the stack, so the path ends at it
+            return Err(Failure::Encoding(self.path(None)));
         }
 
         if all_done && let Some(m) = self.marks.get_mut(&fp) {
@@ -343,11 +348,12 @@ impl<P: Spec> Search<P> {
 }
 
 /// Searches `P` by depth-first iterative deepening over behaviors of at most `max_depth`
-/// states (TLC's `-dfid max_depth`) on one thread. A failed invariant or a deadlock stops the
-/// run as `Stopped`, with its counterexample from the stack unless `trace` is off
-pub fn run<P: Spec>(inline: bool, max_depth: u32, trace: bool) -> Result<Value> {
+/// states (TLC's `-dfid max_depth`) on one thread. A failed invariant, an overflow or, when
+/// `deadlock`, a deadlock stops the run as `Stopped`, with its counterexample from the stack
+/// unless `trace` is off
+pub fn run<P: Spec>(inline: bool, max_depth: u32, trace: bool, deadlock: bool) -> Result<Value> {
     let start = Instant::now();
-    let mut search = Search::<P>::new(inline);
+    let mut search = Search::<P>::new(inline, deadlock);
     let (complete, iterations) = match search.run(max_depth) {
         Ok(r) => r,
         Err(f) => return Err(stop::<P>(f, trace)),
@@ -358,7 +364,7 @@ pub fn run<P: Spec>(inline: bool, max_depth: u32, trace: bool) -> Result<Value> 
     tot.depth = search.widths.len() as u64;
     tot.widest = search.widths.iter().copied().max().unwrap_or(0);
     let mut out = summary::<P>("cpu-dfid", &tot, secs, json!({"threads": 1, "inline": inline, "iterations": iterations, "widths": search.widths}));
-    out["dfid"] = json!({"max_depth": max_depth, "complete": complete, "deadlock": P::meta().check_deadlock});
+    out["dfid"] = json!({"max_depth": max_depth, "complete": complete, "deadlock": deadlock});
     Ok(out)
 }
 
@@ -368,32 +374,39 @@ fn stop<P: Spec>(f: Failure<P::St>, trace: bool) -> Report {
     enum End {
         /// At the last state of the path
         Kept,
-        /// At a pruned successor of the last state of the path that fails as the run did
-        PrunedSuccessor,
+        /// At a pruned successor of the last state of the path that fails with this code
+        PrunedSuccessor(u32),
         /// At the initial state at this index of `SpecMeta::init_pruned`
         PrunedInit(usize),
     }
 
-    let (err, code, states, end) = match f {
-        Failure::Encoding => return check_err(ERR_ENCODING).expect_err("an error bit is set"),
-        Failure::Deadlock(states) => (ERR_DEADLOCK, 0, states, End::Kept),
-        Failure::Invariant(code, states) => (ERR_INVARIANT, code, states, End::Kept),
-        Failure::PrunedInvariant(code, states) => (ERR_INVARIANT, code, states, End::PrunedSuccessor),
-        Failure::PrunedInit(code, j) => (ERR_INVARIANT, code, Vec::new(), End::PrunedInit(j)),
-    };
-    let (inv, target) = match err {
-        ERR_DEADLOCK => (None, Target::Deadlock),
-        _ => match InvFailure::parse::<P>(code) {
-            Ok(inv) => (Some(inv), Target::Invariant(code)),
+    let invariant = |code: u32| InvFailure::parse::<P>(code).map(|failure| (Cause::Invariant { code, failure }, Target::Invariant(code)));
+    let (cause, target, states, end) = match f {
+        Failure::Encoding(states) => (Cause::Overflow, Target::Overflow, states, End::Kept),
+        Failure::Deadlock(states) => (Cause::Deadlock, Target::Deadlock, states, End::Kept),
+        Failure::Invariant(code, states) => match invariant(code) {
+            Ok((c, t)) => (c, t, states, End::Kept),
+            Err(e) => return e,
+        },
+        Failure::PrunedInvariant(code, states) => match invariant(code) {
+            Ok((c, t)) => (c, t, states, End::PrunedSuccessor(code)),
+            Err(e) => return e,
+        },
+        Failure::PrunedInit(code, j) => match invariant(code) {
+            Ok((c, t)) => (c, t, Vec::new(), End::PrunedInit(j)),
             Err(e) => return e,
         },
     };
+    let inv = match cause {
+        Cause::Invariant { failure, .. } => Some(failure),
+        _ => None,
+    };
 
-    let mut stop = Stopped { err, code, inv, trace: None, summary: None };
+    let mut stop = Stopped { cause, other: 0, trace: None, summary: None };
     if trace {
         let path = match end {
             End::Kept => trace::path_through::<P>(target, states, None),
-            End::PrunedSuccessor => trace::path_through::<P>(target, states, None).and_then(|p| trace::ends_pruned::<P>(p, code)),
+            End::PrunedSuccessor(code) => trace::path_through::<P>(target, states, None).and_then(|p| trace::ends_pruned::<P>(p, code)),
             End::PrunedInit(j) => Ok(trace::pruned_init(target, j)),
         };
         match path.and_then(|p| trace::render::<P>(&p, inv)) {
@@ -411,7 +424,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::generated::{ewd998_n3, german_control, lm_c6, pc_r2, trace_deadlock, trace_diehard, trace_hanoi, trace_mcdieharder, trace_pruned, trace_pruned_init, trace_twoinv, voting};
+    use crate::generated::{ewd998_n3, german_control, lm_c6, pc_r2, trace_deadlock, trace_diehard, trace_hanoi, trace_mcdieharder, trace_overflow, trace_pruned, trace_pruned_init, trace_twoinv, voting};
 
     /// Every successor Next emits from `s`
     fn successors_of<P: Spec>(s: &P::St) -> (u32, Vec<P::St>) {
@@ -447,7 +460,7 @@ mod tests {
     }
 
     fn run_to<P: Spec>(max_depth: u32) -> Value {
-        run::<P>(false, max_depth, true).unwrap_or_else(|e| panic!("{} to depth {max_depth}: {e}", P::meta().name))
+        run::<P>(false, max_depth, true, P::meta().check_deadlock).unwrap_or_else(|e| panic!("{} to depth {max_depth}: {e}", P::meta().name))
     }
 
     /// Runs to every depth up to `cap`, or two past the diameter, and checks each against the
@@ -491,15 +504,34 @@ mod tests {
         }
     }
 
+    /// The invariant code a run stopped on
+    fn code(stop: &Stopped) -> u32 {
+        match stop.cause {
+            Cause::Invariant { code, .. } => code,
+            c => panic!("an invariant, not {c:?}"),
+        }
+    }
+
     /// The counterexample a run to `max_depth` stops with
     fn stopped<P: Spec>(max_depth: u32) -> Stopped {
-        let e = run::<P>(false, max_depth, true).expect_err("the run stops");
+        let e = run::<P>(false, max_depth, true, P::meta().check_deadlock).expect_err("the run stops");
         e.downcast::<Stopped>().expect("a stop on the spec")
     }
 
     /// The states of a rendered trace's JSON, decoded into the model's states
     fn trace_states(stop: &Stopped) -> Vec<Value> {
         stop.trace.as_ref().expect("a trace").json["trace"].as_array().expect("trace steps").iter().map(|s| s["vars"].clone()).collect()
+    }
+
+    #[test]
+    fn overflow_ends_its_trace_at_the_state_and_names_the_action() {
+        // Div divides by zero from x = 2, two steps from Init
+        let stop = stopped::<trace_overflow::Params>(10);
+        assert_eq!(stop.cause, Cause::Overflow);
+        let r = stop.trace.as_ref().expect("a trace");
+        assert_eq!(r.json["violation"], json!({"kind": "encoding overflow", "name": "Div"}));
+        assert_eq!(trace_states(&stop), vec![json!({"x": 0}), json!({"x": 1}), json!({"x": 2})]);
+        assert!(r.text.starts_with("Error: Encoding overflow computing a successor of state 3 with action Div.\n"), "{}", r.text);
     }
 
     #[test]
@@ -512,8 +544,7 @@ mod tests {
         }
 
         let stop = stopped::<P>(7);
-        assert_eq!(stop.err, ERR_INVARIANT);
-        assert_eq!(stop.inv, Some(InvFailure::Violated("NotSolved")));
+        assert!(matches!(stop.cause, Cause::Invariant { failure: InvFailure::Violated("NotSolved"), .. }), "{:?}", stop.cause);
         let states = trace_states(&stop);
         assert_eq!(states.len(), 7);
         assert_eq!(states[0], json!({"big": 0, "small": 0}));
@@ -525,7 +556,7 @@ mod tests {
         assert!(text.starts_with("Error: Invariant NotSolved is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n"), "{text}");
 
         // as long as the shortest trace the BFS driver reconstructs
-        let bfs = trace::reconstruct::<P>(Target::Invariant(stop.code), trace::PrunedChecks::Checked, 1, 1 << 20).expect("a BFS trace");
+        let bfs = trace::reconstruct::<P>(Target::Invariant(code(&stop)), trace::PrunedChecks::Checked, 1, 1 << 20).expect("a BFS trace");
         assert_eq!(bfs.states.len(), states.len());
     }
 
@@ -534,7 +565,7 @@ mod tests {
         type P = trace_mcdieharder::Params;
         let stop = stopped::<P>(64);
         let path = stop.trace.as_ref().expect("a trace").json["trace"].as_array().expect("steps").len();
-        let bfs = trace::reconstruct::<P>(Target::Invariant(stop.code), trace::PrunedChecks::Checked, 1, 1 << 20).expect("a BFS trace");
+        let bfs = trace::reconstruct::<P>(Target::Invariant(code(&stop)), trace::PrunedChecks::Checked, 1, 1 << 20).expect("a BFS trace");
         assert_eq!(path, bfs.states.len());
     }
 
@@ -544,7 +575,7 @@ mod tests {
         // the deadlocked state is two steps from Init: found by iteration 2, expanded by 3
         assert_eq!(run_to::<P>(3)["dfid"]["complete"], false);
         let stop = stopped::<P>(4);
-        assert_eq!(stop.err, ERR_DEADLOCK);
+        assert_eq!(stop.cause, Cause::Deadlock);
         let r = stop.trace.as_ref().expect("a trace");
         assert!(r.text.starts_with("Error: Deadlock reached.\nError: The behavior up to this point is:\n"), "{}", r.text);
         assert_eq!(r.json["trace"].as_array().map(Vec::len), Some(3));
@@ -576,7 +607,7 @@ mod tests {
     fn reports_the_first_failing_invariant_of_the_state() {
         type P = trace_twoinv::Params;
         let stop = stopped::<P>(2);
-        let inv = stop.inv.expect("an invariant");
+        let Cause::Invariant { failure: inv, .. } = stop.cause else { panic!("an invariant, not {:?}", stop.cause) };
         // the state that fails is the first successor Next emits, and its first failing
         // invariant in the cfg's order names it
         assert_eq!(InvFailure::parse::<P>(P::invariants_hold(&P::load(&last_words::<P>(&stop)))).expect("a code"), inv);
@@ -588,15 +619,14 @@ mod tests {
         // 0 -> 2
         type P = trace_pruned::Params;
         let stop = stopped::<P>(10);
-        assert_eq!(stop.err, ERR_INVARIANT);
-        assert_eq!(stop.inv, Some(InvFailure::Violated("Inv")));
+        assert_eq!(stop.cause, Cause::Invariant { code: 1, failure: InvFailure::Violated("Inv") });
         let xs: Vec<Value> = trace_states(&stop).iter().map(|s| s["x"].clone()).collect();
         assert_eq!(xs, vec![json!(0), json!(2), json!(4)]);
 
         // and on PrunedStartInv at the pruned initial state x = 3
         type Q = trace_pruned_init::Params;
         let stop = stopped::<Q>(10);
-        assert_eq!(stop.inv, Some(InvFailure::Violated("Low")));
+        assert!(matches!(stop.cause, Cause::Invariant { failure: InvFailure::Violated("Low"), .. }), "{:?}", stop.cause);
         assert_eq!(trace_states(&stop), vec![json!({"x": 3})]);
         let text = &stop.trace.as_ref().expect("a trace").text;
         assert!(text.starts_with("Error: Invariant Low is violated by the initial state:\n"), "{text}");
@@ -604,7 +634,7 @@ mod tests {
 
     #[test]
     fn no_trace_leaves_the_counterexample_out() {
-        let e = run::<trace_diehard::Params>(false, 7, false).expect_err("the run stops");
+        let e = run::<trace_diehard::Params>(false, 7, false, true).expect_err("the run stops");
         assert!(e.downcast::<Stopped>().expect("a stop").trace.is_none());
     }
 }

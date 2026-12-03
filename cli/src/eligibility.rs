@@ -9,9 +9,9 @@
 use std::path::Path;
 
 use serde::Serialize;
-use warpspec_lir::gpu::{Blocker, Kind};
+use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
-use crate::backend::BackendChoice;
+use crate::backend::{Backend, BackendChoice, CudaBuild};
 use crate::check::CheckOptions;
 use crate::outcome::{Stop, StopKind};
 use crate::report::Draft;
@@ -90,6 +90,53 @@ pub fn off_gpu(
     Ok(())
 }
 
+/// `backend`, or the CPU when a flag asks a GPU backend for what it does not support yet;
+/// `--gpu` refuses the flag instead
+pub fn unless_unsupported(
+    opts: &CheckOptions,
+    report: &mut Draft,
+    backend: Backend,
+) -> Result<Backend, Stop> {
+    Ok(match lowered(&backend) {
+        Some(gpu) if leaves_gpu(opts, report, gpu)? => Backend::Cpu,
+        _ => backend,
+    })
+}
+
+/// The GPU backend `backend` searches with kernels lowered from the model, which bake in the
+/// cfg's CHECK_DEADLOCK: Metal, or CUDA through NVRTC. The per-spec runners, cuda-oxide's
+/// among them, read `--no-deadlock` at run time
+pub fn lowered(backend: &Backend) -> Option<Gpu> {
+    match backend {
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        Backend::Metal(_) => Some(Gpu::Metal),
+        Backend::Gpu(tc) if matches!(tc.build, CudaBuild::Nvrtc(_)) => Some(Gpu::Cuda),
+        _ => None,
+    }
+}
+
+/// Whether a check on `gpu`'s lowered kernels goes to the CPU, as a flag asks for what they
+/// do not support yet; `--gpu` refuses the flag instead
+pub fn leaves_gpu(opts: &CheckOptions, report: &mut Draft, gpu: Gpu) -> Result<bool, Stop> {
+    if !opts.no_deadlock {
+        return Ok(false);
+    }
+    let b = Blocker::new(
+        Kind::Mode,
+        format!(
+            "the {} backend does not support --no-deadlock yet",
+            gpu.name()
+        ),
+        format!(
+            "drop --no-deadlock, or set CHECK_DEADLOCK FALSE in the cfg, which {} honours",
+            gpu.name()
+        ),
+    )
+    .about(SubjectKind::Flag, "--no-deadlock");
+    off_gpu(opts, report, gpu, vec![b])?;
+    Ok(true)
+}
+
 /// The stop under `--gpu` for what keeps `gpu` from the check
 pub fn refuse(opts: &CheckOptions, report: &mut Draft, gpu: Gpu, blockers: Vec<Blocker>) -> Stop {
     print(opts, "error: --gpu", gpu, &blockers);
@@ -123,7 +170,7 @@ fn print(opts: &CheckOptions, lead: &str, gpu: Gpu, blockers: &[Blocker]) {
 fn stop_kind(b: &Blocker) -> StopKind {
     match b.kind {
         Kind::Device => StopKind::GpuUnavailable,
-        Kind::Mode | Kind::Liveness => StopKind::Usage,
+        Kind::Mode | Kind::Liveness | Kind::PrunedChecks => StopKind::Usage,
         Kind::KernelCompile => StopKind::Build,
         Kind::Capacity => StopKind::Capacity,
         Kind::WideInteger { .. }
@@ -208,7 +255,7 @@ pub fn read(path: &Path) -> Result<Vec<Blocker>, Stop> {
 
 #[cfg(test)]
 mod tests {
-    use warpspec_lir::gpu::{Location, SubjectKind};
+    use warpspec_lir::gpu::Location;
 
     use super::*;
 

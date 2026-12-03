@@ -151,7 +151,7 @@ fn rank<P: Spec>(f: Failure) -> (u8, u32) {
 
 /// The search: every reachable state, whatever fails in it, and then the failures found
 /// with a trace to the first state of each kind unless `t` asks for none
-pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs) -> Result<Value> {
+pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs, deadlock: bool) -> Result<Value> {
     let t_alloc = Instant::now();
     let table = FpTable::new(slots);
     let alloc_s = t_alloc.elapsed().as_secs_f64();
@@ -190,7 +190,7 @@ pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs) -> R
         let depth = tot.depth;
         let sinks = par_over(&cur, threads, || Sink::<P>::new(&table, depth + 1), |sink, s| {
             sink.overflowed = false;
-            if P::successors(s, inline, sink) == 0 && P::meta().check_deadlock {
+            if P::successors(s, inline, sink) == 0 && deadlock {
                 sink.found.note(Failure::Deadlock, depth);
             }
 
@@ -336,13 +336,13 @@ mod tests {
     fn every_invariant_with_tlc_totals() {
         // TLC -continue on TraceTwoInv: 7 generated, 3 distinct, depth 2, A and B violated once
         // each, at x = 2 and x = 1
-        let v = run::<trace_twoinv::Params>(false, 4, 1 << 10, args(false)).unwrap();
+        let v = run::<trace_twoinv::Params>(false, 4, 1 << 10, args(false), true).unwrap();
         assert_eq!((v["generated_all"].as_u64(), v["distinct"].as_u64(), v["depth"].as_u64()), (Some(7), Some(3), Some(2)));
         assert_eq!(v["status"], "violations");
         assert_eq!(failures(&v, "x"), vec![("invariant".into(), json!("A"), 1, 2, json!(2)), ("invariant".into(), json!("B"), 1, 2, json!(1))]);
         assert!(v["violations"][1]["text"].as_str().unwrap().starts_with("Error: Invariant B is violated.\n"));
 
-        let bare = run::<trace_twoinv::Params>(false, 1, 1 << 10, args(true)).unwrap();
+        let bare = run::<trace_twoinv::Params>(false, 1, 1 << 10, args(true), true).unwrap();
         assert!(bare["violations"].as_array().unwrap().iter().all(|f| f["trace"].is_null() && f["text"].is_null()));
         assert_eq!(bare["violations"][0]["states"], 1);
     }
@@ -351,7 +351,7 @@ mod tests {
     fn deadlocks_are_counted_and_the_search_goes_on() {
         // TLC -continue -deadlock on TraceDeadlock explores 13 distinct states to depth 7; TLC
         // -continue with deadlock checking stops at the first of the two deadlocks
-        let v = run::<trace_deadlock::Params>(false, 3, 1 << 10, args(false)).unwrap();
+        let v = run::<trace_deadlock::Params>(false, 3, 1 << 10, args(false), true).unwrap();
         assert_eq!((v["generated_all"].as_u64(), v["distinct"].as_u64(), v["depth"].as_u64()), (Some(15), Some(13), Some(7)));
         let f = failures(&v, "owner");
         assert_eq!(f.len(), 1);
@@ -363,7 +363,7 @@ mod tests {
     fn pruned_states_fail_each_time_generated() {
         // TLC -continue on TracePruned: 13 generated, 6 distinct, depth 3, and Inv violated 6
         // times, all by CONSTRAINT-pruned states, the first at x = 4 after 0 -> 2
-        let v = run::<trace_pruned::Params>(false, 4, 1 << 10, args(false)).unwrap();
+        let v = run::<trace_pruned::Params>(false, 4, 1 << 10, args(false), trace_pruned::Params::meta().check_deadlock).unwrap();
         assert_eq!((v["generated_all"].as_u64(), v["distinct"].as_u64(), v["depth"].as_u64()), (Some(13), Some(6), Some(3)));
         assert_eq!(v["status"], "violations");
         assert_eq!(failures(&v, "x"), vec![("invariant".into(), json!("Inv"), 6, 3, json!(4))]);
@@ -372,7 +372,7 @@ mod tests {
 
         // TLC -continue on PrunedStart with PrunedStartInv.cfg: Low is violated by the pruned
         // initial state x = 3; 6 generated, 3 distinct, depth 1
-        let v = run::<trace_pruned_init::Params>(false, 4, 1 << 10, args(false)).unwrap();
+        let v = run::<trace_pruned_init::Params>(false, 4, 1 << 10, args(false), trace_pruned_init::Params::meta().check_deadlock).unwrap();
         assert_eq!((v["generated_all"].as_u64(), v["distinct"].as_u64(), v["depth"].as_u64()), (Some(6), Some(3), Some(1)));
         assert_eq!(failures(&v, "x"), vec![("invariant".into(), json!("Low"), 1, 1, json!(3))]);
         assert!(v["violations"][0]["text"].as_str().unwrap().starts_with("Error: Invariant Low is violated by the initial state:\n"), "{}", v["violations"][0]["text"]);

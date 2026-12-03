@@ -6,15 +6,19 @@
 //! - [`search`]: the shortest-trace search, over any backend's successor function
 //!   ([`search::Expand`])
 //! - [`render`]: a found path as TLC's counterexample text and the runner's trace JSON
+//! - [`lasso`]: a liveness counterexample as TLC's text and the runner's JSON, each step's
+//!   action found through the same successor function
 //!
 //! The output matches the CPU runner's (host/src/trace.rs), which compiles the same decoders
 //! into each generated model
 
+pub mod lasso;
 pub mod layout;
 pub mod render;
 pub mod search;
 pub mod value;
 
+pub use lasso::{Lasso, render_lasso};
 pub use layout::Layout;
 pub use render::{Failure, InvKind, Rendered, render};
 pub use search::{DEFAULT_LIMIT, Expand, Expansion, Path, States, Target, reconstruct};

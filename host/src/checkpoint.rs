@@ -119,8 +119,9 @@ fn source_hash(src: &[u8]) -> u64 {
     fnv(&code.join(&b'\n'))
 }
 
-/// What must match between the run that saved a checkpoint and the one that resumes it
-fn identity<P: Spec>() -> Value {
+/// What must match between the run that saved a checkpoint and the one that resumes it;
+/// `deadlock` is whether the run checks deadlock, which `--no-deadlock` turns off
+fn identity<P: Spec>(deadlock: bool) -> Value {
     json!({
         "model": P::meta().name,
         "source_hash": format!("{:016x}", match P::meta().code {
@@ -130,7 +131,7 @@ fn identity<P: Spec>() -> Value {
         }),
         "state_words": P::W,
         "invariants": P::meta().invariant_names,
-        "check_deadlock": P::meta().check_deadlock,
+        "check_deadlock": deadlock,
         "init_generated": P::meta().init_generated,
         "little_endian": cfg!(target_endian = "little"),
     })
@@ -574,11 +575,14 @@ fn load(dir: &Path, id: &Value) -> Result<Loaded> {
 
     let saved = m.get("identity").ok_or_else(|| bad(&format!("{MANIFEST} has no model identity")))?;
     if let Some(obj) = id.as_object() {
-        for (k, want) in obj {
+        // the model's own identity first: the deadlock check differs only between runs of one model
+        let (run, model): (Vec<_>, Vec<_>) = obj.iter().partition(|(k, _)| *k == "check_deadlock");
+        for (k, want) in model.into_iter().chain(run) {
             let got = saved.get(k).unwrap_or(&Value::Null);
             if got != want {
                 let why = match k.as_str() {
                     "source_hash" => "the checkpoint is of a different model: the spec, its cfg, a generator flag such as --int-bits or the --lib library differs from the run that saved it".to_string(),
+                    "check_deadlock" => format!("the run that saved the checkpoint had deadlock checking {got}, and this one has it {want}; resume with --no-deadlock exactly when the saving run had it"),
                     _ => format!("the checkpoint is of a different model: its {k} is {got}, this model's is {want}"),
                 };
                 return Err(bad(&why));
@@ -629,8 +633,9 @@ fn load(dir: &Path, id: &Value) -> Result<Loaded> {
 
 impl Session {
     /// The run's checkpointing, or None without `--checkpoint` or `--recover`; loads the
-    /// checkpoint `--recover` names and catches SIGINT and SIGTERM
-    pub(crate) fn open<P: Spec>(args: &CheckpointArgs, mode: Mode) -> Result<Option<Self>> {
+    /// checkpoint `--recover` names and catches SIGINT and SIGTERM. `deadlock` is whether the
+    /// run checks deadlock, which must match the run that saved the checkpoint
+    pub(crate) fn open<P: Spec>(args: &CheckpointArgs, mode: Mode, deadlock: bool) -> Result<Option<Self>> {
         args.validate()?;
         if !args.active() {
             return Ok(None);
@@ -638,7 +643,7 @@ impl Session {
 
         // a signal from here on pauses at the first level boundary rather than ending the run
         install_handlers();
-        let id = identity::<P>();
+        let id = identity::<P>(deadlock);
         let dir = args.checkpoint.clone().or_else(|| args.recover.clone()).expect("active");
         let flag = if args.checkpoint.is_some() { "--checkpoint" } else { "--recover" };
         // the locks come first, so no other run saves into a checkpoint while this one reads it

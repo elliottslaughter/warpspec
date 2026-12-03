@@ -633,6 +633,32 @@ pub mod trace {
         init_pruned_var(j, i, &mut t);
         t.finish()
     }
+
+    /// Every slot whose action, from `s`, gives a value outside the state encoding or raises
+    /// an evaluation error, in the order `successors` tries them
+    pub fn overflows<F: FnMut(u32)>(s: &State, mut f: F) {
+        let m = super::enabled(s);
+        let mut w = 0;
+        while w < MASK_WORDS {
+            let mut b = m[w];
+            while b != 0 {
+                let k = (w as u32) * 64 + b.trailing_zeros();
+                b &= b - 1;
+                let mut it = [0u64; super::FAM];
+                loop {
+                    let mut t = *s;
+                    let r = super::build(s, &mut t, k, &mut it);
+                    if r & 3 == super::OVERFLOW && r >> 2 > 0 {
+                        f(k);
+                    }
+                    if super::cursor_done(&it) {
+                        break;
+                    }
+                }
+            }
+            w += 1;
+        }
+    }
 }
 
 /// Slot for fingerprint `fp` in a table of `cap` slots (cap <= 2^32)

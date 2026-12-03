@@ -151,6 +151,12 @@ specifications/transaction_commit/2PCwithBTM.cfg	s_transaction_commit_2pcwithbtm
 specifications/transaction_commit/PaxosCommit.cfg	s_transaction_commit_paxoscommit	success 1321761/16959159/28	success 1321761/16959159/28	PASS
 specifications/transaction_commit/TCommit.cfg	s_transaction_commit_tcommit	success 34/94/7	success 34/94/7	PASS
 specifications/transaction_commit/TwoPhase.cfg	s_transaction_commit_twophase	success 288/1146/11	success 288/1146/11	PASS
+specs/regress/ChooseOrder.cfg	s_specs_regress_chooseorder	success 1/2/1	success 1/2/1	PASS
+specs/regress/ChooseOrderVar.cfg	s_specs_regress_chooseordervar	success 216/494/6	success 216/494/6	PASS
+specs/regress/ChooseOrderMixed.cfg	s_specs_regress_chooseordermixed	success 2/5/2	success 2/5/2	PASS
+specs/regress/ChooseOrderSets.cfg	s_specs_regress_chooseordersets	success 1/2/1	success 1/2/1	PASS
+specs/regress/EmptyDomainOrderCycle.cfg	s_specs_regress_emptydomainordercycle	success 1/2/1	success 1/2/1	PASS
+specs/regress/RecordInFunctionSubset.cfg	s_specs_regress_recordinfunctionsubset	safety failure: Inv	invariant violated: Inv	PASS
 specs/regress/SelArm.cfg	s_specs_regress_selarm	success 3/4/3	success 3/4/3	PASS
 specs/regress/SymSubset.cfg	s_specs_regress_symsubset	success 1/3/1	success 1/3/1	PASS
 specs/regress/SymRecOrder.cfg	s_specs_regress_symrecorder	success 1/3/1	success 1/3/1	PASS
@@ -199,6 +205,7 @@ specs/regress/LiveTermEachDone.cfg	s_specs_regress_livetermeachdone	liveness fai
 specs/regress/LiveLoop.cfg	s_specs_regress_liveloop	liveness failure: BackHome	liveness violated: BackHome	PASS
 specs/regress/LiveStrong.cfg	s_specs_regress_livestrong	success 3/4/3	success 3/4/3	PASS
 specs/regress/LiveWeak.cfg	s_specs_regress_liveweak	liveness failure: EventuallyHit	liveness violated: EventuallyHit	PASS
+specs/regress/LiveIdle.cfg	s_specs_regress_liveidle	liveness failure: ReachesTwo	liveness violated: ReachesTwo	PASS
 specs/regress/LiveReviewFairOrder.cfg	s_specs_regress_livereviewfairorder	success 2/3/2	success 2/3/2	PASS
 specs/regress/LiveReviewInitOnly.cfg	s_specs_regress_livereviewinitonly	success 2/5/2	success 2/5/2	PASS
 specs/regress/LiveReviewImpliedStutter.cfg	s_specs_regress_livereviewimpliedstutter	success 2/3/2	success 2/3/2	PASS
@@ -324,3 +331,10 @@ specs/regress/ActionCheckOrder.cfg	s_specs_regress_actioncheckorder	evaluation e
 specs/regress/SpillAllPruned.cfg	s_specs_regress_spillallpruned	safety failure: Inv	invariant violated: Inv	PASS
 specs/regress/SpillFullPruned.cfg	s_specs_regress_spillfullpruned	safety failure: Inv	invariant violated: Inv	PASS
 specs/regress/SymSeedOrder.cfg	s_specs_regress_symseedorder	success 64/192/1	success 64/192/1	PASS
+specs/regress/TraceOverflow.cfg	s_specs_regress_traceoverflow	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/DeadBeforeInv.cfg	s_specs_regress_deadbeforeinv	deadlock failure	deadlock	PASS (outcome only)
+specs/regress/WideThenDead.cfg	s_specs_regress_widethendead	deadlock failure	deadlock	PASS (outcome only)
+specs/regress/WideThenDeadInit.cfg	s_specs_regress_widethendeadinit	safety failure: NonZero	invariant violated: NonZero	PASS
+specs/regress/WideThenDeadNext.cfg	s_specs_regress_widethendeadnext	safety failure: Small	invariant violated: Small	PASS
+specs/regress/SameLevel.cfg	s_specs_regress_samelevel	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/TraceInvDepths.cfg	s_specs_regress_traceinvdepths	safety failure: Inv2	invariant violated: Inv2	PASS

@@ -115,8 +115,18 @@ pub enum EvalError {
     /// Evaluating the named invariant raised an error, such as a failed Assert
     Invariant(String),
     /// A value fell outside the state encoding, or an action's evaluation failed before its
-    /// guards were checked; `Some` names the invariant being evaluated
-    EncodingOverflow(Option<String>),
+    /// guards were checked
+    EncodingOverflow(OverflowSite),
+}
+
+/// Where an encoding overflow happened
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OverflowSite {
+    /// Evaluating the named invariant (TLC's exit 76)
+    Invariant(String),
+    /// Computing a successor (TLC's exit 75), with the action that overflowed when the
+    /// counterexample trace names it
+    Next { action: Option<String> },
 }
 
 /// One kind of failure a `--continue` search counts and traces apart
@@ -140,7 +150,10 @@ impl Failure {
                 property: n.clone(),
             },
             Self::Evaluation(n) => Verdict::Error(EvalError::Invariant(n.clone())),
-            Self::EncodingOverflow(n) => Verdict::Error(EvalError::EncodingOverflow(n.clone())),
+            Self::EncodingOverflow(n) => Verdict::Error(EvalError::EncodingOverflow(match n {
+                Some(n) => OverflowSite::Invariant(n.clone()),
+                None => OverflowSite::Next { action: None },
+            })),
             Self::Deadlock => Verdict::Deadlock,
         }
     }
@@ -275,9 +288,11 @@ impl Verdict {
             Self::Violated { .. } | Self::PropertyViolated { .. } => 12,
             Self::LivenessViolated { .. } => 13,
             // TLC's "Evaluating invariant X failed"
-            Self::Error(EvalError::Invariant(_) | EvalError::EncodingOverflow(Some(_))) => 76,
+            Self::Error(
+                EvalError::Invariant(_) | EvalError::EncodingOverflow(OverflowSite::Invariant(_)),
+            ) => 76,
             // TLC's exit for an error raised while computing a successor
-            Self::Error(EvalError::EncodingOverflow(None)) => 75,
+            Self::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. })) => 75,
             Self::Stopped(_) => 1,
             Self::Violations { found, .. } => found.primary().failure.verdict().exit_code(),
             Self::Paused { .. } => 3,
@@ -566,7 +581,19 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
     let report = EyreReport::parse(stderr);
     let msg = report.message();
     let verdict = match msg.split_once("checker error: ") {
-        Some((_, errs)) => checker_errors(errs),
+        Some((_, errs)) => match checker_errors(errs) {
+            // the trace of an overflow in Next names the action that overflowed
+            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: None })) => {
+                let action = raw
+                    .as_ref()
+                    .map(|v| &v["violation"])
+                    .filter(|v| v["kind"] == "encoding overflow")
+                    .and_then(|v| v["name"].as_str())
+                    .map(str::to_string);
+                Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action }))
+            }
+            v => v,
+        },
         // the GPU driver's own checks on its frontier buffers, outside the kernels' error bits
         None if msg.starts_with("frontier overflow")
             || msg.starts_with("candidate overflow")
@@ -595,8 +622,8 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         None => Stop::new(StopKind::Runner, msg).into(),
     };
     let (log, trace_text) = split_trace_text(report.before);
-    // a level can fail more than one way while the runner traces only its invariant or
-    // deadlock, so the error it reports can come with a trace that leads to another failure
+    // a level can fail more than one way, so the error the runner reports can come with a
+    // trace that leads to another failure
     let (trace, trace_text) = match &verdict {
         Verdict::Error(e) if !traces_error(raw.as_ref(), e) => (None, None),
         _ => (
@@ -623,11 +650,13 @@ fn traces_error(raw: Option<&Value>, e: &EvalError) -> bool {
         EvalError::Invariant(n) => {
             field("kind") == Some("invariant evaluation error") && field("name") == Some(n.as_str())
         }
-        EvalError::EncodingOverflow(Some(n)) => {
+        EvalError::EncodingOverflow(OverflowSite::Invariant(n)) => {
             field("kind") == Some("invariant encoding overflow")
                 && field("name") == Some(n.as_str())
         }
-        EvalError::EncodingOverflow(None) => field("kind") == Some("encoding overflow"),
+        EvalError::EncodingOverflow(OverflowSite::Next { .. }) => {
+            field("kind") == Some("encoding overflow")
+        }
         EvalError::Assumption(_) => false,
     }
 }
@@ -702,6 +731,8 @@ fn split_trace_text(before: Vec<String>) -> (Vec<String>, Option<String>) {
             || l.starts_with("Error: Evaluating invariant ")
             || l.starts_with("Error: Encoding overflow")
             || l.starts_with("Error: Deadlock reached.")
+            || l.starts_with("Error: Encoding overflow ")
+            || l.starts_with("Error: Evaluating invariant ")
             || l.starts_with("Error: The behavior up to this point is:")
             || l.starts_with("Error: Temporal property ")
     });
@@ -765,22 +796,14 @@ const FRONTIER_HINT: &str = "a GPU frontier or candidate buffer filled: raise --
 enum CheckerError {
     Violated(String),
     EvalError(String),
-    Overflow(Option<String>),
+    Overflow(OverflowSite),
     Deadlock,
     Capacity(String),
     Other(String),
 }
 
-/// The verdict for the comma-separated errors a level raised. A violation outranks the
-/// other errors of its level, as TLC stops at the first state it checks
-fn checker_errors(errs: &str) -> Verdict {
-    // the compact set's message carries commas of its own and comes alone
-    if errs.starts_with("compact set full") {
-        return Stop::new(StopKind::Capacity, errs.trim())
-            .with_hint("raise --compact")
-            .into();
-    }
-
+/// The errors of a `checker error:` list, in order
+fn parse_errors(errs: &str) -> Vec<CheckerError> {
     let mut parsed: Vec<CheckerError> = Vec::new();
     for part in errs.split(", ") {
         let part = part.trim();
@@ -791,9 +814,9 @@ fn checker_errors(errs: &str) -> Verdict {
         } else if let Some(n) = part.strip_prefix("error evaluating liveness atom ") {
             CheckerError::EvalError(n.to_string())
         } else if let Some(n) = part.strip_prefix("encoding overflow in invariant ") {
-            CheckerError::Overflow(Some(n.to_string()))
+            CheckerError::Overflow(OverflowSite::Invariant(n.to_string()))
         } else if part == "encoding overflow" {
-            CheckerError::Overflow(None)
+            CheckerError::Overflow(OverflowSite::Next { action: None })
         } else if part == "deadlock" {
             CheckerError::Deadlock
         } else if matches!(part, "table full" | "frontier full" | "compact set full") {
@@ -803,8 +826,27 @@ fn checker_errors(errs: &str) -> Verdict {
         };
         parsed.push(e);
     }
+    parsed
+}
+
+/// The verdict for the comma-separated errors a level raised. The runner reports one of the
+/// spec's errors a level found (host/src/generated.rs `Cause`), so this ranks them the same
+/// way for robustness: a deadlock at the level's depth before a failed invariant one deeper,
+/// that before an overflow computing a successor, and all of them before a capacity error
+fn checker_errors(errs: &str) -> Verdict {
+    // the compact set's message carries commas of its own and comes alone
+    if errs.starts_with("compact set full") {
+        return Stop::new(StopKind::Capacity, errs.trim())
+            .with_hint("raise --compact")
+            .into();
+    }
+
+    let parsed = parse_errors(errs);
 
     let find = |f: fn(&CheckerError) -> bool| parsed.iter().find(|e| f(e));
+    if find(|e| matches!(e, CheckerError::Deadlock)).is_some() {
+        return Verdict::Deadlock;
+    }
     if let Some(CheckerError::Violated(n)) = find(|e| matches!(e, CheckerError::Violated(_))) {
         return Verdict::Violated {
             property: n.clone(),
@@ -813,11 +855,11 @@ fn checker_errors(errs: &str) -> Verdict {
     if let Some(CheckerError::EvalError(n)) = find(|e| matches!(e, CheckerError::EvalError(_))) {
         return Verdict::Error(EvalError::Invariant(n.clone()));
     }
-    if let Some(CheckerError::Overflow(n)) = find(|e| matches!(e, CheckerError::Overflow(_))) {
-        return Verdict::Error(EvalError::EncodingOverflow(n.clone()));
-    }
-    if find(|e| matches!(e, CheckerError::Deadlock)).is_some() {
-        return Verdict::Deadlock;
+    // an overflow in an invariant comes from the invariant's check, before one in Next
+    let overflow = find(|e| matches!(e, CheckerError::Overflow(OverflowSite::Invariant(_))))
+        .or_else(|| find(|e| matches!(e, CheckerError::Overflow(_))));
+    if let Some(CheckerError::Overflow(site)) = overflow {
+        return Verdict::Error(EvalError::EncodingOverflow(site.clone()));
     }
     if let Some(CheckerError::Capacity(what)) = find(|e| matches!(e, CheckerError::Capacity(_))) {
         let hint = if what == "frontier full" {
@@ -832,13 +874,56 @@ fn checker_errors(errs: &str) -> Verdict {
     Stop::new(StopKind::Runner, format!("checker error: {errs}")).into()
 }
 
+/// Every failure in the `checker error:` list of a GPU search's `stderr`, each as the verdict
+/// it would be alone. A level that fails more than one way reports them all, while TLC, and so
+/// the CPU runner, stops at whichever its search order meets first
+pub fn level_failures(stderr: &str) -> Vec<Verdict> {
+    let msg = EyreReport::parse(stderr).message();
+    let Some((_, errs)) = msg.split_once("checker error: ") else {
+        return Vec::new();
+    };
+    parse_errors(errs)
+        .into_iter()
+        .filter_map(|e| match e {
+            CheckerError::Violated(property) => Some(Verdict::Violated { property }),
+            CheckerError::EvalError(n) => Some(Verdict::Error(EvalError::Invariant(n))),
+            CheckerError::Overflow(n) => Some(Verdict::Error(EvalError::EncodingOverflow(n))),
+            CheckerError::Deadlock => Some(Verdict::Deadlock),
+            CheckerError::Capacity(_) | CheckerError::Other(_) => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn a_level_lists_each_of_its_failures() {
+        let stderr = "Error: \n   0: \u{1b}[91mchecker error: invariant violated: Inv, encoding overflow, table full, deadlock\u{1b}[0m\n";
+        let got: Vec<String> = level_failures(stderr)
+            .iter()
+            .map(|v| format!("{v:?}"))
+            .collect();
+        let want: Vec<String> = [
+            Verdict::Violated {
+                property: "Inv".into(),
+            },
+            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
+                action: None,
+            })),
+            Verdict::Deadlock,
+        ]
+        .iter()
+        .map(|v| format!("{v:?}"))
+        .collect();
+        assert_eq!(got, want);
+        assert!(level_failures("Error: no GPU\n").is_empty());
+    }
+
+    #[test]
     fn parses_color_eyre_reports() {
-        let stderr = "level 1\nError: \n   0: \u{1b}[91mchecker error: invariant violated: NotSolved, deadlock\u{1b}[0m\n\nLocation:\n   host/src/main.rs:239\n";
+        let stderr = "level 1\nError: \n   0: \u{1b}[91mchecker error: invariant violated: NotSolved, table full\u{1b}[0m\n\nLocation:\n   host/src/main.rs:239\n";
         let out = parse_runner(false, "", stderr);
         assert!(
             matches!(out.verdict, Verdict::Violated { ref property } if property == "NotSolved")
@@ -952,12 +1037,37 @@ mod tests {
     fn ranks_errors_of_one_level() {
         assert!(matches!(
             checker_errors("deadlock, encoding overflow"),
-            Verdict::Error(EvalError::EncodingOverflow(None))
+            Verdict::Deadlock
+        ));
+        assert!(matches!(
+            checker_errors("invariant violated: Inv, deadlock"),
+            Verdict::Deadlock
+        ));
+        assert!(
+            matches!(checker_errors("encoding overflow, invariant violated: Inv"), Verdict::Violated { ref property } if property == "Inv")
+        );
+        assert!(matches!(
+            checker_errors("encoding overflow, table full"),
+            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
+                action: None
+            }))
+        ));
+        assert!(matches!(
+            checker_errors("encoding overflow, encoding overflow in invariant Inv"),
+            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Invariant(ref n))) if n == "Inv"
         ));
         assert!(
             matches!(checker_errors("error evaluating invariant Inv"), Verdict::Error(EvalError::Invariant(ref n)) if n == "Inv")
         );
         assert!(matches!(checker_errors("deadlock"), Verdict::Deadlock));
+        // a spilling level that filled its table and met a deadlock names both
+        assert!(matches!(
+            checker_errors("table full, deadlock"),
+            Verdict::Deadlock
+        ));
+        assert!(
+            matches!(checker_errors("invariant violated: NonZero, table full"), Verdict::Violated { ref property } if property == "NonZero")
+        );
         let full = checker_errors(
             "compact set full at depth 3: 5 states found no entry with 10 of 12 held (load 0.8333, 1 buckets of 12)",
         );

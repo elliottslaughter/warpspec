@@ -1,6 +1,6 @@
 ---- MODULE LevelFailures ----
 \* one level holds a kept state x = 3, a pruned state x = 4 and a deadlock at x = 2, so every
-\* search mode must weigh them together as TLC's breadth-first order does
+\* search mode must weigh them together
 EXTENDS Naturals
 VARIABLE x
 Init == x = 0

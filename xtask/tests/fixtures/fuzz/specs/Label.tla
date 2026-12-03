@@ -1,6 +1,6 @@
 ---- MODULE Label ----
-\* A label with a parameter (`l(q) :: e`), which FuzzTLA generates and
-\* warpspec's parser rejects, so the adapter reports a refusal; TLC passes
+\* A label with a parameter (`l(q) :: e`), which FuzzTLA generates; warpspec and TLC
+\* both pass with 4 distinct states
 EXTENDS Integers
 VARIABLE x
 Init == x = 0

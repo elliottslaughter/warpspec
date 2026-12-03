@@ -34,16 +34,16 @@ Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler (the Visual St
 | 0 | `ok` | Every reachable state satisfies every invariant and property | Increase the bounds, or add invariants / liveness properties |
 | 12 | `violation` | `violation.property` (an invariant, initial property or action property) failed; on invariant violations, `trace` holds a shortest counterexample | Inspect `trace` to see the exact failing interleaving and fix the design (or the invariant) |
 | 13 | `violation` | `violation.kind` is `temporal`: temporal `violation.property` failed (`violation.lasso` gives the `stem` and `cycle` lengths, `lasso_trace` their states) | Inspect `lasso_trace`, then check fairness (`WF`/`SF`) or fix the liveness bug |
-| 11 | `deadlock` | A reachable state has no successor; `trace` holds a shortest path to it | Inspect `trace`, add the missing action, or `CHECK_DEADLOCK FALSE` if stopping is intended |
+| 11 | `deadlock` | A reachable state has no successor; `trace` holds a shortest path to it | Inspect `trace`, add the missing action, or `CHECK_DEADLOCK FALSE` (or `--no-deadlock`, which keeps the cached runner) if stopping is intended |
 | 10 | `error` | `error.kind` is `assumption`: an ASSUME is false | Fix the constants in the cfg, or the ASSUME |
 | 76 | `error` | `error.kind`: `evaluation` (an invariant raised an error, such as a failed Assert) or `encoding_overflow` with `error.invariant` set | See `error.hint` |
-| 75 | `error` | `error.kind` is `encoding_overflow`: computing a successor failed, or a value outgrew its inferred type | See `error.hint` |
+| 75 | `error` | `error.kind` is `encoding_overflow`: computing a successor failed, or a value outgrew its inferred type; `error.action` names the action and `trace` leads to the state it failed from | See `error.hint` |
 | 3 | `paused` | Ctrl-C or SIGTERM paused a `--checkpoint` run; `stats` count the search so far and `checkpoint.dir` holds it | Rerun the same command with `--recover DIR` in place of `--checkpoint DIR` to finish it |
 | 1 | `stopped` | `error.kind`: `generation` (unsupported construct; message names it), `capacity` (table or GPU frontier full), `build`, `gpu_unavailable` or `usage` | Rewrite the construct, raise `--slots` / use `--compact` (or `--frontier` for a full frontier), or pass `--cpu` |
 
 4. On success, `stats.distinct`, `stats.generated` and `stats.depth` match TLC exactly. Use them to check that the model explores what you meant: a tiny `distinct` usually means the guards are too strict. If `unchecked_assumptions` is not empty, the generator could not evaluate those ASSUMEs, which TLC checks before the search; the pass holds only if they are TRUE, so confirm them with TLC or rewrite them as constant expressions.
 
-5. On invariant or deadlock violations, `warpspec` reconstructs a shortest counterexample trace (`trace` in `--json`, TLC-style state dump in human output; pass `--no-trace` to skip or `--trace-limit N` to cap). To see every failing invariant at once, pass `--continue` (CPU only): the search covers the whole state space, and `violations` in `--json` lists each failing invariant, deadlock or encoding overflow with how many states failed that way (`states`), the length of its shortest trace (`depth`) and that `trace`; the exit code is the highest-ranked failure's. Liveness violations print a lasso: `lasso_trace.stem` leads from an initial state into `lasso_trace.cycle`, which repeats forever, and `lasso_trace.back_to` names the step that closes the cycle (`action` is `Stuttering` when the last state stays put forever). Each state has the same `vars`/`tla` shape as a `trace` step.
+5. On invariant or deadlock violations, or an error computing a successor (exit 75), `warpspec` reconstructs a shortest counterexample trace (`trace` in `--json`, TLC-style state dump in human output; pass `--no-trace` to skip or `--trace-limit N` to cap). To see every failing invariant at once, pass `--continue` (CPU only): the search covers the whole state space, and `violations` in `--json` lists each failing invariant, deadlock or encoding overflow with how many states failed that way (`states`), the length of its shortest trace (`depth`) and that `trace`; the exit code is the highest-ranked failure's. Liveness violations print a lasso: `lasso_trace.stem` leads from an initial state into `lasso_trace.cycle`, which repeats forever, and `lasso_trace.back_to` names the step that closes the cycle (`action` is `Stuttering` when the last state stays put forever). Each state has the same `vars`/`tla` shape as a `trace` step.
 
 ## Spec template
 
@@ -113,7 +113,7 @@ INVARIANTS TypeOK MutualExclusion
 warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--threads N|auto] [--slots N] [--compact BUCKETS]
               [--frontier N] [--spill DIR [--spill-ram BYTES]] [--dfid MAX_DEPTH]
               [--checkpoint DIR [--checkpoint-interval SECS]] [--recover DIR]
-              [--skip-liveness] [--no-trace]
+              [--skip-liveness] [--no-deadlock] [--no-trace]
               [--trace-limit N] [--continue] [--lib DIR]... [--int-bits N]
               [--simulate [--num-traces N] [--depth N] [--seed N]]
               [--json] [--cache-dir DIR] [--no-cache]

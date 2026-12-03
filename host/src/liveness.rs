@@ -308,9 +308,9 @@ fn atom_error<P: Spec>(base: usize, code: u32) -> Result<()> {
 /// whose `status` is `ok`, `property_violated` (an initial-state or `[][A]_v` conjunct) or
 /// `liveness_violated`. With `decode`, a violated temporal property's lasso is printed to
 /// stderr as TLC prints it and its decoded states go in the object's `counterexample`
-pub fn run<P: Spec>(inline: bool, threads: usize, decode: bool) -> Result<Value> {
+pub fn run<P: Spec>(inline: bool, threads: usize, decode: bool, deadlock: bool) -> Result<Value> {
     let mut text = None;
-    let out = search::<P>(inline, threads, decode.then_some(&mut text))?;
+    let out = search::<P>(inline, threads, decode.then_some(&mut text), deadlock)?;
     if let Some(text) = text {
         eprint!("{text}");
     }
@@ -323,6 +323,7 @@ fn search<P: Spec>(
     inline: bool,
     threads: usize,
     text: Option<&mut Option<String>>,
+    deadlock: bool,
 ) -> Result<Value> {
     let start = Instant::now();
     let sw = P::meta().live.state_atoms.div_ceil(64).max(1);
@@ -427,7 +428,7 @@ fn search<P: Spec>(
                     };
                     // the stuttering step, which every behavior may take
                     sink.push(&s, false);
-                    if P::successors(&s, inline, &mut sink) == 0 && P::meta().check_deadlock {
+                    if P::successors(&s, inline, &mut sink) == 0 && deadlock {
                         sink.out.err |= ERR_DEADLOCK;
                     }
 
@@ -642,7 +643,6 @@ struct CheckResult {
 struct Product {
     st: Vec<u32>,
     q: Vec<u32>,
-    dist: Vec<u32>,
     /// the node a breadth-first search from the initial pairs first reached this one from, or
     /// `u32::MAX` for an initial pair
     parent: Vec<u32>,
@@ -663,7 +663,6 @@ fn build_product<St>(g: &Graph<St>, nodes: &[(bool, &[u32], &[u32])]) -> Result<
     let mut p = Product {
         st: Vec::new(),
         q: Vec::new(),
-        dist: Vec::new(),
         parent: Vec::new(),
         off: vec![0],
         dst: Vec::new(),
@@ -676,11 +675,6 @@ fn build_product<St>(g: &Graph<St>, nodes: &[(bool, &[u32], &[u32])]) -> Result<
             map[c] = p.st.len() as u32;
             p.st.push(s);
             p.q.push(q as u32);
-            p.dist.push(if from == u32::MAX {
-                0
-            } else {
-                p.dist[from as usize] + 1
-            });
             p.parent.push(from);
         }
 
@@ -829,6 +823,9 @@ fn check_one<P: Spec>(g: &Graph<P::St>, c: &crate::generated::LiveCheck) -> Resu
     let mut next_label = 1u32;
     let (mut index, mut low, mut on) = (vec![u32::MAX; m], vec![0u32; m], vec![false; m]);
     let mut work: Vec<Vec<u32>> = vec![(0..m as u32).collect()];
+    // every fair accepting component with its label, so the lasso can take the one with the
+    // shortest stem; a component that qualifies keeps its label, as only pruned ones split
+    let mut found: Vec<(Vec<u32>, u32)> = Vec::new();
     while let Some(set) = work.pop() {
         let lbl = next_label;
         next_label += 1;
@@ -884,11 +881,8 @@ fn check_one<P: Spec>(g: &Graph<P::St>, c: &crate::generated::LiveCheck) -> Resu
             }
 
             if prune.is_empty() {
-                let lasso = lasso::<P>(g, &p, comp, cl, &label, &in_accept);
-                return Ok(CheckResult {
-                    nodes: m,
-                    lasso: Some(lasso),
-                });
+                found.push((comp.clone(), cl));
+                continue;
             }
 
             let rest: Vec<u32> = comp
@@ -902,16 +896,107 @@ fn check_one<P: Spec>(g: &Graph<P::St>, c: &crate::generated::LiveCheck) -> Resu
         }
     }
 
+    if found.is_empty() {
+        return Ok(CheckResult {
+            nodes: m,
+            lasso: None,
+        });
+    }
+
+    // the stem: fewest behavior steps from an initial pair into any of the components
+    let mut target = vec![u32::MAX; m];
+    for (k, (comp, _)) in found.iter().enumerate() {
+        for &v in comp {
+            target[v as usize] = k as u32;
+        }
+    }
+    let inits: Vec<u32> = (0..m as u32)
+        .filter(|&v| p.parent[v as usize] == u32::MAX)
+        .collect();
+    let (_, parent, start) = zero_one(&p, &inits, |_| true, |v| target[v as usize] != u32::MAX);
+    let start = start.expect("an initial pair reaches every node of the product");
+    let mut stem = path_back(&parent, start);
+    // the cycle starts at `start`
+    stem.pop();
+    let (comp, cl) = &found[target[start as usize] as usize];
+    let cycle = lasso::<P>(g, &p, comp, *cl, &label, &in_accept, start);
     Ok(CheckResult {
         nodes: m,
-        lasso: None,
+        lasso: Some((stem.iter().map(|&v| p.st[v as usize]).collect(), cycle)),
     })
 }
 
-/// The graph states of a lasso through component `comp` (label `cl`): the stem, a shortest
-/// path from an initial pair up to the component, then the cycle, from there through a node of
-/// every acceptance set and a witness of every fairness constraint, its last state stepping back
-/// to its first
+/// Behavior steps a product edge `i` out of `v` takes: none for a stuttering step, which a
+/// lasso drops, else one
+fn cost(p: &Product, v: u32, i: usize) -> u32 {
+    u32::from(p.st[p.dst[i] as usize] != p.st[v as usize])
+}
+
+/// Breadth-first search from `sources` through product edges into nodes `inside` admits,
+/// counting behavior steps (`cost`), until a node `done` accepts is settled: each node's
+/// distance and predecessor, and that node. Nodes are settled in order of distance
+fn zero_one(
+    p: &Product,
+    sources: &[u32],
+    inside: impl Fn(u32) -> bool,
+    done: impl Fn(u32) -> bool,
+) -> (Vec<u32>, Vec<u32>, Option<u32>) {
+    let m = p.st.len();
+    let (mut dist, mut parent, mut settled) = (vec![u32::MAX; m], vec![u32::MAX; m], vec![false; m]);
+    let mut queue = VecDeque::new();
+    for &s in sources {
+        dist[s as usize] = 0;
+        queue.push_back(s);
+    }
+
+    while let Some(v) = queue.pop_front() {
+        if std::mem::replace(&mut settled[v as usize], true) {
+            continue;
+        }
+
+        if done(v) {
+            return (dist, parent, Some(v));
+        }
+
+        for i in p.off[v as usize]..p.off[v as usize + 1] {
+            let w = p.dst[i];
+            if !inside(w) {
+                continue;
+            }
+
+            let c = cost(p, v, i);
+            let d = dist[v as usize] + c;
+            if d < dist[w as usize] {
+                dist[w as usize] = d;
+                parent[w as usize] = v;
+                if c == 0 {
+                    queue.push_front(w);
+                } else {
+                    queue.push_back(w);
+                }
+            }
+        }
+    }
+
+    (dist, parent, None)
+}
+
+/// The nodes on the recorded path to `v`, from where the search began through `v`
+fn path_back(parent: &[u32], mut v: u32) -> Vec<u32> {
+    let mut path = vec![v];
+    while parent[v as usize] != u32::MAX {
+        v = parent[v as usize];
+        path.push(v);
+    }
+    path.reverse();
+    path
+}
+
+/// The graph states of a lasso through component `comp` (label `cl`) entered at `start`: the
+/// cycle from there through a node of every acceptance set and a witness of every fairness
+/// constraint, its last state stepping back to its first. Each hop is a shortest one, and the
+/// last need is the one that makes the way out to it and back to `start` shortest, so a cycle
+/// with at most one need is a shortest such cycle through `start`
 fn lasso<P: Spec>(
     g: &Graph<P::St>,
     p: &Product,
@@ -919,18 +1004,8 @@ fn lasso<P: Spec>(
     cl: u32,
     label: &[u32],
     in_accept: &[Vec<bool>],
-) -> (Vec<u32>, Vec<u32>) {
-    let start = *comp
-        .iter()
-        .min_by_key(|&&v| (p.dist[v as usize], v))
-        .expect("a nonempty component");
-    let mut stem = Vec::new();
-    let mut v = p.parent[start as usize];
-    while v != u32::MAX {
-        stem.push(p.st[v as usize]);
-        v = p.parent[v as usize];
-    }
-    stem.reverse();
+    start: u32,
+) -> Vec<u32> {
     let accs: Vec<Box<dyn Fn(u32) -> bool + '_>> = in_accept
         .iter()
         .map(|acc| {
@@ -947,11 +1022,15 @@ fn lasso<P: Spec>(
                 .any(|i| label[p.dst[i] as usize] == cl && taken(i))
         });
         edge_preds.push(Box::new(taken));
-        if has_taken {
-            kinds.push((None, Some(edge_preds.len() - 1)));
-        } else if !strong {
+        let edge = has_taken.then_some(edge_preds.len() - 1);
+        // weak fairness also holds on a cycle through a state that disables the action,
+        // which may be shorter than one taking it
+        let node = (!strong).then(|| {
             node_preds.push(Box::new(move |v: u32| !g.state_bit(p.st[v as usize], en)));
-            kinds.push((Some(node_preds.len() - 1), None));
+            node_preds.len() - 1
+        });
+        if edge.is_some() || node.is_some() {
+            kinds.push((node, edge));
         }
     }
 
@@ -966,84 +1045,171 @@ fn lasso<P: Spec>(
     }
 
     // walk to each need in turn, then back to the start, inside the component
+    // without the way back, the walk closes as it may and the cycle can be longer
+    let back = steps_to(p, label, cl, comp, start);
     let mut walk = vec![start];
-    for need in &needs {
-        walk.extend(seek(
-            p,
-            label,
-            cl,
-            *walk.last().expect("the walk starts at start"),
-            need,
-        ));
+    for (k, need) in needs.iter().enumerate() {
+        let closing = back.as_deref().filter(|_| k + 1 == needs.len());
+        let from = *walk.last().expect("the walk starts at start");
+        walk.extend(seek(p, label, cl, from, need, closing));
     }
 
     if walk.len() == 1 {
         // any internal edge, then back
-        walk.extend(seek(p, label, cl, start, &Need::Edge(&|_| true)));
+        walk.extend(seek(p, label, cl, start, &Need::Edge(&|_| true), back.as_deref()));
     }
 
-    let back = seek(
-        p,
-        label,
-        cl,
-        *walk.last().expect("a nonempty walk"),
-        &Need::Node(&|v| v == start),
-    );
-    walk.extend(back);
+    let from = *walk.last().expect("a nonempty walk");
+    walk.extend(seek(p, label, cl, from, &Need::Node(&|v| v == start), None));
     // the walk ends where it began, which the cycle's last step returns to
     walk.pop();
-    (stem, walk.iter().map(|&v| p.st[v as usize]).collect())
+    walk.iter().map(|&v| p.st[v as usize]).collect()
 }
 
-/// The nodes after `v` on the breadth-first path that `parent` recorded from where it began
-fn path_to(parent: &HashMap<u32, u32>, mut v: u32) -> Vec<u32> {
-    let mut path = Vec::new();
-    while let Some(&u) = parent.get(&v) {
-        path.push(v);
-        v = u;
+/// Behavior steps from each node of component `comp` (label `cl`) to `to`, through the
+/// component's edges; `u32::MAX` outside it. None when the component's reverse edges would
+/// not fit the memory budget, as they need not for the verdict
+fn steps_to(p: &Product, label: &[u32], cl: u32, comp: &[u32], to: u32) -> Option<Vec<u32>> {
+    let m = p.st.len();
+    let inside = |v: u32| label[v as usize] == cl;
+    let internal: usize = comp
+        .iter()
+        .map(|&v| {
+            p.dst[p.off[v as usize]..p.off[v as usize + 1]]
+                .iter()
+                .filter(|&&w| inside(w))
+                .count()
+        })
+        .sum();
+    // reverse offsets, sources, distances and settled flags, all live at the peak
+    let bytes = (m + 1) * size_of::<usize>() + internal * 4 + m * 5;
+    within(memory_budget(), bytes, m).ok()?;
+
+    // the component's edges reversed, by target; a step's cost depends only on its ends.
+    // `off[w]` counts up to the end of w's sources, then back down to their start as they
+    // are filled, so `off[w + 1]` is their end
+    let mut off = vec![0usize; m + 1];
+    for &v in comp {
+        for &w in &p.dst[p.off[v as usize]..p.off[v as usize + 1]] {
+            if inside(w) {
+                off[w as usize] += 1;
+            }
+        }
     }
-    path.reverse();
-    path
+    for i in 1..=m {
+        off[i] += off[i - 1];
+    }
+    let mut src = vec![0u32; internal];
+    for &v in comp {
+        for &w in &p.dst[p.off[v as usize]..p.off[v as usize + 1]] {
+            if inside(w) {
+                off[w as usize] -= 1;
+                src[off[w as usize]] = v;
+            }
+        }
+    }
+
+    let mut dist = vec![u32::MAX; m];
+    let mut settled = vec![false; m];
+    dist[to as usize] = 0;
+    let mut queue = VecDeque::from([to]);
+    while let Some(w) = queue.pop_front() {
+        if std::mem::replace(&mut settled[w as usize], true) {
+            continue;
+        }
+
+        for &v in &src[off[w as usize]..off[w as usize + 1]] {
+            let c = u32::from(p.st[w as usize] != p.st[v as usize]);
+            let d = dist[w as usize] + c;
+            if d < dist[v as usize] {
+                dist[v as usize] = d;
+                if c == 0 {
+                    queue.push_front(v);
+                } else {
+                    queue.push_back(v);
+                }
+            }
+        }
+    }
+
+    Some(dist)
 }
 
-/// Breadth-first from `from` inside the component labeled `cl` to the nearest node meeting
-/// `need`, or across the nearest edge meeting it; returns the nodes stepped to, in order
-fn seek(p: &Product, label: &[u32], cl: u32, from: u32, need: &Need) -> Vec<u32> {
-    let mut parent: HashMap<u32, u32> = HashMap::new();
+/// From `from` inside the component labeled `cl`, the fewest behavior steps to a node meeting
+/// `need` or across an edge meeting it; with `back`, the steps from each node to where the
+/// cycle closes, the end that makes the way there and back shortest. Returns the nodes
+/// stepped to, in order
+fn seek(
+    p: &Product,
+    label: &[u32],
+    cl: u32,
+    from: u32,
+    need: &Need,
+    back: Option<&[u32]>,
+) -> Vec<u32> {
+    let rest = |v: u32| back.map_or(0, |b| b[v as usize]);
+    let m = p.st.len();
+    let (mut dist, mut parent, mut settled) =
+        (vec![u32::MAX; m], vec![u32::MAX; m], vec![false; m]);
+    dist[from as usize] = 0;
     let mut queue = VecDeque::from([from]);
+    // the best end so far: its steps there and back, the node, and the edge's target past it
+    let mut best: Option<(u32, u32, Option<u32>)> = None;
     while let Some(v) = queue.pop_front() {
+        if std::mem::replace(&mut settled[v as usize], true) {
+            continue;
+        }
+
+        let dv = dist[v as usize];
+        // nodes settle in order of distance, so nothing further can beat the best
+        if best.is_some_and(|(b, _, _)| dv >= b) {
+            break;
+        }
+
         let node_ok = match need {
             Need::Node(f) | Need::NodeOrEdge(f, _) => f(v),
             Need::Edge(_) => false,
         };
-        if node_ok {
-            return path_to(&parent, v);
+        let score = dv.saturating_add(rest(v));
+        if node_ok && best.is_none_or(|(b, _, _)| score < b) {
+            best = Some((score, v, None));
         }
 
-        let lo = p.off[v as usize];
-        for (i, &w) in (lo..).zip(&p.dst[lo..p.off[v as usize + 1]]) {
+        for i in p.off[v as usize]..p.off[v as usize + 1] {
+            let w = p.dst[i];
             if label[w as usize] != cl {
                 continue;
             }
 
+            let c = cost(p, v, i);
             let edge_ok = match need {
                 Need::Edge(f) | Need::NodeOrEdge(_, f) => f(i),
                 Need::Node(_) => false,
             };
-            if edge_ok {
-                let mut path = path_to(&parent, v);
-                path.push(w);
-                return path;
+            let score = (dv + c).saturating_add(rest(w));
+            if edge_ok && best.is_none_or(|(b, _, _)| score < b) {
+                best = Some((score, v, Some(w)));
             }
 
-            if w != from && !parent.contains_key(&w) {
-                parent.insert(w, v);
-                queue.push_back(w);
+            if dv + c < dist[w as usize] {
+                dist[w as usize] = dv + c;
+                parent[w as usize] = v;
+                if c == 0 {
+                    queue.push_front(w);
+                } else {
+                    queue.push_back(w);
+                }
             }
         }
     }
 
-    unreachable!("a strongly connected component reaches every need it was found to meet")
+    let (_, v, past) =
+        best.expect("a strongly connected component reaches every need it was found to meet");
+    let mut path = path_back(&parent, v);
+    // the path starts at `from`, where the walk already is
+    path.remove(0);
+    path.extend(past);
+    path
 }
 
 // the tests run the liveness fixtures, which a sweep build leaves out
@@ -1053,7 +1219,7 @@ mod tests {
 
     use super::*;
     use crate::generated::{
-        live_anglestutter, live_eachdone, live_loop, live_stayslow, live_unfair, live_weak,
+        live_anglestutter, live_eachdone, live_idle, live_loop, live_stayslow, live_unfair, live_weak,
         pruned_seq_guard_elem, pruned_seq_guard_fold, pruned_seq_guard_fork, pruned_seq_prop,
     };
     use crate::trace::tests::{TlcLoop, canon, tlc_lasso};
@@ -1064,7 +1230,7 @@ mod tests {
     /// states too
     fn check_lasso<P: Spec>(property: &str, log: &str, same: bool) -> Value {
         let mut text = None;
-        let out = search::<P>(false, 2, Some(&mut text)).unwrap();
+        let out = search::<P>(false, 2, Some(&mut text), P::meta().check_deadlock).unwrap();
         let text = text.expect("a lasso's text");
         assert!(
             text.starts_with(&format!(
@@ -1076,7 +1242,7 @@ mod tests {
         assert_eq!(out["property"], property);
         // the counterexample does not depend on how many threads search
         assert_eq!(
-            run::<P>(false, 1, true).unwrap()["counterexample"],
+            run::<P>(false, 1, true, P::meta().check_deadlock).unwrap()["counterexample"],
             out["counterexample"]
         );
 
@@ -1197,10 +1363,31 @@ mod tests {
     }
 
     #[test]
-    fn stuttering_cycle() {
-        let out =
-            check_lasso::<live_unfair::Params>("ReachesN", "regress/live_unfair-w1.log", true);
-        assert_eq!(out["lasso"], json!({"stem": 2, "cycle": 1}));
+    fn stuttering_cycle_takes_the_shortest_stem() {
+        // without fairness the counter may stutter at x = 0 forever, which never reaches
+        // x = 3: a lasso of one state. TLC's search prints one that climbs to x = 2 first
+        let mut text = None;
+        let out = search::<live_unfair::Params>(false, 2, Some(&mut text), true).unwrap();
+        assert_eq!(out["status"], "liveness_violated");
+        assert_eq!(out["lasso"], json!({"stem": 0, "cycle": 1}));
+        let ce = &out["counterexample"];
+        assert_eq!(ce["cycle"][0]["vars"], json!({"x": 0}));
+        assert_eq!(ce["back_to"], json!({"state": 1, "action": "Stuttering"}));
+        assert!(text.unwrap().ends_with("State 2: Stuttering\n"));
+        let (tlc, back) = tlc_lasso("regress/live_unfair-w1.log");
+        assert_eq!((tlc.len(), back), (3, TlcLoop::Stuttering));
+    }
+
+    #[test]
+    fn weak_fairness_holds_where_the_action_is_disabled() {
+        // the component holds a Down step, but stuttering at x = 0, where Down is disabled,
+        // is fair without it
+        let out = check_lasso::<live_idle::Params>("ReachesTwo", "regress/live_idle-w1.log", true);
+        assert_eq!(out["lasso"], json!({"stem": 0, "cycle": 1}));
+        assert_eq!(
+            out["counterexample"]["back_to"],
+            json!({"state": 1, "action": "Stuttering"})
+        );
     }
 
     #[test]
@@ -1234,7 +1421,7 @@ mod tests {
     fn truncated_append_on_a_pruned_step_stops_the_run() {
         // TLC finds Prop violated on the step CONSTRAINT prunes, where Append(s, 1) passes the
         // sequence cap; the checker cannot hold that value, so it stops rather than passing
-        let e = search::<pruned_seq_prop::Params>(false, 1, None)
+        let e = search::<pruned_seq_prop::Params>(false, 1, None, true)
             .unwrap_err()
             .to_string();
         assert_eq!(
@@ -1252,15 +1439,15 @@ mod tests {
         let runs = [
             (
                 "PropFold",
-                search::<pruned_seq_guard_fold::Params>(false, 1, None),
+                search::<pruned_seq_guard_fold::Params>(false, 1, None, true),
             ),
             (
                 "PropFork",
-                search::<pruned_seq_guard_fork::Params>(false, 1, None),
+                search::<pruned_seq_guard_fork::Params>(false, 1, None, true),
             ),
             (
                 "PropElem",
-                search::<pruned_seq_guard_elem::Params>(false, 1, None),
+                search::<pruned_seq_guard_elem::Params>(false, 1, None, true),
             ),
         ];
         for (prop, r) in runs {

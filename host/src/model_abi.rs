@@ -35,7 +35,7 @@ use std::sync::{Mutex, OnceLock};
 
 use color_eyre::eyre::{Result, WrapErr, bail, ensure, eyre};
 
-use crate::generated::{GenSink, LiveCheck, LiveMeta, ModelCode, Spec, SpecMeta};
+use crate::generated::{GenSink, LiveCheck, LiveMeta, ModelCode, OverflowAction, Spec, SpecMeta};
 use crate::trace;
 
 /// The version of the table layout this runner reads
@@ -52,7 +52,8 @@ pub const SUCC_KEPT: u32 = 0;
 /// `successors` event: a successor Next generated that the CONSTRAINT prunes; `state` is unused
 pub const SUCC_CONSTRAINED: u32 = 1;
 /// `successors` event: a successor whose value left the state encoding, or whose evaluation
-/// raised an error TLC raises; it stops the run. `state` is unused
+/// raised an error TLC raises; it stops the run. `state` is unused, and the event names no slot,
+/// so the overflow's trace names no action
 pub const SUCC_OVERFLOW: u32 = 2;
 
 /// Set in an `invariants_hold` code when evaluating the invariant raised an error TLC reports
@@ -887,6 +888,23 @@ impl<const W: usize> Spec for DynamicSpec<W> {
     fn fmt_init_pruned_var(_: usize, _: usize, _: &mut String) -> Result<()> {
         bail!("a model library reports no pruned state")
     }
+
+    fn overflow_action(s: &[u64; W]) -> Option<OverflowAction> {
+        /// Whether a state's successors include an overflow event
+        struct Seen(bool);
+        impl<St> GenSink<St> for Seen {
+            fn generated(&mut self) {}
+            fn emit(&mut self, _: &St) {}
+            fn overflow(&mut self) {
+                self.0 = true;
+            }
+            fn pruned(&mut self, _: u32) {}
+        }
+        let mut seen = Seen(false);
+        Self::successors(s, false, &mut seen);
+        // the ABI's overflow event names no slot
+        seen.0.then_some(OverflowAction::Unnamed)
+    }
 }
 
 /// Runs `$body` with `$p` bound to `DynamicSpec` at the installed model's width; the arms
@@ -927,11 +945,11 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::AtomicBool;
 
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::checkpoint::CheckpointArgs;
-    use crate::generated::{self, GenArgs, Stopped, TraceArgs};
+    use crate::generated::{self, Cause, GenArgs, Stopped, TraceArgs};
     use crate::spill::SpillArgs;
 
     /// The model ABI's view of a compiled-in model `P`, so a run through `DynamicSpec` can be
@@ -1190,6 +1208,7 @@ mod tests {
             lib: lib.then(|| "bridge".into()),
             inline: false,
             skip_liveness: false,
+            no_deadlock: false,
             trace: TraceArgs { trace: false, no_trace: false, trace_limit: 1 << 20 },
         }
     }
@@ -1212,7 +1231,7 @@ mod tests {
                 v.to_string()
             }
             Err(e) => match e.downcast::<Stopped>() {
-                Ok(s) => format!("stopped err={} code={} inv={:?}\n{}\n{}", s.err, s.code, s.inv, s.trace.as_ref().map_or("", |t| t.text.as_str()), s.trace.as_ref().map_or(Value::Null, |t| t.json.clone())),
+                Ok(s) => format!("stopped cause={:?} other={}\n{}\n{}", s.cause, s.other, s.trace.as_ref().map_or("", |t| t.text.as_str()), s.trace.as_ref().map_or(Value::Null, |t| t.json.clone())),
                 Err(e) => format!("error: {e:#}"),
             },
         }
@@ -1238,8 +1257,8 @@ mod tests {
         let safety = GenArgs { skip_liveness: true, ..args(None, true) };
         let others = (!bfs_only).then(|| {
             (
-                outcome(crate::continue_check::run::<P>(false, 4, 1 << 23, t)),
-                outcome(crate::dfid::run::<P>(false, 6, true)),
+                outcome(crate::continue_check::run::<P>(false, 4, 1 << 23, t, P::meta().check_deadlock)),
+                outcome(crate::dfid::run::<P>(false, 6, true, P::meta().check_deadlock)),
                 outcome(crate::simulate::run::<P>(&safety, 1, &sim)),
             )
         });
@@ -1254,9 +1273,9 @@ mod tests {
             let got = outcome(generated::cpu_run::<generated::Models>(&args(None, true), 4, 1 << 23, compact, &spill, &CheckpointArgs::default()));
             assert_eq!(got, want, "{name} through the ABI (own fingerprint: {own_fp})");
             if let Some((want_continue, want_dfid, want_sim)) = &others {
-                let got = outcome(with_dynamic!(D, crate::continue_check::run::<D>(false, 4, 1 << 23, t)));
+                let got = outcome(with_dynamic!(D, crate::continue_check::run::<D>(false, 4, 1 << 23, t, D::meta().check_deadlock)));
                 assert_eq!(&got, want_continue, "{name} --continue through the ABI (own fingerprint: {own_fp})");
-                let got = outcome(with_dynamic!(D, crate::dfid::run::<D>(false, 6, true)));
+                let got = outcome(with_dynamic!(D, crate::dfid::run::<D>(false, 6, true, D::meta().check_deadlock)));
                 assert_eq!(&got, want_dfid, "{name} --dfid through the ABI (own fingerprint: {own_fp})");
                 let got = outcome(with_dynamic!(D, crate::simulate::run::<D>(&safety, 1, &sim)));
                 assert_eq!(&got, want_sim, "{name} --simulate through the ABI (own fingerprint: {own_fp})");
@@ -1265,8 +1284,8 @@ mod tests {
                 // a width past the model's own pads its states with zero words
                 let t = args(None, true).trace;
                 let none = CheckpointArgs::default();
-                let got = outcome(generated::traced::<DynamicSpec<9>>(generated::cpu_bfs_of::<DynamicSpec<9>>(false, 4, 1 << 16, &none), t, trace::PrunedChecks::Checked, 4));
-                let want = outcome(generated::traced::<P>(generated::cpu_bfs_of::<P>(false, 4, 1 << 16, &none), t, trace::PrunedChecks::Checked, 4));
+                let got = outcome(generated::traced::<DynamicSpec<9>>(generated::cpu_bfs_of::<DynamicSpec<9>>(false, 4, 1 << 16, &none, DynamicSpec::<9>::meta().check_deadlock), t, trace::PrunedChecks::Checked, 4));
+                let want = outcome(generated::traced::<P>(generated::cpu_bfs_of::<P>(false, 4, 1 << 16, &none, P::meta().check_deadlock), t, trace::PrunedChecks::Checked, 4));
                 assert_eq!(got, want, "{name} padded to 9 words");
             }
         }
@@ -1299,6 +1318,28 @@ mod tests {
         same::<generated::live_eachdone::Params>(None, false);
         same::<generated::live_loop::Params>(None, false);
         same::<generated::live_anglestutter::Params>(None, false);
+    }
+
+    #[test]
+    fn overflow_trace_names_no_action() {
+        // the ABI's overflow event names no slot, so the trace is the compiled-in model's path
+        // with no action named
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        type P = generated::trace_overflow::Params;
+        let run = |args: &GenArgs| {
+            let spill = SpillArgs { spill: None, spill_ram: None };
+            let r = generated::cpu_run::<generated::Models>(args, 4, 1 << 16, None, &spill, &CheckpointArgs::default());
+            let stop = r.expect_err("the run stops").downcast::<Stopped>().expect("a stopped run");
+            assert_eq!(stop.cause, Cause::Overflow);
+            stop.trace.expect("a trace")
+        };
+        let want = run(&args(Some(P::meta().name), false));
+        unsafe { install(Bridge::<P>::vtable(true), None, P::meta().code) }.unwrap();
+        let got = run(&args(None, true));
+        assert_eq!(want.json["violation"], json!({"kind": "encoding overflow", "name": "Div"}));
+        assert_eq!(got.json["violation"], json!({"kind": "encoding overflow", "name": null}));
+        assert_eq!(got.json["trace"], want.json["trace"]);
+        assert!(got.text.starts_with("Error: Encoding overflow computing a successor of state 3.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nx = 0\n"), "{}", got.text);
     }
 
     /// A table the runner must refuse, by what it gets wrong

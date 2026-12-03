@@ -409,6 +409,52 @@ fn checks_an_invariant_evaluation_error() {
 }
 
 #[test]
+fn checks_the_path_to_an_overflow_computing_a_successor() {
+    let overflow = |xs: &[i64]| {
+        let s: Vec<(&str, Value)> = xs
+            .iter()
+            .enumerate()
+            .map(|(k, x)| {
+                (
+                    if k == 0 { "Initial predicate" } else { "Inc" },
+                    json!({"x": x.to_string()}),
+                )
+            })
+            .collect();
+        json!({
+            "result": "error",
+            "error": {"kind": "encoding_overflow", "invariant": null, "action": "Div"},
+            "trace": steps(&s),
+        })
+    };
+    // Div divides by zero at x = 2, which TLC reports expanding that state
+    let row = check_fixture(
+        "TraceOverflow.tla",
+        "TraceOverflow.cfg",
+        &overflow(&[0, 1, 2]),
+    );
+    assert_pass(&row);
+    assert_eq!(
+        row.counterexample,
+        "encoding overflow computing a successor by Div"
+    );
+    assert!(
+        row.detail.contains("TLC replays all 3 states"),
+        "{}",
+        row.detail
+    );
+    // a corrupted state in the middle of the path
+    assert_fail(
+        &check_fixture(
+            "TraceOverflow.tla",
+            "TraceOverflow.cfg",
+            &overflow(&[0, 3, 2]),
+        ),
+        "step 1 -> 2 (Inc) is not a step of the model",
+    );
+}
+
+#[test]
 fn confirms_a_stuttering_lasso_of_an_unfair_spec() {
     let c = Counter::new("SPECIFICATION Unfair\nPROPERTY ReachesFive\n");
     let row = c.check(&lasso(

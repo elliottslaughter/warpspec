@@ -12,6 +12,10 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// The hint of a [`Kind::PrunedChecks`] blocker: no GPU backend checks pruned states yet
+pub const PRUNED_HINT: &str =
+    "none yet: only the CPU backend makes the checks TLC makes on the states a constraint prunes";
+
 /// One reason a model cannot run on a GPU backend
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Blocker {
@@ -53,6 +57,9 @@ pub enum Kind {
     /// A variable holding handles into a table only the CPU keeps, such as interned strings
     /// or values too large to pack into the state
     InternedHandle,
+    /// CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks against the invariants
+    /// and properties, which the backend's kernels do not check
+    PrunedChecks,
 }
 
 /// What a [`Blocker`] concerns
@@ -122,6 +129,19 @@ impl Blocker {
         )
     }
 
+    /// A model whose CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks, which
+    /// `backend`'s kernels skip, so a violation only a pruned state shows would pass there
+    pub fn pruned_checks(backend: &str) -> Self {
+        Self::new(
+            Kind::PrunedChecks,
+            format!(
+                "CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks against the \
+                 invariants and properties, which the {backend} kernels skip"
+            ),
+            PRUNED_HINT,
+        )
+    }
+
     /// The snake_case name of the blocker's kind, as the JSON gives it
     pub fn kind_name(&self) -> &'static str {
         match self.kind {
@@ -134,6 +154,7 @@ impl Blocker {
             Kind::Capacity => "capacity",
             Kind::CpuOnlyBuiltin => "cpu_only_builtin",
             Kind::InternedHandle => "interned_handle",
+            Kind::PrunedChecks => "pruned_checks",
         }
     }
 }

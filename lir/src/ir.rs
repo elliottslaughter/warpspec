@@ -6,6 +6,10 @@
 //! A block may stand where a value is wanted ([`ExprKind::Block`]); a backend without
 //! expression blocks hoists it into statements first
 
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
 /// An integer type
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Int {
@@ -470,10 +474,65 @@ pub struct Meta {
     pub invariant_names: Vec<String>,
     pub inv_eval_error: u32,
     pub inv_overflow: u32,
-    /// Whether the cfg's PROPERTIES need the liveness pass
-    pub live: bool,
     /// Whether the cfg has a SYMMETRY
     pub symmetry: bool,
+    /// Whether the model checks states CONSTRAINT or ACTION_CONSTRAINT prunes, as TLC does
+    /// (a `pruned_<k>` function or a nonempty `INIT_PRUNED`). The lowering leaves those checks
+    /// out, so [`crate::lower_model`] refuses such a model
+    pub pruned_checks: bool,
+}
+
+/// The liveness pass a model's PROPERTIES need, as the generator's `live` module gives it
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Liveness {
+    /// The PROPERTIES need no liveness pass
+    #[default]
+    Off,
+    /// The atoms lowered, as the functions `live_state` and `live_step`
+    Lowered(Live),
+    /// The atoms are outside the subset a backend translates, for the reason given; the
+    /// safety search still lowers
+    Unsupported(String),
+}
+
+/// The `live` module of a model whose atoms lowered; it serializes as the metadata the
+/// liveness kernels' host reads ([`crate::meta::LiveMeta`]), its tables flattened in
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Live {
+    /// Atoms over one state, then atoms over a step
+    pub state_atoms: u64,
+    pub step_atoms: u64,
+    /// `live_state(s, init, out)` and `live_step(s, t, real, out)`, which set atom bits in
+    /// `out` and return 0, or the 1-based atom whose evaluation failed
+    #[serde(skip)]
+    pub funcs: Vec<Func>,
+    /// The module's tables (atom names, fairness, property conjuncts and tableaux), by the
+    /// snake_case form of each constant's name
+    #[serde(flatten)]
+    pub tables: BTreeMap<String, Table>,
+}
+
+impl Live {
+    /// u64 words of state atom bits, one at least so every buffer has a word
+    pub fn state_words(&self) -> u64 {
+        self.state_atoms.div_ceil(64).max(1)
+    }
+
+    /// u64 words of step atom bits, one at least
+    pub fn step_words(&self) -> u64 {
+        self.step_atoms.div_ceil(64).max(1)
+    }
+}
+
+/// A constant table of the `live` module: nested slices and tuples of strings, integers and
+/// bools, serialized as JSON arrays
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Table {
+    Int(u64),
+    Bool(bool),
+    Str(String),
+    List(Vec<Table>),
 }
 
 /// A lowered model: its constants and functions, with `successors`, `invariants_hold` and
@@ -483,11 +542,23 @@ pub struct Module {
     pub consts: Vec<Const>,
     pub funcs: Vec<Func>,
     pub meta: Meta,
+    /// The liveness pass's atoms, apart from `funcs` so a backend that cannot write them
+    /// still writes the safety search
+    pub live: Liveness,
 }
 
 impl Module {
     pub fn func(&self, name: &str) -> Option<&Func> {
-        self.funcs.iter().find(|f| f.name == name)
+        self.all_funcs().find(|f| f.name == name)
+    }
+
+    /// The functions, then the liveness atoms' when they lowered
+    pub fn all_funcs(&self) -> impl Iterator<Item = &Func> {
+        let live = match &self.live {
+            Liveness::Lowered(l) => l.funcs.as_slice(),
+            _ => &[],
+        };
+        self.funcs.iter().chain(live)
     }
 
     /// The widest integer type anywhere in the module, in bits: in a constant, a local, a
@@ -497,7 +568,7 @@ impl Module {
         for c in &self.consts {
             w.ty(&c.ty);
         }
-        for f in &self.funcs {
+        for f in self.all_funcs() {
             w.ty(&f.ret);
             f.locals.iter().for_each(|l| w.ty(&l.ty));
             w.block(&f.body);

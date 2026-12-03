@@ -20,7 +20,8 @@
 /* successors events */
 #define WS_SUCC_KEPT 0u        /* generated, kept by the CONSTRAINT; `state` points at it */
 #define WS_SUCC_CONSTRAINED 1u /* generated, pruned by the CONSTRAINT */
-#define WS_SUCC_OVERFLOW 2u    /* a value left the encoding or raised an error; stops the run */
+#define WS_SUCC_OVERFLOW 2u    /* a value left the encoding or raised an error; stops the run, and
+                                  names no slot, so its trace names no action */
 
 /* flags in an invariants_hold code, beside 1 + the failing invariant's index */
 #define WS_INV_EVAL_ERROR (1u << 30)

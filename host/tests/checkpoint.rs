@@ -333,3 +333,20 @@ fn sigterm_pauses_at_the_next_level() {
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(counts(&json(&o)), (724_274, 2_729_079, 61));
 }
+
+#[test]
+fn recover_keeps_the_deadlock_check_of_the_saving_run() {
+    // TraceDeadlock deadlocks expanding depth 2, after the checkpoint at depth 2
+    let dir = pause("trace_deadlock", Mode::Plain, 2, "deadlock-checked");
+    let o = run("trace_deadlock", Mode::Plain, &["--recover", s(&dir), "--no-deadlock"], None);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("resume with --no-deadlock exactly when the saving run had it"), "{}", stderr(&o));
+
+    // saved and resumed under --no-deadlock, the run ends with TLC's CHECK_DEADLOCK FALSE counts
+    let dir = fresh("deadlock-unchecked");
+    let o = run("trace_deadlock", Mode::Plain, &["--checkpoint", s(&dir), "--checkpoint-interval", "0", "--no-deadlock"], Some(2));
+    assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
+    let o = run("trace_deadlock", Mode::Plain, &["--recover", s(&dir), "--no-deadlock"], None);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(counts(&json(&o)), (13, 15, 7));
+}

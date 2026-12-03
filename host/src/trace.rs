@@ -1,13 +1,19 @@
 //! Shortest counterexample traces for generated models
 //!
 //! The checking runs record nothing a trace needs, so they stay as fast as before. When a
-//! run stops on a failed invariant or a deadlock, `reconstruct` explores the model again on
-//! the CPU, breadth first and only to the depth where it stopped, keeping each level's
-//! states with the index of their parent. The first state that fails the way the run
-//! reported then leads back to an initial state through its parents, which is a shortest
-//! path, and each step's action is the slot `trace::successors` names for it. A failure on
-//! a state CONSTRAINT or ACTION_CONSTRAINT prunes ends the path in that state, which the
-//! search never keeps: the slot's own values for it, or Init's for a pruned initial state
+//! run stops on a failed invariant, a deadlock or an overflow computing a successor,
+//! `reconstruct` explores the model again on the CPU, breadth first and only to the depth
+//! where it stopped, keeping each level's states with the index of their parent. The first
+//! state that fails the way the run reported then leads back to an initial state through its
+//! parents, which is a shortest path, and each step's action is the slot `trace::successors`
+//! names for it. A failure on a state CONSTRAINT or ACTION_CONSTRAINT prunes ends the path in
+//! that state, which the search never keeps: the slot's own values for it, or Init's for a
+//! pruned initial state
+//!
+//! The run stops at the first depth where any state fails, so no state fails the same way at
+//! a shallower depth, and the breadth-first search meets the reported failure at that depth
+//! first. Within a depth the path ends at the first failing state in level order, which does
+//! not depend on the thread count
 
 use std::collections::HashSet;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -16,7 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
 use serde_json::{Map, Value, json};
 
-use crate::generated::{GenSink, InvFailure, Spec};
+use crate::generated::{GenSink, InvFailure, OverflowAction, Spec};
 
 /// The kind of a compound TLA+ value, as a model's `trace::Kind`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -741,11 +747,22 @@ fn action<P: Spec>(slot: Option<u32>) -> &'static str {
 }
 
 /// `path` as TLC prints a counterexample, and as JSON; `inv` is the failure the run reported
-/// for an invariant target
+/// for an invariant target. An overflow's trace names the action that overflowed from its
+/// last state
 pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Rendered> {
     let (kind, name, head) = match (path.target, inv) {
         (Target::Deadlock, _) => ("deadlock", None, "Error: Deadlock reached.".to_string()),
-        (Target::Overflow, _) => ("encoding overflow", None, "Error: Encoding overflow: a successor of the last state holds a value outside the state encoding, or evaluating an action on it failed.".to_string()),
+        (Target::Overflow, _) => {
+            let last = path.states.last().ok_or_else(|| eyre!("an empty trace"))?;
+            let n = path.states.len();
+            match P::overflow_action(last).ok_or_else(|| eyre!("no action overflows from the trace's last state"))? {
+                OverflowAction::Slot(k) => {
+                    let a = slot_name::<P>(k);
+                    ("encoding overflow", Some(a), format!("Error: Encoding overflow computing a successor of state {n} with action {a}"))
+                }
+                OverflowAction::Unnamed => ("encoding overflow", None, format!("Error: Encoding overflow computing a successor of state {n}")),
+            }
+        }
         (Target::Invariant(_), Some(InvFailure::Violated(n))) => ("invariant", Some(n), format!("Error: Invariant {n} is violated")),
         (Target::Invariant(_), Some(InvFailure::EvalError(n))) => ("invariant evaluation error", Some(n), format!("Error: Evaluating invariant {n} failed")),
         (Target::Invariant(_), Some(InvFailure::Overflow(n))) => ("invariant encoding overflow", Some(n), format!("Error: Encoding overflow evaluating invariant {n}")),
@@ -786,7 +803,7 @@ pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Re
             text.push_str(" by the initial state:\n");
         } else {
             if i == 0 {
-                text.push_str(if matches!(path.target, Target::Deadlock | Target::Overflow) { "\n" } else { ".\n" });
+                text.push_str(if matches!(path.target, Target::Deadlock) { "\n" } else { ".\n" });
                 text.push_str("Error: The behavior up to this point is:\n");
             }
 
@@ -920,11 +937,7 @@ pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::generated::{
-        pruned_kept_trace, pruned_unshown, trace_deadlock, trace_diehard, trace_hanoi,
-        trace_mcdieharder, trace_missionaries, trace_pruned, trace_pruned_init, trace_rich,
-        trace_twoinv, trace_values,
-    };
+    use crate::generated::{pruned_kept_trace, pruned_unshown, trace_deadinv, trace_deadlock, trace_diehard, trace_hanoi, trace_invdepths, trace_mcdieharder, trace_missionaries, trace_overflow, trace_pruned, trace_pruned_init, trace_rich, trace_samelevel, trace_twoinv, trace_values};
 
     /// One state of a TLC counterexample: the action into it and each variable's value
     #[derive(Debug)]
@@ -975,7 +988,8 @@ pub(crate) mod tests {
                 continue;
             }
 
-            if line.starts_with(|c: char| c.is_ascii_digit()) || line.starts_with("Finished") {
+            // an error in Next follows its trace with where TLC was evaluating
+            if line.starts_with(|c: char| c.is_ascii_digit()) || line.starts_with("Finished") || line.starts_with("Error:") {
                 break;
             }
 
@@ -1110,6 +1124,7 @@ pub(crate) mod tests {
     enum Want {
         Invariant(&'static str),
         Deadlock,
+        Overflow,
     }
 
     fn successors_of<P: Spec>(s: &P::St) -> (u32, Vec<P::St>) {
@@ -1164,6 +1179,7 @@ pub(crate) mod tests {
         let target = match want {
             Want::Invariant(n) => Target::Invariant(1 + P::meta().invariant_names.iter().position(|x| *x == n).unwrap() as u32),
             Want::Deadlock => Target::Deadlock,
+            Want::Overflow => Target::Overflow,
         };
         let path = reconstruct::<P>(target, PrunedChecks::Checked, 1, 1 << 20).unwrap();
         // the trace does not depend on how many threads search
@@ -1214,7 +1230,7 @@ pub(crate) mod tests {
 
         let inv = match want {
             Want::Invariant(n) => Some(InvFailure::Violated(P::meta().invariant_names.iter().find(|x| **x == n).unwrap())),
-            Want::Deadlock => None,
+            Want::Deadlock | Want::Overflow => None,
         };
         let r = render::<P>(&path, inv).unwrap();
         assert_eq!(r.json["trace"].as_array().unwrap().len(), path.states.len());
@@ -1501,6 +1517,46 @@ pub(crate) mod tests {
         // TraceTwoInv never deadlocks, which leaves the others their paths
         let e = both[2].as_ref().unwrap_err().to_string();
         assert!(e.contains("without reaching the failure"), "{e}");
+    }
+
+    #[test]
+    fn overflow_in_next_traces_to_the_state_and_names_the_action() {
+        // TLC stops on a division by zero computing a successor of x = 2, after Inc twice
+        type P = trace_overflow::Params;
+        let p = check::<P>(Want::Overflow, "regress/trace_overflow-w1.log", true);
+        assert_eq!(p.states.len(), 3);
+        let r = render::<P>(&p, None).unwrap();
+        assert!(r.text.starts_with("Error: Encoding overflow computing a successor of state 3 with action Div.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nx = 0\n"), "{}", r.text);
+        assert!(r.text.ends_with("State 3: <Inc>\nx = 2\n\n"), "{}", r.text);
+        assert_eq!(r.json["violation"], json!({"kind": "encoding overflow", "name": "Div"}));
+        assert_eq!(r.json["trace"][2]["vars"], json!({"x": 2}));
+    }
+
+    #[test]
+    fn deadlock_outranks_a_deeper_invariant() {
+        // x = 1 deadlocks at depth 1 and x = 3 fails Inv at depth 2, both found expanding
+        // depth 1; TLC expands x = 1 first, and the deadlock's trace is the shorter
+        let p = check::<trace_deadinv::Params>(Want::Deadlock, "regress/dead_before_inv-w1.log", true);
+        assert_eq!(p.states.len(), 2);
+    }
+
+    #[test]
+    fn shallower_invariant_failure_ends_the_trace() {
+        // Inv1 (code 1) fails at depth 3 and Inv2 (code 2) at depth 1: the run stops at depth
+        // 1 on Inv2, and the trace for its code ends there
+        type P = trace_invdepths::Params;
+        let p = check::<P>(Want::Invariant("Inv2"), "regress/trace_inv_depths-w1.log", true);
+        assert_eq!(p.states.len(), 2);
+        // a trace for Inv1 alone would run to depth 3, which the run never reaches
+        assert_eq!(reconstruct::<P>(Target::Invariant(1), PrunedChecks::Checked, 2, 64).unwrap().states.len(), 4);
+    }
+
+    #[test]
+    fn same_level_failure_across_workers() {
+        // level 60 spans two of the search's chunks; the invariant's trace goes through
+        // a = 60 whatever the thread count
+        let p = check::<trace_samelevel::Params>(Want::Invariant("Inv"), "regress/same_level-w1.log", true);
+        assert_eq!(p.states.len(), 62);
     }
 
     #[test]

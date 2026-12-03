@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use warpspec_lir::Dialect;
 use warpspec_lir::gpu::Blocker;
 
 use crate::eligibility;
@@ -87,8 +88,8 @@ fn find() -> Result<PathBuf, Stop> {
 }
 
 /// Generates the model for `spec` and `cfg` into `out`; with `gpu` also what keeps it off
-/// the GPU there (`--gpu-eligibility`), and with `msl` its MSL lowering there (metadata
-/// beside it as .json). `bundled` is the directory holding the generator's own modules,
+/// the GPU there (`--gpu-eligibility`), and with `lowering` its MSL or CUDA C++ there
+/// (metadata beside it as .json). `bundled` is the directory holding the generator's own modules,
 /// searched after the spec's directory and `--lib`
 #[allow(clippy::too_many_arguments)]
 pub fn generate(
@@ -97,7 +98,7 @@ pub fn generate(
     cfg: &Path,
     out: &Path,
     gpu: Option<&Path>,
-    msl: Option<&Path>,
+    lowering: Option<(Dialect, &Path)>,
     flags: &GenFlags,
     bundled: &Path,
 ) -> Result<Generated, Verdict> {
@@ -118,16 +119,21 @@ pub fn generate(
     if let Some(g) = gpu {
         cmd.arg("--gpu-eligibility").arg(g);
     }
-    if let Some(m) = msl {
-        cmd.arg("--emit-msl").arg(m);
+    match lowering {
+        Some((Dialect::Msl, p)) => {
+            cmd.arg("--emit-msl").arg(p);
+        }
+        Some((Dialect::Cuda, p)) => {
+            cmd.arg("--emit-cuda").arg(p);
+        }
+        None => {}
     }
     for lib in lib_dirs(flags, bundled) {
         cmd.arg("--lib").arg(lib);
     }
 
     let start = Instant::now();
-    let output = cmd
-        .output()
+    let output = crate::proc::output(&mut cmd)
         .map_err(|e| Stop::new(StopKind::Usage, format!("run {}: {e}", bin.display())))?;
     let seconds = start.elapsed().as_secs_f64();
     let stderr = String::from_utf8_lossy(&output.stderr);

@@ -48,7 +48,24 @@ With `--compact` and `--spill`, the two largest models also match TLC exactly wh
 
 Max RSS includes the device buffers, 2.2 GB and 6.5 GB. The spill tier's host memory stays within `--spill-ram` and the fence index of its file runs: PaxosCommit peaked 4.6 MB past its 4 GiB budget, the same accounting as the CPU tier. A drain batch holds up to a quarter of the budget in misses, plus its sort buffers, on top of that. Looking up misses in the runs costs most of the time: PaxosCommit read 314 GB back from its runs, and its GPU time was 25.4 s of the 100 s.
 
-All 158 regression fixtures in `specs/regress/` agree between Metal, the CPU and TLC. Of the 148 tlaplus/Examples configurations that the CPU checks against TLC (the table below), Metal under `--gpu` matches 132 on exact counts (72 of them with liveness skipped, since Metal checks safety), stops on the same violated property as the CPU on 12, and refuses 4: 3 with liveness properties that TLC reports violated, and `SlushLarge`, whose MSL Metal's compiler service crashes on, which the default backend then checks on the CPU. None gives a different count or verdict.
+All 158 regression fixtures in `specs/regress/` agree between Metal, the CPU and TLC. Before Metal checked liveness, of the 148 tlaplus/Examples configurations that the CPU checks against TLC (the table below), Metal under `--gpu` matched 132 on exact counts (72 of them with liveness skipped, since Metal checked safety only), stopped on the same violated property as the CPU on 12, and refused 4: 3 with liveness properties that TLC reports violated, and `SlushLarge`, whose MSL Metal's compiler service crashes on, which the default backend then checks on the CPU. None gives a different count or verdict.
+
+#### Liveness on Metal
+
+Metal also checks liveness `PROPERTIES` and fairness (see [Metal liveness](architecture.md#metal-liveness)). The table compares a whole Metal check, including the safety search that sizes the liveness pass, with the CPU runner's search and liveness pass (Tarjan) on the same Mac, both without build or compile time. Times are medians of 2 runs each, alternated; both report the same verdict and counts, which match TLC's.
+
+| Model | Distinct states | Generated | CPU (M4 Pro) | Metal (M4 Pro) | Speedup |
+|---|---:|---:|---:|---:|---:|
+| cf1s_folklore | 2,057,174 | 22,438,432 | 0.578 s | 0.134 s | 4.3x |
+| aba_asyn_byz | 5,843,977 | 85,612,896 | 3.21 s | 1.03 s | 3.1x |
+| bcastFolklore | 501,552 | 9,718,336 | 15.73 s | 8.63 s | 1.8x |
+| AsyncTerminationDetection | 4,097 | 53,271 | 0.051 s | 0.039 s | 1.3x |
+| EWD998, N = 3, `Liveness` | 1,520,618 | 11,238,019 | 0.513 s | 0.647 s | 0.79x |
+| CoffeeCan, 1000 beans | 501,500 | 2,000,002 | 0.308 s | 0.530 s | 0.58x |
+
+Metal gains most on large graphs whose components are few and small; EWD998 and CoffeeCan, whose products are mostly single-cell components in long chains, take more GPU passes than the CPU's one Tarjan walk. EWD998's `TDSpec` property is refused by the generator (an initial-state conjunct under CONSTRAINT), so its row checks `Liveness` alone.
+
+Of 86 tlaplus/Examples configurations with liveness properties, 66 match TLC on both backends: Metal checks 56 itself, and 10 run on the CPU with a note (SYMMETRY, MSL the Metal compiler refuses, or 128-bit sequences). 18 stop at generation on both backends, `c1cs` finishes on neither and has no TLC result, and PrisonerLightUnknown reaches depth 10 on both, which matches its single-worker TLC log. None gives a count or verdict that differs from TLC's or the CPU's.
 
 ## tlaplus/Examples coverage
 

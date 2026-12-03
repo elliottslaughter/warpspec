@@ -39,6 +39,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 # reads the files a cargo config includes, whose flags key the runner cache
 toml = "1"
+warpspec-cuda = { path = "../cuda" }
 warpspec-lir = { path = "../lir" }
 
 # passing Ctrl-C and SIGTERM to a checkpointing runner, which pauses on them

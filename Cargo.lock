@@ -1070,6 +1070,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml",
+ "warpspec-cuda",
  "warpspec-lir",
  "warpspec-metal",
  "warpspec-trace",
@@ -1085,6 +1086,18 @@ dependencies = [
  "cranelift-jit",
  "cranelift-module",
  "cranelift-native",
+ "warpspec-lir",
+]
+
+[[package]]
+name = "warpspec-cuda"
+version = "0.1.0"
+dependencies = [
+ "eyre",
+ "libloading",
+ "serde_json",
+ "sha2",
+ "tempfile",
  "warpspec-lir",
 ]
 
@@ -1110,7 +1123,6 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "objc2-metal",
- "serde",
  "serde_json",
  "warpspec-lir",
  "warpspec-trace",

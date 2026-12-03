@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::eligibility::Ineligible;
-use crate::outcome::{EvalError, Failure, Found, SimRun, Stats, Verdict};
+use crate::outcome::{EvalError, Failure, Found, OverflowSite, SimRun, Stats, Verdict};
 use crate::runner::Simulate;
 
 /// The cache entry a check used
@@ -170,12 +170,18 @@ impl Report {
                 let (kind, invariant) = match e {
                     EvalError::Assumption(_) => ("assumption", None),
                     EvalError::Invariant(n) => ("evaluation", Some(n.clone())),
-                    EvalError::EncodingOverflow(n) => ("encoding_overflow", n.clone()),
+                    EvalError::EncodingOverflow(OverflowSite::Invariant(n)) => {
+                        ("encoding_overflow", Some(n.clone()))
+                    }
+                    EvalError::EncodingOverflow(OverflowSite::Next { .. }) => {
+                        ("encoding_overflow", None)
+                    }
                 };
-                (
-                    Value::Null,
-                    json!({ "kind": kind, "invariant": invariant, "message": describe(verdict), "hint": eval_hint(e) }),
-                )
+                let mut error = json!({ "kind": kind, "invariant": invariant, "message": describe(verdict), "hint": eval_hint(e) });
+                if let EvalError::EncodingOverflow(OverflowSite::Next { action }) = e {
+                    error["action"] = json!(action);
+                }
+                (Value::Null, error)
             }
             Verdict::Stopped(s) => (
                 Value::Null,
@@ -534,8 +540,9 @@ pub fn describe(v: &Verdict) -> String {
         Verdict::Deadlock => "Error: Deadlock reached.".to_string(),
         Verdict::Error(EvalError::Assumption(m)) => format!("Error: {m}."),
         Verdict::Error(EvalError::Invariant(n)) => format!("Error: Evaluating invariant {n} failed."),
-        Verdict::Error(EvalError::EncodingOverflow(Some(n))) => format!("Error: Encoding overflow while evaluating invariant {n}."),
-        Verdict::Error(EvalError::EncodingOverflow(None)) => "Error: Encoding overflow: a successor holds a value outside the state encoding, or evaluating an action failed.".to_string(),
+        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Invariant(n))) => format!("Error: Encoding overflow while evaluating invariant {n}."),
+        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: None })) => "Error: Encoding overflow: a successor holds a value outside the state encoding, or evaluating an action failed.".to_string(),
+        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: Some(a) })) => format!("Error: Encoding overflow computing a successor with action {a}: a value fell outside the state encoding, or evaluating the action failed."),
         Verdict::Stopped(s) => format!("{}: {}", serde_json::to_value(s.kind).ok().and_then(|k| k.as_str().map(str::to_string)).unwrap_or_default().replace('_', " "), s.message),
         Verdict::Violations { found, .. } => describe(&found.primary().failure.verdict()),
     }

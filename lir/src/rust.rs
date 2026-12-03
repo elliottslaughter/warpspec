@@ -7,7 +7,7 @@
 //! function, as Rust's inference would. Any construct outside the subset is an error, so a
 //! model lowers faithfully or not at all
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use syn::{
     BinOp as SynBin, Block as SynBlock, Expr as SynExpr, ExprBlock, ExprIf, ExprMatch, FnArg,
@@ -17,8 +17,8 @@ use syn::{
 
 use crate::gpu::Blocker;
 use crate::ir::{
-    Arg, Arm, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Local,
-    LocalDecl, Meta, Module, Param, Pass, Place, SinkCall, Stmt, Ty, UnOp,
+    Arg, Arm, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Live,
+    Liveness, Local, LocalDecl, Meta, Module, Param, Pass, Place, SinkCall, Stmt, Table, Ty, UnOp,
 };
 
 type R<T> = Result<T, String>;
@@ -72,17 +72,141 @@ fn lower_text(src: &str) -> R<Module> {
         invariant_names: m.invariant_names.clone(),
         inv_eval_error: u32_of("INV_EVAL_ERROR")?,
         inv_overflow: u32_of("INV_OVERFLOW")?,
-        live: m.live,
         // under SYMMETRY the generator canonicalizes fingerprints with `canon`
         symmetry: file
             .items
             .iter()
             .any(|i| matches!(i, Item::Fn(f) if f.sig.ident == "canon")),
+        pruned_checks: m.pruned_checks,
+    };
+    // the atoms only the liveness pass reads: outside the subset, they are left out with the
+    // reason, so the safety search still lowers
+    let live = match m.live.as_ref() {
+        None => Liveness::Off,
+        Some(Err(why)) => Liveness::Unsupported(why.clone()),
+        Some(Ok(code)) => match code.lower(&m) {
+            Ok(live) => Liveness::Lowered(live),
+            Err(why) => Liveness::Unsupported(format!("live::{why}")),
+        },
     };
     Ok(Module {
         consts,
         funcs,
         meta,
+        live,
+    })
+}
+
+/// What the lowering takes from a model's `live` module before lowering its code
+struct LiveCode {
+    state_atoms: u64,
+    step_atoms: u64,
+    /// `state` and `step`, renamed `live_state` and `live_step`, with `out` given its length
+    fns: Vec<(ItemFn, Sig)>,
+    tables: BTreeMap<String, Table>,
+}
+
+impl LiveCode {
+    /// The `live` module's items: its atom functions, with their signatures, and its tables
+    fn collect(m: &ModuleCx, items: &[&Item]) -> R<Self> {
+        let consts: HashMap<String, &SynExpr> = items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Const(c) => Some((c.ident.to_string(), &*c.expr)),
+                _ => None,
+            })
+            .collect();
+        let get = |n: &str| {
+            consts
+                .get(n)
+                .copied()
+                .ok_or_else(|| format!("the live module has no {n}"))
+        };
+        let atoms = |n: &str| -> R<u64> {
+            u64::try_from(m.eval(get(n)?, &T::Int(Int::U64))?)
+                .map_err(|_| format!("{n} is negative"))
+        };
+        let (state_atoms, step_atoms) = (atoms("STATE_ATOMS")?, atoms("STEP_ATOMS")?);
+        let mut tables = BTreeMap::new();
+        for (key, n) in [
+            ("atom_names", "ATOM_NAMES"),
+            ("fair", "FAIR"),
+            ("init", "INIT"),
+            ("action", "ACTION"),
+            ("checks", "CHECKS"),
+        ] {
+            tables.insert(
+                key.to_string(),
+                table(get(n)?).map_err(|e| format!("{n}: {e}"))?,
+            );
+        }
+        let mut fns = Vec::new();
+        let words = |n: u64| n.div_ceil(64).max(1);
+        for (name, words) in [("state", words(state_atoms)), ("step", words(step_atoms))] {
+            let f = items
+                .iter()
+                .find_map(|it| match it {
+                    Item::Fn(f) if f.sig.ident == name => Some(f),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("the live module has no fn {name}"))?;
+            let mut f = (*f).clone();
+            f.sig.ident = syn::Ident::new(&format!("live_{name}"), f.sig.ident.span());
+            // `out: &mut [u64]` holds the atom bits, one fixed-length array in the IR
+            let out = f
+                .sig
+                .inputs
+                .iter_mut()
+                .find_map(|a| match a {
+                    FnArg::Typed(pt) if matches!(&*pt.pat, Pat::Ident(i) if i.ident == "out") => {
+                        Some(pt)
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| format!("live::{name} has no out parameter"))?;
+            *out.ty = syn::parse_str::<Type>(&format!("&mut [u64; {words}]"))
+                .map_err(|e| e.to_string())?;
+            let sig = m.sig(&f)?;
+            fns.push((f, sig));
+        }
+        Ok(Self {
+            state_atoms,
+            step_atoms,
+            fns,
+            tables,
+        })
+    }
+
+    fn lower(&self, m: &ModuleCx) -> R<Live> {
+        Ok(Live {
+            state_atoms: self.state_atoms,
+            step_atoms: self.step_atoms,
+            funcs: self
+                .fns
+                .iter()
+                .map(|(f, sig)| FnCx::lower(m, f, sig))
+                .collect::<R<_>>()?,
+            tables: self.tables.clone(),
+        })
+    }
+}
+
+/// A constant table of the `live` module
+fn table(e: &SynExpr) -> R<Table> {
+    let list = |es: &mut dyn Iterator<Item = &SynExpr>| es.map(table).collect::<R<_>>();
+    Ok(match e {
+        SynExpr::Reference(r) => table(&r.expr)?,
+        SynExpr::Paren(p) => table(&p.expr)?,
+        SynExpr::Group(g) => table(&g.expr)?,
+        SynExpr::Array(a) => Table::List(list(&mut a.elems.iter())?),
+        SynExpr::Tuple(t) => Table::List(list(&mut t.elems.iter())?),
+        SynExpr::Lit(l) => match &l.lit {
+            Lit::Str(s) => Table::Str(s.value()),
+            Lit::Bool(b) => Table::Bool(b.value),
+            Lit::Int(i) => Table::Int(i.base10_parse::<u64>().map_err(|e| e.to_string())?),
+            _ => return Err("unsupported literal".into()),
+        },
+        _ => return Err(format!("unsupported table entry {}", expr_kind(e))),
     })
 }
 
@@ -163,13 +287,19 @@ const SKIP_FNS: &[&str] = &["load", "store", "successors_inline", "slot_of"];
 /// Whether an item belongs to the checks TLC makes on the states and steps CONSTRAINT or
 /// ACTION_CONSTRAINT prunes. The lowered kernels do not make them, as the default CUDA build
 /// does not (`warpspec_gpu_pruned_checks`), so they are dropped with each
-/// `if S::PRUNED && ..` that calls them, and the model lowers as it did before they existed
+/// `if S::PRUNED && ..` that calls them, and `Meta::pruned_checks` records that the model had
+/// them, for `lower_model` to refuse it
 fn pruned_check(name: &str) -> bool {
     matches!(
         name,
         "pruned" | "INIT_PRUNED" | "PRUNED_PROPERTY" | "PRUNED_TRUNCATED"
-    ) || name
-        .strip_prefix("pruned_")
+    ) || pruned_slot(name)
+}
+
+/// Whether `name` is a slot's `pruned_<k>`, which the generator writes only for a slot whose
+/// pruned successors have checks to make
+fn pruned_slot(name: &str) -> bool {
+    name.strip_prefix("pruned_")
         .is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
 }
 
@@ -194,11 +324,15 @@ fn asks_pruned(cond: &SynExpr) -> bool {
 #[derive(Default)]
 struct ModuleCx {
     words: u64,
+    /// Whether the model checks pruned states, which the lowering leaves out
+    pruned_checks: bool,
     consts: HashMap<String, ConstCx>,
     fns: HashMap<String, Sig>,
     init: Vec<u64>,
     invariant_names: Vec<String>,
-    live: bool,
+    /// The `live` module when the PROPERTIES need the liveness pass, or why it is outside the
+    /// subset
+    live: Option<R<LiveCode>>,
 }
 
 /// Whether an item is compiled for the host only: `#[cfg(not(target_arch = "nvptx64"))]`
@@ -416,17 +550,26 @@ impl ModuleCx {
 
     /// Reads the constants, signatures and metadata before any code is lowered
     fn collect(&mut self, file: &syn::File) -> R<()> {
+        let mut live_items = None;
         for item in &file.items {
             match item {
                 Item::Mod(md) if md.ident == "live" => {
-                    for it in md.content.iter().flat_map(|(_, items)| items) {
+                    let items: Vec<&Item> =
+                        md.content.iter().flat_map(|(_, items)| items).collect();
+                    let mut on = false;
+                    for it in &items {
                         if let Item::Const(c) = it
                             && c.ident == "ON"
                         {
-                            self.live = self.eval(&c.expr, &T::Bool)? != 0;
+                            on = self.eval(&c.expr, &T::Bool)? != 0;
                         }
                     }
+                    live_items = on.then_some(items);
                 }
+                Item::Const(c) if c.ident == "INIT_PRUNED" => {
+                    self.pruned_checks |= !matches!(&*c.expr, SynExpr::Reference(r) if matches!(&*r.expr, SynExpr::Array(a) if a.elems.is_empty()));
+                }
+                Item::Fn(f) if pruned_slot(&f.sig.ident.to_string()) => self.pruned_checks = true,
                 Item::Const(c) if !pruned_check(&c.ident.to_string()) => self.collect_const(c)?,
                 Item::Fn(f)
                     if !host_only(&f.attrs)
@@ -442,6 +585,8 @@ impl ModuleCx {
         if self.words == 0 {
             return Err("the model defines no W".into());
         }
+        // after the constants and W, which the atoms' signatures and code read
+        self.live = live_items.map(|items| LiveCode::collect(self, &items));
         Ok(())
     }
 

@@ -11,17 +11,23 @@
 //! `--compact` and `--spill` run the compact search (`warpspec_metal::compact`), which keeps
 //! the visited set in a compact set and, with `--spill`, spills it and the frontier to host
 //! memory and files; its counterexamples come from the same GPU trace search
+//!
+//! A model whose PROPERTIES need the liveness pass runs the plain search first, which sizes
+//! the liveness pass's recording (`warpspec_metal::live`); a lasso it finds is rendered on the
+//! GPU too, each step's action found by the trace kernels
 
 use std::path::Path;
 
 use serde_json::json;
 use warpspec_metal::bfs::{
-    self, ERR_FRONTIER_FULL, ERR_TABLE_FULL, MAX_FRONTIER, MAX_SLOTS_LOG2, MIN_SLOTS_LOG2, Options,
+    self, ERR_DEADLOCK, ERR_ENCODING, ERR_FRONTIER_FULL, ERR_INVARIANT, ERR_TABLE_FULL,
+    MAX_FRONTIER, MAX_SLOTS_LOG2, MIN_SLOTS_LOG2, Options,
 };
 use warpspec_metal::compact::{self, Full, Limit, MAX_CANDS, SpillOptions};
+use warpspec_metal::live;
 use warpspec_metal::runtime::{CompileError, Gpu as MetalGpu};
 use warpspec_metal::trace::Tracer;
-use warpspec_metal::{InvFailure, Model, ModelMeta};
+use warpspec_metal::{InvFailure, Liveness, Model, ModelMeta};
 use warpspec_trace::{DEFAULT_LIMIT, Failure, InvKind, Layout, Rendered};
 
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
@@ -29,7 +35,7 @@ use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 use crate::backend::{Backend, no_gpu_env};
 use crate::check::{CheckOptions, describe, note_to};
 use crate::eligibility::{Gpu, off_gpu};
-use crate::outcome::{EvalError, Stop, StopKind, Verdict, parse_runner};
+use crate::outcome::{EvalError, OverflowSite, Stop, StopKind, Verdict, parse_runner};
 use crate::report::Draft;
 use crate::runner::Spill;
 
@@ -65,13 +71,11 @@ pub enum TraceLayout {
     Unavailable(String),
 }
 
-/// The metadata the generator writes beside the MSL
+/// How the model's states decode for a counterexample, from the metadata the generator
+/// writes beside the MSL, parsed apart from the rest so a layout the decoder refuses leaves
+/// the search on Metal
 #[derive(serde::Deserialize)]
-struct Meta {
-    #[serde(flatten)]
-    model: ModelMeta,
-    /// How the model's states decode for a counterexample, parsed apart from the rest so a
-    /// layout the decoder refuses leaves the search on Metal
+struct Decode {
     layout: Option<serde_json::Value>,
     /// Why the generator could not describe the layout, in its place
     layout_error: Option<String>,
@@ -95,16 +99,25 @@ pub fn load(msl: &Path) -> Result<(Model, TraceLayout), Stop> {
             format!("the MSL model's metadata: {why}"),
         )
     };
-    let meta: Meta = serde_json::from_str(&read(&msl.with_extension("json"))?)
+    let mut json: serde_json::Value = serde_json::from_str(&read(&msl.with_extension("json"))?)
         .map_err(|e| bad_meta(e.to_string()))?;
-    let w = meta.model.words;
+    let (layout, layout_error) = match json.as_object_mut() {
+        Some(o) => (o.remove("layout"), o.remove("layout_error")),
+        None => (None, None),
+    };
+    let decode: Decode =
+        serde_json::from_value(json!({"layout": layout, "layout_error": layout_error}))
+            .map_err(|e| bad_meta(e.to_string()))?;
+    // through `parse`, which reads an older generator's metadata too
+    let meta = ModelMeta::parse(json).map_err(|e| bad_meta(e.to_string()))?;
+    let w = meta.words;
     // the kernels and the trace index states by these, so nothing past here re-checks them
     let wrong = if w == 0 {
         Some(format!("{w}-word states"))
-    } else if !meta.model.init.len().is_multiple_of(w) {
+    } else if !meta.init.len().is_multiple_of(w) {
         Some(format!(
             "{} words of initial states, not whole {w}-word states",
-            meta.model.init.len()
+            meta.init.len()
         ))
     } else {
         None
@@ -112,7 +125,7 @@ pub fn load(msl: &Path) -> Result<(Model, TraceLayout), Stop> {
     if let Some(wrong) = wrong {
         return Err(bad_meta(wrong));
     }
-    let layout = match (meta.layout, meta.layout_error) {
+    let layout = match (decode.layout, decode.layout_error) {
         (Some(l), None) => match serde_json::from_value::<Layout>(l) {
             Ok(l) if l.words() == w => TraceLayout::Ready(l),
             Ok(l) => {
@@ -127,7 +140,7 @@ pub fn load(msl: &Path) -> Result<(Model, TraceLayout), Stop> {
         }
     };
     let model = Model {
-        meta: meta.model,
+        meta,
         msl: read(msl)?,
         defines: Vec::new(),
     };
@@ -148,6 +161,31 @@ pub struct Ran {
     pub run_s: f64,
     /// Restarts with a larger frontier
     pub notes: Vec<String>,
+    /// The liveness pass's counterexample, when a temporal property failed
+    pub lasso: Option<warpspec_trace::Lasso>,
+}
+
+impl Ran {
+    /// A run that has done nothing yet
+    fn new() -> Self {
+        Ran {
+            success: false,
+            stdout: String::new(),
+            stderr: String::new(),
+            stop: None,
+            compile_s: 0.0,
+            run_s: 0.0,
+            notes: Vec::new(),
+            lasso: None,
+        }
+    }
+}
+
+/// What a plain Metal search leaves for the check
+pub enum Searched {
+    Ran(Ran),
+    /// The liveness pass cannot decide this model on Metal, for the reason the blocker gives
+    Cpu(Blocker),
 }
 
 /// The capacity blocker for a `--frontier` past the most states the plain search's kernels
@@ -166,29 +204,90 @@ fn frontier_too_large(f: u64) -> Option<Blocker> {
 /// Compiles `model` and, unless `compile_only`, searches it; `slots` and `frontier` as the
 /// flags give them. Without `--slots` the table starts small and grows in place as far as
 /// Metal's working set allows; without `--frontier` a frontier that fills restarts the
-/// search with fourfold buffers
+/// search with fourfold buffers. A model with lowered liveness checks then runs the liveness
+/// pass, sized by that search
 pub fn run(
     model: &Model,
     slots: Option<u64>,
     frontier: Option<u64>,
     levels: bool,
     compile_only: bool,
-) -> Result<Ran, Stop> {
+) -> Result<Searched, Stop> {
     let gpu = MetalGpu::new().map_err(|e| Stop::new(StopKind::GpuUnavailable, format!("{e:#}")))?;
+    let mut ran = Ran::new();
     if compile_only {
+        let src = match model.live_meta() {
+            Some(_) => model.live_source(),
+            None => model.source(),
+        };
         let lib = gpu
-            .compile(&model.source())
+            .compile(&src)
             .map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
-        return Ok(Ran {
-            success: true,
-            stdout: String::new(),
-            stderr: String::new(),
-            stop: None,
-            compile_s: lib.compile_s,
-            run_s: 0.0,
-            notes: Vec::new(),
-        });
+        ran.success = true;
+        ran.compile_s = lib.compile_s;
+        return Ok(Searched::Ran(ran));
     }
+    let init = model.init_states() as u64;
+    // a frontier smaller than Init stops the safety search before it starts, so it sizes no
+    // liveness pass, and the CPU may find a failure TLC reports before Init's capacity error
+    if model.live_meta().is_some()
+        && let Some(f) = frontier
+        && init > f
+    {
+        return Ok(Searched::Cpu(
+            Blocker::new(
+                Kind::Capacity,
+                format!(
+                    "--frontier {f}: the safety search that sizes the Metal liveness pass cannot start, as Init has {init} states"
+                ),
+                format!("raise --frontier to {init} or more, or leave it out so it grows"),
+            )
+            .about(SubjectKind::Flag, "--frontier"),
+        ));
+    }
+    let Some((out, cap)) = safety(&gpu, model, slots, frontier, levels, &mut ran)? else {
+        return Ok(Searched::Ran(ran));
+    };
+    if model.live_meta().is_some() {
+        return live(model, &out, slots, frontier, ran);
+    }
+    if let Some(stop) = out.stop {
+        ran.stderr = format!("Error: {}", model.meta.stop_message(&stop));
+        ran.stop = Some(stop);
+        return Ok(Searched::Ran(ran));
+    }
+
+    let t = out.totals;
+    let secs = out.seconds.max(1e-9);
+    let summary = json!({
+        "spec": model.meta.name, "mode": "metal", "generated_model": true,
+        "state_bytes": 8 * model.meta.words as u64, "init": init, "distinct": t.distinct,
+        "generated_all": t.gen_all, "generated_in_model": t.gen_in,
+        "depth": t.depth, "widest_level": t.widest, "seconds": out.seconds,
+        "distinct_per_s": t.distinct as f64 / secs, "generated_per_s": t.gen_all as f64 / secs,
+        "extra": {
+            "device": out.device, "slots": 1u64 << out.slots_log2, "frontier": cap,
+            "table_grows": out.grows,
+            "compile_s": out.compile_s, "setup_s": out.setup_s, "gpu_s": out.gpu_s,
+            "levels": out.per_level,
+        },
+    });
+    ran.success = true;
+    ran.stdout = summary.to_string();
+    Ok(Searched::Ran(ran))
+}
+
+/// The plain search, restarted with fourfold frontiers while one fills and `--frontier`
+/// leaves them free: its last outcome and frontier size, or None when Metal failed, with the
+/// runner's error in `ran.stderr`
+fn safety(
+    gpu: &MetalGpu,
+    model: &Model,
+    slots: Option<u64>,
+    frontier: Option<u64>,
+    levels: bool,
+    ran: &mut Ran,
+) -> Result<Option<(bfs::Outcome, u64)>, Stop> {
     let state_bytes = 8 * model.meta.words as u64;
     let init = model.init_states() as u64;
 
@@ -242,9 +341,6 @@ pub fn run(
         .with_hint("lower --slots or --frontier"));
     }
 
-    let mut notes = Vec::new();
-    let mut compile_s = 0.0;
-    let mut run_s = 0.0;
     loop {
         let max_k = match fixed {
             Some(k) => k,
@@ -271,20 +367,13 @@ pub fn run(
                 } else {
                     // `frontier overflow: ...` and Metal's own failures, which the runner
                     // parser recognises by message as it does the CUDA driver's
-                    Ok(Ran {
-                        success: false,
-                        stdout: String::new(),
-                        stderr: format!("Error: {msg}"),
-                        stop: None,
-                        compile_s,
-                        run_s,
-                        notes,
-                    })
+                    ran.stderr = format!("Error: {msg}");
+                    Ok(None)
                 };
             }
         };
-        compile_s += out.compile_s;
-        run_s += out.setup_s + out.seconds;
+        ran.compile_s += out.compile_s;
+        ran.run_s += out.setup_s + out.seconds;
 
         if let Some(stop) = out.stop {
             // a full frontier lost states the table holds, so only a restart redoes it; a
@@ -294,47 +383,184 @@ pub fn run(
                 stop.err & ERR_FRONTIER_FULL != 0 && stop.err & !fills == 0 && frontier.is_none();
             if grow_front && fits(k, cap * 4) {
                 cap *= 4;
-                notes.push(format!(
+                ran.notes.push(format!(
                     "the Metal search filled its frontier and restarted with {cap}-state frontiers"
                 ));
                 continue;
             }
-            return Ok(Ran {
-                success: false,
-                stdout: String::new(),
-                stderr: format!("Error: {}", model.meta.stop_message(&stop)),
-                stop: Some(stop),
-                compile_s,
-                run_s,
-                notes,
-            });
         }
-
-        let t = out.totals;
-        let secs = out.seconds.max(1e-9);
-        let summary = json!({
-            "spec": model.meta.name, "mode": "metal", "generated_model": true,
-            "state_bytes": state_bytes, "init": init, "distinct": t.distinct,
-            "generated_all": t.gen_all, "generated_in_model": t.gen_in,
-            "depth": t.depth, "widest_level": t.widest, "seconds": out.seconds,
-            "distinct_per_s": t.distinct as f64 / secs, "generated_per_s": t.gen_all as f64 / secs,
-            "extra": {
-                "device": out.device, "slots": 1u64 << out.slots_log2, "frontier": cap,
-                "table_grows": out.grows,
-                "compile_s": out.compile_s, "setup_s": out.setup_s, "gpu_s": out.gpu_s,
-                "levels": out.per_level,
-            },
-        });
-        return Ok(Ran {
-            success: true,
-            stdout: summary.to_string(),
-            stderr: String::new(),
-            stop: None,
-            compile_s,
-            run_s,
-            notes,
-        });
+        return Ok(Some((out, cap)));
     }
+}
+
+/// The liveness pass of `model`, sized by its plain search `pre`; `slots` and `frontier` as
+/// the flags give them, which a blocker names when they kept `pre` from sizing the pass
+fn live(
+    model: &Model,
+    pre: &bfs::Outcome,
+    slots: Option<u64>,
+    frontier: Option<u64>,
+    mut ran: Ran,
+) -> Result<Searched, Stop> {
+    // the recording stops where the plain search stops on the spec, or sooner on a property.
+    // A plain search that stopped for anything else, such as a full table or frontier, sizes
+    // nothing, and a failure it found need not be the first one TLC reports: an initial or
+    // `[][A]_v` property can fail before it
+    let spec_errs = ERR_INVARIANT | ERR_ENCODING | ERR_DEADLOCK;
+    if let Some(stop) = pre.stop
+        && stop.err & !spec_errs != 0
+    {
+        let mut b = Blocker::new(
+            Kind::Capacity,
+            format!(
+                "the safety search that sizes the Metal liveness pass stopped early: {}",
+                model
+                    .meta
+                    .stop_message(&stop)
+                    .replace("checker error: ", "")
+            ),
+            "raise --frontier or --slots, or leave them out so they grow",
+        );
+        // a lone flag is what kept the search small
+        if let (Some(_), None) | (None, Some(_)) = (slots, frontier) {
+            b = b.about(
+                SubjectKind::Flag,
+                if slots.is_some() {
+                    "--slots"
+                } else {
+                    "--frontier"
+                },
+            );
+        }
+        return Ok(Searched::Cpu(b));
+    }
+    let t = pre.totals;
+    // the recording's table never grows, so a table the plain search left over half full
+    // gets one more doubling, unless --slots fixed its size
+    let k = pre.slots_log2;
+    let k = if slots.is_none() && t.distinct.saturating_mul(2) > 1u64 << k {
+        (k + 1).min(MAX_SLOTS_LOG2)
+    } else {
+        k
+    };
+    let opts = live::Options {
+        slots_log2: k,
+        states: t.distinct,
+        edges: t.gen_in.saturating_sub(model.init_states() as u64),
+        group: GROUP,
+    };
+    let out = match live::run(model, &opts) {
+        Ok(o) => o,
+        Err(e) => {
+            let msg = format!("{e:#}");
+            if e.downcast_ref::<live::TooLarge>().is_some() {
+                return Ok(Searched::Cpu(Blocker::new(
+                    Kind::Capacity,
+                    format!("the Metal liveness pass does not fit: {msg}"),
+                    "shrink the state graph with smaller CONSTANTS or a tighter CONSTRAINT in the \
+                     .cfg, or rerun with --skip-liveness to check safety only on the GPU",
+                )));
+            }
+            if e.downcast_ref::<live::TableFull>().is_some() {
+                let filled = format!(
+                    "the Metal liveness pass's table of 2^{k} slots filled recording {} states",
+                    t.distinct
+                );
+                let shrink = "shrink the state graph with smaller CONSTANTS or a tighter \
+                              CONSTRAINT in the .cfg, or rerun with --skip-liveness to check \
+                              safety only on the GPU";
+                let bigger = 1u64 << (k + 1);
+                let b = match slots {
+                    _ if k >= MAX_SLOTS_LOG2 => Blocker::new(Kind::Capacity, filled, shrink),
+                    Some(s) => Blocker::new(
+                        Kind::Capacity,
+                        format!("--slots {s}: {filled}"),
+                        format!("raise --slots to {bigger}, or leave it out so the table grows"),
+                    )
+                    .about(SubjectKind::Flag, "--slots"),
+                    None => Blocker::new(
+                        Kind::Capacity,
+                        filled,
+                        format!("rerun with --slots {bigger} to give it a larger table"),
+                    ),
+                };
+                return Ok(Searched::Cpu(b));
+            }
+            if e.downcast_ref::<CompileError>().is_some() {
+                return Err(Stop::new(StopKind::Build, msg));
+            }
+            ran.stderr = format!("Error: {msg}");
+            return Ok(Searched::Ran(ran));
+        }
+    };
+    ran.compile_s += out.compile_s;
+    ran.run_s += out.setup_s + out.search_s + out.check_s;
+    let meta = model.live_meta().expect("a lowered liveness pass");
+    let tot = out.totals;
+    let secs = pre.seconds + out.search_s + out.check_s;
+    let per_s = secs.max(1e-9);
+    let mut summary = json!({
+        "spec": model.meta.name, "mode": "metal-liveness", "generated_model": true,
+        "state_bytes": 8 * model.meta.words as u64, "init": model.init_states(),
+        "distinct": tot.distinct, "generated_all": tot.gen_all, "generated_in_model": tot.gen_in,
+        "depth": tot.depth, "widest_level": tot.widest, "seconds": secs,
+        "distinct_per_s": tot.distinct as f64 / per_s, "generated_per_s": tot.gen_all as f64 / per_s,
+        "extra": {
+            "device": out.device, "compile_s": ran.compile_s, "setup_s": out.setup_s,
+            "gpu_s": pre.gpu_s + out.gpu_s,
+            "safety_search": {"seconds": pre.seconds, "slots": 1u64 << pre.slots_log2},
+            "liveness": {
+                "states": tot.distinct, "steps": out.steps, "checks": meta.checks.len(),
+                "fairness": meta.fair.len(), "slots": 1u64 << k, "search_s": out.search_s,
+                "check_s": out.check_s, "product_nodes": out.product_nodes,
+                "dispatches": out.dispatches,
+            },
+        },
+    });
+    match out.verdict {
+        live::Verdict::Holds => {
+            summary["status"] = json!("ok");
+            ran.success = true;
+            ran.stdout = summary.to_string();
+        }
+        live::Verdict::Stopped(stop) => {
+            ran.stderr = format!("Error: {}", model.meta.stop_message(&stop));
+            ran.stop = Some(stop);
+        }
+        live::Verdict::AtomError(name) => {
+            ran.stderr = format!("Error: checker error: error evaluating liveness atom {name}");
+        }
+        live::Verdict::PropertyViolated { kind, property } => {
+            summary["status"] = json!("property_violated");
+            summary["kind"] = json!(kind.as_str());
+            summary["property"] = json!(property);
+            ran.stdout = summary.to_string();
+        }
+        live::Verdict::Temporal {
+            property,
+            check,
+            lasso,
+        } => {
+            summary["status"] = json!("liveness_violated");
+            summary["kind"] = json!("temporal");
+            summary["property"] = json!(property);
+            summary["check"] = json!(check);
+            summary["lasso"] = json!({"stem": lasso.stem_steps(), "cycle": lasso.cycle_steps()});
+            ran.stdout = summary.to_string();
+            ran.lasso = Some(lasso);
+        }
+        live::Verdict::Unordered(why) => {
+            return Ok(Searched::Cpu(Blocker::new(
+                Kind::Liveness,
+                format!(
+                    "the Metal liveness pass cannot tell which failure TLC reports first: {why}, \
+                     and the GPU keeps no order within a depth"
+                ),
+                "rerun with --skip-liveness to check safety only on the GPU",
+            )));
+        }
+    }
+    Ok(Searched::Ran(ran))
 }
 
 /// The candidate buffer of a compact search when `--frontier` leaves it out, 2^24 states as
@@ -385,6 +611,7 @@ pub fn run_compact(
             compile_s: lib.compile_s,
             run_s: 0.0,
             notes: Vec::new(),
+            lasso: None,
         }));
     }
     if !(MIN_BUCKETS..=1 << 32).contains(&buckets) {
@@ -478,6 +705,7 @@ pub fn run_compact(
                     compile_s: 0.0,
                     run_s: 0.0,
                     notes: Vec::new(),
+                    lasso: None,
                 }))
             };
         }
@@ -492,6 +720,7 @@ pub fn run_compact(
             compile_s,
             run_s,
             notes: Vec::new(),
+            lasso: None,
         }));
     }
 
@@ -523,6 +752,7 @@ pub fn run_compact(
         compile_s,
         run_s,
         notes: Vec::new(),
+        lasso: None,
     }))
 }
 
@@ -700,7 +930,9 @@ pub enum Stage {
 fn failure(meta: &ModelMeta, verdict: &Verdict, stop: &warpspec_metal::Stop) -> Option<Failure> {
     match verdict {
         Verdict::Violated { .. }
-        | Verdict::Error(EvalError::Invariant(_) | EvalError::EncodingOverflow(Some(_))) => {
+        | Verdict::Error(
+            EvalError::Invariant(_) | EvalError::EncodingOverflow(OverflowSite::Invariant(_)),
+        ) => {
             let (kind, name) = match meta.inv_failure(stop.inv)? {
                 InvFailure::Violated(n) => (InvKind::Violated, n),
                 InvFailure::EvalError(n) => (InvKind::EvalError, n),
@@ -753,6 +985,34 @@ fn trace(
     Ok(warpspec_trace::render(layout, &path, failure))
 }
 
+/// The liveness pass's counterexample to `property`, decoded on the GPU with each step's
+/// action found by the trace kernels, or the note saying why there is none
+fn lasso_trace(
+    model: &Model,
+    layout: &TraceLayout,
+    property: &str,
+    lasso: &warpspec_trace::Lasso,
+) -> Result<Rendered, String> {
+    let layout = match layout {
+        TraceLayout::Ready(l) => l,
+        TraceLayout::Unavailable(why) => {
+            return Err(format!(
+                "no counterexample trace: the GPU cannot decode this model's states ({why}); rerun with --cpu for the CPU runner's trace"
+            ));
+        }
+    };
+    let cpu = "rerun with --cpu for the CPU runner's trace";
+    let mut tracer = Tracer::new(model).map_err(|e| {
+        format!("no counterexample trace: the GPU trace kernels failed ({e:#}); {cpu}")
+    })?;
+    warpspec_trace::render_lasso(&mut tracer, layout, property, lasso).map_err(|e| match e {
+        warpspec_trace::lasso::Error::Expand(e) => {
+            format!("no counterexample trace: the GPU trace kernels failed ({e:#}); {cpu}")
+        }
+        e => format!("no counterexample trace: {e}, a bug in the Metal liveness pass; {cpu}"),
+    })
+}
+
 /// Runs the Metal search of a check on `backend`, from the generator's lowering at `msl`,
 /// which the check's GPU eligibility already cleared. Under the auto choice, MSL that Metal
 /// fails to compile and tables too large for the GPU go to the CPU; `--gpu` refuses them
@@ -766,6 +1026,38 @@ pub fn stage(
         return Ok(Stage::Then(backend));
     }
     let (model, layout) = load(msl)?;
+    let off = |report: &mut Draft, b: Blocker| -> Result<Stage, Stop> {
+        off_gpu(opts, report, Gpu::Metal, vec![b])?;
+        describe(report, opts, &Backend::Cpu);
+        Ok(Stage::Then(Backend::Cpu))
+    };
+    match &model.meta.liveness {
+        // the generator's eligibility names each PROPERTY this blocks, so only metadata from
+        // another generator gets here
+        Some(Liveness::Unsupported(why)) => {
+            return off(
+                report,
+                Blocker::new(
+                    Kind::Liveness,
+                    format!(
+                        "the cfg's PROPERTIES need the liveness pass, which the Metal backend cannot run for this model: {why}"
+                    ),
+                    "rerun with --skip-liveness to check safety on the GPU, leaving the liveness PROPERTIES unchecked",
+                ),
+            );
+        }
+        // the CPU runner refuses this too, so the CPU is no way out
+        Some(Liveness::Lowered(_)) if opts.compact.is_some() => {
+            return Err(Stop::new(
+                StopKind::Usage,
+                "--compact keeps no state graph, and the liveness pass the cfg's PROPERTIES need keeps its own",
+            )
+            .with_hint(
+                "pass --skip-liveness to check safety only under --compact, or drop --compact and --spill to check the PROPERTIES",
+            ));
+        }
+        _ => {}
+    }
     let ran = match opts.compact {
         Some(buckets) => match run_compact(
             &model,
@@ -791,10 +1083,15 @@ pub fn stage(
                 describe(report, opts, &Backend::Cpu);
                 return Ok(Stage::Then(Backend::Cpu));
             }
-            None => run(&model, opts.slots, opts.frontier, false, opts.build_only),
+            None => match run(&model, opts.slots, opts.frontier, false, opts.build_only) {
+                Ok(Searched::Ran(r)) => Ok(r),
+                // the liveness pass's limit or order alone: the CPU checks it whole
+                Ok(Searched::Cpu(b)) => return off(report, b),
+                Err(stop) => Err(stop),
+            },
         },
     };
-    let ran = match ran {
+    let mut ran = match ran {
         // a lowering the MSL compiler refuses is the lowering's bug, which the CPU sidesteps
         Err(stop) if stop.kind == StopKind::Build => {
             let b = Blocker::new(
@@ -844,7 +1141,7 @@ pub fn stage(
         return Ok(Stage::Done(Verdict::Built));
     }
     report.timings.run_s = ran.run_s;
-    for n in ran.notes {
+    for n in std::mem::take(&mut ran.notes) {
         note_to(report, opts, n);
     }
     let parsed = parse_runner(ran.success, &ran.stdout, &ran.stderr);
@@ -868,6 +1165,34 @@ pub fn stage(
         ) {
             Ok(r) => {
                 report.trace = r.json.get("trace").cloned();
+                report.trace_text = Some(r.text.trim_end().to_string());
+            }
+            Err(note) => note_to(report, opts, note),
+        }
+        report.timings.run_s += start.elapsed().as_secs_f64();
+    } else if !opts.no_trace
+        && matches!(
+            parsed.verdict,
+            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. }))
+        )
+    {
+        // the GPU trace search has no target for a successor that overflowed
+        note_to(
+            report,
+            opts,
+            "no counterexample trace: the GPU trace does not cover a successor that overflowed \
+             the encoding yet; rerun with --cpu for the CPU runner's trace, which names the action"
+                .to_string(),
+        );
+    }
+    if let (Some(lasso), Verdict::LivenessViolated { property, .. }) = (&ran.lasso, &parsed.verdict)
+        && !opts.no_trace
+    {
+        let start = std::time::Instant::now();
+        // as for a safety trace, the verdict stands without it
+        match lasso_trace(&model, &layout, property, lasso) {
+            Ok(r) => {
+                report.lasso_trace = Some(r.json);
                 report.trace_text = Some(r.text.trim_end().to_string());
             }
             Err(note) => note_to(report, opts, note),
@@ -946,5 +1271,35 @@ mod tests {
         assert!(frontier_too_large(MAX_FRONTIER).is_none());
         let b = frontier_too_large(MAX_FRONTIER + 1).expect("past the count");
         assert_eq!(subject(&b), Some("--frontier"));
+    }
+
+    /// A generator from before the Metal liveness pass wrote `live` where `liveness` now is;
+    /// its metadata still loads, the safety-only model searching on Metal and a model with
+    /// PROPERTIES left to the CPU
+    #[test]
+    fn older_metadata_still_loads() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let msl = dir.path().join("model.metal");
+        std::fs::write(&msl, "// the model").expect("write the MSL");
+        let load_with = |live: bool| {
+            let meta = json!({
+                "name": "Old", "words": 1, "init": [0], "init_generated": 1,
+                "check_deadlock": true, "invariant_names": ["Safe"],
+                "inv_eval_error": 1u32 << 31, "inv_overflow": 1u32 << 30, "live": live,
+                "symmetry": false, "layout_error": "no layout",
+            });
+            std::fs::write(msl.with_extension("json"), meta.to_string()).expect("write the JSON");
+            load(&msl).map_err(|s| s.message)
+        };
+        let (model, layout) = load_with(false).expect("loads");
+        assert_eq!(model.meta.name, "Old");
+        assert_eq!(model.meta.invariant_names, ["Safe"]);
+        assert_eq!(model.meta.liveness, None);
+        assert!(matches!(layout, TraceLayout::Unavailable(why) if why == "no layout"));
+        let (model, _) = load_with(true).expect("loads");
+        assert!(matches!(
+            model.meta.liveness,
+            Some(Liveness::Unsupported(_))
+        ));
     }
 }

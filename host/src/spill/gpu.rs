@@ -53,7 +53,7 @@ impl<P: Spec> Gpu<P> {
     }
 }
 
-impl<P: Spec> Engine<P> for Gpu<P> {
+impl<P: Spec> Engine for Gpu<P> {
     fn chunk(&self) -> usize {
         self.frontier as usize
     }
@@ -98,7 +98,7 @@ impl<P: Spec> Engine<P> for Gpu<P> {
 
         // stats[2] counts the keys the expand added to the level table
         self.fill += st[2];
-        let c = Counts { gen_all: st[0], gen_in: st[1], faults: Faults { err: st[3], inv: inv_code(st[4]) } };
+        let c = Counts { gen_all: st[0], gen_in: st[1], expand: Faults { err: st[3], inv: inv_code(st[4]) }, reached: Faults::default() };
         if n_cand > 0 {
             self.stream.memset_zeros(&mut self.miss_len)?;
             self.stream.memset_zeros(&mut self.fstats)?;
@@ -123,16 +123,6 @@ impl<P: Spec> Engine<P> for Gpu<P> {
         }
 
         Ok(Expanded::Done(c))
-    }
-
-    fn init_pruned(&self) -> Faults {
-        // the kernels check pruned successors only under the opt-in cfg, so Init's pruned
-        // states join them only then
-        if PRUNED_CHECKS {
-            Faults::init_pruned::<P>()
-        } else {
-            Faults::default()
-        }
     }
 
     fn end_level(&mut self) -> Result<()> {
@@ -184,7 +174,7 @@ impl<P: Spec> Engine<P> for Gpu<P> {
 
 /// `gen-gpu-bfs --compact <nb> --spill`
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, cands: u64, levels: bool, nb: u64, cfg: &Config) -> Result<Value> {
+pub(crate) fn run<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, cands: u64, levels: bool, nb: u64, cfg: &Config, deadlock: bool) -> Result<Value> {
     let w = P::W;
     let t_setup = Instant::now();
     let ctx = CudaContext::new(0)?;
@@ -220,7 +210,7 @@ pub(crate) fn run<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, ca
     let setup_s = t_setup.elapsed().as_secs_f64();
 
     let start = Instant::now();
-    let (tot, spill, _) = search::<P, _>(&mut eng, cfg, threads, levels, None)?;
+    let (tot, spill, _) = search::<P, _>(&mut eng, cfg, threads, levels, None, deadlock, PRUNED_CHECKS)?;
     let secs = start.elapsed().as_secs_f64();
     let g = eng.g;
     let dev = ctx.name()?;

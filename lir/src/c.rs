@@ -5,7 +5,8 @@
 //! declared, literal suffixes. The output defines `successors`, `invariants_hold`,
 //! `fingerprint` and `CHECK_DEADLOCK` over `State` for the backend's BFS kernels, which also
 //! supply the prelude of `ws_*` helpers: metal/msl/prelude.metal for MSL, the CUDA backend's
-//! prelude for CUDA
+//! prelude for CUDA. A module whose liveness atoms lowered also defines `live_state` and
+//! `live_step`, which set atom bits in arrays of `LIVE_SW` and `LIVE_EW` words
 //!
 //! C++ leaves undefined or spells differently what Rust defines, so: signed `+ - *` and
 //! negation wrap through helpers, a shift by an amount not known to be in range goes through
@@ -20,8 +21,8 @@ use std::fmt::Write as _;
 
 use crate::gpu::{Blocker, Kind};
 use crate::ir::{
-    Arg, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Module, Pass,
-    Place, SinkCall, Stmt, Ty, UnOp,
+    Arg, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Liveness,
+    Module, Pass, Place, SinkCall, Stmt, Ty, UnOp,
 };
 
 type R<T> = Result<T, String>;
@@ -49,6 +50,9 @@ impl Dialect {
     pub fn max_int_bits(self) -> u32 {
         match self {
             Dialect::Msl => 64,
+            // NVRTC takes __int128 (--device-int128) only where the host compiler has it,
+            // which MSVC does not
+            Dialect::Cuda if cfg!(windows) => 64,
             Dialect::Cuda => 128,
         }
     }
@@ -206,7 +210,7 @@ fn emit_text(m: &Module, d: Dialect) -> R<String> {
     }
     let mut protos = String::new();
     let mut fns = String::new();
-    for f in &m.funcs {
+    for f in m.all_funcs() {
         let head = e.head(f).map_err(|err| format!("{}: {err}", f.name))?;
         writeln!(protos, "{head};").unwrap();
         let body = FnEmitter::new(&mut e, m, f)
@@ -248,6 +252,23 @@ fn emit_text(m: &Module, d: Dialect) -> R<String> {
         "{f} {u64_} fingerprint({t}const State& s) {{ return m_fingerprint(s); }}"
     )
     .unwrap();
+    if let Liveness::Lowered(l) = &m.live {
+        let (sw, ew) = (l.state_words(), l.step_words());
+        let u64_ = d.int(Int::U64)?;
+        let (sa, ea) = (d.array(u64_, sw), d.array(u64_, ew));
+        writeln!(out, "{k} {u32_} LIVE_SW = {sw};").unwrap();
+        writeln!(out, "{k} {u32_} LIVE_EW = {ew};").unwrap();
+        writeln!(
+            out,
+            "{f} {u32_} live_state({t}const State& s, bool init, {t}{sa}& out) {{ return m_live_state(s, init, out); }}"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "{f} {u32_} live_step({t}const State& s, {t}const State& t, bool real, {t}{ea}& out) {{ return m_live_step(s, t, real, out); }}"
+        )
+        .unwrap();
+    }
     Ok(out)
 }
 
@@ -268,6 +289,42 @@ fn entry_points(m: &Module) -> R<()> {
                 && f.locals[p.local.0 as usize].ty == state);
         if !ok {
             return Err(format!("{name}: not the signature the kernels call"));
+        }
+    }
+    if let Liveness::Lowered(l) = &m.live {
+        let words = |n: u64| Ty::Array(Box::new(Ty::Int(Int::U64)), n);
+        for (name, args) in [
+            (
+                "live_state",
+                vec![
+                    (Pass::Ref, state.clone()),
+                    (Pass::Value, Ty::Bool),
+                    (Pass::RefMut, words(l.state_words())),
+                ],
+            ),
+            (
+                "live_step",
+                vec![
+                    (Pass::Ref, state.clone()),
+                    (Pass::Ref, state.clone()),
+                    (Pass::Value, Ty::Bool),
+                    (Pass::RefMut, words(l.step_words())),
+                ],
+            ),
+        ] {
+            let f = m
+                .func(name)
+                .ok_or_else(|| format!("the model has no {name}"))?;
+            let params: Vec<(Pass, Ty)> = f
+                .params
+                .iter()
+                .map(|p| (p.pass, f.locals[p.local.0 as usize].ty.clone()))
+                .collect();
+            if f.sink || f.ret != Ty::Int(Int::U32) || params != args {
+                return Err(format!(
+                    "{name}: not the signature the liveness kernels call"
+                ));
+            }
         }
     }
     if !m

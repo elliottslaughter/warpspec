@@ -237,6 +237,8 @@ impl Sweep<'_> {
             .last()
             .copied()
             .unwrap_or("no output");
+        // a malformed manifest verdict fails the sweep whether or not the model generates
+        self.oracle(cfg)?;
         let result = m.result.clone().unwrap_or_else(|| "?".into());
         Ok(Err(CheckRow {
             cfg: cfg.to_string(),

@@ -51,7 +51,7 @@ struct Fresh {
     inv: u32,
 }
 
-impl<P: Spec> Engine<P> for Cpu<P> {
+impl<P: Spec> Engine for Cpu<P> {
     fn chunk(&self) -> usize {
         self.chunk
     }
@@ -92,33 +92,28 @@ impl<P: Spec> Engine<P> for Cpu<P> {
             c.gen_all += s.gen_all;
             c.gen_in += s.gen_in;
             // a successor CONSTRAINT pruned failed an invariant TLC still checks on it
-            c.faults.add(Faults { err: s.err, inv: s.inv });
+            c.expand.add(Faults { err: s.err, inv: s.inv });
             cands.extend(s.cand.0);
         }
 
         if full {
-            let mut f = Faults { err: c.faults.err & (ERR_DEADLOCK | ERR_ENCODING | ERR_INVARIANT), inv: c.faults.inv };
-            // a span of one state cannot run again, so the run stops on it: the successors the
-            // table took are checked first, as the plain search checks what it inserted before
-            // it reports the full table
-            if states[0].len() == 1 {
-                for &(s, fp, _) in cands.iter().flatten() {
-                    let code = if self.hot.has(fp) { 0 } else { P::invariants_hold(&s) };
-                    if code != 0 {
-                        f.err |= ERR_INVARIANT;
-                        f.inv = first_failure(f.inv, code);
-                    }
+            // every key in the level table came from this chunk, so clearing their slots
+            // empties it. The successors it kept are checked first, as the GPU kernels check
+            // theirs, so a failed invariant still outranks the full table
+            let mut err = c.expand.err & (ERR_DEADLOCK | ERR_ENCODING | ERR_INVARIANT);
+            let mut inv = c.expand.inv;
+            for &(ref s, _, slot) in cands.iter().flatten() {
+                level.0[slot].store(0, Ordering::Relaxed);
+                let code = P::invariants_hold(s);
+                if code != 0 {
+                    err |= ERR_INVARIANT;
+                    inv = first_failure(inv, code);
                 }
             }
 
-            // every key in the level table came from this chunk, so clearing their slots
-            // empties it
-            for &(_, _, slot) in cands.iter().flatten() {
-                level.0[slot].store(0, Ordering::Relaxed);
-            }
-
-            return Ok(Expanded::Overflow(f));
+            return Ok(Expanded::Overflow(Faults { err, inv }));
         }
+
         let hot = &self.hot;
         let fresh = par(&cands, self.threads, Fresh::default, |f, &(s, fp, slot)| {
             level.0[slot].store(0, Ordering::Relaxed);
@@ -134,16 +129,12 @@ impl<P: Spec> Engine<P> for Cpu<P> {
             }
         });
         for f in fresh {
-            c.faults.add(Faults { err: f.err, inv: f.inv });
+            c.reached.add(Faults { err: f.err, inv: f.inv });
             out.words.extend(f.words);
             out.fps.extend(f.fps);
         }
 
         Ok(Expanded::Done(c))
-    }
-
-    fn init_pruned(&self) -> Faults {
-        Faults::init_pruned::<P>()
     }
 
     fn end_level(&mut self) -> Result<()> {
@@ -175,13 +166,13 @@ impl<P: Spec> Engine<P> for Cpu<P> {
 
 /// `gen-cpu-bfs --compact <nb> --spill`: the hot tier holds `nb` buckets and the level table
 /// `slots` slots, and a frontier chunk `slots / 8` states
-pub(crate) fn run<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, cfg: &Config, ck: &CheckpointArgs) -> Result<Value> {
-    let mut ck = Session::open::<P>(ck, Mode::Spill)?;
+pub(crate) fn run<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, cfg: &Config, ck: &CheckpointArgs, deadlock: bool) -> Result<Value> {
+    let mut ck = Session::open::<P>(ck, Mode::Spill, deadlock)?;
     let t_alloc = Instant::now();
     let mut eng = Cpu::<P> { level: FpTable::new(slots), hot: CSet::new(nb)?, threads, inline, chunk: (slots / 8).max(1) as usize, _p: PhantomData };
     let alloc_s = t_alloc.elapsed().as_secs_f64();
     let start = Instant::now();
-    let (tot, spill, paused) = search::<P, _>(&mut eng, cfg, threads, false, ck.as_mut())?;
+    let (tot, spill, paused) = search::<P, _>(&mut eng, cfg, threads, false, ck.as_mut(), deadlock, true)?;
     let secs = start.elapsed().as_secs_f64();
     let g = eng.hot.g;
     let out = summary::<P>("cpu", &tot, secs, json!({"threads": threads, "level_slots": slots, "alloc_s": alloc_s, "inline": inline, "compact": {"buckets": g.nb, "entry_bits": g.wbits, "per_bucket": g.per, "bytes": g.bytes()}, "spill": spill}));

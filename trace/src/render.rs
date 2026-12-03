@@ -119,7 +119,13 @@ pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
 }
 
 /// One decoded state as JSON, `number` counting from 1 as TLC does, with its keys sorted
-fn step_json(layout: &Layout, s: &[u64], number: usize, action: &str, slot: Option<u32>) -> Value {
+pub(crate) fn step_json(
+    layout: &Layout,
+    s: &[u64],
+    number: usize,
+    action: &str,
+    slot: Option<u32>,
+) -> Value {
     let vars = layout.decode(s);
     let mut step = vec![
         ("action".to_string(), json!(action)),
