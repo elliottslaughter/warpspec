@@ -20,5 +20,7 @@ StartsAtOne == x = 1
 Increases == [][x' > x]_x
 AlwaysBounded == [](x < 2)
 AlwaysOne == [][](x = 1)
+\* [](x < 2) through its name, which TLC also checks as an invariant
+BoxedName == []AlwaysBounded
 ReachesFive == <>(x = 5)
 ====

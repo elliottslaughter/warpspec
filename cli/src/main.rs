@@ -2,12 +2,12 @@
 //! generator, compiles the generated model against the host driver into a cached runner,
 //! runs it on the GPU or the CPU and prints a TLC-style summary or one JSON object
 //!
-//! Exit codes are TLC's: 0 no error, 10 a false assumption, 11 deadlock, 12 an invariant or a
-//! `[]P` property violated, 13 a temporal, initial-state or action (`[][A]_v`) property
-//! violated, 76 an error evaluating an invariant, 75 one computing a successor, 150 a spec that
-//! is missing or that SANY rejects, 151 a cfg that is missing, does not parse or names what the
-//! spec does not define, and 1 for anything else that stopped the check itself (usage, an
-//! unsupported construct, a build failure, a full table). A check paused at a checkpoint
+//! Exit codes are TLC's: 0 no error, 10 an assumption that is false or fails to evaluate, 11
+//! deadlock, 12 an invariant or a `[]P` property violated, 13 a temporal, initial-state or
+//! action (`[][A]_v`) property violated, 76 an error evaluating an invariant, 75 one computing
+//! a successor, 150 a spec that is missing or that SANY rejects, 151 a cfg that is missing,
+//! does not parse or names what the spec does not define, and 1 for anything else that stopped
+//! the check itself (usage, an unsupported construct, a build failure, a full table). A check paused at a checkpoint
 //! (`--checkpoint`, then Ctrl-C or SIGTERM) exits 3 and resumes with `--recover`
 //!
 //! `warpspec tlc` takes TLC's own command line (`-config`, `-workers`, `-tool`, ...) and prints

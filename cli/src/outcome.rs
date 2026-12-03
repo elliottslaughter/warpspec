@@ -601,10 +601,12 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             other => Stop::new(StopKind::Runner, format!("runner status: {other}")).into(),
         };
         let lasso_trace = v.get("counterexample").cloned();
+        // a [][A]_v property's trace is a safety trace through the step that violates it
+        let trace = v.get("trace").cloned();
         return RunnerOutcome {
             verdict,
             raw,
-            trace: None,
+            trace,
             lasso_trace,
             trace_text,
             log,
@@ -769,6 +771,7 @@ fn split_trace_text(before: Vec<String>) -> (Vec<String>, Option<String>) {
             || l.starts_with("Error: Evaluating invariant ")
             || l.starts_with("Error: The behavior up to this point is:")
             || l.starts_with("Error: Temporal property ")
+            || l.starts_with("Error: Action property ")
     });
     match start {
         Some(idx) => {

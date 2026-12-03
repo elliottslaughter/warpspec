@@ -197,6 +197,13 @@ impl Inputs {
             }
         };
         if missing_spec {
+            // TLC reads the cfg first, so a malformed one is the error it reports
+            if let Err(d) = warpspec_syntax::cfg::parse_file(&cfg) {
+                return Err(Stop::new(
+                    StopKind::Config,
+                    format!("{d}, nor is the spec {} found", spec.display()),
+                ));
+            }
             return Err(Stop::new(
                 StopKind::Spec,
                 format!("spec {} not found", spec.display()),

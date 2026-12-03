@@ -64,63 +64,83 @@ Options:
 The backend is chosen as `warpspec check` chooses it: the GPU when there is one, else the CPU.
 `warpspec check --help` lists warpspec's own options.";
 
+/// What an option TLC reads takes after it, which TLC parses as it reads the command line
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Takes {
+    Nothing,
+    /// A whole number
+    Integer,
+    /// A number that may have a fraction
+    Fraction,
+    /// Any one argument, such as a path
+    Text,
+}
+
 /// TLC options that only tune TLC itself, which are accepted and ignored with a warning, with
-/// whether each takes a value and why it is ignored
-const IGNORED: &[(&str, bool, &str)] = &[
+/// what each takes and why it is ignored
+const IGNORED: &[(&str, Takes, &str)] = &[
     (
         "-cleanup",
-        false,
+        Takes::Nothing,
         "warpspec leaves no states directory to clean up",
     ),
     (
         "-terse",
-        false,
+        Takes::Nothing,
         "warpspec prints values as TLC does without it",
     ),
-    ("-gzip", false, "warpspec compresses no checkpoint"),
+    ("-gzip", Takes::Nothing, "warpspec compresses no checkpoint"),
     (
         "-noGenerateSpecTE",
-        false,
+        Takes::Nothing,
         "warpspec writes no trace-exploration spec",
     ),
     (
         "-difftrace",
-        false,
+        Takes::Nothing,
         "warpspec prints every variable of every state",
     ),
     (
         "-view",
-        false,
+        Takes::Nothing,
         "warpspec prints states without the cfg's VIEW",
     ),
-    ("-coverage", true, "warpspec reports no coverage yet"),
-    ("-fp", true, "warpspec chooses its own fingerprint function"),
+    (
+        "-coverage",
+        Takes::Integer,
+        "warpspec reports no coverage yet",
+    ),
+    (
+        "-fp",
+        Takes::Integer,
+        "warpspec chooses its own fingerprint function",
+    ),
     (
         "-fpbits",
-        true,
+        Takes::Integer,
         "warpspec sizes its fingerprint table itself",
     ),
     (
         "-fpmem",
-        true,
+        Takes::Fraction,
         "warpspec sizes its fingerprint table itself",
     ),
     (
         "-maxSetSize",
-        true,
+        Takes::Integer,
         "warpspec has no limit on the sets it enumerates",
     ),
     (
         "-teSpecOutDir",
-        true,
+        Takes::Text,
         "warpspec writes no trace-exploration spec",
     ),
     (
         "-lncheck",
-        true,
+        Takes::Text,
         "warpspec checks liveness once the state graph is complete",
     ),
-    ("-aril", true, "warpspec derives no seed from it"),
+    ("-aril", Takes::Integer, "warpspec derives no seed from it"),
 ];
 
 /// TLC options warpspec has no counterpart for, refused because ignoring them would lose what
@@ -244,7 +264,15 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
         };
         match arg.as_str() {
             "-h" | "-help" | "--help" => return Err(ArgError::Help),
-            "-config" => inv.config = Some(PathBuf::from(value("-config")?)),
+            "-config" => {
+                // TLC adds the extension a bare name lacks
+                let v = value("-config")?;
+                inv.config = Some(PathBuf::from(if v.ends_with(".cfg") {
+                    v
+                } else {
+                    format!("{v}.cfg")
+                }));
+            }
             "-deadlock" => inv.no_deadlock = true,
             "-workers" => {
                 let v = value("-workers")?;
@@ -281,11 +309,25 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
             "-tool" => inv.tool = true,
             "-nowarning" => inv.no_warning = true,
             flag if flag.starts_with('-') && flag.len() > 1 => {
-                if let Some(&(name, takes_value, why)) =
-                    IGNORED.iter().find(|(name, ..)| *name == flag)
-                {
-                    if takes_value {
-                        value(name)?;
+                if let Some(&(name, takes, why)) = IGNORED.iter().find(|(name, ..)| *name == flag) {
+                    // TLC still parses the value of an option it is told to apply
+                    let number = |v: &str, ok: bool, what: &str| match ok {
+                        true => Ok(()),
+                        false => Err(bad(name, v, format!("expected {what}"))),
+                    };
+                    match takes {
+                        Takes::Nothing => {}
+                        Takes::Integer => {
+                            let v = value(name)?;
+                            number(&v, v.parse::<i64>().is_ok(), "an integer")?;
+                        }
+                        Takes::Fraction => {
+                            let v = value(name)?;
+                            number(&v, v.parse::<f64>().is_ok(), "a number")?;
+                        }
+                        Takes::Text => {
+                            value(name)?;
+                        }
                     }
                     inv.ignored.push((name.to_string(), why));
                 } else if let Some(&(name, why)) =
@@ -487,8 +529,12 @@ pub fn main(args: &[OsString]) -> ExitCode {
         }
         Err(e) => {
             let tool = args.iter().any(|a| a == "-tool");
-            let msg = Msg::new(CODE_BAD_COMMAND_LINE, Class::Error, format!("{e}\n{USAGE}"));
-            print!("{}", render(&[msg], tool));
+            // TLC names its version before it reads the command line
+            let msgs = [
+                version(),
+                Msg::new(CODE_BAD_COMMAND_LINE, Class::Error, format!("{e}\n{USAGE}")),
+            ];
+            print!("{}", render(&msgs, tool));
             return ExitCode::from(1);
         }
     };
@@ -580,11 +626,7 @@ pub struct Clock {
 pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
     let draft = &report.draft;
     let verdict = &report.verdict;
-    let mut out = vec![Msg::new(
-        2262,
-        Class::Info,
-        format!("warpspec {}", env!("CARGO_PKG_VERSION")),
-    )];
+    let mut out = vec![version()];
     if let Some(backend) = draft.backend {
         let workers = draft.threads.unwrap_or(1);
         let on = match &draft.device {
@@ -607,7 +649,7 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
                 ),
             ),
             (Mode::Dfid, _) => Msg::new(
-                2187,
+                2271,
                 Class::Info,
                 format!("Running depth-first search Model-Checking{workers} {on}."),
             ),
@@ -646,8 +688,26 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
             ));
         }
     }
-    let searched = !matches!(verdict, Verdict::Stopped(_) | Verdict::Built);
-    if searched && draft.mode != Mode::Simulate {
+    // TLC checks the ASSUMEs before it computes any state
+    let searched = !matches!(
+        verdict,
+        Verdict::Stopped(_) | Verdict::Built | Verdict::Error(EvalError::Assumption(_))
+    );
+    let dfid = draft.mode == Mode::Dfid;
+    if searched && dfid {
+        // TLC's depth-first search announces Init only once it is done
+        if let Some(s) = verdict.stats() {
+            out.push(Msg::new(
+                2208,
+                Class::Info,
+                format!(
+                    "Finished computing initial states: {} distinct state{} generated.",
+                    s.search.init,
+                    if s.search.init == 1 { "" } else { "s" },
+                ),
+            ));
+        }
+    } else if searched && draft.mode != Mode::Simulate {
         out.push(Msg::new(2189, Class::Info, "Computing initial states..."));
         if let Some(s) = verdict.stats() {
             out.push(Msg::new(
@@ -663,16 +723,23 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
         }
     }
     match verdict {
-        Verdict::Passed(s) => {
-            let text = match &s.dfid {
-                Some(b) if !b.complete => format!(
+        Verdict::Passed(s) => out.push(match &s.dfid {
+            // TLC claims completion only for a depth bound past every state; this one left
+            // deeper states unexplored
+            Some(b) if !b.complete => Msg::new(
+                CODE_GENERAL,
+                Class::Info,
+                format!(
                     "No error has been found in behaviors of up to {} states; deeper states were not explored.",
                     b.max_depth
                 ),
-                _ => "Model checking completed. No error has been found.".to_string(),
-            };
-            out.push(Msg::new(2193, Class::Info, text));
-        }
+            ),
+            _ => Msg::new(
+                2193,
+                Class::Info,
+                "Model checking completed. No error has been found.",
+            ),
+        }),
         Verdict::Simulated => {
             if let Some(sim) = &draft.simulation {
                 out.push(Msg::new(
@@ -719,7 +786,8 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
         )),
         v => failure(&mut out, v, draft.trace_text.as_deref()),
     }
-    if !inv.no_warning {
+    // not a TLC warning but a condition on the verdict, so -nowarning keeps it
+    {
         for a in &draft.unchecked_assumptions {
             out.push(Msg::new(
                 CODE_GENERAL,
@@ -730,7 +798,18 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
             ));
         }
     }
-    if let Some(s) = verdict.stats() {
+    if let Some(s) = verdict.stats()
+        && dfid
+    {
+        out.push(Msg::new(
+            2204,
+            Class::Info,
+            format!(
+                "{} states generated, {} distinct states found.",
+                s.generated, s.distinct
+            ),
+        ));
+    } else if let Some(s) = verdict.stats() {
         out.push(Msg::new(
             2199,
             Class::Info,
@@ -750,6 +829,15 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
     }
     finish(&mut out, clock);
     out
+}
+
+/// TLC's first message, its version
+fn version() -> Msg {
+    Msg::new(
+        2262,
+        Class::Info,
+        format!("warpspec {}", env!("CARGO_PKG_VERSION")),
+    )
 }
 
 /// TLC's closing message
@@ -797,10 +885,15 @@ fn failure(out: &mut Vec<Msg>, v: &Verdict, trace_text: Option<&str>) {
             2108,
             format!("Property {property} is violated by the initial state."),
         )),
-        Verdict::PropertyViolated { property, .. } => out.push(error(
-            2112,
-            format!("Action property {property} is violated."),
-        )),
+        Verdict::PropertyViolated { property, .. } => {
+            out.push(error(
+                2112,
+                format!("Action property {property} is violated."),
+            ));
+            if !steps.is_empty() {
+                out.push(behavior());
+            }
+        }
         Verdict::LivenessViolated { property, .. } => {
             // TLC ends these two with a blank line
             out.push(error(
@@ -814,7 +907,9 @@ fn failure(out: &mut Vec<Msg>, v: &Verdict, trace_text: Option<&str>) {
         }
         Verdict::Error(e) => {
             let (code, text) = match e {
-                EvalError::Assumption(m) => (2104, format!("{m}.")),
+                // TLC tells a false ASSUME (2104) from one it could not evaluate (2105)
+                EvalError::Assumption(m) if m.ends_with(" is false") => (2104, format!("{m}.")),
+                EvalError::Assumption(m) => (2105, format!("{m}.")),
                 EvalError::Invariant(n) => (2111, format!("Evaluating invariant {n} failed.")),
                 EvalError::EncodingOverflow(OverflowSite::Invariant(n)) => (
                     2111,

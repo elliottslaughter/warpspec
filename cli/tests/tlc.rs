@@ -197,6 +197,61 @@ const CASES: &[Case] = &[
         &["-config", "TableArity.cfg", "cli/tests/specs/tlc/Table"],
         151,
     ),
+    case(
+        &["-config", "TableReplaced.cfg", "cli/tests/specs/tlc/Table"],
+        0,
+    ),
+    // []Q, with Q == []P, through Q's name
+    case(
+        &[
+            "-config",
+            "CounterBoxName.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        12,
+    ),
+    case(&["cli/tests/specs/tlc/AssertAssume"], 10),
+    case(
+        &[
+            "-config",
+            "CounterSpecInit.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        151,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterReplaceTypo.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        151,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterReplaceVar.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        151,
+    ),
+    // a malformed cfg is reported before a spec that fails to parse or is missing
+    case(
+        &[
+            "-config",
+            "CounterMalformed.cfg",
+            "cli/tests/specs/tlc/ParseError",
+        ],
+        151,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterMalformed.cfg",
+            "cli/tests/specs/tlc/Missing",
+        ],
+        151,
+    ),
 ];
 
 /// `warpspec tlc` with TLC's command line `args`, on the CPU, sharing the tests' cache
@@ -460,6 +515,76 @@ fn tool_frames_every_message_as_tlc_does() {
     assert!(!f.iter().any(|(c, ..)| *c == 2219), "{f:#?}");
 }
 
+/// The codes of `frames`
+fn codes(frames: &[(u16, u8, String)]) -> Vec<u16> {
+    frames.iter().map(|(c, ..)| *c).collect()
+}
+
+#[test]
+fn tool_frames_what_tlc_frames_past_the_verdict() {
+    // an action property's counterexample, as TLC frames it
+    let act = tlc(&[
+        "-tool",
+        "-config",
+        "CounterActionProperty.cfg",
+        "cli/tests/specs/tlc/Counter",
+    ]);
+    assert_eq!(act.status.code(), Some(13));
+    let f = frames(&stdout(&act));
+    let tail: Vec<(u16, u8, &str)> = f
+        .iter()
+        .skip_while(|(c, ..)| *c != 2112)
+        .take(6)
+        .map(|(c, class, t)| (*c, *class, t.as_str()))
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            (2112, 1, "Action property Increases is violated."),
+            (2121, 1, "The behavior up to this point is:"),
+            (2217, 4, "1: <Initial predicate>\nx = 0\n"),
+            (2217, 4, "2: <Next>\nx = 1\n"),
+            (2217, 4, "3: <Next>\nx = 2\n"),
+            (2217, 4, "4: <Next>\nx = 0\n"),
+        ],
+        "{f:#?}"
+    );
+
+    // -dfid claims completion only for a bound past every state, with TLC's depth-first codes
+    let short = tlc(&["-tool", "-dfid", "1", "cli/tests/specs/tlc/Counter"]);
+    assert_eq!(short.status.code(), Some(0));
+    let f = frames(&stdout(&short));
+    assert_eq!(
+        codes(&f),
+        [2262, 2271, 2220, 2219, 2185, 2208, 1000, 2204, 2186],
+        "{f:#?}"
+    );
+    let full = tlc(&["-tool", "-dfid", "10", "cli/tests/specs/tlc/Counter"]);
+    let f = frames(&stdout(&full));
+    assert_eq!(
+        codes(&f),
+        [2262, 2271, 2220, 2219, 2185, 2208, 2193, 2204, 2186],
+        "{f:#?}"
+    );
+    // generated counts every iteration's expansions, so only the distinct states are fixed
+    assert!(
+        f.iter()
+            .any(|(c, _, t)| *c == 2204
+                && t.ends_with(" states generated, 3 distinct states found.")),
+        "{f:#?}"
+    );
+
+    // an ASSUME whose Assert fails is TLC's failed evaluation, never a pass, warnings or not
+    let assume = tlc(&["-tool", "-nowarning", "cli/tests/specs/tlc/AssertAssume"]);
+    assert_eq!(assume.status.code(), Some(10), "{}", stdout(&assume));
+    let f = frames(&stdout(&assume));
+    assert_eq!(
+        codes(&f),
+        [2262, 2187, 2220, 2219, 2185, 2105, 2186],
+        "{f:#?}"
+    );
+}
+
 #[test]
 fn plain_output_reads_as_tlcs() {
     let out = tlc(&[
@@ -524,8 +649,10 @@ fn ignores_tlc_tuning_and_refuses_what_it_cannot_honour() {
     ]);
     assert_eq!(dump.status.code(), Some(1));
     let f = frames(&stdout(&dump));
-    assert_eq!(f.len(), 1, "{f:#?}");
-    let (code, class, text) = &f[0];
+    // TLC names its version before it reads the command line
+    assert_eq!(f.len(), 2, "{f:#?}");
+    assert_eq!((f[0].0, f[0].1), (2262, 0));
+    let (code, class, text) = &f[1];
     assert_eq!((*code, *class), (1102, 1));
     assert!(
         text.starts_with(
@@ -549,8 +676,31 @@ fn ignores_tlc_tuning_and_refuses_what_it_cannot_honour() {
     ] {
         let out = tlc(args);
         assert_eq!(out.status.code(), Some(1), "{args:?}");
-        assert!(stdout(&out).starts_with(want), "{args:?}: {}", stdout(&out));
+        let text = stdout(&out);
+        let error = text.lines().nth(1).unwrap_or_default();
+        assert!(error.starts_with(want), "{args:?}: {text}");
     }
+    // a number TLC parses, though it ignores the option, is not the next option
+    let coverage = tlc(&[
+        "-tool",
+        "-coverage",
+        "-deadlock",
+        "cli/tests/specs/tlc/Counter",
+    ]);
+    assert_eq!(coverage.status.code(), Some(1));
+    let f = frames(&stdout(&coverage));
+    assert_eq!(f[1].0, 1102, "{f:#?}");
+    assert!(
+        f[1].2
+            .starts_with("bad value \"-deadlock\" for -coverage: expected an integer"),
+        "{f:#?}"
+    );
+    // a text value may be anything, as in TLC
+    let text = tlc(&["-lncheck", "-deadlock", "cli/tests/specs/tlc/Counter"]);
+    assert_eq!(text.status.code(), Some(0), "{}", stdout(&text));
+    // -config adds the extension a bare name lacks, as TLC does
+    let bare = tlc(&["-config", "CounterInvariant", "cli/tests/specs/tlc/Counter"]);
+    assert_eq!(bare.status.code(), Some(12), "{}", stdout(&bare));
     let help = tlc(&["-help"]);
     assert_eq!(help.status.code(), Some(0));
     assert!(stdout(&help).contains("Usage: warpspec tlc [-option] SPEC[.tla]"));
@@ -563,4 +713,14 @@ fn cfg_values_beyond_tlcs() {
     let v: Value = json(&out);
     assert_eq!(out.status.code(), Some(0), "{v}");
     assert_eq!(v["stats"]["distinct"], 3, "{v}");
+
+    // the table takes x through 7 and 9; `F <- G` replaces it, so x stays 9, as in TLC
+    let table = json(&check(&["cli/tests/specs/tlc/Table"]));
+    assert_eq!(table["stats"]["distinct"], 2, "{table}");
+    let replaced = json(&check(&[
+        "-config",
+        "TableReplaced.cfg",
+        "cli/tests/specs/tlc/Table",
+    ]));
+    assert_eq!(replaced["stats"]["distinct"], 1, "{replaced}");
 }

@@ -355,7 +355,10 @@ impl Report {
                 }
                 print_totals(stats);
             }
-            Verdict::Violated { .. } | Verdict::Deadlock | Verdict::LivenessViolated { .. } => {
+            Verdict::Violated { .. }
+            | Verdict::Deadlock
+            | Verdict::LivenessViolated { .. }
+            | Verdict::PropertyViolated { .. } => {
                 if let Some(t) = &self.draft.trace_text {
                     println!("{t}");
                 } else {

@@ -691,6 +691,26 @@ pub fn render_lasso<P: Spec>(property: &str, lasso: &Lasso<P::St>) -> Result<Ren
     Ok(Rendered { text, json: json!({"stem": stem, "cycle": cycle, "back_to": back_to}) })
 }
 
+/// `states`, a behavior from an initial state whose last step violates the `[][A]_v`
+/// PROPERTY `property`, as TLC prints it, and its states as a safety trace's JSON
+pub fn render_action<P: Spec>(property: &str, states: &[P::St]) -> Result<Rendered> {
+    let mut text = format!("Error: Action property {property} is violated.\nError: The behavior up to this point is:\n");
+    let mut steps = Vec::new();
+    for (i, s) in states.iter().enumerate() {
+        let slot = match i {
+            0 => None,
+            _ => Some(slot_between::<P>(&states[i - 1], s).ok_or_else(|| eyre!("no slot builds trace state {} from state {i}", i + 1))?),
+        };
+        let action = slot.map_or("Initial predicate", slot_name::<P>);
+        text.push_str(&format!("State {}: <{action}>\n", i + 1));
+        P::fmt_state(s, &mut text)?;
+        text.push_str("\n\n");
+        steps.push(step_json::<P>(s, i + 1, action, slot)?);
+    }
+
+    Ok(Rendered { text, json: Value::Array(steps) })
+}
+
 // the tests run the trace fixtures, which a sweep build leaves out
 #[cfg(all(test, not(feature = "sweep")))]
 pub(crate) mod tests {

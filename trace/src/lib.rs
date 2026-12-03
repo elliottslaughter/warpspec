@@ -20,7 +20,7 @@ pub mod render;
 pub mod search;
 pub mod value;
 
-pub use lasso::{Lasso, render_lasso};
+pub use lasso::{Lasso, render_action, render_lasso};
 pub use layout::Layout;
 pub use render::{Failure, InvKind, Rendered, render};
 pub use search::{DEFAULT_LIMIT, Expand, Expansion, Path, States, Target, reconstruct};

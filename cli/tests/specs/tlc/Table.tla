@@ -6,4 +6,6 @@ VARIABLE x
 Init == x = F(1, 2)
 Next == x' = F(2, x)
 Values == x \in {7, 9}
+\* what `F <- G` puts in place of the table
+G(a, b) == 9
 ====

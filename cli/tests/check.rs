@@ -1589,6 +1589,11 @@ State 6: <Send(p2,0)>
         assert_eq!(v["backend"], "metal", "{v}");
         assert_eq!(v["violation"]["kind"], "action");
         assert_eq!(v["violation"]["property"], "OnlyInc");
+        // the GPU recording leads to the step as the CPU pass does
+        assert_eq!(
+            super::action_trace(&v),
+            ["Initial predicate", "Inc", "Inc", "Inc", "Reset"]
+        );
 
         // the CPU runner refuses --compact with the liveness pass too, so Metal stops
         let compact = run(&[
@@ -1889,9 +1894,10 @@ fn skill_example_passes_and_its_documented_bug_is_caught() {
 
 #[test]
 fn unchecked_assumption_is_reported_on_a_pass() {
+    // TLC passes it, testing the membership without listing Nat, which the generator cannot
     let out = run(&[
         "check",
-        "cli/tests/specs/AssertAssume.tla",
+        "cli/tests/specs/UncheckedAssume.tla",
         "--cpu",
         "--json",
     ]);
@@ -1900,17 +1906,32 @@ fn unchecked_assumption_is_reported_on_a_pass() {
     assert_eq!(v["result"], "ok");
     assert_eq!(
         v["unchecked_assumptions"],
-        serde_json::json!(["ASSUME 1 not checked: it raises runtime checks"])
+        serde_json::json!(["ASSUME 1 not checked: cannot enumerate the infinite set Nat"])
     );
 
-    let human = run(&["check", "cli/tests/specs/AssertAssume.tla", "--cpu"]);
+    let human = run(&["check", "cli/tests/specs/UncheckedAssume.tla", "--cpu"]);
     assert!(
         stdout(&human).contains(
-            "Warning: ASSUME 1 not checked: it raises runtime checks. TLC evaluates every ASSUME first"
+            "Warning: ASSUME 1 not checked: cannot enumerate the infinite set Nat. TLC evaluates every ASSUME first"
         ),
         "{}",
         stdout(&human)
     );
+}
+
+#[test]
+fn an_assume_whose_assert_fails_exits_as_tlc_does() {
+    // TLC fails evaluating the ASSUME and exits 10, as for a false one
+    let out = run(&[
+        "check",
+        "cli/tests/specs/AssertAssume.tla",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(10));
+    let v = json(&out);
+    assert_eq!(v["exit_code"], 10, "{v}");
+    assert_eq!(v["unchecked_assumptions"], serde_json::json!([]), "{v}");
 }
 
 #[test]
@@ -2136,6 +2157,21 @@ fn liveness_and_action_properties_check_with_tlc_exit_codes() {
     assert_eq!(v["result"], "violation");
     assert_eq!(v["violation"]["kind"], "action");
     assert_eq!(v["violation"]["property"], "OnlyInc");
+    // a shortest behavior through the step that violates it, as TLC prints one
+    assert_eq!(
+        action_trace(&v),
+        ["Initial predicate", "Inc", "Inc", "Inc", "Reset"]
+    );
+}
+
+/// The action into each state of a check's `trace`
+fn action_trace(v: &serde_json::Value) -> Vec<&str> {
+    v["trace"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a trace: {v}"))
+        .iter()
+        .map(|s| s["action"].as_str().expect("an action"))
+        .collect()
 }
 
 #[test]
