@@ -27,7 +27,7 @@ mod ty;
 
 use clap::Parser as _;
 use color_eyre::eyre::{Result, bail, eyre};
-use cv::CV;
+use cv::{CV, EVAL_ERROR};
 use stage::{Cx, Env, Gen, V};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -2036,13 +2036,28 @@ fn stage_constraint<'a>(
         no_family: true,
         ..Default::default()
     };
+    // TLC evaluates the conjuncts in order and stops at the first that is false or fails,
+    // so each one's checks hold only where the ones before it do
     let mut parts = Vec::new();
     for (a, env) in residual {
-        match g.ev(&mut cx, env, a)? {
-            V::C(CV::Bool(true)) => {}
-            V::C(CV::Bool(false)) => parts.push("false".to_string()),
-            V::B(c) => parts.push(c),
-            v => return Err(format!("constraint is not a boolean: {v:?}")),
+        match g.ev(&mut cx, env, a) {
+            Ok(V::C(CV::Bool(true))) => {}
+            Ok(V::C(CV::Bool(false))) => {
+                parts.push("false".to_string());
+                break;
+            }
+            Ok(V::B(c)) => {
+                cx.conds.push(c.clone());
+                parts.push(c);
+            }
+            Ok(v) => return Err(format!("constraint is not a boolean: {v:?}")),
+            // the successor's values are known here, so an error TLC raises on them can be
+            // found while staging; it still stops the run only where the conjuncts before it hold
+            Err(m) if m.starts_with(EVAL_ERROR) => {
+                g.check(&mut cx, "false".into(), stage::Kind::Error);
+                break;
+            }
+            Err(m) => return Err(m),
         }
     }
     let checks: Vec<String> = cx.checks.iter().map(|(c, _)| format!("({c})")).collect();

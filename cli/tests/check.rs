@@ -2973,6 +2973,17 @@ fn a_state_constraint_prunes_before_later_successor_checks() {
             assert_eq!(v["trace"][1]["pruned"], true, "{spec} {mode:?}: {v}");
         }
     }
+    // a conjunct that prunes the successor keeps TLC from evaluating the failing one after it
+    let out = run(&[
+        "check",
+        "cli/tests/specs/ConstraintGuardOrder.tla",
+        "--cpu",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["stats"]["distinct"], 1, "{v}");
+    assert_eq!(v["stats"]["generated"], 2, "{v}");
 }
 
 // TLC reports TypeOK on GuardCutDirect and GuardCutMemo (exit 12) and passes

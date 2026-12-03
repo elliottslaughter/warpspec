@@ -5899,7 +5899,7 @@ impl<'a> Gen<'a> {
                 .iter()
                 .find(|(n, _)| n == f)
                 .map(|(_, v)| v.clone())
-                .ok_or(format!("no field {f}")),
+                .ok_or(crate::cv::eval_error(format!("no field {f}"))),
             V::C(c) => Ok(V::C(c.field(f)?)),
             V::E(..) => self.apply(cx, r, &V::C(CV::Str(f.to_string()))),
             V::Var(u, c, fs) => {
