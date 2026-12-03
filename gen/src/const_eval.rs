@@ -317,6 +317,18 @@ impl Builtins {
         })
     }
 
+    /// TLC's numbered registers as the ASSUMEs left them, which the search starts from
+    pub fn int_registers(&self) -> Vec<(i64, CV)> {
+        self.registers
+            .borrow()
+            .iter()
+            .filter_map(|(k, v)| match k {
+                CV::Int(i) => Some((*i, v.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether an ASSUME encloses the current evaluation, which TLC evaluates with constant
     /// control
     pub fn in_assume(&self) -> bool {

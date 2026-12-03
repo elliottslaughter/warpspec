@@ -21,11 +21,13 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use color_eyre::eyre::{Result, bail};
+use color_eyre::eyre::{Result, bail, eyre};
 use serde_json::{Value, json};
 
-use crate::generated::{GenSink, Spec, check, first_failure, summary};
-use crate::trace::{Lasso, render_lasso};
+use crate::generated::{
+    GenSink, PrunedFail, Spec, check, first_failure, init_error, init_pruned_inv, summary,
+};
+use crate::trace::{Lasso, render_action, render_lasso};
 use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, Totals};
 
 /// Fingerprints are hashes already, so the map uses them as they are
@@ -141,8 +143,11 @@ struct Expansion<St> {
     gen_all: u64,
     gen_in: u64,
     err: u64,
-    /// the first `[][A]_v` property a step violated or failed to evaluate
-    action: Option<ActionFail>,
+    /// the lowest invariant code a pruned successor failed
+    inv: u32,
+    /// the first `[][A]_v` property a step violated or failed to evaluate, with the step's
+    /// source id and target
+    action: Option<(ActionFail, u32, StepTo<St>)>,
     /// a step atom whose evaluation raised an error (1-based)
     atom_err: u32,
 }
@@ -152,6 +157,15 @@ struct Expansion<St> {
 enum ActionFail {
     Violated(usize),
     Error(usize),
+}
+
+/// The successor a step that failed a `[][A]_v` conjunct leads to
+#[derive(Clone, Copy)]
+enum StepTo<St> {
+    /// A successor the search keeps
+    Kept(St),
+    /// A successor CONSTRAINT prunes, which the graph does not hold
+    Pruned,
 }
 
 /// What a node of the recorded graph stands for
@@ -206,6 +220,7 @@ struct EdgeSink<'a, P: Spec> {
     /// Whether the step atoms only `[][A]_v` conjuncts read are evaluated
     safety: bool,
     cur: P::St,
+    cur_id: u32,
     known: &'a FpMap,
     out: &'a mut Expansion<P::St>,
     ew: usize,
@@ -233,7 +248,7 @@ impl<P: Spec> EdgeSink<'_, P> {
             // the model evaluates the conjuncts first and in order, stopping at an error, so
             // the first conjunct that errs or fails is the one TLC reports
             let bits = &self.out.ebits[at..];
-            self.out.action = P::meta().live.action.iter().enumerate().find_map(|(k, &(_, a))| {
+            let fail = P::meta().live.action.iter().enumerate().find_map(|(k, &(_, a))| {
                 if e == a + 1 {
                     Some(ActionFail::Error(k))
                 } else if bits[a as usize / 64] >> (a % 64) & 1 == 0 {
@@ -242,6 +257,7 @@ impl<P: Spec> EdgeSink<'_, P> {
                     None
                 }
             });
+            self.out.action = fail.map(|f| (f, self.cur_id, StepTo::Kept(*t)));
         }
     }
 }
@@ -258,6 +274,28 @@ impl<P: Spec> GenSink<P::St> for EdgeSink<'_, P> {
 
     fn overflow(&mut self) {
         self.out.err |= ERR_ENCODING;
+    }
+
+    fn pruned(&mut self, code: u32) {
+        // the search by states makes no safety check, which the search by orbits made
+        if !self.safety {
+            return;
+        }
+        // TLC checks a pruned successor's invariants and the [][A]_v conjuncts on the step to
+        // it, though the step joins no behavior
+        match PrunedFail::parse::<P>(code) {
+            PrunedFail::Property { k, error } => {
+                if self.out.action.is_none() {
+                    let fail = if error {
+                        ActionFail::Error(k)
+                    } else {
+                        ActionFail::Violated(k)
+                    };
+                    self.out.action = Some((fail, self.cur_id, StepTo::Pruned));
+                }
+            }
+            f => f.fold_safety(&mut self.out.err, &mut self.out.inv),
+        }
     }
 }
 
@@ -322,6 +360,36 @@ impl Violation {
         }
         v
     }
+}
+
+/// The states of a shortest behavior from an initial state to graph state `from`, then `to`
+fn behavior_to<St: Copy>(g: &Graph<St>, from: u32, to: St) -> Option<Vec<St>> {
+    // ids are given in the order a breadth-first search meets states, so the first edge into a
+    // state, in source order, is from the state that found it, a level shallower
+    let n_init = g.init.len() as u32;
+    let mut parent = vec![u32::MAX; from as usize + 1];
+    for s in 0..from {
+        for &t in &g.dst[g.off[s as usize]..g.off[s as usize + 1]] {
+            if t >= n_init && t <= from && parent[t as usize] == u32::MAX {
+                parent[t as usize] = s;
+            }
+        }
+    }
+    let mut path = vec![from];
+    let mut s = from;
+    while s >= n_init {
+        let p = parent[s as usize];
+        // a parent was found first, so its id is smaller
+        if p >= s {
+            return None;
+        }
+        s = p;
+        path.push(s);
+    }
+    path.reverse();
+    let mut states: Vec<St> = path.iter().map(|&s| g.states[s as usize]).collect();
+    states.push(to);
+    Some(states)
 }
 
 fn atom_error<P: Spec>(base: usize, code: u32) -> Result<()> {
@@ -439,10 +507,18 @@ fn explore<P: Spec>(
     tot.gen_all += P::meta().init_generated;
     let safety = checks != Checks::Temporal;
     let (err, inv, aerr) = admit::<P>(&mut g, 0, threads, safety)?;
-    // an invariant's failure comes before an atom's, as TLC checks invariants first
+    // an invariant's failure comes before an atom's, as TLC checks invariants first, on the
+    // initial states CONSTRAINT prunes too
     if safety {
-        check::<P>(err, inv)?;
+        let pruned = init_pruned_inv::<P>();
+        let err = if pruned != 0 {
+            err | ERR_INVARIANT
+        } else {
+            err
+        };
+        check::<P>(err, first_failure(inv, pruned))?;
     }
+    init_error::<P>()?;
     atom_error::<P>(0, aerr)?;
     tot.distinct = g.states.len() as u64;
     // TLC checks a property's state-predicate conjuncts on the initial states before it
@@ -453,6 +529,18 @@ fn explore<P: Spec>(
                 status: "property_violated",
                 kind: "initial",
                 property: name,
+                lasso: None,
+            };
+            return Ok(report::<P>(tot, &g, start, v.json(), None));
+        }
+    }
+    for &c in P::meta().init_pruned.iter().filter(|_| safety) {
+        if let PrunedFail::Property { k, .. } = PrunedFail::parse::<P>(c) {
+            // the generator refuses a conjunct that is not a constant boolean here, so this one is false
+            let v = Violation {
+                status: "property_violated",
+                kind: "initial",
+                property: P::meta().live.init[k].0,
                 lasso: None,
             };
             return Ok(report::<P>(tot, &g, start, v.json(), None));
@@ -480,6 +568,7 @@ fn explore<P: Spec>(
                     gen_all: 0,
                     gen_in: 0,
                     err: 0,
+                    inv: 0,
                     action: None,
                     atom_err: 0,
                 },
@@ -490,6 +579,7 @@ fn explore<P: Spec>(
                         nodes,
                         safety,
                         cur: s,
+                        cur_id: i as u32,
                         known,
                         out,
                         ew,
@@ -511,10 +601,12 @@ fn explore<P: Spec>(
 
         // successors get ids in the order a one-worker search would meet them
         let mut err = 0;
+        let mut pruned = 0;
         let mut action = None;
         let mut atom_err = 0;
         for (_, p) in &parts {
             err |= p.err;
+            pruned = first_failure(pruned, p.inv);
             tot.gen_all += p.gen_all;
             tot.gen_in += p.gen_in;
             action = action.or(p.action);
@@ -558,7 +650,7 @@ fn explore<P: Spec>(
 
         let (ierr, inv, aerr) = admit::<P>(&mut g, hi, threads, safety)?;
         if safety {
-            check::<P>(err | ierr, inv)?;
+            check::<P>(err | ierr, first_failure(inv, pruned))?;
         } else {
             // an error generating a successor (an overflow, say) leaves the graph without a
             // step; the invariants' verdicts and deadlock are the search by orbits'
@@ -568,16 +660,32 @@ fn explore<P: Spec>(
         // TLC checks a [][A]_v conjunct on each transition as it generates it, before it
         // evaluates any liveness predicate on the states reached
         match action.filter(|_| safety) {
-            Some(ActionFail::Violated(k)) => {
+            Some((ActionFail::Violated(k), from, to)) => {
+                let property = P::meta().live.action[k].0;
                 let v = Violation {
                     status: "property_violated",
                     kind: "action",
-                    property: P::meta().live.action[k].0,
+                    property,
                     lasso: None,
                 };
-                return Ok(report::<P>(tot, &g, start, v.json(), None));
+                let mut out = report::<P>(tot, &g, start, v.json(), None);
+                if let Some(text) = text {
+                    // the trace goes to stderr as TLC prints it and into the JSON
+                    let behavior = match to {
+                        StepTo::Kept(to) => behavior_to(&g, from, to).ok_or_else(|| eyre!("no path in the graph leads to state {from}")),
+                        StepTo::Pruned => Err(eyre!("the violating step leads to a state CONSTRAINT prunes, which the liveness graph does not keep")),
+                    };
+                    match behavior.and_then(|b| render_action::<P>(property, &b)) {
+                        Ok(r) => {
+                            *text = Some(r.text);
+                            out["trace"] = r.json;
+                        }
+                        Err(e) => eprintln!("no counterexample trace: {e}"),
+                    }
+                }
+                return Ok(out);
             }
-            Some(ActionFail::Error(k)) => {
+            Some((ActionFail::Error(k), ..)) => {
                 atom_error::<P>(P::meta().live.state_atoms, P::meta().live.action[k].1 + 1)?;
             }
             None => {}
@@ -1297,6 +1405,7 @@ mod tests {
     use super::*;
     use crate::generated::{
         live_anglestutter, live_eachdone, live_idle, live_loop, live_stayslow, live_unfair, live_weak,
+        pruned_seq_guard_elem, pruned_seq_guard_fold, pruned_seq_guard_fork, pruned_seq_prop,
     };
     use crate::trace::tests::{TlcLoop, canon, tlc_lasso};
 
@@ -1485,5 +1594,46 @@ mod tests {
         assert_eq!((l.stem, l.cycle), (vec![s(0)], vec![s(1), s(2)]));
         let stutter = Lasso::new(vec![s(0)], vec![s(0), s(0)]).unwrap();
         assert_eq!((stutter.stem_steps(), stutter.cycle_steps()), (0, 1));
+    }
+
+    #[test]
+    fn truncated_append_on_a_pruned_step_stops_the_run() {
+        // TLC finds Prop violated on the step CONSTRAINT prunes, where Append(s, 1) passes the
+        // sequence cap; the checker cannot hold that value, so it stops rather than passing
+        let e = search::<pruned_seq_prop::Params>(false, 1, None, true, &mut Totals::default())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            "checker error: error evaluating liveness atom Prop: [A]_v"
+        );
+    }
+
+    #[test]
+    fn guard_over_a_cut_short_append_stops_the_run() {
+        // TLC finds each Prop violated on the step Bound prunes, where an ENABLED guard reads
+        // Append(s, 1) past the sequence cap: Len is 13 and element 13 is 1. The checker cannot
+        // hold that value, so a guard the cap folds to false, one inside a disjunction and one
+        // reading the lost element must each stop the run rather than pass
+        let runs = [
+            (
+                "PropFold",
+                search::<pruned_seq_guard_fold::Params>(false, 1, None, true, &mut Totals::default()),
+            ),
+            (
+                "PropFork",
+                search::<pruned_seq_guard_fork::Params>(false, 1, None, true, &mut Totals::default()),
+            ),
+            (
+                "PropElem",
+                search::<pruned_seq_guard_elem::Params>(false, 1, None, true, &mut Totals::default()),
+            ),
+        ];
+        for (prop, r) in runs {
+            assert_eq!(
+                r.unwrap_err().to_string(),
+                format!("checker error: error evaluating liveness atom {prop}: [A]_v")
+            );
+        }
     }
 }

@@ -76,6 +76,7 @@ fn toy() -> Model {
             inv_eval_error: 0,
             inv_overflow: 0,
             liveness: None,
+            runtime: None,
             symmetry: false,
             int_bits: 64,
         },

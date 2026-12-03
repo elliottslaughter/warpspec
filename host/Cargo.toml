@@ -29,6 +29,11 @@ sweep = []
 # warpspec check builds its CPU runners with it
 lean = []
 
+# generated models inline their pruned-state checks, and the GPU drivers run them, only under
+# RUSTFLAGS="--cfg warpspec_gpu_pruned_checks"
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(warpspec_gpu_pruned_checks)"] }
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 color-eyre = "0.6"

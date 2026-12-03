@@ -34,6 +34,17 @@ pub struct ModelMeta {
     /// lowerings held nothing wider than the platform's compiler
     #[serde(default)]
     pub int_bits: u32,
+    /// For a model that calls the checker's runtime as it runs TLC's `TLCGet`, `TLCSet`,
+    /// `Print` or `PrintT`; absent from the metadata of every other model
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<Runtime>,
+}
+
+/// What the runner needs to know of a model that calls the checker's runtime
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Runtime {
+    /// The search must run on one worker, as the model writes TLC's registers
+    pub one_worker: bool,
 }
 
 /// The liveness pass of a model whose PROPERTIES need one
@@ -205,6 +216,9 @@ impl ModelMeta {
             liveness,
             symmetry: m.symmetry,
             int_bits,
+            runtime: m.runtime.then_some(Runtime {
+                one_worker: m.one_worker,
+            }),
         }
     }
 
@@ -290,6 +304,7 @@ mod tests {
             inv_eval_error: 1 << 30,
             inv_overflow: 1 << 29,
             liveness: None,
+            runtime: None,
             symmetry: false,
             int_bits: 64,
         }

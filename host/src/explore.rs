@@ -23,7 +23,9 @@ use serde_json::{Value, json};
 
 use crate::coverage::Coverage;
 use crate::dump::DotWriter;
-use crate::generated::{GenArgs, GenSink, Spec, Stopped, check, first_failure, summary};
+use crate::generated::{
+    GenArgs, GenSink, PrunedFail, Spec, Stopped, check, first_failure, init_pruned_inv, summary,
+};
 use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, Totals};
 
 /// What the search reports besides its verdict
@@ -68,12 +70,14 @@ type FpSet = HashSet<u64, BuildHasherDefault<FpHasher>>;
 
 /// What `successors` reports for one state: the successors the CONSTRAINT keeps, in order,
 /// each as many times as TLC generates it, how many failed to evaluate, and how many of
-/// `kept` came before the first that failed
+/// `kept` came before the first that failed, and the codes of the checks TLC still makes on
+/// the pruned ones that failed
 struct Record<St> {
     kept: Vec<St>,
     gen_all: u64,
     failed: u64,
     failed_at: Option<usize>,
+    pruned: Vec<u32>,
 }
 
 impl<St: Copy> GenSink<St> for Record<St> {
@@ -88,6 +92,10 @@ impl<St: Copy> GenSink<St> for Record<St> {
     fn overflow(&mut self) {
         self.failed += 1;
         self.failed_at.get_or_insert(self.kept.len());
+    }
+
+    fn pruned(&mut self, code: u32) {
+        self.pruned.push(code);
     }
 }
 
@@ -111,6 +119,10 @@ struct Expanded {
     gen_in: u64,
     /// Successors that failed to evaluate, which stop the run
     failed: u64,
+    /// The error bits and lowest invariant code of the checks its pruned successors failed,
+    /// which stop the run as on a kept successor
+    pruned_err: u64,
+    pruned_inv: u32,
     dead: bool,
     /// Its successors, a range of its chunk's `succ`
     first: usize,
@@ -190,6 +202,7 @@ fn expand_chunk<P: Spec>(
         gen_all: 0,
         failed: 0,
         failed_at: None,
+        pruned: Vec::new(),
     };
     let mut traced = Vec::new();
     for s in states {
@@ -197,6 +210,7 @@ fn expand_chunk<P: Spec>(
         rec.gen_all = 0;
         rec.failed = 0;
         rec.failed_at = None;
+        rec.pruned.clear();
         traced.clear();
         let n = P::successors(s, inline, &mut rec);
         P::traced_successors(s, &mut |k, t| traced.push((k, *t)));
@@ -224,11 +238,17 @@ fn expand_chunk<P: Spec>(
                 inv,
             });
         })?;
+        let (mut pruned_err, mut pruned_inv) = (0, 0);
+        for &c in &rec.pruned {
+            PrunedFail::parse::<P>(c).fold_safety(&mut pruned_err, &mut pruned_inv);
+        }
         chunk.states.push(Expanded {
             fp: P::fingerprint(s),
             gen_all: rec.gen_all,
             gen_in: rec.kept.len() as u64,
             failed: rec.failed,
+            pruned_err,
+            pruned_inv,
             dead: n == 0 && deadlock,
             first,
             len: chunk.succ.len() - first,
@@ -414,6 +434,13 @@ fn fails_action<P: Spec>(s: &P::St, t: &P::St, bits: &mut Vec<u64>) -> bool {
 /// The liveness pass when the model needs one, then the search; the runner's JSON object,
 /// with `coverage` and `dump_dot` added
 pub fn run<P: Spec>(args: &GenArgs, threads: usize, diag: &DiagArgs) -> Result<Value> {
+    // this search neither stops at INIT_ERROR nor keeps the liveness pass off the graph of
+    // views, so a VIEW model, generated or a library's, stays on the plain search
+    if P::meta().view {
+        return Err(eyre!(
+            "--dump-dot and --coverage under the cfg's VIEW are not supported: their search does not stop at an error evaluating the view on an initial state"
+        ));
+    }
     if !P::meta().labels_each_copy {
         return Err(eyre!(
             "--dump-dot and --coverage need a model library built for model ABI version 3 or later, which reports each successor's copies and its first overflow in Next's order; rebuild it against host/include/model_abi.h"
@@ -506,6 +533,14 @@ fn search<P: Spec>(
         }
     }
 
+    // the initial states the CONSTRAINT prunes still have their invariants checked, as in TLC
+    let pruned = init_pruned_inv::<P>();
+    if pruned != 0 {
+        err |= ERR_INVARIANT;
+        inv = first_failure(inv, pruned);
+        dump.stopped = true;
+    }
+
     // TLC writes Init's states once they all pass the invariants and, when the liveness pass
     // ran, the PROPERTIES' initial predicates; that pass stops before any level otherwise
     if bound.levels != Some(0)
@@ -555,6 +590,10 @@ fn search<P: Spec>(
                     if e.failed > 0 {
                         err |= ERR_ENCODING;
                     }
+                    // a pruned successor that fails a check stops the run after its level,
+                    // ranked as a kept one would be, and the dump after this state
+                    err |= e.pruned_err;
+                    inv = first_failure(inv, e.pruned_inv);
                     if e.dead {
                         err |= ERR_DEADLOCK;
                         dump.stopped = true;
@@ -605,7 +644,7 @@ fn search<P: Spec>(
                             }
                         }
                     }
-                    if e.failed > 0 {
+                    if e.failed > 0 || e.pruned_err != 0 {
                         dump.stopped = true;
                     }
                 }
@@ -645,6 +684,8 @@ mod tests {
             inline: false,
             skip_liveness: false,
             no_deadlock: false,
+            liveness_engine: Default::default(),
+            live_caps: Default::default(),
             trace: TraceArgs {
                 trace: false,
                 no_trace: true,

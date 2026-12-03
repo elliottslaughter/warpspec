@@ -46,6 +46,10 @@ macro_rules! rustc_build {
                     fn overflow(&mut self) {
                         self.0.overflow();
                     }
+                    // the JIT build has no pruned event, as a model library has none, so the rustc
+                    // build it is compared with skips those checks too
+                    const PRUNED: bool = false;
+                    fn pruned(&mut self, _: u32) {}
                 }
                 let mut k = K(StateBuf::new($m::W));
                 let n = $m::successors(&st, &$m::Params, &mut k);
@@ -118,7 +122,8 @@ fn compare(name: &str, rustc: impl Fn(&[u64]) -> Option<Outcome>) {
         env!("CARGO_MANIFEST_DIR")
     ))
     .expect("read the model");
-    let m = CompiledModel::from_source(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let m = CompiledModel::from_source_skipping_pruned_checks(&src)
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
     let states = reachable(&m, 3000);
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let (mut checked, mut failing, mut skipped) = (0u32, 0u32, 0u32);

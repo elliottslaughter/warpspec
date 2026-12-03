@@ -16,6 +16,9 @@ use serde_json::Value;
 use super::{Agreement, Got, Oracle, Outcome, counts_of, parse_run};
 use crate::util::{self, Catalog, ManifestModel, Waited, capture, py_splitlines, py_strip, say};
 
+/// The start of the host's refusal when the liveness graph would pass its memory budget
+const LIVENESS_BUDGET: &str = "the liveness graph needs over";
+
 /// The sweep's settings, each with the environment variable the Python script read
 #[derive(Clone, Debug)]
 pub struct SweepOpts {
@@ -41,6 +44,29 @@ pub struct SweepOpts {
     pub spill: Option<u64>,
     /// Force the auto-sized table to spill past this budget (`SWEEP_AUTO_RAM`)
     pub auto_ram: Option<String>,
+    /// The liveness pass's `--liveness-engine`, when not the host's default
+    pub liveness_engine: Option<LiveEngine>,
+}
+
+/// The host's `--liveness-engine`: how a liveness model's run looks for a fair cycle
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum LiveEngine {
+    /// The CPU pass
+    Tarjan,
+    /// The GPU pass's steps on CPU threads
+    Coloring,
+    /// Both, failing a model whose two passes disagree
+    Cross,
+}
+
+impl LiveEngine {
+    fn arg(self) -> &'static str {
+        match self {
+            LiveEngine::Tarjan => "tarjan",
+            LiveEngine::Coloring => "coloring",
+            LiveEngine::Cross => "cross",
+        }
+    }
 }
 
 /// The level table a forced-spill run gets: 2^14 slots, so frontier chunks of 2,048 states
@@ -117,7 +143,8 @@ impl CheckRow {
 
 /// The verdict for a run of `name` that `oracle` expects, as the expected column and the
 /// verdict column; `safety_only` is whether the generator dropped the cfg's PROPERTY
-/// entries, whose liveness verdict the run then doesn't reproduce
+/// entries or the host skipped them past its liveness memory budget, so the run doesn't
+/// reproduce their liveness verdict
 pub fn judge(oracle: &Oracle, got: &Got, safety_only: bool) -> (String, String) {
     let o = &oracle.outcome;
     let mut exp = match o {
@@ -361,60 +388,80 @@ impl Sweep<'_> {
         } else {
             &[None]
         };
-        let mut last = None;
-        for &slots in tries {
-            let mut cmd = Command::new(host);
-            cmd.args([
-                "gen-cpu-bfs",
-                "--model",
-                &g.name,
-                "--threads",
-                &self.opts.threads.to_string(),
-                "--no-trace",
-            ]);
-            if let Some(slots) = slots {
-                cmd.arg("--slots").arg(slots.to_string());
-            }
-            if let Some(ram) = &self.opts.auto_ram {
-                cmd.args(["--auto-ram", ram])
-                    .arg("--auto-spill-dir")
-                    .arg(&spill_dir);
-            }
-            if let Some(buckets) = self.opts.spill {
-                // the tier checks safety; liveness keeps its own graph in memory
+        let run = |extra: &[&str]| -> Result<Option<util::Captured>> {
+            let mut last = None;
+            for &slots in tries {
+                let mut cmd = Command::new(host);
                 cmd.args([
-                    "--skip-liveness",
-                    "--compact",
-                    &buckets.to_string(),
-                    "--spill-ram",
-                    SPILL_RAM,
+                    "gen-cpu-bfs",
+                    "--model",
+                    &g.name,
+                    "--threads",
+                    &self.opts.threads.to_string(),
+                    "--no-trace",
                 ])
-                .arg("--spill")
-                .arg(&spill_dir);
-            }
-            match capture(&mut cmd, Some(self.opts.timeout))? {
-                Waited::Done(c) => {
-                    let full = c.both().contains("table full");
-                    last = Some(c);
-                    if !full {
-                        break;
+                .args(extra);
+                if let Some(e) = self.opts.liveness_engine {
+                    cmd.args(["--liveness-engine", e.arg()]);
+                }
+                if let Some(slots) = slots {
+                    cmd.arg("--slots").arg(slots.to_string());
+                }
+                if let Some(ram) = &self.opts.auto_ram {
+                    cmd.args(["--auto-ram", ram])
+                        .arg("--auto-spill-dir")
+                        .arg(&spill_dir);
+                }
+                if let Some(buckets) = self.opts.spill {
+                    // the tier checks safety; liveness keeps its own graph in memory
+                    cmd.args([
+                        "--skip-liveness",
+                        "--compact",
+                        &buckets.to_string(),
+                        "--spill-ram",
+                        SPILL_RAM,
+                    ])
+                    .arg("--spill")
+                    .arg(&spill_dir);
+                }
+                match capture(&mut cmd, Some(self.opts.timeout))? {
+                    Waited::Done(c) => {
+                        let full = c.both().contains("table full");
+                        last = Some(c);
+                        if !full {
+                            break;
+                        }
                     }
-                }
-                Waited::TimedOut => {
-                    return Ok(row(
-                        oracle.outcome.result_text(),
-                        format!("over {} s", self.opts.timeout.as_secs()),
-                        "TIMEOUT",
-                    ));
+                    Waited::TimedOut => return Ok(None),
                 }
             }
-        }
+            Ok(last)
+        };
+        let timed_out = || {
+            row(
+                oracle.outcome.result_text(),
+                format!("over {} s", self.opts.timeout.as_secs()),
+                "TIMEOUT",
+            )
+        };
 
-        let c = last.expect("the loop runs at least once");
+        let Some(mut c) = run(&[])? else {
+            return Ok(timed_out());
+        };
+        // a liveness graph past the host's memory budget is a refusal, not a verdict, so the
+        // model is still checked for safety as when the generator drops its PROPERTY entries
+        let over_budget = !c.status.success() && c.both().contains(LIVENESS_BUDGET);
+        if over_budget {
+            let Some(safe) = run(&["--skip-liveness"])? else {
+                return Ok(timed_out());
+            };
+            c = safe;
+        }
         let (got, summary) = parse_run(c.status.success(), &c.stdout, &c.both(), 120)?;
         let head = fs::read_to_string(self.out_dir.join(format!("{}.rs", g.name)))?;
-        let safety_only =
-            self.opts.spill.is_some() || util::first_chars(&head, 4000).contains("SAFETY ONLY");
+        let safety_only = over_budget
+            || self.opts.spill.is_some()
+            || util::first_chars(&head, 4000).contains("SAFETY ONLY");
         let (expected, verdict) = judge(&oracle, &got, safety_only);
         let verdict = sound(
             self.catalog.get(&g.cfg)?,

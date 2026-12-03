@@ -813,6 +813,13 @@ impl<'a> FnEmitter<'a> {
                 }
                 format!("m_{func}({})", cs.join(", "))
             }
+            // the generator refuses such a model with a CpuOnlyBuiltin blocker before lowering
+            ExprKind::Host(f, _) => {
+                return Err(format!(
+                    "rt::{} calls the checker's runtime, which only the CPU backends provide",
+                    f.name()
+                ));
+            }
             ExprKind::Sink(s) => {
                 if !self.f.sink {
                     return Err("a sink call from a function without one".into());
@@ -999,7 +1006,8 @@ impl<'a> FnEmitter<'a> {
             Intrinsic::Abs
             | Intrinsic::CountOnes
             | Intrinsic::TrailingZeros
-            | Intrinsic::LeadingZeros => 1,
+            | Intrinsic::LeadingZeros
+            | Intrinsic::ReverseBits => 1,
             _ => 2,
         };
         if args.len() != arity {
@@ -1013,6 +1021,20 @@ impl<'a> FnEmitter<'a> {
         match k {
             Intrinsic::WrappingShl | Intrinsic::WrappingShr => {
                 return self.shift(k == Intrinsic::WrappingShr, arg_int, &args[0], &args[1]);
+            }
+            Intrinsic::ReverseBits if arg_int.bits() < 32 => {
+                // reverse a narrow value's own bits, zero-extended to 32, which leaves them on top
+                let x = self.expr(&args[0])?;
+                let unsigned = match arg_int.bits() {
+                    8 => Int::U8,
+                    _ => Int::U16,
+                };
+                let wide = self.d.cast(
+                    self.d.int(Int::U32)?,
+                    &self.d.cast(self.d.int(unsigned)?, &x),
+                );
+                let bits = arg_int.bits();
+                return self.narrow(int, format!("(ws_reverse_bits({wide}) >> {}u)", 32 - bits));
             }
             Intrinsic::CountOnes | Intrinsic::TrailingZeros | Intrinsic::LeadingZeros
                 if arg_int.bits() < 32 =>
@@ -1052,6 +1074,7 @@ impl<'a> FnEmitter<'a> {
             Intrinsic::CountOnes => Ok(call("ws_count_ones")),
             Intrinsic::TrailingZeros => Ok(call("ws_trailing_zeros")),
             Intrinsic::LeadingZeros => Ok(call("ws_leading_zeros")),
+            Intrinsic::ReverseBits => Ok(call("ws_reverse_bits")),
             Intrinsic::WrappingShl | Intrinsic::WrappingShr => unreachable!("handled above"),
         }
     }
@@ -1113,9 +1136,10 @@ impl Touch {
                 self.expr(m, a);
                 self.expr(m, b);
             }
-            ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
-                xs.iter().for_each(|x| self.expr(m, x))
-            }
+            ExprKind::Intrinsic(_, xs)
+            | ExprKind::Array(xs)
+            | ExprKind::Tuple(xs)
+            | ExprKind::Host(_, xs) => xs.iter().for_each(|x| self.expr(m, x)),
             ExprKind::Call { func, args, sink } => {
                 self.sink |= *sink;
                 let params = m.func(func).map(|f| f.params.as_slice()).unwrap_or(&[]);

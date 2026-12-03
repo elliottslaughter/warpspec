@@ -11,7 +11,7 @@ use warpspec_trace::layout::{self as desc, Field, Map, VarField};
 use crate::Model;
 use crate::cv::{CV, Univ};
 use crate::emit::{Shape, cv_tla, is_field, keys_of, listed};
-use crate::ty::{Lay, Pos, Ty, clog2};
+use crate::ty::{KeySeg, Lay, Pos, Ty, clog2};
 
 /// The universes enums and sets index into, each listed once
 #[derive(Default)]
@@ -163,6 +163,9 @@ fn ty(t: &Ty, us: &mut Univs) -> desc::Ty {
                 })
                 .collect(),
         )),
+        Ty::Sparse { .. } => {
+            unreachable!("a sparse set spans several leaves, placed by Lay::Sparse")
+        }
     }
 }
 
@@ -190,6 +193,36 @@ fn lay(l: &Lay, us: &mut Univs) -> desc::Lay {
             univ: us.ix(u),
             chunks: ps.iter().map(pos).collect(),
         },
+        Lay::Sparse(t, n, ps) => {
+            let Ty::Sparse { elem, .. } = &**t else {
+                unreachable!("a sparse layout holds a sparse type")
+            };
+            let key = elem
+                .key_perm()
+                .expect("a sparse set's members have an order-preserving packing")
+                .into_iter()
+                .map(|(seg, key_off)| match seg {
+                    KeySeg::Bits { off, w } => desc::KeyPart {
+                        key_off,
+                        off,
+                        width: w,
+                        set: false,
+                    },
+                    KeySeg::Set { off, n } => desc::KeyPart {
+                        key_off,
+                        off,
+                        width: n,
+                        set: true,
+                    },
+                })
+                .collect();
+            desc::Lay::Sparse {
+                count: pos(n),
+                slots: ps.iter().map(pos).collect(),
+                key,
+                ty: ty(elem, us),
+            }
+        }
         Lay::Rec(fs) => desc::Lay::Map(keyed(
             fs.iter()
                 .map(|(n, x)| (CV::Str(n.clone()), lay(x, us)))

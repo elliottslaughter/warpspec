@@ -3,7 +3,8 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
 
 use clap::Parser;
 use xtask::cli::{Cli, Cmd, GenCmd, VerifyCmd};
@@ -19,8 +20,14 @@ fn repo() -> PathBuf {
         .to_path_buf()
 }
 
+/// Held while a test writes a script or spawns xtask: a child forked while another test's
+/// script is still open for writing keeps that descriptor until it execs, and running the
+/// script then fails with ETXTBSY
+static SPAWN: Mutex<()> = Mutex::new(());
+
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let p = dir.join(name);
+    let _held = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
     fs::write(&p, body).unwrap();
     fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
     p
@@ -52,7 +59,14 @@ fn xtask_env(args: &[&str], path_prefix: Option<&Path>, envs: &[(&str, &str)]) -
     }
 
     cmd.envs(envs.iter().copied());
-    cmd.output().unwrap()
+    let child = {
+        let _held = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    child.wait_with_output().unwrap()
 }
 
 fn text(b: &[u8]) -> String {
@@ -437,6 +451,137 @@ fn gpu_suite_runs_the_dry_pass_then_the_gates() {
             .unwrap()
             .contains("\"distinct\": 724274")
     );
+}
+
+/// A host binary for the genlive phase: live_weak (with its lasso) and AbaAsynByz match the
+/// CPU pass; live_eachdone has no lasso, live_strong_only's stops short of its length,
+/// live_counter_init reports another model, live_counter the CPU pass's mode, and the rest
+/// the wrong counts
+const FAKE_LIVE_HOST: &str = r#"#!/bin/sh
+[ -n "$TLAGPU_ARGS_ONLY" ] && exit 0
+model= prev=
+for a in "$@"; do
+  [ "$prev" = --model ] && model=$a
+  prev=$a
+done
+spec=$model mode=gpu-coloring-liveness status=ok prop= d=10 g=20 dep=3
+case "$model" in
+  live_weak) status=liveness_violated prop=', "property": "EventuallyHit", "lasso": {"stem": 0, "cycle": 2}, "extra": {"liveness": {"lasso_states": {"stem": [0], "cycle": [0, 1, 0]}}}' d=3 g=4 dep=3;;
+  live_strong_only) status=liveness_violated prop=', "property": "EventuallyHit", "lasso": {"stem": 0, "cycle": 2}, "extra": {"liveness": {"lasso_states": {"stem": [0], "cycle": [0]}}}' d=3 g=4 dep=3;;
+  live_eachdone) status=liveness_violated prop=', "property": "EachDone"' d=7 g=10 dep=3;;
+  live_counter_init) spec=live_counter status=property_violated prop=', "property": "StartsHigh"' d=1 g=1 dep=0;;
+  live_counter) mode=cpu-coloring-liveness d=4 g=5 dep=4;;
+  live_aba_asyn_byz) d=5843977 g=85612896 dep=45;;
+esac
+printf '{"spec": "%s", "mode": "%s", "status": "%s"%s, "init": 1, "distinct": %s, "generated_all": %s, "depth": %s, "seconds": 0.5}\n' "$spec" $mode $status "$prop" $d $g $dep
+[ $status = ok ]
+"#;
+
+/// A compute-sanitizer for the genlive phase: it runs the program, prints the summary the
+/// tool prints, with `FAKE_FINDINGS` errors (0 by default) or none under
+/// `FAKE_NO_SUMMARY`, and exits as the program did, as the real tool may even on a finding
+const FAKE_LIVE_SANITIZER: &str = r#"#!/bin/sh
+tool= prev=
+while [ $# -gt 0 ] && case "$1" in */*) false;; *) true;; esac; do
+  [ "$prev" = --tool ] && tool=$1
+  prev=$1
+  shift
+done
+[ $# -eq 0 ] && exit 0
+"$@"; s=$?
+n=${FAKE_FINDINGS:-0}
+[ -n "$FAKE_NO_SUMMARY" ] && exit $s
+case "$tool" in
+  racecheck) echo "========= RACECHECK SUMMARY: $n hazards displayed ($n errors, 0 warnings)";;
+  *) echo "========= ERROR SUMMARY: $n errors";;
+esac
+exit $s
+"#;
+
+/// Runs the genlive phase against `FAKE_LIVE_HOST` and `FAKE_LIVE_SANITIZER` with `envs`
+fn genlive(envs: &[(&str, &str)]) -> Output {
+    let tmp = tempfile::tempdir().unwrap();
+    gpu_tools(tmp.path());
+    script(tmp.path(), "compute-sanitizer", FAKE_LIVE_SANITIZER);
+    let host = script(tmp.path(), "fake-host", FAKE_LIVE_HOST);
+    let root = tmp.path().join("root");
+    fs::create_dir_all(&root).unwrap();
+    xtask_env(
+        &[
+            "--root",
+            root.to_str().unwrap(),
+            "verify",
+            "gpu-suite",
+            "t1",
+            "genlive",
+            "--bin",
+            host.to_str().unwrap(),
+        ],
+        Some(tmp.path()),
+        envs,
+    )
+}
+
+#[test]
+fn gpu_suite_gates_the_liveness_models_on_the_cpu_verdict() {
+    let o = genlive(&[]);
+    let (out, err) = (text(&o.stdout), text(&o.stderr));
+    // 13 models, 2 models under memcheck, racecheck and synccheck, and 2 timed AbaAsynByz runs
+    assert!(
+        err.contains("gpu-run dry pass: 21 host command lines and 3 GPU tool flag sets accepted"),
+        "{err}"
+    );
+    // a violation exits nonzero, and its JSON still passes the gate
+    assert!(out.contains("PASS live_weak gpu-coloring-liveness liveness_violated EventuallyHit 3/4/3 want liveness_violated EventuallyHit 3/4/3\n"), "{out}");
+    assert!(
+        out.contains("FAIL live_counter cpu-coloring-liveness ok - 4/5/4 want ok - 4/5/4\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("FAIL live_strong gpu-coloring-liveness ok - 10/20/3 want ok - 3/4/3\n"),
+        "{out}"
+    );
+    assert!(out.contains("FAIL live_strong_only gpu-coloring-liveness liveness_violated EventuallyHit 3/4/3 (no lasso) want liveness_violated EventuallyHit 3/4/3\n"), "{out}");
+    assert!(out.contains("FAIL live_eachdone gpu-coloring-liveness liveness_violated EachDone 7/10/3 (no lasso) want liveness_violated EachDone 7/10/3\n"), "{out}");
+    // the right verdict from another model's run
+    assert!(out.contains("FAIL live_counter gpu-coloring-liveness property_violated StartsHigh 1/1/0 want property_violated StartsHigh 1/1/0\n"), "{out}");
+    // the fake host's counts for live_ewd998_atd are wrong, so its sanitizer runs are no clean runs
+    for tool in ["memcheck", "racecheck", "synccheck"] {
+        assert!(
+            out.contains(&format!("{tool} clean (live_weak)\n")),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("{tool} failed (live_ewd998_atd)\n")),
+            "{out}"
+        );
+    }
+    assert!(out.contains("aba r2 PASS live_aba_asyn_byz gpu-coloring-liveness ok - 5843977/85612896/45 want ok - 5843977/85612896/45 | 0.5 5843977 85612896 45\n"), "{out}");
+    assert!(out.contains("genlive phase FAILED\n"), "{out}");
+    assert_eq!(o.status.code(), Some(1));
+}
+
+#[test]
+fn gpu_suite_fails_genlive_on_a_finding_behind_a_violation() {
+    // live_weak's lasso exits 1, and so does the tool on a finding: only its summary tells,
+    // and a run it never summarized is no clean run either
+    for envs in [[("FAKE_FINDINGS", "2")], [("FAKE_NO_SUMMARY", "1")]] {
+        let o = genlive(&envs);
+        let out = text(&o.stdout);
+        assert!(out.contains("PASS live_weak gpu-coloring-liveness liveness_violated EventuallyHit 3/4/3 want liveness_violated EventuallyHit 3/4/3\n"), "{out}");
+        for tool in ["memcheck", "racecheck", "synccheck"] {
+            assert!(
+                out.contains(&format!("{tool} failed (live_weak)\n")),
+                "{envs:?}: {out}"
+            );
+            assert!(
+                !out.contains(&format!("{tool} clean (live_weak)")),
+                "{envs:?}: {out}"
+            );
+        }
+        assert!(out.contains("genlive phase FAILED\n"), "{out}");
+        assert_eq!(o.status.code(), Some(1));
+    }
 }
 
 #[test]

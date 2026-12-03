@@ -11,7 +11,7 @@ use crate::diag::{Diagnostic, Phase, Range};
 use crate::ops;
 
 use super::{
-    Ast, Bound, DECIMAL, Decl, Def, FUNCTION_APP, FUNCTION_ARG, Instance, Module, PathEl,
+    Assume, Ast, Bound, DECIMAL, Decl, Def, FUNCTION_APP, FUNCTION_ARG, Instance, Module, PathEl,
     THEOREM_STATEMENT, UNBOUNDED, children, map_children,
 };
 
@@ -94,7 +94,7 @@ pub fn module(module: &ast::Module) -> R<Module> {
                 bound_names(&def.body, &mut bound);
             }
             for a in &out.assumes[assumes..] {
-                bound_names(a, &mut bound);
+                bound_names(&a.expr, &mut bound);
             }
             for (inst, _) in &mut lowerer.hoisted[hoisted..] {
                 inst.bound = bound.iter().cloned().collect();
@@ -203,7 +203,10 @@ impl Lowerer {
                         body: e.clone(),
                     }));
                 }
-                out.assumes.push(e);
+                out.assumes.push(Assume {
+                    expr: e,
+                    range: expr.range,
+                });
             }
             Unit::Theorem(theorem) => {
                 // a named theorem's statement is the definition `T!:`, as `T!:` names it;

@@ -306,6 +306,13 @@ pub(crate) fn clz(b: &mut Body, x: Wide) -> Reg {
     b.selp(It::U32, l, h, z)
 }
 
+/// The bits of `x` in reverse order: each half reversed, and the halves swapped
+pub(crate) fn brev(b: &mut Body, x: Wide) -> Wide {
+    let lo = b.op1(Op1::Brev, It::U64, x.hi);
+    let hi = b.op1(Op1::Brev, It::U64, x.lo);
+    Wide { lo, hi }
+}
+
 /// The trailing zeros of `x`, 128 for zero, a 32-bit result
 pub(crate) fn ctz(b: &mut Body, x: Wide) -> Reg {
     let ctz64 = |b: &mut Body, v: Reg| {

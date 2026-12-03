@@ -21,6 +21,11 @@ use crate::trace;
 pub trait Spec: 'static {
     /// Words per state
     const W: usize;
+    /// Whether the model may need a liveness pass: false only for a model compiled in whose
+    /// cfg has no liveness PROPERTIES. A constant once the model is known, so such a model's
+    /// build compiles none of the passes (`cpu_live`), which keeps a batch of large generated
+    /// models within its build time
+    const LIVE: bool = true;
     /// The model's own words per state, the first of the `W` its states hold; the rest are
     /// zero padding a model the drivers run at a wider width has
     fn words() -> usize {
@@ -48,10 +53,19 @@ pub trait Spec: 'static {
     fn decode_var(s: &Self::St, i: usize) -> Result<trace::Val>;
     /// Variable `i` of `s` as TLA+ text
     fn fmt_var(s: &Self::St, i: usize, out: &mut String) -> Result<()>;
-    /// `s` as TLC prints a state
-    fn fmt_state(s: &Self::St, out: &mut String) -> Result<()>;
     /// Calls `f` with each successor of `s` and the slot that built it
     fn traced_successors(s: &Self::St, f: &mut dyn FnMut(u32, &Self::St));
+    /// Calls `f` with the slot, failure code and starting cursor of each successor of `s` that
+    /// CONSTRAINT or ACTION_CONSTRAINT prunes and that fails a check TLC still makes on it
+    fn traced_pruned(s: &Self::St, f: &mut dyn FnMut(u32, u32, &[u64]));
+    /// Variable `i` of the pruned successor slot `k` builds from `s` with its cursor at `it`
+    fn decode_pruned_var(s: &Self::St, k: u32, it: &[u64], i: usize) -> Result<trace::Val>;
+    /// Variable `i` of the initial state at index `j` of `SpecMeta::init_pruned`
+    fn decode_init_pruned_var(j: usize, i: usize) -> Result<trace::Val>;
+    /// `decode_pruned_var` as TLA+ text
+    fn fmt_pruned_var(s: &Self::St, k: u32, it: &[u64], i: usize, out: &mut String) -> Result<()>;
+    /// `decode_init_pruned_var` as TLA+ text
+    fn fmt_init_pruned_var(j: usize, i: usize, out: &mut String) -> Result<()>;
     /// The action that, from `s`, overflows the state encoding or raises an evaluation error,
     /// or `None` when none does
     fn overflow_action(s: &Self::St) -> Option<OverflowAction>;
@@ -83,6 +97,11 @@ pub struct SpecMeta {
     pub symmetry: bool,
     /// Init's states as TLC counts them generated, before the CONSTRAINT
     pub init_generated: u64,
+    /// Whether TLC stops with an error evaluating the VIEW of the initial state after the last
+    /// of `init()`, once those are checked (`init_error`)
+    pub init_error: bool,
+    /// Whether the cfg's VIEW fingerprints the states, so one fingerprint can stand for several
+    pub view: bool,
     /// The cfg's invariants, in the order `invariants_hold` checks them
     pub invariant_names: &'static [&'static str],
     /// The flags `invariants_hold` sets for an error or an overflow while evaluating one
@@ -92,7 +111,19 @@ pub struct SpecMeta {
     pub var_names: &'static [&'static str],
     /// The TLC action of each slot
     pub slot_names: &'static [&'static str],
+    /// Set in a pruned state's failure code when it names a PROPERTY conjunct, not an invariant
+    pub pruned_property: u32,
+    /// A pruned successor's code when the slot cut a sequence short, so nothing can be checked
+    pub pruned_truncated: u32,
+    /// Init's states the CONSTRAINT prunes that fail a check TLC still makes on them, one
+    /// failure code each
+    pub init_pruned: &'static [u32],
+    /// Whether CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks, which GPU
+    /// kernels built without `--cfg warpspec_gpu_pruned_checks` skip
+    pub pruned_checks: bool,
     pub live: LiveMeta,
+    /// For a model that runs TLC's `TLCGet`, `TLCSet`, `Print` or `PrintT` as it explores
+    pub runtime: Option<crate::rt::RuntimeMeta>,
     /// Whether `successors` reports its first overflow where Next meets it among the kept
     /// successors and `traced_successors` reports each copy, which the labeled search behind
     /// `--dump-dot` and `--coverage` reads: every generated model, and a model library of ABI
@@ -137,6 +168,68 @@ pub trait GenSink<St> {
     fn generated(&mut self);
     fn emit(&mut self, s: &St);
     fn overflow(&mut self);
+    /// A pruned successor failed a check TLC still makes on it, with this failure code, once
+    /// for each time it is generated
+    fn pruned(&mut self, code: u32);
+}
+
+/// A check that failed on a state CONSTRAINT or ACTION_CONSTRAINT prunes, parsed from its
+/// nonzero code (`Sink::pruned`, `SpecMeta::init_pruned`)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrunedFail {
+    /// An `invariants_hold` code
+    Invariant(u32),
+    /// A PROPERTY conjunct, by index into `LIVE_ACTION` for a successor or `LIVE_INIT` for an
+    /// initial state; `error` when evaluating it raised an error rather than giving false
+    Property { k: usize, error: bool },
+    /// The slot cut a sequence short at its capacity, so the successor holds no value to check
+    Truncated,
+}
+
+impl PrunedFail {
+    pub(crate) fn parse<P: Spec>(code: u32) -> Self {
+        debug_assert_ne!(code, 0);
+        if code == P::meta().pruned_truncated {
+            return Self::Truncated;
+        }
+        if code & P::meta().pruned_property == 0 {
+            return Self::Invariant(code);
+        }
+        let k = (code & !(P::meta().pruned_property | P::meta().inv_eval_error)) as usize - 1;
+        Self::Property {
+            k,
+            error: code & P::meta().inv_eval_error != 0,
+        }
+    }
+
+    /// The invariant code, or 0 for anything else
+    pub(crate) fn invariant(self) -> u32 {
+        match self {
+            Self::Invariant(c) => c,
+            Self::Property { .. } | Self::Truncated => 0,
+        }
+    }
+
+    /// Adds the failure to a safety sink's error bits and lowest invariant code; a PROPERTY
+    /// conjunct is the liveness pass's, so the safety search leaves it
+    pub(crate) fn fold_safety(self, err: &mut u64, inv: &mut u32) {
+        match self {
+            Self::Invariant(c) => {
+                *err |= ERR_INVARIANT;
+                *inv = first_failure(*inv, c);
+            }
+            Self::Truncated => *err |= ERR_ENCODING,
+            Self::Property { .. } => {}
+        }
+    }
+}
+
+/// The lowest invariant code among Init's pruned states, or 0
+pub(crate) fn init_pruned_inv<P: Spec>() -> u32 {
+    P::meta().init_pruned
+        .iter()
+        .map(|&c| PrunedFail::parse::<P>(c).invariant())
+        .fold(0, first_failure)
 }
 
 /// Why a state failed the invariants, parsed from a nonzero `invariants_hold` code
@@ -237,7 +330,8 @@ pub struct Stopped {
     pub other: u64,
     pub trace: Option<trace::Rendered>,
     /// What the run measured before it stopped, printed with the trace: a simulation's seed
-    /// and counts, which a breadth-first search has no use for once it stops
+    /// and counts, or the states a depth-first search counted, which TLC reports for it; a
+    /// breadth-first search has no use for these once it stops
     pub summary: Option<Value>,
 }
 
@@ -272,6 +366,16 @@ pub(crate) fn mask_deadlock(err: u64, deadlock: bool) -> u64 {
     if deadlock { err } else { err & !ERR_DEADLOCK }
 }
 
+/// The checker error of a run that stops where TLC fails to evaluate the VIEW of an initial
+/// state (TLC's exit 75), told apart from an overflow computing a successor
+pub const INIT_VIEW_ERROR: &str = "error evaluating the cfg's VIEW on an initial state";
+
+/// Stops the run, once the initial states are checked, where TLC stops evaluating the VIEW of
+/// the initial state after them
+pub(crate) fn init_error<P: Spec>() -> Result<()> {
+    if P::meta().init_error { bail!("checker error: {INIT_VIEW_ERROR}") } else { Ok(()) }
+}
+
 /// Whether and how a run that stops on the spec looks for its counterexample
 #[derive(clap::Args, Clone, Copy)]
 pub struct TraceArgs {
@@ -288,8 +392,71 @@ pub struct TraceArgs {
     pub trace_limit: u64,
 }
 
+/// Whether the model writes TLC's registers as it runs, which ties each check to the order
+/// TLC makes it in
+pub(crate) fn writes_registers<P: Spec>() -> bool {
+    P::meta().runtime.is_some_and(|r| r.one_worker)
+}
+
+/// Why a search that does not run TLC's runtime operators refuses a model that calls them
+pub(crate) const RUNTIME_OPERATORS: &str = "the model calls TLC's TLCGet, TLCSet, Print or PrintT as it explores states";
+
+/// Why a search that checks out of TLC's order refuses a model that writes registers
+pub(crate) const WRITES_REGISTERS: &str = "the model writes TLC's registers with TLCSet, so each successor's CONSTRAINT and invariants must be checked as Next generates it";
+
+/// Readies the checker's runtime (`crate::rt`) for a model that calls it, before its search:
+/// replays what the ASSUMEs set and Init printed and set, printing nothing again when the
+/// search resumes from a checkpoint, and gives the workers the search runs on, one when the model writes TLC's
+/// registers, which every state's expansion shares
+pub(crate) fn rt_begin<P: Spec>(threads: usize, recover: bool) -> Result<usize> {
+    let Some(rt) = P::meta().runtime else {
+        return Ok(threads);
+    };
+    if recover && rt.one_worker {
+        bail!("a checkpoint does not save TLC's registers, so a model that calls TLCSet cannot resume from one; rerun it from the start");
+    }
+    crate::rt::set_level(0);
+    // a run in the same process, as the host API's tests make, starts with no register set
+    crate::rt::begin();
+    // a resumed search printed Init's lines before its checkpoint, but still reads the
+    // registers the ASSUMEs set
+    if recover {
+        let was = crate::rt::mute(crate::rt::Mute::Prints);
+        (rt.start)();
+        crate::rt::mute(was);
+    } else {
+        (rt.start)();
+    }
+    crate::rt::started();
+    if rt.one_worker && threads > 1 {
+        eprintln!("note: the model writes TLC's registers with TLCSet, so the search runs on one worker, as TLC's does");
+        return Ok(1);
+    }
+    Ok(threads)
+}
+
+/// `f` on the thread count it may use, as the search's states are explored again to find a
+/// trace: nothing prints a second time, and a model that writes registers explores from the
+/// search's start, in its order on one worker, so each state reads the registers the search
+/// read there
+pub(crate) fn exploring_again<P: Spec, T>(threads: usize, f: impl FnOnce(usize) -> T) -> T {
+    let writes = writes_registers::<P>();
+    let was = crate::rt::mute(if writes { crate::rt::Mute::Prints } else { crate::rt::Mute::All });
+    if writes {
+        crate::rt::replay_from_start();
+    }
+    let r = f(if writes { 1 } else { threads });
+    crate::rt::mute(was);
+    r
+}
+
 /// `res` with a counterexample trace attached when the run stopped on the spec
-pub(crate) fn traced<P: Spec>(res: Result<Value>, t: TraceArgs, threads: usize) -> Result<Value> {
+pub(crate) fn traced<P: Spec>(
+    res: Result<Value>,
+    t: TraceArgs,
+    checks: trace::PrunedChecks,
+    threads: usize,
+) -> Result<Value> {
     let e = match res {
         Err(e) if !t.no_trace => e,
         other => return other,
@@ -299,7 +466,8 @@ pub(crate) fn traced<P: Spec>(res: Result<Value>, t: TraceArgs, threads: usize) 
         Cause::Invariant { failure, .. } => Some(failure),
         _ => None,
     };
-    match trace::reconstruct::<P>(stop.cause.target(), threads, t.trace_limit).and_then(|p| trace::render::<P>(&p, inv)) {
+    let found = exploring_again::<P, _>(threads, |threads| trace::reconstruct::<P>(stop.cause.target(), checks, threads, t.trace_limit));
+    match found.and_then(|p| trace::render::<P>(&p, inv)) {
         Ok(r) => stop.trace = Some(r),
         Err(e) => eprintln!("no counterexample trace: {e}"),
     }
@@ -351,16 +519,23 @@ macro_rules! symmetry_of {
 
 /// Compiles each listed generated module (`name => "path/to/model.rs"`, the path relative
 /// to the invoking file) as `pub mod name`, implements [`Spec`] for its `Params`, and
-/// defines `pub struct Models`, the [`Registry`] of them all. Only this package's binary
-/// invokes it, since it reads this package's `lean` feature
+/// defines `pub struct Models`, the [`Registry`] of them all. A model that runs TLC's
+/// runtime operators is listed with `[runtime]` after its path, and reaches the runtime
+/// (`crate::rt`) as `super::ws_rt`. Only this package's binary invokes it, since it reads
+/// this package's `lean` feature
 #[macro_export]
 macro_rules! models {
-    ($($name:ident => $path:literal),* $(,)?) => {
+    ($($name:ident => $path:literal $([$rt:ident])?),* $(,)?) => {
+        #[allow(unused_imports)]
+        use $crate::rt as ws_rt;
+
         $(
             #[path = $path]
             pub mod $name;
 
             impl<K: $crate::generated::GenSink<$name::State>> $name::Sink for $crate::generated::Adapter<'_, K> {
+                const PRUNED: bool = true;
+
                 fn generated(&mut self) {
                     self.0.generated();
                 }
@@ -371,6 +546,10 @@ macro_rules! models {
 
                 fn overflow(&mut self) {
                     self.0.overflow();
+                }
+
+                fn pruned(&mut self, code: u32) {
+                    self.0.pruned(code);
                 }
             }
 
@@ -411,6 +590,7 @@ macro_rules! models {
 
             impl $crate::generated::Spec for $name::Params {
                 const W: usize = $name::W;
+                const LIVE: bool = $name::live::ON;
                 type St = $name::State;
 
                 fn meta() -> &'static $crate::generated::SpecMeta {
@@ -420,11 +600,17 @@ macro_rules! models {
                         check_deadlock: $name::CHECK_DEADLOCK,
                         symmetry: $crate::symmetry_of!($name),
                         init_generated: $name::INIT_GENERATED,
+                        init_error: $name::INIT_ERROR,
+                        view: $name::VIEW,
                         invariant_names: $name::INVARIANT_NAMES,
                         inv_eval_error: $name::INV_EVAL_ERROR,
                         inv_overflow: $name::INV_OVERFLOW,
                         var_names: $name::VAR_NAMES,
                         slot_names: $name::SLOT_NAMES,
+                        pruned_property: $name::PRUNED_PROPERTY,
+                        pruned_truncated: $name::PRUNED_TRUNCATED,
+                        init_pruned: $name::INIT_PRUNED,
+                        pruned_checks: $name::HAS_PRUNED_CHECKS,
                         live: $crate::generated::LiveMeta {
                             on: $name::live::ON,
                             state_atoms: $name::live::STATE_ATOMS,
@@ -435,6 +621,7 @@ macro_rules! models {
                             action: $name::live::ACTION,
                             checks: $name::live::CHECKS,
                         },
+                        runtime: $crate::__runtime_meta!($name $($rt)?),
                         labels_each_copy: true,
                     };
                     &META
@@ -481,12 +668,32 @@ macro_rules! models {
                     Ok($name::trace::fmt_var(s, i, out)?)
                 }
 
-                fn fmt_state(s: &Self::St, out: &mut String) -> $crate::ModelResult<()> {
-                    Ok($name::trace::fmt_state(s, out)?)
-                }
-
                 fn traced_successors(s: &Self::St, f: &mut dyn FnMut(u32, &Self::St)) {
                     $name::trace::successors(s, f)
+                }
+
+                fn traced_pruned(s: &Self::St, f: &mut dyn FnMut(u32, u32, &[u64])) {
+                    $name::trace::pruned(s, f)
+                }
+
+                fn decode_pruned_var(s: &Self::St, k: u32, it: &[u64], i: usize) -> $crate::ModelResult<$crate::trace::Val> {
+                    let mut b = $crate::generated::Visitor($crate::trace::Builder::default());
+                    $name::trace::pruned_var(s, k, it, i, &mut b);
+                    b.0.finish()
+                }
+
+                fn decode_init_pruned_var(j: usize, i: usize) -> $crate::ModelResult<$crate::trace::Val> {
+                    let mut b = $crate::generated::Visitor($crate::trace::Builder::default());
+                    $name::trace::init_pruned_var(j, i, &mut b);
+                    b.0.finish()
+                }
+
+                fn fmt_pruned_var(s: &Self::St, k: u32, it: &[u64], i: usize, out: &mut String) -> $crate::ModelResult<()> {
+                    Ok($name::trace::fmt_pruned_var(s, k, it, i, out)?)
+                }
+
+                fn fmt_init_pruned_var(j: usize, i: usize, out: &mut String) -> $crate::ModelResult<()> {
+                    Ok($name::trace::fmt_init_pruned_var(j, i, out)?)
                 }
 
                 fn overflow_action(s: &Self::St) -> Option<$crate::generated::OverflowAction> {
@@ -494,6 +701,16 @@ macro_rules! models {
                     $name::trace::overflows(s, |k| {
                         first.get_or_insert(k);
                     });
+                    // a sequence a pruned successor's capacity cut short leaves the encoding
+                    // too, as the search counts it; only a fallback, since a run that did not
+                    // check pruned states overflowed in a slot `overflows` names
+                    if first.is_none() {
+                        $name::trace::pruned(s, |k, code, _| {
+                            if code == $name::PRUNED_TRUNCATED {
+                                first.get_or_insert(k);
+                            }
+                        });
+                    }
                     first.map($crate::generated::OverflowAction::Slot)
                 }
 
@@ -524,6 +741,23 @@ macro_rules! models {
                 }
             }
         }
+    };
+}
+
+/// The [`SpecMeta::runtime`] of a model `models!` lists, `[runtime]` or not
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __runtime_meta {
+    ($name:ident) => {
+        None
+    };
+    ($name:ident runtime) => {
+        Some($crate::rt::RuntimeMeta {
+            one_worker: $name::RT_ONE_WORKER,
+            start: || {
+                $name::rt_start();
+            },
+        })
     };
 }
 
@@ -576,6 +810,27 @@ models! {
     live_eachdone => "../../model/gen/live_eachdone.rs",
     live_loop => "../../model/gen/live_loop.rs",
     live_anglestutter => "../../model/gen/live_anglestutter.rs",
+    live_counter => "../../model/gen/live_counter.rs",
+    live_counter_action => "../../model/gen/live_counter_action.rs",
+    live_counter_init => "../../model/gen/live_counter_init.rs",
+    live_term => "../../model/gen/live_term.rs",
+    live_review_enabled => "../../model/gen/live_review_enabled.rs",
+    live_review_mixed => "../../model/gen/live_review_mixed.rs",
+    live_strong_only => "../../model/gen/live_strong_only.rs",
+    live_action_order => "../../model/gen/live_action_order.rs",
+    live_ewd998_atd => "../../model/gen/live_ewd998_atd.rs",
+    live_aba_asyn_byz => "../../model/gen/live_aba_asyn_byz.rs",
+    trace_pruned => "../../model/gen/trace_pruned.rs",
+    trace_pruned_init => "../../model/gen/trace_pruned_init.rs",
+    pruned_seq_prop => "../../model/gen/pruned_seq_prop.rs",
+    seq_cap_enabled => "../../model/gen/seq_cap_enabled.rs",
+    pruned_seq_guard_fold => "../../model/gen/pruned_seq_guard_fold.rs",
+    pruned_seq_guard_fork => "../../model/gen/pruned_seq_guard_fork.rs",
+    pruned_seq_guard_elem => "../../model/gen/pruned_seq_guard_elem.rs",
+    spill_all_pruned => "../../model/gen/spill_all_pruned.rs",
+    spill_full_pruned => "../../model/gen/spill_full_pruned.rs",
+    pruned_unshown => "../../model/gen/pruned_unshown.rs",
+    pruned_kept_trace => "../../model/gen/pruned_kept_trace.rs",
 }
 
 // with the sweep feature the runner binary lists its models instead (src/main.rs)
@@ -600,6 +855,11 @@ pub struct GenArgs {
     /// PROPERTIES unchecked
     #[arg(long)]
     pub skip_liveness: bool,
+    /// How the liveness pass searches the state graph for a fair cycle
+    #[arg(long, value_enum, default_value_t)]
+    pub liveness_engine: crate::fair::LiveEngine,
+    #[command(flatten)]
+    pub live_caps: crate::fair::LiveCaps,
     /// Report no deadlock, whatever the cfg's CHECK_DEADLOCK says
     #[arg(long)]
     pub no_deadlock: bool,
@@ -866,6 +1126,8 @@ pub(crate) struct LevelSink<'a, P: Spec> {
     pub(crate) gen_all: u64,
     pub(crate) gen_in: u64,
     pub(crate) err: u64,
+    /// the lowest invariant code a pruned successor failed
+    pub(crate) inv: u32,
 }
 
 impl<'a, P: Spec> LevelSink<'a, P> {
@@ -877,7 +1139,7 @@ impl<'a, P: Spec> LevelSink<'a, P> {
     /// fills its level table, and stopping at a few probes keeps that cheap, where linear
     /// probing near full load costs up to the table's size per insert
     pub(crate) fn bounded(table: &'a FpTable, probes: u32) -> Self {
-        Self { table, probes, cand: Chunks::new(), gen_all: 0, gen_in: 0, err: 0 }
+        Self { table, probes, cand: Chunks::new(), gen_all: 0, gen_in: 0, err: 0, inv: 0 }
     }
 }
 
@@ -905,6 +1167,10 @@ impl<P: Spec> GenSink<P::St> for LevelSink<'_, P> {
     fn overflow(&mut self) {
         self.err |= ERR_ENCODING;
     }
+
+    fn pruned(&mut self, code: u32) {
+        PrunedFail::parse::<P>(code).fold_safety(&mut self.err, &mut self.inv);
+    }
 }
 
 /// The error a full compact set stops a run with: where it filled and how full it was, so a
@@ -925,25 +1191,49 @@ struct Fresh<St> {
 /// Filters one level's candidates against `v` and adds the new ones to it; clears the
 /// level table's slots as it goes, so the next level starts from an empty one
 ///
-/// `before` states are in `v` already and the candidates come from level `depth`, whose
-/// expansion raised the error bits `expand_err`, reported with the filter's
-#[allow(clippy::too_many_arguments)]
-fn filter_insert<P: Spec>(cands: &[Vec<(P::St, u64, usize)>], level: &FpTable, v: &CSet, threads: usize, before: u64, depth: u64, expand_err: u64) -> Result<Vec<Vec<P::St>>> {
-    let fresh = par_over(cands, threads, || Fresh::<P::St> { states: Chunks::new(), fps: Chunks::new(), err: 0, inv: 0 }, |f, &(s, fp, slot)| {
-        level.0[slot].store(0, Ordering::Relaxed);
-        if !v.has(fp) {
-            let c = P::invariants_hold(&s);
-            if c != 0 {
-                f.err |= ERR_INVARIANT;
-                f.inv = first_failure(f.inv, c);
-            }
+/// `before` states are in `v` already and the candidates come from level `depth`. `expanded`
+/// holds the error bits and the lowest invariant code expanding the level set, a pruned state's
+/// failed invariant, a deadlock or a full level table among them, so the level weighs them
+/// with the filter's invariants as the plain search weighs one level's failures (`check`)
+fn filter_insert<P: Spec>(
+    cands: &[Vec<(P::St, u64, usize)>],
+    level: &FpTable,
+    v: &CSet,
+    threads: usize,
+    before: u64,
+    depth: u64,
+    expanded: (u64, u32),
+) -> Result<Vec<Vec<P::St>>> {
+    let fresh = par_over(
+        cands,
+        threads,
+        || Fresh::<P::St> {
+            states: Chunks::new(),
+            fps: Chunks::new(),
+            err: 0,
+            inv: 0,
+        },
+        |f, &(s, fp, slot)| {
+            level.0[slot].store(0, Ordering::Relaxed);
+            if !v.has(fp) {
+                let c = P::invariants_hold(&s);
+                if c != 0 {
+                    f.err |= ERR_INVARIANT;
+                    f.inv = first_failure(f.inv, c);
+                }
 
-            f.states.push(s);
-            f.fps.push(fp);
-        }
-    });
-    let inv = fresh.iter().fold(0, |a, f| first_failure(a, f.inv));
-    check::<P>(fresh.iter().fold(expand_err, |a, f| a | f.err), inv)?;
+                f.states.push(s);
+                f.fps.push(fp);
+            }
+        },
+    );
+    let inv = fresh.iter().fold(expanded.1, |a, f| first_failure(a, f.inv));
+    let err = fresh
+        .iter()
+        .fold(expanded.0, |a, f| {
+            a | f.err
+        });
+    check::<P>(err, inv)?;
 
     // the filter phase has ended, so these inserts race only with each other, and every key is
     // distinct: the level table let one copy of each through
@@ -984,9 +1274,14 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
             // Init's states the CONSTRAINT rejects still count as generated, as in TLC
             tot.gen_all += P::meta().init_generated;
             tot.gen_in += seed.gen_in;
-            // a full level table stops the run after the filter, which checks the initial
-            // states the table kept, so a failed invariant among them still outranks it
-            let cur = filter_insert::<P>(&seed.cand.0, &level, &v, threads, 0, 0, seed.err)?;
+            // an initial state the CONSTRAINT prunes still has its invariants checked, as in TLC;
+            // a full level table stops the run after the filter, which checks the initial states
+            // the table kept, so a failed invariant among them still outranks it
+            let cur = filter_insert::<P>(&seed.cand.0, &level, &v, threads, 0, 0, {
+                let inv = init_pruned_inv::<P>();
+                (seed.err | if inv != 0 { ERR_INVARIANT } else { 0 }, inv)
+            })?;
+            init_error::<P>()?;
             tot.distinct += cur.iter().map(|c| c.len() as u64).sum::<u64>();
             (tot, cur)
         }
@@ -1009,6 +1304,7 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
         }
 
         tot.depth += 1;
+        crate::rt::set_level(tot.depth);
         tot.widest = tot.widest.max(width as u64);
         let sinks = par_over(&cur, threads, || LevelSink::<P>::new(&level), |sink, s| {
             if P::successors(s, inline, sink) == 0 && deadlock {
@@ -1016,6 +1312,8 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
             }
         });
         let mut cands = Vec::with_capacity(sinks.len());
+        // a pruned state's failed invariant is reported with the filter's, as one level's
+        let inv = sinks.iter().fold(0, |a, s| first_failure(a, s.inv));
         let mut err = 0;
         for s in sinks {
             err |= s.err;
@@ -1031,7 +1329,7 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
 
         // this level's states are expanded; free them before the filter allocates the next
         drop(std::mem::take(&mut cur));
-        cur = filter_insert::<P>(&cands, &level, &v, threads, tot.distinct, tot.depth, err)?;
+        cur = filter_insert::<P>(&cands, &level, &v, threads, tot.distinct, tot.depth, (err, inv))?;
         tot.distinct += cur.iter().map(|c| c.len() as u64).sum::<u64>();
     }
 
@@ -1159,20 +1457,25 @@ struct CpuSink<'a, P: Spec> {
 
 impl<'a, P: Spec> CpuSink<'a, P> {
     fn new(table: &'a FpTable, keep: bool) -> Self {
-        let probes = if keep { AUTO_PROBES } else { MAX_PROBE };
+        // a successor left waiting for room has its invariants checked at the level's end, so
+        // a model that writes registers probes on for room, as a fixed table does
+        let probes = if keep && !writes_registers::<P>() { AUTO_PROBES } else { MAX_PROBE };
         Self { table, probes, keep, next: Vec::new(), pending: Vec::new(), gen_all: 0, gen_in: 0, added: 0, told: 0, err: 0, inv: 0 }
     }
 
     /// Adds `s` to the table and, when it is new, to the next level
     #[inline(always)]
     fn admit(&mut self, s: &P::St) {
+        if halted::<P>() {
+            return;
+        }
         match self.table.insert_within::<P>(P::fingerprint(s), self.probes).0 {
             0 => {}
             1 => {
                 self.added += 1;
                 let c = P::invariants_hold(s);
                 if c != 0 {
-                    self.err |= ERR_INVARIANT;
+                    self.fail(ERR_INVARIANT);
                     self.inv = first_failure(self.inv, c);
                 }
 
@@ -1180,6 +1483,19 @@ impl<'a, P: Spec> CpuSink<'a, P> {
             }
             _ => self.full(s),
         }
+    }
+
+    /// Records a failure of the spec. TLC stops at the first, so a model with runtime
+    /// operators, whose search keeps TLC's order, halts there: what the search evaluates after
+    /// it, to the level's end, neither fails, nor prints or sets anything, nor is admitted
+    fn fail(&mut self, bit: u64) {
+        if P::meta().runtime.is_some() {
+            if crate::rt::halted() {
+                return;
+            }
+            crate::rt::halt();
+        }
+        self.err |= bit;
     }
 
     #[cold]
@@ -1203,8 +1519,17 @@ impl<P: Spec> GenSink<P::St> for CpuSink<'_, P> {
     }
 
     fn overflow(&mut self) {
-        self.err |= ERR_ENCODING;
+        self.fail(ERR_ENCODING);
     }
+
+    fn pruned(&mut self, code: u32) {
+        PrunedFail::parse::<P>(code).fold_safety(&mut self.err, &mut self.inv);
+    }
+}
+
+/// Whether a model with runtime operators has stopped its search at a failure
+fn halted<P: Spec>() -> bool {
+    P::meta().runtime.is_some() && crate::rt::halted()
 }
 
 /// What expanding part of a level found
@@ -1327,6 +1652,17 @@ pub(crate) fn summary<P: Spec>(mode: &str, t: &Totals, secs: f64, extra: Value) 
 /// The per-level table `--compact` gets without `--slots`
 pub const LEVEL_SLOTS: u64 = 1 << 27;
 
+/// Refuses `--compact` under the cfg's VIEW: a compact run checks the invariants of states
+/// before it drops those whose fingerprint its cold tier or another chunk of the level holds,
+/// which is sound only while one fingerprint means one state
+fn compact_view<P: Spec>(compact: Option<u64>) -> Result<()> {
+    if compact.is_some() && P::meta().view {
+        bail!("--compact under the cfg's VIEW is not supported: a compact run checks the invariants of states whose view it has already seen, so it can report a violation TLC does not");
+    }
+
+    Ok(())
+}
+
 /// `gen-cpu-bfs`: the CPU search of one model, with the liveness pass when it has
 /// PROPERTIES to check
 pub struct CpuBfs<'a> {
@@ -1347,11 +1683,23 @@ impl WithModel for CpuBfs<'_> {
     fn run<P: Spec>(self) -> Result<Value> {
         let Self { args, threads, slots, compact, spill, auto, ck, diag } = self;
         let t = args.trace;
+        compact_view::<P>(compact)?;
         if diag.any() {
-            return traced::<P>(crate::explore::run::<P>(args, threads, diag), t, threads);
+            // the labeled search checks a level's successors once it is expanded and keeps no
+            // level, so it would run TLC's runtime operators out of TLC's order
+            if P::meta().runtime.is_some() {
+                bail!("{RUNTIME_OPERATORS}, which --dump-dot and --coverage do not run as TLC does; run without them");
+            }
+            return traced::<P>(crate::explore::run::<P>(args, threads, diag), t, trace::PrunedChecks::Checked, threads);
         }
 
+        let threads = rt_begin::<P>(threads, ck.recover.is_some())?;
         if !args.skip_liveness && P::meta().live.on {
+            // the generator refuses these, and a model library's `has_view` is checked here
+            if P::meta().view {
+                bail!("liveness PROPERTIES under the cfg's VIEW are not supported: TLC checks them on the graph of views, whose cycles need not be behaviors' (--skip-liveness checks safety only)");
+            }
+
             if compact.is_some() {
                 bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
             }
@@ -1360,13 +1708,20 @@ impl WithModel for CpuBfs<'_> {
                 bail!("checkpoints save the safety search, and the liveness pass keeps its own state graph; --checkpoint and --recover need --skip-liveness");
             }
 
-            return traced::<P>(crate::liveness::run::<P>(args.inline, threads, !t.no_trace, args.deadlock::<P>()), t, threads);
+            if let Some(run) = cpu_live::<P>(args, threads, slots.unwrap_or(LEVEL_SLOTS)) {
+                return traced::<P>(run, t, trace::PrunedChecks::Checked, threads);
+            }
         }
 
         let level = slots.unwrap_or(LEVEL_SLOTS);
+        // the compact set checks a level's invariants once its expansion ends, so they would
+        // read registers its later states wrote, where TLC checks each successor as found
+        if compact.is_some() && writes_registers::<P>() {
+            bail!("{WRITES_REGISTERS}, which --compact and --spill check out of TLC's order; run without them");
+        }
         match (compact, spill.config()?) {
-            (Some(nb), Some(cfg)) => traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, level, nb, &cfg, ck, args.deadlock::<P>()), t, threads),
-            (Some(nb), None) => traced::<P>(cpu_compact_of::<P>(args.inline, threads, level, nb, ck, args.deadlock::<P>()), t, threads),
+            (Some(nb), Some(cfg)) => traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, level, nb, &cfg, ck, args.deadlock::<P>()), t, trace::PrunedChecks::Checked, threads),
+            (Some(nb), None) => traced::<P>(cpu_compact_of::<P>(args.inline, threads, level, nb, ck, args.deadlock::<P>()), t, trace::PrunedChecks::Checked, threads),
             (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
             (None, None) => {
                 // a checkpoint restores its visited set into a table of the size the run starts
@@ -1377,8 +1732,60 @@ impl WithModel for CpuBfs<'_> {
                     None if ck.active() => Sizing::Fixed(LEVEL_SLOTS),
                     None => Sizing::Auto(auto.config()?),
                 };
-                traced::<P>(cpu_bfs_of::<P>(args.inline, threads, &sizing, ck, args.deadlock::<P>()), t, threads)
+                traced::<P>(cpu_bfs_of::<P>(args.inline, threads, &sizing, ck, args.deadlock::<P>()), t, trace::PrunedChecks::Checked, threads)
             }
+        }
+    }
+}
+
+/// A liveness model's run with the chosen pass (`--liveness-engine`), or None for a model
+/// whose build has none (`Spec::LIVE`). The coloring pass keeps its states in a table of
+/// `slots` slots
+fn cpu_live<P: Spec>(args: &GenArgs, threads: usize, slots: u64) -> Option<Result<Value>> {
+    if P::LIVE {
+        use crate::fair::LiveEngine;
+        let (inline, caps, decode, deadlock) = (args.inline, &args.live_caps, !args.trace.no_trace, args.deadlock::<P>());
+        Some(match args.liveness_engine {
+            LiveEngine::Tarjan => crate::liveness::run::<P>(inline, threads, decode, deadlock),
+            _ if P::meta().symmetry => Err(eyre!("the coloring pass does not check liveness under SYMMETRY; use --liveness-engine tarjan")),
+            LiveEngine::Coloring => crate::fair::cpu::<P>(inline, threads, slots, caps, deadlock),
+            LiveEngine::Cross => crate::fair::cross::<P>(inline, threads, slots, caps, decode, deadlock),
+        })
+    } else {
+        None
+    }
+}
+
+/// Whether gen-gpu-bfs runs the coloring liveness pass for these arguments, refusing the
+/// combinations it cannot run. The args-only check runs it too, so the GPU suite's dry pass
+/// refuses what a real run would
+pub struct GpuLiveness<'a> {
+    pub args: &'a GenArgs,
+    pub compact: Option<u64>,
+    pub slots: u64,
+    /// Whether the kernels check pruned states (`trace::PrunedChecks::GPU`)
+    pub checks: trace::PrunedChecks,
+}
+
+impl WithModel for GpuLiveness<'_> {
+    type Out = Result<bool>;
+
+    fn run<P: Spec>(self) -> Result<bool> {
+        use crate::fair::LiveEngine;
+        let Self { args, compact, slots, checks } = self;
+        if args.skip_liveness || !P::meta().live.on {
+            return Ok(false);
+        }
+
+        match (args.liveness_engine, compact, args.inline) {
+            (LiveEngine::Tarjan, ..) => bail!("the GPU driver checks safety only, and liveness with --liveness-engine coloring (not yet verified on a GPU); run gen-cpu-bfs for the model's liveness PROPERTIES, or pass --skip-liveness"),
+            (LiveEngine::Cross, ..) => bail!("--liveness-engine cross runs both CPU passes; use it with gen-cpu-bfs"),
+            _ if P::meta().symmetry => bail!("the coloring pass does not check liveness under SYMMETRY; run gen-cpu-bfs, or pass --skip-liveness"),
+            // the pass would miss a failure only a pruned state shows, and report ok
+            _ if P::meta().pruned_checks && checks == trace::PrunedChecks::Unchecked => bail!("{}'s CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks, which these kernels skip (built without --cfg warpspec_gpu_pruned_checks); run gen-cpu-bfs, or pass --skip-liveness", P::meta().name),
+            (LiveEngine::Coloring, Some(_), _) => bail!("the GPU liveness pass keeps its own state graph; --compact needs --skip-liveness"),
+            (LiveEngine::Coloring, None, true) => bail!("the GPU liveness pass has no inline ablation; drop --inline"),
+            (LiveEngine::Coloring, None, false) => crate::fair::check_slots(slots).map(|()| true),
         }
     }
 }
@@ -1405,6 +1812,12 @@ impl WithModel for CpuContinue<'_> {
         if !args.skip_liveness && P::meta().live.on {
             bail!("--continue checks safety only; pass --skip-liveness to leave the model's liveness PROPERTIES unchecked");
         }
+        // the search neither stops at `INIT_ERROR` nor tells a view's evaluation error, which TLC
+        // stops at even with -continue, from an encoding overflow it notes and passes
+        if P::meta().view {
+            bail!("--continue under the cfg's VIEW is not supported: it would step past an error evaluating the view, where TLC stops");
+        }
+        let threads = rt_begin::<P>(threads, false)?;
 
         crate::continue_check::run::<P>(args.inline, threads, slots, args.trace, args.deadlock::<P>())
     }
@@ -1425,6 +1838,16 @@ impl WithModel for CpuDfid<'_> {
         if !args.skip_liveness && P::meta().live.on {
             bail!("--dfid checks invariants, []P properties and deadlock only; the model has other PROPERTIES, so pass --skip-liveness");
         }
+        // TLC's depth-first workers take successors in a random order, and under a VIEW the order
+        // picks which state stands for each view, so its counts and verdict follow no fixed order;
+        // the search also never stops at `INIT_ERROR`
+        if P::meta().view {
+            bail!("--dfid under the cfg's VIEW is not supported: which state stands for each view depends on the depth-first order, which TLC randomizes");
+        }
+        if writes_registers::<P>() {
+            bail!("{WRITES_REGISTERS}, which --dfid checks once a state's successors are all found; run without --dfid");
+        }
+        rt_begin::<P>(1, false)?;
 
         crate::dfid::run::<P>(args.inline, max_depth, !args.trace.no_trace, args.deadlock::<P>())
     }
@@ -1441,7 +1864,13 @@ impl WithModel for Simulate<'_> {
     type Out = Result<Value>;
 
     fn run<P: Spec>(self) -> Result<Value> {
-        crate::simulate::run::<P>(self.args, self.threads, self.sim)
+        // the generated Init keeps one state per view, so a walk could not start from the others
+        if P::meta().view {
+            bail!("--simulate under the cfg's VIEW is not supported: the model's initial states are deduplicated by view, so a walk could not start from every one");
+        }
+
+        let threads = rt_begin::<P>(self.threads, false)?;
+        crate::simulate::run::<P>(self.args, threads, self.sim)
     }
 }
 
@@ -1491,13 +1920,24 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             // Init's states the CONSTRAINT rejects still count as generated, as in TLC, even
             // when it rejects them all
             tot.gen_all += P::meta().init_generated;
-            (vec![P::init().to_vec()], true)
+            let init = P::init().to_vec();
+            // with every initial state pruned no level is expanded, so the invariants the
+            // pruned ones fail stop the run here
+            if init.is_empty() {
+                let code = init_pruned_inv::<P>();
+                check::<P>(if code != 0 { ERR_INVARIANT } else { 0 }, code)?;
+            }
+            (vec![init], true)
         }
     };
     let mut paused = false;
     loop {
         let width: u64 = cur.iter().map(|v| v.len() as u64).sum();
         if width == 0 {
+            // a view that fails on Init's first state leaves `INIT` empty
+            if seed {
+                init_error::<P>()?;
+            }
             break;
         }
 
@@ -1517,9 +1957,18 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             tot.depth += 1;
             tot.widest = tot.widest.max(width);
         }
+        crate::rt::set_level(tot.depth);
 
         let chunks: Vec<(usize, usize)> = cur.iter().enumerate().flat_map(|(g, v)| (0..v.len()).step_by(CHUNK).map(move |a| (g, a))).collect();
         let mut part = Part::<P::St>::default();
+        // an initial state the CONSTRAINT prunes still has its invariants checked, as in TLC
+        if seed {
+            let code = init_pruned_inv::<P>();
+            if code != 0 {
+                part.err |= ERR_INVARIANT;
+                part.inv = first_failure(part.inv, code);
+            }
+        }
         let mut from = 0;
         loop {
             // a finished level reports its errors before the table grows or spills, counting the
@@ -1559,6 +2008,15 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 let need = held >= fill || !part.pending.is_empty();
                 if over || (need && !can_grow) {
                     let why = if over { "the fingerprint table and frontier reached" } else { "the fingerprint table can grow no further within" };
+                    // the compact set checks the invariants of states whose view it already
+                    // holds, as `compact_view` says, so a VIEW run stops at the budget
+                    if P::meta().view {
+                        bail!("{why} the {} memory budget at depth {} with {held} states, and a run under the cfg's VIEW cannot move to the compact set and spill; raise --auto-ram, or set a fixed table with --slots", human_bytes(a.ram), tot.depth);
+                    }
+
+                    if writes_registers::<P>() {
+                        bail!("checker error: {why} the {} memory budget at depth {} with {held} states; {WRITES_REGISTERS}, which the compact set and spilling do not, so the search stops here", human_bytes(a.ram), tot.depth);
+                    }
                     eprintln!("{why} the {} memory budget at depth {} with {held} states; moving to the compact set and spilling to {}", human_bytes(a.ram), tot.depth, a.dir.display());
                     let at = chunks.get(from).copied().unwrap_or((cur.len(), 0));
                     let acc = crate::spill::Counts { gen_all: part.gen_all, gen_in: part.gen_in, expand: crate::spill::Faults { err: part.err, inv: part.inv }, ..Default::default() };
@@ -1602,7 +2060,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             } else {
                 expand_from::<P, _>(&table, keep, level, from, threads, trip, |sink, s| {
                     if P::successors(s, inline, sink) == 0 && deadlock {
-                        sink.err |= ERR_DEADLOCK;
+                        sink.fail(ERR_DEADLOCK);
                     }
                 })
             };
@@ -1614,6 +2072,9 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
 
         // a level's errors stop the run once all of it has run, whichever worker found them
         check::<P>(part.err, part.inv)?;
+        if seed {
+            init_error::<P>()?;
+        }
         // Init's states go through the emit site unexpanded, so the seed level counts none
         tot.gen_all += part.gen_all;
         tot.gen_in += part.gen_in;
@@ -1642,6 +2103,12 @@ pub mod gpu {
     /// Fails unless that PTX holds the model's kernels: kernels/src/lib.rs builds only some
     /// of the models the host compiles, such as none of the CPU-only trace fixtures
     pub(crate) fn ptx_for<P: Spec>() -> Result<Ptx> {
+        let name = P::meta().name;
+        ptx_with(&format!("{name}_seed"), name)
+    }
+
+    /// The PTX as `ptx_for` picks it, failing unless it holds kernel `entry` of `model`
+    pub(crate) fn ptx_with(entry: &str, model: &str) -> Result<Ptx> {
         let (src, origin) = match std::env::var_os("TLAGPU_PTX").filter(|p| !p.is_empty()) {
             Some(path) => {
                 let label = format!("TLAGPU_PTX={}", path.to_string_lossy());
@@ -1650,16 +2117,44 @@ pub mod gpu {
             }
             None => (std::borrow::Cow::Borrowed(PTX), "embedded PTX".to_string()),
         };
-        if !src.contains(&format!(".entry {}_seed(", P::meta().name)) {
-            bail!("model {} has no GPU kernels in {origin}", P::meta().name);
+        if !src.contains(&format!(".entry {entry}(")) {
+            bail!("model {model} has no {entry} kernel in {origin}");
         }
         Ok(Ptx::from_src(src))
+    }
+
+    /// The coloring pass's run, or None for a model whose build has none, as `cpu_live`
+    fn gpu_live<P: Spec>(args: &GenArgs, slots: u64) -> Option<Result<Value>> {
+        if P::LIVE {
+            let name = P::meta().name;
+            Some(ptx_with(&format!("{name}_lexpand"), name).and_then(|ptx| crate::fair::gpu::run::<P>(ptx, slots, &args.live_caps, args.deadlock::<P>())))
+        } else {
+            None
+        }
     }
 
     /// The `invariants_hold` code in stats[4], which the kernels keep as the most of
     /// `u32::MAX - code`, so that zero means none and the lowest code wins
     pub(crate) fn inv_code(key: u64) -> u32 {
         if key == 0 { 0 } else { u32::MAX - key as u32 }
+    }
+
+    /// Whether the GPU driver fails a run on an invariant that CONSTRAINT or ACTION_CONSTRAINT
+    /// prunes, as TLC and the CPU driver do; off unless built with
+    /// `--cfg warpspec_gpu_pruned_checks` (with the PTX built the same way), until a GPU run
+    /// has verified it
+    pub(crate) const PRUNED_CHECKS: bool = matches!(trace::PrunedChecks::GPU, trace::PrunedChecks::Checked);
+
+    /// `check` over a launch's stats, with Init's pruned failures folded in: no kernel sees
+    /// a pruned initial state, since the generated model decides those when it is generated
+    fn check_stats<P: Spec>(st: &[u64], deadlock: bool) -> Result<()> {
+        let pruned = if PRUNED_CHECKS {
+            init_pruned_inv::<P>()
+        } else {
+            0
+        };
+        let err = mask_deadlock(st[3], deadlock) | if pruned != 0 { ERR_INVARIANT } else { 0 };
+        check::<P>(err, first_failure(inv_code(st[4]), pruned))
     }
 
     pub(crate) fn cfg(threads: u64) -> LaunchConfig {
@@ -1682,18 +2177,23 @@ pub mod gpu {
 
         fn run<P: Spec>(self) -> Result<Value> {
             let Self { args, slots, frontier, cands, levels, compact, spill } = self;
-            if !args.skip_liveness && P::meta().live.on {
-                bail!("the GPU driver checks safety only; run gen-cpu-bfs for the model's liveness PROPERTIES, or pass --skip-liveness");
+            super::compact_view::<P>(compact)?;
+            // the trace search runs on the host, so the kernels stay as they are; it looks at
+            // pruned states only when the kernels checked them
+            let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
+            let checks = trace::PrunedChecks::GPU;
+            if (super::GpuLiveness { args, compact, slots, checks }).run::<P>()?
+                && let Some(run) = gpu_live::<P>(args, slots)
+            {
+                return traced::<P>(run, t, checks, threads);
             }
 
-            // the trace search runs on the host, so the kernels stay as they are
-            let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
             // the kernels flag deadlocks as the cfg says; --no-deadlock masks them out on the host
             match (compact, spill.config()?) {
-                (Some(nb), Some(cfg)) => ptx_for::<P>().and_then(|ptx| traced::<P>(crate::spill::gpu::run::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, &cfg, args.deadlock::<P>()), t, threads)),
-                (Some(nb), None) => ptx_for::<P>().and_then(|ptx| traced::<P>(compact_of::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, args.deadlock::<P>()), t, threads)),
+                (Some(nb), Some(cfg)) => ptx_for::<P>().and_then(|ptx| traced::<P>(crate::spill::gpu::run::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, &cfg, args.deadlock::<P>()), t, checks, threads)),
+                (Some(nb), None) => ptx_for::<P>().and_then(|ptx| traced::<P>(compact_of::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, args.deadlock::<P>()), t, checks, threads)),
                 (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
-                (None, None) => ptx_for::<P>().and_then(|ptx| traced::<P>(bfs_of::<P>(ptx, args.inline, slots, frontier, levels, args.deadlock::<P>()), t, threads)),
+                (None, None) => ptx_for::<P>().and_then(|ptx| traced::<P>(bfs_of::<P>(ptx, args.inline, slots, frontier, levels, args.deadlock::<P>()), t, checks, threads)),
             }
         }
     }
@@ -1751,7 +2251,10 @@ pub mod gpu {
             let t_level = Instant::now();
             let n_cand = stream.clone_dtoh(&cand_len)?[0];
             let st = stream.clone_dtoh(&stats)?;
-            check::<P>(mask_deadlock(st[3], deadlock), inv_code(st[4]))?;
+            check_stats::<P>(&st, deadlock)?;
+            if tot.depth == 0 {
+                init_error::<P>()?;
+            }
             if n_cand > cands {
                 bail!("candidate overflow: {n_cand} > {cands}");
             }
@@ -1859,7 +2362,10 @@ pub mod gpu {
         loop {
             let n_cur = stream.clone_dtoh(&next_len)?[0];
             let st = stream.clone_dtoh(&stats)?;
-            check::<P>(mask_deadlock(st[3], deadlock), inv_code(st[4]))?;
+            check_stats::<P>(&st, deadlock)?;
+            if tot.depth == 0 {
+                init_error::<P>()?;
+            }
             if n_cur > frontier {
                 bail!("frontier overflow: {n_cur} > {frontier}");
             }
@@ -1893,5 +2399,22 @@ pub mod gpu {
         let levels_s = start_levels.elapsed().as_secs_f64();
         let dev = ctx.name()?;
         Ok(summary::<P>("gpu", &tot, secs, json!({"device": dev, "inline": inline, "slots": slots, "frontier": frontier, "setup_s": setup_s, "levels_s": levels_s, "levels": per_level})))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enabled_over_a_cut_short_append_stops_the_run() {
+        // TLC finds Inv violated in the initial state, where ENABLED tests Len(Append(s, 1))
+        // of a sequence at its cap; the checker cannot hold that value, so it stops rather
+        // than evaluate ENABLED on the cut-short one and pass
+        let e = cpu_bfs_of::<seq_cap_enabled::Params>(false, 1, &Sizing::Fixed(1 << 10), &CheckpointArgs::default(), true).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "checker error: encoding overflow in invariant Inv"
+        );
     }
 }

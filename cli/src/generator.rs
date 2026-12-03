@@ -38,7 +38,7 @@ pub struct Generated {
     pub digest: String,
     /// The generator's `note:` lines other than unchecked ASSUMEs, such as liveness skipped
     pub notes: Vec<String>,
-    /// ASSUMEs the generator could not evaluate (`ASSUME 1 not checked: why`), which TLC
+    /// ASSUMEs the generator could not evaluate (`ASSUME at <where> not checked: why`), which TLC
     /// checks before the search; a pass holds only if they are TRUE
     pub unchecked_assumptions: Vec<String>,
     /// Words, slots, initial states and whether deadlock is checked
@@ -258,7 +258,7 @@ fn run(
                 ),
             ));
         }
-        return Err(parse_generator_failure(&stderr));
+        return Err(parse_generator_failure(&stderr, output.status.code()));
     }
 
     let text = strip_ansi(&stderr);
@@ -355,7 +355,10 @@ pub fn eval_alias(
         return Ok(());
     }
     Err(
-        match parse_generator_failure(&String::from_utf8_lossy(&output.stderr)) {
+        match parse_generator_failure(
+            &String::from_utf8_lossy(&output.stderr),
+            output.status.code(),
+        ) {
             Verdict::Stopped(s) => s.message,
             v => format!("{v:?}"),
         },

@@ -159,11 +159,24 @@ impl Sink for Over {
     fn generated(&mut self) {}
     fn emit(&mut self, _: &State) {}
     fn overflow(&mut self) { self.0 = true; }
+    const PRUNED: bool = false;
+    fn pruned(&mut self, _: u32) {}
 }
 fn main() {
     for s in INIT {
         let mut text = String::new();
-        trace::fmt_state(&s, &mut text).unwrap();
+        let n = VAR_NAMES.len();
+        for i in 0..n {
+            if i > 0 {
+                text.push('\n');
+            }
+            if n > 1 {
+                text.push_str("/\\ ");
+            }
+            text.push_str(VAR_NAMES[i]);
+            text.push_str(" = ");
+            trace::fmt_var(&s, i, &mut text).unwrap();
+        }
         let code = invariants_hold(&s, &Params);
         let name = (code & !(INV_EVAL_ERROR | INV_OVERFLOW))
             .checked_sub(1)

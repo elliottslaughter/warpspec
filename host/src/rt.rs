@@ -1,0 +1,717 @@
+//! The checker's side of TLC's runtime operators: what a generated model calls as it runs
+//! `TLCGet("level")`, `TLCGet(i)`, `TLCSet(i, v)`, `Print` and `PrintT` (gen/src/rt.rs)
+//!
+//! A model compiled into the runner calls these functions as `rt::name(..)`; a model built
+//! outside it (a C model library, Cranelift's code) calls them through [`HOOKS`], the same
+//! functions behind the model ABI's `ws_runtime` table. The drivers say which level they
+//! expand ([`set_level`], or [`set_thread_level`] for a search whose threads are at different
+//! depths), mark where each state's expansion starts ([`expand_begin`], which the model
+//! calls), and mute the effects while they explore again to rebuild a trace ([`mute`]);
+//! [`begin`] readies the registers for a search, and [`replay_from_start`] for exploring its
+//! states again in the same order
+//!
+//! A print is built a piece at a time, `pr_begin`, then text and integers, then `pr_end`,
+//! which pretty-prints each value as TLC does (`tlc2.pprint`, 80 columns) and writes the line
+//! to stdout as `print: <line>`, one per line of the text, so the line is whole whatever the
+//! other threads print. Each piece carries the condition the model evaluated it under, and
+//! the print or register write the number the generator gave it, so one evaluated in a
+//! prefix that several of Next's branches share is done once per state, as TLC does it
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
+
+/// What a driver reads about a model that runs TLC's runtime operators
+#[derive(Clone, Copy, Debug)]
+pub struct RuntimeMeta {
+    /// The search must run on one worker, as the model writes TLC's registers
+    pub one_worker: bool,
+    /// Replays what Init printed and set, which the generator evaluated
+    pub start: fn(),
+}
+
+/// The level of the states the search expands, for every thread without its own
+static LEVEL: AtomicI64 = AtomicI64::new(0);
+/// Which effects are muted while the drivers explore again, a `Mute` as a byte
+static MUTED: AtomicU8 = AtomicU8::new(Mute::Off as u8);
+/// TLC's registers
+static REGS: Mutex<BTreeMap<i64, i64>> = Mutex::new(BTreeMap::new());
+/// The registers as the search started, once Init had set them
+static START: Mutex<BTreeMap<i64, i64>> = Mutex::new(BTreeMap::new());
+
+/// Which effects happen while the drivers explore states again
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Mute {
+    /// Every effect happens, as in the search
+    Off,
+    /// Prints do not, register writes do: exploring the states again in the search's order
+    /// gives each state the registers the search read there
+    Prints,
+    /// Nothing prints or writes a register
+    All,
+}
+
+thread_local! {
+    /// The level this thread expands at, when it differs from the others'
+    static THREAD_LEVEL: Cell<Option<i64>> = const { Cell::new(None) };
+    /// The effects already done while expanding the current state
+    static DONE: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    /// The register reads already made while expanding the current state, by number
+    static READS: RefCell<Vec<(u64, Option<i64>)>> = const { RefCell::new(Vec::new()) };
+    /// The print being built
+    static PRINT: RefCell<Print> = const { RefCell::new(Print { on: false, parts: Vec::new(), cur: Vec::new() }) };
+}
+
+struct Print {
+    /// Whether the print happens
+    on: bool,
+    /// The values done so far, as TLC's one-line text
+    parts: Vec<String>,
+    /// The value being built
+    cur: Vec<u8>,
+}
+
+/// Sets the level of the states the search expands next: 0 while it checks the initial
+/// states, which are level 1, then the level of the states it expands
+pub fn set_level(level: u64) {
+    LEVEL.store(level as i64, Ordering::Relaxed);
+}
+
+/// Sets the level this thread expands at, or `None` to follow [`set_level`]
+pub fn set_thread_level(level: Option<u64>) {
+    THREAD_LEVEL.with(|l| l.set(level.map(|l| l as i64)));
+}
+
+/// Mutes effects while the drivers explore states again, as to rebuild a trace, so nothing
+/// prints twice; returns what was muted before
+pub fn mute(m: Mute) -> Mute {
+    match MUTED.swap(m as u8, Ordering::Relaxed) {
+        0 => Mute::Off,
+        1 => Mute::Prints,
+        _ => Mute::All,
+    }
+}
+
+/// Stops the search's effects at its first failure, where TLC stops: nothing after it prints
+/// or writes a register, and the search admits no more states
+pub fn halt() {
+    mute(Mute::All);
+}
+
+/// Whether the search has stopped at a failure, which [`begin`] clears
+pub fn halted() -> bool {
+    muted() == Mute::All
+}
+
+fn muted() -> Mute {
+    match MUTED.load(Ordering::Relaxed) {
+        0 => Mute::Off,
+        1 => Mute::Prints,
+        _ => Mute::All,
+    }
+}
+
+fn regs() -> std::sync::MutexGuard<'static, BTreeMap<i64, i64>> {
+    REGS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Readies the registers for a search: none set, as in a new TLC run, until the model's
+/// start replays what Init set, and effects unmuted; `started` then records them for
+/// [`replay_from_start`]
+pub fn begin() {
+    regs().clear();
+    mute(Mute::Off);
+}
+
+/// Records the registers as the search starts, after the model's start ran
+pub fn started() {
+    *START.lock().unwrap_or_else(|e| e.into_inner()) = regs().clone();
+}
+
+/// Puts the registers back to how the search started, to explore its states again in its
+/// order with register writes on ([`Mute::Prints`])
+pub fn replay_from_start() {
+    *regs() = START.lock().unwrap_or_else(|e| e.into_inner()).clone();
+}
+
+/// The registers now, to put back with [`restore`]
+pub fn snapshot() -> BTreeMap<i64, i64> {
+    regs().clone()
+}
+
+/// Sets the registers to `r`
+pub fn restore(r: &BTreeMap<i64, i64>) {
+    *regs() = r.clone();
+}
+
+/// Whether effect `fx` happens now: 0 always does, another only the first time while
+/// expanding one state
+fn fresh(fx: u64) -> bool {
+    fx == 0
+        || DONE.with(|d| {
+            let mut d = d.borrow_mut();
+            if d.contains(&fx) {
+                false
+            } else {
+                d.push(fx);
+                true
+            }
+        })
+}
+
+/// `TLCGet("level")` where the model expands a state: that state's level
+pub fn level() -> i64 {
+    THREAD_LEVEL
+        .with(Cell::get)
+        .unwrap_or_else(|| LEVEL.load(Ordering::Relaxed))
+}
+
+/// Starts the expansion of a state
+pub fn expand_begin() -> u64 {
+    DONE.with(|d| d.borrow_mut().clear());
+    READS.with(|r| r.borrow_mut().clear());
+    0
+}
+
+/// Register `i` as read `fx`: read once per state expanded for a read numbered `fx`, which
+/// the slots that share it see alike, and afresh for 0
+fn read(fx: u64, i: i64) -> Option<i64> {
+    if fx == 0 {
+        return regs().get(&i).copied();
+    }
+    READS.with(|r| {
+        let mut r = r.borrow_mut();
+        match r.iter().find(|(f, _)| *f == fx) {
+            Some(&(_, v)) => v,
+            None => {
+                let v = regs().get(&i).copied();
+                r.push((fx, v));
+                v
+            }
+        }
+    })
+}
+
+/// Whether register `i` is set, as read `fx`
+pub fn reg_has(fx: u64, i: i64) -> bool {
+    read(fx, i).is_some()
+}
+
+/// Register `i` as read `fx`, 0 when it is not set, which the model checks first with
+/// [`reg_has`]
+pub fn reg_get(fx: u64, i: i64) -> i64 {
+    read(fx, i).unwrap_or(0)
+}
+
+/// `TLCSet(i, v)` where `on`
+pub fn reg_set(on: bool, fx: u64, i: i64, v: i64) -> u64 {
+    if on && muted() != Mute::All && fresh(fx) {
+        regs().insert(i, v);
+    }
+    0
+}
+
+/// Starts a print, which happens where `on`
+pub fn pr_begin(on: bool, fx: u64) -> u64 {
+    // checked last, as `fresh` records the effect done
+    let on = on && muted() == Mute::Off && fresh(fx);
+    PRINT.with(|p| {
+        let mut p = p.borrow_mut();
+        p.on = on;
+        p.parts.clear();
+        p.cur.clear();
+    });
+    TOK
+}
+
+/// Every piece of a print returns this, which the model passes to the next piece so the
+/// pieces stay in order
+const TOK: u64 = 0;
+
+/// The first `n` bytes of `word`, little-endian, where `on`
+pub fn pr_text(_tok: u64, on: bool, word: u64, n: u32) -> u64 {
+    PRINT.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.on && on {
+            let n = (n as usize).min(8);
+            p.cur.extend_from_slice(&word.to_le_bytes()[..n]);
+        }
+    });
+    TOK
+}
+
+/// Integer `v`, where `on`
+pub fn pr_int(_tok: u64, on: bool, v: i64) -> u64 {
+    PRINT.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.on && on {
+            p.cur.extend_from_slice(v.to_string().as_bytes());
+        }
+    });
+    TOK
+}
+
+/// Ends `Print`'s first value
+pub fn pr_next(_tok: u64, _on: bool) -> u64 {
+    PRINT.with(|p| {
+        let mut p = p.borrow_mut();
+        let cur = std::mem::take(&mut p.cur);
+        p.parts.push(String::from_utf8_lossy(&cur).into_owned());
+    });
+    TOK
+}
+
+/// Ends the print, writing its line
+pub fn pr_end(_tok: u64, _on: bool) -> u64 {
+    let line = PRINT.with(|p| {
+        let mut p = p.borrow_mut();
+        let cur = std::mem::take(&mut p.cur);
+        p.parts.push(String::from_utf8_lossy(&cur).into_owned());
+        let on = std::mem::replace(&mut p.on, false);
+        let parts = std::mem::take(&mut p.parts);
+        on.then(|| {
+            parts
+                .iter()
+                .map(|v| ppr(v))
+                .collect::<Vec<_>>()
+                .join("  ")
+        })
+    });
+    if let Some(line) = line {
+        print_line(&line);
+    }
+    TOK
+}
+
+/// Writes one print's text to stdout, each of its lines as `print: <line>`, in one write
+fn print_line(text: &str) {
+    let mut out = String::new();
+    for l in text.split('\n') {
+        out.push_str("print: ");
+        out.push_str(l);
+        out.push('\n');
+    }
+    let mut stdout = std::io::stdout().lock();
+    // a closed stdout loses the line, as it would lose TLC's
+    let _ = stdout.write_all(out.as_bytes());
+    let _ = stdout.flush();
+}
+
+/// The runtime as C function pointers, in the order of the model ABI's `ws_runtime`
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Hooks {
+    pub level: extern "C" fn() -> i64,
+    pub reg_has: extern "C" fn(u64, i64) -> bool,
+    pub reg_get: extern "C" fn(u64, i64) -> i64,
+    pub reg_set: extern "C" fn(bool, u64, i64, i64) -> u64,
+    pub pr_begin: extern "C" fn(bool, u64) -> u64,
+    pub pr_text: extern "C" fn(u64, bool, u64, u32) -> u64,
+    pub pr_int: extern "C" fn(u64, bool, i64) -> u64,
+    pub pr_next: extern "C" fn(u64, bool) -> u64,
+    pub pr_end: extern "C" fn(u64, bool) -> u64,
+    pub expand_begin: extern "C" fn() -> u64,
+}
+
+mod c {
+    pub extern "C" fn level() -> i64 {
+        super::level()
+    }
+    pub extern "C" fn reg_has(fx: u64, i: i64) -> bool {
+        super::reg_has(fx, i)
+    }
+    pub extern "C" fn reg_get(fx: u64, i: i64) -> i64 {
+        super::reg_get(fx, i)
+    }
+    pub extern "C" fn reg_set(on: bool, fx: u64, i: i64, v: i64) -> u64 {
+        super::reg_set(on, fx, i, v)
+    }
+    pub extern "C" fn pr_begin(on: bool, fx: u64) -> u64 {
+        super::pr_begin(on, fx)
+    }
+    pub extern "C" fn pr_text(t: u64, on: bool, w: u64, n: u32) -> u64 {
+        super::pr_text(t, on, w, n)
+    }
+    pub extern "C" fn pr_int(t: u64, on: bool, v: i64) -> u64 {
+        super::pr_int(t, on, v)
+    }
+    pub extern "C" fn pr_next(t: u64, on: bool) -> u64 {
+        super::pr_next(t, on)
+    }
+    pub extern "C" fn pr_end(t: u64, on: bool) -> u64 {
+        super::pr_end(t, on)
+    }
+    pub extern "C" fn expand_begin() -> u64 {
+        super::expand_begin()
+    }
+}
+
+/// The runtime for code built outside the runner
+pub static HOOKS: Hooks = Hooks {
+    level: c::level,
+    reg_has: c::reg_has,
+    reg_get: c::reg_get,
+    reg_set: c::reg_set,
+    pr_begin: c::pr_begin,
+    pr_text: c::pr_text,
+    pr_int: c::pr_int,
+    pr_next: c::pr_next,
+    pr_end: c::pr_end,
+    expand_begin: c::expand_begin,
+};
+
+/// Value text `v` as TLC prints it (`Values.ppr`): on one line when it fits in 80 columns,
+/// else broken over lines by `tlc2.pprint.PrettyPrint.mypp`
+pub fn ppr(v: &str) -> String {
+    pprint::mypp(v, 80)
+}
+
+/// A port of TLC's `tlc2.pprint` (MIT License, Copyright (c) Microsoft Corporation), which
+/// parses a value's text into a tree and formats it to a width
+mod pprint {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum K {
+        Constant,
+        Set,
+        Sequence,
+        Record,
+        RecordPair,
+        Function,
+        FunctionPair,
+        Subset,
+    }
+
+    struct Node {
+        k: K,
+        first: usize,
+        last: usize,
+        children: Vec<Node>,
+    }
+
+    impl Node {
+        fn value(&self, s: &[char]) -> String {
+            s[self.first..=self.last].iter().collect()
+        }
+        fn len(&self) -> usize {
+            self.last + 1 - self.first
+        }
+    }
+
+    /// `PrettyPrint.mypp`: `v` formatted to `width`, or `v` itself when it does not parse
+    pub fn mypp(v: &str, width: usize) -> String {
+        let s: Vec<char> = v.chars().collect();
+        if s.is_empty() {
+            return v.to_string();
+        }
+        let Some(tree) = parse(&s, 0) else {
+            return v.to_string();
+        };
+        if tree.last + 1 < s.len() {
+            return v.to_string();
+        }
+        format(&s, &tree, width as isize, 0, "")
+    }
+
+    fn at(s: &[char], i: usize) -> Option<char> {
+        s.get(i).copied()
+    }
+
+    fn skip_ws(s: &[char], mut i: usize) -> Option<usize> {
+        while at(s, i)?.is_whitespace() {
+            i += 1;
+        }
+        Some(i)
+    }
+
+    fn starts(s: &[char], i: usize, p: &str) -> bool {
+        let p: Vec<char> = p.chars().collect();
+        s.len() >= i + p.len() && s[i..i + p.len()] == p[..]
+    }
+
+    fn parse(s: &[char], i: usize) -> Option<Node> {
+        let i = skip_ws(s, i)?;
+        match at(s, i)? {
+            '{' => list(s, i, K::Set, 1, '}', ","),
+            '<' => {
+                let mut n = list(s, i, K::Sequence, 2, '>', ",")?;
+                // the second '>' of '>>'
+                n.last += 1;
+                Some(n)
+            }
+            '[' => list(s, i, K::Record, 1, ']', ","),
+            '(' => list(s, i, K::Function, 1, ')', "@@"),
+            _ if starts(s, i, "SUBSET") => {
+                let j = skip_ws(s, i + 6)?;
+                let e = parse(s, j)?;
+                Some(Node {
+                    k: K::Subset,
+                    first: i,
+                    last: e.last,
+                    children: vec![e],
+                })
+            }
+            _ => constant(s, i),
+        }
+    }
+
+    /// A set, sequence, record or function: `open` characters, then elements (or pairs)
+    /// separated by `sep` up to `close`
+    fn list(s: &[char], i: usize, k: K, open: usize, close: char, sep: &str) -> Option<Node> {
+        let mut last = skip_ws(s, i + open)?;
+        let mut children = Vec::new();
+        while at(s, last)? != close {
+            let e = match k {
+                K::Record => pair(s, last, K::RecordPair, "|->")?,
+                K::Function => pair(s, last, K::FunctionPair, ":>")?,
+                _ => parse(s, last)?,
+            };
+            last = skip_ws(s, e.last + 1)?;
+            if starts(s, last, sep) {
+                last += sep.chars().count();
+            }
+            last = skip_ws(s, last)?;
+            children.push(e);
+        }
+        Some(Node {
+            k,
+            first: i,
+            last,
+            children,
+        })
+    }
+
+    fn pair(s: &[char], i: usize, k: K, div: &str) -> Option<Node> {
+        let a = parse(s, i)?;
+        let mut last = skip_ws(s, a.last + 1)?;
+        if !starts(s, last, div) {
+            return None;
+        }
+        last = skip_ws(s, last + div.chars().count())?;
+        let b = parse(s, last)?;
+        Some(Node {
+            k,
+            first: i,
+            last: b.last,
+            children: vec![a, b],
+        })
+    }
+
+    fn constant(s: &[char], i: usize) -> Option<Node> {
+        let first = skip_ws(s, i)?;
+        let mut last = first;
+        let node = |last| {
+            Some(Node {
+                k: K::Constant,
+                first,
+                last,
+                children: Vec::new(),
+            })
+        };
+        if at(s, first)? == '"' {
+            loop {
+                last += 1;
+                if at(s, last)? == '"' {
+                    break;
+                }
+            }
+            return node(last);
+        }
+        if at(s, last)?.is_ascii_digit()
+            && let Some(n) = interval(s, i)
+        {
+            return Some(n);
+        }
+        if at(s, last)? == '-' {
+            last += 1;
+            while at(s, last)?.is_ascii_digit() {
+                last += 1;
+                if last == s.len() {
+                    break;
+                }
+            }
+            return node(last - 1);
+        }
+        if at(s, last)?.is_alphanumeric() {
+            while at(s, last)?.is_alphanumeric() {
+                last += 1;
+                if last == s.len() {
+                    break;
+                }
+            }
+            return node(last - 1);
+        }
+        None
+    }
+
+    fn interval(s: &[char], first: usize) -> Option<Node> {
+        let mut last = first;
+        if !at(s, last)?.is_ascii_digit() {
+            return None;
+        }
+        while last < s.len() && s[last].is_ascii_digit() {
+            last += 1;
+        }
+        if !starts(s, last, "..") {
+            return None;
+        }
+        last += 2;
+        if !at(s, last)?.is_ascii_digit() {
+            return None;
+        }
+        while at(s, last)?.is_ascii_digit() {
+            last += 1;
+            if last == s.len() {
+                break;
+            }
+        }
+        Some(Node {
+            k: K::Constant,
+            first,
+            last: last - 1,
+            children: Vec::new(),
+        })
+    }
+
+    fn format(s: &[char], v: &Node, width: isize, trailer: isize, pad: &str) -> String {
+        if v.len() as isize <= width - trailer {
+            return v.value(s);
+        }
+        match v.k {
+            K::Constant | K::RecordPair | K::FunctionPair => v.value(s),
+            K::Set => simple(s, v, width, trailer, pad, "{ ", " }", "  ", ","),
+            K::Sequence => simple(s, v, width, trailer, pad, "<< ", " >>", "   ", ","),
+            K::Subset => simple(s, v, width, trailer, pad, "SUBSET ", " ", " ", ","),
+            K::Function => pairs(s, v, width, trailer, pad, ("( ", " )", "  ", " @@", " :>", "    ")),
+            K::Record => pairs(s, v, width, trailer, pad, ("[ ", " ]", "  ", ",", " |->", "    ")),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn simple(
+        s: &[char],
+        v: &Node,
+        width: isize,
+        trailer: isize,
+        pad: &str,
+        open: &str,
+        close: &str,
+        ipad: &str,
+        sep: &str,
+    ) -> String {
+        let width = width - open.len().max(ipad.len()) as isize;
+        let trailer = trailer + close.len() as isize;
+        let pad = format!("{pad}{ipad}");
+        let mut o = String::from(open);
+        let n = v.children.len();
+        for (i, c) in v.children.iter().enumerate() {
+            if i + 1 < n {
+                o += &format(s, c, width, sep.len() as isize, &pad);
+                o += sep;
+                o.push('\n');
+                o += &pad;
+            } else {
+                o += &format(s, c, width, trailer, &pad);
+            }
+        }
+        o + close
+    }
+
+    fn pairs(
+        s: &[char],
+        v: &Node,
+        width: isize,
+        trailer: isize,
+        pad: &str,
+        (open, close, ipad, sep, div, divpad): (&str, &str, &str, &str, &str, &str),
+    ) -> String {
+        let width = width - open.len().max(ipad.len()) as isize;
+        let trailer = trailer + close.len() as isize;
+        let pad = format!("{pad}{ipad}");
+        let dp = format!("{pad}{divpad}");
+        let (sepl, divl, dpl) = (sep.len() as isize, div.len() as isize, divpad.len() as isize);
+        let mut o = String::from(open);
+        let n = v.children.len();
+        for (i, p) in v.children.iter().enumerate() {
+            let (a, b) = (&p.children[0], &p.children[1]);
+            let (al, bl) = (a.len() as isize, b.len() as isize);
+            if i + 1 < n {
+                if al + divl + 1 + bl + sepl <= width {
+                    o += &format!("{}{div} {}{sep}\n{pad}", a.value(s), b.value(s));
+                } else if al + divl <= width {
+                    o += &format!(
+                        "{}{div}\n{dp}{}{sep}\n{pad}",
+                        a.value(s),
+                        format(s, b, width - dpl, sepl, &dp)
+                    );
+                } else {
+                    o += &format!(
+                        "{}{div}\n{dp}{}{sep}\n{pad}",
+                        format(s, a, width, trailer + divl, &pad),
+                        format(s, b, width - dpl, sepl, &dp)
+                    );
+                }
+            } else if al + divl + 1 + bl <= width - trailer {
+                o += &format!("{}{div} {}", a.value(s), b.value(s));
+            } else if al + divl <= width {
+                o += &format!(
+                    "{}{div}\n{dp}{}",
+                    a.value(s),
+                    format(s, b, width - dpl, trailer, &dp)
+                );
+            } else {
+                o += &format!(
+                    "{}{div}\n{dp}{}",
+                    format(s, a, width, trailer + divl, &pad),
+                    format(s, b, width - dpl, trailer, &dp)
+                );
+            }
+        }
+        o + close
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_values_print_as_they_are() {
+        assert_eq!(ppr("<<1, \"a\">>"), "<<1, \"a\">>");
+        assert_eq!(ppr("[a |-> 1, b |-> {}]"), "[a |-> 1, b |-> {}]");
+        // text that does not parse prints as it is
+        assert_eq!(ppr("a_b"), "a_b");
+    }
+
+    #[test]
+    fn long_values_wrap_at_80_columns_as_tlc_wraps_them() {
+        let xs: Vec<String> = (1..=30).map(|i| (i * 1000).to_string()).collect();
+        let v = format!("<<{}>>", xs.join(", "));
+        let want: Vec<String> = xs
+            .iter()
+            .enumerate()
+            .map(|(i, x)| {
+                let lead = if i == 0 { "<< " } else { "   " };
+                let tail = if i + 1 == xs.len() { " >>" } else { "," };
+                format!("{lead}{x}{tail}")
+            })
+            .collect();
+        assert_eq!(ppr(&v), want.join("\n"));
+        let r = format!("[a |-> {v}, b |-> 2]");
+        let got = ppr(&r);
+        assert!(got.starts_with("[ a |->\n      << 1000,\n         2000,"), "{got}");
+        assert!(got.ends_with(" >>,\n  b |-> 2 ]"), "{got}");
+    }
+
+    #[test]
+    fn a_shared_effect_happens_once_per_expansion() {
+        expand_begin();
+        assert!(fresh(7));
+        assert!(!fresh(7));
+        assert!(fresh(0) && fresh(0));
+        expand_begin();
+        assert!(fresh(7));
+    }
+}

@@ -40,10 +40,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::ast;
-use crate::diag::Diagnostic;
+use crate::diag::{Diagnostic, Range};
 
 pub use from_ast::spelling;
-pub use instance::{Expanded, expand};
+pub use instance::{Expanded, constant_arity, expand, operator_substitute};
 
 /// The set an unbounded `CHOOSE x : P`, `\A x : P` or `\E x : P` ranges over; no TLA+ name
 /// holds a `$`, so a spec cannot define it
@@ -213,6 +213,15 @@ pub enum Decl {
     },
 }
 
+/// An ASSUME of a module
+#[derive(Clone, Debug, PartialEq)]
+pub struct Assume {
+    /// What is assumed
+    pub expr: Ast,
+    /// Where the assumed expression is, which TLC names a false assumption by
+    pub range: Range,
+}
+
 /// A lowered module
 #[derive(Clone, Debug, Default)]
 pub struct Module {
@@ -229,8 +238,8 @@ pub struct Module {
     pub variables: Vec<String>,
     /// The definitions, in order; a recursive function definition is two (see [`lower`])
     pub defs: Vec<Rc<Def>>,
-    /// The ASSUME expressions, in order
-    pub assumes: Vec<Ast>,
+    /// The ASSUMEs, in order
+    pub assumes: Vec<Assume>,
     /// The module's INSTANCEs in order, then those of LET expressions, which are brought to
     /// module level under their own names (`LET I == INSTANCE M IN I!D` reads `I!D`), once
     /// for each name

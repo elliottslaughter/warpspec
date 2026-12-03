@@ -78,6 +78,10 @@ fn the_repo_kernels_crate_gates_its_builtin_models() {
     assert!(lib.contains(&format!(
         "#[cfg(feature = \"{KERNELS_BUILTIN_FEATURE}\")]\n#[path = \"../../model/lamport.rs\"]\nmod lamport;"
     )));
+    // the built-in live_* models' recording kernels too, which name those models' modules
+    assert!(lib.contains(&format!(
+        "#[cfg(feature = \"{KERNELS_BUILTIN_FEATURE}\")]\ngen_live_kernels! {{\n    live_counter:"
+    )));
     assert!(lib.trim_end().ends_with("include!(\"models.rs\");"));
     let models = std::fs::read_to_string(kernels.join("src/models.rs")).unwrap();
     assert!(!models.lines().any(|l| l.starts_with("gen_kernels!")));

@@ -31,5 +31,12 @@ inline uint ctz(uint x) { return x ? (uint)__builtin_ctz(x) : 32u; }
 inline ulong ctz(ulong x) { return x ? (ulong)__builtin_ctzl(x) : 64ul; }
 inline uint clz(uint x) { return x ? (uint)__builtin_clz(x) : 32u; }
 inline ulong clz(ulong x) { return x ? (ulong)__builtin_clzl(x) : 64ul; }
+template <typename T> inline T reverse_bits(T x) {
+    T r = 0;
+    for (size_t i = 0; i < sizeof(T) * 8; i++) {
+        r = (T)((r << 1) | ((x >> i) & 1));
+    }
+    return r;
+}
 template <typename T> inline T min(T a, T b) { return b < a ? b : a; }
 template <typename T> inline T max(T a, T b) { return a < b ? b : a; }

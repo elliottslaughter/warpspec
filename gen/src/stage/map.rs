@@ -83,10 +83,14 @@ pub(super) fn v_class(v: &V) -> Option<Class> {
             let first = cs.next()?;
             cs.all(|c| c == first).then_some(first)
         }
-        V::Rec(_) | V::Fun(_) | V::Tup(_) | V::Seq(..) | V::Var(..) | V::Map { .. } => {
-            Some(Class::Fun)
-        }
-        V::Set(..) | V::Elems(_) | V::X(_) => Some(Class::Set),
+        V::Rec(_)
+        | V::Fun(_)
+        | V::Tup(_)
+        | V::Seq(..)
+        | V::Var(..)
+        | V::Map { .. }
+        | V::RtFun(..) => Some(Class::Fun),
+        V::Set(..) | V::Elems(_) | V::X(_) | V::Sparse(..) => Some(Class::Set),
     }
 }
 

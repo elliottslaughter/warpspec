@@ -17,8 +17,9 @@ use syn::{
 
 use crate::gpu::Blocker;
 use crate::ir::{
-    Arg, Arm, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Live,
-    Liveness, Local, LocalDecl, Meta, Module, Param, Pass, Place, SinkCall, Stmt, Table, Ty, UnOp,
+    Arg, Arm, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, HostFn, Int, Intrinsic, Label,
+    Live, Liveness, Local, LocalDecl, Meta, Module, Param, Pass, Place, SinkCall, Stmt, Table, Ty,
+    UnOp,
 };
 
 type R<T> = Result<T, String>;
@@ -77,6 +78,10 @@ fn lower_text(src: &str) -> R<Module> {
             .items
             .iter()
             .any(|i| matches!(i, Item::Fn(f) if f.sig.ident == "canon")),
+        pruned_checks: m.pruned_checks,
+        // the generator writes `rt_start` only in a model that calls the checker's runtime
+        runtime: m.fns.contains_key("rt_start"),
+        one_worker: m.consts.contains_key("RT_ONE_WORKER") && m.int_const("RT_ONE_WORKER")? != 0,
     };
     // the atoms only the liveness pass reads: outside the subset, they are left out with the
     // reason, so the safety search still lowers
@@ -283,9 +288,48 @@ impl Sig {
 /// Items the device code doesn't use, or that every backend's kernels provide themselves
 const SKIP_FNS: &[&str] = &["load", "store", "successors_inline", "slot_of"];
 
+/// Whether an item belongs to the checks TLC makes on the states and steps CONSTRAINT or
+/// ACTION_CONSTRAINT prunes. The lowered kernels do not make them, as the default CUDA build
+/// does not (`warpspec_gpu_pruned_checks`), so they are dropped with each
+/// `if S::PRUNED && ..` that calls them, and `Meta::pruned_checks` records that the model had
+/// them, for `lower_model` to refuse it
+fn pruned_check(name: &str) -> bool {
+    matches!(
+        name,
+        "pruned" | "INIT_PRUNED" | "PRUNED_PROPERTY" | "PRUNED_TRUNCATED" | "HAS_PRUNED_CHECKS"
+    ) || pruned_slot(name)
+}
+
+/// Whether `name` is a slot's `pruned_<k>`, which the generator writes only for a slot whose
+/// pruned successors have checks to make
+fn pruned_slot(name: &str) -> bool {
+    name.strip_prefix("pruned_")
+        .is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `cond` is `S::PRUNED && ..`, which holds only for a sink that asks for the checks
+/// on pruned successors, which the lowered kernels never do
+fn asks_pruned(cond: &SynExpr) -> bool {
+    match cond {
+        SynExpr::Binary(b) if matches!(b.op, SynBin::And(_)) => asks_pruned(&b.left),
+        SynExpr::Path(p) => {
+            let segs: Vec<String> = p
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            segs == ["S", "PRUNED"]
+        }
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 struct ModuleCx {
     words: u64,
+    /// Whether the model checks pruned states, which the lowering leaves out
+    pruned_checks: bool,
     consts: HashMap<String, ConstCx>,
     fns: HashMap<String, Sig>,
     init: Vec<u64>,
@@ -297,6 +341,15 @@ struct ModuleCx {
 
 /// Whether an item is compiled for the host only: `#[cfg(not(target_arch = "nvptx64"))]`
 /// marks the trace and liveness modules, and the device code has no other cfg
+/// The runtime function a path `rt::name` names
+fn host_fn(p: &syn::Path) -> Option<HostFn> {
+    let segs: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+    match segs.as_slice() {
+        [m, n] if m == "rt" => HostFn::from_name(n),
+        _ => None,
+    }
+}
+
 fn host_only(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| a.path().is_ident("cfg"))
 }
@@ -526,10 +579,15 @@ impl ModuleCx {
                     }
                     live_items = on.then_some(items);
                 }
-                Item::Const(c) => self.collect_const(c)?,
+                Item::Const(c) if c.ident == "INIT_PRUNED" => {
+                    self.pruned_checks |= !matches!(&*c.expr, SynExpr::Reference(r) if matches!(&*r.expr, SynExpr::Array(a) if a.elems.is_empty()));
+                }
+                Item::Fn(f) if pruned_slot(&f.sig.ident.to_string()) => self.pruned_checks = true,
+                Item::Const(c) if !pruned_check(&c.ident.to_string()) => self.collect_const(c)?,
                 Item::Fn(f)
                     if !host_only(&f.attrs)
-                        && !SKIP_FNS.contains(&f.sig.ident.to_string().as_str()) =>
+                        && !SKIP_FNS.contains(&f.sig.ident.to_string().as_str())
+                        && !pruned_check(&f.sig.ident.to_string()) =>
                 {
                     let sig = self.sig(f)?;
                     self.fns.insert(f.sig.ident.to_string(), sig);
@@ -1381,6 +1439,7 @@ impl<'m> FnCx<'m> {
                 });
                 Ok(())
             }
+            SynExpr::If(i) if i.else_branch.is_none() && asks_pruned(&i.cond) => Ok(()),
             SynExpr::If(i) => {
                 let s = self.if_stmt(i, fn_ret)?;
                 out.stmts.push(s);
@@ -2144,6 +2203,7 @@ impl<'m> FnCx<'m> {
             ("count_ones", 0) => u32_res(Intrinsic::CountOnes, rc),
             ("trailing_zeros", 0) => u32_res(Intrinsic::TrailingZeros, rc),
             ("leading_zeros", 0) => u32_res(Intrinsic::LeadingZeros, rc),
+            ("reverse_bits", 0) => (call(Intrinsic::ReverseBits, vec![rc], ty), t),
             ("len", 0) => match t {
                 T::Array(_, n) => (int_lit(Int::U64, i128::from(n))?, T::Int(Int::U64)),
                 _ if self.infer => (int_lit(Int::U64, 0)?, T::Int(Int::U64)),
@@ -2157,6 +2217,9 @@ impl<'m> FnCx<'m> {
         let SynExpr::Path(p) = &*c.func else {
             return Err("call of a non-path".into());
         };
+        if let Some(f) = host_fn(&p.path) {
+            return self.host_call(f, c);
+        }
         let name = ident_of(&p.path).ok_or("call of a qualified path")?;
         let sig = self
             .m
@@ -2195,6 +2258,36 @@ impl<'m> FnCx<'m> {
                 ty,
             },
             sig.ret,
+        ))
+    }
+
+    /// A call of the checker's runtime, `rt::name(..)`
+    fn host_call(&mut self, f: HostFn, c: &syn::ExprCall) -> R<(Expr, T)> {
+        let (params, ret) = f.sig();
+        if params.len() != c.args.len() {
+            return Err(format!("rt::{}: argument count", f.name()));
+        }
+        let mut args = Vec::new();
+        for (a, pt) in c.args.iter().zip(&params) {
+            let pt = match pt {
+                Ty::Bool => T::Bool,
+                Ty::Int(i) => T::Int(*i),
+                _ => unreachable!("the runtime takes integers and booleans"),
+            };
+            let (code, at) = self.expr(a, Some(&pt))?;
+            args.push(self.coerce(code, &at, &pt)?);
+        }
+        let t = match &ret {
+            Ty::Bool => T::Bool,
+            Ty::Int(i) => T::Int(*i),
+            _ => unreachable!("the runtime returns integers and booleans"),
+        };
+        Ok((
+            Expr {
+                kind: ExprKind::Host(f, args),
+                ty: ret,
+            },
+            t,
         ))
     }
 

@@ -128,6 +128,12 @@ pub trait Sink {
     fn emit(&mut self, s: &State);
     /// A value left the range its encoding holds
     fn overflow(&mut self);
+    /// Whether `successors` runs the checks TLC still makes on a successor CONSTRAINT or
+    /// ACTION_CONSTRAINT prunes, and reports their failures to `pruned`
+    const PRUNED: bool;
+    /// A successor CONSTRAINT or ACTION_CONSTRAINT pruned failed a check TLC still makes on
+    /// it, with the code `pruned` gives; called once for each time the successor is generated
+    fn pruned(&mut self, code: u32);
 }
 
 const BUILT: u32 = 0;
@@ -164,6 +170,19 @@ pub const INIT: [State; 1] = [
 ];
 /// Init's states as TLC counts them generated, before the CONSTRAINT
 pub const INIT_GENERATED: u64 = 1;
+/// Whether TLC stops with an error evaluating the VIEW of the initial state after the last of
+/// `INIT`, once `INIT` is checked
+pub const INIT_ERROR: bool = false;
+/// Whether the cfg's VIEW fingerprints the states, so one fingerprint can stand for several
+pub const VIEW: bool = false;
+
+/// Init's states the CONSTRAINT prunes that fail a check TLC still makes on them, one
+/// code each: an `invariants_hold` code, or `PRUNED_PROPERTY` | 1 + an index into `live::INIT`
+pub const INIT_PRUNED: &[u32] = &[];
+
+/// Whether CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks: a slot with a
+/// `pruned` check or an `INIT_PRUNED` state
+pub const HAS_PRUNED_CHECKS: bool = false;
 
 /// Bit k of word k / 64 set when slot k's guards over the current state hold
 #[inline(always)]
@@ -1025,11 +1044,11 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v1364: bool = !v1363;
             let v1365: bool = !v1364;
             let v1366: bool = v1361;
-            let v1367: i64 = if v1361 { -1i64 } else { v1360 };
+            let v1367: i64 = if v1361 { (-1i64) } else { v1360 };
             let v1368: bool = (v1306 == 0x0u64);
-            let v1369: i64 = if v1368 { -1i64 } else { v1367 };
-            let v1370: bool = v1369 == -1i64;
-            let v1378: bool = -1i64 == v1369;
+            let v1369: i64 = if v1368 { (-1i64) } else { v1367 };
+            let v1370: bool = v1369 == (-1i64);
+            let v1378: bool = (-1i64) == v1369;
             let v1379: bool = v806 & v1378;
             let v1389: bool = v807 & v1378;
             let v1400: bool = v808 & v1378;
@@ -1236,11 +1255,11 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v2335: bool = !v2334;
             let v2336: bool = !v2335;
             let v2337: bool = v2332;
-            let v2338: i64 = if v2332 { -1i64 } else { v2331 };
+            let v2338: i64 = if v2332 { (-1i64) } else { v2331 };
             let v2339: bool = (v2277 == 0x0u64);
-            let v2340: i64 = if v2339 { -1i64 } else { v2338 };
-            let v2341: bool = v2340 == -1i64;
-            let v2349: bool = -1i64 == v2340;
+            let v2340: i64 = if v2339 { (-1i64) } else { v2338 };
+            let v2341: bool = v2340 == (-1i64);
+            let v2349: bool = (-1i64) == v2340;
             let v2350: bool = v1777 & v2349;
             let v2360: bool = v1778 & v2349;
             let v2371: bool = v1779 & v2349;
@@ -1447,11 +1466,11 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v3306: bool = !v3305;
             let v3307: bool = !v3306;
             let v3308: bool = v3303;
-            let v3309: i64 = if v3303 { -1i64 } else { v3302 };
+            let v3309: i64 = if v3303 { (-1i64) } else { v3302 };
             let v3310: bool = (v3248 == 0x0u64);
-            let v3311: i64 = if v3310 { -1i64 } else { v3309 };
-            let v3312: bool = v3311 == -1i64;
-            let v3320: bool = -1i64 == v3311;
+            let v3311: i64 = if v3310 { (-1i64) } else { v3309 };
+            let v3312: bool = v3311 == (-1i64);
+            let v3320: bool = (-1i64) == v3311;
             let v3321: bool = v2748 & v3320;
             let v3331: bool = v2749 & v3320;
             let v3342: bool = v2750 & v3320;
@@ -1657,11 +1676,11 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v4276: bool = !v4275;
             let v4277: bool = !v4276;
             let v4278: bool = v4273;
-            let v4279: i64 = if v4273 { -1i64 } else { v4272 };
+            let v4279: i64 = if v4273 { (-1i64) } else { v4272 };
             let v4280: bool = (v4218 == 0x0u64);
-            let v4281: i64 = if v4280 { -1i64 } else { v4279 };
-            let v4282: bool = v4281 == -1i64;
-            let v4290: bool = -1i64 == v4281;
+            let v4281: i64 = if v4280 { (-1i64) } else { v4279 };
+            let v4282: bool = v4281 == (-1i64);
+            let v4290: bool = (-1i64) == v4281;
             let v4291: bool = v3718 & v4290;
             let v4301: bool = v3719 & v4290;
             let v4312: bool = v3720 & v4290;
@@ -1880,11 +1899,11 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v5836: bool = !v5835;
             let v5837: bool = !v5836;
             let v5838: bool = v5833;
-            let v5839: i64 = if v5833 { -1i64 } else { v5832 };
+            let v5839: i64 = if v5833 { (-1i64) } else { v5832 };
             let v5840: bool = (v5778 == 0x0u64);
-            let v5841: i64 = if v5840 { -1i64 } else { v5839 };
-            let v5842: bool = v5841 == -1i64;
-            let v5850: bool = -1i64 == v5841;
+            let v5841: i64 = if v5840 { (-1i64) } else { v5839 };
+            let v5842: bool = v5841 == (-1i64);
+            let v5850: bool = (-1i64) == v5841;
             let v5851: bool = v5278 & v5850;
             let v5861: bool = v5279 & v5850;
             let v5872: bool = v5280 & v5850;
@@ -2091,11 +2110,11 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v6807: bool = !v6806;
             let v6808: bool = !v6807;
             let v6809: bool = v6804;
-            let v6810: i64 = if v6804 { -1i64 } else { v6803 };
+            let v6810: i64 = if v6804 { (-1i64) } else { v6803 };
             let v6811: bool = (v6749 == 0x0u64);
-            let v6812: i64 = if v6811 { -1i64 } else { v6810 };
-            let v6813: bool = v6812 == -1i64;
-            let v6821: bool = -1i64 == v6812;
+            let v6812: i64 = if v6811 { (-1i64) } else { v6810 };
+            let v6813: bool = v6812 == (-1i64);
+            let v6821: bool = (-1i64) == v6812;
             let v6822: bool = v6249 & v6821;
             let v6832: bool = v6250 & v6821;
             let v6843: bool = v6251 & v6821;
@@ -2302,11 +2321,11 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v7778: bool = !v7777;
             let v7779: bool = !v7778;
             let v7780: bool = v7775;
-            let v7781: i64 = if v7775 { -1i64 } else { v7774 };
+            let v7781: i64 = if v7775 { (-1i64) } else { v7774 };
             let v7782: bool = (v7720 == 0x0u64);
-            let v7783: i64 = if v7782 { -1i64 } else { v7781 };
-            let v7784: bool = v7783 == -1i64;
-            let v7792: bool = -1i64 == v7783;
+            let v7783: i64 = if v7782 { (-1i64) } else { v7781 };
+            let v7784: bool = v7783 == (-1i64);
+            let v7792: bool = (-1i64) == v7783;
             let v7793: bool = v7220 & v7792;
             let v7803: bool = v7221 & v7792;
             let v7814: bool = v7222 & v7792;
@@ -2512,11 +2531,11 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v8748: bool = !v8747;
             let v8749: bool = !v8748;
             let v8750: bool = v8745;
-            let v8751: i64 = if v8745 { -1i64 } else { v8744 };
+            let v8751: i64 = if v8745 { (-1i64) } else { v8744 };
             let v8752: bool = (v8690 == 0x0u64);
-            let v8753: i64 = if v8752 { -1i64 } else { v8751 };
-            let v8754: bool = v8753 == -1i64;
-            let v8762: bool = -1i64 == v8753;
+            let v8753: i64 = if v8752 { (-1i64) } else { v8751 };
+            let v8754: bool = v8753 == (-1i64);
+            let v8762: bool = (-1i64) == v8753;
             let v8763: bool = v8190 & v8762;
             let v8773: bool = v8191 & v8762;
             let v8784: bool = v8192 & v8762;
@@ -2809,7 +2828,7 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v9768: u64 = (s[3] >> 0) & 0x3;
             let v9769: i64 = (v9768 as i64) + -1;
             let v9772: u64 = (s[3] >> 2) & 0x3;
-            let v9809: bool = v9769 == -1i64;
+            let v9809: bool = v9769 == (-1i64);
             let v9810: bool = v9772 == 0;
             let v9811: bool = v9809 & v9810;
             let v9812: bool = v9772 == 1;
@@ -2851,7 +2870,7 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v9859: u64 = (s[3] >> 16) & 0x3;
             let v9860: i64 = (v9859 as i64) + -1;
             let v9863: u64 = (s[3] >> 18) & 0x3;
-            let v9880: bool = v9860 == -1i64;
+            let v9880: bool = v9860 == (-1i64);
             let v9881: bool = v9863 == 0;
             let v9882: bool = v9880 & v9881;
             let v9883: bool = v9863 == 1;
@@ -3013,7 +3032,7 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v10667: u64 = (s[3] >> 4) & 0x3;
             let v10668: i64 = (v10667 as i64) + -1;
             let v10671: u64 = (s[3] >> 6) & 0x3;
-            let v10703: bool = v10668 == -1i64;
+            let v10703: bool = v10668 == (-1i64);
             let v10704: bool = v10671 == 0;
             let v10705: bool = v10703 & v10704;
             let v10706: bool = v10671 == 1;
@@ -3054,7 +3073,7 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v10757: u64 = (s[3] >> 20) & 0x3;
             let v10758: i64 = (v10757 as i64) + -1;
             let v10761: u64 = (s[3] >> 22) & 0x3;
-            let v10773: bool = v10758 == -1i64;
+            let v10773: bool = v10758 == (-1i64);
             let v10774: bool = v10761 == 0;
             let v10775: bool = v10773 & v10774;
             let v10776: bool = v10761 == 1;
@@ -3215,7 +3234,7 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v11564: u64 = (s[3] >> 8) & 0x3;
             let v11565: i64 = (v11564 as i64) + -1;
             let v11568: u64 = (s[3] >> 10) & 0x3;
-            let v11595: bool = v11565 == -1i64;
+            let v11595: bool = v11565 == (-1i64);
             let v11596: bool = v11568 == 0;
             let v11597: bool = v11595 & v11596;
             let v11598: bool = v11568 == 1;
@@ -3257,7 +3276,7 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v11655: u64 = (s[3] >> 24) & 0x3;
             let v11656: i64 = (v11655 as i64) + -1;
             let v11659: u64 = (s[3] >> 26) & 0x3;
-            let v11666: bool = v11656 == -1i64;
+            let v11666: bool = v11656 == (-1i64);
             let v11667: bool = v11659 == 0;
             let v11668: bool = v11666 & v11667;
             let v11669: bool = v11659 == 1;
@@ -3419,7 +3438,7 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v12463: u64 = (s[3] >> 12) & 0x3;
             let v12464: i64 = (v12463 as i64) + -1;
             let v12467: u64 = (s[3] >> 14) & 0x3;
-            let v12489: bool = v12464 == -1i64;
+            let v12489: bool = v12464 == (-1i64);
             let v12490: bool = v12467 == 0;
             let v12491: bool = v12489 & v12490;
             let v12492: bool = v12467 == 1;
@@ -3460,7 +3479,7 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v12553: u64 = (s[3] >> 28) & 0x3;
             let v12554: i64 = (v12553 as i64) + -1;
             let v12557: u64 = (s[3] >> 30) & 0x3;
-            let v12559: bool = v12554 == -1i64;
+            let v12559: bool = v12554 == (-1i64);
             let v12560: bool = v12557 == 0;
             let v12561: bool = v12559 & v12560;
             let v12562: bool = v12557 == 1;
@@ -3618,6 +3637,17 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
     }
 }
 
+/// The code of the first check TLC still makes that fails on the successor slot `k`
+/// builds from `s`, with its cursor at `it`, when CONSTRAINT or ACTION_CONSTRAINT prunes it:
+/// an `invariants_hold` code, `PRUNED_PROPERTY` | 1 + an index into `live::ACTION`, or
+/// `PRUNED_TRUNCATED`; 0 when every check holds
+#[cfg_attr(warpspec_gpu_pruned_checks, inline(always))]
+pub fn pruned(s: &State, k: u32, it: &[u64]) -> u32 {
+    match k {
+        _ => 0,
+    }
+}
+
 /// Every successor of `s`, one per enabled slot, all emitted from one call site;
 /// returns how many were generated (0 is a deadlock)
 #[inline(always)]
@@ -3644,6 +3674,15 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                         sink.emit(&t);
                     } else if c == OVERFLOW {
                         sink.overflow();
+                    }
+                }
+                if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
+                    let code = pruned(s, k, &[]);
+                    // once per generated copy, as TLC checks and reports each
+                    let mut j = r >> 2;
+                    while code != 0 && j > 0 {
+                        j -= 1;
+                        sink.pruned(code);
                     }
                 }
             }
@@ -4000,11 +4039,11 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v1364: bool = !v1363;
             let v1365: bool = !v1364;
             let v1366: bool = v1361;
-            let v1367: i64 = if v1361 { -1i64 } else { v1360 };
+            let v1367: i64 = if v1361 { (-1i64) } else { v1360 };
             let v1368: bool = (v1306 == 0x0u64);
-            let v1369: i64 = if v1368 { -1i64 } else { v1367 };
-            let v1370: bool = v1369 == -1i64;
-            let v1378: bool = -1i64 == v1369;
+            let v1369: i64 = if v1368 { (-1i64) } else { v1367 };
+            let v1370: bool = v1369 == (-1i64);
+            let v1378: bool = (-1i64) == v1369;
             let v1379: bool = v806 & v1378;
             let v1389: bool = v807 & v1378;
             let v1400: bool = v808 & v1378;
@@ -4229,11 +4268,11 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v2335: bool = !v2334;
             let v2336: bool = !v2335;
             let v2337: bool = v2332;
-            let v2338: i64 = if v2332 { -1i64 } else { v2331 };
+            let v2338: i64 = if v2332 { (-1i64) } else { v2331 };
             let v2339: bool = (v2277 == 0x0u64);
-            let v2340: i64 = if v2339 { -1i64 } else { v2338 };
-            let v2341: bool = v2340 == -1i64;
-            let v2349: bool = -1i64 == v2340;
+            let v2340: i64 = if v2339 { (-1i64) } else { v2338 };
+            let v2341: bool = v2340 == (-1i64);
+            let v2349: bool = (-1i64) == v2340;
             let v2350: bool = v1777 & v2349;
             let v2360: bool = v1778 & v2349;
             let v2371: bool = v1779 & v2349;
@@ -4458,11 +4497,11 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v3306: bool = !v3305;
             let v3307: bool = !v3306;
             let v3308: bool = v3303;
-            let v3309: i64 = if v3303 { -1i64 } else { v3302 };
+            let v3309: i64 = if v3303 { (-1i64) } else { v3302 };
             let v3310: bool = (v3248 == 0x0u64);
-            let v3311: i64 = if v3310 { -1i64 } else { v3309 };
-            let v3312: bool = v3311 == -1i64;
-            let v3320: bool = -1i64 == v3311;
+            let v3311: i64 = if v3310 { (-1i64) } else { v3309 };
+            let v3312: bool = v3311 == (-1i64);
+            let v3320: bool = (-1i64) == v3311;
             let v3321: bool = v2748 & v3320;
             let v3331: bool = v2749 & v3320;
             let v3342: bool = v2750 & v3320;
@@ -4686,11 +4725,11 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v4276: bool = !v4275;
             let v4277: bool = !v4276;
             let v4278: bool = v4273;
-            let v4279: i64 = if v4273 { -1i64 } else { v4272 };
+            let v4279: i64 = if v4273 { (-1i64) } else { v4272 };
             let v4280: bool = (v4218 == 0x0u64);
-            let v4281: i64 = if v4280 { -1i64 } else { v4279 };
-            let v4282: bool = v4281 == -1i64;
-            let v4290: bool = -1i64 == v4281;
+            let v4281: i64 = if v4280 { (-1i64) } else { v4279 };
+            let v4282: bool = v4281 == (-1i64);
+            let v4290: bool = (-1i64) == v4281;
             let v4291: bool = v3718 & v4290;
             let v4301: bool = v3719 & v4290;
             let v4312: bool = v3720 & v4290;
@@ -4945,11 +4984,11 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v5836: bool = !v5835;
             let v5837: bool = !v5836;
             let v5838: bool = v5833;
-            let v5839: i64 = if v5833 { -1i64 } else { v5832 };
+            let v5839: i64 = if v5833 { (-1i64) } else { v5832 };
             let v5840: bool = (v5778 == 0x0u64);
-            let v5841: i64 = if v5840 { -1i64 } else { v5839 };
-            let v5842: bool = v5841 == -1i64;
-            let v5850: bool = -1i64 == v5841;
+            let v5841: i64 = if v5840 { (-1i64) } else { v5839 };
+            let v5842: bool = v5841 == (-1i64);
+            let v5850: bool = (-1i64) == v5841;
             let v5851: bool = v5278 & v5850;
             let v5861: bool = v5279 & v5850;
             let v5872: bool = v5280 & v5850;
@@ -5174,11 +5213,11 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v6807: bool = !v6806;
             let v6808: bool = !v6807;
             let v6809: bool = v6804;
-            let v6810: i64 = if v6804 { -1i64 } else { v6803 };
+            let v6810: i64 = if v6804 { (-1i64) } else { v6803 };
             let v6811: bool = (v6749 == 0x0u64);
-            let v6812: i64 = if v6811 { -1i64 } else { v6810 };
-            let v6813: bool = v6812 == -1i64;
-            let v6821: bool = -1i64 == v6812;
+            let v6812: i64 = if v6811 { (-1i64) } else { v6810 };
+            let v6813: bool = v6812 == (-1i64);
+            let v6821: bool = (-1i64) == v6812;
             let v6822: bool = v6249 & v6821;
             let v6832: bool = v6250 & v6821;
             let v6843: bool = v6251 & v6821;
@@ -5403,11 +5442,11 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v7778: bool = !v7777;
             let v7779: bool = !v7778;
             let v7780: bool = v7775;
-            let v7781: i64 = if v7775 { -1i64 } else { v7774 };
+            let v7781: i64 = if v7775 { (-1i64) } else { v7774 };
             let v7782: bool = (v7720 == 0x0u64);
-            let v7783: i64 = if v7782 { -1i64 } else { v7781 };
-            let v7784: bool = v7783 == -1i64;
-            let v7792: bool = -1i64 == v7783;
+            let v7783: i64 = if v7782 { (-1i64) } else { v7781 };
+            let v7784: bool = v7783 == (-1i64);
+            let v7792: bool = (-1i64) == v7783;
             let v7793: bool = v7220 & v7792;
             let v7803: bool = v7221 & v7792;
             let v7814: bool = v7222 & v7792;
@@ -5631,11 +5670,11 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v8748: bool = !v8747;
             let v8749: bool = !v8748;
             let v8750: bool = v8745;
-            let v8751: i64 = if v8745 { -1i64 } else { v8744 };
+            let v8751: i64 = if v8745 { (-1i64) } else { v8744 };
             let v8752: bool = (v8690 == 0x0u64);
-            let v8753: i64 = if v8752 { -1i64 } else { v8751 };
-            let v8754: bool = v8753 == -1i64;
-            let v8762: bool = -1i64 == v8753;
+            let v8753: i64 = if v8752 { (-1i64) } else { v8751 };
+            let v8754: bool = v8753 == (-1i64);
+            let v8762: bool = (-1i64) == v8753;
             let v8763: bool = v8190 & v8762;
             let v8773: bool = v8191 & v8762;
             let v8784: bool = v8192 & v8762;
@@ -5982,7 +6021,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v9768: u64 = (s[3] >> 0) & 0x3;
             let v9769: i64 = (v9768 as i64) + -1;
             let v9772: u64 = (s[3] >> 2) & 0x3;
-            let v9809: bool = v9769 == -1i64;
+            let v9809: bool = v9769 == (-1i64);
             let v9810: bool = v9772 == 0;
             let v9811: bool = v9809 & v9810;
             let v9812: bool = v9772 == 1;
@@ -6042,7 +6081,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v9859: u64 = (s[3] >> 16) & 0x3;
             let v9860: i64 = (v9859 as i64) + -1;
             let v9863: u64 = (s[3] >> 18) & 0x3;
-            let v9880: bool = v9860 == -1i64;
+            let v9880: bool = v9860 == (-1i64);
             let v9881: bool = v9863 == 0;
             let v9882: bool = v9880 & v9881;
             let v9883: bool = v9863 == 1;
@@ -6366,7 +6405,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v10667: u64 = (s[3] >> 4) & 0x3;
             let v10668: i64 = (v10667 as i64) + -1;
             let v10671: u64 = (s[3] >> 6) & 0x3;
-            let v10703: bool = v10668 == -1i64;
+            let v10703: bool = v10668 == (-1i64);
             let v10704: bool = v10671 == 0;
             let v10705: bool = v10703 & v10704;
             let v10706: bool = v10671 == 1;
@@ -6425,7 +6464,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v10757: u64 = (s[3] >> 20) & 0x3;
             let v10758: i64 = (v10757 as i64) + -1;
             let v10761: u64 = (s[3] >> 22) & 0x3;
-            let v10773: bool = v10758 == -1i64;
+            let v10773: bool = v10758 == (-1i64);
             let v10774: bool = v10761 == 0;
             let v10775: bool = v10773 & v10774;
             let v10776: bool = v10761 == 1;
@@ -6748,7 +6787,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v11564: u64 = (s[3] >> 8) & 0x3;
             let v11565: i64 = (v11564 as i64) + -1;
             let v11568: u64 = (s[3] >> 10) & 0x3;
-            let v11595: bool = v11565 == -1i64;
+            let v11595: bool = v11565 == (-1i64);
             let v11596: bool = v11568 == 0;
             let v11597: bool = v11595 & v11596;
             let v11598: bool = v11568 == 1;
@@ -6808,7 +6847,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v11655: u64 = (s[3] >> 24) & 0x3;
             let v11656: i64 = (v11655 as i64) + -1;
             let v11659: u64 = (s[3] >> 26) & 0x3;
-            let v11666: bool = v11656 == -1i64;
+            let v11666: bool = v11656 == (-1i64);
             let v11667: bool = v11659 == 0;
             let v11668: bool = v11666 & v11667;
             let v11669: bool = v11659 == 1;
@@ -7132,7 +7171,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v12463: u64 = (s[3] >> 12) & 0x3;
             let v12464: i64 = (v12463 as i64) + -1;
             let v12467: u64 = (s[3] >> 14) & 0x3;
-            let v12489: bool = v12464 == -1i64;
+            let v12489: bool = v12464 == (-1i64);
             let v12490: bool = v12467 == 0;
             let v12491: bool = v12489 & v12490;
             let v12492: bool = v12467 == 1;
@@ -7191,7 +7230,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v12553: u64 = (s[3] >> 28) & 0x3;
             let v12554: i64 = (v12553 as i64) + -1;
             let v12557: u64 = (s[3] >> 30) & 0x3;
-            let v12559: bool = v12554 == -1i64;
+            let v12559: bool = v12554 == (-1i64);
             let v12560: bool = v12557 == 0;
             let v12561: bool = v12559 & v12560;
             let v12562: bool = v12557 == 1;
@@ -7516,6 +7555,12 @@ pub const INV_EVAL_ERROR: u32 = 1 << 30;
 /// Set in an `invariants_hold` code when evaluating the invariant gave a value outside the
 /// state encoding
 pub const INV_OVERFLOW: u32 = 1 << 29;
+/// Set in the code of a failed check on a pruned state (`Sink::pruned`, `INIT_PRUNED`) when it
+/// names a PROPERTY conjunct rather than an invariant
+pub const PRUNED_PROPERTY: u32 = 1 << 28;
+/// The code `Sink::pruned` takes for a pruned successor whose sequence the slot cut short at
+/// its capacity, so no check can run on it: an encoding overflow
+pub const PRUNED_TRUNCATED: u32 = 1 << 27;
 
 /// The cfg's INVARIANTs in order: 0 when every one holds, else the 1-based index into
 /// `INVARIANT_NAMES` of the first that fails, with `INV_OVERFLOW` or `INV_EVAL_ERROR` set
@@ -8022,25 +8067,9 @@ pub mod trace {
         t.finish()
     }
 
-    /// Writes `s` as TLC prints a state, one `/\ name = value` line per variable, or just
-    /// `name = value` for a lone variable
-    pub fn fmt_state<W: Write>(s: &State, w: &mut W) -> fmt::Result {
-        let n = super::VAR_NAMES.len();
-        for i in 0..n {
-            if i > 0 {
-                w.write_str("\n")?;
-            }
-            if n > 1 {
-                w.write_str("/\\ ")?;
-            }
-            write!(w, "{} = ", super::VAR_NAMES[i])?;
-            fmt_var(s, i, w)?;
-        }
-        Ok(())
-    }
-
     /// Every successor of `s` that Next builds and the CONSTRAINT keeps, each with the slot
-    /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them
+    /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them and
+    /// as many times
     pub fn successors<F: FnMut(u32, &State)>(s: &State, mut f: F) {
         let m = super::enabled(s);
         let mut w = 0;
@@ -8057,6 +8086,60 @@ pub mod trace {
             }
             w += 1;
         }
+    }
+
+    /// Every successor of `s` that CONSTRAINT or ACTION_CONSTRAINT prunes and that fails a
+    /// check TLC still makes on it: its slot, the failure's code as `Sink::pruned` takes it and
+    /// the cursor its slot started from, in the order `successors` reaches them
+    pub fn pruned<F: FnMut(u32, u32, &[u64])>(s: &State, mut f: F) {
+        let m = super::enabled(s);
+        let mut w = 0;
+        while w < MASK_WORDS {
+            let mut b = m[w];
+            while b != 0 {
+                let k = (w as u32) * 64 + b.trailing_zeros();
+                b &= b - 1;
+                let mut t = *s;
+                let r = super::build(s, &mut t, k);
+                let code = if r & 3 == super::CONSTRAINED && r >> 2 > 0 { super::pruned(s, k, &[]) } else { 0 };
+                if code != 0 {
+                    f(k, code, &[]);
+                }
+            }
+            w += 1;
+        }
+    }
+
+    /// Decodes variable `i` (an index into `VAR_NAMES`) of the successor slot `k` builds from
+    /// `s` with its cursor at `it`, from the values the slot computes before encoding them, so a
+    /// successor past a CONSTRAINT bound decodes too
+    pub fn pruned_var<V: Visit>(s: &State, k: u32, it: &[u64], i: usize, v: &mut V) {
+        match k {
+
+            _ => {}
+        }
+    }
+
+    /// Decodes variable `i` of the initial state at index `j` of `INIT_PRUNED`
+    pub fn init_pruned_var<V: Visit>(j: usize, i: usize, v: &mut V) {
+        match (j, i) {
+
+            _ => {}
+        }
+    }
+
+    /// Writes `pruned_var` as TLA+ text
+    pub fn fmt_pruned_var<W: Write>(s: &State, k: u32, it: &[u64], i: usize, w: &mut W) -> fmt::Result {
+        let mut t = Text::new(w);
+        pruned_var(s, k, it, i, &mut t);
+        t.finish()
+    }
+
+    /// Writes `init_pruned_var` as TLA+ text
+    pub fn fmt_init_pruned_var<W: Write>(j: usize, i: usize, w: &mut W) -> fmt::Result {
+        let mut t = Text::new(w);
+        init_pruned_var(j, i, &mut t);
+        t.finish()
     }
 
     /// Every slot whose action, from `s`, gives a value outside the state encoding or raises
@@ -8088,7 +8171,6 @@ pub fn slot_of(fp: u64, cap: u64) -> u64 {
 
 /// The liveness pass: atoms over states and steps, the SPECIFICATION's fairness and a tableau
 /// per check; see gen/src/liveness.rs
-#[cfg(not(target_arch = "nvptx64"))]
 pub mod live {
     use super::*;
 
@@ -8104,6 +8186,7 @@ pub mod live {
     /// Sets bit k of `out` when state atom k holds in `s`; returns 0, or 1 + the index of
     /// the first atom whose evaluation raised an error. Atoms only initial-state conjuncts
     /// read are evaluated where `init` is set
+    #[inline(always)]
     pub fn state(s: &State, init: bool, out: &mut [u64]) -> u32 {
         0
     }
@@ -8112,6 +8195,7 @@ pub mod live {
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
     /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
     /// generated
+    #[inline(always)]
     pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {
         0
     }
@@ -8122,6 +8206,8 @@ pub mod live {
     pub const INIT: &[(&str, u32)] = &[];
     /// `[][A]_v` property conjuncts checked on every step: (property, step atom)
     pub const ACTION: &[(&str, u32)] = &[];
+    /// The step atoms of `ACTION`, in order
+    pub const ACTION_ATOMS: [u32; 0] = [];
     /// One tableau per check: the property, its nodes as (initial, literals, successors) with
     /// a literal `atom << 2 | step << 1 | positive`, and its acceptance sets
     pub const CHECKS: &[(&str, &[(bool, &[u32], &[u32])], &[&[u32]])] = &[

@@ -1,0 +1,45 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 37 and seed -7041090757304053097 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 2638057] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-gen-correctness-79e9b5ca42fa813f/specs/regress/TracePruned.tla
+Parsing file /tmp/tlc-8557234386974543189/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-8557234386974543189/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-8557234386974543189/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-8557234386974543189/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-8557234386974543189/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-8557234386974543189/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-8557234386974543189/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module TracePruned
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module TracePruned
+Starting... (2026-12-02 11:00:16)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 11:00:17.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ r = [a |-> 0, b |-> "lo"]
+/\ x = 0
+/\ pair = {0}
+
+State 2: <Up(2) line 9, col 10 to line 11, col 70 of module TracePruned>
+/\ r = [a |-> 2, b |-> "lo"]
+/\ x = 2
+/\ pair = {0, 2}
+
+State 3: <Up(2) line 9, col 10 to line 11, col 70 of module TracePruned>
+/\ r = [a |-> 4, b |-> "hi"]
+/\ x = 4
+/\ pair = {2, 4}
+
+7 states generated, 6 distinct states found, 3 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 00s at (2026-12-02 11:00:17)
+Trace exploration spec path: ./TracePruned_TTrace_1796230816.tla

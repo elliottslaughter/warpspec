@@ -201,6 +201,7 @@ impl<'a> FnCx<'a> {
                 }
                 ExprKind::Intrinsic(..)
                 | ExprKind::Call { .. }
+                | ExprKind::Host(..)
                 | ExprKind::Sink(_)
                 | ExprKind::Block { .. } => ok = false,
             }
@@ -734,9 +735,10 @@ fn walk(e: &Expr, f: &mut impl FnMut(&Expr) -> bool) {
             walk(a, f);
             walk(b, f);
         }
-        ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
-            xs.iter().for_each(|x| walk(x, f))
-        }
+        ExprKind::Intrinsic(_, xs)
+        | ExprKind::Array(xs)
+        | ExprKind::Tuple(xs)
+        | ExprKind::Host(_, xs) => xs.iter().for_each(|x| walk(x, f)),
         ExprKind::Call { args, .. } => {
             for a in args {
                 match a {
@@ -880,9 +882,10 @@ fn collect_expr<'a>(
             collect_expr(a, written, lets);
             collect_expr(b, written, lets);
         }
-        ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
-            xs.iter().for_each(|x| collect_expr(x, written, lets))
-        }
+        ExprKind::Intrinsic(_, xs)
+        | ExprKind::Array(xs)
+        | ExprKind::Tuple(xs)
+        | ExprKind::Host(_, xs) => xs.iter().for_each(|x| collect_expr(x, written, lets)),
         ExprKind::Sink(crate::ir::SinkCall::Emit(x)) => collect_expr(x, written, lets),
         _ => {}
     }

@@ -15,8 +15,8 @@ use color_eyre::eyre::Result;
 use serde_json::{Value, json};
 
 use super::{ERR_TABLE_FULL, Totals, check_err};
-use crate::generated::{FpTable, GenSink, InvFailure, Spec, TraceArgs, par_over, summary};
-use crate::trace::{self, Target};
+use crate::generated::{FpTable, GenSink, InvFailure, PrunedFail, Spec, TraceArgs, par_over, summary};
+use crate::trace::{self, PrunedChecks, Target};
 
 /// One kind of failure the search notes
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -116,6 +116,16 @@ impl<P: Spec> GenSink<P::St> for Sink<'_, P> {
     fn overflow(&mut self) {
         self.overflowed = true;
     }
+
+    // a pruned successor that fails an invariant is noted at its own depth, each time it is
+    // generated, as TLC checks it then; a sequence cut short there leaves the encoding
+    fn pruned(&mut self, code: u32) {
+        match PrunedFail::parse::<P>(code) {
+            PrunedFail::Invariant(c) => self.found.note(Failure::Invariant(c), self.depth),
+            PrunedFail::Truncated => self.overflowed = true,
+            PrunedFail::Property { .. } => {}
+        }
+    }
 }
 
 /// Where a kind of failure goes in the report, which is also its weight for the exit code:
@@ -156,6 +166,13 @@ pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs, dead
         check_err(ERR_TABLE_FULL)?;
     }
 
+    // Init's states the CONSTRAINT prunes are checked too, as TLC checks them
+    for &code in P::meta().init_pruned {
+        if let PrunedFail::Invariant(c) = PrunedFail::parse::<P>(code) {
+            seed.found.note(Failure::Invariant(c), 1);
+        }
+    }
+
     // Init's states the CONSTRAINT rejects still count as generated, as in TLC
     tot.gen_all += P::meta().init_generated;
     tot.gen_in += seed.gen_in;
@@ -169,6 +186,7 @@ pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs, dead
         }
 
         tot.depth += 1;
+        crate::rt::set_level(tot.depth);
         tot.widest = tot.widest.max(width as u64);
         let depth = tot.depth;
         let sinks = par_over(&cur, threads, || Sink::<P>::new(&table, depth + 1), |sink, s| {
@@ -249,7 +267,7 @@ fn kinds<P: Spec>(found: Found) -> Result<Vec<Kind>> {
 fn report<P: Spec>(kinds: &[Kind], threads: usize, t: TraceArgs) -> Vec<Value> {
     let targets: Vec<Target> = kinds.iter().flat_map(|k| k.failures.iter().map(|f| f.target())).collect();
     let mut paths = match (t.no_trace, targets.is_empty()) {
-        (false, false) => trace::reconstruct_all::<P>(&targets, threads, t.trace_limit).into_iter().map(Some).collect(),
+        (false, false) => crate::generated::exploring_again::<P, _>(threads, |threads| trace::reconstruct_all::<P>(&targets, PrunedChecks::Checked, threads, t.trace_limit)).into_iter().map(Some).collect(),
         _ => targets.iter().map(|_| None).collect::<Vec<_>>(),
     }
     .into_iter();
@@ -267,7 +285,7 @@ fn report<P: Spec>(kinds: &[Kind], threads: usize, t: TraceArgs) -> Vec<Value> {
         // failure has none
         let mine: Vec<Option<Result<trace::Path<P::St>>>> = paths.by_ref().take(k.failures.len()).collect();
         let path = mine.into_iter().flatten().reduce(|best, p| match (&best, &p) {
-            (Ok(b), Ok(q)) if (q.states.len(), q.end) < (b.states.len(), b.end) => p,
+            (Ok(b), Ok(q)) if (q.len(), q.end) < (b.len(), b.end) => p,
             (Err(_), Ok(_)) => p,
             _ => best,
         });
@@ -296,7 +314,7 @@ fn report<P: Spec>(kinds: &[Kind], threads: usize, t: TraceArgs) -> Vec<Value> {
 #[cfg(all(test, not(feature = "sweep")))]
 mod tests {
     use super::*;
-    use crate::generated::{trace_deadlock, trace_twoinv};
+    use crate::generated::{trace_deadlock, trace_pruned, trace_pruned_init, trace_twoinv};
 
     fn args(no_trace: bool) -> TraceArgs {
         TraceArgs { trace: !no_trace, no_trace, trace_limit: 1 << 20 }
@@ -340,6 +358,25 @@ mod tests {
         assert_eq!(f.len(), 1);
         assert_eq!((f[0].0.as_str(), &f[0].1, f[0].2, f[0].3), ("deadlock", &Value::Null, 2, 3));
         assert_eq!(f[0].4, json!({"a": "P", "b": "Q"}));
+    }
+
+    #[test]
+    fn pruned_states_fail_each_time_generated() {
+        // TLC -continue on TracePruned: 13 generated, 6 distinct, depth 3, and Inv violated 6
+        // times, all by CONSTRAINT-pruned states, the first at x = 4 after 0 -> 2
+        let v = run::<trace_pruned::Params>(false, 4, 1 << 10, args(false), trace_pruned::Params::meta().check_deadlock).unwrap();
+        assert_eq!((v["generated_all"].as_u64(), v["distinct"].as_u64(), v["depth"].as_u64()), (Some(13), Some(6), Some(3)));
+        assert_eq!(v["status"], "violations");
+        assert_eq!(failures(&v, "x"), vec![("invariant".into(), json!("Inv"), 6, 3, json!(4))]);
+        let xs: Vec<Value> = v["violations"][0]["trace"].as_array().unwrap().iter().map(|s| s["vars"]["x"].clone()).collect();
+        assert_eq!(xs, vec![json!(0), json!(2), json!(4)]);
+
+        // TLC -continue on PrunedStart with PrunedStartInv.cfg: Low is violated by the pruned
+        // initial state x = 3; 6 generated, 3 distinct, depth 1
+        let v = run::<trace_pruned_init::Params>(false, 4, 1 << 10, args(false), trace_pruned_init::Params::meta().check_deadlock).unwrap();
+        assert_eq!((v["generated_all"].as_u64(), v["distinct"].as_u64(), v["depth"].as_u64()), (Some(6), Some(3), Some(1)));
+        assert_eq!(failures(&v, "x"), vec![("invariant".into(), json!("Low"), 1, 1, json!(3))]);
+        assert!(v["violations"][0]["text"].as_str().unwrap().starts_with("Error: Invariant Low is violated by the initial state:\n"), "{}", v["violations"][0]["text"]);
     }
 
     #[test]

@@ -70,6 +70,12 @@ fn bundled_file(rel: &str) -> bool {
     rel.starts_with("gen/modules/")
 }
 
+/// The driver sources' directory in the shared tree `shared` writes, known before the tree is,
+/// so a runner's cache key, which reads the cargo config a build there would, needs no tree
+pub fn shared_host_dir(cache: &Cache) -> PathBuf {
+    cache.runtime_dir(hash()).join("host")
+}
+
 /// The shared tree under `runtime/<hash>/`, written once, which the rustc runner builds read
 pub fn shared(cache: &Cache) -> Result<SharedTree> {
     let hash = hash();

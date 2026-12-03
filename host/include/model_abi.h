@@ -1,15 +1,18 @@
-/* The warpspec model ABI, version 3, for C99 (host/src/model_abi.rs is the reference)
+/* The warpspec model ABI, version 4, for C99 (host/src/model_abi.rs is the reference)
  *
  * A model library exports `warpspec_model_vtable`, returning a table that stays valid while
  * the library is loaded. A state is `words` 64-bit words. Every callback may run on many
  * threads at once with the same `ctx`, and must not keep a pointer it is passed past the call.
  * Within one call the model calls the emit function or visitor it was handed from one thread
  * at a time, and every state it emits is 8-byte aligned and not NULL. The runner never calls
- * back into the model from inside an emit callback. A library with temporal liveness checks
- * (`checks`) must not set has_symmetry; initial and `[][A]_v` conjuncts may. Version 2 appends
- * overflow_slot to version 1's table; a runner reads both. Version 3 keeps version 2's layout:
- * successors reports its first overflow where Next meets it among the kept successors, and
- * traced_successors reports each copy of a successor, which --dump-dot and --coverage need
+ * back into the model from inside an emit callback, except for a model with a runtime table,
+ * whose successors events it acts on as they come, calling invariants_hold. A library with
+ * temporal liveness checks (`checks`) must not set has_symmetry; initial and `[][A]_v`
+ * conjuncts may. Version 2 appends overflow_slot to version 1's table. Version 3 keeps version
+ * 2's layout: successors reports its first overflow where Next meets it among the kept
+ * successors, and traced_successors reports each copy of a successor, which --dump-dot and
+ * --coverage need. Version 4 appends runtime, which a model running TLC's TLCGet, TLCSet,
+ * Print or PrintT sets; a runner reads all four
  */
 #ifndef WARPSPEC_MODEL_ABI_H
 #define WARPSPEC_MODEL_ABI_H
@@ -18,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define WS_ABI_VERSION 3u
+#define WS_ABI_VERSION 4u
 
 /* successors events, in the order Next generates the successors */
 #define WS_SUCC_KEPT 0u        /* generated, kept by the CONSTRAINT; `state` points at it */
@@ -124,6 +127,30 @@ typedef struct {
     void (*close)(void *user);
 } ws_value_visitor;
 
+/* The checker's runtime (host/src/rt.rs), which a model calls as it runs TLC's TLCGet, TLCSet,
+   Print and PrintT; a print is built piece by piece, each piece passing on the token the one
+   before it returned */
+typedef struct {
+    int64_t (*level)(void);
+    bool (*reg_has)(uint64_t fx, int64_t i);
+    int64_t (*reg_get)(uint64_t fx, int64_t i);
+    uint64_t (*reg_set)(bool on, uint64_t fx, int64_t i, int64_t v);
+    uint64_t (*pr_begin)(bool on, uint64_t fx);
+    uint64_t (*pr_text)(uint64_t tok, bool on, uint64_t word, uint32_t n);
+    uint64_t (*pr_int)(uint64_t tok, bool on, int64_t v);
+    uint64_t (*pr_next)(uint64_t tok, bool on);
+    uint64_t (*pr_end)(uint64_t tok, bool on);
+    uint64_t (*expand_begin)(void);
+} ws_runtime;
+
+typedef struct {
+    /* required: the runner hands over its runtime once, before any other callback */
+    void (*install)(void *ctx, const ws_runtime *runtime);
+    /* required: replays what Init printed and set; called once, before the search */
+    void (*start)(void *ctx);
+    bool one_worker; /* the search must run on one worker, as the model writes registers */
+} ws_model_runtime;
+
 typedef struct {
     uint32_t abi_version; /* first in every version, so a runner reads it before the rest */
     const ws_model_meta *meta;
@@ -142,6 +169,8 @@ typedef struct {
     /* version 2, optional: 1 + the first slot, in the order successors tries them, whose action
        overflows from state, or 0 when the model cannot name one */
     uint32_t (*overflow_slot)(void *ctx, const uint64_t *state);
+    /* version 4: for a model that calls the checker's runtime, else NULL */
+    const ws_model_runtime *runtime;
 } ws_model_vtable;
 
 #endif

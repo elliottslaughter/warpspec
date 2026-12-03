@@ -94,6 +94,10 @@ probes! {
     fn p_count_i16(a: u64, b: u64) -> u64 { let x = a as i16; (x.count_ones() | x.leading_zeros() << 8 | x.trailing_zeros() << 16) as u64 ^ b }
     fn p_count_u32(a: u64, b: u64) -> u64 { let x = a as u32; (x.count_ones() | x.leading_zeros() << 8 | x.trailing_zeros() << 16) as u64 ^ b }
     fn p_count_i64(a: u64, b: u64) -> u64 { let x = a as i64; (x.count_ones() | x.leading_zeros() << 8 | x.trailing_zeros() << 16) as u64 ^ b }
+    fn p_reverse_u64(a: u64, b: u64) -> u64 { a.reverse_bits() ^ b }
+    fn p_reverse_i32(a: u64, b: u64) -> u64 { (a as i32).reverse_bits() as i64 as u64 ^ b }
+    fn p_reverse_u8(a: u64, b: u64) -> u64 { (a as u8).reverse_bits() as u64 ^ b }
+    fn p_reverse_u128(a: u64, b: u64) -> u64 { let x = (a as u128) << 64 | b as u128; let r = x.reverse_bits(); (r >> 64) as u64 ^ r as u64 }
 
     // casts: truncation, sign and zero extension, bool
     fn p_casts(a: u64, b: u64) -> u64 { (a as i8 as i64 as u64) ^ (a as u16 as i32 as u64) << 1 ^ (b as i32 as u64) ^ ((a > b) as u64) << 63 }
@@ -258,7 +262,8 @@ fn errors_name_the_item_and_the_reason() {
     // a model must export its three entry points with the host's signatures
     let mut m = lower("");
     m.funcs.retain(|f| f.name != "fingerprint");
-    let e = warpspec_cranelift::CompiledModel::compile(&m)
+    // ewd998_n3 checks pruned states, which compile alone refuses before the entry points
+    let e = warpspec_cranelift::CompiledModel::compile_skipping_pruned_checks(&m)
         .err()
         .expect("no fingerprint");
     assert_eq!(e.to_string(), "fingerprint: the model has no such function");

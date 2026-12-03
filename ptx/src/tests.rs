@@ -534,6 +534,22 @@ fn targets_parse_to_the_nearest_known_arch() {
     assert_eq!(t("gfx90a"), None);
 }
 
+/// The lowering drops the checks of the states CONSTRAINT prunes, so a search on the kernels
+/// would pass the violation TLC finds on pruned x = 4
+#[test]
+fn pruned_state_checks_are_a_blocker() {
+    let src = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../model/gen/trace_pruned.rs"),
+    )
+    .expect("read the model");
+    let m = warpspec_lir::lower(&src).expect("lowers");
+    assert!(m.meta.pruned_checks);
+    let target = Target::new(89).expect("sm_89");
+    let b = crate::emit(&m, target).expect_err("a blocker");
+    assert_eq!(b.kind, warpspec_lir::gpu::Kind::PrunedChecks);
+    assert!(crate::emit_skipping_pruned_checks(&m, target).is_ok());
+}
+
 /// A model that packs a variable into 128 bits emits PTX whose 128-bit arithmetic goes
 /// through register pairs; the fixture keeps the model tests above covering them
 #[test]
@@ -658,7 +674,7 @@ fn fuzz_cases_match_the_interpreter() {
 
 /// 128-bit integers where the fuzz cases seldom put them: in arrays and tuples kept in local
 /// memory and written through an index known only at run time, in constant tables read from
-/// global data, as a switch's scrutinee, and as leaves of compared aggregates
+/// global data, as a switch's scrutinee, as leaves of compared aggregates, and reversed
 #[test]
 fn wide_values_in_memory_match_the_interpreter() {
     use case::{boundary, cross};
@@ -710,6 +726,13 @@ fn wide_values_in_memory_match_the_interpreter() {
             Int::U32,
             cross(&[i.clone(), i], 200),
         ),
+        wm(
+            "wm_rev",
+            WM_REV,
+            &[Int::U128],
+            Int::U128,
+            u.iter().chain(&small).map(|&v| vec![v]).collect(),
+        ),
     ];
     let (rows, _, _) = run_cases(&cases, "wide-memory");
     assert!(rows >= 300, "{rows} rows");
@@ -725,6 +748,15 @@ fn wm(name: &str, src: &str, params: &[Int], ret: Int, rows: Vec<Vec<i128>>) -> 
         rows,
     }
 }
+
+const WM_REV: &str = "
+fn wm_rev(a: u128) -> u128 {
+    let n = (a as i128).reverse_bits() as u128;
+    let w = ((a as u64).reverse_bits() as u128) << 3;
+    let s = ((a as u32).reverse_bits() as u128) << 70;
+    let b = ((a as u8).reverse_bits() as u128) << 120;
+    a.reverse_bits() ^ (n >> 1) ^ w ^ s ^ b
+}";
 
 const WM_TABLE: &str = "
 const WT: [u128; 4] = [0, 1, u128::MAX, 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210];

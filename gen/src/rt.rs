@@ -1,0 +1,1091 @@
+//! TLC's operators that read or change what the checker keeps as it explores: `TLCGet("level")`,
+//! the registers `TLCSet(i, v)` writes and `TLCGet(i)` reads, and the lines `Print` and
+//! `PrintT` print
+//!
+//! What they do depends on when TLC evaluates them ([`When`]). In Init, and in the CONSTRAINT
+//! on its states, which the generator evaluates itself, the level is a constant (0 in Init, 1
+//! on an initial state), registers live in [`Runtime`], and each print or register write is
+//! kept as a [`Start`] the model replays when a run starts (`rt_start`). In Next, the
+//! CONSTRAINT and the invariants they become calls of the checker's runtime, `rt::name(..)`,
+//! which the CPU backends provide (host/src/rt.rs) and the GPU backends refuse
+//!
+//! An effect (a print or a register write) is staged as a chain of `let vN: u64 = rt::..`
+//! calls, each taking the temp of the call before it, so the last temp roots the chain in the
+//! code that runs it. It carries the guard under which TLC evaluates it: the IF arms and
+//! short-circuits around it, and in Next the guards of its branch evaluated before it. A
+//! print's text is TLC's one-line form of the value, passed as bytes, with the integers left
+//! to the runtime; the runtime wraps it at 80 columns as TLC does
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use warpspec_lir::gpu::{Blocker, Kind as BlockerKind, Location, SubjectKind};
+use warpspec_syntax::lower::Ast;
+
+use crate::cv::{CV, R, Univ, eval_error};
+use crate::stage::{Cx, Env, Gen, Kind, V};
+use crate::ty::Ty;
+
+/// When TLC evaluates an expression, which decides what the runtime operators do there
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum When {
+    /// Outside the evaluation of a state: an ASSUME, a constant, a liveness atom; the
+    /// operators are left to the rest of the evaluator
+    #[default]
+    Other,
+    /// Init, which TLC evaluates before any state exists: the level is 0
+    Init,
+    /// The CONSTRAINT and invariants on an initial state, evaluated while generating: level 1
+    InitState,
+    /// Next and the ACTION_CONSTRAINT, from a state the run expands: that state's level
+    Next,
+    /// The CONSTRAINT and the invariants on a state the run reached: its level, one past the
+    /// level of the state it was expanded from
+    Successor,
+}
+
+impl When {
+    /// Whether the code runs as the model runs, rather than while generating
+    fn runs(self) -> bool {
+        matches!(self, When::Next | When::Successor)
+    }
+}
+
+/// An effect evaluated while generating, which the model replays when a run starts
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Start {
+    /// The effect's number, which two branches that share it share
+    pub id: u64,
+    pub what: StartKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartKind {
+    /// A print: the one-line text of each value, `Print`'s two or `PrintT`'s one
+    Print(Vec<String>),
+    /// `TLCSet(i, v)`
+    Set(i64, i64),
+}
+
+/// The runtime effects staged on a branch, boxed so the many branches with none, which the
+/// generator copies down every level of a recursion, each hold one word
+#[derive(Clone, Debug, Default)]
+pub struct Effects(Option<Box<EffectsIn>>);
+
+#[derive(Clone, Debug, Default)]
+struct EffectsIn {
+    /// The temps of the effects the model runs, in evaluation order; the code that runs the
+    /// branch keeps each as a root
+    run: Vec<String>,
+    /// The effects evaluated while generating, in Init and the CONSTRAINT on its states,
+    /// which the model replays when a run starts
+    start: Vec<Start>,
+}
+
+impl Effects {
+    fn get(&mut self) -> &mut EffectsIn {
+        self.0.get_or_insert_default()
+    }
+
+    /// The temps of the effects the model runs
+    pub fn run(&self) -> &[String] {
+        self.0.as_ref().map_or(&[], |e| &e.run)
+    }
+
+    fn push_run(&mut self, t: String) {
+        self.get().run.push(t);
+    }
+
+    fn push_start(&mut self, x: Start) {
+        self.get().start.push(x);
+    }
+
+    /// Drops the effects the model runs, keeping those evaluated while generating
+    pub fn clear_run(&mut self) {
+        if let Some(e) = &mut self.0 {
+            e.run.clear();
+        }
+    }
+
+    /// Takes the effects the model runs
+    pub fn take_run(&mut self) -> Vec<String> {
+        self.0
+            .as_mut()
+            .map(|e| std::mem::take(&mut e.run))
+            .unwrap_or_default()
+    }
+
+    /// The effects evaluated while generating
+    pub fn start(&self) -> &[Start] {
+        self.0.as_ref().map_or(&[], |e| &e.start)
+    }
+
+    /// Takes the effects evaluated while generating
+    pub fn take_start(&mut self) -> Vec<Start> {
+        self.0
+            .as_mut()
+            .map(|e| std::mem::take(&mut e.start))
+            .unwrap_or_default()
+    }
+}
+
+/// The generator's side of the runtime operators
+#[derive(Default)]
+pub struct Runtime {
+    /// TLC's registers while generating, as Init has set them so far
+    regs: RefCell<BTreeMap<i64, i64>>,
+    /// The registers before Init, which every evaluation of Init starts from
+    base: RefCell<BTreeMap<i64, i64>>,
+    /// The operators the model runs, in the order first staged
+    ops: RefCell<Vec<RtOp>>,
+    /// The user operator calls being staged, outermost first
+    calls: RefCell<Vec<String>>,
+    /// Whether the model writes a register as it runs, which needs one worker
+    writes: Cell<bool>,
+    /// The last effect number given out; 0 names no effect
+    fx: Cell<u64>,
+    /// The registers the ASSUMEs set, as the model sets them when a run starts
+    seeded: RefCell<Vec<Start>>,
+    /// The registers the ASSUMEs set to a value other than an integer, with its text, which
+    /// a read refuses
+    opaque: RefCell<BTreeMap<i64, String>>,
+    /// How many register reads and writes have been staged, so a caller can tell whether
+    /// what it staged touched the registers
+    reads: Cell<u64>,
+    sets: Cell<u64>,
+    /// How many uses of an operator have been staged where it runs, so a caller can tell
+    /// whether what it staged runs one
+    uses: Cell<u64>,
+}
+
+impl Runtime {
+    /// Sets register `i` to `v` before Init, as an ASSUME's `TLCSet` leaves it
+    pub fn seed(&self, i: i64, v: &CV) {
+        let CV::Int(n) = v else {
+            self.opaque.borrow_mut().insert(i, tlc_text(v));
+            return;
+        };
+        self.base.borrow_mut().insert(i, *n);
+        self.regs.borrow_mut().insert(i, *n);
+        let id = self.next_fx();
+        self.seeded.borrow_mut().push(Start {
+            id,
+            what: StartKind::Set(i, *n),
+        });
+    }
+
+    /// What the ASSUMEs set in the registers, which a model that reads them as it runs sets
+    /// first when a run starts
+    pub fn seeded(&self) -> Vec<Start> {
+        self.seeded.borrow().clone()
+    }
+
+    /// Puts the registers back to how they were before Init, for another evaluation of it
+    pub fn restart(&self) {
+        *self.regs.borrow_mut() = self.base.borrow().clone();
+    }
+
+    /// Does again what effect `x` did to the registers
+    pub fn replay(&self, x: &Start) {
+        if let StartKind::Set(i, v) = x.what {
+            self.regs.borrow_mut().insert(i, v);
+        }
+    }
+
+    fn note(&self, op: &str) {
+        self.uses.set(self.uses.get() + 1);
+        let mut ops = self.ops.borrow_mut();
+        if !ops.iter().any(|o| o.name == op) {
+            ops.push(RtOp {
+                name: op.to_string(),
+                via: self.calls.borrow().clone(),
+            });
+        }
+    }
+
+    /// Starts staging a call of user operator `n`, which an operator it runs is reached
+    /// through; [`Runtime::leave`] ends it
+    pub fn enter(&self, n: &str) {
+        self.calls.borrow_mut().push(n.to_string());
+    }
+
+    /// Ends the call [`Runtime::enter`] started
+    pub fn leave(&self) {
+        self.calls.borrow_mut().pop();
+    }
+
+    fn next_fx(&self) -> u64 {
+        self.fx.set(self.fx.get() + 1);
+        self.fx.get()
+    }
+
+    /// The operators the model runs, first staged first
+    pub fn ops(&self) -> Vec<RtOp> {
+        self.ops.borrow().clone()
+    }
+
+    /// Whether the model writes a register as it runs
+    pub fn writes(&self) -> bool {
+        self.writes.get()
+    }
+
+    /// How many register reads have been staged so far
+    pub fn reads(&self) -> u64 {
+        self.reads.get()
+    }
+
+    /// How many register writes have been staged so far
+    pub fn sets(&self) -> u64 {
+        self.sets.get()
+    }
+
+    /// Whether `f` stages a use of an operator where it runs, with what it staged forgotten,
+    /// so a caller can choose how to stage an expression before staging it in earnest
+    pub fn probe<T>(&self, f: impl FnOnce() -> T) -> (T, bool) {
+        let ops = self.ops.borrow().clone();
+        let regs = self.regs.borrow().clone();
+        let calls = self.calls.borrow().clone();
+        let (writes, fx, reads, sets, uses) = (
+            self.writes.get(),
+            self.fx.get(),
+            self.reads.get(),
+            self.sets.get(),
+            self.uses.get(),
+        );
+        let r = f();
+        let used = self.uses.get() != uses;
+        *self.ops.borrow_mut() = ops;
+        *self.regs.borrow_mut() = regs;
+        *self.calls.borrow_mut() = calls;
+        self.writes.set(writes);
+        self.fx.set(fx);
+        self.reads.set(reads);
+        self.sets.set(sets);
+        self.uses.set(uses);
+        (r, used)
+    }
+}
+
+/// A runtime operator the model runs
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RtOp {
+    /// The operator as diagnostics name it, such as `TLCGet("level")`
+    pub name: String,
+    /// The user operator calls its first staging was reached through, outermost first, such
+    /// as TLCExt's AssertEq for its PrintT
+    pub via: Vec<String>,
+}
+
+/// `ops` by name, as a note lists them
+pub fn names(ops: &[RtOp]) -> String {
+    ops.iter()
+        .map(|o| o.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What a model that runs TLC's runtime operators needs from the checker
+#[derive(Clone, Debug, Default)]
+pub struct RtModel {
+    /// What Init and the CONSTRAINT on its states printed and set, in order
+    pub start: Vec<Start>,
+    /// The search must run on one worker, as registers written as it runs are shared
+    pub one_worker: bool,
+    /// The operators the model runs
+    pub ops: Vec<RtOp>,
+    /// The residual CONSTRAINT, when it or an invariant runs an operator here, staged on the
+    /// packed successor so its effects run as TLC runs them; otherwise each slot checks it
+    pub constraint: Option<RtConstraint>,
+    /// The effects of each invariant, in the order `invariants_hold` checks them
+    pub invariants: Vec<Vec<String>>,
+}
+
+/// The CONSTRAINT conjuncts not compiled into bounds, staged on the packed successor `t`
+#[derive(Clone, Debug)]
+pub struct RtConstraint {
+    pub stmts: Vec<String>,
+    /// Whether the conjuncts hold, which prunes the successor where they do not
+    pub holds: String,
+    /// Whether the checks evaluating them raised hold, which stops the run where they do not
+    pub checks: String,
+    /// The temps of its effects, in evaluation order
+    pub effects: Vec<String>,
+}
+
+/// The most members of a universe a print lists by value, one guarded text each
+const MAX_LISTED: usize = 4096;
+
+/// The TLC register a `TLCGet` reads, or the counter
+enum Key {
+    Level,
+    Counter(String),
+    Reg(i64),
+}
+
+impl<'a> Gen<'a> {
+    /// `TLCGet`, `TLCSet`, `Print` and `PrintT` where TLC evaluates them for a state, or
+    /// `None` to leave the call to the rest of the evaluator
+    pub fn runtime_op(&self, cx: &mut Cx, env: &Env<'a>, n: &str, args: &'a [Ast]) -> Option<R<V>> {
+        if cx.when == When::Other {
+            return None;
+        }
+        match (n, args) {
+            ("TLCGet", [k]) => {
+                let key = match self.tlc_key(cx, env, k) {
+                    Ok(Some(key)) => key,
+                    Ok(None) => return None,
+                    Err(m) => return Some(Err(m)),
+                };
+                Some(match key {
+                    Key::Level => self.level(cx),
+                    Key::Counter(c) => Err(format!(
+                        "TLCGet(\"{c}\") where TLC evaluates it for each state is not supported: \
+                         the count depends on the order TLC explores states in"
+                    )),
+                    Key::Reg(i) => self.reg_get(cx, i),
+                })
+            }
+            // TLCSet("exit", ..) and other named settings are not registers
+            ("TLCSet", [Ast::Str(_), _]) => None,
+            ("TLCSet", [k, v]) => {
+                let i = match self.ev(cx, env, k) {
+                    Ok(V::C(CV::Int(i))) => i,
+                    Ok(V::C(_)) => return None,
+                    Ok(v) => {
+                        return Some(Err(format!(
+                            "TLCSet of a register known only at run time ({v:?}) is not supported"
+                        )));
+                    }
+                    Err(m) => return Some(Err(m)),
+                };
+                Some(self.reg_set(cx, env, i, v))
+            }
+            ("PrintT", [x]) => Some((|| {
+                let x = self.ev(cx, env, x)?;
+                self.print(cx, "PrintT", &[x])?;
+                Ok(V::C(CV::Bool(true)))
+            })()),
+            ("Print", [o, x]) => Some((|| {
+                let o = self.ev(cx, env, o)?;
+                let x = self.ev(cx, env, x)?;
+                self.print(cx, "Print", &[o, x.clone()])?;
+                Ok(x)
+            })()),
+            _ => None,
+        }
+    }
+
+    /// What `TLCGet(k)` reads, or `None` for a setting the rest of the evaluator knows, such
+    /// as `"config"`
+    fn tlc_key(&self, cx: &mut Cx, env: &Env<'a>, k: &'a Ast) -> R<Option<Key>> {
+        let named = |s: &str| match s {
+            "level" => Some(Key::Level),
+            "distinct" | "diameter" | "queue" | "generated" => Some(Key::Counter(s.to_string())),
+            _ => None,
+        };
+        Ok(match k {
+            Ast::Str(s) => named(s),
+            Ast::Num(i) => Some(Key::Reg(*i)),
+            _ => match self.ev(cx, env, k)? {
+                V::C(CV::Int(i)) => Some(Key::Reg(i)),
+                V::C(CV::Str(s)) => named(&s),
+                V::C(_) => None,
+                v => {
+                    return Err(format!(
+                        "TLCGet of a register known only at run time ({v:?}) is not supported"
+                    ));
+                }
+            },
+        })
+    }
+
+    /// Marks the value staged as one a named operator's memo must not keep, as it reads or
+    /// changes what the checker keeps rather than the state
+    fn volatile(&self) {
+        self.state_reads.set(self.state_reads.get() + 1);
+    }
+
+    /// `TLCGet("level")`
+    fn level(&self, cx: &mut Cx) -> R<V> {
+        self.volatile();
+        // TLC's integers are 32-bit, and a run never reaches the last level
+        let max = i64::from(i32::MAX);
+        Ok(match cx.when {
+            When::Init => V::C(CV::Int(0)),
+            When::InitState => V::C(CV::Int(1)),
+            // `TLCGet("level")'` is the level of the successor, as TLC evaluates it there
+            When::Next if cx.primed => {
+                self.rt.note("TLCGet(\"level\")");
+                let l = self.ti(cx, "rt::level()".into(), Some((1, max - 1)));
+                let V::I(l) = l else { unreachable!() };
+                self.ti(cx, format!("{l} + 1"), Some((2, max)))
+            }
+            When::Next => {
+                self.rt.note("TLCGet(\"level\")");
+                self.ti(cx, "rt::level()".into(), Some((1, max)))
+            }
+            When::Successor => {
+                self.rt.note("TLCGet(\"level\")");
+                let l = self.ti(cx, "rt::level()".into(), Some((0, max - 1)));
+                let V::I(l) = l else { unreachable!() };
+                self.ti(cx, format!("{l} + 1"), Some((1, max)))
+            }
+            When::Other => unreachable!("left to the evaluator"),
+        })
+    }
+
+    /// `TLCGet(i)` for register `i`
+    fn reg_get(&self, cx: &mut Cx, i: i64) -> R<V> {
+        self.volatile();
+        if i < 0 {
+            return Err(eval_error(format!(
+                "The argument of TLCGet should be a nonnegative integer, but instead it is:\n{i}"
+            )));
+        }
+        self.rt.reads.set(self.rt.reads.get() + 1);
+        if let Some(v) = self.rt.opaque.borrow().get(&i) {
+            return Err(format!(
+                "TLCGet({i}) where TLC evaluates it for a state reads {v}, which an ASSUME set; only integer registers are supported as states are explored"
+            ));
+        }
+        if !cx.when.runs() {
+            return match self.rt.regs.borrow().get(&i) {
+                Some(&v) => Ok(V::C(CV::Int(v))),
+                None => Err(eval_error(format!("TLCGet({i}) was undefined"))),
+            };
+        }
+        self.rt.note("TLCGet(i)");
+        // each read is its own call, so a write between two reads is seen; in Next a read the
+        // slots of one state share reads once, as TLC evaluates a shared prefix once
+        let fx = self.fx_id(cx);
+        let has = self.fresh(cx, "bool", format!("rt::reg_has({fx}u64, {i}i64)"));
+        self.check(cx, has, Kind::Error);
+        Ok(V::I(self.fresh(
+            cx,
+            "i64",
+            format!("rt::reg_get({fx}u64, {i}i64)"),
+        )))
+    }
+
+    /// `TLCSet(i, x)`, which is TRUE
+    fn reg_set(&self, cx: &mut Cx, env: &Env<'a>, i: i64, x: &'a Ast) -> R<V> {
+        // TLC checks the index before it evaluates the value
+        if i < 0 {
+            return Err(eval_error(format!(
+                "The first argument of TLCSet should be a nonnegative integer, but instead it is:\n{i}"
+            )));
+        }
+        let x = self.ev(cx, env, x)?;
+        self.volatile();
+        self.rt.sets.set(self.rt.sets.get() + 1);
+        // a register Init sets is read as the model runs, by the GPU's kernels too, and a
+        // checkpoint does not save it
+        self.rt.note("TLCSet");
+        self.rt.writes.set(true);
+        if !cx.when.runs() {
+            let V::C(CV::Int(v)) = x else {
+                return Err(format!(
+                    "TLCSet({i}, {x:?}): only integer registers are supported"
+                ));
+            };
+            if self.fires_now(cx)? {
+                self.rt.regs.borrow_mut().insert(i, v);
+                let id = self.rt.next_fx();
+                cx.effects.push_start(Start {
+                    id,
+                    what: StartKind::Set(i, v),
+                });
+            }
+            return Ok(V::C(CV::Bool(true)));
+        }
+        let code = match &x {
+            V::C(CV::Int(v)) => format!("{v}i64"),
+            V::I(c) => c.clone(),
+            _ => {
+                return Err(format!(
+                    "TLCSet({i}, {x:?}): only integer registers are supported"
+                ));
+            }
+        };
+        if let Some(on) = self.effect_guard(cx)? {
+            let fx = self.fx_id(cx);
+            let t = self.fresh(
+                cx,
+                "u64",
+                format!("rt::reg_set({on}, {fx}u64, {i}i64, {code})"),
+            );
+            cx.effects.push_run(t);
+        }
+        Ok(V::C(CV::Bool(true)))
+    }
+
+    /// `Print` (two values) or `PrintT` (one)
+    fn print(&self, cx: &mut Cx, op: &str, vals: &[V]) -> R<()> {
+        self.volatile();
+        self.rt.note(op);
+        if !cx.when.runs() {
+            let mut parts = Vec::new();
+            for v in vals {
+                match v {
+                    V::C(c) => parts.push(tlc_text(c)),
+                    _ => return Err(format!("{op} of a value known only at run time in Init")),
+                }
+            }
+            if self.fires_now(cx)? {
+                let id = self.rt.next_fx();
+                cx.effects.push_start(Start {
+                    id,
+                    what: StartKind::Print(parts),
+                });
+            }
+            return Ok(());
+        }
+        let Some(on) = self.effect_guard(cx)? else {
+            return Ok(());
+        };
+        let fx = self.fx_id(cx);
+        let tok = self.fresh(cx, "u64", format!("rt::pr_begin({on}, {fx}u64)"));
+        let mut o = Out {
+            tok,
+            text: String::new(),
+            on: "true".into(),
+        };
+        for (i, v) in vals.iter().enumerate() {
+            if i > 0 {
+                self.flush(cx, &mut o);
+                o.tok = self.fresh(cx, "u64", format!("rt::pr_next({}, true)", o.tok));
+            }
+            self.print_value(cx, &mut o, "true", v)?;
+        }
+        self.flush(cx, &mut o);
+        let end = self.fresh(cx, "u64", format!("rt::pr_end({}, true)", o.tok));
+        cx.effects.push_run(end);
+        Ok(())
+    }
+
+    /// Whether an effect while generating happens: every condition it is under is TRUE
+    fn fires_now(&self, cx: &Cx) -> R<bool> {
+        let mut fires = true;
+        for c in &cx.conds {
+            match c.as_str() {
+                "true" => {}
+                "false" => fires = false,
+                _ => {
+                    return Err(format!(
+                        "Print, PrintT or TLCSet in Init under a condition known only at run time ({c})"
+                    ));
+                }
+            }
+        }
+        Ok(fires)
+    }
+
+    /// The number the runtime knows an effect in Next by, so a branch that shares it with an
+    /// earlier one does not repeat it from the same state; 0 elsewhere, where each
+    /// evaluation is its own
+    fn fx_id(&self, cx: &Cx) -> u64 {
+        if cx.when == When::Next {
+            self.rt.next_fx()
+        } else {
+            0
+        }
+    }
+
+    /// The condition under which TLC evaluates an effect staged now, or `None` when it never
+    /// does: the IF arms and short-circuits around it, and in Next the guards of its branch
+    /// evaluated before it
+    fn effect_guard(&self, cx: &mut Cx) -> R<Option<String>> {
+        if cx.witness || cx.live {
+            return Err(
+                "Print, PrintT or TLCSet inside ENABLED or a liveness PROPERTY is not supported"
+                    .into(),
+            );
+        }
+        // the branch then unrolls, and each value of the domain is a slot of its own
+        if !cx.family.is_empty() {
+            return Err(
+                "Print, PrintT or TLCSet inside \\E over a large domain known at run time".into(),
+            );
+        }
+        if cx.failed.is_some() || cx.dead {
+            return Ok(None);
+        }
+        let mut parts = Vec::new();
+        for c in cx.conds.iter().chain(&cx.pre).chain(&cx.post) {
+            match c.as_str() {
+                "true" => {}
+                "false" => return Ok(None),
+                _ => parts.push(format!("({c})")),
+            }
+        }
+        Ok(Some(if parts.is_empty() {
+            "true".into()
+        } else {
+            self.t(cx, "bool", parts.join(" && "))
+        }))
+    }
+
+    /// A temp for `expr` that no other staging reuses, as each runtime call is its own
+    pub(crate) fn fresh(&self, cx: &mut Cx, ty: &str, expr: String) -> String {
+        let n = self.tmp.get();
+        self.tmp.set(n + 1);
+        cx.stmts.push(format!("let v{n}: {ty} = {expr};"));
+        format!("v{n}")
+    }
+
+    /// Appends `s` to the print, printed where `on` holds
+    fn put(&self, cx: &mut Cx, o: &mut Out, on: &str, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        if o.on != on {
+            self.flush(cx, o);
+            o.on = on.to_string();
+        }
+        o.text.push_str(s);
+    }
+
+    /// Passes the text gathered so far to the runtime, eight bytes a call
+    fn flush(&self, cx: &mut Cx, o: &mut Out) {
+        let text = std::mem::take(&mut o.text);
+        for chunk in text.as_bytes().chunks(8) {
+            let mut b = [0u8; 8];
+            b[..chunk.len()].copy_from_slice(chunk);
+            let word = u64::from_le_bytes(b);
+            o.tok = self.fresh(
+                cx,
+                "u64",
+                format!(
+                    "rt::pr_text({}, {}, {word:#x}u64, {}u32)",
+                    o.tok,
+                    o.on,
+                    chunk.len()
+                ),
+            );
+        }
+    }
+
+    /// `on && c`, as a temp
+    fn both(&self, cx: &mut Cx, on: &str, c: &str) -> String {
+        if on == "true" {
+            return self.t(cx, "bool", format!("({c})"));
+        }
+        self.t(cx, "bool", format!("{on} && ({c})"))
+    }
+
+    /// Appends value `v` as TLC prints it, where `on` holds
+    fn print_value(&self, cx: &mut Cx, o: &mut Out, on: &str, v: &V) -> R<()> {
+        match v {
+            V::C(c) => self.put(cx, o, on, &tlc_text(c)),
+            V::I(c) => {
+                self.flush(cx, o);
+                o.tok = self.fresh(cx, "u64", format!("rt::pr_int({}, {on}, {c})", o.tok));
+            }
+            V::B(c) => {
+                let t = self.both(cx, on, c);
+                self.put(cx, o, &t, "TRUE");
+                let f = self.both(cx, on, &format!("!{c}"));
+                self.put(cx, o, &f, "FALSE");
+            }
+            V::E(u, c) => {
+                if u.list.len() > MAX_LISTED {
+                    return Err(format!(
+                        "printing a value of {} possible values, past the {MAX_LISTED} a print lists",
+                        u.list.len()
+                    ));
+                }
+                for (j, x) in u.list.iter().enumerate() {
+                    let g = self.both(cx, on, &format!("{c} == {j}u64"));
+                    self.put(cx, o, &g, &tlc_text(x));
+                }
+            }
+            V::Tup(xs) => {
+                self.put(cx, o, on, "<<");
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        self.put(cx, o, on, ", ");
+                    }
+                    self.print_value(cx, o, on, x)?;
+                }
+                self.put(cx, o, on, ">>");
+            }
+            V::Rec(fs) => {
+                let kv: Vec<(CV, V)> = fs
+                    .iter()
+                    .map(|(n, x)| (CV::Str(n.clone()), x.clone()))
+                    .collect();
+                self.print_fun(cx, o, on, &kv)?;
+            }
+            V::Fun(kv) => self.print_fun(cx, o, on, kv)?,
+            V::Seq(t, c) => {
+                let Ty::Seq { cap: Some(cap), .. } = &**t else {
+                    return Err(format!("printing a sequence of type {t:?}"));
+                };
+                let len = self.seq_len(cx, t, c);
+                let V::I(len) = len else { unreachable!() };
+                self.put(cx, o, on, "<<");
+                for k in 1..=*cap {
+                    let here = self.both(cx, on, &format!("{len} >= {k}"));
+                    if k > 1 {
+                        self.put(cx, o, &here, ", ");
+                    }
+                    let x = self.seq_at(cx, t, c, &V::C(CV::Int(k as i64)))?;
+                    self.print_value(cx, o, &here, &x)?;
+                }
+                self.put(cx, o, on, ">>");
+            }
+            V::Set(u, ws) => self.print_set(cx, o, on, u, ws)?,
+            V::Elems(_) | V::X(_) => {
+                let m = self.materialize(cx, v)?;
+                self.print_value(cx, o, on, &m)?;
+            }
+            // their members or keys are known only at run time, where no print lists them
+            V::Sparse(..) => {
+                return Err("printing a set kept as sparse slots is not supported".into());
+            }
+            V::RtFun(..) => {
+                return Err("printing a function over a runtime set is not supported".into());
+            }
+            V::Map { .. } => {
+                return Err("printing a function whose domain varies is not supported".into());
+            }
+            V::Var(u, c, fields) => {
+                for (j, shape) in u.list.iter().enumerate() {
+                    let g = self.both(cx, on, &format!("{c} == {j}u64"));
+                    let kv: Vec<(CV, V)> = fields
+                        .iter()
+                        .filter(|(n, _)| CV::Str(n.clone()).member(shape).unwrap_or(false))
+                        .map(|(n, x)| (CV::Str(n.clone()), x.clone()))
+                        .collect();
+                    self.print_fun(cx, o, &g, &kv)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Appends a function over constant keys, as TLC prints one: on 1..n (or nothing) as a
+    /// sequence, on names as a record, any other as `k :> v` pairs
+    fn print_fun(&self, cx: &mut Cx, o: &mut Out, on: &str, kv: &[(CV, V)]) -> R<()> {
+        let keys: Vec<&CV> = kv.iter().map(|(k, _)| k).collect();
+        let (open, close, sep) = match shape(&keys) {
+            Shape::Seq => ("<<", ">>", ", "),
+            Shape::Rec => ("[", "]", ", "),
+            Shape::Fun => ("(", ")", " @@ "),
+        };
+        let sh = shape(&keys);
+        self.put(cx, o, on, open);
+        for (i, (k, x)) in kv.iter().enumerate() {
+            if i > 0 {
+                self.put(cx, o, on, sep);
+            }
+            match (sh, k) {
+                (Shape::Seq, _) => {}
+                (Shape::Rec, CV::Str(n)) => self.put(cx, o, on, &format!("{n} |-> ")),
+                _ => self.put(cx, o, on, &format!("{} :> ", tlc_text(k))),
+            }
+            self.print_value(cx, o, on, x)?;
+        }
+        self.put(cx, o, on, close);
+        Ok(())
+    }
+
+    /// Appends a bitset's members, in the universe's order, which is TLC's
+    fn print_set(
+        &self,
+        cx: &mut Cx,
+        o: &mut Out,
+        on: &str,
+        u: &Rc<Univ>,
+        ws: &[(String, u64)],
+    ) -> R<()> {
+        let n = ws
+            .iter()
+            .map(|(_, m)| m.count_ones() as usize)
+            .sum::<usize>();
+        if n > MAX_LISTED {
+            return Err(format!(
+                "printing a set of up to {n} members, past the {MAX_LISTED} a print lists"
+            ));
+        }
+        self.put(cx, o, on, "{");
+        // whether a member before this one is present, so this one follows a separator
+        let mut before: Option<String> = None;
+        for (j, x) in u.list.iter().enumerate() {
+            let (code, m) = &ws[j / 64];
+            let bit = j % 64;
+            if (m >> bit) & 1 == 0 {
+                continue;
+            }
+            let here = self.both(cx, on, &format!("({code} >> {bit}) & 1 != 0"));
+            if let Some(b) = &before {
+                let sep = self.t(cx, "bool", format!("{here} && {b}"));
+                self.put(cx, o, &sep, ", ");
+            }
+            self.put(cx, o, &here, &tlc_text(x));
+            before = Some(match before {
+                None => here,
+                Some(b) => self.t(cx, "bool", format!("{b} || {here}")),
+            });
+        }
+        self.put(cx, o, on, "}");
+        Ok(())
+    }
+}
+
+/// The GPU blockers of a model that runs TLC's runtime operators `ops` on `backend`: one per
+/// operator, at its first call in `spec`, or else at the first call there of the operator it
+/// was reached through, such as a library's AssertEq
+pub fn blockers(ops: &[RtOp], spec: &std::path::Path, backend: &str) -> Vec<Blocker> {
+    let text = std::fs::read_to_string(spec).ok();
+    ops.iter()
+        .map(|RtOp { name: op, via }| {
+            let (what, hint) = match op.as_str() {
+                "Print" | "PrintT" => (
+                    "prints as states are explored",
+                    format!("remove the {op} calls"),
+                ),
+                "TLCSet" | "TLCGet(i)" => (
+                    "keeps TLC's registers as states are explored",
+                    "remove the TLCSet and TLCGet(i) calls".to_string(),
+                ),
+                _ => (
+                    "reads the level of the state being explored",
+                    format!("remove the {op} calls, such as a CONSTRAINT bounding the depth"),
+                ),
+            };
+            let name = op.split('(').next().unwrap_or(op);
+            let site = |n: &str| text.as_deref().and_then(|t| call_site(t, n));
+            // a call in a library module is at its caller's call in the spec
+            let (at, through) = match site(name) {
+                Some(at) => (Some(at), None),
+                None => via
+                    .iter()
+                    .find_map(|n| site(n).map(|at| (Some(at), Some(n))))
+                    .unwrap_or((None, None)),
+            };
+            let (through, hint) = match through {
+                Some(n) => (format!(", which {n} calls,"), format!("remove the {n} calls")),
+                None => (String::new(), hint),
+            };
+            let at = at.map(|(line, column)| Location {
+                file: spec.display().to_string(),
+                line,
+                column,
+            });
+            Blocker::new(
+                BlockerKind::CpuOnlyBuiltin,
+                format!(
+                    "`{op}`{through} is a CPU-only runtime builtin: it {what}, which the {backend} kernels do not"
+                ),
+                hint,
+            )
+            .about(SubjectKind::Operator, op.clone())
+            .at(at)
+        })
+        .collect()
+}
+
+/// A print being staged: the temp of its last call, and text not yet passed with the
+/// condition it prints under
+struct Out {
+    tok: String,
+    text: String,
+    on: String,
+}
+
+/// How TLC prints a function
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Seq,
+    Rec,
+    Fun,
+}
+
+fn shape(keys: &[&CV]) -> Shape {
+    if keys
+        .iter()
+        .enumerate()
+        .all(|(i, k)| **k == CV::Int(i as i64 + 1))
+    {
+        Shape::Seq
+    } else if keys.iter().all(|k| matches!(k, CV::Str(n) if is_name(n))) {
+        Shape::Rec
+    } else {
+        Shape::Fun
+    }
+}
+
+/// Whether TLC prints a function with string `n` in its domain as a record field
+/// (FcnRcdValue.isName)
+fn is_name(n: &str) -> bool {
+    n.chars().all(|c| c == '_' || c.is_alphanumeric())
+        && n.chars().any(char::is_alphabetic)
+        && !n.starts_with("WF_")
+        && !n.starts_with("SF_")
+}
+
+/// Constant `c` on one line, as TLC's `toString` writes it
+pub fn tlc_text(c: &CV) -> String {
+    let mut o = String::new();
+    write_tlc(c, &mut o);
+    o
+}
+
+fn write_tlc(c: &CV, o: &mut String) {
+    match c {
+        CV::Bool(b) => o.push_str(if *b { "TRUE" } else { "FALSE" }),
+        CV::Int(i) => o.push_str(&i.to_string()),
+        CV::Str(s) => {
+            o.push('"');
+            for ch in s.chars() {
+                match ch {
+                    '"' => o.push_str("\\\""),
+                    '\\' => o.push_str("\\\\"),
+                    '\n' => o.push_str("\\n"),
+                    '\r' => o.push_str("\\r"),
+                    '\t' => o.push_str("\\t"),
+                    '\x0c' => o.push_str("\\f"),
+                    c => o.push(c),
+                }
+            }
+            o.push('"');
+        }
+        CV::Model(s) => o.push_str(s),
+        CV::Set(xs) => {
+            o.push('{');
+            for (i, x) in xs.iter().enumerate() {
+                if i > 0 {
+                    o.push_str(", ");
+                }
+                write_tlc(x, o);
+            }
+            o.push('}');
+        }
+        CV::Tup(_) | CV::Rec(_) | CV::Fun(_) => {
+            let kv = c.graph().unwrap_or_default();
+            let keys: Vec<&CV> = kv.iter().map(|(k, _)| k).collect();
+            let sh = shape(&keys);
+            let (open, close, sep) = match sh {
+                Shape::Seq => ("<<", ">>", ", "),
+                Shape::Rec => ("[", "]", ", "),
+                Shape::Fun => ("(", ")", " @@ "),
+            };
+            o.push_str(open);
+            for (i, (k, x)) in kv.iter().enumerate() {
+                if i > 0 {
+                    o.push_str(sep);
+                }
+                match (sh, k) {
+                    (Shape::Seq, _) => {}
+                    (Shape::Rec, CV::Str(n)) => {
+                        o.push_str(n);
+                        o.push_str(" |-> ");
+                    }
+                    _ => {
+                        write_tlc(k, o);
+                        o.push_str(" :> ");
+                    }
+                }
+                write_tlc(x, o);
+            }
+            o.push_str(close);
+        }
+        CV::Sym(_) => match crate::emit::listed(c) {
+            Some(xs) => write_tlc(&CV::Set(xs), o),
+            None => o.push_str(&crate::emit::cv_tla(c)),
+        },
+    }
+}
+
+/// The 1-based line and column of the first call of `op` in a module's text, outside
+/// comments and strings
+pub fn call_site(text: &str, op: &str) -> Option<(u32, u32)> {
+    let b = text.as_bytes();
+    let (mut i, mut line, mut col) = (0usize, 1u32, 1u32);
+    let mut depth = 0u32;
+    let advance = |i: &mut usize, line: &mut u32, col: &mut u32| {
+        if b[*i] == b'\n' {
+            *line += 1;
+            *col = 1;
+        } else {
+            *col += 1;
+        }
+        *i += 1;
+    };
+    while i < b.len() {
+        if b[i..].starts_with(b"(*") {
+            depth += 1;
+            advance(&mut i, &mut line, &mut col);
+            advance(&mut i, &mut line, &mut col);
+            continue;
+        }
+        if depth > 0 {
+            if b[i..].starts_with(b"*)") {
+                depth -= 1;
+                advance(&mut i, &mut line, &mut col);
+            }
+            advance(&mut i, &mut line, &mut col);
+            continue;
+        }
+        if b[i..].starts_with(b"\\*") {
+            while i < b.len() && b[i] != b'\n' {
+                advance(&mut i, &mut line, &mut col);
+            }
+            continue;
+        }
+        if b[i] == b'"' {
+            advance(&mut i, &mut line, &mut col);
+            while i < b.len() && b[i] != b'"' {
+                if b[i] == b'\\' && i + 1 < b.len() {
+                    advance(&mut i, &mut line, &mut col);
+                }
+                advance(&mut i, &mut line, &mut col);
+            }
+            if i < b.len() {
+                advance(&mut i, &mut line, &mut col);
+            }
+            continue;
+        }
+        let word_start = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+        if word_start && b[i..].starts_with(op.as_bytes()) {
+            let mut j = i + op.len();
+            while j < b.len() && b[j] == b' ' {
+                j += 1;
+            }
+            if j < b.len() && b[j] == b'(' {
+                return Some((line, col));
+            }
+        }
+        advance(&mut i, &mut line, &mut col);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_tlcs_one_line_form() {
+        let v = CV::Tup(vec![
+            CV::Str("a\"b".into()),
+            CV::Int(-3),
+            CV::set(vec![CV::Int(2), CV::Int(1)]),
+            CV::Rec(vec![("x".into(), CV::Bool(true))]),
+            CV::Fun(vec![(CV::Model("p".into()), CV::Int(1))]),
+        ]);
+        assert_eq!(
+            tlc_text(&v),
+            r#"<<"a\"b", -3, {1, 2}, [x |-> TRUE], (p :> 1)>>"#
+        );
+    }
+
+    #[test]
+    fn call_sites_skip_comments_and_strings() {
+        let text = "---- MODULE M ----\n\\* PrintT(1)\n(* PrintT(2) *) X == \"PrintT(3)\"\nY == PrintT (4)\n====\n";
+        assert_eq!(call_site(text, "PrintT"), Some((4, 6)));
+        assert_eq!(call_site(text, "Print"), None);
+    }
+}

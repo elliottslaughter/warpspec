@@ -15,6 +15,8 @@
 //! already holds, and an insert kernel adds the rest to it
 #![no_std]
 
+#[cfg(feature = "builtin-models")]
+use cuda_device::atomic::DeviceAtomicU32;
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU64};
 use cuda_device::{kernel, thread, warp};
 
@@ -36,6 +38,10 @@ macro_rules! unroll_full {
 
 #[path = "../../model/cset.rs"]
 mod cset;
+
+#[cfg(feature = "builtin-models")]
+#[path = "../../model/fair.rs"]
+mod fair;
 
 #[cfg(feature = "builtin-models")]
 use ewd998::{Params, Sink};
@@ -422,6 +428,11 @@ const ERR_DEADLOCK: u64 = 16;
 /// The compact visited set had no free entry for a new state; the level table's own
 /// exhaustion stays ERR_TABLE_FULL
 const ERR_SET_FULL: u64 = 32;
+/// Whether the kernels fail a run on an invariant that a successor CONSTRAINT or
+/// ACTION_CONSTRAINT prunes, as TLC and the CPU driver do; off unless the PTX is built with
+/// `--cfg warpspec_gpu_pruned_checks`, until a GPU run has verified it. The same cfg inlines
+/// the generated `pruned_<k>` checks, as the PTX build refuses a `call`
+const PRUNED_CHECKS: bool = cfg!(warpspec_gpu_pruned_checks);
 
 /// What the kernels need from one generated model
 trait Spec {
@@ -649,6 +660,19 @@ macro_rules! gen_kernels {
             fn overflow(&mut self) {
                 self.err |= ERR_ENCODING;
             }
+
+            const PRUNED: bool = PRUNED_CHECKS;
+
+            #[inline(always)]
+            fn pruned(&mut self, code: u32) {
+                if code == $m::PRUNED_TRUNCATED {
+                    self.err |= ERR_ENCODING;
+                } else if code & $m::PRUNED_PROPERTY == 0 {
+                    // property codes belong to the liveness pass, which the GPU driver skips
+                    self.err |= ERR_INVARIANT;
+                    self.inv = if self.inv == 0 { code } else { self.inv.min(code) };
+                }
+            }
         }
 
         /// Inserts the initial states in `cur` and writes the new ones to `next`
@@ -755,6 +779,256 @@ macro_rules! gen_kernels {
     };
 }
 
+/// The device's atomics for the liveness pass's steps (model/fair.rs)
+#[cfg(feature = "builtin-models")]
+struct Dv;
+
+#[cfg(feature = "builtin-models")]
+impl fair::At for Dv {
+    #[inline(always)]
+    unsafe fn ld32(p: *mut u32) -> u32 {
+        unsafe { DeviceAtomicU32::from_ptr(p) }.load(AtomicOrdering::Relaxed)
+    }
+
+    #[inline(always)]
+    unsafe fn st32(p: *mut u32, v: u32) {
+        unsafe { DeviceAtomicU32::from_ptr(p) }.store(v, AtomicOrdering::Relaxed)
+    }
+
+    #[inline(always)]
+    unsafe fn cas32(p: *mut u32, old: u32, new: u32) -> bool {
+        unsafe { DeviceAtomicU32::from_ptr(p) }.compare_exchange(old, new, AtomicOrdering::Relaxed, AtomicOrdering::Relaxed).is_ok()
+    }
+
+    #[inline(always)]
+    unsafe fn max32(p: *mut u32, v: u32) {
+        unsafe { DeviceAtomicU32::from_ptr(p) }.fetch_max(v, AtomicOrdering::Relaxed);
+    }
+
+    #[inline(always)]
+    unsafe fn ld64(p: *mut u64) -> u64 {
+        unsafe { DeviceAtomicU64::from_ptr(p) }.load(AtomicOrdering::Relaxed)
+    }
+
+    #[inline(always)]
+    unsafe fn st64(p: *mut u64, v: u64) {
+        unsafe { DeviceAtomicU64::from_ptr(p) }.store(v, AtomicOrdering::Relaxed)
+    }
+
+    #[inline(always)]
+    unsafe fn add64(p: *mut u64, v: u64) -> u64 {
+        unsafe { DeviceAtomicU64::from_ptr(p) }.fetch_add(v, AtomicOrdering::Relaxed)
+    }
+
+    #[inline(always)]
+    unsafe fn or64(p: *mut u64, v: u64) {
+        unsafe { DeviceAtomicU64::from_ptr(p) }.fetch_or(v, AtomicOrdering::Relaxed);
+    }
+
+    #[inline(always)]
+    unsafe fn min64(p: *mut u64, v: u64) {
+        unsafe { DeviceAtomicU64::from_ptr(p) }.fetch_min(v, AtomicOrdering::Relaxed);
+    }
+
+    #[inline(always)]
+    unsafe fn cas64(p: *mut u64, old: u64, new: u64) -> u64 {
+        match unsafe { DeviceAtomicU64::from_ptr(p) }.compare_exchange(old, new, AtomicOrdering::Relaxed, AtomicOrdering::Relaxed) {
+            Ok(v) | Err(v) => v,
+        }
+    }
+}
+
+// the liveness pass's model-independent steps, one kernel each, all with the signature
+// (descriptor, threads, a, b) the host's GPU driver launches (host/src/fair.rs)
+#[cfg(feature = "builtin-models")]
+macro_rules! lv_steps {
+    ($($k:ident => $f:ident;)*) => {
+        $(
+            #[kernel]
+            pub unsafe fn $k(desc: *const u64, n: u64, a: u64, b: u64) {
+                let tid = thread::index_1d().get() as u64;
+                if tid < n {
+                    // SAFETY: desc points to the run's descriptor, and tid < n, the step's
+                    // thread count
+                    unsafe {
+                        let d = fair::Desc::read(desc);
+                        fair::$f::<Dv>(&d, tid, a, b);
+                    }
+                }
+            }
+        )*
+    };
+}
+
+#[cfg(feature = "builtin-models")]
+lv_steps! {
+    lv_resolve => resolve;
+    lv_reach_init => reach_init;
+    lv_reach_step => reach_step;
+    lv_lab_init => lab_init;
+    lv_col_init => col_init;
+    lv_col_step => col_step;
+    lv_mark_init => mark_init;
+    lv_mark_step => mark_step;
+    lv_settle => settle;
+    lv_flags_clear => flags_clear;
+    lv_flags_cell => flags_cell;
+    lv_flags_edge => flags_edge;
+    lv_verdict => verdict;
+    lv_prune => prune;
+    lv_start => start;
+    lv_seek_init => seek_init;
+    lv_seek_step => seek_step;
+}
+
+/// A recording thread's counts into the control words: the sums and error bits warp-reduced
+/// as `flush` does, the first failures by atomic minimum
+///
+/// Every lane of the warp must reach this
+#[cfg(feature = "builtin-models")]
+#[inline(always)]
+unsafe fn flush_tally(d: &fair::Desc, t: &fair::Tally) {
+    let ctl = d.ctl as *mut u64;
+    unsafe {
+        flush(ctl.add(fair::ctl::GEN_ALL), t.gen_all, t.gen_in, 0, t.err);
+        t.flush_mins::<Dv>(d);
+    }
+}
+
+// a liveness model's recording kernels: the search of gen_kernels!, recording the graph. The
+// model's module comes from its gen_kernels! entry, which also gives it the safety kernels
+// `--skip-liveness` runs
+#[cfg(feature = "builtin-models")]
+macro_rules! gen_live_kernels {
+    ($($m:ident: $lseed:ident, $lexpand:ident;)*) => {
+        $(
+            impl fair::LiveModel for $m::Params {
+                type St = $m::State;
+                #[inline(always)]
+                fn n_action() -> usize {
+                    $m::live::ACTION_ATOMS.len()
+                }
+
+                #[inline(always)]
+                fn action_atom(k: usize) -> u32 {
+                    let atoms = $m::live::ACTION_ATOMS;
+                    if k < atoms.len() { atoms[k] } else { 0 }
+                }
+
+                #[inline(always)]
+                fn fingerprint(s: &Self::St) -> u64 {
+                    $m::fingerprint(s)
+                }
+
+                #[inline(always)]
+                fn slot_of(fp: u64, cap: u64) -> u64 {
+                    $m::slot_of(fp, cap)
+                }
+
+                #[inline(always)]
+                unsafe fn store(p: *mut u64, s: &Self::St) {
+                    unsafe { $m::store(p, s) }
+                }
+
+                #[inline(always)]
+                fn invariants_hold(s: &Self::St) -> u32 {
+                    $m::invariants_hold(s, &$m::Params)
+                }
+
+                #[inline(always)]
+                fn pruned_codes() -> fair::PrunedCodes {
+                    fair::PrunedCodes {
+                        property: $m::PRUNED_PROPERTY,
+                        truncated: $m::PRUNED_TRUNCATED,
+                        eval_error: $m::INV_EVAL_ERROR,
+                    }
+                }
+
+                #[inline(always)]
+                unsafe fn live_state(s: &Self::St, init: bool, out: *mut u64) -> u32 {
+                    const SW: usize = if $m::live::STATE_ATOMS == 0 { 1 } else { $m::live::STATE_ATOMS.div_ceil(64) };
+                    // SAFETY: the caller's out holds SW words
+                    $m::live::state(s, init, unsafe { core::slice::from_raw_parts_mut(out, SW) })
+                }
+
+                #[inline(always)]
+                unsafe fn live_step(s: &Self::St, t: &Self::St, real: bool, out: *mut u64) -> u32 {
+                    const EW: usize = if $m::live::STEP_ATOMS == 0 { 1 } else { $m::live::STEP_ATOMS.div_ceil(64) };
+                    // SAFETY: the caller's out holds EW words
+                    $m::live::step(s, t, real, unsafe { core::slice::from_raw_parts_mut(out, EW) })
+                }
+            }
+
+            impl $m::Sink for fair::Rec<'_, $m::Params, Dv> {
+                #[inline(always)]
+                fn generated(&mut self) {
+                    self.t.gen_all += 1;
+                }
+
+                #[inline(always)]
+                fn emit(&mut self, s: &$m::State) {
+                    // SAFETY: the descriptor points at the run's buffers
+                    unsafe { fair::Rec::emit(self, s) };
+                }
+
+                #[inline(always)]
+                fn overflow(&mut self) {
+                    self.t.err |= ERR_ENCODING;
+                }
+
+                // the safety kernels' gate, so both GPU passes check pruned states or neither
+                const PRUNED: bool = PRUNED_CHECKS;
+
+                #[inline(always)]
+                fn pruned(&mut self, code: u32) {
+                    fair::Rec::pruned(self, code);
+                }
+            }
+
+            /// Adds the `n` initial states at address `a` (W words each)
+            #[kernel]
+            pub unsafe fn $lseed(desc: *const u64, n: u64, a: u64, _b: u64) {
+                let tid = thread::index_1d().get() as u64;
+                // SAFETY: desc points to the run's descriptor
+                let d = unsafe { fair::Desc::read(desc) };
+                let mut t = fair::Tally::default();
+                if tid < n {
+                    // SAFETY: a holds n states of W words
+                    let s = unsafe { $m::load((a as *const u64).add(tid as usize * $m::W)) };
+                    let mut rec = fair::Rec::<$m::Params, Dv>::new(&d, 0, s);
+                    unsafe { rec.intern(&s, true) };
+                    t = rec.t;
+                }
+
+                unsafe { flush_tally(&d, &t) };
+            }
+
+            /// Expands states `a..a + n`, the last level, recording their edges and the new
+            /// states they reach
+            #[kernel]
+            pub unsafe fn $lexpand(desc: *const u64, n: u64, a: u64, _b: u64) {
+                let tid = thread::index_1d().get() as u64;
+                // SAFETY: desc points to the run's descriptor
+                let d = unsafe { fair::Desc::read(desc) };
+                let mut t = fair::Tally::default();
+                if tid < n {
+                    let id = a + tid;
+                    // SAFETY: id < the states recorded, whose words an earlier launch wrote
+                    let s = unsafe { $m::load((d.states as *const u64).add(id as usize * $m::W)) };
+                    let mut rec = fair::Rec::<$m::Params, Dv>::new(&d, id, s);
+                    unsafe { rec.stutter() };
+                    if $m::successors(&s, &$m::Params, &mut rec) == 0 && $m::CHECK_DEADLOCK {
+                        rec.t.err |= ERR_DEADLOCK;
+                    }
+                    t = rec.t;
+                }
+
+                unsafe { flush_tally(&d, &t) };
+            }
+        )*
+    };
+}
+
 // the models tla-gpu-gen wrote from the specs and cfgs (cargo xtask gen models), which host/'s
 // non-sweep build runs beside the hand-written ones
 #[cfg(feature = "builtin-models")]
@@ -783,6 +1057,40 @@ gen_kernels! {
     german_control => "../../model/gen/german_control.rs": german_control_seed, german_control_expand, german_control_expand_inline, german_control_filter, german_control_vinsert;
     german_cmp => "../../model/gen/german_cmp.rs": german_cmp_seed, german_cmp_expand, german_cmp_expand_inline, german_cmp_filter, german_cmp_vinsert;
     kvs_medium_nosym => "../../model/gen/kvs_medium_nosym.rs": kvs_medium_nosym_seed, kvs_medium_nosym_expand, kvs_medium_nosym_expand_inline, kvs_medium_nosym_filter, kvs_medium_nosym_vinsert;
+    live_counter => "../../model/gen/live_counter.rs": live_counter_seed, live_counter_expand, live_counter_expand_inline, live_counter_filter, live_counter_vinsert;
+    live_unfair => "../../model/gen/live_unfair.rs": live_unfair_seed, live_unfair_expand, live_unfair_expand_inline, live_unfair_filter, live_unfair_vinsert;
+    live_counter_action => "../../model/gen/live_counter_action.rs": live_counter_action_seed, live_counter_action_expand, live_counter_action_expand_inline, live_counter_action_filter, live_counter_action_vinsert;
+    live_counter_init => "../../model/gen/live_counter_init.rs": live_counter_init_seed, live_counter_init_expand, live_counter_init_expand_inline, live_counter_init_filter, live_counter_init_vinsert;
+    live_strong => "../../model/gen/live_strong.rs": live_strong_seed, live_strong_expand, live_strong_expand_inline, live_strong_filter, live_strong_vinsert;
+    live_weak => "../../model/gen/live_weak.rs": live_weak_seed, live_weak_expand, live_weak_expand_inline, live_weak_filter, live_weak_vinsert;
+    live_term => "../../model/gen/live_term.rs": live_term_seed, live_term_expand, live_term_expand_inline, live_term_filter, live_term_vinsert;
+    live_eachdone => "../../model/gen/live_eachdone.rs": live_eachdone_seed, live_eachdone_expand, live_eachdone_expand_inline, live_eachdone_filter, live_eachdone_vinsert;
+    live_review_enabled => "../../model/gen/live_review_enabled.rs": live_review_enabled_seed, live_review_enabled_expand, live_review_enabled_expand_inline, live_review_enabled_filter, live_review_enabled_vinsert;
+    live_review_mixed => "../../model/gen/live_review_mixed.rs": live_review_mixed_seed, live_review_mixed_expand, live_review_mixed_expand_inline, live_review_mixed_filter, live_review_mixed_vinsert;
+    live_strong_only => "../../model/gen/live_strong_only.rs": live_strong_only_seed, live_strong_only_expand, live_strong_only_expand_inline, live_strong_only_filter, live_strong_only_vinsert;
+    live_action_order => "../../model/gen/live_action_order.rs": live_action_order_seed, live_action_order_expand, live_action_order_expand_inline, live_action_order_filter, live_action_order_vinsert;
+    live_ewd998_atd => "../../model/gen/live_ewd998_atd.rs": live_ewd998_atd_seed, live_ewd998_atd_expand, live_ewd998_atd_expand_inline, live_ewd998_atd_filter, live_ewd998_atd_vinsert;
+    live_aba_asyn_byz => "../../model/gen/live_aba_asyn_byz.rs": live_aba_asyn_byz_seed, live_aba_asyn_byz_expand, live_aba_asyn_byz_expand_inline, live_aba_asyn_byz_filter, live_aba_asyn_byz_vinsert;
+}
+
+// the recording kernels of the built-in live_* models, whose modules their gen_kernels! entries
+// declare
+#[cfg(feature = "builtin-models")]
+gen_live_kernels! {
+    live_counter: live_counter_lseed, live_counter_lexpand;
+    live_unfair: live_unfair_lseed, live_unfair_lexpand;
+    live_counter_action: live_counter_action_lseed, live_counter_action_lexpand;
+    live_counter_init: live_counter_init_lseed, live_counter_init_lexpand;
+    live_strong: live_strong_lseed, live_strong_lexpand;
+    live_weak: live_weak_lseed, live_weak_lexpand;
+    live_term: live_term_lseed, live_term_lexpand;
+    live_eachdone: live_eachdone_lseed, live_eachdone_lexpand;
+    live_review_enabled: live_review_enabled_lseed, live_review_enabled_lexpand;
+    live_review_mixed: live_review_mixed_lseed, live_review_mixed_lexpand;
+    live_strong_only: live_strong_only_lseed, live_strong_only_lexpand;
+    live_action_order: live_action_order_lseed, live_action_order_lexpand;
+    live_ewd998_atd: live_ewd998_atd_lseed, live_ewd998_atd_lexpand;
+    live_aba_asyn_byz: live_aba_asyn_byz_lseed, live_aba_asyn_byz_lexpand;
 }
 
 // the models a build adds: none here, the one spec `warpspec check --gpu` compiles, or a GPU

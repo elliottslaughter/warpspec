@@ -1,0 +1,50 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 62 and seed -2035278295292595841 with 1 worker on 24 cores with 21845MB heap and 24576MB offheap memory [pid: 14153] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-view-e8ab73484b8d6483/specs/regress/ViewViolation.tla
+Parsing file /tmp/tlc-13683170213133345775/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-13683170213133345775/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-13683170213133345775/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-13683170213133345775/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-13683170213133345775/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/FiniteSets.tla (file:/home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-view-e8ab73484b8d6483/tools/tlapm-lib/FiniteSets.tla)
+Parsing file /tmp/tlc-13683170213133345775/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module ViewViolation
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module ViewViolation
+Starting... (2026-12-02 20:18:01)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 20:18:01.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = 0
+/\ hist = <<>>
+
+State 2: <IncX line 10, col 9 to line 10, col 66 of module ViewViolation>
+/\ x = 1
+/\ y = 0
+/\ hist = <<"x">>
+
+State 3: <IncX line 10, col 9 to line 10, col 66 of module ViewViolation>
+/\ x = 2
+/\ y = 0
+/\ hist = <<"x", "x">>
+
+State 4: <IncY line 11, col 9 to line 11, col 66 of module ViewViolation>
+/\ x = 2
+/\ y = 1
+/\ hist = <<"x", "x", "y">>
+
+9 states generated, 8 distinct states found, 3 states left on queue.
+The depth of the complete state graph search is 4.
+Finished in 00s at (2026-12-02 20:18:01)
+Trace exploration spec path: ./ViewViolation_TTrace_1796264281.tla

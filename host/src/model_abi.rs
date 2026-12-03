@@ -12,7 +12,10 @@
 //! `overflow_slot` to version 1's table, which still loads, with no overflow's action named.
 //! Version 3 keeps version 2's layout and tightens two callbacks: `successors` reports its
 //! first overflow where Next meets it among the kept successors, and `traced_successors`
-//! reports each copy of a successor; `--dump-dot` and `--coverage` refuse an older library
+//! reports each copy of a successor; `--dump-dot` and `--coverage` refuse an older library.
+//! Version 4 appends `runtime`, which a model running TLC's `TLCGet`, `TLCSet`, `Print` or
+//! `PrintT` sets: the runner installs the checker's runtime (`crate::rt`) in it before any
+//! other callback, and calls its `start` once before the search
 //!
 //! A state is `words` 64-bit words. The drivers keep states in fixed-size arrays, so a model of
 //! `words` words runs as `DynamicSpec<W>` for the smallest width in `WIDTHS` that holds it, with
@@ -23,7 +26,10 @@
 //! `emit` function or the visitor it was handed from one thread at a time, and every state
 //! it emits is 8-byte aligned and not null. The runner never calls into the model
 //! from inside an `emit` callback: it buffers what `successors` and `traced_successors` emit
-//! and acts on it once they return, so a model may hold a lock across those calls
+//! and acts on it once they return, so a model may hold a lock across those calls. A model
+//! with a `runtime` table is the exception: TLC checks each successor's CONSTRAINT and
+//! invariants as Next generates it, so the runner acts on each `successors` event, calling
+//! `invariants_hold`, from inside the emit callback
 //!
 //! A model that breaks the contract (an event kind the ABI lacks, a zero fingerprint, a
 //! nonzero status from `canonicalize` or `traced_successors`) stops the runner with a panic
@@ -43,9 +49,9 @@ use crate::generated::{GenSink, LiveCheck, LiveMeta, ModelCode, OverflowAction, 
 use crate::trace;
 
 /// The version of the table layout this runner reads, and a model it builds declares
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 /// The oldest table layout this runner reads: version 1 is version 2 without `overflow_slot`,
-/// and version 3 is version 2's layout
+/// version 3 is version 2's layout, and version 4 is version 3 with `runtime`
 pub const MIN_ABI_VERSION: u32 = 1;
 /// The symbol a model library exports
 pub const ENTRY_SYMBOL: &str = "warpspec_model_vtable";
@@ -165,8 +171,8 @@ pub struct ModelAbiMeta {
     /// emitting orbit representatives. The runner refuses a library's temporal PROPERTIES with
     /// it; only a generated model's are checked, over every state
     pub has_symmetry: bool,
-    /// Whether the model fingerprints a VIEW through `fingerprint`; describes the model, and
-    /// the runner does not read it
+    /// Whether the model fingerprints a VIEW through `fingerprint`, so one fingerprint can
+    /// stand for several states; the runner refuses the modes that need one per state
     pub has_view: bool,
     /// Init's states as TLC counts them generated, before the CONSTRAINT
     pub init_generated: u64,
@@ -246,6 +252,21 @@ pub struct ModelVTable {
     /// action overflows from `state`, or 0 when the model cannot name one, so the overflow's
     /// trace names that action
     pub overflow_slot: Option<unsafe extern "C" fn(ctx: *mut c_void, state: *const u64) -> u32>,
+    /// Version 4: for a model that calls the checker's runtime, else null
+    pub runtime: *const ModelRuntime,
+}
+
+/// What a model that calls the checker's runtime needs from the runner
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ModelRuntime {
+    /// Required: hands the model the runtime's functions, which stay valid while it is loaded;
+    /// the runner calls it once, before any other callback
+    pub install: Option<unsafe extern "C" fn(ctx: *mut c_void, runtime: *const crate::rt::Hooks)>,
+    /// Required: replays what Init printed and set; the runner calls it once, before the search
+    pub start: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
+    /// The search must run on one worker, as the model writes TLC's registers
+    pub one_worker: bool,
 }
 
 type InitFn = unsafe extern "C" fn(*mut c_void, EmitState, *mut c_void) -> u32;
@@ -285,6 +306,8 @@ struct Loaded {
     fingerprint: Fingerprint,
     live: Option<LiveFns>,
     overflow_slot: Option<OverflowSlotFn>,
+    /// The model's `runtime.start`, for a model that calls the checker's runtime
+    rt_start: Option<unsafe extern "C" fn(*mut c_void)>,
     meta: &'static SpecMeta,
     /// Init's states, `words` words each
     init: Vec<u64>,
@@ -307,6 +330,15 @@ fn current() -> &'static Loaded {
     assert!(!p.is_null(), "no model library is installed");
     // SAFETY: an installed `Loaded` is leaked, so it lives for the rest of the process
     unsafe { &*p }
+}
+
+/// `RuntimeMeta::start` of an installed model that calls the checker's runtime
+fn dynamic_start() {
+    let l = current();
+    if let Some(start) = l.rt_start {
+        // SAFETY: the ABI's start contract
+        unsafe { start(l.ctx) };
+    }
 }
 
 /// The installed model, for a driver that runs it at width `W`. The callbacks read `words`
@@ -444,6 +476,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
     // the field reads as absent; every field is valid all zero
     let len = match version {
         1 => std::mem::offset_of!(ModelVTable, overflow_slot),
+        2 | 3 => std::mem::offset_of!(ModelVTable, runtime),
         _ => size_of::<ModelVTable>(),
     };
     let mut table = std::mem::MaybeUninit::<ModelVTable>::zeroed();
@@ -484,17 +517,38 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         (unsafe { parse_live(&*m.liveness)? }, Some(fns))
     };
 
+    let runtime = if vt.runtime.is_null() {
+        None
+    } else {
+        ensure!(vt.runtime.is_aligned(), "the runtime table's pointer is misaligned");
+        // SAFETY: the caller's contract
+        let r = unsafe { *vt.runtime };
+        let install = r.install.ok_or_else(|| required("runtime.install"))?;
+        let start = r.start.ok_or_else(|| required("runtime.start"))?;
+        // SAFETY: the ABI's install contract; the hooks are a static
+        unsafe { install(vt.ctx, &crate::rt::HOOKS) };
+        Some((start, r.one_worker))
+    };
     let meta: &'static SpecMeta = Box::leak(Box::new(SpecMeta {
         name,
         code,
+        runtime: runtime.map(|(_, one_worker)| crate::rt::RuntimeMeta { one_worker, start: dynamic_start }),
         check_deadlock: m.check_deadlock,
         symmetry: m.has_symmetry,
         init_generated: m.init_generated,
+        // the generator leaves a VIEW model off the model library, so its Init never fails
+        init_error: false,
+        view: m.has_view,
         invariant_names,
         inv_eval_error: INV_EVAL_ERROR,
         inv_overflow: INV_OVERFLOW,
         var_names,
         slot_names,
+        // the ABI's constrained event carries no failure, so a library reports no pruned state's
+        pruned_property: 0,
+        pruned_truncated: 0,
+        init_pruned: &[],
+        pruned_checks: false,
         live,
         labels_each_copy: version >= 3,
     }));
@@ -516,6 +570,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         fingerprint,
         live: live_fns,
         overflow_slot,
+        rt_start: runtime.map(|(start, _)| start),
         meta,
         init: init.states,
         padded: Mutex::new(HashMap::new()),
@@ -672,6 +727,73 @@ impl Events {
     }
 }
 
+/// What `inline_emit` hands each successor to, for a model that calls the checker's runtime
+struct Inline<'a, K, const W: usize> {
+    sink: &'a mut K,
+    words: usize,
+    n: u32,
+    /// The first emit that broke the contract
+    bad: Option<String>,
+    /// A panic in the runner's code, resumed once the model returns
+    panic: Option<Box<dyn std::any::Any + Send>>,
+}
+
+/// `successors` of a model that calls the checker's runtime: each event goes to `sink` from
+/// inside the emit callback, which the ABI allows for such a model only
+fn inline_successors<K: GenSink<[u64; W]>, const W: usize>(l: &Loaded, s: &[u64; W], sink: &mut K) -> u32 {
+    let mut e = Inline::<K, W> { sink, words: l.words, n: 0, bad: None, panic: None };
+    // SAFETY: the ABI's successors contract; `e` outlives the call
+    let status = unsafe { (l.successors)(l.ctx, s.as_ptr(), inline_emit::<K, W>, (&raw mut e).cast()) };
+    if let Some(p) = e.panic.take() {
+        std::panic::resume_unwind(p);
+    }
+    if status != 0 {
+        fault(l, format_args!("successors failed with status {status}"));
+    }
+    if let Some(why) = e.bad.take() {
+        fault(l, why);
+    }
+    e.n
+}
+
+// runner code runs here, so a panic is caught and resumed outside the model's frames
+unsafe extern "C" fn inline_emit<K: GenSink<[u64; W]>, const W: usize>(user: *mut c_void, kind: u32, state: *const u64) {
+    // SAFETY: `user` is the `Inline` `inline_successors` passed
+    let e = unsafe { &mut *user.cast::<Inline<'_, K, W>>() };
+    if e.panic.is_some() || e.bad.is_some() {
+        return;
+    }
+    let mut t = [0u64; W];
+    match kind {
+        SUCC_KEPT => match bad_state(state) {
+            Some(why) => {
+                e.bad = Some(format!("a kept successor with {why}"));
+                return;
+            }
+            // SAFETY: the ABI's emit contract: a kept state is `words` readable words
+            None => t[..e.words].copy_from_slice(unsafe { std::slice::from_raw_parts(state, e.words) }),
+        },
+        SUCC_CONSTRAINED | SUCC_OVERFLOW => {}
+        k => {
+            e.bad = Some(format!("successor event {k}, which the model ABI does not define"));
+            return;
+        }
+    }
+    e.n = e.n.saturating_add(1);
+    let sink = &mut *e.sink;
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        sink.generated();
+        match kind {
+            SUCC_KEPT => sink.emit(&t),
+            SUCC_OVERFLOW => sink.overflow(),
+            _ => {}
+        }
+    }));
+    if let Err(p) = r {
+        e.panic = Some(p);
+    }
+}
+
 // the emit callbacks only record, so no runner code (and no panic) runs inside the model's frames
 unsafe extern "C" fn successor_emit(user: *mut c_void, kind: u32, state: *const u64) {
     // SAFETY: `user` is the `Events` `successors` passed
@@ -790,6 +912,11 @@ impl<const W: usize> Spec for DynamicSpec<W> {
 
     fn successors<K: GenSink<[u64; W]>>(s: &[u64; W], _inline: bool, sink: &mut K) -> u32 {
         let l = model::<W>();
+        // TLC checks a successor's CONSTRAINT and invariants as Next generates it, and with
+        // the runtime what they print and the registers they read depend on that order
+        if l.rt_start.is_some() {
+            return inline_successors(l, s, sink);
+        }
         let mut e = Events::take(l.words);
         // SAFETY: the ABI's successors contract; `e` outlives the call
         let status = unsafe { (l.successors)(l.ctx, s.as_ptr(), successor_emit, (&raw mut e).cast()) };
@@ -885,22 +1012,6 @@ impl<const W: usize> Spec for DynamicSpec<W> {
         Ok(())
     }
 
-    fn fmt_state(s: &[u64; W], out: &mut String) -> Result<()> {
-        let names = current().meta.var_names;
-        for (i, name) in names.iter().enumerate() {
-            if i > 0 {
-                out.push('\n');
-            }
-            if names.len() > 1 {
-                out.push_str("/\\ ");
-            }
-            out.push_str(name);
-            out.push_str(" = ");
-            Self::fmt_var(s, i, out)?;
-        }
-        Ok(())
-    }
-
     fn traced_successors(s: &[u64; W], f: &mut dyn FnMut(u32, &[u64; W])) {
         let l = model::<W>();
         let mut e = Events::take(l.words);
@@ -923,6 +1034,24 @@ impl<const W: usize> Spec for DynamicSpec<W> {
         e.give_back();
     }
 
+    fn traced_pruned(_: &[u64; W], _: &mut dyn FnMut(u32, u32, &[u64])) {}
+
+    fn decode_pruned_var(_: &[u64; W], _: u32, _: &[u64], _: usize) -> Result<trace::Val> {
+        bail!("a model library reports no pruned state")
+    }
+
+    fn decode_init_pruned_var(_: usize, _: usize) -> Result<trace::Val> {
+        bail!("a model library reports no pruned state")
+    }
+
+    fn fmt_pruned_var(_: &[u64; W], _: u32, _: &[u64], _: usize, _: &mut String) -> Result<()> {
+        bail!("a model library reports no pruned state")
+    }
+
+    fn fmt_init_pruned_var(_: usize, _: usize, _: &mut String) -> Result<()> {
+        bail!("a model library reports no pruned state")
+    }
+
     fn overflow_action(s: &[u64; W]) -> Option<OverflowAction> {
         /// Whether a state's successors include an overflow event
         struct Seen(bool);
@@ -932,6 +1061,7 @@ impl<const W: usize> Spec for DynamicSpec<W> {
             fn overflow(&mut self) {
                 self.0 = true;
             }
+            fn pruned(&mut self, _: u32) {}
         }
         let mut seen = Seen(false);
         Self::successors(s, false, &mut seen);
@@ -1075,6 +1205,9 @@ mod tests {
             self.pending = false;
             unsafe { (self.emit)(self.user, SUCC_OVERFLOW, std::ptr::null()) };
         }
+
+        // the ABI has no event for a pruned successor's failure, so the export drops it
+        fn pruned(&mut self, _: u32) {}
     }
 
     impl<P: Spec> Bridge<P> {
@@ -1224,7 +1357,7 @@ mod tests {
                 name: str_ref(m.name),
                 check_deadlock: m.check_deadlock,
                 has_symmetry: false,
-                has_view: false,
+                has_view: m.view,
                 init_generated: m.init_generated,
                 var_names: strs(m.var_names),
                 n_vars: m.var_names.len(),
@@ -1248,6 +1381,7 @@ mod tests {
                 live_state: l.on.then_some(Self::live_state as LiveStateFn),
                 live_step: l.on.then_some(Self::live_step as LiveStepFn),
                 overflow_slot: Some(Self::overflow_slot),
+                runtime: std::ptr::null(),
             }))
         }
     }
@@ -1263,6 +1397,8 @@ mod tests {
             inline: false,
             skip_liveness: false,
             no_deadlock: false,
+            liveness_engine: Default::default(),
+            live_caps: Default::default(),
             trace: TraceArgs { trace: false, no_trace: false, trace_limit: 1 << 20 },
         }
     }
@@ -1338,8 +1474,8 @@ mod tests {
                 // a width past the model's own pads its states with zero words
                 let t = args(None, true).trace;
                 let none = CheckpointArgs::default();
-                let got = outcome(generated::traced::<DynamicSpec<9>>(generated::cpu_bfs_of::<DynamicSpec<9>>(false, 4, &generated::Sizing::Fixed(1 << 16), &none, DynamicSpec::<9>::meta().check_deadlock), t, 4));
-                let want = outcome(generated::traced::<P>(generated::cpu_bfs_of::<P>(false, 4, &generated::Sizing::Fixed(1 << 16), &none, P::meta().check_deadlock), t, 4));
+                let got = outcome(generated::traced::<DynamicSpec<9>>(generated::cpu_bfs_of::<DynamicSpec<9>>(false, 4, &generated::Sizing::Fixed(1 << 16), &none, DynamicSpec::<9>::meta().check_deadlock), t, trace::PrunedChecks::Checked, 4));
+                let want = outcome(generated::traced::<P>(generated::cpu_bfs_of::<P>(false, 4, &generated::Sizing::Fixed(1 << 16), &none, P::meta().check_deadlock), t, trace::PrunedChecks::Checked, 4));
                 assert_eq!(got, want, "{name} padded to 9 words");
             }
         }
@@ -1411,6 +1547,26 @@ mod tests {
         });
     }
 
+    /// A library that fingerprints a VIEW gets the refusals a generated VIEW model does:
+    /// TLC checks liveness on the graph of views, whose cycles need not be behaviors'
+    #[test]
+    fn view_library_refuses_liveness() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        type P = generated::live_unfair::Params;
+        let spill = SpillArgs { spill: None, spill_ram: None };
+        let run = |args: &GenArgs| outcome(generated::cpu_run::<generated::Models>(args, 2, 1 << 16, None, &spill, &CheckpointArgs::default()));
+        let want_live = run(&args(Some(P::meta().name), false));
+        let want_safety = run(&GenArgs { skip_liveness: true, ..args(Some(P::meta().name), false) });
+        // without the VIEW the same model runs the liveness pass
+        assert!(!want_live.starts_with("error"), "{want_live}");
+        let vt = Bridge::<P>::vtable(true).cast_mut();
+        unsafe { (*(*vt).meta.cast_mut()).has_view = true };
+        unsafe { install(vt, None, P::meta().code) }.unwrap();
+        let got = run(&args(None, true));
+        assert!(got.contains("liveness PROPERTIES under the cfg's VIEW are not supported"), "{got}");
+        assert_eq!(run(&GenArgs { skip_liveness: true, ..args(None, true) }), want_safety);
+    }
+
     /// A table before version 3 may report an overflow after the kept successors and each
     /// slot's successor once, so the labeled search refuses it, while the plain search runs it
     #[test]
@@ -1430,9 +1586,14 @@ mod tests {
             let got = outcome(generated::cpu_run::<generated::Models>(&args(None, true), 4, 1 << 16, None, &spill, &CheckpointArgs::default()));
             assert_eq!(got, want, "version {version}'s plain search");
         }
-        unsafe { install(Bridge::<P>::vtable(true), None, P::meta().code) }.unwrap();
-        let got = outcome(with_dynamic!(D, crate::explore::run::<D>(&args(None, true), 4, &diag)));
-        assert_eq!(got, labeled, "the labeled search through version 3");
+        // version 3 itself, as a library built before the runtime table declares it, and this one
+        for version in [3, ABI_VERSION] {
+            let vt = Bridge::<P>::vtable(true).cast_mut();
+            unsafe { (*vt).abi_version = version };
+            unsafe { install(vt, None, P::meta().code) }.unwrap();
+            let got = outcome(with_dynamic!(D, crate::explore::run::<D>(&args(None, true), 4, &diag)));
+            assert_eq!(got, labeled, "the labeled search through version {version}");
+        }
     }
 
     /// An `overflow_slot` a version 1 table cannot have; reading it would fail the run
@@ -1452,7 +1613,7 @@ mod tests {
             let err = unsafe { install(vt, None, ModelCode::Library(0)) }.err().map(|e| format!("{e:#}")).unwrap_or_default();
             assert!(err.contains(want), "want {want:?}, got {err:?}");
         };
-        refuse(&|v, _| v.abi_version = ABI_VERSION + 1, "ABI version 4");
+        refuse(&|v, _| v.abi_version = ABI_VERSION + 1, "ABI version 5");
         refuse(&|v, _| v.abi_version = 0, "ABI version 0");
         // a table of another version may be shorter than this one; only its version is read
         let short: &'static u64 = Box::leak(Box::new(7));
@@ -1511,6 +1672,7 @@ mod tests {
         fn generated(&mut self) {}
         fn emit(&mut self, _: &St) {}
         fn overflow(&mut self) {}
+        fn pruned(&mut self, _: u32) {}
     }
 
     /// The panic `f` stops with

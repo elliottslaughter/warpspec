@@ -1,0 +1,28 @@
+host=code date=2026-12-02 21:13:22 CST workers=1 cfg=RuntimeFcnTrace.cfg
+ 21:13:22 up 6 min,  2 users,  load average: 38.33, 69.33, 111.48
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 4 and seed -3326124659430612956 with 1 worker on 24 cores with 21845MB heap and 24576MB offheap memory [pid: 144219] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Starting... (2026-12-02 21:13:24)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 21:13:27.
+Error: Invariant Calm is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ msgs = {[from |-> 1, to |-> 2]}
+/\ up = {1, 2}
+/\ load = <<0, 0, 0, 0, 0>>
+
+State 2: <Start(4) line 18, col 13 to line 23, col 29 of module RuntimeFcn>
+/\ msgs = {[from |-> 1, to |-> 2], [from |-> 4, to |-> 96]}
+/\ up = {1, 2, 4}
+/\ load = <<0, 0, 0, 0, 0>>
+
+State 3: <Stop(1) line 24, col 12 to line 29, col 28 of module RuntimeFcn>
+/\ msgs = {[from |-> 1, to |-> 2], [from |-> 4, to |-> 96]}
+/\ up = {2, 4}
+/\ load = <<2, 4, 0, 8, 0>>
+
+24 states generated, 24 distinct states found, 18 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 05s at (2026-12-02 21:13:27)
+Trace exploration spec path: ./RuntimeFcn_TTrace_1796267602.tla
