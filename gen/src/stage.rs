@@ -7904,14 +7904,17 @@ impl<'a> Gen<'a> {
                     self.check(cx, bv(&ok)?, Kind::Error);
                     Ok(self.seq_tail(cx, t, c))
                 }
-                _ => Ok(norm(V::Tup(
-                    graph(s)
-                        .ok_or("Tail of a non-sequence")?
-                        .into_iter()
-                        .skip(1)
-                        .map(|(_, v)| v)
-                        .collect(),
-                ))),
+                _ => {
+                    let g = seq_graph(s).ok_or("Tail of a non-sequence")?;
+                    // Tail(<<>>) is TLC's error where it is reached, so an unreached branch
+                    // holding one still checks
+                    if g.is_empty() {
+                        self.check(cx, "false".into(), Kind::Error);
+                    }
+                    Ok(norm(V::Tup(
+                        g.into_iter().skip(1).map(|(_, v)| v).collect(),
+                    )))
+                }
             },
             ("Append", [s, x]) => match s {
                 V::Seq(t, c) => self.seq_append(cx, t, c, x),
@@ -7928,14 +7931,29 @@ impl<'a> Gen<'a> {
             ("Seq", [V::C(s)]) => Ok(V::C(CV::Sym(Box::new(Sym::Seq(s.clone()))))),
             ("SubSeq", [V::Seq(t, c), m, k]) => self.seq_subseq(cx, t, c, m, k),
             ("SubSeq", [V::C(s), V::C(CV::Int(m)), V::C(CV::Int(k))]) => {
-                let xs = s.graph().ok_or("SubSeq of a non-sequence")?;
-                Ok(V::C(CV::Tup(
-                    xs.into_iter()
-                        .skip(*m as usize - 1)
-                        .take((k - m + 1).max(0) as usize)
-                        .map(|(_, v)| v)
-                        .collect(),
-                )))
+                let xs: Vec<CV> = s
+                    .graph()
+                    .filter(|g| {
+                        g.iter()
+                            .enumerate()
+                            .all(|(i, (d, _))| *d == CV::Int(i as i64 + 1))
+                    })
+                    .ok_or("SubSeq of a non-sequence")?
+                    .into_iter()
+                    .map(|(_, v)| v)
+                    .collect();
+                let (m, k, len) = (*m, *k, xs.len() as i64);
+                // TLC's SubSeq is <<>> whenever m > k, and otherwise needs 1 <= m and
+                // k <= Len(s), an error where it is reached
+                if m <= k && (m < 1 || k > len) {
+                    self.check(cx, "false".into(), Kind::Error);
+                }
+                let (lo, hi) = (m.max(1), k.min(len));
+                Ok(V::C(CV::Tup(if lo <= hi {
+                    xs[(lo - 1) as usize..hi as usize].to_vec()
+                } else {
+                    Vec::new()
+                })))
             }
             // a function on 1..n, such as `[1..2 -> S]`'s members or `[i \in 1..3 |-> i]`, is a
             // sequence; packed here when it or a bound is known only at run time

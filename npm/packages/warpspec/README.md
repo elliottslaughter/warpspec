@@ -11,9 +11,9 @@ npm i -g warpspec                      # or install the command
 
 The packages cover Linux x64 and arm64 (glibc 2.28 or newer), macOS on Apple silicon and Intel, and Windows x64.
 
-- **CPU:** checks compile in-process with the Cranelift JIT, liveness `PROPERTIES` included, with no Rust toolchain or C compiler. Some models, such as one with a `VIEW` or a `CONSTRAINT` whose pruned states still have invariants to check, and `--cpu-backend rustc` need a stable Rust toolchain from [rustup.rs](https://rustup.rs); without one the check says why.
+- **CPU:** checks compile in-process with the Cranelift JIT, liveness `PROPERTIES` included, with no Rust toolchain or C compiler. Some models, such as one with a `VIEW`, and `--cpu-backend rustc` need a stable Rust toolchain from [rustup.rs](https://rustup.rs); without one the check says why.
 - **Apple silicon:** on macOS 15 or later, checks run on the GPU through Metal, safety and liveness, with no Rust toolchain or Xcode.
-- **NVIDIA (Linux and Windows):** warpspec writes the kernels as PTX itself, so a check needs only the NVIDIA driver. `--simulate`, GPUs older than `sm_70` and models the PTX emitter refuses use NVRTC, which `warpspec install-nvrtc` downloads from NVIDIA. Counterexample traces after an NVIDIA search are rebuilt by the rustc runner and so need a stable Rust toolchain; without one the violation is reported without a trace.
+- **NVIDIA (Linux and Windows):** warpspec writes the kernels as PTX itself, so a check needs only the NVIDIA driver. `--simulate`, GPUs older than `sm_70` and models the PTX emitter refuses use NVRTC, which `warpspec install-nvrtc` downloads from NVIDIA.
 
 Exit codes: 0 no error, 3 a `--checkpoint` run paused, 10 a false assumption, 11 deadlock, 12 an invariant or `[]P` property, 13 a temporal property, or a property that fails in an initial state or on a `[][A]_v` step, 75 an error computing a successor, 76 an error evaluating an invariant, 150 a spec SANY rejects, 151 a cfg TLC rejects, and 1 when the check couldn't run.
 

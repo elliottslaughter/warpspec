@@ -6202,6 +6202,36 @@ mod tests {
         );
     }
 
+    /// TLC's constant Tail and SubSeq: an empty SubSeq range is <<>> whatever its bounds,
+    /// while Tail(<<>>) and a nonempty range outside 1..Len(s) fail an ASSUME that reaches
+    /// them and leave one whose IF never takes them checked
+    #[test]
+    fn constant_tail_and_subseq_follow_tlc() {
+        let cfg = "INIT Init\nNEXT Next\n";
+        let ok = r#"EXTENDS Integers, Sequences
+VARIABLE x
+ASSUME SubSeq(<<>>, 1, 0) = <<>> /\ SubSeq(<<1, 2>>, 2, 1) = <<>> /\ SubSeq(<<1>>, 0, -1) = <<>>
+ASSUME SubSeq(<<1, 2, 3>>, 2, 3) = <<2, 3>> /\ SubSeq(<<1, 2, 3>>, 1, 3) = <<1, 2, 3>>
+ASSUME Tail(<<1, 2>>) = <<2>> /\ Tail(<<1>>) = <<>>
+ASSUME IF Len(<<>>) = 1 THEN Tail(<<>>) = <<>> ELSE TRUE
+Init == x = 0
+Next == x' = x"#;
+        compile_main("seqok", &[("Main", ok)], cfg).expect("TLC accepts every ASSUME");
+        for (name, bad) in [
+            ("tailempty", "Tail(<<>>) = <<>>"),
+            ("subseqlow", "SubSeq(<<1, 2>>, 0, 1) = <<1>>"),
+            ("subseqhigh", "SubSeq(<<1, 2>>, 1, 3) = <<1, 2>>"),
+            ("subseqempty", "SubSeq(<<>>, 1, 1) = <<>>"),
+        ] {
+            let main = format!(
+                "EXTENDS Integers, Sequences\nVARIABLE x\nASSUME {bad}\nInit == x = 0\nNext == x' = x"
+            );
+            let err = compile_main(name, &[("Main", &main)], cfg)
+                .expect_err("TLC fails evaluating the ASSUME");
+            assert!(format!("{err:?}").contains("ASSUME at"), "{name}: {err:?}");
+        }
+    }
+
     /// One powerset is one value whichever way it is reached: listed by SUBSET, by a filter
     /// or by listing its members, and held as SUBSET past 12 members of its base
     #[test]
