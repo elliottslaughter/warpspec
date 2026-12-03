@@ -483,8 +483,8 @@ fn lower_checking_pruned(src: &str) -> Result<Module, Error> {
 }
 
 impl CompiledModel {
-    /// Lowers the generated model `src` (model/gen/*.rs) and compiles it, refusing a model that
-    /// checks the states CONSTRAINT or ACTION_CONSTRAINT prunes, as [`Self::compile`] does
+    /// Lowers the generated model `src` (model/gen/*.rs) with the checks TLC makes on the
+    /// states CONSTRAINT or ACTION_CONSTRAINT prunes, and compiles it
     pub fn from_source(src: &str) -> Result<Self, Error> {
         Self::compile(&lower_checking_pruned(src)?)
     }
@@ -508,7 +508,8 @@ impl CompiledModel {
         if m.meta.pruned_checks && !m.meta.pruned_lowered {
             return Err(Error::new(
                 "module",
-                warpspec_lir::Blocker::pruned_checks("Cranelift").reason,
+                "the module was lowered without the checks TLC makes on the states CONSTRAINT or \
+                 ACTION_CONSTRAINT prunes; lower it with warpspec_lir::rust::lower_checking_pruned",
             ));
         }
         Self::compile_skipping_pruned_checks_with(m, runtime)
@@ -623,6 +624,10 @@ impl bfs::Model for CompiledModel {
 
     fn check_deadlock(&self) -> bool {
         self.meta.check_deadlock
+    }
+
+    fn init_pruned(&self) -> &[u32] {
+        &self.meta.init_pruned
     }
 
     #[inline]

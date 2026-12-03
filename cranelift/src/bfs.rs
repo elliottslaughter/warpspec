@@ -23,6 +23,11 @@ pub trait Model {
     /// 0 when every invariant holds, else the code of the first that fails
     fn invariants_hold(&self, s: &[u64]) -> u32;
     fn fingerprint(&self, s: &[u64]) -> u64;
+    /// The codes of Init's states the CONSTRAINT prunes that fail a check TLC still makes on
+    /// them; none for a model that makes no such checks
+    fn init_pruned(&self) -> &[u32] {
+        &[]
+    }
 }
 
 /// Why the search stopped early
@@ -33,6 +38,9 @@ pub enum Stop {
     /// A value left the range its encoding holds
     Encoding,
     Deadlock,
+    /// A state CONSTRAINT or ACTION_CONSTRAINT pruned failed a check TLC still makes on it,
+    /// with the code `Sink::pruned` or `INIT_PRUNED` gives
+    Pruned(u32),
 }
 
 /// TLC's counts for one search
@@ -88,6 +96,9 @@ pub fn search<M: Model + ?Sized>(m: &M) -> Counts {
         }
         cur.extend_from_slice(s);
     }
+    if let Some(&c) = m.init_pruned().first() {
+        return counts(&seen, generated, 1, Some(Stop::Pruned(c)));
+    }
     let mut depth = u64::from(!cur.is_empty());
     while !cur.is_empty() {
         next.clear();
@@ -95,6 +106,13 @@ pub fn search<M: Model + ?Sized>(m: &M) -> Counts {
             out.clear();
             let n = m.successors(s, &mut out);
             generated += out.generated_count();
+            // a failed check on a pruned successor stops the run where Next met it, so before
+            // an overflow only when it came first
+            if let Some(p) = out.pruned().first()
+                && (p.overflows == 0 || !out.overflowed())
+            {
+                return counts(&seen, generated, depth, Some(Stop::Pruned(p.code)));
+            }
             if out.overflowed() {
                 return counts(&seen, generated, depth, Some(Stop::Encoding));
             }

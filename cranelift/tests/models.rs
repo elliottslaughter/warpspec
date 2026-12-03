@@ -255,6 +255,9 @@ mod spill_all_pruned;
 /// overflows and the failed checks on pruned successors, in order
 type Step = (Vec<u64>, u64, u64, Vec<u32>);
 
+/// The rustc build's `successors`, Init's states and `INIT_PRUNED`
+type RustcBuild = (fn(&[u64]) -> Step, &'static [u64], &'static [u32]);
+
 /// `successors` of the rustc build of a model, with a sink that asks for the pruned checks
 macro_rules! rustc_step {
     ($m:ident) => {{
@@ -290,10 +293,7 @@ macro_rules! rustc_step {
 /// The Cranelift build of `name`, lowered with its checks on pruned states, reports the same
 /// successors, overflows and failed pruned checks as the rustc build from every reachable state,
 /// and the same `INIT_PRUNED`
-fn pruned_checks_match(
-    name: &str,
-    (rustc, init, init_pruned): (fn(&[u64]) -> Step, &[u64], &[u32]),
-) {
+fn pruned_checks_match(name: &str, (rustc, init, init_pruned): RustcBuild) {
     let m = CompiledModel::from_source(&model(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
     assert!(m.meta().pruned_checks && m.meta().pruned_lowered, "{name}");
     assert_eq!(m.meta().init_pruned, init_pruned, "{name}");
@@ -337,14 +337,16 @@ fn pruned_state_checks_match_rustc() {
     pruned_checks_match("pruned_seq_prop", rustc_step!(pruned_seq_prop));
     pruned_checks_match("pruned_seq_guard_elem", rustc_step!(pruned_seq_guard_elem));
     pruned_checks_match("spill_all_pruned", rustc_step!(spill_all_pruned));
+    // the search stops on Inv at pruned x = 4, and at the pruned initial state x = 3
+    let m = CompiledModel::from_source(&model("trace_pruned")).expect("compiles");
+    assert_eq!(bfs::search(&m).stop, Some(Stop::Pruned(1)));
+    let m = CompiledModel::from_source(&model("trace_pruned_init")).expect("compiles");
+    assert_eq!(bfs::search(&m).stop, Some(Stop::Pruned(1)));
     let module = warpspec_lir::lower(&model("trace_pruned")).expect("lowers");
     let err = CompiledModel::compile(&module)
         .err()
         .expect("pruned checks refused");
-    assert!(
-        err.reason.contains("which the Cranelift lowering skips"),
-        "{err}"
-    );
+    assert!(err.reason.contains("lowered without the checks"), "{err}");
     assert!(CompiledModel::compile_skipping_pruned_checks(&module).is_ok());
     assert!(CompiledModel::from_source(&model("trace_diehard")).is_ok());
 }
