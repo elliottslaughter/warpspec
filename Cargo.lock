@@ -608,6 +608,7 @@ dependencies = [
  "serde_json",
  "warpspec-lir",
  "warpspec-syntax",
+ "warpspec-trace",
 ]
 
 [[package]]
@@ -694,6 +695,7 @@ dependencies = [
  "tempfile",
  "warpspec-lir",
  "warpspec-metal",
+ "warpspec-trace",
  "windows-sys",
 ]
 
@@ -722,11 +724,20 @@ dependencies = [
  "serde",
  "serde_json",
  "warpspec-lir",
+ "warpspec-trace",
 ]
 
 [[package]]
 name = "warpspec-syntax"
 version = "0.1.0"
+
+[[package]]
+name = "warpspec-trace"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "windows-link"

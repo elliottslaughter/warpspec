@@ -297,15 +297,13 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         None => backend,
     };
 
-    // the Metal search needs no runner; the CPU one builds only for what Metal leaves to it,
-    // and with Metal's verdict in hand only to reconstruct its trace
+    // the Metal search, and its counterexample trace, need no runner; the CPU one builds
+    // only for a model Metal leaves to it
     #[cfg(all(feature = "metal", target_os = "macos"))]
-    let (backend, metal_verdict) = match crate::metal::stage(opts, &msl, report, backend)? {
+    let backend = match crate::metal::stage(opts, &msl, report, backend)? {
         crate::metal::Stage::Done(v) => return Ok(v),
-        crate::metal::Stage::Then(b, v) => (b, v),
+        crate::metal::Stage::Then(b) => b,
     };
-    #[cfg(not(all(feature = "metal", target_os = "macos")))]
-    let metal_verdict: Option<Verdict> = None;
 
     // cuda-oxide's refusal of the kernels is the GPU's limit, so the CPU runner builds instead
     let mut backend = backend;
@@ -357,9 +355,9 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
             gpu,
             progress: opts.progress,
         });
-        match (built, &metal_verdict) {
-            (Ok(b), _) => break (b, key, model_dir),
-            (Err(BuildError::Kernels(stop)), _) => {
+        match built {
+            Ok(b) => break (b, key, model_dir),
+            Err(BuildError::Kernels(stop)) => {
                 let b = Blocker::new(
                     Kind::KernelCompile,
                     format!(
@@ -372,18 +370,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
                 backend = Backend::Cpu;
                 describe(report, opts, &backend);
             }
-            // the trace is extra: Metal's verdict stands without it
-            (Err(BuildError::Other(e)), Some(v)) => {
-                note_to(
-                    report,
-                    opts,
-                    format!(
-                        "no counterexample trace: the CPU runner that reconstructs it did not build: {e}"
-                    ),
-                );
-                return Ok(v.clone());
-            }
-            (Err(BuildError::Other(e)), None) => return Err(e),
+            Err(BuildError::Other(e)) => return Err(e),
         }
     };
     let gpu = matches!(backend, Backend::Gpu(_));
@@ -407,25 +394,6 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     report.trace = parsed.trace;
     report.lasso_trace = parsed.lasso_trace;
     report.trace_text = parsed.trace_text;
-    if let Some(mv) = metal_verdict {
-        // both searches are exact, so they must stop on the same violation
-        if format!("{:?}", parsed.verdict) != format!("{mv:?}") {
-            return Err(Stop::new(
-                StopKind::Runner,
-                format!(
-                    "the Metal and CPU searches disagree: Metal found {mv:?}, the CPU {:?}",
-                    parsed.verdict
-                ),
-            ));
-        }
-        note_to(
-            report,
-            opts,
-            "the Metal search found the violation; the CPU runner reconstructed its trace"
-                .to_string(),
-        );
-        return Ok(mv);
-    }
     report.timings.run_s = output.seconds;
     if let Some(stats) = parsed.verdict.stats() {
         report.timings.search_s = stats.search.seconds;

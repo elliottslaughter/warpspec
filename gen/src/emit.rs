@@ -853,12 +853,12 @@ fn cv_depth(c: &CV) -> usize {
 const LISTED_MAX: usize = 1 << 12;
 
 /// The members of described set `c`, when it is finite and small enough to list
-fn listed(c: &CV) -> Option<Vec<CV>> {
+pub(crate) fn listed(c: &CV) -> Option<Vec<CV>> {
     c.elems().ok().filter(|xs| xs.len() <= LISTED_MAX)
 }
 
 /// Constant `c` as TLA+ text, with described sets written as TLA+ expressions
-fn cv_tla(c: &CV) -> String {
+pub(crate) fn cv_tla(c: &CV) -> String {
     let join = |xs: &[CV], sep: &str| xs.iter().map(cv_tla).collect::<Vec<_>>().join(sep);
     let CV::Sym(sym) = c else {
         return match c {
@@ -944,14 +944,14 @@ fn cv_calls(c: &CV, o: &mut String) {
 /// How a function prints, as TLC prints it: one on 1..n, or on nothing, as a sequence, one
 /// on strings as a record, any other as `k :> v` pairs
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Shape {
+pub(crate) enum Shape {
     Seq,
     Rec,
     Fun,
 }
 
 impl Shape {
-    fn of(keys: &[&CV]) -> Shape {
+    pub(crate) fn of(keys: &[&CV]) -> Shape {
         if keys
             .iter()
             .enumerate()
@@ -998,7 +998,7 @@ fn is_name(n: &str) -> bool {
 }
 
 /// A record's fields or a function's domain, as keys
-fn keys_of(t: &Ty) -> Vec<(CV, &Ty)> {
+pub(crate) fn keys_of(t: &Ty) -> Vec<(CV, &Ty)> {
     match t {
         Ty::Rec(fs) => fs.iter().map(|(n, t)| (CV::Str(n.clone()), t)).collect(),
         Ty::Fun(kv) => kv.iter().map(|(k, t)| (k.clone(), t)).collect(),

@@ -1,6 +1,7 @@
 //! `cargo xtask verify traces`: compares the counterexample traces of the generated CPU
 //! checker with TLC's for each cfg whose single-worker TLC log prints a counterexample,
-//! using the host binaries `verify sweep-check` built into `model/sweep/`
+//! using the host binaries `verify sweep-check` built into `model/sweep/`, or with
+//! `--warpspec` those `warpspec check --gpu` reconstructs on the Metal backend
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -69,6 +70,14 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
         "specs/regress/VariantMsgsTrace.cfg",
         "regress/variant_msgs_trace-w1.log",
     ),
+    (
+        "specs/regress/ChooseNoneInv.cfg",
+        "regress/choose_none_inv-w1.log",
+    ),
+    (
+        "specs/regress/ChooseNoneTuple.cfg",
+        "regress/choose_none_tuple-w1.log",
+    ),
 ];
 
 /// Options for `cargo xtask verify traces`
@@ -80,6 +89,8 @@ pub struct TraceOpts {
     pub tsv: PathBuf,
     /// Per-model timeout
     pub timeout: Duration,
+    /// Trace with this `warpspec` binary's Metal backend instead of the sweep's host binaries
+    pub metal: Option<PathBuf>,
 }
 
 /// One state in a parsed TLC counterexample trace
@@ -98,13 +109,18 @@ fn log_of(root: &Path, cfg: &str) -> PathBuf {
 }
 
 static SAFETY_TRACE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"Error: (?:Invariant (\S+) is violated|Deadlock reached)").expect("static regex")
+    Regex::new(
+        r"Error: (?:Invariant (\S+) is violated|Evaluating invariant (\S+) failed|Deadlock reached)",
+    )
+    .expect("static regex")
 });
 
 /// The safety failure a counterexample ends at
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Violation {
     Invariant(String),
+    /// Evaluating the invariant raised an error
+    EvalError(String),
     Deadlock,
 }
 
@@ -112,6 +128,7 @@ impl std::fmt::Display for Violation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invariant(name) => write!(f, "invariant {name}"),
+            Self::EvalError(name) => write!(f, "error evaluating invariant {name}"),
             Self::Deadlock => f.write_str("deadlock"),
         }
     }
@@ -119,20 +136,99 @@ impl std::fmt::Display for Violation {
 
 fn parse_tlc_violation(text: &str) -> Option<Violation> {
     let caps = SAFETY_TRACE.captures(text)?;
-    match caps.get(1) {
-        Some(name) => Some(Violation::Invariant(name.as_str().to_string())),
-        None => Some(Violation::Deadlock),
+    if let Some(name) = caps.get(1) {
+        return Some(Violation::Invariant(name.as_str().to_string()));
     }
+    if let Some(name) = caps.get(2) {
+        // TLC ends the sentence with a period the name does not include
+        return Some(Violation::EvalError(
+            name.as_str().trim_end_matches('.').to_string(),
+        ));
+    }
+    Some(Violation::Deadlock)
 }
 
 fn parse_our_violation(ours: &Value) -> Option<Violation> {
     let v = ours.get("violation")?;
+    let name = || Some(v.get("name").and_then(Value::as_str)?.to_string());
     match v.get("kind").and_then(Value::as_str)? {
-        "invariant" => Some(Violation::Invariant(
-            v.get("name").and_then(Value::as_str)?.to_string(),
-        )),
+        "invariant" => Some(Violation::Invariant(name()?)),
+        "invariant evaluation error" => Some(Violation::EvalError(name()?)),
         "deadlock" => Some(Violation::Deadlock),
         _ => None,
+    }
+}
+
+/// A `warpspec check --json` report in the runner's trace shape: `{"violation": {"kind",
+/// "name"}, "trace"}`
+fn report_as_trace(report: &Value) -> Value {
+    let str_at = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    let violation = match report.get("result").and_then(Value::as_str) {
+        Some("deadlock") => serde_json::json!({"kind": "deadlock", "name": null}),
+        Some("violation") => serde_json::json!({
+            "kind": "invariant",
+            "name": report.get("violation").and_then(|v| str_at(v, "property")),
+        }),
+        Some("error") => {
+            let e = report.get("error").unwrap_or(&Value::Null);
+            let kind = match str_at(e, "kind").as_deref() {
+                Some("evaluation") => "invariant evaluation error",
+                _ => "invariant encoding overflow",
+            };
+            serde_json::json!({"kind": kind, "name": str_at(e, "invariant")})
+        }
+        _ => Value::Null,
+    };
+    serde_json::json!({"violation": violation, "trace": report.get("trace").cloned().unwrap_or(Value::Null)})
+}
+
+/// Traces `cfg` with `warpspec check --gpu --skip-liveness --json`, which must run on the
+/// Metal backend
+fn run_metal(
+    catalog: &Catalog,
+    warpspec: &Path,
+    cfg: &str,
+    timeout: Duration,
+) -> Result<Result<Value, String>> {
+    let (spec, cfg_file) = match catalog.get(cfg) {
+        Ok(m) => (m.spec.clone(), m.cfg.clone()),
+        Err(e) => return Ok(Err(e.to_string())),
+    };
+    let mut cmd = Command::new(warpspec);
+    // TLC's counterexamples here are safety ones, which a cfg's liveness PROPERTIES leave as
+    // they are, and Metal checks safety only
+    cmd.arg("check")
+        .arg(&spec)
+        .arg(&cfg_file)
+        .args(["--gpu", "--skip-liveness", "--json"]);
+    let c = match capture(&mut cmd, Some(timeout))? {
+        Waited::Done(c) => c,
+        Waited::TimedOut => return Ok(Err(format!("over {} s", timeout.as_secs()))),
+    };
+    let report: Value = match serde_json::from_str(c.stdout.trim()) {
+        Ok(v) => v,
+        Err(e) => return Ok(Err(format!("no JSON report ({e})"))),
+    };
+    if report.get("backend").and_then(Value::as_str) != Some("metal") {
+        let why = report
+            .pointer("/error/message")
+            .or_else(|| report.get("notes"))
+            .map(Value::to_string)
+            .unwrap_or_default();
+        return Ok(Err(format!("not checked on Metal: {why}")));
+    }
+    match report.get("result").and_then(Value::as_str) {
+        Some("ok") => Ok(Err("no failure".into())),
+        _ if report.get("trace").is_none_or(Value::is_null) => {
+            let why = report
+                .pointer("/error/message")
+                .filter(|m| !m.is_null())
+                .or_else(|| report.get("notes"))
+                .map(Value::to_string)
+                .unwrap_or_default();
+            Ok(Err(format!("no trace: {why}")))
+        }
+        _ => Ok(Ok(report_as_trace(&report))),
     }
 }
 
@@ -597,13 +693,25 @@ fn verify_alternate_with_tlc(
     res
 }
 
-fn check_one(root: &Path, hosts: &[PathBuf], cfg: &str, timeout: Duration) -> Result<String> {
+/// Where traces come from: the sweep's host binaries, or a `warpspec` binary on Metal with
+/// the catalog that finds each cfg's spec
+enum Tracer {
+    Hosts(Vec<PathBuf>),
+    Metal(PathBuf, Box<Catalog>),
+}
+
+fn check_one(root: &Path, tracer: &Tracer, cfg: &str, opts: &TraceOpts) -> Result<String> {
+    let timeout = opts.timeout;
     let log = log_of(root, cfg);
     let raw = fs::read(&log).wrap_err_with(|| format!("reading TLC log {}", log.display()))?;
     let log_text = String::from_utf8_lossy(&raw);
     let tlc_viol = parse_tlc_violation(&log_text);
     let tlc = parse_tlc_trace(&log_text);
-    let ours = match run_host(hosts, cfg, timeout)? {
+    let ran = match tracer {
+        Tracer::Metal(w, catalog) => run_metal(catalog, w, cfg, timeout)?,
+        Tracer::Hosts(hosts) => run_host(hosts, cfg, timeout)?,
+    };
+    let ours = match ran {
         Ok(v) => v,
         Err(why) => return Ok(format!("{cfg}\t{}\t-\t{why}\tFAIL", tlc.len())),
     };
@@ -697,11 +805,14 @@ pub fn trace_check(root: &Path, opts: &TraceOpts) -> Result<bool> {
         }
     };
 
-    let host_bins = hosts(&root.join("model/sweep"))?;
+    let tracer = match &opts.metal {
+        Some(w) => Tracer::Metal(w.clone(), Box::new(Catalog::load(root)?)),
+        None => Tracer::Hosts(hosts(&root.join("model/sweep"))?),
+    };
     let mut lines = vec![TRACE_HEADER.to_string()];
     let mut passed = 0usize;
     for cfg in &cfgs {
-        let line = check_one(root, &host_bins, cfg, opts.timeout)?;
+        let line = check_one(root, &tracer, cfg, opts)?;
         if line.ends_with("\tPASS") {
             passed += 1;
         }

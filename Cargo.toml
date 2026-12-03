@@ -1,11 +1,11 @@
 # The stable-Rust workspace: the `warpspec` CLI, the `tla-gpu-gen` generator, the
 # `warpspec-syntax` front end, the `warpspec-intern` value arena, the `warpspec-lir` IR the Metal
-# backend lowers models through and the `warpspec-metal` backend. host/ stays standalone because
-# `tla-gpu check` builds it against each generated model, and kernels/ needs cuda-oxide's pinned
-# nightly toolchain
+# backend lowers models through, the `warpspec-metal` backend and the `warpspec-trace`
+# counterexample decoder. host/ stays standalone because `tla-gpu check` builds it against each
+# generated model, and kernels/ needs cuda-oxide's pinned nightly toolchain
 [workspace]
 resolver = "3"
-members = ["cli", "gen", "intern", "lir", "metal", "syntax"]
+members = ["cli", "gen", "intern", "lir", "metal", "syntax", "trace"]
 exclude = ["host", "kernels"]
 
 [workspace.package]

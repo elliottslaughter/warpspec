@@ -17,6 +17,7 @@ mod cv;
 mod emit;
 mod emit_msl;
 mod gpu;
+mod layout;
 mod liveness;
 mod locate;
 mod pinst;
@@ -2048,10 +2049,17 @@ fn main() -> Result<()> {
         match emit_msl::lower(&src, &name) {
             Ok(low) => {
                 std::fs::write(path, &low.msl)?;
-                std::fs::write(
-                    path.with_extension("json"),
-                    serde_json::to_string(&low.meta)?,
-                )?;
+                let mut meta = low.meta;
+                // the state layout rides along, so the Metal backend decodes a counterexample
+                // without compiling the Rust model's decoders; one the decoder cannot describe
+                // costs only the GPU trace, never the Metal search
+                match layout::describe(&model)
+                    .and_then(|l| serde_json::to_value(l).map_err(|e| e.to_string()))
+                {
+                    Ok(layout) => meta["layout"] = layout,
+                    Err(e) => meta["layout_error"] = e.into(),
+                }
+                std::fs::write(path.with_extension("json"), serde_json::to_string(&meta)?)?;
             }
             Err(b) => {
                 // a caller that loads the paths must not find an earlier model's MSL there

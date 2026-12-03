@@ -4,8 +4,10 @@
 //! [`ModelMeta`], the facts the host needs: words per state, Init's states, the invariants'
 //! names and whether deadlock is checked. The host compiles the model together with
 //! msl/prelude.metal and msl/bfs.metal in-process with `newLibraryWithSource`, so a check
-//! needs neither rustc nor the Metal toolchain. The search itself (`bfs::run`) exists only
-//! on macOS; elsewhere this crate is just the platform-independent metadata
+//! needs neither rustc nor the Metal toolchain. When a search stops on a failure,
+//! `trace::Tracer` runs msl/trace.metal over the same model to reconstruct the shortest
+//! counterexample (`warpspec_trace::reconstruct`). The search and the tracer exist only on
+//! macOS; elsewhere this crate is just the platform-independent metadata
 
 use serde::{Deserialize, Serialize};
 
@@ -13,11 +15,15 @@ use serde::{Deserialize, Serialize};
 pub mod bfs;
 #[cfg(target_os = "macos")]
 pub mod runtime;
+#[cfg(target_os = "macos")]
+pub mod trace;
 
 /// Types and helpers every model sees, after `#define WS_W <words>`
 pub const PRELUDE: &str = include_str!("../msl/prelude.metal");
 /// The BFS kernels, compiled after the model
 pub const KERNELS: &str = include_str!("../msl/bfs.metal");
+/// The counterexample kernels, compiled after a lowered model when a search stops on a failure
+pub const TRACE_KERNELS: &str = include_str!("../msl/trace.metal");
 /// The hand-ported EWD998 the runtime is checked against, with `EWD_N` defined
 pub const GOLDEN_EWD998: &str = include_str!("../msl/golden_ewd998.metal");
 
@@ -59,6 +65,16 @@ impl Model {
 
     /// The whole MSL program: defines, prelude, model, kernels
     pub fn source(&self) -> String {
+        self.program(KERNELS)
+    }
+
+    /// The program of the counterexample kernels, which need the generator's
+    /// `traced_successors`
+    pub fn trace_source(&self) -> String {
+        self.program(TRACE_KERNELS)
+    }
+
+    fn program(&self, kernels: &str) -> String {
         let mut s = format!("#define WS_W {}\n", self.meta.words);
         for (k, v) in &self.defines {
             s.push_str(&format!("#define {k} {v}\n"));
@@ -67,7 +83,7 @@ impl Model {
         s.push('\n');
         s.push_str(&self.msl);
         s.push('\n');
-        s.push_str(KERNELS);
+        s.push_str(kernels);
         s
     }
 }

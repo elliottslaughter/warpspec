@@ -10,7 +10,9 @@ use std::path::Path;
 
 use warpspec_metal::bfs::{self, Options};
 use warpspec_metal::runtime::Gpu;
+use warpspec_metal::trace::{MAX_RUN, Tracer};
 use warpspec_metal::{Model, ModelMeta};
+use warpspec_trace::Target;
 
 fn lowered(name: &str) -> Model {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../model/gen/{name}.rs"));
@@ -136,4 +138,76 @@ fn growing_tables_keep_tlc_counts() {
             assert!(!out.grows.is_empty(), "{name}");
         }
     }
+}
+
+/// The shortest counterexample `model` reaches, found on the GPU expanding at most `run`
+/// states at once
+fn gpu_trace(model: &Model, target: Target, run: usize) -> warpspec_trace::Path {
+    let mut t = Tracer::with_run(model, run).expect("compile the trace kernels");
+    warpspec_trace::reconstruct(&mut t, target, 1 << 20).expect("a trace")
+}
+
+/// The invariant code of `name` in `model`
+fn code_of(model: &Model, name: &str) -> u32 {
+    1 + model
+        .meta
+        .invariant_names
+        .iter()
+        .position(|n| n == name)
+        .expect("the invariant") as u32
+}
+
+/// The GPU traces of the CPU runner's trace fixtures (host/src/trace.rs `tests`) have TLC's
+/// lengths, end in the reported failure, and do not depend on how many states an expansion
+/// takes
+#[test]
+fn gpu_traces_have_tlc_lengths() {
+    for (name, inv, len) in [
+        ("trace_diehard", Some("NotSolved"), 7),
+        ("trace_mcdieharder", Some("NotSolved"), 7),
+        // a family slot model
+        ("trace_missionaries", Some("Solution"), 12),
+        ("trace_hanoi", Some("NotSolved"), 32),
+        ("trace_rich", Some("Safe"), 6),
+        ("trace_values", Some("Inv"), 2),
+        ("trace_twoinv", Some("B"), 2),
+        ("trace_deadlock", None, 3),
+    ] {
+        let model = lowered(name);
+        let target = inv.map_or(Target::Deadlock, |n| Target::Invariant(code_of(&model, n)));
+        let path = gpu_trace(&model, target, MAX_RUN);
+        assert_eq!(path.states.len(), len, "{name}");
+        assert_eq!(path.slots.len(), len - 1, "{name}");
+        assert!(
+            path.states.iter().all(|s| s.len() == model.meta.words),
+            "{name}"
+        );
+        // the first state is an initial one
+        let w = model.meta.words;
+        assert!(
+            model.meta.init.chunks(w).any(|s| s == path.states[0]),
+            "{name}"
+        );
+        for run in [1, 3] {
+            assert_eq!(gpu_trace(&model, target, run), path, "{name} run {run}");
+        }
+    }
+}
+
+/// DieHard's trace takes TLC's actions, slot by slot
+#[test]
+fn gpu_trace_takes_tlc_actions() {
+    // FillSmallJug, FillBigJug, EmptySmallJug, EmptyBigJug, SmallToBig, BigToSmall
+    let model = lowered("trace_diehard");
+    let path = gpu_trace(
+        &model,
+        Target::Invariant(code_of(&model, "NotSolved")),
+        MAX_RUN,
+    );
+    assert_eq!(path.slots, vec![1, 5, 2, 5, 1, 5]);
+    // A fails at x = 2 too, but the run reported B, which fails first at x = 1
+    let model = lowered("trace_twoinv");
+    let b = gpu_trace(&model, Target::Invariant(code_of(&model, "B")), MAX_RUN);
+    let a = gpu_trace(&model, Target::Invariant(code_of(&model, "A")), MAX_RUN);
+    assert_ne!(a.states[1], b.states[1]);
 }

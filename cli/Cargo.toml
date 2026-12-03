@@ -27,7 +27,7 @@ path = "src/main.rs"
 [features]
 default = ["metal"]
 # the Metal backend, used on macOS only; other targets build without it either way
-metal = ["dep:warpspec-metal"]
+metal = ["dep:warpspec-metal", "dep:warpspec-trace"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
@@ -47,6 +47,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 # the Metal backend exists only on macOS
 [target.'cfg(target_os = "macos")'.dependencies]
 warpspec-metal = { path = "../metal", optional = true }
+warpspec-trace = { path = "../trace", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
