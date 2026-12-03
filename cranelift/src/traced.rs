@@ -90,6 +90,8 @@ impl TracedModel {
             0
         };
 
+        check_build(m, family, fam)?;
+
         let mut with = opt::optimize(m);
         with.funcs.push(enabled_word(m.meta.words, mask_words));
         let mut exports = vec![ENABLED_WORD, "build"];
@@ -113,9 +115,8 @@ impl TracedModel {
         // SAFETY: as above
         let enabled_word =
             unsafe { std::mem::transmute::<*const u8, EnabledWordFn>(jit.ptr(ENABLED_WORD)) };
-        check_build(m, family, fam)?;
         Ok(TracedModel {
-            _code: Code(Some(jit.module)),
+            _code: jit.code,
             words: m.meta.words as usize,
             mask_words,
             built,
@@ -206,11 +207,29 @@ fn copies(
     ControlFlow::Continue(())
 }
 
-/// Checks `build` and `cursor_done` take what `traced_successors` passes them
+/// Checks `enabled`, `build` and `cursor_done` take what `traced_successors` passes them
 fn check_build(m: &Module, family: bool, fam: usize) -> Result<(), Error> {
     let state = Ty::Array(Box::new(Ty::Int(Int::U64)), m.meta.words);
     let cursor = Ty::Array(Box::new(Ty::Int(Int::U64)), fam as u64);
-    let ty = |f: &Func, p: &Param| f.locals[p.local.0 as usize].ty.clone();
+    let sig = |f: &Func| -> Result<Vec<(Pass, Ty)>, Error> {
+        f.params
+            .iter()
+            .map(|p| {
+                let d = f.locals.get(p.local.0 as usize).ok_or_else(|| {
+                    Error::new(&f.name, format!("parameter local {} undeclared", p.local.0))
+                })?;
+                Ok((p.pass, d.ty.clone()))
+            })
+            .collect()
+    };
+    // ws_enabled_word passes the state by shared reference
+    let e = m.func("enabled").expect("checked by the caller");
+    if sig(e)? != [(Pass::Ref, state.clone())] || e.sink {
+        return Err(Error::new(
+            "enabled",
+            "not the signature traced successors call",
+        ));
+    }
     let b = m.func("build").expect("checked by the caller");
     let mut want = vec![
         (Pass::Ref, state.clone()),
@@ -220,8 +239,7 @@ fn check_build(m: &Module, family: bool, fam: usize) -> Result<(), Error> {
     if family {
         want.push((Pass::RefMut, cursor.clone()));
     }
-    let got: Vec<(Pass, Ty)> = b.params.iter().map(|p| (p.pass, ty(b, p))).collect();
-    if got != want || b.ret != Ty::Int(Int::U32) || b.sink {
+    if sig(b)? != want || b.ret != Ty::Int(Int::U32) || b.sink {
         return Err(Error::new(
             "build",
             "not the signature traced successors call",
@@ -229,8 +247,7 @@ fn check_build(m: &Module, family: bool, fam: usize) -> Result<(), Error> {
     }
     if family {
         let d = m.func("cursor_done").expect("checked by the caller");
-        let got: Vec<(Pass, Ty)> = d.params.iter().map(|p| (p.pass, ty(d, p))).collect();
-        if got != [(Pass::Ref, cursor)] || d.ret != Ty::Bool || d.sink {
+        if sig(d)? != [(Pass::Ref, cursor)] || d.ret != Ty::Bool || d.sink {
             return Err(Error::new(
                 "cursor_done",
                 "not the signature traced successors call",

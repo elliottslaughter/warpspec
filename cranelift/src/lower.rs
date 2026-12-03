@@ -317,7 +317,7 @@ impl<'a> Tr<'a, '_> {
         let ret_vars = self.declare_ret(&f.ret)?;
         self.push_frame(f, ret, ret_vars.clone())?;
         for (p, &v) in f.params.iter().zip(&params) {
-            let ty = &f.locals[p.local.0 as usize].ty;
+            let ty = self.local_ty(p.local)?;
             let loc = match p.pass {
                 Pass::Value => {
                     let loc = self.new_local(p.local, ty)?;
@@ -362,6 +362,9 @@ impl<'a> Tr<'a, '_> {
             }
             self.terminate();
         }
+        // a diverging subexpression may have left code in the unreachable block, which
+        // Cranelift requires terminated
+        self.close_dead();
         Ok(())
     }
 
@@ -407,16 +410,20 @@ impl<'a> Tr<'a, '_> {
     }
 
     /// Whether `p` lies behind a shared reference
-    fn is_shared(&self, p: &Place) -> bool {
-        self.frame().shared[place_root(p).0 as usize]
+    fn is_shared(&self, p: &Place) -> R<bool> {
+        let l = place_root(p);
+        self.frame()
+            .shared
+            .get(l.0 as usize)
+            .copied()
+            .ok_or_else(|| format!("unknown local {}", l.0))
     }
 
     /// Refuses a write to `p`, or a mutable borrow of it, when it lies behind a shared
     /// reference: the caller's state is `&` and must come back unchanged
     fn writable(&self, p: &Place) -> R<()> {
-        if self.is_shared(p) {
-            let l = place_root(p);
-            let name = &self.frame().f.locals[l.0 as usize].name;
+        if self.is_shared(p)? {
+            let name = self.local_name(place_root(p));
             return Err(format!("a write through the shared reference {name}"));
         }
         Ok(())
@@ -440,12 +447,18 @@ impl<'a> Tr<'a, '_> {
         self.dead_mark = self.b.func.dfg.num_insts();
     }
 
-    /// Moves to `blk` from an unreachable block, filling that block if anything went in it
-    fn switch_to(&mut self, blk: ir::Block) {
-        debug_assert!(!self.live, "switch from a live block");
+    /// Terminates the current unreachable block if anything went in it
+    fn close_dead(&mut self) {
+        debug_assert!(!self.live, "close a live block");
         if self.b.func.dfg.num_insts() != self.dead_mark {
             self.b.ins().trap(unreachable_trap());
+            self.dead_mark = self.b.func.dfg.num_insts();
         }
+    }
+
+    /// Moves to `blk` from an unreachable block, filling that block if anything went in it
+    fn switch_to(&mut self, blk: ir::Block) {
+        self.close_dead();
         self.b.switch_to_block(blk);
         self.live = true;
     }
@@ -765,8 +778,15 @@ impl<'a> Tr<'a, '_> {
                 if *mutable {
                     self.writable(place)?;
                 }
-                let shared = !*mutable || self.is_shared(place);
-                let (loc, _) = self.place(place)?;
+                let shared = !*mutable || self.is_shared(place)?;
+                let (loc, t) = self.place(place)?;
+                let want = self.local_ty(*local)?;
+                if t != *want {
+                    return Err(format!(
+                        "a reference {} of type {want:?} to a {t:?}",
+                        self.local_name(*local)
+                    ));
+                }
                 let fr = self.frame_mut();
                 let slot = fr
                     .locals
@@ -786,6 +806,9 @@ impl<'a> Tr<'a, '_> {
             }
             Stmt::If { cond, then, els } => {
                 let c = self.eval_scalar(cond)?;
+                if !self.live {
+                    return Ok(());
+                }
                 let tb = self.b.create_block();
                 let merge = self.b.create_block();
                 let eb = if els.is_some() {
@@ -811,6 +834,11 @@ impl<'a> Tr<'a, '_> {
                 self.goto(header);
                 self.switch_to(header);
                 let c = self.eval_scalar(cond)?;
+                if !self.live {
+                    // the condition diverges: the loop never runs and nothing follows it
+                    self.b.seal_block(header);
+                    return Ok(());
+                }
                 self.branch(c, bodyb, exit);
                 self.open(bodyb);
                 self.frame_mut().loops.push((header, exit));
@@ -843,14 +871,20 @@ impl<'a> Tr<'a, '_> {
                 self.goto(header);
             }
             Stmt::Return(v) => {
-                if let Some(v) = v {
-                    let val = self.eval(v)?;
-                    let vars = self
-                        .frame()
-                        .ret_vars
-                        .clone()
-                        .ok_or("a value returned from a unit function")?;
-                    self.write_vars(&vars, val)?;
+                match v {
+                    Some(v) => {
+                        let val = self.eval(v)?;
+                        let vars = self
+                            .frame()
+                            .ret_vars
+                            .clone()
+                            .ok_or("a value returned from a unit function")?;
+                        self.write_vars(&vars, val)?;
+                    }
+                    None if self.frame().ret_vars.is_some() => {
+                        return Err("a return without the function's value".into());
+                    }
+                    None => {}
                 }
                 let ret = self.frame().ret;
                 self.goto(ret);
@@ -1239,6 +1273,11 @@ impl<'a> Tr<'a, '_> {
             }
             ExprKind::Select(c, a, b) => {
                 let cv = self.eval_scalar(c)?;
+                if !self.live {
+                    // a stand-in of the right shape for the unreachable code that follows
+                    let vars = self.declare(&e.ty)?;
+                    return Ok(self.read_vars(&vars));
+                }
                 if safe(a) && safe(b) {
                     let x = self.eval(a)?;
                     let y = self.eval(b)?;
@@ -1349,6 +1388,9 @@ impl<'a> Tr<'a, '_> {
 
     fn short_circuit(&mut self, and: bool, l: &'a Expr, r: &'a Expr) -> R<Value> {
         let x = self.eval_scalar(l)?;
+        if !self.live {
+            return Ok(x);
+        }
         if safe(r) {
             // nothing on the right can trap or act, so both sides are computed, branch free
             let y = self.eval_scalar(r)?;
@@ -1620,6 +1662,9 @@ impl<'a> Tr<'a, '_> {
         let mut bound = Vec::new();
         for (a, p) in args.iter().zip(&f.params) {
             bound.push(match (a, p.pass) {
+                (Arg::Value(_), Pass::RefMut) => {
+                    return Err(format!("{func}: a value for a &mut parameter"));
+                }
                 (Arg::Value(x), _) => Bound::Val(self.eval(x)?),
                 (Arg::Place(pl), Pass::Value) => {
                     let (loc, t) = self.place(pl)?;
@@ -1629,7 +1674,21 @@ impl<'a> Tr<'a, '_> {
                     if pass == Pass::RefMut {
                         self.writable(pl)?;
                     }
-                    Bound::Loc(self.place(pl)?.0)
+                    let (loc, t) = self.place(pl)?;
+                    // the callee reads and writes the place as its parameter's type
+                    let want =
+                        f.locals
+                            .get(p.local.0 as usize)
+                            .map(|d| &d.ty)
+                            .ok_or_else(|| {
+                                format!("{func}: parameter local {} undeclared", p.local.0)
+                            })?;
+                    if t != *want {
+                        return Err(format!(
+                            "{func}: a reference to a {t:?} for a parameter of type {want:?}"
+                        ));
+                    }
+                    Bound::Loc(loc)
                 }
             });
         }
@@ -1638,7 +1697,7 @@ impl<'a> Tr<'a, '_> {
         self.push_frame(f, ret, ret_vars.clone())?;
         let r = (|| -> R<()> {
             for (p, b) in f.params.iter().zip(bound) {
-                let t = &f.locals[p.local.0 as usize].ty;
+                let t = self.local_ty(p.local)?;
                 match b {
                     Bound::Val(v) => {
                         let loc = self.new_local(p.local, t)?;
@@ -1707,6 +1766,9 @@ impl<'a> Tr<'a, '_> {
                         self.cx.words
                     ));
                 }
+                if !self.live {
+                    return Ok(());
+                }
                 let len = self.b.ins().load(types::I64, fl, sink, sink_layout::LEN);
                 let cap = self.b.ins().load(types::I64, fl, sink, sink_layout::CAP);
                 let full = self.b.ins().icmp(IntCC::Equal, len, cap);
@@ -1754,8 +1816,9 @@ fn place_root(p: &Place) -> Local {
 fn shared_params(f: &Func) -> Vec<bool> {
     let mut v = vec![false; f.locals.len()];
     for p in &f.params {
-        if p.pass == Pass::Ref {
-            v[p.local.0 as usize] = true;
+        // ModuleCx::new checked every parameter local is declared
+        if let (Pass::Ref, Some(s)) = (p.pass, v.get_mut(p.local.0 as usize)) {
+            *s = true;
         }
     }
     v
