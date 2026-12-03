@@ -106,7 +106,8 @@ struct CheckArgs {
     #[arg(long)]
     json: bool,
     /// Where generated models, compiled runners and the shared build directory live
-    /// [default: $WARPSPEC_CACHE_DIR, else $XDG_CACHE_HOME/warpspec, else ~/.cache/warpspec]
+    /// [default: $WARPSPEC_CACHE_DIR, else $XDG_CACHE_HOME/warpspec, else ~/.cache/warpspec,
+    /// or %LOCALAPPDATA%\warpspec on Windows]
     #[arg(long, value_name = "DIR")]
     cache_dir: Option<PathBuf>,
     /// Regenerate and recompile the model in a scratch directory instead of reusing or

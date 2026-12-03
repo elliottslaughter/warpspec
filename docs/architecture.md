@@ -6,12 +6,12 @@ warpspec compiles a TLA+ spec and its TLC config into a `no_std` Rust model, the
 
 `warpspec check Spec.tla [Spec.cfg]` (the `cli/` crate) does the whole pipeline. It runs `tla-gpu-gen` into scratch space and keys a cache entry on the SHA-256 of the generated Rust, the backend and the embedded driver sources. Unless the cache holds that entry already, it compiles a runner: `host/` built with its `sweep` feature, whose model list (`TLA_SWEEP_MODELS`) names only this model. The runner runs `gen-cpu-bfs` or `gen-gpu-bfs`, and the CLI reads the runner's JSON or `checker error:` line into a verdict and a TLC exit code. The CLI embeds `host/`, `model/*.rs`, `kernels/` and `gen/modules/` at build time (`cli/build.rs`) and writes them under the cache, so an installed binary needs no checkout. Generation takes milliseconds and always reruns, so a changed module the spec extends can never reuse a stale runner.
 
-The cache (`~/.cache/warpspec`, or `--cache-dir`, `WARPSPEC_CACHE_DIR` or `$XDG_CACHE_HOME/warpspec`) holds:
+The cache (`~/.cache/warpspec`, `%LOCALAPPDATA%\warpspec` on Windows, or `--cache-dir`, `WARPSPEC_CACHE_DIR` or `$XDG_CACHE_HOME/warpspec`) holds:
 
 | Path | Contents |
 |---|---|
 | `runtime/<hash>/` | The embedded driver sources, one tree per CLI build |
-| `models/<key>/` | `model.rs`, its `models.rs` list and the compiled `runner`; GPU entries also hold `gpu-src/` with the model's PTX |
+| `models/<key>/` | `model.rs`, its `models.rs` list and the compiled `runner` (`runner.exe` on Windows); GPU entries also hold `gpu-src/` with the model's PTX |
 | `target/` | The cargo target directory every runner shares, so a new model recompiles only the host crate |
 | `target-oxide/<arch>/` | cuda-oxide's target directory for kernel builds |
 | `build.lock` | Serializes runner builds, which share `target/release/tla-gpu-host` |
@@ -29,7 +29,7 @@ CommunityModules and TLC's `TLCExt`, `Randomization` and `Bags` are built into t
 
 ## Front end
 
-`gen/` (`tla-gpu-gen SPEC CFG OUT.rs`) parses the spec with [tla-mc](https://crates.io/crates/tla-mc)'s parser. There is no SANY front end. The generator reads INIT and NEXT (or a SPECIFICATION of the form `Init /\ [][Next]_vars`, with any fairness conjuncts, possibly through definitions such as `LiveSpec == Spec /\ Fairness`), CONSTANTS, INVARIANTS, PROPERTIES, CONSTRAINT, ACTION_CONSTRAINT and SYMMETRY. PROPERTIES beyond `[]P` and the SPECIFICATION's fairness go to the liveness pass (below); `--skip-liveness` leaves them unchecked and names them in the model's notes. VIEW is refused, because TLC keeps the first state to reach each view, so its generated count depends on its exploration order.
+`gen/` (`tla-gpu-gen SPEC CFG OUT.rs`) parses the spec with [tla-mc](https://crates.io/crates/tla-mc)'s parser, built from the copy in `vendor/tla-mc/` that adds Windows support (`vendor/tla-mc/PATCHES.md`). There is no SANY front end. The generator reads INIT and NEXT (or a SPECIFICATION of the form `Init /\ [][Next]_vars`, with any fairness conjuncts, possibly through definitions such as `LiveSpec == Spec /\ Fairness`), CONSTANTS, INVARIANTS, PROPERTIES, CONSTRAINT, ACTION_CONSTRAINT and SYMMETRY. PROPERTIES beyond `[]P` and the SPECIFICATION's fairness go to the liveness pass (below); `--skip-liveness` leaves them unchecked and names them in the model's notes. VIEW is refused, because TLC keeps the first state to reach each view, so its generated count depends on its exploration order.
 
 TLC checks the ASSUMEs of the root module and of the modules it extends before it computes a state, and skips those of instantiated modules. The generator evaluates them at generation time and refuses one that is FALSE. An ASSUME it cannot evaluate, such as `N \in Nat` or one calling `Assert`, is left unchecked and named in the model's notes (unless it calls an operator refused below, which refuses the model); `warpspec check` reports these as `unchecked_assumptions` and warns after a pass. A cfg with neither SPECIFICATION nor INIT and NEXT, for a spec with no variables, only checks the ASSUMEs. There every ASSUME must evaluate to TRUE, every constant must have a value, every cfg substitution must name a definition and every INSTANCE must load, as TLC requires. The model then has no states.
 
@@ -162,7 +162,7 @@ The frontier is a queue of chunks of packed states, each in host memory or appen
 
 Inserting each batch before the next chunk is filtered keeps every new state unique: a later copy of it in the same level hits the hot tier, a run, or the same batch. The kernels' phases stay separate (the filter reads the hot tier and the insert writes it in different launches), so inserts still need no locks. Invariants are checked where the compact search checks them, deadlock is found on expand, and a level's errors are reported once the whole level has run, in the order the engine's plain search reports them: the expansion's first (deadlock, a full table, and on the GPU, whose expand kernel checks invariants, the invariants), then the invariants the CPU checks on the states the expansion reached. So a level reports the same verdict and invariant as the plain search on the same engine.
 
-`--spill-ram <bytes>` (default: half the memory available when the run starts, read from `/proc/meminfo`, so other systems must pass it) bounds the host memory that runs, frontier chunks and the file runs' fence indexes take; past it runs and chunks go to files, while fence indexes (8 bytes per 512 keys, 156 MB at 10^10 keys) stay in memory and only push everything else out. Working memory comes on top: one batch of misses plus at most one span's worth past it (their states and 16 bytes each for sorting), one frontier chunk being filled, and one piece of a flush. A batch holds at least 2^16 misses (and at least a chunk's worth), or a quarter of `--spill-ram` when that is more; a flush piece holds a quarter of `--spill-ram` of fingerprints, at least 2^16. Every file goes in a directory of the run's own inside `<dir>` and is unlinked as soon as it is created, so a killed run leaves at most that empty directory.
+`--spill-ram <bytes>` (default: half the memory available when the run starts, read from `/proc/meminfo` on Linux and `GlobalMemoryStatusEx` on Windows, so macOS must pass it) bounds the host memory that runs, frontier chunks and the file runs' fence indexes take; past it runs and chunks go to files, while fence indexes (8 bytes per 512 keys, 156 MB at 10^10 keys) stay in memory and only push everything else out. Working memory comes on top: one batch of misses plus at most one span's worth past it (their states and 16 bytes each for sorting), one frontier chunk being filled, and one piece of a flush. A batch holds at least 2^16 misses (and at least a chunk's worth), or a quarter of `--spill-ram` when that is more; a flush piece holds a quarter of `--spill-ram` of fingerprints, at least 2^16. Every file goes in a directory of the run's own inside `<dir>` and is unlinked as soon as it is created, so a killed run leaves at most that empty directory.
 
 On the GPU, `--frontier` sizes the chunk buffer, `--candidates` the candidate and miss buffers, and `--slots` the level table, so device memory is fixed whatever the level width; the hot tier is `--compact`. `gen-cpu-bfs` runs the same level loop with the CPU twins of the kernels, `--slots / 8` states a chunk, and its hot tier in host memory; with a tiny `--compact` and `--spill-ram 0`, every level flushes and every run and frontier chunk goes through files, which is how the tier is tested on the CPU (`host/tests/spill.rs` and `cargo xtask verify sweep-check --spill`).
 
@@ -220,11 +220,12 @@ cargo xtask build ptx sm_120   # or sm_89 for an L40S; older-arch PTX JITs forwa
 | `cli/` | `warpspec`, the one-command CLI: generate, compile into a cached runner, run and report |
 | `host/` | The CPU and GPU (`--features gpu`) BFS drivers; prints one JSON object per run |
 | `kernels/` | The cuda-oxide kernel crate and the committed PTX |
+| `vendor/tla-mc/` | tla-mc 0.2.2's library, which `gen/` parses with, patched to build on Windows |
 | `specs/` | Specs and configs from tlaplus/Examples, local configs, and generator regression fixtures (`specs/regress/`) |
-| `npm/` | The `warpspec` npm package, its three platform packages and `npm/scripts/npm.mjs`, which versions, stages, smoke-tests and publishes them |
+| `npm/` | The `warpspec` npm package, its four platform packages and `npm/scripts/npm.mjs`, which versions, stages, smoke-tests and publishes them |
 | `skills/warpspec/` | Agent skill for modelling and checking with `warpspec check --json` |
 | `xtask/` | Rust maintenance CLI (`cargo xtask`) for builds, model generation, sweeps, benchmarks, TLC oracles, feature scans and Modal GPU verification |
-| `scripts/` | `install.sh` (end-user installer), `gpu_verify_modal.py` (Modal entrypoint) and `JfrSplit.java` (TLC JFR profiler helper) |
+| `scripts/` | `install.sh` and `install.ps1` (end-user installers for Linux and macOS, and for Windows), `gpu_verify_modal.py` (Modal entrypoint) and `JfrSplit.java` (TLC JFR profiler helper) |
 | `results/` | Raw JSON, TLC logs, sweep tables and profiles behind the published numbers |
 
 The TLC and tla-mc oracle scripts expect `tla2tools.jar` v1.8.0, CommunityModules and tla-mc in the gitignored `tools/` and `third_party/`, and the tlaplus/Examples checkout in `corpus/examples`.

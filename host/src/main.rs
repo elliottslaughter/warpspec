@@ -19,6 +19,7 @@ use ewd998::{Params, Sink};
 mod generated;
 mod lamport;
 mod liveness;
+mod memory;
 mod spill;
 mod trace;
 

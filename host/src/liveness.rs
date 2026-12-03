@@ -110,13 +110,10 @@ impl<St> Expansion<St> {
 
 /// The most memory the recorded graph may take: three quarters of what the system had available
 /// when the run began, so a graph too large for this machine stops the run with an error rather
-/// than with the OOM killer, which may take other processes with it. None where
-/// `/proc/meminfo` cannot be read
+/// than with the OOM killer, which may take other processes with it. None where the system
+/// does not report its available memory
 fn memory_budget() -> Option<usize> {
-    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let line = info.lines().find(|l| l.starts_with("MemAvailable:"))?;
-    let kb: usize = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kb / 4 * 3 * 1024)
+    usize::try_from(crate::memory::available()? / 4 * 3).ok()
 }
 
 /// Stops the run when the graph has outgrown `budget`

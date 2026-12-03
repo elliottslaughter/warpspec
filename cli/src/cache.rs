@@ -16,18 +16,17 @@ pub struct Cache {
 }
 
 impl Cache {
-    /// `--cache-dir`, else `$WARPSPEC_CACHE_DIR`, `$XDG_CACHE_HOME/warpspec` or `~/.cache/warpspec`
+    /// `--cache-dir`, else `$WARPSPEC_CACHE_DIR`, `$XDG_CACHE_HOME/warpspec` or the platform's
+    /// default (`default_root`)
     pub fn locate(flag: Option<&Path>) -> Result<Self> {
+        let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
         let root = match flag {
             Some(dir) => dir.to_path_buf(),
-            None => match std::env::var_os("WARPSPEC_CACHE_DIR").filter(|v| !v.is_empty()) {
+            None => match var("WARPSPEC_CACHE_DIR") {
                 Some(dir) => PathBuf::from(dir),
-                None => match std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+                None => match var("XDG_CACHE_HOME") {
                     Some(dir) => PathBuf::from(dir).join("warpspec"),
-                    None => {
-                        let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).ok_or_else(|| eyre!("no cache directory: set HOME, WARPSPEC_CACHE_DIR or --cache-dir"))?;
-                        PathBuf::from(home).join(".cache/warpspec")
-                    }
+                    None => default_root()?,
                 },
             },
         };
@@ -89,6 +88,26 @@ impl Cache {
         }
         Ok(file)
     }
+}
+
+/// `~/.cache/warpspec`
+#[cfg(not(windows))]
+fn default_root() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| eyre!("no cache directory: set HOME, WARPSPEC_CACHE_DIR or --cache-dir"))?;
+    Ok(PathBuf::from(home).join(".cache").join("warpspec"))
+}
+
+/// `%LOCALAPPDATA%\warpspec`, which stays on this machine rather than roaming with the profile
+#[cfg(windows)]
+fn default_root() -> Result<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            eyre!("no cache directory: set LOCALAPPDATA, WARPSPEC_CACHE_DIR or --cache-dir")
+        })?;
+    Ok(PathBuf::from(local).join("warpspec"))
 }
 
 /// A scratch directory, removed with everything in it when dropped

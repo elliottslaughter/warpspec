@@ -12,6 +12,7 @@ description: Model-check a protocol, state machine or concurrent algorithm by wr
 ```bash
 # --skill-dir also installs this skill, as DIR/warpspec
 curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/install.sh | sh -s -- --skill-dir ~/.claude/skills
+# on Windows x64 (PowerShell):     & ([scriptblock]::Create((irm https://github.com/praveenperera/warpspec/releases/latest/download/install.ps1)))
 # or with npm (Node 18 or newer):  npm install -g warpspec
 # or without installing:           npx warpspec check Spec.tla --json
 # or with cargo-binstall, one crate at a time:
@@ -20,7 +21,7 @@ curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/in
 # or from a checkout:      cargo install --path cli && cargo install --path gen  # Rust 1.89 or newer
 ```
 
-Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler, because the checker compiles every spec to native code. Only the first run builds dependencies; after that a new spec compiles in a second or two, and an unchanged one starts immediately.
+Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler (the Visual Studio C++ build tools on Windows), because the checker compiles every spec to native code. Only the first run builds dependencies; after that a new spec compiles in a second or two, and an unchanged one starts immediately.
 
 ## Workflow
 
@@ -113,4 +114,4 @@ warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--threads N|auto] [--slots N] 
 warpspec gen Spec.tla Spec.cfg Out.rs      # only the generated Rust, to see how a spec was lowered
 ```
 
-Compiled models are cached in `~/.cache/warpspec` (override with `--cache-dir` or `WARPSPEC_CACHE_DIR`). Delete that directory to reclaim space.
+Compiled models are cached in `~/.cache/warpspec`, or `%LOCALAPPDATA%\warpspec` on Windows (override with `--cache-dir` or `WARPSPEC_CACHE_DIR`). Delete that directory to reclaim space.

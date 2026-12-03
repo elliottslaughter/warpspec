@@ -56,7 +56,7 @@ The generator compiles these module sources into its binary (`gen/src/bundled.rs
 
 ## Dependencies fetched at build time (not included)
 
-- [tla-mc](https://github.com/ddalton/tla-mc) 0.2.2 (MIT, Copyright (c) 2026 ddalton). `gen/` uses its lexer, parser and AST through crates.io.
+- [tla-mc](https://github.com/ddalton/tla-mc) 0.2.2 (MIT, Copyright (c) 2026 ddalton). `gen/` uses its lexer, parser and AST, built from `vendor/tla-mc/`, the published crate with a patch for Windows (`vendor/tla-mc/PATCHES.md`); its license is `vendor/tla-mc/LICENSE`.
 - [NVIDIA/cuda-rust](https://github.com/NVIDIA/cuda-rust) (Apache-2.0), a git dependency of `kernels/`.
 - Other crates.io dependencies, such as `clap`, `color-eyre`, `serde_json` and `cudarc`, are under permissive licenses (MIT, Apache-2.0, ISC, Unlicense, Zlib, 0BSD and Unicode-3.0, most of them dual MIT/Apache-2.0). Run `cargo metadata` in a crate directory to list them.
 

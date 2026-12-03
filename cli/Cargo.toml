@@ -15,6 +15,11 @@ pkg-url = "{ repo }/releases/download/v{ version }/warpspec-v{ version }-{ targe
 bin-dir = "{ bin }{ binary-ext }"
 pkg-fmt = "tgz"
 
+# Windows ships a .zip, which holds warpspec.exe and tla-gpu-gen.exe
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/warpspec-v{ version }-{ target }.zip"
+pkg-fmt = "zip"
+
 [[bin]]
 name = "warpspec"
 path = "src/main.rs"

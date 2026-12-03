@@ -9,18 +9,19 @@
 pub(crate) mod cpu;
 #[cfg(feature = "gpu")]
 pub(crate) mod gpu;
+mod pio;
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::marker::PhantomData;
-use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use color_eyre::eyre::{Result, bail, eyre};
 use serde_json::{Value, json};
 
+use self::pio::FileExt;
 use crate::Totals;
 use crate::cset;
 use crate::generated::{Spec, check, first_failure};
@@ -50,8 +51,8 @@ pub struct SpillArgs {
     #[arg(long, value_name = "DIR")]
     pub spill: Option<PathBuf>,
     /// Host memory the spilled fingerprints and frontier chunks may take before they go to
-    /// files, in bytes with an optional K, M, G or T suffix [default on Linux: half the memory available
-    /// when the run starts, from /proc/meminfo]
+    /// files, in bytes with an optional K, M, G or T suffix [default on Linux and Windows: half
+    /// the memory available when the run starts]
     #[arg(long, value_name = "BYTES", requires = "spill", value_parser = parse_bytes)]
     pub spill_ram: Option<u64>,
 }
@@ -62,7 +63,7 @@ impl SpillArgs {
         let Some(dir) = &self.spill else { return Ok(None) };
         let ram = match self.spill_ram {
             Some(r) => r,
-            None => available_memory().map(|a| a / 2).ok_or_else(|| eyre!("cannot read the memory available from /proc/meminfo; pass --spill-ram"))?,
+            None => crate::memory::available().map(|a| a / 2).ok_or_else(|| eyre!("cannot read the memory available on this system; pass --spill-ram"))?,
         };
         Ok(Some(Config { dir: dir.clone(), ram }))
     }
@@ -88,14 +89,6 @@ pub fn parse_bytes(s: &str) -> Result<u64, String> {
         _ => (t, 0),
     };
     num.replace('_', "").parse::<u64>().ok().and_then(|n| n.checked_mul(1 << shift)).ok_or_else(|| format!("expected a byte count such as 512M or 64G, not {s:?}"))
-}
-
-/// Bytes the system has available, from /proc/meminfo
-fn available_memory() -> Option<u64> {
-    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let line = info.lines().find(|l| l.starts_with("MemAvailable:"))?;
-    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kb * 1024)
 }
 
 /// Errors a search step found: error bits and the lowest failed-invariant code, or 0
@@ -229,7 +222,10 @@ pub(crate) struct Store {
 
 impl Drop for Store {
     fn drop(&mut self) {
-        // every file is unlinked once written, so only the empty directory is left
+        // every file is unlinked once written, so only the empty directory is left; Windows
+        // keeps an unlinked file in the directory until its last handle closes, so the runs'
+        // files close first
+        self.runs.clear();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

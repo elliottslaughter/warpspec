@@ -99,6 +99,11 @@ pub fn detect_gpu() -> Result<GpuToolchain, String> {
     if std::env::var_os("WARPSPEC_NO_GPU").is_some_and(|v| !v.is_empty()) {
         return Err("WARPSPEC_NO_GPU is set".to_string());
     }
+    // the GPU path (cuda-oxide, the CUDA toolkit layout, cargo-oxide's home) is built and
+    // tested on Linux only, so Windows checks on the CPU rather than probing for it
+    if cfg!(windows) {
+        return Err("GPU checks are not supported on Windows".to_string());
+    }
 
     // WARPSPEC_ARCH builds for that arch without probing a GPU, so a machine without one can
     // compile a model's kernels (`--build-only`) ahead of the run on the GPU machine
@@ -229,8 +234,9 @@ fn oxide_home() -> Option<PathBuf> {
 }
 
 fn which(name: &str) -> Option<PathBuf> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|d| d.join(name))
+        .map(|d| d.join(&file))
         .find(|p| p.is_file())
 }
 
