@@ -1043,11 +1043,15 @@ impl<P: Spec, E: Engine<P>> Search<'_, P, E> {
         let mut misses = Misses::default();
         let mut full = false;
         while let Some(words) = cur.pop(&mut self.store)? {
-            full |= self.expand(&words, seed, &mut misses, &mut acc, &mut next)?;
+            self.expand(&words, seed, &mut misses, &mut acc, &mut next, &mut full)?;
         }
 
-        self.drain(&mut misses, &mut next)?;
-        next.seal(&mut self.store)?;
+        // a full level never runs on, so its frontier goes unwritten, and a write that fails
+        // cannot hide the failures it found
+        if !full {
+            self.drain(&mut misses, &mut next)?;
+            next.seal(&mut self.store)?;
+        }
         self.eng.end_level()?;
         check::<P>(acc.faults.err, acc.faults.inv)?;
         if full {
@@ -1066,15 +1070,23 @@ impl<P: Spec, E: Engine<P>> Search<'_, P, E> {
     /// Expands one chunk in spans of `span` states, running a span again in halves when the
     /// engine overflows; the span stays small while the model's branching needs it, as each
     /// overflow costs a wasted expansion. A batch of misses drains into `next` once it is full,
-    /// after any span, so a chunk's misses never gather past one batch and one span. Whether a
-    /// span of one state overflowed, which cannot run again: the level still expands its other
-    /// states, so their failures are weighed with the overflow, as in the plain search, and
-    /// then the run stops
-    fn expand(&mut self, words: &[u64], seed: bool, out: &mut Misses, acc: &mut Counts, next: &mut Frontier) -> Result<bool> {
+    /// after any span, so a chunk's misses never gather past one batch and one span. A span of
+    /// one state that overflows cannot run again, so it sets `full`: the level still expands
+    /// its other states, so their failures are weighed with the overflow, as in the plain
+    /// search, and then the run stops, so the level's misses are dropped from then on
+    fn expand(
+        &mut self,
+        words: &[u64],
+        seed: bool,
+        out: &mut Misses,
+        acc: &mut Counts,
+        next: &mut Frontier,
+        full: &mut bool,
+    ) -> Result<()> {
         const GROW_AFTER: u32 = 16;
         let w = P::W;
         let n = words.len() / w;
-        let (mut a, mut full) = (0, false);
+        let mut a = 0;
         while a < n {
             let b = (a + self.span).min(n);
             match self.eng.expand(&words[a * w..b * w], seed, out)? {
@@ -1082,7 +1094,12 @@ impl<P: Spec, E: Engine<P>> Search<'_, P, E> {
                     acc.add(c);
                     a = b;
                     if out.fps.len() >= self.batch {
-                        self.drain(out, next)?;
+                        if *full {
+                            out.words.clear();
+                            out.fps.clear();
+                        } else {
+                            self.drain(out, next)?;
+                        }
                     }
 
                     self.streak += 1;
@@ -1093,7 +1110,7 @@ impl<P: Spec, E: Engine<P>> Search<'_, P, E> {
                 }
                 Expanded::Overflow(f) if b - a == 1 => {
                     acc.faults.add(f);
-                    full = true;
+                    *full = true;
                     a = b;
                 }
                 Expanded::Overflow(_) => {
@@ -1104,7 +1121,7 @@ impl<P: Spec, E: Engine<P>> Search<'_, P, E> {
             }
         }
 
-        Ok(full)
+        Ok(())
     }
 
     /// Drops the misses some run or an earlier miss of the batch holds, appends the rest to

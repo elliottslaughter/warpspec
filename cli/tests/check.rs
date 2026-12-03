@@ -313,6 +313,36 @@ fn a_full_table_or_another_worker_keeps_the_levels_invariant() {
             }
         }
     }
+
+    // past an overflow the spill search checks, in a fresh table, successors the others' full
+    // table never took, so it can name another invariant the level fails (TLC: EarlierSeen)
+    let (spec, cfg) = (
+        "cli/tests/specs/LaterKept.tla",
+        "cli/tests/specs/LaterKept.cfg",
+    );
+    let small = ["--slots", "4", "--threads", "1"];
+    for (mode, name, trace) in [
+        (&[][..], "EarlierSeen", ["0", "2"]),
+        (&["--compact", "4096"][..], "EarlierSeen", ["0", "2"]),
+        (
+            &["--compact", "4096", "--spill", spill][..],
+            "Preferred",
+            ["1", "7"],
+        ),
+    ] {
+        let args = [&["check", spec, cfg, "--cpu", "--json"][..], &small, mode].concat();
+        let out = run(&args);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(12), "{args:?}: {v}");
+        assert_eq!(v["violation"]["property"], name, "{args:?}: {v}");
+        let xs: Vec<&str> = v["trace"]
+            .as_array()
+            .expect("a trace")
+            .iter()
+            .map(|s| s["tla"]["x"].as_str().expect("x"))
+            .collect();
+        assert_eq!(xs, trace, "{args:?}: {v}");
+    }
 }
 
 #[test]
