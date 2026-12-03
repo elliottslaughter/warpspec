@@ -237,7 +237,8 @@ pub struct Stopped {
     pub other: u64,
     pub trace: Option<trace::Rendered>,
     /// What the run measured before it stopped, printed with the trace: a simulation's seed
-    /// and counts, which a breadth-first search has no use for once it stops
+    /// and counts, or the states a depth-first search counted, which TLC reports for it; a
+    /// breadth-first search has no use for these once it stops
     pub summary: Option<Value>,
 }
 

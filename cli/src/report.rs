@@ -113,6 +113,8 @@ pub struct Draft {
     pub trace_text: Option<String>,
     /// The check ran with `--continue`, so the JSON report lists every failure
     pub continue_search: bool,
+    /// What a `--dfid` search counted before a failure stopped it, which TLC reports
+    pub stopped_dfid: Option<Stats>,
     /// What `--coverage` and `--dump-dot` reported
     pub diagnostics: Diagnostics,
     /// The cfg's ALIAS, which the traces are printed through
@@ -151,6 +153,7 @@ impl Draft {
             lasso_trace: None,
             trace_text: None,
             continue_search: false,
+            stopped_dfid: None,
             diagnostics: Diagnostics::default(),
             alias: None,
         }
@@ -392,7 +395,10 @@ impl Report {
                 }
                 print_totals(stats);
             }
-            Verdict::Violated { .. } | Verdict::Deadlock | Verdict::LivenessViolated { .. } => {
+            Verdict::Violated { .. }
+            | Verdict::Deadlock
+            | Verdict::LivenessViolated { .. }
+            | Verdict::PropertyViolated { .. } => {
                 if let Some(t) = &self.draft.trace_text {
                     println!("{t}");
                 } else {
@@ -653,7 +659,7 @@ pub fn describe(v: &Verdict) -> String {
     }
 }
 
-fn eval_hint(e: &EvalError) -> Option<&'static str> {
+pub fn eval_hint(e: &EvalError) -> Option<&'static str> {
     match e {
         EvalError::EncodingOverflow(_) => Some(
             "if TLC accepts the spec, an integer outgrew its inferred range: bound it in TypeOK or rerun with a larger --int-bits",

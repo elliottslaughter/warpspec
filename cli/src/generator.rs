@@ -258,7 +258,7 @@ fn run(
                 ),
             ));
         }
-        return Err(parse_generator_failure(&stderr));
+        return Err(parse_generator_failure(&stderr, output.status.code()));
     }
 
     let text = strip_ansi(&stderr);
@@ -355,7 +355,10 @@ pub fn eval_alias(
         return Ok(());
     }
     Err(
-        match parse_generator_failure(&String::from_utf8_lossy(&output.stderr)) {
+        match parse_generator_failure(
+            &String::from_utf8_lossy(&output.stderr),
+            output.status.code(),
+        ) {
             Verdict::Stopped(s) => s.message,
             v => format!("{v:?}"),
         },

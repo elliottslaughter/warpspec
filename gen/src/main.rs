@@ -29,7 +29,7 @@ mod ty;
 
 use clap::Parser as _;
 use color_eyre::eyre::{Result, bail, eyre};
-use cv::CV;
+use cv::{CV, EVAL_ERROR};
 use stage::{Cx, Env, Gen, V};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -137,6 +137,36 @@ const STANDARD: &[&str] = &[
     "Reals",
 ];
 
+/// Operators of the modules in `STANDARD`, which a cfg may replace though no source here
+/// defines them
+const STANDARD_OPS: &[&str] = &[
+    "Nat",
+    "Int",
+    "Real",
+    "Infinity",
+    "Seq",
+    "Len",
+    "Head",
+    "Tail",
+    "Append",
+    "SubSeq",
+    "SelectSeq",
+    "Cardinality",
+    "IsFiniteSet",
+    "Print",
+    "PrintT",
+    "Assert",
+    "JavaTime",
+    "TLCGet",
+    "TLCSet",
+    "Permutations",
+    "SortSeq",
+    "RandomElement",
+    "Any",
+    "ToString",
+    "TLCEval",
+];
+
 /// A module `warpspec_syntax::lower` cannot lower, though SANY accepts it; an INSTANCE of it
 /// the model never uses is skipped, unlike any other error loading it
 #[derive(Debug)]
@@ -149,6 +179,41 @@ impl std::fmt::Display for NotLowered {
 }
 
 impl std::error::Error for NotLowered {}
+
+/// A spec or cfg that TLC rejects too. The generator exits with TLC's exit code for it, so the
+/// CLI reports it as TLC does
+#[derive(Debug)]
+pub enum Rejected {
+    /// SANY rejects the spec, or a module it needs cannot be read: TLC's exit 150
+    Spec(String),
+    /// The cfg does not parse, or names what the spec does not define: TLC's exit 151
+    Config(String),
+}
+
+impl Rejected {
+    /// TLC's exit code for the rejection
+    fn exit_code(&self) -> i32 {
+        match self {
+            Self::Spec(_) => 150,
+            Self::Config(_) => 151,
+        }
+    }
+}
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spec(m) | Self::Config(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for Rejected {}
+
+/// A cfg that names what the spec does not define, or that does not parse
+pub fn config_error(message: impl Into<String>) -> color_eyre::Report {
+    Rejected::Config(message.into()).into()
+}
 
 /// What loading the modules learned about them, beyond their definitions
 #[derive(Default)]
@@ -245,15 +310,8 @@ fn check_spec(args: &Args, uses: &mut Uses) -> Result<Sources> {
     });
     let checked = check_file(&args.spec, &library);
     if !checked.accepted() {
-        bail!(
-            "{}",
-            checked
-                .errors()
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
+        let errors: Vec<String> = checked.errors().iter().map(ToString::to_string).collect();
+        return Err(Rejected::Spec(errors.join("\n")).into());
     }
     let levels = checked.spec().map_or_else(HashMap::new, |spec| {
         spec.root()
@@ -836,6 +894,33 @@ fn check_identity(modules: &[Module], identity: &[(String, String)]) -> Result<(
     Ok(())
 }
 
+/// Checks that the spec defines every operator the cfg names, as TLC does while it reads the
+/// cfg, before it evaluates any ASSUME
+fn check_cfg_names(defs: &HashMap<String, &Def>, cfg: &cfg::Base) -> Result<()> {
+    let mut named: Vec<(&str, &String)> = Vec::new();
+    for (what, ns) in [
+        ("SPECIFICATION", cfg.spec.as_slice()),
+        ("INIT", cfg.init.as_slice()),
+        ("NEXT", cfg.next.as_slice()),
+        ("PROPERTY", &cfg.properties[..]),
+        ("INVARIANT", &cfg.invariants[..]),
+        ("CONSTRAINT", &cfg.constraints[..]),
+        ("ACTION_CONSTRAINT", &cfg.action_constraints[..]),
+        ("SYMMETRY", cfg.symmetry.as_slice()),
+    ] {
+        named.extend(ns.iter().map(|n| (what, n)));
+    }
+    match named
+        .into_iter()
+        .find(|(_, n)| !defs.contains_key(n.as_str()))
+    {
+        Some((what, n)) => Err(config_error(format!(
+            "the {what} {n} named in the cfg is not defined in the spec"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Checks the ASSUMEs of the root module and of those it extends, as TLC does before it
 /// computes a state (it skips those of instantiated modules). One that stages to FALSE is
 /// refused; so is one that calls an operator TLC implements in Java the generator refuses,
@@ -857,16 +942,41 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result
         let name = format!("ASSUME {}", i + 1);
         g.builtins.take_failed();
         g.builtins.enter(const_eval::FrameKind::Assume, &name);
-        let v = g.ev(&mut cx, &None, a);
+        let staged = g.ev(&mut cx, &None, a);
         g.builtins.leave(true, &name).map_err(|m| eyre!(m))?;
-        let why = match v {
+        // an ASSUME is constant, so every guard folds away and an error check that is simply
+        // false, such as a false Assert's, is one TLC raises evaluating it, whatever the
+        // staging met after it
+        if cx
+            .checks
+            .iter()
+            .any(|c| *c == ("false".into(), stage::Kind::Error))
+        {
+            // TLC printed and wrote what came before, and stops here
+            g.builtins.stash_io();
+            bail!(
+                "ASSUME {}: {EVAL_ERROR}it raises an error, such as a false Assert",
+                i + 1
+            );
+        }
+        let why = match staged {
             // a check raised while staging is an error TLC would report if it were reached
             Ok(_) if !cx.checks.is_empty() => "it raises runtime checks".to_string(),
+            // TLC fails evaluating it too
+            Err(m) if m.starts_with(EVAL_ERROR) => {
+                g.builtins.stash_io();
+                bail!("ASSUME {}: {m}", i + 1)
+            }
             Ok(V::C(CV::Bool(true))) => continue,
             Ok(V::C(CV::Bool(false))) => {
                 // TLC printed and wrote what came before, and stops here
                 g.builtins.stash_io();
                 bail!("ASSUME {} is false", i + 1)
+            }
+            // TLC requires an ASSUME to be a Boolean
+            Ok(V::C(v)) => {
+                g.builtins.stash_io();
+                bail!("ASSUME {}: {EVAL_ERROR}{v} is not a Boolean", i + 1)
             }
             Ok(v) => format!("it is not a constant boolean: {v:?}"),
             Err(m) => m,
@@ -984,11 +1094,24 @@ fn check_no_behavior(
         ("SYMMETRY", usize::from(cfg.symmetry.is_some())),
     ];
     if let Some((what, _)) = listed.iter().find(|(_, n)| *n > 0) {
-        bail!("the cfg names {what} but neither SPECIFICATION nor INIT and NEXT");
+        return Err(config_error(format!(
+            "the cfg names {what} but neither SPECIFICATION nor INIT and NEXT"
+        )));
     }
     if let Some(m) = skipped.first() {
         bail!("INSTANCE {m} did not load or expand");
     }
+    check_constants(modules, defs, cfg)
+}
+
+/// Checks that the cfg gives every constant of the root module and the modules it extends a
+/// value, a replacement or a table, and replaces only by definitions, as TLC requires before
+/// it checks anything
+fn check_constants(
+    modules: &[Module],
+    defs: &HashMap<String, &Def>,
+    cfg: &cfg::Base,
+) -> Result<()> {
     let given: BTreeSet<&str> = cfg
         .constants
         .iter()
@@ -1000,14 +1123,33 @@ fn check_no_behavior(
         .flat_map(|m| &m.constants)
         .find(|c| !given.contains(c.as_str()))
     {
-        bail!("constant {c} has no value in the cfg");
+        return Err(config_error(format!(
+            "constant {c} has no value in the cfg"
+        )));
+    }
+    // TLC replaces only a constant or a definition, not a variable or a name it cannot find;
+    // an operator symbol, such as `+`, is left to the standard modules TLC builds in
+    let declared = |n: &str| {
+        // a variable is never replaced, whatever standard operator it is named after
+        !modules.iter().any(|m| m.variables.iter().any(|v| v == n))
+            && (defs.contains_key(n)
+                || modules.iter().any(|m| m.constants.iter().any(|c| c == n))
+                || STANDARD_OPS.contains(&n)
+                || !n.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    };
+    if let Some((x, _)) = cfg.substitutions.iter().find(|(x, _)| !declared(x)) {
+        return Err(config_error(format!(
+            "the cfg replaces {x}, which the spec neither declares as a constant nor defines"
+        )));
     }
     if let Some((x, y)) = cfg
         .substitutions
         .iter()
         .find(|(_, y)| !defs.contains_key(y.as_str()))
     {
-        bail!("the cfg substitutes {y}, which is not defined, for {x}");
+        return Err(config_error(format!(
+            "the cfg substitutes {y}, which is not defined, for {x}"
+        )));
     }
     Ok(())
 }
@@ -1019,6 +1161,7 @@ fn cfg_cv(v: &cfg::Value) -> CV {
         cfg::Value::Bool(b) => CV::Bool(*b),
         cfg::Value::Model(s) => CV::Model(s.clone()),
         cfg::Value::Set(xs) => CV::set(xs.iter().map(cfg_cv).collect()),
+        cfg::Value::Tuple(xs) => CV::Tup(xs.iter().map(cfg_cv).collect()),
     }
 }
 
@@ -1078,33 +1221,67 @@ type BoundAtom = ((String, Vec<Step>), bool, Option<i64>, Option<i64>);
 impl<'a> Gen<'a> {
     /// Whether `a` is a conjunction of `[]P` with each P a state predicate, collecting the Ps
     fn boxed_state_preds(&self, a: &'a Ast, out: &mut Vec<&'a Ast>) -> bool {
-        fn temporal(a: &Ast) -> bool {
+        match a {
+            Ast::And(xs) => xs.iter().all(|x| self.boxed_state_preds(x, out)),
+            Ast::Temporal("[]", xs) if xs.len() == 1 => {
+                // [][]P is []P, which TLC checks as an invariant too, also through a name
+                // such as `Q == []P` in `[]Q`
+                let x = self.unfold(&xs[0]);
+                if matches!(x, Ast::Temporal("[]", _)) {
+                    return self.boxed_state_preds(x, out);
+                }
+                if self.temporal(x) || !self.is_primeless(&xs[0], &None) {
+                    return false;
+                }
+                out.push(&xs[0]);
+                true
+            }
+            Ast::Ident(_) => {
+                let x = self.unfold(a);
+                !std::ptr::eq(x, a) && self.boxed_state_preds(x, out)
+            }
+            _ => false,
+        }
+    }
+
+    /// `a` with the name of an operator without parameters replaced by its definition, or by
+    /// the definition the cfg puts in its place (`Q <- R`), until it is no such name
+    fn unfold(&self, a: &'a Ast) -> &'a Ast {
+        let mut a = a;
+        // a bound, since a definition may name itself only through RECURSIVE, which needs
+        // parameters, but a cycle must not hang the generator
+        for _ in 0..64 {
+            match a {
+                Ast::Ident(n) if !self.vars.contains(n) => {
+                    let n = self.subst.get(n).map_or(n.as_str(), String::as_str);
+                    match self.defs.get(n) {
+                        Some(d) if d.params.is_empty() => a = &d.body,
+                        _ => break,
+                    }
+                }
+                _ => break,
+            }
+        }
+        a
+    }
+
+    /// Whether `a`, looking through the definitions of operators without parameters, holds a
+    /// temporal operator, an action or a prime
+    fn temporal(&self, a: &'a Ast) -> bool {
+        // each definition is looked through once, as names may share definitions
+        fn go<'a>(g: &Gen<'a>, a: &'a Ast, seen: &mut HashSet<*const Ast>) -> bool {
+            let a = g.unfold(a);
+            if !seen.insert(a) {
+                return false;
+            }
             matches!(
                 a,
                 Ast::Temporal(..) | Ast::BoxAction(..) | Ast::Prime(_) | Ast::Unchanged(_)
             ) || warpspec_syntax::lower::children(a)
                 .into_iter()
-                .any(temporal)
+                .any(|c| go(g, c, seen))
         }
-        match a {
-            Ast::And(xs) => xs.iter().all(|x| self.boxed_state_preds(x, out)),
-            Ast::Temporal("[]", xs)
-                if xs.len() == 1 && !temporal(&xs[0]) && self.is_primeless(&xs[0], &None) =>
-            {
-                out.push(&xs[0]);
-                true
-            }
-            Ast::Ident(n)
-                if !self.vars.contains(n)
-                    && self
-                        .defs
-                        .get(n.as_str())
-                        .is_some_and(|d| d.params.is_empty()) =>
-            {
-                self.boxed_state_preds(&self.defs[n.as_str()].body, out)
-            }
-            _ => false,
-        }
+        go(self, a, &mut HashSet::new())
     }
 
     /// Generators of a SYMMETRY set: `Permutations(S)` gives the adjacent transpositions of
@@ -1373,6 +1550,8 @@ struct Front {
     levels: HashMap<String, Level>,
     /// The order TLC sorts strings and model values in
     order: stage::TlcOrder,
+    /// The constant function each cfg table `F(a, b) = v` became, by its constant's name
+    tables: Vec<(String, CV)>,
 }
 
 /// Loads and checks `args.spec` and reads `args.cfg`, refusing what the generator does not
@@ -1382,17 +1561,19 @@ fn front(args: &Args) -> Result<Front> {
     let mut modules = Vec::new();
     let mut uses = Uses::default();
     let mut skipped = Vec::new();
+    // TLC reads the cfg before it parses the spec, so a malformed cfg is reported first
+    let parsed = cfg::parse(&args.cfg)?;
     let mut sources = check_spec(args, &mut uses)?;
+    let cfg::Cfg {
+        base: mut cfg,
+        scoped_values,
+    } = parsed.lower()?;
     load(&sources, &name, &mut modules, &mut uses, &mut skipped)?;
     check_identity(&modules, &uses.identity)?;
     let cdot = modules
         .iter()
         .flat_map(|m| &m.defs)
         .any(|d| writes_cdot(&d.body));
-    let cfg::Cfg {
-        base: cfg,
-        scoped_values,
-    } = cfg::parse(&args.cfg).map_err(|e| eyre!(e))?;
     // before the cfg's scoped overrides, which find a renamed definition by its origin and
     // then put the root module's names into it
     let shared = rename_local_clashes(&mut modules, &mut uses, &name);
@@ -1433,6 +1614,23 @@ fn front(args: &Args) -> Result<Front> {
         }
         cfg::scope_value(&mut modules, &uses.instance_params, s).map_err(|e| eyre!(e))?;
     }
+    // each `F(a, b) = v` table becomes a constant function and a definition reading it,
+    // which replaces F
+    let mut tables = Vec::new();
+    for t in std::mem::take(&mut cfg.tables) {
+        // TLC takes an explicit `F <- R` over a table for F, in either order
+        if cfg.substitutions.iter().any(|(x, _)| *x == t.name) {
+            continue;
+        }
+        let def = cfg::install_table(&mut modules, &t)?;
+        let graph = t.rows.iter().map(|(args, v)| {
+            let key = CV::Tup(args.iter().map(cfg_cv).collect());
+            (key, cfg_cv(v))
+        });
+        // the sort is stable and keeps the first of equal keys, so the first entry wins, as in TLC
+        tables.push((cfg::table_name(&t.name), CV::fun(graph.collect())));
+        cfg.substitutions.push((t.name, def));
+    }
     // after the cfg's scoped overrides, which can tell apart two definitions that were alike
     check_one_definition(&modules)?;
     if cfg.view.is_some() {
@@ -1453,6 +1651,7 @@ fn front(args: &Args) -> Result<Front> {
         cdot,
         levels,
         order,
+        tables,
     })
 }
 
@@ -1475,16 +1674,28 @@ fn builtins_config(args: &Args, cfg: &cfg::Base) -> Result<const_eval::Config> {
     })
 }
 
+/// The values a cfg gives beyond its plain constants
+struct CfgValues<'c> {
+    /// `X = [M]v`, a value for module M's definition X
+    scoped: &'c [cfg::ScopedValue],
+    /// The constant function each table `F(a, b) = v` became, by its constant's name
+    tables: Vec<(String, CV)>,
+}
+
 /// The stager over `modules`, with the cfg's constants and substitutions
 fn new_gen<'a>(
     modules: &'a [Module],
     uses: &mut Uses,
     cfg: &cfg::Base,
-    scoped_values: &[cfg::ScopedValue],
+    values: CfgValues<'_>,
     cdot: bool,
     order: stage::TlcOrder,
     builtins: const_eval::Builtins,
 ) -> Gen<'a> {
+    let CfgValues {
+        scoped: scoped_values,
+        tables,
+    } = values;
     let mut defs = HashMap::new();
     let mut vars = Vec::new();
     for m in modules {
@@ -1528,6 +1739,7 @@ fn new_gen<'a>(
                     .iter()
                     .map(|s| (cfg::value_name(&s.module, &s.name), cfg_cv(&s.value))),
             )
+            .chain(tables)
             .collect(),
         subst: cfg.substitutions.iter().cloned().collect(),
         abstract_vars: std::mem::take(&mut uses.abstract_vars),
@@ -1566,29 +1778,55 @@ fn compile_staged(
         cdot,
         levels,
         order,
+        tables,
     } = front(args)?;
     let mut g = new_gen(
         &modules,
         &mut uses,
         &cfg,
-        &scoped_values,
+        CfgValues {
+            scoped: &scoped_values,
+            tables,
+        },
         cdot,
         order,
         const_eval::Builtins::new(builtins_config(args, &cfg)?),
     );
+    check_constants(&modules, &g.defs, &cfg)?;
     let e = |s: String| eyre!(s);
+    // TLC refuses the conflict while it reads the cfg, before it evaluates any ASSUME
+    if cfg.spec.is_some() && (cfg.init.is_some() || cfg.next.is_some()) {
+        return Err(config_error(
+            "the cfg names SPECIFICATION and INIT or NEXT, where TLC takes one or the other",
+        ));
+    }
+    check_cfg_names(&g.defs, &cfg)?;
     let no_behavior = cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none();
     let assume_notes = check_assumes(&g, &modules, no_behavior)?;
     let mut fair_src = Vec::new();
+    let undefined = |what: &str, n: &str| {
+        config_error(format!(
+            "the {what} {n} named in the cfg is not defined in the spec"
+        ))
+    };
     let (init_ast, next_ast): (&Ast, &Ast) = match (&cfg.spec, &cfg.init, &cfg.next) {
         (Some(s), _, _) => {
+            if !g.defs.contains_key(s.as_str()) {
+                return Err(undefined("SPECIFICATION", s));
+            }
             let (i, n, f) = g.spec_parts(s).map_err(e)?;
             fair_src = f;
             (i, n)
         }
         (None, Some(i), Some(n)) => (
-            &g.defs.get(i.as_str()).ok_or(eyre!("no {i}"))?.body,
-            &g.defs.get(n.as_str()).ok_or(eyre!("no {n}"))?.body,
+            &g.defs
+                .get(i.as_str())
+                .ok_or_else(|| undefined("INIT", i))?
+                .body,
+            &g.defs
+                .get(n.as_str())
+                .ok_or_else(|| undefined("NEXT", n))?
+                .body,
         ),
         (None, None, None) if g.vars.is_empty() => {
             check_no_behavior(&modules, &g.defs, &cfg, &skipped)?;
@@ -1596,7 +1834,11 @@ fn compile_staged(
             let none: &'static Ast = Box::leak(Box::new(Ast::Bool(false)));
             (none, none)
         }
-        _ => bail!("the cfg names neither SPECIFICATION nor INIT and NEXT"),
+        _ => {
+            return Err(config_error(
+                "the cfg names neither SPECIFICATION nor INIT and NEXT",
+            ));
+        }
     };
 
     // a PROPERTY that is []P for a state predicate P is an invariant to TLC as well; the
@@ -1610,7 +1852,10 @@ fn compile_staged(
         ..Default::default()
     };
     for n in &cfg.properties {
-        let d = g.defs.get(n.as_str()).ok_or(eyre!("no property {n}"))?;
+        let d = g
+            .defs
+            .get(n.as_str())
+            .ok_or_else(|| undefined("PROPERTY", n))?;
         let mut ps = Vec::new();
         if d.params.is_empty() && g.boxed_state_preds(&d.body, &mut ps) {
             notes.push(format!(
@@ -1665,7 +1910,10 @@ fn compile_staged(
     // types from `v \in S` conjuncts of the invariants, then bounds
     let mut inv_conj = Vec::new();
     for n in &cfg.invariants {
-        let d = g.defs.get(n.as_str()).ok_or(eyre!("no invariant {n}"))?;
+        let d = g
+            .defs
+            .get(n.as_str())
+            .ok_or_else(|| undefined("INVARIANT", n))?;
         g.conjuncts(&d.body, &None, &mut inv_conj).map_err(e)?;
     }
     let mut types: Vec<(String, Ty)> = Vec::new();
@@ -1746,7 +1994,10 @@ fn compile_staged(
     }
     let mut con_conj = Vec::new();
     for n in &cfg.constraints {
-        let d = g.defs.get(n.as_str()).ok_or(eyre!("no constraint {n}"))?;
+        let d = g
+            .defs
+            .get(n.as_str())
+            .ok_or_else(|| undefined("CONSTRAINT", n))?;
         g.conjuncts(&d.body, &None, &mut con_conj).map_err(e)?;
     }
     let mut residual = Vec::new();
@@ -1826,7 +2077,7 @@ fn compile_staged(
             let d = g
                 .defs
                 .get(n.as_str())
-                .ok_or(eyre!("no SYMMETRY definition {n}"))?;
+                .ok_or_else(|| undefined("SYMMETRY", n))?;
             let mut gens = Vec::new();
             g.sym_gens(&None, &d.body, &mut gens)
                 .map_err(|m| eyre!("SYMMETRY {n}: {m}"))?;
@@ -2018,7 +2269,7 @@ fn compile_staged(
                 let d = g
                     .defs
                     .get(n.as_str())
-                    .ok_or(eyre!("no action constraint {n}"))?;
+                    .ok_or_else(|| undefined("ACTION_CONSTRAINT", n))?;
                 let r = g
                     .ev(&mut b, &None, &d.body)
                     .map_err(|m| eyre!("ACTION_CONSTRAINT {n}: {m}"))?;
@@ -2241,7 +2492,7 @@ fn tlc_order(args: &Args, sources: &Sources) -> stage::TlcOrder {
     fn values(v: &cfg::Value, out: &mut Vec<String>) {
         match v {
             cfg::Value::Str(s) | cfg::Value::Model(s) => out.push(s.clone()),
-            cfg::Value::Set(xs) => xs.iter().for_each(|x| values(x, out)),
+            cfg::Value::Set(xs) | cfg::Value::Tuple(xs) => xs.iter().for_each(|x| values(x, out)),
             cfg::Value::Int(_) | cfg::Value::Bool(_) => {}
         }
     }
@@ -2415,13 +2666,17 @@ fn eval_alias(args: &Args, input: &Path) -> Result<()> {
         cdot,
         levels,
         order,
+        tables,
         ..
     } = front(args)?;
     let g = new_gen(
         &modules,
         &mut uses,
         &cfg,
-        &scoped_values,
+        CfgValues {
+            scoped: &scoped_values,
+            tables,
+        },
         cdot,
         order,
         const_eval::Builtins::new(builtins_config(args, &cfg)?),
@@ -2576,6 +2831,20 @@ fn refuse_shared_outputs(args: &Args) -> Result<()> {
 
 fn main() -> Result<()> {
     color_eyre::install()?;
+    let out = dispatch();
+    if let Err(e) = &out
+        && let Some(rejected) = e.downcast_ref::<Rejected>()
+    {
+        // printed as returning the error prints it, with TLC's exit code
+        eprintln!("Error: {e:?}");
+        std::process::exit(rejected.exit_code());
+    }
+    out
+}
+
+/// Reads the command line and checks its outputs, then generates on a thread with
+/// `GEN_STACK` of stack
+fn dispatch() -> Result<()> {
     let args = Args::parse();
     if let Some(input) = &args.eval_alias {
         distinct_outputs(

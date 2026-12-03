@@ -141,10 +141,13 @@ pub enum Verdict {
     Stopped(Stop),
     /// Evaluating the liveness atom of this label raised an error
     AtomError(String),
-    /// A property conjunct failed outside a liveness check
+    /// A property conjunct failed outside a liveness check. For a `[][A]_v` conjunct,
+    /// `behavior` holds a shortest behavior's states, each `words` words, from an initial
+    /// state through the step that violates it; it is empty for an initial-state conjunct
     PropertyViolated {
         kind: PropertyKind,
         property: String,
+        behavior: Vec<Vec<u64>>,
     },
     /// Check `check` of `property` failed, with a lasso the host checked against the graph
     Temporal {
@@ -950,6 +953,7 @@ fn record(run: &mut Run, tot: &mut Totals) -> Result<Option<Verdict>> {
                 return Ok(Some(Verdict::PropertyViolated {
                     kind: PropertyKind::Initial,
                     property: name.clone(),
+                    behavior: Vec::new(),
                 }));
             }
         }
@@ -1008,6 +1012,7 @@ fn record(run: &mut Run, tot: &mut Totals) -> Result<Option<Verdict>> {
                 Verdict::PropertyViolated {
                     kind: PropertyKind::Action,
                     property: name.clone(),
+                    behavior: run.action_behavior((key / 2) as usize, edges, c[R_EDGES]),
                 }
             } else {
                 atom(live.state_atoms, at + 1)
@@ -1034,6 +1039,58 @@ fn record(run: &mut Run, tot: &mut Totals) -> Result<Option<Verdict>> {
 }
 
 impl Run<'_> {
+    /// A shortest behavior that ends in a step violating `[][A]_v` conjunct `k`: from an
+    /// initial state to the source of the first such step among real edges `e_lo..e_hi`, the
+    /// level just recorded, then its target. Empty when no recorded step violates it
+    fn action_behavior(&self, k: usize, e_lo: u32, e_hi: u32) -> Vec<Vec<u64>> {
+        let base = self.rec.cap_states as usize;
+        let ew = self.live.step_words();
+        let end = base + e_hi as usize;
+        // SAFETY: nothing is queued, the level's edges are recorded, and every slot an edge
+        // names is within the visited set
+        let (src, dst, ebits, ids) = unsafe {
+            (
+                self.src.slice::<u32>(end),
+                self.dst.slice::<u32>(end),
+                self.ebits.slice::<u64>(end * ew),
+                self.ids.slice::<u32>(1usize << self.rec.k),
+            )
+        };
+        let bit = |e: usize, atom: u32| ebits[e * ew + atom as usize / 64] >> (atom % 64) & 1 != 0;
+        // the GPU keys a step by the first conjunct it fails, so the ones before k held
+        let violates = |e: usize| {
+            self.live.action[..k].iter().all(|(_, a)| bit(e, *a)) && !bit(e, self.live.action[k].1)
+        };
+        let Some(e) = (base + e_lo as usize..end).find(|&e| violates(e)) else {
+            return Vec::new();
+        };
+        // real edges name their target by its slot in the visited set until lv_resolve
+        let target = |e: usize| ids[dst[e] as usize];
+        // ids are given level by level, so the first recorded step into a state comes from a
+        // state one level shallower
+        let from = src[e];
+        let mut parent = vec![NONE; from as usize + 1];
+        let earlier = base..base + e_lo as usize;
+        for (&s, &slot) in src[earlier.clone()].iter().zip(&dst[earlier]) {
+            let t = ids[slot as usize];
+            if t >= self.n_init && t <= from && parent[t as usize] == NONE {
+                parent[t as usize] = s;
+            }
+        }
+        let mut path = vec![from];
+        let mut s = from;
+        while s >= self.n_init {
+            s = parent[s as usize];
+            if s == NONE {
+                return Vec::new();
+            }
+            path.push(s);
+        }
+        path.reverse();
+        path.push(target(e));
+        path.iter().map(|&s| self.state_words(s).to_vec()).collect()
+    }
+
     /// The state atoms recorded so far, for the host's checks on Init
     fn graph_states(&self) -> Graph<'_> {
         let sw = self.live.state_words();

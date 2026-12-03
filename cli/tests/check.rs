@@ -1475,7 +1475,7 @@ State 1: <Initial predicate>
 /\ trail = <<>>
 /\ hist = (p1 :> {} @@ p2 :> {} @@ p3 :> {})
 
-State 2: <Enqueue(p1)>
+State 2: <Enqueue>
 /\ pc = (p1 :> "wait" @@ p2 :> "idle" @@ p3 :> "idle")
 /\ queue = <<p1>>
 /\ msgs = {}
@@ -1485,7 +1485,7 @@ State 2: <Enqueue(p1)>
 /\ trail = <<>>
 /\ hist = (p1 :> {} @@ p2 :> {} @@ p3 :> {})
 
-State 3: <Enqueue(p2)>
+State 3: <Enqueue>
 /\ pc = (p1 :> "wait" @@ p2 :> "wait" @@ p3 :> "idle")
 /\ queue = <<p1, p2>>
 /\ msgs = {}
@@ -1495,7 +1495,7 @@ State 3: <Enqueue(p2)>
 /\ trail = <<>>
 /\ hist = (p1 :> {} @@ p2 :> {} @@ p3 :> {})
 
-State 4: <Enqueue(p3)>
+State 4: <Enqueue>
 /\ pc = (p1 :> "wait" @@ p2 :> "wait" @@ p3 :> "wait")
 /\ queue = <<p1, p2, p3>>
 /\ msgs = {}
@@ -1505,7 +1505,7 @@ State 4: <Enqueue(p3)>
 /\ trail = <<>>
 /\ hist = (p1 :> {} @@ p2 :> {} @@ p3 :> {})
 
-State 5: <Send(p1,0)>
+State 5: <Send>
 /\ pc = (p1 :> "done" @@ p2 :> "wait" @@ p3 :> "wait")
 /\ queue = <<p1, p2, p3>>
 /\ msgs = {[from |-> p1, val |-> 0]}
@@ -1515,7 +1515,7 @@ State 5: <Send(p1,0)>
 /\ trail = <<[n |-> 0, who |-> p1]>>
 /\ hist = (p1 :> {0, 7} @@ p2 :> {} @@ p3 :> {})
 
-State 6: <Send(p2,0)>
+State 6: <Send>
 /\ pc = (p1 :> "done" @@ p2 :> "done" @@ p3 :> "wait")
 /\ queue = <<p1, p2, p3>>
 /\ msgs = {[from |-> p1, val |-> 0], [from |-> p2, val |-> 1]}
@@ -1547,10 +1547,10 @@ State 6: <Send(p2,0)>
                 {"action": "Initial predicate", "state": 1,
                  "tla": {"owner": "[a |-> None, b |-> None]", "pc": "(P :> 0 @@ Q :> 0)"},
                  "vars": {"owner": {"a": "None", "b": "None"}, "pc": {"P": 0, "Q": 0}}},
-                {"action": "Acquire(P)", "slot": 1, "state": 2,
+                {"action": "Acquire", "call": "Acquire(P)", "slot": 1, "state": 2,
                  "tla": {"owner": "[a |-> P, b |-> None]", "pc": "(P :> 1 @@ Q :> 0)"},
                  "vars": {"owner": {"a": "P", "b": "None"}, "pc": {"P": 1, "Q": 0}}},
-                {"action": "Acquire(Q)", "slot": 4, "state": 3,
+                {"action": "Acquire", "call": "Acquire(Q)", "slot": 4, "state": 3,
                  "tla": {"owner": "[a |-> P, b |-> Q]", "pc": "(P :> 1 @@ Q :> 1)"},
                  "vars": {"owner": {"a": "P", "b": "Q"}, "pc": {"P": 1, "Q": 1}}}
             ]),
@@ -1820,11 +1820,16 @@ State 6: <Send(p2,0)>
             "--gpu",
             "--json",
         ]);
-        assert_eq!(action.status.code(), Some(12), "{}", stdout(&action));
+        assert_eq!(action.status.code(), Some(13), "{}", stdout(&action));
         let v = json(&action);
         assert_eq!(v["backend"], "metal", "{v}");
         assert_eq!(v["violation"]["kind"], "action");
         assert_eq!(v["violation"]["property"], "OnlyInc");
+        // the GPU recording leads to the step as the CPU pass does
+        assert_eq!(
+            super::action_trace(&v),
+            ["Initial predicate", "Inc", "Inc", "Inc", "Reset"]
+        );
 
         // the CPU runner refuses --compact with the liveness pass too, so Metal stops
         let compact = run(&[
@@ -1881,7 +1886,7 @@ State 6: <Send(p2,0)>
             "--json",
         ];
         let auto = run(&args);
-        assert_eq!(auto.status.code(), Some(12), "{}", stdout(&auto));
+        assert_eq!(auto.status.code(), Some(13), "{}", stdout(&auto));
         let v = json(&auto);
         assert_eq!(v["backend"], "cpu", "{v}");
         assert_eq!(v["violation"]["kind"], "initial", "{v}");
@@ -1921,7 +1926,7 @@ State 6: <Send(p2,0)>
             "--no-trace",
             "--json",
         ]);
-        assert_eq!(init.status.code(), Some(12), "{}", stdout(&init));
+        assert_eq!(init.status.code(), Some(13), "{}", stdout(&init));
         let v = json(&init);
         assert_eq!(v["backend"], "cpu", "{v}");
         assert_eq!(v["violation"]["property"], "P", "{v}");
@@ -2188,9 +2193,10 @@ fn skill_example_passes_and_its_documented_bug_is_caught() {
 
 #[test]
 fn unchecked_assumption_is_reported_on_a_pass() {
+    // TLC passes it, testing the membership without listing Nat, which the generator cannot
     let out = run(&[
         "check",
-        "cli/tests/specs/AssertAssume.tla",
+        "cli/tests/specs/UncheckedAssume.tla",
         "--cpu",
         "--json",
     ]);
@@ -2199,17 +2205,32 @@ fn unchecked_assumption_is_reported_on_a_pass() {
     assert_eq!(v["result"], "ok");
     assert_eq!(
         v["unchecked_assumptions"],
-        serde_json::json!(["ASSUME 1 not checked: it raises runtime checks"])
+        serde_json::json!(["ASSUME 1 not checked: cannot enumerate the infinite set Nat"])
     );
 
-    let human = run(&["check", "cli/tests/specs/AssertAssume.tla", "--cpu"]);
+    let human = run(&["check", "cli/tests/specs/UncheckedAssume.tla", "--cpu"]);
     assert!(
         stdout(&human).contains(
-            "Warning: ASSUME 1 not checked: it raises runtime checks. TLC evaluates every ASSUME first"
+            "Warning: ASSUME 1 not checked: cannot enumerate the infinite set Nat. TLC evaluates every ASSUME first"
         ),
         "{}",
         stdout(&human)
     );
+}
+
+#[test]
+fn an_assume_whose_assert_fails_exits_as_tlc_does() {
+    // TLC fails evaluating the ASSUME and exits 10, as for a false one
+    let out = run(&[
+        "check",
+        "cli/tests/specs/AssertAssume.tla",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(10));
+    let v = json(&out);
+    assert_eq!(v["exit_code"], 10, "{v}");
+    assert_eq!(v["unchecked_assumptions"], serde_json::json!([]), "{v}");
 }
 
 #[test]
@@ -2455,11 +2476,26 @@ fn liveness_and_action_properties_check_with_tlc_exit_codes() {
         "--cpu",
         "--json",
     ]);
-    assert_eq!(act_fail.status.code(), Some(12), "{}", stdout(&act_fail));
+    assert_eq!(act_fail.status.code(), Some(13), "{}", stdout(&act_fail));
     let v = json(&act_fail);
     assert_eq!(v["result"], "violation");
     assert_eq!(v["violation"]["kind"], "action");
     assert_eq!(v["violation"]["property"], "OnlyInc");
+    // a shortest behavior through the step that violates it, as TLC prints one
+    assert_eq!(
+        action_trace(&v),
+        ["Initial predicate", "Inc", "Inc", "Inc", "Reset"]
+    );
+}
+
+/// The action into each state of a check's `trace`
+fn action_trace(v: &serde_json::Value) -> Vec<&str> {
+    v["trace"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a trace: {v}"))
+        .iter()
+        .map(|s| s["action"].as_str().expect("an action"))
+        .collect()
 }
 
 /// SYMMETRY over sequences, functions and variant records holding model values counts as TLC
@@ -4378,7 +4414,7 @@ fn dump_dot_and_coverage_match_tlc() {
             let mut args = vec!["check", tla.as_str(), "--cpu", "--json"];
             args.extend(extra);
             let out = run(&args);
-            assert_eq!(out.status.code(), Some(12), "{spec} {extra:?}");
+            assert_eq!(out.status.code(), Some(13), "{spec} {extra:?}");
             let v = json(&out);
             assert_eq!(v["violation"]["property"], "StartsHigh", "{spec} {extra:?}");
             if !extra.is_empty() {
@@ -4399,7 +4435,7 @@ fn dump_dot_and_coverage_match_tlc() {
 
     // TLC writes no state when an initial state fails an invariant or a PROPERTY's state
     // predicate, even the initial states before it that pass
-    for (spec, code) in [("InvBoundInit", 12), ("InitProp", 12)] {
+    for (spec, code) in [("InvBoundInit", 12), ("InitProp", 13)] {
         let tla = format!("cli/tests/specs/{spec}.tla");
         let out = run(&[
             "check",
@@ -4436,7 +4472,7 @@ fn dump_dot_and_coverage_match_tlc() {
         act_arg,
         "--json",
     ]);
-    assert_eq!(out.status.code(), Some(12), "{}", stdout(&out));
+    assert_eq!(out.status.code(), Some(13), "{}", stdout(&out));
     let v = json(&out);
     assert_eq!(v["violation"]["property"], "NoStep");
     let tlc =
@@ -5384,8 +5420,8 @@ fn cpu_backends_agree_on_liveness() {
             "violation",
             13,
         ),
-        (r, "LiveCounter", "LiveCounterAction", &[], "violation", 12),
-        (r, "LiveCounter", "LiveCounterInit", &[], "violation", 12),
+        (r, "LiveCounter", "LiveCounterAction", &[], "violation", 13),
+        (r, "LiveCounter", "LiveCounterInit", &[], "violation", 13),
         (r, "LiveTerm", "LiveTerm", &[], "ok", 0),
         (r, "LiveTerm", "LiveTermEachDone", &[], "violation", 13),
         (r, "LiveLoop", "LiveLoop", &[], "violation", 13),
@@ -5404,19 +5440,19 @@ fn cpu_backends_agree_on_liveness() {
             "violation",
             13,
         ),
-        (r, "LiveReview", "LiveReviewNamed", &[], "violation", 12),
+        (r, "LiveReview", "LiveReviewNamed", &[], "violation", 13),
         (r, "LiveReview", "LiveReviewAngle", &[], "ok", 0),
         (r, "LiveReview", "LiveReviewEnabled", &[], "ok", 0),
         (r, "LiveReview", "LiveReviewIf", &[], "ok", 0),
-        (r, "LiveReview", "LiveReviewInitMany", &[], "violation", 12),
-        (r, "LiveReview", "LiveReviewMixed", &[], "violation", 12),
+        (r, "LiveReview", "LiveReviewInitMany", &[], "violation", 13),
+        (r, "LiveReview", "LiveReviewMixed", &[], "violation", 13),
         (
             r,
             "LiveReview",
             "LiveReviewActionFirst",
             &[],
             "violation",
-            12,
+            13,
         ),
         (r, "ParamStateLive", "ParamStateLive", &[], "ok", 0),
         (
@@ -5463,7 +5499,7 @@ fn cpu_backends_agree_on_liveness() {
             11,
         ),
         (t, "SymOwner", "SymOwner", &[], "ok", 0),
-        (t, "SymOwner", "SymOwnerStays", &[], "violation", 12),
+        (t, "SymOwner", "SymOwnerStays", &[], "violation", 13),
         (t, "SymOwner", "SymOwnerOne", &[], "ok", 0),
     ]
     .into_iter()
