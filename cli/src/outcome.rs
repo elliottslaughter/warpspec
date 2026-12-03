@@ -503,6 +503,9 @@ pub struct RunnerOutcome {
     pub log: Vec<String>,
     /// A simulation's counts, which it reports whether or not a behavior failed
     pub simulation: Option<SimRun>,
+    /// What a depth-first search counted before a failure stopped it; no other search
+    /// reports its counts with a failure
+    pub stopped_dfid: Option<Stats>,
 }
 
 /// Parses the host driver's output: one JSON object on stdout on success or property violation,
@@ -535,6 +538,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             trace_text: None,
             log,
             simulation,
+            stopped_dfid: None,
         };
     }
 
@@ -611,6 +615,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             trace_text,
             log,
             simulation,
+            stopped_dfid: None,
         };
     }
 
@@ -667,6 +672,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             trace_text,
         ),
     };
+    let stopped_dfid = raw.as_ref().and_then(stats_of).filter(|s| s.dfid.is_some());
     RunnerOutcome {
         verdict,
         raw,
@@ -675,6 +681,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         trace_text,
         log,
         simulation,
+        stopped_dfid,
     }
 }
 
@@ -712,6 +719,7 @@ fn continued(
         trace_text: None,
         log: log.clone(),
         simulation: None,
+        stopped_dfid: None,
     };
     let Some(stats) = stats else {
         return bad("the runner's --continue summary has no totals".to_string());
@@ -735,6 +743,7 @@ fn continued(
         trace_text: None,
         log,
         simulation: None,
+        stopped_dfid: None,
     }
 }
 

@@ -72,15 +72,29 @@ fn plain(n: &Name) -> bool {
         && n.as_str().chars().any(|c| c.is_alphabetic())
 }
 
-/// Reads and parses the cfg in `path`, refusing the entries the generator does not evaluate.
-/// A cfg that does not parse, or gives a table entries of different arities, is rejected as
-/// TLC rejects it
-pub fn parse(path: &Path) -> Result<Cfg> {
-    let c = syntax::parse_file(path).map_err(|e| config_error(e.to_string()))?;
-    let tables = tables(&c)?;
-    let mut cfg = from_config(c).map_err(|e| eyre!(e))?;
-    cfg.base.tables = tables;
-    Ok(cfg)
+/// A cfg as TLC reads it before it parses the spec, its entries not yet checked against what
+/// the generator evaluates
+pub struct Parsed {
+    config: syntax::Config,
+    tables: Vec<Table>,
+}
+
+/// Reads and parses the cfg in `path`. A cfg that does not parse, or gives a table entries of
+/// different arities, is rejected as TLC rejects it
+pub fn parse(path: &Path) -> Result<Parsed> {
+    let config = syntax::parse_file(path).map_err(|e| config_error(e.to_string()))?;
+    let tables = tables(&config)?;
+    Ok(Parsed { config, tables })
+}
+
+impl Parsed {
+    /// The cfg, refusing the entries the generator does not evaluate, which a spec that fails
+    /// to parse is reported before, as TLC would report it
+    pub fn lower(self) -> Result<Cfg> {
+        let mut cfg = from_config(self.config).map_err(|e| eyre!(e))?;
+        cfg.base.tables = self.tables;
+        Ok(cfg)
+    }
 }
 
 /// The unscoped `F(a, b) = v` entries, grouped by F

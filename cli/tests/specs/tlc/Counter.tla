@@ -23,4 +23,7 @@ AlwaysOne == [][](x = 1)
 \* [](x < 2) through its name, which TLC also checks as an invariant
 BoxedName == []AlwaysBounded
 ReachesFive == <>(x = 5)
+\* holds, until a cfg replaces Loose with AlwaysBounded under the box
+Loose == [](x <= 2)
+BoxedLoose == []Loose
 ====

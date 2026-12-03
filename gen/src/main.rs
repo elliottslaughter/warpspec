@@ -28,7 +28,7 @@ mod ty;
 use clap::Parser as _;
 use color_eyre::eyre::{Result, bail, eyre};
 use cv::{CV, EVAL_ERROR};
-use stage::{Cx, Env, Gen, Kind, V};
+use stage::{Cx, Env, Gen, V};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -837,6 +837,33 @@ fn check_identity(modules: &[Module], identity: &[(String, String)]) -> Result<(
     Ok(())
 }
 
+/// Checks that the spec defines every operator the cfg names, as TLC does while it reads the
+/// cfg, before it evaluates any ASSUME
+fn check_cfg_names(defs: &HashMap<String, &Def>, cfg: &cfg::Base) -> Result<()> {
+    let mut named: Vec<(&str, &String)> = Vec::new();
+    for (what, ns) in [
+        ("SPECIFICATION", cfg.spec.as_slice()),
+        ("INIT", cfg.init.as_slice()),
+        ("NEXT", cfg.next.as_slice()),
+        ("PROPERTY", &cfg.properties[..]),
+        ("INVARIANT", &cfg.invariants[..]),
+        ("CONSTRAINT", &cfg.constraints[..]),
+        ("ACTION_CONSTRAINT", &cfg.action_constraints[..]),
+        ("SYMMETRY", cfg.symmetry.as_slice()),
+    ] {
+        named.extend(ns.iter().map(|n| (what, n)));
+    }
+    match named
+        .into_iter()
+        .find(|(_, n)| !defs.contains_key(n.as_str()))
+    {
+        Some((what, n)) => Err(config_error(format!(
+            "the {what} {n} named in the cfg is not defined in the spec"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Checks the ASSUMEs of the root module and of those it extends, as TLC does before it
 /// computes a state (it skips those of instantiated modules). One that stages to FALSE is
 /// refused; so is one that calls an operator TLC implements in Java the generator refuses,
@@ -846,26 +873,29 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result
     let mut notes = Vec::new();
     for (i, a) in modules.iter().flat_map(|m| &m.assumes).enumerate() {
         let mut cx = Cx::default();
-        let why = match g.ev(&mut cx, &None, a) {
-            // an ASSUME is constant, so every guard folds away and an error check that is
-            // simply false, such as a false Assert's, is one TLC raises evaluating it
-            Ok(_)
-                if cx
-                    .checks
-                    .iter()
-                    .any(|c| *c == ("false".into(), Kind::Error)) =>
-            {
-                bail!(
-                    "ASSUME {}: {EVAL_ERROR}it raises an error, such as a false Assert",
-                    i + 1
-                )
-            }
+        let staged = g.ev(&mut cx, &None, a);
+        // an ASSUME is constant, so every guard folds away and an error check that is simply
+        // false, such as a false Assert's, is one TLC raises evaluating it, whatever the
+        // staging met after it
+        if cx
+            .checks
+            .iter()
+            .any(|c| *c == ("false".into(), stage::Kind::Error))
+        {
+            bail!(
+                "ASSUME {}: {EVAL_ERROR}it raises an error, such as a false Assert",
+                i + 1
+            );
+        }
+        let why = match staged {
             // a check raised while staging is an error TLC would report if it were reached
             Ok(_) if !cx.checks.is_empty() => "it raises runtime checks".to_string(),
             // TLC fails evaluating it too
             Err(m) if m.starts_with(EVAL_ERROR) => bail!("ASSUME {}: {m}", i + 1),
             Ok(V::C(CV::Bool(true))) => continue,
             Ok(V::C(CV::Bool(false))) => bail!("ASSUME {} is false", i + 1),
+            // TLC requires an ASSUME to be a Boolean
+            Ok(V::C(v)) => bail!("ASSUME {}: {EVAL_ERROR}{v} is not a Boolean", i + 1),
             Ok(v) => format!("it is not a constant boolean: {v:?}"),
             Err(m) => m,
         };
@@ -931,10 +961,12 @@ fn check_constants(
     // TLC replaces only a constant or a definition, not a variable or a name it cannot find;
     // an operator symbol, such as `+`, is left to the standard modules TLC builds in
     let declared = |n: &str| {
-        defs.contains_key(n)
-            || modules.iter().any(|m| m.constants.iter().any(|c| c == n))
-            || STANDARD_OPS.contains(&n)
-            || !n.chars().all(|c| c.is_alphanumeric() || c == '_')
+        // a variable is never replaced, whatever standard operator it is named after
+        !modules.iter().any(|m| m.variables.iter().any(|v| v == n))
+            && (defs.contains_key(n)
+                || modules.iter().any(|m| m.constants.iter().any(|c| c == n))
+                || STANDARD_OPS.contains(&n)
+                || !n.chars().all(|c| c.is_alphanumeric() || c == '_'))
     };
     if let Some((x, _)) = cfg.substitutions.iter().find(|(x, _)| !declared(x)) {
         return Err(config_error(format!(
@@ -1041,18 +1073,21 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// `a` with the name of an operator without parameters replaced by its definition, until
-    /// it is no such name
+    /// `a` with the name of an operator without parameters replaced by its definition, or by
+    /// the definition the cfg puts in its place (`Q <- R`), until it is no such name
     fn unfold(&self, a: &'a Ast) -> &'a Ast {
         let mut a = a;
         // a bound, since a definition may name itself only through RECURSIVE, which needs
         // parameters, but a cycle must not hang the generator
         for _ in 0..64 {
             match a {
-                Ast::Ident(n) if !self.vars.contains(n) => match self.defs.get(n.as_str()) {
-                    Some(d) if d.params.is_empty() => a = &d.body,
-                    _ => break,
-                },
+                Ast::Ident(n) if !self.vars.contains(n) => {
+                    let n = self.subst.get(n).map_or(n.as_str(), String::as_str);
+                    match self.defs.get(n) {
+                        Some(d) if d.params.is_empty() => a = &d.body,
+                        _ => break,
+                    }
+                }
                 _ => break,
             }
         }
@@ -1328,11 +1363,12 @@ fn compile_staged(
     let mut uses = Uses::default();
     let mut skipped = Vec::new();
     // TLC reads the cfg before it parses the spec, so a malformed cfg is reported first
+    let parsed = cfg::parse(&args.cfg)?;
+    let sources = check_spec(args, &mut uses)?;
     let cfg::Cfg {
         base: mut cfg,
         scoped_values,
-    } = cfg::parse(&args.cfg)?;
-    let sources = check_spec(args, &mut uses)?;
+    } = parsed.lower()?;
     load(&sources, &name, &mut modules, &mut uses, &mut skipped)?;
     check_identity(&modules, &uses.identity)?;
     let cdot = modules
@@ -1467,6 +1503,13 @@ fn compile_staged(
         bits: Default::default(),
     };
     let e = |s: String| eyre!(s);
+    // TLC refuses the conflict while it reads the cfg, before it evaluates any ASSUME
+    if cfg.spec.is_some() && (cfg.init.is_some() || cfg.next.is_some()) {
+        return Err(config_error(
+            "the cfg names SPECIFICATION and INIT or NEXT, where TLC takes one or the other",
+        ));
+    }
+    check_cfg_names(&g.defs, &cfg)?;
     let no_behavior = cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none();
     let assume_notes = check_assumes(&g, &modules, no_behavior)?;
     let mut fair_src = Vec::new();
@@ -1475,11 +1518,6 @@ fn compile_staged(
             "the {what} {n} named in the cfg is not defined in the spec"
         ))
     };
-    if cfg.spec.is_some() && (cfg.init.is_some() || cfg.next.is_some()) {
-        return Err(config_error(
-            "the cfg names SPECIFICATION and INIT or NEXT, where TLC takes one or the other",
-        ));
-    }
     let (init_ast, next_ast): (&Ast, &Ast) = match (&cfg.spec, &cfg.init, &cfg.next) {
         (Some(s), _, _) => {
             if !g.defs.contains_key(s.as_str()) {

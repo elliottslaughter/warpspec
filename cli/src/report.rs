@@ -108,6 +108,8 @@ pub struct Draft {
     pub trace_text: Option<String>,
     /// The check ran with `--continue`, so the JSON report lists every failure
     pub continue_search: bool,
+    /// What a `--dfid` search counted before a failure stopped it, which TLC reports
+    pub stopped_dfid: Option<Stats>,
 }
 
 /// A finished check
@@ -141,6 +143,7 @@ impl Draft {
             lasso_trace: None,
             trace_text: None,
             continue_search: false,
+            stopped_dfid: None,
         }
     }
 }

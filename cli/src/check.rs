@@ -606,6 +606,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     }
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
+    report.stopped_dfid = parsed.stopped_dfid;
     Ok(parsed.verdict)
 }
 

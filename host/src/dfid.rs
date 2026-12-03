@@ -302,22 +302,26 @@ impl<P: Spec> Search<P> {
 pub fn run<P: Spec>(inline: bool, max_depth: u32, trace: bool, deadlock: bool) -> Result<Value> {
     let start = Instant::now();
     let mut search = Search::<P>::new(inline, deadlock);
-    let (complete, iterations) = match search.run(max_depth) {
-        Ok(r) => r,
-        Err(f) => return Err(stop::<P>(f, trace)),
-    };
-
+    let run = search.run(max_depth);
     let secs = start.elapsed().as_secs_f64();
     let mut tot = search.tot;
     tot.depth = search.widths.len() as u64;
     tot.widest = search.widths.iter().copied().max().unwrap_or(0);
-    let mut out = summary::<P>("cpu-dfid", &tot, secs, json!({"threads": 1, "inline": inline, "iterations": iterations, "widths": search.widths}));
-    out["dfid"] = json!({"max_depth": max_depth, "complete": complete, "deadlock": deadlock});
-    Ok(out)
+    let counted = |complete: bool, iterations: Option<u32>| {
+        let mut out = summary::<P>("cpu-dfid", &tot, secs, json!({"threads": 1, "inline": inline, "iterations": iterations, "widths": search.widths}));
+        out["dfid"] = json!({"max_depth": max_depth, "complete": complete, "deadlock": deadlock});
+        out
+    };
+    match run {
+        Ok((complete, iterations)) => Ok(counted(complete, Some(iterations))),
+        // TLC counts the states its depth-first search found before the failure too
+        Err(f) => Err(stop::<P>(f, trace, counted(false, None))),
+    }
 }
 
-/// The error a failure stops the run with, its counterexample rendered when `trace` is on
-fn stop<P: Spec>(f: Failure<P::St>, trace: bool) -> Report {
+/// The error a failure stops the run with, carrying what the run counted, its counterexample
+/// rendered when `trace` is on
+fn stop<P: Spec>(f: Failure<P::St>, trace: bool, counted: Value) -> Report {
     let (cause, inv, target, states) = match f {
         Failure::Encoding(states) => (Cause::Overflow, None, Target::Overflow, states),
         Failure::Deadlock(states) => (Cause::Deadlock, None, Target::Deadlock, states),
@@ -327,7 +331,7 @@ fn stop<P: Spec>(f: Failure<P::St>, trace: bool) -> Report {
         },
     };
 
-    let mut stop = Stopped { cause, other: 0, trace: None, summary: None };
+    let mut stop = Stopped { cause, other: 0, trace: None, summary: Some(counted) };
     if trace {
         match trace::path_through::<P>(target, states, None).and_then(|p| trace::render::<P>(&p, inv)) {
             Ok(r) => stop.trace = Some(r),

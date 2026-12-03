@@ -252,6 +252,43 @@ const CASES: &[Case] = &[
         ],
         151,
     ),
+    // []Q, with Q == []P and P replaced in the cfg, checks the replacement
+    case(
+        &[
+            "-config",
+            "CounterBoxReplaced.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        12,
+    ),
+    // the cfg's own errors come before a false ASSUME
+    case(
+        &[
+            "-config",
+            "CounterSpecInitAssume.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        151,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterUndefinedAssume.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        151,
+    ),
+    // and a spec that fails to parse comes before an unsupported cfg section
+    case(
+        &[
+            "-config",
+            "ParsePostcondition.cfg",
+            "cli/tests/specs/tlc/ParseError",
+        ],
+        150,
+    ),
+    case(&["cli/tests/specs/tlc/SortSeqVariable"], 151),
+    case(&["cli/tests/specs/tlc/AssumeNotBoolean"], 10),
 ];
 
 /// `warpspec tlc` with TLC's command line `args`, on the CPU, sharing the tests' cache
@@ -550,22 +587,25 @@ fn tool_frames_what_tlc_frames_past_the_verdict() {
         "{f:#?}"
     );
 
-    // -dfid claims completion only for a bound past every state, with TLC's depth-first codes
-    let short = tlc(&["-tool", "-dfid", "1", "cli/tests/specs/tlc/Counter"]);
-    assert_eq!(short.status.code(), Some(0));
-    let f = frames(&stdout(&short));
-    assert_eq!(
-        codes(&f),
-        [2262, 2271, 2220, 2219, 2185, 2208, 1000, 2204, 2186],
-        "{f:#?}"
-    );
+    // -dfid claims completion, with TLC's depth-first codes, only for a bound two past the
+    // deepest of Counter's three levels, as TLC does
+    for (depth, verdict) in [(1, 1000), (4, 1000), (5, 2193)] {
+        let out = tlc(&[
+            "-tool",
+            "-dfid",
+            &depth.to_string(),
+            "cli/tests/specs/tlc/Counter",
+        ]);
+        assert_eq!(out.status.code(), Some(0));
+        let f = frames(&stdout(&out));
+        assert_eq!(
+            codes(&f),
+            [2262, 2271, 2220, 2219, 2185, 2208, verdict, 2204, 2186],
+            "-dfid {depth}: {f:#?}"
+        );
+    }
     let full = tlc(&["-tool", "-dfid", "10", "cli/tests/specs/tlc/Counter"]);
     let f = frames(&stdout(&full));
-    assert_eq!(
-        codes(&f),
-        [2262, 2271, 2220, 2219, 2185, 2208, 2193, 2204, 2186],
-        "{f:#?}"
-    );
     // generated counts every iteration's expansions, so only the distinct states are fixed
     assert!(
         f.iter()
@@ -574,10 +614,69 @@ fn tool_frames_what_tlc_frames_past_the_verdict() {
         "{f:#?}"
     );
 
+    // a failure stops -dfid with TLC's counts around it, and a deadlocked behavior's states
+    // without their actions
+    let invariant = tlc(&[
+        "-tool",
+        "-dfid",
+        "6",
+        "-config",
+        "CounterInvariant.cfg",
+        "cli/tests/specs/tlc/Counter",
+    ]);
+    assert_eq!(invariant.status.code(), Some(12));
+    let f = frames(&stdout(&invariant));
+    assert_eq!(
+        codes(&f),
+        [
+            2262, 2271, 2220, 2219, 2185, 2208, 2110, 2121, 2217, 2217, 2217, 2204, 2186
+        ],
+        "{f:#?}"
+    );
+    let deadlock = tlc(&[
+        "-tool",
+        "-dfid",
+        "6",
+        "-config",
+        "CounterDeadlock.cfg",
+        "cli/tests/specs/tlc/Counter",
+    ]);
+    assert_eq!(deadlock.status.code(), Some(11));
+    let f = frames(&stdout(&deadlock));
+    assert_eq!(
+        codes(&f),
+        [
+            2262, 2271, 2220, 2219, 2185, 2208, 2114, 2121, 2216, 2216, 2216, 2204, 2186
+        ],
+        "{f:#?}"
+    );
+    assert!(
+        f.iter().any(|(c, _, t)| *c == 2216 && t == "2:\nx = 1\n"),
+        "{f:#?}"
+    );
+    assert!(
+        f.iter()
+            .any(|(c, _, t)| *c == 2204 && t.ends_with(" 3 distinct states found.")),
+        "{f:#?}"
+    );
+
     // an ASSUME whose Assert fails is TLC's failed evaluation, never a pass, warnings or not
     let assume = tlc(&["-tool", "-nowarning", "cli/tests/specs/tlc/AssertAssume"]);
     assert_eq!(assume.status.code(), Some(10), "{}", stdout(&assume));
     let f = frames(&stdout(&assume));
+    assert_eq!(
+        codes(&f),
+        [2262, 2187, 2220, 2219, 2185, 2105, 2186],
+        "{f:#?}"
+    );
+    // so is one that is not a Boolean
+    let number = tlc(&[
+        "-tool",
+        "-nowarning",
+        "cli/tests/specs/tlc/AssumeNotBoolean",
+    ]);
+    assert_eq!(number.status.code(), Some(10), "{}", stdout(&number));
+    let f = frames(&stdout(&number));
     assert_eq!(
         codes(&f),
         [2262, 2187, 2220, 2219, 2185, 2105, 2186],

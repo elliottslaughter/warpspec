@@ -68,9 +68,12 @@ The backend is chosen as `warpspec check` chooses it: the GPU when there is one,
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Takes {
     Nothing,
-    /// A whole number
-    Integer,
-    /// A number that may have a fraction
+    /// A whole number within the bounds TLC checks
+    Integer {
+        min: i64,
+        max: i64,
+    },
+    /// A finite number, at least 0, that may have a fraction
     Fraction,
     /// Any one argument, such as a path
     Text,
@@ -107,17 +110,21 @@ const IGNORED: &[(&str, Takes, &str)] = &[
     ),
     (
         "-coverage",
-        Takes::Integer,
+        Takes::Integer {
+            min: 0,
+            max: i32::MAX as i64,
+        },
         "warpspec reports no coverage yet",
     ),
     (
         "-fp",
-        Takes::Integer,
+        // the index of one of TLC's 131 irreducible polynomials
+        Takes::Integer { min: 0, max: 130 },
         "warpspec chooses its own fingerprint function",
     ),
     (
         "-fpbits",
-        Takes::Integer,
+        Takes::Integer { min: 0, max: 30 },
         "warpspec sizes its fingerprint table itself",
     ),
     (
@@ -127,7 +134,10 @@ const IGNORED: &[(&str, Takes, &str)] = &[
     ),
     (
         "-maxSetSize",
-        Takes::Integer,
+        Takes::Integer {
+            min: 1,
+            max: i32::MAX as i64,
+        },
         "warpspec has no limit on the sets it enumerates",
     ),
     (
@@ -140,7 +150,14 @@ const IGNORED: &[(&str, Takes, &str)] = &[
         Takes::Text,
         "warpspec checks liveness once the state graph is complete",
     ),
-    ("-aril", Takes::Integer, "warpspec derives no seed from it"),
+    (
+        "-aril",
+        Takes::Integer {
+            min: i64::MIN,
+            max: i64::MAX,
+        },
+        "warpspec derives no seed from it",
+    ),
 ];
 
 /// TLC options warpspec has no counterpart for, refused because ignoring them would lose what
@@ -311,19 +328,25 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
             flag if flag.starts_with('-') && flag.len() > 1 => {
                 if let Some(&(name, takes, why)) = IGNORED.iter().find(|(name, ..)| *name == flag) {
                     // TLC still parses the value of an option it is told to apply
-                    let number = |v: &str, ok: bool, what: &str| match ok {
+                    let number = |v: &str, ok: bool, what: String| match ok {
                         true => Ok(()),
                         false => Err(bad(name, v, format!("expected {what}"))),
                     };
                     match takes {
                         Takes::Nothing => {}
-                        Takes::Integer => {
+                        Takes::Integer { min, max } => {
                             let v = value(name)?;
-                            number(&v, v.parse::<i64>().is_ok(), "an integer")?;
+                            let within = v.parse::<i64>().is_ok_and(|n| (min..=max).contains(&n));
+                            let what = match (min, max) {
+                                (i64::MIN, i64::MAX) => "an integer".to_string(),
+                                _ => format!("an integer from {min} to {max}"),
+                            };
+                            number(&v, within, what)?;
                         }
                         Takes::Fraction => {
                             let v = value(name)?;
-                            number(&v, v.parse::<f64>().is_ok(), "a number")?;
+                            let ok = v.parse::<f64>().is_ok_and(|x| x.is_finite() && x >= 0.0);
+                            number(&v, ok, "a finite number of at least 0".to_string())?;
                         }
                         Takes::Text => {
                             value(name)?;
@@ -694,9 +717,14 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
         Verdict::Stopped(_) | Verdict::Built | Verdict::Error(EvalError::Assumption(_))
     );
     let dfid = draft.mode == Mode::Dfid;
+    // TLC counts what its depth-first search found before a failure too
+    let counted = match dfid {
+        true => verdict.stats().or(draft.stopped_dfid.as_ref()),
+        false => verdict.stats(),
+    };
     if searched && dfid {
         // TLC's depth-first search announces Init only once it is done
-        if let Some(s) = verdict.stats() {
+        if let Some(s) = counted {
             out.push(Msg::new(
                 2208,
                 Class::Info,
@@ -724,14 +752,23 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
     }
     match verdict {
         Verdict::Passed(s) => out.push(match &s.dfid {
-            // TLC claims completion only for a depth bound past every state; this one left
-            // deeper states unexplored
             Some(b) if !b.complete => Msg::new(
                 CODE_GENERAL,
                 Class::Info,
                 format!(
                     "No error has been found in behaviors of up to {} states; deeper states were not explored.",
                     b.max_depth
+                ),
+            ),
+            // TLC claims completion only once an iteration past the deepest state found
+            // nothing, which takes a bound two past the depth
+            Some(b) if u64::from(b.max_depth) < s.depth + 2 => Msg::new(
+                CODE_GENERAL,
+                Class::Info,
+                format!(
+                    "No error has been found, and no state lies deeper than {} states; TLC reports completion from -dfid {}.",
+                    s.depth,
+                    s.depth + 2
                 ),
             ),
             _ => Msg::new(
@@ -754,7 +791,7 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
         }
         Verdict::Violations { found, .. } => {
             for f in found.all() {
-                failure(&mut out, &f.failure.verdict(), f.trace_text.as_deref());
+                failure(&mut out, &f.failure.verdict(), f.trace_text.as_deref(), dfid);
                 if let Some(e) = &f.trace_error {
                     out.push(Msg::new(
                         CODE_GENERAL,
@@ -784,7 +821,7 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
             Class::Info,
             report::describe(verdict),
         )),
-        v => failure(&mut out, v, draft.trace_text.as_deref()),
+        v => failure(&mut out, v, draft.trace_text.as_deref(), dfid),
     }
     // not a TLC warning but a condition on the verdict, so -nowarning keeps it
     {
@@ -798,7 +835,7 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
             ));
         }
     }
-    if let Some(s) = verdict.stats()
+    if let Some(s) = counted
         && dfid
     {
         out.push(Msg::new(
@@ -859,7 +896,7 @@ fn finish(out: &mut Vec<Msg>, clock: &Clock) {
 
 /// TLC's messages for one failure: what failed, then the counterexample in `trace_text`, the
 /// runner's TLC-format trace, when there is one
-fn failure(out: &mut Vec<Msg>, v: &Verdict, trace_text: Option<&str>) {
+fn failure(out: &mut Vec<Msg>, v: &Verdict, trace_text: Option<&str>, dfid: bool) {
     let steps = trace_text.map(steps).unwrap_or_default();
     let error = |code: u16, text: String| Msg::new(code, Class::Error, text);
     let behavior = || error(2121, "The behavior up to this point is:".into());
@@ -940,6 +977,10 @@ fn failure(out: &mut Vec<Msg>, v: &Verdict, trace_text: Option<&str>) {
     }
     for step in steps {
         out.push(match step {
+            // TLC's depth-first search prints a deadlocked behavior's states without actions
+            Step::State { n, vars, .. } if dfid && matches!(v, Verdict::Deadlock) => {
+                Msg::new(2216, Class::State, format!("{n}:\n{vars}\n"))
+            }
             Step::State { n, label, vars } => {
                 Msg::new(2217, Class::State, format!("{n}: {label}\n{vars}\n"))
             }
@@ -1198,6 +1239,48 @@ mod tests {
             ArgError::Unknown("-bogus".into()).to_string(),
             "unrecognized option: -bogus"
         );
+    }
+
+    #[test]
+    fn bounds_the_numbers_of_ignored_options_as_tlc() {
+        // the edges of what TLC 2026.12.01 accepts for each option
+        let accepted = [
+            ("-fpbits", "0"),
+            ("-fpbits", "30"),
+            ("-coverage", "0"),
+            ("-coverage", "2147483647"),
+            ("-fp", "130"),
+            ("-maxSetSize", "1"),
+            ("-maxSetSize", "2147483647"),
+            ("-aril", "-1"),
+            ("-aril", "2147483648"),
+            ("-fpmem", "0"),
+            ("-fpmem", "1.5"),
+        ];
+        for (flag, v) in accepted {
+            let inv = parsed(&[flag, v, "S"]).unwrap_or_else(|e| panic!("{flag} {v}: {e}"));
+            assert_eq!(inv.ignored[0].0, flag);
+        }
+        let refused = [
+            ("-fpbits", "-1"),
+            ("-fpbits", "31"),
+            ("-coverage", "-1"),
+            ("-coverage", "2147483648"),
+            ("-fp", "131"),
+            ("-maxSetSize", "0"),
+            ("-maxSetSize", "2147483648"),
+            ("-aril", "9223372036854775808"),
+            ("-fpmem", "NaN"),
+            ("-fpmem", "inf"),
+            ("-fpmem", "-0.5"),
+        ];
+        for (flag, v) in refused {
+            let bad = parsed(&[flag, v, "S"]).expect_err(&format!("{flag} {v}"));
+            assert!(
+                matches!(&bad, ArgError::BadValue { flag: f, value, .. } if f == flag && value == v),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]
