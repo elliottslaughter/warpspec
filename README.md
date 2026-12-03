@@ -66,10 +66,10 @@ One RTX 5090 against TLC 1.8.0 (24 workers), [tla-mc](https://github.com/ddalton
 | EWD998, N = 4 | 248,006,200 | 401.5 s | 76.7 s | 5.93 s | 0.121 s |
 | LamportMutex, N = 4, maxClock = 5 | 561,679,480 | 1,824 s | 402.9 s | 16.55 s | 0.473 s |
 | PaxosCommit, RM = 3 | 1,357,590,081 | 4 h 40 min | 1 h 31 min | 74.9 s | 3.65 s |
-| KeyValueStore `MCKVSSafetyLarge` | 594,616,815 | — | — | — | 3.93 s |
+| KeyValueStore `MCKVSSafetyLarge` | 594,616,815 | 7 h 16 min | > 10 min | — | 3.93 s |
 | EWD998, N = 4, pending ≤ 5 | 2,127,805,446 | — | — | — | 3.91 s |
 
-`warpspec` matches every TLC row on distinct states, generated states, and search depth; tla-mc matches on distinct states and depth, and on generated states only for LamportMutex. [IronTLA](https://github.com/miolini/irontla) (`141bc2e`) runs none of these models: it can't parse EWD998 and runs out of memory with 24 workers on the rest. See [docs/benchmarks.md](docs/benchmarks.md) for full counts, methodology, and GPU verification.
+`warpspec` matches every TLC row on distinct states, generated states, and search depth; tla-mc matches on distinct states and depth, and on generated states only for LamportMutex. [IronTLA](https://github.com/miolini/irontla) (`141bc2e`) runs none of these models: it can't parse EWD998 and runs out of memory with 24 workers on the rest. The KeyValueStore TLC time is the run recorded in tlaplus/Examples, and tla-mc's is from its own validation, where it did not finish in 10 minutes. See [docs/benchmarks.md](docs/benchmarks.md) for full counts, methodology, and GPU verification.
 
 ## tlaplus/Examples
 
