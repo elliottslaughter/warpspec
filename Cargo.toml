@@ -6,15 +6,10 @@
 [workspace]
 resolver = "3"
 members = ["cli", "gen", "intern", "lir", "metal", "syntax"]
-exclude = ["host", "kernels", "vendor/tla-mc"]
+exclude = ["host", "kernels"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/praveenperera/warpspec"
-
-# tla-mc 0.2.2 with Windows support patched in (vendor/tla-mc/PATCHES.md), since the
-# published crate reads and writes files through Unix-only APIs
-[patch.crates-io]
-tla-mc = { path = "vendor/tla-mc" }

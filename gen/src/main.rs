@@ -6,8 +6,8 @@
 //! CommunityModules and TLC's TLCExt, Randomization and Bags are built in (`bundled.rs`); a
 //! `--lib` directory or the spec's own directory overrides them
 //!
-//! The front end is tla-mc 0.2.2's lexer, parser and module loader; everything after
-//! parsing is here. See `stage.rs` for values, `act.rs` for successor enumeration,
+//! The front end is `warpspec-syntax`, which parses and checks the spec as SANY does and
+//! lowers each module to the expression tree evaluated here. See `stage.rs` for values, `act.rs` for successor enumeration,
 //! `ty.rs` for types and layout, and `emit.rs` for the generated file
 
 mod act;
@@ -28,12 +28,11 @@ use color_eyre::eyre::{Result, bail, eyre};
 use cv::CV;
 use stage::{Cx, Env, Gen, V};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
-use tla_mc::ast::{Ast, Def, Module};
-use tla_mc::parser::CfgVal;
-use tla_mc::{lexer, parser};
 use ty::{Edge, Layout, Reach, Step, Ty};
+use warpspec_syntax::lower::{Ast, Def, Module};
+use warpspec_syntax::{Library, check_file};
 
 #[derive(clap::Parser)]
 struct Args {
@@ -75,70 +74,22 @@ const STANDARD: &[&str] = &[
     "Reals",
 ];
 
-/// A module TLA+ itself rejects, which an INSTANCE of it the model never uses does not excuse,
-/// unlike a module the generator cannot load or expand
+/// A module `warpspec_syntax::lower` cannot lower, though SANY accepts it; an INSTANCE of it
+/// the model never uses is skipped, unlike any other error loading it
 #[derive(Debug)]
-struct Rejected(String);
+struct NotLowered(String);
 
-impl std::fmt::Display for Rejected {
+impl std::fmt::Display for NotLowered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl std::error::Error for Rejected {}
+impl std::error::Error for NotLowered {}
 
-fn rejected(msg: String) -> color_eyre::eyre::Report {
-    Rejected(msg).into()
-}
-
-/// The named operators a standard module gives a module that extends it, which an INSTANCE
-/// there substitutes implicitly for constants of the same name
-fn standard_names(module: &str) -> &'static [&'static str] {
-    match module {
-        "Naturals" => &["Nat"],
-        "Integers" => &["Nat", "Int"],
-        "Reals" => &["Nat", "Int", "Real", "Infinity"],
-        "Sequences" => &[
-            "Seq",
-            "Len",
-            "Append",
-            "Head",
-            "Tail",
-            "SubSeq",
-            "SelectSeq",
-        ],
-        "FiniteSets" => &["IsFiniteSet", "Cardinality"],
-        "TLC" => &[
-            "Print",
-            "PrintT",
-            "Assert",
-            "JavaTime",
-            "TLCGet",
-            "TLCSet",
-            "Permutations",
-            "SortSeq",
-            "RandomElement",
-            "Any",
-            "ToString",
-            "TLCEval",
-        ],
-        _ => &[],
-    }
-}
-
-/// Operators the loaded modules write that tla-mc cannot parse as written, and the operators
-/// they are read as, which must then appear nowhere else
+/// What loading the modules learned about them, beyond their definitions
 #[derive(Default)]
 struct Uses {
-    /// a module writes `\\cdot`, read as `act::CDOT`
-    cdot: Option<String>,
-    /// a module writes `\\oslash` or `(/)` itself
-    oslash: Option<String>,
-    /// a module writes the infix `|`, read as `\\ominus`
-    bar: Option<String>,
-    /// a module writes `\\ominus` or `(-)` itself
-    ominus: Option<String>,
     /// the definition `I!__sub_x` of each variable x an INSTANCE substitutes
     abstract_vars: HashSet<String>,
     /// (module, definition) -> the substituted variables an `ENABLED` stated in that
@@ -154,9 +105,12 @@ struct Uses {
     locals: HashMap<String, Locals>,
     /// every constant and variable a loaded module declares, instantiated ones included
     declared: HashSet<String>,
+    /// (module, definition) -> how many leading parameters a definition brought by
+    /// parameterized instances takes from them, `P(a, b)!X` two
+    instance_params: HashMap<(String, String), usize>,
 }
 
-/// A module's LOCAL scoping, which tla-mc parses but reads as global
+/// A module's LOCAL scoping, which the generator's one namespace would read as global
 #[derive(Clone, Default)]
 struct Locals {
     /// its own definitions declared LOCAL, which only it sees
@@ -175,7 +129,7 @@ struct Group {
     range: std::ops::Range<usize>,
     /// those the instantiating module cannot see, because the instantiated modules hide them
     hidden: HashSet<String>,
-    /// the module and name each of them was written as, in order; tla-mc's origins keep one
+    /// the module and name each of them was written as, in order; `Module::origins` keeps one
     /// per name, which two LOCAL definitions of one name from different modules share
     origins: Vec<(String, String)>,
 }
@@ -205,108 +159,107 @@ impl Locals {
     }
 }
 
-/// `src` with each `\\cdot` outside strings and comments written as `act::CDOT`, and whether
-/// it wrote `\\cdot`, and `\\oslash` or `(/)`, there
-fn rewrite_cdot(src: &str) -> (String, bool, bool) {
-    // scanned as bytes, since every token matched is ASCII and a UTF-8 continuation byte
-    // never equals an ASCII byte; slices are taken only at those tokens
-    let b = src.as_bytes();
-    let at = |i: usize, w: &str| b[i..].starts_with(w.as_bytes());
-    let word = |i: usize, w: &str| {
-        at(i, w) && !b.get(i + w.len()).is_some_and(|c| c.is_ascii_alphabetic())
-    };
-    let (mut out, mut cdot, mut oslash) = (String::with_capacity(src.len()), false, false);
-    let (mut i, mut last, mut depth) = (0, 0, 0usize);
-    while i < b.len() {
-        if depth > 0 {
-            if at(i, "*)") {
-                depth -= 1;
-                i += 2;
-            } else if at(i, "(*") {
-                depth += 1;
-                i += 2;
-            } else {
-                i += 1;
-            }
-        } else if b[i] == b'"' {
-            i += 1;
-            while i < b.len() && b[i] != b'"' {
-                i += if b[i] == b'\\' { 2 } else { 1 };
-            }
-            i += 1;
-        } else if at(i, "(*") {
-            depth += 1;
-            i += 2;
-        } else if at(i, "\\*") {
-            i = b[i..]
-                .iter()
-                .position(|&c| c == b'\n')
-                .map_or(b.len(), |n| i + n);
-        } else if word(i, "\\cdot") {
-            cdot = true;
-            out.push_str(&src[last..i]);
-            out.push_str(act::CDOT);
-            i += "\\cdot".len();
-            last = i;
-        } else {
-            oslash |= word(i, "\\oslash") || at(i, "(/)");
-            i += 1;
-        }
-    }
-    out.push_str(&src[last.min(b.len())..]);
-    (out, cdot, oslash)
+/// The spec's modules, each lowered, by name: the root module, every module it extends or
+/// instantiates, directly or not, and the modules nested in them; a module that failed to
+/// lower holds the error
+struct Sources {
+    modules: HashMap<String, std::result::Result<Module, String>>,
 }
 
-/// Ends each `THEOREM Name == e` statement before its proof, which tla-mc would otherwise read
-/// on into, taking a step `<1>` for a comparison; the proof's first token becomes `==`, which no
-/// expression continues past and the parser's skip over the proof passes. A proof starts with
-/// PROOF, BY, OBVIOUS or OMITTED, or with a step number `<n>`, `<*>` or `<+>` that begins a line,
-/// which no expression holds, since TLA+'s comparisons do not chain
-fn end_theorem_statements(toks: &mut [lexer::Token]) {
-    use lexer::Tok;
-    let kw = |t: &Tok, ks: &[&str]| matches!(t, Tok::Ident(s) if ks.contains(&s.as_str()));
-    let mut i = 0;
-    while i < toks.len() {
-        let named = kw(
-            &toks[i].tok,
-            &["THEOREM", "LEMMA", "PROPOSITION", "COROLLARY"],
-        ) && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_)))
-            && matches!(toks.get(i + 2).map(|t| &t.tok), Some(Tok::Op("==")));
-        if !named {
-            i += 1;
+/// Parses and checks the spec `args.spec` as SANY does, then lowers each module it loaded,
+/// except the `STANDARD` ones the generator evaluates natively. A spec SANY rejects is
+/// refused with SANY's messages
+fn check_spec(args: &Args, uses: &mut Uses) -> Result<Sources> {
+    // the spec's directory, then each --lib directory, then the built-in modules, so a spec
+    // or --lib copy wins over a built-in one
+    let library = bundled::all().fold(Library::new(args.lib.clone()), |lib, (name, src)| {
+        lib.with_module(name, src)
+    });
+    let checked = check_file(&args.spec, &library);
+    if !checked.accepted() {
+        bail!(
+            "{}",
+            checked
+                .errors()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+    let mut sources = Sources {
+        modules: HashMap::new(),
+    };
+    for file in checked.sources() {
+        if STANDARD.contains(&&*file.name) {
             continue;
         }
-        let col = toks[i].col;
-        let mut j = i + 3;
-        while j < toks.len() {
-            let t = &toks[j];
-            let line_start = toks[j - 1].line != t.line;
-            let step = line_start
-                && t.tok == Tok::Op("<")
-                && matches!(
-                    toks.get(j + 1).map(|t| &t.tok),
-                    Some(Tok::Num(_) | Tok::Op("*" | "+"))
-                )
-                && matches!(toks.get(j + 2).map(|t| &t.tok), Some(Tok::Op(">")));
-            if step || kw(&t.tok, &["PROOF", "BY", "OBVIOUS", "OMITTED"]) {
-                toks[j].tok = Tok::Op("==");
-                break;
-            }
-            // the next unit, at the theorem's column or left of it; a proof can start there
-            if line_start && t.col <= col || matches!(t.tok, Tok::Sep | Tok::End | Tok::Eof) {
-                break;
-            }
-            j += 1;
+        // a module copied out of the root file has the root file's path
+        let shown = file.path.as_ref().map_or_else(
+            || format!("(built-in) {}.tla", file.name),
+            |p| p.display().to_string(),
+        );
+        if bundled::is_builtin_text(&file.name, &file.text) {
+            uses.builtin_text.insert(file.name.to_string());
         }
-        i = j;
+        let lowered =
+            warpspec_syntax::lower::lower(&file.module).map_err(|e| format!("{shown}: {e}"));
+        if let Ok(m) = &lowered {
+            // a nested module is found by its name, as SANY resolves it
+            let mut inner: Vec<&Module> = m.inner.iter().collect();
+            while let Some(x) = inner.pop() {
+                inner.extend(&x.inner);
+                // SANY resolves the name to the nested module, but the generator evaluates a
+                // standard or proof module natively by its name
+                if STANDARD.contains(&x.name.as_str()) {
+                    bail!(
+                        "{shown}: a nested module is named {}, which the generator reads as the standard module",
+                        x.name
+                    );
+                }
+                sources.add(&x.name, Ok(x.clone()))?;
+            }
+        }
+        sources.add(&file.name, lowered)?;
+    }
+    Ok(sources)
+}
+
+impl Sources {
+    /// Adds module `name`. SANY scopes a nested module to the module enclosing it, but the
+    /// generator reads modules by name, so a name two different modules share is refused. The
+    /// same module may come twice: SANY copies a module nested in the root file out of it for
+    /// a module that cannot see it
+    fn add(&mut self, name: &str, m: std::result::Result<Module, String>) -> Result<()> {
+        if let Some(prev) = self.modules.get(name) {
+            let same = match (prev, &m) {
+                (Ok(a), Ok(b)) => format!("{a:?}") == format!("{b:?}"),
+                _ => false,
+            };
+            if !same {
+                bail!(
+                    "two loaded modules are named {name}, one of them nested in another module; the generator reads modules by name, so rename one"
+                );
+            }
+            return Ok(());
+        }
+        self.modules.insert(name.to_string(), m);
+        Ok(())
     }
 }
 
-/// Loads module `name` and those it extends into `out`, expanding its instances; an instance
-/// that fails to load or expand is named in `skipped`
+/// Whether `a` writes action composition, `\\cdot`
+fn writes_cdot(a: &Ast) -> bool {
+    matches!(a, Ast::Bin(op, ..) if *op == act::CDOT)
+        || warpspec_syntax::lower::children(a)
+            .into_iter()
+            .any(writes_cdot)
+}
+
+/// Loads module `name` of `sources` and those it extends into `out`, expanding its
+/// instances; an instance that fails to lower or expand is named in `skipped`
 fn load(
-    dir: &Path,
-    libs: &[PathBuf],
+    sources: &Sources,
     name: &str,
     out: &mut Vec<Module>,
     uses: &mut Uses,
@@ -315,63 +268,21 @@ fn load(
     if out.iter().any(|m| m.name == name) || STANDARD.contains(&name) {
         return Ok(());
     }
-    let file = format!("{name}.tla");
-    // the built-in modules are the last place looked, so a spec or --lib copy wins
-    let path = std::iter::once(dir.to_path_buf())
-        .chain(libs.iter().cloned())
-        .map(|d| d.join(&file))
-        .find(|p| p.is_file());
-    let (src, shown) = match path {
-        Some(p) => (std::fs::read_to_string(&p)?, p.display().to_string()),
-        None => (
-            bundled::source(name)
-                .ok_or(eyre!("module {name} not found"))?
-                .to_string(),
-            format!("(built-in) {file}"),
-        ),
+    let mut m = match sources.modules.get(name) {
+        Some(Ok(m)) => m.clone(),
+        Some(Err(e)) => return Err(NotLowered(e.clone()).into()),
+        None => bail!("module {name} not found"),
     };
-    if bundled::is_builtin_text(name, &src) {
-        uses.builtin_text.insert(name.to_string());
-    }
-    // tla-mc does not lex action composition, so `\\cdot` is read as `act::CDOT`
-    let (src, cdot, oslash) = rewrite_cdot(&src);
-    if cdot {
-        uses.cdot.get_or_insert(shown.clone());
-    }
-    if oslash {
-        uses.oslash.get_or_insert(shown.clone());
-    }
-    let mut toks = lexer::lex_module(&src).map_err(|e| eyre!("{shown}: {e}"))?;
-    if toks.iter().any(|t| t.tok == lexer::Tok::Op("\\ominus")) {
-        uses.ominus.get_or_insert(shown.clone());
-    }
-    // tla-mc cannot define the infix `|` (CommunityModules Bitwise's Or), so it is read as
-    // \ominus, which has the same precedence
-    if toks.iter().any(|t| t.tok == lexer::Tok::Op("|")) {
-        uses.bar.get_or_insert(shown.clone());
-        for t in &mut toks {
-            if t.tok == lexer::Tok::Op("|") {
-                t.tok = lexer::Tok::Op("\\ominus");
-            }
-        }
-    }
-    end_theorem_statements(&mut toks);
-    let params = pinst::rewrite(&mut toks).map_err(|e| rejected(format!("{shown}: {e}")))?;
-    let mut m = parser::Parser::new(toks)
-        .module()
-        .map_err(|e| eyre!("{shown}: {e}"))?;
-    // TLA+ gives a name one definition, whether or not it takes parameters
-    if let Some(b) = params
-        .keys()
-        .filter_map(|k| k.rsplit_once('/').map(|(b, _)| b))
-        .find(|b| m.instances.iter().any(|i| i.name == *b) || m.defs.iter().any(|d| d.name == *b))
-    {
-        return Err(rejected(format!("{shown}: {b} is defined twice")));
-    }
+    let params: HashMap<String, Vec<String>> = m
+        .instances
+        .iter()
+        .filter(|i| !i.params.is_empty())
+        .map(|i| (i.name.clone(), i.params.clone()))
+        .collect();
     bundled::refuse_overrides(&mut m);
     let mut locals = Locals::default();
     for d in &m.decls {
-        if let tla_mc::ast::Decl::Sym {
+        if let warpspec_syntax::lower::Decl::Sym {
             name,
             local: true,
             var: false,
@@ -380,13 +291,14 @@ fn load(
             locals.own.insert(name.clone());
         }
     }
-    // tla-mc keeps `THEOREM T == e` as the definition `T!:`; TLA+ also lets `T` name e, as
-    // `ASSUME T` does
+    // `THEOREM T == e` is the definition `T!:`; TLA+ also lets `T` name e, as `ASSUME T` does
     let theorems: Vec<Rc<Def>> = m
         .defs
         .iter()
         .filter_map(|d| {
-            let name = d.name.strip_suffix("!:")?;
+            let name = d
+                .name
+                .strip_suffix(warpspec_syntax::lower::THEOREM_STATEMENT)?;
             (!m.defs.iter().any(|x| x.name == name)).then(|| {
                 Rc::new(Def {
                     name: name.to_string(),
@@ -399,13 +311,14 @@ fn load(
         .collect();
     m.defs.extend(theorems);
     for e in m.extends.clone() {
-        load(dir, libs, &e, out, uses, skipped)?;
+        load(sources, &e, out, uses, skipped)?;
     }
     for inst in m.instances.clone() {
         let mut group = Vec::new();
-        // an INSTANCE the model never uses may fail to load or expand; skip it then
-        if let Err(e) = load(dir, libs, &inst.module, &mut group, uses, skipped) {
-            if e.downcast_ref::<Rejected>().is_some() {
+        // an INSTANCE the model never uses may fail to lower or expand; skip it then, as SANY
+        // has already checked the spec
+        if let Err(e) = load(sources, &inst.module, &mut group, uses, skipped) {
+            if e.downcast_ref::<NotLowered>().is_none() {
                 return Err(e);
             }
             eprintln!("note: INSTANCE {} not loaded: {e}", inst.module);
@@ -425,75 +338,17 @@ fn load(
             }
             k += 1;
         }
-        // TLC substitutes each constant of M that WITH does not by the symbol of that name here
-        let visible: BTreeSet<&str> = scope
-            .iter()
-            .flat_map(|x| {
-                x.constants
-                    .iter()
-                    .chain(&x.variables)
-                    .map(String::as_str)
-                    .chain(x.defs.iter().map(|d| d.name.as_str()))
-                    .chain(x.extends.iter().flat_map(|e| standard_names(e)).copied())
-            })
-            .collect();
         let own = params.get(&inst.name).map_or(&[][..], Vec::as_slice);
-        let implicit = group
-            .iter()
-            .flat_map(|x| x.constants.iter().chain(&x.variables))
-            .find(|c| {
-                !visible.contains(c.as_str())
-                    && !own.contains(c)
-                    && !inst.subs.iter().any(|(x, _)| x == *c)
-            });
-        // TLA+ rejects the module, so this holds whether the instance is used or not
-        if let Some(c) = implicit {
-            return Err(rejected(format!(
-                "{shown}: INSTANCE {}: nothing substitutes its {c}",
-                inst.module
-            )));
-        }
-        // a variable takes no arguments, so neither does what substitutes it
-        if let Some(v) = group.iter().flat_map(|x| &x.variables).find(|v| {
-            !inst.subs.iter().any(|(x, _)| x == *v)
-                && scope
-                    .iter()
-                    .flat_map(|x| &x.defs)
-                    .any(|d| d.name == **v && !d.params.is_empty())
-        }) {
-            return Err(rejected(format!(
-                "{shown}: INSTANCE {}: the definition {v} that substitutes its variable {v} takes arguments",
-                inst.module
-            )));
-        }
         uses.identity.extend(
             inst.subs
                 .iter()
                 .filter(|(x, e)| matches!(e, Ast::Ident(y) if y == x))
                 .map(|(x, _)| (m.name.clone(), x.clone())),
         );
-        // the definitions a WITH clause may name
-        let outer: HashMap<&str, &Def> = scope
-            .iter()
-            .flat_map(|x| &x.defs)
-            .map(|d| (d.name.as_str(), &**d))
-            .collect();
-        pinst::check_with(&inst, &group, &outer, uses.cdot.is_some())
-            .map_err(|e| rejected(format!("{shown}: {e}")))?;
-        // TLA+ forbids a parameter to redeclare a name of the module that defines it
-        if let Some(p) = params
-            .get(&inst.name)
-            .and_then(|ps| ps.iter().find(|p| visible.contains(p.as_str())))
-        {
-            return Err(rejected(format!(
-                "{shown}: parameter {p} of INSTANCE {} is already a name of {}",
-                inst.module, m.name
-            )));
-        }
         let expanded = match params.get(&inst.name) {
             Some(ps) => pinst::expand(&inst, ps, &group),
             None => pinst::check_group(&inst, &group)
-                .and_then(|()| tla_mc::instance::expand(&inst, &group)),
+                .and_then(|()| warpspec_syntax::lower::expand(&inst, &group)),
         };
         match expanded {
             Ok(x) => {
@@ -513,7 +368,7 @@ fn load(
                 for v in &group_vars {
                     let here = || scope.iter();
                     if inst.subs.iter().any(|(x, _)| x == v) {
-                        // tla-mc's name for the substitution's definition
+                        // the name of the substitution's definition
                         direct.insert(format!("{owner}!__sub_{v}"));
                     } else if here()
                         .any(|x| x.defs.iter().any(|d| d.name == *v && d.params.is_empty()))
@@ -527,7 +382,7 @@ fn load(
                 }
                 uses.abstract_vars.extend(direct.iter().cloned());
                 direct.extend(by_constant);
-                // tla-mc prefixes each definition of a named instance, and none of a bare one
+                // each definition of a named instance is prefixed, and none of a bare one
                 let prefix = if inst.name.is_empty() {
                     String::new()
                 } else {
@@ -546,13 +401,26 @@ fn load(
                     if !prefix.is_empty() && uses.abstract_vars.contains(inner) {
                         uses.abstract_vars.insert(d.name.clone());
                     }
+                    let origin = group
+                        .iter()
+                        .find(|g| g.defs.iter().any(|gd| gd.name == inner));
+                    let leading = own.len()
+                        + origin
+                            .and_then(|g| {
+                                uses.instance_params
+                                    .get(&(g.name.clone(), inner.to_string()))
+                            })
+                            .copied()
+                            .unwrap_or(0);
+                    if leading > 0 {
+                        uses.instance_params
+                            .insert((m.name.clone(), d.name.clone()), leading);
+                    }
                     // the WITH expressions are stated here, not in M
                     if own_subs.contains(&d.name) {
                         continue;
                     }
-                    let carried = group
-                        .iter()
-                        .find(|g| g.defs.iter().any(|gd| gd.name == inner))
+                    let carried = origin
                         .and_then(|g| uses.fresh.get(&(g.name.clone(), inner.to_string())))
                         .into_iter()
                         .flatten()
@@ -568,11 +436,7 @@ fn load(
                     .flat_map(Locals::hidden)
                     .map(|n| format!("{prefix}{n}"))
                     .collect();
-                let local = m.decls.iter().any(|d| {
-                    matches!(d, tla_mc::ast::Decl::Instance { name, module, local: true }
-                        if *name == inst.name && *module == inst.module)
-                });
-                if local {
+                if inst.local {
                     locals
                         .instanced
                         .extend(x.defs.iter().map(|d| d.name.clone()));
@@ -581,7 +445,7 @@ fn load(
                 // whose expression is the instantiating module's and so outside the scope
                 let subs = inst.subs.len();
                 // the expansion copies the group's definitions in order, then for a
-                // parameterized instance adds the theorems', which tla-mc's origins name
+                // parameterized instance adds the theorems', which the expansion's origins name
                 let mut origins: Vec<(String, String)> = group
                     .iter()
                     .flat_map(|g| match uses.locals.get(&g.name) {
@@ -622,10 +486,11 @@ fn load(
         .iter()
         .find(|d| m.constants.contains(&d.name) || m.variables.contains(&d.name))
     {
-        return Err(rejected(format!(
-            "{shown}: {} is declared by {} and defined by a module it instantiates (a LOCAL definition), which the generator reads as one",
-            d.name, m.name
-        )));
+        bail!(
+            "{} is declared by {} and defined by a module it instantiates (a LOCAL definition), which the generator reads as one",
+            d.name,
+            m.name
+        );
     }
     uses.locals.insert(m.name.clone(), locals);
     uses.declared
@@ -645,7 +510,7 @@ enum Scope {
 }
 
 /// Renames each LOCAL definition that has the same name as a different definition elsewhere,
-/// with every use in its scope, which is all that can see it; tla-mc keeps one namespace,
+/// with every use in its scope, which is all that can see it; the generator keeps one namespace,
 /// where the two would otherwise read as one. The scope of a definition an instance hides
 /// from the instantiating module (LOCAL where it was written, or brought in by a LOCAL
 /// INSTANCE there) is that instance's expansion; the scope of one a module hides from those
@@ -669,6 +534,7 @@ fn rename_local_clashes(
         declared,
         fresh,
         abstract_vars,
+        instance_params,
         ..
     } = uses;
     // every distinct definition of each name, so copies of one module's definition are no clash
@@ -687,6 +553,24 @@ fn rename_local_clashes(
         .flatten()
         .chain(abstract_vars.iter())
         .collect();
+    // a module nested in the LOCAL definition's module reads it by its name, which the rename
+    // would leave reading another module's definition
+    let nested_reads = |owner: &str, x: &str| {
+        let mut inner: Vec<&Module> = modules
+            .iter()
+            .filter(|m| m.name == owner)
+            .flat_map(|m| &m.inner)
+            .collect();
+        while let Some(n) = inner.pop() {
+            if n.defs.iter().any(|d| pinst::mentions(&d.body, x))
+                || n.assumes.iter().any(|a| pinst::mentions(a, x))
+            {
+                return true;
+            }
+            inner.extend(&n.inner);
+        }
+        false
+    };
     // (module, scope, the LOCAL definition, its new name)
     let mut todo: Vec<(usize, Scope, usize, String)> = Vec::new();
     let origins: Vec<Vec<(String, String)>> = modules
@@ -731,6 +615,7 @@ fn rename_local_clashes(
             // ENABLED's scope is keyed by the module and name, which must stay one definition's
             if bundled::has_native(&om, &on)
                 || !on.chars().all(|c| c.is_alphanumeric() || c == '_')
+                || nested_reads(&owner, x)
                 || twice(range)
                 || fresh.contains_key(&(m.name.clone(), x.clone())) && twice(0..m.defs.len())
             {
@@ -790,6 +675,9 @@ fn rename_local_clashes(
             {
                 m.origins.insert(n.clone(), o.1.clone());
             }
+        }
+        if let Some(n) = instance_params.remove(&(m.name.clone(), x.clone())) {
+            instance_params.insert((m.name.clone(), y.clone()), n);
         }
         if let Some(set) = fresh.remove(&(m.name.clone(), x.clone())) {
             fresh.insert((m.name.clone(), y), set);
@@ -904,7 +792,7 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result
 fn check_no_behavior(
     modules: &[Module],
     defs: &HashMap<String, &Def>,
-    cfg: &parser::Cfg,
+    cfg: &cfg::Base,
     skipped: &[String],
 ) -> Result<()> {
     let listed = [
@@ -943,14 +831,13 @@ fn check_no_behavior(
     Ok(())
 }
 
-fn cfg_cv(v: &CfgVal) -> CV {
+fn cfg_cv(v: &cfg::Value) -> CV {
     match v {
-        CfgVal::Int(i) => CV::Int(*i),
-        CfgVal::Str(s) => CV::Str(s.clone()),
-        CfgVal::Bool(b) => CV::Bool(*b),
-        CfgVal::Model(s) => CV::Model(s.clone()),
-        CfgVal::Set(xs) => CV::set(xs.iter().map(cfg_cv).collect()),
-        CfgVal::Tuple(xs) => CV::Tup(xs.iter().map(cfg_cv).collect()),
+        cfg::Value::Int(i) => CV::Int(i64::from(*i)),
+        cfg::Value::Str(s) => CV::Str(s.clone()),
+        cfg::Value::Bool(b) => CV::Bool(*b),
+        cfg::Value::Model(s) => CV::Model(s.clone()),
+        cfg::Value::Set(xs) => CV::set(xs.iter().map(cfg_cv).collect()),
     }
 }
 
@@ -1012,7 +899,9 @@ impl<'a> Gen<'a> {
             matches!(
                 a,
                 Ast::Temporal(..) | Ast::BoxAction(..) | Ast::Prime(_) | Ast::Unchanged(_)
-            ) || tla_mc::compile::children(a).into_iter().any(temporal)
+            ) || warpspec_syntax::lower::children(a)
+                .into_iter()
+                .any(temporal)
         }
         match a {
             Ast::And(xs) => xs.iter().all(|x| self.boxed_state_preds(x, out)),
@@ -1280,32 +1169,21 @@ fn compile_staged(
     extra: &BTreeMap<String, BTreeSet<CV>>,
     reach: &BTreeMap<Rc<str>, Reach>,
 ) -> Result<(Model, Report)> {
-    let dir = args.spec.parent().unwrap_or(Path::new(".")).to_path_buf();
     let name = args.spec.file_stem().unwrap().to_string_lossy().to_string();
     let mut modules = Vec::new();
     let mut uses = Uses::default();
     let mut skipped = Vec::new();
-    load(
-        &dir,
-        &args.lib,
-        &name,
-        &mut modules,
-        &mut uses,
-        &mut skipped,
-    )?;
+    let sources = check_spec(args, &mut uses)?;
+    load(&sources, &name, &mut modules, &mut uses, &mut skipped)?;
     check_identity(&modules, &uses.identity)?;
-    // the operators \\cdot and | are read as must mean nothing else in the spec
-    if let (Some(a), Some(b)) = (&uses.cdot, &uses.oslash) {
-        bail!("{a} uses \\cdot and {b} uses \\oslash or (/), which \\cdot is read as");
-    }
-    if let (Some(a), Some(b)) = (&uses.bar, &uses.ominus) {
-        bail!("{a} uses | and {b} uses \\ominus or (-), which | is read as");
-    }
-    let cfg_src = std::fs::read_to_string(&args.cfg)?;
+    let cdot = modules
+        .iter()
+        .flat_map(|m| &m.defs)
+        .any(|d| writes_cdot(&d.body));
     let cfg::Cfg {
         base: cfg,
         scoped_values,
-    } = cfg::parse(&cfg_src).map_err(|e| eyre!(e))?;
+    } = cfg::parse(&args.cfg).map_err(|e| eyre!(e))?;
     // before the cfg's scoped overrides, which find a renamed definition by its origin and
     // then put the root module's names into it
     let shared = rename_local_clashes(&mut modules, &mut uses, &name);
@@ -1344,7 +1222,7 @@ fn compile_staged(
                 s.name
             );
         }
-        cfg::scope_value(&mut modules, s).map_err(|e| eyre!(e))?;
+        cfg::scope_value(&mut modules, &uses.instance_params, s).map_err(|e| eyre!(e))?;
     }
     // after the cfg's scoped overrides, which can tell apart two definitions that were alike
     check_one_definition(&modules)?;
@@ -1411,7 +1289,7 @@ fn compile_staged(
         ibounds: Default::default(),
         state_reads: Default::default(),
         cont: Default::default(),
-        cdot: uses.cdot.is_some(),
+        cdot,
         bits: Default::default(),
     };
     let e = |s: String| eyre!(s);
@@ -2140,7 +2018,7 @@ fn main() -> Result<()> {
 /// definitions read y wherever they name x
 fn scope_subst(modules: &mut [Module], m: &str, x: &str, y: &str) -> Result<()> {
     use std::rc::Rc;
-    use tla_mc::ast::Def;
+    use warpspec_syntax::lower::Def;
     // (module index, def index, name in its own module) of every definition M made
     let mut owned = Vec::new();
     for (i, md) in modules.iter().enumerate() {
@@ -2226,7 +2104,7 @@ fn rename(a: &Ast, x: &str, y: &str) -> std::result::Result<Ast, String> {
                 })
                 .collect(),
         ),
-        _ => tla_mc::compile::map_children(a, &mut |e| {
+        _ => warpspec_syntax::lower::map_children(a, &mut |e| {
             rename(e, x, y).unwrap_or_else(|w| {
                 err.get_or_insert(w);
                 e.clone()
@@ -2436,6 +2314,112 @@ mod tests {
         assert!(model.slots.is_empty());
     }
 
+    /// Specs SANY accepts that the tla-mc front end refused now generate: SanyFront has a proof
+    /// after a named theorem, Bitwise's infix `|`, non-ASCII strings and a nested module, and a
+    /// module may write `\\cdot` and define its own `\\oslash`, which `\\cdot` used to be read as
+    #[test]
+    fn specs_only_sany_reads_generate() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
+        let out = std::env::temp_dir().join("tla-gpu-gen-sanyfront.rs");
+        let args = Args::parse_from([
+            "tla-gpu-gen",
+            &format!("{dir}/SanyFront.tla"),
+            &format!("{dir}/SanyFront.cfg"),
+            out.to_str().unwrap(),
+        ]);
+        let (model, report) =
+            compile(&args, &BTreeMap::new(), &BTreeMap::new()).expect("SanyFront generates");
+        assert_eq!(model.init.len(), 1);
+        assert!(
+            report.types.iter().any(|t| t == "tag: enum of 2"),
+            "{:?}",
+            report.types
+        );
+        let both = compile_main(
+            "cdotoslash",
+            &[(
+                "Main",
+                "EXTENDS Naturals\nVARIABLE x\na \\oslash b == a + b\nA == x' = x \\oslash 1\nInit == x = 0\nNext == x < 2 /\\ (A \\cdot A)",
+            )],
+            "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
+        );
+        assert!(both.is_ok(), "{both:?}");
+    }
+
+    /// The generator evaluates ASSUMEs, so each case compiles only if it reads the instance as
+    /// TLC does; the wrong reading makes the ASSUME false
+    #[test]
+    fn nested_names_stay_apart() {
+        let cfg = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n";
+        let leaf = (
+            "Leaf",
+            "EXTENDS Naturals\nCONSTANTS a, b, C\nValue == a + C",
+        );
+        let middle = (
+            "Middle",
+            "CONSTANT C\nP(a, b) == INSTANCE Leaf\nOuter == P(2, 3)!Value",
+        );
+        let main = |want: u32| {
+            format!(
+                "VARIABLE x\nP(a) == INSTANCE Middle WITH C <- a\nASSUME P(1)!Outer = {want}\nInit == x = 0\nNext == UNCHANGED x"
+            )
+        };
+        // TLC: C is the outer argument 1, so Outer is 2 + 1
+        let right = compile_main("nestedparam", &[leaf, middle, ("Main", &main(3))], cfg);
+        assert!(right.is_ok(), "{right:?}");
+        let wrong = compile_main("nestedparam", &[leaf, middle, ("Main", &main(4))], cfg);
+        assert!(wrong.is_err());
+        // TLC reads ValB as 2, from B's own Inner
+        let a = (
+            "A",
+            "---- MODULE Inner ----\nValue == 1\n====\nIA == INSTANCE Inner\nValA == IA!Value",
+        );
+        let b = (
+            "B",
+            "---- MODULE Inner ----\nValue == 2\n====\nIB == INSTANCE Inner\nValB == IB!Value",
+        );
+        let main = (
+            "Main",
+            "EXTENDS A, B\nVARIABLE x\nASSUME ValA = 1 /\\ ValB = 2\nInit == x = 0\nNext == UNCHANGED x",
+        );
+        let shared = compile_main("nestedname", &[a, b, main], cfg).unwrap_err();
+        assert!(
+            shared
+                .to_string()
+                .contains("two loaded modules are named Inner"),
+            "{shared}"
+        );
+        // TLC: Inner's C is A's LOCAL C, 1, not Main's
+        let a = (
+            "A",
+            "LOCAL C == 1\n---- MODULE Inner ----\nValue == C\n====",
+        );
+        let main = (
+            "Main",
+            "EXTENDS A\nVARIABLE x\nC == 2\nI == INSTANCE Inner\nASSUME I!Value = 1\nInit == x = 0\nNext == UNCHANGED x",
+        );
+        let local = compile_main("nestedlocal", &[a, main], cfg);
+        let local = local.unwrap_err();
+        assert!(
+            local
+                .to_string()
+                .contains("C is defined in both A and Main"),
+            "{local}"
+        );
+        // TLC: Nat is the nested module's {42}
+        let main = (
+            "Main",
+            "---- MODULE Naturals ----\nNat == {42}\n====\nINSTANCE Naturals\nVARIABLE x\nASSUME 42 \\in Nat\nInit == x = 0\nNext == UNCHANGED x",
+        );
+        let standard = compile_main("nestednat", &[main], cfg).unwrap_err();
+        assert!(
+            standard
+                .to_string()
+                .contains("a nested module is named Naturals"),
+            "{standard}"
+        );
+    }
+
     /// Writes `files` (module name, body) and the cfg into a fresh directory and compiles Main
     fn compile_main(case: &str, files: &[(&str, &str)], cfg: &str) -> color_eyre::Result<()> {
         compile_report(case, files, cfg).map(|_| ())
@@ -2472,7 +2456,7 @@ mod tests {
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str);
 
     /// Each Main here is one TLC v1.8.0 rejects or finds a false ASSUME in, where expanding the
-    /// instance as tla-mc does, or skipping a check, would let the model pass
+    /// instance naively, or skipping a check, would let the model pass
     #[test]
     fn unsound_instances_and_assumes_are_refused() {
         let m = ("M", "EXTENDS Naturals\nCONSTANT k\nGet == k");
@@ -2482,9 +2466,9 @@ mod tests {
                 "arity",
                 &[("Main", "P(k) == INSTANCE M\nASSUME P(1, 2)!Get = 1"), m],
                 "",
-                "P/2!Get",
+                "The operator P requires 1 arguments",
             ),
-            // TLC: assumption false; tla-mc calls the root's F instead of Inc
+            // TLC: assumption false; a naive expansion calls the root's F instead of Inc
             (
                 "opsubst",
                 &[
@@ -2495,7 +2479,7 @@ mod tests {
                     ("N", "CONSTANTS k, F(_)\nGet == F(k)"),
                 ],
                 "",
-                "P/1!Get",
+                "P!Get",
             ),
             // TLC: assumption false; Parent's LOCAL Scale is not Child's
             (
@@ -2509,7 +2493,7 @@ mod tests {
                     ("Child", "EXTENDS Parent, Naturals\nScale(v) == v + 2"),
                 ],
                 "",
-                "P/1!Value",
+                "P!Value",
             ),
             // TLC: assumption false; \oplus inside N is N's
             (
@@ -2525,7 +2509,7 @@ mod tests {
                     ),
                 ],
                 "",
-                "P/1!Get",
+                "P!Get",
             ),
             // TLC: the assumption is false before any state is computed
             (
@@ -2555,7 +2539,7 @@ mod tests {
                     ("N", "CONSTANTS k, C\nGet == C"),
                 ],
                 "",
-                "INSTANCE N: nothing substitutes its C",
+                "Substitution missing for symbol C",
             ),
         ];
         for (case, files, cfg, want) in cases {
@@ -2716,7 +2700,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "P/1!Inc",
+                "P!Inc",
             ),
             // a variable stands for a state function, never x'
             (
@@ -2729,7 +2713,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "substitutes a variable by an action",
+                "Level error in instantiating module 'C'",
             ),
             // TLC primes ctr under C's ENABLED as a variable of its own
             (
@@ -2796,7 +2780,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "substitutes a variable by an action",
+                "Level error in instantiating module 'C'",
             ),
             // TLC: semantic error, nothing substitutes C's v
             (
@@ -2809,7 +2793,7 @@ mod tests {
                     ("E", "VARIABLES c, v\nRead == c"),
                 ],
                 behavior,
-                "INSTANCE E: nothing substitutes its v",
+                "Substitution missing for symbol v",
             ),
             // TLC: semantic error, the parameter redeclares Main's x
             (
@@ -2822,7 +2806,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "parameter y of INSTANCE C is already a name of Main",
+                "Multiply-defined symbol 'y'",
             ),
             // the value tells A's LOCAL Val apart from B's, which one namespace cannot
             (
@@ -2849,7 +2833,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "substitutes a variable by an action",
+                "Level error in instantiating module 'C'",
             ),
             (
                 "implicitlevel",
@@ -2861,7 +2845,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "the definition ctr that substitutes C's variable ctr is an action",
+                "Level error in instantiating module 'C'",
             ),
             (
                 "unusedmissing",
@@ -2873,7 +2857,7 @@ mod tests {
                     ("E", "VARIABLES c, v\nRead == c"),
                 ],
                 behavior,
-                "INSTANCE E: nothing substitutes its v",
+                "Substitution missing for symbol v",
             ),
             (
                 "dupparam",
@@ -2885,7 +2869,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "declares the parameter k twice",
+                "Multiply-defined symbol 'k'",
             ),
             (
                 "dupinst",
@@ -2897,7 +2881,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "parameterized instance P is defined twice",
+                "Multiply-defined symbol 'P",
             ),
             // TLC gives M's Val, which M takes from N, the value
             (
@@ -2923,7 +2907,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "WITH substitutes ctr twice",
+                "Multiple substitutions for symbol 'ctr'",
             ),
             (
                 "badtarget",
@@ -2935,7 +2919,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "WITH nope <- e names no constant or variable of C",
+                "Identifier 'nope' is not a legal target of a substitution",
             ),
             (
                 "cdot",
@@ -2947,7 +2931,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "substitutes a variable by an action",
+                "Level error in instantiating module 'C'",
             ),
             (
                 "plainparam",
@@ -2959,7 +2943,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "P is defined twice",
+                "Multiply-defined symbol 'P",
             ),
             // TLC rejects N, though Main never uses its instance of it
             (
@@ -2973,7 +2957,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "INSTANCE C: nothing substitutes its ctr",
+                "module N at line 2, col 1 to line 2, col 10: Substitution missing for symbol ctr",
             ),
             (
                 "arity",
@@ -2985,7 +2969,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "the definition ctr that substitutes its variable ctr takes arguments",
+                "Wrong number of arguments (0) given to operator 'ctr'",
             ),
             // B's INSTANCE sees only B's names, not those of A, which Main also extends
             (
@@ -3000,7 +2984,7 @@ mod tests {
                     c,
                 ],
                 behavior,
-                "B.tla: INSTANCE C: nothing substitutes its ctr",
+                "module B at line 2, col 1 to line 2, col 15: Substitution missing for symbol ctr",
             ),
         ];
         for (case, files, cfg, want) in cases {
@@ -3034,7 +3018,7 @@ mod tests {
             "unionint",
             &[(
                 "Main",
-                "EXTENDS Naturals\nVARIABLE b\nInit == b = [i \\in 1..2 |-> \"none\"]\nNext == b' = [b EXCEPT ![1] = \"none\"]\nTypeOK == b \\in [1..2 -> {\"none\"} \\cup Int]",
+                "EXTENDS Integers\nVARIABLE b\nInit == b = [i \\in 1..2 |-> \"none\"]\nNext == b' = [b EXCEPT ![1] = \"none\"]\nTypeOK == b \\in [1..2 -> {\"none\"} \\cup Int]",
             )],
             cfg,
         )
@@ -3234,7 +3218,10 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
             "",
         );
         let err = format!("{:?}", missing.expect_err("an unknown module is refused"));
-        assert!(err.contains("module NoSuchModule not found"), "{err}");
+        assert!(
+            err.contains("cannot find source file for module NoSuchModule"),
+            "{err}"
+        );
     }
 
     /// The types each InvBound fixture generates with: every invariant bound Next or Init
@@ -3554,7 +3541,7 @@ ASSUME (CHOOSE S \in {{<<0>>}, [{} -> Nat], [{1} -> {0, 1}]} : TRUE) = {<<>>}"#,
                     ("Lib", "EXTENDS Naturals\nStep(n) == n + 2"),
                 ],
                 "",
-                "Step is defined twice in Main",
+                "Operator Step already defined or declared",
             ),
             // TLC: true; Lib's LOCAL ++ is applied by its symbol, which a rename cannot reach
             (

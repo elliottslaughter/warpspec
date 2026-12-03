@@ -324,7 +324,8 @@ fn lex(src: &str) -> Result<Vec<Token>, Error> {
     while i < chars.len() {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
-        if c.is_whitespace() {
+        // TLC's lexer skips ASCII whitespace only, so a nonbreaking space is an error there
+        if c.is_ascii_whitespace() {
             let j = i + 1;
             advance(&mut i, j, &mut line, &mut col);
         } else if c == '\\' && next == Some('*') {

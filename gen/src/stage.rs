@@ -15,7 +15,7 @@ use crate::ty::{Edge, Lay, Layout, Past, Reach, Ty, clog2};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
-use tla_mc::ast::{Ast, Bound, Def, PathEl};
+use warpspec_syntax::lower::{Ast, Bound, Def, PathEl};
 
 #[derive(Clone, Debug)]
 pub enum V {
@@ -450,7 +450,7 @@ pub fn mask(width: u32) -> u64 {
 /// Whether `a` names `n` anywhere, bound or free
 fn mentions(a: &Ast, n: &str) -> bool {
     matches!(a, Ast::Ident(x) | Ast::Apply(x, _) if x == n)
-        || tla_mc::compile::children(a)
+        || warpspec_syntax::lower::children(a)
             .into_iter()
             .any(|c| mentions(c, n))
 }
@@ -4425,11 +4425,11 @@ impl<'a> Gen<'a> {
                             }
                         }
                     }
-                    tla_mc::compile::children(a)
+                    warpspec_syntax::lower::children(a)
                         .into_iter()
                         .all(|c| walk(g, c, env, seen))
                 }
-                _ => tla_mc::compile::children(a)
+                _ => warpspec_syntax::lower::children(a)
                     .into_iter()
                     .all(|c| walk(g, c, env, seen)),
             }
@@ -4768,7 +4768,7 @@ impl<'a> Gen<'a> {
         fn mentions(a: &Ast, n: &str) -> bool {
             match a {
                 Ast::Ident(x) | Ast::Apply(x, _) if x == n => true,
-                _ => tla_mc::compile::children(a)
+                _ => warpspec_syntax::lower::children(a)
                     .into_iter()
                     .any(|c| mentions(c, n)),
             }
@@ -7272,7 +7272,7 @@ impl<'a> Gen<'a> {
         // Bitwise's operators as TLC's Java overrides compute them, on 32-bit signed integers
         // (Bitwise.java And, Or, Xor); the generated code's sign-extended i64 operands give
         // the same bits
-        if matches!(op, "^^" | "&" | "\\ominus") && self.natives.contains(op) {
+        if matches!(op, "^^" | "&" | "|") && self.natives.contains(op) {
             let x = self.ev(cx, env, a)?;
             let x = self.int_of(cx, x)?;
             let y = self.ev(cx, env, b)?;
@@ -7587,7 +7587,7 @@ pub fn instance_scopes(
 ) -> HashMap<usize, Rc<HashSet<String>>> {
     fn walk(a: &Ast, set: &Rc<HashSet<String>>, out: &mut HashMap<usize, Rc<HashSet<String>>>) {
         out.insert(a as *const Ast as usize, set.clone());
-        tla_mc::compile::children(a)
+        warpspec_syntax::lower::children(a)
             .into_iter()
             .for_each(|c| walk(c, set, out));
     }

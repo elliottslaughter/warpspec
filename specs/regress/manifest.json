@@ -1362,6 +1362,18 @@
           "stateDepth": 1
         }
       ]
+    },
+    {
+      "path": "specs/regress/SanyFront.tla",
+      "models": [
+        {
+          "path": "specs/regress/SanyFront.cfg",
+          "result": "success",
+          "distinctStates": 20,
+          "totalStates": 36,
+          "stateDepth": 8
+        }
+      ]
     }
   ]
 }
