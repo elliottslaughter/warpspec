@@ -95,6 +95,11 @@ pub struct SpecMeta {
     pub live: LiveMeta,
     /// For a model that runs TLC's `TLCGet`, `TLCSet`, `Print` or `PrintT` as it explores
     pub runtime: Option<crate::rt::RuntimeMeta>,
+    /// Whether `successors` reports its first overflow where Next meets it among the kept
+    /// successors and `traced_successors` reports each copy, which the labeled search behind
+    /// `--dump-dot` and `--coverage` reads: every generated model, and a model library of ABI
+    /// version 3 on
+    pub labels_each_copy: bool,
 }
 
 /// The code a model runs, as a checkpoint identifies it
@@ -291,12 +296,15 @@ pub(crate) fn writes_registers<P: Spec>() -> bool {
     P::meta().runtime.is_some_and(|r| r.one_worker)
 }
 
+/// Why a search that does not run TLC's runtime operators refuses a model that calls them
+pub(crate) const RUNTIME_OPERATORS: &str = "the model calls TLC's TLCGet, TLCSet, Print or PrintT as it explores states";
+
 /// Why a search that checks out of TLC's order refuses a model that writes registers
 pub(crate) const WRITES_REGISTERS: &str = "the model writes TLC's registers with TLCSet, so each successor's CONSTRAINT and invariants must be checked as Next generates it";
 
 /// Readies the checker's runtime (`crate::rt`) for a model that calls it, before its search:
-/// replays what Init printed and set, unless the search resumes from a checkpoint, after which
-/// they were done, and gives the workers the search runs on, one when the model writes TLC's
+/// replays what the ASSUMEs set and Init printed and set, printing nothing again when the
+/// search resumes from a checkpoint, and gives the workers the search runs on, one when the model writes TLC's
 /// registers, which every state's expansion shares
 pub(crate) fn rt_begin<P: Spec>(threads: usize, recover: bool) -> Result<usize> {
     let Some(rt) = P::meta().runtime else {
@@ -308,7 +316,13 @@ pub(crate) fn rt_begin<P: Spec>(threads: usize, recover: bool) -> Result<usize> 
     crate::rt::set_level(0);
     // a run in the same process, as the host API's tests make, starts with no register set
     crate::rt::begin();
-    if !recover {
+    // a resumed search printed Init's lines before its checkpoint, but still reads the
+    // registers the ASSUMEs set
+    if recover {
+        let was = crate::rt::mute(crate::rt::Mute::Prints);
+        (rt.start)();
+        crate::rt::mute(was);
+    } else {
         (rt.start)();
     }
     crate::rt::started();
@@ -488,6 +502,7 @@ macro_rules! models {
                             checks: $name::live::CHECKS,
                         },
                         runtime: $crate::__runtime_meta!($name $($rt)?),
+                        labels_each_copy: true,
                     };
                     &META
                 }
@@ -869,32 +884,34 @@ impl CSet {
     }
 }
 
-/// Runs `f` on every item of `segs` across `threads` workers (at least one), each with its own state from
-/// `init`, handing out work in chunks of `CHUNK`; returns the workers' states
+/// Runs `f` on every item of `segs` across up to `threads` workers, each with its own state
+/// from `init`, handing out work in chunks of `CHUNK`; returns the workers' states. A worker
+/// takes at least one chunk, so a level of one chunk runs on this thread: the small levels of
+/// a small spec cost no thread spawns, which took longer than their search
 pub(crate) fn par_over<T: Sync, S: Send, V: AsRef<[T]> + Sync>(segs: &[V], threads: usize, init: impl Fn() -> S + Sync, f: impl Fn(&mut S, &T) + Sync) -> Vec<S> {
     const CHUNK: usize = 1024;
     let chunks: Vec<(usize, usize)> = segs.iter().enumerate().flat_map(|(g, v)| (0..v.as_ref().len()).step_by(CHUNK).map(move |a| (g, a))).collect();
     let idx = AtomicUsize::new(0);
+    let work = || {
+        let mut st = init();
+        loop {
+            let k = idx.fetch_add(1, Ordering::Relaxed);
+            let Some(&(g, a)) = chunks.get(k) else { break };
+            let seg = segs[g].as_ref();
+            for x in &seg[a..(a + CHUNK).min(seg.len())] {
+                f(&mut st, x);
+            }
+        }
+
+        st
+    };
+    let workers = threads.min(chunks.len()).max(1);
+    if workers == 1 {
+        return vec![work()];
+    }
+
     std::thread::scope(|sc| {
-        // no worker would leave every item undone, which a table's rehash takes as no key
-        let handles: Vec<_> = (0..threads.max(1))
-            .map(|_| {
-                sc.spawn(|| {
-                    let mut st = init();
-                    loop {
-                        let k = idx.fetch_add(1, Ordering::Relaxed);
-                        let Some(&(g, a)) = chunks.get(k) else { break };
-                        let seg = segs[g].as_ref();
-                        for x in &seg[a..(a + CHUNK).min(seg.len())] {
-                            f(&mut st, x);
-                        }
-                    }
-
-                    st
-                })
-            })
-            .collect();
-
+        let handles: Vec<_> = (0..workers).map(|_| sc.spawn(work)).collect();
         handles.into_iter().map(|h| h.join().expect("worker panicked")).collect()
     })
 }
@@ -1327,33 +1344,34 @@ fn expand_from<'t, P: Spec, V: AsRef<[P::St]> + Sync>(table: &'t FpTable, keep: 
     let added = AtomicU64::new(0);
     let stop = AtomicBool::new(false);
     let workers = threads.min(chunks.len().saturating_sub(from)).max(1);
-    let sinks = std::thread::scope(|sc| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                sc.spawn(|| {
-                    let mut sink = CpuSink::<P>::new(table, keep);
-                    while !stop.load(Ordering::Relaxed) {
-                        let k = idx.fetch_add(1, Ordering::Relaxed);
-                        let Some(&(g, a)) = chunks.get(k) else { break };
-                        let seg = segs[g].as_ref();
-                        for s in &seg[a..(a + CHUNK).min(seg.len())] {
-                            work(&mut sink, s);
-                        }
+    let run = || {
+        let mut sink = CpuSink::<P>::new(table, keep);
+        while !stop.load(Ordering::Relaxed) {
+            let k = idx.fetch_add(1, Ordering::Relaxed);
+            let Some(&(g, a)) = chunks.get(k) else { break };
+            let seg = segs[g].as_ref();
+            for s in &seg[a..(a + CHUNK).min(seg.len())] {
+                work(&mut sink, s);
+            }
 
-                        let d = sink.added - sink.told;
-                        sink.told = sink.added;
-                        if added.fetch_add(d, Ordering::Relaxed) + d >= trip || !sink.pending.is_empty() {
-                            stop.store(true, Ordering::Relaxed);
-                        }
-                    }
+            let d = sink.added - sink.told;
+            sink.told = sink.added;
+            if added.fetch_add(d, Ordering::Relaxed) + d >= trip || !sink.pending.is_empty() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
 
-                    sink
-                })
-            })
-            .collect();
-
-        handles.into_iter().map(|h| h.join().expect("worker panicked")).collect()
-    });
+        sink
+    };
+    // one chunk of work runs on this thread: a small spec's levels take less time than a spawn
+    let sinks = if workers == 1 {
+        vec![run()]
+    } else {
+        std::thread::scope(|sc| {
+            let handles: Vec<_> = (0..workers).map(|_| sc.spawn(run)).collect();
+            handles.into_iter().map(|h| h.join().expect("worker panicked")).collect()
+        })
+    };
 
     // each index a worker took below the end was a chunk it ran
     (sinks, idx.load(Ordering::Relaxed).min(chunks.len()))
@@ -1407,14 +1425,24 @@ pub struct CpuBfs<'a> {
     pub spill: &'a crate::spill::SpillArgs,
     pub auto: &'a AutoArgs,
     pub ck: &'a CheckpointArgs,
+    pub diag: &'a crate::explore::DiagArgs,
 }
 
 impl WithModel for CpuBfs<'_> {
     type Out = Result<Value>;
 
     fn run<P: Spec>(self) -> Result<Value> {
-        let Self { args, threads, slots, compact, spill, auto, ck } = self;
+        let Self { args, threads, slots, compact, spill, auto, ck, diag } = self;
         let t = args.trace;
+        if diag.any() {
+            // the labeled search checks a level's successors once it is expanded and keeps no
+            // level, so it would run TLC's runtime operators out of TLC's order
+            if P::meta().runtime.is_some() {
+                bail!("{RUNTIME_OPERATORS}, which --dump-dot and --coverage do not run as TLC does; run without them");
+            }
+            return traced::<P>(crate::explore::run::<P>(args, threads, diag), t, threads);
+        }
+
         let threads = rt_begin::<P>(threads, ck.recover.is_some())?;
         if !args.skip_liveness && P::meta().live.on {
             if compact.is_some() {
@@ -1456,7 +1484,8 @@ impl WithModel for CpuBfs<'_> {
 /// `gen-cpu-bfs` once a model library, if the run names one, is installed
 #[cfg_attr(not(all(test, feature = "dynamic", not(feature = "sweep"))), allow(dead_code, reason = "the model ABI's tests run the search on a model they install themselves"))]
 pub(crate) fn cpu_run<M: Registry>(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>, spill: &crate::spill::SpillArgs, ck: &CheckpointArgs) -> Result<Value> {
-    with_installed::<M, _>(args, CpuBfs { args, threads, slots: Some(slots), compact, spill, auto: &AutoArgs::default(), ck })?
+    let diag = crate::explore::DiagArgs::default();
+    with_installed::<M, _>(args, CpuBfs { args, threads, slots: Some(slots), compact, spill, auto: &AutoArgs::default(), ck, diag: &diag })?
 }
 
 /// The CPU search that keeps going past every failure (`--continue`, continue_check.rs)

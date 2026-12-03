@@ -18,8 +18,8 @@
 //! archive is checked against its pinned SHA-256 before anything is unpacked; only NVRTC, its
 //! builtins (which NVRTC opens beside itself) and NVIDIA's license come out of it, into a
 //! staging directory renamed into place under a lock, so an interrupted or concurrent
-//! install never leaves a half-written copy. Like the Zig installer (`cc_toolchain`), it runs
-//! the system's `curl` and `tar`
+//! install never leaves a half-written copy. It runs the system's `curl` and `tar`
+//! (`crate::download`)
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,7 +27,7 @@ use std::process::Command;
 use warpspec_cuda::nvrtc::{Candidate, Loaded, NAMES, Nvrtc, NvrtcError, Source, load_first};
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
-use crate::cc_toolchain::{ArchiveKind, Consent, Fetch, Prompt, TempDir, sha256_file};
+use crate::download::{ArchiveKind, Consent, Curl, Fetch, Prompt, TempDir, Terminal, sha256_file};
 
 /// NVIDIA's CUDA Toolkit license, which covers the redistributable NVRTC
 pub const EULA: &str = "https://docs.nvidia.com/cuda/eula/index.html";
@@ -682,8 +682,8 @@ pub fn find_or_install(
             .map(PathBuf::from),
         consent,
         locate: &|managed, capability| Nvrtc::load_for(managed, capability),
-        fetch: &crate::cc_toolchain::Curl,
-        prompt: &mut crate::cc_toolchain::Terminal,
+        fetch: &Curl,
+        prompt: &mut Terminal,
         progress,
     }
     .run()
@@ -743,7 +743,7 @@ pub fn install_command(cache_root: &Path, arch: Option<&str>) -> Result<Installe
                 "warpspec: {}",
                 notice(release, &dir).replace("? NVIDIA", ". NVIDIA")
             );
-            install(release, cache_root, &crate::cc_toolchain::Curl)?;
+            install(release, cache_root, &Curl)?;
             let n = load().map_err(|e| {
                 format!(
                     "installed NVRTC {} into {}, but it does not load: {e}",

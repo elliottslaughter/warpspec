@@ -111,8 +111,9 @@ impl std::error::Error for Error {}
 /// calling `grow` first whenever `len == cap`; `grow` must leave `cap > len` (it may move
 /// `states`). Code compiled with a [`Runtime`] also calls `grow` after each append, and reads
 /// `len` again after each call, so its `grow` may take the states out and set `len` to 0. It
-/// adds one to `generated` per successor Next generates and sets `overflow` to 1 when a value
-/// leaves the range its encoding holds. [`StateBuf`] is a safe owner of one
+/// adds one to `generated` per successor Next generates, and one to `overflow` per successor
+/// whose value leaves the range its encoding holds, setting `overflow_at` to `len` at the first
+/// of those, so a host can place it among the states. [`StateBuf`] is a safe owner of one
 #[repr(C)]
 #[derive(Debug)]
 pub struct Sink {
@@ -124,6 +125,8 @@ pub struct Sink {
     pub generated: u64,
     pub overflow: u64,
     pub grow: unsafe extern "C" fn(*mut Sink),
+    /// The states emitted before the first overflow; meaningful once `overflow` is nonzero
+    pub overflow_at: u64,
 }
 
 /// Byte offsets of [`Sink`]'s fields, as the compiled code addresses them
@@ -134,6 +137,7 @@ pub(crate) mod sink_layout {
     pub const GENERATED: i32 = 24;
     pub const OVERFLOW: i32 = 32;
     pub const GROW: i32 = 40;
+    pub const OVERFLOW_AT: i32 = 48;
 }
 
 const _: () = {
@@ -143,6 +147,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Sink, generated) == sink_layout::GENERATED as usize);
     assert!(std::mem::offset_of!(Sink, overflow) == sink_layout::OVERFLOW as usize);
     assert!(std::mem::offset_of!(Sink, grow) == sink_layout::GROW as usize);
+    assert!(std::mem::offset_of!(Sink, overflow_at) == sink_layout::OVERFLOW_AT as usize);
 };
 
 /// A growable buffer of states behind a [`Sink`], for one `successors` call at a time
@@ -152,15 +157,26 @@ pub struct StateBuf {
     sink: Sink,
     words: usize,
     store: Vec<u64>,
-    /// Where `grow` hands the states it takes out, during [`StateBuf::forward`]
+    /// Where `grow` hands what it takes out, during [`StateBuf::forward`]
     forward: Option<Forward>,
+    /// The overflows `forward` has handed on
+    forwarded_overflows: u64,
 }
 
-/// A callback for each state, by a context pointer and a function of it
+/// What [`StateBuf::forward`] hands on, in the order the compiled code met it
+#[derive(Clone, Copy, Debug)]
+pub enum Forwarded<'a> {
+    /// A successor whose value left the range its encoding holds
+    Overflow,
+    /// A successor the CONSTRAINT kept
+    State(&'a [u64]),
+}
+
+/// A callback for each item, by a context pointer and a function of it
 #[derive(Clone, Copy)]
 struct Forward {
     ctx: *mut std::ffi::c_void,
-    each: unsafe fn(*mut std::ffi::c_void, &[u64]),
+    each: unsafe fn(*mut std::ffi::c_void, Forwarded<'_>),
 }
 
 impl StateBuf {
@@ -176,10 +192,12 @@ impl StateBuf {
                 generated: 0,
                 overflow: 0,
                 grow: grow_state_buf,
+                overflow_at: 0,
             },
             words,
             store,
             forward: None,
+            forwarded_overflows: 0,
         }
     }
 
@@ -189,6 +207,7 @@ impl StateBuf {
         self.sync();
         self.sink.generated = 0;
         self.sink.overflow = 0;
+        self.sink.overflow_at = 0;
     }
 
     /// Points the sink at the store as it is now
@@ -219,19 +238,25 @@ impl StateBuf {
     }
 
     /// Runs `run` on an empty buffer's sink, handing `each` every state the compiled code
-    /// appends, in order, as soon as a model compiled with a [`Runtime`] has appended it, and
-    /// the rest once `run` returns; the buffer is empty afterwards
+    /// appends and every overflow it meets, in order, as soon as a model compiled with a
+    /// [`Runtime`] has appended the state after it, and the rest once `run` returns; the
+    /// buffer holds no states afterwards, and its counts are the call's
     ///
     /// # Safety
     /// `run` may only call compiled code on the sink, which keeps the [`Sink`] contract
-    pub unsafe fn forward<F: FnMut(&[u64])>(&mut self, each: &mut F, run: impl FnOnce(*mut Sink)) {
+    pub unsafe fn forward<F: FnMut(Forwarded<'_>)>(
+        &mut self,
+        each: &mut F,
+        run: impl FnOnce(*mut Sink),
+    ) {
         /// # Safety
         /// `ctx` is the `F` `forward` borrowed
-        unsafe fn call<F: FnMut(&[u64])>(ctx: *mut std::ffi::c_void, s: &[u64]) {
+        unsafe fn call<F: FnMut(Forwarded<'_>)>(ctx: *mut std::ffi::c_void, x: Forwarded<'_>) {
             // SAFETY: the caller's contract
-            unsafe { (*ctx.cast::<F>())(s) }
+            unsafe { (*ctx.cast::<F>())(x) }
         }
         self.clear();
+        self.forwarded_overflows = 0;
         self.forward = Some(Forward {
             ctx: std::ptr::from_mut(each).cast(),
             each: call::<F>,
@@ -240,9 +265,23 @@ impl StateBuf {
         self.forward = None;
         // SAFETY: the caller's contract
         unsafe { self.finish() };
-        for s in self.store.chunks_exact(self.words) {
-            each(s);
+        // code compiled without a runtime hands nothing on during the call, so its first
+        // overflow goes where it met it among the states
+        let pending = self.sink.overflow - self.forwarded_overflows;
+        let at = match pending {
+            0 => usize::MAX,
+            _ => (self.sink.overflow_at as usize).min(self.len()),
+        };
+        for (i, s) in self.store.chunks_exact(self.words).enumerate() {
+            if i == at {
+                (0..pending).for_each(|_| each(Forwarded::Overflow));
+            }
+            each(Forwarded::State(s));
         }
+        if at == self.len() {
+            (0..pending).for_each(|_| each(Forwarded::Overflow));
+        }
+        self.forwarded_overflows = self.sink.overflow;
         self.store.clear();
     }
 
@@ -257,7 +296,10 @@ impl StateBuf {
     }
 
     pub fn overflow(&mut self) {
-        self.sink.overflow = 1;
+        if self.sink.overflow == 0 {
+            self.sink.overflow_at = self.len() as u64;
+        }
+        self.sink.overflow += 1;
     }
 
     /// Successors generated since the last clear
@@ -267,6 +309,16 @@ impl StateBuf {
 
     pub fn overflowed(&self) -> bool {
         self.sink.overflow != 0
+    }
+
+    /// Successors that overflowed since the last clear
+    pub fn overflow_count(&self) -> u64 {
+        self.sink.overflow
+    }
+
+    /// The states emitted before the first overflow, or None without one
+    pub fn overflow_at(&self) -> Option<usize> {
+        self.overflowed().then_some(self.sink.overflow_at as usize)
     }
 
     pub fn len(&self) -> usize {
@@ -294,11 +346,18 @@ unsafe extern "C" fn grow_state_buf(sink: *mut Sink) {
     let buf = unsafe { &mut *(sink as *mut StateBuf) };
     let words = buf.words;
     if let Some(f) = buf.forward {
+        // every state before this call was handed on, so the overflows since came before the
+        // states appended since
+        for _ in buf.forwarded_overflows..buf.sink.overflow {
+            // SAFETY: `forward` set `f` from the callback it holds borrowed for the call
+            unsafe { (f.each)(f.ctx, Forwarded::Overflow) };
+        }
+        buf.forwarded_overflows = buf.sink.overflow;
         for k in 0..buf.sink.len as usize {
             // SAFETY: the compiled code wrote `len` whole states from `states`
             let s = unsafe { std::slice::from_raw_parts(buf.sink.states.add(k * words), words) };
-            // SAFETY: `forward` set `f` from the callback it holds borrowed for the call
-            unsafe { (f.each)(f.ctx, s) };
+            // SAFETY: as above
+            unsafe { (f.each)(f.ctx, Forwarded::State(s)) };
         }
         buf.sink.len = 0;
     }

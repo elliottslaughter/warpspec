@@ -24,7 +24,8 @@ use tla_gpu_host::model_abi::{
 };
 use tla_gpu_host::rt::{HOOKS, Hooks};
 use warpspec_cranelift::{
-    CompiledModel, EntryPoints, LiveModel, LiveStateFn, LiveStepFn, Runtime, StateBuf, TracedModel,
+    CompiledModel, EntryPoints, Forwarded, LiveModel, LiveStateFn, LiveStepFn, Runtime, StateBuf,
+    TracedModel,
 };
 use warpspec_lir::ir::{HostFn, Module};
 use warpspec_lir::meta::{LiveMeta, Liveness};
@@ -77,6 +78,18 @@ fn leak_str(s: &str) -> StrRef {
 fn leak_names<'a>(names: impl Iterator<Item = &'a str>) -> (*const StrRef, usize) {
     let v: &'static [StrRef] = Vec::leak(names.map(leak_str).collect());
     (v.as_ptr(), v.len())
+}
+
+/// The IR of the generated model `src`: the generator's, from the `.lir` beside its
+/// `description` when this build reads it and it was lowered from `src`, else lowered here
+fn module(src: &str, description: &Path) -> Result<Module> {
+    let lir = super::ModelFiles::lir_of(description);
+    if let Ok(text) = std::fs::read_to_string(&lir)
+        && let Ok(m) = warpspec_lir::wire::from_str(&text, src)
+    {
+        return Ok(m);
+    }
+    warpspec_lir::lower(src).map_err(|b| eyre!("lower the model: {b}"))
 }
 
 fn leak_u32s(xs: &[u32]) -> U32Slice {
@@ -188,7 +201,7 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
     let src = std::fs::read_to_string(model_rs)
         .wrap_err_with(|| format!("read the generated model {}", model_rs.display()))?;
     let desc = Description::read(description)?;
-    let module = warpspec_lir::lower(&src).map_err(|b| eyre!("lower the model: {b}"))?;
+    let module = module(&src, description)?;
     let runtime = module.meta.runtime.then(runtime);
     let compiled = CompiledModel::compile_with(&module, runtime)
         .map_err(|e| eyre!("compile the model with Cranelift: {e}"))?;
@@ -325,14 +338,18 @@ unsafe extern "C" fn successors(
             }
             None => buf.insert(StateBuf::new(m.words)),
         };
-        let kept = if m.entry.rt_start.is_some() {
+        if m.entry.rt_start.is_some() {
             // a model that calls the runtime hands each successor on as it builds it, so the
             // runner checks it before the next one prints or sets anything, as TLC does
-            let mut kept = 0u64;
-            let mut each = |t: &[u64]| {
-                kept += 1;
-                // SAFETY: the ABI's emit contract; `t` is one aligned state
-                unsafe { emit(user, SUCC_KEPT, t.as_ptr()) };
+            let mut met = 0u64;
+            let mut each = |x: Forwarded<'_>| {
+                met += 1;
+                match x {
+                    // SAFETY: the ABI's emit contract; an overflow carries no state
+                    Forwarded::Overflow => unsafe { emit(user, SUCC_OVERFLOW, std::ptr::null()) },
+                    // SAFETY: the ABI's emit contract; `t` is one aligned state
+                    Forwarded::State(t) => unsafe { emit(user, SUCC_KEPT, t.as_ptr()) },
+                }
             };
             // SAFETY: the ABI passes one state, which is not the buffer's, and the compiled
             // code keeps the sink's contract
@@ -341,34 +358,50 @@ unsafe extern "C" fn successors(
                     (m.entry.successors)(s, sink);
                 })
             };
-            kept
-        } else {
-            // SAFETY: the ABI passes one state, which is not the buffer's; the compiled code
-            // keeps the sink's contract, and `finish` follows the call
-            unsafe {
-                (m.entry.successors)(s, buf.sink());
-                buf.finish();
+            // the ones the CONSTRAINT pruned
+            for _ in 0..buf.generated_count().saturating_sub(met) {
+                // SAFETY: as above
+                unsafe { emit(user, SUCC_CONSTRAINED, std::ptr::null()) };
             }
-            for t in buf.states() {
-                // SAFETY: the ABI's emit contract; `t` is one aligned state
-                unsafe { emit(user, SUCC_KEPT, t.as_ptr()) };
-            }
-            buf.len() as u64
-        };
-        // one event per successor Next generated: the kept ones, an overflow, and the ones
-        // the CONSTRAINT pruned
-        let mut rest = buf.generated_count().saturating_sub(kept);
-        if buf.overflowed() {
-            // SAFETY: as above; an overflow carries no state
-            unsafe { emit(user, SUCC_OVERFLOW, std::ptr::null()) };
-            rest = rest.saturating_sub(1);
+            return;
         }
+        // SAFETY: the ABI passes one state, which is not the buffer's; the compiled code
+        // keeps the sink's contract, and `finish` follows the call
+        unsafe {
+            (m.entry.successors)(s, buf.sink());
+            buf.finish();
+        }
+        // one event per successor Next generated: the kept ones with the overflows where the
+        // first came among them (the sink places only the first), then the ones the
+        // CONSTRAINT pruned
+        let at = buf.overflow_at().unwrap_or(usize::MAX);
+        for (i, t) in buf.states().enumerate() {
+            if i == at {
+                emit_overflows(emit, user, buf.overflow_count());
+            }
+            // SAFETY: the ABI's emit contract; `t` is one aligned state
+            unsafe { emit(user, SUCC_KEPT, t.as_ptr()) };
+        }
+        if at >= buf.len() && buf.overflowed() {
+            emit_overflows(emit, user, buf.overflow_count());
+        }
+        let rest = buf
+            .generated_count()
+            .saturating_sub(buf.len() as u64 + buf.overflow_count());
         for _ in 0..rest {
             // SAFETY: as above
             unsafe { emit(user, SUCC_CONSTRAINED, std::ptr::null()) };
         }
     });
     0
+}
+
+/// `n` overflow events, which carry no state
+fn emit_overflows(emit: EmitSuccessor, user: *mut c_void, n: u64) {
+    for _ in 0..n {
+        // SAFETY: the ABI's emit contract; an overflow carries no state
+        unsafe { emit(user, SUCC_OVERFLOW, std::ptr::null()) };
+    }
 }
 
 unsafe extern "C" fn traced_successors(
@@ -560,7 +593,7 @@ pub fn verify(dir: &Path, files: &super::ModelFiles) -> Result<Verified> {
     let src = std::fs::read_to_string(&files.rust)
         .wrap_err_with(|| format!("read the generated model {}", files.rust.display()))?;
     let desc = Description::read(&files.description)?;
-    let module = warpspec_lir::lower(&src).map_err(|b| eyre!("lower the model: {b}"))?;
+    let module = module(&src, &files.description)?;
     let runtime = module.meta.runtime.then(runtime);
     CompiledModel::compile_with(&module, runtime).map_err(|e| eyre!("{e}"))?;
     compile_live(&module, desc.meta.liveness.as_ref())?;

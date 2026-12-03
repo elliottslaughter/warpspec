@@ -19,6 +19,7 @@ mod cc_toolchain;
 mod check;
 mod cpu_backend;
 mod cuda;
+mod download;
 mod eligibility;
 mod generator;
 mod gpu_build;
@@ -62,9 +63,6 @@ enum Cmd {
     Check(Box<CheckArgs>),
     /// Only generate the Rust model for a spec and cfg (what `check` compiles)
     Gen(GenArgs),
-    /// Find the C compiler that builds models compiled to C into shared libraries, and
-    /// download a pinned Zig into the cache when there is none and the download is allowed
-    Toolchain(ToolchainArgs),
     /// Download NVRTC, CUDA's runtime compiler, from NVIDIA into the cache, so NVIDIA GPU
     /// checks run without the CUDA toolkit: the pinned release this machine's driver and GPU
     /// can use, checked against its SHA-256, under NVIDIA's CUDA Toolkit EULA
@@ -122,21 +120,6 @@ impl RunnerArgs {
 }
 
 #[derive(Args)]
-struct ToolchainArgs {
-    /// Download the pinned Zig release when no C compiler is found, without asking (also
-    /// WARPSPEC_INSTALL_ZIG set to 1, true or yes). Otherwise only an interactive terminal is
-    /// asked, so a non-interactive run downloads only with this flag or that variable
-    #[arg(long)]
-    install_zig: bool,
-    /// Print one JSON object on stdout instead of a line of text
-    #[arg(long)]
-    json: bool,
-    /// Where the downloaded Zig lives, under toolchains/ [default: as for check]
-    #[arg(long, value_name = "DIR")]
-    cache_dir: Option<PathBuf>,
-}
-
-#[derive(Args)]
 struct GeneratorFlags {
     /// Extra directory to look for EXTENDS and INSTANCE modules in, such as
     /// CommunityModules/modules (repeatable)
@@ -169,10 +152,6 @@ struct CheckArgs {
     /// auto]
     #[arg(long, value_name = "BACKEND", value_enum, conflicts_with = "gpu")]
     cpu_backend: Option<CpuBackendChoice>,
-    /// With the C backend: download a pinned Zig into the cache when no C compiler is found,
-    /// without asking (also WARPSPEC_INSTALL_ZIG=1)
-    #[arg(long)]
-    install_zig: bool,
     /// Run on the GPU: Metal on macOS, else NVIDIA GPU 0; fails with a setup hint when no GPU
     /// (or, for NVIDIA, no NVRTC) is found
     #[arg(long)]
@@ -273,6 +252,16 @@ struct CheckArgs {
     /// report each with a shortest trace (TLC's -continue); runs on the CPU
     #[arg(long = "continue")]
     continue_search: bool,
+    /// Write the explored state graph to PATH as Graphviz DOT, as TLC's `-dump dot,actionlabels`
+    /// does: initial states filled, one edge per generated transition labeled with its action.
+    /// CPU only; runs a deterministic search that labels every transition
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["gpu", "compact", "continue_search", "dfid", "simulate", "checkpoint", "recover", "slots"])]
+    dump_dot: Option<PathBuf>,
+    /// Report how many states each action generated and how many were new, as TLC's
+    /// `-coverage` does, flagging actions that generated none. An action the generator finds
+    /// can never be taken has no row, where TLC lists it at 0:0. CPU only
+    #[arg(long, conflicts_with_all = ["gpu", "compact", "continue_search", "dfid", "simulate", "checkpoint", "recover", "slots"])]
+    coverage: bool,
     /// Print one JSON object on stdout instead of the human-readable summary
     #[arg(long)]
     json: bool,
@@ -355,6 +344,9 @@ fn main() -> ExitCode {
                 libs: args.generator.libs,
                 int_bits: args.generator.int_bits,
                 skip_liveness: args.generator.skip_liveness,
+                no_effects: false,
+                io_replay: None,
+                io_record: None,
             };
             match check::gen_only(
                 &args.spec,
@@ -370,62 +362,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Cmd::Toolchain(args) => toolchain(&args),
         Cmd::InstallNvrtc(args) => install_nvrtc(&args),
-    }
-}
-
-/// `warpspec toolchain`: reports the C compiler, or why there is none
-fn toolchain(args: &ToolchainArgs) -> ExitCode {
-    let cache = match cache::Cache::locate(args.cache_dir.as_deref()) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("warpspec: {e:#}");
-            return ExitCode::from(1);
-        }
-    };
-    let env = cc_toolchain::Env::from_process();
-    // a script that asked for JSON reads one object, never a prompt
-    let consent = cc_toolchain::Consent::resolve(
-        args.install_zig,
-        &env,
-        !args.json && cc_toolchain::interactive(),
-    );
-    match cc_toolchain::discover(&cache.root, consent) {
-        Ok(cc) => {
-            let origin = match cc.origin {
-                cc_toolchain::Origin::Override => "override",
-                cc_toolchain::Origin::System => "system",
-                cc_toolchain::Origin::ZigOnPath => "zig-on-path",
-                cc_toolchain::Origin::ZigCached => "zig-cached",
-                cc_toolchain::Origin::ZigInstalled => "zig-installed",
-            };
-            if args.json {
-                println!(
-                    "{}",
-                    serde_json::json!({"c_compiler": {"command": cc.display(), "origin": origin}})
-                );
-            } else {
-                println!("C compiler: {} ({origin})", cc.display());
-            }
-            ExitCode::SUCCESS
-        }
-        Err(none) => {
-            if args.json {
-                let tried: Vec<_> = none
-                    .tried
-                    .iter()
-                    .map(|(what, why)| serde_json::json!({"candidate": what, "reason": why}))
-                    .collect();
-                println!(
-                    "{}",
-                    serde_json::json!({"c_compiler": null, "tried": tried, "hint": none.hint})
-                );
-            } else {
-                eprintln!("warpspec: {none}\nhint: {}", none.hint);
-            }
-            ExitCode::from(1)
-        }
     }
 }
 
@@ -504,13 +441,21 @@ fn install_nvrtc(args: &InstallNvrtcArgs) -> ExitCode {
 
 /// The options `warpspec check` runs with, from its arguments
 fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions {
+    let diagnostics = runner::Diagnostics {
+        // the runner may run elsewhere than here, and the report names the file it wrote
+        dump_dot: args.dump_dot.map(|p| std::path::absolute(&p).unwrap_or(p)),
+        coverage: args.coverage,
+    };
     CheckOptions {
         spec: args.spec,
         cfg: args.cfg,
-        // the depth-first search runs on the CPU only
-        backend: BackendChoice::from_flags(args.cpu || args.dfid.is_some(), args.gpu),
+        // the depth-first search, and the labeled search --dump-dot and --coverage need, run
+        // on the CPU only
+        backend: BackendChoice::from_flags(
+            args.cpu || args.dfid.is_some() || diagnostics.any(),
+            args.gpu,
+        ),
         cpu_backend,
-        install_zig: args.install_zig,
         simulate: args.simulate.then(|| runner::Simulate {
             traces: args.num_traces.unwrap_or(runner::Simulate::DEFAULT_TRACES),
             depth: args.depth.unwrap_or(runner::Simulate::DEFAULT_DEPTH),
@@ -535,6 +480,9 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
             libs: args.generator.libs,
             int_bits: args.generator.int_bits,
             skip_liveness: args.generator.skip_liveness,
+            no_effects: false,
+            io_replay: None,
+            io_record: None,
         },
         dfid: args.dfid,
         no_deadlock: args.no_deadlock,
@@ -546,6 +494,7 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
         build_only: args.build_only,
         install_nvrtc: args.install_nvrtc,
         progress: !args.json,
+        diagnostics,
     }
 }
 
@@ -587,7 +536,7 @@ fn usage_message(e: &clap::Error) -> String {
 #[cfg(test)]
 mod tests {
 
-    use crate::cc_toolchain::Consent;
+    use crate::download::Consent;
 
     use super::*;
 

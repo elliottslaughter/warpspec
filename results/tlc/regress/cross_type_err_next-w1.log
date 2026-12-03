@@ -1,0 +1,57 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 51 and seed -5673729302359158274 with 1 worker on 24 cores with 1820MB heap and 64MB offheap memory [pid: 246255] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-gen-quickfixes-cc5f2c1e7bc24df8/specs/regress/CrossTypeErr.tla
+Parsing file /tmp/tlc-2536239621674442983/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-2536239621674442983/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-2536239621674442983/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-2536239621674442983/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-2536239621674442983/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-2536239621674442983/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-2536239621674442983/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module CrossTypeErr
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module CrossTypeErr
+Starting... (2026-12-02 20:34:18)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 20:34:18.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to check equality of the function <<1>> with the value:
+"a"
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ n = 0
+/\ x = <<1>>
+
+State 2: <Next line 8, col 9 to line 11, col 29 of module CrossTypeErr>
+/\ n = 1
+/\ x = <<1>>
+
+State 3: <Next line 8, col 9 to line 11, col 29 of module CrossTypeErr>
+/\ n = 2
+/\ x = <<1>>
+
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 8, column 9 to line 11, column 29 in CrossTypeErr
+1. Line 8, column 12 to line 8, column 16 in CrossTypeErr
+2. Line 9, column 12 to line 9, column 21 in CrossTypeErr
+3. Line 10, column 12 to line 10, column 17 in CrossTypeErr
+4. Line 11, column 13 to line 11, column 28 in CrossTypeErr
+5. Line 11, column 22 to line 11, column 28 in CrossTypeErr
+
+
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 00s at (2026-12-02 20:34:18)
+Trace exploration spec path: ./CrossTypeErr_TTrace_1796265257.tla

@@ -502,7 +502,7 @@ mod tests {
         let r = stop.trace.as_ref().expect("a trace");
         assert!(r.text.starts_with("Error: Deadlock reached.\nError: The behavior up to this point is:\n"), "{}", r.text);
         assert_eq!(r.json["trace"].as_array().map(Vec::len), Some(3));
-        assert_eq!(r.json["trace"][2]["action"], json!("Acquire(Q)"));
+        assert_eq!(r.json["trace"][2]["action"], json!("Acquire"));
         let (n, _) = successors_of::<P>(&P::load(&last_words::<P>(&stop)));
         assert_eq!(n, 0);
     }

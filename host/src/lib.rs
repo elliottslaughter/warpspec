@@ -27,7 +27,10 @@ use ewd998::{Params, Sink};
 
 mod checkpoint;
 mod continue_check;
+mod coverage;
 mod dfid;
+mod dump;
+mod explore;
 pub mod generated;
 mod lamport;
 mod liveness;
@@ -156,6 +159,8 @@ enum Cmd {
         continue_search: bool,
         #[command(flatten)]
         checkpoint: checkpoint::CheckpointArgs,
+        #[command(flatten)]
+        diag: explore::DiagArgs,
     },
     /// Depth-first iterative deepening of a generated model on one CPU thread, TLC's `-dfid`
     GenCpuDfid {
@@ -236,7 +241,7 @@ impl Cmd {
             Cmd::LmCpuBfs { model, .. } | Cmd::LmGpuBfs { model, .. } => {
                 model.params()?;
             }
-            Cmd::GenCpuBfs { model, compact, spill, continue_search, checkpoint, auto, .. } => {
+            Cmd::GenCpuBfs { model, slots, compact, spill, continue_search, checkpoint, auto, diag, .. } => {
                 check_gen::<M>(model, *compact, spill)?;
                 if *continue_search && compact.is_some() {
                     bail!("--continue keeps the visited set in the fingerprint table; it cannot take --compact or --spill");
@@ -244,6 +249,20 @@ impl Cmd {
                 // --continue's search keeps every failure's trace state, which no checkpoint saves
                 if *continue_search && checkpoint.active() {
                     bail!("--continue cannot take --checkpoint or --recover; checkpoints save the search that stops at its first failure");
+                }
+                if diag.any() && compact.is_some() {
+                    bail!("--dump-dot and --coverage keep their own visited set; they do not combine with --compact");
+                }
+                if diag.any() && *continue_search {
+                    bail!("--dump-dot and --coverage stop at the first violation; they do not combine with --continue");
+                }
+                // the labeled search writes its dump and coverage as it goes, which no checkpoint saves
+                if diag.any() && checkpoint.active() {
+                    bail!("--dump-dot and --coverage cannot take --checkpoint or --recover; checkpoints save the plain search");
+                }
+                // the labeled search's visited set grows as it needs, with no fixed or budgeted table
+                if diag.any() && (slots.is_some() || auto.auto_ram.is_some() || auto.auto_spill_dir.is_some()) {
+                    bail!("--dump-dot and --coverage keep their own visited set; they do not combine with --slots, --auto-ram or --auto-spill-dir");
                 }
                 checkpoint.validate()?;
                 // a checkpoint keeps a fixed table, so the auto-sized table's settings do not apply
@@ -850,6 +869,9 @@ fn run_cli<M: Registry>(cli: Cli) -> Result<()> {
                 if out.as_object().is_some_and(|o| !o.is_empty()) {
                     println!("{out}");
                 }
+            } else if let Some(d) = e.downcast_ref::<explore::Diagnosed>() {
+                // what --dump-dot and --coverage measured before another error stopped the run
+                println!("{}", d.diagnostics);
             }
 
             return Err(e);
@@ -879,7 +901,7 @@ fn run<M: Registry>(cmd: Cmd) -> Result<Value> {
         Cmd::GpuBfs { model, slots, frontier, levels } => gpu::bfs(model.params()?, slots, frontier, levels)?,
         // --continue keeps a fixed table, of the size it had before the table grew on its own
         Cmd::GenCpuBfs { model, threads, slots, continue_search: true, .. } => generated::with_spec::<M, _>(&model, generated::CpuContinue { args: &model, threads, slots: slots.unwrap_or(generated::LEVEL_SLOTS) })??,
-        Cmd::GenCpuBfs { model, threads, slots, compact, spill, continue_search: false, checkpoint, auto } => generated::with_spec::<M, _>(&model, generated::CpuBfs { args: &model, threads, slots, compact, spill: &spill, auto: &auto, ck: &checkpoint })??,
+        Cmd::GenCpuBfs { model, threads, slots, compact, spill, continue_search: false, checkpoint, auto, diag } => generated::with_spec::<M, _>(&model, generated::CpuBfs { args: &model, threads, slots, compact, spill: &spill, auto: &auto, ck: &checkpoint, diag: &diag })??,
         Cmd::GenCpuDfid { model, max_depth } => generated::with_spec::<M, _>(&model, generated::CpuDfid { args: &model, max_depth })??,
         Cmd::GenCpuSimulate { model, threads, sim } => generated::with_spec::<M, _>(&model, generated::Simulate { args: &model, threads, sim: &sim })??,
         #[cfg(feature = "gpu")]

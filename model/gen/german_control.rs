@@ -60,7 +60,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = true;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["cache", "chan1", "chan2", "chan3", "invSet", "shrSet", "exGntd", "curCmd", "curPtr"];
-/// The TLC action each slot belongs to, the name a counterexample trace gives its step
+/// The TLC action each slot belongs to: the call with its constant arguments where TLC
+/// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["SendReq(n1)", "SendReq(n1)", "RecvReq(n1)", "SendInv(n1)", "SendInvAck(n1)", "RecvInvAck(n1)", "SendGnt(n1)", "RecvGnt(n1)", "SendReq(n2)", "SendReq(n2)", "RecvReq(n2)", "SendInv(n2)", "SendInvAck(n2)", "RecvInvAck(n2)", "SendGnt(n2)", "RecvGnt(n2)"];
 
 pub type State = [u64; W];
@@ -1015,22 +1016,22 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v336: u64 = (s[0] >> 18) & 0x3;
     let v337: bool = (0x7u64 >> v336) & 1 != 0;
     let v338: bool = v335 & v337;
-    let v339: bool = v302 == 0;
+    let v339: bool = v303 == 0;
     let v340: bool = !v339;
-    let v341: bool = v303 == 1;
+    let v341: bool = v302 == 1;
     let v342: bool = v340 | v341;
-    let v343: bool = v302 == 2;
+    let v343: bool = v303 == 2;
     let v344: bool = !v343;
-    let v345: bool = (0x6u64 >> v303) & 1 != 0;
+    let v345: bool = (0x6u64 >> v302) & 1 != 0;
     let v346: bool = v344 | v345;
     let v347: bool = v342 & v346;
-    let v348: bool = v303 == 0;
+    let v348: bool = v302 == 0;
     let v349: bool = !v348;
-    let v350: bool = v302 == 1;
+    let v350: bool = v303 == 1;
     let v351: bool = v349 | v350;
-    let v352: bool = v303 == 2;
+    let v352: bool = v302 == 2;
     let v353: bool = !v352;
-    let v354: bool = (0x6u64 >> v302) & 1 != 0;
+    let v354: bool = (0x6u64 >> v303) & 1 != 0;
     let v355: bool = v353 | v354;
     let v356: bool = v351 & v355;
     let v357: bool = v347 & v356;
@@ -1393,7 +1394,7 @@ pub mod trace {
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
                 if r & 3 == super::BUILT && r >> 2 > 0 {
-                    f(k, &t);
+                    for _ in 0..r >> 2 { f(k, &t); }
                 }
             }
             w += 1;

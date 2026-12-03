@@ -633,7 +633,8 @@ pub struct Rendered {
     pub json: Value,
 }
 
-/// The action `path` takes into state `i` (0-based), as TLC names it
+/// The action `path` takes into state `i` (0-based): its slot's name, the call with its
+/// constant arguments (`Send(p1,0)`) where TLC splits Next into one
 fn action<P: Spec>(path: &Path<P::St>, i: usize) -> &'static str {
     match i {
         0 => "Initial predicate",
@@ -652,7 +653,7 @@ pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Re
             let n = path.states.len();
             match P::overflow_action(last).ok_or_else(|| eyre!("no action overflows from the trace's last state"))? {
                 OverflowAction::Slot(k) => {
-                    let a = slot_name::<P>(k);
+                    let a = op_name(slot_name::<P>(k));
                     ("encoding overflow", Some(a), format!("Error: Encoding overflow computing a successor of state {n} with action {a}"))
                 }
                 OverflowAction::Unnamed => ("encoding overflow", None, format!("Error: Encoding overflow computing a successor of state {n}")),
@@ -677,7 +678,7 @@ pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Re
                 text.push_str("Error: The behavior up to this point is:\n");
             }
 
-            text.push_str(&format!("State {}: <{}>\n", i + 1, action::<P>(path, i)));
+            text.push_str(&format!("State {}: <{}>\n", i + 1, op_name(action::<P>(path, i))));
         }
 
         text.push_str(&state);
@@ -735,7 +736,8 @@ impl<St: AsRef<[u64]>> Lasso<St> {
 /// One decoded state of a counterexample as JSON, `number` counting from 1 as TLC does
 fn step_json<P: Spec>(s: &P::St, number: usize, action: &str, slot: Option<u32>) -> Result<Value> {
     let (vars, tla) = vars_json::<P>(s)?;
-    let mut step = json!({"state": number, "action": action, "vars": vars, "tla": tla});
+    let mut step = json!({"state": number, "vars": vars, "tla": tla});
+    named(&mut step, action);
     if let Some(k) = slot {
         step["slot"] = json!(k);
     }
@@ -743,7 +745,21 @@ fn step_json<P: Spec>(s: &P::St, number: usize, action: &str, slot: Option<u32>)
     Ok(step)
 }
 
-/// The action TLC names slot `k` by
+/// Names a step by its action's operator, as TLC 1.7 prints it, and by its `call` too where
+/// the action is one with constant arguments
+fn named(step: &mut Value, action: &str) {
+    step["action"] = json!(op_name(action));
+    if action.contains('(') {
+        step["call"] = json!(action);
+    }
+}
+
+/// The operator an action names: `Send` for the call `Send(p1,0)`
+pub(crate) fn op_name(action: &str) -> &str {
+    action.split_once('(').map_or(action, |(op, _)| op)
+}
+
+/// Slot `k`'s action (see `action`)
 fn slot_name<P: Spec>(k: u32) -> &'static str {
     P::meta().slot_names.get(k as usize).copied().unwrap_or("Next")
 }
@@ -762,7 +778,7 @@ pub fn render_lasso<P: Spec>(property: &str, lasso: &Lasso<P::St>) -> Result<Ren
             _ => Some(slot_between::<P>(all[i - 1], s).ok_or_else(|| eyre!("no slot builds lasso state {} from state {i}", i + 1))?),
         };
         let action = slot.map_or("Initial predicate", slot_name::<P>);
-        text.push_str(&format!("State {}: <{action}>\n", i + 1));
+        text.push_str(&format!("State {}: <{}>\n", i + 1, op_name(action)));
         P::fmt_state(s, &mut text)?;
         text.push_str("\n\n");
         let step = step_json::<P>(s, i + 1, action, slot)?;
@@ -779,8 +795,10 @@ pub fn render_lasso<P: Spec>(property: &str, lasso: &Lasso<P::St>) -> Result<Ren
         }
         (_, None) => bail!("no slot builds lasso state {first} from state {last}"),
         (_, Some(k)) => {
-            text.push_str(&format!("Back to state {first}: <{}>\n\n", slot_name::<P>(k)));
-            json!({"state": first, "action": slot_name::<P>(k), "slot": k})
+            text.push_str(&format!("Back to state {first}: <{}>\n\n", op_name(slot_name::<P>(k))));
+            let mut back = json!({"state": first, "slot": k});
+            named(&mut back, slot_name::<P>(k));
+            back
         }
     };
 
@@ -828,6 +846,12 @@ pub(crate) mod tests {
         (states, back.expect("a TLC liveness counterexample closes its cycle"))
     }
 
+    /// The operator an action header names: TLC 1.8 and later add a split action's constant
+    /// arguments (`Acquire(Q)`), which TLC 1.7 and a trace's `action` leave off
+    fn bare(header: &str) -> String {
+        op_name(header).to_string()
+    }
+
     /// The states of a TLC counterexample, and the line that closes a liveness one's cycle
     fn tlc_states(text: &str) -> (Vec<TlcState>, Option<TlcLoop>) {
         let mut out: Vec<TlcState> = Vec::new();
@@ -851,7 +875,7 @@ pub(crate) mod tests {
 
             if let Some(rest) = line.strip_prefix("Back to state ") {
                 let (n, a) = rest.split_once(": <").unwrap();
-                back = Some(TlcLoop::Back(n.parse().unwrap(), a.split(" line ").next().unwrap().trim_end_matches('>').to_string()));
+                back = Some(TlcLoop::Back(n.parse().unwrap(), bare(a.split(" line ").next().unwrap().trim_end_matches('>'))));
                 break;
             }
 
@@ -862,7 +886,7 @@ pub(crate) mod tests {
 
             if let Some(rest) = line.strip_prefix("State ") {
                 let inner = rest.split_once('<').unwrap().1.trim_end_matches('>');
-                let action = inner.split(" line ").next().unwrap().to_string();
+                let action = bare(inner.split(" line ").next().unwrap());
                 out.push(TlcState { action, vars: BTreeMap::new() });
                 last = None;
             } else if line.trim().is_empty() {
@@ -1070,7 +1094,7 @@ pub(crate) mod tests {
         let tlc = tlc_trace(log);
         assert_eq!(tlc.len(), path.states.len(), "TLC's trace length");
         for (i, (s, t)) in path.states.iter().zip(&tlc).enumerate() {
-            let action = if i == 0 { "Initial predicate" } else { P::meta().slot_names[path.slots[i - 1] as usize] };
+            let action = if i == 0 { "Initial predicate" } else { op_name(P::meta().slot_names[path.slots[i - 1] as usize]) };
             assert_eq!(action, t.action, "state {}", i + 1);
             assert_eq!(t.vars.len(), P::meta().var_names.len());
             if !same {
@@ -1133,7 +1157,8 @@ pub(crate) mod tests {
         let r = render::<trace_deadlock::Params>(&p, None).unwrap();
         assert!(r.text.starts_with("Error: Deadlock reached.\nError: The behavior up to this point is:\n"));
         assert_eq!(r.json["violation"], json!({"kind": "deadlock", "name": null}));
-        assert_eq!(r.json["trace"][2]["action"], json!("Acquire(Q)"));
+        assert_eq!(r.json["trace"][2]["action"], json!("Acquire"));
+        assert_eq!(r.json["trace"][2]["call"], json!("Acquire(Q)"));
         assert_eq!(r.json["trace"][2]["vars"]["owner"], json!({"a": "P", "b": "Q"}));
     }
 

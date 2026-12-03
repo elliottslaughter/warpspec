@@ -10,7 +10,10 @@
 //! `DynamicSpec<W>` is the `Spec` the drivers run over it. The table's layout is stable within
 //! one `ABI_VERSION`; `host/include/model_abi.h` declares it for C. Version 2 appends
 //! `overflow_slot` to version 1's table, which still loads, with no overflow's action named.
-//! Version 3 appends `runtime`, which a model running TLC's `TLCGet`, `TLCSet`, `Print` or
+//! Version 3 keeps version 2's layout and tightens two callbacks: `successors` reports its
+//! first overflow where Next meets it among the kept successors, and `traced_successors`
+//! reports each copy of a successor; `--dump-dot` and `--coverage` refuse an older library.
+//! Version 4 appends `runtime`, which a model running TLC's `TLCGet`, `TLCSet`, `Print` or
 //! `PrintT` sets: the runner installs the checker's runtime (`crate::rt`) in it before any
 //! other callback, and calls its `start` once before the search
 //!
@@ -46,9 +49,9 @@ use crate::generated::{GenSink, LiveCheck, LiveMeta, ModelCode, OverflowAction, 
 use crate::trace;
 
 /// The version of the table layout this runner reads, and a model it builds declares
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 /// The oldest table layout this runner reads: version 1 is version 2 without `overflow_slot`,
-/// and version 2 is version 3 without `runtime`
+/// version 3 is version 2's layout, and version 4 is version 3 with `runtime`
 pub const MIN_ABI_VERSION: u32 = 1;
 /// The symbol a model library exports
 pub const ENTRY_SYMBOL: &str = "warpspec_model_vtable";
@@ -249,7 +252,7 @@ pub struct ModelVTable {
     /// action overflows from `state`, or 0 when the model cannot name one, so the overflow's
     /// trace names that action
     pub overflow_slot: Option<unsafe extern "C" fn(ctx: *mut c_void, state: *const u64) -> u32>,
-    /// Version 3: for a model that calls the checker's runtime, else null
+    /// Version 4: for a model that calls the checker's runtime, else null
     pub runtime: *const ModelRuntime,
 }
 
@@ -473,7 +476,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
     // the field reads as absent; every field is valid all zero
     let len = match version {
         1 => std::mem::offset_of!(ModelVTable, overflow_slot),
-        2 => std::mem::offset_of!(ModelVTable, runtime),
+        2 | 3 => std::mem::offset_of!(ModelVTable, runtime),
         _ => size_of::<ModelVTable>(),
     };
     let mut table = std::mem::MaybeUninit::<ModelVTable>::zeroed();
@@ -539,6 +542,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         var_names,
         slot_names,
         live,
+        labels_each_copy: version >= 3,
     }));
 
     let mut init = InitSink { words: m.words, states: Vec::new(), bad: None };
@@ -1527,6 +1531,30 @@ mod tests {
         });
     }
 
+    /// A table before version 3 may report an overflow after the kept successors and each
+    /// slot's successor once, so the labeled search refuses it, while the plain search runs it
+    #[test]
+    fn labeled_search_needs_version_3() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        type P = generated::trace_diehard::Params;
+        let diag = crate::explore::DiagArgs { dump_dot: None, coverage: true };
+        let spill = SpillArgs { spill: None, spill_ram: None };
+        let want = outcome(generated::cpu_run::<generated::Models>(&args(Some(P::meta().name), false), 4, 1 << 16, None, &spill, &CheckpointArgs::default()));
+        let labeled = outcome(crate::explore::run::<P>(&args(Some(P::meta().name), false), 4, &diag));
+        for version in [1, 2] {
+            let vt = Bridge::<P>::vtable(true).cast_mut();
+            unsafe { (*vt).abi_version = version };
+            unsafe { install(vt, None, P::meta().code) }.unwrap();
+            let err = with_dynamic!(D, crate::explore::run::<D>(&args(None, true), 4, &diag)).expect_err("refused");
+            assert!(format!("{err:#}").contains("model ABI version 3 or later"), "version {version}: {err:#}");
+            let got = outcome(generated::cpu_run::<generated::Models>(&args(None, true), 4, 1 << 16, None, &spill, &CheckpointArgs::default()));
+            assert_eq!(got, want, "version {version}'s plain search");
+        }
+        unsafe { install(Bridge::<P>::vtable(true), None, P::meta().code) }.unwrap();
+        let got = outcome(with_dynamic!(D, crate::explore::run::<D>(&args(None, true), 4, &diag)));
+        assert_eq!(got, labeled, "the labeled search through version 3");
+    }
+
     /// An `overflow_slot` a version 1 table cannot have; reading it would fail the run
     unsafe extern "C" fn bad_overflow_slot(_: *mut c_void, _: *const u64) -> u32 {
         u32::MAX
@@ -1544,7 +1572,7 @@ mod tests {
             let err = unsafe { install(vt, None, ModelCode::Library(0)) }.err().map(|e| format!("{e:#}")).unwrap_or_default();
             assert!(err.contains(want), "want {want:?}, got {err:?}");
         };
-        refuse(&|v, _| v.abi_version = ABI_VERSION + 1, "ABI version 4");
+        refuse(&|v, _| v.abi_version = ABI_VERSION + 1, "ABI version 5");
         refuse(&|v, _| v.abi_version = 0, "ABI version 0");
         // a table of another version may be shorter than this one; only its version is read
         let short: &'static u64 = Box::leak(Box::new(7));

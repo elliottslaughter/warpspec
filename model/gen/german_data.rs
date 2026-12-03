@@ -78,7 +78,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = true;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["cache", "chan1", "chan2", "chan3", "invSet", "shrSet", "exGntd", "curCmd", "curPtr", "memData", "auxData"];
-/// The TLC action each slot belongs to, the name a counterexample trace gives its step
+/// The TLC action each slot belongs to: the call with its constant arguments where TLC
+/// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Store(n1,d1)", "Store(n1,d2)", "Store(n2,d1)", "Store(n2,d2)", "SendReq(n1)", "SendReq(n1)", "RecvReq(n1)", "SendInv(n1)", "SendInvAck(n1)", "RecvInvAck(n1)", "RecvInvAck(n1)", "SendGnt(n1)", "RecvGnt(n1)", "SendReq(n2)", "SendReq(n2)", "RecvReq(n2)", "SendInv(n2)", "SendInvAck(n2)", "RecvInvAck(n2)", "RecvInvAck(n2)", "SendGnt(n2)", "RecvGnt(n2)"];
 
 pub type State = [u64; W];
@@ -1353,29 +1354,29 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v656: u64 = (s[0] >> 40) & 0x1;
     let v657: bool = (0x3u64 >> v656) & 1 != 0;
     let v658: bool = v655 & v657;
-    let v659: bool = v593 == 0;
+    let v659: bool = v595 == 0;
     let v660: bool = !v659;
-    let v661: bool = v595 == 1;
+    let v661: bool = v593 == 1;
     let v662: bool = v660 | v661;
-    let v663: bool = v593 == 2;
+    let v663: bool = v595 == 2;
     let v664: bool = !v663;
-    let v665: bool = (0x6u64 >> v595) & 1 != 0;
+    let v665: bool = (0x6u64 >> v593) & 1 != 0;
     let v666: bool = v664 | v665;
     let v667: bool = v662 & v666;
-    let v668: bool = v595 == 0;
+    let v668: bool = v593 == 0;
     let v669: bool = !v668;
-    let v670: bool = v593 == 1;
+    let v670: bool = v595 == 1;
     let v671: bool = v669 | v670;
-    let v672: bool = v595 == 2;
+    let v672: bool = v593 == 2;
     let v673: bool = !v672;
-    let v674: bool = (0x6u64 >> v593) & 1 != 0;
+    let v674: bool = (0x6u64 >> v595) & 1 != 0;
     let v675: bool = v673 | v674;
     let v676: bool = v671 & v675;
     let v677: bool = v667 & v676;
     let v678: bool = !v643;
     let v679: bool = v653 == v656;
     let v680: bool = v678 | v679;
-    let v681: bool = !v670;
+    let v681: bool = !v661;
     let v682: bool = !v681;
     let v683: bool = v592 == 0;
     let v684: bool = v656 == 0;
@@ -1385,7 +1386,7 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v688: bool = v686 & v687;
     let v689: bool = v685 | v688;
     let v691: bool = v682 | v689;
-    let v692: bool = !v661;
+    let v692: bool = !v670;
     let v693: bool = !v692;
     let v694: bool = v594 == 0;
     let v695: bool = v694 & v684;
@@ -1409,20 +1410,20 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v714: bool = v709 & v713;
     let v715: bool = (0x6u64 >> v617) & 1 != 0;
     let v716: bool = !v715;
-    let v717: bool = v661 & v716;
+    let v717: bool = v670 & v716;
     let v718: bool = v629 == 1;
     let v719: bool = !v718;
     let v720: bool = v717 & v719;
     let v721: bool = v644 & v720;
-    let v722: bool = v660 | v721;
+    let v722: bool = v669 | v721;
     let v723: bool = (0x6u64 >> v615) & 1 != 0;
     let v724: bool = !v723;
-    let v725: bool = v670 & v724;
+    let v725: bool = v661 & v724;
     let v726: bool = v627 == 1;
     let v727: bool = !v726;
     let v728: bool = v725 & v727;
     let v729: bool = v644 & v728;
-    let v730: bool = v669 | v729;
+    let v730: bool = v660 | v729;
     let v731: bool = v722 & v730;
     let v732: bool = !v703;
     let v733: bool = v726 & v732;
@@ -1435,7 +1436,7 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v740: bool = v737 | v739;
     let v742: bool = v617 == 1;
     let v743: bool = !v742;
-    let v744: bool = v669 & v743;
+    let v744: bool = v660 & v743;
     let v745: bool = v744 & v719;
     let v746: bool = v740 & v745;
     let v747: bool = v735 | v746;
@@ -1449,7 +1450,7 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v755: bool = v752 | v754;
     let v757: bool = v615 == 1;
     let v758: bool = !v757;
-    let v759: bool = v660 & v758;
+    let v759: bool = v669 & v758;
     let v760: bool = v759 & v727;
     let v761: bool = v755 & v760;
     let v762: bool = v750 | v761;
@@ -1847,7 +1848,7 @@ pub mod trace {
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
                 if r & 3 == super::BUILT && r >> 2 > 0 {
-                    f(k, &t);
+                    for _ in 0..r >> 2 { f(k, &t); }
                 }
             }
             w += 1;

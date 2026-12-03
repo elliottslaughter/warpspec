@@ -68,6 +68,68 @@ pub enum StartKind {
     Set(i64, i64),
 }
 
+/// The runtime effects staged on a branch, boxed so the many branches with none, which the
+/// generator copies down every level of a recursion, each hold one word
+#[derive(Clone, Debug, Default)]
+pub struct Effects(Option<Box<EffectsIn>>);
+
+#[derive(Clone, Debug, Default)]
+struct EffectsIn {
+    /// The temps of the effects the model runs, in evaluation order; the code that runs the
+    /// branch keeps each as a root
+    run: Vec<String>,
+    /// The effects evaluated while generating, in Init and the CONSTRAINT on its states,
+    /// which the model replays when a run starts
+    start: Vec<Start>,
+}
+
+impl Effects {
+    fn get(&mut self) -> &mut EffectsIn {
+        self.0.get_or_insert_default()
+    }
+
+    /// The temps of the effects the model runs
+    pub fn run(&self) -> &[String] {
+        self.0.as_ref().map_or(&[], |e| &e.run)
+    }
+
+    fn push_run(&mut self, t: String) {
+        self.get().run.push(t);
+    }
+
+    fn push_start(&mut self, x: Start) {
+        self.get().start.push(x);
+    }
+
+    /// Drops the effects the model runs, keeping those evaluated while generating
+    pub fn clear_run(&mut self) {
+        if let Some(e) = &mut self.0 {
+            e.run.clear();
+        }
+    }
+
+    /// Takes the effects the model runs
+    pub fn take_run(&mut self) -> Vec<String> {
+        self.0
+            .as_mut()
+            .map(|e| std::mem::take(&mut e.run))
+            .unwrap_or_default()
+    }
+
+    /// The effects evaluated while generating
+    pub fn start(&self) -> &[Start] {
+        self.0.as_ref().map_or(&[], |e| &e.start)
+    }
+
+    /// Takes the effects evaluated while generating
+    pub fn take_start(&mut self) -> Vec<Start> {
+        self.0
+            .as_mut()
+            .map(|e| std::mem::take(&mut e.start))
+            .unwrap_or_default()
+    }
+}
+
 /// The generator's side of the runtime operators
 #[derive(Default)]
 pub struct Runtime {
@@ -83,17 +145,33 @@ pub struct Runtime {
     writes: Cell<bool>,
     /// The last effect number given out; 0 names no effect
     fx: Cell<u64>,
+    /// The registers the ASSUMEs set, as the model sets them when a run starts
+    seeded: RefCell<Vec<Start>>,
+    /// The registers the ASSUMEs set to a value other than an integer, with its text, which
+    /// a read refuses
+    opaque: RefCell<BTreeMap<i64, String>>,
 }
 
 impl Runtime {
     /// Sets register `i` to `v` before Init, as an ASSUME's `TLCSet` leaves it
-    #[allow(
-        dead_code,
-        reason = "the ASSUMEs' TLCSet calls seed the registers through it"
-    )]
-    pub fn seed(&self, i: i64, v: i64) {
-        self.base.borrow_mut().insert(i, v);
-        self.regs.borrow_mut().insert(i, v);
+    pub fn seed(&self, i: i64, v: &CV) {
+        let CV::Int(n) = v else {
+            self.opaque.borrow_mut().insert(i, tlc_text(v));
+            return;
+        };
+        self.base.borrow_mut().insert(i, *n);
+        self.regs.borrow_mut().insert(i, *n);
+        let id = self.next_fx();
+        self.seeded.borrow_mut().push(Start {
+            id,
+            what: StartKind::Set(i, *n),
+        });
+    }
+
+    /// What the ASSUMEs set in the registers, which a model that reads them as it runs sets
+    /// first when a run starts
+    pub fn seeded(&self) -> Vec<Start> {
+        self.seeded.borrow().clone()
     }
 
     /// Puts the registers back to how they were before Init, for another evaluation of it
@@ -118,12 +196,15 @@ impl Runtime {
         }
     }
 
-    /// Stages `f` as a call of user operator `n`, which an operator it runs is reached through
-    pub fn within<T>(&self, n: &str, f: impl FnOnce() -> T) -> T {
+    /// Starts staging a call of user operator `n`, which an operator it runs is reached
+    /// through; [`Runtime::leave`] ends it
+    pub fn enter(&self, n: &str) {
         self.calls.borrow_mut().push(n.to_string());
-        let r = f();
+    }
+
+    /// Ends the call [`Runtime::enter`] started
+    pub fn leave(&self) {
         self.calls.borrow_mut().pop();
-        r
     }
 
     fn next_fx(&self) -> u64 {
@@ -300,6 +381,11 @@ impl<'a> Gen<'a> {
     /// `TLCGet(i)` for register `i`
     fn reg_get(&self, cx: &mut Cx, i: i64) -> R<V> {
         self.volatile();
+        if let Some(v) = self.rt.opaque.borrow().get(&i) {
+            return Err(format!(
+                "TLCGet({i}) where TLC evaluates it for a state reads {v}, which an ASSUME set; only integer registers are supported as states are explored"
+            ));
+        }
         if !cx.when.runs() {
             return match self.rt.regs.borrow().get(&i) {
                 Some(&v) => Ok(V::C(CV::Int(v))),
@@ -336,7 +422,7 @@ impl<'a> Gen<'a> {
             if self.fires_now(cx)? {
                 self.rt.regs.borrow_mut().insert(i, v);
                 let id = self.rt.next_fx();
-                cx.start.push(Start {
+                cx.effects.push_start(Start {
                     id,
                     what: StartKind::Set(i, v),
                 });
@@ -359,7 +445,7 @@ impl<'a> Gen<'a> {
                 "u64",
                 format!("rt::reg_set({on}, {fx}u64, {i}i64, {code})"),
             );
-            cx.effects.push(t);
+            cx.effects.push_run(t);
         }
         Ok(V::C(CV::Bool(true)))
     }
@@ -378,7 +464,7 @@ impl<'a> Gen<'a> {
             }
             if self.fires_now(cx)? {
                 let id = self.rt.next_fx();
-                cx.start.push(Start {
+                cx.effects.push_start(Start {
                     id,
                     what: StartKind::Print(parts),
                 });
@@ -404,7 +490,7 @@ impl<'a> Gen<'a> {
         }
         self.flush(cx, &mut o);
         let end = self.fresh(cx, "u64", format!("rt::pr_end({}, true)", o.tok));
-        cx.effects.push(end);
+        cx.effects.push_run(end);
         Ok(())
     }
 

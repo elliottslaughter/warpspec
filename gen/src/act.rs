@@ -541,8 +541,9 @@ impl<'a> Gen<'a> {
                         }
                     }
                     // TLC splits Next into a call only when its arguments are constants, and
-                    // names the step `Op(a,b)` with their values; a call with any other
-                    // argument is one action named for the operator
+                    // the slot is named `Op(a,b)` with their values, which a trace prints as
+                    // the bare operator, as TLC 1.7 does, and reports as the step's call; a
+                    // call with any other argument is one action named for the operator
                     if argl.iter().any(|a| a == "_") {
                         b.act.enter(n);
                         b.act.fixed = true;
@@ -552,7 +553,8 @@ impl<'a> Gen<'a> {
                         b.act.enter(&format!("{n}({})", argl.join(",")));
                     }
                     b.label.push(format!("{n}({})", argl.join(", ")));
-                    self.enumerate_in(body, &e2, b)
+                    // a recursive operator's actions unroll only as deep as staging would
+                    self.nested(n, || self.enumerate_in(body, &e2, b))
                 }
                 None => self.guard_expr(br, env, e).map(|b| b.into_iter().collect()),
             },
@@ -565,11 +567,12 @@ impl<'a> Gen<'a> {
                     let n2 = self.subst.get(n).map(|s| s.as_str()).unwrap_or(n);
                     if let Some(d) = self.defs.get(n2)
                         && d.params.is_empty()
+                        && !self.startup.iter().any(|s| s == n2)
                     {
                         let mut b = br;
                         b.label.push(n.clone());
                         b.act.enter(n);
-                        return self.enumerate(&d.body, &None, b);
+                        return self.nested(n, || self.enumerate(&d.body, &None, b));
                     }
                 }
                 self.guard_expr(br, env, e).map(|b| b.into_iter().collect())
@@ -1103,7 +1106,9 @@ impl<'a> Gen<'a> {
                 if lookup(env, n).is_none() && !self.is_var(n) && !self.consts.contains_key(n) =>
             {
                 match self.defs.get(n.as_str()) {
-                    Some(d) if d.params.is_empty() => self.conjuncts(&d.body, &None, out),
+                    Some(d) if d.params.is_empty() && !self.startup.contains(n) => {
+                        self.nested(n, || self.conjuncts(&d.body, &None, out))
+                    }
                     _ => {
                         out.push((e, env.clone()));
                         Ok(())
@@ -1111,7 +1116,8 @@ impl<'a> Gen<'a> {
                 }
             }
             Ast::Apply(n, args) => match self.user_call(env, n, args)? {
-                Some((body, e2)) => self.conjuncts(body, &e2, out),
+                // a recursive operator's conjuncts unroll only as deep as staging would
+                Some((body, e2)) => self.nested(n, || self.conjuncts(body, &e2, out)),
                 None => {
                     out.push((e, env.clone()));
                     Ok(())
