@@ -170,7 +170,7 @@ pub trait Sink {
     /// ACTION_CONSTRAINT prunes, and reports their failures to `pruned`
     const PRUNED: bool;
     /// A successor CONSTRAINT or ACTION_CONSTRAINT pruned failed a check TLC still makes on
-    /// it, with the code `pruned` gives
+    /// it, with the code `pruned` gives; called once for each time the successor is generated
     fn pruned(&mut self, code: u32);
 }
 
@@ -19919,7 +19919,10 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                 }
                 if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
                     let code = pruned(s, k, &[]);
-                    if code != 0 {
+                    // once per generated copy, as TLC checks and reports each
+                    let mut j = r >> 2;
+                    while code != 0 && j > 0 {
+                        j -= 1;
                         sink.pruned(code);
                     }
                 }
@@ -20654,7 +20657,10 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             }
             if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
                 let code = pruned_13(s, &[]);
-                if code != 0 {
+                // once per generated copy, as TLC checks and reports each
+                let mut j = r >> 2;
+                while code != 0 && j > 0 {
+                    j -= 1;
                     sink.pruned(code);
                 }
             }
@@ -20841,7 +20847,10 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             }
             if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
                 let code = pruned_19(s, &[]);
-                if code != 0 {
+                // once per generated copy, as TLC checks and reports each
+                let mut j = r >> 2;
+                while code != 0 && j > 0 {
+                    j -= 1;
                     sink.pruned(code);
                 }
             }
@@ -21028,7 +21037,10 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             }
             if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
                 let code = pruned_25(s, &[]);
-                if code != 0 {
+                // once per generated copy, as TLC checks and reports each
+                let mut j = r >> 2;
+                while code != 0 && j > 0 {
+                    j -= 1;
                     sink.pruned(code);
                 }
             }
@@ -21215,7 +21227,10 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             }
             if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
                 let code = pruned_31(s, &[]);
-                if code != 0 {
+                // once per generated copy, as TLC checks and reports each
+                let mut j = r >> 2;
+                while code != 0 && j > 0 {
+                    j -= 1;
                     sink.pruned(code);
                 }
             }
@@ -21402,7 +21417,10 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             }
             if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
                 let code = pruned_37(s, &[]);
-                if code != 0 {
+                // once per generated copy, as TLC checks and reports each
+                let mut j = r >> 2;
+                while code != 0 && j > 0 {
+                    j -= 1;
                     sink.pruned(code);
                 }
             }
@@ -21589,7 +21607,10 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             }
             if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
                 let code = pruned_43(s, &[]);
-                if code != 0 {
+                // once per generated copy, as TLC checks and reports each
+                let mut j = r >> 2;
+                while code != 0 && j > 0 {
+                    j -= 1;
                     sink.pruned(code);
                 }
             }
@@ -21776,7 +21797,10 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             }
             if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
                 let code = pruned_49(s, &[]);
-                if code != 0 {
+                // once per generated copy, as TLC checks and reports each
+                let mut j = r >> 2;
+                while code != 0 && j > 0 {
+                    j -= 1;
                     sink.pruned(code);
                 }
             }
@@ -21963,7 +21987,10 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             }
             if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
                 let code = pruned_55(s, &[]);
-                if code != 0 {
+                // once per generated copy, as TLC checks and reports each
+                let mut j = r >> 2;
+                while code != 0 && j > 0 {
+                    j -= 1;
                     sink.pruned(code);
                 }
             }
@@ -22150,7 +22177,10 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             }
             if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
                 let code = pruned_61(s, &[]);
-                if code != 0 {
+                // once per generated copy, as TLC checks and reports each
+                let mut j = r >> 2;
+                while code != 0 && j > 0 {
+                    j -= 1;
                     sink.pruned(code);
                 }
             }
@@ -22337,7 +22367,10 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             }
             if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
                 let code = pruned_67(s, &[]);
-                if code != 0 {
+                // once per generated copy, as TLC checks and reports each
+                let mut j = r >> 2;
+                while code != 0 && j > 0 {
+                    j -= 1;
                     sink.pruned(code);
                 }
             }
@@ -22524,7 +22557,10 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             }
             if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
                 let code = pruned_73(s, &[]);
-                if code != 0 {
+                // once per generated copy, as TLC checks and reports each
+                let mut j = r >> 2;
+                while code != 0 && j > 0 {
+                    j -= 1;
                     sink.pruned(code);
                 }
             }
@@ -22711,7 +22747,10 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             }
             if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
                 let code = pruned_79(s, &[]);
-                if code != 0 {
+                // once per generated copy, as TLC checks and reports each
+                let mut j = r >> 2;
+                while code != 0 && j > 0 {
+                    j -= 1;
                     sink.pruned(code);
                 }
             }

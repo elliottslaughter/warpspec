@@ -94,7 +94,8 @@ pub trait GenSink<St> {
     fn generated(&mut self);
     fn emit(&mut self, s: &St);
     fn overflow(&mut self);
-    /// A pruned successor failed a check TLC still makes on it, with this failure code
+    /// A pruned successor failed a check TLC still makes on it, with this failure code, once
+    /// for each time it is generated
     fn pruned(&mut self, code: u32);
 }
 

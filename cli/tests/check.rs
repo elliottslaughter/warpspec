@@ -997,6 +997,23 @@ mod continue_search {
     }
 
     #[test]
+    fn pruned_states_count_once_per_generated_copy() {
+        // Next generates each step twice and the CONSTRAINT prunes x = 3: TLC -continue reports
+        // Small at the kept x = 2 once and at the pruned x = 3 once for each copy
+        let want = tlc("continue_pruned-continue-w1.log");
+        let (out, v) = continued(&["check", "cli/tests/specs/ContinuePruned.tla"]);
+        assert_eq!(out.status.code(), Some(12), "{v}");
+        assert_eq!(counts(&v), (want.distinct, want.generated, want.depth));
+        assert_eq!(counts(&v), (3, 7, 3));
+        let found = v["violations"].as_array().expect("violations");
+        assert_eq!(found.len(), 1, "{v}");
+        assert_eq!(found[0]["name"], "Small");
+        assert_eq!(found[0]["states"].as_u64(), Some(want.failed["Small"]));
+        assert_eq!(want.failed["Small"], 3);
+        assert_eq!(steps(&found[0]["trace"]), want.first["Small"]);
+    }
+
+    #[test]
     fn no_violation_passes_as_without_continue() {
         let want = tlc("continue_grid_clean-continue-w1.log");
         let plain = tlc("continue_grid_clean-w1.log");
