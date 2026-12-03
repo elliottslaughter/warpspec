@@ -193,17 +193,24 @@ function setVersion(/** @type {string | undefined} */ v) {
   }
   const lockFile = path.join(ROOT, "Cargo.lock");
   const lock = fs.readFileSync(lockFile, "utf8");
+  const xtaskManifest = path.join(ROOT, "xtask", "Cargo.toml");
+  const xtaskLockFile = path.join(ROOT, "xtask", "Cargo.lock");
+  const xtaskLock = fs.readFileSync(xtaskLockFile, "utf8");
   fs.writeFileSync(cargoToml, updated);
+  // a failure puts Cargo.toml and both lockfiles back so nothing is left half bumped
+  const restore = (/** @type {string} */ why) => {
+    fs.writeFileSync(cargoToml, text);
+    fs.writeFileSync(lockFile, lock);
+    fs.writeFileSync(xtaskLockFile, xtaskLock);
+    die(`${why}; Cargo.toml and the lockfiles are unchanged`);
+  };
   // rewrites only the workspace crates' entries in Cargo.lock, offline when the registry
-  // cache allows it; a failure puts Cargo.toml back so nothing is left half bumped
-  const offline = spawnSync("cargo", ["update", "--workspace", "--offline"], { cwd: ROOT, stdio: "ignore" });
-  if (offline.status !== 0) {
-    const online = spawnSync("cargo", ["update", "--workspace"], { cwd: ROOT, stdio: "inherit" });
-    if (online.status !== 0) {
-      fs.writeFileSync(cargoToml, text);
-      fs.writeFileSync(lockFile, lock);
-      die("cargo update --workspace failed; Cargo.toml and Cargo.lock are unchanged");
-    }
+  // cache allows it
+  if (!cargoOfflineFirst(["update", "--workspace"])) restore("cargo update --workspace failed");
+  // xtask is its own workspace whose lockfile pins the root crates it uses by path, so
+  // resolving it refreshes those entries and keeps CI's `cargo metadata --locked` passing
+  if (!cargoOfflineFirst(["metadata", "--format-version", "1", "--manifest-path", xtaskManifest])) {
+    restore("cargo metadata on xtask failed");
   }
 
   for (const dir of [MAIN, ...platformDirs()]) {
@@ -217,6 +224,13 @@ function setVersion(/** @type {string | undefined} */ v) {
     writeJson(manifestPath(dir), pkg);
   }
   checkVersions(version);
+}
+
+/** Runs cargo offline when the registry cache allows it, else online; true on success */
+function cargoOfflineFirst(/** @type {string[]} */ args) {
+  const offline = spawnSync("cargo", [...args, "--offline"], { cwd: ROOT, stdio: "ignore" });
+  if (offline.status === 0) return true;
+  return spawnSync("cargo", args, { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] }).status === 0;
 }
 
 /** Copies the license files into a package */
@@ -476,7 +490,9 @@ function smoke(args) {
         lockJson.result !== "ok" ||
         lockJson.stats.distinct !== 20 ||
         lockJson.stats.generated !== 49 ||
-        lockJson.stats.depth !== 5
+        lockJson.stats.depth !== 5 ||
+        // the default CPU path must be the Cranelift JIT, not a silent rustc fallback
+        lockJson.cpu_backend !== "jit"
       ) {
         die(`${how}: Lock.tla gave exit ${lock.status}: ${lock.stdout}${lock.stderr}`);
       }
@@ -485,7 +501,7 @@ function smoke(args) {
       if (jugs.status !== 12 || jugsJson.result !== "violation" || jugsJson.violation.property !== "NotSolved") {
         die(`${how}: Jugs.tla gave exit ${jugs.status}: ${jugs.stdout}${jugs.stderr}`);
       }
-      console.log(`${how}: Lock.tla ok (20 distinct, 49 generated, depth 5), Jugs.tla exit 12 NotSolved`);
+      console.log(`${how}: Lock.tla ok on the JIT (20 distinct, 49 generated, depth 5), Jugs.tla exit 12 NotSolved`);
     }
 
     // without its platform package the shim must say what is missing and how to fix it
