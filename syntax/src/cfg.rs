@@ -12,7 +12,7 @@
 //! A value `v` is an integer from -2147483648 to 2147483647, a string without escape
 //! sequences, `TRUE`, `FALSE`, a model value (any other name), a set `{...}` or a tuple
 //! `<<...>>` of values separated by commas. Negative numbers and tuples go beyond TLC, whose
-//! config parser rejects both (it reads one token too many after `-n`), as everystate's does.
+//! config parser rejects both (it reads one token too many after `-n`).
 //! `F(a, b) = v` gives the operator constant `F` the value `v` at the arguments `a, b`, as in
 //! TLC, which looks each call up in the table of every such entry for `F`. A name may be an operator
 //! symbol, such as `++` or `\\oplus`, and the constant or definition an entry names may be

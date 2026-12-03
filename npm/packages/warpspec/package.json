@@ -1,7 +1,7 @@
 {
   "name": "warpspec",
   "version": "0.1.0",
-  "description": "Explicit-state TLA+ model checking on an NVIDIA GPU or every CPU core",
+  "description": "Explicit-state TLA+ model checking on an NVIDIA or Apple Silicon GPU, or every CPU core",
   "keywords": [
     "tla+",
     "tlaplus",

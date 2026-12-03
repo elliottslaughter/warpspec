@@ -1,7 +1,7 @@
 // Splits TLC's JFR execution samples into where the time goes
 //
 // usage: java scripts/JfrSplit.java <recording.jfr> (`cargo xtask tlc profile` runs it)
-// The JRE on `code` ships jdk.jfr but no `jfr` CLI, so this reads the recording
+// Some JREs ship jdk.jfr but no `jfr` CLI, so this reads the recording
 // through the consumer API. Each sample goes to the first category whose
 // pattern matches a frame, searching from the top of the stack, so a fingerprint
 // computed inside next-state evaluation counts as fingerprinting

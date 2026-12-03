@@ -1,5 +1,6 @@
 [package]
 name = "tla-gpu-gen"
+description = "Compile a TLA+ spec and its TLC config into a model for warpspec's GPU and CPU checkers"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
