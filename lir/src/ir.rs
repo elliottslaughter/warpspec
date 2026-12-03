@@ -436,9 +436,10 @@ impl HostFn {
             HostFn::PrNext | HostFn::PrEnd => (vec![u.clone(), b], u),
             HostFn::VisitInt => (vec![i], Ty::Unit),
             HostFn::VisitBool => (vec![b], Ty::Unit),
-            HostFn::VisitString | HostFn::VisitModelValue | HostFn::VisitOpen | HostFn::VisitField => {
-                (vec![u32_], Ty::Unit)
-            }
+            HostFn::VisitString
+            | HostFn::VisitModelValue
+            | HostFn::VisitOpen
+            | HostFn::VisitField => (vec![u32_], Ty::Unit),
             HostFn::VisitClose => (vec![], Ty::Unit),
         }
     }

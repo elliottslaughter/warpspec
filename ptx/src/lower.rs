@@ -1909,7 +1909,9 @@ impl<'m> Tr<'_, 'm> {
         match s {
             // emit refuses a model that checks pruned states first
             SinkCall::Pruned(_) => {
-                return Err("a check on a pruned state, which the PTX lowering does not make".into());
+                return Err(
+                    "a check on a pruned state, which the PTX lowering does not make".into(),
+                );
             }
             SinkCall::Generated => {
                 self.b.push(Inst::Op2 {

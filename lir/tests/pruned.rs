@@ -42,7 +42,11 @@ impl Sink for Calls<'_> {
 /// the initial state, the cursor unused
 fn decode(name: &str, k: u32, i: usize) -> Vec<VisitOp> {
     let m = warpspec_lir::rust::lower_checking_pruned(&model(name)).expect("lowers");
-    let t = m.pruned_trace.clone().expect("decoders").expect("decoders lower");
+    let t = m
+        .pruned_trace
+        .clone()
+        .expect("decoders")
+        .expect("decoders lower");
     let run = Module {
         funcs: m.funcs.iter().chain(&t.funcs).cloned().collect(),
         pruned_trace: None,
@@ -53,7 +57,9 @@ fn decode(name: &str, k: u32, i: usize) -> Vec<VisitOp> {
     let ty = |n: usize| f.locals[f.params[n].local.0 as usize].ty.clone();
     let arr = |n: usize, xs: &[u64]| match ty(n) {
         warpspec_lir::ir::Ty::Array(_, len) => Value::Array(
-            (0..len as usize).map(|j| Value::Int(Int::U64, i128::from(xs.get(j).copied().unwrap_or(0)))).collect(),
+            (0..len as usize)
+                .map(|j| Value::Int(Int::U64, i128::from(xs.get(j).copied().unwrap_or(0))))
+                .collect(),
         ),
         t => panic!("{t:?}"),
     };
@@ -61,9 +67,17 @@ fn decode(name: &str, k: u32, i: usize) -> Vec<VisitOp> {
         warpspec_lir::ir::Ty::Int(it) => Value::Int(it, i128::from(v)),
         t => panic!("{t:?}"),
     };
-    let mut args = vec![arr(0, &m.meta.init[..words]), int(1, u64::from(k)), arr(2, &[]), int(3, i as u64)];
+    let mut args = vec![
+        arr(0, &m.meta.init[..words]),
+        int(1, u64::from(k)),
+        arr(2, &[]),
+        int(3, i as u64),
+    ];
     let mut calls = Calls(Vec::new(), &t.strings);
-    Interp::new(&run).expect("interp").call("pruned_var", &mut args, Some(&mut calls)).expect("decodes");
+    Interp::new(&run)
+        .expect("interp")
+        .call("pruned_var", &mut args, Some(&mut calls))
+        .expect("decodes");
     calls.0
 }
 
@@ -72,10 +86,20 @@ fn trace_pruned_decoders_run() {
     use VisitOp::*;
     // Up(2) from x = 0: x' = 2, pair' = {2, 0}, r' = [a |-> 2, b |-> "lo"]
     assert_eq!(decode("trace_pruned", 1, 0), [Int(2)]);
-    assert_eq!(decode("trace_pruned", 1, 1), [Open(0), Int(0), Int(2), Close]);
+    assert_eq!(
+        decode("trace_pruned", 1, 1),
+        [Open(0), Int(0), Int(2), Close]
+    );
     assert_eq!(
         decode("trace_pruned", 1, 2),
-        [Open(2), Field("a".into()), Int(2), Field("b".into()), String("lo".into()), Close]
+        [
+            Open(2),
+            Field("a".into()),
+            Int(2),
+            Field("b".into()),
+            String("lo".into()),
+            Close
+        ]
     );
 }
 

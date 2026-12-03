@@ -6836,61 +6836,51 @@ fn cpu_backend_choice_falls_back_or_refuses() {
     assert_eq!(json(&out)["cpu_backend"], "c");
 }
 
-/// A model that checks the states its CONSTRAINT prunes, as TLC does, stays off the
-/// zero-rustc backends, whose lowering skips those checks and would pass the violation only a
-/// pruned state shows: `auto` checks it with the rustc runner and finds that violation, and
-/// an explicit `jit` or `c` refuses it naming the constraint and the invariant
+/// A model that checks the states its CONSTRAINT prunes, as TLC does, runs on the Cranelift
+/// JIT, which makes those checks: `auto` finds the violation only a pruned state shows and
+/// prints its trace as the rustc runner does, while the C model library, whose lowering skips
+/// those checks, refuses the model
 #[test]
-fn pruned_state_checks_keep_a_model_on_the_rustc_runner() {
+fn pruned_state_checks_run_on_the_jit() {
     let args = ["check", "specs/regress/TracePruned.tla", "--cpu", "--json"];
     // TLC: Inv is violated at x = 4, a successor Small prunes
     let out = run(&args);
     let v = json(&out);
     assert_eq!(out.status.code(), Some(12), "{v}");
-    assert_eq!(v["cpu_backend"], "rustc", "{v}");
+    assert_eq!(v["cpu_backend"], "jit", "{v}");
     assert_eq!(v["violation"]["property"], "Inv", "{v}");
-    let notes = v["notes"].to_string();
-    assert!(
-        notes.contains(
-            "CONSTRAINT Small prunes states TLC still checks (Inv), which the C lowering skips"
-        ),
-        "{v}"
-    );
+    let rustc = run(&[&args[..], &["--cpu-backend", "rustc"]].concat());
+    let r = json(&rustc);
+    assert_eq!(rustc.status.code(), Some(12), "{r}");
+    assert_eq!(v["trace"], r["trace"], "{v}\n{r}");
+    let last = &v["trace"][2];
+    assert_eq!(last["pruned"], true, "{v}");
+    assert_eq!(last["tla"]["pair"], "{2, 4}", "{v}");
+    assert_eq!(last["tla"]["r"], "[a |-> 4, b |-> \"hi\"]", "{v}");
 
-    for backend in ["jit", "c"] {
-        let out = run(&[&args[..], &["--cpu-backend", backend]].concat());
-        let v = json(&out);
-        assert_eq!(out.status.code(), Some(1), "{v}");
-        assert_eq!(v["error"]["kind"], "usage", "{v}");
-        let msg = v["error"]["message"].as_str().expect("a message");
-        assert!(
-            msg.starts_with(&format!("--cpu-backend {backend}: "))
-                && msg.contains("CONSTRAINT Small prunes"),
-            "{v}"
-        );
-        let hint = v["error"]["hint"].as_str().expect("a hint");
-        assert!(hint.contains("rustc CPU runner"), "{v}");
-    }
+    let out = run(&[&args[..], &["--cpu-backend", "c"]].concat());
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(1), "{v}");
+    let msg = v["error"]["message"].as_str().expect("a message");
+    assert!(msg.contains("which the C model library skips"), "{v}");
 
     // a PROPERTY's state predicate, checked on the initial states the constraint prunes,
-    // is refused the same way
-    let out = run(&[
+    // fails there as under the rustc runner
+    let args = [
         "check",
         "specs/regress/PrunedStart.tla",
         "specs/regress/PrunedStartProp.cfg",
         "--cpu",
-        "--cpu-backend",
-        "jit",
         "--json",
-    ]);
+    ];
+    let out = run(&[&args[..], &["--cpu-backend", "jit"]].concat());
     let v = json(&out);
-    assert_eq!(out.status.code(), Some(1), "{v}");
-    let msg = v["error"]["message"].as_str().expect("a message");
-    assert!(
-        msg.starts_with("--cpu-backend jit: ")
-            && msg.contains("CONSTRAINT Small prunes states TLC still checks (Low)"),
-        "{v}"
-    );
+    let rustc = run(&[&args[..], &["--cpu-backend", "rustc"]].concat());
+    let r = json(&rustc);
+    assert_eq!(out.status.code(), Some(13), "{v}");
+    assert_eq!(rustc.status.code(), Some(13), "{r}");
+    assert_eq!(v["violation"], r["violation"], "{v}\n{r}");
+    assert_eq!(v["trace"], r["trace"], "{v}\n{r}");
 }
 
 /// The JIT's verification and the C library are cached with the model, so a second check

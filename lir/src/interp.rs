@@ -16,8 +16,8 @@
 use std::collections::HashMap;
 
 use crate::ir::{
-    Arg, BinOp, Block, ConstVal, Expr, ExprKind, Func, HostFn, Int, Intrinsic, Label, Module, Pass, Place,
-    SinkCall, Stmt, Ty, UnOp,
+    Arg, BinOp, Block, ConstVal, Expr, ExprKind, Func, HostFn, Int, Intrinsic, Label, Module, Pass,
+    Place, SinkCall, Stmt, Ty, UnOp,
 };
 
 /// A value of the IR
@@ -720,10 +720,9 @@ impl<'i, 'm, 's> Run<'i, 'm, 's> {
                 for x in xs {
                     vs.push(self.expr(fr, x)?);
                 }
-                let sink = self
-                    .sink
-                    .as_deref_mut()
-                    .ok_or_else(|| Error::Malformed(format!("{}: a visitor call without a sink", f.name())))?;
+                let sink = self.sink.as_deref_mut().ok_or_else(|| {
+                    Error::Malformed(format!("{}: a visitor call without a sink", f.name()))
+                })?;
                 sink.visit(*f, &vs)?;
                 Value::Unit
             }
@@ -755,7 +754,10 @@ impl<'i, 'm, 's> Run<'i, 'm, 's> {
                         })?)
                     }
                     (SinkCall::Pruned(_), Some(_)) => {
-                        return malformed(format!("{}: a pruned state's code that is not an integer", fr.f.name));
+                        return malformed(format!(
+                            "{}: a pruned state's code that is not an integer",
+                            fr.f.name
+                        ));
                     }
                     (SinkCall::Emit(_) | SinkCall::Pruned(_), None) => {
                         unreachable!("evaluated above")

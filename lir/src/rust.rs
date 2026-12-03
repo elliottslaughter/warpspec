@@ -19,8 +19,8 @@ use syn::{
 use crate::gpu::Blocker;
 use crate::ir::{
     Arg, Arm, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, HostFn, Int, Intrinsic, Label,
-    Live, Liveness, Local, LocalDecl, Meta, Module, Param, Pass, Place, PrunedTrace, SinkCall, Stmt,
-    Table, Ty, UnOp, VisitOp,
+    Live, Liveness, Local, LocalDecl, Meta, Module, Param, Pass, Place, PrunedTrace, SinkCall,
+    Stmt, Table, Ty, UnOp, VisitOp,
 };
 
 type R<T> = Result<T, String>;
@@ -277,17 +277,19 @@ fn visit_ops(e: &SynExpr, ops: &mut Vec<VisitOp>) -> R<()> {
             });
             Ok(())
         }
-        _ => Err(format!(
-            "an init_pruned_var arm holding {}",
-            expr_kind(e)
-        )),
+        _ => Err(format!("an init_pruned_var arm holding {}", expr_kind(e))),
     }
 }
 
 /// `Kind::Set`, `Kind::Seq`, `Kind::Rec` or `Kind::Fun` as the visitor's kind code
 fn kind_code(p: &syn::Path) -> R<u32> {
     let segs: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
-    match segs.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    match segs
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
         ["Kind", "Set"] => Ok(0),
         ["Kind", "Seq"] => Ok(1),
         ["Kind", "Rec"] => Ok(2),
@@ -983,7 +985,10 @@ impl ModuleCx {
                         Some(n) => u64::try_from(n).map_err(|_| "FAM out of range")?,
                         None => 1,
                     };
-                    T::Ref(Box::new(T::Array(Box::new(T::Int(Int::U64)), fam.max(1))), false)
+                    T::Ref(
+                        Box::new(T::Array(Box::new(T::Int(Int::U64)), fam.max(1))),
+                        false,
+                    )
                 }
                 t => self.ty(t)?,
             };
@@ -1497,7 +1502,11 @@ impl<'m> FnCx<'m> {
     /// labeled block around it, so none falls through
     fn unit_switch(&mut self, mt: &ExprMatch) -> R<Stmt> {
         let label = self.label();
-        let Stmt::Switch { scrutinee, mut arms } = self.switch(mt, &T::Unit)? else {
+        let Stmt::Switch {
+            scrutinee,
+            mut arms,
+        } = self.switch(mt, &T::Unit)?
+        else {
             unreachable!("switch gives a switch")
         };
         for a in &mut arms {

@@ -146,7 +146,9 @@ fn check_codes(module: &Module) -> Result<()> {
     if m.pruned_lowered
         && (m.pruned_property != PRUNED_PROPERTY || m.pruned_truncated != PRUNED_TRUNCATED)
     {
-        return Err(eyre!("the model's pruned-state codes are not the model ABI's"));
+        return Err(eyre!(
+            "the model's pruned-state codes are not the model ABI's"
+        ));
     }
     Ok(())
 }
@@ -479,9 +481,9 @@ unsafe extern "C" fn successors(
         let at = buf.overflow_at().unwrap_or(usize::MAX);
         let mut pruned = buf.pruned().iter().peekable();
         let mut pruned_until = |i: usize, after_overflow: bool| {
-            while let Some(p) = pruned.next_if(|p| {
-                p.at < i || (p.at == i && (p.overflows == 0 || after_overflow))
-            }) {
+            while let Some(p) =
+                pruned.next_if(|p| p.at < i || (p.at == i && (p.overflows == 0 || after_overflow)))
+            {
                 let word = u64::from(p.code);
                 // SAFETY: the ABI's emit contract; the event's state is one word
                 unsafe { emit(user, SUCC_PRUNED, &word) };
@@ -615,7 +617,8 @@ impl interp::Sink for VisitSink<'_> {
     fn pruned(&mut self, _: u32) {}
 
     fn visit(&mut self, f: HostFn, args: &[interp::Value]) -> Result<(), interp::Error> {
-        let bad = || interp::Error::Malformed(format!("{}: arguments of the wrong kinds", f.name()));
+        let bad =
+            || interp::Error::Malformed(format!("{}: arguments of the wrong kinds", f.name()));
         let int = |k: usize| match args.get(k) {
             Some(interp::Value::Int(_, v)) => Ok(*v),
             _ => Err(bad()),
@@ -648,7 +651,9 @@ fn value_of(ty: &Ty, words: &[u64]) -> Option<interp::Value> {
     match ty {
         Ty::Array(e, n) if **e == Ty::Int(Int::U64) => Some(interp::Value::Array(
             (0..*n as usize)
-                .map(|k| interp::Value::Int(Int::U64, i128::from(words.get(k).copied().unwrap_or(0))))
+                .map(|k| {
+                    interp::Value::Int(Int::U64, i128::from(words.get(k).copied().unwrap_or(0)))
+                })
                 .collect(),
         )),
         Ty::Int(i) => Some(interp::Value::Int(*i, i.wrap(i128::from(*words.first()?)))),
