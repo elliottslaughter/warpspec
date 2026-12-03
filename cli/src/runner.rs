@@ -64,8 +64,8 @@ fn cargo_home() -> Option<PathBuf> {
 
 /// A digest of everything in cargo's config that can set a build's Rust flags: the
 /// `CARGO_BUILD_RUSTFLAGS` and `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` variables among `vars`, and
-/// the config files in `dir`, its ancestors and `home`, whole, since cargo merges them and one
-/// may set flags through another key or an include
+/// the config files in `dir`, its ancestors and `home` with the files they include, whole,
+/// since cargo merges them and one may set flags through another key
 fn config_digest(
     dir: &Path,
     vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
@@ -81,20 +81,54 @@ fn config_digest(
         })
         .collect();
     flags.sort();
-    let dirs = dir
+    let mut todo: Vec<PathBuf> = dir
         .ancestors()
         .map(|d| d.join(".cargo"))
         .chain(home)
-        .flat_map(|d| [d.join("config.toml"), d.join("config")]);
-    let files: Vec<(String, Vec<u8>)> = dirs
-        .filter_map(|f| Some((f.display().to_string(), std::fs::read(&f).ok()?)))
+        .flat_map(|d| [d.join("config.toml"), d.join("config")])
         .collect();
+    todo.reverse();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    while let Some(f) = todo.pop() {
+        let name = f.display().to_string();
+        // cargo refuses a cycle of includes, so its build fails before this key matters
+        if files.iter().any(|(n, _)| *n == name) {
+            continue;
+        }
+        let Ok(text) = std::fs::read(&f) else {
+            continue;
+        };
+        todo.extend(includes(&f, &text).into_iter().rev());
+        files.push((name, text));
+    }
     let parts = flags.iter().map(|f| f.as_bytes()).chain(
         files
             .iter()
             .flat_map(|(name, text)| [name.as_bytes(), text.as_slice()]),
     );
     cache::hash_parts(parts)
+}
+
+/// The files the config file `file`, holding `text`, includes, each relative to its directory;
+/// none for text cargo cannot parse either
+fn includes(file: &Path, text: &[u8]) -> Vec<PathBuf> {
+    let table = std::str::from_utf8(text)
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok());
+    let paths: Vec<&str> = match table.as_ref().and_then(|t| t.get("include")) {
+        Some(toml::Value::String(p)) => vec![p],
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| match v {
+                toml::Value::String(p) => Some(p.as_str()),
+                toml::Value::Table(t) => t.get("path")?.as_str(),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let base = file.parent().unwrap_or(Path::new(""));
+    paths.into_iter().map(|p| base.join(p)).collect()
 }
 
 /// The cache key of the runner built for `source` on `arch` from the driver sources in
@@ -559,7 +593,42 @@ mod tests {
         let ancestor = digest(vec![]);
         assert_ne!(bare, ancestor);
         std::fs::write(home.join("config.toml"), "[build]\njobs = 2\n").unwrap();
-        assert_ne!(ancestor, digest(vec![]));
+        let homed = digest(vec![]);
+        assert_ne!(ancestor, homed);
+        // an included file sets flags as its includer would, a nested include too
+        std::fs::write(
+            home.join("config.toml"),
+            "include = [\"flags.toml\", { path = \"more/extra.toml\", optional = true }]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("flags.toml"),
+            "include = \"flags.toml\"\n[build]\nrustflags = [\"-Copt-level=0\"]\n",
+        )
+        .unwrap();
+        let included = digest(vec![]);
+        assert_ne!(homed, included);
+        std::fs::write(
+            home.join("flags.toml"),
+            "[build]\nrustflags = [\"-Copt-level=1\"]\n",
+        )
+        .unwrap();
+        let edited = digest(vec![]);
+        assert_ne!(included, edited);
+        std::fs::create_dir_all(home.join("more")).unwrap();
+        std::fs::write(
+            home.join("more/extra.toml"),
+            "[build]\nrustflags = [\"-Copt-level=2\"]\n",
+        )
+        .unwrap();
+        assert_ne!(edited, digest(vec![]));
+        assert_eq!(
+            includes(
+                &home.join("config.toml"),
+                &std::fs::read(home.join("config.toml")).unwrap()
+            ),
+            [home.join("flags.toml"), home.join("more/extra.toml")]
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
