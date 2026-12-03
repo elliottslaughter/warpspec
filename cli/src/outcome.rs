@@ -117,6 +117,8 @@ pub enum EvalError {
     /// A value fell outside the state encoding, or an action's evaluation failed before its
     /// guards were checked
     EncodingOverflow(OverflowSite),
+    /// Evaluating the cfg's VIEW on an initial state failed (TLC's exit 75)
+    InitView,
 }
 
 /// Where an encoding overflow happened
@@ -291,8 +293,10 @@ impl Verdict {
             Self::Error(
                 EvalError::Invariant(_) | EvalError::EncodingOverflow(OverflowSite::Invariant(_)),
             ) => 76,
-            // TLC's exit for an error raised while computing a successor
-            Self::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. })) => 75,
+            // TLC's exit for an error raised while computing a successor or its fingerprint
+            Self::Error(
+                EvalError::EncodingOverflow(OverflowSite::Next { .. }) | EvalError::InitView,
+            ) => 75,
             Self::Stopped(_) => 1,
             Self::Violations { found, .. } => found.primary().failure.verdict().exit_code(),
             Self::Paused { .. } => 3,
@@ -657,7 +661,7 @@ fn traces_error(raw: Option<&Value>, e: &EvalError) -> bool {
         EvalError::EncodingOverflow(OverflowSite::Next { .. }) => {
             field("kind") == Some("encoding overflow")
         }
-        EvalError::Assumption(_) => false,
+        EvalError::Assumption(_) | EvalError::InitView => false,
     }
 }
 
@@ -797,6 +801,7 @@ enum CheckerError {
     Violated(String),
     EvalError(String),
     Overflow(OverflowSite),
+    InitView,
     Deadlock,
     Capacity(String),
     Other(String),
@@ -815,6 +820,8 @@ fn parse_errors(errs: &str) -> Vec<CheckerError> {
             CheckerError::EvalError(n.to_string())
         } else if let Some(n) = part.strip_prefix("encoding overflow in invariant ") {
             CheckerError::Overflow(OverflowSite::Invariant(n.to_string()))
+        } else if part == tla_gpu_host::generated::INIT_VIEW_ERROR {
+            CheckerError::InitView
         } else if part == "encoding overflow" {
             CheckerError::Overflow(OverflowSite::Next { action: None })
         } else if part == "deadlock" {
@@ -855,6 +862,10 @@ fn checker_errors(errs: &str) -> Verdict {
     if let Some(CheckerError::EvalError(n)) = find(|e| matches!(e, CheckerError::EvalError(_))) {
         return Verdict::Error(EvalError::Invariant(n.clone()));
     }
+    // the initial states hold no deeper error, and the run stops once they are checked
+    if find(|e| matches!(e, CheckerError::InitView)).is_some() {
+        return Verdict::Error(EvalError::InitView);
+    }
     // an overflow in an invariant comes from the invariant's check, before one in Next
     let overflow = find(|e| matches!(e, CheckerError::Overflow(OverflowSite::Invariant(_))))
         .or_else(|| find(|e| matches!(e, CheckerError::Overflow(_))));
@@ -888,6 +899,7 @@ pub fn level_failures(stderr: &str) -> Vec<Verdict> {
             CheckerError::Violated(property) => Some(Verdict::Violated { property }),
             CheckerError::EvalError(n) => Some(Verdict::Error(EvalError::Invariant(n))),
             CheckerError::Overflow(n) => Some(Verdict::Error(EvalError::EncodingOverflow(n))),
+            CheckerError::InitView => Some(Verdict::Error(EvalError::InitView)),
             CheckerError::Deadlock => Some(Verdict::Deadlock),
             CheckerError::Capacity(_) | CheckerError::Other(_) => None,
         })

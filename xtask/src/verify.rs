@@ -136,6 +136,7 @@ impl Outcome {
             // encoding overflow, and names the invariant or liveness atom whose evaluation failed
             Self::EvaluationError(None) => Agreement::outcome(
                 text == "encoding overflow"
+                    || text == "error evaluating the cfg's VIEW on an initial state"
                     || text.starts_with("error evaluating invariant ")
                     || text.starts_with("error evaluating liveness atom "),
             ),

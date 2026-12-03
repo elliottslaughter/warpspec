@@ -267,10 +267,14 @@ pub(crate) fn mask_deadlock(err: u64, deadlock: bool) -> u64 {
     if deadlock { err } else { err & !ERR_DEADLOCK }
 }
 
+/// The checker error of a run that stops where TLC fails to evaluate the VIEW of an initial
+/// state (TLC's exit 75), told apart from an overflow computing a successor
+pub const INIT_VIEW_ERROR: &str = "error evaluating the cfg's VIEW on an initial state";
+
 /// Stops the run, once the initial states are checked, where TLC stops evaluating the VIEW of
-/// the initial state after them: as an error in computing a state, TLC's exit 75
+/// the initial state after them
 pub(crate) fn init_error<P: Spec>() -> Result<()> {
-    if P::meta().init_error { check_err(ERR_ENCODING) } else { Ok(()) }
+    if P::meta().init_error { bail!("checker error: {INIT_VIEW_ERROR}") } else { Ok(()) }
 }
 
 /// Whether and how a run that stops on the spec looks for its counterexample
@@ -1341,13 +1345,13 @@ impl WithModel for CpuBfs<'_> {
         let t = args.trace;
         compact_view::<P>(compact)?;
         if !args.skip_liveness && P::meta().live.on {
-            if compact.is_some() {
-                bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
-            }
-
             // the generator refuses these, and a model library's `has_view` is checked here
             if P::meta().view {
                 bail!("liveness PROPERTIES under the cfg's VIEW are not supported: TLC checks them on the graph of views, whose cycles need not be behaviors' (--skip-liveness checks safety only)");
+            }
+
+            if compact.is_some() {
+                bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
             }
 
             if ck.active() {

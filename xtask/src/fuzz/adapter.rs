@@ -47,7 +47,7 @@ pub enum Outcome {
     /// safety (12) or a liveness (13) violation
     Counterexample { exit: TlcViolation, what: String },
     /// An error TLC reports as a failed evaluation (75 to 77): an invariant whose evaluation
-    /// failed
+    /// failed, or the cfg's VIEW on an initial state
     EvalError { exit: u8, message: String },
     /// warpspec's `encoding_overflow`: a successor value outside the state encoding, or an
     /// action whose evaluation failed, which warpspec does not tell apart. Also a generation

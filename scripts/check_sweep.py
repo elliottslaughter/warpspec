@@ -28,7 +28,7 @@ def error_exit(err):
     kind = err.get("kind")
     if kind == "evaluation" or (kind == "encoding_overflow" and err.get("invariant")):
         return 76
-    if kind == "encoding_overflow":
+    if kind in ("encoding_overflow", "view_evaluation"):
         return 75
     return None
 
