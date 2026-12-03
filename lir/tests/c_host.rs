@@ -463,9 +463,11 @@ fn live_atoms_agree(name: &str) -> Result<usize, String> {
 
 #[test]
 fn c_liveness_atoms_match_the_interpreter_under_sanitizers() {
+    // live_aba_asyn_byz reaches 5,843,977 states, whose every state and step the debug
+    // interpreter would replay for hours; the GPU suite gates it against TLC's counts
     let names: Vec<String> = names()
         .into_iter()
-        .filter(|n| n.starts_with("live_"))
+        .filter(|n| n.starts_with("live_") && n != "live_aba_asyn_byz")
         .collect();
     assert!(names.len() >= 8, "{names:?}");
     let compared = AtomicUsize::new(0);
