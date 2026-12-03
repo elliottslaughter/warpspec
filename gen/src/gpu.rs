@@ -78,7 +78,9 @@ pub fn liveness(model: &Model, src: Option<&Source>, off: NoPass) -> Vec<Blocker
 pub fn lowering(backend: &str, b: Blocker, model: &Model, src: Option<&Source>) -> Vec<Blocker> {
     let limit = match b.kind {
         Kind::WideInteger { limit, .. } => limit,
-        Kind::PrunedChecks => return pruned_checks(backend, b, model, src),
+        Kind::PrunedChecks => {
+            return pruned_checks(&format!("the {backend} lowering skips"), b, model, src);
+        }
         _ => return vec![b],
     };
     let mut wide = Vec::new();
@@ -91,11 +93,23 @@ pub fn lowering(backend: &str, b: Blocker, model: &Model, src: Option<&Source>) 
     if wide.is_empty() { vec![b] } else { wide }
 }
 
+/// The blockers that keep a model whose pruned states have checks off cuda-oxide, whose
+/// kernels skip those checks unless built with `--cfg warpspec_gpu_pruned_checks`, which no
+/// GPU run has verified yet; none for a model with no such checks
+pub fn oxide_pruned_checks(model: &Model, src: Option<&Source>) -> Vec<Blocker> {
+    // the same test the lowering makes: a `pruned_<k>` function or a pruned initial state
+    if model.slots.iter().all(|s| s.pruned.is_none()) && model.init_pruned.is_empty() {
+        return Vec::new();
+    }
+    let skips = "cuda-oxide's kernels skip";
+    pruned_checks(skips, Blocker::pruned_checks("cuda-oxide"), model, src)
+}
+
 /// One blocker per CONSTRAINT and ACTION_CONSTRAINT for a model whose pruned states have
-/// checks `backend` skips, naming those checks: the invariants and `[]P` properties on a
+/// checks that, as `skips` says, a backend skips, naming those checks: the invariants and `[]P` properties on a
 /// pruned state, the `[][A]_v` properties on a pruned step, and the PROPERTY conjuncts a
 /// pruned initial state fails
-fn pruned_checks(backend: &str, b: Blocker, model: &Model, src: Option<&Source>) -> Vec<Blocker> {
+fn pruned_checks(skips: &str, b: Blocker, model: &Model, src: Option<&Source>) -> Vec<Blocker> {
     let action = |j: usize| model.live.actions.get(j).map(|(n, _)| n.as_str());
     let pruned = model.slots.iter().filter_map(|s| s.pruned.as_ref());
     let on_successors = pruned.flat_map(|p| {
@@ -129,9 +143,7 @@ fn pruned_checks(backend: &str, b: Blocker, model: &Model, src: Option<&Source>)
         .map(|(kw, c)| {
             Blocker::new(
                 Kind::PrunedChecks,
-                format!(
-                    "{kw} {c} prunes states TLC still checks ({what}), which the {backend} lowering skips"
-                ),
+                format!("{kw} {c} prunes states TLC still checks ({what}), which {skips}"),
                 b.hint.clone(),
             )
             .about(SubjectKind::Operator, c)

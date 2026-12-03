@@ -719,6 +719,49 @@ fn cuda_backend_names_a_compiler() {
     );
 }
 
+/// cuda-oxide's kernels skip the checks TLC makes on pruned states, so a model that has them
+/// stops `--gpu` and checks on the CPU by default, where only a pruned state fails Inv
+#[test]
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+fn cuda_oxide_refuses_a_model_with_pruned_checks() {
+    let cache = tempfile::tempdir().expect("temp dir");
+    let run = |extra: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+            .args([
+                "check",
+                "specs/regress/PrunedChecks.tla",
+                "specs/regress/PrunedChecksAction.cfg",
+                "--json",
+                "--no-trace",
+            ])
+            .args(extra)
+            .arg("--cache-dir")
+            .arg(cache.path())
+            .env("WARPSPEC_GEN", generator())
+            .env("WARPSPEC_CUDA_BACKEND", "oxide")
+            .env("WARPSPEC_ARCH", "sm_120")
+            .env_remove("WARPSPEC_NO_GPU")
+            .stdin(std::process::Stdio::null())
+            .current_dir(repo())
+            .output()
+            .expect("run warpspec");
+        (out.status.code(), json(&out))
+    };
+    let reason = "ACTION_CONSTRAINT StepOk prunes states TLC still checks (Inv), which cuda-oxide's kernels skip";
+    let (code, v) = run(&["--gpu"]);
+    assert_eq!(code, Some(1), "{v}");
+    assert_eq!(v["error"]["kind"], "usage", "{v}");
+    let off = &v["gpu_ineligible"];
+    assert_eq!(off["outcome"], "refused", "{v}");
+    assert_eq!(off["blockers"][0]["kind"], "pruned_checks", "{v}");
+    assert_eq!(off["blockers"][0]["reason"], reason, "{v}");
+    let (code, v) = run(&[]);
+    assert_eq!(code, Some(12), "{v}");
+    assert_eq!(v["backend"], "cpu", "{v}");
+    assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
+    assert_eq!(v["gpu_ineligible"]["blockers"][0]["reason"], reason, "{v}");
+}
+
 /// A `--gpu` check with NVRTC settings of its own: no GPU probe, nothing downloaded unless a
 /// test allows it, and a fresh cache
 #[cfg(not(all(target_os = "macos", feature = "metal")))]
@@ -1115,18 +1158,20 @@ fn generator_names_what_keeps_a_model_off_the_gpu() {
         "no MSL, not even the last model's, for a model Metal cannot hold"
     );
 
-    // the lowerings skip the checks TLC makes on states a constraint prunes, so a model that
-    // has them stays off both lowerings, each constraint named with the checks it prunes past
+    // the lowerings and cuda-oxide's kernels skip the checks TLC makes on states a constraint
+    // prunes, so a model that has them stays off every GPU backend, each constraint named
+    // with the checks it prunes past
     let cu = dir.path().join("model.cu");
     let cu = cu.to_str().expect("utf-8 path");
-    for (lower, backend) in [
-        (["--emit-msl", msl], "Metal"),
-        (["--emit-cuda", cu], "CUDA"),
+    for (lower, skips) in [
+        (&["--emit-msl", msl][..], "the Metal lowering skips"),
+        (&["--emit-cuda", cu][..], "the CUDA lowering skips"),
+        (&[][..], "cuda-oxide's kernels skip"),
     ] {
         let v = generate(
             "specs/regress/PrunedChecks.tla",
             "specs/regress/PrunedChecksAction.cfg",
-            &lower,
+            lower,
         );
         let b = &v["blockers"][0];
         assert_eq!(v["blockers"].as_array().map(Vec::len), Some(1), "{v}");
@@ -1136,14 +1181,12 @@ fn generator_names_what_keeps_a_model_off_the_gpu() {
         assert_eq!(b["location"]["line"], 16, "{v}");
         assert_eq!(
             b["reason"],
-            format!(
-                "ACTION_CONSTRAINT StepOk prunes states TLC still checks (Inv), which the {backend} lowering skips"
-            ),
+            format!("ACTION_CONSTRAINT StepOk prunes states TLC still checks (Inv), which {skips}"),
             "{v}"
         );
         assert!(
-            !Path::new(lower[1]).exists(),
-            "no lowered code for {backend}"
+            lower.get(1).is_none_or(|l| !Path::new(l).exists()),
+            "no lowered code where {skips}"
         );
     }
     let v = generate(

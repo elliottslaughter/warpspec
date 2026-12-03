@@ -2450,13 +2450,15 @@ fn main() -> Result<()> {
         Some(path) => {
             let mut blockers: Vec<warpspec_lir::gpu::Blocker> =
                 refused.into_iter().flat_map(|(_, bs)| bs).collect();
-            // with no lowering the backend is cuda-oxide, which has no liveness pass
+            // with no lowering the backend is cuda-oxide, which has no liveness pass and, as
+            // built, checks no pruned state
             if lowerings.is_empty() {
                 blockers = gpu::liveness(
                     &model,
                     spec_src.as_ref(),
                     gpu::NoPass::Gpu(&LiveOff::Backend),
                 );
+                blockers.extend(gpu::oxide_pruned_checks(&model, spec_src.as_ref()));
             }
             std::fs::write(
                 path,
