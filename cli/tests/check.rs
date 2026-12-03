@@ -4027,32 +4027,30 @@ fn killing_warpspec_kills_its_c_compiler() {
     }
 }
 
-/// `--json` at a terminal never prompts for the Zig download: a C check with no compiler on
-/// PATH stops with the reason in JSON, and `warpspec toolchain --json` reports the refusal,
-/// where a run with progress on that terminal would ask. `script` gives the run a terminal
+/// `--cpu-backend c` with no C compiler on PATH stops with every candidate it tried and how to
+/// get one, downloads nothing into its cache, and never prompts, even on a terminal.
+/// `script` gives the run a terminal
 #[cfg(target_os = "linux")]
 #[test]
-fn json_at_a_terminal_never_asks_to_download_zig() {
+fn c_backend_without_a_compiler_stops_with_a_hint() {
     let script = Path::new("/usr/bin/script");
     assert!(
         script.is_file(),
         "the test runs warpspec on a terminal through script(1)"
     );
-    let dir = fresh_dir("json-at-a-terminal");
+    let dir = fresh_dir("c-without-a-compiler");
     let empty = dir.join("empty-path");
     std::fs::create_dir_all(&empty).expect("dir");
+    // a cache of its own, so no earlier test's model library is found there
     let cache = dir.join("cache");
     let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let at_terminal = |args: &[&str]| -> String {
-        // no compiler on PATH and no CI, so only consent stands between the run and a prompt
         let mut line = vec![
             "/usr/bin/env".to_string(),
             "-u".into(),
             "CI".into(),
             "-u".into(),
             "WARPSPEC_CC".into(),
-            "-u".into(),
-            "WARPSPEC_INSTALL_ZIG".into(),
             format!("PATH={}", empty.display()),
             format!("WARPSPEC_GEN={}", generator().display()),
             env!("CARGO_BIN_EXE_warpspec").into(),
@@ -4068,43 +4066,42 @@ fn json_at_a_terminal_never_asks_to_download_zig() {
             .expect("run script");
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
-
-    let check = at_terminal(&[
+    let check = [
         "check",
         "cli/tests/specs/Jugs.tla",
         "--cpu",
         "--cpu-backend",
         "c",
-        "--json",
-    ]);
-    assert!(!check.contains("[y/N]"), "{check}");
-    let line = check
+    ];
+
+    let json = at_terminal(&[&check[..], &["--json"]].concat());
+    assert!(!json.contains("[y/N]"), "{json}");
+    let line = json
         .lines()
         .rev()
         .find(|l| l.trim_start().starts_with('{'))
-        .unwrap_or_else(|| panic!("a JSON report: {check}"));
+        .unwrap_or_else(|| panic!("a JSON report: {json}"));
     let v: Value = serde_json::from_str(line.trim()).expect("the report parses");
     assert_eq!(v["result"], "stopped", "{v}");
-    assert!(
-        v["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("download: not allowed")),
-        "{v}"
-    );
+    let message = v["error"]["message"].as_str().unwrap_or_default();
+    for candidate in [
+        "clang: not on PATH",
+        "gcc: not on PATH",
+        "cc: not on PATH",
+        "zig: not on PATH",
+    ] {
+        assert!(message.contains(candidate), "{candidate}: {v}");
+    }
+    let hint = v["error"]["hint"].as_str().unwrap_or_default();
+    for word in ["clang", "gcc", "zig", "WARPSPEC_CC", "--cpu-backend jit"] {
+        assert!(hint.contains(word), "{word}: {v}");
+    }
 
-    let toolchain = at_terminal(&["toolchain", "--json"]);
-    assert!(!toolchain.contains("[y/N]"), "{toolchain}");
-    assert!(toolchain.contains("not allowed"), "{toolchain}");
-
-    // the same check with progress on the terminal is the one that asks
-    let human = at_terminal(&[
-        "check",
-        "cli/tests/specs/Jugs.tla",
-        "--cpu",
-        "--cpu-backend",
-        "c",
-    ]);
-    assert!(human.contains("[y/N]"), "{human}");
+    // with progress on the terminal too, it stops rather than asks
+    let human = at_terminal(&check);
+    assert!(!human.contains("[y/N]"), "{human}");
+    assert!(human.contains("no usable C compiler"), "{human}");
+    assert!(!cache.join("toolchains").exists());
 }
 
 /// A check of a model whose state, at `--int-bits 32`, is wider than the 64 words the model

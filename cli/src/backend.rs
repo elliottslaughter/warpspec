@@ -11,7 +11,7 @@ use std::sync::Arc;
 use warpspec_cuda::nvrtc::Nvrtc;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
-use crate::cc_toolchain::Consent;
+use crate::download::Consent;
 use crate::eligibility::Gpu;
 
 /// The cuda-rust revision kernels/ builds against (scripts/env.sh)

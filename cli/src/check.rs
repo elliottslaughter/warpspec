@@ -10,8 +10,8 @@ use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 use crate::alias::AliasRun;
 use crate::backend::{Backend, BackendChoice, GpuSetup};
 use crate::cache::{self, Cache};
-use crate::cc_toolchain;
 use crate::cpu_backend::{CpuBackend, CpuBackendChoice};
+use crate::download;
 use crate::eligibility::{self, Gpu};
 use crate::generator::{self, GenFlags, Generated};
 use crate::nvrtc_install;
@@ -119,8 +119,6 @@ pub struct CheckOptions {
     pub backend: BackendChoice,
     /// `--cpu-backend` or `WARPSPEC_CPU_BACKEND`: what compiles the model a CPU check runs
     pub cpu_backend: CpuBackendChoice,
-    /// `--install-zig`: a C backend check may download Zig when no C compiler is found
-    pub install_zig: bool,
     /// `--simulate`: walk random behaviors instead of searching every state; the BFS sizing
     /// options are `None` alongside it
     pub simulate: Option<Simulate>,
@@ -250,7 +248,7 @@ fn run_into(
         nvrtc: nvrtc_consent(
             opts,
             std::env::var("WARPSPEC_INSTALL_NVRTC").ok().as_deref(),
-            cc_toolchain::interactive(),
+            download::interactive(),
         ),
         progress: opts.progress,
         simulate: opts.simulate.is_some(),
@@ -785,15 +783,7 @@ fn zero_rustc_stage(
         }
     }
 
-    let env = crate::cc_toolchain::Env::from_process();
-    let consent = zig_consent(opts, &env, explicit, crate::cc_toolchain::interactive());
-    match zero_rustc::clib::ensure(
-        cache,
-        files.lowering_dir(),
-        &files.c,
-        consent,
-        opts.progress,
-    ) {
+    match zero_rustc::clib::ensure(cache, files.lowering_dir(), &files.c, opts.progress) {
         Ok(lib) => Ok(ZeroStage::Run(Prepared {
             exe: Exe::Zero {
                 warpspec,
@@ -1052,25 +1042,8 @@ pub fn nvrtc_consent(
     opts: &CheckOptions,
     env: Option<&str>,
     interactive: bool,
-) -> cc_toolchain::Consent {
+) -> download::Consent {
     nvrtc_install::consent(opts.install_nvrtc, env, opts.progress && interactive)
-}
-
-/// Consent to download Zig for a CPU check's C backend: `--install-zig` or
-/// `WARPSPEC_INSTALL_ZIG` (`env`) grant it, and only an explicit `--cpu-backend c` with
-/// progress on a terminal asks; auto never prompts, and `--json` turns progress off, so a JSON
-/// check never prompts, even at a terminal
-pub fn zig_consent(
-    opts: &CheckOptions,
-    env: &cc_toolchain::Env,
-    explicit: bool,
-    interactive: bool,
-) -> cc_toolchain::Consent {
-    cc_toolchain::Consent::resolve(
-        opts.install_zig,
-        env,
-        explicit && opts.progress && interactive,
-    )
 }
 
 #[cfg(test)]
