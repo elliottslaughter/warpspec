@@ -40,7 +40,9 @@ replaced an environment variable of the old scripts still reads that variable.
 `verify gpu-build` packs the corpus models that passed on the CPU first-fit-decreasing
 into PTX shards of at most `--shard-max-bytes` (4 MB) of generated Rust, so no single
 cargo-oxide build stalls on one huge LLVM module, and builds `--jobs` (4) shards at a time
-beside the base PTX and the host binary. `--max-bytes` (`GPU_VERIFY_MAX_BYTES`, default
+beside the base PTX and the host binary. A shard compiles only its own models' seed,
+expand, filter and insert kernels (the kernels crate without `builtin-models`, its models in
+`src/models.rs`); the base PTX holds the hand-written kernels and `model/gen`. `--max-bytes` (`GPU_VERIFY_MAX_BYTES`, default
 1000000, or `unlimited`) skips the largest models; a model larger than a shard still builds
 alone, and the largest generated models (10 MB and up) take hours in LLVM by themselves.
 

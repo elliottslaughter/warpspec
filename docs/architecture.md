@@ -16,9 +16,9 @@ The cache (`~/.cache/warpspec`, `%LOCALAPPDATA%\warpspec` on Windows, or `--cach
 | `target-oxide/<arch>/` | cuda-oxide's target directory for kernel builds |
 | `build.lock` | Serializes runner builds, which share `target/release/tla-gpu-host` |
 
-For `--gpu`, the CLI replaces the `gen_kernels!` list at the end of `kernels/src/lib.rs` with the one model and builds the PTX with `cargo +1.99.1 oxide build --arch <sm_XX>`, as `cargo xtask build ptx` does. It writes the PTX where `host/` embeds it and builds the host with `gpu,sweep`. The arch comes from `nvidia-smi`, or from `WARPSPEC_ARCH` when building ahead with `--build-only`.
+For `--gpu`, the CLI writes the one model's `gen_kernels!` entry to `kernels/src/models.rs` (which `kernels/src/lib.rs` includes) and builds the PTX with `cargo +1.99.1 oxide build --arch <sm_XX>`. It builds without the kernels crate's `builtin-models` feature, which `cargo xtask build ptx` turns on for `host/`'s own runs, so the PTX holds only the model's seed, expand, filter and insert kernels: none of the hand-written EWD998/LamportMutex or benchmark kernels, none of `model/gen`, and no `expand_inline` ablation kernel. The build clears any rustc wrapper (an `sccache` in a cargo config would answer a rebuild of the same model from its cache and write no PTX) and keeps cargo's build dir in `target-oxide/<arch>/`, so a config's per-workspace `build-dir` cannot rebuild cuda-oxide's device crates for each model. It writes the PTX where `host/` embeds it and builds the host with `gpu,sweep`. A `--cpu` check never builds PTX. The arch comes from `nvidia-smi`, or from `WARPSPEC_ARCH` when building ahead with `--build-only`.
 
-To add a model to the committed regression set instead, generate it into `model/gen/` and list it in `host/src/generated.rs` (`models!`) and `kernels/src/lib.rs` (`gen_kernels!`):
+To add a model to the committed regression set instead, generate it into `model/gen/` and list it in `host/src/generated.rs` (`models!`) and in the `builtin-models` `gen_kernels!` list of `kernels/src/lib.rs`:
 
 ```bash
 cargo run --release -p tla-gpu-gen -- Spec.tla Spec.cfg model/gen/my_spec.rs
@@ -222,7 +222,7 @@ cargo xtask build install-oxide
 cargo xtask build ptx sm_120   # or sm_89 for an L40S; older-arch PTX JITs forward onto newer GPUs
 ```
 
-`gen-gpu-bfs` runs only the models `kernels/src/lib.rs` builds kernels for, and names the model when the PTX lacks them; the `trace_*` fixtures are CPU-only. The build refuses PTX that contains a `call`, and writes `ptxas -v` register and spill counts next to the PTX. The host embeds `tla_gpu.sm_120.ptx`, so to run PTX built for another arch, copy it over that file before building the host (`cargo xtask verify gpu-build --arch` does this, and points the host at each model's shard PTX through `TLAGPU_PTX`).
+`gen-gpu-bfs` runs only the models `kernels/src/lib.rs` builds kernels for, and names the model when the PTX lacks them; the `trace_*` fixtures are CPU-only. `cargo xtask build ptx` builds the kernels crate with `--features builtin-models` (the hand-written kernels and `model/gen`, each generated model with its `expand_inline` kernel for `--inline`); the shards of `cargo xtask verify gpu-build` leave the feature off and list their models, without `expand_inline`, in `src/models.rs`. The build refuses PTX that contains a `call`, and writes `ptxas -v` register and spill counts next to the PTX. The host embeds `tla_gpu.sm_120.ptx`, so to run PTX built for another arch, copy it over that file before building the host (`cargo xtask verify gpu-build --arch` does this, and points the host at each model's shard PTX through `TLAGPU_PTX`).
 
 ## Repository layout
 

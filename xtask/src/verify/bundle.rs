@@ -252,27 +252,16 @@ fn archive_head(root: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The kernels crate's `lib.rs` up to its `gen_kernels!` invocation for `model/gen`: the
-/// shared device code every shard compiles before its own models
-pub fn kernels_prelude(lib_rs: &str) -> Result<&str> {
-    let starts: Vec<usize> = lib_rs
-        .match_indices("\ngen_kernels! {\n")
-        .map(|(i, _)| i + 1)
-        .collect();
-    match starts.as_slice() {
-        [i] => Ok(&lib_rs[..*i]),
-        other => bail!(
-            "kernels/src/lib.rs has {} top-level `gen_kernels! {{` invocations, not 1",
-            other.len()
-        ),
-    }
-}
-
-/// The `gen_kernels!` invocation for `models`, whose files are in `dir`
+/// The `gen_kernels!` invocation for `models`, whose files are in `dir`: a shard crate's
+/// `src/models.rs`. No `expand_inline` ablation kernels, which `gpu-run` never loads and
+/// which would double each model's device code
 pub fn gen_kernels_block(models: &[String], dir: &Path, comment: &str) -> String {
     let mut text = format!("// {comment}\ngen_kernels! {{\n");
     for n in models {
-        text.push_str(&format!("    {n} => \"{}/{n}.rs\": {n}_seed, {n}_expand, {n}_expand_inline, {n}_filter, {n}_vinsert;\n", dir.display()));
+        text.push_str(&format!(
+            "    {n} => \"{}/{n}.rs\": {n}_seed, {n}_expand, {n}_filter, {n}_vinsert;\n",
+            dir.display()
+        ));
     }
 
     text.push_str("}\n");
@@ -280,18 +269,18 @@ pub fn gen_kernels_block(models: &[String], dir: &Path, comment: &str) -> String
 }
 
 /// Writes shard `k`'s kernels crate beside `src/kernels` (so its `#[path]`s resolve the
-/// same) and returns its directory
-fn write_shard_crate(
-    src: &Path,
-    k: usize,
-    prelude: &str,
-    shard: &Shard,
-    vdir: &Path,
-) -> Result<PathBuf> {
+/// same), listing the shard's models in `src/models.rs` and built without the
+/// `builtin-models` the base PTX holds, and returns its directory
+fn write_shard_crate(src: &Path, k: usize, shard: &Shard, vdir: &Path) -> Result<PathBuf> {
     let base = src.join("kernels");
     let dir = src.join(format!("kernels-shard-{k}"));
     fs::create_dir_all(dir.join("src"))?;
-    for f in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
+    for f in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "src/lib.rs",
+    ] {
         util::copy(&base.join(f), &dir.join(f))?;
     }
 
@@ -300,7 +289,7 @@ fn write_shard_crate(
         vdir,
         &format!("GPU verification shard {k}, written by cargo xtask verify gpu-build"),
     );
-    fs::write(dir.join("src/lib.rs"), format!("{prelude}{block}"))?;
+    fs::write(dir.join("src/models.rs"), block)?;
     Ok(dir)
 }
 
@@ -446,12 +435,10 @@ pub fn gpu_build(root: &Path, opts: &BuildOpts) -> Result<()> {
             .position(|s| s.models.iter().any(|m| m == model))
             .expect("every picked model is in a shard")
     };
-    let lib_rs = fs::read_to_string(src.join("kernels/src/lib.rs"))?;
-    let prelude = kernels_prelude(&lib_rs)?;
     let shard_dirs: Vec<PathBuf> = shards
         .iter()
         .enumerate()
-        .map(|(k, s)| write_shard_crate(&src, k, prelude, s, &vdir))
+        .map(|(k, s)| write_shard_crate(&src, k, s, &vdir))
         .collect::<Result<_>>()?;
 
     fs::write(
@@ -540,6 +527,7 @@ pub fn gpu_build(root: &Path, opts: &BuildOpts) -> Result<()> {
                             ptx: ptx_dir.join(shard_ptx_name(k)),
                             ptxas_stats: ptx_dir.join(format!("ptxas.verify_shard_{k}.txt")),
                             tools: None,
+                            builtin_models: false,
                         };
                         let start = Instant::now();
                         let r = job.run(ox).map(|_| {

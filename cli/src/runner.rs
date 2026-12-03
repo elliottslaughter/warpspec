@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use crate::backend::{GpuToolchain, OXIDE_TOOLCHAIN};
+use crate::backend::GpuToolchain;
 use crate::cache::{self, Cache};
+use crate::gpu_build;
 use crate::outcome::{Stop, StopKind};
-use crate::runtime::{self, Tree};
+use crate::runtime::Tree;
 
 /// The model's name inside the runner: its module, and the prefix of its GPU kernels
 pub const MODEL_NAME: &str = "user_spec";
@@ -68,7 +69,7 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
     let model = plan.model_dir.join("model.rs");
     let (tree, features) = match plan.gpu {
         None => (plan.tree.clone(), "sweep"),
-        Some(tc) => (gpu_tree(plan, tc, &model)?, "gpu,sweep"),
+        Some(tc) => (gpu_build::tree(plan, tc, &model)?, "gpu,sweep"),
     };
 
     let list = plan.model_dir.join("models.rs");
@@ -155,7 +156,7 @@ fn built_executable(messages: &str, name: &str) -> Option<PathBuf> {
 }
 
 /// Runs a build, returning its stdout, or its error lines on failure
-fn run_build(mut cmd: Command, what: &str) -> Result<String, Stop> {
+pub(crate) fn run_build(mut cmd: Command, what: &str) -> Result<String, Stop> {
     let out = cmd
         .stdin(Stdio::null())
         .output()
@@ -185,128 +186,6 @@ fn run_build(mut cmd: Command, what: &str) -> Result<String, Stop> {
     Err(Stop::new(
         StopKind::Build,
         format!("{what} failed:\n{detail}"),
-    ))
-}
-
-/// A copy of the runtime tree for one GPU model, with kernels/ listing only that model and
-/// its PTX at the path host/ embeds
-fn gpu_tree(plan: &BuildPlan, tc: &GpuToolchain, model: &Path) -> Result<Tree, Stop> {
-    let io =
-        |what: &str, e: color_eyre::Report| Stop::new(StopKind::Build, format!("{what}: {e:#}"));
-    let dir = plan.model_dir.join("gpu-src");
-    let _ = std::fs::remove_dir_all(&dir);
-    let tree = runtime::write_into(&dir).map_err(|e| io("write the GPU sources", e))?;
-    let lib = kernels_lib_for(runtime::kernels_lib(), model)?;
-    std::fs::write(tree.kernels_dir().join("src/lib.rs"), lib)
-        .map_err(|e| io("write kernels/src/lib.rs", e.into()))?;
-
-    if plan.progress {
-        eprintln!(
-            "warpspec: building {} PTX for {} with cuda-oxide (minutes for a large model)",
-            tc.arch, tc.device
-        );
-    }
-    let ptx_tmp = plan.model_dir.join("ptx-out");
-    let _ = std::fs::remove_dir_all(&ptx_tmp);
-    std::fs::create_dir_all(&ptx_tmp).map_err(|e| io("create the PTX directory", e.into()))?;
-    let mut cmd = Command::new("cargo");
-    let mut path = vec![tc.cuda_home.join("bin")];
-    if let Some(home) = &tc.cargo_home {
-        cmd.env("CARGO_HOME", home);
-        path.push(home.join("bin"));
-    }
-    path.extend(
-        std::env::var_os("PATH")
-            .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-            .unwrap_or_default(),
-    );
-    let llvm = |tool: &str| tc.llc.with_file_name(tool);
-    cmd.arg(format!("+{OXIDE_TOOLCHAIN}"))
-        .args(["oxide", "build", "--arch", &tc.arch])
-        .current_dir(tree.kernels_dir())
-        .env(
-            "PATH",
-            std::env::join_paths(path)
-                .map_err(|e| Stop::new(StopKind::Build, format!("PATH: {e}")))?,
-        )
-        .env(
-            "CARGO_TARGET_DIR",
-            plan.cache.root.join("target-oxide").join(&tc.arch),
-        )
-        .env("CUDA_OXIDE_PTX_DIR", &ptx_tmp)
-        .env("CUDA_OXIDE_LLC", &tc.llc)
-        .env("CUDA_OXIDE_OPT", llvm("opt"))
-        .env("CUDA_OXIDE_LLVM_LINK", llvm("llvm-link"))
-        .env(
-            "CUDA_OXIDE_LIBDEVICE",
-            tc.cuda_home.join("nvvm/libdevice/libdevice.10.bc"),
-        )
-        .env("CUDA_HOME", &tc.cuda_home);
-    // CARGO_TARGET_DIR stays set above, so every model's kernels share one build of their
-    // dependencies per arch
-    for var in [
-        "RUSTUP_TOOLCHAIN",
-        "CARGO",
-        "RUSTC",
-        "CARGO_BUILD_BUILD_DIR",
-    ] {
-        cmd.env_remove(var);
-    }
-    if std::env::var_os("LIBCLANG_PATH").is_none() {
-        cmd.env("LIBCLANG_PATH", "/usr/lib/llvm-21/lib");
-    }
-    run_build(cmd, "building the GPU kernels")?;
-
-    let ptx = std::fs::read_dir(&ptx_tmp)
-        .ok()
-        .and_then(|rd| {
-            rd.filter_map(Result::ok)
-                .map(|e| e.path())
-                .find(|p| p.extension().is_some_and(|x| x == "ptx"))
-        })
-        .ok_or_else(|| Stop::new(StopKind::Build, "cargo-oxide wrote no PTX"))?;
-    let text = std::fs::read_to_string(&ptx).map_err(|e| io("read the PTX", e.into()))?;
-    // scripts/build-ptx.sh refuses PTX with a call: the kernels are built to inline everything
-    if text.lines().any(|l| l.trim_start().starts_with("call")) {
-        return Err(Stop::new(
-            StopKind::Build,
-            "the model's PTX contains a call, which the kernels do not support",
-        ));
-    }
-    // host/ embeds kernels/ptx/tla_gpu.sm_120.ptx; PTX for another arch goes in its place
-    let dest = tree.kernels_dir().join("ptx/tla_gpu.sm_120.ptx");
-    std::fs::create_dir_all(dest.parent().expect("ptx/ has a parent"))
-        .map_err(|e| io("create kernels/ptx", e.into()))?;
-    std::fs::write(&dest, text).map_err(|e| io("write the PTX", e.into()))?;
-    let _ = std::fs::remove_dir_all(&ptx_tmp);
-    Ok(tree)
-}
-
-/// kernels/src/lib.rs with its closing `gen_kernels!` list replaced by the one model
-fn kernels_lib_for(lib: &str, model: &Path) -> Result<String, Stop> {
-    let start = lib.rfind("\ngen_kernels! {").ok_or_else(|| {
-        Stop::new(
-            StopKind::Build,
-            "kernels/src/lib.rs has no gen_kernels! list",
-        )
-    })?;
-    let end = lib[start + 1..]
-        .find("\n}")
-        .map(|i| start + 1 + i + 2)
-        .ok_or_else(|| {
-            Stop::new(
-                StopKind::Build,
-                "kernels/src/lib.rs: unterminated gen_kernels! list",
-            )
-        })?;
-    let path = model
-        .to_str()
-        .ok_or_else(|| Stop::new(StopKind::Build, "the model path is not UTF-8"))?;
-    let m = MODEL_NAME;
-    Ok(format!(
-        "{}\ngen_kernels! {{\n    {m} => {path:?}: {m}_seed, {m}_expand, {m}_expand_inline, {m}_filter, {m}_vinsert;\n}}{}",
-        &lib[..start],
-        &lib[end..]
     ))
 }
 
@@ -451,23 +330,6 @@ mod tests {
         assert_eq!(
             args(false),
             "gen-cpu-bfs --model user_spec --threads 4 --compact 64 --spill /s --spill-ram 4096 --skip-liveness"
-        );
-    }
-
-    #[test]
-    fn kernels_list_names_only_the_model() {
-        let lib = "use x;\ngen_kernels! {\n    a => \"a.rs\": a_seed, a_expand, a_expand_inline, a_filter, a_vinsert;\n}\n// tail\n";
-        let out =
-            kernels_lib_for(lib, Path::new("/c/models/k/model.rs")).expect("a list to replace");
-        assert_eq!(
-            out,
-            "use x;\ngen_kernels! {\n    user_spec => \"/c/models/k/model.rs\": user_spec_seed, user_spec_expand, user_spec_expand_inline, user_spec_filter, user_spec_vinsert;\n}\n// tail\n"
-        );
-        // the embedded lib.rs has the list the replacement expects
-        assert!(
-            kernels_lib_for(runtime::kernels_lib(), Path::new("/m.rs"))
-                .expect("embedded list")
-                .contains("user_spec_vinsert")
         );
     }
 }

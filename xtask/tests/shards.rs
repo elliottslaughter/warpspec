@@ -2,9 +2,8 @@
 
 use std::path::Path;
 
-use xtask::verify::bundle::{
-    Shard, gen_kernels_block, kernels_prelude, pack_shards, shard_ptx_name,
-};
+use xtask::build::KERNELS_BUILTIN_FEATURE;
+use xtask::verify::bundle::{Shard, gen_kernels_block, pack_shards, shard_ptx_name};
 use xtask::verify::compact::{buckets_for, per_bucket};
 
 fn models(sizes: &[(&str, u64)]) -> Vec<(String, u64)> {
@@ -55,35 +54,36 @@ fn equal_sizes_pack_in_name_order_whatever_the_input_order() {
 }
 
 #[test]
-fn shard_crates_reuse_the_kernels_prelude() {
-    let lib = "#![no_std]\nmacro_rules! gen_kernels {\n    () => {};\n}\n\ngen_kernels! {\n    a => \"x\": a_seed;\n}\n";
-    assert_eq!(
-        kernels_prelude(lib).unwrap(),
-        "#![no_std]\nmacro_rules! gen_kernels {\n    () => {};\n}\n\n"
-    );
-    assert!(kernels_prelude("no invocation\n").is_err());
-    assert!(kernels_prelude("\ngen_kernels! {\n}\n\ngen_kernels! {\n}\n").is_err());
+fn shard_models_list_skips_the_inline_ablation() {
     let block = gen_kernels_block(
-        &["s_a".to_string()],
+        &["s_a".to_string(), "s_b".to_string()],
         Path::new("/b/model/verify"),
         "shard 0",
     );
     assert_eq!(
         block,
-        "// shard 0\ngen_kernels! {\n    s_a => \"/b/model/verify/s_a.rs\": s_a_seed, s_a_expand, s_a_expand_inline, s_a_filter, s_a_vinsert;\n}\n"
+        "// shard 0\ngen_kernels! {\n    s_a => \"/b/model/verify/s_a.rs\": s_a_seed, s_a_expand, s_a_filter, s_a_vinsert;\n    s_b => \"/b/model/verify/s_b.rs\": s_b_seed, s_b_expand, s_b_filter, s_b_vinsert;\n}\n"
     );
 }
 
 #[test]
-fn the_repo_kernels_crate_splits_before_its_model_gen_kernels() {
-    let lib = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../kernels/src/lib.rs"),
-    )
-    .unwrap();
-    let prelude = kernels_prelude(&lib).unwrap();
-    assert!(prelude.contains("macro_rules! gen_kernels"));
-    assert!(!prelude.contains("model/gen/ewd998_n3.rs"));
-    assert!(lib[prelude.len()..].starts_with("gen_kernels! {\n    ewd998_n3 =>"));
+fn the_repo_kernels_crate_gates_its_builtin_models() {
+    let kernels = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kernels");
+    let lib = std::fs::read_to_string(kernels.join("src/lib.rs")).unwrap();
+    // the model/gen list is behind the feature a shard leaves off, and a shard's list goes in
+    // the models.rs the crate includes
+    assert!(lib.contains(&format!(
+        "#[cfg(feature = \"{KERNELS_BUILTIN_FEATURE}\")]\ngen_kernels! {{\n    ewd998_n3 =>"
+    )));
+    assert!(lib.contains(&format!(
+        "#[cfg(feature = \"{KERNELS_BUILTIN_FEATURE}\")]\n#[path = \"../../model/lamport.rs\"]\nmod lamport;"
+    )));
+    assert!(lib.trim_end().ends_with("include!(\"models.rs\");"));
+    let models = std::fs::read_to_string(kernels.join("src/models.rs")).unwrap();
+    assert!(!models.lines().any(|l| l.starts_with("gen_kernels!")));
+    let manifest = std::fs::read_to_string(kernels.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains(&format!("\n{KERNELS_BUILTIN_FEATURE} = []\n")));
+    assert!(!manifest.contains("default ="));
 }
 
 #[test]

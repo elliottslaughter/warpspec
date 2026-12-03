@@ -72,12 +72,3 @@ pub fn write_into(dir: &Path) -> Result<Tree> {
         root: dir.to_path_buf(),
     })
 }
-
-/// The embedded kernels/src/lib.rs
-pub fn kernels_lib() -> &'static str {
-    FILES
-        .iter()
-        .find(|(p, _)| *p == "kernels/src/lib.rs")
-        .map(|(_, c)| *c)
-        .expect("build.rs embeds kernels/src/lib.rs")
-}
