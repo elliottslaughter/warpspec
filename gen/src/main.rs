@@ -1015,7 +1015,7 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result
             {
                 // TLC printed and wrote what came before, and stops here
                 g.builtins.stash_io();
-                bail!("ASSUME at {at}: an Assert in it fails")
+                bail!("ASSUME at {at}: evaluating it fails (a false Assert or an evaluation error)")
             }
             let why = match v {
                 // a check raised while staging is an error TLC would report if it were reached

@@ -818,7 +818,10 @@ fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
         ("AssumeBase", "division by zero in 1 \\div 0"),
         ("AssumeFilter", "division by zero in 1 \\div 0"),
         ("AssumeNext", "division by zero in 1 \\div 0"),
-        ("AssumeAssert", "an Assert in it fails"),
+        (
+            "AssumeAssert",
+            "evaluating it fails (a false Assert or an evaluation error)",
+        ),
         ("AssumeNonBool", "its value 42 is not a Boolean"),
         (
             "QualWrapper",
@@ -3079,7 +3082,7 @@ fn function_set_assumes_are_checked_and_an_unevaluable_one_stops() {
     assert_eq!(out.status.code(), Some(10), "{}", stdout(&out));
     assert!(
         stdout(&out).contains(
-            "Error: ASSUME at line 4, col 8 to line 4, col 38 of module AssertAssume: an Assert in it fails."
+            "Error: ASSUME at line 4, col 8 to line 4, col 38 of module AssertAssume: evaluating it fails (a false Assert or an evaluation error)."
         ),
         "{}",
         stdout(&out)
