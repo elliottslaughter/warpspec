@@ -267,7 +267,7 @@ fn one_levels_failures_weigh_alike_in_every_search() {
 fn a_full_table_or_another_worker_keeps_the_levels_invariant() {
     // a level's failed invariant wins over a full level table, at Init (a kept or a pruned
     // state) and after it, and over a deadlock another worker found, in every search, as the
-    // plain search on one worker weighs them. TLC agrees on the first three; on WorkerFailures
+    // plain search on one worker weighs them. TLC agrees on the first four; on WorkerFailures
     // it stops on the deadlock at x = 0, the first state it expands
     let dir = target().join("spill-full-table");
     std::fs::create_dir_all(&dir).expect("spill dir");
@@ -277,6 +277,7 @@ fn a_full_table_or_another_worker_keeps_the_levels_invariant() {
         ("FullInit", "FullInitKept", "Kept", &["0"][..], tiny, 1),
         ("FullInit", "FullInitPruned", "Pruned", &["3"][..], tiny, 1),
         ("FullSpan", "FullSpan", "Inv", &["0", "1"][..], tiny, 1),
+        ("LaterSpan", "LaterSpan", "Inv", &["1", "5"][..], tiny, 1),
         // the workers race for chunks, so a few runs give the deadlocks a chance to land first
         (
             "WorkerFailures",
@@ -293,8 +294,8 @@ fn a_full_table_or_another_worker_keeps_the_levels_invariant() {
         );
         for mode in [
             &[][..],
-            &["--compact", "1024"][..],
-            &["--compact", "1024", "--spill", spill][..],
+            &["--compact", "4096"][..],
+            &["--compact", "4096", "--spill", spill][..],
         ] {
             let args = [&["check", &spec, &cfg, "--cpu", "--json"][..], extra, mode].concat();
             for _ in 0..runs {

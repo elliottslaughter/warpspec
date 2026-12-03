@@ -1041,14 +1041,19 @@ impl<P: Spec, E: Engine<P>> Search<'_, P, E> {
         }
 
         let mut misses = Misses::default();
+        let mut full = false;
         while let Some(words) = cur.pop(&mut self.store)? {
-            self.expand(&words, seed, &mut misses, &mut acc, &mut next)?;
+            full |= self.expand(&words, seed, &mut misses, &mut acc, &mut next)?;
         }
 
         self.drain(&mut misses, &mut next)?;
         next.seal(&mut self.store)?;
         self.eng.end_level()?;
         check::<P>(acc.faults.err, acc.faults.inv)?;
+        if full {
+            eprintln!("one state's successors overflow the level table (--slots) or the candidate buffer (--candidates)");
+            bail!("checker error: table full");
+        }
         if let Some(l) = &mut self.levels {
             let ms = t.elapsed().as_secs_f64() * 1e3;
             eprintln!("level {depth} states {width} new {} ms {ms:.3}", next.states);
@@ -1061,12 +1066,15 @@ impl<P: Spec, E: Engine<P>> Search<'_, P, E> {
     /// Expands one chunk in spans of `span` states, running a span again in halves when the
     /// engine overflows; the span stays small while the model's branching needs it, as each
     /// overflow costs a wasted expansion. A batch of misses drains into `next` once it is full,
-    /// after any span, so a chunk's misses never gather past one batch and one span
-    fn expand(&mut self, words: &[u64], seed: bool, out: &mut Misses, acc: &mut Counts, next: &mut Frontier) -> Result<()> {
+    /// after any span, so a chunk's misses never gather past one batch and one span. Whether a
+    /// span of one state overflowed, which cannot run again: the level still expands its other
+    /// states, so their failures are weighed with the overflow, as in the plain search, and
+    /// then the run stops
+    fn expand(&mut self, words: &[u64], seed: bool, out: &mut Misses, acc: &mut Counts, next: &mut Frontier) -> Result<bool> {
         const GROW_AFTER: u32 = 16;
         let w = P::W;
         let n = words.len() / w;
-        let mut a = 0;
+        let (mut a, mut full) = (0, false);
         while a < n {
             let b = (a + self.span).min(n);
             match self.eng.expand(&words[a * w..b * w], seed, out)? {
@@ -1084,12 +1092,9 @@ impl<P: Spec, E: Engine<P>> Search<'_, P, E> {
                     }
                 }
                 Expanded::Overflow(f) if b - a == 1 => {
-                    // the level stops here, so what its earlier spans found counts as well
-                    let mut all = acc.faults;
-                    all.add(f);
-                    check::<P>(all.err, all.inv)?;
-                    eprintln!("one state's successors overflow the level table (--slots) or the candidate buffer (--candidates)");
-                    bail!("checker error: table full");
+                    acc.faults.add(f);
+                    full = true;
+                    a = b;
                 }
                 Expanded::Overflow(_) => {
                     self.store.stats.reruns += 1;
@@ -1099,7 +1104,7 @@ impl<P: Spec, E: Engine<P>> Search<'_, P, E> {
             }
         }
 
-        Ok(())
+        Ok(full)
     }
 
     /// Drops the misses some run or an earlier miss of the batch holds, appends the rest to
