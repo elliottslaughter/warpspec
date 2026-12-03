@@ -785,9 +785,11 @@ struct Fresh<St> {
 /// Filters one level's candidates against `v` and adds the new ones to it; clears the
 /// level table's slots as it goes, so the next level starts from an empty one
 ///
-/// `before` states are in `v` already and the candidates come from level `depth`; `pruned` is
-/// the lowest invariant code a pruned state of the level failed, or 0, so the level reports the
-/// invariant earliest in the cfg whichever kind of state failed it
+/// `before` states are in `v` already and the candidates come from level `depth`. `expanded`
+/// holds the error bits and the lowest invariant code expanding the level set, a pruned state's
+/// failed invariant or a deadlock among them, so the level weighs them with the filter's
+/// invariants as the plain search weighs one level's failures: the invariant earliest in the
+/// cfg wins whichever kind of state failed it, and an invariant wins over a deadlock
 fn filter_insert<P: Spec>(
     cands: &[Vec<(P::St, u64, usize)>],
     level: &FpTable,
@@ -795,7 +797,7 @@ fn filter_insert<P: Spec>(
     threads: usize,
     before: u64,
     depth: u64,
-    pruned: u32,
+    expanded: (u64, u32),
 ) -> Result<Vec<Vec<P::St>>> {
     let fresh = par_over(
         cands,
@@ -820,10 +822,10 @@ fn filter_insert<P: Spec>(
             }
         },
     );
-    let inv = fresh.iter().fold(pruned, |a, f| first_failure(a, f.inv));
+    let inv = fresh.iter().fold(expanded.1, |a, f| first_failure(a, f.inv));
     let err = fresh
         .iter()
-        .fold(if pruned != 0 { ERR_INVARIANT } else { 0 }, |a, f| {
+        .fold(expanded.0, |a, f| {
             a | f.err
         });
     check::<P>(err, inv)?;
@@ -869,7 +871,10 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
             tot.gen_all += P::INIT_GENERATED;
             tot.gen_in += seed.gen_in;
             // an initial state the CONSTRAINT prunes still has its invariants checked, as in TLC
-            let cur = filter_insert::<P>(&seed.cand.0, &level, &v, threads, 0, 0, init_pruned_inv::<P>())?;
+            let cur = filter_insert::<P>(&seed.cand.0, &level, &v, threads, 0, 0, {
+                let inv = init_pruned_inv::<P>();
+                (if inv != 0 { ERR_INVARIANT } else { 0 }, inv)
+            })?;
             tot.distinct += cur.iter().map(|c| c.len() as u64).sum::<u64>();
             (tot, cur)
         }
@@ -901,8 +906,9 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
         let mut cands = Vec::with_capacity(sinks.len());
         // a pruned state's failed invariant is reported with the filter's, as one level's
         let inv = sinks.iter().fold(0, |a, s| first_failure(a, s.inv));
+        let mut err = 0;
         for s in sinks {
-            check::<P>(s.err & !ERR_INVARIANT, 0)?;
+            err |= s.err;
             tot.gen_all += s.gen_all;
             tot.gen_in += s.gen_in;
             cands.extend(s.cand.0);
@@ -910,7 +916,7 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
 
         // this level's states are expanded; free them before the filter allocates the next
         drop(std::mem::take(&mut cur));
-        cur = filter_insert::<P>(&cands, &level, &v, threads, tot.distinct, tot.depth, inv)?;
+        cur = filter_insert::<P>(&cands, &level, &v, threads, tot.distinct, tot.depth, (err, inv))?;
         tot.distinct += cur.iter().map(|c| c.len() as u64).sum::<u64>();
     }
 

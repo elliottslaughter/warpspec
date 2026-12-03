@@ -1049,8 +1049,10 @@ impl<P: Spec, E: Engine<P>> Search<'_, P, E> {
         self.drain(&mut misses, &mut next)?;
         next.seal(&mut self.store)?;
         self.eng.end_level()?;
-        check::<P>(acc.expand.err, acc.expand.inv)?;
-        check::<P>(acc.reached.err, acc.reached.inv)?;
+        // the level's failures are weighed together, as the plain search weighs them: a kept
+        // state's invariant earlier in the cfg wins over a pruned one's, an invariant over a
+        // deadlock
+        check::<P>(acc.expand.err | acc.reached.err, first_failure(acc.expand.inv, acc.reached.inv))?;
         if let Some(l) = &mut self.levels {
             let ms = t.elapsed().as_secs_f64() * 1e3;
             eprintln!("level {depth} states {width} new {} ms {ms:.3}", next.states);

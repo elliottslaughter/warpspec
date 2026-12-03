@@ -219,6 +219,51 @@ fn invariant_violation_exits_12_and_names_the_invariant() {
 }
 
 #[test]
+fn one_levels_failures_weigh_alike_in_every_search() {
+    // the level after x = 1 holds a kept x = 3, a pruned x = 4 and the deadlock at x = 2:
+    // TLC stops on Inv at the pruned x = 4 (LevelFailures.cfg), and on Early at the kept x = 3
+    // before Late at x = 4 (LevelFailuresOrder.cfg), and so must the plain, compact and spill
+    // searches, which weigh the level's failures together
+    let dir = target().join("spill-level-failures");
+    std::fs::create_dir_all(&dir).expect("spill dir");
+    let spill = dir.to_str().expect("utf-8");
+    for (cfg, name, last) in [
+        ("LevelFailures.cfg", "Inv", "4"),
+        ("LevelFailuresOrder.cfg", "Early", "3"),
+    ] {
+        let cfg = format!("cli/tests/specs/{cfg}");
+        for mode in [
+            &[][..],
+            &["--compact", "1024"][..],
+            &["--compact", "1024", "--spill", spill][..],
+        ] {
+            let args = [
+                &[
+                    "check",
+                    "cli/tests/specs/LevelFailures.tla",
+                    &cfg,
+                    "--cpu",
+                    "--json",
+                ][..],
+                mode,
+            ]
+            .concat();
+            let out = run(&args);
+            let v = json(&out);
+            assert_eq!(out.status.code(), Some(12), "{args:?}: {v}");
+            assert_eq!(v["violation"]["property"], name, "{args:?}: {v}");
+            let xs: Vec<&str> = v["trace"]
+                .as_array()
+                .expect("a trace")
+                .iter()
+                .map(|s| s["tla"]["x"].as_str().expect("x"))
+                .collect();
+            assert_eq!(xs, ["0", "1", last], "{args:?}: {v}");
+        }
+    }
+}
+
+#[test]
 fn deadlock_exits_11() {
     let out = run(&["check", "cli/tests/specs/Countdown.tla", "--cpu", "--json"]);
     assert_eq!(out.status.code(), Some(11));
