@@ -1,6 +1,6 @@
 # Architecture
 
-warpspec compiles a TLA+ spec and its TLC config into a `no_std` Rust model, then runs breadth-first search over that model on the CPU or, through [cuda-oxide](https://github.com/NVIDIA/cuda-rust), on an NVIDIA GPU. Both drivers run the same generated code.
+warpspec compiles a TLA+ spec and its TLC config into a `no_std` Rust model, then runs breadth-first search over that model on the CPU or, through [cuda-oxide](https://github.com/NVIDIA/cuda-rust), on an NVIDIA GPU. Both drivers run the same generated code. On Apple silicon, a third driver runs the same model lowered to Metal Shading Language ([Metal](#metal)).
 
 ## Checking your own spec
 
@@ -26,6 +26,22 @@ cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model my_sp
 ```
 
 CommunityModules and TLC's `TLCExt`, `Randomization` and `Bags` are built into the generator, so a spec that extends them needs no `--lib`. A `--lib DIR` module, or one in the spec's own directory, replaces the built-in module of the same name. Liveness properties are checked by `gen-cpu-bfs` only; to run such a spec on the GPU, or with `--compact`, generate and run it with `--skip-liveness`, which checks safety only.
+
+### Metal
+
+On macOS 15 or later, `--gpu` and the default backend use Metal through `metal/` (`warpspec-metal`), and no runner is compiled. Older releases lack MSL 3.2, so there the default backend is the CPU and `--gpu` stops. `tla-gpu-gen --emit-msl model.metal` writes the generated model a second time as MSL, with its metadata (words per state, Init's states, invariant names, whether deadlock and liveness are checked, whether the model has a SYMMETRY) in `model.json`. The CLI compiles that MSL together with `metal/msl/prelude.metal` and `metal/msl/bfs.metal` through `newLibraryWithSource`, which takes 0.05 to 0.3 s on the benchmark models, and runs the search in-process.
+
+A Metal check therefore needs no Rust toolchain, C compiler or Xcode, except to print the counterexample trace of a violation (below). Metal checks safety. Under the default backend, a model with liveness `PROPERTIES`, `--compact` or `--spill`, a construct the MSL lowering does not cover, or MSL that Metal fails to compile runs on the CPU instead, with a note saying why, and `--gpu` refuses it. `--build-only` only confirms that the MSL compiles, since nothing is cached. With no `--frontier`, a frontier that fills restarts the search with buffers four times larger.
+
+`gen/src/emit_msl.rs` lowers the generated Rust, not the TLA+, so the Metal model is the CPU and CUDA model under another syntax. It parses the module with `syn` and translates the device subset: everything outside the host-only `trace` and `live` modules. The translation keeps Rust's integer semantics where C++'s differ. Signed `+ - *` wrap through unsigned helpers, shift amounts known only at run time are masked, every binary expression is parenthesized because Rust ranks `&` above `==`, and an unsuffixed literal takes the type a first inference pass finds for it. MSL has no labels. A labeled block that is a function's value becomes `return`s from a `switch`, and one elsewhere becomes an immediately invoked lambda. Anything outside the subset is refused with the construct named, and `{"unsupported": why}` replaces the metadata. The CLI then checks on the CPU, or under `--gpu` stops.
+
+Metal has no 64-bit atomic compare-and-swap, so the visited set is not the CUDA table. It is `2^k` slots of two write-once 32-bit words. A fingerprint's high word is stored relative to the slot it lands in (the slot fixes its top `k` bits up to the probe window), so it is never 0 and leaves bit 31 free for one bit of the low word. Each word is claimed with a 32-bit CAS from 0. Every thread decides from each word's permanent value, so all threads holding one fingerprint stop at the same slot and exactly one of them adds it. The set is exact over the full 64-bit fingerprint at 8 bytes a slot, with no spinning or fences, and needs `k >= 18`. The level loop, the single emit site and the error bits are the CUDA driver's, and a stopped search reports through the runner's `checker error:` line, so the CLI ranks Metal's verdicts as it ranks the others.
+
+The GPU drives the level loop. A one-thread `ws_step` kernel between levels turns the next frontier's length into the next level's indirect dispatch, or into an empty one once the search stops, so one command buffer holds 16 levels and the host keeps two in flight. Without `--slots` the table starts at `2^22` slots and grows in place. Once it is half full, `ws_step` pauses the loop, and the host allocates a table four times larger (twice from `2^26` slots, where touching new pages costs more than another pause). `ws_rehash` moves every fingerprint into it, since a slot's index and its two words give back the full 64 bits, and the loop resumes at the paused level. A level that fills the table mid-way is rolled back to the counters it started with and runs again after the table grows. Its states already added stay in the table, so the second run counts each of them once. The table grows as far as Metal's working set allows. An explicit `--slots` is fixed, and a table that fills stops the search.
+
+Under SYMMETRY the search expands the member of an orbit it keeps, and members can differ in how many successors they generate. TLC keeps the first state Init lists, so Metal seeds such a model's initial states on one thread, in Init's order.
+
+Counterexample traces still need the compiled model (`trace::reconstruct`). When Metal stops on a violation, the CLI builds the CPU runner, reruns it for the trace and refuses a verdict that differs from Metal's.
 
 ## Front end
 
@@ -221,6 +237,7 @@ cargo xtask build ptx sm_120   # or sm_89 for an L40S; older-arch PTX JITs forwa
 | `host/` | The CPU and GPU (`--features gpu`) BFS drivers; prints one JSON object per run |
 | `kernels/` | The cuda-oxide kernel crate and the committed PTX |
 | `vendor/tla-mc/` | tla-mc 0.2.2's library, which `gen/` parses with, patched to build on Windows |
+| `metal/` | `warpspec-metal`, the Metal driver: an objc2-metal runtime, the MSL prelude and BFS kernels, and a hand-ported golden EWD998 |
 | `specs/` | Specs and configs from tlaplus/Examples, local configs, and generator regression fixtures (`specs/regress/`) |
 | `npm/` | The `warpspec` npm package, its four platform packages and `npm/scripts/npm.mjs`, which versions, stages, smoke-tests and publishes them |
 | `skills/warpspec/` | Agent skill for modelling and checking with `warpspec check --json` |

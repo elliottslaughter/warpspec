@@ -23,6 +23,24 @@ On these models the GPU runs the same generated code 20 to 49 times faster than 
 
 The generator was written without looking at PaxosCommit. On RM = 3, GPU search took 3.65 s against 74.9 s for the 24-core generated CPU search (20.5×) and 4 h 40 min for TLC total.
 
+### Apple silicon (Metal)
+
+On an Apple M4 Pro Mac mini, the Metal backend searches the same generated models, lowered to MSL and compiled in-process (0.05 to 0.3 s, against 1.4 to 2.9 s of `rustc` for the CPU runner). Times are medians of 7 runs of search time, except PaxosCommit RM = 3 (median search of repeated runs with `--slots 2^31 --frontier 160000000`). The CPU column is the generated CPU checker on the same Mac with 14 threads. Every row matches TLC's distinct, generated and depth exactly.
+
+| Model | Distinct states | Generated | Depth | CPU (M4 Pro) | Metal (M4 Pro) |
+|---|---:|---:|---:|---:|---:|
+| EWD998, N = 3 | 1,520,618 | 11,238,019 | 59 | 0.0473 s | 0.0146 s |
+| LamportMutex, `MC_c8` | 2,763,329 | 10,216,216 | 72 | 0.0890 s | 0.0587 s |
+| KeyValueStore `MCKVSSafetySmall` | 3,409,605 | 56,349,379 | 23 | 0.1001 s | 0.0274 s |
+| KeyValueStore `MCKVSSafetyMedium` (SYMMETRY) | 17,220,672 | 365,609,473 | 22 | 0.5947 s | 0.1848 s |
+| PaxosCommit, RM = 2, 4 acceptors | 21,180,165 | 299,056,063 | 34 | 0.8371 s | 0.1806 s |
+| EWD998, N = 4 | 248,006,200 | 2,696,907,118 | 104 | 5.886 s | 1.607 s |
+| PaxosCommit, RM = 3, 3 acceptors | 1,357,590,081 | 25,802,622,634 | 41 | not run | 13.86 s |
+
+Metal runs 1.5 to 4.6 times faster than the 14-thread CPU build on the same Mac. PaxosCommit RM = 3 takes 13.86 s (13.43 s of it GPU time), 5.4 times faster than the 24-core CPU build above and 3.8 times the RTX 5090's 3.65 s. Without `--slots`, EWD998 N = 4 finishes in 1.96 s in all, with the table grown from `2^22` to `2^29` slots in place.
+
+All 158 regression fixtures in `specs/regress/` agree between Metal, the CPU and TLC. Of the 148 tlaplus/Examples configurations that the CPU checks against TLC (the table below), Metal under `--gpu` matches 132 on exact counts (72 of them with liveness skipped, since Metal checks safety), stops on the same violated property as the CPU on 12, and refuses 4: 3 with liveness properties that TLC reports violated, and `SlushLarge`, whose MSL Metal's compiler service crashes on, which the default backend then checks on the CPU. None gives a different count or verdict.
+
 ## tlaplus/Examples coverage
 
 `cargo xtask gen sweep` runs the generator on all 191 exhaustive models listed in the tlaplus/Examples manifests (commit `ca16805`), with liveness skipped. `cargo xtask verify sweep-check` then runs each generated model on the CPU and compares it with TLC. The results are in `results/gen/sweep.tsv` and `results/gen/sweep-check.tsv`.

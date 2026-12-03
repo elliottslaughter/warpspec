@@ -1,5 +1,5 @@
-//! `warpspec check` end to end on the CPU: the generator, the cached runner build and the
-//! search, compared against TLC's counts and exit codes
+//! `warpspec check` end to end: the generator, the cached runner build and the search on the
+//! CPU, and on macOS the Metal backend, compared against TLC's counts and exit codes
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -270,13 +270,130 @@ fn missing_gpu_gives_a_setup_hint() {
     assert_eq!(out.status.code(), Some(1));
     let v = json(&out);
     assert_eq!(v["error"]["kind"], "gpu_unavailable");
+    // a Metal build's GPU needs nothing to install, so its hint is the CPU
+    let hint = if cfg!(all(target_os = "macos", feature = "metal")) {
+        "pass --cpu"
+    } else {
+        "cargo xtask build install-oxide"
+    };
     assert!(
-        v["error"]["hint"]
-            .as_str()
-            .expect("hint")
-            .contains("cargo xtask build install-oxide"),
+        v["error"]["hint"].as_str().expect("hint").contains(hint),
         "{v}"
     );
+}
+
+/// The Metal backend: the model lowered to MSL and searched in-process, with no runner build
+#[cfg(all(target_os = "macos", feature = "metal"))]
+mod metal {
+    use super::*;
+
+    #[test]
+    fn ewd998_n3_matches_tlc_on_metal() {
+        let out = run(&[
+            "check",
+            "specs/ewd998/EWD998.tla",
+            "specs/ewd998/EWD998_N3_safety.cfg",
+            "--gpu",
+            "--json",
+        ]);
+        assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+        let v = json(&out);
+        assert_eq!(v["backend"], "metal");
+        assert!(
+            v["device"].as_str().expect("device").ends_with("(Metal)"),
+            "{v}"
+        );
+        assert_eq!(counts(&v), (1_520_618, 11_238_019, 59));
+        // no runner was built or cached
+        assert!(v["cache"].is_null(), "{v}");
+    }
+
+    #[test]
+    fn symmetry_on_metal_keeps_the_orbit_member_init_lists_first() {
+        // which member of an orbit is expanded sets the generated count, and parallel seeding
+        // raced for it, so one run in a few could pass by luck
+        for _ in 0..8 {
+            let out = run(&["check", "specs/regress/SymSeedOrder.tla", "--gpu", "--json"]);
+            assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+            let v = json(&out);
+            assert_eq!(v["backend"], "metal");
+            assert_eq!(counts(&v), (64, 192, 1), "{v}");
+        }
+    }
+
+    #[test]
+    fn violation_on_metal_names_the_invariant_with_the_cpu_trace() {
+        let out = run(&["check", "cli/tests/specs/Jugs.tla", "--gpu", "--json"]);
+        assert_eq!(out.status.code(), Some(12), "{}", stdout(&out));
+        let v = json(&out);
+        assert_eq!(v["backend"], "metal");
+        assert_eq!(v["violation"]["property"], "NotSolved");
+        let steps = v["trace"].as_array().expect("trace array");
+        assert_eq!(steps.len(), 7, "{v}");
+        assert_eq!(steps[6]["vars"]["big"], 4, "{v}");
+        assert!(
+            v["notes"].as_array().expect("notes").iter().any(|n| n
+                .as_str()
+                .is_some_and(|n| n.contains("reconstructed its trace"))),
+            "{v}"
+        );
+
+        let bare = run(&[
+            "check",
+            "cli/tests/specs/Jugs.tla",
+            "--gpu",
+            "--json",
+            "--no-trace",
+        ]);
+        assert_eq!(bare.status.code(), Some(12));
+        let v = json(&bare);
+        assert_eq!(v["violation"]["property"], "NotSolved");
+        assert!(v["trace"].is_null(), "{v}");
+    }
+
+    #[test]
+    fn deadlock_on_metal_exits_11() {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/Countdown.tla",
+            "--gpu",
+            "--json",
+            "--no-trace",
+        ]);
+        assert_eq!(out.status.code(), Some(11), "{}", stdout(&out));
+        let v = json(&out);
+        assert_eq!(v["result"], "deadlock");
+        assert_eq!(v["backend"], "metal");
+    }
+
+    #[test]
+    fn liveness_goes_to_the_cpu_unless_gpu_is_required() {
+        let auto = run(&[
+            "check",
+            "specs/regress/LiveCounter.tla",
+            "specs/regress/LiveCounterUnfair.cfg",
+            "--json",
+        ]);
+        assert_eq!(auto.status.code(), Some(13), "{}", stdout(&auto));
+        assert_eq!(json(&auto)["backend"], "cpu");
+
+        let gpu = run(&[
+            "check",
+            "specs/regress/LiveCounter.tla",
+            "specs/regress/LiveCounterUnfair.cfg",
+            "--gpu",
+            "--json",
+        ]);
+        assert_eq!(gpu.status.code(), Some(1), "{}", stdout(&gpu));
+        let v = json(&gpu);
+        assert!(
+            v["error"]["hint"]
+                .as_str()
+                .expect("hint")
+                .contains("--skip-liveness"),
+            "{v}"
+        );
+    }
 }
 
 #[test]

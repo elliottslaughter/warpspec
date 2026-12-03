@@ -15,6 +15,7 @@ mod bundled;
 mod cfg;
 mod cv;
 mod emit;
+mod emit_msl;
 mod liveness;
 mod pinst;
 mod stage;
@@ -50,6 +51,11 @@ struct Args {
     /// lowered for the liveness pass; the model's header and the generator's output name them
     #[arg(long)]
     skip_liveness: bool,
+    /// Also lower the model to MSL for the Metal backend: writes this .metal file and its
+    /// metadata beside it as .json, or for a model the lowering does not support only the
+    /// .json, as `{"unsupported": why}`
+    #[arg(long)]
+    emit_msl: Option<PathBuf>,
 }
 
 /// Modules TLC builds in, which are never read from source here
@@ -2097,7 +2103,23 @@ fn main() -> Result<()> {
             MAX_BYTES >> 20
         );
     }
-    std::fs::write(&args.out, src)?;
+    std::fs::write(&args.out, &src)?;
+    if let Some(path) = &args.emit_msl {
+        let name = args
+            .out
+            .file_stem()
+            .map_or_else(|| "model".into(), |s| s.to_string_lossy());
+        // a model outside the lowering's subset still checks on the CPU, so its reason goes
+        // where the metadata would, for the caller to report
+        let meta = match emit_msl::lower(&src, &name) {
+            Ok(low) => {
+                std::fs::write(path, &low.msl)?;
+                low.meta
+            }
+            Err(e) => serde_json::json!({ "unsupported": e }),
+        };
+        std::fs::write(path.with_extension("json"), serde_json::to_string(&meta)?)?;
+    }
     eprintln!(
         "{}: {} words, {} slots, {} initial states, deadlock check {}, {} liveness checks",
         args.out.display(),

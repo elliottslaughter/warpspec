@@ -246,7 +246,7 @@ fn print_stats(s: &Stats) {
 pub fn describe(v: &Verdict) -> String {
     match v {
         Verdict::Passed(_) => "No error has been found.".to_string(),
-        Verdict::Built => "Compiled and cached the model runner; no search ran (--build-only).".to_string(),
+        Verdict::Built => "Compiled the model; no search ran (--build-only).".to_string(),
         Verdict::Violated { property } => format!("Error: Invariant {property} is violated."),
         Verdict::PropertyViolated { kind, property, .. } => {
             format!("Error: Property {property} ({kind}) is violated.")

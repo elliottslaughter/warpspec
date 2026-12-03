@@ -3,7 +3,7 @@
 # needs cuda-oxide's pinned nightly toolchain
 [workspace]
 resolver = "3"
-members = ["cli", "gen", "syntax"]
+members = ["cli", "gen", "metal", "syntax"]
 exclude = ["host", "kernels", "vendor/tla-mc"]
 
 [workspace.package]

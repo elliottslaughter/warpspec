@@ -1350,6 +1350,18 @@
           "stateDepth": 19
         }
       ]
+    },
+    {
+      "path": "specs/regress/SymSeedOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/SymSeedOrder.cfg",
+          "result": "success",
+          "distinctStates": 64,
+          "totalStates": 192,
+          "stateDepth": 1
+        }
+      ]
     }
   ]
 }

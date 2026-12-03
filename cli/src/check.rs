@@ -157,11 +157,10 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
 
     let (backend, note) = Backend::resolve(opts.backend)?;
     if let Some(n) = note {
-        if opts.progress {
-            eprintln!("warpspec: note: {n}");
-        }
-        report.notes.push(n);
+        note_to(report, opts, n);
     }
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    let backend = crate::metal::unless_unsupported(opts, report, backend)?;
     if matches!(backend, Backend::Cpu) && opts.frontier.is_some() {
         // only the auto choice gets here: clap refuses --frontier with --cpu
         let n = "--frontier sizes the GPU frontier; the CPU run ignores it".to_string();
@@ -170,21 +169,19 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         }
         report.notes.push(n);
     }
-    report.backend = Some(backend.name());
-    match &backend {
-        Backend::Cpu => report.threads = Some(opts.threads.count()),
-        Backend::Gpu(tc) => report.device = Some(format!("{} ({})", tc.device, tc.arch)),
-    }
+    describe(report, opts, &backend);
 
     // generate into scratch space, then key the cache on what came out: the generator takes
     // milliseconds, and its output covers every module and flag it read
     let scratch = cache.scratch("gen").map_err(|e| usage(format!("{e:#}")))?;
     let out = scratch.path().join("model.rs");
+    let msl = scratch.path().join("model.metal");
     let generated = generator::generate(
         &gen_bin,
         &inputs.spec,
         &inputs.cfg,
         &out,
+        backend.is_metal().then_some(msl.as_path()),
         &opts.generator,
         &tree.modules_dir(),
     );
@@ -207,9 +204,21 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     }
     report.unchecked_assumptions = generated.unchecked_assumptions.clone();
 
+    // the Metal search needs no runner; the CPU one builds only for what Metal leaves to it,
+    // and with Metal's verdict in hand only to reconstruct its trace
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    let (backend, metal_verdict) = match crate::metal::stage(opts, &msl, report, backend)? {
+        crate::metal::Stage::Done(v) => return Ok(v),
+        crate::metal::Stage::Then(b, v) => (b, v),
+    };
+    #[cfg(not(all(feature = "metal", target_os = "macos")))]
+    let metal_verdict: Option<Verdict> = None;
+
     let arch = match &backend {
         Backend::Cpu => "cpu".to_string(),
         Backend::Gpu(tc) => format!("gpu-{}", tc.arch),
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        Backend::Metal(_) => unreachable!("the Metal stage hands over to the CPU"),
     };
     let key = cache::hash_parts([
         runtime::hash().as_bytes(),
@@ -243,7 +252,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
 
     let gpu = match &backend {
         Backend::Gpu(tc) => Some(tc),
-        Backend::Cpu => None,
+        _ => None,
     };
     let built = runner::ensure(&BuildPlan {
         cache: &cache,
@@ -252,7 +261,21 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         gpu,
         progress: opts.progress,
     });
-    let built = built?;
+    let built = match (built, &metal_verdict) {
+        (Ok(b), _) => b,
+        // the trace is extra: Metal's verdict stands without it
+        (Err(e), Some(v)) => {
+            note_to(
+                report,
+                opts,
+                format!(
+                    "no counterexample trace: the CPU runner that reconstructs it did not build: {e}"
+                ),
+            );
+            return Ok(v.clone());
+        }
+        (Err(e), None) => return Err(e),
+    };
     report.cache = Some(CacheInfo {
         key: key.clone(),
         hit: built.cached,
@@ -266,17 +289,56 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
 
     let plan = run_plan(opts, gpu.is_some());
     let output = runner::run(&built.path, &plan)?;
-    report.timings.run_s = output.seconds;
     let parsed = parse_runner(output.success, &output.stdout, &output.stderr);
+    report.trace = parsed.trace;
+    report.lasso_trace = parsed.lasso_trace;
+    report.trace_text = parsed.trace_text;
+    if let Some(mv) = metal_verdict {
+        // both searches are exact, so they must stop on the same violation
+        if format!("{:?}", parsed.verdict) != format!("{mv:?}") {
+            return Err(Stop::new(
+                StopKind::Runner,
+                format!(
+                    "the Metal and CPU searches disagree: Metal found {mv:?}, the CPU {:?}",
+                    parsed.verdict
+                ),
+            ));
+        }
+        note_to(
+            report,
+            opts,
+            "the Metal search found the violation; the CPU runner reconstructed its trace"
+                .to_string(),
+        );
+        return Ok(mv);
+    }
+    report.timings.run_s = output.seconds;
     if let Some(stats) = parsed.verdict.stats() {
         report.timings.search_s = stats.search.seconds;
     }
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
-    report.trace = parsed.trace;
-    report.lasso_trace = parsed.lasso_trace;
-    report.trace_text = parsed.trace_text;
     Ok(parsed.verdict)
+}
+
+pub(crate) fn note_to(report: &mut Draft, opts: &CheckOptions, n: String) {
+    if opts.progress {
+        eprintln!("warpspec: note: {n}");
+    }
+    report.notes.push(n);
+}
+
+/// Records the backend, and its device or thread count, in the report
+pub(crate) fn describe(report: &mut Draft, opts: &CheckOptions, backend: &Backend) {
+    report.backend = Some(backend.name());
+    report.threads = None;
+    report.device = None;
+    match backend {
+        Backend::Cpu => report.threads = Some(opts.threads.count()),
+        Backend::Gpu(tc) => report.device = Some(format!("{} ({})", tc.device, tc.arch)),
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        Backend::Metal(dev) => report.device = Some(format!("{dev} (Metal)")),
+    }
 }
 
 /// How to run the runner for `opts`, on the GPU driver when `gpu`
@@ -314,6 +376,7 @@ pub fn gen_only(
         &inputs.spec,
         &inputs.cfg,
         &out,
+        None,
         flags,
         &tree.modules_dir(),
     )?;

@@ -1,5 +1,6 @@
-//! Choosing between the CPU and GPU drivers, and finding what a GPU run needs: an NVIDIA
-//! GPU, and cuda-oxide at the pinned revision to compile the model's kernels to PTX
+//! Choosing between the CPU and GPU drivers, and finding what a GPU run needs: on macOS a
+//! Metal device, which needs nothing more; elsewhere an NVIDIA GPU, and cuda-oxide at the
+//! pinned revision to compile the model's kernels to PTX
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -36,6 +37,9 @@ impl BackendChoice {
 pub enum Backend {
     Cpu,
     Gpu(GpuToolchain),
+    /// Apple silicon through Metal, on the named device
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    Metal(String),
 }
 
 /// Everything a GPU run needs, found on this machine
@@ -61,8 +65,28 @@ pub fn setup_hint() -> String {
 }
 
 impl Backend {
-    /// Resolves `choice`; `Auto` without a usable GPU picks the CPU and returns why as a note
+    /// Resolves `choice`; `Auto` without a usable GPU picks the CPU and returns why as a note.
+    /// A build with the Metal backend (macOS) uses Metal as its GPU
     pub fn resolve(choice: BackendChoice) -> Result<(Self, Option<String>), Stop> {
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        {
+            return match (choice, crate::metal::detect()) {
+                (BackendChoice::Cpu, _) => Ok((Self::Cpu, None)),
+                (_, Ok(device)) => Ok((Self::Metal(device), None)),
+                (BackendChoice::Gpu, Err(missing)) => Err(Stop::new(
+                    StopKind::GpuUnavailable,
+                    format!("--gpu: {missing}"),
+                )
+                .with_hint("pass --cpu")),
+                (BackendChoice::Auto, Err(missing)) => Ok((
+                    Self::Cpu,
+                    Some(format!(
+                        "checking on the CPU: {missing} (--cpu skips this probe, --gpu requires the GPU)"
+                    )),
+                )),
+            };
+        }
+        #[allow(unreachable_code)]
         match choice {
             BackendChoice::Cpu => Ok((Self::Cpu, None)),
             BackendChoice::Gpu => match detect_gpu() {
@@ -85,10 +109,20 @@ impl Backend {
         }
     }
 
+    /// Whether this is the Metal backend, which only a Metal build has
+    pub fn is_metal(&self) -> bool {
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        return matches!(self, Self::Metal(_));
+        #[cfg(not(all(feature = "metal", target_os = "macos")))]
+        return false;
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::Cpu => "cpu",
             Self::Gpu(_) => "gpu",
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Self::Metal(_) => "metal",
         }
     }
 }

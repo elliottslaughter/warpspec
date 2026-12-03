@@ -6,11 +6,17 @@
 //! safety property violated, 13 temporal/liveness property violated, 76 an error evaluating an
 //! invariant, 75 one computing a successor, and 1 for anything that stopped the check itself
 //! (usage, an unsupported construct, a build failure, a full table)
+//!
+//! On macOS the GPU is Metal: the generator also lowers the model to MSL, which the CLI
+//! compiles and searches in-process, so a GPU check needs no rustc (`metal` feature, on by
+//! default)
 
 mod backend;
 mod cache;
 mod check;
 mod generator;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+mod metal;
 mod outcome;
 mod report;
 mod runner;
@@ -54,7 +60,8 @@ struct GeneratorFlags {
     /// TLC's integers are 32-bit
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=32))]
     int_bits: Option<u32>,
-    /// Skip liveness, action and initial-state PROPERTY checks (required for --gpu or --compact)
+    /// Skip liveness, action and initial-state PROPERTY checks (required for --compact, and
+    /// for --gpu on NVIDIA; Metal runs a model with them on the CPU)
     #[arg(long)]
     skip_liveness: bool,
 }
@@ -68,7 +75,8 @@ struct CheckArgs {
     /// Run on the CPU even when a GPU is available
     #[arg(long, conflicts_with = "gpu")]
     cpu: bool,
-    /// Run on GPU 0; fails with a setup hint when no GPU or cuda-oxide toolchain is found
+    /// Run on the GPU: Metal on macOS, else NVIDIA GPU 0; fails with a setup hint when no GPU
+    /// (or, for NVIDIA, no cuda-oxide toolchain) is found
     #[arg(long)]
     gpu: bool,
     /// CPU worker threads, or `auto` for one per core

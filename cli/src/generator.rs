@@ -73,13 +73,15 @@ fn find() -> Result<PathBuf, Stop> {
     .with_hint("install both binaries with scripts/install.sh, or set WARPSPEC_GEN"))
 }
 
-/// Generates the model for `spec` and `cfg` into `out`. `bundled` is the directory holding
-/// the generator's own modules, searched after the spec's directory and `--lib`
+/// Generates the model for `spec` and `cfg` into `out`, and with `msl` its MSL lowering
+/// there (metadata beside it as .json). `bundled` is the directory holding the generator's
+/// own modules, searched after the spec's directory and `--lib`
 pub fn generate(
     bin: &Path,
     spec: &Path,
     cfg: &Path,
     out: &Path,
+    msl: Option<&Path>,
     flags: &GenFlags,
     bundled: &Path,
 ) -> Result<Generated, Verdict> {
@@ -99,6 +101,9 @@ pub fn generate(
     }
     if flags.skip_liveness {
         cmd.arg("--skip-liveness");
+    }
+    if let Some(m) = msl {
+        cmd.arg("--emit-msl").arg(m);
     }
     // the generator runs in the spec's directory, so a relative --lib is made absolute here
     for lib in flags.libs.iter().map(PathBuf::as_path).chain([bundled]) {
