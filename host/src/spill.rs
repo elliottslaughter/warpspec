@@ -52,8 +52,8 @@ pub struct SpillArgs {
     #[arg(long, value_name = "DIR")]
     pub spill: Option<PathBuf>,
     /// Host memory the spilled fingerprints and frontier chunks may take before they go to
-    /// files, in bytes with an optional K, M, G or T suffix [default on Linux and Windows: half
-    /// the memory available when the run starts]
+    /// files, in bytes with an optional K, M, G or T suffix [default: half the memory
+    /// available when the run starts]
     #[arg(long, value_name = "BYTES", requires = "spill", value_parser = parse_bytes)]
     pub spill_ram: Option<u64>,
 }

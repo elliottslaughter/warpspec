@@ -115,7 +115,8 @@ struct CheckArgs {
     #[arg(long, value_name = "BUCKETS", value_parser = check::parse_count)]
     compact: Option<u64>,
     /// GPU runs: capacity of each of the two frontier buffers, in states (a number or 2^k;
-    /// default 2^24); with --compact it also sizes the candidate buffer
+    /// default 2^24); with --compact it also sizes the candidate buffer, and on Metal a
+    /// frontier chunk is an eighth of it
     #[arg(long, value_name = "N", value_parser = check::parse_count, conflicts_with = "cpu")]
     frontier: Option<u64>,
     /// With --compact: once the visited set or the frontier outgrows the compact set (on the
@@ -123,7 +124,8 @@ struct CheckArgs {
     #[arg(long, value_name = "DIR", requires = "compact")]
     spill: Option<PathBuf>,
     /// Host memory --spill may fill before it writes to files, such as 512M or 64G
-    /// [default on Linux: half the memory available when the run starts; required elsewhere]
+    /// [default: half the memory available when the run starts, on Metal once its buffers are
+    /// taken]
     #[arg(long, value_name = "BYTES", requires = "spill", value_parser = check::parse_bytes)]
     spill_ram: Option<u64>,
     /// Save the CPU search into DIR at level boundaries, every --checkpoint-interval seconds

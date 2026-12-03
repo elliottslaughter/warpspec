@@ -1,0 +1,236 @@
+// The compact visited set (model/cset.rs) on Metal, compiled after msl/bfs.metal only for a
+// --compact search, so the plain search's library is unchanged. A level runs in three phases,
+// as in the CUDA compact search: ws_seed or ws_expand put a chunk's successors through the
+// level table into the candidate buffer, ws_cfilter keeps the candidates the compact set
+// lacks, and ws_cinsert adds the new states' fingerprints to it
+//
+// The set is `nb` buckets of eight 64-bit words, the layout and hashing of model/cset.rs bit for
+// bit, so the host decodes a flushed bucket with `cset::Geo::keys`. Apple GPUs have no 64-bit
+// atomics, so each word is two uints: an insert claims an entry by a 32-bit CAS on the high
+// half of word 7, whose top byte is the count, and ORs the entry's bits into the halves it
+// spans. Filter and insert run in separate dispatches, so a lookup never races an insert, and
+// the inserts of one dispatch are of distinct absent keys, so they need no lock
+
+constant ulong CS_MAX_D = 7;
+constant uint CS_COUNT_SHIFT = 24;  // in the high uint of word 7, bit 56 of the word
+
+/// The set's geometry, `cset::Geo` as the host computes it
+struct CGeo {
+    ulong nb;
+    uint rbits;
+    uint wbits;
+    uint per;
+    uint pad;
+};
+
+inline ulong cs_mask(uint bits) {
+    return bits >= 64u ? ~0ul : (1ul << bits) - 1ul;
+}
+
+inline ulong cs_mix(ulong x) {
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdul;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ul;
+    return x ^ (x >> 33);
+}
+
+/// The key's first bucket
+inline ulong cs_home(constant CGeo& g, ulong fp) {
+    return ((fp >> 32) * g.nb) >> 32;
+}
+
+/// Bucket `d` past `h`, d < nb
+inline ulong cs_step(constant CGeo& g, ulong h, ulong d) {
+    ulong j = h + d;
+    return j >= g.nb ? j - g.nb : j;
+}
+
+/// The second bucket, `h1` plus an offset in 1..nb set by the remainder alone
+inline ulong cs_alt(constant CGeo& g, ulong h1, ulong rem) {
+    return cs_step(g, h1, 1ul + (((cs_mix(rem) >> 32) * (g.nb - 1ul)) >> 32));
+}
+
+inline ulong cs_entry(ulong rem, ulong c, ulong d) {
+    return (rem << 4) | (c << 3) | d;
+}
+
+/// Whether bucket `b` holds `want` among its first `n` entries
+inline bool cs_find(device const ulong* b, uint wbits, uint n, ulong want) {
+    ulong m = cs_mask(wbits);
+    for (uint i = 0; i < n; i++) {
+        uint p = i * wbits;
+        uint lo = p / 64u;
+        uint sh = p % 64u;
+        ulong v = b[lo] >> sh;
+        // sh > 0 here, since an entry is at most 64 bits
+        if (sh + wbits > 64u) {
+            v |= b[lo + 1] << (64u - sh);
+        }
+        if ((v & m) == want) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Whether the set holds `fp`; no insert runs meanwhile
+inline bool cs_has(device const ulong* set, constant CGeo& g, ulong fp) {
+    ulong rem = fp & cs_mask(g.rbits);
+    ulong h1 = cs_home(g, fp);
+    ulong h2 = cs_alt(g, h1, rem);
+    for (ulong c = 0; c < 2; c++) {
+        ulong h = c == 0 ? h1 : h2;
+        for (ulong d = 0; d <= CS_MAX_D; d++) {
+            device const ulong* b = set + cs_step(g, h, d) * 8ul;
+            uint n = uint(b[7] >> 56);
+            if (cs_find(b, g.wbits, min(n, g.per), cs_entry(rem, c, d))) {
+                return true;
+            }
+            // nothing of this chain lies past a bucket that is not full
+            if (n < g.per) {
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+/// Bucket `j`'s count
+inline uint cs_count(device atomic_uint* set, ulong j) {
+    return atomic_load_explicit(set + j * 16ul + 15ul, memory_order_relaxed) >> CS_COUNT_SHIFT;
+}
+
+/// Takes bucket `j`'s next free entry, or returns `per` when it is full
+inline uint cs_claim(device atomic_uint* set, ulong j, uint per) {
+    device atomic_uint* w = set + j * 16ul + 15ul;
+    uint cur = atomic_load_explicit(w, memory_order_relaxed);
+    while (true) {
+        uint n = cur >> CS_COUNT_SHIFT;
+        if (n >= per) {
+            return per;
+        }
+        // a failed CAS leaves the word it saw in `cur`: another claim, or entry bits ORed in
+        if (atomic_compare_exchange_weak_explicit(w, &cur, cur + (1u << CS_COUNT_SHIFT), memory_order_relaxed, memory_order_relaxed)) {
+            return n;
+        }
+    }
+}
+
+/// ORs the 64-bit `bits` into word `k` of bucket `j`
+inline void cs_or(device atomic_uint* set, ulong j, uint k, ulong bits) {
+    device atomic_uint* w = set + j * 16ul + 2ul * ulong(k);
+    uint lo = uint(bits);
+    uint hi = uint(bits >> 32);
+    if (lo != 0) {
+        atomic_fetch_or_explicit(w, lo, memory_order_relaxed);
+    }
+    if (hi != 0) {
+        atomic_fetch_or_explicit(w + 1, hi, memory_order_relaxed);
+    }
+}
+
+/// Adds `fp`, absent and distinct from every key added concurrently; false when every bucket
+/// it may use is full. `cset::Geo::add`
+inline bool cs_add(device atomic_uint* set, constant CGeo& g, ulong fp) {
+    ulong rem = fp & cs_mask(g.rbits);
+    ulong h1 = cs_home(g, fp);
+    ulong h2 = cs_alt(g, h1, rem);
+    // the lighter of the two buckets first, which keeps chains short at high load
+    ulong first = cs_count(set, h2) < cs_count(set, h1) ? 1 : 0;
+    for (ulong d = 0; d <= CS_MAX_D; d++) {
+        for (ulong k = 0; k < 2; k++) {
+            ulong c = first ^ k;
+            ulong j = cs_step(g, c == 0 ? h1 : h2, d);
+            uint i = cs_claim(set, j, g.per);
+            if (i < g.per) {
+                ulong e = cs_entry(rem, c, d);
+                uint p = i * g.wbits;
+                uint lo = p / 64u;
+                uint sh = p % 64u;
+                cs_or(set, j, lo, e << sh);
+                if (sh + g.wbits > 64u) {
+                    cs_or(set, j, lo + 1, e >> (64u - sh));
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// Zeroes the `base_n.y` 16-byte blocks of `p` from block `base_n.x`. A thread index is a
+/// uint, so a set past 2^32 blocks (64 GiB) clears in several dispatches
+kernel void ws_czero(
+    device uint4* p [[buffer(0)]],
+    constant ulong2& base_n [[buffer(1)]],
+    uint tid [[thread_position_in_grid]])
+{
+    if (ulong(tid) < base_n.y) {
+        p[base_n.x + ulong(tid)] = uint4(0u);
+    }
+}
+
+/// Between ws_expand and ws_cfilter, on one thread: the filter's threadgroups, none when the
+/// expansion overflowed the level table or the candidate buffer, as the host then drops it
+kernel void ws_cgrid(
+    device const uint* cand_len [[buffer(0)]],
+    device const uint* stats [[buffer(1)]],
+    device uint* grid [[buffer(2)]],
+    constant uint2& cap_group [[buffer(3)]],
+    uint tid [[thread_position_in_grid]])
+{
+    if (tid != 0) {
+        return;
+    }
+    uint n = cand_len[0];
+    bool full = n > cap_group.x || (stats[ST_ERR] & (ERR_TABLE_FULL | ERR_FRONTIER_FULL)) != 0;
+    grid[0] = full ? 0u : (n + cap_group.y - 1) / cap_group.y;
+    grid[1] = 1;
+    grid[2] = 1;
+}
+
+/// Appends to `miss` the candidates the set lacks, with their fingerprints in `miss_fp`
+kernel void ws_cfilter(
+    device const ulong* cand [[buffer(0)]],
+    device const uint* cand_len [[buffer(1)]],
+    device ulong* miss [[buffer(2)]],
+    device ulong* miss_fp [[buffer(3)]],
+    device atomic_uint* miss_len [[buffer(4)]],
+    device const ulong* set [[buffer(5)]],
+    constant CGeo& g [[buffer(6)]],
+    uint tid [[thread_position_in_grid]])
+{
+    if (tid >= cand_len[0]) {
+        return;
+    }
+    State s = ws_load(cand + ulong(tid) * WS_W);
+    ulong fp = fingerprint(s);
+    if (!cs_has(set, g, fp)) {
+        // at most one miss a candidate, so the miss buffer, as large as the candidate
+        // buffer, has room
+        uint at = atomic_fetch_add_explicit(miss_len, 1u, memory_order_relaxed);
+        ws_store(miss + ulong(at) * WS_W, s);
+        miss_fp[at] = fp;
+    }
+}
+
+/// Adds the `n` fingerprints of `fps`, distinct and absent from the set, to it; counts in
+/// `lost` those that found no free entry
+kernel void ws_cinsert(
+    device const ulong* fps [[buffer(0)]],
+    constant uint& n [[buffer(1)]],
+    device atomic_uint* set [[buffer(2)]],
+    constant CGeo& g [[buffer(3)]],
+    device atomic_uint* lost [[buffer(4)]],
+    uint tid [[thread_position_in_grid]])
+{
+    uint miss = 0;
+    if (tid < n && !cs_add(set, g, fps[tid])) {
+        miss = 1;
+    }
+    uint c = simd_sum(miss);
+    if (simd_is_first() && c != 0) {
+        atomic_fetch_add_explicit(lost, c, memory_order_relaxed);
+    }
+}

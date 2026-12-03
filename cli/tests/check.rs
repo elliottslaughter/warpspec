@@ -511,6 +511,58 @@ mod metal {
     }
 
     #[test]
+    fn compact_and_spill_on_metal_keep_tlc_counts() {
+        // 1,024 buckets hold about 8,000 states, so EWD998 N = 3 flushes the compact set into
+        // runs many times, and 64 KiB of host memory sends most runs and chunks to files
+        let dir = target().join("spill-cli-metal");
+        std::fs::create_dir_all(&dir).expect("spill dir");
+        let out = run(&[
+            "check",
+            "specs/ewd998/EWD998.tla",
+            "specs/ewd998/EWD998_N3_safety.cfg",
+            "--gpu",
+            "--compact",
+            "1024",
+            "--frontier",
+            "2^12",
+            "--spill",
+            dir.to_str().expect("utf-8"),
+            "--spill-ram",
+            "64K",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(0), "{v}");
+        assert_eq!(v["backend"], "metal");
+        assert_eq!(counts(&v), (1_520_618, 11_238_019, 59));
+        let spill = &v["runner"]["extra"]["spill"];
+        assert!(spill["flushes"].as_u64().expect("flushes") > 100, "{v}");
+        assert!(spill["file_runs"].as_u64().expect("file runs") > 0, "{v}");
+        assert_eq!(std::fs::read_dir(&dir).expect("spill dir").count(), 0);
+
+        // without --spill a set too small for the model stops as a capacity error
+        let full = run(&[
+            "check",
+            "specs/ewd998/EWD998.tla",
+            "specs/ewd998/EWD998_N3_safety.cfg",
+            "--gpu",
+            "--compact",
+            "2^14",
+            "--json",
+        ]);
+        let v = json(&full);
+        assert_eq!(v["backend"], "metal");
+        assert_eq!(v["error"]["kind"], "capacity", "{v}");
+        assert!(
+            v["error"]["hint"]
+                .as_str()
+                .expect("hint")
+                .contains("--compact"),
+            "{v}"
+        );
+    }
+
+    #[test]
     fn symmetry_on_metal_keeps_the_orbit_member_init_lists_first() {
         // which member of an orbit is expanded sets the generated count, and parallel seeding
         // raced for it, so one run in a few could pass by luck
@@ -797,6 +849,82 @@ State 6: <Send(p2,0)>
     }
 
     #[test]
+    fn full_compact_set_on_metal_still_reports_the_violation() {
+        // without the invariant the same search fills its set in the initial level
+        let spec = "cli/tests/specs/CompactFull.tla";
+        let sized = ["--gpu", "--compact", "16", "--frontier", "2^16", "--json"];
+        let mut args = vec!["check", spec, "cli/tests/specs/CompactFullNoInv.cfg"];
+        args.extend(sized);
+        let v = json(&run(&args));
+        assert_eq!(v["backend"], "metal");
+        assert_eq!(v["error"]["kind"], "capacity", "{v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("compact set full at depth 0"),
+            "{v}"
+        );
+
+        // with it, the violation in that level, seeded after the set filled, comes first, as
+        // the plain search reports it
+        let mut args = vec!["check", spec, "cli/tests/specs/CompactFull.cfg"];
+        args.extend(sized);
+        let out = run(&args);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(12), "{v}");
+        assert_eq!(v["backend"], "metal");
+        assert_eq!(v["violation"]["property"], "Small", "{v}");
+    }
+
+    #[test]
+    fn spilled_violation_on_metal_has_its_gpu_trace() {
+        // the walk fills a 16-bucket compact set long before the violation, so the search
+        // reaches it only by spilling, and the GPU traces it all the same
+        let dir = target().join("spill-cli-metal-trace");
+        std::fs::create_dir_all(&dir).expect("spill dir");
+        let spec = "cli/tests/specs/SpillTrace.tla";
+        let spilled = ["--spill", dir.to_str().expect("utf-8"), "--spill-ram", "0"];
+        let mut args = vec![
+            "check",
+            spec,
+            "--gpu",
+            "--compact",
+            "16",
+            "--frontier",
+            "64",
+        ];
+        args.extend(spilled);
+        args.push("--json");
+        let out = run(&args);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(12), "{v}");
+        assert_eq!(v["backend"], "metal");
+        assert_eq!(v["violation"]["property"], "NotFar", "{v}");
+        let steps = v["trace"].as_array().expect("trace array");
+        assert_eq!(steps.len(), 121, "{v}");
+        assert_eq!(steps[0]["vars"]["x"], 0, "{v}");
+        assert_eq!(steps[120]["vars"]["x"], 60, "{v}");
+        assert_eq!(steps[120]["vars"]["y"], 60, "{v}");
+        assert_eq!(std::fs::read_dir(&dir).expect("spill dir").count(), 0);
+
+        // the same set without --spill fills before the violation's level
+        let full = run(&[
+            "check",
+            spec,
+            "--gpu",
+            "--compact",
+            "16",
+            "--frontier",
+            "64",
+            "--json",
+        ]);
+        let v = json(&full);
+        assert_eq!(v["backend"], "metal");
+        assert_eq!(v["error"]["kind"], "capacity", "{v}");
+    }
+
+    #[test]
     fn deadlock_on_metal_exits_11() {
         let out = run(&[
             "check",
@@ -882,21 +1010,42 @@ State 6: <Send(p2,0)>
     }
 
     #[test]
-    fn compact_names_the_flag_metal_lacks() {
+    fn frontier_past_metals_counts_names_the_flag() {
+        // the kernels count states in uints, so these sizes are past any Mac's GPU and none
+        // allocates: 2^31 candidates under --compact, 2^32 frontier states without it, and a
+        // --frontier whose level table would pass u64
+        let cases: [&[&str]; 4] = [
+            &["--compact", "16", "--frontier", "2^31"],
+            &["--compact", "16", "--frontier", "2^62"],
+            &["--frontier", "2^32"],
+            &["--slots", "2^20", "--frontier", "2^32"],
+        ];
+        for flags in cases {
+            let mut args = vec!["check", "cli/tests/specs/Jugs.tla", "--gpu", "--json"];
+            args.extend(flags);
+            let out = run(&args);
+            assert_eq!(out.status.code(), Some(1), "{flags:?}: {}", stdout(&out));
+            let v = json(&out);
+            let b = &v["gpu_ineligible"]["blockers"][0];
+            assert_eq!(b["kind"], "capacity", "{v}");
+            assert_eq!(b["subject"]["kind"], "flag", "{v}");
+            assert_eq!(b["subject"]["name"], "--frontier", "{v}");
+        }
+
+        // the default backend checks it on the CPU instead, which ignores --frontier
         let out = run(&[
             "check",
             "cli/tests/specs/Jugs.tla",
-            "--gpu",
             "--compact",
-            "1024",
+            "16",
+            "--frontier",
+            "2^62",
             "--json",
         ]);
-        assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+        assert_eq!(out.status.code(), Some(12), "{}", stdout(&out));
         let v = json(&out);
-        let b = &v["gpu_ineligible"]["blockers"][0];
-        assert_eq!(b["kind"], "mode", "{v}");
-        assert_eq!(b["subject"]["kind"], "flag", "{v}");
-        assert_eq!(b["subject"]["name"], "--compact", "{v}");
+        assert_eq!(v["backend"], "cpu", "{v}");
+        assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
     }
 }
 

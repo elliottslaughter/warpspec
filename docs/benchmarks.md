@@ -39,6 +39,15 @@ On an Apple M4 Pro Mac mini, the Metal backend searches the same generated model
 
 Metal runs 1.5 to 4.6 times faster than the 14-thread CPU build on the same Mac. PaxosCommit RM = 3 takes 13.86 s (13.43 s of it GPU time), 5.4 times faster than the 24-core CPU build above and 3.8 times the RTX 5090's 3.65 s. Without `--slots`, EWD998 N = 4 finishes in 1.96 s in all, with the table grown from `2^22` to `2^29` slots in place.
 
+With `--compact` and `--spill`, the two largest models also match TLC exactly when the hot tier holds only half to two thirds of their states. The runs use a chunk of `2^21` states, `2^24` candidates and a level table of `2^26` slots. Each run is timed once.
+
+| Model | Hot tier | `--spill-ram` | Search | Spilled to files | Max RSS |
+|---|---|---:|---:|---:|---:|
+| EWD998, N = 4 | `--compact 2^24` (1 GiB, 157 M states) | 1 GiB | 20.0 s | 1.8 GB written, 2 file runs | 6.7 GB |
+| PaxosCommit, RM = 3, 3 acceptors | `--compact 2^26` (4 GiB, 685 M states) | 4 GiB | 100.0 s | 27.5 GB written, 11 file runs, 89 frontier chunks | 14.4 GB |
+
+Max RSS includes the device buffers, 2.2 GB and 6.5 GB. The spill tier's host memory stays within `--spill-ram` and the fence index of its file runs: PaxosCommit peaked 4.6 MB past its 4 GiB budget, the same accounting as the CPU tier. A drain batch holds up to a quarter of the budget in misses, plus its sort buffers, on top of that. Looking up misses in the runs costs most of the time: PaxosCommit read 314 GB back from its runs, and its GPU time was 25.4 s of the 100 s.
+
 All 158 regression fixtures in `specs/regress/` agree between Metal, the CPU and TLC. Of the 148 tlaplus/Examples configurations that the CPU checks against TLC (the table below), Metal under `--gpu` matches 132 on exact counts (72 of them with liveness skipped, since Metal checks safety), stops on the same violated property as the CPU on 12, and refuses 4: 3 with liveness properties that TLC reports violated, and `SlushLarge`, whose MSL Metal's compiler service crashes on, which the default backend then checks on the CPU. None gives a different count or verdict.
 
 ## tlaplus/Examples coverage

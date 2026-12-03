@@ -64,6 +64,8 @@ fn grow_step(k: u32) -> u32 {
     if k + 2 <= 26 { 2 } else { 1 }
 }
 pub const MAX_SLOTS_LOG2: u32 = 32;
+/// Most states a frontier holds: the kernels count them in uints
+pub const MAX_FRONTIER: u64 = u32::MAX as u64;
 
 /// Error bits of the kernels' stats word, the CUDA kernels' codes
 pub const ERR_INVARIANT: u64 = 1;
@@ -111,27 +113,27 @@ pub struct Outcome {
 /// Scalar arguments, laid out as msl/bfs.metal's `Args`
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Args {
-    n: u64,
-    next_cap: u64,
-    k: u32,
-    pad: u32,
+pub(crate) struct Args {
+    pub n: u64,
+    pub next_cap: u64,
+    pub k: u32,
+    pub pad: u32,
 }
 
 impl Args {
-    fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         // SAFETY: Args is repr(C) plain data with no padding bytes beyond `pad`
         unsafe { std::slice::from_raw_parts((self as *const Self).cast(), size_of::<Self>()) }
     }
 }
 
 /// Words of the stats buffer: three 64-bit counters as uint pairs, error bits, invariant key
-const STATS_WORDS: usize = 8;
+pub(crate) const STATS_WORDS: usize = 8;
 /// Words of the level control buffer (msl/bfs.metal `CTL_*`): the states in the next
 /// level, whether the search stopped or paused, the depth and the widest level, and the
 /// generated counters before the level in `cur`
-const CTL_WORDS: usize = 8;
-const CTL_N: usize = 0;
+pub(crate) const CTL_WORDS: usize = 8;
+pub(crate) const CTL_N: usize = 0;
 const CTL_STOPPED: usize = 1;
 const CTL_DEPTH: usize = 2;
 const CTL_WIDEST: usize = 3;
@@ -148,22 +150,22 @@ struct StepArgs {
 }
 
 /// The bytes of a plain value, for `setBytes`
-fn bytes_of<T: Copy>(v: &T) -> &[u8] {
+pub(crate) fn bytes_of<T: Copy>(v: &T) -> &[u8] {
     // SAFETY: T is plain data the caller passes by value to a kernel
     unsafe { std::slice::from_raw_parts((v as *const T).cast(), size_of::<T>()) }
 }
 
 /// The counters a run's stats buffer holds
 #[derive(Clone, Copy, Debug, Default)]
-struct Stats {
-    gen_all: u64,
-    gen_in: u64,
-    added: u64,
-    err: u64,
-    inv: u32,
+pub(crate) struct Stats {
+    pub gen_all: u64,
+    pub gen_in: u64,
+    pub added: u64,
+    pub err: u64,
+    pub inv: u32,
 }
 
-fn read_stats(b: &Buffer) -> Stats {
+pub(crate) fn read_stats(b: &Buffer) -> Stats {
     // SAFETY: called only between command buffers
     let w = unsafe { b.slice::<u32>(STATS_WORDS) };
     let pair = |i: usize| u64::from(w[i]) | (u64::from(w[i + 1]) << 32);
@@ -177,7 +179,7 @@ fn read_stats(b: &Buffer) -> Stats {
 }
 
 /// Checked byte size of `n` states of `words` words
-fn state_bytes(n: u64, words: usize) -> Result<usize> {
+pub(crate) fn state_bytes(n: u64, words: usize) -> Result<usize> {
     usize::try_from(n)
         .ok()
         .and_then(|n| n.checked_mul(words))
@@ -200,7 +202,7 @@ pub fn run(model: &Model, opts: &Options) -> Result<Outcome> {
     if n_init > opts.frontier {
         bail!("frontier smaller than Init");
     }
-    if opts.frontier > u64::from(u32::MAX) {
+    if opts.frontier > MAX_FRONTIER {
         bail!(
             "the Metal frontier holds at most 2^32 - 1 states, not {}",
             opts.frontier

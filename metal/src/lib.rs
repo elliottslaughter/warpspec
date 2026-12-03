@@ -14,9 +14,34 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_os = "macos")]
 pub mod bfs;
 #[cfg(target_os = "macos")]
+pub mod compact;
+#[cfg(target_os = "macos")]
 pub mod runtime;
 #[cfg(target_os = "macos")]
+mod spill;
+#[cfg(target_os = "macos")]
 pub mod trace;
+
+// model/cset.rs asks cuda-oxide to unroll its scan; nothing to do on the host
+#[cfg(target_os = "macos")]
+macro_rules! unroll_full {
+    () => {};
+}
+
+/// The compact set's geometry, shared with the CPU and CUDA drivers; the host decodes a
+/// flushed bucket with it, and msl/compact.metal hashes and packs as it does
+#[cfg(target_os = "macos")]
+#[path = "../../model/cset.rs"]
+#[allow(dead_code)]
+#[rustfmt::skip]
+pub mod cset;
+
+/// The physical memory available, shared with the CPU runner, which sizes `--spill-ram` by
+/// default
+#[cfg(target_os = "macos")]
+#[path = "../../host/src/memory.rs"]
+#[rustfmt::skip]
+pub mod memory;
 
 /// Types and helpers every model sees, after `#define WS_W <words>`
 pub const PRELUDE: &str = include_str!("../msl/prelude.metal");
@@ -24,6 +49,8 @@ pub const PRELUDE: &str = include_str!("../msl/prelude.metal");
 pub const KERNELS: &str = include_str!("../msl/bfs.metal");
 /// The counterexample kernels, compiled after a lowered model when a search stops on a failure
 pub const TRACE_KERNELS: &str = include_str!("../msl/trace.metal");
+/// The compact visited set's kernels, compiled after `KERNELS` for a `--compact` search only
+pub const COMPACT_KERNELS: &str = include_str!("../msl/compact.metal");
 /// The hand-ported EWD998 the runtime is checked against, with `EWD_N` defined
 pub const GOLDEN_EWD998: &str = include_str!("../msl/golden_ewd998.metal");
 
@@ -84,6 +111,14 @@ impl Model {
         s.push_str(&self.msl);
         s.push('\n');
         s.push_str(kernels);
+        s
+    }
+
+    /// `source`, with the compact set's kernels after the BFS kernels
+    pub fn compact_source(&self) -> String {
+        let mut s = self.source();
+        s.push('\n');
+        s.push_str(COMPACT_KERNELS);
         s
     }
 }

@@ -227,8 +227,6 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     if let Some(n) = note {
         note_to(report, opts, n);
     }
-    #[cfg(all(feature = "metal", target_os = "macos"))]
-    let backend = crate::metal::unless_unsupported(opts, report, backend)?;
     if matches!(backend, Backend::Cpu) && opts.frontier.is_some() {
         // only the auto choice gets here: clap refuses --frontier with --cpu
         let n = "--frontier sizes the GPU frontier; the CPU run ignores it".to_string();
