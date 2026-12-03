@@ -360,3 +360,12 @@ specs/regress/MapEmptyBag.cfg	s_specs_regress_mapemptybag	success 16/41/7	succes
 specs/regress/MapSmallTypeOK.cfg	s_specs_regress_mapsmalltypeok	success 3/12/1	success 3/12/1	PASS
 specs/regress/MapSearchHolds.cfg	s_specs_regress_mapsearchholds	success 4/8/1	success 4/8/1	PASS
 specs/regress/MapSearchLiteralLate.cfg	s_specs_regress_mapsearchliterallate	evaluation error: LiteralLate	error evaluating invariant LiteralLate	PASS
+specs/regress/MapExceptKeyHolds.cfg	s_specs_regress_mapexceptkeyholds	success 2/4/1	success 2/4/1	PASS
+specs/regress/MapExceptKeyInner.cfg	s_specs_regress_mapexceptkeyinner	evaluation error: Inner	error evaluating invariant Inner	PASS
+specs/regress/MapDomainEqHolds.cfg	s_specs_regress_mapdomaineqholds	success 2/4/1	success 2/4/1	PASS
+specs/regress/MapDomainEqClash.cfg	s_specs_regress_mapdomaineqclash	evaluation error: Clash	error evaluating invariant Clash	PASS
+specs/regress/MapEnumStore.cfg	s_specs_regress_mapenumstore	success 2/3/2	success 2/3/2	PASS
+specs/regress/MapLiteralFirstHolds.cfg	s_specs_regress_mapliteralfirstholds	success 2/4/1	success 2/4/1	PASS
+specs/regress/MapLiteralFirstLate.cfg	s_specs_regress_mapliteralfirstlate	evaluation error: Late	error evaluating invariant Late	PASS
+specs/regress/MapLazyWideHolds.cfg	s_specs_regress_maplazywideholds	success 1/2/1	success 1/2/1	PASS
+specs/regress/MapLazyWideBad.cfg	s_specs_regress_maplazywidebad	evaluation error: Inv	error evaluating invariant Inv	PASS
