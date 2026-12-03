@@ -417,9 +417,10 @@ pub struct Gen<'a> {
     /// How many variable reads staging has made, so a named operator's value is memoized
     /// only when evaluating it read no state (current, primed or Init's)
     pub state_reads: Cell<u64>,
-    /// Whether staging evaluates a constant definition as TLC does at startup, where Print
-    /// and PrintT still evaluate what they print and so read the variables it names
-    pub startup: Cell<bool>,
+    /// Whether Print and PrintT evaluate what they print, as TLC does: where a constant's
+    /// replacement is evaluated at startup, by the variables it reads, and in the VIEW, whose
+    /// errors stop the run
+    pub print_args: Cell<bool>,
     /// The cfg-substituted names whose replacement is being evaluated
     pub resolving: RefCell<HashSet<String>>,
     /// Whether a cfg substitution's replacement referred back to the name it replaces
@@ -5340,15 +5341,15 @@ impl<'a> Gen<'a> {
                 return Err(crate::bundled::override_error(op));
             }
             // TLC's output and assertion operators: values only, checks for Assert. What they
-            // print matters only to a constant's startup evaluation, by the variables it reads
+            // print matters only where `print_args` says
             "PrintT" if args.len() == 1 => {
-                if self.startup.get() {
+                if self.print_args.get() {
                     self.ev(cx, env, &args[0])?;
                 }
                 return Ok(V::C(CV::Bool(true)));
             }
             "Print" if args.len() == 2 => {
-                if self.startup.get() {
+                if self.print_args.get() {
                     self.ev(cx, env, &args[0])?;
                 }
                 return self.ev(cx, env, &args[1]);
