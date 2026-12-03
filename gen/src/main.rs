@@ -1954,6 +1954,7 @@ fn new_gen<'a>(
         state_reads: Default::default(),
         resolving: Default::default(),
         subst_cycle: Default::default(),
+        quiet_sets: Default::default(),
         cont: Default::default(),
         cdot,
         bits: Default::default(),

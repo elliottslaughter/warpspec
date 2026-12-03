@@ -961,7 +961,7 @@ impl Gen<'_> {
                     break;
                 }
             }
-            let same = self.eq(cx, &x, m)?;
+            let same = self.same(cx, &x, m)?;
             reached = self.and(cx, reached, same)?;
             if matches!(reached, V::C(CV::Bool(false))) {
                 break;
@@ -1285,7 +1285,7 @@ impl Gen<'_> {
     /// no universe its runtime elements range over
     fn lit_is(&self, cx: &mut Cx, x: &V, c: &CV) -> R<V> {
         let V::Elems(ys) = x else {
-            return self.eq(cx, x, &V::C(c.clone()));
+            return self.same(cx, x, &V::C(c.clone()));
         };
         let Ok(cs) = c.elems() else {
             return Ok(V::C(CV::Bool(false)));
@@ -1322,7 +1322,7 @@ impl Gen<'_> {
             _ => None,
         };
         let Some(cs) = cs else {
-            return self.eq(cx, x, y);
+            return self.same(cx, x, y);
         };
         let mut out = V::C(CV::Bool(false));
         for c in cs {
@@ -1330,7 +1330,7 @@ impl Gen<'_> {
             if matches!(is, V::C(CV::Bool(false))) {
                 continue;
             }
-            let same = self.eq(cx, &V::C(c), y)?;
+            let same = self.same(cx, &V::C(c), y)?;
             let hit = self.and(cx, is, same)?;
             out = self.or(cx, out, hit)?;
         }

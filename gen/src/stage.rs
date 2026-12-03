@@ -504,6 +504,9 @@ pub struct Gen<'a> {
     pub resolving: RefCell<HashSet<String>>,
     /// Whether a cfg substitution's replacement referred back to the name it replaces
     pub subst_cycle: Cell<bool>,
+    /// Whether `eq` is staged for a caller that raises TLC's errors comparing sets itself,
+    /// so it leaves them out (`Gen::same`)
+    pub quiet_sets: Cell<bool>,
     /// whether more conjuncts follow the action being enumerated
     pub cont: Cell<bool>,
     /// whether a module writes `\\cdot`, so `act::CDOT` is action composition
@@ -2349,6 +2352,16 @@ impl<'a> Gen<'a> {
         Ok(t.eq)
     }
 
+    /// `eq` without the errors TLC raises comparing members of two sets, for a caller
+    /// that raises them itself under the guards where TLC reaches them, as the sparse
+    /// clash walks do
+    pub(super) fn same(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
+        let was = self.quiet_sets.replace(true);
+        let r = self.eq_in(cx, a, b);
+        self.quiet_sets.set(was);
+        r
+    }
+
     fn eq_in(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
         use V::*;
         // values of two kinds compare by kind alone, before any arm compares them by value
@@ -2473,7 +2486,9 @@ impl<'a> Gen<'a> {
                 }
                 acc
             }
-            (Set(..), _) | (_, Set(..)) => return self.set_eq(cx, a, b, true),
+            (Set(..), _) | (_, Set(..)) => {
+                return self.set_eq(cx, a, b, !self.quiet_sets.get());
+            }
             (Elems(_), _) | (_, Elems(_)) => {
                 let u = self.elems_univ(&[a, b]).ok_or(
                     "equality on a set literal whose runtime elements have no known range",
