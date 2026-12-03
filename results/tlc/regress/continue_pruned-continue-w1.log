@@ -1,0 +1,57 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 76 and seed 441986402886673815 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 1090113] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-gen-correctness-79e9b5ca42fa813f/cli/tests/specs/ContinuePruned.tla
+Parsing file /tmp/tlc-7852971065675059936/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Semantic processing of module Naturals
+Semantic processing of module ContinuePruned
+Linting of module ContinuePruned
+Starting... (2026-12-03 00:27:08)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-03 00:27:10.
+Error: Invariant Small is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Next line 7, col 9 to line 7, col 36 of module ContinuePruned>
+x = 1
+
+State 3: <Next line 7, col 9 to line 7, col 36 of module ContinuePruned>
+x = 2
+
+Error: Invariant Small is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Next line 7, col 9 to line 7, col 36 of module ContinuePruned>
+x = 1
+
+State 3: <Next line 7, col 9 to line 7, col 36 of module ContinuePruned>
+x = 2
+
+State 4: <Next line 7, col 9 to line 7, col 36 of module ContinuePruned>
+x = 3
+
+Error: Invariant Small is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Next line 7, col 9 to line 7, col 36 of module ContinuePruned>
+x = 1
+
+State 3: <Next line 7, col 9 to line 7, col 36 of module ContinuePruned>
+x = 2
+
+State 4: <Next line 7, col 9 to line 7, col 36 of module ContinuePruned>
+x = 3
+
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 6.5E-19
+7 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+Finished in 02s at (2026-12-03 00:27:10)

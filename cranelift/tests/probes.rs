@@ -262,7 +262,8 @@ fn errors_name_the_item_and_the_reason() {
     // a model must export its three entry points with the host's signatures
     let mut m = lower("");
     m.funcs.retain(|f| f.name != "fingerprint");
-    let e = warpspec_cranelift::CompiledModel::compile(&m)
+    // ewd998_n3 checks pruned states, which compile alone refuses before the entry points
+    let e = warpspec_cranelift::CompiledModel::compile_skipping_pruned_checks(&m)
         .err()
         .expect("no fingerprint");
     assert_eq!(e.to_string(), "fingerprint: the model has no such function");

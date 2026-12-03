@@ -63,8 +63,7 @@ impl DotWriter {
 
     /// `s` as an escaped label in `self.text`
     fn label<P: Spec>(&mut self, s: &P::St) -> Result<()> {
-        let mut raw = String::new();
-        P::fmt_state(s, &mut raw)?;
+        let raw = crate::trace::state_text::<P>(s)?;
         self.text.clear();
         escape(&raw, &mut self.text);
         Ok(())

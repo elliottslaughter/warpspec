@@ -65,6 +65,10 @@ macro_rules! rustc_model {
                     fn overflow(&mut self) {
                         self.0.overflow();
                     }
+                    // the JIT build has no pruned event, as a model library has none, so the rustc
+                    // build it is compared with skips those checks too
+                    const PRUNED: bool = false;
+                    fn pruned(&mut self, _: u32) {}
                 }
                 let s: &$m::State = s.try_into().expect("a state");
                 $m::successors(s, &$m::Params, &mut K(out))
@@ -215,7 +219,8 @@ fn run<R: Model>(name: &str, rustc: &R, runs: usize) {
     let start = Instant::now();
     let module = warpspec_lir::lower(&src).expect("lowers");
     let lower_ms = start.elapsed().as_secs_f64() * 1e3;
-    let jit = CompiledModel::compile(&module).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let jit = CompiledModel::compile_skipping_pruned_checks(&module)
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
     let compile_ms = jit.compile_time().as_secs_f64() * 1e3;
 
     let (t_jit, c_jit) = fastest(runs, || bfs::search(&jit));

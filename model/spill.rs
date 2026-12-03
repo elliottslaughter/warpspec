@@ -126,6 +126,10 @@ pub struct Shape<'a> {
     /// The error bit `check` reads as a level table or candidate buffer too small for one
     /// state's successors
     pub table_full: u64,
+    /// The failures of Init's states CONSTRAINT prunes, which no expansion sees: the model
+    /// decides them when it is generated, and as in TLC they still fail the run, even when
+    /// every initial state is pruned
+    pub init_faults: Faults,
 }
 
 /// The totals a search reached, as the summaries and checkpoints report them
@@ -1035,6 +1039,7 @@ struct Search<'e, E: Engine + ?Sized> {
     w: usize,
     check: &'e dyn Fn(u64, u32) -> Result<()>,
     table_full: u64,
+    init_faults: Faults,
     store: Store,
     /// Keys the hot tier may hold: an upper bound, as an insert that ran out of entries may
     /// have added part of its batch
@@ -1161,6 +1166,7 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
             w,
             check: shape.check,
             table_full: shape.table_full,
+            init_faults: shape.init_faults,
             store,
             held: 0,
             limit: ((g.nb * g.per as u64) as f64 * FLUSH_LOAD).max(1.0) as u64,
@@ -1221,6 +1227,11 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
     fn level(&mut self, mut cur: Frontier, mut next: Frontier, mut misses: Misses, mut acc: Counts, seed: bool, depth: u64) -> Result<(Counts, Frontier)> {
         let t = Instant::now();
         let width = cur.states;
+        if seed {
+            // first, so a level that ends the run early weighs them too; a level handed over
+            // from the plain search may hold them already, which adding again leaves unchanged
+            acc.expand.add(self.init_faults);
+        }
         let mut full = false;
         while let Some(words) = cur.pop(&mut self.store)? {
             self.expand(&words, seed, &mut misses, &mut acc, &mut next, &mut full)?;
@@ -1539,7 +1550,7 @@ mod tests {
             }
             Ok(())
         };
-        let shape = Shape { w: 1, init: &[0], init_generated: 1, check: &check, table_full: 8 };
+        let shape = Shape { w: 1, init: &[0], init_generated: 1, check: &check, table_full: 8, init_faults: Faults::default() };
         let err = search(&mut eng, &shape, &cfg, 1, false, None).expect_err("the invariant fails");
         assert_eq!(err.to_string(), "checker error: invariant 1 violated");
     }
@@ -1614,7 +1625,7 @@ mod tests {
             }
             Ok(())
         };
-        let shape = Shape { w: 1, init: &[0], init_generated: 1, check: &check, table_full: 8 };
+        let shape = Shape { w: 1, init: &[0], init_generated: 1, check: &check, table_full: 8, init_faults: Faults::default() };
         let err = search(&mut eng, &shape, &cfg, 1, false, None).expect_err("the invariant fails");
         assert_eq!(err.to_string(), "checker error: invariant 1 violated");
     }
@@ -1690,7 +1701,7 @@ mod tests {
             Ok(())
         };
         let init: Vec<u64> = (1..=40).collect();
-        let shape = Shape { w: 1, init: &init, init_generated: 40, check: &check, table_full: 8 };
+        let shape = Shape { w: 1, init: &init, init_generated: 40, check: &check, table_full: 8, init_faults: Faults::default() };
         let err = search(&mut eng, &shape, &cfg, 1, false, None).expect_err("the table is full");
         assert_eq!(err.to_string(), "checker error: table full");
         assert!(eng.most <= MIN_BATCH + MIN_BATCH / 4, "{} misses gathered", eng.most);
@@ -1784,7 +1795,7 @@ mod tests {
             }
             Ok(())
         };
-        let shape = Shape { w: 1, init: &[], init_generated: 0, check: &check, table_full: 8 };
+        let shape = Shape { w: 1, init: &[], init_generated: 0, check: &check, table_full: 8, init_faults: Faults::default() };
         let mut s = Search::new(&mut eng, &shape, Store::new(&cfg, 1).unwrap(), cfg.ram, 1);
         let mut cur = Frontier::new(1, s.chunk);
         cur.push(&mut s.store, &(1..=40).collect::<Vec<u64>>()).unwrap();

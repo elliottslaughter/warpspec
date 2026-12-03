@@ -85,7 +85,7 @@ specifications/SpecifyingSystems/Liveness/MCLiveInternalMemory.cfg	s_specifyings
 specifications/SpecifyingSystems/Liveness/MCLiveWriteThroughCache.cfg	s_specifyingsystems_liveness_mclivewritethroughcache	success 5196/28170/18 [specifyingsystems_liveness_mclivewritethroughcache-w1.log]	success 5196/28170/18	PASS (safety only)
 specifications/SpecifyingSystems/SimpleMath/SimpleMath.cfg	s_specifyingsystems_simplemath_simplemath	success 0/0/0	success 0/0/0	PASS
 specifications/SpecifyingSystems/TLC/ABCorrectness.cfg	s_specifyingsystems_tlc_abcorrectness	success 20/36/3	success 20/36/3	PASS
-specifications/SpecifyingSystems/TLC/MCAlternatingBit.cfg	s_specifyingsystems_tlc_mcalternatingbit	success 240/1392/10 [specifyingsystems_tlc_mcalternatingbit-w1.log]	success 240/1392/10	PASS (safety only)
+specifications/SpecifyingSystems/TLC/MCAlternatingBit.cfg	s_specifyingsystems_tlc_mcalternatingbit	success 240/1392/10 [specifyingsystems_tlc_mcalternatingbit-w1.log]	success 240/1392/10	PASS
 specifications/StaleViewShrink/StaleShrink.cfg	s_staleviewshrink_staleshrink	success 16848/48663/52	success 16848/48663/52	PASS
 specifications/StaleViewShrink/StaleShrinkV6Wait2x.cfg	s_staleviewshrink_staleshrinkv6wait2x	success 43348/111445/64	success 43348/111445/64	PASS
 specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	s_staleviewshrink_staleshrinkv3cascade	safety failure: Safety [staleviewshrink_staleshrinkv3cascade-w1.log]	invariant violated: Safety	PASS
@@ -260,6 +260,16 @@ specs/regress/TraceDeadlock.cfg	s_specs_regress_tracedeadlock	deadlock failure	d
 specs/regress/TraceRich.cfg	s_specs_regress_tracerich	safety failure: Safe	invariant violated: Safe	PASS
 specs/regress/TraceValues.cfg	s_specs_regress_tracevalues	safety failure: Inv	invariant violated: Inv	PASS
 specs/regress/HostileText.cfg	s_specs_regress_hostiletext	success 6/9/4	success 6/9/4	PASS
+specs/regress/PrunedChecksBound.cfg	s_specs_regress_prunedchecksbound	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/PrunedChecksResidual.cfg	s_specs_regress_prunedchecksresidual	safety failure: SumInv	invariant violated: SumInv	PASS
+specs/regress/PrunedChecksAction.cfg	s_specs_regress_prunedchecksaction	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/PrunedChecksProp.cfg	s_specs_regress_prunedchecksprop	action property failure: NoBigStep	action property violated: NoBigStep	PASS
+specs/regress/PrunedChecksOk.cfg	s_specs_regress_prunedchecksok	success 5/7/5	success 5/7/5	PASS
+specs/regress/PrunedStartInv.cfg	s_specs_regress_prunedstartinv	safety failure: Low	invariant violated: Low	PASS
+specs/regress/PrunedStartProp.cfg	s_specs_regress_prunedstartprop	initial property failure	initial property violated: Low	PASS (outcome only)
+specs/regress/TracePruned.cfg	s_specs_regress_tracepruned	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/PrunedUnshown.cfg	s_specs_regress_prunedunshown	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/PrunedKeptTrace.cfg	s_specs_regress_prunedkepttrace	safety failure: Inv	invariant violated: Inv	PASS
 specs/regress/ParamStateInst.cfg	s_specs_regress_paramstateinst	success 648/2224/17	success 648/2224/17	PASS
 specs/regress/ParamStateTrace.cfg	s_specs_regress_paramstatetrace	safety failure: NotBothFull	invariant violated: NotBothFull	PASS
 specs/regress/ScopedValue.cfg	s_specs_regress_scopedvalue	success 11/14/8	success 11/14/8	PASS
@@ -271,6 +281,12 @@ specs/regress/EnabledScope.cfg	s_specs_regress_enabledscope	success 2/3/2	succes
 specs/regress/FairScope.cfg	s_specs_regress_fairscope	success 1/2/1	success 1/2/1	PASS
 specs/regress/FairScopeArgs.cfg	s_specs_regress_fairscopeargs	success 1/2/1	success 1/2/1	PASS
 specs/regress/FairScopeOwn.cfg	s_specs_regress_fairscopeown	liveness failure: Own	liveness violated: Own	PASS
+specs/regress/ChooseOrder.cfg	s_specs_regress_chooseorder	success 1/2/1	success 1/2/1	PASS
+specs/regress/ChooseOrderVar.cfg	s_specs_regress_chooseordervar	success 216/494/6	success 216/494/6	PASS
+specs/regress/ChooseOrderMixed.cfg	s_specs_regress_chooseordermixed	success 2/5/2	success 2/5/2	PASS
+specs/regress/ChooseOrderSets.cfg	s_specs_regress_chooseordersets	success 1/2/1	success 1/2/1	PASS
+specs/regress/EmptyDomainOrderCycle.cfg	s_specs_regress_emptydomainordercycle	success 1/2/1	success 1/2/1	PASS
+specs/regress/RecordInFunctionSubset.cfg	s_specs_regress_recordinfunctionsubset	safety failure: Inv	invariant violated: Inv	PASS
 specs/regress/InvBoundLt.cfg	s_specs_regress_invboundlt	safety failure: Inv	invariant violated: Inv	PASS
 specs/regress/InvBoundLe.cfg	s_specs_regress_invboundle	safety failure: Inv	invariant violated: Inv	PASS
 specs/regress/InvBoundIn.cfg	s_specs_regress_invboundin	safety failure: Inv	invariant violated: Inv	PASS
@@ -296,6 +312,7 @@ specs/regress/SubsetFilterEqual.cfg	s_specs_regress_subsetfilterequal	success 1/
 specs/regress/SubsetFilterForms.cfg	s_specs_regress_subsetfilterforms	success 1/2/1	success 1/2/1	PASS
 specs/regress/SubsetListedMember.cfg	s_specs_regress_subsetlistedmember	success 3/5/2	success 3/5/2	PASS
 specs/regress/EnumLargeSubset.cfg	s_specs_regress_enumlargesubset	success 3/5/2	success 3/5/2	PASS
+specs/regress/PrunedVariant.cfg	s_specs_regress_prunedvariant	safety failure: Inv	invariant violated: Inv	PASS
 specs/regress/ChooseNoneGuarded.cfg	s_specs_regress_choosenoneguarded	success 3/3/3	success 3/3/3	PASS
 specs/regress/ChooseNoneInv.cfg	s_specs_regress_choosenoneinv	evaluation error: InvNone	error evaluating invariant InvNone	PASS
 specs/regress/ChooseNoneNext.cfg	s_specs_regress_choosenonenext	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
@@ -333,6 +350,15 @@ specs/regress/SearchOrderLiveFails.cfg	s_specs_regress_searchorderlivefails	eval
 specs/regress/SearchOrderNextForall.cfg	s_specs_regress_searchordernextforall	success 3/3/3	success 3/3/3	PASS
 specs/regress/SearchOrderSetFails.cfg	s_specs_regress_searchordersetfails	evaluation error	error evaluating invariant InvSetOrderFails	PASS (outcome only)
 specs/regress/SearchOrderUnionFails.cfg	s_specs_regress_searchorderunionfails	evaluation error	error evaluating invariant InvUnionFails	PASS (outcome only)
+specs/regress/LocalScope.cfg	s_specs_regress_localscope	success 16/33/7	success 16/33/7	PASS
+specs/regress/LocalInstance.cfg	s_specs_regress_localinstance	success 80/241/11	success 80/241/11	PASS
+specs/regress/LocalEnabled.cfg	s_specs_regress_localenabled	success 4/4/4	success 4/4/4	PASS
+specs/regress/WideSeq.cfg	s_specs_regress_wideseq	success 29524/263873/19	success 29524/263873/19	PASS
+specs/regress/PrunedChecksOrder.cfg	s_specs_regress_prunedchecksorder	evaluation error	error evaluating liveness atom Prop: [A]_v	PASS (outcome only)
+specs/regress/ActionCheckOrder.cfg	s_specs_regress_actioncheckorder	evaluation error	error evaluating liveness atom Prop: [A]_v	PASS (outcome only)
+specs/regress/SpillAllPruned.cfg	s_specs_regress_spillallpruned	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/SpillFullPruned.cfg	s_specs_regress_spillfullpruned	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/SymSeedOrder.cfg	s_specs_regress_symseedorder	success 64/192/1	success 64/192/1	PASS
 specs/regress/TraceOverflow.cfg	s_specs_regress_traceoverflow	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
 specs/regress/DeadBeforeInv.cfg	s_specs_regress_deadbeforeinv	deadlock failure	deadlock	PASS (outcome only)
 specs/regress/WideThenDead.cfg	s_specs_regress_widethendead	deadlock failure	deadlock	PASS (outcome only)
