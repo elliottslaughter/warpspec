@@ -43,7 +43,8 @@ tla-gpu-host = { path = "../host", features = ["dynamic", "sweep", "lean"] }
 warpspec-cranelift = { path = "../cranelift" }
 warpspec-cuda = { path = "../cuda" }
 warpspec-lir = { path = "../lir" }
-# reads the cfg's syntax before the spec, as TLC does, when the spec is missing
+# reads the cfg's ALIAS, which the traces are printed through, and the cfg's syntax before
+# the spec, as TLC does, when the spec is missing
 warpspec-syntax = { path = "../syntax" }
 warpspec-trace = { path = "../trace" }
 

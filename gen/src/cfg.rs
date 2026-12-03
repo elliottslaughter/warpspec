@@ -56,6 +56,9 @@ pub struct Base {
     pub action_constraints: Vec<String>,
     pub symmetry: Option<String>,
     pub view: Option<String>,
+    /// `ALIAS`: the operator each counterexample state is printed through; it changes no
+    /// generated code, only the traces `--eval-alias` rewrites
+    pub alias: Option<String>,
     pub check_deadlock: bool,
 }
 
@@ -180,6 +183,7 @@ fn from_config(c: syntax::Config) -> Result<Cfg, String> {
             action_constraints: names(&c.action_constraints),
             symmetry: c.symmetry.as_ref().map(s),
             view: c.view.as_ref().map(s),
+            alias: c.alias.as_ref().map(s),
             check_deadlock: c.check_deadlock(),
         },
         scoped_values: c

@@ -5,7 +5,7 @@
 //!   a model library ([`Layout::c_decoder`])
 //! - [`value`]: those values, printed as TLC prints them and as the runner's JSON
 //! - [`search`]: the shortest-trace search, over any backend's successor function
-//!   ([`search::Expand`])
+//!   ([`search::Expand`]), and the actions along a path a random walk found ([`label`])
 //! - [`render`]: a found path as TLC's counterexample text and the runner's trace JSON
 //! - [`lasso`]: a liveness counterexample as TLC's text and the runner's JSON, each step's
 //!   action found through the same successor function
@@ -23,5 +23,5 @@ pub mod value;
 pub use lasso::{Lasso, render_action, render_lasso};
 pub use layout::Layout;
 pub use render::{Failure, InvKind, Rendered, render};
-pub use search::{DEFAULT_LIMIT, Expand, Expansion, Path, States, Target, reconstruct};
+pub use search::{DEFAULT_LIMIT, Expand, Expansion, Path, States, Target, label, reconstruct};
 pub use value::Val;

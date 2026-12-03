@@ -372,6 +372,11 @@ pub fn run(kernels: &Kernels, opts: &Options) -> R<Searched> {
             "--slots takes 1..=2^32 slots".to_string(),
         ));
     }
+    if kernels.program() != crate::Program::Search {
+        return Err(SearchError::Load(
+            "the search needs the search kernels, not the simulation's".into(),
+        ));
+    }
     let t_setup = Instant::now();
     let gpu = Gpu::open(kernels)?;
     let device = gpu.dev.name().to_string();
