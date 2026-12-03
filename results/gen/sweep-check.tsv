@@ -103,7 +103,7 @@ specifications/allocator/AllocatorImplementation.cfg	s_allocator_allocatorimplem
 specifications/allocator/AllocatorRefinement.cfg	s_allocator_allocatorrefinement	success 1690/5854/7 [allocator_allocatorrefinement-w1.log]	success 1690/5854/7	PASS
 specifications/allocator/SchedulingAllocator.cfg	s_allocator_schedulingallocator	success 1690/5854/7 [allocator_schedulingallocator-w1.log]	success 1690/5854/7	PASS
 specifications/allocator/SimpleAllocator.cfg	s_allocator_simpleallocator	success 400/1633/6 [allocator_simpleallocator-w1.log]	success 400/1633/6	PASS
-specifications/barriers/Barrier.cfg	s_barriers_barrier	success 64/194/7 [barriers_barrier-w1.log]	success 64/194/7	PASS
+specifications/barriers/Barrier.cfg	s_barriers_barrier	success 64/194/7 [barriers_barrier-w1.log]	success 64/194/7	PASS (safety only)
 specifications/barriers/Barriers.cfg	s_barriers_barriers	success 29279/104515/93 [barriers_barriers-w1.log]	success 29279/104515/93	PASS
 specifications/bcastByz/bcastByz.cfg	s_bcastbyz_bcastbyz	success 14424/227344/7 [bcastbyz_bcastbyz-w1.log]	success 14424/227344/7	PASS
 specifications/bcastByz/bcastByzNoBcast.cfg	s_bcastbyz_bcastbyznobcast	success 45/90/1 [bcastbyz_bcastbyznobcast-w1.log]	success 45/90/1	PASS
@@ -278,3 +278,49 @@ specs/regress/SubsetFilterForms.cfg	s_specs_regress_subsetfilterforms	success 1/
 specs/regress/SubsetListedMember.cfg	s_specs_regress_subsetlistedmember	success 3/5/2	success 3/5/2	PASS
 specs/regress/EnumLargeSubset.cfg	s_specs_regress_enumlargesubset	success 3/5/2	success 3/5/2	PASS
 specs/regress/PrunedVariant.cfg	s_specs_regress_prunedvariant	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/ChooseNoneGuarded.cfg	s_specs_regress_choosenoneguarded	success 3/3/3	success 3/3/3	PASS
+specs/regress/ChooseNoneInv.cfg	s_specs_regress_choosenoneinv	evaluation error: InvNone	error evaluating invariant InvNone	PASS
+specs/regress/ChooseNoneNext.cfg	s_specs_regress_choosenonenext	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/ChooseNoneRuntime.cfg	s_specs_regress_choosenoneruntime	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/ChooseNoneTuple.cfg	s_specs_regress_choosenonetuple	evaluation error: InvTuple	error evaluating invariant InvTuple	PASS
+specs/regress/EmptyDomainErrInvAll.cfg	s_specs_regress_emptydomainerrinvall	evaluation error	error evaluating invariant InvAll	PASS (outcome only)
+specs/regress/EmptyDomainErrInvChoose.cfg	s_specs_regress_emptydomainerrinvchoose	evaluation error	error evaluating invariant InvChoose	PASS (outcome only)
+specs/regress/EmptyDomainErrInvExists.cfg	s_specs_regress_emptydomainerrinvexists	evaluation error	error evaluating invariant InvExists	PASS (outcome only)
+specs/regress/EmptyDomainErrInvFcn.cfg	s_specs_regress_emptydomainerrinvfcn	evaluation error	error evaluating invariant InvFcn	PASS (outcome only)
+specs/regress/EmptyDomainErrInvFilter.cfg	s_specs_regress_emptydomainerrinvfilter	evaluation error	error evaluating invariant InvFilter	PASS (outcome only)
+specs/regress/EmptyDomainErrInvMap.cfg	s_specs_regress_emptydomainerrinvmap	evaluation error	error evaluating invariant InvMap	PASS (outcome only)
+specs/regress/EmptyDomainErrNextAll.cfg	s_specs_regress_emptydomainerrnextall	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/EmptyDomainErrNextCount.cfg	s_specs_regress_emptydomainerrnextcount	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/EmptyDomainErrNextEnabled.cfg	s_specs_regress_emptydomainerrnextenabled	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/EmptyDomainErrNextExists.cfg	s_specs_regress_emptydomainerrnextexists	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/EmptyDomainErrNextFilter.cfg	s_specs_regress_emptydomainerrnextfilter	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/EmptyDomainErrNextIn.cfg	s_specs_regress_emptydomainerrnextin	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/EnabledErrGuarded.cfg	s_specs_regress_enablederrguarded	success 3/3/3	success 3/3/3	PASS
+specs/regress/EnabledErrInvAssigned.cfg	s_specs_regress_enablederrinvassigned	evaluation error	error evaluating invariant InvAssigned	PASS (outcome only)
+specs/regress/EnabledErrInvBeforeGuard.cfg	s_specs_regress_enablederrinvbeforeguard	evaluation error	error evaluating invariant InvBeforeGuard	PASS (outcome only)
+specs/regress/EnabledErrInvFirst.cfg	s_specs_regress_enablederrinvfirst	evaluation error	error evaluating invariant InvFirst	PASS (outcome only)
+specs/regress/EnabledErrInvIndex.cfg	s_specs_regress_enablederrinvindex	evaluation error	error evaluating invariant InvIndex	PASS (outcome only)
+specs/regress/EnabledErrInvOrder.cfg	s_specs_regress_enablederrinvorder	evaluation error	error evaluating invariant InvOrder	PASS (outcome only)
+specs/regress/EnabledErrNext.cfg	s_specs_regress_enablederrnext	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/NonSetDomainExists.cfg	s_specs_regress_nonsetdomainexists	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/NonSetDomainIn.cfg	s_specs_regress_nonsetdomainin	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/NonSetDomainRange.cfg	s_specs_regress_nonsetdomainrange	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/SearchOrder.cfg	s_specs_regress_searchorder	success 3/3/3	success 3/3/3	PASS
+specs/regress/SearchOrderCaseFails.cfg	s_specs_regress_searchordercasefails	evaluation error	error evaluating invariant InvCaseFails	PASS (outcome only)
+specs/regress/SearchOrderEmptyBound.cfg	s_specs_regress_searchorderemptybound	evaluation error	error evaluating invariant InvEmptyBound	PASS (outcome only)
+specs/regress/SearchOrderForallFails.cfg	s_specs_regress_searchorderforallfails	evaluation error	error evaluating invariant InvForallFails	PASS (outcome only)
+specs/regress/SearchOrderImpliesFails.cfg	s_specs_regress_searchorderimpliesfails	evaluation error	error evaluating invariant InvImpliesFails	PASS (outcome only)
+specs/regress/SearchOrderInitDup.cfg	s_specs_regress_searchorderinitdup	success 3/3/3	success 3/3/3	PASS
+specs/regress/SearchOrderLiveFails.cfg	s_specs_regress_searchorderlivefails	evaluation error	error evaluating liveness atom LiveFails: state predicate 0	PASS (outcome only)
+specs/regress/SearchOrderNextForall.cfg	s_specs_regress_searchordernextforall	success 3/3/3	success 3/3/3	PASS
+specs/regress/SearchOrderSetFails.cfg	s_specs_regress_searchordersetfails	evaluation error	error evaluating invariant InvSetOrderFails	PASS (outcome only)
+specs/regress/SearchOrderUnionFails.cfg	s_specs_regress_searchorderunionfails	evaluation error	error evaluating invariant InvUnionFails	PASS (outcome only)
+specs/regress/LocalScope.cfg	s_specs_regress_localscope	success 16/33/7	success 16/33/7	PASS
+specs/regress/LocalInstance.cfg	s_specs_regress_localinstance	success 80/241/11	success 80/241/11	PASS
+specs/regress/LocalEnabled.cfg	s_specs_regress_localenabled	success 4/4/4	success 4/4/4	PASS
+specs/regress/WideSeq.cfg	s_specs_regress_wideseq	success 29524/263873/19	success 29524/263873/19	PASS
+specs/regress/PrunedChecksOrder.cfg	s_specs_regress_prunedchecksorder	evaluation error	error evaluating liveness atom Prop: [A]_v	PASS (outcome only)
+specs/regress/ActionCheckOrder.cfg	s_specs_regress_actioncheckorder	evaluation error	error evaluating liveness atom Prop: [A]_v	PASS (outcome only)
+specs/regress/SpillAllPruned.cfg	s_specs_regress_spillallpruned	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/SpillFullPruned.cfg	s_specs_regress_spillfullpruned	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/SymSeedOrder.cfg	s_specs_regress_symseedorder	success 64/192/1	success 64/192/1	PASS
