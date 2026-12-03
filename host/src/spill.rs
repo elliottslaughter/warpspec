@@ -117,26 +117,23 @@ impl Faults {
     }
 }
 
-/// What an engine counted while expanding one chunk. The errors stay split by where they
-/// were found, because the plain searches report a level's expansion errors before the ones
-/// found checking the states it reached: the CPU's checks invariants then, while the GPU's
-/// expand kernel checks them itself, so on the GPU they are expansion errors
+/// What an engine counted while expanding one chunk
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Counts {
     pub gen_all: u64,
     pub gen_in: u64,
-    /// Found expanding the chunk's states
-    pub expand: Faults,
-    /// Found checking the states the expansion reached that the hot tier lacks
-    pub reached: Faults,
+    /// The spec's failures the chunk showed: deadlocks, values outside the encoding, and the
+    /// invariants of the states it reached and of the successors CONSTRAINT or
+    /// ACTION_CONSTRAINT pruned. One set, as the plain searches weigh a level's failures
+    /// together wherever they were found
+    pub faults: Faults,
 }
 
 impl Counts {
     fn add(&mut self, c: Counts) {
         self.gen_all += c.gen_all;
         self.gen_in += c.gen_in;
-        self.expand.add(c.expand);
-        self.reached.add(c.reached);
+        self.faults.add(c.faults);
     }
 }
 
@@ -146,8 +143,8 @@ pub(crate) enum Expanded {
     /// The level table or the candidate buffer overflowed: the engine kept nothing of the
     /// chunk, counted nothing and cleared the level table, so the chunk can run again in parts.
     /// It carries the spec's errors (deadlock, an encoding overflow, a failed invariant) the
-    /// expansion had already found, which a span of one state, unable to run again, reports
-    /// before the overflow
+    /// expansion had already found, which a span of one state, unable to run again, weighs
+    /// with the level's other failures before it reports the overflow
     Overflow(Faults),
 }
 
@@ -1038,21 +1035,20 @@ impl<P: Spec, E: Engine<P>> Search<'_, P, E> {
         let width = cur.states;
         let mut next = Frontier::new(P::W, self.chunk);
         let mut acc = Counts::default();
+        if seed {
+            // first, so an overflow that stops the level weighs them too
+            acc.faults.add(self.eng.init_pruned());
+        }
+
         let mut misses = Misses::default();
         while let Some(words) = cur.pop(&mut self.store)? {
             self.expand(&words, seed, &mut misses, &mut acc, &mut next)?;
-        }
-        if seed {
-            acc.reached.add(self.eng.init_pruned());
         }
 
         self.drain(&mut misses, &mut next)?;
         next.seal(&mut self.store)?;
         self.eng.end_level()?;
-        // the level's failures are weighed together, as the plain search weighs them: a kept
-        // state's invariant earlier in the cfg wins over a pruned one's, an invariant over a
-        // deadlock
-        check::<P>(acc.expand.err | acc.reached.err, first_failure(acc.expand.inv, acc.reached.inv))?;
+        check::<P>(acc.faults.err, acc.faults.inv)?;
         if let Some(l) = &mut self.levels {
             let ms = t.elapsed().as_secs_f64() * 1e3;
             eprintln!("level {depth} states {width} new {} ms {ms:.3}", next.states);
@@ -1088,7 +1084,10 @@ impl<P: Spec, E: Engine<P>> Search<'_, P, E> {
                     }
                 }
                 Expanded::Overflow(f) if b - a == 1 => {
-                    check::<P>(f.err, f.inv)?;
+                    // the level stops here, so what its earlier spans found counts as well
+                    let mut all = acc.faults;
+                    all.add(f);
+                    check::<P>(all.err, all.inv)?;
                     eprintln!("one state's successors overflow the level table (--slots) or the candidate buffer (--candidates)");
                     bail!("checker error: table full");
                 }

@@ -264,6 +264,57 @@ fn one_levels_failures_weigh_alike_in_every_search() {
 }
 
 #[test]
+fn a_full_table_or_another_worker_keeps_the_levels_invariant() {
+    // a level's failed invariant wins over a full level table, at Init (a kept or a pruned
+    // state) and after it, and over a deadlock another worker found, in every search, as the
+    // plain search on one worker weighs them. TLC agrees on the first three; on WorkerFailures
+    // it stops on the deadlock at x = 0, the first state it expands
+    let dir = target().join("spill-full-table");
+    std::fs::create_dir_all(&dir).expect("spill dir");
+    let spill = dir.to_str().expect("utf-8");
+    let tiny = &["--slots", "2", "--threads", "1"][..];
+    for (spec, cfg, name, trace, extra, runs) in [
+        ("FullInit", "FullInitKept", "Kept", &["0"][..], tiny, 1),
+        ("FullInit", "FullInitPruned", "Pruned", &["3"][..], tiny, 1),
+        ("FullSpan", "FullSpan", "Inv", &["0", "1"][..], tiny, 1),
+        // the workers race for chunks, so a few runs give the deadlocks a chance to land first
+        (
+            "WorkerFailures",
+            "WorkerFailures",
+            "Inv",
+            &["20000", "20001"][..],
+            &["--threads", "8"][..],
+            4,
+        ),
+    ] {
+        let (spec, cfg) = (
+            format!("cli/tests/specs/{spec}.tla"),
+            format!("cli/tests/specs/{cfg}.cfg"),
+        );
+        for mode in [
+            &[][..],
+            &["--compact", "1024"][..],
+            &["--compact", "1024", "--spill", spill][..],
+        ] {
+            let args = [&["check", &spec, &cfg, "--cpu", "--json"][..], extra, mode].concat();
+            for _ in 0..runs {
+                let out = run(&args);
+                let v = json(&out);
+                assert_eq!(out.status.code(), Some(12), "{args:?}: {v}");
+                assert_eq!(v["violation"]["property"], name, "{args:?}: {v}");
+                let xs: Vec<&str> = v["trace"]
+                    .as_array()
+                    .expect("a trace")
+                    .iter()
+                    .map(|s| s["tla"]["x"].as_str().expect("x"))
+                    .collect();
+                assert_eq!(xs, trace, "{args:?}: {v}");
+            }
+        }
+    }
+}
+
+#[test]
 fn deadlock_exits_11() {
     let out = run(&["check", "cli/tests/specs/Countdown.tla", "--cpu", "--json"]);
     assert_eq!(out.status.code(), Some(11));

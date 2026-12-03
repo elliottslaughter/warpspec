@@ -92,20 +92,32 @@ impl<P: Spec> Engine<P> for Cpu<P> {
             c.gen_all += s.gen_all;
             c.gen_in += s.gen_in;
             // a successor CONSTRAINT pruned failed an invariant TLC still checks on it
-            c.expand.add(Faults { err: s.err, inv: s.inv });
+            c.faults.add(Faults { err: s.err, inv: s.inv });
             cands.extend(s.cand.0);
         }
 
         if full {
+            let mut f = Faults { err: c.faults.err & (ERR_DEADLOCK | ERR_ENCODING | ERR_INVARIANT), inv: c.faults.inv };
+            // a span of one state cannot run again, so the run stops on it: the successors the
+            // table took are checked first, as the plain search checks what it inserted before
+            // it reports the full table
+            if states[0].len() == 1 {
+                for &(s, fp, _) in cands.iter().flatten() {
+                    let code = if self.hot.has(fp) { 0 } else { P::invariants_hold(&s) };
+                    if code != 0 {
+                        f.err |= ERR_INVARIANT;
+                        f.inv = first_failure(f.inv, code);
+                    }
+                }
+            }
+
             // every key in the level table came from this chunk, so clearing their slots
             // empties it
             for &(_, _, slot) in cands.iter().flatten() {
                 level.0[slot].store(0, Ordering::Relaxed);
             }
 
-            // a pruned successor's failed invariant is already found, so it outranks the full
-            // table as the plain search's verdict would
-            return Ok(Expanded::Overflow(Faults { err: c.expand.err & (ERR_DEADLOCK | ERR_ENCODING | ERR_INVARIANT), inv: c.expand.inv }));
+            return Ok(Expanded::Overflow(f));
         }
         let hot = &self.hot;
         let fresh = par(&cands, self.threads, Fresh::default, |f, &(s, fp, slot)| {
@@ -122,7 +134,7 @@ impl<P: Spec> Engine<P> for Cpu<P> {
             }
         });
         for f in fresh {
-            c.reached.add(Faults { err: f.err, inv: f.inv });
+            c.faults.add(Faults { err: f.err, inv: f.inv });
             out.words.extend(f.words);
             out.fps.extend(f.fps);
         }

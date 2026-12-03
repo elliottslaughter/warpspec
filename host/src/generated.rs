@@ -864,9 +864,8 @@ struct Fresh<St> {
 ///
 /// `before` states are in `v` already and the candidates come from level `depth`. `expanded`
 /// holds the error bits and the lowest invariant code expanding the level set, a pruned state's
-/// failed invariant or a deadlock among them, so the level weighs them with the filter's
-/// invariants as the plain search weighs one level's failures: the invariant earliest in the
-/// cfg wins whichever kind of state failed it, and an invariant wins over a deadlock
+/// failed invariant, a deadlock or a full level table among them, so the level weighs them
+/// with the filter's invariants as the plain search weighs one level's failures (`check`)
 fn filter_insert<P: Spec>(
     cands: &[Vec<(P::St, u64, usize)>],
     level: &FpTable,
@@ -943,14 +942,14 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
                 seed.emit(s);
             }
 
-            check_err(seed.err)?;
             // Init's states the CONSTRAINT rejects still count as generated, as in TLC
             tot.gen_all += P::meta().init_generated;
             tot.gen_in += seed.gen_in;
-            // an initial state the CONSTRAINT prunes still has its invariants checked, as in TLC
+            // an initial state the CONSTRAINT prunes still has its invariants checked, as in TLC,
+            // and a full level table is weighed with them as at any other level
             let cur = filter_insert::<P>(&seed.cand.0, &level, &v, threads, 0, 0, {
                 let inv = init_pruned_inv::<P>();
-                (if inv != 0 { ERR_INVARIANT } else { 0 }, inv)
+                (seed.err | if inv != 0 { ERR_INVARIANT } else { 0 }, inv)
             })?;
             tot.distinct += cur.iter().map(|c| c.len() as u64).sum::<u64>();
             (tot, cur)
@@ -1211,9 +1210,11 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, slots: u64, ck: 
         });
 
         let mut next = Vec::with_capacity(sinks.len());
+        // every worker's failures at once, so a deadlock one worker found cannot stop the run
+        // before an invariant another found
         let inv = sinks.iter().fold(0, |a, s| first_failure(a, s.inv));
+        check::<P>(sinks.iter().fold(0, |a, s| a | s.err), inv)?;
         for s in sinks {
-            check::<P>(s.err, inv)?;
             tot.gen_all += s.gen_all;
             tot.gen_in += s.gen_in;
             tot.distinct += s.added;
