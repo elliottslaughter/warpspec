@@ -58,9 +58,9 @@ impl Dialect {
     pub fn max_int_bits(self) -> u32 {
         match self {
             Dialect::Msl => 64,
-            // NVRTC takes __int128 (--device-int128) only where the host compiler has it,
-            // which MSVC does not
-            Dialect::Cuda if cfg!(windows) => 64,
+            // the CUDA C++ is the same on every platform; NVRTC on Windows, which cannot
+            // compile its __int128, refuses a wider model itself (warpspec_cuda), so the
+            // direct PTX backend still runs it from the same lowering
             Dialect::Cuda | Dialect::C => 128,
         }
     }

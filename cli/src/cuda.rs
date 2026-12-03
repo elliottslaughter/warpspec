@@ -451,6 +451,20 @@ fn compile_nvrtc(
             .about(SubjectKind::Env, "WARPSPEC_ARCH");
             return Ok(Err(b));
         }
+        Err(e @ CompileError::WideInteger { bits, limit }) => {
+            // only the search has kernels the direct PTX emitter writes
+            let hint = if opts.simulate.is_some() {
+                "simulate on the CPU (--cpu), or on Linux, whose NVRTC has 128-bit integers"
+            } else {
+                "unset WARPSPEC_CUDA_BACKEND to write the kernels as PTX, which holds 128-bit integers as pairs of 64-bit registers on sm_70 and newer"
+            };
+            let b = Blocker::new(
+                Kind::WideInteger { bits, limit },
+                format!("{e} ({library})"),
+                hint,
+            );
+            return Ok(Err(b));
+        }
         Err(CompileError::Compile { log }) => {
             let b = Blocker::new(
                 Kind::KernelCompile,

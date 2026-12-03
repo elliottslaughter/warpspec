@@ -116,6 +116,8 @@ pub enum CompileError {
     Nvrtc(NvrtcError),
     /// The direct PTX emitter does not translate the model, or targets no such arch
     Direct(Blocker),
+    /// The model holds integers wider than NVRTC compiles on this platform ([`NVRTC_INT_BITS`])
+    WideInteger { bits: u32, limit: u32 },
 }
 
 impl fmt::Display for CompileError {
@@ -135,11 +137,20 @@ impl fmt::Display for CompileError {
             Self::Compile { log } => write!(f, "NVRTC could not compile the model:\n{log}"),
             Self::Nvrtc(e) => write!(f, "{e}"),
             Self::Direct(b) => write!(f, "{b}"),
+            Self::WideInteger { bits, limit } => write!(
+                f,
+                "the model holds {bits}-bit integers, and NVRTC's on this platform hold at most {limit} bits"
+            ),
         }
     }
 }
 
 impl std::error::Error for CompileError {}
+
+/// The widest integer NVRTC compiles here: the lowering writes __int128 for values wider
+/// than 64 bits, which NVRTC accepts only when asked (`--device-int128`) and only where the
+/// host's C++ has it, as MSVC on Windows does not
+pub const NVRTC_INT_BITS: u32 = if cfg!(windows) { 64 } else { 128 };
 
 /// NVRTC's options for `arch`
 pub fn options(arch: &str) -> Vec<String> {
@@ -147,12 +158,19 @@ pub fn options(arch: &str) -> Vec<String> {
         format!("--gpu-architecture={arch}"),
         "-std=c++17".to_string(),
     ];
-    // the lowering uses __int128 for values wider than 64 bits; NVRTC accepts it only when
-    // asked, and only where the host's C++ has it
-    if !cfg!(windows) {
+    if NVRTC_INT_BITS == 128 {
         o.push("--device-int128".to_string());
     }
     o
+}
+
+/// Whether NVRTC, whose integers hold `limit` bits, compiles `model`, refused before NVRTC
+/// meets an `__int128` it would fail on with a log that reads like a fault in the model
+fn fits_nvrtc(model: &Model, limit: u32) -> Result<(), CompileError> {
+    match model.meta.int_bits {
+        bits if bits > limit => Err(CompileError::WideInteger { bits, limit }),
+        _ => Ok(()),
+    }
 }
 
 /// The search kernels of `model` for `arch` (such as `sm_120`): from `cache`, a directory,
@@ -174,6 +192,7 @@ pub fn compile_program(
     arch: &str,
     cache: Option<&Path>,
 ) -> Result<Kernels, CompileError> {
+    fits_nvrtc(model, NVRTC_INT_BITS)?;
     let start = Instant::now();
     let version = format!("{}.{}", nvrtc.version.0, nvrtc.version.1);
     let src = model.program_source(program);
@@ -374,5 +393,37 @@ mod tests {
         assert_eq!(capability("sm_100f"), Some(100));
         assert_eq!(capability("gfx90a"), None);
         assert_eq!(capability("sm_"), None);
+    }
+
+    /// VariantMsgs, whose 124-bit state variable the model holds in 128-bit integers
+    fn wide_model() -> (Model, &'static str) {
+        let rs = include_str!("../../ptx/fixtures/variant_msgs.rs");
+        let low = warpspec_lir::lower_model(rs, "variant_msgs", warpspec_lir::Dialect::Cuda)
+            .expect("the CUDA lowering takes 128-bit integers on every platform");
+        let model = Model {
+            meta: low.meta,
+            cu: low.code,
+        };
+        (model, rs)
+    }
+
+    /// The metadata carries the model's widest integer, so NVRTC without 128-bit integers
+    /// refuses the model before compiling, while one with them takes it
+    #[test]
+    fn nvrtc_refuses_integers_wider_than_its_own() {
+        let (model, _) = wide_model();
+        assert_eq!(model.meta.int_bits, 128);
+        match fits_nvrtc(&model, 64) {
+            Err(CompileError::WideInteger {
+                bits: 128,
+                limit: 64,
+            }) => {}
+            other => panic!("{other:?}"),
+        }
+        assert!(fits_nvrtc(&model, 128).is_ok());
+        assert_eq!(
+            options("sm_89").contains(&"--device-int128".to_string()),
+            NVRTC_INT_BITS == 128
+        );
     }
 }

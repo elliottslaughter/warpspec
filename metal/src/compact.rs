@@ -563,6 +563,7 @@ mod tests {
                 inv_overflow: 1 << 29,
                 liveness: None,
                 symmetry: false,
+                int_bits: 64,
             },
             msl: GOLDEN_EWD998.to_string(),
             defines: vec![("EWD_N".into(), "3".into())],

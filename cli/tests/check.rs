@@ -651,19 +651,6 @@ fn the_default_cuda_backend_writes_ptx_and_fetches_nothing() {
             .output()
             .expect("run warpspec");
         let v = json(&out);
-        if cfg!(windows) && spec == WIDE {
-            // CUDA's integers are 64 bits on Windows, so the CUDA lowering refuses the model
-            // for the variable before any compiler runs
-            assert_eq!(out.status.code(), Some(1), "{v}");
-            let b = &v["gpu_ineligible"]["blockers"];
-            assert_eq!(b.as_array().map(Vec::len), Some(1), "{v}");
-            assert_eq!(
-                (&b[0]["kind"], &b[0]["bits"], &b[0]["limit"]),
-                (&"wide_integer".into(), &124.into(), &64.into()),
-                "{v}"
-            );
-            continue;
-        }
         assert_eq!(out.status.code(), Some(0), "{spec:?}: {v}");
         assert_eq!(v["result"], "built", "{v}");
         assert_eq!(
@@ -743,8 +730,8 @@ fn a_failed_nvrtc_download_is_named_where_direct_ptx_refuses() {
     );
 }
 
-/// A model whose state packs into a 124-bit integer, which the CUDA backends hold as a pair
-/// of 64-bit integers (but on Windows, where CUDA's integers are 64 bits, refuse)
+/// A model whose state packs into a 124-bit integer, which the direct PTX backend holds as a
+/// pair of 64-bit integers on every platform, and NVRTC as an `__int128` off Windows
 #[cfg(not(all(target_os = "macos", feature = "metal")))]
 const WIDE: [&str; 2] = [
     "specs/regress/VariantMsgs.tla",
@@ -798,10 +785,9 @@ fn the_default_cuda_backend_takes_nvrtc_for_what_direct_ptx_refuses() {
 }
 
 /// `WARPSPEC_CUDA_BACKEND=ptx` writes a model with a 124-bit state variable as PTX, its
-/// 128-bit integers in register pairs (Windows refuses the model in the CUDA lowering, as
-/// [`the_default_cuda_backend_writes_ptx_and_fetches_nothing`] checks)
+/// 128-bit integers in register pairs, on Windows too, whose NVRTC has no 128-bit integers
 #[test]
-#[cfg(not(any(windows, all(target_os = "macos", feature = "metal"))))]
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
 fn direct_ptx_writes_a_128_bit_model() {
     let cache = tempfile::tempdir().expect("a temporary directory");
     let out = nvrtc_check_of(&WIDE, cache.path(), &["--json"])

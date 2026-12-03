@@ -29,6 +29,11 @@ pub struct ModelMeta {
     pub liveness: Option<Liveness>,
     /// Whether the cfg has a SYMMETRY, under which Init's states are seeded in order
     pub symmetry: bool,
+    /// The widest integer the model's code holds, in bits, which decides whether a compiler
+    /// without 128-bit integers can take it; 0 from a generator that predates it, whose
+    /// lowerings held nothing wider than the platform's compiler
+    #[serde(default)]
+    pub int_bits: u32,
 }
 
 /// The liveness pass of a model whose PROPERTIES need one
@@ -186,8 +191,8 @@ impl std::fmt::Display for InvFailure {
 
 impl ModelMeta {
     /// The metadata of a lowered module, named `name` in reports, whose PROPERTIES need
-    /// `liveness`
-    pub fn new(name: &str, m: &crate::ir::Meta, liveness: Option<Liveness>) -> Self {
+    /// `liveness` and whose widest integer is `int_bits` wide
+    pub fn new(name: &str, m: &crate::ir::Meta, liveness: Option<Liveness>, int_bits: u32) -> Self {
         Self {
             name: name.to_string(),
             words: m.words as usize,
@@ -199,6 +204,7 @@ impl ModelMeta {
             inv_overflow: m.inv_overflow,
             liveness,
             symmetry: m.symmetry,
+            int_bits,
         }
     }
 
@@ -285,6 +291,7 @@ mod tests {
             inv_overflow: 1 << 29,
             liveness: None,
             symmetry: false,
+            int_bits: 64,
         }
     }
 
