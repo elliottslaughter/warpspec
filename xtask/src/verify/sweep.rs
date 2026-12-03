@@ -233,7 +233,7 @@ impl Sweep<'_> {
     /// Writes one cfg's model; a generator failure becomes the cfg's row. A model whose
     /// PROPERTIES the generator cannot lower for the liveness pass is generated again with
     /// `--skip-liveness`, and its row is marked SAFETY ONLY
-    fn generate(&self, cfg: &str, int_bits: u32) -> Result<Result<Generated, CheckRow>> {
+    fn generate(&self, cfg: &str, int_bits: Option<u32>) -> Result<Result<Generated, CheckRow>> {
         let m = self.catalog.get(cfg)?;
         let name = format!("s_{}", util::slug(cfg));
         let dir = m
@@ -248,11 +248,14 @@ impl Sweep<'_> {
             let mut cmd = Command::new(&self.opts.gen_bin);
             cmd.arg(spec)
                 .arg(&m.cfg)
-                .arg(self.out_dir.join(format!("{name}.rs")))
-                .arg("--int-bits")
-                .arg(int_bits.to_string())
-                .args(extra)
-                .current_dir(dir);
+                .arg(self.out_dir.join(format!("{name}.rs")));
+            // left out unless widening, since an explicit --int-bits also lets an
+            // integer typed by Init's values reopen below them, which the default run
+            // a user gets does not
+            if let Some(bits) = int_bits {
+                cmd.arg("--int-bits").arg(bits.to_string());
+            }
+            cmd.args(extra).current_dir(dir);
             util::capture_now(&mut cmd)
         };
         let mut c = run(&[])?;
@@ -424,7 +427,7 @@ impl Sweep<'_> {
     }
 
     /// Generates, builds and checks `cfgs`; returns a row per cfg
-    fn run(&self, cfgs: &[String], int_bits: u32) -> Result<BTreeMap<String, CheckRow>> {
+    fn run(&self, cfgs: &[String], int_bits: Option<u32>) -> Result<BTreeMap<String, CheckRow>> {
         let mut rows = BTreeMap::new();
         let mut names = Vec::new();
         for cfg in cfgs {
@@ -565,7 +568,7 @@ pub fn sweep_check(root: &Path, opts: &SweepOpts) -> Result<Vec<CheckRow>> {
         out_dir: root.join("model/sweep"),
     };
     fs::create_dir_all(&sweep.out_dir)?;
-    let first = sweep.run(&cfgs, 5)?;
+    let first = sweep.run(&cfgs, None)?;
     let mut rows: Vec<CheckRow> = cfgs.iter().map(|c| first[c].clone()).collect();
     let write = |rows: &[CheckRow]| {
         let mut lines = vec![CHECK_HEADER.to_string()];
@@ -581,7 +584,7 @@ pub fn sweep_check(root: &Path, opts: &SweepOpts) -> Result<Vec<CheckRow>> {
         .map(|r| r.cfg.clone())
         .collect();
     if !wide.is_empty() {
-        let redo = sweep.run(&wide, 8)?;
+        let redo = sweep.run(&wide, Some(8))?;
         for row in &mut rows {
             if let Some(r) = redo.get(&row.cfg) {
                 *row = r.clone();

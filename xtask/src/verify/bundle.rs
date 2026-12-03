@@ -349,10 +349,11 @@ pub fn gpu_build(root: &Path, opts: &BuildOpts) -> Result<()> {
         .par_iter()
         .map(|r| {
             let m = catalog.get(&r.cfg)?;
-            let bits = if r.verdict.contains("--int-bits 8") {
-                "8"
+            // as sweep-check generated it: --int-bits only for a model it widened
+            let bits: &[&str] = if r.verdict.contains("--int-bits 8") {
+                &["--int-bits", "8"]
             } else {
-                "5"
+                &[]
             };
             let file = vdir.join(format!("{}.rs", r.model));
             let dir = m
@@ -367,7 +368,8 @@ pub fn gpu_build(root: &Path, opts: &BuildOpts) -> Result<()> {
             cmd.arg(spec)
                 .arg(&m.cfg)
                 .arg(&file)
-                .args(["--skip-liveness", "--int-bits", bits])
+                .arg("--skip-liveness")
+                .args(bits)
                 .current_dir(dir);
             let c = capture_now(&mut cmd)?;
             if !c.status.success() {

@@ -25,14 +25,24 @@ const ABI_HEADER: &str = include_str!("../../host/include/model_abi.h");
 
 /// The glue after the model, the decoder and the tables: the callbacks and the entry point
 const GLUE: &str = r#"
-/* the model's sink reports kept successors as they come and counts the rest */
+/* the model's sink reports kept successors as they come and counts the rest; an overflow
+   the sink counted since the last kept one goes out before the next, so each is in order */
 typedef struct {
     ws_emit_successor emit;
     void *user;
+    const ws_sink *sink;
+    uint32_t sent;
 } ws_abi_events;
+
+static void ws_abi_overflows(ws_abi_events *e) {
+    for (; e->sent < e->sink->overflow; e->sent++) {
+        e->emit(e->user, WS_SUCC_OVERFLOW, NULL);
+    }
+}
 
 static void ws_abi_kept(void *user, const uint64_t *t) {
     ws_abi_events *e = (ws_abi_events *)user;
+    ws_abi_overflows(e);
     e->emit(e->user, WS_SUCC_KEPT, t);
 }
 
@@ -52,21 +62,18 @@ static uint32_t ws_abi_successors(void *ctx, const uint64_t *s, ws_emit_successo
     (void)ctx;
     e.emit = emit;
     e.user = user;
+    e.sink = &k;
+    e.sent = 0;
     k.emit = ws_abi_kept;
     k.user = &e;
     k.generated = 0;
     k.kept = 0;
     k.overflow = 0;
     (void)ws_successors(s, &k);
-    /* every successor Next generated is one event: the kept ones went out above, an
-       overflow is one of the rest, and the CONSTRAINT pruned the others */
-    rest = k.generated > k.kept ? k.generated - k.kept : 0;
-    if (k.overflow) {
-        emit(user, WS_SUCC_OVERFLOW, NULL);
-        if (rest > 0) {
-            rest--;
-        }
-    }
+    /* every successor Next generated is one event: the kept ones and the overflows went out
+       above, and the CONSTRAINT pruned the others */
+    ws_abi_overflows(&e);
+    rest = k.generated > k.kept + k.overflow ? k.generated - k.kept - k.overflow : 0;
     for (; rest > 0; rest--) {
         emit(user, WS_SUCC_CONSTRAINED, NULL);
     }
@@ -371,6 +378,7 @@ pub fn lower_library(src: &str, name: &str, layout: &Layout) -> Result<Lowered, 
     }
     Ok(Lowered {
         code: out,
+        module: low.module,
         meta,
         live_off: None,
     })

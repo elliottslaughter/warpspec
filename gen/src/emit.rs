@@ -392,7 +392,7 @@ pub fn file(m: &Model, r: &Report) -> String {
         .collect();
     writeln!(
         o,
-        "/// The TLC action each slot belongs to, the name a counterexample trace gives its step\npub const SLOT_NAMES: &[&str] = &[{}];",
+        "/// The TLC action each slot belongs to: the call with its constant arguments where TLC\n/// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator\npub const SLOT_NAMES: &[&str] = &[{}];",
         acts.join(", ")
     )
     .unwrap();
@@ -910,6 +910,7 @@ pub(crate) fn cv_tla(c: &CV) -> String {
         Sym::Product(xs) => format!("({})", join(xs, " \\X ")),
         Sym::Cup(xs) => format!("({})", join(xs, " \\cup ")),
         Sym::Diff(a, b) => format!("({} \\ {})", cv_tla(a), cv_tla(b)),
+        Sym::Perms(b) => format!("Permutations({})", cv_tla(b)),
     }
 }
 
@@ -1216,20 +1217,22 @@ fn trace_module(m: &Model, families: bool) -> String {
         )
         .unwrap();
     }
-    // the body run on each enabled slot `k`, calling `call` when the slot's result is `code`
+    // the body run on each enabled slot `k`, running the statement `call` when the slot's
+    // result is `code`
     let slot_body = |code: &str, call: &str| {
         if families {
             format!(
-                "let mut it = [0u64; super::FAM];\n                loop {{\n                    let mut t = *s;\n                    let r = super::build(s, &mut t, k, &mut it);\n                    if r & 3 == super::{code} && r >> 2 > 0 {{\n                        {call};\n                    }}\n                    if super::cursor_done(&it) {{\n                        break;\n                    }}\n                }}"
+                "let mut it = [0u64; super::FAM];\n                loop {{\n                    let mut t = *s;\n                    let r = super::build(s, &mut t, k, &mut it);\n                    if r & 3 == super::{code} && r >> 2 > 0 {{\n                        {call}\n                    }}\n                    if super::cursor_done(&it) {{\n                        break;\n                    }}\n                }}"
             )
         } else {
             format!(
-                "let mut t = *s;\n                let r = super::build(s, &mut t, k);\n                if r & 3 == super::{code} && r >> 2 > 0 {{\n                    {call};\n                }}"
+                "let mut t = *s;\n                let r = super::build(s, &mut t, k);\n                if r & 3 == super::{code} && r >> 2 > 0 {{\n                    {call}\n                }}"
             )
         }
     };
-    let build = slot_body("BUILT", "f(k, &t)");
-    let overflow = slot_body("OVERFLOW", "f(k)");
+    // once per copy, as `successors` emits them, so each copy keeps the slot that built it
+    let build = slot_body("BUILT", "for _ in 0..r >> 2 { f(k, &t); }");
+    let overflow = slot_body("OVERFLOW", "f(k);");
     // one pass, as the arms and universes quote spec strings that may spell a placeholder
     text::fill(
         TRACE_MODULE,
@@ -1429,7 +1432,8 @@ pub mod trace {
     }
 
     /// Every successor of `s` that Next builds and the CONSTRAINT keeps, each with the slot
-    /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them
+    /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them and
+    /// as many times
     pub fn successors<F: FnMut(u32, &State)>(s: &State, mut f: F) {
         let m = super::enabled(s);
         let mut w = 0;

@@ -2,22 +2,18 @@
 //! written out under the cache so `warpspec` needs no repository checkout to compile a runner
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
 
-use crate::cache::{self, Cache};
+use crate::cache::Cache;
 
 include!(concat!(env!("OUT_DIR"), "/runtime_files.rs"));
 
 /// Hash of every embedded file and its path: the runtime tree's directory name, and part of
-/// every model's cache key, so a changed driver never reuses a runner built from the old one
+/// every model's cache key, so a changed driver never reuses a runner built from the old one.
+/// build.rs computes it, so naming the runtime costs a check nothing
 pub fn hash() -> &'static str {
-    static HASH: OnceLock<String> = OnceLock::new();
-    HASH.get_or_init(|| {
-        let full = cache::hash_parts(FILES.iter().flat_map(|(p, c)| [p.as_bytes(), c.as_bytes()]));
-        full[..16].to_string()
-    })
+    HASH
 }
 
 /// A directory holding the embedded files in the repository's layout
@@ -47,9 +43,18 @@ impl SharedTree {
     pub fn host_dir(&self) -> PathBuf {
         self.root.join("host")
     }
+}
 
-    /// The generator's bundled modules (TLC's Bags), passed as the last `--lib` so an
-    /// installed generator finds them without its source directory
+/// The generator's bundled modules (TLC's Bags) under `bundled/<hash>/`, apart from the shared
+/// tree so a check that builds no runner with rustc writes only them
+#[derive(Clone, Debug)]
+pub struct Bundled {
+    pub root: PathBuf,
+}
+
+impl Bundled {
+    /// The directory passed as the generator's last `--lib`, so an installed generator finds
+    /// the modules without its source directory
     pub fn modules_dir(&self) -> PathBuf {
         self.root.join("gen/modules")
     }
@@ -60,7 +65,12 @@ fn shared_file(rel: &str) -> bool {
     !rel.starts_with("kernels/")
 }
 
-/// The shared tree under `runtime/<hash>/`, written once
+/// Whether the bundled tree holds the embedded file `rel`
+fn bundled_file(rel: &str) -> bool {
+    rel.starts_with("gen/modules/")
+}
+
+/// The shared tree under `runtime/<hash>/`, written once, which the rustc runner builds read
 pub fn shared(cache: &Cache) -> Result<SharedTree> {
     let hash = hash();
     let root = cache.runtime_dir(hash);
@@ -73,8 +83,20 @@ pub fn shared(cache: &Cache) -> Result<SharedTree> {
     // flock on Linux and macOS and LockFileEx on Windows, each held per open file, so threads
     // of one process that each open the lock exclude each other too
     let _lock = cache.runtime_lock(hash)?;
-    install(cache, &root, hash, |_| {})?;
+    install(cache, &root, hash, shared_file, |_| {})?;
     Ok(SharedTree { root })
+}
+
+/// The generator's bundled modules under `bundled/<hash>/`, written once
+pub fn bundled(cache: &Cache) -> Result<Bundled> {
+    let hash = hash();
+    let root = cache.bundled_dir(hash);
+    if is_complete(&root) {
+        return Ok(Bundled { root });
+    }
+    let _lock = cache.runtime_lock(hash)?;
+    install(cache, &root, hash, bundled_file, |_| {})?;
+    Ok(Bundled { root })
 }
 
 /// Whether `root` holds a finished tree: one only ever arrives whole, by rename
@@ -94,19 +116,25 @@ enum Step {
 /// another process keeps rewriting
 const INSTALL_ATTEMPTS: usize = 4;
 
-/// Installs the shared tree at `root` unless a complete one is there. A binary from before
+/// Installs the embedded files `keep` picks at `root` unless a complete one is there. A binary from before
 /// the runtime lock may publish a complete tree at any point without it; one for the same
 /// hash holds the same files, so a complete tree found at `root` is kept rather than moved
 /// aside or treated as a failed install
-fn install(cache: &Cache, root: &Path, hash: &str, mut at: impl FnMut(Step)) -> Result<()> {
+fn install(
+    cache: &Cache,
+    root: &Path,
+    hash: &str,
+    keep: impl Fn(&str) -> bool,
+    mut at: impl FnMut(Step),
+) -> Result<()> {
     if is_complete(root) {
         return Ok(());
     }
 
     let stage = cache.scratch("runtime")?;
-    write_files(stage.path(), shared_file)?;
+    write_files(stage.path(), keep)?;
     std::fs::write(stage.path().join(".complete"), hash)?;
-    std::fs::create_dir_all(root.parent().expect("runtime/<hash> has a parent"))?;
+    std::fs::create_dir_all(root.parent().expect("a tree has a parent"))?;
     at(Step::Staged);
 
     for _ in 0..INSTALL_ATTEMPTS {
@@ -179,7 +207,9 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use super::{Step, hash, install, is_complete, shared, shared_file, write_files};
+    use super::{
+        FILES, Step, bundled, hash, install, is_complete, shared, shared_file, write_files,
+    };
     use crate::cache::Cache;
 
     fn cache(dir: &Path) -> Cache {
@@ -218,7 +248,7 @@ mod tests {
         prune(&root);
 
         let mut steps = Vec::new();
-        install(&cache, &root, hash(), |step| {
+        install(&cache, &root, hash(), shared_file, |step| {
             steps.push(step);
             if step == Step::MovedAside {
                 publish_unlocked(&cache, &root);
@@ -244,7 +274,7 @@ mod tests {
         prune(&root);
 
         let mut steps = Vec::new();
-        install(&cache, &root, hash(), |step| {
+        install(&cache, &root, hash(), shared_file, |step| {
             steps.push(step);
             if step == Step::Staged {
                 std::fs::remove_dir_all(&root).expect("the pruned tree");
@@ -334,5 +364,29 @@ mod tests {
                 .recv_timeout(Duration::from_secs(10))
                 .expect("the lock is taken once released");
         });
+    }
+
+    /// build.rs names the runtime as hashing the embedded files here would
+    #[test]
+    fn the_build_time_hash_is_the_files_hash() {
+        let full =
+            crate::cache::hash_parts(FILES.iter().flat_map(|(p, c)| [p.as_bytes(), c.as_bytes()]));
+        assert_eq!(hash(), &full[..16]);
+    }
+
+    /// A check that runs no rustc build writes the bundled modules alone
+    #[test]
+    fn the_bundled_tree_holds_only_the_generator_modules() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache {
+            root: dir.path().to_path_buf(),
+        };
+        let b = bundled(&cache).unwrap();
+        assert!(b.modules_dir().join("Bags.tla").is_file());
+        assert!(!b.root.join("host").exists());
+        assert!(!cache.runtime_dir(hash()).exists());
+        let s = shared(&cache).unwrap();
+        assert!(s.host_dir().join("Cargo.toml").is_file());
+        assert!(!s.root.join("kernels").exists());
     }
 }

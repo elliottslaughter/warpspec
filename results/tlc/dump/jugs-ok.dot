@@ -1,0 +1,127 @@
+strict digraph DiskGraph {
+node [shape=box,style=rounded]
+nodesep=0.35;
+subgraph cluster_graph {
+color="white";
+130694423451541776 [label="/\\ big = 0\n/\\ small = 0",style = filled]
+130694423451541776 -> 7730848145108212581 [label="FillSmall",color="black",fontcolor="black"];
+7730848145108212581 [label="/\\ big = 0\n/\\ small = 3",tooltip="/\\ big = 0\n/\\ small = 3"];
+130694423451541776 -> 7379916847256876103 [label="FillBig",color="black",fontcolor="black"];
+7379916847256876103 [label="/\\ big = 5\n/\\ small = 0",tooltip="/\\ big = 5\n/\\ small = 0"];
+130694423451541776 -> 130694423451541776 [label="EmptySmall",color="black",fontcolor="black"];
+130694423451541776 -> 130694423451541776 [label="EmptyBig",color="black",fontcolor="black"];
+130694423451541776 -> 130694423451541776 [label="SmallToBig",color="black",fontcolor="black"];
+130694423451541776 -> 130694423451541776 [label="BigToSmall",color="black",fontcolor="black"];
+7730848145108212581 -> 7730848145108212581 [label="FillSmall",color="black",fontcolor="black"];
+7730848145108212581 -> 933256444033568306 [label="FillBig",color="black",fontcolor="black"];
+933256444033568306 [label="/\\ big = 5\n/\\ small = 3",tooltip="/\\ big = 5\n/\\ small = 3"];
+7730848145108212581 -> 130694423451541776 [label="EmptySmall",color="black",fontcolor="black"];
+7730848145108212581 -> 7730848145108212581 [label="EmptyBig",color="black",fontcolor="black"];
+7730848145108212581 -> -5043133379238927160 [label="SmallToBig",color="black",fontcolor="black"];
+-5043133379238927160 [label="/\\ big = 3\n/\\ small = 0",tooltip="/\\ big = 3\n/\\ small = 0"];
+7730848145108212581 -> 7730848145108212581 [label="BigToSmall",color="black",fontcolor="black"];
+7379916847256876103 -> 933256444033568306 [label="FillSmall",color="black",fontcolor="black"];
+7379916847256876103 -> 7379916847256876103 [label="FillBig",color="black",fontcolor="black"];
+7379916847256876103 -> 7379916847256876103 [label="EmptySmall",color="black",fontcolor="black"];
+7379916847256876103 -> 130694423451541776 [label="EmptyBig",color="black",fontcolor="black"];
+7379916847256876103 -> 7379916847256876103 [label="SmallToBig",color="black",fontcolor="black"];
+7379916847256876103 -> -5056201661156549131 [label="BigToSmall",color="black",fontcolor="black"];
+-5056201661156549131 [label="/\\ big = 2\n/\\ small = 3",tooltip="/\\ big = 2\n/\\ small = 3"];
+933256444033568306 -> 933256444033568306 [label="FillSmall",color="black",fontcolor="black"];
+933256444033568306 -> 933256444033568306 [label="FillBig",color="black",fontcolor="black"];
+933256444033568306 -> 7379916847256876103 [label="EmptySmall",color="black",fontcolor="black"];
+933256444033568306 -> 7730848145108212581 [label="EmptyBig",color="black",fontcolor="black"];
+933256444033568306 -> 933256444033568306 [label="SmallToBig",color="black",fontcolor="black"];
+933256444033568306 -> 933256444033568306 [label="BigToSmall",color="black",fontcolor="black"];
+-5043133379238927160 -> -3415386141353713987 [label="FillSmall",color="black",fontcolor="black"];
+-3415386141353713987 [label="/\\ big = 3\n/\\ small = 3",tooltip="/\\ big = 3\n/\\ small = 3"];
+-5043133379238927160 -> 7379916847256876103 [label="FillBig",color="black",fontcolor="black"];
+-5043133379238927160 -> -5043133379238927160 [label="EmptySmall",color="black",fontcolor="black"];
+-5043133379238927160 -> 130694423451541776 [label="EmptyBig",color="black",fontcolor="black"];
+-5043133379238927160 -> -5043133379238927160 [label="SmallToBig",color="black",fontcolor="black"];
+-5043133379238927160 -> 7730848145108212581 [label="BigToSmall",color="black",fontcolor="black"];
+-5056201661156549131 -> -5056201661156549131 [label="FillSmall",color="black",fontcolor="black"];
+-5056201661156549131 -> 933256444033568306 [label="FillBig",color="black",fontcolor="black"];
+-5056201661156549131 -> -3220654344758384768 [label="EmptySmall",color="black",fontcolor="black"];
+-3220654344758384768 [label="/\\ big = 2\n/\\ small = 0",tooltip="/\\ big = 2\n/\\ small = 0"];
+-5056201661156549131 -> 7730848145108212581 [label="EmptyBig",color="black",fontcolor="black"];
+-5056201661156549131 -> 7379916847256876103 [label="SmallToBig",color="black",fontcolor="black"];
+-5056201661156549131 -> -5056201661156549131 [label="BigToSmall",color="black",fontcolor="black"];
+-3415386141353713987 -> -3415386141353713987 [label="FillSmall",color="black",fontcolor="black"];
+-3415386141353713987 -> 933256444033568306 [label="FillBig",color="black",fontcolor="black"];
+-3415386141353713987 -> -5043133379238927160 [label="EmptySmall",color="black",fontcolor="black"];
+-3415386141353713987 -> 7730848145108212581 [label="EmptyBig",color="black",fontcolor="black"];
+-3415386141353713987 -> 4620025542289251732 [label="SmallToBig",color="black",fontcolor="black"];
+4620025542289251732 [label="/\\ big = 5\n/\\ small = 1",tooltip="/\\ big = 5\n/\\ small = 1"];
+-3415386141353713987 -> -3415386141353713987 [label="BigToSmall",color="black",fontcolor="black"];
+-3220654344758384768 -> -5056201661156549131 [label="FillSmall",color="black",fontcolor="black"];
+-3220654344758384768 -> 7379916847256876103 [label="FillBig",color="black",fontcolor="black"];
+-3220654344758384768 -> -3220654344758384768 [label="EmptySmall",color="black",fontcolor="black"];
+-3220654344758384768 -> 130694423451541776 [label="EmptyBig",color="black",fontcolor="black"];
+-3220654344758384768 -> -3220654344758384768 [label="SmallToBig",color="black",fontcolor="black"];
+-3220654344758384768 -> 5565999338248925878 [label="BigToSmall",color="black",fontcolor="black"];
+5565999338248925878 [label="/\\ big = 0\n/\\ small = 2",tooltip="/\\ big = 0\n/\\ small = 2"];
+4620025542289251732 -> 933256444033568306 [label="FillSmall",color="black",fontcolor="black"];
+4620025542289251732 -> 4620025542289251732 [label="FillBig",color="black",fontcolor="black"];
+4620025542289251732 -> 7379916847256876103 [label="EmptySmall",color="black",fontcolor="black"];
+4620025542289251732 -> 2857334297621121219 [label="EmptyBig",color="black",fontcolor="black"];
+2857334297621121219 [label="/\\ big = 0\n/\\ small = 1",tooltip="/\\ big = 0\n/\\ small = 1"];
+4620025542289251732 -> 4620025542289251732 [label="SmallToBig",color="black",fontcolor="black"];
+4620025542289251732 -> -3415386141353713987 [label="BigToSmall",color="black",fontcolor="black"];
+5565999338248925878 -> 7730848145108212581 [label="FillSmall",color="black",fontcolor="black"];
+5565999338248925878 -> 3063727919919294433 [label="FillBig",color="black",fontcolor="black"];
+3063727919919294433 [label="/\\ big = 5\n/\\ small = 2",tooltip="/\\ big = 5\n/\\ small = 2"];
+5565999338248925878 -> 130694423451541776 [label="EmptySmall",color="black",fontcolor="black"];
+5565999338248925878 -> 5565999338248925878 [label="EmptyBig",color="black",fontcolor="black"];
+5565999338248925878 -> -3220654344758384768 [label="SmallToBig",color="black",fontcolor="black"];
+5565999338248925878 -> 5565999338248925878 [label="BigToSmall",color="black",fontcolor="black"];
+2857334297621121219 -> 7730848145108212581 [label="FillSmall",color="black",fontcolor="black"];
+2857334297621121219 -> 4620025542289251732 [label="FillBig",color="black",fontcolor="black"];
+2857334297621121219 -> 130694423451541776 [label="EmptySmall",color="black",fontcolor="black"];
+2857334297621121219 -> 2857334297621121219 [label="EmptyBig",color="black",fontcolor="black"];
+2857334297621121219 -> 7538619936439263832 [label="SmallToBig",color="black",fontcolor="black"];
+7538619936439263832 [label="/\\ big = 1\n/\\ small = 0",tooltip="/\\ big = 1\n/\\ small = 0"];
+2857334297621121219 -> 2857334297621121219 [label="BigToSmall",color="black",fontcolor="black"];
+3063727919919294433 -> 933256444033568306 [label="FillSmall",color="black",fontcolor="black"];
+3063727919919294433 -> 3063727919919294433 [label="FillBig",color="black",fontcolor="black"];
+3063727919919294433 -> 7379916847256876103 [label="EmptySmall",color="black",fontcolor="black"];
+3063727919919294433 -> 5565999338248925878 [label="EmptyBig",color="black",fontcolor="black"];
+3063727919919294433 -> 3063727919919294433 [label="SmallToBig",color="black",fontcolor="black"];
+3063727919919294433 -> 7331095810062470522 [label="BigToSmall",color="black",fontcolor="black"];
+7331095810062470522 [label="/\\ big = 4\n/\\ small = 3",tooltip="/\\ big = 4\n/\\ small = 3"];
+7538619936439263832 -> 146264094272280621 [label="FillSmall",color="black",fontcolor="black"];
+146264094272280621 [label="/\\ big = 1\n/\\ small = 3",tooltip="/\\ big = 1\n/\\ small = 3"];
+7538619936439263832 -> 7379916847256876103 [label="FillBig",color="black",fontcolor="black"];
+7538619936439263832 -> 7538619936439263832 [label="EmptySmall",color="black",fontcolor="black"];
+7538619936439263832 -> 130694423451541776 [label="EmptyBig",color="black",fontcolor="black"];
+7538619936439263832 -> 7538619936439263832 [label="SmallToBig",color="black",fontcolor="black"];
+7538619936439263832 -> 2857334297621121219 [label="BigToSmall",color="black",fontcolor="black"];
+7331095810062470522 -> 7331095810062470522 [label="FillSmall",color="black",fontcolor="black"];
+7331095810062470522 -> 933256444033568306 [label="FillBig",color="black",fontcolor="black"];
+7331095810062470522 -> 1091107248714643215 [label="EmptySmall",color="black",fontcolor="black"];
+1091107248714643215 [label="/\\ big = 4\n/\\ small = 0",tooltip="/\\ big = 4\n/\\ small = 0"];
+7331095810062470522 -> 7730848145108212581 [label="EmptyBig",color="black",fontcolor="black"];
+7331095810062470522 -> 3063727919919294433 [label="SmallToBig",color="black",fontcolor="black"];
+7331095810062470522 -> 7331095810062470522 [label="BigToSmall",color="black",fontcolor="black"];
+146264094272280621 -> 146264094272280621 [label="FillSmall",color="black",fontcolor="black"];
+146264094272280621 -> 933256444033568306 [label="FillBig",color="black",fontcolor="black"];
+146264094272280621 -> 7538619936439263832 [label="EmptySmall",color="black",fontcolor="black"];
+146264094272280621 -> 7730848145108212581 [label="EmptyBig",color="black",fontcolor="black"];
+146264094272280621 -> 1091107248714643215 [label="SmallToBig",color="black",fontcolor="black"];
+146264094272280621 -> 146264094272280621 [label="BigToSmall",color="black",fontcolor="black"];
+1091107248714643215 -> 7331095810062470522 [label="FillSmall",color="black",fontcolor="black"];
+1091107248714643215 -> 7379916847256876103 [label="FillBig",color="black",fontcolor="black"];
+1091107248714643215 -> 1091107248714643215 [label="EmptySmall",color="black",fontcolor="black"];
+1091107248714643215 -> 130694423451541776 [label="EmptyBig",color="black",fontcolor="black"];
+1091107248714643215 -> 1091107248714643215 [label="SmallToBig",color="black",fontcolor="black"];
+1091107248714643215 -> 146264094272280621 [label="BigToSmall",color="black",fontcolor="black"];
+{rank = same; 130694423451541776;}
+{rank = same; 7379916847256876103;7730848145108212581;}
+{rank = same; -5056201661156549131;933256444033568306;-5043133379238927160;}
+{rank = same; -3415386141353713987;-3220654344758384768;}
+{rank = same; 5565999338248925878;4620025542289251732;}
+{rank = same; 3063727919919294433;2857334297621121219;}
+{rank = same; 7538619936439263832;7331095810062470522;}
+{rank = same; 1091107248714643215;146264094272280621;}
+}
+}

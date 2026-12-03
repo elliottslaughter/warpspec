@@ -10,9 +10,10 @@
 //! Every runtime piece is bound to a fresh `let vN` in the current block, so code size
 //! stays linear in the spec; LLVM removes what a block doesn't use and merges repeats
 
-use crate::cv::{CV, R, Sym, Univ, model_type, set_eq};
+use crate::cv::{CV, R, Sym, Univ, eval_error, model_type, set_eq};
 use crate::ty::{Edge, Lay, Layout, Past, Reach, Ty, clog2};
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use warpspec_syntax::lower::{Ast, Bound, Def, PathEl};
@@ -404,6 +405,8 @@ pub struct Gen<'a> {
     /// own (`Cx::fresh`, see `instance_scopes`)
     pub inst_scope: HashMap<usize, Rc<HashSet<String>>>,
     pub memo: RefCell<HashMap<String, CV>>,
+    /// The names each memoizable subexpression (`memo_node`) uses, by its address
+    pub uses: RefCell<HashMap<usize, Rc<HashSet<String>>>>,
     pub layout: Option<Layout>,
     pub tmp: Cell<usize>,
     /// temp name -> (state array, leaf id) for values read straight from a leaf
@@ -424,11 +427,24 @@ pub struct Gen<'a> {
     /// Boolean temps that test one bit of a runtime bitset word: temp -> (word code, bit),
     /// so tests of many bits of one word combine into one masked test
     pub bits: RefCell<HashMap<String, (String, u32)>>,
+    /// The TLC and CommunityModules operators TLC implements in Java that the generator
+    /// evaluates on constants (`const_eval`), with their seed, registers and prints
+    pub builtins: crate::const_eval::Builtins,
+    /// The order TLC sorts values in, which is the order it compares a set's elements and
+    /// a record's or function's members in
+    pub order: TlcOrder,
+    /// Per universe, by address, the pairs of its members TLC stops on comparing (see
+    /// `stop_rows`), the universe kept so the address stays its own
+    pub stops: RefCell<HashMap<usize, (Rc<Univ>, StopRows)>>,
 }
 
+/// Groups of a universe's members each paired with every member of a group of members
+type StopRows = Rc<Vec<(Vec<usize>, Vec<usize>)>>;
+
 /// Staging unrolls every call, so recursion must bottom out on generation-time values;
-/// this many nested calls means it recurses on a runtime value and never will
-const MAX_CALL_DEPTH: u32 = 256;
+/// this many nested calls means it recurses on a runtime value and never will. The
+/// generator thread's stack (`GEN_STACK` in main.rs) is sized to reach it
+const MAX_CALL_DEPTH: u32 = 4096;
 /// The most constant cases a recursive call's runtime arguments are split into
 const MAX_SPLIT: usize = 256;
 /// The most `let` temporaries one generation stages before it gives up
@@ -444,6 +460,35 @@ pub fn mask(width: u32) -> u64 {
         u64::MAX
     } else {
         (1u64 << width) - 1
+    }
+}
+
+/// Whether `e` is a subexpression `Gen::ev` memoizes when it is closed: one whose staging
+/// may unroll over a whole set
+fn memo_node(e: &Ast) -> bool {
+    matches!(
+        e,
+        Ast::Quant(..) | Ast::Choose(..) | Ast::SetFilter(..) | Ast::SetMap(..) | Ast::FuncCons(..)
+    )
+}
+
+/// Every name `e` uses, bound inside it or not, with `@` for an `Ast::At`, and each infix
+/// or prefix operator, which a LET or operator parameter may define
+fn names_used(e: &Ast, out: &mut HashSet<String>) {
+    match e {
+        Ast::Ident(x) | Ast::Apply(x, _) => {
+            out.insert(x.clone());
+        }
+        Ast::Bin(op, ..) | Ast::Prefix(op, _) => {
+            out.insert((*op).to_string());
+        }
+        Ast::At => {
+            out.insert("@".into());
+        }
+        _ => {}
+    }
+    for c in warpspec_syntax::lower::children(e) {
+        names_used(c, out);
     }
 }
 
@@ -626,11 +671,19 @@ thread_local! {
 }
 
 /// Files a request to widen the invariant bounds of an integer leaf that a value in
-/// `range` (None when unknown) is stored to and may cross
+/// `range` (None when unknown) is stored to and may cross, or to type again a leaf whose
+/// lower bound Init's values gave and an explicit `--int-bits` may reopen, when the value
+/// may fall below it
 fn reach(range: Option<(i64, i64)>, lo: i64, hi: i64, lo_e: &Edge, hi_e: &Edge) {
     let file = |leaf: &Rc<str>, r: Reach| {
         REACH.with(|m| m.borrow_mut().entry(leaf.clone()).or_default().join(r));
     };
+    if let Edge::Inferred { leaf, reopen: true } = lo_e
+        && range.is_none_or(|(a, _)| a < lo)
+    {
+        let below = range.map_or(lo - 1, |(a, _)| a);
+        WIDEN.with(|w| w.borrow_mut().push((leaf.to_string(), CV::Int(below))));
+    }
     if let Edge::Invariant(leaf) = lo_e
         && range.is_none_or(|(a, _)| a < lo)
     {
@@ -874,6 +927,572 @@ fn rec_parts(v: &V) -> Option<(V, Vec<(String, V)>)> {
     fs.sort_by(|a, b| a.0.cmp(&b.0));
     let names = CV::set(fs.iter().map(|(n, _)| CV::Str(n.clone())).collect());
     Some((V::C(names), fs))
+}
+
+/// A value's kind, as TLC's equality tells kinds apart: tuples, records and functions are all
+/// functions to it, and a model value is typed by `model_type`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Top {
+    Int,
+    Bool,
+    Str,
+    Model(Option<char>),
+    Fcn,
+    Set,
+}
+
+fn top_cv(c: &CV) -> Top {
+    match c {
+        CV::Int(_) => Top::Int,
+        CV::Bool(_) => Top::Bool,
+        CV::Str(_) => Top::Str,
+        CV::Model(m) => Top::Model(model_type(m)),
+        CV::Tup(_) | CV::Rec(_) | CV::Fun(_) => Top::Fcn,
+        CV::Set(_) | CV::Sym(_) => Top::Set,
+    }
+}
+
+/// The kind of `v`; None for an index into a universe whose members differ in kind, or into
+/// an empty one
+fn top(v: &V) -> Option<Top> {
+    Some(match v {
+        V::C(c) => top_cv(c),
+        V::I(_) => Top::Int,
+        V::B(_) => Top::Bool,
+        V::E(u, _) => {
+            let mut ks = u.list.iter().map(top_cv);
+            let first = ks.next()?;
+            if !ks.all(|k| k == first) {
+                return None;
+            }
+            first
+        }
+        V::Rec(_) | V::Fun(_) | V::Tup(_) | V::Seq(..) | V::Var(..) => Top::Fcn,
+        V::Set(..) | V::Elems(_) | V::X(_) => Top::Set,
+    })
+}
+
+/// TLA+'s `a = b` as TLC evaluates it, which is equal, unequal, or an evaluation error
+#[derive(Clone, Debug)]
+struct Tri {
+    /// Whether the two are equal, false wherever `err` holds
+    eq: V,
+    /// Whether TLC stops on comparing the two
+    err: V,
+}
+
+impl Tri {
+    fn val(eq: V) -> Self {
+        Tri {
+            eq,
+            err: V::C(CV::Bool(false)),
+        }
+    }
+
+    fn stop() -> Self {
+        Tri {
+            eq: V::C(CV::Bool(false)),
+            err: V::C(CV::Bool(true)),
+        }
+    }
+}
+
+/// Whether both sides of a comparison have a member, and its two values
+type Member = (V, V, V);
+
+/// Two records' field sets and fields
+type VarSides = ((V, Vec<(String, V)>), (V, Vec<(String, V)>));
+
+/// What TLC's `=` makes of two values that it does not compare by value
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Clash {
+    /// an untyped model value is unequal to any value of another kind
+    Unequal,
+    /// TLC stops on comparing any other two kinds, or two differently typed model values
+    Error,
+}
+
+fn clash(a: Top, b: Top) -> Option<Clash> {
+    match (a, b) {
+        (Top::Model(None), Top::Model(_)) | (Top::Model(_), Top::Model(None)) => None,
+        (Top::Model(Some(x)), Top::Model(Some(y))) => (x != y).then_some(Clash::Error),
+        (Top::Model(None), _) | (_, Top::Model(None)) => Some(Clash::Unequal),
+        (x, y) => (x != y).then_some(Clash::Error),
+    }
+}
+
+/// The evaluation error TLC raises comparing `a` with `b`
+fn clash_error(a: &V, b: &V) -> String {
+    eval_error(format!(
+        "cannot compare {a:?} and {b:?}, which TLC stops on"
+    ))
+}
+
+/// The order TLC sorts values in (`compareTo`), which is the order it compares a set's
+/// elements and a record's or function's members in. TLC orders strings and model values,
+/// and so field names, by when it first interned each: a cfg's string and model values,
+/// then the names `warpspec_syntax::tlc_interned_names` lists for the spec
+#[derive(Debug, Default)]
+pub struct TlcOrder(HashMap<String, usize>);
+
+impl TlcOrder {
+    /// The order of `names`, each ranked by its first occurrence
+    pub fn new(names: impl IntoIterator<Item = String>) -> Self {
+        let mut rank = HashMap::new();
+        for n in names {
+            let next = rank.len();
+            rank.entry(n).or_insert(next);
+        }
+        TlcOrder(rank)
+    }
+
+    /// TLC's order on values of one kind (`compareTo`), extended to a total order by
+    /// ordering values TLC cannot compare by their kinds; None where it reaches a string or
+    /// model value whose interning is not known
+    fn cmp(&self, x: &CV, y: &CV) -> Option<Ordering> {
+        let rank = |s: &String| self.0.get(s).copied();
+        Some(match (x, y) {
+            (CV::Int(a), CV::Int(b)) => a.cmp(b),
+            (CV::Bool(a), CV::Bool(b)) => a.cmp(b),
+            (CV::Str(a), CV::Str(b)) | (CV::Model(a), CV::Model(b)) if a == b => Ordering::Equal,
+            (CV::Str(a), CV::Str(b)) | (CV::Model(a), CV::Model(b)) => rank(a)?.cmp(&rank(b)?),
+            // by size, then the elements in order
+            (CV::Set(a), CV::Set(b)) => match a.len().cmp(&b.len()) {
+                Ordering::Equal => self.cmp_list(&self.sort(a)?, &self.sort(b)?)?,
+                o => o,
+            },
+            (CV::Tup(a), CV::Tup(b)) => match a.len().cmp(&b.len()) {
+                Ordering::Equal => self.cmp_list(a, b)?,
+                o => o,
+            },
+            // by domain size, then the domains in order, then the values
+            (CV::Tup(_) | CV::Rec(_) | CV::Fun(_), CV::Tup(_) | CV::Rec(_) | CV::Fun(_)) => {
+                let (g, h) = (x.graph().unwrap(), y.graph().unwrap());
+                match g.len().cmp(&h.len()) {
+                    Ordering::Equal => {
+                        let (g, h) = (self.sort_graph(g)?, self.sort_graph(h)?);
+                        let (gk, hk): (Vec<CV>, Vec<CV>) = (
+                            g.iter().map(|p| p.0.clone()).collect(),
+                            h.iter().map(|p| p.0.clone()).collect(),
+                        );
+                        match self.cmp_list(&gk, &hk)? {
+                            Ordering::Equal => {
+                                let gv: Vec<CV> = g.into_iter().map(|p| p.1).collect();
+                                let hv: Vec<CV> = h.into_iter().map(|p| p.1).collect();
+                                self.cmp_list(&gv, &hv)?
+                            }
+                            o => o,
+                        }
+                    }
+                    o => o,
+                }
+            }
+            _ if x.kind() != y.kind() => x.kind().cmp(&y.kind()),
+            _ => x.cmp(y),
+        })
+    }
+
+    /// Two lists compared element by element
+    fn cmp_list(&self, a: &[CV], b: &[CV]) -> Option<Ordering> {
+        for (x, y) in a.iter().zip(b) {
+            match self.cmp(x, y)? {
+                Ordering::Equal => {}
+                o => return Some(o),
+            }
+        }
+        Some(a.len().cmp(&b.len()))
+    }
+
+    /// `xs` in TLC's order, when it is known
+    fn sort(&self, xs: &[CV]) -> Option<Vec<CV>> {
+        let order = self.members(&xs.iter().collect::<Vec<_>>())?;
+        Some(order.into_iter().map(|i| xs[i].clone()).collect())
+    }
+
+    /// A function's graph in TLC's order of its domain, when it is known
+    fn sort_graph(&self, g: Vec<(CV, CV)>) -> Option<Vec<(CV, CV)>> {
+        let order = self.members(&g.iter().map(|p| &p.0).collect::<Vec<_>>())?;
+        let mut g: Vec<Option<(CV, CV)>> = g.into_iter().map(Some).collect();
+        Some(order.into_iter().map(|i| g[i].take().unwrap()).collect())
+    }
+
+    /// The positions of `keys` in TLC's order, which is the order it compares a set's
+    /// elements and a function's or record's members in, or None where it is not known
+    fn members(&self, keys: &[&CV]) -> Option<Vec<usize>> {
+        let known = Cell::new(true);
+        let mut ix: Vec<usize> = (0..keys.len()).collect();
+        ix.sort_by(|&i, &j| {
+            self.cmp(keys[i], keys[j])
+                .unwrap_or_else(|| {
+                    known.set(false);
+                    Ordering::Equal
+                })
+                .then_with(|| keys[i].cmp(keys[j]))
+        });
+        known.get().then_some(ix)
+    }
+}
+
+/// What decides whether TLC stops on comparing two constants without looking at their
+/// values: their kinds, and an aggregate's keys and its members' signatures in TLC's order
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Sig {
+    Int,
+    Bool,
+    Str,
+    Model(Option<char>),
+    /// a set's elements, in TLC's order
+    Set(Vec<Sig>),
+    /// a function's, tuple's or record's keys and values
+    Fcn(Vec<(CV, Sig)>),
+    /// a set with no listing
+    Other,
+}
+
+fn sig(c: &CV, ord: &TlcOrder) -> Sig {
+    match c {
+        CV::Int(_) => Sig::Int,
+        CV::Bool(_) => Sig::Bool,
+        CV::Str(_) => Sig::Str,
+        CV::Model(m) => Sig::Model(model_type(m)),
+        // in an order not known here, the elements as listed: their kinds still decide
+        CV::Set(xs) => Sig::Set(
+            ord.sort(xs)
+                .unwrap_or_else(|| xs.clone())
+                .iter()
+                .map(|x| sig(x, ord))
+                .collect(),
+        ),
+        CV::Sym(_) => Sig::Other,
+        _ => match c.graph() {
+            Some(g) => Sig::Fcn(g.into_iter().map(|(k, v)| (k, sig(&v, ord))).collect()),
+            None => Sig::Other,
+        },
+    }
+}
+
+fn sig_top(s: &Sig) -> Option<Top> {
+    Some(match s {
+        Sig::Int => Top::Int,
+        Sig::Bool => Top::Bool,
+        Sig::Str => Top::Str,
+        Sig::Model(m) => Top::Model(*m),
+        Sig::Set(_) => Top::Set,
+        Sig::Fcn(_) => Top::Fcn,
+        Sig::Other => return None,
+    })
+}
+
+/// Whether TLC stops on comparing two values of given signatures
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stops {
+    Always,
+    Never,
+    /// on some values of those signatures and not others
+    Depends,
+}
+
+/// Whether TLC stops on comparing values of signatures `a` and `b`, and whether two such
+/// values may be equal
+fn sig_stops(a: &Sig, b: &Sig, ord: &TlcOrder) -> (Stops, bool) {
+    match (sig_top(a), sig_top(b)) {
+        (Some(x), Some(y)) => match clash(x, y) {
+            Some(Clash::Error) => return (Stops::Always, false),
+            Some(Clash::Unequal) => return (Stops::Never, false),
+            None => {}
+        },
+        _ => return (Stops::Depends, true),
+    }
+    match (a, b) {
+        // TLC sorts both sets before it compares their sizes or elements
+        (Sig::Set(xs), Sig::Set(ys)) => {
+            let sorting = match (unsortable(xs, ord), unsortable(ys, ord)) {
+                (Stops::Always, _) | (_, Stops::Always) => return (Stops::Always, false),
+                (Stops::Depends, _) | (_, Stops::Depends) => Stops::Depends,
+                _ => Stops::Never,
+            };
+            let (s, eq) = if xs.len() != ys.len() {
+                (Stops::Never, false)
+            } else {
+                in_order(xs.iter().zip(ys), ord)
+            };
+            match (s, sorting) {
+                (Stops::Never, Stops::Depends) => (Stops::Depends, eq),
+                _ => (s, eq),
+            }
+        }
+        (Sig::Fcn(g), Sig::Fcn(h)) => {
+            let keys: Vec<&CV> = g.iter().map(|(k, _)| k).collect();
+            let other: Vec<&CV> = h.iter().map(|(k, _)| k).collect();
+            if keys != other {
+                let s =
+                    if domains_stop(&keys, Shape::of_keys(&keys), &other, Shape::of_keys(&other)) {
+                        Stops::Always
+                    } else {
+                        Stops::Never
+                    };
+                return (s, false);
+            }
+            match ord.members(&keys) {
+                Some(order) => in_order(order.into_iter().map(|i| (&g[i].1, &h[i].1)), ord),
+                // in an unknown order, TLC may reach any member first
+                None => {
+                    let each: Vec<(Stops, bool)> = g
+                        .iter()
+                        .zip(h)
+                        .map(|((_, x), (_, y))| sig_stops(x, y, ord))
+                        .collect();
+                    let eq = each.iter().all(|(_, e)| *e);
+                    let s = if each.iter().any(|(s, _)| *s == Stops::Always) {
+                        Stops::Always
+                    } else if each.iter().any(|(s, _)| *s == Stops::Depends) {
+                        Stops::Depends
+                    } else {
+                        Stops::Never
+                    };
+                    (s, eq)
+                }
+            }
+        }
+        // values of one kind TLC compares by value
+        _ => (Stops::Never, true),
+    }
+}
+
+/// How TLC holds a function, which decides how it compares two domains: a record (`[a |-> 1]`)
+/// and a tuple (`<<1>>`) each have their own form, while `"a" :> 1` and `2 :> 1` are plain
+/// functions. Constants are one form here whatever made them, so a constant on strings is
+/// taken as a record and one on 1..n as a tuple
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    Record,
+    Tuple,
+    Function,
+}
+
+impl Shape {
+    fn of_cv(c: &CV) -> Self {
+        match c {
+            CV::Rec(fs) if !fs.is_empty() => Shape::Record,
+            CV::Tup(_) => Shape::Tuple,
+            _ => Shape::Function,
+        }
+    }
+
+    fn of(v: &V) -> Self {
+        match v {
+            V::Rec(_) | V::Var(..) => Shape::Record,
+            V::Tup(_) | V::Seq(..) => Shape::Tuple,
+            V::C(c) => Shape::of_cv(c),
+            _ => Shape::Function,
+        }
+    }
+
+    /// The form of a constant with the keys `ks`, which `CV::fun` gives it
+    fn of_keys(ks: &[&CV]) -> Self {
+        if !ks.is_empty() && ks.iter().all(|k| matches!(k, CV::Str(_))) {
+            Shape::Record
+        } else if ks
+            .iter()
+            .enumerate()
+            .all(|(i, k)| **k == CV::Int(i as i64 + 1))
+        {
+            Shape::Tuple
+        } else {
+            Shape::Function
+        }
+    }
+}
+
+/// Whether TLC stops on `x = y` for functions, tuples or records of shapes `x` and `y` whose
+/// domains `xs` and `ys` differ, before it compares any value. A record `x` stops on anything
+/// with a key that is no string. Of two domains of one size, a tuple stops on keys that are no
+/// integers, untyped model values included, and otherwise TLC compares the keys themselves,
+/// stopping on two it cannot compare, though an untyped model value is merely unequal to them
+fn domains_stop(xs: &[&CV], x: Shape, ys: &[&CV], y: Shape) -> bool {
+    let names = |ks: &[&CV]| ks.iter().all(|k| matches!(k, CV::Str(_)));
+    let ints = |ks: &[&CV]| ks.iter().all(|k| matches!(k, CV::Int(_)));
+    (x == Shape::Record && !xs.is_empty() && !names(ys))
+        || (xs.len() == ys.len()
+            && ((x == Shape::Tuple && !ints(ys))
+                || (y == Shape::Tuple && !ints(xs))
+                || xs.iter().any(|k| {
+                    ys.iter()
+                        .any(|l| clash(top_cv(k), top_cv(l)) == Some(Clash::Error))
+                })))
+}
+
+/// Whether TLC stops sorting a set whose elements have signatures `xs`: its sort compares
+/// each element with its neighbors in the result, either way round, so two elements of kinds
+/// it cannot compare always stop it, while two that stop it only on some values are taken as
+/// stopping it wherever they meet
+fn unsortable(xs: &[Sig], ord: &TlcOrder) -> Stops {
+    let mut out = Stops::Never;
+    for (i, x) in xs.iter().enumerate() {
+        for (j, y) in xs.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            match sig_stops(x, y, ord).0 {
+                Stops::Always => return Stops::Always,
+                Stops::Depends => out = Stops::Depends,
+                Stops::Never => {}
+            }
+        }
+    }
+    out
+}
+
+/// Whether TLC stops sorting the set `xs`, which it does before comparing it with anything:
+/// whether two of its elements are ones it cannot compare (see `unsortable`)
+fn sort_stops(xs: &[CV], ord: &TlcOrder) -> bool {
+    let all = || xs.iter().enumerate();
+    stop_rows(all(), all(), xs, xs, ord)
+        .iter()
+        .any(|(is, js)| is.iter().any(|i| js.iter().any(|j| i != j)))
+}
+
+/// `sig_stops` for members TLC compares in order, stopping at the first that differs
+fn in_order<'s>(pairs: impl Iterator<Item = (&'s Sig, &'s Sig)>, ord: &TlcOrder) -> (Stops, bool) {
+    // whether every member before was compared, as none could differ
+    let mut sure = true;
+    for (x, y) in pairs {
+        match sig_stops(x, y, ord) {
+            (Stops::Always, _) => {
+                return (if sure { Stops::Always } else { Stops::Depends }, false);
+            }
+            (Stops::Depends, _) => return (Stops::Depends, true),
+            (Stops::Never, false) => return (Stops::Never, false),
+            (Stops::Never, true) => sure = false,
+        }
+    }
+    (Stops::Never, true)
+}
+
+/// Indices of `xs` grouped by signature
+fn classes<'c>(
+    xs: impl Iterator<Item = (usize, &'c CV)>,
+    ord: &TlcOrder,
+) -> Vec<(Sig, Vec<usize>)> {
+    let mut by: BTreeMap<Sig, Vec<usize>> = BTreeMap::new();
+    for (i, x) in xs {
+        by.entry(sig(x, ord)).or_default().push(i);
+    }
+    by.into_iter().collect()
+}
+
+/// Pairs of two classes of values whose signatures leave it to their values whether TLC
+/// stops are checked one by one up to this many
+const PAIRWISE: usize = 1 << 16;
+
+/// The pairs of members of `xs` and `ys` on which TLC stops, as groups of members of `xs`
+/// each paired with every member of a group of `ys`. A pair of classes whose signatures
+/// leave it to the values, with more pairs than `PAIRWISE`, is taken as one TLC stops on
+/// throughout, so no error goes unraised
+fn stop_rows<'c>(
+    xs: impl Iterator<Item = (usize, &'c CV)>,
+    ys: impl Iterator<Item = (usize, &'c CV)>,
+    all_x: &[CV],
+    all_y: &[CV],
+    ord: &TlcOrder,
+) -> Vec<(Vec<usize>, Vec<usize>)> {
+    let (cx, cy) = (classes(xs, ord), classes(ys, ord));
+    let mut rows = Vec::new();
+    for (s, is) in &cx {
+        for (t, js) in &cy {
+            match sig_stops(s, t, ord).0 {
+                Stops::Never => {}
+                Stops::Depends if is.len() * js.len() <= PAIRWISE => {
+                    let mut by: BTreeMap<Vec<usize>, Vec<usize>> = BTreeMap::new();
+                    for &i in is {
+                        let part: Vec<usize> = js
+                            .iter()
+                            .copied()
+                            .filter(|&j| matches!(cv_tlc_eq(&all_x[i], &all_y[j], ord), Err(m) if m.starts_with(crate::cv::EVAL_ERROR)))
+                            .collect();
+                        if !part.is_empty() {
+                            by.entry(part).or_default().push(i);
+                        }
+                    }
+                    rows.extend(by.into_iter().map(|(js, is)| (is, js)));
+                }
+                Stops::Always | Stops::Depends => rows.push((is.clone(), js.clone())),
+            }
+        }
+    }
+    rows
+}
+
+/// TLA+'s `x = y` on two constants as TLC evaluates it: kinds first, then an aggregate's
+/// members in TLC's order, stopping at the first that differs, so a member past it that TLC
+/// cannot compare raises no error. Where that order is not known, as for a function on
+/// model values, a member TLC cannot compare is an error wherever it is
+fn cv_tlc_eq(x: &CV, y: &CV, ord: &TlcOrder) -> R<bool> {
+    if let Some(c) = clash(top_cv(x), top_cv(y)) {
+        return match c {
+            Clash::Error => Err(clash_error(&V::C(x.clone()), &V::C(y.clone()))),
+            Clash::Unequal => Ok(false),
+        };
+    }
+    // TLC sorts a listed set before comparing it with any set, even one it does not list
+    let unsorted = |c: &CV| matches!(c, CV::Set(a) if sort_stops(a, ord));
+    if unsorted(x) || unsorted(y) {
+        return Err(clash_error(&V::C(x.clone()), &V::C(y.clone())));
+    }
+    if matches!(x, CV::Sym(_)) || matches!(y, CV::Sym(_)) {
+        return set_eq(x, y);
+    }
+    let pairs = match (x, y) {
+        (CV::Set(a), CV::Set(b)) if a.len() == b.len() => match (ord.sort(a), ord.sort(b)) {
+            (Some(a), Some(b)) => a.into_iter().zip(b).collect::<Vec<_>>(),
+            // in an order not known here, TLC may pair any two first
+            _ => {
+                let each: Vec<R<bool>> =
+                    a.iter().zip(b).map(|(p, q)| cv_tlc_eq(p, q, ord)).collect();
+                if a.iter()
+                    .any(|p| b.iter().any(|q| cv_tlc_eq(p, q, ord).is_err()))
+                {
+                    return Err(clash_error(&V::C(x.clone()), &V::C(y.clone())));
+                }
+                return Ok(each.into_iter().all(|r| r == Ok(true)));
+            }
+        },
+        (CV::Set(_), CV::Set(_)) => return Ok(false),
+        _ => match (x.graph(), y.graph()) {
+            (Some(g), Some(h)) => {
+                let keys: Vec<&CV> = g.iter().map(|(k, _)| k).collect();
+                let other: Vec<&CV> = h.iter().map(|(k, _)| k).collect();
+                if keys != other {
+                    if domains_stop(&keys, Shape::of_cv(x), &other, Shape::of_cv(y)) {
+                        return Err(clash_error(&V::C(x.clone()), &V::C(y.clone())));
+                    }
+                    return Ok(false);
+                }
+                let Some(order) = ord.members(&keys) else {
+                    let each: Vec<R<bool>> = g
+                        .iter()
+                        .zip(&h)
+                        .map(|((_, p), (_, q))| cv_tlc_eq(p, q, ord))
+                        .collect();
+                    if let Some(Err(m)) = each.iter().find(|r| r.is_err()) {
+                        return Err(m.clone());
+                    }
+                    return Ok(each.into_iter().all(|r| r == Ok(true)));
+                };
+                order
+                    .into_iter()
+                    .map(|i| (g[i].1.clone(), h[i].1.clone()))
+                    .collect()
+            }
+            _ => return Ok(x == y),
+        },
+    };
+    for (p, q) in &pairs {
+        if !cv_tlc_eq(p, q, ord)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A variant record from its field-set index into `u`; with one field set, a plain record
@@ -1409,10 +2028,46 @@ impl<'a> Gen<'a> {
 
     // ---- equality, selection, membership -------------------------------------
 
+    /// Whether `a` and `b` are the same value, where values of different kinds are simply
+    /// different, as a lookup of a runtime value among a universe's members asks
     pub fn eq(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
+        self.eq_in(cx, a, b)
+    }
+
+    /// TLA+'s `a = b` as TLC evaluates it: values of different kinds are unequal where one is
+    /// an untyped model value, and an evaluation error otherwise, also inside aggregates
+    pub fn tlc_eq(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
+        if let (Some(x), Some(y)) = (top(a), top(b))
+            && clash(x, y) == Some(Clash::Error)
+        {
+            return Err(clash_error(a, b));
+        }
+        if let (V::C(x), V::C(y)) = (a, b) {
+            return Ok(V::C(CV::Bool(cv_tlc_eq(x, y, &self.order)?)));
+        }
+        let t = self.tri(cx, a, b)?;
+        // TLC stops wherever it compares the two, which is a run's error rather than the
+        // generator's
+        let ok = self.not(cx, t.err)?;
+        if !matches!(ok, V::C(CV::Bool(true))) {
+            self.check(cx, bv(&ok)?, Kind::Error);
+        }
+        Ok(t.eq)
+    }
+
+    fn eq_in(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
         use V::*;
-        // before the arms for Booleans and enums, which would find any record unequal to them
-        if matches!(a, Var(..)) || matches!(b, Var(..)) {
+        // values of two kinds compare by kind alone, before any arm compares them by value
+        if let (Some(x), Some(y)) = (top(a), top(b))
+            && clash(x, y).is_some()
+        {
+            return Ok(C(CV::Bool(false)));
+        }
+        // before the arms for Booleans and enums, which would find any record unequal to
+        // them; an enum of mixed kinds is compared member by member below
+        if (matches!(a, Var(..)) || matches!(b, Var(..)))
+            && !matches!((a, b), (E(..), _) | (_, E(..)))
+        {
             return self.var_eq(cx, a, b);
         }
         Ok(match (a, b) {
@@ -1433,23 +2088,34 @@ impl<'a> Gen<'a> {
                 B(self.t(cx, "bool", format!("{} == {}", iv(a)?, iv(b)?)))
             }
             (I(_), C(_)) | (C(_), I(_)) => C(CV::Bool(false)),
-            (B(_), _) | (_, B(_)) => match (a, b) {
+            // an enum may hold Booleans, so it compares member by member below
+            (B(_), _) | (_, B(_)) if !matches!((a, b), (E(..), _) | (_, E(..))) => match (a, b) {
                 (B(_), B(_)) | (B(_), C(CV::Bool(_))) | (C(CV::Bool(_)), B(_)) => {
                     B(self.t(cx, "bool", format!("{} == {}", bv(a)?, bv(b)?)))
                 }
                 _ => C(CV::Bool(false)),
             },
             (E(u, c), C(x)) | (C(x), E(u, c)) => match u.idx.get(x) {
-                Some(i) => B(self.t(cx, "bool", format!("{c} == {i}"))),
                 None => C(CV::Bool(false)),
+                Some(i) => B(self.t(cx, "bool", format!("{c} == {i}"))),
             },
             (E(u, c), E(w, d)) if u == w => B(self.t(cx, "bool", format!("{c} == {d}"))),
             (E(u, c), other) | (other, E(u, c)) => {
                 // compare element by element of the universe
                 let mut acc = C(CV::Bool(false));
                 for (i, x) in u.list.iter().enumerate() {
-                    let hit = B(self.t(cx, "bool", format!("{c} == {i}")));
-                    let same = self.eq(cx, &C(x.clone()), other)?;
+                    let hit = format!("{c} == {i}");
+                    let same =
+                        Self::under(cx, &hit, true, |cx| self.eq_in(cx, &C(x.clone()), other));
+                    let same = match same {
+                        Ok(v) => v,
+                        Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => {
+                            self.check(cx, format!("{c} != {i}"), Kind::Error);
+                            continue;
+                        }
+                        Err(m) => return Err(m),
+                    };
+                    let hit = B(self.t(cx, "bool", hit));
                     let both = self.and(cx, hit, same)?;
                     acc = self.or(cx, acc, both)?;
                 }
@@ -1466,16 +2132,19 @@ impl<'a> Gen<'a> {
             (Seq(t, c), Seq(t2, d)) => {
                 // different element types: equal lengths, then equal elements up to the length
                 let (la, lb) = (self.seq_len(cx, t, c), self.seq_len(cx, t2, d));
-                let mut acc = self.eq(cx, &la, &lb)?;
+                let mut acc = self.eq_in(cx, &la, &lb)?;
                 for k in 1..=Self::seq_parts(t).2.min(Self::seq_parts(t2).2) {
                     let k = C(CV::Int(k as i64));
-                    let inside = self.arith(cx, "<=", k.clone(), la.clone())?;
-                    let x = self.seq_at(cx, t, c, &k)?;
-                    let y = self.seq_at(cx, t2, d, &k)?;
-                    let same = self.eq(cx, &x, &y)?;
-                    let outside = self.not(cx, inside)?;
-                    let ok = self.or(cx, outside, same)?;
-                    acc = self.and(cx, acc, ok)?;
+                    acc = self.and_eq(cx, acc, |cx| {
+                        let inside = self.arith(cx, "<=", k.clone(), la.clone())?;
+                        let same = self.and_eq(cx, inside.clone(), |cx| {
+                            let x = self.seq_at(cx, t, c, &k)?;
+                            let y = self.seq_at(cx, t2, d, &k)?;
+                            self.eq_in(cx, &x, &y)
+                        })?;
+                        let outside = self.not(cx, inside)?;
+                        self.or(cx, outside, same)
+                    })?;
                 }
                 acc
             }
@@ -1492,11 +2161,12 @@ impl<'a> Gen<'a> {
                     return Ok(C(CV::Bool(false)));
                 }
                 let len = self.seq_len(cx, t, c);
-                let mut acc = self.eq(cx, &len, &C(CV::Int(n as i64)))?;
+                let mut acc = self.eq_in(cx, &len, &C(CV::Int(n as i64)))?;
                 for (i, (_, x)) in g.iter().enumerate() {
-                    let e = self.seq_at(cx, t, c, &C(CV::Int(i as i64 + 1)))?;
-                    let same = self.eq(cx, &e, x)?;
-                    acc = self.and(cx, acc, same)?;
+                    acc = self.and_eq(cx, acc, |cx| {
+                        let e = self.seq_at(cx, t, c, &C(CV::Int(i as i64 + 1)))?;
+                        self.eq_in(cx, &e, x)
+                    })?;
                 }
                 acc
             }
@@ -1529,7 +2199,7 @@ impl<'a> Gen<'a> {
             (X(_), _) | (_, X(_)) => {
                 let x = self.materialize(cx, a)?;
                 let y = self.materialize(cx, b)?;
-                return self.eq(cx, &x, &y);
+                return self.eq_in(cx, &x, &y);
             }
             _ => {
                 let (Some(g), Some(h)) = (graph(a), graph(b)) else {
@@ -1540,14 +2210,585 @@ impl<'a> Gen<'a> {
                 if ka != kb {
                     return Ok(C(CV::Bool(false)));
                 }
-                let mut acc = C(CV::Bool(true));
-                for ((_, x), (_, y)) in g.iter().zip(&h) {
-                    let e = self.eq(cx, x, y)?;
-                    acc = self.and(cx, acc, e)?;
-                }
-                acc
+                let items: Vec<(V, V, V)> = g
+                    .into_iter()
+                    .zip(h)
+                    .map(|((_, x), (_, y))| (C(CV::Bool(true)), x, y))
+                    .collect();
+                self.members_eq(cx, &items)?
             }
         })
+    }
+
+    /// Whether two aggregates are equal member by member, each item being whether both have
+    /// the member and its two values, a member staged only where every one before it is
+    /// equal
+    fn members_eq(&self, cx: &mut Cx, items: &[(V, V, V)]) -> R<V> {
+        let mut acc = V::C(CV::Bool(true));
+        for (has, x, y) in items {
+            acc = self.and_eq(cx, acc, |cx| {
+                self.where_has(cx, has, |cx| self.eq_in(cx, x, y))
+            })?;
+        }
+        Ok(acc)
+    }
+
+    /// TLA+'s `a = b` as TLC evaluates it, as whether TLC stops on it and otherwise its value,
+    /// so an aggregate can tell a member that differs from one TLC stops on
+    fn tri(&self, cx: &mut Cx, a: &V, b: &V) -> R<Tri> {
+        use V::*;
+        let no = || C(CV::Bool(false));
+        if let (Some(x), Some(y)) = (top(a), top(b))
+            && let Some(c) = clash(x, y)
+        {
+            return Ok(match c {
+                Clash::Error => Tri::stop(),
+                Clash::Unequal => Tri::val(no()),
+            });
+        }
+        if (matches!(a, Var(..)) || matches!(b, Var(..)))
+            && !matches!((a, b), (E(..), _) | (_, E(..)))
+        {
+            return self.var_tri(cx, a, b);
+        }
+        Ok(match (a, b) {
+            (C(x), C(y)) => match cv_tlc_eq(x, y, &self.order) {
+                Ok(e) => Tri::val(C(CV::Bool(e))),
+                Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => Tri::stop(),
+                Err(m) => return Err(m),
+            },
+            // integers and Booleans of one kind, which TLC compares by value
+            (I(_) | B(_), _) | (_, I(_) | B(_)) if !matches!((a, b), (E(..), _) | (_, E(..))) => {
+                Tri::val(self.eq_in(cx, a, b)?)
+            }
+            (E(u, c), C(x)) | (C(x), E(u, c)) => {
+                // TLC compares x with the member the enum holds, which may be equal, unequal,
+                // or a value it stops on, even one of the same kind such as `<<"s">>` and `<<1>>`
+                let (mut same, mut stop) = (Vec::new(), Vec::new());
+                for (i, y) in u.list.iter().enumerate() {
+                    // TLC's `=` asks its left side, which may stop where the right would not
+                    let r = if matches!(a, E(..)) {
+                        cv_tlc_eq(y, x, &self.order)
+                    } else {
+                        cv_tlc_eq(x, y, &self.order)
+                    };
+                    match r {
+                        Ok(true) => same.push(i),
+                        Ok(false) => {}
+                        Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => stop.push(i),
+                        Err(m) => return Err(m),
+                    }
+                }
+                Tri {
+                    eq: self.one_of(cx, c, &same),
+                    err: self.one_of(cx, c, &stop),
+                }
+            }
+            (E(u, c), E(w, d)) if u == w => {
+                let eq = B(self.t(cx, "bool", format!("{c} == {d}")));
+                let mut alts = Vec::new();
+                for (is, js) in self.univ_stops(u).iter() {
+                    let p = self.one_of(cx, c, is);
+                    let q = self.one_of(cx, d, js);
+                    let both = self.and(cx, p, q)?;
+                    alts.push(both);
+                }
+                let mut err = no();
+                for x in alts {
+                    err = self.or(cx, err, x)?;
+                }
+                Tri { eq, err }
+            }
+            (E(u, c), other) | (other, E(u, c)) => {
+                // member by member of the universe, each where the enum holds it
+                let (mut eq, mut err) = (no(), no());
+                for (i, x) in u.list.iter().enumerate() {
+                    let hit = B(self.t(cx, "bool", format!("{c} == {i}")));
+                    let m = C(x.clone());
+                    let (l, r) = if matches!(a, E(..)) {
+                        (&m, other)
+                    } else {
+                        (other, &m)
+                    };
+                    let t = self.tri_where(cx, &hit, |cx| self.tri(cx, l, r))?;
+                    let e = self.and(cx, hit.clone(), t.eq)?;
+                    eq = self.or(cx, eq, e)?;
+                    let s = self.and(cx, hit, t.err)?;
+                    err = self.or(cx, err, s)?;
+                }
+                Tri { eq, err }
+            }
+            (Var(..), _) | (_, Var(..)) => self.var_tri(cx, a, b)?,
+            // packed alike, the two compare as raw bits unless TLC may stop on two elements
+            (Seq(t, _), Seq(t2, _))
+                if (t == t2 || Self::seq_kin(t, t2)) && !self.may_stop(t) && !self.may_stop(t2) =>
+            {
+                Tri::val(self.eq_in(cx, a, b)?)
+            }
+            (Seq(t, c), Seq(t2, d)) => {
+                // equal lengths, then element by element up to the length
+                let (la, lb) = (self.seq_len(cx, t, c), self.seq_len(cx, t2, d));
+                let same = self.eq_in(cx, &la, &lb)?;
+                let n = Self::seq_parts(t).2.min(Self::seq_parts(t2).2);
+                self.ordered_tri(
+                    cx,
+                    same,
+                    n,
+                    |cx, k| self.arith(cx, "<=", C(CV::Int(k as i64 + 1)), la.clone()),
+                    |cx, k| {
+                        let k = C(CV::Int(k as i64 + 1));
+                        Ok((self.seq_at(cx, t, c, &k)?, self.seq_at(cx, t2, d, &k)?))
+                    },
+                )?
+            }
+            (Seq(t, c), other) | (other, Seq(t, c)) => {
+                let Ty::Seq { cap, .. } = &**t else {
+                    unreachable!()
+                };
+                // a function whose domain is not 1..n is no sequence, though TLC may stop on
+                // comparing the two domains (see `domains_stop`)
+                let Some(g) = seq_graph(other) else {
+                    let Some(h) = graph(other) else {
+                        return Ok(Tri::val(no()));
+                    };
+                    let keys: Vec<&CV> = h.iter().map(|(k, _)| k).collect();
+                    let cap = cap.unwrap();
+                    // the lengths whose domain 1..len TLC stops on
+                    let stops: Vec<usize> = (0..=cap)
+                        .filter(|&l| {
+                            let idx: Vec<CV> = (1..=l as i64).map(CV::Int).collect();
+                            let idx: Vec<&CV> = idx.iter().collect();
+                            if matches!(a, Seq(..)) {
+                                domains_stop(&idx, Shape::Tuple, &keys, Shape::of(other))
+                            } else {
+                                domains_stop(&keys, Shape::of(other), &idx, Shape::Tuple)
+                            }
+                        })
+                        .collect();
+                    let len = self.seq_len(cx, t, c);
+                    let err = match stops[..] {
+                        [] => no(),
+                        // every length from the first, as one test
+                        [lo, ..] if stops.len() > 1 && stops.len() == cap + 1 - lo => {
+                            self.arith(cx, "<=", C(CV::Int(lo as i64)), len)?
+                        }
+                        _ => {
+                            let mut err = no();
+                            for l in stops {
+                                let at = self.eq_in(cx, &len, &C(CV::Int(l as i64)))?;
+                                err = self.or(cx, err, at)?;
+                            }
+                            err
+                        }
+                    };
+                    return Ok(Tri { eq: no(), err });
+                };
+                let n = g.len();
+                if n > cap.unwrap() {
+                    return Ok(Tri::val(no()));
+                }
+                let len = self.seq_len(cx, t, c);
+                let same = self.eq_in(cx, &len, &C(CV::Int(n as i64)))?;
+                self.ordered_tri(
+                    cx,
+                    same,
+                    n,
+                    |_, _| Ok(C(CV::Bool(true))),
+                    |cx, k| {
+                        let e = self.seq_at(cx, t, c, &C(CV::Int(k as i64 + 1)))?;
+                        // TLC's `=` asks its left side
+                        Ok(if matches!(a, Seq(..)) {
+                            (e, g[k].1.clone())
+                        } else {
+                            (g[k].1.clone(), e)
+                        })
+                    },
+                )?
+            }
+            (Set(..) | Elems(_), _) | (_, Set(..) | Elems(_)) => Tri {
+                eq: self.eq_in(cx, a, b)?,
+                err: self.set_stops(cx, a, b)?,
+            },
+            (X(_), _) | (_, X(_)) => {
+                let x = self.materialize(cx, a)?;
+                let y = self.materialize(cx, b)?;
+                return self.tri(cx, &x, &y);
+            }
+            _ => {
+                let (Some(g), Some(h)) = (graph(a), graph(b)) else {
+                    return Err(format!("cannot compare {a:?} and {b:?}"));
+                };
+                let ka: Vec<&CV> = g.iter().map(|(k, _)| k).collect();
+                let kb: Vec<&CV> = h.iter().map(|(k, _)| k).collect();
+                if ka != kb {
+                    return Ok(if domains_stop(&ka, Shape::of(a), &kb, Shape::of(b)) {
+                        Tri::stop()
+                    } else {
+                        Tri::val(no())
+                    });
+                }
+                let order = self.order.members(&ka);
+                let items: Vec<(V, V, V)> = g
+                    .into_iter()
+                    .zip(h)
+                    .map(|((_, x), (_, y))| (C(CV::Bool(true)), x, y))
+                    .collect();
+                match order {
+                    Some(order) => self.members_in(cx, &items, &order)?,
+                    None => self.members_tri(cx, &items)?,
+                }
+            }
+        })
+    }
+
+    /// `c` as one of the members `ix` of its universe
+    fn one_of(&self, cx: &mut Cx, c: &str, ix: &[usize]) -> V {
+        match ix {
+            [] => V::C(CV::Bool(false)),
+            [i] => V::B(self.t(cx, "bool", format!("{c} == {i}"))),
+            _ => {
+                let mut ix = ix.to_vec();
+                ix.sort_unstable();
+                ix.dedup();
+                // runs of three or more as ranges, so a large group stays one short test
+                let mut pats = Vec::new();
+                let mut k = 0;
+                while k < ix.len() {
+                    let mut end = k;
+                    while end + 1 < ix.len() && ix[end + 1] == ix[end] + 1 {
+                        end += 1;
+                    }
+                    if end - k >= 2 {
+                        pats.push(format!("{}..={}", ix[k], ix[end]));
+                    } else {
+                        pats.extend(ix[k..=end].iter().map(|i| i.to_string()));
+                    }
+                    k = end + 1;
+                }
+                V::B(self.t(cx, "bool", format!("matches!({c}, {})", pats.join(" | "))))
+            }
+        }
+    }
+
+    /// The pairs of members of `u` TLC stops on comparing (see `stop_rows`)
+    fn univ_stops(&self, u: &Rc<Univ>) -> StopRows {
+        let key = Rc::as_ptr(u) as usize;
+        if let Some((_, r)) = self.stops.borrow().get(&key) {
+            return r.clone();
+        }
+        let all = || u.list.iter().enumerate();
+        let r = Rc::new(stop_rows(all(), all(), &u.list, &u.list, &self.order));
+        self.stops.borrow_mut().insert(key, (u.clone(), r.clone()));
+        r
+    }
+
+    /// Whether TLC may stop on comparing two values of type `t`
+    fn may_stop(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Int { .. } | Ty::Bool => false,
+            Ty::Enum(u) | Ty::Set(u) => !self.univ_stops(u).is_empty(),
+            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => fs.iter().any(|(_, t)| self.may_stop(t)),
+            Ty::Fun(fs) => fs.iter().any(|(_, t)| self.may_stop(t)),
+            Ty::Seq { elem, .. } => self.may_stop(elem),
+        }
+    }
+
+    /// `f` staged where `guard` holds, an evaluation error it raises being TLC's stop there
+    fn tri_where(&self, cx: &mut Cx, guard: &V, f: impl FnOnce(&mut Cx) -> R<Tri>) -> R<Tri> {
+        let r = match guard {
+            // never read where the guard fails
+            V::C(CV::Bool(false)) => return Ok(Tri::val(V::C(CV::Bool(true)))),
+            V::C(_) => f(cx),
+            _ => {
+                let g = bv(guard)?;
+                Self::under(cx, &g, true, f)
+            }
+        };
+        match r {
+            Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => Ok(Tri::stop()),
+            r => r,
+        }
+    }
+
+    /// Members TLC compares in order, stopping at the first that differs or that it cannot
+    /// compare, after `same` (such as equal lengths): member `k` is compared where `has(k)`,
+    /// its values `vals(k)` staged only where every member before it is equal, so an error
+    /// past the first difference is never raised and one before it is never masked
+    fn ordered_tri(
+        &self,
+        cx: &mut Cx,
+        same: V,
+        n: usize,
+        mut has: impl FnMut(&mut Cx, usize) -> R<V>,
+        mut vals: impl FnMut(&mut Cx, usize) -> R<(V, V)>,
+    ) -> R<Tri> {
+        let (mut eq, mut err) = (same, V::C(CV::Bool(false)));
+        for k in 0..n {
+            if matches!(eq, V::C(CV::Bool(false))) {
+                break;
+            }
+            let h = has(cx, k)?;
+            let guard = self.and(cx, eq.clone(), h.clone())?;
+            let t = self.tri_where(cx, &guard, |cx| {
+                let (x, y) = vals(cx, k)?;
+                self.tri(cx, &x, &y)
+            })?;
+            let stop = self.and(cx, guard, t.err)?;
+            err = self.or(cx, err, stop)?;
+            let lacks = self.not(cx, h)?;
+            let fine = self.or(cx, lacks, t.eq)?;
+            eq = self.and(cx, eq, fine)?;
+        }
+        Ok(Tri { eq, err })
+    }
+
+    /// Members in an order not known here, such as the fields of a function on model
+    /// values: each item is whether both have the member and its two values. TLC may reach
+    /// any member first, so one it cannot compare is its error wherever both have it, even
+    /// where another member differs
+    fn members_tri(&self, cx: &mut Cx, items: &[(V, V, V)]) -> R<Tri> {
+        let (mut eq, mut err) = (V::C(CV::Bool(true)), V::C(CV::Bool(false)));
+        for (has, x, y) in items {
+            let m = self.tri_where(cx, has, |cx| self.tri(cx, x, y))?;
+            let lacks = self.not(cx, has.clone())?;
+            let fine = self.or(cx, lacks, m.eq)?;
+            eq = self.and(cx, eq, fine)?;
+            let stop = self.and(cx, has.clone(), m.err)?;
+            err = self.or(cx, err, stop)?;
+        }
+        Ok(Tri { eq, err })
+    }
+
+    /// Members TLC compares in the order `order` gives their positions in `items` (see
+    /// `members_tri`)
+    fn members_in(&self, cx: &mut Cx, items: &[(V, V, V)], order: &[usize]) -> R<Tri> {
+        self.ordered_tri(
+            cx,
+            V::C(CV::Bool(true)),
+            order.len(),
+            |_, k| Ok(items[order[k]].0.clone()),
+            |_, k| Ok((items[order[k]].1.clone(), items[order[k]].2.clone())),
+        )
+    }
+
+    /// Where TLC stops comparing two sets. Of equal size, TLC sorts both and compares
+    /// their elements pairwise in order, stopping at the first pair that differs, so it
+    /// stops where that pair is one it cannot compare, such as `0` and `"s"` in `{0} =
+    /// {"s"}` or `<<0, 0>>` and `<<0, "s">>` in `{<<0, 0>>, <<1, 0>>} = {<<0, "s">>, <<1,
+    /// "s">>}`. Over both sides' elements in TLC's order, the pair is the first element
+    /// either holds from the first value only one holds on, as every value before is held
+    /// by both or neither. Where that order is not known, any pair the two hold that TLC
+    /// stops on raises the error
+    fn set_stops(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
+        type Words = Option<Vec<(String, u64)>>;
+        let (a, b) = (self.materialize(cx, a)?, self.materialize(cx, b)?);
+        // a side's elements, and for a runtime set its words, an element's bit set where the
+        // set may hold it
+        let side = |v: &V| -> Option<(Vec<CV>, Words)> {
+            match v {
+                V::C(c) => Some((c.elems().ok()?, None)),
+                V::Set(u, ws) => Some((u.list.clone(), Some(ws.clone()))),
+                _ => None,
+            }
+        };
+        let (Some((xs, wa)), Some((ys, wb))) = (side(&a), side(&b)) else {
+            return Ok(V::C(CV::Bool(false)));
+        };
+        let may = |w: &Words, i: usize| {
+            w.as_ref()
+                .is_none_or(|ws| ws[i / 64].1 >> (i % 64) & 1 == 1)
+        };
+        let pa: Vec<(usize, &CV)> = xs
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| may(&wa, i))
+            .collect();
+        let pb: Vec<(usize, &CV)> = ys
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| may(&wb, i))
+            .collect();
+        // TLC sorts both sets first, which stops on two elements one holds that it cannot
+        // compare, whatever the other holds
+        let mut sorting = V::C(CV::Bool(false));
+        for (p, w, all) in [(&pa, &wa, &xs), (&pb, &wb, &ys)] {
+            for (is, js) in stop_rows(p.iter().copied(), p.iter().copied(), all, all, &self.order) {
+                let two = self.two_held(cx, w, &is, &js)?;
+                sorting = self.or(cx, sorting, two)?;
+            }
+        }
+        let stops = stop_rows(
+            pa.iter().copied(),
+            pb.iter().copied(),
+            &xs,
+            &ys,
+            &self.order,
+        );
+        if stops.is_empty() {
+            return Ok(sorting);
+        }
+        let (na, nb) = (self.card(cx, &a)?, self.card(cx, &b)?);
+        let size = self.eq_in(cx, &na, &nb)?;
+        // the values either side may hold, in TLC's order, each with its index on each side
+        let mut joint: BTreeMap<&CV, (Option<usize>, Option<usize>)> = BTreeMap::new();
+        for &(i, x) in &pa {
+            joint.entry(x).or_default().0 = Some(i);
+        }
+        for &(j, y) in &pb {
+            joint.entry(y).or_default().1 = Some(j);
+        }
+        let values: Vec<&CV> = joint.keys().copied().collect();
+        let Some(order) = self.order.members(&values) else {
+            let mut err = V::C(CV::Bool(false));
+            for (is, js) in &stops {
+                let p = self.any_in(cx, &wa, is);
+                let q = self.any_in(cx, &wb, js);
+                let both = self.and(cx, p, q)?;
+                err = self.or(cx, err, both)?;
+            }
+            let err = self.and(cx, size, err)?;
+            return self.or(cx, sorting, err);
+        };
+        // per index on each side, whether it is that side's element of the first pair that
+        // differs
+        let (mut first_a, mut first_b) = (HashMap::new(), HashMap::new());
+        let (mut alike, mut ok_a, mut ok_b) = (
+            V::C(CV::Bool(true)),
+            V::C(CV::Bool(true)),
+            V::C(CV::Bool(true)),
+        );
+        for k in order {
+            let (ia, ib) = joint[values[k]];
+            let has_a = match ia {
+                Some(i) => self.any_in(cx, &wa, &[i]),
+                None => V::C(CV::Bool(false)),
+            };
+            let has_b = match ib {
+                Some(j) => self.any_in(cx, &wb, &[j]),
+                None => V::C(CV::Bool(false)),
+            };
+            let same = self.eq_in(cx, &has_a, &has_b)?;
+            let next = self.and(cx, alike, same)?;
+            let past = self.not(cx, next.clone())?;
+            for (i, has, ok, first) in [
+                (ia, has_a, &mut ok_a, &mut first_a),
+                (ib, has_b, &mut ok_b, &mut first_b),
+            ] {
+                if let Some(i) = i {
+                    let here = self.and(cx, has.clone(), past.clone())?;
+                    let here = self.and(cx, here, ok.clone())?;
+                    first.insert(i, here);
+                }
+                // every element this side holds so far is before the first difference
+                let lacks = self.not(cx, has)?;
+                let fine = self.or(cx, lacks, next.clone())?;
+                *ok = self.and(cx, ok.clone(), fine)?;
+            }
+            alike = next;
+        }
+        let mut err = V::C(CV::Bool(false));
+        for (is, js) in &stops {
+            let mut p = V::C(CV::Bool(false));
+            for i in is {
+                p = self.or(cx, p, first_a[i].clone())?;
+            }
+            let mut q = V::C(CV::Bool(false));
+            for j in js {
+                q = self.or(cx, q, first_b[j].clone())?;
+            }
+            let both = self.and(cx, p, q)?;
+            err = self.or(cx, err, both)?;
+        }
+        let err = self.and(cx, size, err)?;
+        self.or(cx, sorting, err)
+    }
+
+    /// Whether a set holds two distinct members, one of `is` and one of `js`, of its universe,
+    /// `ws` as for `any_in`
+    fn two_held(
+        &self,
+        cx: &mut Cx,
+        ws: &Option<Vec<(String, u64)>>,
+        is: &[usize],
+        js: &[usize],
+    ) -> R<V> {
+        let (i_only, j_only, both): (Vec<usize>, Vec<usize>, Vec<usize>) = (
+            is.iter().copied().filter(|i| !js.contains(i)).collect(),
+            js.iter().copied().filter(|j| !is.contains(j)).collect(),
+            is.iter().copied().filter(|i| js.contains(i)).collect(),
+        );
+        // a member only of `is` with any of `js`, or one of both with one only of `js`
+        let (p, q) = (self.any_in(cx, ws, &i_only), self.any_in(cx, ws, js));
+        let mut out = self.and(cx, p, q)?;
+        let (p, q) = (self.any_in(cx, ws, &both), self.any_in(cx, ws, &j_only));
+        let pq = self.and(cx, p, q)?;
+        out = self.or(cx, out, pq)?;
+        // or two members of both
+        let mut seen = V::C(CV::Bool(false));
+        for k in both {
+            let has = self.any_in(cx, ws, &[k]);
+            let pair = self.and(cx, seen.clone(), has.clone())?;
+            out = self.or(cx, out, pair)?;
+            seen = self.or(cx, seen, has)?;
+        }
+        Ok(out)
+    }
+
+    /// Whether a set holds any of the members `ix` of its universe: a constant set (`ws`
+    /// None) holds all of them, and a runtime set those whose bits its words `ws` set
+    fn any_in(&self, cx: &mut Cx, ws: &Option<Vec<(String, u64)>>, ix: &[usize]) -> V {
+        let Some(ws) = ws else {
+            return V::C(CV::Bool(!ix.is_empty()));
+        };
+        let mut masks = vec![0u64; ws.len()];
+        for &i in ix {
+            masks[i / 64] |= 1 << (i % 64);
+        }
+        let parts: Vec<String> = ws
+            .iter()
+            .zip(&masks)
+            .filter(|((_, may), m)| may & **m != 0)
+            .map(|((w, may), m)| format!("({w} & {:#x}u64) != 0", may & m))
+            .collect();
+        if parts.is_empty() {
+            return V::C(CV::Bool(false));
+        }
+        V::B(self.t(cx, "bool", parts.join(" | ")))
+    }
+
+    /// `has => f`, with `f` staged only where `has` holds
+    fn where_has(&self, cx: &mut Cx, has: &V, f: impl FnOnce(&mut Cx) -> R<V>) -> R<V> {
+        match has {
+            V::C(CV::Bool(false)) => Ok(V::C(CV::Bool(true))),
+            V::C(_) => f(cx),
+            _ => {
+                let g = bv(has)?;
+                let e = Self::under(cx, &g, true, f)?;
+                let lacks = self.not(cx, has.clone())?;
+                self.or(cx, lacks, e)
+            }
+        }
+    }
+
+    /// `acc /\ next`, with `next` staged only where `acc` holds, as TLC compares an aggregate
+    /// member by member and stops at the first that differs: an evaluation error in `next`
+    /// is raised only where every member before it was equal
+    fn and_eq(&self, cx: &mut Cx, acc: V, next: impl FnOnce(&mut Cx) -> R<V>) -> R<V> {
+        match &acc {
+            V::C(CV::Bool(false)) => Ok(acc),
+            V::C(CV::Bool(true)) => next(cx),
+            _ => {
+                let g = bv(&acc)?;
+                match Self::under(cx, &g, true, next) {
+                    Ok(v) => self.and(cx, acc, v),
+                    Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => {
+                        self.check(cx, format!("!({g})"), Kind::Error);
+                        Ok(V::C(CV::Bool(false)))
+                    }
+                    Err(m) => Err(m),
+                }
+            }
+        }
     }
 
     /// Whether two bitsets over one universe are equal
@@ -1598,49 +2839,82 @@ impl<'a> Gen<'a> {
         })
     }
 
-    /// Equality where a side is a variant record: the same field set, and the same value in
-    /// each field that set has, so a field the records lack is never compared
-    fn var_eq(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
+    /// The two sides of an equality where one is a variant record, as their field sets and
+    /// fields; Err where TLC stops on comparing them, and None where they are simply unequal
+    fn var_sides(a: &V, b: &V) -> Result<Option<VarSides>, ()> {
         let parts = |v: &V| match v {
             V::Var(..) | V::Rec(_) | V::Fun(_) | V::C(_) | V::Tup(_) | V::Seq(..) => {
                 Ok(rec_parts(v))
             }
-            _ => Err(format!(
-                "cannot compare {a:?} and {b:?}, which TLC stops on"
-            )),
+            _ => Err(()),
         };
         // TLC finds a record unequal to an untyped model value and stops on comparing it with
         // anything else that is not a record, such as an integer, a typed model value or a
-        // function on other keys, which is refused rather than raised
+        // function on other keys
         let untyped = |v: &V| matches!(v, V::C(CV::Model(m)) if model_type(m).is_none());
-        let (Some((sa, fa)), Some((sb, fb))) = (parts(a)?, parts(b)?) else {
-            if untyped(a) || untyped(b) {
-                return Ok(V::C(CV::Bool(false)));
-            }
-            return Err(format!(
-                "cannot compare {a:?} and {b:?}, which TLC stops on"
-            ));
-        };
-        let same = self.eq(cx, &sa, &sb)?;
-        let mut acc = same.clone();
-        for (n, x) in &fa {
+        match (parts(a)?, parts(b)?) {
+            (Some(x), Some(y)) => Ok(Some((x, y))),
+            _ if untyped(a) || untyped(b) => Ok(None),
+            _ => Err(()),
+        }
+    }
+
+    /// The fields two records of field sets `sa` and `sb`, the same where `same`, both have,
+    /// as their names and items for `members_tri`
+    fn shared_fields(
+        &self,
+        cx: &mut Cx,
+        same: &V,
+        (sa, fa): &(V, Vec<(String, V)>),
+        fb: &[(String, V)],
+    ) -> R<(Vec<CV>, Vec<Member>)> {
+        let (mut names, mut items) = (Vec::new(), Vec::new());
+        for (n, x) in fa {
             let Some((_, y)) = fb.iter().find(|(m, _)| m == n) else {
                 continue;
             };
             // with the same field set, the field is in both or in neither
-            let has = self.has_field(cx, &sa, n)?;
+            let has = self.has_field(cx, sa, n)?;
             let has = self.and(cx, same.clone(), has)?;
-            let e = match &has {
-                V::C(CV::Bool(false)) => continue,
-                V::C(_) => self.eq(cx, x, y)?,
-                V::B(g) => Self::under(cx, g, true, |cx| self.eq(cx, x, y))?,
-                _ => unreachable!(),
-            };
-            let lacks = self.not(cx, has)?;
-            let ok = self.or(cx, lacks, e)?;
-            acc = self.and(cx, acc, ok)?;
+            if !matches!(has, V::C(CV::Bool(false))) {
+                names.push(CV::Str(n.clone()));
+                items.push((has, x.clone(), y.clone()));
+            }
         }
-        Ok(acc)
+        Ok((names, items))
+    }
+
+    /// Equality where a side is a variant record: the same field set, and the same value in
+    /// each field that set has, so a field the records lack is never compared
+    fn var_eq(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
+        let Some((x, (sb, fb))) = Self::var_sides(a, b).map_err(|()| clash_error(a, b))? else {
+            return Ok(V::C(CV::Bool(false)));
+        };
+        let same = self.eq_in(cx, &x.0, &sb)?;
+        let (_, items) = self.shared_fields(cx, &same, &x, &fb)?;
+        let fields = self.members_eq(cx, &items)?;
+        self.and(cx, same, fields)
+    }
+
+    /// `var_eq` as TLC evaluates it, field by field in TLC's order of their names
+    fn var_tri(&self, cx: &mut Cx, a: &V, b: &V) -> R<Tri> {
+        let Ok(sides) = Self::var_sides(a, b) else {
+            return Ok(Tri::stop());
+        };
+        let Some((x, (sb, fb))) = sides else {
+            return Ok(Tri::val(V::C(CV::Bool(false))));
+        };
+        let same = self.eq_in(cx, &x.0, &sb)?;
+        let (names, items) = self.shared_fields(cx, &same, &x, &fb)?;
+        let names: Vec<&CV> = names.iter().collect();
+        let fields = match self.order.members(&names) {
+            Some(order) => self.members_in(cx, &items, &order)?,
+            None => self.members_tri(cx, &items)?,
+        };
+        Ok(Tri {
+            eq: self.and(cx, same, fields.eq)?,
+            err: fields.err,
+        })
     }
 
     /// A variant record `x` in the record set `[n : s, ...]`, tested per field set `x` may
@@ -2193,6 +3467,17 @@ impl<'a> Gen<'a> {
     /// Cardinality(s)
     pub fn card(&self, cx: &mut Cx, s: &V) -> R<V> {
         match s {
+            // Permutations(S) past what is listed: |S|!, which TLC's 32-bit Cardinality holds
+            // only up to 12 elements
+            V::C(CV::Sym(sym)) if matches!(**sym, Sym::Perms(_)) => {
+                let n = CV::Sym(sym.clone())
+                    .count()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .ok_or_else(|| {
+                        eval_error(format!("Cardinality of {s:?} overflows TLC's integers"))
+                    })?;
+                Ok(V::C(CV::Int(n as i64)))
+            }
             V::C(c) => Ok(V::C(CV::Int(c.elems()?.len() as i64))),
             V::Set(_, ws) => {
                 let parts: Vec<String> = ws
@@ -2304,6 +3589,15 @@ impl<'a> Gen<'a> {
             (V::X(_), _) | (_, V::X(_)) => (self.materialize(cx, &a)?, self.materialize(cx, &b)?),
             _ => (a, b),
         };
+        // an enum over constant sets beside a runtime bitset becomes a bitset over its
+        // elements before the bitset's universe is taken for both, as no universe fits an
+        // enum's index
+        let (a, b) = match (&a, &b) {
+            (V::E(..), V::Set(..)) | (V::Set(..), V::E(..)) => {
+                (self.enum_as_set(cx, a)?, self.enum_as_set(cx, b)?)
+            }
+            _ => (a, b),
+        };
         if let (V::C(x), V::C(y)) = (&a, &b) {
             if op == "\\cup" && (x.elems().is_err() || y.elems().is_err()) {
                 return Ok(V::C(CV::cup(x.clone(), y.clone())?));
@@ -2325,6 +3619,21 @@ impl<'a> Gen<'a> {
             None => None,
         };
         let Some(u) = u else {
+            // an enum whose members are constant sets (plus, say, a model value that TLC
+            // would reject here) becomes a bitset over their elements, then the op is retried
+            if matches!(a, V::E(..)) || matches!(b, V::E(..)) {
+                let a = self.enum_as_set(cx, a)?;
+                let b = self.enum_as_set(cx, b)?;
+                // that bitset's universe is only the enum's elements, which no type states,
+                // so it also takes every value a runtime element of the other side may take
+                if let Some(u) = self.elems_univ(&[&a, &b]) {
+                    return self.set_op_in(cx, op, a, b, u);
+                }
+                if matches!(a, V::Set(..)) || matches!(b, V::Set(..)) {
+                    return self.set_op(cx, op, a, b);
+                }
+                return Err(format!("{op} on set literals with runtime elements"));
+            }
             // literal sets with runtime elements: only union is closed without a universe
             if op == "\\cup" {
                 let mut xs = match a {
@@ -2339,17 +3648,14 @@ impl<'a> Gen<'a> {
                 }
                 return Ok(V::Elems(xs));
             }
-            // an enum whose members are constant sets (plus, say, a model value that TLC
-            // would reject here) becomes a bitset over their elements, then the op is retried
-            if matches!(a, V::E(..)) || matches!(b, V::E(..)) {
-                let a = self.enum_as_set(cx, a)?;
-                let b = self.enum_as_set(cx, b)?;
-                if matches!(a, V::Set(..)) || matches!(b, V::Set(..)) {
-                    return self.set_op(cx, op, a, b);
-                }
-            }
             return Err(format!("{op} on set literals with runtime elements"));
         };
+        self.set_op_in(cx, op, a, b, u)
+    }
+
+    /// `a op b` as bitsets over `u`, which holds every element `a` may hold and, for a union,
+    /// every element `b` may hold
+    fn set_op_in(&self, cx: &mut Cx, op: &str, a: V, b: V, u: Rc<Univ>) -> R<V> {
         let x = self.to_mask(cx, &a, &u)?;
         // a \ b and a \cap b ignore elements of b outside the universe
         let y = if op == "\\cup" {
@@ -2801,6 +4107,12 @@ impl<'a> Gen<'a> {
                 let out = self.mem(cx, x, &C(b.clone()))?;
                 let out = self.not(cx, out)?;
                 self.and(cx, inside, out)?
+            }
+            Sym::Perms(_) => {
+                return Err(format!(
+                    "membership of a runtime value in {}, which is too large to list",
+                    CV::Sym(Box::new(sym.clone()))
+                ));
             }
             Sym::Seq(e) => match x {
                 Seq(t, c) => {
@@ -3753,8 +5065,12 @@ impl<'a> Gen<'a> {
                     }
                     // a constant that is not an integer, such as a model value read from an
                     // inferred universe before it widens to hold integers: TLC would store it,
-                    // so a successor that reaches here stops the run rather than being encoded
+                    // so a successor that reaches here stops the run rather than being encoded,
+                    // and a leaf typed from Init's values is typed again as an enum
                     V::C(x) if !matches!(x, CV::Int(_)) => {
+                        if let Edge::Inferred { leaf, .. } = lo_e {
+                            WIDEN.with(|w| w.borrow_mut().push((leaf.to_string(), x.clone())));
+                        }
                         self.check(cx, "false".into(), Kind::Overflow);
                         "0u64".into()
                     }
@@ -4275,11 +5591,12 @@ impl<'a> Gen<'a> {
             }
             return Ok(m.v);
         }
-        let (reads, raised, unlogged, prime) = (
+        let (reads, raised, unlogged, prime, uncached) = (
             self.state_reads.get(),
             cx.raised,
             cx.unlogged,
             cx.used_prime,
+            self.builtins.uncached(),
         );
         cx.used_prime = false;
         cx.logs.push(Log {
@@ -4291,8 +5608,12 @@ impl<'a> Gen<'a> {
         let used_prime = cx.used_prime;
         cx.used_prime |= prime;
         let v = r?;
-        // a check pushed past `check`, or dropped after it, is not in the log to replay
-        if cx.raised == raised + log.count && cx.unlogged == unlogged {
+        // a check pushed past `check`, or dropped after it, is not in the log to replay, and
+        // a register read or a draw TLC makes again at each evaluation
+        if cx.raised == raised + log.count
+            && cx.unlogged == unlogged
+            && self.builtins.uncached() == uncached
+        {
             let read_state = self.state_reads.get() != reads;
             cx.memo.insert(
                 key,
@@ -4323,6 +5644,8 @@ impl<'a> Gen<'a> {
             return self.read_var(cx, n);
         }
         if cx.primed && is_fresh(&cx.fresh, n) {
+            // a read of the state the ENABLED is trying, which no memo may outlive
+            self.state_reads.set(self.state_reads.get() + 1);
             cx.used_prime = true;
             return cx.assigns.get(n).cloned().ok_or(format!(
                 "{n}' read under ENABLED before the action assigns it"
@@ -4331,7 +5654,45 @@ impl<'a> Gen<'a> {
         if let Some(r) = self.subst.get(n)
             && r != n
         {
-            return self.ident(cx, &None, r);
+            // TLC evaluates the substituted definition's body at each use, against the other
+            // definitions' values. Its own value comes first, which says whether it draws
+            let v = self.ident(cx, &None, r)?;
+            if let Some(d) = self.defs.get(r.as_str()).filter(|d| d.params.is_empty()) {
+                // a body that draws draws afresh at each use in an ASSUME, and is refused
+                // outside one
+                if self.builtins.drew(r) && self.builtins.in_assume() {
+                    let name = self.builtins.fresh_name(n, r);
+                    let was = self.builtins.redraw(false);
+                    self.builtins
+                        .enter(crate::const_eval::FrameKind::Def, &name);
+                    let v = self.ev(cx, &None, &d.body);
+                    self.builtins.redraw(was);
+                    self.builtins.leave(true, &name)?;
+                    return v;
+                }
+                // one that only reads drawn values has their value at every use, while the
+                // definition's own value drew apart from them
+                if !self.builtins.drew(r) && self.builtins.draws_via(r) {
+                    let key = format!("{n} <- {r}");
+                    if let Some(c) = self.memo.borrow().get(&key) {
+                        return Ok(V::C(c.clone()));
+                    }
+                    let was = self.builtins.redraw(false);
+                    self.builtins.enter(crate::const_eval::FrameKind::Def, &key);
+                    let v = self.ev(cx, &None, &d.body);
+                    self.builtins.redraw(was);
+                    let constant = matches!(v, Ok(V::C(_)));
+                    let left = self.builtins.leave(constant, &key)?;
+                    if let Ok(V::C(c)) = &v
+                        && left.memoize
+                    {
+                        self.memo.borrow_mut().insert(key, c.clone());
+                    }
+                    return v;
+                }
+            }
+            self.builtins.substituted(n, r)?;
+            return Ok(v);
         }
         if let Some(c) = self.consts.get(n) {
             return Ok(V::C(c.clone()));
@@ -4340,18 +5701,42 @@ impl<'a> Gen<'a> {
             if !d.params.is_empty() {
                 return Err(format!("operator {n} used without arguments"));
             }
+            // TLC computes a definition the cfg substitutes for a constant apart from the
+            // others, so what the ones it reads drew is drawn again for it rather than lent
+            if self.builtins.redrawing() && (self.builtins.drew(n) || self.builtins.draws_via(n)) {
+                let name = self.builtins.redraw_name(n);
+                self.builtins
+                    .enter(crate::const_eval::FrameKind::Def, &name);
+                let v = self.ev(cx, &None, &d.body);
+                self.builtins.leave(matches!(v, Ok(V::C(_))), &name)?;
+                return v;
+            }
             if let Some(c) = self.memo.borrow().get(n) {
+                self.builtins.read_def(n);
                 return Ok(V::C(c.clone()));
             }
             let before = self.state_reads.get();
             let raised = (cx.raised, cx.unlogged);
-            let v = self.memo_ev(cx, format!("D{n}"), |cx| self.ev(cx, &None, &d.body))?;
+            // TLC computes a constant definition once, so what its Java operators draw,
+            // print or set is kept only when the value is memoized for the whole model
+            self.builtins.enter(crate::const_eval::FrameKind::Def, n);
+            // only a substituted definition's own body draws again, so the value memoized for
+            // any other definition is the one TLC computes for it
+            let was = self.builtins.redraw(self.subst.values().any(|r| r == n));
+            let v = self.nested(n, || {
+                self.memo_ev(cx, format!("D{n}"), |cx| self.ev(cx, &None, &d.body))
+            });
+            self.builtins.redraw(was);
             // a constant that came from reading a constant-valued variable (in Init, or a
             // primed read of an assigned constant) holds only in this branch, and one whose
             // evaluation raised checks must raise them again at each use, under its guards
-            if let V::C(c) = &v
+            let constant = matches!(v, Ok(V::C(_)))
                 && self.state_reads.get() == before
-                && (cx.raised, cx.unlogged) == raised
+                && (cx.raised, cx.unlogged) == raised;
+            let left = self.builtins.leave(constant, n)?;
+            let v = v?;
+            if let V::C(c) = &v
+                && left.memoize
             {
                 self.memo.borrow_mut().insert(n.to_string(), c.clone());
             }
@@ -4365,7 +5750,10 @@ impl<'a> Gen<'a> {
             "Int" => CV::Sym(Box::new(Sym::Int)),
             "STRING" => CV::Sym(Box::new(Sym::Str)),
             "BOOLEAN" => CV::set(vec![CV::Bool(false), CV::Bool(true)]),
-            _ => return Err(format!("unknown name {n}")),
+            _ => match self.builtins.tlc_name(n) {
+                Some(r) => r?,
+                None => return Err(format!("unknown name {n}")),
+            },
         }))
     }
 
@@ -4698,12 +6086,33 @@ impl<'a> Gen<'a> {
 
     /// `mult` of `x` with the checks it records guarded by `c` being `want`, as `ev_after`
     fn mult_after(&self, cx: &mut Cx, env: &Env<'a>, c: &V, want: bool, x: &'a Ast) -> R<V> {
-        match c {
+        let r = match c {
             V::B(cs) => Self::under(cx, cs, want, |cx| self.mult(cx, env, x)),
             V::C(CV::Bool(b)) if *b != want => {
                 Self::under(cx, "false", true, |cx| self.mult(cx, env, x))
             }
             _ => self.mult(cx, env, x),
+        };
+        // as `ev_reached`: TLC raises an error in x only where c is `want`, so it is a check
+        // there, and x is never reached where c is constantly the other value; either way the
+        // count does not matter, as a run that reaches x stops
+        match r {
+            Err(m) if m.starts_with(crate::cv::EVAL_ERROR) && matches!(c, V::B(_)) => {
+                let ok = if want {
+                    self.not(cx, c.clone())?
+                } else {
+                    c.clone()
+                };
+                self.check(cx, bv(&ok)?, Kind::Error);
+                Ok(V::C(CV::Int(1)))
+            }
+            Err(m)
+                if m.starts_with(crate::cv::EVAL_ERROR)
+                    && matches!(c, V::C(CV::Bool(b)) if *b != want) =>
+            {
+                Ok(V::C(CV::Int(1)))
+            }
+            r => r,
         }
     }
 
@@ -4860,12 +6269,6 @@ impl<'a> Gen<'a> {
     /// so a small runtime argument is split into cases: the call is staged once per
     /// constant value the argument can take, and the results are selected between
     fn call_rec(&self, cx: &mut Cx, op: &Bind<'a>, n: &str, args: Vec<V>) -> R<V> {
-        let d = self.depth.get();
-        if d >= MAX_CALL_DEPTH {
-            return Err(format!(
-                "{n}: calls nest past {MAX_CALL_DEPTH}; RECURSIVE over a runtime value with too many cases does not unroll at generation time"
-            ));
-        }
         // a LET-bound operator's scope is the one before its own definition, so bind
         // it in for the calls its body makes to itself
         let op = match op {
@@ -4874,8 +6277,19 @@ impl<'a> Gen<'a> {
             }
             _ => op.clone(),
         };
+        self.nested(n, || self.call_split(cx, &op, args))
+    }
+
+    /// `f` one user operator call deeper, refused past `MAX_CALL_DEPTH` nested calls
+    pub(crate) fn nested<T>(&self, n: &str, f: impl FnOnce() -> R<T>) -> R<T> {
+        let d = self.depth.get();
+        if d >= MAX_CALL_DEPTH {
+            return Err(format!(
+                "{n}: calls nest past {MAX_CALL_DEPTH}; RECURSIVE over a runtime value with too many cases does not unroll at generation time"
+            ));
+        }
         self.depth.set(d + 1);
-        let r = self.call_split(cx, &op, args);
+        let r = f();
         self.depth.set(d);
         r
     }
@@ -5038,15 +6452,98 @@ impl<'a> Gen<'a> {
         };
         match n {
             crate::bundled::JAVA_OVERRIDE => {
-                let op = match args {
-                    [Ast::Str(op)] => op.as_str(),
-                    _ => "an operator",
+                let (op, params) = match args {
+                    [Ast::Str(op), params @ ..] => (op.as_str(), params),
+                    _ => ("an operator", &[][..]),
                 };
-                return Err(crate::bundled::override_error(op));
+                // a file TLC writes for each state stops the run where it is reached, so a
+                // model that never reaches it, such as an export in the disjunct after an
+                // invariant that holds, still checks
+                if crate::const_eval::Builtins::is_effect(op) && !self.builtins.performs_effects() {
+                    self.builtins.trap(op);
+                    self.check(cx, "false".into(), Kind::Error);
+                    return Ok(V::C(CV::Bool(true)));
+                }
+                // the Java's result on constant arguments, where the generator computes it
+                let mut vals = Vec::new();
+                for p in params {
+                    match self.ev(cx, env, p)? {
+                        V::C(c) => vals.push(c),
+                        _ => return Err(crate::bundled::override_error(op)),
+                    }
+                }
+                return match self.builtins.java(op, &vals) {
+                    Some(r) => r.map(V::C),
+                    None => Err(crate::bundled::override_error(op)),
+                };
             }
-            // TLC's output and assertion operators: values only, checks for Assert
-            "PrintT" if args.len() == 1 => return Ok(V::C(CV::Bool(true))),
-            "Print" if args.len() == 2 => return self.ev(cx, env, &args[1]),
+            // TLC's output and assertion operators: values only, checks for Assert. A print
+            // TLC makes once, in an ASSUME or a constant definition, is printed when the model
+            // is generated; one it makes for each state is not, and is noted
+            // the argument is evaluated even where nothing is printed, as TLC evaluates it, so
+            // a write or a refusal inside it still acts
+            "PrintT" if args.len() == 1 => {
+                let v = self.ev(cx, env, &args[0])?;
+                if !self.builtins.prints_here() {
+                    self.builtins.print_skipped("PrintT");
+                    return Ok(V::C(CV::Bool(true)));
+                }
+                return match v {
+                    V::C(v) => Ok(V::C(self.builtins.print_t(&v))),
+                    _ => {
+                        self.builtins.print_skipped("PrintT");
+                        Ok(V::C(CV::Bool(true)))
+                    }
+                };
+            }
+            "Print" if args.len() == 2 => {
+                let out = self.ev(cx, env, &args[0])?;
+                let v = self.ev(cx, env, &args[1])?;
+                if !self.builtins.prints_here() {
+                    self.builtins.print_skipped("Print");
+                    return Ok(v);
+                }
+                return match (out, v) {
+                    (V::C(out), V::C(v)) => Ok(V::C(self.builtins.print2(&out, &v))),
+                    (_, v) => {
+                        self.builtins.print_skipped("Print");
+                        Ok(v)
+                    }
+                };
+            }
+            // TLC's Java sorts a constant sequence by insertion, calling Op on two elements
+            "SortSeq" if args.len() == 2 => {
+                let s = self.ev(cx, env, &args[0])?;
+                let op = self.op_arg(env, &args[1])?;
+                let V::C(c) = s else {
+                    return Err(
+                        crate::const_eval::Builtins::runtime_refusal("SortSeq").unwrap_or_default()
+                    );
+                };
+                // TLC's Java takes a tuple, which a record or any other function is not
+                let xs: Vec<CV> = match &c {
+                    CV::Tup(xs) => xs.clone(),
+                    CV::Fun(kv) if kv.is_empty() => Vec::new(),
+                    _ => {
+                        return Err(self.builtins.fail(eval_error(format!(
+                            "SortSeq of {c}, which is not a sequence"
+                        ))));
+                    }
+                };
+                let sorted = crate::const_eval::sort_seq(xs, |a, b| {
+                    match self.call_vals(cx, &op, vec![V::C(a.clone()), V::C(b.clone())])? {
+                        V::C(CV::Bool(r)) => Ok(r),
+                        // TLC's Java fails on a value it cannot compare by
+                        V::C(v) => Err(self.builtins.fail(eval_error(format!(
+                            "SortSeq's operator gave {v}, which is not a Boolean"
+                        )))),
+                        v => Err(format!(
+                            "SortSeq's operator gave {v:?}, not a constant Boolean"
+                        )),
+                    }
+                })?;
+                return Ok(V::C(sorted));
+            }
             "Assert" if args.len() == 2 => {
                 let c = self.ev(cx, env, &args[0])?;
                 match c {
@@ -5202,38 +6699,7 @@ impl<'a> Gen<'a> {
             ("Not", [n]) if self.natives.contains("Not") => self.bit_not(cx, n),
             ("IsFiniteSet", [x]) => Ok(V::C(CV::Bool(self.is_finite_v(x)?))),
             // TLC's Permutations(S): every bijection on a constant set, as functions
-            ("Permutations", [V::C(s)]) => {
-                let xs = s.elems()?;
-                if xs.len() > 8 {
-                    return Err(format!(
-                        "Permutations of {} elements is too large to list",
-                        xs.len()
-                    ));
-                }
-                let mut perms: Vec<Vec<usize>> = vec![vec![]];
-                for _ in 0..xs.len() {
-                    let mut next = Vec::new();
-                    for p in &perms {
-                        for i in (0..xs.len()).filter(|i| !p.contains(i)) {
-                            next.push([p.clone(), vec![i]].concat());
-                        }
-                    }
-                    perms = next;
-                }
-                Ok(V::C(CV::set(
-                    perms
-                        .into_iter()
-                        .map(|p| {
-                            CV::fun(
-                                xs.iter()
-                                    .cloned()
-                                    .zip(p.into_iter().map(|i| xs[i].clone()))
-                                    .collect(),
-                            )
-                        })
-                        .collect(),
-                )))
-            }
+            ("Permutations", [V::C(s)]) => crate::const_eval::permutations(s).map(V::C),
             ("Range", [V::Seq(t, c)]) => {
                 // the elements present, over the universe of every value an element can take
                 let Ty::Seq { cap, .. } = &**t else {
@@ -5352,7 +6818,39 @@ impl<'a> Gen<'a> {
                     ),
                 ))
             }
-            _ => Err(format!("unsupported operator {n} on {a:?}")),
+            ("TLCEval", [x]) => Ok(x.clone()),
+            // TLCSet("exit", TRUE) for a state stops TLC's search, and stops the run here;
+            // any other value leaves the search going
+            ("TLCSet", [V::C(CV::Str(k)), v]) if k == "exit" && !self.builtins.in_assume() => {
+                match v {
+                    V::C(CV::Bool(true)) => {
+                        self.builtins.trap("TLCSet(\"exit\")");
+                        self.check(cx, "false".into(), Kind::Error);
+                    }
+                    V::C(_) => {}
+                    v => {
+                        self.builtins.trap("TLCSet(\"exit\")");
+                        let stop = bv(v)?;
+                        self.check(cx, format!("!({stop})"), Kind::Error);
+                    }
+                }
+                Ok(V::C(CV::Bool(true)))
+            }
+            // the TLC module's other Java operators, on constants
+            _ => {
+                let consts: Option<Vec<CV>> = a
+                    .iter()
+                    .map(|v| match v {
+                        V::C(c) => Some(c.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                match consts.and_then(|cs| self.builtins.tlc(n, &cs)) {
+                    Some(r) => r.map(V::C),
+                    None => Err(crate::const_eval::Builtins::runtime_refusal(n)
+                        .unwrap_or_else(|| format!("unsupported operator {n} on {a:?}"))),
+                }
+            }
         }
     }
 
@@ -6211,15 +7709,45 @@ impl<'a> Gen<'a> {
     fn select_seq(&self, cx: &mut Cx, s: &V, op: &Bind<'a>) -> R<V> {
         let V::Seq(t, c) = s else {
             let g = seq_graph(s).ok_or_else(|| format!("SelectSeq of a non-sequence {s:?}"))?;
+            // staged on a copy, which is dropped if a test turns out to depend on the state
+            let mut probe = cx.clone();
             let mut keep = Vec::new();
-            for (_, x) in g {
-                match self.call_vals(cx, op, vec![x.clone()])? {
-                    V::C(CV::Bool(true)) => keep.push(x),
+            let mut fixed = true;
+            for (_, x) in &g {
+                match self.call_vals(&mut probe, op, vec![x.clone()])? {
+                    V::C(CV::Bool(true)) => keep.push(x.clone()),
                     V::C(CV::Bool(false)) => {}
-                    _ => return Err("SelectSeq of a literal sequence with a runtime test".into()),
+                    _ => {
+                        fixed = false;
+                        break;
+                    }
                 }
             }
-            return Ok(norm(V::Tup(keep)));
+            if fixed {
+                *cx = probe;
+                return Ok(norm(V::Tup(keep)));
+            }
+            // a runtime test keeps a number of elements known only at run time, so the
+            // elements are packed into one sequence type, which the packed case filters
+            let mut elem: Option<Ty> = None;
+            for (_, x) in &g {
+                let xt = self.ty_of(x).ok_or_else(|| {
+                    format!(
+                        "SelectSeq with a runtime test of an element with no packed type: {x:?}"
+                    )
+                })?;
+                elem = Some(match elem {
+                    None => xt,
+                    Some(e) => Self::ty_join(&e, &xt).ok_or(
+                        "SelectSeq with a runtime test of elements with no common packed type",
+                    )?,
+                });
+            }
+            let Some(elem) = elem else {
+                unreachable!("an empty sequence passes no test")
+            };
+            let (t, c) = self.as_packed(cx, s, &elem)?;
+            return self.select_seq(cx, &V::Seq(t, c), op);
         };
         let (lw, ew, cap) = Self::seq_parts(t);
         let Ty::Seq { elem, .. } = &**t else {
@@ -6233,18 +7761,8 @@ impl<'a> Gen<'a> {
         for k in 1..=cap {
             let x = self.seq_at(cx, t, c, &V::C(CV::Int(k as i64)))?;
             let inside = self.arith(cx, "<=", V::C(CV::Int(k as i64)), len.clone())?;
-            let pushed = if let V::B(g) = &inside {
-                cx.conds.push(g.clone());
-                true
-            } else {
-                false
-            };
-            let pass = self.call_vals(cx, op, vec![x.clone()]);
-            if pushed {
-                cx.conds.pop();
-            }
-            let pass = pass?;
-            let keep = self.and(cx, inside, pass)?;
+            // the test runs only on a slot the sequence holds, so its errors hold only there
+            let keep = self.and_eq(cx, inside, |cx| self.call_vals(cx, op, vec![x.clone()]))?;
             if matches!(keep, V::C(CV::Bool(false))) {
                 continue;
             }
@@ -6418,7 +7936,6 @@ impl<'a> Gen<'a> {
     // ---- the evaluator ------------------------------------------------------------
 
     pub fn ev(&self, cx: &mut Cx, env: &Env<'a>, e: &'a Ast) -> R<V> {
-        use V::C;
         // staging unrolls quantifiers and set operations, so a spec over large runtime
         // sets can grow without end; stop it with an error instead
         if self.tmp.get() > MAX_TEMPS {
@@ -6426,6 +7943,54 @@ impl<'a> Gen<'a> {
                 "staged code passed {MAX_TEMPS} temporaries: runtime set operations unroll per element"
             ));
         }
+        if !memo_node(e) || !self.closed(env, e) {
+            return self.ev_node(cx, env, e);
+        }
+        // a quantifier, CHOOSE or set or function constructor that names nothing bound around
+        // it, inside an operator called with many arguments or a loop over many values, would
+        // unroll again at each one; its value is that of the spec's constants alone when
+        // staging it read no state and raised no check, as for a definition (`ident`)
+        let key = format!("X{:x}", e as *const Ast as usize);
+        if let Some(c) = self.memo.borrow().get(&key) {
+            return Ok(V::C(c.clone()));
+        }
+        let before = self.state_reads.get();
+        let raised = (cx.raised, cx.unlogged);
+        let v = self.ev_node(cx, env, e)?;
+        if let V::C(c) = &v
+            && self.state_reads.get() == before
+            && (cx.raised, cx.unlogged) == raised
+        {
+            self.memo.borrow_mut().insert(key, c.clone());
+        }
+        Ok(v)
+    }
+
+    /// Whether `e` uses no name `env` binds, `@` included
+    fn closed(&self, env: &Env<'a>, e: &'a Ast) -> bool {
+        let addr = e as *const Ast as usize;
+        let uses = self
+            .uses
+            .borrow_mut()
+            .entry(addr)
+            .or_insert_with(|| {
+                let mut out = HashSet::new();
+                names_used(e, &mut out);
+                Rc::new(out)
+            })
+            .clone();
+        let mut f = env;
+        while let Some(fr) = f {
+            if uses.contains(&fr.name) {
+                return false;
+            }
+            f = &fr.up;
+        }
+        true
+    }
+
+    fn ev_node(&self, cx: &mut Cx, env: &Env<'a>, e: &'a Ast) -> R<V> {
+        use V::C;
         Ok(match e {
             Ast::Num(i) => C(CV::Int(*i)),
             Ast::Str(s) => C(CV::Str(s.clone())),
@@ -7385,9 +8950,9 @@ impl<'a> Gen<'a> {
         let x = self.ev(cx, env, a)?;
         let y = self.ev(cx, env, b)?;
         match op {
-            "=" => self.eq(cx, &x, &y),
+            "=" => self.tlc_eq(cx, &x, &y),
             "#" | "/=" => {
-                let e = self.eq(cx, &x, &y)?;
+                let e = self.tlc_eq(cx, &x, &y)?;
                 self.not(cx, e)
             }
             "<=>" | "\\equiv" => self.eq(cx, &x, &y),
@@ -7454,6 +9019,10 @@ impl<'a> Gen<'a> {
         }
         if matches!(x, V::Seq(..)) || matches!(y, V::Seq(..)) {
             return self.seq_concat(cx, &x, &y);
+        }
+        // TLC joins two strings too
+        if let (V::C(CV::Str(a)), V::C(CV::Str(b))) = (&x, &y) {
+            return Ok(V::C(CV::Str(format!("{a}{b}"))));
         }
         // a record or a function on another domain is no sequence: TLC's error
         let (Some(g), Some(h)) = (seq_graph(&x), seq_graph(&y)) else {
