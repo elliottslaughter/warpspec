@@ -3467,6 +3467,100 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
         }
     }
 
+    /// The layout descriptor Metal prints traces with maps a sparse set's order keys back to
+    /// the members the generator packed, in slot order and up to the count
+    #[test]
+    fn sparse_layouts_decode_members_from_their_keys() {
+        use crate::stage::Gen;
+        use crate::ty::Lay;
+        use warpspec_trace::Layout;
+        use warpspec_trace::layout::{Lay as DLay, Pos as DPos, Var};
+
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
+        let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let mut checked = 0;
+        for name in ["SparseSet", "SparseInts", "SparseNested", "SparseMem"] {
+            let out = std::env::temp_dir().join(format!("tla-gpu-gen-layout-{name}.rs"));
+            let args = Args::parse_from([
+                "tla-gpu-gen",
+                &format!("{dir}/{name}.tla"),
+                &format!("{dir}/{name}.cfg"),
+                out.to_str().unwrap(),
+            ]);
+            let (model, _) = generate(&args).expect(name);
+            let desc = crate::layout::describe(&model).expect(name);
+            let json = serde_json::to_value(&desc).unwrap();
+            let univs: Vec<Vec<warpspec_trace::Val>> =
+                serde_json::from_value(json["univs"].clone()).unwrap();
+            let vars: Vec<Var> = serde_json::from_value(json["vars"].clone()).unwrap();
+            for (var, lay) in &model.layout.vars {
+                let Lay::Sparse(t, n, ps) = lay else {
+                    continue;
+                };
+                let Ty::Sparse { elem, .. } = &**t else {
+                    unreachable!()
+                };
+                let w = elem.width().unwrap();
+                let Some(DLay::Sparse { ty, .. }) =
+                    vars.iter().find(|v| v.name == *var).map(|v| v.lay.clone())
+                else {
+                    panic!("{name}: {var} is not described as sparse")
+                };
+                // one leaf holding a member's packed bits, as the decoder of record
+                let leaf = Layout::new(
+                    1,
+                    vec![Var {
+                        name: "x".into(),
+                        lay: DLay::Leaf {
+                            at: DPos {
+                                word: 0,
+                                off: 0,
+                                width: w,
+                            },
+                            ty,
+                        },
+                    }],
+                    vec![],
+                    univs.clone(),
+                )
+                .unwrap();
+                let member = |c: u64| leaf.decode(&[c])[0].1.clone();
+                for _ in 0..50 {
+                    // codes the key keeps whole, two members of three slots used
+                    let mut code = || {
+                        let r = next() & (u64::MAX >> (64 - w.max(1)));
+                        Gen::code_bits(elem, Gen::key_bits(elem, r).unwrap()).unwrap()
+                    };
+                    let (a, b) = (code(), code());
+                    let mut s = vec![0u64; model.layout.words];
+                    let mut put = |p: &crate::ty::Pos, v: u64| s[p.w] |= v << p.off;
+                    put(n, 2);
+                    put(&ps[0], Gen::key_bits(elem, a).unwrap());
+                    put(&ps[1], Gen::key_bits(elem, b).unwrap());
+                    if ps.len() > 2 {
+                        put(&ps[2], Gen::key_bits(elem, a ^ b).unwrap());
+                    }
+                    let got = desc.decode(&s);
+                    let got = &got.iter().find(|(v, _)| v == var).unwrap().1;
+                    assert_eq!(
+                        *got,
+                        warpspec_trace::Val::Set(vec![member(a), member(b)]),
+                        "{name}: {var} with codes {a:#x} and {b:#x}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        // sets of integers, records, variant records and sets each took a turn
+        assert!(checked >= 6 * 50, "{checked}");
+    }
+
     #[test]
     fn invariant_bounds_widen_to_what_next_reaches() {
         // x < 2 and x \in 0..1 with x' = x + 1 under x < 3: one step reaches 2

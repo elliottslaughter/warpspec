@@ -1128,6 +1128,20 @@ impl Ty {
         Ok(out)
     }
 
+    /// Each leaf of a member's order key with the key offset it lands at, the first leaf
+    /// in the key's top bits
+    pub fn key_perm(&self) -> R<Vec<(KeySeg, u32)>> {
+        let segs = self.key_segments()?;
+        let total: u32 = segs.iter().map(KeySeg::width).sum();
+        let mut out = Vec::new();
+        let mut used = 0;
+        for seg in segs {
+            used += seg.width();
+            out.push((seg, total - used));
+        }
+        Ok(out)
+    }
+
     /// The width of a member's order key in a sparse set's slot
     pub fn key_width(&self) -> R<u32> {
         Ok(self.key_segments()?.iter().map(KeySeg::width).sum())

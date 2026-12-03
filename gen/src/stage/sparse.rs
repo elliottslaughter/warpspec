@@ -25,17 +25,8 @@ pub(super) fn lit(s: &str) -> Option<u64> {
 /// set could hold the result
 const MAX_ITEMS: usize = 4 * MAX_SET_CAP;
 
-/// Each leaf of a member's order key with the key offset it lands at
 fn key_perm(t: &Ty) -> R<Vec<(KeySeg, u32)>> {
-    let segs = t.key_segments()?;
-    let total: u32 = segs.iter().map(KeySeg::width).sum();
-    let mut out = Vec::new();
-    let mut used = 0;
-    for seg in segs {
-        used += seg.width();
-        out.push((seg, total - used));
-    }
-    Ok(out)
+    t.key_perm()
 }
 
 /// Whether every leaf's key is its code bits in place, so key and code are one
