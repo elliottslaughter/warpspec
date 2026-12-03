@@ -306,10 +306,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
             let dir = cache.model_dir(&model_key(&recorded_arch(&backend, &g)?, &g.digest));
             let model = dir.join("model.rs");
             // a lowering the record says succeeded must be in the model's directory
-            let lowered = |hash: &str| {
-                let files = zero_rustc::ModelFiles::cached(&dir, hash);
-                files.c.is_file() && files.description.is_file()
-            };
+            let lowered = |hash: &str| zero_rustc::ModelFiles::cached(&dir, hash).holds(hash);
             let usable = model.is_file()
                 && (!zero
                     || g.gpu_blockers.as_ref().is_some_and(|b| {
@@ -735,9 +732,9 @@ fn zero_rustc_stage(
         );
     };
     let files = zero_rustc::ModelFiles::cached(model_dir, hash);
-    // a lowering this run wrote goes under its hash, beside the model; a recorded one is
-    // there already
-    if !(files.c.is_file() && files.description.is_file()) {
+    // a lowering this run wrote goes under its hash, beside the model, in place of any pair
+    // there that is not that lowering; a recorded one is there already
+    if !files.holds(hash) {
         std::fs::create_dir_all(files.lowering_dir())
             .map_err(|e| build(format!("create {}: {e}", files.lowering_dir().display())))?;
         for (from, to) in [

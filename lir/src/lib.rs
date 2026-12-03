@@ -41,11 +41,12 @@ pub struct Lowered {
 /// Why a backend cannot run a model's liveness pass
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LiveOff {
-    /// The backend has no liveness pass (CUDA)
+    /// The backend has no liveness pass (CUDA, whose checks hand liveness to the CPU)
     Backend,
     /// The atoms are outside what the lowering translates, for the reason given
     Atoms(String),
-    /// The cfg has a SYMMETRY, by which Metal's pass does not reduce its graph
+    /// The cfg has a SYMMETRY, by which Metal's pass does not reduce its graph (the CPU's
+    /// does, for the initial and `[][A]_v` conjuncts the generator allows with one)
     Symmetry,
 }
 
@@ -62,14 +63,20 @@ impl LiveOff {
     }
 }
 
+/// Whether `dialect`'s backend runs the liveness pass: Metal's GPU pass, and the CPU host
+/// drivers that run a C model library. CUDA hands liveness to the CPU
+pub fn has_liveness_pass(dialect: Dialect) -> bool {
+    matches!(dialect, Dialect::Msl | Dialect::C)
+}
+
 /// Lowers the generator's Rust model `src`, named `name` in reports, to `dialect`, or gives
-/// what keeps it off that backend. Only Metal runs the liveness pass, and atoms it cannot run
-/// leave the safety lowering intact, saying why in [`Lowered::live_off`]. Metal's and C's text
-/// carry the traced successors their counterexample traces are rebuilt from, so a model
-/// without the slot functions is refused
+/// what keeps it off that backend. Metal and C run the liveness pass, and atoms the dialect
+/// cannot write leave the safety lowering intact, saying why in [`Lowered::live_off`].
+/// Metal's and C's text carry the traced successors their counterexample traces are rebuilt
+/// from, so a model without the slot functions is refused
 pub fn lower_model(src: &str, name: &str, dialect: Dialect) -> Result<Lowered, Blocker> {
     let mut module = lower(src)?;
-    let has_pass = dialect == Dialect::Msl;
+    let has_pass = has_liveness_pass(dialect);
     let emit = |m: &ir::Module| match dialect {
         Dialect::C => c99::emit(m, c99::Trace::Required),
         d => emit(m, d),
@@ -100,16 +107,14 @@ pub fn lower_model(src: &str, name: &str, dialect: Dialect) -> Result<Lowered, B
         // the CPU pass checks a SYMMETRY model's initial and `[][A]_v` PROPERTIES (the
         // generator refuses temporal ones) over the reduced graph; the Metal recording keeps
         // every state
-        ir::Liveness::Lowered(_) if module.meta.symmetry => unsupported(LiveOff::Symmetry),
-        // the tables serialize as the host reads them
-        ir::Liveness::Lowered(l) => {
-            match serde_json::to_value(l).and_then(serde_json::from_value::<meta::LiveMeta>) {
-                Ok(l) => (None, Some(meta::Liveness::Lowered(l))),
-                Err(e) => unsupported(LiveOff::Atoms(format!(
-                    "the liveness tables do not parse: {e}"
-                ))),
-            }
+        ir::Liveness::Lowered(_) if module.meta.symmetry && dialect == Dialect::Msl => {
+            unsupported(LiveOff::Symmetry)
         }
+        // the tables serialize as the host reads them
+        ir::Liveness::Lowered(l) => match l.meta() {
+            Ok(l) => (None, Some(meta::Liveness::Lowered(l))),
+            Err(e) => unsupported(LiveOff::Atoms(e)),
+        },
     };
     Ok(Lowered {
         code,
