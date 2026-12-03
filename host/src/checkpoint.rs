@@ -1,0 +1,930 @@
+//! Pause and resume for the CPU searches. `--checkpoint DIR` saves the search at level
+//! boundaries, at most every `--checkpoint-interval` seconds and whenever SIGINT or SIGTERM
+//! asks the run to pause, and `--recover DIR` continues a saved search to the end
+//!
+//! A checkpoint is what a level boundary holds: the totals, the visited set as fingerprints
+//! and the next level's states, packed `W` words each. The fingerprints do not depend on how
+//! the run kept them, so a checkpoint of the plain table, of the compact set or of the spill
+//! tier's runs resumes under any of the three. `DIR/manifest.json` names the one valid
+//! checkpoint; its data sits in `DIR/ckpt-<seq>/`, written first under a `.tmp` name, synced
+//! and renamed, before a new manifest replaces the old one by a rename. A run killed while it
+//! saves leaves the last committed checkpoint whole, and the next save removes what it left.
+//! One run at a time holds `DIR/lock`. The manifest carries its own checksum and the model's
+//! identity (a hash of its generated code, which covers the spec, the cfg and every generator
+//! flag, and its layout), and `--recover` refuses a checkpoint of another model. The compact
+//! set is saved bucket for bucket, so it comes back exactly as it was when the bucket count is
+//! the same, and decodes to fingerprints for any other set. Counterexample traces need nothing
+//! saved: as in every run, the trace search explores the model again from Init (`trace.rs`)
+
+use std::fs::{self, File};
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use color_eyre::eyre::{Result, bail, eyre};
+use serde_json::{Value, json};
+
+use crate::Totals;
+use crate::cset;
+use crate::generated::{CSet, FpTable, Spec, par_over};
+use crate::spill::{as_bytes, as_bytes_mut, decode};
+
+const MANIFEST: &str = "manifest.json";
+const LOCK: &str = "lock";
+const FORMAT: &str = "warpspec-checkpoint";
+const VERSION: u64 = 1;
+/// Words one read or write of a data file moves: 8 MiB
+const BLOCK: usize = 1 << 20;
+/// Seconds between checkpoints without `--checkpoint-interval`
+const DEFAULT_INTERVAL: u64 = 300;
+/// Testing hook: pause, as a signal would, at the first level boundary at this depth or deeper
+const PAUSE_AT_DEPTH: &str = "TLAGPU_PAUSE_AT_DEPTH";
+
+/// `--checkpoint`, `--checkpoint-interval` and `--recover`, as the command line gives them
+#[derive(clap::Args, Clone, Debug, Default)]
+pub struct CheckpointArgs {
+    /// Save the search into DIR at level boundaries, every --checkpoint-interval seconds and
+    /// when SIGINT or SIGTERM asks the run to pause (a second SIGINT stops it at once). A
+    /// paused run exits 3 and resumes with --recover DIR. CPU safety search only
+    #[arg(long, value_name = "DIR")]
+    pub checkpoint: Option<PathBuf>,
+    /// Least seconds between checkpoints; 0 saves every level [default: 300]
+    #[arg(long, value_name = "SECS")]
+    pub checkpoint_interval: Option<u64>,
+    /// Resume the search the checkpoint in DIR saved, and keep checkpointing into DIR unless
+    /// --checkpoint names another directory
+    #[arg(long, value_name = "DIR")]
+    pub recover: Option<PathBuf>,
+}
+
+impl CheckpointArgs {
+    pub fn active(&self) -> bool {
+        self.checkpoint.is_some() || self.recover.is_some()
+    }
+
+    /// Checks the flags alone, touching no file
+    pub fn validate(&self) -> Result<()> {
+        if self.checkpoint_interval.is_some() && !self.active() {
+            bail!("--checkpoint-interval spaces the checkpoints --checkpoint or --recover saves; it needs one of them");
+        }
+
+        Ok(())
+    }
+}
+
+/// How the run keeps its visited set, recorded for the report; any of them resumes any other
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Plain,
+    Compact,
+    Spill,
+}
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Plain => "plain",
+            Mode::Compact => "compact",
+            Mode::Spill => "spill",
+        }
+    }
+}
+
+/// A word-at-a-time checksum of a data file, to catch a file that changed after it was saved
+#[derive(Clone, Copy)]
+struct Sum(u64);
+
+impl Sum {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn add(&mut self, words: &[u64]) {
+        for &w in words {
+            self.0 = (self.0 ^ w).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
+        }
+    }
+}
+
+/// FNV-1a of `bytes`, which identifies a generated model's source and checks a manifest
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The hash of a generated model's code: its lines without comments, since the header names
+/// the spec and cfg by path, and the same files elsewhere give the same model
+fn source_hash(src: &[u8]) -> u64 {
+    let code: Vec<&[u8]> = src.split(|&b| b == b'\n').filter(|l| !l.trim_ascii_start().starts_with(b"//")).collect();
+    fnv(&code.join(&b'\n'))
+}
+
+/// What must match between the run that saved a checkpoint and the one that resumes it
+fn identity<P: Spec>() -> Value {
+    json!({
+        "model": P::NAME,
+        "source_hash": format!("{:016x}", source_hash(P::SOURCE)),
+        "state_words": P::W,
+        "invariants": P::INVARIANT_NAMES,
+        "check_deadlock": P::CHECK_DEADLOCK,
+        "init_generated": P::INIT_GENERATED,
+        "little_endian": cfg!(target_endian = "little"),
+    })
+}
+
+/// A saved data file: its name in the checkpoint's data directory, its length and checksum
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Entry {
+    name: String,
+    words: u64,
+    sum: u64,
+}
+
+impl Entry {
+    fn to_json(&self) -> Value {
+        json!({"file": self.name, "words": self.words, "sum": format!("{:016x}", self.sum)})
+    }
+
+    fn parse(v: &Value) -> Option<Self> {
+        let name = v.get("file")?.as_str()?;
+        // a file name of the checkpoint's own, never a path out of its directory
+        if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+            return None;
+        }
+
+        Some(Self { name: name.to_string(), words: v.get("words")?.as_u64()?, sum: u64::from_str_radix(v.get("sum")?.as_str()?, 16).ok()? })
+    }
+}
+
+/// A data file being written
+pub(crate) struct Out {
+    file: BufWriter<File>,
+    name: String,
+    words: u64,
+    sum: Sum,
+}
+
+impl Out {
+    fn create(dir: &Path, name: String) -> Result<Self> {
+        let path = dir.join(&name);
+        let file = File::create(&path).map_err(|e| eyre!("checkpoint {}: {e}", path.display()))?;
+        Ok(Self { file: BufWriter::with_capacity(1 << 20, file), name, words: 0, sum: Sum::new() })
+    }
+
+    pub(crate) fn put(&mut self, words: &[u64]) -> Result<()> {
+        self.sum.add(words);
+        self.file.write_all(as_bytes(words))?;
+        self.words += words.len() as u64;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Entry> {
+        let file = self.file.into_inner().map_err(|e| e.into_error())?;
+        file.sync_all()?;
+        Ok(Entry { name: self.name, words: self.words, sum: self.sum.0 })
+    }
+}
+
+/// How a segment of the visited set holds its fingerprints
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Distinct fingerprints in no order
+    Keys,
+    /// Distinct fingerprints in ascending order, as a spill run holds them
+    Sorted,
+    /// The words of a compact set of this many buckets, which `cset::Geo::keys` decodes
+    Buckets(u64),
+}
+
+/// One file of the visited set
+#[derive(Clone, Debug)]
+pub(crate) struct Segment {
+    entry: Entry,
+    pub(crate) kind: Kind,
+}
+
+impl Segment {
+    /// Words the file holds: one a key, or `cset::WORDS` a bucket
+    pub(crate) fn words(&self) -> u64 {
+        self.entry.words
+    }
+
+    fn to_json(&self) -> Value {
+        let mut v = self.entry.to_json();
+        match self.kind {
+            Kind::Keys => v["kind"] = json!("keys"),
+            Kind::Sorted => v["kind"] = json!("sorted"),
+            Kind::Buckets(nb) => {
+                v["kind"] = json!("buckets");
+                v["buckets"] = json!(nb);
+            }
+        }
+
+        v
+    }
+
+    fn parse(v: &Value) -> Option<Self> {
+        let entry = Entry::parse(v)?;
+        let kind = match v.get("kind")?.as_str()? {
+            "keys" => Kind::Keys,
+            "sorted" => Kind::Sorted,
+            "buckets" => {
+                let nb = v.get("buckets")?.as_u64()?;
+                if !(cset::MIN_NB..=1 << 32).contains(&nb) || entry.words != nb * cset::WORDS as u64 {
+                    return None;
+                }
+
+                Kind::Buckets(nb)
+            }
+            _ => return None,
+        };
+        Some(Self { entry, kind })
+    }
+}
+
+/// A checkpoint's data, written into its staging directory
+pub(crate) struct Stage {
+    dir: PathBuf,
+    visited: Vec<Segment>,
+    frontier: Option<(Entry, u64)>,
+}
+
+impl Stage {
+    /// Writes one segment of the visited set through `f`
+    pub(crate) fn visited(&mut self, kind: Kind, f: impl FnOnce(&mut Out) -> Result<()>) -> Result<()> {
+        let mut out = Out::create(&self.dir, format!("visited-{}.bin", self.visited.len()))?;
+        f(&mut out)?;
+        self.visited.push(Segment { entry: out.finish()?, kind });
+        Ok(())
+    }
+
+    /// Writes the next level's states, `w` words each, through `f`
+    pub(crate) fn frontier(&mut self, w: usize, f: impl FnOnce(&mut Out) -> Result<()>) -> Result<()> {
+        let mut out = Out::create(&self.dir, "frontier.bin".to_string())?;
+        f(&mut out)?;
+        if out.words % w as u64 != 0 {
+            bail!("checker error: a frontier of {} words does not hold whole states of {w} words", out.words);
+        }
+
+        let states = out.words / w as u64;
+        self.frontier = Some((out.finish()?, states));
+        Ok(())
+    }
+}
+
+/// A committed checkpoint, read back for `--recover`
+pub(crate) struct Loaded {
+    /// The directory `--recover` named
+    from: PathBuf,
+    /// The committed data directory's name in `from`
+    name: String,
+    data: PathBuf,
+    seq: u64,
+    pub(crate) tot: Totals,
+    visited: Vec<Segment>,
+    frontier: Entry,
+    pub(crate) states: u64,
+    seconds: f64,
+}
+
+impl Loaded {
+    pub(crate) fn segments(&self) -> &[Segment] {
+        &self.visited
+    }
+
+    /// Calls `f` with the words of `seg` in blocks of whole buckets, then checks they are what
+    /// was saved
+    pub(crate) fn read(&self, seg: &Segment, f: impl FnMut(&[u64]) -> Result<()>) -> Result<()> {
+        self.read_entry(&seg.entry, f)
+    }
+
+    /// Calls `f` with the fingerprints of `seg` in blocks, decoding a compact set's buckets
+    pub(crate) fn read_keys(&self, seg: &Segment, threads: usize, mut f: impl FnMut(&[u64]) -> Result<()>) -> Result<()> {
+        let Kind::Buckets(nb) = seg.kind else { return self.read(seg, f) };
+        let g = cset::Geo::new(nb);
+        let mut j0 = 0;
+        self.read(seg, |words| {
+            let n = (words.len() / cset::WORDS) as u64;
+            let keys = decode(&g, j0, n, |b| std::array::from_fn(|k| words[(b - j0) as usize * cset::WORDS + k]), threads);
+            j0 += n;
+            f(&keys)
+        })
+    }
+
+    /// Calls `f` with the frontier's packed states in blocks of whole states
+    pub(crate) fn read_frontier(&self, w: usize, f: impl FnMut(&[u64]) -> Result<()>) -> Result<()> {
+        self.read_entry_in(&self.frontier, BLOCK / w * w, f)
+    }
+
+    fn read_entry(&self, e: &Entry, f: impl FnMut(&[u64]) -> Result<()>) -> Result<()> {
+        self.read_entry_in(e, BLOCK, f)
+    }
+
+    fn read_entry_in(&self, e: &Entry, block: usize, mut f: impl FnMut(&[u64]) -> Result<()>) -> Result<()> {
+        let path = self.data.join(&e.name);
+        let mut r = BufReader::with_capacity(1 << 20, File::open(&path).map_err(|err| eyre!("--recover {}: {err}", path.display()))?);
+        let mut sum = Sum::new();
+        let mut left = e.words;
+        let mut buf = vec![0u64; block.max(1)];
+        while left > 0 {
+            let n = left.min(buf.len() as u64) as usize;
+            r.read_exact(as_bytes_mut(&mut buf[..n])).map_err(|err| eyre!("--recover {}: {err}", path.display()))?;
+            sum.add(&buf[..n]);
+            f(&buf[..n])?;
+            left -= n as u64;
+        }
+
+        if sum.0 != e.sum || r.read(&mut [0u8])? != 0 {
+            bail!("--recover {}: {} is corrupt: its contents differ from what the checkpoint saved", self.from.display(), path.display());
+        }
+
+        Ok(())
+    }
+}
+
+/// What a level boundary does
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    Go,
+    Save,
+    Pause,
+}
+
+/// A run's checkpointing: where it saves, when, and the checkpoint it resumed from
+pub(crate) struct Session {
+    dir: PathBuf,
+    interval: Duration,
+    last: Instant,
+    started: Instant,
+    seq: u64,
+    /// The depth of the checkpoint `dir` holds when this run saved it or resumed from it
+    saved_depth: Option<u64>,
+    pause_at: Option<u64>,
+    saves: u64,
+    save_s: f64,
+    mode: Mode,
+    identity: Value,
+    resume: Option<Loaded>,
+    /// `--recover`'s directory and depth, for the report
+    resumed: Option<(PathBuf, u64)>,
+    prior_s: f64,
+    /// The data directory `dir/manifest.json` names, which no save may touch
+    committed: Option<String>,
+    /// `dir/lock`, and `--recover`'s when it is another directory, held for the whole run
+    _locks: Vec<File>,
+}
+
+/// Set by SIGINT or SIGTERM: pause at the next level boundary
+static PAUSE: AtomicBool = AtomicBool::new(false);
+/// What a second Ctrl-C prints as it stops the run
+#[cfg(any(unix, windows))]
+const STOPPED: &str = "\nstopped by a second Ctrl-C before the next checkpoint; the last one is kept\n";
+
+#[cfg(unix)]
+extern "C" fn on_signal(sig: libc::c_int) {
+    // a second Ctrl-C stops the run at once; SIGTERM may arrive twice from a supervisor
+    // signalling the whole process group, so it only ever pauses
+    if PAUSE.swap(true, Ordering::SeqCst) && sig == libc::SIGINT {
+        let msg = STOPPED.as_bytes();
+        // SAFETY: write and _exit are async-signal-safe, and msg outlives the call
+        unsafe {
+            libc::write(2, msg.as_ptr().cast(), msg.len());
+            libc::_exit(130);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn install_handlers() {
+    for sig in [libc::SIGINT, libc::SIGTERM] {
+        // SAFETY: the handler only touches an atomic and calls _exit, both async-signal-safe
+        unsafe { libc::signal(sig, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn on_ctrl(kind: u32) -> windows_sys::core::BOOL {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    if kind != CTRL_C_EVENT && kind != CTRL_BREAK_EVENT {
+        return 0;
+    }
+
+    if PAUSE.swap(true, Ordering::SeqCst) && kind == CTRL_C_EVENT {
+        eprint!("{STOPPED}");
+        std::process::exit(130);
+    }
+
+    1
+}
+
+#[cfg(windows)]
+fn install_handlers() {
+    // SAFETY: the handler only touches an atomic or exits the process
+    unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_ctrl), 1) };
+}
+
+#[cfg(not(any(unix, windows)))]
+fn install_handlers() {}
+
+/// Syncs a directory's entries to disk, so a rename or a new entry in it outlives a crash; on
+/// Windows `rename` writes through instead
+fn sync_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// Renames `from` to `to` in `dir`, replacing a file `to`, and returns once the rename is on
+/// disk
+fn rename(from: &Path, to: &Path, dir: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW};
+        // the raw call gets no long-path handling from std, so it gets `\\?\` paths, which
+        // must be absolute and normalized as `absolute` leaves them
+        let wide = |p: &Path| -> Result<Vec<u16>> {
+            let abs = std::path::absolute(p)?;
+            let text = abs.to_string_lossy();
+            // `\\server\share\x` becomes `\\?\UNC\server\share\x`, and `C:\x` becomes `\\?\C:\x`
+            let (prefix, skip) = if text.starts_with(r"\\?\") {
+                ("", 0)
+            } else if text.starts_with(r"\\") {
+                (r"\\?\UNC", 1)
+            } else {
+                (r"\\?\", 0)
+            };
+            Ok(prefix.encode_utf16().chain(abs.as_os_str().encode_wide().skip(skip)).chain([0]).collect())
+        };
+        // a directory cannot be renamed with MOVEFILE_REPLACE_EXISTING
+        let flags = if from.is_dir() { MOVEFILE_WRITE_THROUGH } else { MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH };
+        let (src, dst) = (wide(from)?, wide(to)?);
+        // SAFETY: both paths are NUL-terminated wide strings that outlive the call
+        if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), flags) } == 0 {
+            bail!("rename {} to {}: {}", from.display(), to.display(), std::io::Error::last_os_error());
+        }
+
+        let _ = dir;
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)?;
+        sync_dir(dir)
+    }
+}
+
+/// Whether `name` is one the checkpoint's saves write: `ckpt-<seq>` or `ckpt-<seq>.tmp`
+fn ours(name: &str) -> bool {
+    let seq = name.strip_prefix("ckpt-").map(|s| s.strip_suffix(".tmp").unwrap_or(s));
+    seq.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Takes `dir/lock` for this run, creating `dir` and any missing parents durably
+fn lock(dir: &Path, flag: &str) -> Result<File> {
+    let made = |e: std::io::Error| eyre!("{flag} {}: {e}", dir.display());
+    // each directory this creates is an entry in its parent, which must reach the disk too
+    let absent: Vec<&Path> = dir.ancestors().take_while(|a| !a.as_os_str().is_empty() && !a.exists()).collect();
+    fs::create_dir_all(dir).map_err(made)?;
+    for a in absent.iter().rev() {
+        let parent = a.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        sync_dir(parent).map_err(|e| eyre!("{flag} {}: {e}", parent.display()))?;
+    }
+
+    let path = dir.join(LOCK);
+    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| eyre!("{flag} {}: {e}", path.display()))?;
+    match try_lock(&f) {
+        Ok(true) => Ok(f),
+        Ok(false) => bail!("{flag} {}: another run is using this checkpoint directory", dir.display()),
+        Err(e) => bail!("{flag} {}: {e}", path.display()),
+    }
+}
+
+/// Takes the exclusive lock std's `File::try_lock` takes, without needing its Rust 1.89, and
+/// says whether it got it
+fn try_lock(f: &File) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is open for the call, and flock touches nothing else
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(true);
+        }
+
+        let e = std::io::Error::last_os_error();
+        if e.kind() == std::io::ErrorKind::WouldBlock { Ok(false) } else { Err(e) }
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, ERROR_LOCK_VIOLATION};
+        use windows_sys::Win32::Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx};
+        // SAFETY: OVERLAPPED is plain data, all zeros locks from offset 0
+        let mut at = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle is open for the call, and `at` outlives it
+        if unsafe { LockFileEx(f.as_raw_handle(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, u32::MAX, u32::MAX, &mut at) } != 0 {
+            return Ok(true);
+        }
+
+        let e = std::io::Error::last_os_error();
+        let held = [ERROR_LOCK_VIOLATION, ERROR_IO_PENDING].map(|c| Some(c as i32));
+        if held.contains(&e.raw_os_error()) { Ok(false) } else { Err(e) }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = f;
+        Ok(true)
+    }
+}
+
+/// The checkpoint `dir/manifest.json` names, checked against the model `id` and its files
+fn load(dir: &Path, id: &Value) -> Result<Loaded> {
+    let bad = |why: &str| eyre!("--recover {}: {why}", dir.display());
+    let text = match fs::read(dir.join(MANIFEST)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(bad(&format!("no checkpoint here ({MANIFEST} is missing); --checkpoint DIR saves one")));
+        }
+        Err(e) => return Err(bad(&format!("{MANIFEST}: {e}"))),
+    };
+    let m: Value = serde_json::from_slice(&text).map_err(|e| bad(&format!("{MANIFEST} is corrupt or truncated ({e})")))?;
+    if m.get("format").and_then(Value::as_str) != Some(FORMAT) {
+        return Err(bad(&format!("{MANIFEST} is not a warpspec checkpoint")));
+    }
+
+    match m.get("version").and_then(Value::as_u64) {
+        Some(VERSION) => {}
+        v => return Err(bad(&format!("checkpoint format version {} is not this build's {VERSION}", v.map_or("?".to_string(), |v| v.to_string())))),
+    }
+
+    let mut body = m.clone();
+    let sum = body.as_object_mut().and_then(|o| o.remove("checksum"));
+    if sum.as_ref().and_then(Value::as_str) != Some(format!("{:016x}", fnv(body.to_string().as_bytes())).as_str()) {
+        return Err(bad(&format!("{MANIFEST} is corrupt: its contents do not match its checksum")));
+    }
+
+    let saved = m.get("identity").ok_or_else(|| bad(&format!("{MANIFEST} has no model identity")))?;
+    if let Some(obj) = id.as_object() {
+        for (k, want) in obj {
+            let got = saved.get(k).unwrap_or(&Value::Null);
+            if got != want {
+                let why = match k.as_str() {
+                    "source_hash" => "the checkpoint is of a different model: the spec, its cfg or a generator flag such as --int-bits differs from the run that saved it".to_string(),
+                    _ => format!("the checkpoint is of a different model: its {k} is {got}, this model's is {want}"),
+                };
+                return Err(bad(&why));
+            }
+        }
+    }
+
+    let parse = || -> Option<Loaded> {
+        let t = m.get("totals")?;
+        let u = |k: &str| t.get(k).and_then(Value::as_u64);
+        let tot = Totals { gen_all: u("generated_all")?, gen_in: u("generated_in_model")?, distinct: u("distinct")?, depth: u("depth")?, widest: u("widest_level")? };
+        let data = m.get("data")?.as_str()?;
+        if !ours(data) || data.ends_with(".tmp") {
+            return None;
+        }
+
+        let visited = m.get("visited")?.as_array()?.iter().map(Segment::parse).collect::<Option<Vec<_>>>()?;
+        let f = m.get("frontier")?;
+        Some(Loaded {
+            from: dir.to_path_buf(),
+            name: data.to_string(),
+            data: dir.join(data),
+            seq: m.get("seq")?.as_u64()?,
+            tot,
+            visited,
+            frontier: Entry::parse(f)?,
+            states: f.get("states")?.as_u64()?,
+            seconds: m.get("milliseconds").and_then(Value::as_u64).unwrap_or(0) as f64 / 1000.0,
+        })
+    };
+    let l = parse().ok_or_else(|| bad(&format!("{MANIFEST} is corrupt: a field is missing or malformed")))?;
+    if l.frontier.words != l.states * id["state_words"].as_u64().unwrap_or(0) {
+        return Err(bad(&format!("{MANIFEST} is corrupt: its frontier's length does not match its states")));
+    }
+
+    // a truncated or missing file fails here, before the run starts; contents are checked as
+    // they are read
+    for e in l.visited.iter().map(|s| &s.entry).chain([&l.frontier]) {
+        let path = l.data.join(&e.name);
+        let len = fs::metadata(&path).map_err(|err| bad(&format!("{}: {err}", path.display())))?.len();
+        if len != e.words * 8 {
+            return Err(bad(&format!("{} is truncated or corrupt: {len} bytes where the checkpoint saved {}", path.display(), e.words * 8)));
+        }
+    }
+
+    Ok(l)
+}
+
+impl Session {
+    /// The run's checkpointing, or None without `--checkpoint` or `--recover`; loads the
+    /// checkpoint `--recover` names and catches SIGINT and SIGTERM
+    pub(crate) fn open<P: Spec>(args: &CheckpointArgs, mode: Mode) -> Result<Option<Self>> {
+        args.validate()?;
+        if !args.active() {
+            return Ok(None);
+        }
+
+        // a signal from here on pauses at the first level boundary rather than ending the run
+        install_handlers();
+        let id = identity::<P>();
+        let dir = args.checkpoint.clone().or_else(|| args.recover.clone()).expect("active");
+        let flag = if args.checkpoint.is_some() { "--checkpoint" } else { "--recover" };
+        // the locks come first, so no other run saves into a checkpoint while this one reads it
+        let mut locks = vec![lock(&dir, flag)?];
+        let same = args.recover.as_deref().is_some_and(|r| same_dir(r, &dir));
+        if let (Some(r), false) = (&args.recover, same) {
+            locks.push(lock(r, "--recover")?);
+        }
+
+        let resume = args.recover.as_deref().map(|d| load(d, &id)).transpose()?;
+        if !same {
+            if dir.join(MANIFEST).exists() {
+                bail!("--checkpoint {}: the directory holds a checkpoint already; resume it with --recover {}, or remove it", dir.display(), dir.display());
+            }
+
+            // a new checkpoint goes in a directory of its own, so no save removes another's file;
+            // a first save that never committed leaves only names the next first save replaces
+            let first = [LOCK, "ckpt-0", "ckpt-0.tmp", "manifest.json.tmp"];
+            let other = fs::read_dir(&dir)?.flatten().map(|e| e.file_name()).find(|n| !first.iter().any(|f| n == f));
+            if let Some(n) = other {
+                bail!("--checkpoint {}: the directory holds {} already; checkpoints go in a new or empty directory", dir.display(), n.to_string_lossy());
+            }
+        }
+
+        let pause_at = match std::env::var(PAUSE_AT_DEPTH) {
+            Ok(v) => Some(v.trim().parse::<u64>().map_err(|_| eyre!("{PAUSE_AT_DEPTH}={v:?} is not a depth"))?),
+            Err(_) => None,
+        };
+        let now = Instant::now();
+        let (seq, saved_depth, committed) = match (&resume, same) {
+            (Some(l), true) => (l.seq + 1, Some(l.tot.depth), Some(l.name.clone())),
+            _ => (0, None, None),
+        };
+        Ok(Some(Self {
+            dir,
+            interval: Duration::from_secs(args.checkpoint_interval.unwrap_or(DEFAULT_INTERVAL)),
+            last: now,
+            started: now,
+            seq,
+            saved_depth,
+            pause_at,
+            saves: 0,
+            save_s: 0.0,
+            mode,
+            identity: id,
+            resumed: resume.as_ref().map(|l| (l.from.clone(), l.tot.depth)),
+            prior_s: resume.as_ref().map_or(0.0, |l| l.seconds),
+            resume,
+            committed,
+            _locks: locks,
+        }))
+    }
+
+    /// The checkpoint to resume from, once
+    pub(crate) fn take_resume(&mut self) -> Option<Loaded> {
+        self.resume.take()
+    }
+
+    /// What the level boundary at `depth` does: pause when a signal or the testing hook asks,
+    /// else save once the interval has passed since the last save
+    fn step(&self, depth: u64) -> Step {
+        if PAUSE.load(Ordering::SeqCst) || self.pause_at.is_some_and(|d| depth >= d) {
+            Step::Pause
+        } else if self.last.elapsed() >= self.interval && self.saved_depth != Some(depth) {
+            Step::Save
+        } else {
+            Step::Go
+        }
+    }
+
+    /// At the boundary before the level at `depth` (`tot.depth`) expands: saves when the step
+    /// says to, writing the visited set and the frontier through `write`. True when the run
+    /// should stop here, paused
+    pub(crate) fn boundary(&mut self, tot: &Totals, write: impl FnOnce(&mut Stage) -> Result<()>) -> Result<bool> {
+        let step = self.step(tot.depth);
+        if step == Step::Go || self.saved_depth == Some(tot.depth) {
+            return Ok(step == Step::Pause);
+        }
+
+        self.save(tot, write)?;
+        // a signal that came during the save pauses here, on the checkpoint just written
+        Ok(step == Step::Pause || PAUSE.load(Ordering::SeqCst))
+    }
+
+    fn save(&mut self, tot: &Totals, write: impl FnOnce(&mut Stage) -> Result<()>) -> Result<()> {
+        let t = Instant::now();
+        let name = format!("ckpt-{}", self.seq);
+        if self.committed.as_deref() == Some(name.as_str()) {
+            bail!("checker error: checkpoint {name} would replace the committed one");
+        }
+
+        // what an interrupted save left under this save's names was never committed
+        let (tmp, data) = (self.dir.join(format!("{name}.tmp")), self.dir.join(&name));
+        for stale in [&tmp, &data] {
+            if stale.exists() {
+                fs::remove_dir_all(stale)?;
+            }
+        }
+
+        fs::create_dir(&tmp).map_err(|e| eyre!("--checkpoint {}: {e}", tmp.display()))?;
+        let mut st = Stage { dir: tmp.clone(), visited: Vec::new(), frontier: None };
+        write(&mut st)?;
+        let (frontier, states) = st.frontier.take().ok_or_else(|| eyre!("checker error: a checkpoint without its frontier"))?;
+        sync_dir(&tmp)?;
+        rename(&tmp, &data, &self.dir)?;
+        let mut fr = frontier.to_json();
+        fr["states"] = json!(states);
+        let mut manifest = json!({
+            "format": FORMAT,
+            "version": VERSION,
+            "seq": self.seq,
+            "data": name,
+            "mode": self.mode.name(),
+            "identity": self.identity,
+            "totals": {"generated_all": tot.gen_all, "generated_in_model": tot.gen_in, "distinct": tot.distinct, "depth": tot.depth, "widest_level": tot.widest},
+            "visited": st.visited.iter().map(Segment::to_json).collect::<Vec<_>>(),
+            "frontier": fr,
+            // a whole number, since a float may not parse back to the bits the checksum saw
+            "milliseconds": ((self.prior_s + self.started.elapsed().as_secs_f64()) * 1000.0).round() as u64,
+        });
+        manifest["checksum"] = json!(format!("{:016x}", fnv(manifest.to_string().as_bytes())));
+        let next = self.dir.join(format!("{MANIFEST}.tmp"));
+        {
+            let mut f = File::create(&next)?;
+            f.write_all(serde_json::to_string_pretty(&manifest)?.as_bytes())?;
+            f.sync_all()?;
+        }
+
+        rename(&next, &self.dir.join(MANIFEST), &self.dir)?;
+        // the new manifest is on disk, so the data the last one named is stale; nothing else
+        // here is removed, as a save knows only the names it wrote
+        if let Some(old) = self.committed.replace(name) {
+            let _ = fs::remove_dir_all(self.dir.join(old));
+        }
+
+        self.seq += 1;
+        self.saves += 1;
+        self.saved_depth = Some(tot.depth);
+        self.last = Instant::now();
+        self.save_s += t.elapsed().as_secs_f64();
+        Ok(())
+    }
+
+    /// Adds the checkpointing report to a run's summary, marking it paused when it stopped at
+    /// a boundary
+    pub(crate) fn report(&self, mut out: Value, paused: bool) -> Value {
+        out["checkpoint"] = json!({
+            "dir": self.dir.display().to_string(),
+            "saves": self.saves,
+            "save_s": self.save_s,
+            "depth": self.saved_depth,
+            "mode": self.mode.name(),
+            "recovered_from": self.resumed.as_ref().map(|(d, _)| d.display().to_string()),
+            "recovered_depth": self.resumed.as_ref().map(|(_, d)| d),
+            "seconds_total": self.prior_s + self.started.elapsed().as_secs_f64(),
+        });
+        if paused {
+            out["status"] = json!("paused");
+        }
+
+        out
+    }
+}
+
+/// Whether two paths name one directory
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// Saves the plain table's keys as one segment
+pub(crate) fn put_table(st: &mut Stage, t: &FpTable) -> Result<()> {
+    st.visited(Kind::Keys, |out| {
+        let mut buf = Vec::with_capacity(BLOCK);
+        for slot in t.0.iter() {
+            let k = slot.load(Ordering::Relaxed);
+            if k != 0 {
+                buf.push(k);
+                if buf.len() == BLOCK {
+                    out.put(&buf)?;
+                    buf.clear();
+                }
+            }
+        }
+
+        out.put(&buf)
+    })
+}
+
+/// Saves the compact set's buckets as they are, as one segment
+pub(crate) fn put_cset(st: &mut Stage, v: &CSet) -> Result<()> {
+    st.visited(Kind::Buckets(v.g.nb), |out| {
+        let mut buf = Vec::with_capacity(BLOCK);
+        for c in v.w.chunks(BLOCK) {
+            buf.clear();
+            buf.extend(c.iter().map(|w| w.load(Ordering::Relaxed)));
+            out.put(&buf)?;
+        }
+
+        Ok(())
+    })
+}
+
+/// Saves a level kept as vectors of states
+pub(crate) fn put_states<P: Spec>(st: &mut Stage, cur: &[Vec<P::St>]) -> Result<()> {
+    st.frontier(P::W, |out| {
+        let mut buf = Vec::with_capacity(BLOCK);
+        for s in cur.iter().flatten() {
+            buf.extend_from_slice(s.as_ref());
+            if buf.len() >= BLOCK {
+                out.put(&buf)?;
+                buf.clear();
+            }
+        }
+
+        out.put(&buf)
+    })
+}
+
+/// Puts every saved fingerprint into the plain table
+pub(crate) fn restore_table<P: Spec>(l: &Loaded, t: &FpTable, threads: usize) -> Result<()> {
+    for seg in l.segments() {
+        l.read_keys(seg, threads, |keys| {
+            let full: u64 = par_over(&[keys], threads, || 0u64, |full, &k| *full += u64::from(t.insert::<P>(k) == 2)).into_iter().sum();
+            if full > 0 {
+                bail!("checker error: table full: the checkpoint's {} states do not fit in {} slots; raise --slots", l.tot.distinct, t.0.len());
+            }
+
+            Ok(())
+        })?;
+    }
+
+    Ok(())
+}
+
+/// Puts every saved fingerprint into the compact set, which starts empty: a saved compact set
+/// of the same geometry comes back word for word, so it holds what it held however full it
+/// was, and anything else is inserted key by key; keys repeat only across segments
+pub(crate) fn restore_cset(l: &Loaded, v: &CSet, threads: usize) -> Result<()> {
+    for (i, seg) in l.segments().iter().enumerate() {
+        if i == 0 && seg.kind == Kind::Buckets(v.g.nb) {
+            let mut at = 0;
+            l.read(seg, |words| {
+                for (a, &w) in v.w[at..at + words.len()].iter().zip(words) {
+                    a.store(w, Ordering::Relaxed);
+                }
+
+                at += words.len();
+                Ok(())
+            })?;
+            continue;
+        }
+
+        l.read_keys(seg, threads, |keys| {
+            // a segment's keys are distinct, so the inserts after this filter race only with
+            // each other on distinct keys, as `CSet::add` needs
+            let fresh: Vec<u64> = par_over(&[keys], threads, Vec::new, |f: &mut Vec<u64>, &k| {
+                if !v.has(k) {
+                    f.push(k);
+                }
+            })
+            .concat();
+            let lost: u64 = par_over(&[fresh], threads, || 0u64, |lost, &k| *lost += u64::from(!v.add(k))).into_iter().sum();
+            if lost > 0 {
+                bail!("checker error: compact set full: the checkpoint's {} states do not fit in {} buckets; raise --compact or add --spill", l.tot.distinct, v.g.nb);
+            }
+
+            Ok(())
+        })?;
+    }
+
+    Ok(())
+}
+
+/// The saved frontier as one vector of states
+pub(crate) fn restore_states<P: Spec>(l: &Loaded) -> Result<Vec<Vec<P::St>>> {
+    let mut states = Vec::with_capacity(l.states as usize);
+    l.read_frontier(P::W, |words| {
+        states.extend(words.chunks_exact(P::W).map(P::load));
+        Ok(())
+    })?;
+    Ok(vec![states])
+}
+
+/// `out`, with the checkpointing report when the run has one
+pub(crate) fn reported(ck: Option<Session>, out: Value, paused: bool) -> Value {
+    match ck {
+        Some(ck) => ck.report(out, paused),
+        None => out,
+    }
+}

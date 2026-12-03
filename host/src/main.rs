@@ -2,7 +2,7 @@
 //! BFS that share one successor function (model/ewd998.rs), and a GPU fingerprint-set
 //! insert benchmark. `lm-*` commands run hand-compiled LamportMutex (src/lamport.rs) the
 //! same way, and `gen-*` commands run models tla-gpu-gen wrote (src/generated.rs). Each
-//! prints one JSON object
+//! prints one JSON object; a run paused at a checkpoint (`--checkpoint`) exits 3
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
@@ -16,12 +16,14 @@ mod ewd998;
 
 use ewd998::{Params, Sink};
 
+mod checkpoint;
 mod continue_check;
 mod dfid;
 mod generated;
 mod lamport;
 mod liveness;
 mod memory;
+mod simulate;
 mod spill;
 mod trace;
 
@@ -132,6 +134,8 @@ enum Cmd {
         /// TLC's -continue does, and report each kind with a trace to its first state
         #[arg(long = "continue")]
         continue_search: bool,
+        #[command(flatten)]
+        checkpoint: checkpoint::CheckpointArgs,
     },
     /// Depth-first iterative deepening of a generated model on one CPU thread, TLC's `-dfid`
     GenCpuDfid {
@@ -140,6 +144,16 @@ enum Cmd {
         /// Explore behaviors of at most this many states, Init's counting as the first
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         max_depth: u32,
+    },
+    /// Random-walk simulation of a generated model on the CPU, TLC's -simulate: walks random
+    /// behaviors, checking invariants and deadlock, instead of searching every state
+    GenCpuSimulate {
+        #[command(flatten)]
+        model: generated::GenArgs,
+        #[arg(long, default_value_t = 24)]
+        threads: usize,
+        #[command(flatten)]
+        sim: simulate::SimArgs,
     },
     /// Breadth-first search of a generated model on GPU 0
     GenGpuBfs {
@@ -202,13 +216,19 @@ impl Cmd {
             Cmd::LmCpuBfs { model, .. } | Cmd::LmGpuBfs { model, .. } => {
                 model.params()?;
             }
-            Cmd::GenCpuBfs { model, compact, spill, continue_search, .. } => {
+            Cmd::GenCpuBfs { model, compact, spill, continue_search, checkpoint, .. } => {
                 check_gen(model, *compact, spill)?;
                 if *continue_search && compact.is_some() {
                     bail!("--continue keeps the visited set in the fingerprint table; it cannot take --compact or --spill");
                 }
+                // --continue's search keeps every failure's trace state, which no checkpoint saves
+                if *continue_search && checkpoint.active() {
+                    bail!("--continue cannot take --checkpoint or --recover; checkpoints save the search that stops at its first failure");
+                }
+                checkpoint.validate()?;
             }
             Cmd::GenCpuDfid { model, .. } => check_model(model)?,
+            Cmd::GenCpuSimulate { model, .. } => check_gen(model, None, &spill::SpillArgs::default())?,
             Cmd::GenGpuBfs { model, compact, candidates, spill, .. } => {
                 check_gen(model, *compact, spill)?;
                 if candidates.is_some() && compact.is_none() {
@@ -761,12 +781,20 @@ fn main() -> Result<()> {
     let out = match run(cmd) {
         Ok(out) => out,
         Err(e) => {
-            // a counterexample goes to stderr as TLC prints it and to stdout as the run's JSON
-            if let Some(stop) = e.downcast_ref::<generated::Stopped>()
-                && let Some(t) = &stop.trace
-            {
-                eprint!("{}", t.text);
-                println!("{}", t.json);
+            // a counterexample goes to stderr as TLC prints it and to stdout as the run's JSON,
+            // with what the run measured when it reports that on a stop too
+            if let Some(stop) = e.downcast_ref::<generated::Stopped>() {
+                if let Some(t) = &stop.trace {
+                    eprint!("{}", t.text);
+                }
+
+                let mut out = stop.summary.clone().unwrap_or_else(|| json!({}));
+                if let (Some(o), Some(Value::Object(t))) = (out.as_object_mut(), stop.trace.as_ref().map(|t| &t.json)) {
+                    o.extend(t.clone());
+                }
+                if out.as_object().is_some_and(|o| !o.is_empty()) {
+                    println!("{out}");
+                }
             }
 
             return Err(e);
@@ -774,9 +802,12 @@ fn main() -> Result<()> {
     };
 
     println!("{out}");
-    // a violated property is the run's verdict, printed above; the exit code tells it apart
-    if out.get("status").and_then(Value::as_str).is_some_and(|s| s != "ok") {
-        std::process::exit(1);
+    // a violated property is the run's verdict, printed above; the exit code tells it apart,
+    // and tells a run paused at a checkpoint from both
+    match out.get("status").and_then(Value::as_str) {
+        Some("paused") => std::process::exit(3),
+        Some(s) if s != "ok" => std::process::exit(1),
+        _ => {}
     }
 
     Ok(())
@@ -792,8 +823,9 @@ fn run(cmd: Cmd) -> Result<Value> {
         #[cfg(feature = "gpu")]
         Cmd::GpuBfs { model, slots, frontier, levels } => gpu::bfs(model.params()?, slots, frontier, levels)?,
         Cmd::GenCpuBfs { model, threads, slots, continue_search: true, .. } => generated::cpu_continue(&model, threads, slots)?,
-        Cmd::GenCpuBfs { model, threads, slots, compact, spill, continue_search: false } => generated::cpu_bfs(&model, threads, slots, compact, &spill)?,
+        Cmd::GenCpuBfs { model, threads, slots, compact, spill, continue_search: false, checkpoint } => generated::cpu_bfs(&model, threads, slots, compact, &spill, &checkpoint)?,
         Cmd::GenCpuDfid { model, max_depth } => generated::cpu_dfid(&model, max_depth)?,
+        Cmd::GenCpuSimulate { model, threads, sim } => generated::simulate(&model, threads, &sim)?,
         #[cfg(feature = "gpu")]
         Cmd::GenGpuBfs { model, slots, frontier, candidates, levels, compact, spill } => generated::gpu::bfs(&model, slots, frontier, candidates.unwrap_or(frontier), levels, compact, &spill)?,
         #[cfg(feature = "gpu")]

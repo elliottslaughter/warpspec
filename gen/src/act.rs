@@ -14,7 +14,7 @@ use crate::stage::{
     is_fresh, lookup,
 };
 use std::rc::Rc;
-use tla_mc::ast::{Ast, Bound, Def};
+use warpspec_syntax::lower::{Ast, Bound, Def};
 
 /// The code of an integer value
 fn int_code(v: &V) -> String {
@@ -25,8 +25,8 @@ fn int_code(v: &V) -> String {
     }
 }
 
-/// The operator `\\cdot` is read as, since tla-mc does not parse it
-pub const CDOT: &str = "\\oslash";
+/// Action composition
+pub const CDOT: &str = "\\cdot";
 
 impl<'a> Gen<'a> {
     fn guard(&self, mut br: Cx, v: V) -> R<Option<Cx>> {

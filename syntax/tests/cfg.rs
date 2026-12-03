@@ -360,6 +360,7 @@ fn malformed_configs_fail_where_they_go_wrong() {
             "unexpected character ';'",
             (1, 11),
         ),
+        ("INIT\u{a0}Init\n", "unexpected character '\\u{a0}'", (1, 5)),
         (
             "CHECK_DEADLOCK maybe\n",
             "CHECK_DEADLOCK takes TRUE or FALSE, not maybe",

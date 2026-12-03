@@ -155,8 +155,7 @@ fn adapter_gives_tlc_verdicts() {
     assert_eq!(encoding.exit_code(), adapter::EXIT_ENCODING);
 
     // TLC finds Inv violated in the initial state; warpspec once tightened x's range to Inv's
-    // bound and stopped on Init's own value (fuzz finding F1), which the adapter files as an
-    // encoding stop
+    // bound and stopped on Init's own value, which the adapter files as an encoding stop
     let init = check("specs", "InitFit");
     assert_eq!(
         init,

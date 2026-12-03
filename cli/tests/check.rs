@@ -1196,3 +1196,569 @@ mod continue_search {
         }
     }
 }
+
+/// A fresh directory under the target directory
+fn fresh_dir(name: &str) -> PathBuf {
+    let d = target().join(name);
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+#[test]
+fn checkpoint_pauses_and_recover_ends_with_tlc_counts() {
+    let dir = fresh_dir("checkpoint-cli");
+    let spill = target().join("checkpoint-cli-spill");
+    std::fs::create_dir_all(&spill).expect("spill dir");
+    let (d, sp) = (dir.to_str().expect("utf-8"), spill.to_str().expect("utf-8"));
+    let spec = [
+        "check",
+        "specs/ewd998/EWD998.tla",
+        "specs/ewd998/EWD998_N3_safety.cfg",
+        "--threads",
+        "8",
+        "--json",
+    ];
+    // no --cpu: a checkpointing check runs on the CPU; the testing hook pauses it at depth 30
+    // as Ctrl-C would, saving the spill tier's runs to resume without --spill
+    let save = [
+        "--checkpoint",
+        d,
+        "--checkpoint-interval",
+        "0",
+        "--compact",
+        "1024",
+        "--slots",
+        "2^16",
+        "--spill",
+        sp,
+        "--spill-ram",
+        "64K",
+    ];
+    let paused = warpspec(&[&spec[..], &save].concat())
+        .env("TLAGPU_PAUSE_AT_DEPTH", "30")
+        .output()
+        .expect("run warpspec");
+    let v = json(&paused);
+    assert_eq!(paused.status.code(), Some(3), "{v}");
+    assert_eq!(
+        (v["result"].as_str(), v["exit_code"].as_u64()),
+        (Some("paused"), Some(3))
+    );
+    assert_eq!(v["backend"], "cpu");
+    assert_eq!(v["stats"]["depth"], 30, "{v}");
+    assert_eq!(v["checkpoint"]["dir"], d, "{v}");
+    assert!(dir.join("manifest.json").is_file());
+
+    let done = run(&[&spec[..], &["--recover", d]].concat());
+    let v = json(&done);
+    assert_eq!(done.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (1_520_618, 11_238_019, 59));
+    assert_eq!(v["checkpoint"]["recovered_depth"], 30, "{v}");
+
+    // checkpoints save the CPU search
+    let gpu = run(&[
+        "check",
+        "specs/ewd998/EWD998.tla",
+        "--gpu",
+        "--checkpoint",
+        d,
+    ]);
+    assert_eq!(gpu.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&gpu.stderr).contains("--checkpoint"),
+        "{gpu:?}"
+    );
+    let lone = run(&[
+        "check",
+        "specs/ewd998/EWD998.tla",
+        "--checkpoint-interval",
+        "5",
+    ]);
+    assert_eq!(lone.status.code(), Some(1));
+    // a checkpoint of another spec is refused, naming why
+    let other = run(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--json",
+        "--recover",
+        d,
+    ]);
+    let v = json(&other);
+    assert_eq!(other.status.code(), Some(1), "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("the checkpoint is of a different model")),
+        "{v}"
+    );
+    // the liveness pass keeps no checkpoint, so asking for one with it is a usage error
+    let live_dir = fresh_dir("checkpoint-cli-live");
+    let live = run(&[
+        "check",
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounterUnfair.cfg",
+        "--json",
+        "--checkpoint",
+        live_dir.to_str().expect("utf-8"),
+    ]);
+    let v = json(&live);
+    assert_eq!(live.status.code(), Some(1), "{v}");
+    assert_eq!(v["error"]["kind"], "usage", "{v}");
+}
+
+#[test]
+fn violation_after_recover_prints_the_trace_from_init() {
+    let dir = fresh_dir("checkpoint-cli-jugs");
+    let d = dir.to_str().expect("utf-8");
+    let paused = warpspec(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--checkpoint",
+        d,
+        "--checkpoint-interval",
+        "0",
+    ])
+    .env("TLAGPU_PAUSE_AT_DEPTH", "2")
+    .output()
+    .expect("run warpspec");
+    let text = stdout(&paused);
+    assert_eq!(paused.status.code(), Some(3), "{text}");
+    assert!(text.contains("Paused: the search is saved"), "{text}");
+    assert!(
+        text.contains(&format!("Resume with: --recover {d}")),
+        "{text}"
+    );
+
+    let human = run(&["check", "cli/tests/specs/Jugs.tla", "--recover", d]);
+    let text = stdout(&human);
+    assert_eq!(human.status.code(), Some(12), "{text}");
+    assert!(
+        text.contains("Error: Invariant NotSolved is violated."),
+        "{text}"
+    );
+    assert!(text.contains("State 1: <Initial predicate>"), "{text}");
+    let out = run(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--json",
+        "--recover",
+        d,
+    ]);
+    let v = json(&out);
+    let steps = v["trace"].as_array().expect("trace array");
+    assert_eq!(steps.len(), 7, "{v}");
+    assert_eq!(steps[0]["action"], "Initial predicate", "{v}");
+    assert_eq!(steps[6]["vars"]["big"], 4, "{v}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signal_to_warpspec_pauses_the_check() {
+    // SIGTERM as a supervisor sends it, and SIGINT as `kill -INT` sends it, to warpspec's pid
+    // alone; the runner sits in its own process group, so it hears of either only from warpspec
+    for sig in ["TERM", "INT"] {
+        let dir = fresh_dir(&format!("checkpoint-cli-sig{sig}"));
+        let mut cmd = warpspec(&[
+            "check",
+            "specs/ewd998/EWD998.tla",
+            "specs/ewd998/EWD998_N3_safety.cfg",
+            "--threads",
+            "1",
+            "--json",
+            "--checkpoint",
+            dir.to_str().expect("utf-8"),
+            "--checkpoint-interval",
+            "0",
+        ]);
+        let child = cmd
+            .env_remove("TLAGPU_PAUSE_AT_DEPTH")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run warpspec");
+        let start = Instant::now();
+        while !dir.join("manifest.json").exists() {
+            assert!(start.elapsed().as_secs() < 600, "no checkpoint appeared");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let sent = Command::new("kill")
+            .args([format!("-{sig}"), child.id().to_string()])
+            .status()
+            .expect("run kill");
+        assert!(sent.success());
+        let out = child.wait_with_output().expect("wait for warpspec");
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(3), "SIG{sig}: {v}");
+        assert_eq!(v["result"], "paused", "SIG{sig}: {v}");
+        assert!(
+            v["stats"]["depth"].as_u64().is_some_and(|d| d < 59),
+            "SIG{sig}: {v}"
+        );
+    }
+}
+
+/// A `--simulate` run's counts, without the timings that differ from run to run
+fn simulation_counts(v: &Value) -> Value {
+    let mut s = v["simulation"].clone();
+    let o = s.as_object_mut().expect("a simulation object");
+    o.remove("seconds");
+    o.remove("states_per_s");
+    s
+}
+
+#[test]
+fn simulate_finds_the_same_violation_on_any_thread_count() {
+    let sim = |threads: &str| {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/Jugs.tla",
+            "--simulate",
+            "--seed",
+            "3",
+            "--threads",
+            threads,
+            "--json",
+        ]);
+        assert_eq!(out.status.code(), Some(12), "{}", stdout(&out));
+        json(&out)
+    };
+    let one = sim("1");
+    let four = sim("4");
+    assert_eq!(one["result"], "violation");
+    assert_eq!(one["mode"], "simulate");
+    assert_eq!(one["violation"]["property"], "NotSolved");
+    assert_eq!(one["backend"], "cpu");
+    assert!(one["stats"].is_null(), "{one}");
+    let s = &one["simulation"];
+    assert_eq!(
+        (&s["seed"], &s["traces"], &s["depth"]),
+        (
+            &serde_json::json!(3),
+            &serde_json::json!(10_000),
+            &serde_json::json!(100)
+        )
+    );
+    let failing = s["failing_trace"].as_u64().expect("the failing behavior");
+    assert_eq!(s["traces_completed"].as_u64(), Some(failing), "{s}");
+    assert!(s["states_generated"].as_u64().expect("states") > 0, "{s}");
+    let steps = one["trace"].as_array().expect("the behavior's states");
+    assert!(steps.len() as u64 <= 101, "{one}");
+    assert_eq!(steps[0]["action"], "Initial predicate");
+    assert_eq!(
+        steps.last().expect("a last state")["vars"]["big"],
+        4,
+        "{one}"
+    );
+    // the seed alone fixes the behaviors, the failure and the counts
+    assert_eq!(one["trace"], four["trace"]);
+    assert_eq!(simulation_counts(&one), simulation_counts(&four));
+    // the default backend says why it simulates on the CPU
+    let notes = one["notes"].to_string();
+    assert!(
+        notes.contains("--simulate has no GPU kernels yet"),
+        "{notes}"
+    );
+
+    let human = run(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--simulate",
+        "--seed",
+        "3",
+        "--cpu",
+    ]);
+    let text = stdout(&human);
+    assert_eq!(human.status.code(), Some(12), "{text}");
+    assert!(
+        text.contains("simulating Jugs.tla with Jugs.cfg on the CPU"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Error: Invariant NotSolved is violated."),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("State {}: <", steps.len())),
+        "{text}"
+    );
+    assert!(
+        text.contains("rerun with --seed 3 to reproduce it"),
+        "{text}"
+    );
+
+    let quiet = run(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--simulate",
+        "--seed",
+        "3",
+        "--cpu",
+        "--no-trace",
+        "--json",
+    ]);
+    assert_eq!(quiet.status.code(), Some(12));
+    let v = json(&quiet);
+    assert!(v["trace"].is_null(), "{v}");
+    assert_eq!(simulation_counts(&v), simulation_counts(&one));
+}
+
+#[test]
+fn simulate_deadlock_exits_11_with_its_path() {
+    let out = run(&[
+        "check",
+        "cli/tests/specs/Countdown.tla",
+        "--simulate",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(11), "{}", stdout(&out));
+    let v = json(&out);
+    assert_eq!(v["result"], "deadlock");
+    let xs: Vec<Option<u64>> = v["trace"]
+        .as_array()
+        .expect("the behavior's states")
+        .iter()
+        .map(|s| s["vars"]["x"].as_u64())
+        .collect();
+    assert_eq!(xs, [Some(3), Some(2), Some(1), Some(0)]);
+    // a random seed is reported, to repeat the run
+    assert!(
+        v["simulation"]["seed"]
+            .as_u64()
+            .is_some_and(|s| s < 1 << 53),
+        "{v}"
+    );
+    assert_eq!(v["simulation"]["failing_trace"], 0);
+}
+
+#[test]
+fn simulate_safe_spec_walks_every_trace() {
+    let args = [
+        "check",
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounter.cfg",
+        "--simulate",
+        "--skip-liveness",
+        "--num-traces",
+        "500",
+        "--depth",
+        "20",
+        "--seed",
+        "11",
+        "--cpu",
+    ];
+    let out = run(&[&args[..], &["--json"]].concat());
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let v = json(&out);
+    assert_eq!(v["result"], "ok");
+    let s = &v["simulation"];
+    assert_eq!(s["traces_completed"], 500, "{v}");
+    assert!(s["failing_trace"].is_null());
+    assert!(
+        s["states_generated"].as_u64().expect("states") >= 500,
+        "{v}"
+    );
+    assert!(s["max_depth_reached"].as_u64().expect("depth") <= 20, "{v}");
+    assert!(v["trace"].is_null() && v["violation"].is_null());
+
+    let human = run(&args);
+    let text = stdout(&human);
+    assert_eq!(human.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains(
+            "Simulation completed. No error has been found in 500 behaviors of up to 20 steps."
+        ),
+        "{text}"
+    );
+    assert!(text.contains("rerun with --seed 11"), "{text}");
+}
+
+#[test]
+fn simulate_refuses_gpu_and_unchecked_properties_with_hints() {
+    let gpu = run(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--simulate",
+        "--gpu",
+        "--json",
+    ]);
+    assert_eq!(gpu.status.code(), Some(1));
+    let v = json(&gpu);
+    assert_eq!(v["error"]["kind"], "usage");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("--simulate"),
+        "{v}"
+    );
+    assert!(
+        v["error"]["hint"]
+            .as_str()
+            .expect("hint")
+            .contains("pass --cpu"),
+        "{v}"
+    );
+    let human = run(&["check", "cli/tests/specs/Jugs.tla", "--simulate", "--gpu"]);
+    assert_eq!(human.status.code(), Some(1));
+    assert!(
+        stdout(&human).contains("hint: drop --gpu or pass --cpu"),
+        "{}",
+        stdout(&human)
+    );
+
+    let live = run(&[
+        "check",
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounter.cfg",
+        "--simulate",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(live.status.code(), Some(1), "{}", stdout(&live));
+    let v = json(&live);
+    assert_eq!(v["error"]["kind"], "usage");
+    assert!(
+        v["error"]["hint"]
+            .as_str()
+            .expect("hint")
+            .contains("--skip-liveness"),
+        "{v}"
+    );
+
+    let bfs_flag = run(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--simulate",
+        "--compact",
+        "64",
+        "--json",
+    ]);
+    assert_eq!(bfs_flag.status.code(), Some(1));
+    let v = json(&bfs_flag);
+    assert_eq!(v["error"]["kind"], "usage");
+    assert_eq!(v["mode"], "simulate");
+
+    // after `--`, `--simulate` is a spec's name, so a usage error is no simulation's
+    let positional = run(&["check", "--json", "--threads", "0", "--", "--simulate"]);
+    assert_eq!(positional.status.code(), Some(1));
+    assert_eq!(json(&positional)["mode"], "exhaustive");
+}
+
+#[test]
+fn encoding_error_keeps_its_report_over_a_deadlock_trace() {
+    // x = 0 deadlocks in the same level whose x = 1 overflows the encoding; the error wins,
+    // and the deadlock's trace is no counterexample of it
+    let spec = [
+        "check",
+        "cli/tests/specs/DeadlockOverflow.tla",
+        "--cpu",
+        "--threads",
+        "1",
+    ];
+    let out = run(&[&spec[..], &["--json"]].concat());
+    assert_eq!(out.status.code(), Some(75), "{}", stdout(&out));
+    let v = json(&out);
+    assert_eq!(v["error"]["kind"], "encoding_overflow", "{v}");
+    assert!(v["trace"].is_null(), "{v}");
+    let text = stdout(&run(&spec));
+    assert!(text.contains("Error: Encoding overflow"), "{text}");
+    assert!(!text.contains("Deadlock reached"), "{text}");
+    assert!(!text.contains("State 1"), "{text}");
+}
+
+#[test]
+fn simulate_follows_tlcs_simulator_at_its_edges() {
+    // an Init no state satisfies has no behavior to walk, which is no pass
+    let empty = run(&[
+        "check",
+        "specs/regress/ParamAssume.tla",
+        "specs/regress/ParamAssume.cfg",
+        "--simulate",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(empty.status.code(), Some(1), "{}", stdout(&empty));
+    let v = json(&empty);
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("no initial state"),
+        "{v}"
+    );
+
+    // TLC's simulator calls a state whose successors the CONSTRAINT all prunes a deadlock
+    let pruned = run(&[
+        "check",
+        "specs/regress/Compose.tla",
+        "specs/regress/Compose.cfg",
+        "--simulate",
+        "--seed",
+        "1",
+        "--num-traces",
+        "2",
+        "--depth",
+        "20",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(pruned.status.code(), Some(11), "{}", stdout(&pruned));
+    let v = json(&pruned);
+    let last = &v["trace"]
+        .as_array()
+        .expect("the behavior's states")
+        .last()
+        .expect("a state")["vars"];
+    assert_eq!(
+        (&last["x"], &last["y"]),
+        (&serde_json::json!(6), &serde_json::json!(3)),
+        "{v}"
+    );
+
+    // a successor that fails to evaluate is no deadlock, even with no successor kept: the
+    // run stops as the error, with no deadlock trace, as the search does
+    let error = |json: bool| {
+        let base = [
+            "check",
+            "specs/regress/ConstraintErrorOrder.tla",
+            "--simulate",
+            "--seed",
+            "1",
+            "--cpu",
+        ];
+        run(&[&base[..], if json { &["--json"][..] } else { &[] }].concat())
+    };
+    let out = error(true);
+    assert_eq!(out.status.code(), Some(75), "{}", stdout(&out));
+    let v = json(&out);
+    assert_eq!(v["result"], "error");
+    assert_eq!(v["error"]["kind"], "encoding_overflow");
+    assert!(v["trace"].is_null(), "{v}");
+    let text = stdout(&error(false));
+    assert!(!text.contains("Deadlock"), "{text}");
+    assert!(text.contains("Error: Encoding overflow"), "{text}");
+
+    // an error evaluating an invariant prints the behavior that leads to it
+    let eval = run(&[
+        "check",
+        "specs/regress/SearchOrder.tla",
+        "specs/regress/SearchOrderEmptyBound.cfg",
+        "--simulate",
+        "--seed",
+        "1",
+        "--cpu",
+    ]);
+    let text = stdout(&eval);
+    assert_eq!(eval.status.code(), Some(76), "{text}");
+    assert_eq!(
+        text.matches("Evaluating invariant InvEmptyBound failed")
+            .count(),
+        1,
+        "{text}"
+    );
+    assert!(
+        text.contains("State 1: <Initial predicate>\nx = 0"),
+        "{text}"
+    );
+}

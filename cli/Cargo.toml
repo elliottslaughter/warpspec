@@ -36,6 +36,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 
+# passing Ctrl-C and SIGTERM to a checkpointing runner, which pauses on them
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
 # the Metal backend exists only on macOS
 [target.'cfg(target_os = "macos")'.dependencies]
 warpspec-metal = { path = "../metal", optional = true }

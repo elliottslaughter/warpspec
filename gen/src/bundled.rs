@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
-use tla_mc::ast::{Ast, Def, Module};
+use warpspec_syntax::lower::{Ast, Def, Module};
 
 /// The name a refused operator's body is rewritten to call; it is not an identifier, so no
 /// module can define or write it
@@ -20,10 +20,18 @@ macro_rules! bundle {
 }
 
 /// (module name, source): CommunityModules at `cbf7a66`, TLC's `TLCExt` and `Randomization`
-/// from tla2tools.jar v1.8.0 (`40a7882`), and TLC's `Bags` with `EXTENDS TLC`, as tla-mc
-/// vendors it; theorem modules are left out, since no model evaluates them
+/// from tla2tools.jar v1.8.0 (`40a7882`), TLC's `Bags` with `EXTENDS TLC`, as tla-mc vendored
+/// it, and the TLAPS proof modules from tlapm (`8759f9c`); the proof modules are loaded only so
+/// a spec that extends one checks, since no model evaluates them
 const SOURCES: &[(&str, &str)] = bundle![
     "" / "Bags",
+    "tlapm/" / "TLAPS",
+    "tlapm/" / "NaturalsInduction",
+    "tlapm/" / "WellFoundedInduction",
+    "tlapm/" / "FiniteSetTheorems",
+    "tlapm/" / "SequenceTheorems",
+    "CommunityModules/" / "SequencesExtTheorems",
+    "CommunityModules/" / "FunctionTheorems",
     "tla2tools/" / "TLCExt",
     "tla2tools/" / "Randomization",
     "CommunityModules/" / "BagsExt",
@@ -50,6 +58,11 @@ const SOURCES: &[(&str, &str)] = bundle![
     "CommunityModules/" / "UndirectedGraphs",
     "CommunityModules/" / "VectorClocks",
 ];
+
+/// Every built-in module, as (name, source)
+pub fn all() -> impl Iterator<Item = (&'static str, &'static str)> {
+    SOURCES.iter().copied()
+}
 
 /// The built-in source of module `name`
 pub fn source(name: &str) -> Option<&'static str> {
@@ -156,7 +169,7 @@ enum Binding {
 
 /// Operators TLC overrides in Java that the evaluator implements itself as TLC does, by module:
 /// Graphs' AreConnectedIn (directed reachability; the definition ranges over the infinite
-/// Seq(G.node)), Bitwise's `^^`, `&` and `|` (read as `\ominus`; the machine operations
+/// Seq(G.node)), Bitwise's `^^`, `&` and `|` (the machine operations
 /// of the helpers Xor, And and Or, where the definitions recurse on the bits), Bitwise's
 /// shiftR and Not (32-bit logical shift and complement, which differ from the definitions
 /// for a negative argument), SequencesExt's LongestCommonPrefix, and DyadicRationals'
@@ -165,7 +178,7 @@ const NATIVE: &[(&str, &str, Binding)] = &[
     ("Graphs", "AreConnectedIn", Binding::Operator),
     ("Bitwise", "^^", Binding::Helper),
     ("Bitwise", "&", Binding::Helper),
-    ("Bitwise", "\\ominus", Binding::Helper),
+    ("Bitwise", "|", Binding::Helper),
     ("Bitwise", "shiftR", Binding::Operator),
     ("Bitwise", "Not", Binding::Operator),
     ("SequencesExt", "LongestCommonPrefix", Binding::Operator),

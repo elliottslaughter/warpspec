@@ -1,5 +1,5 @@
 ---------------------------- MODULE ChooseNone ----------------------------
-\* FuzzTLA F5: a CHOOSE no element satisfies is TLC's evaluation error wherever it is
+\* A CHOOSE that no element satisfies is TLC's evaluation error wherever it is
 \* evaluated, and nowhere else
 EXTENDS Integers
 VARIABLE x

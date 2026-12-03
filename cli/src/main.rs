@@ -5,7 +5,8 @@
 //! Exit codes are TLC 1.8.0's: 0 no error, 10 a false assumption, 11 deadlock, 12 invariant or
 //! safety property violated, 13 temporal/liveness property violated, 76 an error evaluating an
 //! invariant, 75 one computing a successor, and 1 for anything that stopped the check itself
-//! (usage, an unsupported construct, a build failure, a full table)
+//! (usage, an unsupported construct, a build failure, a full table). A check paused at a
+//! checkpoint (`--checkpoint`, then Ctrl-C or SIGTERM) exits 3 and resumes with `--recover`
 //!
 //! On macOS the GPU is Metal: the generator also lowers the model to MSL, which the CLI
 //! compiles and searches in-process, so a GPU check needs no rustc (`metal` feature, on by
@@ -19,6 +20,7 @@ mod gpu_build;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod metal;
 mod outcome;
+mod pause;
 mod report;
 mod runner;
 mod runtime;
@@ -26,7 +28,7 @@ mod runtime;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 
 use crate::backend::BackendChoice;
 use crate::check::CheckOptions;
@@ -46,7 +48,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Check a spec: generate, compile (cached) and run the model checker
-    Check(CheckArgs),
+    Check(Box<CheckArgs>),
     /// Only generate the Rust model for a spec and cfg (what `check` compiles)
     Gen(GenArgs),
 }
@@ -68,6 +70,7 @@ struct GeneratorFlags {
 }
 
 #[derive(Args)]
+#[command(group(ArgGroup::new("checkpointing").args(["checkpoint", "recover"]).multiple(true)))]
 struct CheckArgs {
     /// The spec's root module
     spec: PathBuf,
@@ -103,6 +106,19 @@ struct CheckArgs {
     /// [default on Linux: half the memory available when the run starts; required elsewhere]
     #[arg(long, value_name = "BYTES", requires = "spill", value_parser = check::parse_bytes)]
     spill_ram: Option<u64>,
+    /// Save the CPU search into DIR at level boundaries, every --checkpoint-interval seconds
+    /// and when Ctrl-C or SIGTERM pauses the check (exit 3; a second Ctrl-C stops it at once).
+    /// Resume it with --recover DIR. Runs the CPU's breadth-first search and checks safety
+    /// only, so it takes neither --continue nor --dfid
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["gpu", "continue_search", "dfid"])]
+    checkpoint: Option<PathBuf>,
+    /// Least seconds between checkpoints; 0 saves after every level [default: 300]
+    #[arg(long, value_name = "SECS", requires = "checkpointing")]
+    checkpoint_interval: Option<u64>,
+    /// Resume the check whose checkpoint DIR holds, from the same spec, cfg and generator
+    /// flags; it keeps checkpointing into DIR unless --checkpoint names another directory
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["gpu", "continue_search", "dfid"])]
+    recover: Option<PathBuf>,
     #[command(flatten)]
     generator: GeneratorFlags,
     /// Search depth first with iterative deepening, as TLC's `-dfid MAX_DEPTH` does: check
@@ -117,6 +133,25 @@ struct CheckArgs {
         conflicts_with_all = ["gpu", "compact", "spill", "spill_ram", "frontier", "slots", "trace_limit", "continue_search"]
     )]
     dfid: Option<std::num::NonZeroU32>,
+    /// Walk random behaviors instead of searching every reachable state, as TLC's -simulate
+    /// does, to hunt for deep bugs in models too large to search; a failing behavior is its
+    /// own counterexample. Checks invariants and deadlock, on the CPU
+    #[arg(
+        long,
+        conflicts_with_all = ["slots", "compact", "frontier", "spill", "trace_limit", "continue_search", "dfid", "checkpoint", "recover"]
+    )]
+    simulate: bool,
+    /// With --simulate: behaviors to walk (a number or 2^k) [default: 10000]
+    #[arg(long, value_name = "N", value_parser = check::parse_count, requires = "simulate")]
+    num_traces: Option<u64>,
+    /// With --simulate: the most steps a behavior takes after its initial state (a number or
+    /// 2^k) [default: 100]
+    #[arg(long, value_name = "N", value_parser = check::parse_count, requires = "simulate")]
+    depth: Option<u64>,
+    /// With --simulate: the seed every random choice derives from, so a run repeats exactly
+    /// [default: a random seed, which the report prints]
+    #[arg(long, value_name = "N", requires = "simulate")]
+    seed: Option<u64>,
     /// Do not reconstruct or print a counterexample trace on violation or deadlock
     #[arg(long)]
     no_trace: bool,
@@ -168,9 +203,15 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             // a script that asked for JSON gets its one object even when the flags are wrong
-            if std::env::args_os().skip(1).any(|a| a == "--json") {
+            if flag_given("--json") {
+                let mut draft = report::Draft::new(None);
+                if flag_given("--simulate") {
+                    draft.mode = report::Mode::Simulate;
+                } else if flag_given("--dfid") {
+                    draft.mode = report::Mode::Dfid;
+                }
                 let report = report::Report {
-                    draft: report::Draft::new(None),
+                    draft,
                     verdict: Stop::new(StopKind::Usage, usage_message(&e)).into(),
                 };
                 println!("{}", report.to_json());
@@ -182,7 +223,7 @@ fn main() -> ExitCode {
     match cli.cmd {
         Cmd::Check(args) => {
             let json = args.json;
-            finish(&check::run(check_options(args)), json)
+            finish(&check::run(check_options(*args)), json)
         }
         Cmd::Gen(args) => {
             let flags = generator::GenFlags {
@@ -214,6 +255,11 @@ fn check_options(args: CheckArgs) -> CheckOptions {
         cfg: args.cfg,
         // the depth-first search runs on the CPU only
         backend: BackendChoice::from_flags(args.cpu || args.dfid.is_some(), args.gpu),
+        simulate: args.simulate.then(|| runner::Simulate {
+            traces: args.num_traces.unwrap_or(runner::Simulate::DEFAULT_TRACES),
+            depth: args.depth.unwrap_or(runner::Simulate::DEFAULT_DEPTH),
+            seed: args.seed.unwrap_or_else(check::random_seed),
+        }),
         threads: args.threads,
         slots: args.slots,
         compact: args.compact,
@@ -222,6 +268,13 @@ fn check_options(args: CheckArgs) -> CheckOptions {
             dir,
             ram: args.spill_ram,
         }),
+        checkpoint: (args.checkpoint.is_some() || args.recover.is_some()).then_some(
+            runner::Checkpoint {
+                dir: args.checkpoint,
+                interval: args.checkpoint_interval,
+                recover: args.recover,
+            },
+        ),
         generator: generator::GenFlags {
             libs: args.generator.libs,
             int_bits: args.generator.int_bits,
@@ -249,6 +302,19 @@ fn finish(report: &report::Report, json: bool) -> ExitCode {
     ExitCode::from(report.verdict.exit_code())
 }
 
+/// Whether the command line names `flag`, alone or as `flag=value`, before any `--`, after
+/// which every argument is a positional value such as a spec named `--simulate`
+fn flag_given(flag: &str) -> bool {
+    std::env::args_os()
+        .skip(1)
+        .take_while(|a| a != "--")
+        .filter_map(|a| a.into_string().ok())
+        .any(|a| {
+            a.strip_prefix(flag)
+                .is_some_and(|v| v.is_empty() || v.starts_with('='))
+        })
+}
+
 /// clap's error without its `error: ` prefix and closing `--help` advice
 fn usage_message(e: &clap::Error) -> String {
     let text = e.render().to_string();
@@ -267,13 +333,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn checkpoints_refuse_continue_and_dfid() {
+        // a checkpoint saves the breadth-first search that stops at its first failure
+        for flag in ["--checkpoint", "--recover"] {
+            for other in [&["--continue"][..], &["--dfid", "5"], &["--gpu"]] {
+                let mut argv = vec!["warpspec", "check", "S.tla", flag, "d"];
+                argv.extend_from_slice(other);
+                let err = Cli::try_parse_from(&argv).err().expect("a usage error");
+                assert_eq!(
+                    err.kind(),
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "{argv:?}"
+                );
+            }
+        }
+        let ok = Cli::try_parse_from(["warpspec", "check", "S.tla", "--checkpoint", "d", "--cpu"]);
+        assert!(ok.is_ok());
+    }
+
+    #[test]
     fn frontier_reaches_the_gpu_runner() {
         let cli = Cli::try_parse_from(["warpspec", "check", "S.tla", "--frontier", "2^20"])
             .expect("the arguments parse");
         let Cmd::Check(args) = cli.cmd else {
             panic!("a check")
         };
-        let plan = check::run_plan(&check_options(args), true);
+        let plan = check::run_plan(&check_options(*args), true);
         let args: Vec<String> = runner::command(Path::new("/r"), &plan)
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -282,5 +367,49 @@ mod tests {
             args.windows(2).any(|w| w == ["--frontier", "1048576"]),
             "{args:?}"
         );
+    }
+
+    #[test]
+    fn simulate_defaults_and_refuses_bfs_sizing() {
+        let opts = |extra: &[&str]| {
+            let cli = Cli::try_parse_from([&["warpspec", "check", "S.tla"], extra].concat())?;
+            let Cmd::Check(args) = cli.cmd else {
+                panic!("a check")
+            };
+            Ok::<_, clap::Error>(check_options(*args))
+        };
+        let sim = opts(&["--simulate", "--seed", "5"])
+            .expect("the arguments parse")
+            .simulate
+            .expect("a simulation");
+        assert_eq!(
+            sim,
+            runner::Simulate {
+                traces: 10_000,
+                depth: 100,
+                seed: 5
+            }
+        );
+        let random = opts(&["--simulate", "--num-traces", "2^4", "--depth", "7"])
+            .expect("the arguments parse")
+            .simulate
+            .expect("a simulation");
+        assert_eq!((random.traces, random.depth), (16, 7));
+        assert!(random.seed < 1 << 53);
+        for flag in [
+            &["--compact", "64"][..],
+            &["--slots", "64"],
+            &["--spill", "/s"],
+            &["--frontier", "64"],
+            &["--trace-limit", "64"],
+            &["--continue"],
+            &["--dfid", "3"],
+            &["--checkpoint", "/c"],
+            &["--recover", "/c"],
+        ] {
+            assert!(opts(&[&["--simulate"], flag].concat()).is_err(), "{flag:?}");
+        }
+        assert!(opts(&["--seed", "1"]).is_err(), "--seed needs --simulate");
+        assert!(opts(&["--simulate", "--depth", "0"]).is_err());
     }
 }

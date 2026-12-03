@@ -85,6 +85,7 @@ fn passed(spec: &[&str], depth: u32) -> (u64, u64, u64, bool) {
     assert_eq!(out.status.code(), Some(0), "{v}");
     assert_eq!(v["result"], "ok", "{v}");
     assert_eq!(v["threads"], 1, "{v}");
+    assert_eq!(v["mode"], "dfid", "{v}");
     let s = &v["stats"];
     assert_eq!(s["dfid"]["max_depth"], depth, "{v}");
     (
@@ -279,12 +280,14 @@ fn dfid_refuses_what_it_cannot_run() {
         assert_eq!(out.status.code(), Some(1), "{args:?}");
         let v: Value = serde_json::from_str(stdout(&out).trim()).expect("one JSON object");
         assert_eq!(v["error"]["kind"], "usage", "{args:?}: {v}");
+        assert_eq!(v["mode"], "dfid", "{args:?}: {v}");
         let msg = v["error"]["message"].as_str().expect("a message");
         assert!(msg.contains(want), "{args:?}: {msg}");
     };
     usage(&["--dfid", "0"], "1 or more");
     usage(&["--dfid", "3", "--gpu"], "--gpu");
     usage(&["--dfid", "3", "--compact", "1024"], "--compact");
+    usage(&["--dfid=3", "--compact", "1024"], "--compact");
     usage(&["--dfid", "3", "--slots", "2^10"], "--slots");
     usage(&["--dfid", "3", "--trace-limit", "100"], "--trace-limit");
     usage(&["--dfid", "3", "--spill-ram", "64M"], "--spill-ram");

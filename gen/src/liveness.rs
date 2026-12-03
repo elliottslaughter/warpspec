@@ -17,7 +17,7 @@
 use crate::cv::{CV, R};
 use crate::stage::{Bind, Cx, Env, Gen, Kind, V, lookup};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use tla_mc::ast::Ast;
+use warpspec_syntax::lower::Ast;
 
 /// A temporal formula in negation normal form over the model's atoms
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -608,7 +608,7 @@ impl<'a> Live<'a> {
     fn level(g: &Gen<'a>, a: &'a Ast, env: &Env<'a>) -> Level {
         fn walk<'a>(g: &Gen<'a>, a: &'a Ast, env: &Env<'a>, seen: &mut Vec<usize>) -> Level {
             let kids = |seen: &mut Vec<usize>| {
-                tla_mc::compile::children(a)
+                warpspec_syntax::lower::children(a)
                     .into_iter()
                     .map(|c| walk(g, c, env, seen))
                     .max()
@@ -681,7 +681,11 @@ impl<'a> Live<'a> {
     }
 
     /// The scopes of a bounded quantifier over constant domains
-    fn instances(g: &Gen<'a>, env: &Env<'a>, bounds: &'a [tla_mc::ast::Bound]) -> R<Vec<Env<'a>>> {
+    fn instances(
+        g: &Gen<'a>,
+        env: &Env<'a>,
+        bounds: &'a [warpspec_syntax::lower::Bound],
+    ) -> R<Vec<Env<'a>>> {
         let mut cx = Cx::default();
         let combos = g.bindings(&mut cx, env, bounds)?;
         let mut out = Vec::new();

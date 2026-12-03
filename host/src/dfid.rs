@@ -389,7 +389,7 @@ fn stop<P: Spec>(f: Failure<P::St>, trace: bool) -> Report {
         },
     };
 
-    let mut stop = Stopped { err, code, inv, trace: None };
+    let mut stop = Stopped { err, code, inv, trace: None, summary: None };
     if trace {
         let path = match end {
             End::Kept => trace::path_through::<P>(target, states, None),

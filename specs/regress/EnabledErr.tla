@@ -1,5 +1,5 @@
 ----------------------------- MODULE EnabledErr -----------------------------
-\* FuzzTLA F8: an error inside ENABLED is TLC's evaluation error when its search reaches it
+\* An error inside ENABLED is TLC's evaluation error when its search reaches it
 \* before any witness of the action, and never a FALSE
 EXTENDS Naturals
 VARIABLE step

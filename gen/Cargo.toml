@@ -20,9 +20,7 @@ pkg-url = "{ repo }/releases/download/v{ version }/warpspec-v{ version }-{ targe
 pkg-fmt = "zip"
 
 [dependencies]
-# tla-mc 0.2.2 (tag v0.2.2, 00c2ef6), for its lexer, parser and AST only, built from the
-# copy in vendor/tla-mc, which the workspace patches in so it builds on Windows
-tla-mc = "=0.2.2"
+warpspec-syntax = { path = "../syntax" }
 color-eyre = "0.6"
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
