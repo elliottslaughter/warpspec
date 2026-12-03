@@ -55,6 +55,8 @@ pub enum Verdict {
     },
     /// A reachable state has no successor and the cfg checks deadlock
     Deadlock,
+    /// `--continue` searched every reachable state and found these failures
+    Violations { found: Violations, stats: Stats },
     /// TLC would stop with an error here too
     Error(EvalError),
     /// The check could not run to an answer
@@ -72,6 +74,101 @@ pub enum EvalError {
     /// A value fell outside the state encoding, or an action's evaluation failed before its
     /// guards were checked; `Some` names the invariant being evaluated
     EncodingOverflow(Option<String>),
+}
+
+/// One kind of failure a `--continue` search counts and traces apart
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The named invariant is false
+    Invariant(String),
+    /// Evaluating the named invariant raised an error
+    Evaluation(String),
+    /// A value fell outside the state encoding: while evaluating the named invariant, or
+    /// while computing a successor
+    EncodingOverflow(Option<String>),
+    Deadlock,
+}
+
+impl Failure {
+    /// The verdict a search that stops at the first failure gives for this one
+    pub fn verdict(&self) -> Verdict {
+        match self {
+            Self::Invariant(n) => Verdict::Violated {
+                property: n.clone(),
+            },
+            Self::Evaluation(n) => Verdict::Error(EvalError::Invariant(n.clone())),
+            Self::EncodingOverflow(n) => Verdict::Error(EvalError::EncodingOverflow(n.clone())),
+            Self::Deadlock => Verdict::Deadlock,
+        }
+    }
+
+    /// The `kind` of the failure in the JSON report
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Invariant(_) => "invariant",
+            Self::Evaluation(_) => "evaluation",
+            Self::EncodingOverflow(_) => "encoding_overflow",
+            Self::Deadlock => "deadlock",
+        }
+    }
+
+    /// The invariant it names, if any
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::Invariant(n) | Self::Evaluation(n) => Some(n),
+            Self::EncodingOverflow(n) => n.as_deref(),
+            Self::Deadlock => None,
+        }
+    }
+
+    /// Which failure outranks which for the exit code, as one level's errors rank when the
+    /// search stops at the first: lower first
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Invariant(_) => 0,
+            Self::Evaluation(_) => 1,
+            Self::EncodingOverflow(_) => 2,
+            Self::Deadlock => 3,
+        }
+    }
+}
+
+/// A failure a `--continue` search found, how often, and a trace to its first state
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub failure: Failure,
+    /// Distinct states that failed this way
+    pub states: u64,
+    /// The states in a shortest trace to one, counting the initial state
+    pub depth: u64,
+    /// The trace's states, as a safety counterexample's
+    pub trace: Option<Value>,
+    /// The trace as TLC prints it
+    pub trace_text: Option<String>,
+    /// Why the trace search found no trace
+    pub trace_error: Option<String>,
+}
+
+/// The failures of a `--continue` search, never empty, the one that sets the exit code
+/// first and the rest in the runner's order (an invariant's in the cfg's)
+#[derive(Clone, Debug)]
+pub struct Violations(Vec<Found>);
+
+impl Violations {
+    /// `None` when `found` is empty
+    pub fn new(mut found: Vec<Found>) -> Option<Self> {
+        found.sort_by_key(|f| f.failure.rank());
+        (!found.is_empty()).then_some(Self(found))
+    }
+
+    /// The failure that sets the exit code
+    pub fn primary(&self) -> &Found {
+        &self.0[0]
+    }
+
+    pub fn all(&self) -> &[Found] {
+        &self.0
+    }
 }
 
 /// Why a check stopped without a verdict
@@ -139,6 +236,7 @@ impl Verdict {
             // TLC's exit for an error raised while computing a successor
             Self::Error(EvalError::EncodingOverflow(None)) => 75,
             Self::Stopped(_) => 1,
+            Self::Violations { found, .. } => found.primary().failure.verdict().exit_code(),
         }
     }
 
@@ -153,12 +251,13 @@ impl Verdict {
             Self::Error(_) => "error",
             Self::Stopped(_) => "stopped",
             Self::Built => "built",
+            Self::Violations { found, .. } => found.primary().failure.verdict().label(),
         }
     }
 
     pub fn stats(&self) -> Option<&Stats> {
         match self {
-            Self::Passed(s) => Some(s),
+            Self::Passed(s) | Self::Violations { stats: s, .. } => Some(s),
             Self::PropertyViolated { stats, .. } | Self::LivenessViolated { stats, .. } => {
                 stats.as_ref()
             }
@@ -344,13 +443,25 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         };
     }
 
-    // liveness and action/initial PROPERTY violations print a structured JSON summary with a
-    // non-"ok" status and exit 1 without an eyre report
+    // liveness and action/initial PROPERTY violations, and a --continue search that found
+    // failures, print a structured JSON summary with a non-"ok" status and exit 1 without an
+    // eyre report
     if let Some(ref v) = raw
         && let Some(status) = v.get("status").and_then(Value::as_str)
         && status != "ok"
     {
-        let lines = strip_ansi(stderr).lines().map(str::to_string).collect();
+        let lines: Vec<String> = strip_ansi(stderr).lines().map(str::to_string).collect();
+        if status == "violations" {
+            // the runner prints each failure's trace, or why it has none, after the search;
+            // the summary holds them all, so the log keeps only what came before
+            let end = lines
+                .iter()
+                .position(|l| {
+                    l.starts_with("Error: ") || l.starts_with("no counterexample trace for ")
+                })
+                .unwrap_or(lines.len());
+            return continued(v, raw.clone(), lines[..end].to_vec(), stats_of(v));
+        }
         let (log, trace_text) = split_trace_text(lines);
         let prop = v
             .get("property")
@@ -423,6 +534,66 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         trace_text,
         log,
     }
+}
+
+/// The outcome of a `--continue` run whose summary `v` lists the failures it found
+fn continued(
+    v: &Value,
+    raw: Option<Value>,
+    log: Vec<String>,
+    stats: Option<Stats>,
+) -> RunnerOutcome {
+    let bad = |m: String| RunnerOutcome {
+        verdict: Stop::new(StopKind::Runner, m).into(),
+        raw: raw.clone(),
+        trace: None,
+        lasso_trace: None,
+        trace_text: None,
+        log: log.clone(),
+    };
+    let Some(stats) = stats else {
+        return bad("the runner's --continue summary has no totals".to_string());
+    };
+    let Some(list) = v.get("violations").and_then(Value::as_array) else {
+        return bad("the runner's --continue summary lists no violations".to_string());
+    };
+    let found: Option<Vec<Found>> = list.iter().map(found_of).collect();
+    let Some(found) = found.and_then(Violations::new) else {
+        return bad(format!(
+            "the runner's --continue violations do not parse: {}",
+            Value::Array(list.clone())
+        ));
+    };
+    let trace = found.primary().trace.clone();
+    RunnerOutcome {
+        verdict: Verdict::Violations { found, stats },
+        raw,
+        trace,
+        lasso_trace: None,
+        trace_text: None,
+        log,
+    }
+}
+
+/// One failure of a `--continue` summary
+fn found_of(v: &Value) -> Option<Found> {
+    let name = v.get("name").and_then(Value::as_str).map(str::to_string);
+    let failure = match (v.get("kind")?.as_str()?, name) {
+        ("invariant", Some(n)) => Failure::Invariant(n),
+        ("evaluation", Some(n)) => Failure::Evaluation(n),
+        ("encoding_overflow", n) => Failure::EncodingOverflow(n),
+        ("deadlock", None) => Failure::Deadlock,
+        _ => return None,
+    };
+    let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    Some(Found {
+        failure,
+        states: v.get("states")?.as_u64()?,
+        depth: v.get("depth")?.as_u64()?,
+        trace: v.get("trace").filter(|t| t.is_array()).cloned(),
+        trace_text: text("text").map(|t| t.trim_end().to_string()),
+        trace_error: text("trace_error"),
+    })
 }
 
 /// Splits a TLC counterexample block printed by `host/src/trace.rs` out of the pre-error stderr
@@ -554,6 +725,72 @@ mod tests {
         assert!(
             matches!(parse_generator_failure(stderr_gen), Verdict::Error(EvalError::Assumption(ref m)) if m == "ASSUME 1 is false")
         );
+    }
+
+    #[test]
+    fn continued_failures_rank_for_the_exit_code() {
+        let summary = |violations: &str| {
+            format!(
+                r#"{{"init":1,"distinct":8,"generated_all":8,"depth":6,"seconds":0.01,"status":"violations","violations":{violations}}}"#
+            )
+        };
+        let dead = r#"{"kind":"deadlock","name":null,"states":2,"depth":2,"trace":[{"state":1}],"text":"Error: Deadlock reached.\n"}"#;
+        let inv = r#"{"kind":"invariant","name":"NotTwo","states":1,"depth":3,"trace":[{"state":1},{"state":2},{"state":3}],"text":null}"#;
+        let over = r#"{"kind":"encoding_overflow","name":null,"states":5,"depth":4,"trace":null,"text":null,"trace_error":"the trace search passed --trace-limit (1 states)"}"#;
+
+        // the runner lists the deadlock first here, and the invariant still sets the exit code
+        let out = parse_runner(false, &summary(&format!("[{dead},{inv}]")), "");
+        let Verdict::Violations {
+            ref found,
+            ref stats,
+        } = out.verdict
+        else {
+            panic!("violations: {:?}", out.verdict)
+        };
+        assert_eq!((stats.distinct, stats.generated, stats.depth), (8, 8, 6));
+        let kinds: Vec<&Failure> = found.all().iter().map(|f| &f.failure).collect();
+        assert_eq!(
+            kinds,
+            [&Failure::Invariant("NotTwo".into()), &Failure::Deadlock]
+        );
+        assert_eq!(out.verdict.exit_code(), 12);
+        assert_eq!(out.verdict.label(), "violation");
+        assert_eq!(
+            found.all()[1].trace_text.as_deref(),
+            Some("Error: Deadlock reached.")
+        );
+        assert_eq!(
+            out.trace.as_ref().and_then(Value::as_array).map(Vec::len),
+            Some(3)
+        );
+
+        let out = parse_runner(false, &summary(&format!("[{dead},{over}]")), "");
+        assert_eq!(out.verdict.exit_code(), 75);
+        let Verdict::Violations { ref found, .. } = out.verdict else {
+            panic!("violations")
+        };
+        assert!(found.primary().trace.is_none());
+        assert!(found.primary().trace_error.is_some());
+        assert_eq!(
+            parse_runner(false, &summary(&format!("[{dead}]")), "")
+                .verdict
+                .exit_code(),
+            11
+        );
+
+        // an empty or malformed list is the runner's fault, not a pass
+        for bad in [
+            "[]",
+            r#"[{"kind":"invariant","name":null,"states":1,"depth":1}]"#,
+        ] {
+            assert!(matches!(
+                parse_runner(false, &summary(bad), "").verdict,
+                Verdict::Stopped(Stop {
+                    kind: StopKind::Runner,
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

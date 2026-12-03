@@ -111,6 +111,10 @@ struct CheckArgs {
     /// Maximum states the counterexample trace search may keep (a number or 2^k)
     #[arg(long, value_name = "N", value_parser = check::parse_count)]
     trace_limit: Option<u64>,
+    /// Keep searching past invariant violations, deadlocks and encoding overflows, then
+    /// report each with a shortest trace (TLC's -continue); runs on the CPU
+    #[arg(long = "continue")]
+    continue_search: bool,
     /// Print one JSON object on stdout instead of the human-readable summary
     #[arg(long)]
     json: bool,
@@ -212,6 +216,7 @@ fn check_options(args: CheckArgs) -> CheckOptions {
         },
         no_trace: args.no_trace,
         trace_limit: args.trace_limit,
+        continue_search: args.continue_search,
         cache_dir: args.cache_dir,
         no_cache: args.no_cache,
         build_only: args.build_only,

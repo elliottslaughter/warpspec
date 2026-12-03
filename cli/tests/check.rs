@@ -807,3 +807,375 @@ Prop == IF Assert(FALSE, \"boom\") THEN <>(x = 0) ELSE <>(x = 1)
     assert_eq!(if_v["result"], "error");
     assert_eq!(if_v["error"]["kind"], "evaluation");
 }
+
+/// `--continue` against TLC's `-continue`, whose single-worker logs are in
+/// `results/tlc/regress/continue_*`
+mod continue_search {
+    use std::collections::BTreeMap;
+
+    use serde_json::json;
+
+    use super::*;
+
+    /// What a TLC log reports: its totals, how many states failed each invariant, the first
+    /// trace printed for each invariant and for a deadlock as (variable, value) lists
+    struct Tlc {
+        generated: u64,
+        distinct: u64,
+        depth: u64,
+        failed: BTreeMap<String, u64>,
+        first: BTreeMap<String, Vec<BTreeMap<String, String>>>,
+    }
+
+    fn tlc(log: &str) -> Tlc {
+        let path = repo().join("results/tlc/regress").join(log);
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        let number = |line: &str, i: usize| -> u64 {
+            line.split_whitespace()
+                .nth(i)
+                .and_then(|n| n.trim_end_matches('.').parse().ok())
+                .unwrap_or_else(|| panic!("no number in {line:?}"))
+        };
+        let mut t = Tlc {
+            generated: 0,
+            distinct: 0,
+            depth: 0,
+            failed: BTreeMap::new(),
+            first: BTreeMap::new(),
+        };
+        // the failure whose trace is being read, and its states so far
+        let mut open: Option<(String, Vec<BTreeMap<String, String>>)> = None;
+        let close = |open: &mut Option<(String, Vec<BTreeMap<String, String>>)>, t: &mut Tlc| {
+            if let Some((what, states)) = open.take() {
+                t.first.entry(what).or_insert(states);
+            }
+        };
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("Error: Invariant ") {
+                close(&mut open, &mut t);
+                let name = rest.split(' ').next().expect("a name").to_string();
+                *t.failed.entry(name.clone()).or_default() += 1;
+                open = Some((name, Vec::new()));
+            } else if line == "Error: Deadlock reached." {
+                close(&mut open, &mut t);
+                open = Some(("deadlock".to_string(), Vec::new()));
+            } else if line.contains("states generated, ") {
+                close(&mut open, &mut t);
+                t.generated = number(line, 0);
+                t.distinct = number(line, 3);
+            } else if line.starts_with("The depth of the complete state graph search is") {
+                t.depth = number(line, 9);
+            } else if let Some((_, states)) = &mut open {
+                if line.starts_with("State ") {
+                    states.push(BTreeMap::new());
+                } else if let Some((var, val)) = line.trim_start_matches("/\\ ").split_once(" = ")
+                    && let Some(s) = states.last_mut()
+                {
+                    s.insert(var.to_string(), val.to_string());
+                }
+            }
+        }
+        t
+    }
+
+    /// The trace of a reported failure as (variable, value) lists, values as TLC prints them
+    fn steps(trace: &Value) -> Vec<BTreeMap<String, String>> {
+        trace
+            .as_array()
+            .expect("a trace")
+            .iter()
+            .map(|s| {
+                s["tla"]
+                    .as_object()
+                    .expect("TLA+ values")
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.as_str().expect("text").to_string()))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn continued(args: &[&str]) -> (Output, Value) {
+        let out = run(&[args, &["--cpu", "--continue", "--json"]].concat());
+        let v = json(&out);
+        (out, v)
+    }
+
+    #[test]
+    fn every_invariant_is_reported_with_tlc_counts_and_traces() {
+        // NotXTwo fails at depth 3 and SumBelowSix at depth 7, and the search carries on from
+        // the states that fail: all 20 are reached, as TLC -continue reaches them
+        let want = tlc("continue_grid-continue-w1.log");
+        let (out, v) = continued(&["check", "cli/tests/specs/ContinueGrid.tla"]);
+        assert_eq!(out.status.code(), Some(12), "{v}");
+        assert_eq!(v["result"], "violation");
+        assert_eq!(v["violation"]["property"], "NotXTwo");
+        assert_eq!(counts(&v), (want.distinct, want.generated, want.depth));
+        assert_eq!(counts(&v), (20, 32, 8));
+
+        let found = v["violations"].as_array().expect("violations");
+        let names: Vec<&str> = found
+            .iter()
+            .map(|f| f["name"].as_str().expect("name"))
+            .collect();
+        assert_eq!(names, ["NotXTwo", "SumBelowSix"]);
+        for f in found {
+            let name = f["name"].as_str().expect("name");
+            assert_eq!(f["kind"], "invariant");
+            assert_eq!(f["states"].as_u64(), Some(want.failed[name]), "{name}");
+            // each shortest trace is the first one TLC prints for that invariant
+            let first = &want.first[name];
+            assert_eq!(f["depth"].as_u64(), Some(first.len() as u64), "{name}");
+            assert_eq!(&steps(&f["trace"]), first, "{name}");
+        }
+        assert_eq!(v["trace"], found[0]["trace"]);
+
+        let human = run(&[
+            "check",
+            "cli/tests/specs/ContinueGrid.tla",
+            "--cpu",
+            "--continue",
+        ]);
+        let text = stdout(&human);
+        assert_eq!(human.status.code(), Some(12), "{text}");
+        for line in [
+            "Model checking completed. Found 2 kinds of error:",
+            "  Invariant NotXTwo is violated in 4 states; the shortest trace has 3 states.",
+            "  Invariant SumBelowSix is violated in 3 states; the shortest trace has 7 states.",
+            "32 states generated, 20 distinct states found, 0 states left on queue.",
+            "The depth of the complete state graph search is 8.",
+        ] {
+            assert!(text.contains(line), "{line:?} in {text}");
+        }
+        assert_eq!(
+            text.matches("Error: The behavior up to this point is:")
+                .count(),
+            2
+        );
+
+        // without --continue the check stops at the first violation, and the JSON has no list
+        let first = run(&[
+            "check",
+            "cli/tests/specs/ContinueGrid.tla",
+            "--cpu",
+            "--json",
+        ]);
+        let v = json(&first);
+        assert_eq!(first.status.code(), Some(12), "{v}");
+        assert_eq!(v["violation"]["property"], "NotXTwo");
+        assert!(v["stats"].is_null() && v.get("violations").is_none(), "{v}");
+    }
+
+    #[test]
+    fn deadlock_and_invariant_are_both_reported() {
+        // TLC -continue stops at its first deadlock, x = 11 at depth 2; warpspec reports it and
+        // the deadlock at x = 5 too, and searches every state as TLC -continue -deadlock does
+        let stops = tlc("continue_deadlock-continue-w1.log");
+        let full = tlc("continue_deadlock-continue-nodeadlock-w1.log");
+        let (out, v) = continued(&["check", "cli/tests/specs/ContinueDeadlock.tla"]);
+        // the invariant outranks the deadlock for the exit code, as in one level of the
+        // default search
+        assert_eq!(out.status.code(), Some(12), "{v}");
+        assert_eq!(counts(&v), (full.distinct, full.generated, full.depth));
+        assert_eq!(counts(&v), (8, 8, 6));
+
+        let found = v["violations"].as_array().expect("violations");
+        assert_eq!(found.len(), 2, "{v}");
+        assert_eq!(
+            (&found[0]["kind"], &found[0]["name"]),
+            (&json!("invariant"), &json!("NotTwo"))
+        );
+        assert_eq!(found[0]["states"].as_u64(), Some(stops.failed["NotTwo"]));
+        assert_eq!(steps(&found[0]["trace"]), stops.first["NotTwo"]);
+        assert_eq!(
+            (&found[1]["kind"], &found[1]["name"]),
+            (&json!("deadlock"), &Value::Null)
+        );
+        assert_eq!(found[1]["states"], 2);
+        assert_eq!(found[1]["depth"], 2);
+        assert_eq!(steps(&found[1]["trace"]), stops.first["deadlock"]);
+    }
+
+    #[test]
+    fn no_violation_passes_as_without_continue() {
+        let want = tlc("continue_grid_clean-continue-w1.log");
+        let plain = tlc("continue_grid_clean-w1.log");
+        assert_eq!(
+            (want.distinct, want.generated, want.depth),
+            (plain.distinct, plain.generated, plain.depth)
+        );
+        let args = [
+            "check",
+            "cli/tests/specs/ContinueGrid.tla",
+            "cli/tests/specs/ContinueGridClean.cfg",
+        ];
+        let (out, v) = continued(&args);
+        assert_eq!(out.status.code(), Some(0), "{v}");
+        assert_eq!(v["result"], "ok");
+        assert_eq!(v["violations"], json!([]));
+        assert_eq!(counts(&v), (want.distinct, want.generated, want.depth));
+
+        let default = run(&[&args[..], &["--cpu", "--json"]].concat());
+        let d = json(&default);
+        assert_eq!(default.status.code(), Some(0), "{d}");
+        assert_eq!(counts(&d), counts(&v));
+        assert!(d.get("violations").is_none(), "{d}");
+    }
+
+    #[test]
+    fn wide_levels_give_the_same_report_on_any_thread_count() {
+        // levels of up to a few thousand states, so every worker reaches successors others
+        // reach too
+        let want = tlc("continue_wide-continue-w1.log");
+        let report = |threads: &str| {
+            let out = run(&[
+                "check",
+                "cli/tests/specs/ContinueWide.tla",
+                "--cpu",
+                "--continue",
+                "--json",
+                "--threads",
+                threads,
+            ]);
+            let v = json(&out);
+            assert_eq!(out.status.code(), Some(12), "{v}");
+            v
+        };
+        let one = report("1");
+        assert_eq!(counts(&one), (want.distinct, want.generated, want.depth));
+        assert_eq!(counts(&one), (32_768, 143_361, 36));
+        assert!(
+            one["stats"]["widest_level"].as_u64().expect("widest") > 2048,
+            "{one}"
+        );
+        let found = one["violations"].as_array().expect("violations");
+        let names: Vec<&str> = found
+            .iter()
+            .map(|f| f["name"].as_str().expect("name"))
+            .collect();
+        assert_eq!(names, ["SumNotTwo", "NotCorner"]);
+        for f in found {
+            let name = f["name"].as_str().expect("name");
+            assert_eq!(f["states"].as_u64(), Some(want.failed[name]), "{name}");
+            assert_eq!(
+                f["depth"].as_u64(),
+                Some(want.first[name].len() as u64),
+                "{name}"
+            );
+        }
+
+        let many = report("8");
+        assert_eq!(counts(&many), counts(&one));
+        assert_eq!(many["violations"], one["violations"]);
+    }
+
+    #[test]
+    fn a_property_of_several_clauses_is_one_failure() {
+        // TLC names each []P clause of Both by its location and reports 4 and 3 states; the
+        // report gathers them under Both
+        let want = tlc("continue_grid_property-continue-w1.log");
+        let (out, v) = continued(&[
+            "check",
+            "cli/tests/specs/ContinueGrid.tla",
+            "cli/tests/specs/ContinueGridProperty.cfg",
+        ]);
+        assert_eq!(out.status.code(), Some(12), "{v}");
+        assert_eq!(counts(&v), (want.distinct, want.generated, want.depth));
+        let found = v["violations"].as_array().expect("violations");
+        assert_eq!(found.len(), 1, "{v}");
+        assert_eq!(found[0]["name"], "Both");
+        assert_eq!(
+            found[0]["states"].as_u64(),
+            Some(want.failed.values().sum())
+        );
+        assert_eq!(found[0]["states"], 7);
+        assert_eq!(found[0]["depth"], 3);
+        // TLC names both clauses `line ... of module ContinueGrid`, so its first trace is the
+        // first state failing either one, as the report's is
+        assert_eq!(steps(&found[0]["trace"]), want.first["line"]);
+    }
+
+    #[test]
+    fn a_skipped_successor_is_reported_with_partial_totals() {
+        // 10 \div (2 - x) fails at x = 2, where the default run stops, and the search goes on
+        // to x = 3; the action that failed still counts as generated
+        let (out, v) = continued(&["check", "specs/regress/GuardErr.tla"]);
+        assert_eq!(out.status.code(), Some(75), "{v}");
+        let found = v["violations"].as_array().expect("violations");
+        assert_eq!(found.len(), 1, "{v}");
+        assert_eq!(found[0]["kind"], "encoding_overflow");
+        assert!(found[0]["name"].is_null(), "{v}");
+        assert_eq!(
+            (found[0]["states"].as_u64(), found[0]["depth"].as_u64()),
+            (Some(1), Some(3))
+        );
+        assert_eq!(counts(&v), (4, 5, 4));
+        assert!(
+            v["notes"].as_array().expect("notes").iter().any(|n| n
+                .as_str()
+                .is_some_and(|n| n.contains("cover the states reached"))),
+            "{v}"
+        );
+
+        // each message once: the human report prints them from the summary, not the runner's log
+        let human = run(&["check", "specs/regress/GuardErr.tla", "--cpu", "--continue"]);
+        let text = stdout(&human);
+        assert_eq!(human.status.code(), Some(75), "{text}");
+        assert_eq!(
+            text.matches("Error: Encoding overflow").count(),
+            1,
+            "{text}"
+        );
+        let limited = run(&[
+            "check",
+            "cli/tests/specs/ContinueGrid.tla",
+            "--cpu",
+            "--continue",
+            "--trace-limit",
+            "2",
+        ]);
+        let text = stdout(&limited);
+        assert_eq!(limited.status.code(), Some(12), "{text}");
+        assert_eq!(
+            text.matches("No counterexample trace: ").count(),
+            2,
+            "{text}"
+        );
+        assert!(!text.contains("no counterexample trace for"), "{text}");
+
+        let (full, v) = continued(&["check", "cli/tests/specs/ContinueGrid.tla", "--slots", "2"]);
+        assert_eq!(full.status.code(), Some(1), "{v}");
+        assert_eq!(v["error"]["kind"], "capacity");
+        let hint = v["error"]["hint"].as_str().expect("hint");
+        assert!(
+            hint.contains("--slots") && !hint.contains("--compact"),
+            "{hint}"
+        );
+    }
+
+    #[test]
+    fn gpu_and_compact_are_usage_errors() {
+        for extra in [&["--gpu"][..], &["--compact", "1024"][..]] {
+            let out = run(&[
+                &[
+                    "check",
+                    "cli/tests/specs/ContinueGrid.tla",
+                    "--continue",
+                    "--json",
+                ][..],
+                extra,
+            ]
+            .concat());
+            assert_eq!(out.status.code(), Some(1), "{extra:?}");
+            let v = json(&out);
+            assert_eq!(v["error"]["kind"], "usage", "{v}");
+            assert!(
+                v["error"]["message"]
+                    .as_str()
+                    .expect("message")
+                    .contains("--continue"),
+                "{v}"
+            );
+        }
+    }
+}

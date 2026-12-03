@@ -209,6 +209,8 @@ pub struct RunPlan {
     pub skip_liveness: bool,
     pub no_trace: bool,
     pub trace_limit: Option<u64>,
+    /// `--continue`, which only the CPU driver takes
+    pub continue_search: bool,
 }
 
 /// The runner's exit status, stdout and stderr
@@ -271,6 +273,9 @@ pub fn command(runner: &Path, plan: &RunPlan) -> Command {
     if let Some(limit) = plan.trace_limit {
         cmd.arg("--trace-limit").arg(limit.to_string());
     }
+    if plan.continue_search {
+        cmd.arg("--continue");
+    }
     cmd.env("RUST_BACKTRACE", "0")
         .env_remove("TLAGPU_PTX")
         .env("RUST_LIB_BACKTRACE", "0")
@@ -316,6 +321,7 @@ mod tests {
                 skip_liveness: true,
                 no_trace: false,
                 trace_limit: None,
+                continue_search: false,
             };
             command(Path::new("/r"), &plan)
                 .get_args()

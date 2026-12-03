@@ -7,7 +7,7 @@ use std::time::Instant;
 use crate::backend::{Backend, BackendChoice};
 use crate::cache::{self, Cache};
 use crate::generator::{self, GenFlags};
-use crate::outcome::{Stop, StopKind, Verdict, parse_runner};
+use crate::outcome::{Failure, Stop, StopKind, Verdict, parse_runner};
 use crate::report::{CacheInfo, Draft, Report};
 use crate::runner::{self, BuildPlan, RunPlan};
 use crate::runtime;
@@ -86,6 +86,8 @@ pub struct CheckOptions {
     pub generator: GenFlags,
     pub no_trace: bool,
     pub trace_limit: Option<u64>,
+    /// `--continue`: search on past every failure and report them all
+    pub continue_search: bool,
     pub cache_dir: Option<PathBuf>,
     pub no_cache: bool,
     /// Compile and cache the runner without running it
@@ -155,7 +157,9 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     let cache = Cache::locate(opts.cache_dir.as_deref()).map_err(|e| usage(format!("{e:#}")))?;
     let tree = runtime::shared(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
 
-    let (backend, note) = Backend::resolve(opts.backend)?;
+    report.continue_search = opts.continue_search;
+    let choice = backend_choice(opts)?;
+    let (backend, note) = Backend::resolve(choice)?;
     if let Some(n) = note {
         note_to(report, opts, n);
     }
@@ -289,7 +293,10 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
 
     let plan = run_plan(opts, gpu.is_some());
     let output = runner::run(&built.path, &plan)?;
-    let parsed = parse_runner(output.success, &output.stdout, &output.stderr);
+    let mut parsed = parse_runner(output.success, &output.stdout, &output.stderr);
+    if opts.continue_search {
+        continued(report, opts, &mut parsed.verdict);
+    }
     report.trace = parsed.trace;
     report.lasso_trace = parsed.lasso_trace;
     report.trace_text = parsed.trace_text;
@@ -319,6 +326,53 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
     Ok(parsed.verdict)
+}
+
+/// The backend `opts` may run on: `--continue` searches on the CPU alone, as the GPU
+/// searches stop at the first failure
+fn backend_choice(opts: &CheckOptions) -> Result<BackendChoice, Stop> {
+    if !opts.continue_search {
+        return Ok(opts.backend);
+    }
+    let usage = |m: &str, hint: &str| Err(Stop::new(StopKind::Usage, m).with_hint(hint));
+    if opts.backend == BackendChoice::Gpu {
+        return usage(
+            "--continue searches on the CPU; the GPU search stops at the first violation",
+            "drop --gpu",
+        );
+    }
+    if opts.compact.is_some() {
+        return usage(
+            "--continue keeps the visited set in the fingerprint table, not the compact set",
+            "drop --compact and size the table with --slots",
+        );
+    }
+    Ok(BackendChoice::Cpu)
+}
+
+/// What a `--continue` verdict adds: the search's own capacity hint, and a note when a
+/// successor it could not build left states unreached
+fn continued(report: &mut Draft, opts: &CheckOptions, verdict: &mut Verdict) {
+    match verdict {
+        Verdict::Stopped(s) if s.kind == StopKind::Capacity => {
+            s.hint = Some(
+                "raise --slots; --continue keeps every state in the fingerprint table".to_string(),
+            );
+        }
+        Verdict::Violations { found, .. }
+            if found
+                .all()
+                .iter()
+                .any(|f| f.failure == Failure::EncodingOverflow(None)) =>
+        {
+            note_to(
+                report,
+                opts,
+                "a successor overflowed the state encoding or failed to evaluate, so the search skipped it and the states only it leads to; the totals and counts cover the states reached".to_string(),
+            );
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn note_to(report: &mut Draft, opts: &CheckOptions, n: String) {
@@ -353,6 +407,7 @@ pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
         skip_liveness: opts.generator.skip_liveness,
         no_trace: opts.no_trace,
         trace_limit: opts.trace_limit,
+        continue_search: opts.continue_search,
     }
 }
 

@@ -16,6 +16,7 @@ mod ewd998;
 
 use ewd998::{Params, Sink};
 
+mod continue_check;
 mod generated;
 mod lamport;
 mod liveness;
@@ -126,6 +127,10 @@ enum Cmd {
         compact: Option<u64>,
         #[command(flatten)]
         spill: spill::SpillArgs,
+        /// Keep searching past every invariant violation, deadlock and encoding overflow, as
+        /// TLC's -continue does, and report each kind with a trace to its first state
+        #[arg(long = "continue")]
+        continue_search: bool,
     },
     /// Breadth-first search of a generated model on GPU 0
     GenGpuBfs {
@@ -188,7 +193,12 @@ impl Cmd {
             Cmd::LmCpuBfs { model, .. } | Cmd::LmGpuBfs { model, .. } => {
                 model.params()?;
             }
-            Cmd::GenCpuBfs { model, compact, spill, .. } => check_gen(model, *compact, spill)?,
+            Cmd::GenCpuBfs { model, compact, spill, continue_search, .. } => {
+                check_gen(model, *compact, spill)?;
+                if *continue_search && compact.is_some() {
+                    bail!("--continue keeps the visited set in the fingerprint table; it cannot take --compact or --spill");
+                }
+            }
             Cmd::GenGpuBfs { model, compact, candidates, spill, .. } => {
                 check_gen(model, *compact, spill)?;
                 if candidates.is_some() && compact.is_none() {
@@ -765,7 +775,8 @@ fn run(cmd: Cmd) -> Result<Value> {
         Cmd::LmGpuBfs { model, slots, frontier, levels } => lamport::gpu::bfs(model.params()?, model.inline, slots, frontier, levels)?,
         #[cfg(feature = "gpu")]
         Cmd::GpuBfs { model, slots, frontier, levels } => gpu::bfs(model.params()?, slots, frontier, levels)?,
-        Cmd::GenCpuBfs { model, threads, slots, compact, spill } => generated::cpu_bfs(&model, threads, slots, compact, &spill)?,
+        Cmd::GenCpuBfs { model, threads, slots, continue_search: true, .. } => generated::cpu_continue(&model, threads, slots)?,
+        Cmd::GenCpuBfs { model, threads, slots, compact, spill, continue_search: false } => generated::cpu_bfs(&model, threads, slots, compact, &spill)?,
         #[cfg(feature = "gpu")]
         Cmd::GenGpuBfs { model, slots, frontier, candidates, levels, compact, spill } => generated::gpu::bfs(&model, slots, frontier, candidates.unwrap_or(frontier), levels, compact, &spill)?,
         #[cfg(feature = "gpu")]
