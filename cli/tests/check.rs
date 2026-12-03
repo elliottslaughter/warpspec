@@ -683,8 +683,8 @@ fn sparse_set_past_its_capacity_stops_and_its_bound_matches_tlc() {
 
 /// A CONSTRAINT bound on a sparse set's size leaves room for one member more; a successor
 /// past even that is checked against the invariants on the values its action built, all its
-/// members kept, and then pruned, as TLC does. Those checks of pruned states keep the model off
-/// the zero-rustc backends, which refuse it naming the constraint
+/// members kept, and then pruned, as TLC does. The JIT checks those pruned states as the rustc
+/// runner does, and the C model library, whose lowering skips them, refuses the model
 #[test]
 fn sparse_set_past_its_constraint_room_is_checked_then_pruned() {
     let check = |cfg: &str, backend: &str| {
@@ -700,25 +700,21 @@ fn sparse_set_past_its_constraint_room_is_checked_then_pruned() {
         let v = json(&out);
         (out.status.code(), v)
     };
-    for backend in ["jit", "c"] {
+    let (code, v) = check("cli/tests/specs/SparseConstraintJump.cfg", "c");
+    assert_eq!(code, Some(1), "{v}");
+    let msg = v["error"]["message"].as_str().expect("a message");
+    assert!(msg.contains("which the C model library skips"), "{v}");
+    for backend in ["jit", "rustc"] {
+        // TLC: no error, 2 states generated, 1 distinct
         let (code, v) = check("cli/tests/specs/SparseConstraintJump.cfg", backend);
-        assert_eq!(code, Some(1), "{backend}: {v}");
-        assert_eq!(v["error"]["kind"], "usage", "{backend}: {v}");
-        let msg = v["error"]["message"].as_str().expect("a message");
-        assert!(
-            msg.contains("CONSTRAINT Bound prunes states TLC still checks (TypeOK)"),
-            "{backend}: {v}"
-        );
+        assert_eq!(code, Some(0), "{backend}: {v}");
+        assert_eq!(v["stats"]["distinct"], 1, "{backend}: {v}");
+        assert_eq!(v["stats"]["generated"], 2, "{backend}: {v}");
+        // TLC: Small is violated by the pruned {1, 2, 3}, all three members counted
+        let (code, v) = check("cli/tests/specs/SparseConstraintJumpSmall.cfg", backend);
+        assert_eq!(code, Some(12), "{backend}: {v}");
+        assert_eq!(v["violation"]["property"], "Small", "{backend}: {v}");
     }
-    // TLC: no error, 2 states generated, 1 distinct
-    let (code, v) = check("cli/tests/specs/SparseConstraintJump.cfg", "rustc");
-    assert_eq!(code, Some(0), "{v}");
-    assert_eq!(v["stats"]["distinct"], 1, "{v}");
-    assert_eq!(v["stats"]["generated"], 2, "{v}");
-    // TLC: Small is violated by the pruned {1, 2, 3}, all three members counted
-    let (code, v) = check("cli/tests/specs/SparseConstraintJumpSmall.cfg", "rustc");
-    assert_eq!(code, Some(12), "{v}");
-    assert_eq!(v["violation"]["property"], "Small", "{v}");
 }
 
 /// A counterexample through sparse sets of records with set fields prints the same states
@@ -1718,7 +1714,7 @@ fn nvrtc_names_a_target_it_does_not_support() {
 /// A model that checks the states its CONSTRAINT prunes, as TLC does, stays off the NVRTC
 /// kernels, whose lowering skips those checks and would pass the violation only a pruned state
 /// shows: `--gpu` refuses it naming the constraint and the invariant, and the default backend
-/// checks it on the CPU with the rustc runner and finds the violation. WARPSPEC_ARCH keeps
+/// checks it on the CPU with the Cranelift JIT and finds the violation. WARPSPEC_ARCH keeps
 /// both runs from probing the GPU
 #[test]
 #[cfg(not(all(target_os = "macos", feature = "metal")))]
@@ -1773,7 +1769,7 @@ fn pruned_state_checks_keep_a_model_off_the_gpu() {
     let (code, v) = check(&[]);
     assert_eq!(code, Some(12), "{v}");
     assert_eq!(v["backend"], "cpu", "{v}");
-    assert_eq!(v["cpu_backend"], "rustc", "{v}");
+    assert_eq!(v["cpu_backend"], "jit", "{v}");
     assert_eq!(v["violation"]["property"], "Inv", "{v}");
     assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
     assert_eq!(
@@ -6195,8 +6191,8 @@ fn negative_arithmetic_and_initial_states_past_bounds_match_tlc() {
         property: Option<&'static str>,
         /// A pass's distinct, generated and depth
         counts: Option<(u64, u64, u64)>,
-        /// The CPU backends that check it: the zero-rustc ones, which a model that checks
-        /// the states its CONSTRAINT prunes stays off, leaving it the rustc runner
+        /// The CPU backends that check it: the C model library skips the checks of the
+        /// states a CONSTRAINT prunes, leaving such a model to the JIT and the rustc runner
         backends: &'static [&'static str],
     }
     let case = |module, cfg, result, code, property, counts| Case {
@@ -6230,7 +6226,7 @@ fn negative_arithmetic_and_initial_states_past_bounds_match_tlc() {
         ),
         // IntInv is checked on the states CONSTRAINT Bounds prunes too
         Case {
-            backends: &["rustc"],
+            backends: &["jit", "rustc"],
             ..case(
                 "InitPastBound",
                 "InitPastBound",
@@ -8107,16 +8103,13 @@ fn dump_dot_and_coverage_agree_across_cpu_backends() {
             let out = run(&args);
             let v = json(&out);
             let at = format!("{spec} {flags:?} {backend}");
-            // Coverage's TypeOK is checked on the states Bound prunes, which only the rustc
-            // runner checks, so the zero-rustc backends refuse it; OnlyPruned, which checks
-            // nothing there, compares the pruning across backends
-            if spec.ends_with("/Coverage.tla") && backend != "rustc" {
+            // Coverage's TypeOK is checked on the states Bound prunes, which the C model
+            // library skips, so it refuses it; OnlyPruned, which checks nothing there,
+            // compares the pruning across backends
+            if spec.ends_with("/Coverage.tla") && backend == "c" {
                 assert_eq!(out.status.code(), Some(1), "{at}: {v}");
                 let msg = v["error"]["message"].as_str().expect("a message");
-                assert!(
-                    msg.contains("CONSTRAINT Bound prunes states TLC still checks (TypeOK)"),
-                    "{at}: {v}"
-                );
+                assert!(msg.contains("which the C model library skips"), "{at}: {v}");
                 continue;
             }
             assert_eq!(v["cpu_backend"], backend, "{at}: {v}");
