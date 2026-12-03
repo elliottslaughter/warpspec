@@ -493,7 +493,6 @@ impl Invocation {
             // the depth-first search runs on the CPU only
             backend: BackendChoice::from_flags(self.dfid.is_some(), false),
             cpu_backend,
-            install_zig: false,
             simulate: self.simulate,
             threads: self.workers,
             slots: None,

@@ -795,32 +795,34 @@ impl CSet {
     }
 }
 
-/// Runs `f` on every item of `segs` across `threads` workers (at least one), each with its own state from
-/// `init`, handing out work in chunks of `CHUNK`; returns the workers' states
+/// Runs `f` on every item of `segs` across up to `threads` workers, each with its own state
+/// from `init`, handing out work in chunks of `CHUNK`; returns the workers' states. A worker
+/// takes at least one chunk, so a level of one chunk runs on this thread: the small levels of
+/// a small spec cost no thread spawns, which took longer than their search
 pub(crate) fn par_over<T: Sync, S: Send, V: AsRef<[T]> + Sync>(segs: &[V], threads: usize, init: impl Fn() -> S + Sync, f: impl Fn(&mut S, &T) + Sync) -> Vec<S> {
     const CHUNK: usize = 1024;
     let chunks: Vec<(usize, usize)> = segs.iter().enumerate().flat_map(|(g, v)| (0..v.as_ref().len()).step_by(CHUNK).map(move |a| (g, a))).collect();
     let idx = AtomicUsize::new(0);
+    let work = || {
+        let mut st = init();
+        loop {
+            let k = idx.fetch_add(1, Ordering::Relaxed);
+            let Some(&(g, a)) = chunks.get(k) else { break };
+            let seg = segs[g].as_ref();
+            for x in &seg[a..(a + CHUNK).min(seg.len())] {
+                f(&mut st, x);
+            }
+        }
+
+        st
+    };
+    let workers = threads.min(chunks.len()).max(1);
+    if workers == 1 {
+        return vec![work()];
+    }
+
     std::thread::scope(|sc| {
-        // no worker would leave every item undone, which a table's rehash takes as no key
-        let handles: Vec<_> = (0..threads.max(1))
-            .map(|_| {
-                sc.spawn(|| {
-                    let mut st = init();
-                    loop {
-                        let k = idx.fetch_add(1, Ordering::Relaxed);
-                        let Some(&(g, a)) = chunks.get(k) else { break };
-                        let seg = segs[g].as_ref();
-                        for x in &seg[a..(a + CHUNK).min(seg.len())] {
-                            f(&mut st, x);
-                        }
-                    }
-
-                    st
-                })
-            })
-            .collect();
-
+        let handles: Vec<_> = (0..workers).map(|_| sc.spawn(work)).collect();
         handles.into_iter().map(|h| h.join().expect("worker panicked")).collect()
     })
 }
@@ -1250,33 +1252,34 @@ fn expand_from<'t, P: Spec, V: AsRef<[P::St]> + Sync>(table: &'t FpTable, keep: 
     let added = AtomicU64::new(0);
     let stop = AtomicBool::new(false);
     let workers = threads.min(chunks.len().saturating_sub(from)).max(1);
-    let sinks = std::thread::scope(|sc| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                sc.spawn(|| {
-                    let mut sink = CpuSink::<P>::new(table, keep);
-                    while !stop.load(Ordering::Relaxed) {
-                        let k = idx.fetch_add(1, Ordering::Relaxed);
-                        let Some(&(g, a)) = chunks.get(k) else { break };
-                        let seg = segs[g].as_ref();
-                        for s in &seg[a..(a + CHUNK).min(seg.len())] {
-                            work(&mut sink, s);
-                        }
+    let run = || {
+        let mut sink = CpuSink::<P>::new(table, keep);
+        while !stop.load(Ordering::Relaxed) {
+            let k = idx.fetch_add(1, Ordering::Relaxed);
+            let Some(&(g, a)) = chunks.get(k) else { break };
+            let seg = segs[g].as_ref();
+            for s in &seg[a..(a + CHUNK).min(seg.len())] {
+                work(&mut sink, s);
+            }
 
-                        let d = sink.added - sink.told;
-                        sink.told = sink.added;
-                        if added.fetch_add(d, Ordering::Relaxed) + d >= trip || !sink.pending.is_empty() {
-                            stop.store(true, Ordering::Relaxed);
-                        }
-                    }
+            let d = sink.added - sink.told;
+            sink.told = sink.added;
+            if added.fetch_add(d, Ordering::Relaxed) + d >= trip || !sink.pending.is_empty() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
 
-                    sink
-                })
-            })
-            .collect();
-
-        handles.into_iter().map(|h| h.join().expect("worker panicked")).collect()
-    });
+        sink
+    };
+    // one chunk of work runs on this thread: a small spec's levels take less time than a spawn
+    let sinks = if workers == 1 {
+        vec![run()]
+    } else {
+        std::thread::scope(|sc| {
+            let handles: Vec<_> = (0..workers).map(|_| sc.spawn(run)).collect();
+            handles.into_iter().map(|h| h.join().expect("worker panicked")).collect()
+        })
+    };
 
     // each index a worker took below the end was a chunk it ran
     (sinks, idx.load(Ordering::Relaxed).min(chunks.len()))

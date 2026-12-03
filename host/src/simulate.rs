@@ -246,8 +246,10 @@ fn run_walks<P: Spec>(plan: Plan, threads: NonZeroUsize) -> (Tally, Option<Failu
     let next = AtomicU64::new(0);
     // the lowest block with a failure, u64::MAX while there is none
     let stop = AtomicU64::new(u64::MAX);
+    // no more workers than blocks, so a short simulation spawns few threads
+    let workers = (threads as u64).min(blocks).max(1) as usize;
     let outs: Vec<BlockOut<P::St>> = std::thread::scope(|sc| {
-        let handles: Vec<_> = (0..threads)
+        let handles: Vec<_> = (0..workers)
             .map(|_| {
                 sc.spawn(|| {
                     let mut mine = Vec::new();

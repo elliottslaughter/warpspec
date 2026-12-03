@@ -21,6 +21,7 @@
 
 use std::io::{self, Read};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// A running child that is killed, with everything it started on Unix, unless it was
 /// waited for
@@ -70,18 +71,103 @@ impl Drop for Group {
     }
 }
 
+/// Stops the child an [`output_until`] runs from another thread: `cancel` kills its group at
+/// once, and a child that starts after it is killed as it starts
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(Arc<Mutex<Running>>);
+
+#[derive(Debug, Default)]
+struct Running {
+    cancelled: bool,
+    child: Option<Killer>,
+}
+
+impl Cancel {
+    /// Kills the running child's group, and any child started from now on
+    pub fn cancel(&self) {
+        let mut r = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        r.cancelled = true;
+        if let Some(k) = r.child.take() {
+            k.kill();
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Running> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What kills a running child from another thread. It is set only between the spawn and the
+/// moment the child's pipes close, and cleared under the lock before the child is reaped, so
+/// it never names a reaped process whose id the system may have reused
+#[derive(Debug)]
+struct Killer(#[cfg_attr(not(any(unix, windows)), allow(dead_code))] usize);
+
+impl Killer {
+    fn of(child: &Child) -> Self {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            Self(child.as_raw_handle() as usize)
+        }
+        #[cfg(not(windows))]
+        Self(child.id() as usize)
+    }
+
+    fn kill(&self) {
+        #[cfg(unix)]
+        unix::kill_group(self.0 as u32);
+        #[cfg(windows)]
+        // SAFETY: the handle is the child's own, open until it is reaped, which the lock that
+        // holds this rules out
+        unsafe {
+            windows_sys::Win32::System::Threading::TerminateProcess(self.0 as _, 1);
+        }
+    }
+}
+
+/// Clears what kills the child from `Cancel` when dropped, before the child is reaped
+struct Armed<'a>(Option<&'a Cancel>);
+
+impl Drop for Armed<'_> {
+    fn drop(&mut self) {
+        if let Some(c) = self.0 {
+            c.lock().child = None;
+        }
+    }
+}
+
 /// `cmd.output()`, with the child run as a [`Group`] so it cannot outlive `warpspec`.
 /// Stdin is null, as `Command::output` leaves it
 pub fn output(cmd: &mut Command) -> io::Result<Output> {
     output_with_id(cmd).map(|(_, out)| out)
 }
 
+/// `output`, unless `cancel` stops the child first
+pub fn output_until(cmd: &mut Command, cancel: &Cancel) -> io::Result<Output> {
+    run(cmd, Some(cancel)).map(|(_, out)| out)
+}
+
 /// `output`, with the child's process id
 pub fn output_with_id(cmd: &mut Command) -> io::Result<(u32, Output)> {
+    run(cmd, None)
+}
+
+fn run(cmd: &mut Command, cancel: Option<&Cancel>) -> io::Result<(u32, Output)> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut group = Group::spawn(cmd)?;
+    // declared after the group, so on every return it disarms before the group is reaped
+    let armed = Armed(cancel);
+    if let Some(c) = cancel {
+        let mut r = c.lock();
+        if r.cancelled {
+            // the guard kills and reaps it
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        r.child = Some(Killer::of(&group.child));
+    }
     let mut out = group.child.stdout.take().expect("stdout is piped");
     let mut err = group.child.stderr.take().expect("stderr is piped");
     // both pipes drain at once, or a child that fills one blocks on it forever
@@ -94,6 +180,15 @@ pub fn output_with_id(cmd: &mut Command) -> io::Result<(u32, Output)> {
     let stderr = stderr
         .join()
         .map_err(|_| io::Error::other("the stderr reader panicked"))??;
+    // a child may close its pipes and run on, so it stays cancellable until it exits. On Unix
+    // it is disarmed after the exit but before the reap, while its id cannot name another
+    // process; on Windows the child's handle keeps the process until the guard drops
+    #[cfg(unix)]
+    unix::await_exit(group.child.id())?;
+    #[cfg(not(unix))]
+    let status = group.wait()?;
+    drop(armed);
+    #[cfg(unix)]
     let status = group.wait()?;
     Ok((
         group.child.id(),
@@ -244,6 +339,30 @@ mod unix {
         }
     }
 
+    /// Waits for the child `pid` to exit, leaving it unreaped
+    pub(super) fn await_exit(pid: u32) -> std::io::Result<()> {
+        loop {
+            // SAFETY: an all-zero siginfo_t is valid, and waitid only writes it
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: `info` is a valid siginfo_t, and WNOWAIT leaves the child to be reaped
+            let r = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if r == 0 {
+                return Ok(());
+            }
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+    }
+
     pub(super) fn kill_group(pid: u32) {
         // SAFETY: kill has no memory-safety preconditions; a negative pid names a group
         unsafe {
@@ -338,6 +457,53 @@ mod tests {
         assert_eq!(out.stdout, b"out\n");
         assert_eq!(out.stderr, b"err\n");
         assert_eq!(out.status.code(), Some(3));
+    }
+
+    /// A cancel kills the running child at once, and one started after it never runs
+    #[test]
+    fn a_cancel_stops_the_child_at_once() {
+        let cancel = Cancel::default();
+        let start = std::time::Instant::now();
+        let out = std::thread::scope(|s| {
+            let run =
+                s.spawn(|| output_until(Command::new("sh").args(["-c", "sleep 30"]), &cancel));
+            // the child is armed only once spawned, so cancel once it has been
+            while cancel.lock().child.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            cancel.cancel();
+            run.join().expect("the run")
+        })
+        .expect("the killed child's output");
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(out.status.code(), None, "{:?}", out.status);
+        assert!(cancel.lock().child.is_none());
+
+        // a child that closes its pipes and runs on is still cancellable
+        let late = Cancel::default();
+        let start = std::time::Instant::now();
+        let out = std::thread::scope(|s| {
+            let run = s.spawn(|| {
+                output_until(
+                    Command::new("sh").args(["-c", "exec >/dev/null 2>&1; sleep 30"]),
+                    &late,
+                )
+            });
+            while late.lock().child.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            // give the child time to close its pipes, so the run waits on its exit
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            late.cancel();
+            run.join().expect("the run")
+        })
+        .expect("the killed child's output");
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(out.status.code(), None, "{:?}", out.status);
+
+        let e = output_until(Command::new("sh").args(["-c", "sleep 30"]), &cancel).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]
