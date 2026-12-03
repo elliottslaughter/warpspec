@@ -5108,6 +5108,104 @@ fn cpu_backends_agree_with_each_other_and_tlc() {
     );
 }
 
+/// Integer arithmetic the generator got wrong and initial states it could not encode, found by
+/// differential fuzzing against TLC: `\div` floors for a negative divisor, `(-1) + (IF ...)`
+/// keeps its negation on the constant, and an initial state past an invariant's bound is that
+/// invariant's violation. Each verdict, failing invariant and pass's counts are TLC's, from
+/// specs/regress/manifest.json
+#[test]
+fn negative_arithmetic_and_initial_states_past_bounds_match_tlc() {
+    struct Case {
+        module: &'static str,
+        cfg: &'static str,
+        result: &'static str,
+        code: i32,
+        /// The failing invariant, which the initial state violates
+        property: Option<&'static str>,
+        /// A pass's distinct, generated and depth
+        counts: Option<(u64, u64, u64)>,
+    }
+    let case = |module, cfg, result, code, property, counts| Case {
+        module,
+        cfg,
+        result,
+        code,
+        property,
+        counts,
+    };
+    let cases = [
+        case("FloorDiv", "FloorDiv", "ok", 0, None, Some((90, 180, 1))),
+        // TLC's % stops on a divisor that is not positive
+        case("FloorDiv", "FloorDivModErr", "error", 76, None, None),
+        case(
+            "NegLiteral",
+            "NegLiteral",
+            "violation",
+            12,
+            Some("Inv"),
+            None,
+        ),
+        case(
+            "NegLiteral",
+            "NegLiteralExact",
+            "ok",
+            0,
+            None,
+            Some((3, 6, 1)),
+        ),
+        case(
+            "InitPastBound",
+            "InitPastBound",
+            "violation",
+            12,
+            Some("IntInv"),
+            None,
+        ),
+        case(
+            "InitPastBound",
+            "InitPastBoundSeq",
+            "violation",
+            12,
+            Some("SeqInv"),
+            None,
+        ),
+    ];
+    // each check spends most of its time starting up, so they run side by side
+    std::thread::scope(|scope| {
+        for c in &cases {
+            for backend in ["jit", "c"] {
+                scope.spawn(move || {
+                    let spec = format!("specs/regress/{}.tla", c.module);
+                    let cfg = format!("specs/regress/{}.cfg", c.cfg);
+                    let out = run(&[
+                        "check",
+                        &spec,
+                        &cfg,
+                        "--cpu",
+                        "--cpu-backend",
+                        backend,
+                        "--json",
+                    ]);
+                    let v = json(&out);
+                    let at = format!("{} {backend}: {v}", c.cfg);
+                    assert_eq!(v["result"], c.result, "{at}");
+                    assert_eq!(out.status.code(), Some(c.code), "{at}");
+                    if c.result == "error" {
+                        assert_eq!(v["error"]["kind"], "evaluation", "{at}");
+                    }
+                    if let Some(p) = c.property {
+                        assert_eq!(v["violation"]["property"], p, "{at}");
+                        assert_eq!(v["trace"].as_array().map(Vec::len), Some(1), "{at}");
+                    }
+                    if let Some(want) = c.counts {
+                        assert_eq!(counts(&v), want, "{at}");
+                    }
+                });
+            }
+        }
+    });
+}
+
 /// Several successors of one state failing at once (two actions, one of them once per value
 /// of a set, beside kept successors) reach the same report under jit, c and rustc: the
 /// model ABI's backends send one overflow event and count the rest, so the generated totals

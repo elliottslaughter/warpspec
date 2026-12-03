@@ -585,10 +585,34 @@ pub fn mult_expr(vs: &[V]) -> R<String> {
 
 fn iv(v: &V) -> R<String> {
     match v {
-        V::C(CV::Int(i)) => Ok(format!("{i}i64")),
+        V::C(CV::Int(i)) => Ok(int_lit(*i)),
         V::I(c) => Ok(c.clone()),
         _ => Err(format!("expected an integer, got {v:?}")),
     }
+}
+
+/// An integer constant as an i64 literal that binds as tightly as a temp's name
+///
+/// Rust parses `-1i64.wrapping_add(v)` as `-(1i64.wrapping_add(v))`, so a negative literal
+/// is parenthesized before it becomes a method's receiver
+pub fn int_lit(i: i64) -> String {
+    if i < 0 {
+        format!("({i}i64)")
+    } else {
+        format!("{i}i64")
+    }
+}
+
+/// TLC's `\div`, which rounds the quotient toward minus infinity for either sign of the
+/// divisor; `None` for a zero divisor or an i64 overflow
+fn div_floor(x: i64, y: i64) -> Option<i64> {
+    let q = x.checked_div_euclid(y)?;
+    // Euclid's remainder is never negative, so past a negative divisor it rounds q up
+    Some(if y < 0 && x.rem_euclid(y) != 0 {
+        q - 1
+    } else {
+        q
+    })
 }
 
 pub fn is_const(v: &V) -> bool {
@@ -1848,9 +1872,9 @@ impl<'a> Gen<'a> {
                 "+" => CV::Int(fit(x.checked_add(y).ok_or_else(ovf)?)?),
                 "-" => CV::Int(fit(x.checked_sub(y).ok_or_else(ovf)?)?),
                 "*" => CV::Int(fit(x.checked_mul(y).ok_or_else(ovf)?)?),
-                "\\div" if y != 0 => CV::Int(x.div_euclid(y)),
+                "\\div" => CV::Int(div_floor(x, y).ok_or_else(ovf)?),
                 "%" if y > 0 => CV::Int(x.rem_euclid(y)),
-                "\\div" | "%" => return Err(ovf()),
+                "%" => return Err(ovf()),
                 "^" => CV::Int(fit(u32::try_from(y)
                     .ok()
                     .and_then(|e| x.checked_pow(e))
@@ -1966,15 +1990,24 @@ impl<'a> Gen<'a> {
     ) -> R<V> {
         Ok(match op {
             "\\div" => {
+                // flooring is monotone in x, decreasing for a negative divisor
                 let r = match (ra, b) {
-                    (Some((lo, hi)), V::C(CV::Int(d))) if *d > 0 => {
-                        Some((lo.div_euclid(*d), hi.div_euclid(*d)))
+                    (Some((lo, hi)), V::C(CV::Int(d))) => {
+                        let (a, b) = (div_floor(lo, *d), div_floor(hi, *d));
+                        a.zip(b).map(|(a, b)| (a.min(b), a.max(b)))
                     }
                     _ => None,
                 };
+                // Rust's div_euclid floors only for a positive divisor; past a negative one
+                // that leaves a remainder, the floor is one less
                 let e = match &b {
-                    V::C(CV::Int(d)) if *d != 0 => format!("{x}.div_euclid({y})"),
-                    _ => format!("if {y} == 0 {{ 0 }} else {{ {x}.div_euclid({y}) }}"),
+                    V::C(CV::Int(d)) if *d > 0 => format!("{x}.div_euclid({y})"),
+                    V::C(CV::Int(d)) if *d < 0 => {
+                        format!("{x}.div_euclid({d}i64) - (({x}.rem_euclid({d}i64) != 0) as i64)")
+                    }
+                    _ => format!(
+                        "if {y} == 0 {{ 0 }} else {{ {x}.div_euclid({y}) - (({y} < 0 && {x}.rem_euclid({y}) != 0) as i64) }}"
+                    ),
                 };
                 self.ti(cx, e, r)
             }
