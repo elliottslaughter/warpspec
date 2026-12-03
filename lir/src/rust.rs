@@ -194,8 +194,11 @@ fn pruned_trace(m: &mut ModuleCx, items: &[Item]) -> R<PrunedTrace> {
     })
 }
 
+/// Per `(j, i)`, the visitor calls that decode variable `i` of pruned initial state `j`
+type InitOps = Vec<((usize, usize), Vec<VisitOp>)>;
+
 /// `init_pruned_var`'s arms, `(j, i) => { v.int(3); .. }`, as the visitor calls each makes
-fn init_pruned_ops(f: &ItemFn) -> R<Vec<((usize, usize), Vec<VisitOp>)>> {
+fn init_pruned_ops(f: &ItemFn) -> R<InitOps> {
     let [SynStmt::Expr(SynExpr::Match(mt), _)] = f.block.stmts.as_slice() else {
         return Err("init_pruned_var is not one match".into());
     };
@@ -493,7 +496,7 @@ const SKIP_FNS: &[&str] = &["load", "store", "successors_inline", "slot_of"];
 fn pruned_check(name: &str) -> bool {
     matches!(
         name,
-        "pruned" | "INIT_PRUNED" | "PRUNED_PROPERTY" | "PRUNED_TRUNCATED"
+        "pruned" | "INIT_PRUNED" | "PRUNED_PROPERTY" | "PRUNED_TRUNCATED" | "HAS_PRUNED_CHECKS"
     ) || pruned_slot(name)
 }
 
