@@ -502,6 +502,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         pruned_property: 0,
         pruned_truncated: 0,
         init_pruned: &[],
+        pruned_checks: false,
         live,
         labels_each_copy: version >= 3,
     }));
@@ -1276,6 +1277,8 @@ mod tests {
             inline: false,
             skip_liveness: false,
             no_deadlock: false,
+            liveness_engine: Default::default(),
+            live_caps: Default::default(),
             trace: TraceArgs { trace: false, no_trace: false, trace_limit: 1 << 20 },
         }
     }

@@ -707,6 +707,10 @@
         {
           "path": "specs/regress/LiveWeak.cfg",
           "result": "liveness failure: EventuallyHit"
+        },
+        {
+          "path": "specs/regress/LiveStrongOnly.cfg",
+          "result": "liveness failure: EventuallyHit"
         }
       ]
     },
@@ -934,6 +938,15 @@
         {
           "path": "specs/regress/TraceValues.cfg",
           "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/LiveActionOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/LiveActionOrder.cfg",
+          "result": "action property failure: Second"
         }
       ]
     },

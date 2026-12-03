@@ -31,6 +31,7 @@ mod coverage;
 mod dfid;
 mod dump;
 mod explore;
+mod fair;
 pub mod generated;
 mod lamport;
 mod liveness;
@@ -51,6 +52,12 @@ macro_rules! unroll_full {
 
 #[path = "../../model/cset.rs"]
 mod cset;
+
+// the GPU liveness pass's steps, which the kernels run too; some items serve only them, or
+// only the gpu feature
+#[allow(dead_code)]
+#[path = "../../model/fair.rs"]
+mod fairstep;
 
 #[derive(Parser)]
 struct Cli {
@@ -272,9 +279,9 @@ impl Cmd {
             }
             Cmd::GenCpuDfid { model, .. } => check_model::<M>(model)?,
             Cmd::GenCpuSimulate { model, .. } => check_gen::<M>(model, None, &spill::SpillArgs::default())?,
-            Cmd::GenGpuBfs { model, compact, candidates, spill, .. } => {
+            Cmd::GenGpuBfs { model, compact, candidates, spill, slots, .. } => {
                 check_gen::<M>(model, *compact, spill)?;
-                model.compiled("gen-gpu-bfs")?;
+                M::with(model.compiled("gen-gpu-bfs")?, generated::GpuLiveness { args: model, compact: *compact, slots: *slots, checks: trace::PrunedChecks::GPU })??;
                 if candidates.is_some() && compact.is_none() {
                     bail!("--candidates sizes the compact run's candidate buffer; it needs --compact");
                 }

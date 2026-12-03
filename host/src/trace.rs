@@ -425,11 +425,13 @@ pub enum PrunedChecks {
     Checked,
     /// It never did (a GPU build without `--cfg warpspec_gpu_pruned_checks`), so its failure
     /// is on a kept state, even where a pruned one fails first
-    #[cfg_attr(
-        not(feature = "gpu"),
-        allow(dead_code, reason = "only the GPU driver skips pruned checks")
-    )]
     Unchecked,
+}
+
+impl PrunedChecks {
+    /// The GPU kernels': they check pruned states only when built with
+    /// `--cfg warpspec_gpu_pruned_checks`, with the PTX built the same way
+    pub const GPU: Self = if cfg!(warpspec_gpu_pruned_checks) { Self::Checked } else { Self::Unchecked };
 }
 
 /// Where a target's path ends

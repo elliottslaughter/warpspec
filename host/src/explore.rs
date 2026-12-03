@@ -684,6 +684,8 @@ mod tests {
             inline: false,
             skip_liveness: false,
             no_deadlock: false,
+            liveness_engine: Default::default(),
+            live_caps: Default::default(),
             trace: TraceArgs {
                 trace: false,
                 no_trace: true,

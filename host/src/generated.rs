@@ -21,6 +21,11 @@ use crate::trace;
 pub trait Spec: 'static {
     /// Words per state
     const W: usize;
+    /// Whether the model may need a liveness pass: false only for a model compiled in whose
+    /// cfg has no liveness PROPERTIES. A constant once the model is known, so such a model's
+    /// build compiles none of the passes (`cpu_live`), which keeps a batch of large generated
+    /// models within its build time
+    const LIVE: bool = true;
     /// The model's own words per state, the first of the `W` its states hold; the rest are
     /// zero padding a model the drivers run at a wider width has
     fn words() -> usize {
@@ -113,6 +118,9 @@ pub struct SpecMeta {
     /// Init's states the CONSTRAINT prunes that fail a check TLC still makes on them, one
     /// failure code each
     pub init_pruned: &'static [u32],
+    /// Whether CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks, which GPU
+    /// kernels built without `--cfg warpspec_gpu_pruned_checks` skip
+    pub pruned_checks: bool,
     pub live: LiveMeta,
     /// Whether `successors` reports its first overflow where Next meets it among the kept
     /// successors and `traced_successors` reports each copy, which the labeled search behind
@@ -516,6 +524,7 @@ macro_rules! models {
 
             impl $crate::generated::Spec for $name::Params {
                 const W: usize = $name::W;
+                const LIVE: bool = $name::live::ON;
                 type St = $name::State;
 
                 fn meta() -> &'static $crate::generated::SpecMeta {
@@ -535,6 +544,7 @@ macro_rules! models {
                         pruned_property: $name::PRUNED_PROPERTY,
                         pruned_truncated: $name::PRUNED_TRUNCATED,
                         init_pruned: $name::INIT_PRUNED,
+                        pruned_checks: $name::HAS_PRUNED_CHECKS,
                         live: $crate::generated::LiveMeta {
                             on: $name::live::ON,
                             state_atoms: $name::live::STATE_ATOMS,
@@ -716,6 +726,16 @@ models! {
     live_eachdone => "../../model/gen/live_eachdone.rs",
     live_loop => "../../model/gen/live_loop.rs",
     live_anglestutter => "../../model/gen/live_anglestutter.rs",
+    live_counter => "../../model/gen/live_counter.rs",
+    live_counter_action => "../../model/gen/live_counter_action.rs",
+    live_counter_init => "../../model/gen/live_counter_init.rs",
+    live_term => "../../model/gen/live_term.rs",
+    live_review_enabled => "../../model/gen/live_review_enabled.rs",
+    live_review_mixed => "../../model/gen/live_review_mixed.rs",
+    live_strong_only => "../../model/gen/live_strong_only.rs",
+    live_action_order => "../../model/gen/live_action_order.rs",
+    live_ewd998_atd => "../../model/gen/live_ewd998_atd.rs",
+    live_aba_asyn_byz => "../../model/gen/live_aba_asyn_byz.rs",
     trace_pruned => "../../model/gen/trace_pruned.rs",
     trace_pruned_init => "../../model/gen/trace_pruned_init.rs",
     pruned_seq_prop => "../../model/gen/pruned_seq_prop.rs",
@@ -751,6 +771,11 @@ pub struct GenArgs {
     /// PROPERTIES unchecked
     #[arg(long)]
     pub skip_liveness: bool,
+    /// How the liveness pass searches the state graph for a fair cycle
+    #[arg(long, value_enum, default_value_t)]
+    pub liveness_engine: crate::fair::LiveEngine,
+    #[command(flatten)]
+    pub live_caps: crate::fair::LiveCaps,
     /// Report no deadlock, whatever the cfg's CHECK_DEADLOCK says
     #[arg(long)]
     pub no_deadlock: bool,
@@ -1569,7 +1594,9 @@ impl WithModel for CpuBfs<'_> {
                 bail!("checkpoints save the safety search, and the liveness pass keeps its own state graph; --checkpoint and --recover need --skip-liveness");
             }
 
-            return traced::<P>(crate::liveness::run::<P>(args.inline, threads, !t.no_trace, args.deadlock::<P>()), t, trace::PrunedChecks::Checked, threads);
+            if let Some(run) = cpu_live::<P>(args, threads, slots.unwrap_or(LEVEL_SLOTS)) {
+                return traced::<P>(run, t, trace::PrunedChecks::Checked, threads);
+            }
         }
 
         let level = slots.unwrap_or(LEVEL_SLOTS);
@@ -1588,6 +1615,58 @@ impl WithModel for CpuBfs<'_> {
                 };
                 traced::<P>(cpu_bfs_of::<P>(args.inline, threads, &sizing, ck, args.deadlock::<P>()), t, trace::PrunedChecks::Checked, threads)
             }
+        }
+    }
+}
+
+/// A liveness model's run with the chosen pass (`--liveness-engine`), or None for a model
+/// whose build has none (`Spec::LIVE`). The coloring pass keeps its states in a table of
+/// `slots` slots
+fn cpu_live<P: Spec>(args: &GenArgs, threads: usize, slots: u64) -> Option<Result<Value>> {
+    if P::LIVE {
+        use crate::fair::LiveEngine;
+        let (inline, caps, decode, deadlock) = (args.inline, &args.live_caps, !args.trace.no_trace, args.deadlock::<P>());
+        Some(match args.liveness_engine {
+            LiveEngine::Tarjan => crate::liveness::run::<P>(inline, threads, decode, deadlock),
+            _ if P::meta().symmetry => Err(eyre!("the coloring pass does not check liveness under SYMMETRY; use --liveness-engine tarjan")),
+            LiveEngine::Coloring => crate::fair::cpu::<P>(inline, threads, slots, caps, deadlock),
+            LiveEngine::Cross => crate::fair::cross::<P>(inline, threads, slots, caps, decode, deadlock),
+        })
+    } else {
+        None
+    }
+}
+
+/// Whether gen-gpu-bfs runs the coloring liveness pass for these arguments, refusing the
+/// combinations it cannot run. The args-only check runs it too, so the GPU suite's dry pass
+/// refuses what a real run would
+pub struct GpuLiveness<'a> {
+    pub args: &'a GenArgs,
+    pub compact: Option<u64>,
+    pub slots: u64,
+    /// Whether the kernels check pruned states (`trace::PrunedChecks::GPU`)
+    pub checks: trace::PrunedChecks,
+}
+
+impl WithModel for GpuLiveness<'_> {
+    type Out = Result<bool>;
+
+    fn run<P: Spec>(self) -> Result<bool> {
+        use crate::fair::LiveEngine;
+        let Self { args, compact, slots, checks } = self;
+        if args.skip_liveness || !P::meta().live.on {
+            return Ok(false);
+        }
+
+        match (args.liveness_engine, compact, args.inline) {
+            (LiveEngine::Tarjan, ..) => bail!("the GPU driver checks safety only, and liveness with --liveness-engine coloring (not yet verified on a GPU); run gen-cpu-bfs for the model's liveness PROPERTIES, or pass --skip-liveness"),
+            (LiveEngine::Cross, ..) => bail!("--liveness-engine cross runs both CPU passes; use it with gen-cpu-bfs"),
+            _ if P::meta().symmetry => bail!("the coloring pass does not check liveness under SYMMETRY; run gen-cpu-bfs, or pass --skip-liveness"),
+            // the pass would miss a failure only a pruned state shows, and report ok
+            _ if P::meta().pruned_checks && checks == trace::PrunedChecks::Unchecked => bail!("{}'s CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks, which these kernels skip (built without --cfg warpspec_gpu_pruned_checks); run gen-cpu-bfs, or pass --skip-liveness", P::meta().name),
+            (LiveEngine::Coloring, Some(_), _) => bail!("the GPU liveness pass keeps its own state graph; --compact needs --skip-liveness"),
+            (LiveEngine::Coloring, None, true) => bail!("the GPU liveness pass has no inline ablation; drop --inline"),
+            (LiveEngine::Coloring, None, false) => crate::fair::check_slots(slots).map(|()| true),
         }
     }
 }
@@ -1895,6 +1974,12 @@ pub mod gpu {
     /// Fails unless that PTX holds the model's kernels: kernels/src/lib.rs builds only some
     /// of the models the host compiles, such as none of the CPU-only trace fixtures
     pub(crate) fn ptx_for<P: Spec>() -> Result<Ptx> {
+        let name = P::meta().name;
+        ptx_with(&format!("{name}_seed"), name)
+    }
+
+    /// The PTX as `ptx_for` picks it, failing unless it holds kernel `entry` of `model`
+    pub(crate) fn ptx_with(entry: &str, model: &str) -> Result<Ptx> {
         let (src, origin) = match std::env::var_os("TLAGPU_PTX").filter(|p| !p.is_empty()) {
             Some(path) => {
                 let label = format!("TLAGPU_PTX={}", path.to_string_lossy());
@@ -1903,10 +1988,20 @@ pub mod gpu {
             }
             None => (std::borrow::Cow::Borrowed(PTX), "embedded PTX".to_string()),
         };
-        if !src.contains(&format!(".entry {}_seed(", P::meta().name)) {
-            bail!("model {} has no GPU kernels in {origin}", P::meta().name);
+        if !src.contains(&format!(".entry {entry}(")) {
+            bail!("model {model} has no {entry} kernel in {origin}");
         }
         Ok(Ptx::from_src(src))
+    }
+
+    /// The coloring pass's run, or None for a model whose build has none, as `cpu_live`
+    fn gpu_live<P: Spec>(args: &GenArgs, slots: u64) -> Option<Result<Value>> {
+        if P::LIVE {
+            let name = P::meta().name;
+            Some(ptx_with(&format!("{name}_lexpand"), name).and_then(|ptx| crate::fair::gpu::run::<P>(ptx, slots, &args.live_caps, args.deadlock::<P>())))
+        } else {
+            None
+        }
     }
 
     /// The `invariants_hold` code in stats[4], which the kernels keep as the most of
@@ -1919,7 +2014,7 @@ pub mod gpu {
     /// prunes, as TLC and the CPU driver do; off unless built with
     /// `--cfg warpspec_gpu_pruned_checks` (with the PTX built the same way), until a GPU run
     /// has verified it
-    pub(crate) const PRUNED_CHECKS: bool = cfg!(warpspec_gpu_pruned_checks);
+    pub(crate) const PRUNED_CHECKS: bool = matches!(trace::PrunedChecks::GPU, trace::PrunedChecks::Checked);
 
     /// `check` over a launch's stats, with Init's pruned failures folded in: no kernel sees
     /// a pruned initial state, since the generated model decides those when it is generated
@@ -1953,19 +2048,17 @@ pub mod gpu {
 
         fn run<P: Spec>(self) -> Result<Value> {
             let Self { args, slots, frontier, cands, levels, compact, spill } = self;
-            if !args.skip_liveness && P::meta().live.on {
-                bail!("the GPU driver checks safety only; run gen-cpu-bfs for the model's liveness PROPERTIES, or pass --skip-liveness");
-            }
-
             super::compact_view::<P>(compact)?;
             // the trace search runs on the host, so the kernels stay as they are; it looks at
             // pruned states only when the kernels checked them
             let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
-            let checks = if PRUNED_CHECKS {
-                trace::PrunedChecks::Checked
-            } else {
-                trace::PrunedChecks::Unchecked
-            };
+            let checks = trace::PrunedChecks::GPU;
+            if (super::GpuLiveness { args, compact, slots, checks }).run::<P>()?
+                && let Some(run) = gpu_live::<P>(args, slots)
+            {
+                return traced::<P>(run, t, checks, threads);
+            }
+
             // the kernels flag deadlocks as the cfg says; --no-deadlock masks them out on the host
             match (compact, spill.config()?) {
                 (Some(nb), Some(cfg)) => ptx_for::<P>().and_then(|ptx| traced::<P>(crate::spill::gpu::run::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, &cfg, args.deadlock::<P>()), t, checks, threads)),

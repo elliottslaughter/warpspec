@@ -44,6 +44,29 @@ pub struct SweepOpts {
     pub spill: Option<u64>,
     /// Force the auto-sized table to spill past this budget (`SWEEP_AUTO_RAM`)
     pub auto_ram: Option<String>,
+    /// The liveness pass's `--liveness-engine`, when not the host's default
+    pub liveness_engine: Option<LiveEngine>,
+}
+
+/// The host's `--liveness-engine`: how a liveness model's run looks for a fair cycle
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum LiveEngine {
+    /// The CPU pass
+    Tarjan,
+    /// The GPU pass's steps on CPU threads
+    Coloring,
+    /// Both, failing a model whose two passes disagree
+    Cross,
+}
+
+impl LiveEngine {
+    fn arg(self) -> &'static str {
+        match self {
+            LiveEngine::Tarjan => "tarjan",
+            LiveEngine::Coloring => "coloring",
+            LiveEngine::Cross => "cross",
+        }
+    }
 }
 
 /// The level table a forced-spill run gets: 2^14 slots, so frontier chunks of 2,048 states
@@ -378,6 +401,9 @@ impl Sweep<'_> {
                     "--no-trace",
                 ])
                 .args(extra);
+                if let Some(e) = self.opts.liveness_engine {
+                    cmd.args(["--liveness-engine", e.arg()]);
+                }
                 if let Some(slots) = slots {
                     cmd.arg("--slots").arg(slots.to_string());
                 }

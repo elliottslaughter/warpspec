@@ -80,6 +80,8 @@ pub enum Phase {
     Genncu,
     /// PaxosCommit
     Genpc,
+    /// The coloring liveness pass on the liveness models, against the CPU pass
+    Genlive,
     /// The spill tier: every path forced against TLC, then the largest models with the hot
     /// tier held to a fraction of their states
     Spill,
@@ -110,6 +112,7 @@ const PHASE_NAMES: &[(&str, Phase)] = &[
     ("sym", Phase::Sym),
     ("genncu", Phase::Genncu),
     ("genpc", Phase::Genpc),
+    ("genlive", Phase::Genlive),
     ("spill", Phase::Spill),
 ];
 
@@ -171,6 +174,47 @@ impl Phases {
     }
 }
 
+/// compute-sanitizer's exit code for a finding (`--error-exitcode`)
+const SANITIZER_FINDING: i32 = 9;
+
+/// What a compute-sanitizer run's summary lines say
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SanitizerSummary {
+    /// Every summary counts no error, hazard or leak
+    Clean,
+    /// A summary that counts one, as printed
+    Finding(String),
+    /// No ERROR or RACECHECK summary, so the tool never got to report
+    Missing,
+}
+
+static SANITIZER_SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^=+ (?:ERROR SUMMARY: (\d+) errors?|RACECHECK SUMMARY: (\d+) hazards? displayed \((\d+) errors?, (\d+) warnings?\)|LEAK SUMMARY: (\d+) bytes leaked.*)\s*$").expect("static regex")
+});
+
+impl SanitizerSummary {
+    /// Reads compute-sanitizer's output: memcheck and synccheck end with an ERROR summary,
+    /// racecheck with a RACECHECK one, and a leak check adds a LEAK one. The exit code alone
+    /// does not decide, as `--error-exitcode` need not replace a target's own nonzero exit
+    pub fn of(text: &str) -> Self {
+        let mut seen = false;
+        for c in SANITIZER_SUMMARY.captures_iter(text) {
+            let counts = [c.get(1), c.get(2), c.get(3), c.get(4), c.get(5)];
+            let nonzero = counts
+                .iter()
+                .flatten()
+                .any(|n| n.as_str().parse::<u64>() != Ok(0));
+            if nonzero {
+                return Self::Finding(c[0].trim().to_string());
+            }
+            // a leak summary alone is not the tool's last word
+            seen |= c.get(5).is_none();
+        }
+
+        if seen { Self::Clean } else { Self::Missing }
+    }
+}
+
 /// A compute-sanitizer tool the suite's sanitizer gates run the host under
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CudaSanitizer {
@@ -200,7 +244,12 @@ impl CudaSanitizer {
 
     /// compute-sanitizer's flags for the tool; a finding exits 9, so a gate fails on it
     fn args(self) -> Vec<String> {
-        args(&["--tool", self.name(), "--error-exitcode", "9"])
+        args(&[
+            "--tool",
+            self.name(),
+            "--error-exitcode",
+            &SANITIZER_FINDING.to_string(),
+        ])
     }
 }
 
@@ -513,6 +562,84 @@ fn gen_models() -> Vec<(&'static str, String, String, &'static str)> {
     ]
 }
 
+/// Liveness models and the CPU pass's verdict: status, violated property (`-` for none) and
+/// distinct/generated/depth
+const LIVE_MODELS: [(&str, &str); 13] = [
+    ("live_counter", "ok - 4/5/4"),
+    ("live_unfair", "liveness_violated ReachesN 4/5/4"),
+    ("live_counter_action", "property_violated OnlyInc 4/5/4"),
+    ("live_counter_init", "property_violated StartsHigh 1/1/0"),
+    ("live_strong", "ok - 3/4/3"),
+    ("live_weak", "liveness_violated EventuallyHit 3/4/3"),
+    ("live_term", "ok - 7/10/3"),
+    ("live_eachdone", "liveness_violated EachDone 7/10/3"),
+    ("live_review_enabled", "ok - 2/3/2"),
+    ("live_review_mixed", "property_violated NoStep 2/3/1"),
+    ("live_strong_only", "liveness_violated EventuallyHit 3/4/3"),
+    ("live_action_order", "property_violated Second 3/3/1"),
+    ("live_ewd998_atd", "ok - 4097/53271/14"),
+];
+
+/// PASS or FAIL for `model`'s liveness run against its expected verdict and counts, from the
+/// JSON line of the host's output (the last, as compute-sanitizer prints around it). A run of
+/// another model or the wrong pass (the host's mode) fails, and so does a temporal failure
+/// without a whole lasso
+fn live_gate(text: &str, model: &str, want: &str) -> Result<String> {
+    let line = text
+        .lines()
+        .rev()
+        .find(|l| l.starts_with('{'))
+        .ok_or_else(|| eyre!("the host printed no JSON"))?;
+    let d = json(line)?;
+    let property = d
+        .get("property")
+        .and_then(Value::as_str)
+        .unwrap_or("-")
+        .to_owned();
+    let status = s(&d, "status")?;
+    let got = format!("{status} {property} {}", triple(&d)?);
+    let (mode, spec) = (s(&d, "mode")?, s(&d, "spec")?);
+    let lasso = status != "liveness_violated" || whole_lasso(&d);
+    let pass = got == want && spec == model && mode == "gpu-coloring-liveness" && lasso;
+    Ok(format!(
+        "{} {spec} {mode} {got}{} want {want}",
+        if pass { "PASS" } else { "FAIL" },
+        if lasso { "" } else { " (no lasso)" }
+    ))
+}
+
+/// Whether a temporal failure's report carries its lasso whole: the state ids of a stem from
+/// an initial state and of a cycle from the stem's end back to it, one more id than each
+/// reported length, all below the distinct count
+fn whole_lasso(d: &Value) -> bool {
+    let ids = |part: &str| -> Option<Vec<u64>> {
+        d.pointer(&format!("/extra/liveness/lasso_states/{part}"))?
+            .as_array()?
+            .iter()
+            .map(Value::as_u64)
+            .collect()
+    };
+    let len = |part: &str| d.pointer(&format!("/lasso/{part}")).and_then(Value::as_u64);
+    let num = |key: &str| d.get(key).and_then(Value::as_u64);
+    let (Some(stem), Some(cycle), Some(n_stem), Some(n_cycle), Some(distinct), Some(init)) = (
+        ids("stem"),
+        ids("cycle"),
+        len("stem"),
+        len("cycle"),
+        num("distinct"),
+        num("init"),
+    ) else {
+        return false;
+    };
+    n_cycle > 0
+        && stem.len() as u64 == n_stem + 1
+        && cycle.len() as u64 == n_cycle + 1
+        && stem.first().is_some_and(|&s| s < init)
+        && stem.last() == cycle.first()
+        && cycle.first() == cycle.last()
+        && stem.iter().chain(&cycle).all(|&s| s < distinct)
+}
+
 impl Suite<'_> {
     fn dry(&self) -> bool {
         matches!(self.mode, Mode::Dry(_))
@@ -681,6 +808,18 @@ impl Suite<'_> {
     /// `path`; returns whether it succeeded. In the dry pass the tool checks its flags on
     /// /bin/true once per distinct set and the host command runs as any other
     fn tool(&mut self, tool: &str, opts: &[String], a: &[String], path: &Path) -> Result<bool> {
+        Ok(self.tool_code(tool, opts, a, path)? == Some(0))
+    }
+
+    /// `tool`, returning the tool's exit code (0 in the dry pass), or None when a signal
+    /// ended it
+    fn tool_code(
+        &mut self,
+        tool: &str,
+        opts: &[String],
+        a: &[String],
+        path: &Path,
+    ) -> Result<Option<i32>> {
         if let Mode::Dry(d) = &mut self.mode {
             let key = format!("{tool} {}", opts.join(" "));
             if !d.tools.contains(&key) {
@@ -704,7 +843,7 @@ impl Suite<'_> {
             }
 
             self.host(a, Dest::File(path), Dest::File(path))?;
-            return Ok(true);
+            return Ok(Some(0));
         }
 
         // `> path 2>&1`, written as the tool runs
@@ -718,7 +857,7 @@ impl Suite<'_> {
             .stderr(file)
             .status()
             .wrap_err_with(|| format!("starting {tool}"))?;
-        Ok(status.success())
+        Ok(status.code())
     }
 
     /// Echoes up to `limit` of a profile's metric lines; a real profile with none stops the
@@ -968,6 +1107,10 @@ impl Suite<'_> {
 
         if ph.has(Phase::Genpc) {
             self.genpc()?;
+        }
+
+        if ph.has(Phase::Genlive) {
+            self.genlive()?;
         }
 
         if ph.has(Phase::Spill) {
@@ -2028,6 +2171,110 @@ impl Suite<'_> {
         Ok(())
     }
 
+    /// Runs the coloring liveness pass on every liveness model and gates each verdict
+    /// against the CPU pass (a violation exits nonzero, so the JSON decides), memchecks a
+    /// lasso and a passing run, then times AbaAsynByz with its three liveness properties
+    fn genlive(&mut self) -> Result<()> {
+        let live = |name: &str, extra: &[&str]| {
+            let mut a = args(&[
+                "gen-gpu-bfs",
+                "--model",
+                name,
+                "--liveness-engine",
+                "coloring",
+            ]);
+            a.extend(args(extra));
+            a
+        };
+        let mut ok = true;
+        for (name, want) in LIVE_MODELS {
+            let (js, err) = (
+                self.file(&format!("live-{name}.json")),
+                self.file(&format!("live-{name}.err")),
+            );
+            self.host_to(&live(name, &["--slots", &p2(16)]), &js, &err)?;
+            if self.dry() {
+                continue;
+            }
+
+            match live_gate(&read(&js), name, want) {
+                Ok(line) => {
+                    ok &= line.starts_with("PASS");
+                    self.echo(&line);
+                }
+                Err(e) => {
+                    ok = false;
+                    self.echo(&format!("FAIL {name}: {e}: {}", tail_sub(&err, 3)));
+                }
+            }
+        }
+
+        for name in ["live_weak", "live_ewd998_atd"] {
+            let want = LIVE_MODELS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or("", |(_, w)| w);
+            for t in self.opts.sanitizers.clone().iter() {
+                let path = self.file(&format!("live-{}-{name}.txt", t.name()));
+                // a lasso exits nonzero, and the tool need not replace that exit with its
+                // finding's, so the run's verdict, the finding exit and the tool's summary all
+                // decide: a run that stopped early is no clean run
+                let code = self.tool_code(
+                    "compute-sanitizer",
+                    &t.args(),
+                    &live(name, &["--slots", &p2(16)]),
+                    &path,
+                )?;
+                let text = read(&path);
+                let verdict = live_gate(&text, name, want).is_ok_and(|g| g.starts_with("PASS"));
+                let clean = verdict
+                    && code.is_some_and(|c| c != SANITIZER_FINDING)
+                    && SanitizerSummary::of(&text) == SanitizerSummary::Clean;
+                if self.dry() || clean {
+                    self.echo(&format!("{} clean ({name})", t.name()));
+                } else {
+                    ok = false;
+                    self.echo(&format!("{} failed ({name})", t.name()));
+                    self.tail(&path, 30);
+                }
+            }
+        }
+
+        // 5.8M states and about 90M graph edges: 2^24 slots at a load of 0.35, and the
+        // default 2^27 edge capacity
+        let aba = live(
+            "live_aba_asyn_byz",
+            &["--slots", &p2(24), "--live-states", &p2(23)],
+        );
+        for r in 1..=2 {
+            let js = self.file(&format!("live-aba-r{r}.json"));
+            let err = self.file(&format!("live-aba-r{r}.err"));
+            self.host_to(&aba, &js, &err)?;
+            if self.dry() {
+                continue;
+            }
+
+            match live_gate(&read(&js), "live_aba_asyn_byz", "ok - 5843977/85612896/45") {
+                Ok(line) => {
+                    ok &= line.starts_with("PASS");
+                    let secs = t(&read(&js)).unwrap_or_default();
+                    self.echo(&format!("aba r{r} {line} | {secs}"));
+                }
+                Err(e) => {
+                    ok = false;
+                    self.echo(&format!("FAIL aba r{r}: {e}: {}", tail_sub(&err, 3)));
+                }
+            }
+        }
+
+        if !ok {
+            self.echo("genlive phase FAILED");
+            self.phase_failed = true;
+        }
+
+        Ok(())
+    }
+
     fn genpc(&mut self) -> Result<()> {
         // PaxosCommit, the unseen spec: four acceptors (21.2M distinct; TLC count pending
         // when written, so the CPU checker's is the reference), then RM = 3 (1.36B distinct,
@@ -2205,4 +2452,63 @@ pub fn suite(opts: &SuiteOpts) -> Result<bool> {
     };
     suite.run()?;
     Ok(!suite.phase_failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SanitizerSummary;
+
+    #[test]
+    fn sanitizer_summaries_decide_a_clean_run() {
+        let clean = [
+            "{}\n========= ERROR SUMMARY: 0 errors\n",
+            "========= RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)\n",
+        ];
+        for text in clean {
+            assert_eq!(
+                SanitizerSummary::of(text),
+                SanitizerSummary::Clean,
+                "{text}"
+            );
+        }
+
+        let found = [
+            (
+                "========= ERROR SUMMARY: 1 error\n",
+                "========= ERROR SUMMARY: 1 error",
+            ),
+            (
+                "========= RACECHECK SUMMARY: 1 hazard displayed (1 error, 0 warnings)\n",
+                "========= RACECHECK SUMMARY: 1 hazard displayed (1 error, 0 warnings)",
+            ),
+            (
+                "========= RACECHECK SUMMARY: 2 hazards displayed (0 errors, 2 warnings)\n",
+                "========= RACECHECK SUMMARY: 2 hazards displayed (0 errors, 2 warnings)",
+            ),
+            (
+                "========= LEAK SUMMARY: 1024 bytes leaked in 1 allocations\n========= ERROR SUMMARY: 0 errors\n",
+                "========= LEAK SUMMARY: 1024 bytes leaked in 1 allocations",
+            ),
+        ];
+        for (text, line) in found {
+            assert_eq!(
+                SanitizerSummary::of(text),
+                SanitizerSummary::Finding(line.into()),
+                "{text}"
+            );
+        }
+
+        // a run the tool never summarized, or one that only names a summary in passing
+        for text in [
+            "{}\n",
+            "the ERROR SUMMARY: 0 errors\n",
+            "========= LEAK SUMMARY: 0 bytes leaked in 0 allocations\n",
+        ] {
+            assert_eq!(
+                SanitizerSummary::of(text),
+                SanitizerSummary::Missing,
+                "{text}"
+            );
+        }
+    }
 }

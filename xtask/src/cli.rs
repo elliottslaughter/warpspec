@@ -277,6 +277,9 @@ pub struct SweepArgs {
     /// --spill)
     #[arg(long, env = "SWEEP_TSV")]
     pub tsv: Option<PathBuf>,
+    /// Run each liveness model with this `--liveness-engine` instead of the host's default
+    #[arg(long, value_enum, env = "SWEEP_LIVENESS_ENGINE")]
+    pub liveness_engine: Option<sweep::LiveEngine>,
     /// Force the spill tier on every model, safety only: a compact set of this many buckets,
     /// a 2^14-slot level table and 1 MiB of host memory, past which runs and frontier chunks
     /// go to files under model/sweep/spill
@@ -404,7 +407,8 @@ pub struct SuiteArgs {
     /// The results directory's name under results/gpu
     pub tag: String,
     /// Comma-separated phases: check,bench,size,sizeprobe,n5,ncu,fp,hostfp,pciediag,pcie,
-    /// lmcheck,lmbench,lmbig,lmncu,compact,gencheck,genbench,genbig,sizetest,kvs,sym,genncu,genpc,spill
+    /// lmcheck,lmbench,lmbig,lmncu,compact,gencheck,genbench,genbig,sizetest,kvs,sym,genncu,genpc,spill,
+    /// genlive
     #[arg(default_value = "check,bench,fp")]
     pub phases: Phases,
     /// The host binary (default ~/.cache/tla-gpu/target-host-gpu/release/tla-gpu-host)
@@ -563,6 +567,7 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                         "results/gen/sweep-check.tsv"
                     })),
                     cfgs: a.cfgs.filter(|c| c.iter().any(|s| !s.is_empty())),
+                    liveness_engine: a.liveness_engine,
                     spill: a.spill,
                     auto_ram: a.auto_ram,
                 };

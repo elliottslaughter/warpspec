@@ -627,6 +627,9 @@ const OVERFLOW: u32 = 3;
         })
         .collect();
     writeln!(o, "/// Init's states the CONSTRAINT prunes that fail a check TLC still makes on them, one\n/// code each: an `invariants_hold` code, or `PRUNED_PROPERTY` | 1 + an index into `live::INIT`\npub const INIT_PRUNED: &[u32] = &[{}];\n", init_pruned.join(", ")).unwrap();
+    // the test gpu::oxide_pruned_checks makes: a `pruned_<k>` function or a pruned initial state
+    let pruned_checks = m.slots.iter().any(|s| s.pruned.is_some()) || !m.init_pruned.is_empty();
+    writeln!(o, "/// Whether CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks: a slot with a\n/// `pruned` check or an `INIT_PRUNED` state\npub const HAS_PRUNED_CHECKS: bool = {pruned_checks};\n").unwrap();
 
     // enabled
     writeln!(o, "/// Bit k of word k / 64 set when slot k's guards over the current state hold\n#[inline(always)]\npub fn enabled(s: &State) -> [u64; MASK_WORDS] {{\n    let mut m = [0u64; MASK_WORDS];").unwrap();
@@ -987,8 +990,9 @@ fn sp_keep_SP_K(a: [u64; SP_K], keep: [bool; SP_K]) -> ([u64; SP_K], u64) {
 }
 "#;
 
-/// The `live` module: the liveness pass's atoms, fairness and tableaux, compiled for the host
-/// only, so the kernels never see it
+/// The `live` module: the liveness pass's atoms, fairness and tableaux. The host's liveness
+/// pass reads all of it; the GPU's (host/src/fair.rs, kernels/src/lib.rs) evaluates the atoms
+/// on the device, so they are inlined like the successor function
 fn live(o: &mut String, l: &crate::liveness::LiveCode) {
     let strs = |xs: &[String]| {
         xs.iter()
@@ -1007,7 +1011,6 @@ fn live(o: &mut String, l: &crate::liveness::LiveCode) {
         r#"
 /// The liveness pass: atoms over states and steps, the SPECIFICATION's fairness and a tableau
 /// per check; see gen/src/liveness.rs
-#[cfg(not(target_arch = "nvptx64"))]
 pub mod live {{
     use super::*;
 
@@ -1033,6 +1036,7 @@ pub mod live {{
         "    /// Sets bit k of `out` when state atom k holds in `s`; returns 0, or 1 + the index of
     /// the first atom whose evaluation raised an error. Atoms only initial-state conjuncts
     /// read are evaluated where `init` is set
+    #[inline(always)]
     pub fn state(s: &State, init: bool, out: &mut [u64]) -> u32 {{"
     )
     .unwrap();
@@ -1077,6 +1081,7 @@ pub mod live {{
     /// the index of the first atom whose evaluation raised an error. A PROPERTY's `[][A]_v`
     /// conjuncts are evaluated first, in order, where `real` is set, on a transition Next
     /// generated
+    #[inline(always)]
     pub fn step(s: &State, t: &State, real: bool, out: &mut [u64]) -> u32 {{"
     )
     .unwrap();
@@ -1140,6 +1145,16 @@ pub mod live {{
         "    /// `[][A]_v` property conjuncts checked on every step: (property, step atom)
     pub const ACTION: &[(&str, u32)] = &[{}];",
         pairs(&l.actions)
+    )
+    .unwrap();
+    // the kernels take no constant holding a string, so they read the atoms from here
+    let atoms: Vec<u32> = l.actions.iter().map(|&(_, k)| k as u32).collect();
+    writeln!(
+        o,
+        "    /// The step atoms of `ACTION`, in order
+    pub const ACTION_ATOMS: [u32; {}] = [{}];",
+        atoms.len(),
+        nums(&atoms)
     )
     .unwrap();
     writeln!(o, "    /// One tableau per check: the property, its nodes as (initial, literals, successors) with
