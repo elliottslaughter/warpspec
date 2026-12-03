@@ -73,6 +73,10 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
         "specs/regress/TracePruned.cfg",
         "regress/trace_pruned-w1.log",
     ),
+    (
+        "specs/regress/PrunedVariant.cfg",
+        "regress/pruned_variant-w1.log",
+    ),
 ];
 
 /// Options for `cargo xtask verify traces`

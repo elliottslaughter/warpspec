@@ -1385,6 +1385,34 @@ fn v_calls(v: &V, l: usize, us: &mut Univs, o: &mut String) -> usize {
             o.push_str("v.close(); ");
             1 + d
         }
+        // the field-set index says which fields the record has, as in a packed `Ty::Var`
+        V::Var(u, code, fs) => {
+            write!(o, "{{ let k{l}: u64 = {code}; v.open(Kind::Rec); ").unwrap();
+            let mut d = 0;
+            for (n, x) in fs {
+                let has: Vec<String> = u
+                    .list
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, sh)| CV::Str(n.clone()).member(sh).unwrap_or(false))
+                    .map(|(i, _)| i.to_string())
+                    .collect();
+                if has.is_empty() {
+                    continue;
+                }
+                write!(
+                    o,
+                    "if matches!(k{l}, {}) {{ v.field({}); ",
+                    has.join(" | "),
+                    text::str_lit(n)
+                )
+                .unwrap();
+                d = d.max(v_calls(x, l + 1, us, o));
+                o.push_str("} ");
+            }
+            o.push_str("v.close(); } ");
+            1 + d
+        }
         V::Elems(_) | V::X(_) => unreachable!("show places every runtime set in a universe"),
     }
 }

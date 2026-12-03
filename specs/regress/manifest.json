@@ -1430,6 +1430,15 @@
           "result": "safety failure: Inv"
         }
       ]
+    },
+    {
+      "path": "specs/regress/PrunedVariant.tla",
+      "models": [
+        {
+          "path": "specs/regress/PrunedVariant.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
     }
   ]
 }

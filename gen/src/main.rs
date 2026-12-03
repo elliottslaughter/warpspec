@@ -2187,6 +2187,13 @@ fn show(g: &Gen, cx: &mut Cx, v: &V) -> cv::R<V> {
                 .map(|(k, x)| Ok((k.clone(), show(g, cx, x)?)))
                 .collect::<cv::R<_>>()?,
         ),
+        V::Var(u, c, fs) => V::Var(
+            u.clone(),
+            c.clone(),
+            fs.iter()
+                .map(|(n, x)| Ok((n.clone(), show(g, cx, x)?)))
+                .collect::<cv::R<_>>()?,
+        ),
         V::Tup(xs) => V::Tup(xs.iter().map(|x| show(g, cx, x)).collect::<cv::R<_>>()?),
         _ => v.clone(),
     })
