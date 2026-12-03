@@ -1587,17 +1587,21 @@ fn compile_staged(
             })
             .unwrap_or_default(),
     };
-    // a CONSTRAINT conjunct checked at run time prunes a successor before its invariants
-    // are checked, where TLC checks them first; a successor widened past an invariant bound
-    // could then be pruned and its violation missed, so the bounds stay as written and such
-    // a successor stops the run as an overflow
-    if !residual.is_empty() {
-        types.iter_mut().for_each(|(_, t)| t.unclaim());
-    }
+    // while the invariant bounds are still claimed, so an initial state past one is encoded
+    // and reported as the violation TLC reports, whatever the CONSTRAINT
     for (n, t) in &mut types {
         if let Some(vals) = init_cvs.get(n) {
             t.fit_init(args.int_bits, n, vals, &mut notes);
         }
+    }
+    // a CONSTRAINT conjunct checked at run time prunes a successor before its invariants
+    // are checked, where TLC checks them first; a successor widened past an invariant bound
+    // could then be pruned and its violation missed, so the bounds stay as written (or as
+    // far as Init's values) and such a successor stops the run as an overflow
+    if !residual.is_empty() {
+        types.iter_mut().for_each(|(_, t)| t.unclaim());
+    }
+    for (n, t) in &mut types {
         t.close(args.int_bits, n, &mut notes).map_err(e)?;
         // after `close`, so the slack an open side gets still counts from the invariant's
         // bound rather than from past it

@@ -1682,6 +1682,51 @@
           "result": "safety failure: Inv2"
         }
       ]
+    },
+    {
+      "path": "specs/regress/FloorDiv.tla",
+      "models": [
+        {
+          "path": "specs/regress/FloorDiv.cfg",
+          "result": "success",
+          "distinctStates": 90,
+          "totalStates": 180,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/FloorDivModErr.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/NegLiteral.tla",
+      "models": [
+        {
+          "path": "specs/regress/NegLiteral.cfg",
+          "result": "safety failure: Inv"
+        },
+        {
+          "path": "specs/regress/NegLiteralExact.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 6,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/InitPastBound.tla",
+      "models": [
+        {
+          "path": "specs/regress/InitPastBound.cfg",
+          "result": "safety failure: IntInv"
+        },
+        {
+          "path": "specs/regress/InitPastBoundSeq.cfg",
+          "result": "safety failure: SeqInv"
+        }
+      ]
     }
   ]
 }

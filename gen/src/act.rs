@@ -19,7 +19,7 @@ use warpspec_syntax::lower::{Ast, Bound, Def};
 /// The code of an integer value
 fn int_code(v: &V) -> String {
     match v {
-        V::C(CV::Int(n)) => format!("{n}i64"),
+        V::C(CV::Int(n)) => crate::stage::int_lit(*n),
         V::I(c) => c.clone(),
         _ => unreachable!("an integer"),
     }
