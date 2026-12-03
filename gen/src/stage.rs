@@ -4897,8 +4897,10 @@ impl<'a> Gen<'a> {
                     let sets = vec![C(c.clone()); ds.len()];
                     return self.seq_in(cx, t, code, &sets);
                 }
-                let Some(g) = graph(x) else {
-                    return Ok(C(CV::Bool(false)));
+                let g = match (graph(x), x) {
+                    (Some(g), _) => g,
+                    (None, C(c)) => return outside_fn_set(c),
+                    (None, _) => return Ok(C(CV::Bool(false))),
                 };
                 if !set_eq(&CV::set(g.iter().map(|(k, _)| k.clone()).collect()), d)? {
                     return Ok(C(CV::Bool(false)));
@@ -10502,8 +10504,7 @@ impl<'a> Gen<'a> {
         };
         let g = match graph(x) {
             Some(g) => g,
-            // a constant that is no function is outside, as `Sym::FuncSet` in `mem_sym` holds
-            None if matches!(x, V::C(_)) => return Ok(V::C(CV::Bool(false))),
+            None if let V::C(c) = x => return outside_fn_set(c),
             None => {
                 return Err(format!(
                     "membership of a runtime value {x:?} in a function set whose codomain {c:?} is not listed"
@@ -10975,4 +10976,16 @@ pub fn instance_scopes(
         }
     }
     out
+}
+
+/// A constant that is no function tested against a set of functions: TLC holds an untyped
+/// model value outside, as it holds one outside any set, and stops on anything else rather
+/// than calling it outside, which a negation would turn into a pass
+fn outside_fn_set(c: &CV) -> R<V> {
+    match c {
+        CV::Model(m) if crate::cv::model_type(m).is_none() => Ok(V::C(CV::Bool(false))),
+        _ => Err(crate::cv::eval_error(format!(
+            "Attempted to check if the value {c} is an element of a set of functions"
+        ))),
+    }
 }

@@ -3046,6 +3046,18 @@ fn function_set_assumes_are_checked_and_an_unevaluable_one_stops() {
         "{v}"
     );
 
+    // a number tested against a set of functions is TLC's evaluation error, exit 10, which
+    // the negation around it must not turn into a pass
+    let out = run(&[
+        "check",
+        "cli/tests/specs/FnSetAssumeNotFn.tla",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(10), "{}", stdout(&out));
+    let v = json(&out);
+    assert_eq!(v["result"], "error", "{v}");
+
     // one the generator cannot evaluate stops the check rather than pass without it, which
     // would hide a FALSE one
     let out = run(&[

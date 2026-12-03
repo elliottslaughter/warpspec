@@ -677,6 +677,11 @@ macro_rules! models {
                         if code != 0 {
                             f(code);
                         }
+                        // TLC stops on an invariant it fails to evaluate, so no later one is
+                        // checked to outrank that error
+                        if code & ($name::INV_EVAL_ERROR | $name::INV_OVERFLOW) != 0 {
+                            return;
+                        }
                     }
                 }
 

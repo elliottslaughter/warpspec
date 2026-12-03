@@ -405,6 +405,19 @@ fn run_into(
             s.clone()
         }
     });
+    // a tla-gpu-gen older than this warpspec skips an ASSUME it cannot evaluate with a note,
+    // which this one stops on, so a pass never rests on an unchecked ASSUME
+    if let Some(n) = generated
+        .notes
+        .iter()
+        .find(|n| n.starts_with("ASSUME ") && n.contains(" not checked"))
+    {
+        return Err(Stop::new(
+            StopKind::Generation,
+            format!("unsupported: the generator left an ASSUME unchecked ({n})"),
+        )
+        .with_hint("install the tla-gpu-gen released with this warpspec, which stops on it, or point WARPSPEC_GEN at it"));
+    }
     for n in &generated.notes {
         if opts.progress {
             eprintln!("warpspec: note: {n}");
