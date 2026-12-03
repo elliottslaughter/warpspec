@@ -7802,9 +7802,10 @@ mod runtime_builtins {
 
     /// What TLC checks where warpspec does not refuses the model rather than reading other
     /// values or passing: TLC checks each initial state before Init finds the next, which the
-    /// generator, evaluating Init whole, does not follow when registers cross between them,
-    /// and TLC checks an invariant on a successor the CONSTRAINT prunes, which warpspec does
-    /// not yet
+    /// generator, evaluating Init whole, does not follow when registers cross between them;
+    /// TLC checks the invariants on a successor a CONSTRAINT or ACTION_CONSTRAINT prunes,
+    /// which a model running its operators does not yet; and TLC evaluates the
+    /// ACTION_CONSTRAINT only on a successor the CONSTRAINT keeps
     #[test]
     fn checks_tlc_makes_where_warpspec_does_not_are_refused() {
         for (spec, why) in [
@@ -7815,6 +7816,19 @@ mod runtime_builtins {
             (
                 "RuntimePrunedInvariant",
                 "may fail on a successor the CONSTRAINT prunes",
+            ),
+            ("RuntimeInitKeptInvSet", "Init reads a register"),
+            (
+                "RuntimeBoundInvariantSet",
+                "on a successor a CONSTRAINT bound prunes",
+            ),
+            (
+                "RuntimeActionConstraintSet",
+                "only on a successor the CONSTRAINT keeps",
+            ),
+            (
+                "RuntimeConstraintPrunedCheck",
+                "may fail on a successor it prunes",
             ),
         ] {
             let path = format!("cli/tests/specs/{spec}.tla");

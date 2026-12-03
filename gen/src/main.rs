@@ -1284,6 +1284,24 @@ pub struct Pruned {
     pub shown_stmts: Vec<String>,
 }
 
+impl Pruned {
+    /// Whether a check it makes on slot `sl`'s pruned successor may fail
+    pub fn may_fail(&self, sl: &Slot) -> bool {
+        sl.cx
+            .checks
+            .iter()
+            .any(|(_, k)| *k == stage::Kind::Truncated)
+            || self
+                .invs
+                .iter()
+                .any(|i| i.holds != "true" || !i.errors.is_empty() || !i.overflows.is_empty())
+            || self
+                .actions
+                .iter()
+                .any(|(h, oks)| h != "true" || !oks.is_empty())
+    }
+}
+
 /// A check TLC makes on an initial state the CONSTRAINT prunes, which fails on it
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InitFail {
@@ -2208,6 +2226,8 @@ fn compile_staged(
         g.conjuncts(c, &None, &mut con_conj).map_err(e)?;
     }
     let mut residual = Vec::new();
+    // whether a CONSTRAINT conjunct became a bound, which prunes a successor in its slot
+    let mut con_bounds = false;
     // TLC evaluates a constraint's conjuncts in order and stops at the first false one, so a
     // conjunct is a bound only while every one before it is: a bound after a residual conjunct
     // would prune a successor before TLC evaluates that conjunct on it, and narrow the types
@@ -2220,6 +2240,7 @@ fn compile_staged(
             && let Some((path, is_len, lo, hi)) = g.bound_atom(env, a)
             && Gen::apply_bound(&mut types, &path, is_len, lo, hi, Edge::Constraint)
         {
+            con_bounds = true;
             continue;
         }
         residual.push((*a, env.clone()));
@@ -2550,13 +2571,8 @@ fn compile_staged(
     // CONSTRAINT on each state before it finds the next, or before a later branch of Init
     // turns out false
     let several_inits = init_brs.len() > 1;
-    if init_reads && g.rt.sets() > sets_before_checks {
-        bail!(
-            "Init reads a register that the CONSTRAINT or an invariant writes: TLC evaluates \
-             those checks on each initial state before it finds the next, which is not \
-             supported"
-        );
-    }
+    // the kept states' invariants are staged below, and may write too
+    let init_checks_set = g.rt.sets() > sets_before_checks;
     let init_brs: Vec<Cx> = init_brs.into_iter().filter(|b| !b.dead).collect();
     let init_sets = start
         .iter()
@@ -2724,6 +2740,7 @@ fn compile_staged(
             // TLC evaluates the ACTION_CONSTRAINTs in order and stops at the first that is false
             // or fails, so each one's checks hold only where the ones before it do
             let conds = b.conds.len();
+            let effects_from = b.effects.run().len();
             for n in &cfg.action_constraints {
                 let c = checked(&g, &named, n).ok_or_else(|| undefined("ACTION_CONSTRAINT", n))?;
                 // an Assert in the constraint is already a Kind::Error check, which fires before
@@ -2749,6 +2766,15 @@ fn compile_staged(
                 }
             }
             b.conds.truncate(conds);
+            // its effects run as the slot builds, before the CONSTRAINT can prune, where TLC
+            // evaluates it only on a successor the CONSTRAINT keeps
+            if b.effects.run().len() > effects_from && !cfg.constraints.is_empty() {
+                bail!(
+                    "an ACTION_CONSTRAINT that runs TLC's TLCSet, Print or PrintT beside a \
+                     CONSTRAINT is not supported: TLC runs it only on a successor the \
+                     CONSTRAINT keeps"
+                );
+            }
         }
         // the CONSTRAINT staged on the packed successor may prune whatever the slot builds
         let prunable = rt_checks
@@ -2853,6 +2879,7 @@ fn compile_staged(
     let mut each = Vec::new();
     let mut invariant_effects = Vec::new();
     let reads_before_invariants = g.rt.reads();
+    let sets_before_invariants = g.rt.sets();
     for (n, body, env) in inv_list {
         // the checks this invariant raises are its own, so a failed one names it; a value an
         // earlier invariant cached keeps that one's checks, which run first anyway
@@ -2892,6 +2919,13 @@ fn compile_staged(
             overflows,
         });
     }
+    if init_reads && (init_checks_set || g.rt.sets() > sets_before_invariants) {
+        bail!(
+            "Init reads a register that the CONSTRAINT or an invariant writes: TLC evaluates \
+             those checks on each initial state before it finds the next, which is not \
+             supported"
+        );
+    }
     // the run checks the initial states' invariants after it has replayed all of Init's
     // effects, where TLC checks each state's as Init finds it
     if several_inits && init_sets && g.rt.reads() > reads_before_invariants {
@@ -2918,6 +2952,25 @@ fn compile_staged(
         bail!(
             "invariant {} runs TLC's TLCGet, TLCSet, Print or PrintT and may fail on a \
              successor the {by} prunes, where TLC checks it and warpspec does not yet",
+            i.name
+        );
+    }
+    // TLC checks the invariants on every successor a CONSTRAINT bound or an ACTION_CONSTRAINT
+    // prunes, which its slot drops before they run, so their effects would go missing there
+    if (con_bounds || !cfg.action_constraints.is_empty())
+        && let Some((i, _)) = each
+            .iter()
+            .zip(&invariant_effects)
+            .find(|(_, fx)| !fx.is_empty())
+    {
+        let by = if con_bounds {
+            "a CONSTRAINT bound"
+        } else {
+            "the ACTION_CONSTRAINT"
+        };
+        bail!(
+            "invariant {} runs TLC's TLCSet, Print or PrintT, which TLC also runs on a successor \
+             {by} prunes, where warpspec does not yet",
             i.name
         );
     }
@@ -2958,6 +3011,20 @@ fn compile_staged(
         constraint: rt_constraint,
         invariants: invariant_effects,
     });
+    // such a model builds every slot in order and leaves out `pruned`, which recomputes the
+    // slot's values, its runtime operators among them
+    if rt.is_some()
+        && slots
+            .iter()
+            .any(|s| s.pruned.as_ref().is_some_and(|p| p.may_fail(s)))
+    {
+        bail!(
+            "{} with a CONSTRAINT or ACTION_CONSTRAINT is not supported where an invariant or \
+             property may fail on a successor it prunes: TLC checks it there, and warpspec \
+             does not yet",
+            rt::names(&ops)
+        );
+    }
     if rt.is_some() && live.on() {
         bail!(
             "{} with liveness PROPERTIES is not supported: the liveness pass explores the state graph again (--skip-liveness checks safety only)",
