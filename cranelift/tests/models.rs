@@ -15,7 +15,8 @@ fn model(name: &str) -> String {
 }
 
 fn compile(name: &str) -> CompiledModel {
-    CompiledModel::from_source(&model(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+    CompiledModel::from_source_skipping_pruned_checks(&model(name))
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 fn check(name: &str, want: (u64, u64, u64)) {
@@ -50,7 +51,7 @@ fn every_model_compiles() {
     assert!(names.len() >= 38, "{names:?}");
     let mut failed = Vec::new();
     for name in &names {
-        match CompiledModel::from_source(&model(name)) {
+        match CompiledModel::from_source_skipping_pruned_checks(&model(name)) {
             Ok(m) => eprintln!("{name}: {:.1} ms", m.compile_time().as_secs_f64() * 1e3),
             Err(e) => failed.push(format!("{name}: {e}")),
         }
@@ -232,4 +233,23 @@ fn violated_invariant_is_found() {
         &rustc_model!(trace_twoinv),
         first.expect("a stop"),
     );
+}
+
+/// A model that checks the states its CONSTRAINT prunes is refused, since its lowering drops
+/// those checks and a search on the code would pass the violation TLC finds on pruned x = 4;
+/// the count-only variant compiles it, and a model without such checks compiles either way
+#[test]
+fn pruned_state_checks_are_refused() {
+    let err = CompiledModel::from_source(&model("trace_pruned"))
+        .err()
+        .expect("pruned checks refused");
+    assert_eq!(err.item, "module");
+    assert!(
+        err.reason.contains("which the Cranelift lowering skips"),
+        "{err}"
+    );
+    let module = warpspec_lir::lower(&model("trace_pruned")).expect("lowers");
+    assert!(CompiledModel::compile(&module).is_err());
+    assert!(CompiledModel::compile_skipping_pruned_checks(&module).is_ok());
+    assert!(CompiledModel::from_source(&model("trace_diehard")).is_ok());
 }

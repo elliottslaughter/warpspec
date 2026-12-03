@@ -19,7 +19,6 @@ use tla_gpu_host::model_abi::{
     ValueVisitor,
 };
 use warpspec_cranelift::{CompiledModel, EntryPoints, StateBuf, TracedModel};
-use warpspec_lir::Blocker;
 use warpspec_lir::ir::Module;
 use warpspec_trace::{Layout, Val};
 
@@ -66,28 +65,13 @@ fn leak_names<'a>(names: impl Iterator<Item = &'a str>) -> (*const StrRef, usize
     (v.as_ptr(), v.len())
 }
 
-/// The generated model `src` lowered for Cranelift. A model that checks the states CONSTRAINT
-/// or ACTION_CONSTRAINT prunes is refused: the lowering drops those checks, so the JIT would
-/// pass a violation only a pruned state shows. The generator refuses it before any lowering is
-/// recorded, so this only guards a lowering that reached the JIT another way
-fn lower(src: &str) -> Result<Module> {
-    let module = warpspec_lir::lower(src).map_err(|b| eyre!("lower the model: {b}"))?;
-    if module.meta.pruned_checks {
-        return Err(eyre!(
-            "lower the model: {}",
-            Blocker::pruned_checks("Cranelift")
-        ));
-    }
-    Ok(module)
-}
-
 /// Lowers and compiles the generated model at `model_rs`, described by the generator's
 /// `description`, and installs it as the model the drivers run
 pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
     let src = std::fs::read_to_string(model_rs)
         .wrap_err_with(|| format!("read the generated model {}", model_rs.display()))?;
     let desc = Description::read(description)?;
-    let module = lower(&src)?;
+    let module = warpspec_lir::lower(&src).map_err(|b| eyre!("lower the model: {b}"))?;
     let compiled = CompiledModel::compile(&module)
         .map_err(|e| eyre!("compile the model with Cranelift: {e}"))?;
     let meta = &desc.meta;
@@ -367,7 +351,7 @@ pub fn verify(dir: &Path, files: &super::ModelFiles) -> Result<Verified> {
     Description::read(&files.description)?;
     let src = std::fs::read_to_string(&files.rust)
         .wrap_err_with(|| format!("read the generated model {}", files.rust.display()))?;
-    let module = lower(&src)?;
+    let module = warpspec_lir::lower(&src).map_err(|b| eyre!("lower the model: {b}"))?;
     CompiledModel::compile(&module).map_err(|e| eyre!("{e}"))?;
     if let Some(stamp) = stamp {
         // only spares the next check this compile, so failing to write it fails nothing
@@ -377,27 +361,4 @@ pub fn verify(dir: &Path, files: &super::ModelFiles) -> Result<Verified> {
         cached: false,
         seconds: start.elapsed().as_secs_f64(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::lower;
-
-    /// The JIT refuses a model whose pruned states are checked, naming why, and lowers one
-    /// with no such checks
-    #[test]
-    fn jit_lowering_refuses_pruned_state_checks() {
-        let model = |name: &str| {
-            let path = format!("{}/../model/gen/{name}.rs", env!("CARGO_MANIFEST_DIR"));
-            std::fs::read_to_string(&path).expect("a checked-in model")
-        };
-        let err = lower(&model("trace_pruned")).expect_err("pruned checks refused");
-        assert!(
-            err.to_string()
-                .contains("which the Cranelift lowering skips"),
-            "{err}"
-        );
-        let module = lower(&model("trace_diehard")).expect("lowered");
-        assert!(!module.meta.pruned_checks);
-    }
 }

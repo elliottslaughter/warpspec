@@ -263,15 +263,39 @@ impl Drop for Code {
     }
 }
 
+fn lower(src: &str) -> Result<Module, Error> {
+    warpspec_lir::lower(src).map_err(|e| Error::new("module", e.to_string()))
+}
+
 impl CompiledModel {
-    /// Lowers the generated model `src` (model/gen/*.rs) and compiles it
+    /// Lowers the generated model `src` (model/gen/*.rs) and compiles it, refusing a model that
+    /// checks the states CONSTRAINT or ACTION_CONSTRAINT prunes, as [`Self::compile`] does
     pub fn from_source(src: &str) -> Result<Self, Error> {
-        let m = warpspec_lir::lower(src).map_err(|e| Error::new("module", e.to_string()))?;
-        Self::compile(&m)
+        Self::compile(&lower(src)?)
     }
 
-    /// Compiles `m`'s entry points
+    /// [`Self::from_source`] for a model that may check pruned states, leaving those checks out,
+    /// as [`Self::compile_skipping_pruned_checks`] does
+    pub fn from_source_skipping_pruned_checks(src: &str) -> Result<Self, Error> {
+        Self::compile_skipping_pruned_checks(&lower(src)?)
+    }
+
+    /// Compiles `m`'s entry points. A model that checks the states CONSTRAINT or
+    /// ACTION_CONSTRAINT prunes (`Meta::pruned_checks`) is refused: its lowering dropped those
+    /// checks, so a search on the code would pass a violation only a pruned state shows
     pub fn compile(m: &Module) -> Result<Self, Error> {
+        if m.meta.pruned_checks {
+            return Err(Error::new(
+                "module",
+                warpspec_lir::Blocker::pruned_checks("Cranelift").reason,
+            ));
+        }
+        Self::compile_skipping_pruned_checks(m)
+    }
+
+    /// [`Self::compile`] for a model that may check pruned states, leaving those checks out: for
+    /// a caller that counts kept states or compares entry points and reports no verdict
+    pub fn compile_skipping_pruned_checks(m: &Module) -> Result<Self, Error> {
         let start = Instant::now();
         check_entry_points(m)?;
         let optimized = opt::optimize(m);

@@ -232,8 +232,10 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
         }
         // TLC's simulator reports a deadlock at a state whose successors the CONSTRAINT all
         // prunes too, where its search reports none; a successor that failed to evaluate leaves
-        // the expansion unknown, so no successor kept is no deadlock then
-        if (n == 0 || ex.kept.is_empty()) && !ex.overflow && plan.deadlock {
+        // the expansion unknown, so no successor kept is no deadlock then. It checks every
+        // successor before it calls the state deadlocked, so a pruned one that failed an
+        // invariant is the failure instead
+        if (n == 0 || ex.kept.is_empty()) && !ex.overflow && !pruned_bad && plan.deadlock {
             err |= ERR_DEADLOCK;
         }
         if err != 0 {

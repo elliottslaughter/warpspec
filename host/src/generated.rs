@@ -576,6 +576,16 @@ macro_rules! models {
                     $name::trace::overflows(s, |k| {
                         first.get_or_insert(k);
                     });
+                    // a sequence a pruned successor's capacity cut short leaves the encoding
+                    // too, as the search counts it; only a fallback, since a run that did not
+                    // check pruned states overflowed in a slot `overflows` names
+                    if first.is_none() {
+                        $name::trace::pruned(s, |k, code, _| {
+                            if code == $name::PRUNED_TRUNCATED {
+                                first.get_or_insert(k);
+                            }
+                        });
+                    }
                     first.map($crate::generated::OverflowAction::Slot)
                 }
 

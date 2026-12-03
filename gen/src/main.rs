@@ -2326,7 +2326,20 @@ fn main() -> Result<()> {
                 // the liveness PROPERTIES would not lift the refusal, so it stands alone
                 let bs = match b {
                     Some(b) => gpu::lowering(dialect.backend(), b, &model, spec_src.as_ref()),
-                    None => gpu::liveness(&model, spec_src.as_ref(), gpu::NoPass::Library),
+                    None => {
+                        // a refusal of the lowering itself would outlast --skip-liveness, which
+                        // the liveness blockers suggest, so it is named with them
+                        let mut bs = gpu::liveness(&model, spec_src.as_ref(), gpu::NoPass::Library);
+                        if let Err(b) = warpspec_lir::lower_model(&src, &name, *dialect) {
+                            bs.extend(gpu::lowering(
+                                dialect.backend(),
+                                b,
+                                &model,
+                                spec_src.as_ref(),
+                            ));
+                        }
+                        bs
+                    }
                 };
                 refused.push((*dialect, bs));
             }

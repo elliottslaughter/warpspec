@@ -2865,6 +2865,85 @@ fn simulate_deadlock_exits_11_with_its_path() {
     assert_eq!(v["simulation"]["failing_trace"], 0);
 }
 
+/// TLC's simulator checks every successor, a pruned one too, before it calls a state whose
+/// successors the CONSTRAINT all prunes deadlocked: a pruned successor that fails an invariant
+/// is the failure, and only when none fails is the state a deadlock. The search, as TLC's, calls
+/// no such state deadlocked
+#[test]
+fn simulate_checks_pruned_successors_before_a_deadlock() {
+    let xs = |v: &Value| -> Vec<Option<u64>> {
+        v["trace"]
+            .as_array()
+            .expect("the behavior's states")
+            .iter()
+            .map(|s| s["vars"]["x"].as_u64())
+            .collect()
+    };
+    let sim = |cfg: &str| {
+        run(&[
+            "check",
+            "cli/tests/specs/SimAllPruned.tla",
+            cfg,
+            "--simulate",
+            "--seed",
+            "1",
+            "--cpu",
+            "--json",
+        ])
+    };
+    let out = sim("cli/tests/specs/SimAllPruned.cfg");
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    assert_eq!(v["violation"]["property"], "Inv", "{v}");
+    assert_eq!(xs(&v), [Some(0), Some(1)], "{v}");
+    assert_eq!(v["trace"][1]["pruned"], true, "{v}");
+
+    let out = sim("cli/tests/specs/SimAllPrunedDead.cfg");
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(11), "{v}");
+    assert_eq!(v["result"], "deadlock", "{v}");
+    assert_eq!(xs(&v), [Some(0)], "{v}");
+
+    let out = run(&[
+        "check",
+        "cli/tests/specs/SimAllPruned.tla",
+        "cli/tests/specs/SimAllPrunedDead.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+}
+
+/// A pruned successor whose sequence its capacity cut short stops the check as an encoding
+/// overflow, with the trace to the state it was built from and the action that built it
+#[test]
+fn a_pruned_successor_cut_short_names_its_action() {
+    for mode in [&[][..], &["--compact", "1024"], &["--dfid", "4"]] {
+        let out = run(&[
+            &[
+                "check",
+                "cli/tests/specs/PrunedTruncated.tla",
+                "--cpu",
+                "--json",
+            ][..],
+            mode,
+        ]
+        .concat());
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(75), "{mode:?}: {v}");
+        assert_eq!(v["error"]["kind"], "encoding_overflow", "{mode:?}: {v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("with action Grow")),
+            "{mode:?}: {v}"
+        );
+        let trace = v["trace"].as_array().expect("a trace");
+        assert_eq!(trace.len(), 1, "{mode:?}: {v}");
+        assert_eq!(trace[0]["action"], "Initial predicate", "{mode:?}: {v}");
+    }
+}
+
 #[test]
 fn simulate_safe_spec_walks_every_trace() {
     let args = [
@@ -4099,6 +4178,26 @@ fn pruned_state_checks_keep_a_model_on_the_rustc_runner() {
         let hint = v["error"]["hint"].as_str().expect("a hint");
         assert!(hint.contains("rustc CPU runner"), "{v}");
     }
+
+    // a liveness PROPERTY's refusal names the constraint too, which --skip-liveness would
+    // not lift
+    let out = run(&[
+        "check",
+        "specs/regress/PrunedStart.tla",
+        "specs/regress/PrunedStartProp.cfg",
+        "--cpu",
+        "--cpu-backend",
+        "jit",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(1), "{v}");
+    let msg = v["error"]["message"].as_str().expect("a message");
+    assert!(
+        msg.contains("PROPERTY Low needs the liveness pass")
+            && msg.contains("CONSTRAINT Small prunes states TLC still checks (Low)"),
+        "{v}"
+    );
 }
 
 /// The JIT's verification and the C library are cached with the model, so a second check
