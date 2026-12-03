@@ -1,0 +1,12 @@
+[package]
+name = "warpspec-ptx"
+description = "A direct PTX emitter for warpspec-lir models: the CUDA fallback that needs no NVRTC, nvcc or rustc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# pure Rust over the IR: no CUDA library, compiler or external crate is needed to write PTX
+[dependencies]
+warpspec-lir = { path = "../lir" }

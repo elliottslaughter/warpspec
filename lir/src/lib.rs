@@ -13,6 +13,7 @@
 //! Both steps fail with a [`gpu::Blocker`], the structured reason a model cannot run on that
 //! GPU backend, which the generator and the CLI extend and report
 
+pub mod analysis;
 pub mod c;
 mod c99;
 pub mod cabi;
@@ -21,6 +22,7 @@ pub mod interp;
 pub mod ir;
 pub mod meta;
 mod msl_trace;
+pub mod opt;
 pub mod rust;
 pub mod wire;
 

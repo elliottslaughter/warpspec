@@ -1,10 +1,9 @@
-//! An optimization over the IR before translation: a boolean computed from a few small
-//! bit-fields becomes a lookup in its truth table
+//! A boolean computed from a few small bit-fields becomes a lookup in its truth table
 //!
 //! The generated models spell many guards and invariants as long sums of products over
 //! fields of a few bits, `(v == 0) & (w == 2) | (v == 1) & (w == 2) | ...`, each term its own
-//! `let`. LLVM factors those through its known-bits and range reasoning; Cranelift translates
-//! them term by term. Here a boolean `let` whose value depends, through other single-assignment
+//! `let`. LLVM factors those through its known-bits and range reasoning; Cranelift and the
+//! direct PTX emitter translate them term by term. Here a boolean `let` whose value depends, through other single-assignment
 //! `let`s, only on "atoms" of at most [`MAX_BITS`] bits in all is evaluated for every value of
 //! its atoms at compile time, and its initializer becomes a shift of the resulting table by the
 //! atoms packed into an index. An atom is a value with a known small range, such as a
@@ -17,7 +16,8 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
-use warpspec_lir::ir::{
+use crate::analysis::index_in_bounds;
+use crate::ir::{
     Arg, BinOp, Block, Expr, ExprKind, Func, Int, Local, Module, Pass, Place, Stmt, Ty, UnOp,
 };
 
@@ -26,7 +26,7 @@ use warpspec_lir::ir::{
 const MAX_BITS: u32 = 6;
 
 /// The model with its eligible boolean `let`s rewritten as truth-table lookups
-pub(crate) fn optimize(m: &Module) -> Module {
+pub fn truth_tables(m: &Module) -> Module {
     let mut out = m.clone();
     for (k, f) in m.funcs.iter().enumerate() {
         out.funcs[k].body = FnCx::new(f).block(&f.body);
@@ -182,7 +182,8 @@ impl<'a> FnCx<'a> {
                 ExprKind::Local(l) => {
                     ok &= self.defs.contains_key(&l.0) || self.stable_params.contains(&l.0)
                 }
-                ExprKind::Index(_, i) => ok &= matches!(i.kind, ExprKind::Int(_)),
+                // an index out of range must keep its panic, which no table reproduces
+                ExprKind::Index(a, i) => ok &= index_in_bounds(a, i),
                 ExprKind::Int(_)
                 | ExprKind::Bool(_)
                 | ExprKind::Const(_)
@@ -591,7 +592,7 @@ impl<'a> FnCx<'a> {
                 scrutinee: scrutinee.clone(),
                 arms: arms
                     .iter()
-                    .map(|a| warpspec_lir::ir::Arm {
+                    .map(|a| crate::ir::Arm {
                         cases: a.cases.clone(),
                         default: a.default,
                         body: blk(self, &a.body),
@@ -744,7 +745,7 @@ fn walk(e: &Expr, f: &mut impl FnMut(&Expr) -> bool) {
                 }
             }
         }
-        ExprKind::Sink(warpspec_lir::ir::SinkCall::Emit(x)) => walk(x, f),
+        ExprKind::Sink(crate::ir::SinkCall::Emit(x)) => walk(x, f),
         _ => {}
     }
 }
@@ -882,7 +883,7 @@ fn collect_expr<'a>(
         ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
             xs.iter().for_each(|x| collect_expr(x, written, lets))
         }
-        ExprKind::Sink(warpspec_lir::ir::SinkCall::Emit(x)) => collect_expr(x, written, lets),
+        ExprKind::Sink(crate::ir::SinkCall::Emit(x)) => collect_expr(x, written, lets),
         _ => {}
     }
 }

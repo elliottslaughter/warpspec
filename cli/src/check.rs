@@ -442,11 +442,11 @@ fn run_into(
         crate::metal::Stage::Done(v) => return Ok(v),
         crate::metal::Stage::Then(b) => b,
     };
-    let (backend, cuda_found) = match crate::cuda::stage(opts, &files.cu, report, backend, &cache)?
-    {
-        crate::cuda::Stage::Done(v) => return Ok(v),
-        crate::cuda::Stage::Then(b, f) => (b, f),
-    };
+    let (backend, cuda_found) =
+        match crate::cuda::stage(opts, &files.cu, &model_src, report, backend, &cache)? {
+            crate::cuda::Stage::Done(v) => return Ok(v),
+            crate::cuda::Stage::Then(b, f) => (b, f),
+        };
 
     // cuda-oxide's refusal of the kernels is the GPU's limit, so the CPU runner builds instead
     let mut backend = backend;
