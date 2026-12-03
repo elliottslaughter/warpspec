@@ -153,15 +153,19 @@ probes! {
     fn p_not_flag() -> u64 { FLAG as u64 }
     fn p_unsigned_const() -> u64 { HALF }
     fn p_ref_const() -> u64 { let r = &u32::MAX; *r as u64 }
+    fn p_reverse_u64() -> u64 { let x: u64 = 0x0123_4567_89ab_cdef; x.reverse_bits() }
+    fn p_reverse_u32() -> u64 { let x: u32 = 0x8000_0003; x.reverse_bits() as u64 }
 }
 
-const PROBE_NAMES: [&str; 6] = [
+const PROBE_NAMES: [&str; 8] = [
     "p_cast_untyped",
     "p_mul_u16",
     "p_mul_u8",
     "p_not_flag",
     "p_unsigned_const",
     "p_ref_const",
+    "p_reverse_u64",
+    "p_reverse_u32",
 ];
 
 #[test]
@@ -207,6 +211,8 @@ fn probes_match_rustc_on_the_host() {
         p_not_flag(),
         p_unsigned_const(),
         p_ref_const(),
+        p_reverse_u64(),
+        p_reverse_u32(),
     ]
     .iter()
     .map(u64::to_string)

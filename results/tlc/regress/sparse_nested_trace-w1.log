@@ -1,0 +1,23 @@
+host=code date=2026-12-02 22:18:46 CST workers=1 cfg=SparseNestedTrace.cfg
+ 22:18:46 up  1:11,  2 users,  load average: 32.90, 23.27, 21.86
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 45 and seed -7077721530120160695 with 1 worker on 24 cores with 21845MB heap and 24576MB offheap memory [pid: 1315969] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Starting... (2026-12-02 22:18:47)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 22:18:47.
+Error: Invariant Short is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ msgs = {[type |-> "b", bal |-> 1, val |-> {2}, acc |-> 7]}
+/\ pieces = {{<<2, 2>>}, {<<0, 0>>, <<0, 1>>}}
+
+State 2: <Take line 23, col 9 to line 30, col 36 of module SparseNested>
+/\ msgs = { [type |-> "a", bal |-> 1],
+  [type |-> "b", bal |-> 1, val |-> {2}, acc |-> 7],
+  [type |-> "b", bal |-> 2, val |-> {1, 3}, acc |-> 101] }
+/\ pieces = {{<<0, 0>>, <<0, 1>>}}
+
+5 states generated, 5 distinct states found, 3 states left on queue.
+The depth of the complete state graph search is 2.
+Finished in 01s at (2026-12-02 22:18:47)
+Trace exploration spec path: ./SparseNested_TTrace_1796271526.tla

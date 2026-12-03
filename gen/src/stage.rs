@@ -11,12 +11,15 @@
 //! stays linear in the spec; LLVM removes what a block doesn't use and merges repeats
 
 use crate::cv::{CV, R, Sym, Univ, eval_error, model_type, set_eq};
-use crate::ty::{Edge, Lay, Layout, Past, Reach, Ty, clog2};
+use crate::ty::{Edge, Lay, Layout, Past, Pos, Reach, Ty, clog2};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use warpspec_syntax::lower::{Ast, Bound, Def, PathEl};
+
+mod rtfun;
+mod sparse;
 
 #[derive(Clone, Debug)]
 pub enum V {
@@ -41,6 +44,14 @@ pub enum V {
     /// a record of type `Ty::Var`: the index of its field set in the universe of field sets,
     /// and every field any of them has, sorted; a field the record lacks holds any value
     Var(Rc<Univ>, String, Vec<(String, V)>),
+    /// a set of members of one packed type, as `Ty::Sparse` stores it: the member type, the
+    /// member count (u64), and one order key per slot, sorted ascending in the first `count`
+    /// slots with the rest 0 (see `sparse`)
+    Sparse(Rc<Ty>, String, Vec<String>),
+    /// a function `[x \in S |-> e]` over a runtime set `S`: `S`, and for each member it may
+    /// hold (a value of its bitset's universe, or a slot of a sparse set), that member,
+    /// whether `S` holds it, and `e` there (see `rtfun`)
+    Map(Box<V>, Vec<(V, V, V)>),
 }
 
 /// A set described by runtime parts; it supports membership and ranging over its elements
@@ -742,9 +753,16 @@ fn shape(g: &Gen, v: &V) -> Option<CV> {
 fn surely_set(v: &V) -> bool {
     match v {
         V::C(c) => matches!(c, CV::Set(_) | CV::Sym(_)),
-        V::Set(..) | V::Elems(_) | V::X(_) => true,
+        V::Set(..) | V::Elems(_) | V::X(_) | V::Sparse(..) => true,
         V::E(u, _) => u.list.iter().all(|c| matches!(c, CV::Set(_) | CV::Sym(_))),
-        V::I(_) | V::B(_) | V::Rec(_) | V::Fun(_) | V::Tup(_) | V::Seq(..) | V::Var(..) => false,
+        V::I(_)
+        | V::B(_)
+        | V::Rec(_)
+        | V::Fun(_)
+        | V::Tup(_)
+        | V::Seq(..)
+        | V::Var(..)
+        | V::Map(..) => false,
     }
 }
 
@@ -876,6 +894,26 @@ fn graph(v: &V) -> Option<Vec<(CV, V)>> {
     }
 }
 
+/// The fields of `v` by name when it is a record: a record, or a function whose nonempty
+/// domain is all strings, which TLC holds to be the same value
+fn rec_fields(v: &V) -> Option<Vec<(String, V)>> {
+    if let V::Rec(fs) = v {
+        return Some(fs.clone());
+    }
+    let mut fs = graph(v)?
+        .into_iter()
+        .map(|(k, v)| match k {
+            CV::Str(s) => Some((s, v)),
+            _ => None,
+        })
+        .collect::<Option<Vec<(String, V)>>>()?;
+    if fs.is_empty() {
+        return None;
+    }
+    fs.sort_by(|a, b| a.0.cmp(&b.0));
+    Some(fs)
+}
+
 /// The graph of `v` when its domain is 1..n, so it is a sequence
 fn seq_graph(v: &V) -> Option<Vec<(CV, V)>> {
     let g = graph(v)?;
@@ -967,8 +1005,8 @@ fn top(v: &V) -> Option<Top> {
             }
             first
         }
-        V::Rec(_) | V::Fun(_) | V::Tup(_) | V::Seq(..) | V::Var(..) => Top::Fcn,
-        V::Set(..) | V::Elems(_) | V::X(_) => Top::Set,
+        V::Rec(_) | V::Fun(_) | V::Tup(_) | V::Seq(..) | V::Var(..) | V::Map(..) => Top::Fcn,
+        V::Set(..) | V::Elems(_) | V::X(_) | V::Sparse(..) => Top::Set,
     })
 }
 
@@ -2070,6 +2108,13 @@ impl<'a> Gen<'a> {
         {
             return self.var_eq(cx, a, b);
         }
+        if matches!(a, Sparse(..)) || matches!(b, Sparse(..)) {
+            let (a, b) = (self.materialize(cx, a)?, self.materialize(cx, b)?);
+            return self.sp_eq(cx, &a, &b);
+        }
+        if matches!(a, Map(..)) || matches!(b, Map(..)) {
+            return self.map_eq(cx, a, b);
+        }
         Ok(match (a, b) {
             (C(x), C(y)) => C(CV::Bool(
                 if matches!(x, CV::Sym(_)) || matches!(y, CV::Sym(_)) {
@@ -2250,6 +2295,11 @@ impl<'a> Gen<'a> {
             && !matches!((a, b), (E(..), _) | (_, E(..)))
         {
             return self.var_tri(cx, a, b);
+        }
+        // a sparse set, or a function over a runtime set, compares as `sp_eq` and `map_eq`
+        // compare it, which raise the errors TLC stops on as checks of their own
+        if matches!(a, Sparse(..) | Map(..)) || matches!(b, Sparse(..) | Map(..)) {
+            return Ok(Tri::val(self.eq_in(cx, a, b)?));
         }
         Ok(match (a, b) {
             (C(x), C(y)) => match cv_tlc_eq(x, y, &self.order) {
@@ -2489,7 +2539,7 @@ impl<'a> Gen<'a> {
             Ty::Enum(u) | Ty::Set(u) => !self.univ_stops(u).is_empty(),
             Ty::Rec(fs) | Ty::Var { fields: fs, .. } => fs.iter().any(|(_, t)| self.may_stop(t)),
             Ty::Fun(fs) => fs.iter().any(|(_, t)| self.may_stop(t)),
-            Ty::Seq { elem, .. } => self.may_stop(elem),
+            Ty::Seq { elem, .. } | Ty::Sparse { elem, .. } => self.may_stop(elem),
         }
     }
 
@@ -3023,6 +3073,11 @@ impl<'a> Gen<'a> {
                 format!("if {cs} {{ {} }} else {{ {} }}", bv(&a)?, bv(&b)?),
             )),
             (Var(..), _) | (_, Var(..)) => self.var_select(cx, c, &cs, &a, &b)?,
+            (Sparse(..), _) | (_, Sparse(..)) => {
+                let (a, b) = (self.materialize(cx, &a)?, self.materialize(cx, &b)?);
+                self.sp_select(cx, &cs, &a, &b)?
+            }
+            (Map(..), _) | (_, Map(..)) => self.map_select(cx, c, &a, &b)?,
             (E(..), _) | (_, E(..)) => {
                 // the two sides can come from different universes: select in their union
                 let u = match (&a, &b) {
@@ -3184,6 +3239,15 @@ impl<'a> Gen<'a> {
         });
         let r = f(cx);
         cx.conds.pop();
+        r
+    }
+
+    /// `f` with the checks it records guarded by every one of `cs` holding
+    fn under_all<T>(cx: &mut Cx, cs: &[&str], f: impl FnOnce(&mut Cx) -> T) -> T {
+        let n = cx.conds.len();
+        cx.conds.extend(cs.iter().map(|c| c.to_string()));
+        let r = f(cx);
+        cx.conds.truncate(n);
         r
     }
 
@@ -3395,6 +3459,23 @@ impl<'a> Gen<'a> {
                 let m = self.materialize(cx, v)?;
                 self.to_mask(cx, &m, u)
             }
+            // a sparse set's members, each tested against the universe's values; a member
+            // outside the universe cannot be stored there
+            V::Sparse(..) => {
+                let mut bits = Vec::new();
+                for x in &u.list {
+                    bits.push(self.sp_mem(cx, &V::C(x.clone()), v)?);
+                }
+                let inside = self.card(cx, v)?;
+                let n = self.count(cx, bits.clone())?;
+                let all = self.eq(cx, &inside, &n)?;
+                let ok = bv(&all)?;
+                self.check(cx, ok, Kind::Overflow);
+                let V::Set(_, ws) = self.bits_to_set(cx, u.clone(), bits)? else {
+                    unreachable!()
+                };
+                Ok(ws)
+            }
             _ => Err(format!("expected a set, got {v:?}")),
         }
     }
@@ -3404,7 +3485,7 @@ impl<'a> Gen<'a> {
         match v {
             V::C(x) => x.finite(),
             // a set staged at runtime ranges over a finite universe
-            V::Set(..) | V::Elems(_) => Ok(true),
+            V::Set(..) | V::Elems(_) | V::Sparse(..) => Ok(true),
             V::X(sx) => match &**sx {
                 SetX::Subset(inner) => self.is_finite_v(inner),
                 SetX::Product(xs) => {
@@ -3491,6 +3572,7 @@ impl<'a> Gen<'a> {
                 }
                 Ok(self.ti(cx, parts.join(" + "), Some((0, most))))
             }
+            V::Sparse(..) => Ok(self.sp_card(cx, s)),
             V::Elems(_) | V::X(_) => {
                 let m = self.materialize(cx, s)?;
                 self.card(cx, &m)
@@ -3568,6 +3650,9 @@ impl<'a> Gen<'a> {
     /// A set literal with runtime elements, or a described runtime set, as a bitset over
     /// the elements it may hold
     pub fn materialize(&self, cx: &mut Cx, v: &V) -> R<V> {
+        if let Some(s) = self.wide_elems(cx, v)? {
+            return Ok(s);
+        }
         match v {
             V::Elems(_) => {
                 let u = self.elems_univ(&[v]).ok_or_else(|| {
@@ -3584,11 +3669,28 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// A set literal whose runtime members may take too many values to list, as a sparse
+    /// set over their packed type; None for any other value
+    fn wide_elems(&self, cx: &mut Cx, v: &V) -> R<Option<V>> {
+        let V::Elems(xs) = v else { return Ok(None) };
+        if self.elems_univ(&[v]).is_some() || xs.iter().any(|x| self.ty_of(x).is_none()) {
+            return Ok(None);
+        }
+        let picked = xs
+            .iter()
+            .map(|x| (x.clone(), V::C(CV::Bool(true))))
+            .collect();
+        self.sp_from_values(cx, picked).map(Some)
+    }
+
     fn set_op(&self, cx: &mut Cx, op: &str, a: V, b: V) -> R<V> {
         let (a, b) = match (&a, &b) {
             (V::X(_), _) | (_, V::X(_)) => (self.materialize(cx, &a)?, self.materialize(cx, &b)?),
             _ => (a, b),
         };
+        if matches!(a, V::Sparse(..)) || matches!(b, V::Sparse(..)) {
+            return self.sp_set_op(cx, op, a, b);
+        }
         // an enum over constant sets beside a runtime bitset becomes a bitset over its
         // elements before the bitset's universe is taken for both, as no universe fits an
         // enum's index
@@ -3744,6 +3846,9 @@ impl<'a> Gen<'a> {
     /// x \in s
     pub fn mem(&self, cx: &mut Cx, x: &V, s: &V) -> R<V> {
         use V::*;
+        if matches!(x, Map(..)) {
+            return self.map_mem(cx, x, s);
+        }
         match s {
             C(sc) => {
                 if let C(xc) = x {
@@ -3753,7 +3858,7 @@ impl<'a> Gen<'a> {
                     return self.mem_sym(cx, x, sym);
                 }
                 // a listed SUBSET is tested as one, by a set's members, not member by member
-                if matches!(x, Set(..))
+                if matches!(x, Set(..) | Sparse(..))
                     && let Some(b) = sc.powerset_base()
                 {
                     return self.mem_sym(cx, x, &Sym::Subset(CV::Set(b)));
@@ -3791,6 +3896,12 @@ impl<'a> Gen<'a> {
                         )));
                     }
                     _ => {}
+                }
+                if let Some(r) = self.mem_product(cx, x, &xs)? {
+                    return Ok(r);
+                }
+                if let Some(r) = self.mem_rec_groups(cx, x, &xs)? {
+                    return Ok(r);
                 }
                 let mut acc = C(CV::Bool(false));
                 for y in xs {
@@ -3857,8 +3968,100 @@ impl<'a> Gen<'a> {
                 Ok(acc)
             }
             X(sx) => self.mem_x(cx, x, sx),
+            Sparse(..) => self.sp_mem(cx, x, s),
             _ => Err(format!("membership in a non-set {s:?}")),
         }
+    }
+
+    /// `x \in S` for a listed `S` of many records with one field set, or tuples of one
+    /// length, that holds every combination of its members' fields: field by field, rather
+    /// than one comparison per member. None for any other set, or an `x` that is not a
+    /// record or tuple of that shape
+    fn mem_product(&self, cx: &mut Cx, x: &V, xs: &[CV]) -> R<Option<V>> {
+        use V::C;
+        if xs.len() <= 64 || !matches!(x, V::Rec(_) | V::Fun(_) | V::Tup(_)) {
+            return Ok(None);
+        }
+        let Some(keys) = xs[0]
+            .graph()
+            .map(|g| g.into_iter().map(|(k, _)| k).collect::<Vec<_>>())
+        else {
+            return Ok(None);
+        };
+        // a record, a tuple and a function are one value when their graphs are, as in TLC,
+        // so only the keys decide the shape
+        let mut cols: Vec<Vec<CV>> = vec![Vec::new(); keys.len()];
+        for y in xs {
+            let Some(g) = y.graph() else { return Ok(None) };
+            if g.len() != keys.len() || g.iter().zip(&keys).any(|((k, _), j)| k != j) {
+                return Ok(None);
+            }
+            for (c, (_, v)) in cols.iter_mut().zip(g) {
+                c.push(v);
+            }
+        }
+        let cols: Vec<CV> = cols.into_iter().map(CV::set).collect();
+        let mut total = 1usize;
+        for c in &cols {
+            total = total.saturating_mul(c.elems()?.len());
+        }
+        if total != xs.len() {
+            return Ok(None);
+        }
+        let Some(g) = graph(x) else { return Ok(None) };
+        let by_key: BTreeMap<&CV, &V> = g.iter().map(|(k, v)| (k, v)).collect();
+        if by_key.len() != keys.len() || keys.iter().any(|k| !by_key.contains_key(k)) {
+            return Ok(Some(C(CV::Bool(false))));
+        }
+        let mut acc = C(CV::Bool(true));
+        for (k, col) in keys.iter().zip(&cols) {
+            let inside = self.mem(cx, by_key[k], &C(col.clone()))?;
+            acc = self.and(cx, acc, inside)?;
+        }
+        Ok(Some(acc))
+    }
+
+    /// `x \in S` for a record `x` (whose field set may vary) and a listed `S` of many records
+    /// of several field sets, such as `[type : {"a"}, bal : 0..2] \cup [type : {"b"}, ...]`:
+    /// each field set whose records are every combination of their fields is tested field
+    /// by field, the others member by member. None when `S` holds anything but records
+    fn mem_rec_groups(&self, cx: &mut Cx, x: &V, xs: &[CV]) -> R<Option<V>> {
+        use V::C;
+        if xs.len() <= 64 || !matches!(x, V::Var(..) | V::Rec(_)) {
+            return Ok(None);
+        }
+        // field names to the field values of each record that has them
+        let mut groups: BTreeMap<Vec<String>, Vec<Vec<CV>>> = BTreeMap::new();
+        for y in xs {
+            let CV::Rec(fs) = y else { return Ok(None) };
+            let (names, vals) = fs.iter().cloned().unzip();
+            groups.entry(names).or_default().push(vals);
+        }
+        let mut acc = C(CV::Bool(false));
+        for (names, rows) in groups {
+            let cols: Vec<CV> = (0..names.len())
+                .map(|i| CV::set(rows.iter().map(|r| r[i].clone()).collect()))
+                .collect();
+            let mut total = 1usize;
+            for c in &cols {
+                total = total.saturating_mul(c.elems()?.len());
+            }
+            let hit = if total == rows.len() {
+                let fs: Vec<(String, V)> =
+                    names.iter().cloned().zip(cols.into_iter().map(C)).collect();
+                self.var_in_rec_set(cx, x, &fs)?
+            } else {
+                let mut any = C(CV::Bool(false));
+                for r in rows {
+                    let y = CV::Rec(names.iter().cloned().zip(r).collect());
+                    let e = self.eq(cx, x, &C(y))?;
+                    any = self.or(cx, any, e)?;
+                }
+                any
+            };
+            acc = self.or(cx, acc, hit)?;
+        }
+        Ok(Some(acc))
     }
 
     /// x \in a described runtime set
@@ -3935,27 +4138,8 @@ impl<'a> Gen<'a> {
             }
             SetX::Subset(s) => self.subseteq(cx, x, s),
             SetX::RecSet(fs) => {
-                let Rec(rf) = x else {
-                    return match x {
-                        C(CV::Rec(_)) => {
-                            let g = graph(x).unwrap();
-                            let rf: Vec<(String, V)> = g
-                                .into_iter()
-                                .map(|(k, v)| {
-                                    (
-                                        if let CV::Str(s) = k {
-                                            s
-                                        } else {
-                                            unreachable!()
-                                        },
-                                        v,
-                                    )
-                                })
-                                .collect();
-                            self.mem_x(cx, &Rec(rf), sx)
-                        }
-                        _ => Ok(C(CV::Bool(false))),
-                    };
+                let Some(rf) = rec_fields(x) else {
+                    return Ok(C(CV::Bool(false)));
                 };
                 if rf.len() != fs.len() || rf.iter().zip(fs).any(|((a, _), (b, _))| a != b) {
                     return Ok(C(CV::Bool(false)));
@@ -3974,6 +4158,10 @@ impl<'a> Gen<'a> {
 
     /// x \subseteq y: every element x may hold is in y
     pub fn subseteq(&self, cx: &mut Cx, x: &V, y: &V) -> R<V> {
+        if matches!(x, V::Sparse(..)) || matches!(y, V::Sparse(..)) {
+            let (x, y) = (self.materialize(cx, x)?, self.materialize(cx, y)?);
+            return self.sp_subseteq(cx, &x, &y);
+        }
         if let (V::C(p), V::C(q)) = (x, y) {
             // a described q, such as `Nat \ {0}`, is tested element by element
             let Ok(qs) = q.elems() else {
@@ -4012,9 +4200,152 @@ impl<'a> Gen<'a> {
         Ok(acc)
     }
 
-    /// UNION of a set of sets with runtime parts
+    /// Each image `x` of `{x : bounds}` that TLC evaluates, with whether it is a member
+    fn map_images(
+        &self,
+        cx: &mut Cx,
+        env: &Env<'a>,
+        x: &'a Ast,
+        bounds: &'a [Bound],
+    ) -> R<Vec<(V, V)>> {
+        let mut picked: Vec<(V, V)> = Vec::new();
+        for (e2, g, _) in self.bindings(cx, env, bounds)? {
+            let Some(v) = self.member_ev(cx, &e2, &g, x)? else {
+                continue;
+            };
+            picked.push((v, g));
+        }
+        Ok(picked)
+    }
+
+    /// The set of the values in `picked` whose guard holds
+    fn set_of_picked(&self, cx: &mut Cx, picked: Vec<(V, V)>) -> R<V> {
+        use V::C;
+        Ok(if picked.iter().all(|(v, g)| is_const(v) && is_const(g)) {
+            C(CV::set(
+                picked
+                    .into_iter()
+                    .filter(|(_, g)| matches!(g, C(CV::Bool(true))))
+                    .map(|(v, _)| if let C(c) = v { c } else { unreachable!() })
+                    .collect(),
+            ))
+        } else if picked.iter().all(|(v, _)| is_const(v)) {
+            // constant images of runtime members: a bitset over the images
+            let CV::Set(list) = CV::set(
+                picked
+                    .iter()
+                    .map(|(v, _)| {
+                        if let C(c) = v {
+                            c.clone()
+                        } else {
+                            unreachable!()
+                        }
+                    })
+                    .collect(),
+            ) else {
+                unreachable!()
+            };
+            let u = Rc::new(Univ::new(list));
+            let mut from: Vec<Vec<V>> = vec![Vec::new(); u.len()];
+            for (v, g) in picked {
+                let C(c) = v else { unreachable!() };
+                from[u.idx[&c]].push(g);
+            }
+            let mut bits = Vec::new();
+            for gs in from {
+                bits.push(self.any(cx, gs)?);
+            }
+            self.bits_to_set(cx, u, bits)?
+        } else if picked.iter().all(|(_, g)| matches!(g, C(CV::Bool(true)))) {
+            norm(V::Elems(picked.into_iter().map(|(v, _)| v).collect()))
+        } else {
+            // runtime images of runtime members: a bitset over every value an image
+            // may take, each bit set when some present member maps to it; where they
+            // may take too many values for a bitset, a sparse set of the images
+            let all: Option<Vec<CV>> =
+                picked
+                    .iter()
+                    .map(|(v, _)| possible(self, v))
+                    .try_fold(Vec::new(), |mut acc, p| {
+                        acc.extend(p?);
+                        Some(acc)
+                    });
+            let all = all.map(CV::set);
+            let wide = all.as_ref().is_none_or(|a| {
+                a.elems()
+                    .map_or(true, |l| l.len() > crate::ty::MAX_SET_BITS)
+            });
+            if wide && picked.iter().all(|(v, _)| self.sp_ty_of(v).is_some()) {
+                return self.sp_from_values(cx, picked);
+            }
+            let Some(CV::Set(list)) = all else {
+                return Err(format!(
+                    "set map with runtime images over a runtime set, the images' values unknown: {:?}",
+                    picked.first().map(|(v, _)| v)
+                ));
+            };
+            let u = Rc::new(Univ::new(list));
+            let mut from: Vec<Vec<V>> = vec![Vec::new(); u.len()];
+            for (v, g) in picked {
+                for (i, e) in u.list.iter().enumerate() {
+                    let hit = self.eq(cx, &v, &C(e.clone()))?;
+                    from[i].push(self.and(cx, g.clone(), hit)?);
+                }
+            }
+            let mut bits = Vec::new();
+            for gs in from {
+                bits.push(self.any(cx, gs)?);
+            }
+            self.bits_to_set(cx, u, bits)?
+        })
+    }
+
+    /// `UNION {x : bounds}`. Where images known only at run time are members only under a
+    /// runtime guard, the union is the set of each image's members under both guards, as no
+    /// set of those images can be staged; otherwise the union of that set
+    fn union_map(&self, cx: &mut Cx, env: &Env<'a>, x: &'a Ast, bounds: &'a [Bound]) -> R<V> {
+        let picked = self.map_images(cx, env, x, bounds)?;
+        let all_const = picked.iter().all(|(v, _)| is_const(v));
+        let all_in = picked
+            .iter()
+            .all(|(_, g)| matches!(g, V::C(CV::Bool(true))));
+        if all_const || all_in {
+            let set = self.set_of_picked(cx, picked)?;
+            return self.union_of(cx, set);
+        }
+        self.union_guarded(cx, picked)
+    }
+
+    /// The union of sets each paired with whether it is a member: every member of each,
+    /// under both guards
+    fn union_guarded(&self, cx: &mut Cx, sets: Vec<(V, V)>) -> R<V> {
+        let mut members = Vec::new();
+        for (img, g) in sets {
+            let inner = match img {
+                V::Elems(xs) => xs.into_iter().map(|y| (y, V::C(CV::Bool(true)))).collect(),
+                img => self.domain_vals_of(cx, &img, false)?,
+            };
+            for (y, h) in inner {
+                let both = self.and(cx, g.clone(), h)?;
+                if !matches!(both, V::C(CV::Bool(false))) {
+                    members.push((y, both));
+                }
+            }
+        }
+        self.set_of_picked(cx, members)
+    }
+
+    /// UNION of a set of sets
     fn union_of(&self, cx: &mut Cx, v: V) -> R<V> {
         match v {
+            // a member that is infinite keeps the union described
+            V::C(c) => {
+                let mut acc = CV::Set(vec![]);
+                for s in c.elems()? {
+                    acc = CV::cup(acc, s)?;
+                }
+                Ok(V::C(acc))
+            }
             V::Elems(xs) => {
                 let mut acc = V::C(CV::Set(vec![]));
                 for x in xs {
@@ -4048,6 +4379,10 @@ impl<'a> Gen<'a> {
                     bits.push(self.any(cx, gs)?);
                 }
                 self.bits_to_set(cx, w, bits)
+            }
+            sp @ V::Sparse(..) => {
+                let sets = self.sp_members(cx, &sp)?;
+                self.union_guarded(cx, sets)
             }
             V::X(sx) => match *sx {
                 SetX::Subset(s) => Ok(s),
@@ -4174,6 +4509,7 @@ impl<'a> Gen<'a> {
                 acc
             }
             Sym::Subset(b) => match x {
+                Sparse(..) => self.subseteq(cx, x, &C(b.clone()))?,
                 Set(u, ws) => {
                     // an infinite base such as Seq(S) is never listed. Its members are tested
                     // one by one, and a possible member outside it is refused: TLC can report
@@ -4232,7 +4568,8 @@ impl<'a> Gen<'a> {
                         fs.iter().map(|(n, s)| (n.clone(), C(s.clone()))).collect();
                     self.var_in_rec_set(cx, x, &fs)?
                 }
-                Rec(rf) => {
+                Rec(..) | Fun(..) | C(CV::Rec(_)) if rec_fields(x).is_some() => {
+                    let rf = rec_fields(x).expect("a record");
                     let mut sorted = fs.clone();
                     sorted.sort_by(|a, b| a.0.cmp(&b.0));
                     if rf.len() != sorted.len()
@@ -4609,6 +4946,10 @@ impl<'a> Gen<'a> {
             V::E(u, _) => Ty::Enum(u.clone()),
             V::Seq(t, _) => (**t).clone(),
             V::Set(u, ws) if ws.len() == 1 => Ty::Set(u.clone()),
+            V::Sparse(t, _, ks) => Ty::Sparse {
+                elem: Box::new((**t).clone()),
+                cap: Some(ks.len()),
+            },
             V::Rec(fs) => Ty::Rec(
                 fs.iter()
                     .map(|(n, x)| Some((n.clone(), self.ty_of(x)?)))
@@ -4758,6 +5099,12 @@ impl<'a> Gen<'a> {
                     unreachable!()
                 };
                 Ty::Enum(Rc::new(Univ::new(list)))
+            }
+            (Ty::Set(u), Ty::Set(w)) if u.tag.is_none() && w.tag.is_none() => {
+                let CV::Set(list) = CV::set(u.list.iter().chain(&w.list).cloned().collect()) else {
+                    unreachable!()
+                };
+                Ty::Set(Rc::new(Univ::new(list)))
             }
             (Ty::Rec(x), Ty::Rec(y))
                 if x.len() == y.len() && x.iter().zip(y).all(|((n, _), (m, _))| n == m) =>
@@ -4949,6 +5296,7 @@ impl<'a> Gen<'a> {
             Ty::Enum(u) => V::E(u.clone(), raw.to_string()),
             Ty::Set(u) => V::Set(u.clone(), vec![(raw.to_string(), mask(u.len() as u32))]),
             Ty::Seq { .. } => V::Seq(Rc::new(t.clone()), raw.to_string()),
+            Ty::Sparse { .. } => return Err("a sparse set inside a packed value".into()),
             Ty::Rec(fs) => {
                 let mut off = 0;
                 let mut out = Vec::new();
@@ -5002,6 +5350,20 @@ impl<'a> Gen<'a> {
     /// The `t.width()` bits that encode `v`, recording range checks: a u64, or a u128 for a
     /// sequence wider than a word
     pub fn encode(&self, cx: &mut Cx, t: &Ty, v: &V) -> R<String> {
+        if matches!(v, V::Map(..))
+            && let Ty::Rec(_) | Ty::Fun(_) = t
+        {
+            let (keys, like): (Vec<CV>, V) = match t {
+                Ty::Rec(fs) => (
+                    fs.iter().map(|(n, _)| CV::Str(n.clone())).collect(),
+                    V::Rec(vec![]),
+                ),
+                Ty::Fun(kv) => (kv.iter().map(|(k, _)| k.clone()).collect(), V::Fun(vec![])),
+                _ => unreachable!(),
+            };
+            let g = self.map_on(cx, v, &keys, &like)?;
+            return self.encode(cx, t, &g);
+        }
         let w = t.width()?;
         // only a sequence is held in a u128; an aggregate holding one is never packed whole
         if w > 64 && !t.is_wide() {
@@ -5098,6 +5460,7 @@ impl<'a> Gen<'a> {
                 let ws = self.to_mask(cx, v, u)?;
                 ws.first().map_or_else(|| "0u64".into(), |(w, _)| w.clone())
             }
+            Ty::Sparse { .. } => return Err("a sparse set inside a packed value".into()),
             Ty::Seq { elem, cap, cap_c } => match v {
                 V::Seq(t2, c) if **t2 == *t => c.clone(),
                 V::Seq(t2, c) if Self::seq_kin(t2, t) => self.seq_cast(cx, t2, c, t),
@@ -5250,6 +5613,7 @@ impl<'a> Gen<'a> {
                 }
                 m
             }
+            Ty::Sparse { .. } => return Err("a sparse set inside a packed value".into()),
             Ty::Seq { elem, cap, .. } => {
                 let (lw, ew, _) = Self::seq_parts(t);
                 let g = v.graph().ok_or_else(bad)?;
@@ -5320,6 +5684,7 @@ impl<'a> Gen<'a> {
                     words[p.w] |= 1 << (p.off + (i % 64) as u32);
                 }
             }
+            Lay::Sparse(t, n, ps) => self.pack_sparse(t, n, ps, v, words)?,
             Lay::Rec(_) | Lay::Fun(_) => {
                 let kl: Vec<(CV, &Lay)> = match lay {
                     Lay::Rec(fs) => fs.iter().map(|(n, l)| (CV::Str(n.clone()), l)).collect(),
@@ -5427,6 +5792,7 @@ impl<'a> Gen<'a> {
                 }
                 V::Set(u.clone(), ws)
             }
+            Lay::Sparse(t, n, ps) => self.read_sparse(cx, src, t, n, ps)?,
             Lay::Rec(fs) => V::Rec(
                 fs.iter()
                     .map(|(n, l)| Ok((n.clone(), self.read_lay(cx, src, l)?)))
@@ -5483,11 +5849,28 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
+            Lay::Sparse(..) => {
+                let v = self.materialize(cx, v)?;
+                self.write_sparse(cx, lay, &v, out)?
+            }
             Lay::Rec(_) | Lay::Fun(_) => {
                 let kl: Vec<(CV, &Lay)> = match lay {
                     Lay::Rec(fs) => fs.iter().map(|(n, l)| (CV::Str(n.clone()), l)).collect(),
                     Lay::Fun(kv) => kv.iter().map(|(k, l)| (k.clone(), l)).collect(),
                     _ => unreachable!(),
+                };
+                let on;
+                let v = if matches!(v, V::Map(..)) {
+                    let keys: Vec<CV> = kl.iter().map(|(k, _)| k.clone()).collect();
+                    let like = if matches!(lay, Lay::Rec(_)) {
+                        V::Rec(vec![])
+                    } else {
+                        V::Fun(vec![])
+                    };
+                    on = self.map_on(cx, v, &keys, &like)?;
+                    &on
+                } else {
+                    v
                 };
                 let Some(g) = graph(v) else {
                     return Err(format!("expected an aggregate, got {v:?}"));
@@ -6054,6 +6437,111 @@ impl<'a> Gen<'a> {
             },
             _ => self.mult_leaf(cx, env, e)?,
         })
+    }
+
+    /// `[x \in S |-> e][a]`, with the constructor written out or the body of the operator
+    /// `f` calls: `e` at `a` alone, as TLC evaluates a function's values only when applied, so
+    /// a value at another member that fails to evaluate, such as `1 \div 0`, never stops the
+    /// run. `a` outside `S` is TLC's error applying a function outside its domain. None for
+    /// any other `f`
+    fn apply_cons(&self, cx: &mut Cx, env: &Env<'a>, f: &'a Ast, a: &'a Ast) -> R<Option<V>> {
+        // an operator whose body is another's call, as `Wrap(S) == F(S)`, is followed to the
+        // function it builds, a bounded number of calls deep so a recursive one stops
+        const MAX_ALIASES: usize = 16;
+        let named = f;
+        let (mut f, mut e) = (f, env.clone());
+        let mut hops = 0;
+        // whether a name of no arguments led here, as `F == [k \in s |-> e]` applied as `F[a]`
+        let mut by_name = false;
+        let (bs, body) = loop {
+            match f {
+                Ast::FuncCons(bs, body) => break (bs, &**body),
+                Ast::Apply(n, opargs) if hops < MAX_ALIASES => {
+                    match self.user_call(&e, n, opargs)? {
+                        Some((g, e2)) => (f, e, hops) = (g, e2, hops + 1),
+                        None => return Ok(None),
+                    }
+                }
+                Ast::Ident(n) if hops < MAX_ALIASES => match self.nullary_body(&e, n) {
+                    Some((g, e2)) => (f, e, hops, by_name) = (g, e2, hops + 1, true),
+                    None => return Ok(None),
+                },
+                _ => return Ok(None),
+            }
+        };
+        let [b] = &bs[..] else { return Ok(None) };
+        let [x] = &b.names[..] else { return Ok(None) };
+        if b.tuple {
+            return Ok(None);
+        }
+        // a named function over a constant domain stays the table generation folds once,
+        // which a runtime argument selects from, unless building it fails or raises checks at
+        // members TLC never applies it to; then, as over a runtime domain, where it is built
+        // per state, it is applied at the argument alone, as TLC applies it
+        let named_dom = if by_name {
+            let d = self.ev(cx, &e, &b.set)?;
+            if matches!(d, V::C(_)) {
+                // a probe, so a table that raises checks leaves neither them, nor checks they
+                // merged into, nor a memo that would replay the table without them
+                let mut probe = cx.clone();
+                let raised = (probe.raised, probe.unlogged, probe.err_at.len());
+                match self.ev(&mut probe, env, named) {
+                    Ok(fv) if (probe.raised, probe.unlogged, probe.err_at.len()) == raised => {
+                        *cx = probe;
+                        let k = self.ev(cx, env, a)?;
+                        return self.apply(cx, &fv, &k).map(Some);
+                    }
+                    Err(m) if !m.starts_with(crate::cv::EVAL_ERROR) => return Err(m),
+                    _ => {}
+                }
+            }
+            Some(d)
+        } else {
+            None
+        };
+        let k = self.ev(cx, env, a)?;
+        let dom = match named_dom {
+            Some(d) => d,
+            None => self.ev(cx, &e, &b.set)?,
+        };
+        let inside = self.mem(cx, &k, &dom)?;
+        let e2 = bind(&e, x, Bind::Val(k));
+        let v = match &inside {
+            V::C(CV::Bool(true)) => self.ev(cx, &e2, body)?,
+            V::C(CV::Bool(false)) => {
+                self.check(cx, "false".into(), Kind::Error);
+                // no state reaches the value, which only needs a type
+                Self::under(cx, "false", true, |cx| self.ev(cx, &e2, body))?
+            }
+            _ => {
+                let c = bv(&inside)?;
+                self.check(cx, c.clone(), Kind::Error);
+                Self::under(cx, &c, true, |cx| self.ev(cx, &e2, body))?
+            }
+        };
+        Ok(Some(v))
+    }
+
+    /// The body and scope of the operator of no arguments `n` names, a LET definition, a
+    /// module's or one a cfg substitution gives; None for any other name
+    fn nullary_body(&self, env: &Env<'a>, n: &str) -> Option<(&'a Ast, Env<'a>)> {
+        if let Some(f) = lookup_frame(env, n) {
+            return match &f.b {
+                Bind::Lazy(a, e) => Some((*a, e.clone())),
+                Bind::Op([], _, body, e) => Some((*body, e.clone())),
+                _ => None,
+            };
+        }
+        if self.vars.iter().any(|v| v == n) || self.consts.contains_key(n) {
+            return None;
+        }
+        if let Some(r) = self.subst.get(n)
+            && r != n
+        {
+            return self.nullary_body(&None, r);
+        }
+        let d = self.defs.get(n).copied()?;
+        d.params.is_empty().then_some((&d.body, None))
     }
 
     /// For a function LET defines, recursive or not: its bound variable, body, scope, and
@@ -6894,6 +7382,47 @@ impl<'a> Gen<'a> {
         self.domain_of(cx, &s)
     }
 
+    /// The members a bound ranges over, each with the condition that it is one: constants,
+    /// in TLC's order when `search` asks for it, or the slots of a sparse set, already in
+    /// value order
+    pub fn domain_vals(
+        &self,
+        cx: &mut Cx,
+        env: &Env<'a>,
+        set: &'a Ast,
+        search: bool,
+    ) -> R<Vec<(V, V)>> {
+        let s = self.ev(cx, env, set)?;
+        self.domain_vals_of(cx, &s, search)
+    }
+
+    /// The slots of `s` as (member, whether the slot holds one) when it is a sparse set, or a
+    /// set literal too wide for a bitset that becomes one
+    pub fn sparse_members(&self, cx: &mut Cx, s: &V) -> R<Option<Vec<(V, V)>>> {
+        let wide = self.wide_elems(cx, s)?;
+        match wide.as_ref().unwrap_or(s) {
+            sp @ V::Sparse(..) => Ok(Some(self.sp_members(cx, sp)?)),
+            _ => Ok(None),
+        }
+    }
+
+    /// `domain_vals` of a staged set
+    pub fn domain_vals_of(&self, cx: &mut Cx, s: &V, search: bool) -> R<Vec<(V, V)>> {
+        let wide = self.wide_elems(cx, s)?;
+        let s = wide.as_ref().unwrap_or(s);
+        if matches!(s, V::Sparse(..)) {
+            if cx.live {
+                return Err("a liveness atom ranges over a sparse set".into());
+            }
+            return self.sp_members(cx, s);
+        }
+        let mut dom = self.domain_of(cx, s)?;
+        if search {
+            dom = Self::tlc_sorted(dom);
+        }
+        Ok(dom.into_iter().map(|(x, g)| (V::C(x), g)).collect())
+    }
+
     pub fn domain_of(&self, cx: &mut Cx, s: &V) -> R<Vec<(CV, V)>> {
         let dom = self.domain_all(cx, s)?;
         // a liveness atom stages every branch inline, with no family slot to loop at run time
@@ -6928,6 +7457,9 @@ impl<'a> Gen<'a> {
                 Ok(out)
             }
             V::X(sx) => self.domain_x(cx, sx),
+            V::Sparse(..) => {
+                Err("cannot list the members of a sparse set as constants here".into())
+            }
             V::Elems(xs) => {
                 // each value an element may take, present when some element takes it
                 let u = self.elems_univ(&[s]).ok_or_else(|| {
@@ -7160,29 +7692,37 @@ impl<'a> Gen<'a> {
                 }
                 let mut next = Vec::new();
                 for (e, g, lab, pos) in out {
-                    let mut dom = self.domain(cx, &e, &b.set)?;
-                    if search {
-                        dom = Self::tlc_sorted(dom);
-                    }
+                    let dom = self.domain_vals(cx, &e, &b.set, search)?;
                     for (i, (x, gx)) in dom.into_iter().enumerate() {
                         let mut e2 = e.clone();
                         let mut l2 = lab.clone();
                         let mut p2 = pos.clone();
                         p2.push(i);
+                        // a runtime member is named by its slot, as its value is not known
+                        let shown = |v: &V| match v {
+                            V::C(c) => c.to_string(),
+                            _ => format!("<member {i}>"),
+                        };
                         if b.tuple {
-                            let CV::Tup(parts) = &x else {
-                                return Err("tuple bound over non-tuples".into());
+                            let parts: Vec<V> = match &x {
+                                V::C(CV::Tup(parts)) => parts.iter().cloned().map(V::C).collect(),
+                                V::C(_) => return Err("tuple bound over non-tuples".into()),
+                                _ => seq_graph(&x)
+                                    .ok_or("tuple bound over non-tuples")?
+                                    .into_iter()
+                                    .map(|(_, v)| v)
+                                    .collect(),
                             };
                             if parts.len() != names.len() {
                                 return Err("tuple bound over tuples of another length".into());
                             }
                             for (n, p) in names.iter().zip(parts) {
-                                e2 = bind(&e2, n, Bind::Val(V::C(p.clone())));
-                                l2.push(format!("{n}={p}"));
+                                l2.push(format!("{n}={}", shown(&p)));
+                                e2 = bind(&e2, n, Bind::Val(p));
                             }
                         } else {
-                            e2 = bind(&e2, names[gi], Bind::Val(V::C(x.clone())));
-                            l2.push(format!("{}={x}", names[gi]));
+                            l2.push(format!("{}={}", names[gi], shown(&x)));
+                            e2 = bind(&e2, names[gi], Bind::Val(x));
                         }
                         let g2 = self.and(cx, g.clone(), gx)?;
                         next.push((e2, g2, l2, p2));
@@ -7201,6 +7741,9 @@ impl<'a> Gen<'a> {
     // ---- functions and records -------------------------------------------------
 
     pub fn apply(&self, cx: &mut Cx, f: &V, k: &V) -> R<V> {
+        if matches!(f, V::Map(..)) {
+            return self.map_apply(cx, f, k);
+        }
         if let (V::C(fc), V::C(kc)) = (f, k) {
             return Ok(V::C(fc.apply(kc)?));
         }
@@ -8117,21 +8660,20 @@ impl<'a> Gen<'a> {
                     V::X(Box::new(SetX::Product(vs)))
                 }
             }
+            Ast::Prefix("UNION", inner) if matches!(&**inner, Ast::SetMap(..)) => {
+                let Ast::SetMap(x, bounds) = &**inner else {
+                    unreachable!()
+                };
+                self.union_map(cx, env, x, bounds)?
+            }
             Ast::Prefix(op, x) => {
                 let v = self.ev(cx, env, x)?;
                 match (*op, v) {
                     ("SUBSET", C(c)) => C(CV::powerset(c)),
                     ("SUBSET", v @ (V::Set(..) | V::Elems(_))) => V::X(Box::new(SetX::Subset(v))),
-                    // a member that is infinite keeps the union described
-                    ("UNION", C(c)) => {
-                        let mut acc = CV::Set(vec![]);
-                        for s in c.elems()? {
-                            acc = CV::cup(acc, s)?;
-                        }
-                        C(acc)
-                    }
                     ("UNION", v) => self.union_of(cx, v)?,
                     ("DOMAIN", v) => match &v {
+                        V::Map(dom, _) => (**dom).clone(),
                         V::Seq(t, c) => {
                             let len = self.seq_len(cx, t, c);
                             self.runtime_range(cx, &C(CV::Int(1)), &len)?
@@ -8369,6 +8911,18 @@ impl<'a> Gen<'a> {
                     return Ok(v);
                 }
                 let s = self.ev(cx, env, &b.set)?;
+                let s = self.wide_elems(cx, &s)?.unwrap_or(s);
+                // over a sparse set, each slot's member is kept where it satisfies P
+                if matches!(s, V::Sparse(..)) {
+                    let mut keep = Vec::new();
+                    for (e2, g, _) in self.bindings(cx, env, std::slice::from_ref(&**b))? {
+                        keep.push(match self.member_ev(cx, &e2, &g, pred)? {
+                            Some(v) => self.and(cx, g, v)?,
+                            None => C(CV::Bool(false)),
+                        });
+                    }
+                    return self.sp_keep(cx, &s, keep);
+                }
                 let mut picked = Vec::new();
                 for (e2, g, _) in self.bindings(cx, env, std::slice::from_ref(&**b))? {
                     let Some(v) = self.member_ev(cx, &e2, &g, pred)? else {
@@ -8393,79 +8947,14 @@ impl<'a> Gen<'a> {
                 self.set_from_bits(cx, &s, picked)?
             }
             Ast::SetMap(x, bounds) => {
-                let mut picked: Vec<(V, V)> = Vec::new();
-                for (e2, g, _) in self.bindings(cx, env, bounds)? {
-                    let Some(v) = self.member_ev(cx, &e2, &g, x)? else {
-                        continue;
-                    };
-                    picked.push((v, g));
-                }
-                if picked.iter().all(|(v, g)| is_const(v) && is_const(g)) {
-                    C(CV::set(
-                        picked
-                            .into_iter()
-                            .filter(|(_, g)| matches!(g, C(CV::Bool(true))))
-                            .map(|(v, _)| if let C(c) = v { c } else { unreachable!() })
-                            .collect(),
-                    ))
-                } else if picked.iter().all(|(v, _)| is_const(v)) {
-                    // constant images of runtime members: a bitset over the images
-                    let CV::Set(list) = CV::set(
-                        picked
-                            .iter()
-                            .map(|(v, _)| {
-                                if let C(c) = v {
-                                    c.clone()
-                                } else {
-                                    unreachable!()
-                                }
-                            })
-                            .collect(),
-                    ) else {
-                        unreachable!()
-                    };
-                    let u = Rc::new(Univ::new(list));
-                    let mut from: Vec<Vec<V>> = vec![Vec::new(); u.len()];
-                    for (v, g) in picked {
-                        let C(c) = v else { unreachable!() };
-                        from[u.idx[&c]].push(g);
-                    }
-                    let mut bits = Vec::new();
-                    for gs in from {
-                        bits.push(self.any(cx, gs)?);
-                    }
-                    self.bits_to_set(cx, u, bits)?
-                } else if picked.iter().all(|(_, g)| matches!(g, C(CV::Bool(true)))) {
-                    norm(V::Elems(picked.into_iter().map(|(v, _)| v).collect()))
-                } else {
-                    // runtime images of runtime members: a bitset over every value an image
-                    // may take, each bit set when some present member maps to it
-                    let mut all = Vec::new();
-                    for (v, _) in &picked {
-                        all.extend(possible(self, v).ok_or_else(|| {
-                            format!("set map with runtime images over a runtime set, the images' values unknown: {v:?}")
-                        })?);
-                    }
-                    let CV::Set(list) = CV::set(all) else {
-                        unreachable!()
-                    };
-                    let u = Rc::new(Univ::new(list));
-                    let mut from: Vec<Vec<V>> = vec![Vec::new(); u.len()];
-                    for (v, g) in picked {
-                        for (i, e) in u.list.iter().enumerate() {
-                            let hit = self.eq(cx, &v, &C(e.clone()))?;
-                            from[i].push(self.and(cx, g.clone(), hit)?);
-                        }
-                    }
-                    let mut bits = Vec::new();
-                    for gs in from {
-                        bits.push(self.any(cx, gs)?);
-                    }
-                    self.bits_to_set(cx, u, bits)?
-                }
+                let picked = self.map_images(cx, env, x, bounds)?;
+                self.set_of_picked(cx, picked)?
             }
             Ast::FuncCons(bounds, body) => {
                 if let Some(v) = self.seq_cons(cx, env, bounds, body)? {
+                    return Ok(v);
+                }
+                if let Some(v) = self.map_cons(cx, env, bounds, body)? {
                     return Ok(v);
                 }
                 let mut kv = Vec::new();
@@ -8567,6 +9056,11 @@ impl<'a> Gen<'a> {
                         };
                         return self.call_rec(cx, &op, &app, vec![k]);
                     }
+                }
+                if let [a] = &args[..]
+                    && let Some(v) = self.apply_cons(cx, env, f, a)?
+                {
+                    return Ok(v);
                 }
                 let fv = self.ev(cx, env, f)?;
                 let mut ks = Vec::new();

@@ -1,0 +1,1637 @@
+//! Sparse sets: subsets of a universe too wide for a bitset (`Ty::Sparse`)
+//!
+//! A sparse set is staged as `V::Sparse`: the packed type of its members, a member count
+//! and one slot per member it may hold. Each slot holds a member's order key (its packed
+//! code with the leaves reordered so comparing keys compares values as TLC does), sorted
+//! ascending in the first `count` slots, the rest zero, so equal sets stage and pack the
+//! same and ranging over the slots follows value order. Operations that rebuild a set go
+//! through the generated `sp_build_K_L` and `sp_keep_K` helpers (`emit::sparse_helpers`),
+//! one per slot count, whose loops run over constant bounds, so they inline with no calls on
+//! the GPU and lower to MSL, which has no const generics
+
+use super::*;
+use crate::ty::{KeySeg, MAX_SET_CAP};
+
+/// The value of a literal key or count, such as `12u64` or `0x1fu64`
+pub(super) fn lit(s: &str) -> Option<u64> {
+    let s = s.strip_suffix("u64")?;
+    match s.strip_prefix("0x") {
+        Some(h) => u64::from_str_radix(h, 16).ok(),
+        None => s.parse().ok(),
+    }
+}
+
+/// The most members a set operand of a sparse set operation may list, past which no sparse
+/// set could hold the result
+const MAX_ITEMS: usize = 4 * MAX_SET_CAP;
+
+fn key_perm(t: &Ty) -> R<Vec<(KeySeg, u32)>> {
+    t.key_perm()
+}
+
+/// Whether every leaf's key is its code bits in place, so key and code are one
+fn key_is_code(perm: &[(KeySeg, u32)]) -> bool {
+    perm.iter()
+        .all(|(s, d)| matches!(s, KeySeg::Bits { off, .. } if off == d))
+}
+
+/// The `n` low bits of `b` in reverse order
+fn rev_bits(b: u64, n: u32) -> u64 {
+    b.reverse_bits() >> (64 - n)
+}
+
+impl Gen<'_> {
+    /// The order key of the packed code `code` of type `t`, as a Rust expression; `code`
+    /// must be a temp or literal, as it may be read once per leaf
+    pub(super) fn key_expr(t: &Ty, code: &str) -> R<String> {
+        if let Some(c) = lit(code) {
+            return Ok(format!("{}u64", Self::key_bits(t, c)?));
+        }
+        let perm = key_perm(t)?;
+        if key_is_code(&perm) {
+            return Ok(code.to_string());
+        }
+        let parts: Vec<String> = perm
+            .iter()
+            .map(|(s, d)| match *s {
+                KeySeg::Bits { off, w } => {
+                    format!("((({code} >> {off}) & {:#x}u64) << {d})", mask(w))
+                }
+                KeySeg::Set { off, n } => {
+                    let (m, b) = (mask(n), format!("(({code} >> {off}) & {:#x}u64)", mask(n)));
+                    format!(
+                        "((((({b}).count_ones() as u64) << {n}) | (!(({b}).reverse_bits() >> {}) & {m:#x}u64)) << {d})",
+                        64 - n
+                    )
+                }
+            })
+            .collect();
+        Ok(format!("({})", parts.join(" | ")))
+    }
+
+    /// The packed code of the order key `key` of type `t`, as a Rust expression
+    pub(crate) fn code_expr(t: &Ty, key: &str) -> R<String> {
+        if let Some(k) = lit(key) {
+            return Ok(format!("{}u64", Self::code_bits(t, k)?));
+        }
+        let perm = key_perm(t)?;
+        if key_is_code(&perm) {
+            return Ok(key.to_string());
+        }
+        let parts: Vec<String> = perm
+            .iter()
+            .map(|(s, d)| match *s {
+                KeySeg::Bits { off, w } => {
+                    format!("((({key} >> {d}) & {:#x}u64) << {off})", mask(w))
+                }
+                KeySeg::Set { off, n } => format!(
+                    "(((!({key} >> {d}) & {:#x}u64).reverse_bits() >> {}) << {off})",
+                    mask(n),
+                    64 - n
+                ),
+            })
+            .collect();
+        Ok(format!("({})", parts.join(" | ")))
+    }
+
+    /// The order key of a constant packed code
+    pub(crate) fn key_bits(t: &Ty, code: u64) -> R<u64> {
+        Ok(key_perm(t)?.iter().fold(0, |k, (s, d)| {
+            k | match *s {
+                KeySeg::Bits { off, w } => ((code >> off) & mask(w)) << d,
+                KeySeg::Set { off, n } => {
+                    let b = (code >> off) & mask(n);
+                    (((b.count_ones() as u64) << n) | (!rev_bits(b, n) & mask(n))) << d
+                }
+            }
+        }))
+    }
+
+    /// The packed code of a constant order key, `key_bits` undone
+    pub(crate) fn code_bits(t: &Ty, key: u64) -> R<u64> {
+        Ok(key_perm(t)?.iter().fold(0, |c, (s, d)| {
+            c | match *s {
+                KeySeg::Bits { off, w } => ((key >> d) & mask(w)) << off,
+                KeySeg::Set { off, n } => rev_bits(!(key >> d) & mask(n), n) << off,
+            }
+        }))
+    }
+
+    /// The order key of a constant member, or None when type `t` cannot hold it
+    pub(crate) fn key_const(&self, t: &Ty, x: &CV) -> Option<u64> {
+        // a member's code fits a word, as key_segments checks
+        let code = u64::try_from(self.encode_const(t, x).ok()?).ok()?;
+        Self::key_bits(t, code).ok()
+    }
+
+    /// Each slot of a sparse set as (member, whether the slot holds one), one per slot that
+    /// may be used
+    pub(super) fn sp_members(&self, cx: &mut Cx, s: &V) -> R<Vec<(V, V)>> {
+        let V::Sparse(t, n, ks) = s else {
+            return Err(format!("expected a sparse set, got {s:?}"));
+        };
+        let mut out = Vec::new();
+        for (i, k) in ks.iter().enumerate() {
+            let g = self.slot_used(cx, n, i);
+            // a slot known to be unused holds padding, not a member, which must not be
+            // re-encoded or tested; such slots follow every used one
+            if matches!(g, V::C(CV::Bool(false))) {
+                continue;
+            }
+            // a literal key converts to a literal code, which decodes to constants
+            let e = Self::code_expr(t, k)?;
+            let code = if e == *k || lit(&e).is_some() {
+                e
+            } else {
+                self.t(cx, "u64", e)
+            };
+            let x = self.decode(cx, t, &code)?;
+            out.push((x, g));
+        }
+        Ok(out)
+    }
+
+    /// Whether slot `i` of a set of `n` members holds one
+    pub(super) fn slot_used(&self, cx: &mut Cx, n: &str, i: usize) -> V {
+        match lit(n) {
+            Some(c) => V::C(CV::Bool((i as u64) < c)),
+            None => V::B(self.t(cx, "bool", format!("{n} > {i}"))),
+        }
+    }
+
+    /// Whether type `t` can hold `v`, as a Boolean, raising no check
+    pub(super) fn sp_fits(&self, cx: &mut Cx, t: &Ty, v: &V) -> R<V> {
+        use V::*;
+        Ok(match (t, v) {
+            (_, C(c)) => C(CV::Bool(self.encode_const(t, c).is_ok())),
+            (Ty::Enum(u), E(w, _)) if u == w => C(CV::Bool(true)),
+            // the members of the value's universe the type holds
+            (_, E(w, _)) => {
+                let fit: Vec<CV> = w
+                    .list
+                    .iter()
+                    .filter(|x| self.encode_const(t, x).is_ok())
+                    .cloned()
+                    .collect();
+                if fit.len() == w.len() {
+                    C(CV::Bool(true))
+                } else {
+                    self.mem(cx, v, &C(CV::Set(fit)))?
+                }
+            }
+            (
+                Ty::Int {
+                    lo: Some(lo),
+                    hi: Some(hi),
+                    ..
+                },
+                I(_),
+            ) => {
+                let lo_ok = self.arith(cx, ">=", v.clone(), C(CV::Int(*lo)))?;
+                let hi_ok = self.arith(cx, "<=", v.clone(), C(CV::Int(*hi)))?;
+                self.and(cx, lo_ok, hi_ok)?
+            }
+            (Ty::Bool, B(_)) => C(CV::Bool(true)),
+            (Ty::Enum(u), _) => self.mem(cx, v, &C(CV::Set(u.list.clone())))?,
+            (Ty::Rec(_) | Ty::Var { .. }, Var(..)) | (Ty::Var { .. }, _) => {
+                self.sp_fits_rec(cx, t, v)?
+            }
+            (Ty::Fun(_), Var(..)) => {
+                return Err(format!(
+                    "a variant record tested against a sparse set of {t:?}"
+                ));
+            }
+            // a bitset fits when it holds nothing outside the type's universe
+            (Ty::Set(tu), Set(u, ws)) => {
+                let mut acc = C(CV::Bool(true));
+                for (i, y) in u.list.iter().enumerate() {
+                    let (code, m) = &ws[i / 64];
+                    if tu.idx.contains_key(y) || m >> (i % 64) & 1 == 0 {
+                        continue;
+                    }
+                    let bit = self.bit(cx, code, (i % 64) as u32);
+                    let clear = self.not(cx, bit)?;
+                    acc = self.and(cx, acc, clear)?;
+                }
+                acc
+            }
+            (Ty::Set(tu), Elems(xs)) => {
+                let all = C(CV::Set(tu.list.clone()));
+                let mut acc = C(CV::Bool(true));
+                for x in xs {
+                    let inside = self.mem(cx, x, &all)?;
+                    acc = self.and(cx, acc, inside)?;
+                }
+                acc
+            }
+            (Ty::Rec(_) | Ty::Fun(_), _) => {
+                let kv: Vec<(CV, &Ty)> = match t {
+                    Ty::Rec(fs) => fs.iter().map(|(n, t)| (CV::Str(n.clone()), t)).collect(),
+                    Ty::Fun(kv) => kv.iter().map(|(k, t)| (k.clone(), t)).collect(),
+                    _ => unreachable!(),
+                };
+                let Some(g) = graph(v) else {
+                    return Ok(C(CV::Bool(false)));
+                };
+                if g.len() != kv.len() || g.iter().zip(&kv).any(|((a, _), (b, _))| a != b) {
+                    return Ok(C(CV::Bool(false)));
+                }
+                let mut acc = C(CV::Bool(true));
+                for ((_, x), (_, ft)) in g.iter().zip(&kv) {
+                    let ok = self.sp_fits(cx, ft, x)?;
+                    acc = self.and(cx, acc, ok)?;
+                }
+                acc
+            }
+            _ => C(CV::Bool(false)),
+        })
+    }
+
+    /// Whether the record `v`, whose field set may vary, fits the record type `t` (`Ty::Rec`
+    /// or `Ty::Var`): it has one of the type's field sets and each of its fields fits
+    fn sp_fits_rec(&self, cx: &mut Cx, t: &Ty, v: &V) -> R<V> {
+        use V::C;
+        let (shapes, fields): (Vec<CV>, &[(String, Ty)]) = match t {
+            Ty::Rec(fs) => (
+                vec![CV::set(
+                    fs.iter().map(|(n, _)| CV::Str(n.clone())).collect(),
+                )],
+                fs,
+            ),
+            Ty::Var { shapes, fields } => (shapes.list.clone(), fields),
+            _ => unreachable!(),
+        };
+        let Some((shape, vf)) = rec_parts(v) else {
+            return Ok(C(CV::Bool(false)));
+        };
+        let have = match &shape {
+            V::E(u, _) => u.list.clone(),
+            V::C(c) => vec![c.clone()],
+            _ => unreachable!(),
+        };
+        let mut acc = C(CV::Bool(false));
+        for sh in have {
+            if !shapes.contains(&sh) {
+                continue;
+            }
+            let mut ok = self.eq(cx, &shape, &C(sh.clone()))?;
+            for n in sh.elems()? {
+                let CV::Str(n) = n else {
+                    return Err(format!("a field set holding {n:?}"));
+                };
+                let (Some((_, ft)), Some((_, x))) = (
+                    fields.iter().find(|(m, _)| *m == n),
+                    vf.iter().find(|(m, _)| *m == n),
+                ) else {
+                    return Err(format!("field {n} of no shape"));
+                };
+                let fits = match &ok {
+                    V::B(g) => Self::under(cx, g, true, |cx| self.sp_fits(cx, ft, x))?,
+                    _ => self.sp_fits(cx, ft, x)?,
+                };
+                ok = self.and(cx, ok, fits)?;
+            }
+            acc = self.or(cx, acc, ok)?;
+        }
+        Ok(acc)
+    }
+
+    /// The order key of `v` as a member of type `t`; a value the type cannot hold stops the
+    /// run as an overflow, where the guards `cx` holds say it is reached
+    pub(super) fn sp_key(&self, cx: &mut Cx, t: &Ty, v: &V) -> R<String> {
+        if let V::C(c) = v {
+            return match self.key_const(t, c) {
+                Some(k) => Ok(format!("{k}u64")),
+                None => {
+                    self.check(cx, "false".into(), Kind::Overflow);
+                    Ok("0u64".into())
+                }
+            };
+        }
+        let code = self.encode(cx, t, v)?;
+        let code = if lit(&code).is_some() {
+            code
+        } else {
+            self.t(cx, "u64", code)
+        };
+        let k = Self::key_expr(t, &code)?;
+        Ok(if k == code { k } else { self.t(cx, "u64", k) })
+    }
+
+    /// Whether the sparse set `s` holds the member whose key in its type is `key`
+    pub(super) fn sp_has(&self, cx: &mut Cx, s: &V, key: &str) -> R<V> {
+        let V::Sparse(_, n, ks) = s else {
+            unreachable!()
+        };
+        let mut hits = Vec::new();
+        for (i, k) in ks.iter().enumerate() {
+            let used = self.slot_used(cx, n, i);
+            if matches!(used, V::C(CV::Bool(false))) {
+                continue;
+            }
+            let same = match (lit(k), lit(key)) {
+                (Some(a), Some(b)) => V::C(CV::Bool(a == b)),
+                _ => V::B(self.t(cx, "bool", format!("{k} == {key}"))),
+            };
+            hits.push(self.and(cx, used, same)?);
+        }
+        self.any(cx, hits)
+    }
+
+    /// `x \in s` for a sparse set `s`
+    pub(super) fn sp_mem(&self, cx: &mut Cx, x: &V, s: &V) -> R<V> {
+        let V::Sparse(t, n, _) = s else {
+            unreachable!()
+        };
+        // TLC compares `x` with the members and stops on a Boolean, integer or string
+        // compared with a value of another of those kinds, so `TRUE \in s` for a nonempty
+        // set of integers is its error rather than FALSE, as is a record whose field clashes
+        // so with a member's that TLC reaches
+        if clashes(t, x) {
+            if lit(n) != Some(0) {
+                let mut err = V::C(CV::Bool(false));
+                for (m, g) in self.sp_members(cx, s)? {
+                    let c = self.tlc_clash(cx, t, x, &m)?;
+                    let hit = self.and(cx, g, c)?;
+                    err = self.or(cx, err, hit)?;
+                }
+                let ok = self.not(cx, err)?;
+                self.check(cx, bv(&ok)?, Kind::Error);
+            }
+            // a variant record that may hold a record without the clash may be a member
+            if surely_clashes(t, x) {
+                return Ok(V::C(CV::Bool(false)));
+            }
+        }
+        let ok = self.sp_fits(cx, t, x)?;
+        let key = match &ok {
+            V::C(CV::Bool(false)) => return Ok(ok),
+            V::C(_) => self.sp_key(cx, t, x)?,
+            V::B(g) => Self::under(cx, g, true, |cx| self.sp_key(cx, t, x))?,
+            _ => unreachable!(),
+        };
+        let has = self.sp_has(cx, s, &key)?;
+        self.and(cx, ok, has)
+    }
+
+    /// The members of set `v` as (key in type `t`, whether it is a member); a member `t`
+    /// cannot hold stops the run as an overflow where it is one
+    pub(super) fn sp_items(&self, cx: &mut Cx, v: &V, t: &Rc<Ty>) -> R<Vec<(String, V)>> {
+        let mut out = Vec::new();
+        match v {
+            V::Sparse(t2, n, ks) if t2 == t => {
+                for (i, k) in ks.iter().enumerate() {
+                    let g = self.slot_used(cx, n, i);
+                    if !matches!(g, V::C(CV::Bool(false))) {
+                        out.push((k.clone(), g));
+                    }
+                }
+            }
+            V::Sparse(..) => {
+                for (x, g) in self.sp_members(cx, v)? {
+                    let k = match &g {
+                        V::B(c) => Self::under(cx, c, true, |cx| self.sp_key(cx, t, &x))?,
+                        _ => self.sp_key(cx, t, &x)?,
+                    };
+                    out.push((k, g));
+                }
+            }
+            V::C(c) => {
+                let xs = c.elems()?;
+                if xs.len() > MAX_ITEMS {
+                    return Err(format!(
+                        "a constant set of {} members meets a sparse set, past the {MAX_ITEMS} the generator unrolls",
+                        xs.len()
+                    ));
+                }
+                for x in xs {
+                    out.push((self.sp_key(cx, t, &V::C(x))?, V::C(CV::Bool(true))));
+                }
+            }
+            V::Elems(xs) => {
+                for x in xs {
+                    out.push((self.sp_key(cx, t, x)?, V::C(CV::Bool(true))));
+                }
+            }
+            V::Set(..) | V::X(_) | V::E(..) => {
+                let dom = self.domain_of(cx, v)?;
+                if dom.len() > MAX_ITEMS * 64 {
+                    return Err(format!(
+                        "a set of up to {} members meets a sparse set",
+                        dom.len()
+                    ));
+                }
+                for (x, g) in dom {
+                    let k = match &g {
+                        V::B(c) => {
+                            Self::under(cx, c, true, |cx| self.sp_key(cx, t, &V::C(x.clone())))?
+                        }
+                        _ => self.sp_key(cx, t, &V::C(x))?,
+                    };
+                    out.push((k, g));
+                }
+            }
+            _ => return Err(format!("expected a set, got {v:?}")),
+        }
+        Ok(out)
+    }
+
+    /// The sparse set of type `t` holding the keys whose guards hold, with room for `cap`
+    /// members; more stops the run as `kind` says
+    pub(super) fn sp_build(
+        &self,
+        cx: &mut Cx,
+        t: &Rc<Ty>,
+        items: Vec<(String, V)>,
+        cap: usize,
+        kind: Kind,
+    ) -> R<V> {
+        let items: Vec<(String, V)> = items
+            .into_iter()
+            .filter(|(_, g)| !matches!(g, V::C(CV::Bool(false))))
+            .collect();
+        let all_lit: Option<Vec<u64>> = items
+            .iter()
+            .map(|(k, g)| matches!(g, V::C(CV::Bool(true))).then(|| lit(k)).flatten())
+            .collect();
+        if let Some(mut keys) = all_lit {
+            keys.sort();
+            keys.dedup();
+            if keys.len() > cap {
+                self.check(cx, "false".into(), kind);
+                keys.truncate(cap);
+            }
+            let n = keys.len();
+            let mut ks: Vec<String> = keys.into_iter().map(|k| format!("{k}u64")).collect();
+            ks.resize(cap, "0u64".into());
+            return Ok(V::Sparse(t.clone(), format!("{n}u64"), ks));
+        }
+        let l = items.len();
+        let keys: Vec<&str> = items.iter().map(|(k, _)| k.as_str()).collect();
+        let mut guards = Vec::new();
+        for (_, g) in &items {
+            guards.push(bv(g)?);
+        }
+        let r = self.t(
+            cx,
+            &format!("([u64; {cap}], u64, bool)"),
+            format!(
+                "sp_build_{cap}_{l}([{}], [{}])",
+                keys.join(", "),
+                guards.join(", ")
+            ),
+        );
+        if l > cap {
+            self.check(cx, format!("!{r}.2"), kind);
+        }
+        let n = self.t(cx, "u64", format!("{r}.1"));
+        let ks = (0..cap)
+            .map(|i| self.t(cx, "u64", format!("{r}.0[{i}]")))
+            .collect();
+        Ok(V::Sparse(t.clone(), n, ks))
+    }
+
+    /// The members of sparse set `s` whose `keep` entry holds, `keep` having one entry per
+    /// leading slot that already says the slot is used
+    pub(super) fn sp_keep(&self, cx: &mut Cx, s: &V, mut keep: Vec<V>) -> R<V> {
+        let V::Sparse(t, _, ks) = s else {
+            unreachable!()
+        };
+        let cap = ks.len();
+        // slots known unused trail the used ones and have no member, so they keep nothing
+        if keep.len() > cap {
+            return Err(format!("{} keep entries for {cap} slots", keep.len()));
+        }
+        keep.resize(cap, V::C(CV::Bool(false)));
+        if keep.iter().all(|k| matches!(k, V::C(CV::Bool(false)))) {
+            return Ok(V::Sparse(
+                t.clone(),
+                "0u64".into(),
+                vec!["0u64".into(); cap],
+            ));
+        }
+        let mut gs = Vec::new();
+        for k in &keep {
+            gs.push(bv(k)?);
+        }
+        let r = self.t(
+            cx,
+            &format!("([u64; {cap}], u64)"),
+            format!("sp_keep_{cap}([{}], [{}])", ks.join(", "), gs.join(", ")),
+        );
+        let n = self.t(cx, "u64", format!("{r}.1"));
+        let out = (0..cap)
+            .map(|i| self.t(cx, "u64", format!("{r}.0[{i}]")))
+            .collect();
+        Ok(V::Sparse(t.clone(), n, out))
+    }
+
+    /// One slot's keep entry: the slot is used and `p` holds of its member
+    pub(super) fn sp_slot_keep(
+        &self,
+        cx: &mut Cx,
+        s: &V,
+        mut p: impl FnMut(&Self, &mut Cx, &V) -> R<V>,
+    ) -> R<Vec<V>> {
+        let V::Sparse(_, n, ks) = s else {
+            unreachable!()
+        };
+        let members = self.sp_members(cx, s)?;
+        let mut keep = vec![V::C(CV::Bool(false)); ks.len()];
+        let mut it = members.into_iter();
+        for (i, slot) in keep.iter_mut().enumerate() {
+            let used = self.slot_used(cx, n, i);
+            if matches!(used, V::C(CV::Bool(false))) {
+                continue;
+            }
+            let (x, g) = it.next().expect("a used slot has a member");
+            let ok = match &g {
+                V::B(c) => Self::under(cx, c, true, |cx| p(self, cx, &x))?,
+                _ => p(self, cx, &x)?,
+            };
+            *slot = self.and(cx, g, ok)?;
+        }
+        Ok(keep)
+    }
+
+    /// The packed type of a member of a sparse set: `ty_of`, and also constant sets, records
+    /// and tuples, which only a sparse set's members are typed from
+    pub(super) fn sp_ty_of(&self, x: &V) -> Option<Ty> {
+        match x {
+            V::C(c @ (CV::Set(_) | CV::Rec(_) | CV::Tup(_))) => {
+                Ty::elem_of(std::slice::from_ref(c)).ok()
+            }
+            V::Rec(fs) => Some(Ty::Rec(
+                fs.iter()
+                    .map(|(n, x)| Some((n.clone(), self.sp_ty_of(x)?)))
+                    .collect::<Option<_>>()?,
+            )),
+            V::Tup(xs) => Some(Ty::Fun(
+                xs.iter()
+                    .enumerate()
+                    .map(|(i, x)| Some((CV::Int(i as i64 + 1), self.sp_ty_of(x)?)))
+                    .collect::<Option<_>>()?,
+            )),
+            _ => self.ty_of(x),
+        }
+    }
+
+    /// The packed type of a set's members, for one sparse operand: its own, or one listing
+    /// the members of a constant, literal or bitset
+    pub(super) fn sp_elem_ty(&self, v: &V) -> R<Option<Ty>> {
+        Ok(match v {
+            V::Sparse(t, ..) => Some((**t).clone()),
+            V::C(c) => {
+                let xs = c.elems()?;
+                if xs.is_empty() {
+                    None
+                } else {
+                    Some(Ty::elem_of(&xs)?)
+                }
+            }
+            V::Set(u, _) if u.len() > 0 => Some(Ty::elem_of(&u.list)?),
+            V::Set(..) => None,
+            V::Elems(xs) => {
+                let mut acc: Option<Ty> = None;
+                for x in xs {
+                    let t = self
+                        .sp_ty_of(x)
+                        .ok_or_else(|| format!("a member {x:?} with no packed type"))?;
+                    acc = Some(match acc {
+                        None => t,
+                        Some(a) => Self::ty_join(&a, &t)
+                            .ok_or_else(|| format!("members of types {a:?} and {t:?}"))?,
+                    });
+                }
+                acc
+            }
+            _ => return Err(format!("{v:?} has no member type for a sparse set")),
+        })
+    }
+
+    /// The member type of an operation's sparse result, holding both operands' members
+    pub(super) fn sp_join(&self, vs: &[&V]) -> R<Rc<Ty>> {
+        let mut acc: Option<Ty> = None;
+        for v in vs {
+            let Some(t) = self.sp_elem_ty(v)? else {
+                continue;
+            };
+            acc = Some(match acc {
+                None => t,
+                Some(a) => Self::ty_join(&a, &t)
+                    .ok_or_else(|| format!("sparse set members of types {a:?} and {t:?}"))?,
+            });
+        }
+        let t = acc.ok_or("a sparse set operation with no member type")?;
+        t.key_segments()?;
+        Ok(Rc::new(t))
+    }
+
+    /// `v` as a sparse set of type `t` with room for `cap` members, more stopping the run
+    /// as `kind` says
+    pub(super) fn to_sparse(&self, cx: &mut Cx, v: &V, t: &Rc<Ty>, cap: usize, kind: Kind) -> R<V> {
+        if let V::Sparse(t2, n, ks) = v
+            && t2 == t
+        {
+            if ks.len() <= cap {
+                let mut ks = ks.clone();
+                ks.resize(cap, "0u64".into());
+                return Ok(V::Sparse(t.clone(), n.clone(), ks));
+            }
+            // the slots past `cap` are zero once the count fits
+            if lit(n).is_none_or(|c| c as usize > cap) {
+                self.check(cx, format!("{n} <= {cap}"), kind);
+            }
+            return Ok(V::Sparse(t.clone(), n.clone(), ks[..cap].to_vec()));
+        }
+        let items = self.sp_items(cx, v, t)?;
+        self.sp_build(cx, t, items, cap, kind)
+    }
+
+    /// How many members `v` may hold, as a sparse operand
+    pub(super) fn sp_room(&self, v: &V) -> R<usize> {
+        Ok(match v {
+            V::Sparse(_, _, ks) => ks.len(),
+            V::C(c) => c.elems()?.len(),
+            V::Elems(xs) => xs.len(),
+            V::Set(u, _) => u.len(),
+            _ => MAX_ITEMS,
+        })
+    }
+
+    /// `a op b` for \cup, \cap and \ where an operand is a sparse set
+    pub(super) fn sp_set_op(&self, cx: &mut Cx, op: &str, a: V, b: V) -> R<V> {
+        match op {
+            "\\cup" => {
+                let t = self.sp_join(&[&a, &b])?;
+                let mut items = self.sp_items(cx, &a, &t)?;
+                items.extend(self.sp_items(cx, &b, &t)?);
+                if items.is_empty() {
+                    return Ok(V::C(CV::Set(vec![])));
+                }
+                let cap = items.len().min(MAX_ITEMS);
+                self.sp_build(cx, &t, items, cap, Kind::Overflow)
+            }
+            "\\cap" if !matches!(a, V::Sparse(..)) => self.sp_set_op(cx, op, b, a),
+            _ if matches!(a, V::Sparse(..)) => {
+                let keep_in = op == "\\cap";
+                let keep = self.sp_slot_keep(cx, &a, |g, cx, x| {
+                    let inside = g.mem(cx, x, &b)?;
+                    if keep_in {
+                        Ok(inside)
+                    } else {
+                        g.not(cx, inside)
+                    }
+                })?;
+                self.sp_keep(cx, &a, keep)
+            }
+            // a set that is not sparse less a sparse one: a's own kind of set, less each
+            // member the sparse one holds. TLC tests only a's members against b, so a value
+            // a may hold but does not raises none of the errors the test may
+            _ => {
+                let mut picked = Vec::new();
+                for (x, g) in self.domain_of(cx, &a)? {
+                    let x_in = V::C(x.clone());
+                    let inside = match &g {
+                        V::C(CV::Bool(false)) => {
+                            picked.push((x, g));
+                            continue;
+                        }
+                        V::B(c) => Self::under(cx, c, true, |cx| self.sp_mem(cx, &x_in, &b))?,
+                        _ => self.sp_mem(cx, &x_in, &b)?,
+                    };
+                    let out = self.not(cx, inside)?;
+                    picked.push((x, self.and(cx, g, out)?));
+                }
+                self.set_from_bits(cx, &a, picked)
+            }
+        }
+    }
+
+    /// `x \subseteq y` where either is a sparse set
+    pub(super) fn sp_subseteq(&self, cx: &mut Cx, x: &V, y: &V) -> R<V> {
+        if let V::Sparse(t, _, ks) = x {
+            if let V::Sparse(t2, n2, ks2) = y
+                && t == t2
+            {
+                let y = V::Sparse(t2.clone(), n2.clone(), ks2.clone());
+                let V::Sparse(_, n, _) = x else {
+                    unreachable!()
+                };
+                let mut acc = V::C(CV::Bool(true));
+                for (i, k) in ks.iter().enumerate() {
+                    let used = self.slot_used(cx, n, i);
+                    if matches!(used, V::C(CV::Bool(false))) {
+                        continue;
+                    }
+                    let has = self.sp_has(cx, &y, k)?;
+                    let unused = self.not(cx, used)?;
+                    let ok = self.or(cx, unused, has)?;
+                    acc = self.and(cx, acc, ok)?;
+                }
+                return Ok(acc);
+            }
+            let members = self.sp_members(cx, x)?;
+            return self.subseteq_walk(cx, members, |g, cx, e| g.mem(cx, e, y));
+        }
+        // y is sparse: more members than it has room for never fit, unless one TLC tests on
+        // the way may stop it with an error
+        let V::Sparse(t, _, ks) = y else {
+            unreachable!()
+        };
+        if let V::C(c) = x {
+            let xs = c.elems()?;
+            if xs.len() > ks.len() && !xs.iter().any(|e| clashes(t, &V::C(e.clone()))) {
+                return Ok(V::C(CV::Bool(false)));
+            }
+        }
+        let members: Vec<(V, V)> = match x {
+            V::Elems(xs) => xs
+                .iter()
+                .map(|e| (e.clone(), V::C(CV::Bool(true))))
+                .collect(),
+            _ => self
+                .domain_of(cx, x)?
+                .into_iter()
+                .map(|(e, g)| (V::C(e), g))
+                .collect(),
+        };
+        self.subseteq_walk(cx, members, |g, cx, e| g.sp_mem(cx, e, y))
+    }
+
+    /// `x \subseteq y` from x's `members` (each with whether x holds it), in TLC's order, as
+    /// TLC tests it: each member x holds against y with `inside`, stopping at the first y
+    /// lacks, so a value x does not hold, or one after that, raises none of the errors
+    /// testing it may
+    fn subseteq_walk(
+        &self,
+        cx: &mut Cx,
+        members: Vec<(V, V)>,
+        inside: impl Fn(&Self, &mut Cx, &V) -> R<V>,
+    ) -> R<V> {
+        let mut acc = V::C(CV::Bool(true));
+        for (e, g) in members {
+            if matches!(g, V::C(CV::Bool(false))) {
+                continue;
+            }
+            let guards: Vec<String> = [&acc, &g]
+                .into_iter()
+                .filter_map(|x| match x {
+                    V::B(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .collect();
+            let guards: Vec<&str> = guards.iter().map(String::as_str).collect();
+            let has = Self::under_all(cx, &guards, |cx| inside(self, cx, &e))?;
+            let ng = self.not(cx, g)?;
+            let ok = self.or(cx, ng, has)?;
+            acc = self.and(cx, acc, ok)?;
+            if matches!(acc, V::C(CV::Bool(false))) {
+                break;
+            }
+        }
+        Ok(acc)
+    }
+
+    /// `a = b` where either is a sparse set
+    pub(super) fn sp_eq(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
+        match (a, b) {
+            (V::Sparse(t, n, ks), V::Sparse(t2, m, ls)) if t == t2 => {
+                let mut parts = vec![format!("({n} == {m})")];
+                for i in 0..ks.len().max(ls.len()) {
+                    let k = ks.get(i).map_or("0u64", |s| s.as_str());
+                    let l = ls.get(i).map_or("0u64", |s| s.as_str());
+                    if k != l {
+                        parts.push(format!("({k} == {l})"));
+                    }
+                }
+                Ok(V::B(self.t(cx, "bool", parts.join(" & "))))
+            }
+            // members of kinds no type holds both of are never equal, so neither are the
+            // sets unless both are empty; TLC compares sets of one size member by member in
+            // order, so the first pair stops it with an error where their kinds clash
+            (V::Sparse(ta, n, _), V::Sparse(tb, m, _)) if Self::ty_join(ta, tb).is_none() => {
+                let (ma, mb) = (self.sp_members(cx, a)?, self.sp_members(cx, b)?);
+                if let (Some((x, _)), Some((y, _))) = (ma.first(), mb.first())
+                    && clashes(tb, x)
+                {
+                    let sized = V::B(self.t(cx, "bool", format!("({n}) == ({m}) && ({n}) > 0")));
+                    let c = Self::under(cx, &bv(&sized)?, true, |cx| self.tlc_clash(cx, tb, x, y))?;
+                    let err = self.and(cx, sized, c)?;
+                    let ok = self.not(cx, err)?;
+                    self.check(cx, bv(&ok)?, Kind::Error);
+                }
+                self.both_empty(cx, a, b)
+            }
+            (V::Sparse(ta, n, _), V::Sparse(tb, m, _)) => {
+                let t = self.sp_join(&[a, b])?;
+                let x = self.to_sparse(cx, a, &t, self.sp_room(a)?, Kind::Overflow)?;
+                let y = self.to_sparse(cx, b, &t, self.sp_room(b)?, Kind::Overflow)?;
+                // a type that holds both sides' members may hold members TLC refuses to
+                // compare, as records whose field is a set of integers on one side and of
+                // Booleans on the other: TLC compares sets of one size pair by pair in
+                // order, so the first unequal pair stops it, with an error where they clash
+                if ta != tb {
+                    let (ma, mb) = (self.sp_members(cx, a)?, self.sp_members(cx, b)?);
+                    if ma.first().is_some_and(|(x, _)| clashes(tb, x)) {
+                        let (V::Sparse(_, _, kx), V::Sparse(_, _, ky)) = (&x, &y) else {
+                            unreachable!()
+                        };
+                        let mut reach =
+                            V::B(self.t(cx, "bool", format!("({n}) == ({m}) && ({n}) > 0")));
+                        let mut err = V::C(CV::Bool(false));
+                        for (i, ((ea, ga), (eb, _))) in ma.iter().zip(&mb).enumerate() {
+                            let here = self.and(cx, reach.clone(), ga.clone())?;
+                            let c = match &here {
+                                V::C(CV::Bool(false)) => break,
+                                V::B(g) => {
+                                    Self::under(cx, g, true, |cx| self.tlc_clash(cx, tb, ea, eb))?
+                                }
+                                _ => self.tlc_clash(cx, tb, ea, eb)?,
+                            };
+                            let hit = self.and(cx, here, c)?;
+                            err = self.or(cx, err, hit)?;
+                            let same = V::B(self.t(cx, "bool", format!("{} == {}", kx[i], ky[i])));
+                            reach = self.and(cx, reach, same)?;
+                        }
+                        let ok = self.not(cx, err)?;
+                        self.check(cx, bv(&ok)?, Kind::Error);
+                    }
+                }
+                self.sp_eq(cx, &x, &y)
+            }
+            (V::Sparse(t, n, ks), V::C(c)) | (V::C(c), V::Sparse(t, n, ks)) => {
+                let xs = c.elems()?;
+                if xs.len() > ks.len() {
+                    return Ok(V::C(CV::Bool(false)));
+                }
+                let s = if matches!(a, V::Sparse(..)) { a } else { b };
+                if xs.iter().any(|x| clashes(t, &V::C(x.clone()))) {
+                    return self.sp_eq_clash(cx, s, n, &xs);
+                }
+                let Some(keys) = xs
+                    .iter()
+                    .map(|x| self.key_const(t, x))
+                    .collect::<Option<Vec<u64>>>()
+                else {
+                    return Ok(V::C(CV::Bool(false)));
+                };
+                let lits = self.sp_build(
+                    cx,
+                    t,
+                    keys.into_iter()
+                        .map(|k| (format!("{k}u64"), V::C(CV::Bool(true))))
+                        .collect(),
+                    ks.len(),
+                    Kind::Overflow,
+                )?;
+                self.sp_eq(cx, s, &lits)
+            }
+            // TLC compares sets of different sizes as unequal without comparing a member, so
+            // the members are tested only where the sizes match
+            _ => {
+                let (m, n) = (self.card(cx, a)?, self.card(cx, b)?);
+                let sized = self.eq(cx, &m, &n)?;
+                // sets of values of clashing classes are never equal, and TLC's first pair of
+                // members stops it where the sizes match and the sets hold anything
+                let (sp, other) = if matches!(a, V::Sparse(..)) {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                let V::Sparse(t, ..) = sp else { unreachable!() };
+                if let (Some(k), Some(j)) = (set_kind(other), Class::of_type(t))
+                    && k != j
+                {
+                    let held = self.arith(cx, ">", m, V::C(CV::Int(0)))?;
+                    let err = self.and(cx, sized, held)?;
+                    let ok = self.not(cx, err)?;
+                    self.check(cx, bv(&ok)?, Kind::Error);
+                    return self.both_empty(cx, a, b);
+                }
+                let both = |cx: &mut Cx| -> R<V> {
+                    let one = self.sp_subseteq(cx, a, b)?;
+                    let two = self.sp_subseteq(cx, b, a)?;
+                    self.and(cx, one, two)
+                };
+                let same = match &sized {
+                    V::C(CV::Bool(false)) => return Ok(sized),
+                    V::B(c) => Self::under(cx, c, true, both)?,
+                    _ => both(cx)?,
+                };
+                self.and(cx, sized, same)
+            }
+        }
+    }
+
+    /// Whether the sets `a` and `b` are both empty, the one way sets whose members are of
+    /// classes TLC refuses to compare are equal
+    fn both_empty(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
+        let zero = V::C(CV::Int(0));
+        let (m, n) = (self.card(cx, a)?, self.card(cx, b)?);
+        let none = self.eq(cx, &m, &zero)?;
+        let none2 = self.eq(cx, &n, &zero)?;
+        self.and(cx, none, none2)
+    }
+
+    /// `s = c` for a sparse set `s` of `n` members and the members `xs` of a constant set,
+    /// one of which clashes with `s`'s type: FALSE, but TLC compares sets of one size member
+    /// by member in order, stopping at the first unequal pair, and stops with an error when
+    /// that pair is one it refuses to compare
+    fn sp_eq_clash(&self, cx: &mut Cx, s: &V, n: &str, xs: &[CV]) -> R<V> {
+        let V::Sparse(t, ..) = s else { unreachable!() };
+        let members = self.sp_members(cx, s)?;
+        if members.len() < xs.len() {
+            return Ok(V::C(CV::Bool(false)));
+        }
+        let mut reached = match lit(n) {
+            Some(c) => V::C(CV::Bool(c == xs.len() as u64)),
+            None => V::B(self.t(cx, "bool", format!("({n}) == {}", xs.len()))),
+        };
+        let mut err = V::C(CV::Bool(false));
+        for (x, (m, _)) in xs.iter().zip(&members) {
+            let x = V::C(x.clone());
+            if clashes(t, &x) {
+                let c = self.tlc_clash(cx, t, &x, m)?;
+                let hit = self.and(cx, reached.clone(), c)?;
+                err = self.or(cx, err, hit)?;
+                // a member that equals none of the type's ends the comparison unequal
+                if surely_clashes(t, &x) {
+                    reached = V::C(CV::Bool(false));
+                    break;
+                }
+            }
+            let same = self.eq(cx, &x, m)?;
+            reached = self.and(cx, reached, same)?;
+            if matches!(reached, V::C(CV::Bool(false))) {
+                break;
+            }
+        }
+        let ok = self.not(cx, err)?;
+        self.check(cx, bv(&ok)?, Kind::Error);
+        // equal where every pair was, as for a set whose members only may clash
+        Ok(reached)
+    }
+
+    /// `IF c THEN a ELSE b` where an arm is a sparse set
+    pub(super) fn sp_select(&self, cx: &mut Cx, cs: &str, a: &V, b: &V) -> R<V> {
+        let t = self.sp_join(&[a, b])?;
+        let cap = self.sp_room(a)?.max(self.sp_room(b)?).min(MAX_ITEMS);
+        let x = Self::under(cx, cs, true, |cx| {
+            self.to_sparse(cx, a, &t, cap, Kind::Overflow)
+        })?;
+        let y = Self::under(cx, cs, false, |cx| {
+            self.to_sparse(cx, b, &t, cap, Kind::Overflow)
+        })?;
+        let (V::Sparse(_, n, ks), V::Sparse(_, m, ls)) = (&x, &y) else {
+            unreachable!()
+        };
+        let pick = |g: &Self, cx: &mut Cx, p: &str, q: &str| {
+            if p == q {
+                p.to_string()
+            } else {
+                g.t(cx, "u64", format!("if {cs} {{ {p} }} else {{ {q} }}"))
+            }
+        };
+        let count = pick(self, cx, n, m);
+        let slots = ks
+            .iter()
+            .zip(ls)
+            .map(|(p, q)| pick(self, cx, p, q))
+            .collect();
+        Ok(V::Sparse(t, count, slots))
+    }
+
+    /// Cardinality of a sparse set
+    pub(super) fn sp_card(&self, cx: &mut Cx, s: &V) -> V {
+        let V::Sparse(_, n, ks) = s else {
+            unreachable!()
+        };
+        match lit(n) {
+            Some(c) => V::C(CV::Int(c as i64)),
+            None => self.ti(cx, format!("({n} as i64)"), Some((0, ks.len() as i64))),
+        }
+    }
+
+    /// The set of runtime values `picked` gives, each with the condition that it is in the
+    /// set, as a sparse set over their joined type
+    pub(super) fn sp_from_values(&self, cx: &mut Cx, picked: Vec<(V, V)>) -> R<V> {
+        let elems = V::Elems(picked.iter().map(|(v, _)| v.clone()).collect());
+        let t = self.sp_join(&[&elems])?;
+        let mut items = Vec::new();
+        for (v, g) in picked {
+            let k = match &g {
+                V::B(c) => Self::under(cx, c, true, |cx| self.sp_key(cx, &t, &v))?,
+                _ => self.sp_key(cx, &t, &v)?,
+            };
+            items.push((k, g));
+        }
+        let cap = items.len().min(MAX_ITEMS);
+        self.sp_build(cx, &t, items, cap, Kind::Overflow)
+    }
+
+    /// Writes a value into a sparse set's layout
+    pub(super) fn write_sparse(
+        &self,
+        cx: &mut Cx,
+        lay: &Lay,
+        v: &V,
+        out: &mut Vec<(usize, u32, u32, String)>,
+    ) -> R<()> {
+        let Lay::Sparse(t, n, ps) = lay else {
+            unreachable!()
+        };
+        let Ty::Sparse { elem, .. } = &**t else {
+            unreachable!()
+        };
+        let elem = Rc::new((**elem).clone());
+        let s = self.to_sparse(cx, v, &elem, ps.len(), Kind::Overflow)?;
+        let V::Sparse(_, count, ks) = &s else {
+            unreachable!()
+        };
+        if !self.is_read(count, n.id) && n.width > 0 {
+            out.push((n.w, n.off, n.width, count.clone()));
+        }
+        for (k, p) in ks.iter().zip(ps) {
+            if !self.is_read(k, p.id) && p.width > 0 {
+                out.push((p.w, p.off, p.width, k.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads a sparse set's layout
+    pub(super) fn read_sparse(
+        &self,
+        cx: &mut Cx,
+        src: &'static str,
+        t: &Rc<Ty>,
+        n: &Pos,
+        ps: &[Pos],
+    ) -> R<V> {
+        let Ty::Sparse { elem, .. } = &**t else {
+            unreachable!()
+        };
+        let mut read = |p: &Pos| {
+            if p.width == 0 {
+                return "0u64".to_string();
+            }
+            let c = self.t(
+                cx,
+                "u64",
+                format!("({src}[{}] >> {}) & {:#x}", p.w, p.off, mask(p.width)),
+            );
+            self.reads.borrow_mut().insert(c.clone(), (src, p.id));
+            c
+        };
+        let count = read(n);
+        let ks = ps.iter().map(&mut read).collect();
+        Ok(V::Sparse(Rc::new((**elem).clone()), count, ks))
+    }
+
+    /// Packs a constant into a sparse set's layout
+    pub(super) fn pack_sparse(
+        &self,
+        t: &Ty,
+        n: &Pos,
+        ps: &[Pos],
+        v: &CV,
+        words: &mut [u64],
+    ) -> R<()> {
+        let Ty::Sparse { elem, .. } = t else {
+            unreachable!()
+        };
+        let mut keys = Vec::new();
+        for x in v.elems()? {
+            keys.push(
+                self.key_const(elem, &x)
+                    .ok_or(format!("{x} does not fit the set's members' type"))?,
+            );
+        }
+        keys.sort();
+        if keys.len() > ps.len() {
+            return Err(format!(
+                "{v} has more than the {} members its set may hold",
+                ps.len()
+            ));
+        }
+        if n.width > 0 {
+            words[n.w] |= (keys.len() as u64) << n.off;
+        }
+        for (k, p) in keys.into_iter().zip(ps) {
+            if p.width > 0 {
+                words[p.w] |= k << p.off;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Gen<'_> {
+    /// Whether TLC stops comparing `x`, which `clashes` with type `t`, with `m`, a value of
+    /// `t`: it compares a record's fields by name and a tuple's elements in order, stopping
+    /// at the first that differ, so a clash counts only where every field before it is equal
+    fn tlc_clash(&self, cx: &mut Cx, t: &Ty, x: &V, m: &V) -> R<V> {
+        let tf = Self::class_clash(t, x);
+        if tf || !clashes(t, x) {
+            return Ok(V::C(CV::Bool(tf)));
+        }
+        if set_clash(t, x) {
+            let (a, b) = (self.card(cx, x)?, self.card(cx, m)?);
+            let sized = self.eq(cx, &a, &b)?;
+            let held = self.arith(cx, ">", a, V::C(CV::Int(0)))?;
+            return self.and(cx, sized, held);
+        }
+        if nested_clash(t, x) {
+            return self.set_walk_clash(cx, x, m);
+        }
+        // a value only the run picks clashes as the one it holds. Choices that clash alike,
+        // as records that agree up to the clashing field do, share one test of the choice
+        if let Some((sel, views)) = alternatives(x) {
+            let mut groups: Vec<(V, Vec<CV>)> = Vec::new();
+            for (which, view) in views {
+                if !clashes(t, &view) {
+                    continue;
+                }
+                let c = self.tlc_clash(cx, t, &view, m)?;
+                if matches!(c, V::C(CV::Bool(false))) {
+                    continue;
+                }
+                let key = format!("{c:?}");
+                match groups.iter_mut().find(|(g, _)| format!("{g:?}") == key) {
+                    Some((_, ws)) => ws.push(which),
+                    None => groups.push((c, vec![which])),
+                }
+            }
+            let mut err = V::C(CV::Bool(false));
+            for (c, ws) in groups {
+                let is = match &ws[..] {
+                    [w] => self.eq(cx, &sel, &V::C(w.clone()))?,
+                    _ => self.mem(cx, &sel, &V::C(CV::set(ws)))?,
+                };
+                let hit = self.and(cx, is, c)?;
+                err = self.or(cx, err, hit)?;
+            }
+            return Ok(err);
+        }
+        let xf = cmp_fields(t, x).expect("a clash inside a value with fields");
+        // a variant record's member has the field set TLC compares values under only when
+        // its shape is the probe's
+        let (mut reached, mf) = match (t, rec_parts(m)) {
+            (Ty::Var { .. }, Some((shape, mf))) => {
+                let names = CV::set(xf.iter().map(|(k, ..)| k.clone()).collect());
+                let same = self.eq(cx, &shape, &V::C(names))?;
+                (same, mf.into_iter().map(|(n, v)| (CV::Str(n), v)).collect())
+            }
+            _ => (
+                V::C(CV::Bool(true)),
+                graph(m).ok_or_else(|| format!("a member of {t:?} without fields: {m:?}"))?,
+            ),
+        };
+        let mut err = V::C(CV::Bool(false));
+        for (k, xv, ft) in &xf {
+            let Some((_, mv)) = mf.iter().find(|(j, _)| j == k) else {
+                return Err(format!("field {k} missing from a member of {t:?}"));
+            };
+            if clashes(ft, xv) {
+                let c = self.tlc_clash(cx, ft, xv, mv)?;
+                let hit = self.and(cx, reached.clone(), c)?;
+                err = self.or(cx, err, hit)?;
+                // a field that surely clashes equals no member's, so TLC compares no further
+                if surely_clashes(ft, xv) {
+                    return Ok(err);
+                }
+            }
+            // a set that may clash equals the member's only where both are empty
+            let same = if set_clash(ft, xv) {
+                let (a, b) = (self.card(cx, xv)?, self.card(cx, mv)?);
+                let none = self.eq(cx, &a, &V::C(CV::Int(0)))?;
+                let none2 = self.eq(cx, &b, &V::C(CV::Int(0)))?;
+                self.and(cx, none, none2)?
+            } else {
+                self.eq_lit(cx, xv, mv)?
+            };
+            reached = self.and(cx, reached, same)?;
+            if matches!(reached, V::C(CV::Bool(false))) {
+                break;
+            }
+        }
+        Ok(err)
+    }
+
+    /// Whether TLC comparing the sets `x` and `m` stops with an error, where one is constant
+    /// and the other's members range over a known list: TLC compares sets of one size pair
+    /// by pair in order, stopping at the first unequal pair, so which pairs it reaches
+    /// depends on the runtime members, which this follows
+    fn set_walk_clash(&self, cx: &mut Cx, x: &V, m: &V) -> R<V> {
+        let (xs, other) = match (x, m) {
+            (V::C(c), _) => (c.elems()?, m),
+            (_, V::C(c)) => (c.elems()?, x),
+            // a runtime set literal clashes as the constant set it holds, of the few it may
+            (V::Elems(_), _) if let Some(cs) = consts_of(x) => {
+                let mut err = V::C(CV::Bool(false));
+                for c in cs {
+                    let is = self.lit_is(cx, x, &c)?;
+                    if matches!(is, V::C(CV::Bool(false))) {
+                        continue;
+                    }
+                    let hit = self.set_walk_clash(cx, &V::C(c), m)?;
+                    let hit = self.and(cx, is, hit)?;
+                    err = self.or(cx, err, hit)?;
+                }
+                return Ok(err);
+            }
+            _ => {
+                return Err(format!(
+                    "comparing the runtime sets {x:?} and {m:?}, whose members' parts TLC may refuse to compare"
+                ));
+            }
+        };
+        let (a, b) = (self.card(cx, x)?, self.card(cx, m)?);
+        let sized = self.eq(cx, &a, &b)?;
+        if matches!(sized, V::C(CV::Bool(false))) || xs.is_empty() {
+            return Ok(V::C(CV::Bool(false)));
+        }
+        // at[i]: TLC has found the first i members of `other` equal to the first i of `xs`
+        // and compares its next member with xs[i]
+        let mut at = vec![V::C(CV::Bool(false)); xs.len() + 1];
+        at[0] = V::C(CV::Bool(true));
+        let mut err = V::C(CV::Bool(false));
+        for (u, g) in self.domain_of(cx, other)? {
+            let mut next = vec![V::C(CV::Bool(false)); xs.len() + 1];
+            next[xs.len()] = at[xs.len()].clone();
+            let ng = self.not(cx, g.clone())?;
+            for (i, xi) in xs.iter().enumerate() {
+                if matches!(at[i], V::C(CV::Bool(false))) {
+                    continue;
+                }
+                let here = self.and(cx, at[i].clone(), g.clone())?;
+                if cv_clash(xi, &u) {
+                    err = self.or(cx, err, here.clone())?;
+                }
+                let stay = self.and(cx, at[i].clone(), ng.clone())?;
+                next[i] = self.or(cx, next[i].clone(), stay)?;
+                if *xi == u {
+                    next[i + 1] = self.or(cx, next[i + 1].clone(), here)?;
+                }
+            }
+            at = next;
+        }
+        self.and(cx, sized, err)
+    }
+
+    /// Whether `x` is the constant `c`, for a value `consts_of` lists: a set literal is `c`
+    /// when each element is a member of `c` and each member of `c` is an element, which needs
+    /// no universe its runtime elements range over
+    fn lit_is(&self, cx: &mut Cx, x: &V, c: &CV) -> R<V> {
+        let V::Elems(ys) = x else {
+            return self.eq(cx, x, &V::C(c.clone()));
+        };
+        let Ok(cs) = c.elems() else {
+            return Ok(V::C(CV::Bool(false)));
+        };
+        let mut hits = vec![vec![V::C(CV::Bool(false)); cs.len()]; ys.len()];
+        for (i, y) in ys.iter().enumerate() {
+            for (j, e) in cs.iter().enumerate() {
+                hits[i][j] = self.lit_is(cx, y, e)?;
+            }
+        }
+        let mut all = V::C(CV::Bool(true));
+        for row in &hits {
+            let mut any = V::C(CV::Bool(false));
+            for h in row {
+                any = self.or(cx, any, h.clone())?;
+            }
+            all = self.and(cx, all, any)?;
+        }
+        for j in 0..cs.len() {
+            let mut any = V::C(CV::Bool(false));
+            for row in &hits {
+                any = self.or(cx, any, row[j].clone())?;
+            }
+            all = self.and(cx, all, any)?;
+        }
+        Ok(all)
+    }
+
+    /// `x = y`, where `x` may be a set literal of runtime values with no universe to range
+    /// over: then it equals `y` as the constant it holds, of the few it may
+    fn eq_lit(&self, cx: &mut Cx, x: &V, y: &V) -> R<V> {
+        let cs = match x {
+            V::Elems(_) if !matches!(y, V::Elems(_)) => consts_of(x),
+            _ => None,
+        };
+        let Some(cs) = cs else {
+            return self.eq(cx, x, y);
+        };
+        let mut out = V::C(CV::Bool(false));
+        for c in cs {
+            let is = self.lit_is(cx, x, &c)?;
+            if matches!(is, V::C(CV::Bool(false))) {
+                continue;
+            }
+            let same = self.eq(cx, &V::C(c), y)?;
+            let hit = self.and(cx, is, same)?;
+            out = self.or(cx, out, hit)?;
+        }
+        Ok(out)
+    }
+
+    /// Whether `x` and a value of type `t` are of classes TLC refuses to compare
+    fn class_clash(t: &Ty, x: &V) -> bool {
+        matches!((Class::of_value(x), Class::of_type(t)), (Some(a), Some(b)) if a != b)
+    }
+}
+
+/// Whether comparing `x` with some value of type `t` stops TLC: a value of a class `Class`
+/// refuses to compare with the type's, or such a value inside a record or tuple whose fields
+/// are the type's, or a set of one class of scalar against sets of another
+pub(super) fn clashes(t: &Ty, x: &V) -> bool {
+    clash_in(t, x, false)
+}
+
+/// Whether comparing `x` with every value of type `t` stops TLC, whatever record a variant
+/// record among its parts holds, so `x` equals none of them
+pub(super) fn surely_clashes(t: &Ty, x: &V) -> bool {
+    clash_in(t, x, true)
+}
+
+/// `clashes` when `all` is false, else `surely_clashes`: a value only the run picks clashes
+/// in some or in every value it may hold
+fn clash_in(t: &Ty, x: &V, all: bool) -> bool {
+    if let Some((_, views)) = alternatives(x) {
+        let mut each = views.iter().map(|(_, v)| clash_in(t, v, all));
+        return if all {
+            each.all(|c| c)
+        } else {
+            each.any(|c| c)
+        };
+    }
+    if set_clash(t, x) {
+        // an empty set equals the type's empty one, so only a set surely holding a member
+        // surely clashes
+        return !all || matches!(x, V::C(_) | V::Elems(_));
+    }
+    // a set whose members' own parts may clash may yet equal a value of the type
+    if nested_clash(t, x) {
+        return !all;
+    }
+    Gen::class_clash(t, x)
+        || cmp_fields(t, x).is_some_and(|xf| xf.iter().any(|(_, v, ft)| clash_in(ft, v, all)))
+}
+
+/// Whether `x` is a set of values of one class and `t` a set of values of another: TLC
+/// compares sets by size and then member by member in order, so two of one size that hold
+/// anything stop it on their first members
+fn set_clash(t: &Ty, x: &V) -> bool {
+    let Ty::Set(u) = t else { return false };
+    matches!((set_kind(x), Class::of_all(u.list.iter())), (Some(a), Some(b)) if a != b)
+}
+
+/// Whether `x` is a set some member of which TLC may refuse to compare with a member of a
+/// set of type `t` though their classes agree, as {TRUE} with {1} in sets of sets
+fn nested_clash(t: &Ty, x: &V) -> bool {
+    let Ty::Set(u) = t else { return false };
+    let xs = match x {
+        V::C(c @ CV::Set(_)) => match c.elems() {
+            Ok(xs) => xs,
+            Err(_) => return false,
+        },
+        V::Set(w, _) => w.list.clone(),
+        V::Elems(_) => match consts_of(x) {
+            Some(cs) => cs
+                .iter()
+                .flat_map(|c| c.elems().unwrap_or_default())
+                .collect(),
+            None => return false,
+        },
+        _ => return false,
+    };
+    xs.iter().any(|a| u.list.iter().any(|b| cv_clash(a, b)))
+}
+
+/// Most constant values a runtime set literal may be: more than that many are not listed
+const MAX_LITERAL_VALUES: usize = 256;
+
+/// The constant values `x` may be, when they are few enough to list: a constant, a Boolean,
+/// an enum's values, and set literals of such values
+fn consts_of(x: &V) -> Option<Vec<CV>> {
+    Some(match x {
+        V::C(c) => vec![c.clone()],
+        V::B(_) => vec![CV::Bool(false), CV::Bool(true)],
+        V::E(u, _) => u.list.clone(),
+        V::Elems(ys) => {
+            let mut combos: Vec<Vec<CV>> = vec![Vec::new()];
+            for y in ys {
+                let cs = consts_of(y)?;
+                if combos.len() * cs.len() > MAX_LITERAL_VALUES {
+                    return None;
+                }
+                combos = combos
+                    .into_iter()
+                    .flat_map(|p| {
+                        cs.iter().map(move |c| {
+                            let mut q = p.clone();
+                            q.push(c.clone());
+                            q
+                        })
+                    })
+                    .collect();
+            }
+            let CV::Set(all) = CV::set(combos.into_iter().map(CV::set).collect()) else {
+                unreachable!()
+            };
+            all
+        }
+        _ => return None,
+    })
+}
+
+/// Whether TLC comparing the constants `a` and `b` for equality stops with an error: values
+/// of classes it refuses to compare, or such values where it compares sets of one size, or
+/// functions of one domain, part by part in order up to the first unequal part
+fn cv_clash(a: &CV, b: &CV) -> bool {
+    let parts = |ps: Vec<(CV, CV)>| {
+        for (x, y) in ps {
+            if cv_clash(&x, &y) {
+                return true;
+            }
+            if x != y {
+                return false;
+            }
+        }
+        false
+    };
+    match (Class::of_const(a), Class::of_const(b)) {
+        (Some(x), Some(y)) if x != y => true,
+        (Some(Class::Set), Some(_)) => match (a.elems(), b.elems()) {
+            (Ok(xs), Ok(ys)) if xs.len() == ys.len() => parts(xs.into_iter().zip(ys).collect()),
+            _ => false,
+        },
+        // TLC compares functions of one size key by key and value by value, the keys as
+        // values in their own right, so keys TLC refuses to compare stop it too
+        (Some(Class::Fn), Some(_)) => match (a.graph(), b.graph()) {
+            (Some(xs), Some(ys)) if xs.len() == ys.len() => parts(
+                xs.into_iter()
+                    .zip(ys)
+                    .flat_map(|((j, x), (k, y))| [(j, k), (x, y)])
+                    .collect(),
+            ),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The one class every member of the set `x` may have, if they share one
+fn set_kind(x: &V) -> Option<Class> {
+    match x {
+        V::C(CV::Set(xs)) => Class::of_all(xs.iter()),
+        V::Set(u, _) => Class::of_all(u.list.iter()),
+        V::Elems(xs) => {
+            let k = Class::of_value(xs.first()?)?;
+            xs.iter()
+                .all(|y| Class::of_value(y) == Some(k))
+                .then_some(k)
+        }
+        _ => None,
+    }
+}
+
+/// A value of an enum of compound values, or a variant record, whose choice only the run
+/// knows: the runtime value that picks the choice, and each choice as (the constant that
+/// picks it, the value it then is). An enum's choices are its values; a variant record's are
+/// its field sets, with the record of those fields
+fn alternatives(x: &V) -> Option<(V, Vec<(CV, V)>)> {
+    if let V::E(u, _) = x {
+        // an enum of scalars clashes as one class, which `Class` reads off it
+        if u.list
+            .iter()
+            .all(|y| Class::of_const(y).is_some_and(Class::is_scalar))
+        {
+            return None;
+        }
+        let views = u.list.iter().map(|y| (y.clone(), V::C(y.clone())));
+        return Some((x.clone(), views.collect()));
+    }
+    let V::Var(u, c, fs) = x else { return None };
+    let shape = V::E(u.clone(), c.clone());
+    let mut out = Vec::new();
+    for sh in &u.list {
+        let names = sh.elems().ok()?;
+        let view: Vec<(String, V)> = fs
+            .iter()
+            .filter(|(n, _)| names.contains(&CV::Str(n.clone())))
+            .cloned()
+            .collect();
+        if view.len() != names.len() {
+            return None;
+        }
+        out.push((sh.clone(), norm(V::Rec(view))));
+    }
+    Some((shape, out))
+}
+
+/// A field of a record or tuple compared with a member: its key, its value, and the type
+/// the member's field has
+type CmpField<'t> = (CV, V, &'t Ty);
+
+/// The fields of `x` in the order TLC compares them, with the type `t` gives each, when `x`
+/// is a record of one of `t`'s field sets or a tuple of `t`'s length
+fn cmp_fields<'t>(t: &'t Ty, x: &V) -> Option<Vec<CmpField<'t>>> {
+    let xf: Vec<(CV, V)> = match rec_parts(x) {
+        Some((V::C(_), fs)) => fs.into_iter().map(|(n, v)| (CV::Str(n), v)).collect(),
+        Some(_) => return None,
+        None => graph(x)?,
+    };
+    let fts = match t {
+        Ty::Rec(fs) => (fs.len() == xf.len()
+            && fs
+                .iter()
+                .zip(&xf)
+                .all(|((n, _), (k, _))| *k == CV::Str(n.clone())))
+        .then(|| fs.iter().map(|(_, t)| t).collect())?,
+        Ty::Fun(kv) => (kv.len() == xf.len() && kv.iter().zip(&xf).all(|((j, _), (k, _))| j == k))
+            .then(|| kv.iter().map(|(_, t)| t).collect())?,
+        Ty::Var { shapes, fields } => {
+            let names = CV::set(xf.iter().map(|(k, _)| k.clone()).collect());
+            if !shapes.list.contains(&names) {
+                return None;
+            }
+            xf.iter()
+                .map(|(k, _)| {
+                    fields
+                        .iter()
+                        .find(|(n, _)| CV::Str(n.clone()) == *k)
+                        .map(|(_, t)| t)
+                })
+                .collect::<Option<Vec<_>>>()?
+        }
+        _ => return None,
+    };
+    Some(
+        xf.into_iter()
+            .zip(fts)
+            .map(|((k, v), ft): ((CV, V), &Ty)| (k, v, ft))
+            .collect(),
+    )
+}
+
+/// The classes of value TLC refuses to compare across: a Boolean, an integer, a string, a
+/// set or a function (records and tuples among them) compared with a value of another class
+/// is an error, where a model value compares with anything
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    Bool,
+    Int,
+    Str,
+    Set,
+    Fn,
+}
+
+impl Class {
+    fn of_const(c: &CV) -> Option<Self> {
+        Some(match c {
+            CV::Bool(_) => Self::Bool,
+            CV::Int(_) => Self::Int,
+            CV::Str(_) => Self::Str,
+            CV::Set(_) | CV::Sym(_) => Self::Set,
+            CV::Tup(_) | CV::Rec(_) | CV::Fun(_) => Self::Fn,
+            CV::Model(_) => return None,
+        })
+    }
+
+    /// Whether values of the class hold no others, whose own classes TLC compares in turn
+    fn is_scalar(self) -> bool {
+        matches!(self, Self::Bool | Self::Int | Self::Str)
+    }
+
+    /// The one class every value of `xs` has, if they share one
+    fn of_all<'c>(mut xs: impl Iterator<Item = &'c CV>) -> Option<Self> {
+        let k = Self::of_const(xs.next()?)?;
+        xs.all(|x| Self::of_const(x) == Some(k)).then_some(k)
+    }
+
+    fn of_value(v: &V) -> Option<Self> {
+        match v {
+            V::B(_) => Some(Self::Bool),
+            V::I(_) => Some(Self::Int),
+            V::C(c) => Self::of_const(c),
+            V::E(u, _) => Self::of_all(u.list.iter()),
+            V::Rec(_) | V::Fun(_) | V::Tup(_) | V::Seq(..) | V::Var(..) | V::Map(..) => {
+                Some(Self::Fn)
+            }
+            V::Set(..) | V::Elems(_) | V::X(_) | V::Sparse(..) => Some(Self::Set),
+        }
+    }
+
+    fn of_type(t: &Ty) -> Option<Self> {
+        match t {
+            Ty::Bool => Some(Self::Bool),
+            Ty::Int { .. } => Some(Self::Int),
+            Ty::Enum(u) => Self::of_all(u.list.iter()),
+            Ty::Rec(_) | Ty::Fun(_) | Ty::Seq { .. } | Ty::Var { .. } => Some(Self::Fn),
+            Ty::Set(_) | Ty::Sparse { .. } => Some(Self::Set),
+        }
+    }
+}

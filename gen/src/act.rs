@@ -316,6 +316,30 @@ impl<'a> Gen<'a> {
         Ok(out)
     }
 
+    /// `v' \in s` where `s` is a sparse set, whose members are known only at run time: one
+    /// branch per slot, in value order, each taken where its slot holds a member; None for any
+    /// other set. Kept out of `enumerate`, whose frame every nested call of an action stacks
+    #[inline(never)]
+    fn pick_sparse(&self, b0: &mut Cx, v: &str, s: &V) -> R<Option<Vec<Cx>>> {
+        let Some(members) = self.sparse_members(b0, s)? else {
+            return Ok(None);
+        };
+        b0.act.fixed = true;
+        let mut out = Vec::new();
+        for (i, (x, g)) in members.into_iter().enumerate() {
+            let Some(mut b) = self.guard(b0.clone(), g)? else {
+                continue;
+            };
+            b.label.push(format!("{v}'=<member {i}>"));
+            b.assigns.insert(v.to_string(), x);
+            out.push(b);
+        }
+        if out.is_empty() {
+            out.extend(self.guard(b0.clone(), V::C(CV::Bool(false)))?);
+        }
+        Ok(Some(out))
+    }
+
     pub fn enumerate(&self, e: &'a Ast, env: &Env<'a>, br: Cx) -> R<Vec<Cx>> {
         // in Init an unprimed `x \in S` assigns, so only Next folds primeless forks
         if !br.init
@@ -598,6 +622,9 @@ impl<'a> Gen<'a> {
                         return Ok(vec![b0]);
                     };
                     let mark = (b0.checks.len(), b0.err_at.len());
+                    if let Some(out) = self.pick_sparse(&mut b0, &v, &s)? {
+                        return Ok(out);
+                    }
                     let mut dom = match self.domain_of(&mut b0, &s) {
                         Ok(d) => d,
                         Err(m) => {

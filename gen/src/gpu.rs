@@ -101,7 +101,8 @@ fn wides(lay: &Lay, path: &str, f: &mut impl FnMut(&str, &Ty, u32)) {
         Lay::Fun(kv) => kv
             .iter()
             .for_each(|(k, l)| wides(l, &format!("{path}[{k}]"), f)),
-        Lay::Leaf(..) | Lay::Set(..) => {}
+        // a sparse set's slots hold one-word keys
+        Lay::Leaf(..) | Lay::Set(..) | Lay::Sparse(..) => {}
     }
 }
 

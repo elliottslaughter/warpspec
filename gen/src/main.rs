@@ -1245,8 +1245,19 @@ pub struct Invariant {
     pub overflows: Vec<String>,
 }
 
-/// A bound on a state path: (path, is_len, lo, hi)
-type BoundAtom = ((String, Vec<Step>), bool, Option<i64>, Option<i64>);
+/// What a bound on a state path bounds
+#[derive(Clone, Copy, PartialEq)]
+enum Measure {
+    /// the integer at the path
+    Value,
+    /// `Len` of the sequence at the path
+    Len,
+    /// `Cardinality` of the set at the path
+    Card,
+}
+
+/// A bound on a state path: (path, what it bounds, lo, hi)
+type BoundAtom = ((String, Vec<Step>), Measure, Option<i64>, Option<i64>);
 
 impl<'a> Gen<'a> {
     /// Whether `a` is a conjunction of `[]P` with each P a state predicate, collecting the Ps
@@ -1391,7 +1402,8 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// A bound `path op c` (or `c op path`, or on `Len(path)`) as (path, is_len, lo, hi)
+    /// A bound `path op c` (or `c op path`, or on `Len(path)` or `Cardinality(path)`) as
+    /// (path, what it bounds, lo, hi)
     fn bound_atom(&self, env: &Env<'a>, a: &'a Ast) -> Option<BoundAtom> {
         let Ast::Bin(op, l, r) = a else { return None };
         let flip = |op: &str| match op {
@@ -1408,9 +1420,12 @@ impl<'a> Gen<'a> {
         };
         let (path, is_len) = match side {
             Ast::Apply(n, args) if n == "Len" && args.len() == 1 => {
-                (self.state_path(env, &args[0])?, true)
+                (self.state_path(env, &args[0])?, Measure::Len)
             }
-            _ => (self.state_path(env, side)?, false),
+            Ast::Apply(n, args) if n == "Cardinality" && args.len() == 1 => {
+                (self.state_path(env, &args[0])?, Measure::Card)
+            }
+            _ => (self.state_path(env, side)?, Measure::Value),
         };
         let (lo, hi) = match op {
             "<=" | "=<" | "\\leq" => (None, Some(c)),
@@ -1428,7 +1443,7 @@ impl<'a> Gen<'a> {
     fn apply_bound(
         types: &mut [(String, Ty)],
         (var, path): &(String, Vec<Step>),
-        is_len: bool,
+        is_len: Measure,
         lo: Option<i64>,
         hi: Option<i64>,
         edge: Edge,
@@ -1444,7 +1459,7 @@ impl<'a> Gen<'a> {
         }
         let Ok(t) = t.at_mut(path) else { return false };
         match (t, is_len) {
-            (Ty::Seq { cap, cap_c, .. }, true) => {
+            (Ty::Seq { cap, cap_c, .. }, Measure::Len) => {
                 let Some(h) = hi else { return false };
                 if h < 0 {
                     return false;
@@ -1455,6 +1470,21 @@ impl<'a> Gen<'a> {
                 }
                 true
             }
+            // the bound leaves room for one member more, so a successor that grows past it is
+            // encoded: an invariant's bound reports it as violated, and a CONSTRAINT's stays a
+            // conjunct evaluated on it, after the invariants TLC checks on every successor. A
+            // successor past even that room stops the run as an overflow, never pruned unseen
+            (Ty::Sparse { cap, .. }, Measure::Card) => {
+                let Some(h) = hi else { return false };
+                if h < 0 {
+                    return false;
+                }
+                let room = h as usize + 1;
+                if cap.is_none_or(|c| room < c) {
+                    *cap = Some(room);
+                }
+                !from_constraint
+            }
             (
                 Ty::Int {
                     lo: l,
@@ -1462,7 +1492,7 @@ impl<'a> Gen<'a> {
                     lo_e,
                     hi_e,
                 },
-                false,
+                Measure::Value,
             ) => {
                 // a bound guessed from Init's values gives way to any stated one
                 if let Some(x) = lo
@@ -1526,6 +1556,11 @@ fn describe(t: &Ty) -> String {
             }
         }
         Ty::Set(u) => format!("subset of {} values", u.len()),
+        Ty::Sparse { elem, cap } => format!(
+            "sparse set of {} cap {}",
+            describe(elem),
+            cap.map_or("?".into(), |c| c.to_string())
+        ),
         Ty::Seq { elem, cap, cap_c } => format!(
             "Seq({}) cap {}{}",
             describe(elem),
@@ -2020,6 +2055,8 @@ fn compile_staged(
                 t
             }
         };
+        let mut t = t;
+        t.sparsify(v).map_err(e)?;
         types.push((v.clone(), t));
     }
     let mut con_conj = Vec::new();
@@ -2400,11 +2437,13 @@ fn compile_staged(
         // earlier invariant cached keeps that one's checks, which run first anyway
         let first = cx.checks.len();
         cx.check_floor = first;
+        let errs = cx.err_at.len();
         let value = match g.ev(&mut cx, &env, body) {
             // an error TLC raises evaluating it wherever it is checked, which stops the run
             // as TLC's does, after the invariants before it pass
             Err(m) if m.starts_with(cv::EVAL_ERROR) => {
                 cx.checks.truncate(first);
+                cx.err_at.truncate(errs);
                 cx.checks.push(("false".into(), stage::Kind::Error));
                 V::C(CV::Bool(true))
             }
@@ -4859,6 +4898,132 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
             out.to_str().unwrap(),
         ]);
         generate(&args).expect(name).1.types
+    }
+
+    /// Sparse sets lower to MSL for Metal, to CUDA C++ for NVRTC and to C99 for the C model
+    /// library: their helpers are spelled out per size, and a set member's order key reverses
+    /// its bits
+    #[test]
+    fn sparse_sets_lower_to_every_dialect() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
+        for (name, reverses) in [("SparseSet", false), ("SparseNested", true)] {
+            let out = std::env::temp_dir().join(format!("tla-gpu-gen-msl-{name}.rs"));
+            let args = Args::parse_from([
+                "tla-gpu-gen",
+                &format!("{dir}/{name}.tla"),
+                &format!("{dir}/{name}.cfg"),
+                out.to_str().unwrap(),
+            ]);
+            let (model, report) = generate(&args).expect(name);
+            let src = crate::emit::file(&model, &report);
+            assert!(src.contains("fn sp_build_"), "{name}: no sparse helper");
+            // C99's text carries its prelude, which defines every width's reversal, so only
+            // a call on a 64-bit key is the model's own
+            for (d, call) in [
+                (crate::Dialect::Msl, "ws_reverse_bits("),
+                (crate::Dialect::Cuda, "ws_reverse_bits("),
+                (crate::Dialect::C, "ws_reverse_bits_u64("),
+            ] {
+                let low = warpspec_lir::lower_model(&src, name, d)
+                    .unwrap_or_else(|e| panic!("{name} {d:?}: {}", e.reason));
+                assert!(low.code.contains("sp_build_"), "{name} {d:?}");
+                assert_eq!(low.code.contains(call), reverses, "{name} {d:?}");
+            }
+        }
+    }
+
+    /// The layout descriptor Metal prints traces with maps a sparse set's order keys back to
+    /// the members the generator packed, in slot order and up to the count
+    #[test]
+    fn sparse_layouts_decode_members_from_their_keys() {
+        use crate::stage::Gen;
+        use crate::ty::Lay;
+        use warpspec_trace::Layout;
+        use warpspec_trace::layout::{Lay as DLay, Pos as DPos, Var};
+
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
+        let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let mut checked = 0;
+        for name in ["SparseSet", "SparseInts", "SparseNested", "SparseMem"] {
+            let out = std::env::temp_dir().join(format!("tla-gpu-gen-layout-{name}.rs"));
+            let args = Args::parse_from([
+                "tla-gpu-gen",
+                &format!("{dir}/{name}.tla"),
+                &format!("{dir}/{name}.cfg"),
+                out.to_str().unwrap(),
+            ]);
+            let (model, _) = generate(&args).expect(name);
+            let desc = crate::layout::describe(&model).expect(name);
+            let json = serde_json::to_value(&desc).unwrap();
+            let univs: Vec<Vec<warpspec_trace::Val>> =
+                serde_json::from_value(json["univs"].clone()).unwrap();
+            let vars: Vec<Var> = serde_json::from_value(json["vars"].clone()).unwrap();
+            for (var, lay) in &model.layout.vars {
+                let Lay::Sparse(t, n, ps) = lay else {
+                    continue;
+                };
+                let Ty::Sparse { elem, .. } = &**t else {
+                    unreachable!()
+                };
+                let w = elem.width().unwrap();
+                let Some(DLay::Sparse { ty, .. }) =
+                    vars.iter().find(|v| v.name == *var).map(|v| v.lay.clone())
+                else {
+                    panic!("{name}: {var} is not described as sparse")
+                };
+                // one leaf holding a member's packed bits, as the decoder of record
+                let leaf = Layout::new(
+                    1,
+                    vec![Var {
+                        name: "x".into(),
+                        lay: DLay::Leaf {
+                            at: DPos {
+                                word: 0,
+                                off: 0,
+                                width: w,
+                            },
+                            ty,
+                        },
+                    }],
+                    vec![],
+                    univs.clone(),
+                )
+                .unwrap();
+                let member = |c: u64| leaf.decode(&[c])[0].1.clone();
+                for _ in 0..50 {
+                    // codes the key keeps whole, two members of three slots used
+                    let mut code = || {
+                        let r = next() & (u64::MAX >> (64 - w.max(1)));
+                        Gen::code_bits(elem, Gen::key_bits(elem, r).unwrap()).unwrap()
+                    };
+                    let (a, b) = (code(), code());
+                    let mut s = vec![0u64; model.layout.words];
+                    let mut put = |p: &crate::ty::Pos, v: u64| s[p.w] |= v << p.off;
+                    put(n, 2);
+                    put(&ps[0], Gen::key_bits(elem, a).unwrap());
+                    put(&ps[1], Gen::key_bits(elem, b).unwrap());
+                    if ps.len() > 2 {
+                        put(&ps[2], Gen::key_bits(elem, a ^ b).unwrap());
+                    }
+                    let got = desc.decode(&s);
+                    let got = &got.iter().find(|(v, _)| v == var).unwrap().1;
+                    assert_eq!(
+                        *got,
+                        warpspec_trace::Val::Set(vec![member(a), member(b)]),
+                        "{name}: {var} with codes {a:#x} and {b:#x}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        // sets of integers, records, variant records and sets each took a turn
+        assert!(checked >= 6 * 50, "{checked}");
     }
 
     #[test]

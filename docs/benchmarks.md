@@ -100,7 +100,7 @@ No generated model gives a count or verdict that differs from TLC's; `EWD998Chan
 | VIEW | 5 |
 | Runtime recursion or generation over 120 s (`CoffeeCan3000Beans`, `MCQuicksort`, `MCbtree`, `TLCSailfish1/2`) | 5 |
 | Infinite sets or huge `SUBSET` (`Seq(S)`, `Int`, `SUBSET` of 32 elements) | 3 |
-| Bitsets over more than 4,096 elements | 3 |
+| Sets of sets over more than 4,096 values (`SlidingPuzzles`), or `SUBSET` of one (`BPConProof`) | 3 |
 | Temporal inside action or non-SPECIFICATION fairness | 2 |
 | Other single constructs (`TestMCReachability`'s `@@` over a runtime domain, among others) | 6 |
 

@@ -10,7 +10,7 @@ use crate::stage::Kind;
 use crate::text;
 use crate::ty::{Lay, Pos, Ty};
 use crate::{Model, Report};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -634,8 +634,120 @@ pub fn slot_of(fp: u64, cap: u64) -> u64 {
 "#,
     );
     live(&mut o, &m.live);
+    let helpers = sparse_helpers(&o);
+    o.push_str(&helpers);
     o
 }
+
+/// The sparse-set helpers the model's code `o` calls, one copy per size: `sp_build_K_L` for
+/// each `K` slots built from `L` candidates, `sp_keep_K` for each `K`. They are spelled out
+/// per size rather than over const generics, which the MSL lowering (warpspec-lir) lacks
+fn sparse_helpers(o: &str) -> String {
+    // the digits and underscores of each call's suffix, such as "16_20" in sp_build_16_20(
+    let sizes = |prefix: &str| -> BTreeSet<String> {
+        o.match_indices(prefix)
+            .filter_map(|(i, _)| {
+                let rest = &o[i + prefix.len()..];
+                let end = rest.find(|c: char| !c.is_ascii_digit() && c != '_')?;
+                (end > 0 && rest[end..].starts_with('(')).then(|| rest[..end].to_string())
+            })
+            .collect()
+    };
+    let mut out = String::new();
+    for kl in sizes("sp_build_") {
+        let Some((k, l)) = kl.split_once('_') else {
+            continue;
+        };
+        out.push_str(
+            &SP_BUILD
+                .replace("SP_KL", &kl)
+                .replace("SP_K", k)
+                .replace("SP_L", l),
+        );
+    }
+    for k in sizes("sp_keep_") {
+        out.push_str(&SP_KEEP.replace("SP_K", &k));
+    }
+    out
+}
+
+/// The helper sparse sets (`Ty::Sparse`) are built with, for `SP_K` slots and `SP_L`
+/// candidates. Its loops run over constant bounds and index arrays only below them, so it
+/// inlines into straight-line code with no calls or panics on the GPU
+const SP_BUILD: &str = r#"
+/// The distinct keys of `xs` whose `ok` holds, sorted ascending into SP_K slots with the rest
+/// 0; their count; and whether any were left out for want of room
+#[inline(always)]
+fn sp_build_SP_KL(xs: [u64; SP_L], ok: [bool; SP_L]) -> ([u64; SP_K], u64, bool) {
+    let mut a = [0u64; SP_K];
+    let mut n = 0u64;
+    let mut over = false;
+    let mut j = 0;
+    while j < SP_L {
+        let x = xs[j];
+        let mut has = false;
+        let mut i = 0;
+        while i < SP_K {
+            has |= (i as u64) < n && a[i] == x;
+            i += 1;
+        }
+        if ok[j] && !has {
+            if n == SP_K as u64 {
+                over = true;
+            } else {
+                // x goes after every member below it, and the members above it move up one
+                let mut b = [0u64; SP_K];
+                let mut i = 0;
+                while i < SP_K {
+                    let iu = i as u64;
+                    let below = iu < n && a[i] < x;
+                    let after = i > 0 && iu - 1 < n && a[i - 1] < x;
+                    b[i] = if below {
+                        a[i]
+                    } else if i == 0 || after {
+                        x
+                    } else if i > 0 && iu <= n {
+                        a[i - 1]
+                    } else {
+                        0
+                    };
+                    i += 1;
+                }
+                a = b;
+                n += 1;
+            }
+        }
+        j += 1;
+    }
+    (a, n, over)
+}
+"#;
+
+/// The helper sparse sets are filtered with, for `SP_K` slots
+const SP_KEEP: &str = r#"
+/// The keys of `a` whose `keep` holds, in order, into the first slots with the rest 0, and
+/// their count
+#[inline(always)]
+fn sp_keep_SP_K(a: [u64; SP_K], keep: [bool; SP_K]) -> ([u64; SP_K], u64) {
+    let mut b = [0u64; SP_K];
+    let mut n = 0u64;
+    let mut j = 0;
+    while j < SP_K {
+        if keep[j] {
+            let mut i = 0;
+            while i < SP_K {
+                if i as u64 == n {
+                    b[i] = a[j];
+                }
+                i += 1;
+            }
+            n += 1;
+        }
+        j += 1;
+    }
+    (b, n)
+}
+"#;
 
 /// The `live` module: the liveness pass's atoms, fairness and tableaux, compiled for the host
 /// only, so the kernels never see it
@@ -1044,6 +1156,11 @@ fn ty_calls(t: &Ty, raw: &str, l: usize, us: &mut Univs, o: &mut String) -> usiz
             .unwrap();
             1 + u.list.iter().map(cv_depth).max().unwrap_or(0)
         }
+        // a sparse set spans several leaves, so it is decoded by `lay_calls`, never here
+        Ty::Sparse { .. } => {
+            o.push_str("v.model_value(\"?\"); ");
+            0
+        }
         Ty::Seq { elem, cap, .. } => {
             let cap = cap.unwrap_or(0);
             let lw = crate::ty::clog2(cap as u128 + 1);
@@ -1167,6 +1284,28 @@ fn lay_calls(lay: &Lay, l: usize, us: &mut Univs, o: &mut String) -> usize {
             }
             o.push_str("v.close(); ");
             1 + u.list.iter().map(cv_depth).max().unwrap_or(0)
+        }
+        // the first `count` slots hold the members' order keys, in value order
+        Lay::Sparse(t, n, ps) => {
+            let Ty::Sparse { elem, .. } = &**t else {
+                unreachable!()
+            };
+            write!(o, "v.open(Kind::Set); let n{l}: u64 = {}; ", leaf(n)).unwrap();
+            let code = crate::stage::Gen::code_expr(elem, &format!("k{l}"))
+                .expect("a sparse set's members have an order-preserving packing");
+            let mut d = 0;
+            for (i, p) in ps.iter().enumerate() {
+                write!(
+                    o,
+                    "if n{l} > {i} {{ let k{l}: u64 = {}; let c{l}: u64 = {code}; ",
+                    leaf(p)
+                )
+                .unwrap();
+                d = d.max(ty_calls(elem, &format!("c{l}"), l + 1, us, o));
+                o.push_str("} ");
+            }
+            o.push_str("v.close(); ");
+            1 + d
         }
         Lay::Rec(_) | Lay::Fun(_) => {
             let kids: Vec<(CV, &Lay)> = match lay {

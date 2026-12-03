@@ -53,6 +53,8 @@ inline uint ws_trailing_zeros(ulong x) { return uint(ctz(x)); }
 inline uint ws_trailing_zeros(uint x) { return ctz(x); }
 inline uint ws_leading_zeros(ulong x) { return uint(clz(x)); }
 inline uint ws_leading_zeros(uint x) { return clz(x); }
+inline ulong ws_reverse_bits(ulong x) { return reverse_bits(x); }
+inline uint ws_reverse_bits(uint x) { return reverse_bits(x); }
 
 inline State ws_load(device const ulong* p) {
     State s;
@@ -112,6 +114,8 @@ inline uint ws_trailing_zeros(long x) { return uint(ctz(as_type<ulong>(x))); }
 inline uint ws_trailing_zeros(int x) { return ctz(as_type<uint>(x)); }
 inline uint ws_leading_zeros(long x) { return uint(clz(as_type<ulong>(x))); }
 inline uint ws_leading_zeros(int x) { return clz(as_type<uint>(x)); }
+inline long ws_reverse_bits(long x) { return as_type<long>(reverse_bits(as_type<ulong>(x))); }
+inline int ws_reverse_bits(int x) { return as_type<int>(reverse_bits(as_type<uint>(x))); }
 
 // Rust's abs wraps at the most negative value in release builds
 inline long ws_abs(long a) { return a < 0 ? ws_wneg(a) : a; }

@@ -84,6 +84,22 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
         "regress/choose_none_tuple-w1.log",
     ),
     (
+        "specs/regress/SparseSetTrace.cfg",
+        "regress/sparse_set_trace-w1.log",
+    ),
+    (
+        "specs/regress/SparseCompTrace.cfg",
+        "regress/sparse_comp_trace-w1.log",
+    ),
+    (
+        "specs/regress/RuntimeFcnTrace.cfg",
+        "regress/runtime_fcn_trace-w1.log",
+    ),
+    (
+        "specs/regress/SparseNestedTrace.cfg",
+        "regress/sparse_nested_trace-w1.log",
+    ),
+    (
         "specs/regress/IntBelowInitInv.cfg",
         "regress/int_below_init_inv-w1.log",
     ),
