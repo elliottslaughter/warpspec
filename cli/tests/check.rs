@@ -6858,9 +6858,9 @@ fn cpu_backend_choice_falls_back_or_refuses() {
     // the variable
     let out = run(&[&wide[..], &["--cpu-backend", "c"]].concat());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(
-        err.contains("invalid value 'c'") && err.contains("auto, jit, rustc"),
+        err.contains("invalid value 'c'") && err.contains("possible values: auto, jit, rustc"),
         "{err}"
     );
     let out = warpspec(&wide)

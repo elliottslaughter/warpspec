@@ -115,7 +115,7 @@ INVARIANTS TypeOK MutualExclusion
 ## Useful flags
 
 ```
-warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--cpu-backend auto|jit|c|rustc] [--install-nvrtc]
+warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--cpu-backend auto|jit|rustc] [--install-nvrtc]
               [--threads N|auto] [--slots N] [--compact BUCKETS]
               [--frontier N] [--spill DIR [--spill-ram BYTES]] [--dfid MAX_DEPTH]
               [--checkpoint DIR [--checkpoint-interval SECS]] [--recover DIR]
