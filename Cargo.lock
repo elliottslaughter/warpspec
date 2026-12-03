@@ -1048,6 +1048,7 @@ dependencies = [
  "libloading",
  "serde_json",
  "sha2",
+ "tempfile",
  "warpspec-lir",
 ]
 

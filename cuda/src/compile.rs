@@ -123,10 +123,14 @@ pub fn options(arch: &str) -> Vec<String> {
 }
 
 /// The kernels of `model` for `arch` (such as `sm_120`): from `cache`, a directory, when it
-/// holds them, else compiled with NVRTC and stored there
-pub fn compile(model: &Model, arch: &str, cache: Option<&Path>) -> Result<Kernels, CompileError> {
+/// holds them, else compiled with `nvrtc` and stored there
+pub fn compile(
+    nvrtc: &Nvrtc,
+    model: &Model,
+    arch: &str,
+    cache: Option<&Path>,
+) -> Result<Kernels, CompileError> {
     let start = Instant::now();
-    let nvrtc = Nvrtc::load().map_err(CompileError::Nvrtc)?;
     let version = format!("{}.{}", nvrtc.version.0, nvrtc.version.1);
     let src = model.source();
     let opts = options(arch);

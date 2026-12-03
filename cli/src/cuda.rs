@@ -139,9 +139,9 @@ pub fn stage(
     backend: Backend,
     cache: &Cache,
 ) -> Result<Stage, Stop> {
-    let (tc, library) = match &backend {
+    let (tc, nvrtc) = match &backend {
         Backend::Gpu(tc) => match &tc.build {
-            CudaBuild::Nvrtc { library } => (tc.clone(), library.clone()),
+            CudaBuild::Nvrtc(nvrtc) => (tc.clone(), nvrtc.clone()),
             CudaBuild::Oxide(_) => return Ok(Stage::Then(backend, None)),
         },
         _ => return Ok(Stage::Then(backend, None)),
@@ -156,15 +156,25 @@ pub fn stage(
     if opts.progress {
         eprintln!("warpspec: compiling the model for {} with NVRTC", tc.arch);
     }
-    let kernels = match warpspec_cuda::compile(&model, &tc.arch, cache_dir.as_deref()) {
+    let library = format!("{}, {}", nvrtc.path, nvrtc.source.name());
+    let kernels = match warpspec_cuda::compile(&nvrtc, &model, &tc.arch, cache_dir.as_deref()) {
         Ok(k) => k,
         Err(e @ CompileError::UnsupportedArch { .. }) => {
+            // the download is worth naming only when a pinned release compiles for the GPU
+            let download = crate::nvrtc_install::capability(&tc.arch)
+                .is_some_and(crate::nvrtc_install::offers)
+                && std::env::var_os("WARPSPEC_NVRTC").is_none_or(|v| v.is_empty());
             let b = Blocker::new(
                 Kind::Device,
                 format!("{e} ({library})"),
                 format!(
-                    "set WARPSPEC_ARCH to a target this NVRTC supports if the GPU is not {}, or install a CUDA toolkit whose NVRTC supports it and point CUDA_HOME or WARPSPEC_NVRTC at it",
-                    tc.arch
+                    "set WARPSPEC_ARCH to a target this NVRTC supports if the GPU is not {}, {}or install a CUDA toolkit whose NVRTC supports it and point CUDA_HOME or WARPSPEC_NVRTC at it",
+                    tc.arch,
+                    if download {
+                        "pass --install-nvrtc (or run `warpspec install-nvrtc`) to download an NVRTC that does, "
+                    } else {
+                        ""
+                    }
                 ),
             )
             .about(SubjectKind::Env, "WARPSPEC_ARCH");

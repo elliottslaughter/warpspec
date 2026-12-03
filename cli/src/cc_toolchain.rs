@@ -203,11 +203,22 @@ impl Consent {
     }
 }
 
-/// Whether stdin and stderr are a terminal outside CI, so a prompt can be answered
+/// Whether stdin, stdout and stderr are all a terminal outside CI, so a prompt can be
+/// answered; a run piped anywhere, such as into `tee`, never prompts
 pub fn interactive() -> bool {
-    std::io::stdin().is_terminal()
-        && std::io::stderr().is_terminal()
-        && std::env::var_os("CI").is_none_or(|v| v.is_empty() || v == "false")
+    interactive_with(
+        [
+            std::io::stdin().is_terminal(),
+            std::io::stdout().is_terminal(),
+            std::io::stderr().is_terminal(),
+        ],
+        std::env::var_os("CI").as_deref(),
+    )
+}
+
+/// [`interactive`] given whether stdin, stdout and stderr are terminals and the value of `CI`
+pub fn interactive_with(terminals: [bool; 3], ci: Option<&std::ffi::OsStr>) -> bool {
+    terminals.iter().all(|&t| t) && ci.is_none_or(|v| v.is_empty() || v == "false")
 }
 
 /// What discovery reads from the environment
@@ -570,11 +581,11 @@ fn probe(cc: &CCompiler, dir: &Path) -> Result<(), String> {
     }
 }
 
-/// A directory under `<root>/tmp` removed when dropped
-struct TempDir(PathBuf);
+/// A directory removed with everything in it when dropped
+pub(crate) struct TempDir(pub(crate) PathBuf);
 
 impl TempDir {
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -706,16 +717,33 @@ pub fn discover(cache_root: &Path, consent: Consent) -> Result<CCompiler, Unavai
 
 #[cfg(test)]
 mod tests {
+    /// A prompt needs all three standard streams on a terminal outside CI, so a run piped into
+    /// `tee` or reading a file never asks
+    #[test]
+    fn only_a_run_wholly_at_a_terminal_is_interactive() {
+        use std::ffi::OsStr;
+        assert!(interactive_with([true; 3], None));
+        assert!(interactive_with([true; 3], Some(OsStr::new("false"))));
+        assert!(interactive_with([true; 3], Some(OsStr::new(""))));
+        assert!(!interactive_with([true; 3], Some(OsStr::new("true"))));
+        assert!(!interactive_with([false, true, true], None));
+        assert!(!interactive_with([true, false, true], None));
+        assert!(!interactive_with([true, true, false], None));
+    }
+
+    #[cfg(unix)]
     use std::cell::Cell;
 
     use super::*;
 
     /// Copies a local file in place of a download, counting the calls
+    #[cfg(unix)]
     struct LocalFetch {
         file: PathBuf,
         calls: Cell<u32>,
     }
 
+    #[cfg(unix)]
     impl Fetch for LocalFetch {
         fn fetch(&self, _url: &str, dest: &Path) -> Result<(), String> {
             self.calls.set(self.calls.get() + 1);
@@ -726,8 +754,10 @@ mod tests {
     }
 
     /// Answers a prompt with a fixed reply, counting the questions
+    #[cfg(unix)]
     struct Answer(bool, u32);
 
+    #[cfg(unix)]
     impl Prompt for Answer {
         fn confirm(&mut self, _message: &str) -> bool {
             self.1 += 1;
@@ -782,6 +812,7 @@ mod tests {
         path
     }
 
+    #[cfg(unix)]
     fn discovery_with<'a>(
         env: &'a Env,
         root: &'a Path,

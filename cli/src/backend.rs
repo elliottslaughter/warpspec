@@ -6,9 +6,12 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
+use warpspec_cuda::nvrtc::Nvrtc;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
+use crate::cc_toolchain::Consent;
 use crate::eligibility::Gpu;
 
 /// The cuda-rust revision kernels/ builds against (scripts/env.sh)
@@ -58,8 +61,8 @@ pub struct GpuToolchain {
 /// How a CUDA check compiles the model's kernels
 #[derive(Clone, Debug)]
 pub enum CudaBuild {
-    /// The model lowered to CUDA C++ and compiled in this process by NVRTC; the library found
-    Nvrtc { library: String },
+    /// The model lowered to CUDA C++ and compiled in this process by the NVRTC found
+    Nvrtc(Arc<Nvrtc>),
     /// The model's Rust kernels built by cuda-oxide into a per-spec runner
     Oxide(Oxide),
 }
@@ -80,7 +83,7 @@ impl GpuToolchain {
     pub fn oxide(&self) -> Option<&Oxide> {
         match &self.build {
             CudaBuild::Oxide(o) => Some(o),
-            CudaBuild::Nvrtc { .. } => None,
+            CudaBuild::Nvrtc(_) => None,
         }
     }
 }
@@ -98,20 +101,35 @@ fn missing(reason: impl Into<String>, hint: impl Into<String>) -> Blocker {
     Blocker::new(Kind::Device, reason, hint)
 }
 
+/// What finding the GPU toolchain may use beyond what is installed: the cache warpspec keeps
+/// its own NVRTC in, and whether it may download one there
+#[derive(Clone, Copy, Debug)]
+pub struct GpuSetup<'a> {
+    pub cache_root: &'a Path,
+    /// Consent to download NVRTC when none is found (`nvrtc_install::consent`)
+    pub nvrtc: Consent,
+    /// Progress lines on stderr
+    pub progress: bool,
+}
+
 impl Backend {
     /// Resolves `choice`: the backend, or for a GPU this machine cannot use, which GPU backend
     /// this build has and what is missing for it. A build with the Metal backend (macOS) uses
     /// Metal as its GPU
-    pub fn resolve(choice: BackendChoice) -> Result<Self, (Gpu, Blocker)> {
+    pub fn resolve(choice: BackendChoice, setup: GpuSetup) -> Result<Self, (Gpu, Blocker)> {
         if choice == BackendChoice::Cpu {
             return Ok(Self::Cpu);
         }
         #[cfg(all(feature = "metal", target_os = "macos"))]
-        return crate::metal::detect()
-            .map(Self::Metal)
-            .map_err(|b| (Gpu::Metal, b));
+        {
+            // Metal compiles models itself, with no NVRTC to find or install
+            let _ = setup;
+            return crate::metal::detect()
+                .map(Self::Metal)
+                .map_err(|b| (Gpu::Metal, b));
+        }
         #[allow(unreachable_code)]
-        detect_gpu().map(Self::Gpu).map_err(|b| (Gpu::Cuda, b))
+        detect_gpu(setup).map(Self::Gpu).map_err(|b| (Gpu::Cuda, b))
     }
 
     /// The GPU backend this is, if any
@@ -156,8 +174,9 @@ pub fn no_gpu_env() -> Option<Blocker> {
         })
 }
 
-/// The GPU toolchain, or what is missing from it
-pub fn detect_gpu() -> Result<GpuToolchain, Blocker> {
+/// The GPU toolchain, or what is missing from it; NVRTC, when no install has one, downloaded
+/// into the cache with `setup`'s consent
+pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
     if let Some(b) = no_gpu_env() {
         return Err(b);
     }
@@ -206,15 +225,23 @@ pub fn detect_gpu() -> Result<GpuToolchain, Blocker> {
     let build = if oxide {
         CudaBuild::Oxide(detect_oxide()?)
     } else {
-        let nvrtc = warpspec_cuda::nvrtc::Nvrtc::load().map_err(|e| {
-            missing(
-                format!("no NVRTC, CUDA's runtime compiler: {e}"),
-                "install the CUDA toolkit (12 or later), or set WARPSPEC_NVRTC to its NVRTC library",
-            )
-        })?;
-        CudaBuild::Nvrtc {
-            library: nvrtc.path.clone(),
+        let found = crate::nvrtc_install::find_or_install(
+            setup.cache_root,
+            &arch,
+            setup.nvrtc,
+            setup.progress,
+        )?;
+        if let Some(dir) = &found.installed
+            && setup.progress
+        {
+            eprintln!(
+                "warpspec: installed NVRTC {}.{} into {}",
+                found.nvrtc.version.0,
+                found.nvrtc.version.1,
+                dir.display()
+            );
         }
+        CudaBuild::Nvrtc(Arc::new(found.nvrtc))
     };
     Ok(GpuToolchain {
         device,
@@ -286,6 +313,15 @@ fn detect_oxide() -> Result<Oxide, Blocker> {
         llc,
         cuda_home,
     })
+}
+
+/// The GPU's PTX target, such as `sm_120`, from WARPSPEC_ARCH or nvidia-smi, when either
+/// names one
+pub fn gpu_arch() -> Option<String> {
+    std::env::var("WARPSPEC_ARCH")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| probe_gpu().ok().map(|(_, arch)| arch))
 }
 
 /// The GPU's name and PTX target, from nvidia-smi

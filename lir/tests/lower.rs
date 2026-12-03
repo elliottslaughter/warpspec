@@ -3,6 +3,7 @@
 //! a small MSL shim (tests/host), searches to TLC's counts
 
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 
 use warpspec_lir::{Dialect, emit, lower};
@@ -137,7 +138,8 @@ fn msl_searches_to_tlc_counts_on_the_host() {
 /// with rustc's
 macro_rules! probes {
     ($($item:item)*) => {
-        $($item)*
+        // rustc runs them only where the host build runs, on Unix
+        $(#[cfg(unix)] $item)*
         const PROBES: &str = concat!($(stringify!($item), "\n"),*);
     };
 }

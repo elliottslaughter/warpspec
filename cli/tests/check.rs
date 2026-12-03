@@ -334,6 +334,8 @@ fn cuda_backend_names_a_compiler() {
     let out = warpspec(&["check", "cli/tests/specs/Jugs.tla", "--gpu", "--json"])
         .env("WARPSPEC_CUDA_BACKEND", "clang")
         .env("WARPSPEC_ARCH", "sm_120")
+        // WARPSPEC_NO_GPU, set for the runs that must stay on the CPU, would stop it first
+        .env_remove("WARPSPEC_NO_GPU")
         .output()
         .expect("run warpspec");
     assert_eq!(out.status.code(), Some(1));
@@ -346,6 +348,153 @@ fn cuda_backend_names_a_compiler() {
         b["reason"], "WARPSPEC_CUDA_BACKEND=clang is neither nvrtc nor oxide",
         "{v}"
     );
+}
+
+/// A `--gpu` check with NVRTC settings of its own: no GPU probe, nothing downloaded unless a
+/// test allows it, and a fresh cache
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+fn nvrtc_check(cache: &Path, extra: &[&str]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
+    cmd.args(["check", "cli/tests/specs/Jugs.tla", "--gpu", "--build-only"])
+        .args(extra)
+        .arg("--cache-dir")
+        .arg(cache)
+        .env("WARPSPEC_GEN", generator())
+        .env("WARPSPEC_ARCH", "sm_120")
+        .env_remove("WARPSPEC_CUDA_BACKEND")
+        .env_remove("WARPSPEC_NO_GPU")
+        .env_remove("WARPSPEC_INSTALL_NVRTC")
+        .stdin(std::process::Stdio::null())
+        .current_dir(repo());
+    cmd
+}
+
+/// A WARPSPEC_NVRTC that does not load stops `--gpu` with the variable named, and even
+/// `--install-nvrtc` downloads nothing in its place
+#[test]
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+fn a_broken_nvrtc_override_is_never_replaced_by_a_download() {
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let out = nvrtc_check(cache.path(), &["--json", "--install-nvrtc"])
+        .env("WARPSPEC_NVRTC", "/nowhere/libnvrtc.so.13")
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(1));
+    let v = json(&out);
+    assert_eq!(v["error"]["kind"], "gpu_unavailable", "{v}");
+    let b = &v["gpu_ineligible"]["blockers"][0];
+    assert_eq!(b["kind"], "device", "{v}");
+    assert_eq!(b["subject"]["kind"], "env", "{v}");
+    assert_eq!(b["subject"]["name"], "WARPSPEC_NVRTC", "{v}");
+    assert_eq!(b["hint"], "fix or unset WARPSPEC_NVRTC", "{v}");
+    let reason = b["reason"].as_str().expect("a reason");
+    assert!(
+        reason.starts_with("WARPSPEC_NVRTC=/nowhere/libnvrtc.so.13 does not load"),
+        "{v}"
+    );
+    assert!(!cache.path().join("nvrtc").exists());
+}
+
+/// On a machine with no NVRTC anywhere discovery looks, `--json` (or any run without a
+/// terminal) neither asks nor downloads: `--gpu` stops with a hint naming the download and
+/// the other ways to get NVRTC. Skipped where an NVRTC is installed
+#[test]
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+fn without_nvrtc_a_json_check_names_the_download_and_fetches_nothing() {
+    if let Ok(n) = warpspec_cuda::nvrtc::Nvrtc::load() {
+        eprintln!(
+            "skipped: this machine has NVRTC at {} ({})",
+            n.path,
+            n.source.name()
+        );
+        return;
+    }
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let out = nvrtc_check(cache.path(), &["--json"])
+        .env_remove("WARPSPEC_NVRTC")
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(1));
+    let v = json(&out);
+    assert_eq!(v["error"]["kind"], "gpu_unavailable", "{v}");
+    let b = &v["gpu_ineligible"]["blockers"][0];
+    assert_eq!(b["subject"]["name"], "--install-nvrtc", "{v}");
+    let hint = b["hint"].as_str().expect("a hint");
+    for want in [
+        "warpspec install-nvrtc",
+        "--install-nvrtc",
+        "CUDA toolkit",
+        "WARPSPEC_NVRTC",
+    ] {
+        assert!(hint.contains(want), "{want}: {v}");
+    }
+    assert!(!cache.path().join("nvrtc").exists());
+}
+
+/// `warpspec install-nvrtc` against NVIDIA's server: the pinned archive downloads, matches its
+/// SHA-256 and unpacks NVRTC beside its builtins, and a check compiles the model's kernels with
+/// that copy, which is on no loader path. Needs the network, so run it by name:
+/// `cargo test -p warpspec --test check -- --ignored installs_nvidia_s_nvrtc`
+#[test]
+#[ignore = "downloads about 75-115 MB from NVIDIA"]
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+fn installs_nvidia_s_nvrtc_and_compiles_with_it() {
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let install = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+            .args(["install-nvrtc", "--json", "--cache-dir"])
+            .arg(cache.path())
+            .env("WARPSPEC_ARCH", "sm_120")
+            .output()
+            .expect("run warpspec");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        json(&out)
+    };
+    let v = install();
+    assert_eq!(v["nvrtc"]["downloaded"], true, "{v}");
+    assert_eq!(
+        v["eula"], "https://docs.nvidia.com/cuda/eula/index.html",
+        "{v}"
+    );
+    let url = v["nvrtc"]["url"].as_str().expect("a url");
+    assert!(
+        url.starts_with("https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvrtc/"),
+        "{v}"
+    );
+    let library = v["nvrtc"]["library"]
+        .as_str()
+        .expect("a library")
+        .to_string();
+    let builtins = v["nvrtc"]["builtins"].as_str().expect("builtins");
+    assert!(
+        library.starts_with(&cache.path().display().to_string()),
+        "{v}"
+    );
+    assert_eq!(
+        Path::new(builtins).parent(),
+        Path::new(&library).parent(),
+        "{v}"
+    );
+    // a second run finds it in place
+    assert_eq!(install()["nvrtc"]["downloaded"], false);
+
+    let out = nvrtc_check(cache.path(), &["--json"])
+        .env("WARPSPEC_NVRTC", &library)
+        .output()
+        .expect("run warpspec");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json(&out);
+    assert_eq!(v["result"], "built", "{v}");
 }
 
 /// `--build-only` for an arch, on a machine with NVRTC and no GPU: the model compiles in this

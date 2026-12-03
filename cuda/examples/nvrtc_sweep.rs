@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::time::Instant;
 
+use warpspec_cuda::nvrtc::Nvrtc;
 use warpspec_cuda::{Model, ModelMeta, compile};
 
 fn main() {
@@ -15,6 +16,10 @@ fn main() {
     };
     let out = Path::new(out);
     std::fs::create_dir_all(out).expect("create the output directory");
+    let nvrtc = Nvrtc::load().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
     let mut failed = 0;
     for m in models {
         let path = Path::new(m);
@@ -29,7 +34,7 @@ fn main() {
         };
         let start = Instant::now();
         // no cache, so every compile is cold
-        let line = match compile(&model, arch, None) {
+        let line = match compile(&nvrtc, &model, arch, None) {
             Ok(k) => {
                 let ptx = k.ptx().unwrap_or_default();
                 std::fs::write(out.join(format!("{stem}.ptx")), ptx).expect("write the PTX");

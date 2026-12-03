@@ -22,6 +22,7 @@ mod generator;
 mod gpu_build;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod metal;
+mod nvrtc_install;
 mod outcome;
 mod pause;
 mod report;
@@ -57,6 +58,20 @@ enum Cmd {
     /// Find the C compiler that builds models compiled to C into shared libraries, and
     /// download a pinned Zig into the cache when there is none and the download is allowed
     Toolchain(ToolchainArgs),
+    /// Download NVRTC, CUDA's runtime compiler, from NVIDIA into the cache, so NVIDIA GPU
+    /// checks run without the CUDA toolkit: the pinned release this machine's driver and GPU
+    /// can use, checked against its SHA-256, under NVIDIA's CUDA Toolkit EULA
+    InstallNvrtc(InstallNvrtcArgs),
+}
+
+#[derive(Args)]
+struct InstallNvrtcArgs {
+    /// Print one JSON object on stdout instead of lines of text
+    #[arg(long)]
+    json: bool,
+    /// Where NVRTC goes, under nvrtc/ [default: as for check]
+    #[arg(long, value_name = "DIR")]
+    cache_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -101,9 +116,15 @@ struct CheckArgs {
     #[arg(long, conflicts_with = "gpu")]
     cpu: bool,
     /// Run on the GPU: Metal on macOS, else NVIDIA GPU 0; fails with a setup hint when no GPU
-    /// (or, for NVIDIA, no cuda-oxide toolchain) is found
+    /// (or, for NVIDIA, no NVRTC) is found
     #[arg(long)]
     gpu: bool,
+    /// NVIDIA GPUs: when no NVRTC (CUDA's runtime compiler) is installed, download NVIDIA's
+    /// into the cache without asking, as `warpspec install-nvrtc` does (also
+    /// WARPSPEC_INSTALL_NVRTC set to 1, true or yes). Otherwise only an interactive terminal is
+    /// asked, so --json and a non-interactive run download only with this flag or that variable
+    #[arg(long, conflicts_with = "cpu")]
+    install_nvrtc: bool,
     /// CPU worker threads, or `auto` for one per core
     #[arg(long, value_name = "N|auto", default_value = "auto", value_parser = check::parse_threads)]
     threads: check::Threads,
@@ -269,6 +290,7 @@ fn main() -> ExitCode {
             }
         }
         Cmd::Toolchain(args) => toolchain(&args),
+        Cmd::InstallNvrtc(args) => install_nvrtc(&args),
     }
 }
 
@@ -322,6 +344,79 @@ fn toolchain(args: &ToolchainArgs) -> ExitCode {
     }
 }
 
+/// `warpspec install-nvrtc`: installs NVIDIA's NVRTC into the cache and reports the NVRTC
+/// checks use
+fn install_nvrtc(args: &InstallNvrtcArgs) -> ExitCode {
+    let fail = |msg: String| {
+        if args.json {
+            println!("{}", serde_json::json!({"nvrtc": null, "error": msg}));
+        } else {
+            eprintln!("warpspec: {msg}");
+        }
+        ExitCode::from(1)
+    };
+    let cache = match cache::Cache::locate(args.cache_dir.as_deref()) {
+        Ok(c) => c,
+        Err(e) => return fail(format!("{e:#}")),
+    };
+    let arch = backend::gpu_arch();
+    let done = match nvrtc_install::install_command(&cache.root, arch.as_deref()) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    let version = |n: &warpspec_cuda::nvrtc::Nvrtc| format!("{}.{}", n.version.0, n.version.1);
+    if args.json {
+        let selected = done.selected.as_ref().ok().map(|l| {
+            let n = &l.nvrtc;
+            serde_json::json!({
+                "library": n.path, "builtins": n.builtins, "source": n.source.name(),
+                "version": version(n), "compiles_for_gpu": l.fits,
+            })
+        });
+        println!(
+            "{}",
+            serde_json::json!({
+                "nvrtc": {
+                    "version": done.release.version, "cuda": done.release.cuda,
+                    "dir": done.dir, "url": done.release.url, "sha256": done.release.sha256,
+                    "downloaded": done.downloaded, "library": done.nvrtc.path,
+                    "builtins": done.nvrtc.builtins,
+                },
+                "selected": selected,
+                "eula": nvrtc_install::EULA,
+            })
+        );
+    } else {
+        println!(
+            "NVRTC {} {} {} (from {}, SHA-256 {})",
+            done.release.version,
+            if done.downloaded {
+                "installed in"
+            } else {
+                "already installed in"
+            },
+            done.dir.display(),
+            done.release.url,
+            done.release.sha256
+        );
+        match &done.selected {
+            Ok(l) => println!(
+                "checks use NVRTC {} at {} ({}){}",
+                version(&l.nvrtc),
+                l.nvrtc.path,
+                l.nvrtc.source.name(),
+                if l.fits {
+                    ""
+                } else {
+                    ", which does not compile for this GPU"
+                }
+            ),
+            Err(e) => println!("checks find no NVRTC: {e}"),
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 /// The options `warpspec check` runs with, from its arguments
 fn check_options(args: CheckArgs) -> CheckOptions {
     CheckOptions {
@@ -361,6 +456,7 @@ fn check_options(args: CheckArgs) -> CheckOptions {
         cache_dir: args.cache_dir,
         no_cache: args.no_cache,
         build_only: args.build_only,
+        install_nvrtc: args.install_nvrtc,
         progress: !args.json,
     }
 }
@@ -404,6 +500,8 @@ fn usage_message(e: &clap::Error) -> String {
 mod tests {
     use std::path::Path;
 
+    use crate::cc_toolchain::Consent;
+
     use super::*;
 
     #[test]
@@ -423,6 +521,47 @@ mod tests {
         }
         let ok = Cli::try_parse_from(["warpspec", "check", "S.tla", "--checkpoint", "d", "--cpu"]);
         assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn install_nvrtc_is_for_gpu_checks() {
+        let err = Cli::try_parse_from(["warpspec", "check", "S.tla", "--install-nvrtc", "--cpu"])
+            .err()
+            .expect("a usage error");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        let cli = Cli::try_parse_from(["warpspec", "check", "S.tla", "--install-nvrtc"])
+            .expect("the arguments parse");
+        let Cmd::Check(args) = cli.cmd else {
+            panic!("a check")
+        };
+        let opts = check_options(*args);
+        assert!(opts.install_nvrtc);
+        assert_eq!(check::nvrtc_consent(&opts, None, false), Consent::Granted);
+
+        // without the flag a terminal asks, but a JSON check at the same terminal never does
+        let opts = |argv: &[&str]| {
+            let Cmd::Check(args) = Cli::try_parse_from(argv).expect("the arguments parse").cmd
+            else {
+                panic!("a check")
+            };
+            check_options(*args)
+        };
+        let human = opts(&["warpspec", "check", "S.tla"]);
+        let json = opts(&["warpspec", "check", "S.tla", "--json"]);
+        assert_eq!(check::nvrtc_consent(&human, None, true), Consent::Ask);
+        assert_eq!(check::nvrtc_consent(&human, None, false), Consent::Refused);
+        assert_eq!(check::nvrtc_consent(&json, None, true), Consent::Refused);
+        assert_eq!(
+            check::nvrtc_consent(&json, Some("1"), true),
+            Consent::Granted
+        );
+        let cli = Cli::try_parse_from(["warpspec", "install-nvrtc", "--json", "--cache-dir", "d"])
+            .expect("the arguments parse");
+        let Cmd::InstallNvrtc(args) = cli.cmd else {
+            panic!("install-nvrtc")
+        };
+        assert!(args.json);
+        assert_eq!(args.cache_dir, Some(PathBuf::from("d")));
     }
 
     /// Every table indexes at most 2^32 slots, so a larger --slots never reaches a backend,

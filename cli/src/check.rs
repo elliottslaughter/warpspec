@@ -7,10 +7,12 @@ use std::time::Instant;
 use warpspec_lir::Dialect;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
-use crate::backend::{Backend, BackendChoice};
+use crate::backend::{Backend, BackendChoice, GpuSetup};
 use crate::cache::{self, Cache};
+use crate::cc_toolchain;
 use crate::eligibility::{self, Gpu};
 use crate::generator::{self, GenFlags, Generated};
+use crate::nvrtc_install;
 use crate::outcome::{Failure, Stop, StopKind, Verdict, parse_runner};
 use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
 use crate::runner::{self, BuildError, BuildPlan, RunPlan, Search, Simulate};
@@ -135,6 +137,8 @@ pub struct CheckOptions {
     pub no_cache: bool,
     /// Compile and cache the runner without running it
     pub build_only: bool,
+    /// `--install-nvrtc`: download NVRTC from NVIDIA, when none is found, without asking
+    pub install_nvrtc: bool,
     /// Progress lines on stderr
     pub progress: bool,
 }
@@ -215,7 +219,16 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
                 (BackendChoice::Auto, Some(_)) => BackendChoice::Cpu,
                 (b, _) => b,
             };
-            let backend = match Backend::resolve(choice) {
+            let setup = GpuSetup {
+                cache_root: &cache.root,
+                nvrtc: nvrtc_consent(
+                    opts,
+                    std::env::var("WARPSPEC_INSTALL_NVRTC").ok().as_deref(),
+                    cc_toolchain::interactive(),
+                ),
+                progress: opts.progress,
+            };
+            let backend = match Backend::resolve(choice, setup) {
                 Ok(b) => b,
                 Err((gpu, missing)) => {
                     eligibility::off_gpu(opts, report, gpu, vec![missing])?;
@@ -649,6 +662,17 @@ pub fn gen_only(
         eprintln!("note: {n}");
     }
     Ok(())
+}
+
+/// Consent to download NVRTC: `--install-nvrtc` or `WARPSPEC_INSTALL_NVRTC` (`env`) grant
+/// it, and only a run with progress on a terminal asks; `--json` turns progress off, so a JSON
+/// check never prompts, even at a terminal
+pub fn nvrtc_consent(
+    opts: &CheckOptions,
+    env: Option<&str>,
+    interactive: bool,
+) -> cc_toolchain::Consent {
+    nvrtc_install::consent(opts.install_nvrtc, env, opts.progress && interactive)
 }
 
 #[cfg(test)]

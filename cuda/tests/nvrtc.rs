@@ -48,7 +48,7 @@ const KERNELS: [&str; 5] = [
 fn nvrtc() -> Option<Nvrtc> {
     match Nvrtc::load() {
         Ok(n) => Some(n),
-        Err(e @ NvrtcError::Missing(_)) => {
+        Err(e @ NvrtcError::Missing { .. }) => {
             eprintln!("skipped: {e}");
             None
         }
@@ -205,7 +205,7 @@ fn compiles_the_wide_and_narrow_integer_helpers() {
 fn refuses_a_target_nvrtc_does_not_support() {
     let Some(nvrtc) = nvrtc() else { return };
     let archs = nvrtc.supported_archs().expect("NVRTC lists its targets");
-    match compile(&toy(), "sm_10", None) {
+    match compile(&nvrtc, &toy(), "sm_10", None) {
         Err(e @ CompileError::UnsupportedArch { .. }) => {
             let CompileError::UnsupportedArch {
                 arch, supported, ..
