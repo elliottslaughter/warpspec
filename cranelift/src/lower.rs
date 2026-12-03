@@ -1672,8 +1672,22 @@ impl<'a> Tr<'a, '_> {
                 self.b.ins().store(fl, g, sink, sink_layout::GENERATED);
             }
             SinkCall::Overflow => {
-                let one = self.b.ins().iconst(types::I64, 1);
-                self.b.ins().store(fl, one, sink, sink_layout::OVERFLOW);
+                // counted, with the states emitted before the first, so the host places the
+                // first failure among the successors and counts the rest
+                let ov = self
+                    .b
+                    .ins()
+                    .load(types::I64, fl, sink, sink_layout::OVERFLOW);
+                let len = self.b.ins().load(types::I64, fl, sink, sink_layout::LEN);
+                let at = self
+                    .b
+                    .ins()
+                    .load(types::I64, fl, sink, sink_layout::OVERFLOW_AT);
+                let first = self.b.ins().icmp_imm_s(IntCC::Equal, ov, 0);
+                let at = self.b.ins().select(first, len, at);
+                self.b.ins().store(fl, at, sink, sink_layout::OVERFLOW_AT);
+                let ov = self.b.ins().iadd_imm_s(ov, 1);
+                self.b.ins().store(fl, ov, sink, sink_layout::OVERFLOW);
             }
             SinkCall::Emit(x) => {
                 let v = self.eval(x)?;

@@ -10,12 +10,12 @@ use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 use crate::alias::AliasRun;
 use crate::backend::{Backend, BackendChoice, GpuSetup};
 use crate::cache::{self, Cache};
-use crate::cc_toolchain;
 use crate::cpu_backend::{CpuBackend, CpuBackendChoice};
+use crate::download;
 use crate::eligibility::{self, Gpu};
 use crate::generator::{self, GenFlags, Generated};
 use crate::nvrtc_install;
-use crate::outcome::{Failure, Stop, StopKind, Verdict, parse_runner};
+use crate::outcome::{Diagnostics, Failure, Stop, StopKind, Verdict, parse_runner};
 use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
 use crate::runner::{self, BuildError, BuildPlan, Exe, RunPlan, Search, Simulate};
 use crate::runtime;
@@ -119,8 +119,6 @@ pub struct CheckOptions {
     pub backend: BackendChoice,
     /// `--cpu-backend` or `WARPSPEC_CPU_BACKEND`: what compiles the model a CPU check runs
     pub cpu_backend: CpuBackendChoice,
-    /// `--install-zig`: a C backend check may download Zig when no C compiler is found
-    pub install_zig: bool,
     /// `--simulate`: walk random behaviors instead of searching every state; the BFS sizing
     /// options are `None` alongside it
     pub simulate: Option<Simulate>,
@@ -150,6 +148,7 @@ pub struct CheckOptions {
     pub install_nvrtc: bool,
     /// Progress lines on stderr
     pub progress: bool,
+    pub diagnostics: runner::Diagnostics,
 }
 
 /// The spec and cfg, absolute and checked to exist
@@ -228,48 +227,65 @@ fn run_into(
     }
     let gen_bin = generator::locate()?;
     let cache = Cache::locate(opts.cache_dir.as_deref()).map_err(|e| usage(format!("{e:#}")))?;
-    let tree = runtime::shared(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
+    let bundled =
+        runtime::bundled(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
     *alias = crate::alias::configured(&inputs.cfg).map(|name| AliasRun {
         name,
         gen_bin: gen_bin.clone(),
         spec: inputs.spec.clone(),
         cfg: inputs.cfg.clone(),
         flags: opts.generator.clone(),
-        bundled: tree.modules_dir(),
+        bundled: bundled.modules_dir(),
         cache: cache.clone(),
     });
 
     report.continue_search = opts.continue_search;
+    diagnostics_conflict(opts)?;
+    let plan = GenPlan {
+        gen_bin,
+        inputs: inputs.clone(),
+        flags: opts.generator.clone(),
+        modules: bundled.modules_dir(),
+        cache: cache.clone(),
+        no_cache: opts.no_cache,
+    };
+    // the default backend probes for a GPU, and falls back to the CPU on a machine without a
+    // usable one; the CPU's generation runs beside the probe, and is dropped when a GPU is
+    // found
+    let mut speculative = None;
     // checkpoints save the CPU search, so the default backend is the CPU's
-    let (backend, note) = match opts.simulate {
-        Some(_) => simulation_backend(opts.backend)?,
-        None => {
-            let choice = match (backend_choice(opts, report)?, &opts.checkpoint) {
-                (BackendChoice::Auto, Some(_)) => BackendChoice::Cpu,
-                (b, _) => b,
-            };
-            let setup = GpuSetup {
-                cache_root: &cache.root,
-                nvrtc: nvrtc_consent(
-                    opts,
-                    std::env::var("WARPSPEC_INSTALL_NVRTC").ok().as_deref(),
-                    cc_toolchain::interactive(),
-                ),
-                progress: opts.progress,
-            };
-            let backend = match Backend::resolve(choice, setup) {
-                Ok(b) => b,
-                Err((gpu, missing)) => {
-                    eligibility::off_gpu(opts, report, gpu, vec![missing])?;
-                    Backend::Cpu
-                }
-            };
-            (backend, None)
+    let choice = match (backend_choice(opts, report)?, &opts.checkpoint) {
+        (BackendChoice::Auto, Some(_)) => BackendChoice::Cpu,
+        (b, _) => b,
+    };
+    if choice == BackendChoice::Auto && opts.cpu_backend.wants_lowering() {
+        let plan = plan.clone();
+        let cancel = crate::proc::Cancel::default();
+        let stop = cancel.clone();
+        speculative = Some(Speculative {
+            run: Some(std::thread::spawn(move || {
+                generate_for(&plan, &Backend::Cpu, true, Some(&stop))
+            })),
+            cancel,
+        });
+    }
+    let setup = GpuSetup {
+        cache_root: &cache.root,
+        nvrtc: nvrtc_consent(
+            opts,
+            std::env::var("WARPSPEC_INSTALL_NVRTC").ok().as_deref(),
+            download::interactive(),
+        ),
+        progress: opts.progress,
+        simulate: opts.simulate.is_some(),
+    };
+    let backend = match Backend::resolve(choice, setup) {
+        Ok(b) => b,
+        Err((gpu, missing)) => {
+            eligibility::off_gpu(opts, report, gpu, vec![missing])?;
+            Backend::Cpu
         }
     };
-    if let Some(n) = note {
-        note_to(report, opts, n);
-    }
     let backend = eligibility::unless_unsupported(opts, report, backend)?;
     if matches!(backend, Backend::Cpu) && opts.frontier.is_some() {
         // only the auto choice gets here: clap refuses --frontier with --cpu
@@ -288,80 +304,65 @@ fn run_into(
         );
     }
 
-    // a recorded generation whose model is still cached stands in for the generator when
-    // the inputs are unchanged; otherwise it writes into scratch space and the cache is keyed
-    // on what came out, which covers every module and flag it read
-    let scratch = cache.scratch("gen").map_err(|e| usage(format!("{e:#}")))?;
-    let out = scratch.path().join("model.rs");
-    let msl = scratch.path().join("model.metal");
-    let cu = scratch.path().join("model.cu");
-    let c_lib = zero_rustc::ModelFiles::in_dir(scratch.path());
-    let eligible = scratch.path().join("gpu.json");
     // a CPU check lowers the model for the zero-rustc backends unless rustc is asked for
     let zero = matches!(backend, Backend::Cpu) && opts.cpu_backend.wants_lowering();
-    // a check that lowers the model reads the lowering, which only a generator run writes
-    let lowering = match &backend {
-        _ if backend.is_metal() => Some((Dialect::Msl, msl.as_path())),
-        Backend::Gpu(tc) if tc.oxide().is_none() => Some((Dialect::Cuda, cu.as_path())),
-        Backend::Cpu if zero => Some((Dialect::C, c_lib.c.as_path())),
-        _ => None,
-    };
-    let input_key = || {
-        generator::input_key(
-            &gen_bin,
-            &inputs.spec,
-            &inputs.cfg,
-            &opts.generator,
-            &tree.modules_dir(),
-            zero.then_some(Dialect::C),
-        )
-    };
-    // the GPU lowerings are read from scratch space, so only the CPU's is recorded
-    let before = (!opts.no_cache && (lowering.is_none() || zero))
-        .then(input_key)
-        .flatten();
-    let recorded = before
-        .as_ref()
-        .and_then(|k| cache.recorded(&k.key))
-        .and_then(|g| {
-            let dir = cache.model_dir(&model_key(&recorded_arch(&backend, &g)?, &g.digest));
-            let model = dir.join("model.rs");
-            // a lowering the record says succeeded must be in the model's directory
-            let lowered = |hash: &str| zero_rustc::ModelFiles::cached(&dir, hash).holds(hash);
-            let usable = model.is_file()
-                && (!zero
-                    || g.gpu_blockers.as_ref().is_some_and(|b| {
-                        !b.is_empty() || g.lowered.as_deref().is_some_and(lowered)
-                    }));
-            usable.then_some((g, model))
-        });
-    let inputs_hit = recorded.is_some();
-    // the model the cache stores for each runner it builds: the generator's output, or the
-    // copy a recorded generation found
-    let (generated, model_src) = match recorded {
-        Some((g, model)) => (g, model),
-        None => match generator::generate(
-            &gen_bin,
-            &inputs.spec,
-            &inputs.cfg,
-            &out,
-            (backend.gpu().is_some() || zero).then_some(eligible.as_path()),
-            lowering,
-            &opts.generator,
-            &tree.modules_dir(),
-        ) {
-            Ok(g) => (g, out.clone()),
-            Err(verdict) => return Ok(verdict),
-        },
-    };
-    // the record only saves the next check the generator run, so failing to write it fails
-    // nothing. Inputs that changed while the generator ran may not be what it read, so the
-    // key must still match afterwards
-    if let (Some(k), false) = (&before, inputs_hit)
-        && input_key().as_ref() == Some(k)
+    // the CPU's generation beside the probe is this check's when the probe fell back to it
+    let mut ready = None;
+    // one a GPU check stops, if it had already finished
+    let mut earlier = None;
+    if let Some(s) = speculative.as_mut()
+        && let Some(t) = s.run.take()
     {
-        let _ = cache.record(&k.key, &generated);
+        if zero {
+            ready = Some(t);
+        } else {
+            // a GPU check stops the CPU's generator now rather than waiting out its run
+            let finished = t.is_finished();
+            s.cancel.cancel();
+            let run = t.join();
+            if finished {
+                earlier = run.ok().and_then(Result::ok);
+            }
+        }
     }
+    drop(speculative);
+    // a finished run already printed and wrote what the constants print and write, so this
+    // check's run does neither again and reads the files as that one found them; the earlier
+    // run's scratch space, which holds that record, lives until the check ends
+    let replayed = earlier
+        .as_ref()
+        .filter(|e: &&Generation| !e.generated.effects.is_empty());
+    let earlier_prints = replayed.map(|e| e.generated.prints.clone());
+    let plan = match replayed {
+        Some(e) => GenPlan {
+            flags: GenFlags {
+                no_effects: true,
+                io_replay: e.generated.io_record.clone(),
+                ..plan.flags.clone()
+            },
+            ..plan
+        },
+        None => plan,
+    };
+    let generation = match ready {
+        Some(t) => t
+            .join()
+            .unwrap_or_else(|_| generate_for(&plan, &backend, zero, None)),
+        None => generate_for(&plan, &backend, zero, None),
+    };
+    let Generation {
+        files,
+        generated,
+        model_src,
+        inputs_hit,
+    } = match generation {
+        Ok(g) => g,
+        // TLC prints what came before the ASSUME it stops on
+        Err(f) => {
+            report.prints = earlier_prints.unwrap_or(f.prints);
+            return Ok(*f.verdict);
+        }
+    };
     report.timings.generate_s = generated.seconds;
     // the summary states the cfg's deadlock check, which --no-deadlock overrides at run time
     report.model_summary = generated.summary.as_ref().map(|s| {
@@ -380,6 +381,7 @@ fn run_into(
         }
         report.notes.push(n.clone());
     }
+    report.prints = earlier_prints.unwrap_or_else(|| generated.prints.clone());
     for a in &generated.unchecked_assumptions {
         if opts.progress {
             eprintln!("warpspec: note: {a}");
@@ -410,12 +412,12 @@ fn run_into(
     // the CPU one only to reconstruct the trace of a violation it found, with its verdict in
     // hand
     #[cfg(all(feature = "metal", target_os = "macos"))]
-    let backend = match crate::metal::stage(opts, &msl, report, backend)? {
+    let backend = match crate::metal::stage(opts, &files.msl, report, backend)? {
         crate::metal::Stage::Done(v) => return Ok(v),
         crate::metal::Stage::Then(b) => b,
     };
     let (backend, cuda_found) =
-        match crate::cuda::stage(opts, &cu, &model_src, report, backend, &cache)? {
+        match crate::cuda::stage(opts, &files.cu, &model_src, report, backend, &cache)? {
             crate::cuda::Stage::Done(v) => return Ok(v),
             crate::cuda::Stage::Then(b, f) => (b, f),
         };
@@ -436,42 +438,38 @@ fn run_into(
         let arch = runner_arch(&backend).expect("the Metal stage hands over to the CPU");
         let key = model_key(&arch, &generated.digest);
         let model_dir = if opts.no_cache {
-            scratch.path().to_path_buf()
+            files.scratch.path().to_path_buf()
         } else {
             cache.model_dir(&key)
         };
-        let stored = model_dir.join("model.rs");
-        if !opts.no_cache {
-            std::fs::create_dir_all(&model_dir).map_err(|e| {
-                Stop::new(
-                    StopKind::Build,
-                    format!("create {}: {e}", model_dir.display()),
-                )
-            })?;
-            if !stored.is_file() {
-                cache::copy_atomic(&model_src, &stored)
-                    .map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
-            }
-            let _ = std::fs::write(
-                model_dir.join("source.txt"),
-                format!("{}\n{}\n", inputs.spec.display(), inputs.cfg.display()),
-            );
+        if !opts.no_cache
+            && let Err(stop) = store_model(&model_dir, &model_src, &inputs)
+        {
+            return without_trace(opts, report, cuda_found.as_ref(), stop, "");
         }
 
+        // a GPU simulation's replay runs one behavior with the drivers any CPU runner holds,
+        // so it needs no cargo either
         if matches!(backend, Backend::Cpu)
             && opts.cpu_backend.wants_lowering()
-            && cuda_found.is_none()
+            && cuda_found.as_ref().is_none_or(|f| f.replay.is_some())
         {
             let stage = if zero {
-                zero_rustc_stage(opts, report, &cache, &generated, &c_lib, &model_dir)?
+                zero_rustc_stage(opts, report, &cache, &generated, &files.c_lib, &model_dir)
             } else {
                 // a GPU check handed the model to the CPU, so its generation lowered it for
                 // the GPU only: lower it for the zero-rustc backends now
-                let dir = scratch.path().join("zero");
-                let files = zero_rustc::ModelFiles::in_dir(&dir);
-                match lower_for_cpu(&gen_bin, &inputs, opts, &tree, &files, &generated.digest) {
-                    Ok(g) => zero_rustc_stage(opts, report, &cache, &g, &files, &model_dir)?,
-                    Err(why) => zero_unavailable(opts, report, why)?,
+                let dir = files.scratch.path().join("zero");
+                let zfiles = zero_rustc::ModelFiles::in_dir(&dir);
+                match lower_for_cpu(&plan, &zfiles, &generated) {
+                    Ok(g) => zero_rustc_stage(opts, report, &cache, &g, &zfiles, &model_dir),
+                    Err(why) => zero_unavailable(opts, report, why),
+                }
+            };
+            let stage = match stage {
+                Ok(s) => s,
+                Err(stop) => {
+                    return without_trace(opts, report, cuda_found.as_ref(), stop, "");
                 }
             };
             match stage {
@@ -486,7 +484,6 @@ fn run_into(
         };
         let built = runner::ensure(&BuildPlan {
             cache: &cache,
-            tree: &tree,
             model_dir: &model_dir,
             gpu,
             progress: opts.progress,
@@ -503,17 +500,7 @@ fn run_into(
                 break (p, key, model_dir);
             }
             (Err(BuildError::NoCargo), found) => {
-                let stop = no_cargo(&why_rustc);
-                // the trace is extra: the GPU's verdict stands without it
-                if let Some(found) = found {
-                    note_to(
-                        report,
-                        opts,
-                        format!("no counterexample trace: {}", stop.message),
-                    );
-                    return Ok(found.verdict.clone());
-                }
-                return Err(stop);
+                return without_trace(opts, report, found.as_ref(), no_cargo(&why_rustc), "");
             }
             (Err(BuildError::Kernels(stop)), _) => {
                 let b = Blocker::new(
@@ -528,18 +515,15 @@ fn run_into(
                 backend = Backend::Cpu;
                 describe(report, opts, &backend);
             }
-            // the trace is extra: the GPU's verdict stands without it
-            (Err(BuildError::Other(e)), Some(found)) => {
-                note_to(
-                    report,
+            (Err(BuildError::Other(e)), found) => {
+                return without_trace(
                     opts,
-                    format!(
-                        "no counterexample trace: the CPU runner that reconstructs it did not build: {e}"
-                    ),
+                    report,
+                    found.as_ref(),
+                    e,
+                    "the CPU runner that reconstructs it did not build: ",
                 );
-                return Ok(found.verdict.clone());
             }
-            (Err(BuildError::Other(e)), None) => return Err(e),
         }
     };
     let gpu = matches!(backend, Backend::Gpu(_));
@@ -561,21 +545,27 @@ fn run_into(
     if let Search::Bfs(b) = &mut plan.search {
         b.auto_spill_dir = Some(cache.root.join("spill"));
     }
-    let output = match (runner::run(&built.exe, &plan), &cuda_found) {
-        (Ok(o), _) => o,
-        // the trace is extra: the GPU's verdict stands without it
-        (Err(e), Some(found)) => {
-            note_to(
-                report,
+    // a GPU simulation's failing behavior, walked again alone for its trace
+    if let (Search::Simulate(sim), Some(behavior)) =
+        (&plan.search, cuda_found.as_ref().and_then(|f| f.replay))
+    {
+        plan.search = Search::Replay {
+            sim: *sim,
+            behavior,
+        };
+        plan.threads = 1;
+    }
+    let output = match runner::run(&built.exe, &plan) {
+        Ok(o) => o,
+        Err(e) => {
+            return without_trace(
                 opts,
-                format!(
-                    "no counterexample trace: the CPU runner that reconstructs it did not run: {}",
-                    e.message
-                ),
+                report,
+                cuda_found.as_ref(),
+                e,
+                "the CPU runner that reconstructs it did not run: ",
             );
-            return Ok(found.verdict.clone());
         }
-        (Err(e), None) => return Err(e),
     };
     let mut parsed = parse_runner(output.success, &output.stdout, &output.stderr);
     if opts.continue_search {
@@ -602,7 +592,173 @@ fn run_into(
     }
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
+    report.diagnostics = Diagnostics::parse(report.runner.as_ref());
     Ok(parsed.verdict)
+}
+
+/// What generating the model reads, owned so that the CPU's generation can run on a thread
+/// beside the GPU probe
+#[derive(Clone)]
+struct GenPlan {
+    gen_bin: PathBuf,
+    inputs: Inputs,
+    flags: GenFlags,
+    /// The bundled modules, the generator's last `--lib`
+    modules: PathBuf,
+    cache: Cache,
+    no_cache: bool,
+}
+
+/// One generation's scratch space, removed with it, and the files the generator writes there
+struct GenFiles {
+    scratch: cache::Scratch,
+    out: PathBuf,
+    msl: PathBuf,
+    cu: PathBuf,
+    c_lib: zero_rustc::ModelFiles,
+    eligible: PathBuf,
+}
+
+/// A model generated for a backend, by the generator or recorded from an earlier run
+struct Generation {
+    files: GenFiles,
+    generated: Generated,
+    /// The model the cache stores for each runner it builds: the generator's output, or the
+    /// copy a recorded generation found
+    model_src: PathBuf,
+    /// A recorded generation stood in for the generator
+    inputs_hit: bool,
+}
+
+/// The CPU's generation running beside the GPU probe. Dropped unused, it kills the generator
+/// and joins the thread, so its scratch space is gone and no generator outlives the choice
+struct Speculative {
+    run: Option<std::thread::JoinHandle<Result<Generation, generator::Failed>>>,
+    cancel: crate::proc::Cancel,
+}
+
+impl Drop for Speculative {
+    fn drop(&mut self) {
+        if let Some(t) = self.run.take() {
+            self.cancel.cancel();
+            let _ = t.join();
+        }
+    }
+}
+
+/// The model for `backend`, lowered for the zero-rustc backends when `zero`: a recorded
+/// generation whose model is still cached stands in for the generator when the inputs are
+/// unchanged; otherwise the generator writes into scratch space and the cache is keyed on
+/// what came out, which covers every module and flag it read. A generator failure is the
+/// check's verdict
+fn generate_for(
+    plan: &GenPlan,
+    backend: &Backend,
+    zero: bool,
+    cancel: Option<&crate::proc::Cancel>,
+) -> Result<Generation, generator::Failed> {
+    let cache = &plan.cache;
+    let scratch = cache.scratch("gen").map_err(|e| {
+        generator::Failed::from(Verdict::from(Stop::new(StopKind::Usage, format!("{e:#}"))))
+    })?;
+    let files = GenFiles {
+        out: scratch.path().join("model.rs"),
+        msl: scratch.path().join("model.metal"),
+        cu: scratch.path().join("model.cu"),
+        c_lib: zero_rustc::ModelFiles::in_dir(scratch.path()),
+        eligible: scratch.path().join("gpu.json"),
+        scratch,
+    };
+    // a check that lowers the model reads the lowering, which only a generator run writes
+    let lowering = match backend {
+        _ if backend.is_metal() => Some((Dialect::Msl, files.msl.as_path())),
+        Backend::Gpu(tc) if tc.oxide().is_none() => Some((Dialect::Cuda, files.cu.as_path())),
+        Backend::Cpu if zero => Some((Dialect::C, files.c_lib.c.as_path())),
+        _ => None,
+    };
+    let input_key = || {
+        generator::input_key(
+            &plan.gen_bin,
+            &plan.inputs.spec,
+            &plan.inputs.cfg,
+            &plan.flags,
+            &plan.modules,
+            zero.then_some(Dialect::C),
+        )
+    };
+    // the GPU lowerings are read from scratch space, so only the CPU's is recorded
+    let before = (!plan.no_cache && (lowering.is_none() || zero))
+        .then(input_key)
+        .flatten();
+    // the generator's digest names the record: remembered (or hashed now where the platform
+    // remembers none), or, the first time this cache meets the generator, hashed on a thread
+    // while the generator runs, since nothing can be recorded under a digest not yet known
+    let known_digest = before
+        .as_ref()
+        .and_then(|_| cache.known_exe_digest(&plan.gen_bin));
+    let digest_task = (before.is_some() && known_digest.is_none()).then(|| {
+        let (cache, bin) = (cache.clone(), plan.gen_bin.clone());
+        std::thread::spawn(move || cache.exe_digest(&bin))
+    });
+    let recorded = before
+        .as_ref()
+        .zip(known_digest.as_deref())
+        .and_then(|(k, d)| cache.recorded(&k.key(d)))
+        .and_then(|g| {
+            let dir = cache.model_dir(&model_key(&recorded_arch(backend, &g)?, &g.digest));
+            let model = dir.join("model.rs");
+            // a lowering the record says succeeded must be in the model's directory
+            let lowered = |hash: &str| zero_rustc::ModelFiles::cached(&dir, hash).holds(hash);
+            let usable = model.is_file()
+                && (!zero
+                    || g.gpu_blockers.as_ref().is_some_and(|b| {
+                        !b.is_empty() || g.lowered.as_deref().is_some_and(lowered)
+                    }));
+            usable.then_some((g, model))
+        });
+    if let Some((generated, model_src)) = recorded {
+        return Ok(Generation {
+            files,
+            generated,
+            model_src,
+            inputs_hit: true,
+        });
+    }
+    // what the constants' files held before this run wrote them stays in the scratch
+    // directory, for a second run that lowers the model for the CPU
+    let flags = GenFlags {
+        io_record: Some(files.scratch.path().join("io.json")),
+        ..plan.flags.clone()
+    };
+    let generated = generator::generate(
+        &plan.gen_bin,
+        &plan.inputs.spec,
+        &plan.inputs.cfg,
+        &files.out,
+        (backend.gpu().is_some() || zero).then_some(files.eligible.as_path()),
+        lowering,
+        &flags,
+        &plan.modules,
+        cancel,
+    )?;
+    // the record only saves the next check the generator run, so failing to write it fails
+    // nothing. Inputs that changed while the generator ran may not be what it read, so the
+    // key must still match afterwards
+    // a generation that read the environment or a file, printed or wrote one must run again
+    // on the next check, as TLC does all of that each time it starts
+    if let Some(k) = &before
+        && generated.effects.is_empty()
+        && let Some(digest) = known_digest.or_else(|| digest_task?.join().ok().flatten())
+        && input_key().as_ref() == Some(k)
+    {
+        let _ = cache.record(&k.key(&digest), &generated);
+    }
+    Ok(Generation {
+        model_src: files.out.clone(),
+        files,
+        generated,
+        inputs_hit: false,
+    })
 }
 
 /// What runs the check, and what building it took
@@ -638,33 +794,41 @@ fn no_cargo(why: &str) -> Stop {
 /// The C lowering of a model a GPU check handed to the CPU, from a second generator run into
 /// `files`; the generation, or why there is none
 fn lower_for_cpu(
-    gen_bin: &Path,
-    inputs: &Inputs,
-    opts: &CheckOptions,
-    tree: &runtime::SharedTree,
+    plan: &GenPlan,
     files: &zero_rustc::ModelFiles,
-    digest: &str,
+    first: &Generated,
 ) -> Result<Generated, String> {
     let dir = files.lowering_dir();
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    // the first run already wrote and printed what the constants write and print, and this
+    // one reads the files as that one, or the one it replayed, found them
+    let flags = GenFlags {
+        no_effects: true,
+        io_replay: first
+            .io_record
+            .clone()
+            .or_else(|| plan.flags.io_replay.clone()),
+        ..plan.flags.clone()
+    };
     let g = generator::generate(
-        gen_bin,
-        &inputs.spec,
-        &inputs.cfg,
+        &plan.gen_bin,
+        &plan.inputs.spec,
+        &plan.inputs.cfg,
         &files.rust,
         Some(&dir.join("gpu.json")),
         Some((Dialect::C, &files.c)),
-        &opts.generator,
-        &tree.modules_dir(),
+        &flags,
+        &plan.modules,
+        None,
     )
-    .map_err(|v| {
+    .map_err(|f| {
         format!(
             "the generator could not lower the model to C: {}",
-            crate::report::describe(&v)
+            crate::report::describe(&f.verdict)
         )
     })?;
     // the lowering must be of the model the cache holds
-    if g.digest != digest {
+    if g.digest != first.digest {
         return Err("the generator wrote another model when asked for its C lowering".to_string());
     }
     Ok(g)
@@ -759,6 +923,19 @@ fn zero_rustc_stage(
     if !files.holds(hash) {
         std::fs::create_dir_all(files.lowering_dir())
             .map_err(|e| build(format!("create {}: {e}", files.lowering_dir().display())))?;
+        // the IR, which the lowering's hash covers when the generator wrote one, goes first:
+        // the C and its description in place say the lowering is whole
+        if lowered.lir.is_file() {
+            cache::copy_atomic(&lowered.lir, &files.lir).map_err(|e| build(format!("{e:#}")))?;
+        } else {
+            // a lowering without IR leaves none of an earlier one's for the JIT to read
+            match std::fs::remove_file(&files.lir) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(build(format!("remove {}: {e}", files.lir.display())));
+                }
+                _ => {}
+            }
+        }
         for (from, to) in [
             (&lowered.c, &files.c),
             (&lowered.description, &files.description),
@@ -805,15 +982,7 @@ fn zero_rustc_stage(
         }
     }
 
-    let env = crate::cc_toolchain::Env::from_process();
-    let consent = zig_consent(opts, &env, explicit, crate::cc_toolchain::interactive());
-    match zero_rustc::clib::ensure(
-        cache,
-        files.lowering_dir(),
-        &files.c,
-        consent,
-        opts.progress,
-    ) {
+    match zero_rustc::clib::ensure(cache, files.lowering_dir(), &files.c, opts.progress) {
         Ok(lib) => Ok(ZeroStage::Run(Prepared {
             exe: Exe::Zero {
                 warpspec,
@@ -851,13 +1020,65 @@ fn zero_rustc_stage(
     }
 }
 
-/// The backend `opts` may run on: `--continue` searches on the CPU alone, as the GPU
-/// searches stop at the first failure
+/// `--dump-dot` and `--coverage` with a flag their labeled breadth-first search cannot take;
+/// clap refuses these combinations, and a caller building CheckOptions may not
+fn diagnostics_conflict(opts: &CheckOptions) -> Result<(), Stop> {
+    if !opts.diagnostics.any() {
+        return Ok(());
+    }
+    let other = [
+        (
+            opts.continue_search,
+            "--continue",
+            "they stop at the first violation",
+        ),
+        (
+            opts.compact.is_some(),
+            "--compact",
+            "they keep their own visited set",
+        ),
+        (opts.dfid.is_some(), "--dfid", "they search breadth first"),
+        (
+            opts.simulate.is_some(),
+            "--simulate",
+            "they search every reachable state",
+        ),
+        (
+            opts.checkpoint.is_some(),
+            "--checkpoint or --recover",
+            "no checkpoint saves what they record",
+        ),
+        (
+            opts.backend == BackendChoice::Gpu,
+            "--gpu",
+            "they run on the CPU",
+        ),
+        (
+            opts.slots.is_some(),
+            "--slots",
+            "their visited set grows as it needs, with no fixed table",
+        ),
+    ];
+    match other.into_iter().find(|o| o.0) {
+        Some((_, flag, why)) => Err(Stop::new(
+            StopKind::Usage,
+            format!("--dump-dot and --coverage do not combine with {flag}: {why}"),
+        )
+        .with_hint(format!("drop {flag}"))),
+        None => Ok(()),
+    }
+}
+
+/// The backend `opts` may run on: `--continue`, `--dump-dot` and `--coverage` search on the
+/// CPU alone, as the GPU searches neither continue past a failure nor label transitions
 fn backend_choice(opts: &CheckOptions, report: &mut Draft) -> Result<BackendChoice, Stop> {
+    let usage = |m: &str, hint: &str| Err(Stop::new(StopKind::Usage, m).with_hint(hint));
+    if opts.diagnostics.any() {
+        return Ok(BackendChoice::Cpu);
+    }
     if !opts.continue_search {
         return Ok(opts.backend);
     }
-    let usage = |m: &str, hint: &str| Err(Stop::new(StopKind::Usage, m).with_hint(hint));
     if opts.backend == BackendChoice::Gpu {
         let b = Blocker::new(
             Kind::Mode,
@@ -898,26 +1119,6 @@ fn continued(report: &mut Draft, opts: &CheckOptions, verdict: &mut Verdict) {
             );
         }
         _ => {}
-    }
-}
-
-/// The backend a simulation runs on: the CPU, as no GPU backend walks random behaviors yet.
-/// The default backend says so in a note, and `--gpu` refuses
-fn simulation_backend(choice: BackendChoice) -> Result<(Backend, Option<String>), Stop> {
-    match choice {
-        BackendChoice::Cpu => Ok((Backend::Cpu, None)),
-        BackendChoice::Auto => Ok((
-            Backend::Cpu,
-            Some(
-                "simulating on the CPU: --simulate has no GPU kernels yet (--cpu skips this note)"
-                    .to_string(),
-            ),
-        )),
-        BackendChoice::Gpu => Err(Stop::new(
-            StopKind::Usage,
-            "--gpu: --simulate has no GPU kernels yet, so a simulation runs on the CPU only",
-        )
-        .with_hint("drop --gpu or pass --cpu to run the simulation on the CPU")),
     }
 }
 
@@ -962,6 +1163,46 @@ fn model_key(arch: &str, digest: &str) -> String {
         .to_string()
 }
 
+/// Keeps the generated model `model_src` in its cache directory `model_dir`, with the spec
+/// and cfg it came from
+fn store_model(model_dir: &Path, model_src: &Path, inputs: &Inputs) -> Result<(), Stop> {
+    let build = |what: String| Stop::new(StopKind::Build, what);
+    std::fs::create_dir_all(model_dir)
+        .map_err(|e| build(format!("create {}: {e}", model_dir.display())))?;
+    let stored = model_dir.join("model.rs");
+    if !stored.is_file() {
+        cache::copy_atomic(model_src, &stored).map_err(|e| build(format!("{e:#}")))?;
+    }
+    let _ = std::fs::write(
+        model_dir.join("source.txt"),
+        format!("{}\n{}\n", inputs.spec.display(), inputs.cfg.display()),
+    );
+    Ok(())
+}
+
+/// A step of handing a GPU check's model to the CPU that stopped with `stop`: a GPU check's
+/// verdict stands without the trace the CPU runner would have given, with a note saying why
+/// (after `why`), as the trace is extra; a check with no GPU verdict stops
+pub(crate) fn without_trace(
+    opts: &CheckOptions,
+    report: &mut Draft,
+    found: Option<&crate::cuda::Found>,
+    stop: Stop,
+    why: &str,
+) -> Result<Verdict, Stop> {
+    match found {
+        Some(found) => {
+            note_to(
+                report,
+                opts,
+                format!("no counterexample trace: {why}{}", stop.message),
+            );
+            Ok(found.verdict.clone())
+        }
+        None => Err(stop),
+    }
+}
+
 pub(crate) fn note_to(report: &mut Draft, opts: &CheckOptions, n: String) {
     if opts.progress {
         eprintln!("warpspec: note: {n}");
@@ -988,7 +1229,7 @@ pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
     let search = match (opts.simulate, opts.dfid) {
         (Some(sim), _) => Search::Simulate(sim),
         (None, Some(depth)) => Search::Dfid(depth),
-        (None, None) => Search::Bfs(runner::Bfs {
+        (None, None) => Search::Bfs(Box::new(runner::Bfs {
             slots: opts.slots,
             compact: opts.compact,
             frontier: opts.frontier,
@@ -998,7 +1239,8 @@ pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
             gpu,
             trace_limit: opts.trace_limit,
             continue_search: opts.continue_search,
-        }),
+            diagnostics: opts.diagnostics.clone(),
+        })),
     };
     RunPlan {
         threads: opts.threads.count(),
@@ -1021,7 +1263,8 @@ pub fn gen_only(
     let gen_bin = generator::locate()?;
     let cache =
         Cache::locate(cache_dir).map_err(|e| Stop::new(StopKind::Usage, format!("{e:#}")))?;
-    let tree = runtime::shared(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
+    let bundled =
+        runtime::bundled(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
     let out = std::path::absolute(out)
         .map_err(|e| Stop::new(StopKind::Usage, format!("{}: {e}", out.display())))?;
     let g = generator::generate(
@@ -1032,8 +1275,18 @@ pub fn gen_only(
         None,
         None,
         flags,
-        &tree.modules_dir(),
-    )?;
+        &bundled.modules_dir(),
+        None,
+    );
+    // TLC prints these before it checks the ASSUMEs' outcome
+    let prints = match &g {
+        Ok(g) => &g.prints,
+        Err(f) => &f.prints,
+    };
+    for line in prints {
+        eprintln!("{line}");
+    }
+    let g = g.map_err(|f| *f.verdict)?;
     eprintln!(
         "{}: {}",
         out.display(),
@@ -1052,30 +1305,57 @@ pub fn nvrtc_consent(
     opts: &CheckOptions,
     env: Option<&str>,
     interactive: bool,
-) -> cc_toolchain::Consent {
+) -> download::Consent {
     nvrtc_install::consent(opts.install_nvrtc, env, opts.progress && interactive)
-}
-
-/// Consent to download Zig for a CPU check's C backend: `--install-zig` or
-/// `WARPSPEC_INSTALL_ZIG` (`env`) grant it, and only an explicit `--cpu-backend c` with
-/// progress on a terminal asks; auto never prompts, and `--json` turns progress off, so a JSON
-/// check never prompts, even at a terminal
-pub fn zig_consent(
-    opts: &CheckOptions,
-    env: &cc_toolchain::Env,
-    explicit: bool,
-    interactive: bool,
-) -> cc_toolchain::Consent {
-    cc_toolchain::Consent::resolve(
-        opts.install_zig,
-        env,
-        explicit && opts.progress && interactive,
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A model directory a file blocks fails to store the model, and a CUDA check that found
+    /// a violation keeps it with a note rather than stopping on the cache
+    #[test]
+    fn a_cache_that_cannot_store_the_model_keeps_the_gpu_verdict() {
+        use clap::Parser;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let blocker = dir.path().join("models");
+        std::fs::write(&blocker, "a file where the cache's directory goes").unwrap();
+        let src = dir.path().join("model.rs");
+        std::fs::write(&src, "// the model").unwrap();
+        let inputs = Inputs {
+            spec: "S.tla".into(),
+            cfg: "S.cfg".into(),
+        };
+        let stop = store_model(&blocker.join("key"), &src, &inputs).expect_err("a file blocks it");
+        assert_eq!(stop.kind, StopKind::Build);
+        assert!(stop.message.contains("create"), "{}", stop.message);
+        store_model(&dir.path().join("ok"), &src, &inputs).expect("a writable directory");
+        assert!(dir.path().join("ok/model.rs").is_file());
+
+        let cli = crate::Cli::try_parse_from(["warpspec", "check", "S.tla", "--simulate"])
+            .expect("the arguments parse");
+        let crate::Cmd::Check(args) = cli.cmd else {
+            panic!("a check")
+        };
+        let opts = crate::check_options(*args, CpuBackendChoice::Auto);
+        let found = crate::cuda::Found {
+            verdict: Verdict::Violated {
+                property: "Inv".into(),
+            },
+            level: Vec::new(),
+            replay: Some(0),
+        };
+        let mut report = Draft::new(None);
+        let v =
+            without_trace(&opts, &mut report, Some(&found), stop, "").expect("the verdict stands");
+        assert!(matches!(v, Verdict::Violated { ref property } if property == "Inv"));
+        assert!(
+            report.notes[0].starts_with("no counterexample trace: create "),
+            "{:?}",
+            report.notes
+        );
+    }
 
     fn recorded(gpu_blockers: Option<Vec<Blocker>>) -> Generated {
         Generated {
@@ -1085,7 +1365,10 @@ mod tests {
             summary: None,
             gpu_blockers,
             lowered: None,
+            prints: Vec::new(),
+            effects: Vec::new(),
             seconds: 0.0,
+            io_record: None,
         }
     }
 

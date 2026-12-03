@@ -14,7 +14,7 @@ use std::sync::Arc;
 use warpspec_cuda::nvrtc::Nvrtc;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
-use crate::cc_toolchain::Consent;
+use crate::download::Consent;
 use crate::eligibility::Gpu;
 
 /// The cuda-rust revision kernels/ builds against (scripts/env.sh)
@@ -137,6 +137,8 @@ pub struct GpuSetup<'a> {
     pub nvrtc: Consent,
     /// Progress lines on stderr
     pub progress: bool,
+    /// A `--simulate` check, which cuda-oxide's runner has no kernels for
+    pub simulate: bool,
 }
 
 impl Backend {
@@ -201,13 +203,11 @@ pub fn no_gpu_env() -> Option<Blocker> {
         })
 }
 
-/// The GPU toolchain, or what is missing from it; NVRTC, when no install has one, downloaded
-/// into the cache with `setup`'s consent
-pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
-    if let Some(b) = no_gpu_env() {
-        return Err(b);
-    }
-    let compiler = match std::env::var("WARPSPEC_CUDA_BACKEND").ok().as_deref() {
+/// The compiler `WARPSPEC_CUDA_BACKEND` (`var`) picks, or why the CUDA backend it picks
+/// cannot run the check. A simulation is refused cuda-oxide and direct PTX, which write no
+/// simulation kernels, before any toolchain is looked for, as installing one would not help
+fn compiler_choice(var: Option<&str>, simulate: bool) -> Result<Compiler, Blocker> {
+    let compiler = match var {
         None | Some("" | "nvrtc") => Compiler::Nvrtc,
         Some("ptx") => Compiler::Ptx,
         Some("oxide") => Compiler::Oxide,
@@ -219,14 +219,32 @@ pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
             .about(SubjectKind::Env, "WARPSPEC_CUDA_BACKEND"));
         }
     };
-    // cuda-oxide and its toolchain layout are built and tested on Linux only
-    if compiler == Compiler::Oxide && cfg!(windows) {
-        return Err(missing(
-            "cuda-oxide builds run on Linux only",
-            "unset WARPSPEC_CUDA_BACKEND to compile the model with NVRTC, which Windows has",
-        )
-        .about(SubjectKind::Env, "WARPSPEC_CUDA_BACKEND"));
+    match compiler {
+        Compiler::Oxide if simulate => return Err(crate::gpu_sim::oxide_blocker()),
+        Compiler::Ptx if simulate => return Err(crate::gpu_sim::ptx_blocker()),
+        // cuda-oxide and its toolchain layout are built and tested on Linux only
+        Compiler::Oxide if cfg!(windows) => {
+            return Err(missing(
+                "cuda-oxide builds run on Linux only",
+                "unset WARPSPEC_CUDA_BACKEND to compile the model with NVRTC, which Windows has",
+            )
+            .about(SubjectKind::Env, "WARPSPEC_CUDA_BACKEND"));
+        }
+        _ => {}
     }
+    Ok(compiler)
+}
+
+/// The GPU toolchain, or what is missing from it; NVRTC, when no install has one, downloaded
+/// into the cache with `setup`'s consent
+pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
+    if let Some(b) = no_gpu_env() {
+        return Err(b);
+    }
+    let compiler = compiler_choice(
+        std::env::var("WARPSPEC_CUDA_BACKEND").ok().as_deref(),
+        setup.simulate,
+    )?;
 
     // WARPSPEC_ARCH builds for that arch without probing a GPU, so a machine without one can
     // compile a model's kernels (`--build-only`) ahead of the run on the GPU machine
@@ -273,7 +291,7 @@ pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
                 );
             }
             // the driver is only worth loading once NVRTC is missing
-            nvrtc_or_ptx(found.map(|f| f.nvrtc), || {
+            nvrtc_or_ptx(found.map(|f| f.nvrtc), setup.simulate, || {
                 pinned_arch || warpspec_cuda::driver::Driver::load().is_ok()
             })?
         }
@@ -287,9 +305,11 @@ pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
 
 /// NVRTC when one was found, else the direct PTX fallback when `can_load` says the driver can
 /// load its PTX (or a pinned arch builds ahead of the run); a `WARPSPEC_NVRTC` that does not
-/// load stays an error, since it names the NVRTC the user wants
+/// load stays an error, since it names the NVRTC the user wants, and so does a missing NVRTC
+/// for a simulation, whose kernels only NVRTC compiles
 fn nvrtc_or_ptx(
     found: Result<Nvrtc, Blocker>,
+    simulate: bool,
     can_load: impl FnOnce() -> bool,
 ) -> Result<CudaBuild, Blocker> {
     match found {
@@ -301,7 +321,7 @@ fn nvrtc_or_ptx(
         {
             Err(b)
         }
-        Err(b) if can_load() => Ok(CudaBuild::Ptx(DirectPtx::Fallback(b))),
+        Err(b) if !simulate && can_load() => Ok(CudaBuild::Ptx(DirectPtx::Fallback(b))),
         Err(b) => Err(b),
     }
 }
@@ -385,20 +405,45 @@ pub fn gpu_arch() -> Option<String> {
 
 /// The GPU's name and PTX target, from nvidia-smi
 fn probe_gpu() -> Result<(String, String), Blocker> {
+    let no_driver = || {
+        missing(
+            "no NVIDIA GPU found (nvidia-smi cannot reach a driver)",
+            "load the NVIDIA kernel driver; `nvidia-smi` should list the GPU",
+        )
+    };
+    // nvidia-smi took longer to fail on a machine without the driver than a small check
+    // takes, and needs the kernel driver, which Linux shows under /proc and /dev, or WSL's
+    // GPU device
+    if cfg!(target_os = "linux") && driver_absent(Path::new("/")) && which("nvidia-smi").is_some() {
+        return Err(no_driver());
+    }
     let smi = crate::proc::output(
         Command::new("nvidia-smi").args(["--query-gpu=name,compute_cap", "--format=csv,noheader"]),
     );
     match smi {
         Ok(o) if o.status.success() => gpu_target(&String::from_utf8_lossy(&o.stdout)),
-        Ok(_) => Err(missing(
-            "no NVIDIA GPU found (nvidia-smi cannot reach a driver)",
-            "load the NVIDIA kernel driver; `nvidia-smi` should list the GPU",
-        )),
+        Ok(_) => Err(no_driver()),
         Err(_) => Err(missing(
             "no NVIDIA GPU found (nvidia-smi is not installed)",
             "install the NVIDIA driver, which provides nvidia-smi",
         )),
     }
+}
+
+/// Whether the system under `root` surely has no NVIDIA driver nvidia-smi could reach: none
+/// of the kernel module's /proc entry, its control and first GPU devices, which a container
+/// may be given without that /proc entry, or WSL's GPU device, through which WSL's nvidia-smi
+/// reaches the Windows driver. A path that cannot be checked, as a restricted /proc leaves
+/// it, might be there, so nvidia-smi decides
+fn driver_absent(root: &Path) -> bool {
+    [
+        "proc/driver/nvidia",
+        "dev/nvidiactl",
+        "dev/nvidia0",
+        "dev/dxg",
+    ]
+    .iter()
+    .all(|p| matches!(root.join(p).try_exists(), Ok(false)))
 }
 
 /// The device and PTX target from nvidia-smi's `name, compute_cap` rows. The runner uses
@@ -466,6 +511,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_driver_shows_in_proc_or_dev_or_as_wsl_s_gpu_device() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(driver_absent(root.path()));
+        for marker in [
+            "proc/driver/nvidia",
+            "dev/nvidiactl",
+            "dev/nvidia0",
+            "dev/dxg",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join(marker);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            assert!(!driver_absent(root.path()), "{marker}");
+        }
+    }
+
+    /// A /proc the check cannot look into might hold the driver
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_proc_is_not_taken_as_no_driver() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let proc = root.path().join("proc");
+        std::fs::create_dir_all(proc.join("driver")).unwrap();
+        std::fs::set_permissions(&proc, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // root reads it anyway, so the case exists only for other users
+        let blocked = std::fs::read_dir(&proc).is_err();
+        let absent = driver_absent(root.path());
+        std::fs::set_permissions(&proc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(absent, !blocked);
+    }
+
+    #[test]
     fn gpu_target_needs_one_architecture() {
         assert_eq!(
             gpu_target("NVIDIA GeForce RTX 5090, 12.0\nNVIDIA GeForce RTX 5090, 12.0\n"),
@@ -483,21 +562,57 @@ mod tests {
     #[test]
     fn missing_nvrtc_falls_back_on_direct_ptx_where_the_driver_loads() {
         let absent = || missing("no NVRTC found", "run `warpspec install-nvrtc`");
-        match nvrtc_or_ptx(Err(absent()), || true) {
+        match nvrtc_or_ptx(Err(absent()), false, || true) {
             Ok(CudaBuild::Ptx(DirectPtx::Fallback(b))) => {
                 assert_eq!(b.reason, "no NVRTC found")
             }
             other => panic!("{other:?}"),
         }
-        let b = nvrtc_or_ptx(Err(absent()), || false).expect_err("no driver");
+        let b = nvrtc_or_ptx(Err(absent()), false, || false).expect_err("no driver");
         assert_eq!(b.reason, "no NVRTC found");
         let broken = missing(
             "WARPSPEC_NVRTC=/x does not load",
             "fix or unset WARPSPEC_NVRTC",
         )
         .about(SubjectKind::Env, "WARPSPEC_NVRTC");
-        let b = nvrtc_or_ptx(Err(broken), || panic!("the driver is not consulted"))
+        let b = nvrtc_or_ptx(Err(broken), false, || panic!("the driver is not consulted"))
             .expect_err("an override that does not load");
         assert_eq!(b.subject.expect("a subject").name, "WARPSPEC_NVRTC");
+        // a simulation's kernels only NVRTC compiles, so its absence stays the reason
+        let b = nvrtc_or_ptx(Err(absent()), true, || {
+            panic!("the driver is not consulted")
+        })
+        .expect_err("a simulation without NVRTC");
+        assert_eq!(b.reason, "no NVRTC found");
+    }
+
+    /// A simulation under WARPSPEC_CUDA_BACKEND=oxide or ptx is a mode blocker that points at
+    /// NVRTC, found before any cuda-oxide toolchain is looked for, so it never asks for an
+    /// install that could not run it
+    #[test]
+    fn oxide_and_ptx_refuse_a_simulation_before_any_toolchain() {
+        let b = compiler_choice(Some("oxide"), true).expect_err("cuda-oxide has no simulation");
+        assert_eq!(b.kind, Kind::Mode, "{b}");
+        assert_eq!(
+            b.subject.as_ref().map(|s| s.name.as_str()),
+            Some("WARPSPEC_CUDA_BACKEND")
+        );
+        assert!(b.hint.contains("NVRTC"), "{b}");
+        assert!(!b.hint.contains("cargo-oxide"), "{b}");
+        let b = compiler_choice(Some("ptx"), true).expect_err("direct PTX has no simulation");
+        assert_eq!(b.kind, Kind::Mode, "{b}");
+        assert_eq!(
+            b.subject.as_ref().map(|s| s.name.as_str()),
+            Some("WARPSPEC_CUDA_BACKEND")
+        );
+        assert!(b.hint.contains("NVRTC"), "{b}");
+        assert_eq!(compiler_choice(None, true), Ok(Compiler::Nvrtc));
+        assert_eq!(compiler_choice(Some("nvrtc"), true), Ok(Compiler::Nvrtc));
+        assert_eq!(compiler_choice(Some("ptx"), false), Ok(Compiler::Ptx));
+        if !cfg!(windows) {
+            assert_eq!(compiler_choice(Some("oxide"), false), Ok(Compiler::Oxide));
+        }
+        let bad = compiler_choice(Some("clang"), true).expect_err("none of nvrtc, ptx and oxide");
+        assert_eq!(bad.kind, Kind::Device, "{bad}");
     }
 }

@@ -126,7 +126,7 @@ impl TracedModel {
     }
 
     /// Calls `f` with each successor of `s` that its slot builds and the CONSTRAINT keeps,
-    /// and the slot, in the order `successors` emits them
+    /// and the slot, in the order `successors` emits them: once per copy it counts
     pub fn traced_successors(&self, s: &[u64], f: &mut dyn FnMut(u32, &[u64])) {
         self.walk(s, self.built, &mut |k, t| {
             f(k, t);
@@ -147,7 +147,7 @@ impl TracedModel {
     }
 
     /// Builds each enabled slot's successors of `s`, calling `f` with the slot and the state
-    /// of each build whose status is `status`, until `f` breaks
+    /// once per copy of each build whose status is `status`, until `f` breaks
     fn walk(&self, s: &[u64], status: u32, f: &mut dyn FnMut(u32, &[u64]) -> ControlFlow<()>) {
         assert_eq!(s.len(), self.words, "a state of the model's width");
         let mut t = vec![0u64; self.words];
@@ -166,7 +166,7 @@ impl TracedModel {
                         t.copy_from_slice(s);
                         // SAFETY: `s` and `t` each hold one state and do not overlap
                         let r = unsafe { build(s.as_ptr(), t.as_mut_ptr(), k) };
-                        if r & 3 == status && r >> 2 > 0 && f(k, &t).is_break() {
+                        if r & 3 == status && copies(k, r, &t, f).is_break() {
                             return;
                         }
                     }
@@ -177,7 +177,7 @@ impl TracedModel {
                             // SAFETY: as above, and `it` holds the cursor's words
                             let r =
                                 unsafe { build(s.as_ptr(), t.as_mut_ptr(), k, it.as_mut_ptr()) };
-                            if r & 3 == status && r >> 2 > 0 && f(k, &t).is_break() {
+                            if r & 3 == status && copies(k, r, &t, f).is_break() {
                                 return;
                             }
                             // SAFETY: `it` holds the cursor's words
@@ -190,6 +190,20 @@ impl TracedModel {
             }
         }
     }
+}
+
+/// Calls `f(k, t)` once for each of the `r >> 2` copies a build's result `r` counts, until it
+/// breaks
+fn copies(
+    k: u32,
+    r: u32,
+    t: &[u64],
+    f: &mut dyn FnMut(u32, &[u64]) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    for _ in 0..r >> 2 {
+        f(k, t)?;
+    }
+    ControlFlow::Continue(())
 }
 
 /// Checks `build` and `cursor_done` take what `traced_successors` passes them

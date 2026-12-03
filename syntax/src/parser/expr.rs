@@ -1199,7 +1199,7 @@ fn label_shape(expr: &Expr) -> Option<(Ident, Vec<Ident>)> {
 }
 
 /// SANY's `reduceString`: strips the quotes and resolves escapes
-fn unescape(literal: &str) -> String {
+pub(crate) fn unescape(literal: &str) -> String {
     let inner = &literal[1..literal.len() - 1];
     let mut out = String::with_capacity(inner.len());
     let mut chars = inner.chars();

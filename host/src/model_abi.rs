@@ -9,7 +9,10 @@
 //! and tables into the runner, evaluates Init, and installs the model, after which
 //! `DynamicSpec<W>` is the `Spec` the drivers run over it. The table's layout is stable within
 //! one `ABI_VERSION`; `host/include/model_abi.h` declares it for C. Version 2 appends
-//! `overflow_slot` to version 1's table, which still loads, with no overflow's action named
+//! `overflow_slot` to version 1's table, which still loads, with no overflow's action named.
+//! Version 3 keeps version 2's layout and tightens two callbacks: `successors` reports its
+//! first overflow where Next meets it among the kept successors, and `traced_successors`
+//! reports each copy of a successor; `--dump-dot` and `--coverage` refuse an older library
 //!
 //! A state is `words` 64-bit words. The drivers keep states in fixed-size arrays, so a model of
 //! `words` words runs as `DynamicSpec<W>` for the smallest width in `WIDTHS` that holds it, with
@@ -40,8 +43,9 @@ use crate::generated::{GenSink, LiveCheck, LiveMeta, ModelCode, OverflowAction, 
 use crate::trace;
 
 /// The version of the table layout this runner reads, and a model it builds declares
-pub const ABI_VERSION: u32 = 2;
-/// The oldest table layout this runner reads: version 1 is version 2 without `overflow_slot`
+pub const ABI_VERSION: u32 = 3;
+/// The oldest table layout this runner reads: version 1 is version 2 without `overflow_slot`,
+/// and version 3 is version 2's layout
 pub const MIN_ABI_VERSION: u32 = 1;
 /// The symbol a model library exports
 pub const ENTRY_SYMBOL: &str = "warpspec_model_vtable";
@@ -158,8 +162,8 @@ pub struct ModelAbiMeta {
     /// The cfg's CHECK_DEADLOCK
     pub check_deadlock: bool,
     /// Whether the model reduces by SYMMETRY, through `canonicalize` or `fingerprint` or by
-    /// emitting orbit representatives. The runner refuses liveness checks with it, since a
-    /// cycle through symmetric states need not be a cycle of any behavior
+    /// emitting orbit representatives. The runner refuses a library's temporal PROPERTIES with
+    /// it; only a generated model's are checked, over every state
     pub has_symmetry: bool,
     /// Whether the model fingerprints a VIEW through `fingerprint`; describes the model, and
     /// the runner does not read it
@@ -484,6 +488,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         name,
         code,
         check_deadlock: m.check_deadlock,
+        symmetry: m.has_symmetry,
         init_generated: m.init_generated,
         invariant_names,
         inv_eval_error: INV_EVAL_ERROR,
@@ -491,10 +496,8 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         var_names,
         slot_names,
         live,
+        labels_each_copy: version >= 3,
     }));
-
-    // the generator refuses these too
-    ensure!(!(m.has_symmetry && !meta.live.checks.is_empty()), "temporal PROPERTIES under SYMMETRY are not supported (the quotient graph's cycles are not behaviors)");
 
     let mut init = InitSink { words: m.words, states: Vec::new(), bad: None };
     // SAFETY: the ABI's init contract; `init` outlives the call
@@ -1304,7 +1307,7 @@ mod tests {
         let t = args(None, true).trace;
         // --continue and --dfid run the same model through their own drivers
         // a fixed seed walks the same behaviors on one worker, so both runs see the same states
-        let sim = crate::simulate::SimArgs { num_traces: 200, depth: 20, seed: Some(11) };
+        let sim = crate::simulate::SimArgs { num_traces: 200, depth: 20, seed: Some(11), replay: None };
         let safety = GenArgs { skip_liveness: true, ..args(None, true) };
         let others = (!bfs_only).then(|| {
             (
@@ -1408,6 +1411,30 @@ mod tests {
         });
     }
 
+    /// A table before version 3 may report an overflow after the kept successors and each
+    /// slot's successor once, so the labeled search refuses it, while the plain search runs it
+    #[test]
+    fn labeled_search_needs_version_3() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        type P = generated::trace_diehard::Params;
+        let diag = crate::explore::DiagArgs { dump_dot: None, coverage: true };
+        let spill = SpillArgs { spill: None, spill_ram: None };
+        let want = outcome(generated::cpu_run::<generated::Models>(&args(Some(P::meta().name), false), 4, 1 << 16, None, &spill, &CheckpointArgs::default()));
+        let labeled = outcome(crate::explore::run::<P>(&args(Some(P::meta().name), false), 4, &diag));
+        for version in [1, 2] {
+            let vt = Bridge::<P>::vtable(true).cast_mut();
+            unsafe { (*vt).abi_version = version };
+            unsafe { install(vt, None, P::meta().code) }.unwrap();
+            let err = with_dynamic!(D, crate::explore::run::<D>(&args(None, true), 4, &diag)).expect_err("refused");
+            assert!(format!("{err:#}").contains("model ABI version 3 or later"), "version {version}: {err:#}");
+            let got = outcome(generated::cpu_run::<generated::Models>(&args(None, true), 4, 1 << 16, None, &spill, &CheckpointArgs::default()));
+            assert_eq!(got, want, "version {version}'s plain search");
+        }
+        unsafe { install(Bridge::<P>::vtable(true), None, P::meta().code) }.unwrap();
+        let got = outcome(with_dynamic!(D, crate::explore::run::<D>(&args(None, true), 4, &diag)));
+        assert_eq!(got, labeled, "the labeled search through version 3");
+    }
+
     /// An `overflow_slot` a version 1 table cannot have; reading it would fail the run
     unsafe extern "C" fn bad_overflow_slot(_: *mut c_void, _: *const u64) -> u32 {
         u32::MAX
@@ -1425,7 +1452,7 @@ mod tests {
             let err = unsafe { install(vt, None, ModelCode::Library(0)) }.err().map(|e| format!("{e:#}")).unwrap_or_default();
             assert!(err.contains(want), "want {want:?}, got {err:?}");
         };
-        refuse(&|v, _| v.abi_version = ABI_VERSION + 1, "ABI version 3");
+        refuse(&|v, _| v.abi_version = ABI_VERSION + 1, "ABI version 4");
         refuse(&|v, _| v.abi_version = 0, "ABI version 0");
         // a table of another version may be shorter than this one; only its version is read
         let short: &'static u64 = Box::leak(Box::new(7));
@@ -1441,11 +1468,12 @@ mod tests {
         refuse(&|_, m| m.name = StrRef { ptr: b"\xff".as_ptr(), len: 1 }, "name is not UTF-8");
         assert!(unsafe { install(std::ptr::null(), None, ModelCode::Library(0)) }.is_err());
 
-        // a liveness check of a symmetry-reduced graph could pass on a cycle no behavior has
+        // temporal PROPERTIES under SYMMETRY load: `liveness.rs` checks them over every state
         let vt = Bridge::<generated::live_weak::Params>::vtable(true).cast_mut();
         unsafe { (*(*vt).meta.cast_mut()).has_symmetry = true };
-        let err = unsafe { install(vt, None, ModelCode::Library(0)) }.unwrap_err();
-        assert!(format!("{err:#}").contains("under SYMMETRY are not supported"), "{err:#}");
+        // parsed, not installed, so no other test's model is replaced
+        let loaded = unsafe { parse(vt, None, ModelCode::Library(0)) }.expect("a symmetric liveness model");
+        assert!(loaded.meta.symmetry && !loaded.meta.live.checks.is_empty());
     }
 
     unsafe extern "C" fn zero_fingerprint(_: *mut c_void, _: *const u64) -> u64 {

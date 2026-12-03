@@ -76,6 +76,11 @@ pub struct SpecMeta {
     pub code: ModelCode,
     /// The cfg's CHECK_DEADLOCK
     pub check_deadlock: bool,
+    /// Whether `fingerprint` reduces by the cfg's SYMMETRY, so that one fingerprint stands
+    /// for a whole orbit. False for a model from a generator older than `SYMMETRY`
+    /// ([`symmetry_of`](crate::symmetry_of)), which refused temporal PROPERTIES under
+    /// SYMMETRY, the only case this is read for
+    pub symmetry: bool,
     /// Init's states as TLC counts them generated, before the CONSTRAINT
     pub init_generated: u64,
     /// The cfg's invariants, in the order `invariants_hold` checks them
@@ -88,6 +93,11 @@ pub struct SpecMeta {
     /// The TLC action of each slot
     pub slot_names: &'static [&'static str],
     pub live: LiveMeta,
+    /// Whether `successors` reports its first overflow where Next meets it among the kept
+    /// successors and `traced_successors` reports each copy, which the labeled search behind
+    /// `--dump-dot` and `--coverage` reads: every generated model, and a model library of ABI
+    /// version 3 on
+    pub labels_each_copy: bool,
 }
 
 /// The code a model runs, as a checkpoint identifies it
@@ -322,6 +332,23 @@ pub fn unknown_model(name: &str, names: &[&str]) -> Report {
     eyre!("unknown generated model {name}; have {}", names.join(", "))
 }
 
+/// The generated module `$name`'s `SYMMETRY`, or false when it has none: an older generator
+/// (`WARPSPEC_GEN`) writes no `SYMMETRY`, and its model must still build. A glob import in
+/// the inner block shadows the outer default only when the module has the constant
+#[doc(hidden)]
+#[macro_export]
+macro_rules! symmetry_of {
+    ($name:ident) => {{
+        #[allow(dead_code)]
+        const SYMMETRY: bool = false;
+        {
+            #[allow(unused_imports)]
+            use $name::*;
+            SYMMETRY
+        }
+    }};
+}
+
 /// Compiles each listed generated module (`name => "path/to/model.rs"`, the path relative
 /// to the invoking file) as `pub mod name`, implements [`Spec`] for its `Params`, and
 /// defines `pub struct Models`, the [`Registry`] of them all. Only this package's binary
@@ -391,6 +418,7 @@ macro_rules! models {
                         name: stringify!($name),
                         code: $crate::generated::ModelCode::Generated(include_bytes!($path)),
                         check_deadlock: $name::CHECK_DEADLOCK,
+                        symmetry: $crate::symmetry_of!($name),
                         init_generated: $name::INIT_GENERATED,
                         invariant_names: $name::INVARIANT_NAMES,
                         inv_eval_error: $name::INV_EVAL_ERROR,
@@ -407,6 +435,7 @@ macro_rules! models {
                             action: $name::live::ACTION,
                             checks: $name::live::CHECKS,
                         },
+                        labels_each_copy: true,
                     };
                     &META
                 }
@@ -771,32 +800,34 @@ impl CSet {
     }
 }
 
-/// Runs `f` on every item of `segs` across `threads` workers (at least one), each with its own state from
-/// `init`, handing out work in chunks of `CHUNK`; returns the workers' states
+/// Runs `f` on every item of `segs` across up to `threads` workers, each with its own state
+/// from `init`, handing out work in chunks of `CHUNK`; returns the workers' states. A worker
+/// takes at least one chunk, so a level of one chunk runs on this thread: the small levels of
+/// a small spec cost no thread spawns, which took longer than their search
 pub(crate) fn par_over<T: Sync, S: Send, V: AsRef<[T]> + Sync>(segs: &[V], threads: usize, init: impl Fn() -> S + Sync, f: impl Fn(&mut S, &T) + Sync) -> Vec<S> {
     const CHUNK: usize = 1024;
     let chunks: Vec<(usize, usize)> = segs.iter().enumerate().flat_map(|(g, v)| (0..v.as_ref().len()).step_by(CHUNK).map(move |a| (g, a))).collect();
     let idx = AtomicUsize::new(0);
+    let work = || {
+        let mut st = init();
+        loop {
+            let k = idx.fetch_add(1, Ordering::Relaxed);
+            let Some(&(g, a)) = chunks.get(k) else { break };
+            let seg = segs[g].as_ref();
+            for x in &seg[a..(a + CHUNK).min(seg.len())] {
+                f(&mut st, x);
+            }
+        }
+
+        st
+    };
+    let workers = threads.min(chunks.len()).max(1);
+    if workers == 1 {
+        return vec![work()];
+    }
+
     std::thread::scope(|sc| {
-        // no worker would leave every item undone, which a table's rehash takes as no key
-        let handles: Vec<_> = (0..threads.max(1))
-            .map(|_| {
-                sc.spawn(|| {
-                    let mut st = init();
-                    loop {
-                        let k = idx.fetch_add(1, Ordering::Relaxed);
-                        let Some(&(g, a)) = chunks.get(k) else { break };
-                        let seg = segs[g].as_ref();
-                        for x in &seg[a..(a + CHUNK).min(seg.len())] {
-                            f(&mut st, x);
-                        }
-                    }
-
-                    st
-                })
-            })
-            .collect();
-
+        let handles: Vec<_> = (0..workers).map(|_| sc.spawn(work)).collect();
         handles.into_iter().map(|h| h.join().expect("worker panicked")).collect()
     })
 }
@@ -1226,33 +1257,34 @@ fn expand_from<'t, P: Spec, V: AsRef<[P::St]> + Sync>(table: &'t FpTable, keep: 
     let added = AtomicU64::new(0);
     let stop = AtomicBool::new(false);
     let workers = threads.min(chunks.len().saturating_sub(from)).max(1);
-    let sinks = std::thread::scope(|sc| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                sc.spawn(|| {
-                    let mut sink = CpuSink::<P>::new(table, keep);
-                    while !stop.load(Ordering::Relaxed) {
-                        let k = idx.fetch_add(1, Ordering::Relaxed);
-                        let Some(&(g, a)) = chunks.get(k) else { break };
-                        let seg = segs[g].as_ref();
-                        for s in &seg[a..(a + CHUNK).min(seg.len())] {
-                            work(&mut sink, s);
-                        }
+    let run = || {
+        let mut sink = CpuSink::<P>::new(table, keep);
+        while !stop.load(Ordering::Relaxed) {
+            let k = idx.fetch_add(1, Ordering::Relaxed);
+            let Some(&(g, a)) = chunks.get(k) else { break };
+            let seg = segs[g].as_ref();
+            for s in &seg[a..(a + CHUNK).min(seg.len())] {
+                work(&mut sink, s);
+            }
 
-                        let d = sink.added - sink.told;
-                        sink.told = sink.added;
-                        if added.fetch_add(d, Ordering::Relaxed) + d >= trip || !sink.pending.is_empty() {
-                            stop.store(true, Ordering::Relaxed);
-                        }
-                    }
+            let d = sink.added - sink.told;
+            sink.told = sink.added;
+            if added.fetch_add(d, Ordering::Relaxed) + d >= trip || !sink.pending.is_empty() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
 
-                    sink
-                })
-            })
-            .collect();
-
-        handles.into_iter().map(|h| h.join().expect("worker panicked")).collect()
-    });
+        sink
+    };
+    // one chunk of work runs on this thread: a small spec's levels take less time than a spawn
+    let sinks = if workers == 1 {
+        vec![run()]
+    } else {
+        std::thread::scope(|sc| {
+            let handles: Vec<_> = (0..workers).map(|_| sc.spawn(run)).collect();
+            handles.into_iter().map(|h| h.join().expect("worker panicked")).collect()
+        })
+    };
 
     // each index a worker took below the end was a chunk it ran
     (sinks, idx.load(Ordering::Relaxed).min(chunks.len()))
@@ -1306,14 +1338,19 @@ pub struct CpuBfs<'a> {
     pub spill: &'a crate::spill::SpillArgs,
     pub auto: &'a AutoArgs,
     pub ck: &'a CheckpointArgs,
+    pub diag: &'a crate::explore::DiagArgs,
 }
 
 impl WithModel for CpuBfs<'_> {
     type Out = Result<Value>;
 
     fn run<P: Spec>(self) -> Result<Value> {
-        let Self { args, threads, slots, compact, spill, auto, ck } = self;
+        let Self { args, threads, slots, compact, spill, auto, ck, diag } = self;
         let t = args.trace;
+        if diag.any() {
+            return traced::<P>(crate::explore::run::<P>(args, threads, diag), t, threads);
+        }
+
         if !args.skip_liveness && P::meta().live.on {
             if compact.is_some() {
                 bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
@@ -1349,7 +1386,8 @@ impl WithModel for CpuBfs<'_> {
 /// `gen-cpu-bfs` once a model library, if the run names one, is installed
 #[cfg_attr(not(all(test, feature = "dynamic", not(feature = "sweep"))), allow(dead_code, reason = "the model ABI's tests run the search on a model they install themselves"))]
 pub(crate) fn cpu_run<M: Registry>(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>, spill: &crate::spill::SpillArgs, ck: &CheckpointArgs) -> Result<Value> {
-    with_installed::<M, _>(args, CpuBfs { args, threads, slots: Some(slots), compact, spill, auto: &AutoArgs::default(), ck })?
+    let diag = crate::explore::DiagArgs::default();
+    with_installed::<M, _>(args, CpuBfs { args, threads, slots: Some(slots), compact, spill, auto: &AutoArgs::default(), ck, diag: &diag })?
 }
 
 /// The CPU search that keeps going past every failure (`--continue`, continue_check.rs)

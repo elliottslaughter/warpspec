@@ -27,14 +27,30 @@ pub enum Failure {
         name: String,
     },
     Deadlock,
+    /// Building a successor of the last state overflowed the encoding, in the slot that first
+    /// did, when the model names one
+    Overflow {
+        slot: Option<u32>,
+    },
 }
 
 impl Failure {
-    /// The state the trace search looks for
-    pub fn target(&self) -> Target {
+    /// The state the breadth-first trace search looks for, which has no target for a
+    /// successor that overflowed
+    pub fn target(&self) -> Option<Target> {
         match self {
-            Failure::Invariant { code, .. } => Target::Invariant(*code),
-            Failure::Deadlock => Target::Deadlock,
+            Failure::Invariant { code, .. } => Some(Target::Invariant(*code)),
+            Failure::Deadlock => Some(Target::Deadlock),
+            Failure::Overflow { .. } => None,
+        }
+    }
+
+    /// The invariant code of the successor past a walk's last state that the trace ends on,
+    /// for `label`
+    pub fn end(&self) -> Option<u32> {
+        match self {
+            Failure::Invariant { code, .. } => Some(*code),
+            Failure::Deadlock | Failure::Overflow { .. } => None,
         }
     }
 }
@@ -49,15 +65,31 @@ pub struct Rendered {
 
 /// `path`, decoded with `layout`, as TLC prints a counterexample and as JSON
 pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
+    let n = path.states.len();
     let (kind, name, head) = match failure {
         Failure::Deadlock => ("deadlock", None, "Error: Deadlock reached.".to_string()),
+        Failure::Overflow { slot: Some(k) } => {
+            let a = layout.slot_name(*k);
+            (
+                "encoding overflow",
+                Some(a),
+                format!(
+                    "Error: Encoding overflow computing a successor of state {n} with action {a}"
+                ),
+            )
+        }
+        Failure::Overflow { slot: None } => (
+            "encoding overflow",
+            None,
+            format!("Error: Encoding overflow computing a successor of state {n}"),
+        ),
         Failure::Invariant {
             kind: InvKind::Violated,
             name,
             ..
         } => (
             "invariant",
-            Some(name),
+            Some(name.as_str()),
             format!("Error: Invariant {name} is violated"),
         ),
         Failure::Invariant {
@@ -66,7 +98,7 @@ pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
             ..
         } => (
             "invariant evaluation error",
-            Some(name),
+            Some(name.as_str()),
             format!("Error: Evaluating invariant {name} failed"),
         ),
         Failure::Invariant {
@@ -75,7 +107,7 @@ pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
             ..
         } => (
             "invariant encoding overflow",
-            Some(name),
+            Some(name.as_str()),
             format!("Error: Encoding overflow evaluating invariant {name}"),
         ),
     };
@@ -103,7 +135,7 @@ pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
                 });
                 text.push_str("Error: The behavior up to this point is:\n");
             }
-            text.push_str(&format!("State {}: <{action}>\n", i + 1));
+            text.push_str(&format!("State {}: <{}>\n", i + 1, op_name(action)));
         }
         text.push_str(&layout.fmt_state(s));
         text.push_str("\n\n");
@@ -118,6 +150,22 @@ pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
     }
 }
 
+/// The operator an action names, as TLC 1.7 prints a step: `Send` for the call
+/// `Send(p1,0)` a slot of TLC's split Next is named by
+pub fn op_name(action: &str) -> &str {
+    action.split_once('(').map_or(action, |(op, _)| op)
+}
+
+/// A step's `action`, its operator, and where the action is a call with constant arguments,
+/// its `call`
+pub(crate) fn action_fields(action: &str) -> Vec<(String, Value)> {
+    let mut out = vec![("action".to_string(), json!(op_name(action)))];
+    if action.contains('(') {
+        out.push(("call".to_string(), json!(action)));
+    }
+    out
+}
+
 /// One decoded state as JSON, `number` counting from 1 as TLC does, with its keys sorted
 pub(crate) fn step_json(
     layout: &Layout,
@@ -127,8 +175,8 @@ pub(crate) fn step_json(
     slot: Option<u32>,
 ) -> Value {
     let vars = layout.decode(s);
-    let mut step = vec![
-        ("action".to_string(), json!(action)),
+    let mut step = action_fields(action);
+    step.extend([
         ("state".to_string(), json!(number)),
         (
             "tla".to_string(),
@@ -138,7 +186,7 @@ pub(crate) fn step_json(
             "vars".to_string(),
             object(vars.iter().map(|(n, v)| (n.to_string(), v.to_json()))),
         ),
-    ];
+    ]);
     if let Some(k) = slot {
         step.push(("slot".to_string(), json!(k)));
     }
@@ -151,6 +199,11 @@ mod tests {
     use crate::layout::{Lay, Pos, Ty, Var};
 
     fn jugs() -> Layout {
+        jugs_named(&["FillSmallJug", "FillBigJug"])
+    }
+
+    /// `jugs` with these slot names
+    fn jugs_named(slots: &[&str]) -> Layout {
         let leaf = |off| Lay::Leaf {
             at: Pos {
                 word: 0,
@@ -171,7 +224,7 @@ mod tests {
                     lay: leaf(3),
                 },
             ],
-            vec!["FillSmallJug".into(), "FillBigJug".into()],
+            slots.iter().map(|s| s.to_string()).collect(),
             vec![],
         )
         .unwrap()
@@ -180,7 +233,6 @@ mod tests {
     #[test]
     fn renders_as_the_cpu_runner() {
         let path = Path {
-            target: Target::Invariant(1),
             states: vec![vec![0], vec![5]],
             slots: vec![1],
         };
@@ -200,13 +252,24 @@ mod tests {
         );
 
         let init = Path {
-            target: Target::Invariant(1),
             states: vec![vec![0]],
             slots: vec![],
         };
         assert_eq!(
             render(&jugs(), &init, &f).text,
             "Error: Invariant NotSolved is violated by the initial state:\n/\\ big = 0\n/\\ small = 0\n\n"
+        );
+        let over = render(&jugs(), &path, &Failure::Overflow { slot: Some(0) });
+        assert!(
+            over.text.starts_with(
+                "Error: Encoding overflow computing a successor of state 2 with action FillSmallJug.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n"
+            ),
+            "{}",
+            over.text
+        );
+        assert_eq!(
+            over.json["violation"].to_string(),
+            r#"{"kind":"encoding overflow","name":"FillSmallJug"}"#
         );
         let dead = render(&jugs(), &init, &Failure::Deadlock);
         assert!(
@@ -225,5 +288,25 @@ mod tests {
         assert!(render(&jugs(), &init, &eval).text.starts_with(
             "Error: Evaluating invariant Inv failed.\nError: The behavior up to this point is:\n"
         ));
+    }
+
+    /// A slot named by a call with constant arguments prints as its operator, as TLC 1.7
+    /// prints it, and keeps the call in its JSON `call`
+    #[test]
+    fn names_a_call_by_its_operator() {
+        let path = Path {
+            states: vec![vec![0], vec![5]],
+            slots: vec![1],
+        };
+        let f = Failure::Invariant {
+            code: 1,
+            kind: InvKind::Violated,
+            name: "NotSolved".into(),
+        };
+        let r = render(&jugs_named(&["Fill(small)", "Fill(big)"]), &path, &f);
+        assert!(r.text.contains("State 2: <Fill>\n"));
+        assert_eq!(r.json["trace"][1]["action"], "Fill");
+        assert_eq!(r.json["trace"][1]["call"], "Fill(big)");
+        assert!(r.json["trace"][0].get("call").is_none());
     }
 }

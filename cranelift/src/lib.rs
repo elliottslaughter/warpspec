@@ -74,8 +74,10 @@ impl std::error::Error for Error {}
 ///
 /// The compiled code appends each emitted state's `words` words at `states + len * words`,
 /// calling `grow` first whenever `len == cap`; `grow` must leave `cap > len` (it may move
-/// `states`). It adds one to `generated` per successor Next generates and sets `overflow` to 1
-/// when a value leaves the range its encoding holds. [`StateBuf`] is a safe owner of one
+/// `states`). It adds one to `generated` per successor Next generates, and one to `overflow`
+/// per successor whose value leaves the range its encoding holds, setting `overflow_at` to
+/// `len` at the first of those, so a host can place it among the states. [`StateBuf`] is a
+/// safe owner of one
 #[repr(C)]
 #[derive(Debug)]
 pub struct Sink {
@@ -87,6 +89,8 @@ pub struct Sink {
     pub generated: u64,
     pub overflow: u64,
     pub grow: unsafe extern "C" fn(*mut Sink),
+    /// The states emitted before the first overflow; meaningful once `overflow` is nonzero
+    pub overflow_at: u64,
 }
 
 /// Byte offsets of [`Sink`]'s fields, as the compiled code addresses them
@@ -97,6 +101,7 @@ pub(crate) mod sink_layout {
     pub const GENERATED: i32 = 24;
     pub const OVERFLOW: i32 = 32;
     pub const GROW: i32 = 40;
+    pub const OVERFLOW_AT: i32 = 48;
 }
 
 const _: () = {
@@ -106,6 +111,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Sink, generated) == sink_layout::GENERATED as usize);
     assert!(std::mem::offset_of!(Sink, overflow) == sink_layout::OVERFLOW as usize);
     assert!(std::mem::offset_of!(Sink, grow) == sink_layout::GROW as usize);
+    assert!(std::mem::offset_of!(Sink, overflow_at) == sink_layout::OVERFLOW_AT as usize);
 };
 
 /// A growable buffer of states behind a [`Sink`], for one `successors` call at a time
@@ -130,6 +136,7 @@ impl StateBuf {
                 generated: 0,
                 overflow: 0,
                 grow: grow_state_buf,
+                overflow_at: 0,
             },
             words,
             store,
@@ -142,6 +149,7 @@ impl StateBuf {
         self.sync();
         self.sink.generated = 0;
         self.sink.overflow = 0;
+        self.sink.overflow_at = 0;
     }
 
     /// Points the sink at the store as it is now
@@ -182,7 +190,10 @@ impl StateBuf {
     }
 
     pub fn overflow(&mut self) {
-        self.sink.overflow = 1;
+        if self.sink.overflow == 0 {
+            self.sink.overflow_at = self.len() as u64;
+        }
+        self.sink.overflow += 1;
     }
 
     /// Successors generated since the last clear
@@ -192,6 +203,16 @@ impl StateBuf {
 
     pub fn overflowed(&self) -> bool {
         self.sink.overflow != 0
+    }
+
+    /// Successors that overflowed since the last clear
+    pub fn overflow_count(&self) -> u64 {
+        self.sink.overflow
+    }
+
+    /// The states emitted before the first overflow, or None without one
+    pub fn overflow_at(&self) -> Option<usize> {
+        self.overflowed().then_some(self.sink.overflow_at as usize)
     }
 
     pub fn len(&self) -> usize {

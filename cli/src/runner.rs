@@ -10,7 +10,6 @@ use crate::backend::GpuToolchain;
 use crate::cache::{self, Cache};
 use crate::gpu_build;
 use crate::outcome::{Stop, StopKind};
-use crate::runtime::SharedTree;
 
 /// The model's name inside the runner: its module, and the prefix of its GPU kernels
 pub const MODEL_NAME: &str = "user_spec";
@@ -27,7 +26,6 @@ pub struct Runner {
 /// What a runner build needs
 pub struct BuildPlan<'a> {
     pub cache: &'a Cache,
-    pub tree: &'a SharedTree,
     /// Where model.rs sits and the runner goes
     pub model_dir: &'a Path,
     pub gpu: Option<&'a GpuToolchain>,
@@ -91,7 +89,13 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, BuildError> {
     let start = Instant::now();
     let model = plan.model_dir.join("model.rs");
     let (host_dir, features) = match plan.gpu {
-        None => (plan.tree.host_dir(), "sweep,lean"),
+        // the shared tree is written the first time a runner is built from it
+        None => (
+            crate::runtime::shared(plan.cache)
+                .map_err(|e| io("write the runtime sources", e))?
+                .host_dir(),
+            "sweep,lean",
+        ),
         Some(tc) => (gpu_build::tree(plan, tc, &model)?.host_dir(), "gpu,sweep"),
     };
 
@@ -231,6 +235,21 @@ pub struct Checkpoint {
     pub recover: Option<PathBuf>,
 }
 
+/// `--dump-dot PATH` and `--coverage`, which the CPU driver alone reports
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Diagnostics {
+    /// Where to write the state graph, absolute so it does not depend on the runner's
+    /// directory
+    pub dump_dot: Option<PathBuf>,
+    pub coverage: bool,
+}
+
+impl Diagnostics {
+    pub fn any(&self) -> bool {
+        self.dump_dot.is_some() || self.coverage
+    }
+}
+
 /// How to run a runner
 pub struct RunPlan {
     pub threads: usize,
@@ -244,11 +263,18 @@ pub struct RunPlan {
 /// What the runner does: search every reachable state breadth first, search behaviors up to
 /// a number of states depth first, or walk random behaviors
 pub enum Search {
-    Bfs(Bfs),
+    /// Boxed, as it holds every sizing and diagnostic the other searches lack
+    Bfs(Box<Bfs>),
     /// `--dfid`: behaviors of at most this many states, on one thread with none of the BFS's
     /// sizes
     Dfid(NonZeroU32),
     Simulate(Simulate),
+    /// One behavior of a simulation alone, as the whole run walks it: the counterexample of
+    /// the behavior a GPU simulation found failing
+    Replay {
+        sim: Simulate,
+        behavior: u64,
+    },
 }
 
 /// A breadth-first search's sizing, on the CPU or the GPU driver
@@ -267,6 +293,7 @@ pub struct Bfs {
     pub trace_limit: Option<u64>,
     /// `--continue`, which only the CPU driver takes
     pub continue_search: bool,
+    pub diagnostics: Diagnostics,
 }
 
 /// `--simulate`: how many random behaviors to walk, how far, and the seed they derive from
@@ -298,13 +325,7 @@ pub fn run(exe: &Exe, plan: &RunPlan) -> Result<RunOutput, Stop> {
     let start = Instant::now();
     let failed =
         |e: std::io::Error| Stop::new(StopKind::Runner, format!("run {}: {e}", runner.display()));
-    let checkpointing = matches!(
-        &plan.search,
-        Search::Bfs(Bfs {
-            checkpoint: Some(_),
-            ..
-        })
-    );
+    let checkpointing = matches!(&plan.search, Search::Bfs(b) if b.checkpoint.is_some());
     let spills = match &plan.search {
         Search::Bfs(bfs) => spill_dirs(bfs),
         _ => Vec::new(),
@@ -355,7 +376,8 @@ pub fn run(exe: &Exe, plan: &RunPlan) -> Result<RunOutput, Stop> {
 
 /// The directory an auto-sized CPU table spills to, when `bfs` runs one
 fn auto_spill_dir(bfs: &Bfs) -> Option<&Path> {
-    // --continue and checkpoints keep a fixed table, so only an auto-sized table spills there
+    // --continue and checkpoints keep a fixed table, and the dump and coverage's labeled search
+    // a visited set of its own, so only an auto-sized table spills there
     let checkpointed = bfs
         .checkpoint
         .as_ref()
@@ -365,7 +387,7 @@ fn auto_spill_dir(bfs: &Bfs) -> Option<&Path> {
         bfs.slots,
         bfs.compact,
         bfs.continue_search,
-        checkpointed,
+        checkpointed || bfs.diagnostics.any(),
     ) {
         (false, None, None, false, false) => bfs.auto_spill_dir.as_deref(),
         _ => None,
@@ -451,13 +473,16 @@ pub fn command_for(exe: &Exe, plan: &RunPlan) -> Command {
     cmd.args(lead);
     let threads = plan.threads.to_string();
     match &plan.search {
-        Search::Simulate(sim) => {
+        Search::Simulate(sim) | Search::Replay { sim, .. } => {
             cmd.arg("gen-cpu-simulate")
                 .args(&model)
                 .args(["--threads", &threads]);
             cmd.arg("--num-traces").arg(sim.traces.to_string());
             cmd.arg("--depth").arg(sim.depth.to_string());
             cmd.arg("--seed").arg(sim.seed.to_string());
+            if let Search::Replay { behavior, .. } = &plan.search {
+                cmd.arg("--replay").arg(behavior.to_string());
+            }
         }
         Search::Dfid(depth) => {
             cmd.arg("gen-cpu-dfid")
@@ -507,6 +532,14 @@ pub fn command_for(exe: &Exe, plan: &RunPlan) -> Command {
             if bfs.continue_search {
                 cmd.arg("--continue");
             }
+            if !bfs.gpu {
+                if let Some(p) = &bfs.diagnostics.dump_dot {
+                    cmd.arg("--dump-dot").arg(p);
+                }
+                if bfs.diagnostics.coverage {
+                    cmd.arg("--coverage");
+                }
+            }
         }
     }
     if plan.skip_liveness {
@@ -548,14 +581,14 @@ mod tests {
     }
 
     #[test]
-    fn frontier_reaches_only_the_gpu_driver_and_spill_both() {
+    fn frontier_reaches_only_the_gpu_driver_diagnostics_only_the_cpu_and_spill_both() {
         let args = |gpu| {
             let plan = RunPlan {
                 threads: 4,
                 skip_liveness: true,
                 no_deadlock: true,
                 no_trace: false,
-                search: Search::Bfs(Bfs {
+                search: Search::Bfs(Box::new(Bfs {
                     slots: None,
                     compact: Some(64),
                     frontier: Some(1 << 20),
@@ -572,7 +605,11 @@ mod tests {
                     gpu,
                     trace_limit: None,
                     continue_search: false,
-                }),
+                    diagnostics: Diagnostics {
+                        dump_dot: Some("/d.dot".into()),
+                        coverage: true,
+                    },
+                })),
             };
             command_for(&Exe::Built("/r".into()), &plan)
                 .get_args()
@@ -586,7 +623,7 @@ mod tests {
         );
         assert_eq!(
             args(false),
-            "gen-cpu-bfs --model user_spec --threads 4 --compact 64 --spill /s --spill-ram 4096 --checkpoint /c --checkpoint-interval 0 --recover /c --skip-liveness --no-deadlock"
+            "gen-cpu-bfs --model user_spec --threads 4 --compact 64 --spill /s --spill-ram 4096 --checkpoint /c --checkpoint-interval 0 --recover /c --dump-dot /d.dot --coverage --skip-liveness --no-deadlock"
         );
     }
 
@@ -607,13 +644,13 @@ mod tests {
 
     #[test]
     fn auto_spill_dir_reaches_only_an_auto_sized_cpu_run() {
-        let args = |gpu, slots, continue_search, checkpoint: Option<Checkpoint>| {
+        let with = |gpu, slots, continue_search, checkpoint: Option<Checkpoint>, diagnostics| {
             let plan = RunPlan {
                 threads: 4,
                 skip_liveness: false,
                 no_trace: false,
                 no_deadlock: false,
-                search: Search::Bfs(Bfs {
+                search: Search::Bfs(Box::new(Bfs {
                     slots,
                     compact: None,
                     frontier: None,
@@ -623,7 +660,8 @@ mod tests {
                     gpu,
                     trace_limit: None,
                     continue_search,
-                }),
+                    diagnostics,
+                })),
             };
             command_for(&Exe::Built("/r".into()), &plan)
                 .get_args()
@@ -631,6 +669,29 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
+        let args = |gpu, slots, continue_search, checkpoint| {
+            with(
+                gpu,
+                slots,
+                continue_search,
+                checkpoint,
+                Diagnostics::default(),
+            )
+        };
+        // the dump and coverage's labeled search keeps a visited set of its own
+        assert_eq!(
+            with(
+                false,
+                None,
+                false,
+                None,
+                Diagnostics {
+                    dump_dot: None,
+                    coverage: true,
+                }
+            ),
+            "gen-cpu-bfs --model user_spec --threads 4 --coverage"
+        );
         assert_eq!(
             args(false, None, false, None),
             "gen-cpu-bfs --model user_spec --threads 4 --auto-spill-dir /c/spill"
@@ -697,6 +758,30 @@ mod tests {
         assert_eq!(
             args.join(" "),
             "gen-cpu-simulate --model user_spec --threads 3 --num-traces 500 --depth 40 --seed 9 --no-trace"
+        );
+
+        // the replay of one behavior keeps the run's plan, so it draws what the run drew
+        let replay = RunPlan {
+            threads: 1,
+            skip_liveness: true,
+            no_deadlock: true,
+            no_trace: false,
+            search: Search::Replay {
+                sim: Simulate {
+                    traces: 500,
+                    depth: 40,
+                    seed: 9,
+                },
+                behavior: 141,
+            },
+        };
+        let args: Vec<String> = command_for(&Exe::Built("/r".into()), &replay)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args.join(" "),
+            "gen-cpu-simulate --model user_spec --threads 1 --num-traces 500 --depth 40 --seed 9 --replay 141 --skip-liveness --no-deadlock"
         );
     }
 }

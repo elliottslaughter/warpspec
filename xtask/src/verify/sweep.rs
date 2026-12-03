@@ -11,9 +11,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use color_eyre::eyre::{Result, bail, eyre};
+use serde_json::Value;
 
-use super::{Agreement, Got, Oracle, Outcome, parse_run};
-use crate::util::{self, Catalog, Waited, capture, py_splitlines, py_strip, say};
+use super::{Agreement, Got, Oracle, Outcome, counts_of, parse_run};
+use crate::util::{self, Catalog, ManifestModel, Waited, capture, py_splitlines, py_strip, say};
 
 /// The sweep's settings, each with the environment variable the Python script read
 #[derive(Clone, Debug)]
@@ -155,6 +156,42 @@ pub fn judge(oracle: &Oracle, got: &Got, safety_only: bool) -> (String, String) 
     (exp, verdict)
 }
 
+/// `verdict`, or `SOUND (TLC: ...)` when the run disagrees with TLC but reports the model's
+/// `soundResult`, a verdict TLC gets wrong, and its `summary` has the recorded counts, which
+/// are TLC's whatever the verdict and must all be recorded. Such a row does not count as agreeing with TLC
+pub fn sound(
+    m: &ManifestModel,
+    got: &Got,
+    summary: Option<&Value>,
+    expected: &str,
+    verdict: String,
+) -> Result<String> {
+    let Some(s) = &m.sound else {
+        return Ok(verdict);
+    };
+    let want = Outcome::from_result(s, m.counts);
+    if let Outcome::Other(_) = want {
+        bail!(
+            "{}: the manifest's soundResult {s:?} is not a verdict",
+            m.cfg_path
+        );
+    }
+    // TLC's counts are what a SOUND row still agrees on, so it needs all of them
+    let Some(c) = m.counts else {
+        bail!(
+            "{}: a soundResult needs the manifest's distinctStates, totalStates and stateDepth",
+            m.cfg_path
+        );
+    };
+    let counted = summary.and_then(|v| counts_of(v).ok()) == Some(c);
+    Ok(match want.compare(got) {
+        Agreement::Exact | Agreement::OutcomeOnly if verdict == "FAIL" && counted => {
+            format!("SOUND (TLC: {expected})")
+        }
+        _ => verdict,
+    })
+}
+
 /// The expected column for a model that never ran
 pub fn expected_unrun(oracle: &Oracle) -> String {
     let exp = match &oracle.outcome {
@@ -196,7 +233,7 @@ impl Sweep<'_> {
     /// Writes one cfg's model; a generator failure becomes the cfg's row. A model whose
     /// PROPERTIES the generator cannot lower for the liveness pass is generated again with
     /// `--skip-liveness`, and its row is marked SAFETY ONLY
-    fn generate(&self, cfg: &str, int_bits: u32) -> Result<Result<Generated, CheckRow>> {
+    fn generate(&self, cfg: &str, int_bits: Option<u32>) -> Result<Result<Generated, CheckRow>> {
         let m = self.catalog.get(cfg)?;
         let name = format!("s_{}", util::slug(cfg));
         let dir = m
@@ -211,11 +248,14 @@ impl Sweep<'_> {
             let mut cmd = Command::new(&self.opts.gen_bin);
             cmd.arg(spec)
                 .arg(&m.cfg)
-                .arg(self.out_dir.join(format!("{name}.rs")))
-                .arg("--int-bits")
-                .arg(int_bits.to_string())
-                .args(extra)
-                .current_dir(dir);
+                .arg(self.out_dir.join(format!("{name}.rs")));
+            // left out unless widening, since an explicit --int-bits also lets an
+            // integer typed by Init's values reopen below them, which the default run
+            // a user gets does not
+            if let Some(bits) = int_bits {
+                cmd.arg("--int-bits").arg(bits.to_string());
+            }
+            cmd.args(extra).current_dir(dir);
             util::capture_now(&mut cmd)
         };
         let mut c = run(&[])?;
@@ -371,16 +411,23 @@ impl Sweep<'_> {
         }
 
         let c = last.expect("the loop runs at least once");
-        let (got, _) = parse_run(c.status.success(), &c.stdout, &c.both(), 120)?;
+        let (got, summary) = parse_run(c.status.success(), &c.stdout, &c.both(), 120)?;
         let head = fs::read_to_string(self.out_dir.join(format!("{}.rs", g.name)))?;
         let safety_only =
             self.opts.spill.is_some() || util::first_chars(&head, 4000).contains("SAFETY ONLY");
         let (expected, verdict) = judge(&oracle, &got, safety_only);
+        let verdict = sound(
+            self.catalog.get(&g.cfg)?,
+            &got,
+            summary.as_ref(),
+            &expected,
+            verdict,
+        )?;
         Ok(row(expected, got.to_string(), &verdict))
     }
 
     /// Generates, builds and checks `cfgs`; returns a row per cfg
-    fn run(&self, cfgs: &[String], int_bits: u32) -> Result<BTreeMap<String, CheckRow>> {
+    fn run(&self, cfgs: &[String], int_bits: Option<u32>) -> Result<BTreeMap<String, CheckRow>> {
         let mut rows = BTreeMap::new();
         let mut names = Vec::new();
         for cfg in cfgs {
@@ -521,7 +568,7 @@ pub fn sweep_check(root: &Path, opts: &SweepOpts) -> Result<Vec<CheckRow>> {
         out_dir: root.join("model/sweep"),
     };
     fs::create_dir_all(&sweep.out_dir)?;
-    let first = sweep.run(&cfgs, 5)?;
+    let first = sweep.run(&cfgs, None)?;
     let mut rows: Vec<CheckRow> = cfgs.iter().map(|c| first[c].clone()).collect();
     let write = |rows: &[CheckRow]| {
         let mut lines = vec![CHECK_HEADER.to_string()];
@@ -537,7 +584,7 @@ pub fn sweep_check(root: &Path, opts: &SweepOpts) -> Result<Vec<CheckRow>> {
         .map(|r| r.cfg.clone())
         .collect();
     if !wide.is_empty() {
-        let redo = sweep.run(&wide, 8)?;
+        let redo = sweep.run(&wide, Some(8))?;
         for row in &mut rows {
             if let Some(r) = redo.get(&row.cfg) {
                 *row = r.clone();

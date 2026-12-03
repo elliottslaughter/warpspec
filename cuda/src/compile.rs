@@ -16,8 +16,8 @@ use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 use warpspec_lir::ir::Module;
 use warpspec_ptx::Target;
 
-use crate::Model;
 use crate::nvrtc::{Nvrtc, NvrtcError};
+use crate::{Model, Program};
 
 /// A model's kernels, compiled or read from the cache, with the model they were compiled
 /// from. Only [`compile`] makes one, so the state layout the search sizes its buffers by is
@@ -25,6 +25,7 @@ use crate::nvrtc::{Nvrtc, NvrtcError};
 #[derive(Clone, Debug)]
 pub struct Kernels {
     model: Model,
+    program: Program,
     arch: String,
     cubin: Option<Vec<u8>>,
     ptx: Option<String>,
@@ -56,6 +57,11 @@ impl Kernels {
     /// The model they were compiled from
     pub fn model(&self) -> &Model {
         &self.model
+    }
+
+    /// Which kernels they are
+    pub fn program(&self) -> Program {
+        self.program
     }
 
     /// The target they were compiled for, such as `sm_120`
@@ -150,17 +156,28 @@ pub fn options(arch: &str) -> Vec<String> {
     o
 }
 
-/// The kernels of `model` for `arch` (such as `sm_120`): from `cache`, a directory, when it
-/// holds them, else compiled with `nvrtc` and stored there
+/// The search kernels of `model` for `arch` (such as `sm_120`): from `cache`, a directory,
+/// when it holds them, else compiled with `nvrtc` and stored there
 pub fn compile(
     nvrtc: &Nvrtc,
     model: &Model,
     arch: &str,
     cache: Option<&Path>,
 ) -> Result<Kernels, CompileError> {
+    compile_program(nvrtc, model, Program::Search, arch, cache)
+}
+
+/// `compile`, for the kernels `program` names
+pub fn compile_program(
+    nvrtc: &Nvrtc,
+    model: &Model,
+    program: Program,
+    arch: &str,
+    cache: Option<&Path>,
+) -> Result<Kernels, CompileError> {
     let start = Instant::now();
     let version = format!("{}.{}", nvrtc.version.0, nvrtc.version.1);
-    let src = model.source();
+    let src = model.program_source(program);
     let opts = options(arch);
     let key = {
         let mut h = Sha256::new();
@@ -180,6 +197,7 @@ pub fn compile(
     {
         return Ok(Kernels {
             model: model.clone(),
+            program,
             arch: arch.to_string(),
             cubin,
             ptx,
@@ -214,6 +232,7 @@ pub fn compile(
     }
     Ok(Kernels {
         model: model.clone(),
+        program,
         arch: arch.to_string(),
         cubin: out.cubin,
         ptx: out.ptx,
@@ -281,6 +300,8 @@ pub fn compile_direct(
     }
     Ok(Kernels {
         model: model.clone(),
+        // the emitter writes only the search's kernels, bfs.cuh's
+        program: Program::Search,
         arch: arch.to_string(),
         cubin: None,
         ptx: Some(ptx),

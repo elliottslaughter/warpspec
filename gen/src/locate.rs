@@ -66,6 +66,66 @@ impl Source {
     }
 }
 
+/// Where the spec at `path`, or another module in its directory, first writes `needle`
+/// outside a comment, for a refusal that names an operator call rather than a definition
+pub fn call_site(path: &Path, needle: &str) -> Option<Location> {
+    let mut files = vec![path.to_path_buf()];
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if let Ok(dir) = std::fs::read_dir(dir) {
+        let mut others: Vec<_> = dir
+            .filter_map(|e| Some(e.ok()?.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "tla") && p != path)
+            .collect();
+        others.sort();
+        files.extend(others);
+    }
+    files.into_iter().find_map(|f| {
+        let text = uncommented(&std::fs::read_to_string(&f).ok()?);
+        let at = text.find(needle)?;
+        let line = text[..at].matches('\n').count() as u32 + 1;
+        let column = (at - text[..at].rfind('\n').map_or(0, |i| i + 1)) as u32 + 1;
+        Some(Location {
+            file: f.display().to_string(),
+            line,
+            column,
+        })
+    })
+}
+
+/// `text` with its comments blanked, keeping every other byte where it was
+fn uncommented(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = b.to_vec();
+    let (mut i, mut depth) = (0, 0usize);
+    while i < b.len() {
+        if b[i..].starts_with(b"(*") {
+            depth += 1;
+            out[i] = b' ';
+            out[i + 1] = b' ';
+            i += 2;
+        } else if depth > 0 && b[i..].starts_with(b"*)") {
+            depth -= 1;
+            out[i] = b' ';
+            out[i + 1] = b' ';
+            i += 2;
+        } else if depth == 0 && b[i..].starts_with(b"\\*") {
+            while i < b.len() && b[i] != b'\n' {
+                out[i] = b' ';
+                i += 1;
+            }
+        } else {
+            if depth > 0 && b[i] != b'\n' && b[i].is_ascii() {
+                out[i] = b' ';
+            }
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +161,22 @@ mod tests {
         assert_eq!(loc(src.definition("Hidden")), None);
         assert_eq!(loc(src.definition("Proved")), None);
         assert_eq!(loc(src.definition("Hidden2")), Some((15, 1)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finds_a_call_outside_comments() {
+        let dir = std::env::temp_dir().join(format!("ws-call-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Spec.tla");
+        std::fs::write(
+            &path,
+            "---- MODULE Spec ----\n\\* TLCGet(\"level\") here is a comment\n(* and TLCGet(\"level\") *)\nInv == TLCGet(\"level\") < 3\n====\n",
+        )
+        .unwrap();
+        let at = call_site(&path, "TLCGet(\"level\")").expect("found");
+        assert_eq!((at.line, at.column), (4, 8));
+        assert!(call_site(&path, "PrintT").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

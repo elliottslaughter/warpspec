@@ -219,17 +219,21 @@ static CHECKER_ERROR: LazyLock<Regex> =
 /// The counts in a host run's JSON summary
 pub fn summary_counts(json: &str) -> Result<(Counts, Value)> {
     let v: Value = serde_json::from_str(json).wrap_err("the host's summary is not JSON")?;
+    Ok((counts_of(&v)?, v))
+}
+
+/// The counts in a host's parsed JSON summary
+pub fn counts_of(v: &Value) -> Result<Counts> {
     let field = |k: &str| {
         v.get(k)
             .and_then(Value::as_u64)
             .ok_or_else(|| eyre!("the host's summary has no count {k}"))
     };
-    let c = Counts {
+    Ok(Counts {
         distinct: field("distinct")?,
         generated: field("generated_all")?,
         depth: field("depth")?,
-    };
-    Ok((c, v))
+    })
 }
 
 /// Parses a host run (`gen-cpu-bfs` or `gen-gpu-bfs`): its JSON summary (including liveness
