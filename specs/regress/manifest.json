@@ -1591,6 +1591,46 @@
           "stateDepth": 1
         }
       ]
+    },
+    {
+      "path": "specs/regress/MapLazy.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapLazyHolds.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 8,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapLazyBad.cfg",
+          "result": "safety failure: Bad"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapEmptyBag.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapEmptyBag.cfg",
+          "result": "success",
+          "distinctStates": 16,
+          "totalStates": 41,
+          "stateDepth": 7
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapSmallTypeOK.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapSmallTypeOK.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 12,
+          "stateDepth": 1
+        }
+      ]
     }
   ]
 }

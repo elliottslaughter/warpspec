@@ -298,6 +298,10 @@ pub struct Frame<'a> {
 
 pub type Env<'a> = Option<Rc<Frame<'a>>>;
 
+/// A function constructor `[x \in S |-> e]` as `Gen::cons_of` finds it: the scope its body
+/// sees, its bound, its body, and the calls passed to reach it
+type Cons<'a> = (Env<'a>, &'a Bound, &'a Ast, u32);
+
 thread_local! {
     static FRAMES: Cell<u64> = const { Cell::new(0) };
 }
@@ -3769,6 +3773,28 @@ impl<'a> Gen<'a> {
 
     /// The `t.width()` bits that encode `v`, recording range checks: a u64, or a u128 for a
     /// sequence wider than a word
+    /// Requests that a sequence inferred from an Init that gives only <<>>, such as an empty
+    /// bag, widen into a map, for a function `g` stored into it that is no sequence: the keys
+    /// no sequence of `cap` elements holds, and the values. A key in 1..cap widens the map
+    /// later, if it is ever stored
+    fn widen_to_map(&self, elem: &Ty, cap: usize, g: &[(CV, V)]) {
+        let Ty::Enum(u) = elem else {
+            return;
+        };
+        let Some(path) = u.tag.as_deref().and_then(|t| t.strip_suffix("[_]")) else {
+            return;
+        };
+        let dom = Univ::tagged(vec![], format!("{path}[dom]"));
+        for (k, x) in g {
+            if !matches!(k, CV::Int(i) if (1..=cap as i64).contains(i)) {
+                want(&dom, k);
+            }
+            if let Some(x) = shape(self, x) {
+                want(u, &x);
+            }
+        }
+    }
+
     pub fn encode(&self, cx: &mut Cx, t: &Ty, v: &V) -> R<String> {
         let w = t.width()?;
         // only a sequence is held in a u128; an aggregate holding one is never packed whole
@@ -3890,12 +3916,19 @@ impl<'a> Gen<'a> {
                 _ => {
                     let (lw, ew, _) = Self::seq_parts(t);
                     let wd = Word::of(t);
-                    let Some(g) = graph(v) else {
-                        return Err(format!("expected a sequence, got {v:?}"));
+                    let g = match v {
+                        V::Map { keys, dom, vals } => {
+                            let some =
+                                (0..keys.len()).filter(|&i| dom[i / 64].1 >> (i % 64) & 1 == 1);
+                            some.map(|i| (keys.list[i].clone(), vals[i].clone()))
+                                .collect()
+                        }
+                        _ => graph(v).ok_or_else(|| format!("expected a sequence, got {v:?}"))?,
                     };
                     // a record or a function on another domain is no sequence, and packing its
                     // values as one would make it equal to one
-                    if seq_graph(v).is_none() {
+                    if matches!(v, V::Map { .. }) || seq_graph(v).is_none() {
+                        self.widen_to_map(elem, cap.unwrap_or(0), &g);
                         self.check(cx, "false".into(), Kind::Overflow);
                         return Ok(wd.zero().into());
                     }
@@ -6791,6 +6824,9 @@ impl<'a> Gen<'a> {
                             let len = self.seq_len(cx, t, c);
                             self.runtime_range(cx, &C(CV::Int(1)), &len)?
                         }
+                        V::E(..) => self
+                            .enum_domain(cx, &v)?
+                            .ok_or("DOMAIN of a non-function")?,
                         _ => C(CV::set(
                             graph(&v)
                                 .ok_or("DOMAIN of a non-function")?
@@ -7261,33 +7297,20 @@ impl<'a> Gen<'a> {
                         return self.call_rec(cx, &op, &app, vec![k]);
                     }
                 }
-                // TLC applies `[x \in S |-> e]` to k without building it: it evaluates e at k
-                // alone, and k outside S is its error
-                if let Ast::FuncCons(bounds, body) = &**f
-                    && let ([b], [a]) = (&bounds[..], &args[..])
-                    && !b.tuple
-                    && b.names.len() == 1
+                // TLC applies `[x \in S |-> e]` to k without building it, also where an
+                // operator returns it: it evaluates e at k alone, and k outside S is its error
+                if let [a] = &args[..]
+                    && let Some((fenv, b, body, hops)) = self.cons_of(cx, env, f, 0)?
                 {
-                    let s = self.ev(cx, env, &b.set)?;
-                    let k = self.ev(cx, env, a)?;
-                    if let Some(v) = self.apply_cons(cx, env, &b.names[0], &s, &k, body)? {
-                        return Ok(v);
+                    let d = self.depth.get();
+                    if d + hops >= MAX_CALL_DEPTH {
+                        return Err(format!("calls nest past {MAX_CALL_DEPTH}"));
                     }
-                    // a runtime key into a constant domain keeps the function's own bounds
-                    if !matches!(s, V::C(_)) || matches!(k, V::C(_)) {
-                        let inside = self.mem(cx, &k, &s)?;
-                        let e2 = bind(env, &b.names[0], Bind::Val(k));
-                        let v = self.ev_reached(cx, &e2, &inside, true, body)?;
-                        return match (v, &inside) {
-                            (Some(v), V::C(CV::Bool(true))) => Ok(v),
-                            (Some(v), V::B(c)) => {
-                                self.check(cx, c.clone(), Kind::Error);
-                                Ok(v)
-                            }
-                            _ => Err(crate::cv::eval_error(format!(
-                                "applying a function outside its domain {s:?}, or where its value fails"
-                            ))),
-                        };
+                    self.depth.set(d + hops);
+                    let r = self.apply_at(cx, env, &fenv, b, body, a);
+                    self.depth.set(d);
+                    if let Some(v) = r? {
+                        return Ok(v);
                     }
                 }
                 let fv = self.ev(cx, env, f)?;
@@ -7322,6 +7345,86 @@ impl<'a> Gen<'a> {
                 ));
             }
         })
+    }
+
+    /// The constructor `[x \in S |-> e]` of one plain bound that `f` evaluates to, seen through
+    /// calls of user operators, definitions and parameters bound to it, with the scope its
+    /// body sees and the number of calls passed. None for any other `f`, and under ENABLED of
+    /// an instance, whose fresh variables each call narrows
+    fn cons_of(&self, cx: &Cx, env: &Env<'a>, f: &'a Ast, hops: u32) -> R<Option<Cons<'a>>> {
+        /// The most definitions the generator follows to a constructor
+        const MAX_HOPS: u32 = 32;
+        if hops > MAX_HOPS || (hops > 0 && cx.fresh.is_some()) {
+            return Ok(None);
+        }
+        match f {
+            Ast::FuncCons(bounds, body) => Ok(match &bounds[..] {
+                [b] if !b.tuple && b.names.len() == 1 => Some((env.clone(), b, &**body, hops)),
+                _ => None,
+            }),
+            Ast::Apply(n, args) => {
+                if let Some(Bind::Op(_, _, body, _)) = self.op_named(env, n)
+                    && self.is_recursive(n, body)
+                {
+                    return Ok(None);
+                }
+                match self.user_call(env, n, args)? {
+                    Some((body, e)) => self.cons_of(cx, &e, body, hops + 1),
+                    None => Ok(None),
+                }
+            }
+            Ast::Ident(n) => match lookup_frame(env, n).map(|fr| fr.b.clone()) {
+                Some(Bind::Lazy(a, e)) => self.cons_of(cx, &e, a, hops + 1),
+                Some(_) => Ok(None),
+                // a definition, as `ident` finds it after variables, substitutions, constants
+                None if self.vars.iter().any(|v| v == n)
+                    || self.subst.get(n).is_some_and(|r| r != n)
+                    || self.consts.contains_key(n) =>
+                {
+                    Ok(None)
+                }
+                None => match self.defs.get(n).copied() {
+                    Some(d) if d.params.is_empty() => self.cons_of(cx, &None, &d.body, hops + 1),
+                    _ => Ok(None),
+                },
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// `[x \in S |-> e][a]`, the constructor in scope `fenv` and its argument `a` in `env`, at
+    /// a alone; None where the whole function must be built
+    fn apply_at(
+        &self,
+        cx: &mut Cx,
+        env: &Env<'a>,
+        fenv: &Env<'a>,
+        b: &'a Bound,
+        body: &'a Ast,
+        a: &'a Ast,
+    ) -> R<Option<V>> {
+        let s = self.ev(cx, fenv, &b.set)?;
+        let k = self.ev(cx, env, a)?;
+        if let Some(v) = self.apply_cons(cx, fenv, &b.names[0], &s, &k, body)? {
+            return Ok(Some(v));
+        }
+        // a runtime key into a constant domain keeps the function's own bounds
+        if matches!(s, V::C(_)) && !matches!(k, V::C(_)) {
+            return Ok(None);
+        }
+        let inside = self.mem(cx, &k, &s)?;
+        let e2 = bind(fenv, &b.names[0], Bind::Val(k));
+        let v = self.ev_reached(cx, &e2, &inside, true, body)?;
+        match (v, &inside) {
+            (Some(v), V::C(CV::Bool(true))) => Ok(Some(v)),
+            (Some(v), V::B(c)) => {
+                self.check(cx, c.clone(), Kind::Error);
+                Ok(Some(v))
+            }
+            _ => Err(crate::cv::eval_error(format!(
+                "applying a function outside its domain {s:?}, or where its value fails"
+            ))),
+        }
     }
 
     /// `[x \in S |-> e][k]` as TLC evaluates it, at k alone, taken apart by each constant a

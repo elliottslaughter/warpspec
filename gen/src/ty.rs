@@ -589,6 +589,16 @@ impl Ty {
                 // with no element in Init, the records Next stores type the elements, as a
                 // record in Init would; other values widen an enum of exactly those values
                 let stored = more(&t);
+                // a non-sequence function Next stores, such as a bag's first key, makes it a
+                // map over the keys Next stores, its values typed by what Next stores
+                let keys = more(&format!("{path}[dom]"));
+                if elems.is_empty() && !keys.is_empty() && !stored.is_empty() {
+                    let mut keys = keys;
+                    keys.sort();
+                    keys.dedup();
+                    let val = Ty::infer(&t, &stored, extra)?;
+                    return Ok(Ty::Map { keys: Rc::new(Univ::tagged(keys, format!("{path}[dom]"))), val: Box::new(val) });
+                }
                 let elem = if !elems.is_empty() {
                     Ty::infer(&t, &elems, extra)?
                 } else if stored.iter().any(|v| matches!(v, CV::Rec(_))) {

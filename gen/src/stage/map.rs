@@ -417,6 +417,17 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// The domain of a value held as one of a set of constant functions, such as a variable
+    /// typed by a small TypeOK set of functions on different domains: a set over every key
+    /// they have. None when a member is no function
+    pub(super) fn enum_domain(&self, cx: &mut Cx, v: &V) -> R<Option<V>> {
+        let Some(keys) = self.keys_of(v) else {
+            return Ok(None);
+        };
+        let keys = union(keys, vec![]);
+        Ok(self.as_map(cx, v, &keys)?.map(|(dom, _)| V::Set(keys, dom)))
+    }
+
     /// A universe holding every key of two function-like values, one of them a map; None when
     /// either is no function
     pub(super) fn map_keys(&self, a: &V, b: &V) -> Option<Rc<Univ>> {
