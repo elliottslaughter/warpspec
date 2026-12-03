@@ -281,6 +281,32 @@ pub fn dead(x: u32) -> u32 {
     w
 }
 
+// stores nothing reads, at indices that fold to literals: those out of range must still
+// panic, and only the one in range may go
+pub fn dead_oob(x: u64) -> u64 {
+    let mut a = [0u64; 1];
+    a[((x & 0) + 1) as usize] = 42;
+    7
+}
+
+pub fn dead_oob_outer(x: u64) -> u64 {
+    let mut g = [[0u64; 2]; 1];
+    g[((x & 0) + 1) as usize][0] = 1;
+    7
+}
+
+pub fn dead_oob_inner(x: u64) -> u64 {
+    let mut g = [[0u64; 2]; 1];
+    g[0][((x & 0) + 2) as usize] = 1;
+    7
+}
+
+pub fn dead_in_bounds(x: u64) -> u64 {
+    let mut g = [[0u64; 2]; 1];
+    g[0][((x & 0) + 1) as usize] = x;
+    7
+}
+
 pub fn negations(x: i16, b: bool) -> i16 {
     let n = -(-x);
     let m = !(!x);
@@ -381,4 +407,27 @@ fn each_rewrite_keeps_the_meaning() {
     assert!(!format!("{dead:?}").contains("Mul"), "{dead:?}");
     // `helper` itself has nothing to fold
     assert_eq!(size_of(&o, "helper"), size_of(&m, "helper"));
+
+    // a dead store out of its array's range panics before and after, at either level
+    for f in ["dead_oob", "dead_oob_outer", "dead_oob_inner"] {
+        for x in [0, 4, u64::MAX] {
+            let arg = || vec![Value::int(Int::U64, i128::from(x))];
+            for (it, which) in [(&a, "lowered"), (&b, "simplified")] {
+                let r = it.call(f, &mut arg(), None);
+                assert!(
+                    matches!(r, Err(interp::Error::Panic(_))),
+                    "{f}({x}) {which}: {r:?}"
+                );
+            }
+        }
+        let kept = format!("{:?}", o.func(f).unwrap().body);
+        assert!(kept.contains("Assign"), "{f}: {kept}");
+    }
+    // and one in range goes, with its array
+    let gone = format!("{:?}", o.func("dead_in_bounds").unwrap().body);
+    assert!(!gone.contains("Assign") && !gone.contains("Fill"), "{gone}");
+    assert_eq!(
+        b.call("dead_in_bounds", &mut [Value::int(Int::U64, 4)], None),
+        Ok(Value::int(Int::U64, 7))
+    );
 }

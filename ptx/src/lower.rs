@@ -956,10 +956,16 @@ impl<'m> Tr<'_, 'm> {
     fn index_src(&mut self, s: Src2<'m>, et: &Ty, n: u64, i: &'m Expr, write: bool) -> R<Src2<'m>> {
         let (stride, _) = size_align(et)?;
         if let ExprKind::Int(c) = i.kind {
-            let k = u64::try_from(c)
-                .ok()
-                .filter(|&k| k < n)
-                .ok_or_else(|| format!("index {c} out of bounds of an array of {n}"))?;
+            let k = match u64::try_from(c).ok().filter(|&k| k < n) {
+                Some(k) => k,
+                // Rust panics here whenever this runs, which may be never, so the code traps
+                // and what follows the trap, built on element 0, is dead
+                None if n > 0 => {
+                    self.b.push(Inst::Trap);
+                    0
+                }
+                None => return Err(format!("index {c} into an empty array")),
+            };
             return Ok(match s {
                 Src2::Loc(Loc::Vars(Vars::Node(ch))) => {
                     Src2::Loc(Loc::Vars(ch[k as usize].clone()))

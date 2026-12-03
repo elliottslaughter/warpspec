@@ -63,11 +63,10 @@ pub fn simplify(m: &Module) -> Module {
         for _ in 0..ROUNDS {
             let before = f.body.clone();
             let info = Info::of(f);
-            let tys: Vec<Ty> = f.locals.iter().map(|l| l.ty.clone()).collect();
             let mut fw = Forward {
                 consts: &consts,
                 info: &info,
-                tys: &tys,
+                tys: &info.tys,
                 subst: HashMap::new(),
             };
             fw.block(&mut f.body);
@@ -88,6 +87,8 @@ struct Info {
     /// Bound by a `let` or a parameter passed by value: its own storage, whose writes nothing
     /// else sees
     owned: Vec<bool>,
+    /// Each local's type
+    tys: Vec<Ty>,
 }
 
 impl Info {
@@ -137,7 +138,11 @@ impl Info {
         let fixed = (0..n)
             .map(|k| owned[k] && defs[k] == 1 && !written[k])
             .collect();
-        Info { fixed, owned }
+        Info {
+            fixed,
+            owned,
+            tys: f.locals.iter().map(|l| l.ty.clone()).collect(),
+        }
     }
 }
 
@@ -490,7 +495,9 @@ fn sweep(b: &mut Block, info: &Info, reads: &[u32]) {
                 continue;
             }
             Stmt::Assign { place, value }
-                if dead(place.root()) && droppable(value) && place_droppable(place) =>
+                if dead(place.root())
+                    && droppable(value)
+                    && in_bounds(place, &info.tys).is_some() =>
             {
                 continue;
             }
@@ -524,13 +531,22 @@ fn sweep(b: &mut Block, info: &Info, reads: &[u32]) {
     b.stmts = out;
 }
 
-fn place_droppable(p: &Place) -> bool {
+/// The type of `p` when naming it cannot panic, as writing a dead store to it must not:
+/// every index a literal within its array's length, at every level; `tys` are the locals'
+fn in_bounds<'t>(p: &Place, tys: &'t [Ty]) -> Option<&'t Ty> {
     match p {
-        Place::Local(_) => true,
+        Place::Local(l) => tys.get(l.0 as usize),
         Place::Index(b, i) => {
-            place_droppable(b) && droppable(i) && matches!(i.kind, ExprKind::Int(_))
+            let (elem, n) = in_bounds(b, tys)?.array()?;
+            match i.kind {
+                ExprKind::Int(k) if (0..i128::from(n)).contains(&k) => Some(elem),
+                _ => None,
+            }
         }
-        Place::Field(b, _) => place_droppable(b),
+        Place::Field(b, j) => match in_bounds(b, tys)? {
+            Ty::Tuple(ts) => ts.get(*j as usize),
+            _ => None,
+        },
     }
 }
 

@@ -699,22 +699,89 @@ fn fuzz_cases_match_the_interpreter() {
     );
     assert!(rows > 2000, "{rows} rows");
 
-    if let Some(ptxas) = ptxas() {
-        let dir = std::env::temp_dir().join(format!("warpspec-ptx-fuzz-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a scratch dir");
-        let path = dir.join("fuzz.ptx");
-        std::fs::write(&path, p.print()).expect("write the PTX");
-        let out = std::process::Command::new(ptxas)
-            .args(["--gpu-name", "sm_89", "-c", "-o"])
-            .arg(dir.join("fuzz.cubin"))
-            .arg(&path)
-            .output()
-            .expect("run ptxas");
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+    assembles(&p, "fuzz");
+}
+
+/// Assembles `p`'s functions for sm_89 with ptxas, when this machine has it
+fn assembles(p: &Ptx, tag: &str) {
+    let Some(ptxas) = ptxas() else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("warpspec-ptx-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a scratch dir");
+    let path = dir.join(format!("{tag}.ptx"));
+    std::fs::write(&path, p.print()).expect("write the PTX");
+    let out = std::process::Command::new(ptxas)
+        .args(["--gpu-name", "sm_89", "-c", "-o"])
+        .arg(dir.join(format!("{tag}.cubin")))
+        .arg(&path)
+        .output()
+        .expect("run ptxas");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "{tag}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A store nothing reads at an index out of its array's range still traps once the
+/// optimizer has folded the index to a literal; one in range goes
+#[test]
+fn dead_stores_out_of_range_still_trap() {
+    let src = format!(
+        "{}\n{}",
+        case::PRELUDE,
+        r#"
+pub fn dead_oob(x: u64) -> u64 {
+    let mut a = [0u64; 1];
+    a[((x & 0) + 1) as usize] = 42;
+    7
+}
+pub fn dead_oob_inner(x: u64) -> u64 {
+    let mut g = [[0u64; 2]; 1];
+    g[0][((x & 0) + 2) as usize] = 1;
+    7
+}
+pub fn dead_in_bounds(x: u64) -> u64 {
+    let mut g = [[0u64; 2]; 1];
+    g[0][((x & 0) + 1) as usize] = x;
+    7
+}
+"#
+    );
+    let m = warpspec_lir::opt::optimize(&warpspec_lir::lower(&src).expect("lowers"));
+    let cx = ModuleCx::new(&m).expect("a context");
+    let mut data = DataSet::default();
+    let names = ["dead_oob", "dead_oob_inner", "dead_in_bounds"];
+    let funcs = names
+        .iter()
+        .map(|&name| {
+            let c = case::Case {
+                name: name.to_string(),
+                src: String::new(),
+                params: vec![Int::U64],
+                ret: case::Ret::Int(Int::U64),
+                rows: Vec::new(),
+            };
+            case_function(&cx, &mut data, &c).unwrap_or_else(|e| panic!("{name}: {e}"))
+        })
+        .collect();
+    let target = Target::new(89).expect("sm_89");
+    let p = Ptx {
+        version: target.ptx_version(),
+        sm: target.sm(),
+        data: data.data,
+        funcs,
+    };
+    let mut mc = Machine::new(&p);
+    for x in [0, 4, u64::MAX] {
+        for name in ["dead_oob", "dead_oob_inner"] {
+            let r = mc.call(name, &[x]);
+            assert!(matches!(r, Err(Stop::Trap)), "{name}({x}): {r:?}");
+        }
+        assert_eq!(mc.call("dead_in_bounds", &[x]), Ok(Some(7)), "{x}");
     }
+    drop(mc);
+    assembles(&p, "dead-stores");
 }
