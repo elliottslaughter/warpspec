@@ -81,7 +81,7 @@ fn valid_and_unreached_tail_and_subseq_pass_as_in_tlc() {
         "SeqUnreached",
         "",
         "(IF x = 99 THEN Tail(<<>>) ELSE <<>>) = <<>> /\\ (IF x = 99 THEN SubSeq(<<1>>, 1, 5) ELSE <<>>) = <<>>",
-        "IF x = 99 THEN Len(Tail(<<>>)) = 0 ELSE TRUE",
+        "IF x = 99 THEN Len(Tail(<<>>)) = 0 /\\ Tail([i \\in 2..3 |-> i]) = <<3>> ELSE TRUE",
     );
     assert_eq!(code, Some(0), "{v}");
     assert_eq!(v["result"], "ok", "{v}");

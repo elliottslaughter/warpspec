@@ -6214,6 +6214,7 @@ ASSUME SubSeq(<<>>, 1, 0) = <<>> /\ SubSeq(<<1, 2>>, 2, 1) = <<>> /\ SubSeq(<<1>
 ASSUME SubSeq(<<1, 2, 3>>, 2, 3) = <<2, 3>> /\ SubSeq(<<1, 2, 3>>, 1, 3) = <<1, 2, 3>>
 ASSUME Tail(<<1, 2>>) = <<2>> /\ Tail(<<1>>) = <<>>
 ASSUME IF Len(<<>>) = 1 THEN Tail(<<>>) = <<>> ELSE TRUE
+ASSUME IF Len(<<>>) = 1 THEN Tail([i \in 2..3 |-> i]) = <<3>> ELSE TRUE
 Init == x = 0
 Next == x' = x"#;
         compile_main("seqok", &[("Main", ok)], cfg).expect("TLC accepts every ASSUME");
@@ -6222,6 +6223,8 @@ Next == x' = x"#;
             ("subseqlow", "SubSeq(<<1, 2>>, 0, 1) = <<1>>"),
             ("subseqhigh", "SubSeq(<<1, 2>>, 1, 3) = <<1, 2>>"),
             ("subseqempty", "SubSeq(<<>>, 1, 1) = <<>>"),
+            ("tailnonseq", "Tail([i \\in 2..3 |-> i]) = <<3>>"),
+            ("subseqnonseq", "SubSeq([i \\in 2..3 |-> i], 2, 1) = <<>>"),
         ] {
             let main = format!(
                 "EXTENDS Integers, Sequences\nVARIABLE x\nASSUME {bad}\nInit == x = 0\nNext == x' = x"
