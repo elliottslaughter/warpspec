@@ -14,6 +14,22 @@ pub struct Stats {
     /// What the runner measures besides the totals
     #[serde(flatten)]
     pub search: SearchStats,
+    /// How far a `--dfid` search went; `None` for the breadth-first search, which always
+    /// runs out of states
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dfid: Option<DepthBound>,
+}
+
+/// The bound of a depth-first iterative deepening search
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct DepthBound {
+    /// The most states a behavior it explored may have
+    pub max_depth: u32,
+    /// No state was left within the bound, so every reachable state was checked; otherwise
+    /// states deeper than `max_depth` went unexplored
+    pub complete: bool,
+    /// The model checks deadlock, which the search does in the states before the bound
+    pub deadlock: bool,
 }
 
 /// A search's measurements beyond TLC's totals
@@ -628,6 +644,14 @@ fn stats_of(v: &Value) -> Option<Stats> {
             seconds: f("seconds")?,
             distinct_per_s: f("distinct_per_s").unwrap_or(0.0),
             generated_per_s: f("generated_per_s").unwrap_or(0.0),
+        },
+        dfid: match v.get("dfid") {
+            None => None,
+            Some(d) => Some(DepthBound {
+                max_depth: u32::try_from(d.get("max_depth")?.as_u64()?).ok()?,
+                complete: d.get("complete")?.as_bool()?,
+                deadlock: d.get("deadlock")?.as_bool()?,
+            }),
         },
     })
 }

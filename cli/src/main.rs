@@ -105,6 +105,18 @@ struct CheckArgs {
     spill_ram: Option<u64>,
     #[command(flatten)]
     generator: GeneratorFlags,
+    /// Search depth first with iterative deepening, as TLC's `-dfid MAX_DEPTH` does: check
+    /// every behavior of at most MAX_DEPTH states (Init's counting as the first) against the
+    /// invariants, and its first MAX_DEPTH - 1 states for deadlock, on one CPU thread with no
+    /// frontier; stop early once no state is left. PROPERTIES other than []P need
+    /// --skip-liveness
+    #[arg(
+        long,
+        value_name = "MAX_DEPTH",
+        value_parser = check::parse_depth,
+        conflicts_with_all = ["gpu", "compact", "spill", "spill_ram", "frontier", "slots", "trace_limit", "continue_search"]
+    )]
+    dfid: Option<std::num::NonZeroU32>,
     /// Do not reconstruct or print a counterexample trace on violation or deadlock
     #[arg(long)]
     no_trace: bool,
@@ -200,7 +212,8 @@ fn check_options(args: CheckArgs) -> CheckOptions {
     CheckOptions {
         spec: args.spec,
         cfg: args.cfg,
-        backend: BackendChoice::from_flags(args.cpu, args.gpu),
+        // the depth-first search runs on the CPU only
+        backend: BackendChoice::from_flags(args.cpu || args.dfid.is_some(), args.gpu),
         threads: args.threads,
         slots: args.slots,
         compact: args.compact,
@@ -214,6 +227,7 @@ fn check_options(args: CheckArgs) -> CheckOptions {
             int_bits: args.generator.int_bits,
             skip_liveness: args.generator.skip_liveness,
         },
+        dfid: args.dfid,
         no_trace: args.no_trace,
         trace_limit: args.trace_limit,
         continue_search: args.continue_search,

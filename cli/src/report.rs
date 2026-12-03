@@ -187,6 +187,7 @@ impl Report {
         ) {
             let on = match (backend, self.draft.threads, &self.draft.device) {
                 (_, _, Some(dev)) => format!("on {dev}"),
+                (_, Some(1), None) => "on the CPU (1 thread)".to_string(),
                 (_, Some(t), None) => format!("on the CPU ({t} threads)"),
                 _ => "on the CPU".to_string(),
             };
@@ -278,8 +279,41 @@ impl Report {
 }
 
 fn print_stats(s: &Stats) {
-    println!("Model checking completed. No error has been found.");
-    print_totals(s);
+    match &s.dfid {
+        None => {
+            println!("Model checking completed. No error has been found.");
+            print_totals(s);
+        }
+        // TLC's -dfid summary has no queue; a search the bound cut short says so
+        Some(b) if b.complete => {
+            println!("Model checking completed. No error has been found.");
+            println!(
+                "{} states generated, {} distinct states found.",
+                s.generated, s.distinct
+            );
+            println!(
+                "The depth of the complete state graph search is {}.",
+                s.depth
+            );
+            print_search_time(s);
+        }
+        Some(b) => {
+            // a state at the bound is found but not expanded, so its deadlock goes unseen
+            let deadlock = match b.deadlock {
+                true => format!(" (a deadlock only in their first {})", b.max_depth - 1),
+                false => String::new(),
+            };
+            println!(
+                "No error has been found in behaviors of up to {} states{deadlock}; deeper states were not explored.",
+                b.max_depth
+            );
+            println!(
+                "{} states generated, {} distinct states found.",
+                s.generated, s.distinct
+            );
+            print_search_time(s);
+        }
+    }
 }
 
 /// TLC's closing totals for a search that ran to the end
@@ -292,6 +326,11 @@ fn print_totals(s: &Stats) {
         "The depth of the complete state graph search is {}.",
         s.depth
     );
+    print_search_time(s);
+}
+
+/// How long the search took and how fast it went
+fn print_search_time(s: &Stats) {
     println!(
         "Search took {} ({} states/s, {} distinct states/s).",
         secs(s.search.seconds),

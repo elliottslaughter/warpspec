@@ -811,6 +811,16 @@ pub fn cpu_continue(args: &GenArgs, threads: usize, slots: u64) -> Result<Value>
     with_model!(args.model.as_str(), P, crate::continue_check::run::<P>(args.inline, threads, slots, args.trace))
 }
 
+/// Depth-first iterative deepening over behaviors of at most `max_depth` states, TLC's
+/// `-dfid` (`dfid.rs`): safety only, on one thread, as TLC runs it
+pub fn cpu_dfid(args: &GenArgs, max_depth: u32) -> Result<Value> {
+    if !args.skip_liveness && with_model!(args.model.as_str(), P, Ok::<bool, Report>(P::LIVE))? {
+        bail!("--dfid checks invariants, []P properties and deadlock only; the model has other PROPERTIES, so pass --skip-liveness");
+    }
+
+    with_model!(args.model.as_str(), P, crate::dfid::run::<P>(args.inline, max_depth, !args.trace.no_trace))
+}
+
 fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, slots: u64) -> Result<Value> {
     let t_alloc = Instant::now();
     let table = FpTable::new(slots);

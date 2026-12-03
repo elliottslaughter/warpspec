@@ -183,8 +183,9 @@ pub struct Path<St> {
     pub states: Vec<St>,
     /// The slot that takes `states[i]` to `states[i + 1]`
     pub slots: Vec<u32>,
-    /// Where the last state sits in its level, in the search's order
-    pub end: usize,
+    /// Where the last state sits in its level, in the breadth-first search's order; None for
+    /// a path the depth-first search took from its stack
+    pub end: Option<usize>,
 }
 
 /// Collects the successors Next emits from one state, and whether one overflowed
@@ -419,6 +420,12 @@ fn path_to<P: Spec>(levels: &[Vec<(P::St, usize)>], target: Target, (mut d, mut 
     }
 
     states.reverse();
+    path_through::<P>(target, states, Some(end))
+}
+
+/// The path through `states`, each a successor of the one before, ending in a state that fails
+/// as `target` says, with the slot of each step and the last state's place `end` in its level
+pub fn path_through<P: Spec>(target: Target, states: Vec<P::St>, end: Option<usize>) -> Result<Path<P::St>> {
     let mut slots = Vec::with_capacity(states.len().saturating_sub(1));
     for (j, w) in states.windows(2).enumerate() {
         slots.push(slot_between::<P>(&w[0], &w[1]).ok_or_else(|| eyre!("no slot builds trace state {} from state {}", j + 2, j + 1))?);

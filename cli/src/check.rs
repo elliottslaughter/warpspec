@@ -1,6 +1,6 @@
 //! `warpspec check`: generate, compile (cached) and run, collecting everything into a report
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -51,6 +51,13 @@ pub fn parse_count(s: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("expected a positive number or 2^k, not {s:?}"))
 }
 
+/// `--dfid`'s bound: the most states a behavior may have, at least 1. TLC's `-dfid 0` checks
+/// the initial states as `-dfid 1` does, so 0 is refused rather than given a meaning of its own
+pub fn parse_depth(s: &str) -> Result<NonZeroU32, String> {
+    s.parse::<NonZeroU32>()
+        .map_err(|_| format!("expected the most states a behavior may have, 1 or more, not {s:?}"))
+}
+
 /// A byte count such as `0`, `4096`, `512M`, `64G` or `1TiB`
 pub fn parse_bytes(s: &str) -> Result<u64, String> {
     let t = s.trim();
@@ -84,6 +91,8 @@ pub struct CheckOptions {
     /// `--spill`, which needs `compact`
     pub spill: Option<runner::Spill>,
     pub generator: GenFlags,
+    /// `--dfid`: search depth first to behaviors of at most this many states
+    pub dfid: Option<NonZeroU32>,
     pub no_trace: bool,
     pub trace_limit: Option<u64>,
     /// `--continue`: search on past every failure and report them all
@@ -174,6 +183,13 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         report.notes.push(n);
     }
     describe(report, opts, &backend);
+    if opts.dfid.is_some() && matches!(opts.threads, Threads::Fixed(n) if n.get() > 1) {
+        note_to(
+            report,
+            opts,
+            "--dfid searches on one thread, as TLC's -dfid does; --threads is ignored".to_string(),
+        );
+    }
 
     // generate into scratch space, then key the cache on what came out: the generator takes
     // milliseconds, and its output covers every module and flag it read
@@ -388,6 +404,7 @@ pub(crate) fn describe(report: &mut Draft, opts: &CheckOptions, backend: &Backen
     report.threads = None;
     report.device = None;
     match backend {
+        Backend::Cpu if opts.dfid.is_some() => report.threads = Some(1),
         Backend::Cpu => report.threads = Some(opts.threads.count()),
         Backend::Gpu(tc) => report.device = Some(format!("{} ({})", tc.device, tc.arch)),
         #[cfg(all(feature = "metal", target_os = "macos"))]
@@ -405,6 +422,7 @@ pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
         spill: opts.spill.clone(),
         gpu,
         skip_liveness: opts.generator.skip_liveness,
+        dfid: opts.dfid,
         no_trace: opts.no_trace,
         trace_limit: opts.trace_limit,
         continue_search: opts.continue_search,

@@ -1,6 +1,7 @@
 //! Compiling a generated model into a runner, the host driver (host/) built with its
 //! `sweep` feature, which reads the model list from `TLA_SWEEP_MODELS`, and running it
 
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
@@ -207,6 +208,9 @@ pub struct RunPlan {
     pub spill: Option<Spill>,
     pub gpu: bool,
     pub skip_liveness: bool,
+    /// Run the depth-first driver to behaviors of this many states instead of the BFS, which
+    /// takes none of the BFS's sizes
+    pub dfid: Option<NonZeroU32>,
     pub no_trace: bool,
     pub trace_limit: Option<u64>,
     /// `--continue`, which only the CPU driver takes
@@ -238,6 +242,33 @@ pub fn run(runner: &Path, plan: &RunPlan) -> Result<RunOutput, Stop> {
 /// The runner's command line for `plan`
 pub fn command(runner: &Path, plan: &RunPlan) -> Command {
     let mut cmd = Command::new(runner);
+    match plan.dfid {
+        Some(depth) => {
+            cmd.args([
+                "gen-cpu-dfid",
+                "--model",
+                MODEL_NAME,
+                "--max-depth",
+                &depth.to_string(),
+            ]);
+        }
+        None => bfs_args(&mut cmd, plan),
+    }
+    if plan.skip_liveness {
+        cmd.arg("--skip-liveness");
+    }
+    if plan.no_trace {
+        cmd.arg("--no-trace");
+    }
+    cmd.env("RUST_BACKTRACE", "0")
+        .env_remove("TLAGPU_PTX")
+        .env("RUST_LIB_BACKTRACE", "0")
+        .stdin(Stdio::null());
+    cmd
+}
+
+/// The BFS driver's subcommand and sizes
+fn bfs_args(cmd: &mut Command, plan: &RunPlan) {
     if plan.gpu {
         cmd.args(["gen-gpu-bfs", "--model", MODEL_NAME]);
     } else {
@@ -264,23 +295,12 @@ pub fn command(runner: &Path, plan: &RunPlan) -> Command {
             cmd.arg("--spill-ram").arg(r.to_string());
         }
     }
-    if plan.skip_liveness {
-        cmd.arg("--skip-liveness");
-    }
-    if plan.no_trace {
-        cmd.arg("--no-trace");
-    }
     if let Some(limit) = plan.trace_limit {
         cmd.arg("--trace-limit").arg(limit.to_string());
     }
     if plan.continue_search {
         cmd.arg("--continue");
     }
-    cmd.env("RUST_BACKTRACE", "0")
-        .env_remove("TLAGPU_PTX")
-        .env("RUST_LIB_BACKTRACE", "0")
-        .stdin(Stdio::null());
-    cmd
 }
 
 #[cfg(test)]
@@ -319,6 +339,7 @@ mod tests {
                 }),
                 gpu,
                 skip_liveness: true,
+                dfid: None,
                 no_trace: false,
                 trace_limit: None,
                 continue_search: false,
@@ -336,6 +357,31 @@ mod tests {
         assert_eq!(
             args(false),
             "gen-cpu-bfs --model user_spec --threads 4 --compact 64 --spill /s --spill-ram 4096 --skip-liveness"
+        );
+    }
+
+    #[test]
+    fn dfid_runs_the_depth_first_driver_without_the_bfs_sizes() {
+        let plan = RunPlan {
+            threads: 8,
+            slots: Some(1 << 20),
+            compact: None,
+            frontier: None,
+            spill: None,
+            gpu: false,
+            skip_liveness: true,
+            dfid: NonZeroU32::new(5),
+            no_trace: true,
+            trace_limit: Some(100),
+            continue_search: false,
+        };
+        let args: Vec<String> = command(Path::new("/r"), &plan)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args.join(" "),
+            "gen-cpu-dfid --model user_spec --max-depth 5 --skip-liveness --no-trace"
         );
     }
 }
