@@ -50,11 +50,11 @@ typedef struct ws_sink {
     void *user;
     uint64_t generated;  /* successors Next generated */
     uint64_t kept;       /* emit calls */
-    uint32_t overflow;   /* set when a value left its encoding */
+    uint32_t overflow;   /* successors whose value left its encoding */
 } ws_sink;
 WS_FN void ws_sink_generated(ws_sink *k) { k->generated++; }
 WS_FN void ws_sink_emit(ws_sink *k, const uint64_t *t) { k->kept++; k->emit(k->user, t); }
-WS_FN void ws_sink_overflow(ws_sink *k) { k->overflow = 1; }
+WS_FN void ws_sink_overflow(ws_sink *k) { k->overflow++; }
 
 /* bit counts of a 64-bit word; a zero has all its bits trailing and leading */
 #if (defined(__GNUC__) || defined(__clang__)) && !(defined(_MSC_VER) && !defined(__clang__))

@@ -18,6 +18,16 @@ pub struct GenFlags {
     pub libs: Vec<PathBuf>,
     pub int_bits: Option<u32>,
     pub skip_liveness: bool,
+    /// Evaluate the constants without writing the files their CSV and Json operators write
+    /// or printing what they print (`--no-effects`), for a second generator run over inputs
+    /// a first run already did that for; not part of the input key, as the model is the same
+    pub no_effects: bool,
+    /// The first run's record of what the files it wrote held before (`--io-replay`), so a
+    /// second run reads what the first read
+    pub io_replay: Option<PathBuf>,
+    /// Where this run records what the files it writes held before (`--io-record`), a path
+    /// in warpspec's own scratch space; none for `warpspec gen`, which has no second run
+    pub io_record: Option<PathBuf>,
 }
 
 /// A model the generator wrote, recorded in the cache under its inputs' key so that a check
@@ -43,9 +53,22 @@ pub struct Generated {
     /// may lower the same Rust model differently
     #[serde(default)]
     pub lowered: Option<String>,
+    /// What the ASSUMEs and constant definitions printed through TLC's Print and PrintT, as
+    /// TLC prints them before its search
+    #[serde(default)]
+    pub prints: Vec<String>,
+    /// What evaluating the constants read or wrote outside the spec and cfg (`effects:`
+    /// lines), such as the environment or a file; a generation with any is never recorded,
+    /// since another run may read or write differently
+    #[serde(default)]
+    pub effects: Vec<String>,
     /// Time the generator took; zero for a recorded generation
     #[serde(skip)]
     pub seconds: f64,
+    /// What the files this run wrote held before it (`--io-record`), for a second run over
+    /// the same inputs to replay
+    #[serde(skip)]
+    pub io_record: Option<PathBuf>,
 }
 
 /// `$WARPSPEC_GEN`, else `tla-gpu-gen` next to this executable, else on PATH, as an
@@ -109,6 +132,57 @@ pub fn generate(
     flags: &GenFlags,
     bundled: &Path,
     cancel: Option<&crate::proc::Cancel>,
+) -> Result<Generated, Failed> {
+    let mut prints = Vec::new();
+    run(
+        bin,
+        spec,
+        cfg,
+        out,
+        gpu,
+        lowering,
+        flags,
+        bundled,
+        cancel,
+        &mut prints,
+    )
+    .map_err(|verdict| Failed {
+        verdict: Box::new(verdict),
+        prints,
+    })
+}
+
+/// A generator run that failed: why, and what the ASSUMEs and constants printed before the
+/// one that failed, as TLC prints it before stopping
+#[derive(Debug)]
+pub struct Failed {
+    // boxed, as a verdict is large and the failure is the rare path
+    pub verdict: Box<Verdict>,
+    pub prints: Vec<String>,
+}
+
+impl From<Verdict> for Failed {
+    fn from(verdict: Verdict) -> Self {
+        Failed {
+            verdict: Box::new(verdict),
+            prints: Vec::new(),
+        }
+    }
+}
+
+/// [`generate`], with what the run printed collected into `prints` whether it fails or not
+#[allow(clippy::too_many_arguments)]
+fn run(
+    bin: &Path,
+    spec: &Path,
+    cfg: &Path,
+    out: &Path,
+    gpu: Option<&Path>,
+    lowering: Option<(Dialect, &Path)>,
+    flags: &GenFlags,
+    bundled: &Path,
+    cancel: Option<&crate::proc::Cancel>,
+    prints: &mut Vec<String>,
 ) -> Result<Generated, Verdict> {
     let dir = spec_dir(spec);
     let mut cmd = Command::new(bin);
@@ -124,6 +198,18 @@ pub fn generate(
     if flags.skip_liveness {
         cmd.arg("--skip-liveness");
     }
+    let record = flags.io_record.as_deref().filter(|_| !flags.no_effects);
+    if flags.no_effects {
+        cmd.arg("--no-effects");
+    }
+    if let Some(r) = record {
+        let _ = std::fs::remove_file(r);
+        cmd.arg("--io-record").arg(r);
+    }
+    if let Some(r) = &flags.io_replay {
+        cmd.arg("--io-replay").arg(r);
+    }
+    java_io_args(&mut cmd);
     if let Some(g) = gpu {
         cmd.arg("--gpu-eligibility").arg(g);
     }
@@ -151,6 +237,11 @@ pub fn generate(
     .map_err(|e| Stop::new(StopKind::Usage, format!("run {}: {e}", bin.display())))?;
     let seconds = start.elapsed().as_secs_f64();
     let stderr = String::from_utf8_lossy(&output.stderr);
+    *prints = strip_ansi(&stderr)
+        .lines()
+        .filter_map(|l| l.strip_prefix("print: "))
+        .map(str::to_string)
+        .collect();
     if !output.status.success() {
         // a generator older than the zero-rustc CPU backends refuses the flag they need
         if matches!(lowering, Some((Dialect::C, _))) && stderr.contains("'--emit-c'") {
@@ -196,6 +287,11 @@ pub fn generate(
             format!("read the generated model {}: {e}", out.display()),
         )
     })?;
+    let effects = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("effects: "))
+        .map(str::to_string)
+        .collect();
     Ok(Generated {
         digest: hex(&Sha256::digest(&source)),
         notes,
@@ -203,8 +299,29 @@ pub fn generate(
         summary,
         gpu_blockers,
         lowered,
+        prints: prints.clone(),
+        effects,
         seconds,
+        io_record: record.filter(|r| r.is_file()).map(Path::to_path_buf),
     })
+}
+
+/// Gives the generator what TLC's Java operators read: the caller's environment and working
+/// directory
+fn java_io_args(cmd: &mut Command) {
+    // IOEnv reports the environment warpspec was given, not the quieter one the generator
+    // runs with
+    for k in ["RUST_BACKTRACE", "RUST_LIB_BACKTRACE"] {
+        cmd.arg("--ioenv").arg(match std::env::var_os(k) {
+            Some(v) => format!("{k}={}", v.to_string_lossy()),
+            None => k.to_string(),
+        });
+    }
+    // TLC resolves the file names its IOUtils, Json and CSV operators take against its working
+    // directory, which for a check is the one warpspec runs in, not the spec's
+    if let Ok(cwd) = std::env::current_dir() {
+        cmd.arg("--io-dir").arg(cwd);
+    }
 }
 
 /// Prints the trace states in `input` through the cfg's ALIAS into `out`
@@ -227,6 +344,8 @@ pub fn eval_alias(
         .current_dir(spec_dir(spec))
         .env("RUST_BACKTRACE", "0")
         .env("RUST_LIB_BACKTRACE", "0");
+    // an ALIAS reads files and the environment as the generation that checked the model did
+    java_io_args(&mut cmd);
     for lib in lib_dirs(flags, bundled) {
         cmd.arg("--lib").arg(lib);
     }
