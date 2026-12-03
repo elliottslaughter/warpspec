@@ -199,6 +199,8 @@ impl<P: Spec> Search<P> {
         kids.clear();
         self.stack.push(Frame { state: s, fp, kids: Vec::new(), next: 0 });
         self.sink.clear();
+        // TLC's level of `s`, which Init's states start at 1
+        crate::rt::set_thread_level(Some(u64::from(depth) + 1));
         let n = P::successors(&s, self.inline, &mut self.sink);
         let pruned = std::mem::take(&mut self.sink.pruned);
         let mut failed_pruned = None;
@@ -305,6 +307,7 @@ impl<P: Spec> Search<P> {
     fn run(&mut self, max_depth: u32) -> Result<(bool, u32), Failure<P::St>> {
         // Init's states the CONSTRAINT rejects still count as generated, as in TLC
         self.tot.gen_all += P::meta().init_generated;
+        crate::rt::set_thread_level(Some(0));
         let mut roots = Vec::new();
         for s in P::init() {
             self.tot.gen_in += 1;

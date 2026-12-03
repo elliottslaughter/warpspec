@@ -212,6 +212,7 @@ mod tests {
             liveness: None,
             symmetry: false,
             int_bits: 64,
+            runtime: None,
         }
     }
 

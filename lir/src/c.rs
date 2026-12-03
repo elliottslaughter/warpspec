@@ -813,6 +813,13 @@ impl<'a> FnEmitter<'a> {
                 }
                 format!("m_{func}({})", cs.join(", "))
             }
+            // the generator refuses such a model with a CpuOnlyBuiltin blocker before lowering
+            ExprKind::Host(f, _) => {
+                return Err(format!(
+                    "rt::{} calls the checker's runtime, which only the CPU backends provide",
+                    f.name()
+                ));
+            }
             ExprKind::Sink(s) => {
                 if !self.f.sink {
                     return Err("a sink call from a function without one".into());
@@ -1129,9 +1136,10 @@ impl Touch {
                 self.expr(m, a);
                 self.expr(m, b);
             }
-            ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
-                xs.iter().for_each(|x| self.expr(m, x))
-            }
+            ExprKind::Intrinsic(_, xs)
+            | ExprKind::Array(xs)
+            | ExprKind::Tuple(xs)
+            | ExprKind::Host(_, xs) => xs.iter().for_each(|x| self.expr(m, x)),
             ExprKind::Call { func, args, sink } => {
                 self.sink |= *sink;
                 let params = m.func(func).map(|f| f.params.as_slice()).unwrap_or(&[]);

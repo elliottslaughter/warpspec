@@ -2013,6 +2013,136 @@
       ]
     },
     {
+      "path": "specs/regress/RuntimeLevel.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeLevel.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 4,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimePrint.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimePrint.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimePrintOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimePrintOrder.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 5,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeRegisters.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeRegisters.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeLevelBound.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeLevelBound.cfg",
+          "result": "safety failure: Inv"
+        },
+        {
+          "path": "specs/regress/RuntimeLevelBoundCon.cfg",
+          "result": "success",
+          "distinctStates": 7,
+          "totalStates": 8,
+          "stateDepth": 7
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeAssertEq.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeAssertEq.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeRegisterIf.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeRegisterIf.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeLevelPrimed.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeLevelPrimed.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeInitRegister.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeInitRegister.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 6,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeRegisterTrace.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeRegisterTrace.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeInitSet.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeInitSet.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
       "path": "specs/regress/JavaBuiltins.tla",
       "models": [
         {
@@ -3328,6 +3458,165 @@
           "distinctStates": 3,
           "totalStates": 5,
           "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeAssumeRegister.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeAssumeRegister.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeConstPrint.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeConstPrint.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeConstraintGuard.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeConstraintGuard.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 5,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeEffectBeforeFalse.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeEffectBeforeFalse.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeStopAtViolation.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeStopAtViolation.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeTraceSibling.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeTraceSibling.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeErrorPrint.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeErrorPrint.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeRegisterNegative.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeRegisterNegative.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeConstraintOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeConstraintOrder.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeFalseBranchWrite.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeFalseBranchWrite.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 2,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeFirstViolation.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeFirstViolation.cfg",
+          "result": "safety failure: IB"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeErrorLevel.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeErrorLevel.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeViolationFirst.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeViolationFirst.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeConstraintRead.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeConstraintRead.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeInitFalseWrite.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeInitFalseWrite.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 4,
+          "stateDepth": 3
         }
       ]
     },

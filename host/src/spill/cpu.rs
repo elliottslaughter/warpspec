@@ -46,6 +46,10 @@ impl<P: Spec> Engine for Cpu<P> {
         self.hot.g
     }
 
+    fn begin_level(&mut self, depth: u64) {
+        crate::rt::set_level(depth);
+    }
+
     fn expand(&mut self, words: &[u64], seed: bool, out: &mut Misses) -> Result<Expanded> {
         let states = [words.chunks_exact(P::W).map(P::load).collect::<Vec<P::St>>()];
         // a span of one state has nowhere smaller to go, so it may probe the whole table

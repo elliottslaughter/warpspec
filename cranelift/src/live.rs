@@ -90,7 +90,8 @@ impl LiveModel {
         let mut with = m.clone();
         with.funcs.extend(live.funcs.iter().cloned());
         with.live = Liveness::Off;
-        let jit = Jit::new(&opt::optimize(&with), &["live_state", "live_step"])?;
+        // a model that calls the runtime has no liveness pass, which the generator refuses
+        let jit = Jit::new(&opt::optimize(&with), &["live_state", "live_step"], None)?;
         // SAFETY: the signatures checked above are the ones Jit::new compiled these functions
         // with: a reference is a pointer, a bool an i8, a u32 an i32
         let (state, step) = unsafe {

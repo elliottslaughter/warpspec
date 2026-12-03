@@ -22,6 +22,7 @@ mod layout;
 mod liveness;
 mod locate;
 mod pinst;
+mod rt;
 mod stage;
 mod sym;
 mod text;
@@ -958,6 +959,27 @@ fn check_cfg_names(defs: &HashMap<String, &Def>, cfg: &cfg::Base) -> Result<()> 
     }
 }
 
+/// The cfg's invariants and constraints as names, which `checked` hands out for one TLC
+/// computes once at startup
+fn checked_names(cfg: &cfg::Base) -> HashMap<String, Ast> {
+    cfg.invariants
+        .iter()
+        .chain(&cfg.constraints)
+        .chain(&cfg.action_constraints)
+        .map(|n| (n.clone(), Ast::Ident(n.clone())))
+        .collect()
+}
+
+/// What is evaluated to check the cfg's invariant or constraint `n`: its name when TLC
+/// computes it once at startup (`Gen::startup`), so its value is read and what it printed is
+/// not printed again for each state, else its body; none for an undefined one
+fn checked<'a>(g: &Gen<'a>, named: &'a HashMap<String, Ast>, n: &str) -> Option<&'a Ast> {
+    if g.startup.iter().any(|s| s == n) {
+        return named.get(n);
+    }
+    g.defs.get(n).map(|d| &d.body)
+}
+
 /// Checks the ASSUMEs of the root module and of those it extends, as TLC does before it
 /// computes a state (it skips those of instantiated modules). One that stages to FALSE is
 /// refused; so is one that calls an operator TLC implements in Java the generator refuses,
@@ -967,8 +989,8 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result
     // TLC computes its constant definitions before the ASSUMEs, so what they print, draw
     // and write comes first; one it cannot compute is computed at its use instead
     g.builtins.set_startup(true);
-    for n in startup_defs(modules, g) {
-        let _ = g.ev(&mut Cx::default(), &None, &Ast::Ident(n.to_string()));
+    for n in &g.startup {
+        let _ = g.ev(&mut Cx::default(), &None, &Ast::Ident(n.clone()));
     }
     g.builtins.set_startup(false);
     let mut notes = Vec::new();
@@ -1176,7 +1198,7 @@ fn check_constants(
     };
     if let Some((x, _)) = cfg.substitutions.iter().find(|(x, _)| !declared(x)) {
         return Err(config_error(format!(
-            "the cfg replaces {x}, which the spec neither declares as a constant nor defines"
+            "the cfg replaces {x}, which the spec neither declares as a constant nor defines, and TLC refuses that (\"the identifier {x} does not appear in the specification\")"
         )));
     }
     if let Some((x, y)) = cfg
@@ -1184,9 +1206,12 @@ fn check_constants(
         .iter()
         .find(|(_, y)| !defs.contains_key(y.as_str()))
     {
-        return Err(config_error(format!(
-            "the cfg substitutes {y}, which is not defined, for {x}"
-        )));
+        let variable = modules.iter().any(|m| m.variables.contains(y));
+        return Err(config_error(if variable {
+            format!("the cfg substitutes the variable {y} for {x}, which TLC refuses as undefined")
+        } else {
+            format!("the cfg substitutes {y}, which is not defined, for {x}")
+        }));
     }
     Ok(())
 }
@@ -1289,6 +1314,8 @@ pub struct Model {
     pub init_error: bool,
     /// the liveness pass's atoms, fairness and tableaux (empty for a safety-only model)
     pub live: liveness::LiveCode,
+    /// what TLC's runtime operators need, for a model that runs them as the search does
+    pub rt: Option<rt::RtModel>,
 }
 
 /// The cfg's VIEW staged over `s`: the statements, the checks evaluating it raised (joined, or
@@ -1930,9 +1957,11 @@ fn new_gen<'a>(
         cont: Default::default(),
         cdot,
         bits: Default::default(),
+        rt: Default::default(),
         order,
         stops: Default::default(),
         builtins,
+        startup: Vec::new(),
     }
 }
 
@@ -1955,6 +1984,7 @@ fn compile_staged(
         order,
         tables,
     } = front(args)?;
+    let named = checked_names(&cfg);
     let mut g = new_gen(
         &modules,
         &mut uses,
@@ -1985,8 +2015,16 @@ fn compile_staged(
         .collect();
     check_substitutions(&g, &cfg.substitutions, &root_constants, &uses.standard_defs)?;
     let no_behavior = cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none();
+    g.startup = startup_defs(&modules, &g)
+        .into_iter()
+        .map(String::from)
+        .collect();
     let assume_notes = check_assumes(&g, &modules, no_behavior)?;
     check_substitutes(&g, &cfg.substitutions, &root_constants)?;
+    // TLC's registers keep what the ASSUMEs set, so Init and the search start from them
+    for (i, v) in g.builtins.int_registers() {
+        g.rt.seed(i, &v);
+    }
     let mut fair_src = Vec::new();
     let undefined = |what: &str, n: &str| {
         config_error(format!(
@@ -2128,7 +2166,8 @@ fn compile_staged(
             }
             None => {
                 if init_vals.is_none() {
-                    let brs = g.enumerate(init_ast, &None, Cx { init: true, ..Default::default() }).map_err(|m| eyre!("{v}: no TypeOK type, and Init does not enumerate before a layout: {m}"))?;
+                    g.rt.restart();
+                    let brs = g.enumerate(init_ast, &None, Cx { init: true, when: rt::When::Init, ..Default::default() }).map_err(|m| eyre!("{v}: no TypeOK type, and Init does not enumerate before a layout: {m}"))?;
                     let mut m: HashMap<String, Vec<CV>> = HashMap::new();
                     for b in &brs {
                         for (n, x) in &b.assigns {
@@ -2164,11 +2203,8 @@ fn compile_staged(
     }
     let mut con_conj = Vec::new();
     for n in &cfg.constraints {
-        let d = g
-            .defs
-            .get(n.as_str())
-            .ok_or_else(|| undefined("CONSTRAINT", n))?;
-        g.conjuncts(&d.body, &None, &mut con_conj).map_err(e)?;
+        let c = checked(&g, &named, n).ok_or_else(|| undefined("CONSTRAINT", n))?;
+        g.conjuncts(c, &None, &mut con_conj).map_err(e)?;
     }
     let mut residual = Vec::new();
     // TLC evaluates a constraint's conjuncts in order and stops at the first false one, so a
@@ -2202,6 +2238,10 @@ fn compile_staged(
                 &None,
                 Cx {
                     init: true,
+                    when: {
+                        g.rt.restart();
+                        rt::When::Init
+                    },
                     ..Default::default()
                 },
             )
@@ -2315,21 +2355,28 @@ fn compile_staged(
     let inv_list: Vec<(String, &Ast, Env)> = cfg
         .invariants
         .iter()
-        .map(|n| (n.clone(), &g.defs[n.as_str()].body, None))
+        .map(|n| (n.clone(), checked(&g, &named, n).unwrap(), None))
         .chain(prop_invs.iter().cloned())
         .collect();
 
     // Init: constant, enumerated now
+    g.rt.restart();
+    let reads_before_init = g.rt.reads();
     let init_brs = g
         .enumerate(
             init_ast,
             &None,
             Cx {
                 init: true,
+                when: rt::When::Init,
                 ..Default::default()
             },
         )
         .map_err(e)?;
+    // what Init printed and set, each once though branches share it, then what the CONSTRAINT
+    // and invariants evaluated on its states did, which the model replays as a run starts
+    let mut start: Vec<rt::Start> = Vec::new();
+    let mut started = BTreeSet::new();
     let mut init = Vec::new();
     let mut init_pruned = Vec::new();
     // Init's branches can repeat a state, and Init is a set of states: kept once, in the
@@ -2341,13 +2388,25 @@ fn compile_staged(
     // of the state after them
     let mut init_views: HashSet<Vec<u64>> = HashSet::new();
     let mut init_error = false;
+    let init_reads = g.rt.reads() > reads_before_init;
+    let sets_before_checks = g.rt.sets();
+    // TLC checks each initial state's CONSTRAINT and invariants as Init finds it, so they read
+    // the registers as Init's effects up to that state and the checks before it left them
+    g.rt.restart();
     for b in &init_brs {
         if !b.pre.is_empty() || !b.post.is_empty() {
             bail!("Init has a guard that is not constant");
         }
         let mut words = vec![0u64; lay.words];
+        for x in b.effects.start() {
+            if started.insert(x.id) {
+                g.rt.replay(x);
+                start.push(x.clone());
+            }
+        }
         let mut cx = Cx {
             init: true,
+            when: rt::When::InitState,
             assigns: b.assigns.clone(),
             ..Default::default()
         };
@@ -2355,14 +2414,23 @@ fn compile_staged(
         if let Some((c, _)) = b.checks.first() {
             bail!("Init raises a check that may fail: {c}");
         }
+        // a branch false after its effects ran is no state, though TLC ran them
+        if b.dead {
+            if !b.err_at.is_empty() {
+                bail!("Init raises a check that may fail before a false conjunct");
+            }
+            continue;
+        }
         let mut ok = true;
         for c in &cfg.constraints {
             // TLC stops at the first CONSTRAINT that is false, so the ones after it never fail
             if !ok {
                 break;
             }
-            let d = g.defs[c.as_str()];
-            match g.ev(&mut cx, &None, &d.body).map_err(e)? {
+            match g
+                .ev(&mut cx, &None, checked(&g, &named, c).unwrap())
+                .map_err(e)?
+            {
                 V::C(CV::Bool(x)) => ok &= x,
                 v => bail!("constraint {c} on an initial state is not constant: {v:?}"),
             }
@@ -2370,6 +2438,7 @@ fn compile_staged(
         if let Some((c, _)) = cx.checks.first() {
             bail!("a CONSTRAINT on an initial state raises a check that may fail: {c}");
         }
+        start.append(&mut cx.effects.take_start());
         for (n, _) in &lay.vars {
             if !matches!(b.assigns.get(n), Some(V::C(_))) {
                 bail!("Init leaves {n} unassigned or not constant")
@@ -2379,13 +2448,16 @@ fn compile_staged(
         // TLC still checks the invariants and the PROPERTIES' initial-state conjuncts on it, so
         // the first that fails is recorded for the run to report
         if !ok {
-            let holds = |what: &str, env: &Env, p: &Ast| -> Result<bool> {
+            let mut holds = |what: &str, env: &Env, p: &Ast| -> Result<bool> {
                 let mut cx = Cx {
                     init: true,
+                    when: rt::When::InitState,
                     assigns: b.assigns.clone(),
                     ..Default::default()
                 };
-                match g.ev(&mut cx, env, p) {
+                let held = g.ev(&mut cx, env, p);
+                start.append(&mut cx.effects.take_start());
+                match held {
                     Ok(V::C(CV::Bool(x))) if cx.checks.is_empty() => Ok(x),
                     Ok(v) => bail!(
                         "{what} on an initial state the CONSTRAINT prunes, which TLC checks, is not a constant boolean: {v:?}"
@@ -2473,8 +2545,54 @@ fn compile_staged(
         }
     }
 
+    // Init is evaluated whole before the checks of its states, where TLC evaluates the
+    // CONSTRAINT on each state before it finds the next, or before a later branch of Init
+    // turns out false
+    let several_inits = init_brs.len() > 1;
+    if init_reads && g.rt.sets() > sets_before_checks {
+        bail!(
+            "Init reads a register that the CONSTRAINT or an invariant writes: TLC evaluates \
+             those checks on each initial state before it finds the next, which is not \
+             supported"
+        );
+    }
+    let init_brs: Vec<Cx> = init_brs.into_iter().filter(|b| !b.dead).collect();
+    let init_sets = start
+        .iter()
+        .any(|x| matches!(x.what, rt::StartKind::Set(..)));
+
+    // which invariants run TLC's operators on a successor, which its slot's checks of a pruned
+    // successor cannot, and whether the CONSTRAINT or one of them does, so the residual
+    // CONSTRAINT is staged on the packed successor, where its effects and theirs run in the
+    // order TLC runs them, rather than on each slot's values
+    let prunes = !residual.is_empty() || !cfg.action_constraints.is_empty() || g.cdot;
+    let inv_rt: Vec<bool> = inv_list
+        .iter()
+        .map(|(_, body, env)| {
+            prunes
+                && g.rt
+                    .probe(|| {
+                        let mut cx = Cx::on("s");
+                        cx.when = rt::When::Successor;
+                        let _ = g.ev(&mut cx, env, body);
+                    })
+                    .1
+        })
+        .collect();
+    let rt_checks = !residual.is_empty()
+        && (inv_rt.iter().any(|&x| x)
+            || g.rt.probe(|| stage_rt_constraint(&g, &residual, false)).1);
+    if rt_checks && !cfg.action_constraints.is_empty() {
+        bail!(
+            "an ACTION_CONSTRAINT with a CONSTRAINT or invariant that runs TLC's TLCGet, TLCSet, \
+             Print or PrintT is not supported: the CONSTRAINT then runs after the \
+             ACTION_CONSTRAINT, where TLC runs it first"
+        );
+    }
+
     // Next: one slot per branch
     let mut cx = Cx::on("s");
+    cx.when = rt::When::Next;
     // TLC names Next's actions after the cfg's NEXT until it splits Next at another operator
     if let (None, Some(n)) = (&cfg.spec, &cfg.next) {
         cx.act.enter(n);
@@ -2515,6 +2633,8 @@ fn compile_staged(
             p.checks = oks.into_iter().map(|c| (c, stage::Kind::Error)).collect();
             p.mult.clear();
             p.probe = true;
+            // the branch's own slot runs its effects, after the guards that come before them
+            p.effects.clear_run();
             // a family slot's guards over a loop level hold for some iterations only, so
             // they leave the enabled mask for the builder
             if !p.family.is_empty() {
@@ -2535,6 +2655,23 @@ fn compile_staged(
             });
         }
         if b.dead {
+            // the effects TLC evaluated before the guard that never holds still happen, in a
+            // slot that builds no successor
+            if !b.effects.run().is_empty() {
+                let mut p = b;
+                p.checks.clear();
+                p.mult.clear();
+                p.probe = true;
+                let ac_from = p.checks.len();
+                slots.push(Slot {
+                    label: format!("{} (effects before a false guard)", p.label.join(" ")),
+                    cx: p,
+                    writes: Vec::new(),
+                    pruned: None,
+                    constraint: None,
+                    ac_from,
+                });
+            }
             continue;
         }
         let mut writes = Vec::new();
@@ -2576,8 +2713,10 @@ fn compile_staged(
                 b.memo.clear();
             }
             builds = true;
-            constraint = stage_constraint(&g, &mut b, &residual)
-                .map_err(|m| eyre!("{label}: CONSTRAINT: {m}"))?;
+            if !rt_checks {
+                constraint = stage_constraint(&g, &mut b, &residual)
+                    .map_err(|m| eyre!("{label}: CONSTRAINT: {m}"))?;
+            }
             // the ACTION_CONSTRAINT's checks stay apart from Next's, as they run later
             ac_from = Some(b.checks.len());
             b.check_floor = b.checks.len();
@@ -2585,13 +2724,10 @@ fn compile_staged(
             // or fails, so each one's checks hold only where the ones before it do
             let conds = b.conds.len();
             for n in &cfg.action_constraints {
-                let d = g
-                    .defs
-                    .get(n.as_str())
-                    .ok_or_else(|| undefined("ACTION_CONSTRAINT", n))?;
+                let c = checked(&g, &named, n).ok_or_else(|| undefined("ACTION_CONSTRAINT", n))?;
                 // an Assert in the constraint is already a Kind::Error check, which fires before
                 // the pruning; encoding checks stay after it, since TLC has no encoding
-                match g.ev(&mut b, &None, &d.body) {
+                match g.ev(&mut b, &None, c) {
                     Ok(V::C(CV::Bool(true))) => {}
                     Ok(V::C(CV::Bool(false))) => {
                         b.checks.push(("false".into(), stage::Kind::Constrained));
@@ -2613,10 +2749,18 @@ fn compile_staged(
             }
             b.conds.truncate(conds);
         }
-        let prunable = constraint.as_ref().is_some_and(|c| c.holds != "true")
+        // the CONSTRAINT staged on the packed successor may prune whatever the slot builds
+        let prunable = rt_checks
+            || constraint.as_ref().is_some_and(|c| c.holds != "true")
             || b.checks.iter().any(|(_, k)| k.prunes());
-        let pruned = if builds && prunable && !(inv_list.is_empty() && live.actions.is_empty()) {
-            Some(stage_pruned(&g, &b, &inv_list, &live).map_err(|m| eyre!("{label}: {m}"))?)
+        // an invariant that runs TLC's operators is left out of the checks, so with only
+        // those there is nothing to check
+        let checks = inv_rt.iter().any(|&rt| !rt) || !live.actions.is_empty();
+        let pruned = if builds && prunable && checks {
+            Some(
+                stage_pruned(&g, &b, &inv_list, &inv_rt, &live)
+                    .map_err(|m| eyre!("{label}: {m}"))?,
+            )
         } else {
             None
         };
@@ -2672,15 +2816,49 @@ fn compile_staged(
             residual.len()
         ));
     }
+    let rt_constraint = if rt_checks {
+        // conjuncts that run no effects and read no register stay staged apart, as they
+        // always were; a register read may fail where an earlier conjunct prunes the state
+        let reads = g.rt.reads();
+        let (mut cx, parts) = match stage_rt_constraint(&g, &residual, false)? {
+            (cx, _) if !cx.effects.run().is_empty() || g.rt.reads() > reads => {
+                stage_rt_constraint(&g, &residual, true)?
+            }
+            r => r,
+        };
+        // a check raised while evaluating the constraint stops the run, as TLC's error
+        // would, rather than pruning the successor
+        let ovf: Vec<String> = cx.checks.iter().map(|(c, _)| format!("({c})")).collect();
+        let join = |xs: &[String]| {
+            if xs.is_empty() {
+                "true".to_string()
+            } else {
+                xs.join(" && ")
+            }
+        };
+        let effects = cx.effects.take_run();
+        Some(rt::RtConstraint {
+            stmts: cx.stmts,
+            holds: join(&parts),
+            checks: join(&ovf),
+            effects,
+        })
+    } else {
+        None
+    };
 
     let mut cx = Cx::on("s");
+    cx.when = rt::When::Successor;
     let mut each = Vec::new();
+    let mut invariant_effects = Vec::new();
+    let reads_before_invariants = g.rt.reads();
     for (n, body, env) in inv_list {
         // the checks this invariant raises are its own, so a failed one names it; a value an
         // earlier invariant cached keeps that one's checks, which run first anyway
         let first = cx.checks.len();
         cx.check_floor = first;
         let errs = cx.err_at.len();
+        let effects_from = cx.effects.run().len();
         let value = match g.ev(&mut cx, &env, body) {
             // an error TLC raises evaluating it wherever it is checked, which stops the run
             // as TLC's does, after the invariants before it pass
@@ -2705,12 +2883,42 @@ fn compile_staged(
                 _ => overflows.push(format!("({c})")),
             }
         }
+        invariant_effects.push(cx.effects.run()[effects_from..].to_vec());
         each.push(Invariant {
             name: n,
             holds,
             errors,
             overflows,
         });
+    }
+    // the run checks the initial states' invariants after it has replayed all of Init's
+    // effects, where TLC checks each state's as Init finds it
+    if several_inits && init_sets && g.rt.reads() > reads_before_invariants {
+        bail!(
+            "an invariant reads a register that Init or the checks of its states write, and \
+             Init has several states: TLC checks each initial state's invariants before it \
+             finds the next, which is not supported"
+        );
+    }
+    // a successor the CONSTRAINT or ACTION_CONSTRAINT prunes has its invariants checked over
+    // the values its slot computes, which leaves out one that runs TLC's operators there; so
+    // one that runs them and may fail is refused
+    if (!residual.is_empty() || !cfg.action_constraints.is_empty())
+        && let Some(i) = each.iter().zip(&inv_rt).find_map(|(i, &rt)| {
+            let may_fail = i.holds != "true" || !i.errors.is_empty() || !i.overflows.is_empty();
+            (rt && may_fail).then_some(i)
+        })
+    {
+        let by = if residual.is_empty() {
+            "ACTION_CONSTRAINT"
+        } else {
+            "CONSTRAINT"
+        };
+        bail!(
+            "invariant {} runs TLC's TLCGet, TLCSet, Print or PrintT and may fail on a \
+             successor the {by} prunes, where TLC checks it and warpspec does not yet",
+            i.name
+        );
     }
     // a check raised while evaluating an invariant stops the run rather than passing silently:
     // a failed Assert as the error TLC reports, a value outside the encoding as an overflow
@@ -2736,6 +2944,32 @@ fn compile_staged(
         );
     }
     notes.extend(live_notes);
+
+    let ops = g.rt.ops();
+    // a model that reads the registers as it runs starts from what the ASSUMEs set
+    if !ops.is_empty() {
+        start.splice(0..0, g.rt.seeded());
+    }
+    let rt = (!ops.is_empty() || !start.is_empty()).then(|| rt::RtModel {
+        start,
+        one_worker: g.rt.writes(),
+        ops: ops.clone(),
+        constraint: rt_constraint,
+        invariants: invariant_effects,
+    });
+    if rt.is_some() && live.on() {
+        bail!(
+            "{} with liveness PROPERTIES is not supported: the liveness pass explores the state graph again (--skip-liveness checks safety only)",
+            rt::names(&ops)
+        );
+    }
+    if let Some(r) = &rt {
+        notes.push(format!(
+            "{} run as the CPU explores states, as TLC runs them{}",
+            rt::names(&r.ops),
+            if r.one_worker { ", on one worker" } else { "" }
+        ));
+    }
 
     // TLC counts the distinct initial states as generated (ModelChecker.java sets the count
     // to its fingerprint set's size after Init), while Init's branches can repeat a state, as
@@ -2805,6 +3039,7 @@ fn compile_staged(
         view,
         init_error,
         live,
+        rt,
     };
     notes.extend(g.builtins.take_notes());
     let report = Report {
@@ -2817,9 +3052,6 @@ fn compile_staged(
     Ok((model, report))
 }
 
-/// Stages what TLC checks on the successor slot `b` builds when CONSTRAINT or ACTION_CONSTRAINT
-/// prunes it: each invariant read over the successor's values as the slot computes them
-/// (`Inv'`), then each `[][A]_v` conjunct on the step to it
 /// The residual CONSTRAINT conjuncts on the successor branch `b` builds, staged over the values
 /// it computes, which need not fit the layout: TLC evaluates the CONSTRAINT on the successor
 /// before the ACTION_CONSTRAINT and needs no encoding for a value it prunes. Its statements join
@@ -2879,10 +3111,51 @@ fn stage_constraint<'a>(
     }))
 }
 
+/// The residual CONSTRAINT on the packed successor `t`, where TLC's operators it runs see the
+/// registers as the successor's slot left them; with `short`, a conjunct's effects run only
+/// where the conjuncts before it hold, as TLC stops at the first false one
+fn stage_rt_constraint<'a>(
+    g: &Gen<'a>,
+    residual: &[(&'a Ast, Env<'a>)],
+    short: bool,
+) -> Result<(Cx, Vec<String>)> {
+    let e = |m: String| eyre!(m);
+    let mut cx = Cx::on("t");
+    cx.when = rt::When::Successor;
+    let mut parts = Vec::new();
+    let mut acc = V::C(CV::Bool(true));
+    for (a, env) in residual {
+        // TLC stops at the first false conjunct, so a later one's effects need the earlier
+        // ones to hold
+        let v = if short {
+            let v = g.ev_reached(&mut cx, env, &acc, true, a).map_err(e)?;
+            let v = v.unwrap_or(V::C(CV::Bool(false)));
+            acc = g.and(&mut cx, acc, v.clone()).map_err(e)?;
+            v
+        } else {
+            g.ev(&mut cx, env, a).map_err(e)?
+        };
+        match v {
+            V::C(CV::Bool(true)) => {}
+            V::C(CV::Bool(false)) => parts.push("false".to_string()),
+            V::B(c) => parts.push(c),
+            v => bail!("constraint is not a boolean: {v:?}"),
+        }
+        if matches!(acc, V::C(CV::Bool(false))) {
+            break;
+        }
+    }
+    Ok((cx, parts))
+}
+
+/// Stages what TLC checks on the successor slot `b` builds when CONSTRAINT or ACTION_CONSTRAINT
+/// prunes it: each invariant read over the successor's values as the slot computes them
+/// (`Inv'`), then each `[][A]_v` conjunct on the step to it
 fn stage_pruned<'a>(
     g: &Gen<'a>,
     b: &Cx,
     invs: &[(String, &'a Ast, Env<'a>)],
+    inv_rt: &[bool],
     live: &liveness::Live<'a>,
 ) -> Result<Pruned> {
     let mut cx = Cx {
@@ -2894,7 +3167,17 @@ fn stage_pruned<'a>(
         ..Default::default()
     };
     let mut each = Vec::new();
-    for (n, body, env) in invs {
+    for ((n, body, env), &rt) in invs.iter().zip(inv_rt) {
+        // one that runs TLC's operators is left to them, and refused where it may fail
+        if rt {
+            each.push(Invariant {
+                name: n.clone(),
+                holds: "true".into(),
+                errors: Vec::new(),
+                overflows: Vec::new(),
+            });
+            continue;
+        }
         let first = cx.checks.len();
         cx.check_floor = first;
         let holds = match g.ev(&mut cx, env, body) {
@@ -3474,6 +3757,18 @@ fn run(args: &Args) -> Result<()> {
     let mut refused: Vec<(Dialect, Vec<Blocker>)> = Vec::new();
     let described = (!lowerings.is_empty()).then(|| layout::describe(&model));
     for (dialect, path) in &lowerings {
+        // TLC's runtime operators run on the CPU only, the C model library among its backends
+        if let (Some(r), Dialect::Msl | Dialect::Cuda) = (&model.rt, dialect) {
+            // a caller that loads the paths must not find an earlier model's code there
+            for p in [path.to_path_buf(), path.with_extension("json")] {
+                remove_stale(&p)?;
+            }
+            refused.push((
+                *dialect,
+                rt::blockers(&r.ops, &args.spec, dialect.backend()),
+            ));
+            continue;
+        }
         let described = described.as_ref().expect("described for every lowering");
         // only the Rust model stops at `INIT_ERROR` and refuses the modes a VIEW breaks
         let view = gpu::view(&model, spec_src.as_ref(), *dialect);
@@ -3557,6 +3852,9 @@ fn run(args: &Args) -> Result<()> {
                     gpu::NoPass::Gpu(&LiveOff::Backend),
                 );
                 blockers.extend(gpu::oxide_pruned_checks(&model, spec_src.as_ref()));
+                if let Some(r) = &model.rt {
+                    blockers.extend(rt::blockers(&r.ops, &args.spec, "CUDA"));
+                }
             }
             std::fs::write(
                 path,
@@ -4847,25 +5145,23 @@ mod tests {
     #[test]
     fn java_operators_for_each_state_are_refused_or_stop_the_run() {
         let behavior = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
-        let cases: &[Case] = &[
+        // the level and the registers TLC keeps as it explores run in the checker's runtime
+        // (`rt.rs`), so a model that reads or writes them for each state generates
+        for (case, src) in [
             (
                 "level",
-                &[(
-                    "Main",
-                    "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nInv == TLCGet(\"level\") < 9",
-                )],
-                behavior,
-                "TLCGet(\"level\") needs",
+                "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nInv == TLCGet(\"level\") < 9",
             ),
             (
                 "register",
-                &[(
-                    "Main",
-                    "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x /\\ TLCSet(1, x)\nInv == TRUE",
-                )],
-                behavior,
-                "TLCSet needs",
+                "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x /\\ TLCSet(1, x)\nInv == TRUE",
             ),
+        ] {
+            let (model, _) = compile_model(case, &[("Main", src)], behavior)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert!(model.rt.is_some(), "{case} runs the checker's runtime");
+        }
+        let cases: &[Case] = &[
             // TLC draws again for each state, so the generator draws only for a constant
             (
                 "draw",

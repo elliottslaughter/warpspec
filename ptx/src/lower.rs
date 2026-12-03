@@ -1303,6 +1303,8 @@ impl<'m> Tr<'_, 'm> {
                 self.sink_call(s)?;
                 Ok(Val::Unit)
             }
+            // TLC's registers and prints live on the host, which a kernel cannot reach
+            ExprKind::Host(..) => Err("a call to TLC's runtime, which runs on the CPU only".into()),
             ExprKind::Select(c, a, b) => {
                 let cv = self.eval_scalar(c)?;
                 if safe(a) && safe(b) {

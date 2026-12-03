@@ -310,11 +310,11 @@ pub const PRUNED_TRUNCATED: u32 = 1 << 27;
 /// when a check its evaluation raised failed
 #[inline(always)]
 pub fn invariants_hold(s: &State, p: &Params) -> u32 {
-    let v0: u64 = (s[0] >> 0) & 0x1f;
-    let v1: i64 = (v0 as i64) + 0;
-    let v2: bool = v1 == 1i64;
-    let v3: bool = !v2;
-    if !(v3) {
+    let v9: u64 = (s[0] >> 0) & 0x1f;
+    let v10: i64 = (v9 as i64) + 0;
+    let v11: bool = v10 == 1i64;
+    let v12: bool = !v11;
+    if !(v12) {
         return 1;
     }
     0

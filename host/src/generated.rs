@@ -122,6 +122,8 @@ pub struct SpecMeta {
     /// kernels built without `--cfg warpspec_gpu_pruned_checks` skip
     pub pruned_checks: bool,
     pub live: LiveMeta,
+    /// For a model that runs TLC's `TLCGet`, `TLCSet`, `Print` or `PrintT` as it explores
+    pub runtime: Option<crate::rt::RuntimeMeta>,
     /// Whether `successors` reports its first overflow where Next meets it among the kept
     /// successors and `traced_successors` reports each copy, which the labeled search behind
     /// `--dump-dot` and `--coverage` reads: every generated model, and a model library of ABI
@@ -390,6 +392,64 @@ pub struct TraceArgs {
     pub trace_limit: u64,
 }
 
+/// Whether the model writes TLC's registers as it runs, which ties each check to the order
+/// TLC makes it in
+pub(crate) fn writes_registers<P: Spec>() -> bool {
+    P::meta().runtime.is_some_and(|r| r.one_worker)
+}
+
+/// Why a search that does not run TLC's runtime operators refuses a model that calls them
+pub(crate) const RUNTIME_OPERATORS: &str = "the model calls TLC's TLCGet, TLCSet, Print or PrintT as it explores states";
+
+/// Why a search that checks out of TLC's order refuses a model that writes registers
+pub(crate) const WRITES_REGISTERS: &str = "the model writes TLC's registers with TLCSet, so each successor's CONSTRAINT and invariants must be checked as Next generates it";
+
+/// Readies the checker's runtime (`crate::rt`) for a model that calls it, before its search:
+/// replays what the ASSUMEs set and Init printed and set, printing nothing again when the
+/// search resumes from a checkpoint, and gives the workers the search runs on, one when the model writes TLC's
+/// registers, which every state's expansion shares
+pub(crate) fn rt_begin<P: Spec>(threads: usize, recover: bool) -> Result<usize> {
+    let Some(rt) = P::meta().runtime else {
+        return Ok(threads);
+    };
+    if recover && rt.one_worker {
+        bail!("a checkpoint does not save TLC's registers, so a model that calls TLCSet cannot resume from one; rerun it from the start");
+    }
+    crate::rt::set_level(0);
+    // a run in the same process, as the host API's tests make, starts with no register set
+    crate::rt::begin();
+    // a resumed search printed Init's lines before its checkpoint, but still reads the
+    // registers the ASSUMEs set
+    if recover {
+        let was = crate::rt::mute(crate::rt::Mute::Prints);
+        (rt.start)();
+        crate::rt::mute(was);
+    } else {
+        (rt.start)();
+    }
+    crate::rt::started();
+    if rt.one_worker && threads > 1 {
+        eprintln!("note: the model writes TLC's registers with TLCSet, so the search runs on one worker, as TLC's does");
+        return Ok(1);
+    }
+    Ok(threads)
+}
+
+/// `f` on the thread count it may use, as the search's states are explored again to find a
+/// trace: nothing prints a second time, and a model that writes registers explores from the
+/// search's start, in its order on one worker, so each state reads the registers the search
+/// read there
+pub(crate) fn exploring_again<P: Spec, T>(threads: usize, f: impl FnOnce(usize) -> T) -> T {
+    let writes = writes_registers::<P>();
+    let was = crate::rt::mute(if writes { crate::rt::Mute::Prints } else { crate::rt::Mute::All });
+    if writes {
+        crate::rt::replay_from_start();
+    }
+    let r = f(if writes { 1 } else { threads });
+    crate::rt::mute(was);
+    r
+}
+
 /// `res` with a counterexample trace attached when the run stopped on the spec
 pub(crate) fn traced<P: Spec>(
     res: Result<Value>,
@@ -406,7 +466,8 @@ pub(crate) fn traced<P: Spec>(
         Cause::Invariant { failure, .. } => Some(failure),
         _ => None,
     };
-    match trace::reconstruct::<P>(stop.cause.target(), checks, threads, t.trace_limit).and_then(|p| trace::render::<P>(&p, inv)) {
+    let found = exploring_again::<P, _>(threads, |threads| trace::reconstruct::<P>(stop.cause.target(), checks, threads, t.trace_limit));
+    match found.and_then(|p| trace::render::<P>(&p, inv)) {
         Ok(r) => stop.trace = Some(r),
         Err(e) => eprintln!("no counterexample trace: {e}"),
     }
@@ -458,11 +519,16 @@ macro_rules! symmetry_of {
 
 /// Compiles each listed generated module (`name => "path/to/model.rs"`, the path relative
 /// to the invoking file) as `pub mod name`, implements [`Spec`] for its `Params`, and
-/// defines `pub struct Models`, the [`Registry`] of them all. Only this package's binary
-/// invokes it, since it reads this package's `lean` feature
+/// defines `pub struct Models`, the [`Registry`] of them all. A model that runs TLC's
+/// runtime operators is listed with `[runtime]` after its path, and reaches the runtime
+/// (`crate::rt`) as `super::ws_rt`. Only this package's binary invokes it, since it reads
+/// this package's `lean` feature
 #[macro_export]
 macro_rules! models {
-    ($($name:ident => $path:literal),* $(,)?) => {
+    ($($name:ident => $path:literal $([$rt:ident])?),* $(,)?) => {
+        #[allow(unused_imports)]
+        use $crate::rt as ws_rt;
+
         $(
             #[path = $path]
             pub mod $name;
@@ -555,6 +621,7 @@ macro_rules! models {
                             action: $name::live::ACTION,
                             checks: $name::live::CHECKS,
                         },
+                        runtime: $crate::__runtime_meta!($name $($rt)?),
                         labels_each_copy: true,
                     };
                     &META
@@ -674,6 +741,23 @@ macro_rules! models {
                 }
             }
         }
+    };
+}
+
+/// The [`SpecMeta::runtime`] of a model `models!` lists, `[runtime]` or not
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __runtime_meta {
+    ($name:ident) => {
+        None
+    };
+    ($name:ident runtime) => {
+        Some($crate::rt::RuntimeMeta {
+            one_worker: $name::RT_ONE_WORKER,
+            start: || {
+                $name::rt_start();
+            },
+        })
     };
 }
 
@@ -1220,6 +1304,7 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
         }
 
         tot.depth += 1;
+        crate::rt::set_level(tot.depth);
         tot.widest = tot.widest.max(width as u64);
         let sinks = par_over(&cur, threads, || LevelSink::<P>::new(&level), |sink, s| {
             if P::successors(s, inline, sink) == 0 && deadlock {
@@ -1372,20 +1457,25 @@ struct CpuSink<'a, P: Spec> {
 
 impl<'a, P: Spec> CpuSink<'a, P> {
     fn new(table: &'a FpTable, keep: bool) -> Self {
-        let probes = if keep { AUTO_PROBES } else { MAX_PROBE };
+        // a successor left waiting for room has its invariants checked at the level's end, so
+        // a model that writes registers probes on for room, as a fixed table does
+        let probes = if keep && !writes_registers::<P>() { AUTO_PROBES } else { MAX_PROBE };
         Self { table, probes, keep, next: Vec::new(), pending: Vec::new(), gen_all: 0, gen_in: 0, added: 0, told: 0, err: 0, inv: 0 }
     }
 
     /// Adds `s` to the table and, when it is new, to the next level
     #[inline(always)]
     fn admit(&mut self, s: &P::St) {
+        if halted::<P>() {
+            return;
+        }
         match self.table.insert_within::<P>(P::fingerprint(s), self.probes).0 {
             0 => {}
             1 => {
                 self.added += 1;
                 let c = P::invariants_hold(s);
                 if c != 0 {
-                    self.err |= ERR_INVARIANT;
+                    self.fail(ERR_INVARIANT);
                     self.inv = first_failure(self.inv, c);
                 }
 
@@ -1393,6 +1483,19 @@ impl<'a, P: Spec> CpuSink<'a, P> {
             }
             _ => self.full(s),
         }
+    }
+
+    /// Records a failure of the spec. TLC stops at the first, so a model with runtime
+    /// operators, whose search keeps TLC's order, halts there: what the search evaluates after
+    /// it, to the level's end, neither fails, nor prints or sets anything, nor is admitted
+    fn fail(&mut self, bit: u64) {
+        if P::meta().runtime.is_some() {
+            if crate::rt::halted() {
+                return;
+            }
+            crate::rt::halt();
+        }
+        self.err |= bit;
     }
 
     #[cold]
@@ -1416,12 +1519,17 @@ impl<P: Spec> GenSink<P::St> for CpuSink<'_, P> {
     }
 
     fn overflow(&mut self) {
-        self.err |= ERR_ENCODING;
+        self.fail(ERR_ENCODING);
     }
 
     fn pruned(&mut self, code: u32) {
         PrunedFail::parse::<P>(code).fold_safety(&mut self.err, &mut self.inv);
     }
+}
+
+/// Whether a model with runtime operators has stopped its search at a failure
+fn halted<P: Spec>() -> bool {
+    P::meta().runtime.is_some() && crate::rt::halted()
 }
 
 /// What expanding part of a level found
@@ -1577,9 +1685,15 @@ impl WithModel for CpuBfs<'_> {
         let t = args.trace;
         compact_view::<P>(compact)?;
         if diag.any() {
+            // the labeled search checks a level's successors once it is expanded and keeps no
+            // level, so it would run TLC's runtime operators out of TLC's order
+            if P::meta().runtime.is_some() {
+                bail!("{RUNTIME_OPERATORS}, which --dump-dot and --coverage do not run as TLC does; run without them");
+            }
             return traced::<P>(crate::explore::run::<P>(args, threads, diag), t, trace::PrunedChecks::Checked, threads);
         }
 
+        let threads = rt_begin::<P>(threads, ck.recover.is_some())?;
         if !args.skip_liveness && P::meta().live.on {
             // the generator refuses these, and a model library's `has_view` is checked here
             if P::meta().view {
@@ -1600,6 +1714,11 @@ impl WithModel for CpuBfs<'_> {
         }
 
         let level = slots.unwrap_or(LEVEL_SLOTS);
+        // the compact set checks a level's invariants once its expansion ends, so they would
+        // read registers its later states wrote, where TLC checks each successor as found
+        if compact.is_some() && writes_registers::<P>() {
+            bail!("{WRITES_REGISTERS}, which --compact and --spill check out of TLC's order; run without them");
+        }
         match (compact, spill.config()?) {
             (Some(nb), Some(cfg)) => traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, level, nb, &cfg, ck, args.deadlock::<P>()), t, trace::PrunedChecks::Checked, threads),
             (Some(nb), None) => traced::<P>(cpu_compact_of::<P>(args.inline, threads, level, nb, ck, args.deadlock::<P>()), t, trace::PrunedChecks::Checked, threads),
@@ -1698,6 +1817,7 @@ impl WithModel for CpuContinue<'_> {
         if P::meta().view {
             bail!("--continue under the cfg's VIEW is not supported: it would step past an error evaluating the view, where TLC stops");
         }
+        let threads = rt_begin::<P>(threads, false)?;
 
         crate::continue_check::run::<P>(args.inline, threads, slots, args.trace, args.deadlock::<P>())
     }
@@ -1724,6 +1844,10 @@ impl WithModel for CpuDfid<'_> {
         if P::meta().view {
             bail!("--dfid under the cfg's VIEW is not supported: which state stands for each view depends on the depth-first order, which TLC randomizes");
         }
+        if writes_registers::<P>() {
+            bail!("{WRITES_REGISTERS}, which --dfid checks once a state's successors are all found; run without --dfid");
+        }
+        rt_begin::<P>(1, false)?;
 
         crate::dfid::run::<P>(args.inline, max_depth, !args.trace.no_trace, args.deadlock::<P>())
     }
@@ -1745,7 +1869,8 @@ impl WithModel for Simulate<'_> {
             bail!("--simulate under the cfg's VIEW is not supported: the model's initial states are deduplicated by view, so a walk could not start from every one");
         }
 
-        crate::simulate::run::<P>(self.args, self.threads, self.sim)
+        let threads = rt_begin::<P>(self.threads, false)?;
+        crate::simulate::run::<P>(self.args, threads, self.sim)
     }
 }
 
@@ -1832,6 +1957,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             tot.depth += 1;
             tot.widest = tot.widest.max(width);
         }
+        crate::rt::set_level(tot.depth);
 
         let chunks: Vec<(usize, usize)> = cur.iter().enumerate().flat_map(|(g, v)| (0..v.len()).step_by(CHUNK).map(move |a| (g, a))).collect();
         let mut part = Part::<P::St>::default();
@@ -1888,6 +2014,9 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                         bail!("{why} the {} memory budget at depth {} with {held} states, and a run under the cfg's VIEW cannot move to the compact set and spill; raise --auto-ram, or set a fixed table with --slots", human_bytes(a.ram), tot.depth);
                     }
 
+                    if writes_registers::<P>() {
+                        bail!("checker error: {why} the {} memory budget at depth {} with {held} states; {WRITES_REGISTERS}, which the compact set and spilling do not, so the search stops here", human_bytes(a.ram), tot.depth);
+                    }
                     eprintln!("{why} the {} memory budget at depth {} with {held} states; moving to the compact set and spilling to {}", human_bytes(a.ram), tot.depth, a.dir.display());
                     let at = chunks.get(from).copied().unwrap_or((cur.len(), 0));
                     let acc = crate::spill::Counts { gen_all: part.gen_all, gen_in: part.gen_in, expand: crate::spill::Faults { err: part.err, inv: part.inv }, ..Default::default() };
@@ -1931,7 +2060,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             } else {
                 expand_from::<P, _>(&table, keep, level, from, threads, trip, |sink, s| {
                     if P::successors(s, inline, sink) == 0 && deadlock {
-                        sink.err |= ERR_DEADLOCK;
+                        sink.fail(ERR_DEADLOCK);
                     }
                 })
             };

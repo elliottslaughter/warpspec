@@ -21,6 +21,11 @@
 //! [`LiveModel`] the liveness pass's atoms `live_state` and `live_step`, for a model whose
 //! PROPERTIES need that pass.
 //!
+//! A model that runs TLC's `TLCGet`, `TLCSet`, `Print` or `PrintT` calls the checker's runtime
+//! ([`warpspec_lir::ir::HostFn`]); it is compiled against the addresses of the runtime's
+//! functions ([`Runtime`]), which it calls indirectly, and has a fourth entry point,
+//! `rt_start() -> u64`, which replays what Init printed and set
+//!
 //! [`bfs`] is a small single-threaded breadth-first search over these entry points with TLC's
 //! counts, the reference the tests and the benchmark (`examples/bench.rs`) run
 
@@ -35,7 +40,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{DataDescription, Linkage, Module as _, default_libcall_names};
-use warpspec_lir::ir::{ConstVal, Func, Int, Meta, Module, Pass, Ty};
+use warpspec_lir::ir::{ConstVal, Func, HostFn, Int, Meta, Module, Pass, Ty};
 
 pub mod bfs;
 mod live;
@@ -44,6 +49,36 @@ mod traced;
 
 pub use live::{LiveModel, LiveStateFn, LiveStepFn};
 pub use traced::TracedModel;
+
+/// The addresses of the checker's runtime functions, in [`HostFn::ALL`]'s order, which compiled
+/// code calls
+#[derive(Clone, Copy, Debug)]
+pub struct Runtime([usize; HostFn::ALL.len()]);
+
+impl Runtime {
+    /// A runtime of these function addresses, in [`HostFn::ALL`]'s order
+    ///
+    /// # Safety
+    ///
+    /// Each address must be that of an `extern "C"` function of the signature [`HostFn::sig`]
+    /// gives for its [`HostFn`], which lives as long as any model compiled against it and may
+    /// be called from any thread that runs the model; compiled code calls it with no further
+    /// check
+    pub unsafe fn new(addrs: [usize; HostFn::ALL.len()]) -> Self {
+        Runtime(addrs)
+    }
+
+    pub(crate) fn addr(&self, f: HostFn) -> usize {
+        let i = HostFn::ALL
+            .iter()
+            .position(|&g| g == f)
+            .expect("every HostFn is in ALL");
+        self.0[i]
+    }
+}
+
+/// `rt_start() -> u64`
+pub type RtStartFn = unsafe extern "C" fn() -> u64;
 
 /// Why a model could not be compiled: the item (function or constant) and the reason
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,10 +109,11 @@ impl std::error::Error for Error {}
 ///
 /// The compiled code appends each emitted state's `words` words at `states + len * words`,
 /// calling `grow` first whenever `len == cap`; `grow` must leave `cap > len` (it may move
-/// `states`). It adds one to `generated` per successor Next generates, and one to `overflow`
-/// per successor whose value leaves the range its encoding holds, setting `overflow_at` to
-/// `len` at the first of those, so a host can place it among the states. [`StateBuf`] is a
-/// safe owner of one
+/// `states`). Code compiled with a [`Runtime`] also calls `grow` after each append, and reads
+/// `len` again after each call, so its `grow` may take the states out and set `len` to 0. It
+/// adds one to `generated` per successor Next generates, and one to `overflow` per successor
+/// whose value leaves the range its encoding holds, setting `overflow_at` to `len` at the first
+/// of those, so a host can place it among the states. [`StateBuf`] is a safe owner of one
 #[repr(C)]
 #[derive(Debug)]
 pub struct Sink {
@@ -121,6 +157,26 @@ pub struct StateBuf {
     sink: Sink,
     words: usize,
     store: Vec<u64>,
+    /// Where `grow` hands what it takes out, during [`StateBuf::forward`]
+    forward: Option<Forward>,
+    /// The overflows `forward` has handed on
+    forwarded_overflows: u64,
+}
+
+/// What [`StateBuf::forward`] hands on, in the order the compiled code met it
+#[derive(Clone, Copy, Debug)]
+pub enum Forwarded<'a> {
+    /// A successor whose value left the range its encoding holds
+    Overflow,
+    /// A successor the CONSTRAINT kept
+    State(&'a [u64]),
+}
+
+/// A callback for each item, by a context pointer and a function of it
+#[derive(Clone, Copy)]
+struct Forward {
+    ctx: *mut std::ffi::c_void,
+    each: unsafe fn(*mut std::ffi::c_void, Forwarded<'_>),
 }
 
 impl StateBuf {
@@ -140,6 +196,8 @@ impl StateBuf {
             },
             words,
             store,
+            forward: None,
+            forwarded_overflows: 0,
         }
     }
 
@@ -177,6 +235,54 @@ impl StateBuf {
         debug_assert!(self.sink.len <= self.sink.cap);
         // the compiled code wrote `len` whole states below `cap`
         unsafe { self.store.set_len(self.sink.len as usize * self.words) };
+    }
+
+    /// Runs `run` on an empty buffer's sink, handing `each` every state the compiled code
+    /// appends and every overflow it meets, in order, as soon as a model compiled with a
+    /// [`Runtime`] has appended the state after it, and the rest once `run` returns; the
+    /// buffer holds no states afterwards, and its counts are the call's
+    ///
+    /// # Safety
+    /// `run` may only call compiled code on the sink, which keeps the [`Sink`] contract
+    pub unsafe fn forward<F: FnMut(Forwarded<'_>)>(
+        &mut self,
+        each: &mut F,
+        run: impl FnOnce(*mut Sink),
+    ) {
+        /// # Safety
+        /// `ctx` is the `F` `forward` borrowed
+        unsafe fn call<F: FnMut(Forwarded<'_>)>(ctx: *mut std::ffi::c_void, x: Forwarded<'_>) {
+            // SAFETY: the caller's contract
+            unsafe { (*ctx.cast::<F>())(x) }
+        }
+        self.clear();
+        self.forwarded_overflows = 0;
+        self.forward = Some(Forward {
+            ctx: std::ptr::from_mut(each).cast(),
+            each: call::<F>,
+        });
+        run(self.sink());
+        self.forward = None;
+        // SAFETY: the caller's contract
+        unsafe { self.finish() };
+        // code compiled without a runtime hands nothing on during the call, so its first
+        // overflow goes where it met it among the states
+        let pending = self.sink.overflow - self.forwarded_overflows;
+        let at = match pending {
+            0 => usize::MAX,
+            _ => (self.sink.overflow_at as usize).min(self.len()),
+        };
+        for (i, s) in self.store.chunks_exact(self.words).enumerate() {
+            if i == at {
+                (0..pending).for_each(|_| each(Forwarded::Overflow));
+            }
+            each(Forwarded::State(s));
+        }
+        if at == self.len() {
+            (0..pending).for_each(|_| each(Forwarded::Overflow));
+        }
+        self.forwarded_overflows = self.sink.overflow;
+        self.store.clear();
     }
 
     /// Appends one state, as a Rust sink does
@@ -239,6 +345,22 @@ unsafe extern "C" fn grow_state_buf(sink: *mut Sink) {
     // only on the sink StateBuf::sink handed out
     let buf = unsafe { &mut *(sink as *mut StateBuf) };
     let words = buf.words;
+    if let Some(f) = buf.forward {
+        // every state before this call was handed on, so the overflows since came before the
+        // states appended since
+        for _ in buf.forwarded_overflows..buf.sink.overflow {
+            // SAFETY: `forward` set `f` from the callback it holds borrowed for the call
+            unsafe { (f.each)(f.ctx, Forwarded::Overflow) };
+        }
+        buf.forwarded_overflows = buf.sink.overflow;
+        for k in 0..buf.sink.len as usize {
+            // SAFETY: the compiled code wrote `len` whole states from `states`
+            let s = unsafe { std::slice::from_raw_parts(buf.sink.states.add(k * words), words) };
+            // SAFETY: as above
+            unsafe { (f.each)(f.ctx, Forwarded::State(s)) };
+        }
+        buf.sink.len = 0;
+    }
     unsafe { buf.store.set_len(buf.sink.len as usize * words) };
     let want = buf.store.len().max(words * 64);
     buf.store.reserve(want);
@@ -261,6 +383,8 @@ pub struct EntryPoints {
     pub successors: SuccessorsFn,
     pub invariants_hold: InvariantsFn,
     pub fingerprint: FingerprintFn,
+    /// For a model that calls the checker's runtime
+    pub rt_start: Option<RtStartFn>,
 }
 
 /// A model compiled to native code
@@ -309,32 +433,54 @@ impl CompiledModel {
     /// ACTION_CONSTRAINT prunes (`Meta::pruned_checks`) is refused: its lowering dropped those
     /// checks, so a search on the code would pass a violation only a pruned state shows
     pub fn compile(m: &Module) -> Result<Self, Error> {
+        Self::compile_with(m, None)
+    }
+
+    /// [`Self::compile`] against the checker's runtime, which a model that calls it needs
+    pub fn compile_with(m: &Module, runtime: Option<Runtime>) -> Result<Self, Error> {
         if m.meta.pruned_checks {
             return Err(Error::new(
                 "module",
                 warpspec_lir::Blocker::pruned_checks("Cranelift").reason,
             ));
         }
-        Self::compile_skipping_pruned_checks(m)
+        Self::compile_skipping_pruned_checks_with(m, runtime)
     }
 
     /// [`Self::compile`] for a model that may check pruned states, leaving those checks out: for
     /// a caller that counts kept states or compares entry points and reports no verdict
     pub fn compile_skipping_pruned_checks(m: &Module) -> Result<Self, Error> {
+        Self::compile_skipping_pruned_checks_with(m, None)
+    }
+
+    /// [`Self::compile_skipping_pruned_checks`] against the checker's runtime
+    fn compile_skipping_pruned_checks_with(
+        m: &Module,
+        runtime: Option<Runtime>,
+    ) -> Result<Self, Error> {
         let start = Instant::now();
         check_entry_points(m)?;
         let optimized = warpspec_lir::opt::optimize(m);
         let m = &optimized;
-        let jit = Jit::new(m, &["successors", "invariants_hold", "fingerprint"])?;
+        let mut exports = vec!["successors", "invariants_hold", "fingerprint"];
+        if m.meta.runtime {
+            exports.push("rt_start");
+        }
+        let jit = Jit::new(m, &exports, runtime)?;
         let succ = jit.ptr("successors");
         let inv = jit.ptr("invariants_hold");
         let fp = jit.ptr("fingerprint");
-        // SAFETY: check_entry_points fixed these signatures, which Jit::new compiled them with
+        // SAFETY: check_entry_points fixed these signatures, rt_start's included, which Jit::new
+        // compiled them with
         let entry = unsafe {
             EntryPoints {
                 successors: std::mem::transmute::<*const u8, SuccessorsFn>(succ),
                 invariants_hold: std::mem::transmute::<*const u8, InvariantsFn>(inv),
                 fingerprint: std::mem::transmute::<*const u8, FingerprintFn>(fp),
+                rt_start: m
+                    .meta
+                    .runtime
+                    .then(|| std::mem::transmute::<*const u8, RtStartFn>(jit.ptr("rt_start"))),
             }
         };
         Ok(CompiledModel {
@@ -456,6 +602,17 @@ fn check_entry_points(m: &Module) -> Result<(), Error> {
             ));
         }
     }
+    if m.meta.runtime {
+        let f = m
+            .func("rt_start")
+            .ok_or_else(|| Error::new("rt_start", "the model has no such function"))?;
+        if f.sink || !f.params.is_empty() || f.ret != Ty::Int(Int::U64) {
+            return Err(Error::new(
+                "rt_start",
+                "not the signature the host calls (fn() -> U64)",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -469,12 +626,16 @@ impl Jit {
     /// Compiles the functions `exports` of `m` (each with every call inlined), as functions
     /// whose by-value parameters are scalars, references are pointers and the sink is a
     /// [`Sink`] pointer last
-    pub(crate) fn new(m: &Module, exports: &[&str]) -> Result<Self, Error> {
+    pub(crate) fn new(
+        m: &Module,
+        exports: &[&str],
+        runtime: Option<Runtime>,
+    ) -> Result<Self, Error> {
         let isa = host_isa()?;
         let call_conv = isa.default_call_conv();
         let mut module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
         let data = define_consts(&mut module, m)?;
-        let cx = lower::ModuleCx::new(m, data).map_err(|(item, e)| Error::new(item, e))?;
+        let cx = lower::ModuleCx::new(m, data, runtime).map_err(|(item, e)| Error::new(item, e))?;
 
         let mut ctx = module.make_context();
         let mut fctx = FunctionBuilderContext::new();
@@ -641,7 +802,7 @@ fn write_const(v: &ConstVal, t: &Ty, out: &mut [u8], off: u32) -> Result<(), Str
 /// Compiles `exports` of `m` as standalone functions and gives their addresses, for tests that
 /// compare single functions with rustc
 pub fn compile_functions(m: &Module, exports: &[&str]) -> Result<CompiledFunctions, Error> {
-    let jit = Jit::new(&warpspec_lir::opt::optimize(m), exports)?;
+    let jit = Jit::new(&warpspec_lir::opt::optimize(m), exports, None)?;
     Ok(CompiledFunctions {
         ptrs: jit.ptrs.clone(),
         _code: Code(Some(jit.module)),

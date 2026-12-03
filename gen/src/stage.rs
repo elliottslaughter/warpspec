@@ -242,6 +242,11 @@ pub struct Cx {
     /// loop level's value into one boolean, which counts its forks only for a constant
     /// argument; the family then unrolls instead
     pub collapsed: bool,
+    /// When TLC evaluates this code, which decides what `TLCGet("level")` reads and whether
+    /// Print, PrintT and TLCSet act while generating or when the model runs (`crate::rt`)
+    pub when: crate::rt::When,
+    /// The runtime effects (Print, PrintT, TLCSet) staged on this branch (`crate::rt`)
+    pub effects: crate::rt::Effects,
 }
 
 /// The name TLC gives an action: the cfg's NEXT, or the last operator Next reaches through
@@ -506,6 +511,9 @@ pub struct Gen<'a> {
     /// Boolean temps that test one bit of a runtime bitset word: temp -> (word code, bit),
     /// so tests of many bits of one word combine into one masked test
     pub bits: RefCell<HashMap<String, (String, u32)>>,
+    /// What the model's TLC runtime operators need: the registers while generating, and
+    /// which operators the model calls as it runs (`crate::rt`)
+    pub rt: crate::rt::Runtime,
     /// The TLC and CommunityModules operators TLC implements in Java that the generator
     /// evaluates on constants (`const_eval`), with their seed, registers and prints
     pub builtins: crate::const_eval::Builtins,
@@ -515,6 +523,10 @@ pub struct Gen<'a> {
     /// Per universe, by address, the pairs of its members TLC stops on comparing (see
     /// `stop_rows`), the universe kept so the address stays its own
     pub stops: RefCell<HashMap<usize, (Rc<Univ>, StopRows)>>,
+    /// The definitions TLC computes once at startup that print, draw, or read or write a file
+    /// (`startup_defs`), in module order: a use reads the value computed then, so an
+    /// invariant, constraint or action never inlines one and prints again for each state
+    pub startup: Vec<String>,
 }
 
 /// The most values of a runtime key `[x \in S |-> e][k]` evaluates e at, each under the test
@@ -6592,7 +6604,7 @@ impl<'a> Gen<'a> {
     /// CHOOSE over an empty set, and `c` is known only at run time, that is TLC's error where
     /// `c` is `want`, the only place TLC evaluates `x`: it becomes a check, and the value is
     /// None, so the caller goes on as if `x` were never reached
-    fn ev_reached(
+    pub(crate) fn ev_reached(
         &self,
         cx: &mut Cx,
         env: &Env<'a>,
@@ -7476,7 +7488,12 @@ impl<'a> Gen<'a> {
             }
             _ => op.clone(),
         };
-        self.nested(n, || self.call_split(cx, &op, args))
+        // the call is noted around `nested`, not in a closure of its own, so each level of
+        // the recursion takes no more stack than `nested` does
+        self.rt.enter(n);
+        let r = self.nested(n, || self.call_split(cx, &op, args));
+        self.rt.leave();
+        r
     }
 
     /// `f` one user operator call deeper, refused past `MAX_CALL_DEPTH` nested calls
@@ -7638,7 +7655,10 @@ impl<'a> Gen<'a> {
                 return Err(format!("{n}: calls nest past {MAX_CALL_DEPTH}"));
             }
             self.depth.set(d + 1);
+            // noted around the call, not in a closure, so each nested call takes no more stack
+            self.rt.enter(n);
             let r = self.scoped(cx, body, |cx| self.ev(cx, &e, body));
+            self.rt.leave();
             self.depth.set(d);
             return r;
         }
@@ -7649,6 +7669,10 @@ impl<'a> Gen<'a> {
             }
             Ok(())
         };
+        // TLC's operators that read or change the checker's state as it explores
+        if let Some(r) = self.runtime_op(cx, env, n, args) {
+            return r;
+        }
         match n {
             crate::bundled::JAVA_OVERRIDE => {
                 let (op, params) = match args {
@@ -9567,9 +9591,11 @@ impl<'a> Gen<'a> {
                                 self.guarded_norm(cx, &ms, true)?;
                                 self.guarded_bindings(env, &b.names[0], &ms)
                             }
-                            _ => Self::tlc_sorted(self.domain_of(cx, &s)?)
+                            // a sparse set's slots are already in value order
+                            _ => self
+                                .domain_vals_of(cx, &s, true)?
                                 .into_iter()
-                                .map(|(x, g)| (bind(env, &b.names[0], Bind::Val(C(x))), g))
+                                .map(|(x, g)| (bind(env, &b.names[0], Bind::Val(x)), g))
                                 .collect(),
                         }
                     }

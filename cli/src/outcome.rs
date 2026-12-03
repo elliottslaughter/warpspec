@@ -516,6 +516,18 @@ pub struct RunnerOutcome {
     /// What a depth-first search counted before a failure stopped it; no other search
     /// reports its counts with a failure
     pub stopped_dfid: Option<Stats>,
+    /// What Print and PrintT printed as the search ran, one line each
+    pub prints: Vec<String>,
+}
+
+/// The lines Print and PrintT printed, which the runner writes to stdout after `print: `
+/// (host/src/rt.rs)
+pub fn runner_prints(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("print: "))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Parses the host driver's output: one JSON object on stdout on success or property violation,
@@ -528,6 +540,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         .find(|l| l.trim_start().starts_with('{'))
         .and_then(|l| serde_json::from_str::<Value>(l).ok());
     let simulation = raw.as_ref().and_then(simulation_of);
+    let prints = runner_prints(stdout);
 
     if success {
         let log = strip_ansi(stderr).lines().map(str::to_string).collect();
@@ -549,6 +562,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             log,
             simulation,
             stopped_dfid: None,
+            prints,
         };
     }
 
@@ -569,7 +583,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
                     l.starts_with("Error: ") || l.starts_with("no counterexample trace for ")
                 })
                 .unwrap_or(lines.len());
-            return continued(v, raw.clone(), lines[..end].to_vec(), stats_of(v));
+            return continued(v, raw.clone(), lines[..end].to_vec(), stats_of(v), prints);
         }
         let (log, trace_text) = split_trace_text(lines);
         let prop = v
@@ -626,6 +640,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             log,
             simulation,
             stopped_dfid: None,
+            prints,
         };
     }
 
@@ -692,6 +707,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         log,
         simulation,
         stopped_dfid,
+        prints,
     }
 }
 
@@ -720,8 +736,9 @@ fn continued(
     raw: Option<Value>,
     log: Vec<String>,
     stats: Option<Stats>,
+    prints: Vec<String>,
 ) -> RunnerOutcome {
-    let bad = |m: String| RunnerOutcome {
+    let bad = |m: String, prints: Vec<String>| RunnerOutcome {
         verdict: Stop::new(StopKind::Runner, m).into(),
         raw: raw.clone(),
         trace: None,
@@ -730,19 +747,29 @@ fn continued(
         log: log.clone(),
         simulation: None,
         stopped_dfid: None,
+        prints,
     };
     let Some(stats) = stats else {
-        return bad("the runner's --continue summary has no totals".to_string());
+        return bad(
+            "the runner's --continue summary has no totals".to_string(),
+            prints,
+        );
     };
     let Some(list) = v.get("violations").and_then(Value::as_array) else {
-        return bad("the runner's --continue summary lists no violations".to_string());
+        return bad(
+            "the runner's --continue summary lists no violations".to_string(),
+            prints,
+        );
     };
     let found: Option<Vec<Found>> = list.iter().map(found_of).collect();
     let Some(found) = found.and_then(Violations::new) else {
-        return bad(format!(
-            "the runner's --continue violations do not parse: {}",
-            Value::Array(list.clone())
-        ));
+        return bad(
+            format!(
+                "the runner's --continue violations do not parse: {}",
+                Value::Array(list.clone())
+            ),
+            prints,
+        );
     };
     let trace = found.primary().trace.clone();
     RunnerOutcome {
@@ -754,6 +781,7 @@ fn continued(
         log,
         simulation: None,
         stopped_dfid: None,
+        prints,
     }
 }
 

@@ -33,8 +33,14 @@ impl<'a> Gen<'a> {
     fn guard(&self, mut br: Cx, v: V) -> R<Option<Cx>> {
         Ok(match v {
             V::C(CV::Bool(true)) => Some(br),
-            // errors raised before a guard that never holds are still TLC's
-            V::C(CV::Bool(false)) if br.err_at.is_empty() => None,
+            // errors raised and effects run before a guard that never holds are still TLC's
+            V::C(CV::Bool(false))
+                if br.err_at.is_empty()
+                    && br.effects.run().is_empty()
+                    && br.effects.start().is_empty() =>
+            {
+                None
+            }
             V::C(CV::Bool(false)) => {
                 br.dead = true;
                 Some(br)
@@ -720,6 +726,7 @@ impl<'a> Gen<'a> {
             let n2 = self.subst.get(n).map(|s| s.as_str()).unwrap_or(n);
             if let Some(d) = self.defs.get(n2)
                 && d.params.is_empty()
+                && !self.startup.iter().any(|s| s == n2)
             {
                 let mut b = br;
                 b.label.push(n.to_string());
@@ -1251,7 +1258,7 @@ impl<'a> Gen<'a> {
                 if lookup(env, n).is_none() && !self.is_var(n) && !self.consts.contains_key(n) =>
             {
                 match self.defs.get(n.as_str()) {
-                    Some(d) if d.params.is_empty() => {
+                    Some(d) if d.params.is_empty() && !self.startup.contains(n) => {
                         self.nested(n, || self.conjuncts(&d.body, &None, out))
                     }
                     _ => {

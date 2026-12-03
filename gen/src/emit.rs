@@ -159,6 +159,16 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
         "k".to_string()
     };
     roots.push(&k);
+    // a model that runs TLC's runtime operators builds every slot, so the slot checks its own
+    // guards, after the effects TLC evaluates before them
+    let rt = m.rt.is_some();
+    let pre: Vec<String> = if rt {
+        sl.cx.pre.iter().map(|c| format!("({c})")).collect()
+    } else {
+        Vec::new()
+    };
+    roots.extend(pre.iter().map(|s| s.as_str()));
+    roots.extend(sl.cx.effects.run().iter().map(|s| s.as_str()));
     let fam: Vec<String> = sl
         .cx
         .family
@@ -170,6 +180,9 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     writeln!(o, "'b: {{").unwrap();
     for s in needed(&sl.cx.stmts, &roots) {
         writeln!(o, "{ind}    {s}").unwrap();
+    }
+    if !pre.is_empty() {
+        writeln!(o, "{ind}    if !({}) {{ break 'b DISABLED; }}", conj(&pre)).unwrap();
     }
     // a family slot steps its cursor like an odometer before anything can end the block:
     // the innermost level with a value after its current one advances, the levels inside it
@@ -270,6 +283,22 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
         writeln!(
             o,
             "{ind}    t[{w}] = (t[{w}] & !{mask:#x}) | ({raw} << {off});"
+        )
+        .unwrap();
+    }
+    if let Some(r) = &m.rt
+        && r.constraint.is_some()
+    {
+        // the CONSTRAINT's effects, reads and checks run in the order TLC evaluates them, so
+        // a read sees the write before it; an error it raises comes before the pruning
+        let pruned = if r.invariants.iter().any(|e| !e.is_empty()) {
+            "let _ = invariants_hold(t, &Params); "
+        } else {
+            ""
+        };
+        writeln!(
+            o,
+            "{ind}    let cs: u32 = constraint_status(t);\n{ind}    if cs == 2 {{ break 'b ({kc} << 2) | OVERFLOW; }}\n{ind}    if cs == 1 {{ {pruned}break 'b ({kc} << 2) | CONSTRAINED; }}"
         )
         .unwrap();
     }
@@ -478,6 +507,127 @@ pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
 
 "#;
 
+/// `successors` for a model that runs TLC's runtime operators: every slot is built in order,
+/// each checking its own guards, so the effects TLC evaluates before a false guard still
+/// happen, once per state however many slots share them
+const SUCCESSORS_RT: &str = r#"/// Every successor of `s`, from every slot in order, all emitted from one call site;
+/// returns how many were generated (0 is a deadlock)
+#[inline(always)]
+pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
+    let x: u64 = rt::expand_begin();
+    let mut n = 0u32;
+    let mut k = 0u32;
+    while k < SLOTS as u32 {
+        let mut t = *s;
+        let r = build(s, &mut t, k);
+        let c = r & 3;
+        if c != DISABLED {
+            // one emit site; a slot whose fork TLC counts j times emits j times
+            let mut j = r >> 2;
+            while j > 0 {
+                j -= 1;
+                n += 1;
+                sink.generated();
+                if c == BUILT {
+                    sink.emit(&t);
+                } else if c == OVERFLOW {
+                    sink.overflow();
+                }
+            }
+        }
+        k += 1;
+    }
+    n
+}
+
+"#;
+
+/// `SUCCESSORS_RT` for a model with family slots
+const SUCCESSORS_RT_FAMILY: &str = r#"/// Every successor of `s`, from every slot in order or per value a family slot walks, all
+/// emitted from one call site; returns how many were generated (0 is a deadlock)
+#[inline(always)]
+pub fn successors<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
+    let x: u64 = rt::expand_begin();
+    let mut n = 0u32;
+    let mut k = 0u32;
+    while k < SLOTS as u32 {
+        let mut it = [0u64; FAM];
+        loop {
+            let mut t = *s;
+            let r = build(s, &mut t, k, &mut it);
+            let c = r & 3;
+            if c != DISABLED {
+                // one emit site; a slot whose fork TLC counts j times emits j times
+                let mut j = r >> 2;
+                while j > 0 {
+                    j -= 1;
+                    n += 1;
+                    sink.generated();
+                    if c == BUILT {
+                        sink.emit(&t);
+                    } else if c == OVERFLOW {
+                        sink.overflow();
+                    }
+                }
+            }
+            if cursor_done(&it) {
+                break;
+            }
+        }
+        k += 1;
+    }
+    n
+}
+
+"#;
+
+/// `rt_start` and `RT_ONE_WORKER`, for a model that runs TLC's runtime operators
+fn rt_items(o: &mut String, r: &crate::rt::RtModel) {
+    writeln!(
+        o,
+        "/// Whether the search runs on one worker, as a model that writes TLC's registers must\npub const RT_ONE_WORKER: bool = {};\n",
+        r.one_worker
+    )
+    .unwrap();
+    writeln!(
+        o,
+        "/// Prints and sets what Init and the CONSTRAINT on its states printed and set, which\n/// the generator evaluated, as a run starts\npub fn rt_start() -> u64 {{"
+    )
+    .unwrap();
+    let mut n = 0usize;
+    let mut tmp = |o: &mut String, expr: String| {
+        writeln!(o, "    let r{n}: u64 = {expr};").unwrap();
+        n += 1;
+        format!("r{}", n - 1)
+    };
+    for x in &r.start {
+        match &x.what {
+            crate::rt::StartKind::Set(i, v) => {
+                tmp(o, format!("rt::reg_set(true, 0u64, {i}i64, {v}i64)"));
+            }
+            crate::rt::StartKind::Print(parts) => {
+                let mut t = tmp(o, "rt::pr_begin(true, 0u64)".into());
+                for (k, part) in parts.iter().enumerate() {
+                    if k > 0 {
+                        t = tmp(o, format!("rt::pr_next({t}, true)"));
+                    }
+                    for chunk in part.as_bytes().chunks(8) {
+                        let mut b = [0u8; 8];
+                        b[..chunk.len()].copy_from_slice(chunk);
+                        let word = u64::from_le_bytes(b);
+                        t = tmp(
+                            o,
+                            format!("rt::pr_text({t}, true, {word:#x}u64, {}u32)", chunk.len()),
+                        );
+                    }
+                }
+                tmp(o, format!("rt::pr_end({t}, true)"));
+            }
+        }
+    }
+    o.push_str("    0\n}\n\n");
+}
+
 pub fn file(m: &Model, r: &Report) -> String {
     let w = m.layout.words;
     let n = m.slots.len();
@@ -523,6 +673,11 @@ pub fn file(m: &Model, r: &Report) -> String {
 
 "#,
     );
+    if let Some(rt) = &m.rt {
+        // the runner's `models!` puts the checker's runtime beside the model
+        o.push_str("use super::ws_rt as rt;\n\n");
+        rt_items(&mut o, rt);
+    }
     writeln!(o, "/// Words per state\npub const W: usize = {w};").unwrap();
     writeln!(o, "/// Action slots, and the u64 words of the enabled mask\npub const SLOTS: usize = {n};\npub const MASK_WORDS: usize = {mw};").unwrap();
     writeln!(
@@ -681,15 +836,22 @@ const OVERFLOW: u32 = 3;
         }
     }
 
-    o.push_str(if families {
-        SUCCESSORS_FAMILY
-    } else {
-        SUCCESSORS
+    o.push_str(match (m.rt.is_some(), families) {
+        (false, false) => SUCCESSORS,
+        (false, true) => SUCCESSORS_FAMILY,
+        (true, false) => SUCCESSORS_RT,
+        (true, true) => SUCCESSORS_RT_FAMILY,
     });
 
     // inline ablation
-    writeln!(o, "/// `successors` with the emit code at every slot, the ablation\n#[inline(always)]\npub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {{\n    let m = enabled(s);\n    let mut n = 0u32;").unwrap();
-    for k in 0..n {
+    writeln!(o, "/// `successors` with the emit code at every slot, the ablation\n#[inline(always)]\npub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {{").unwrap();
+    if m.rt.is_some() {
+        // the runtime's effects happen in slot order, which only `successors` keeps
+        o.push_str("    successors(s, p, sink)\n}\n\n");
+    } else {
+        o.push_str("    let m = enabled(s);\n    let mut n = 0u32;\n");
+    }
+    for k in (0..n).filter(|_| m.rt.is_none()) {
         // a slot with nothing to check when pruned needs no call, as `pruned` returns 0 for it
         let checked = m.slots[k].pruned.is_some();
         let pruned_call = |k: usize, it: &str| {
@@ -714,7 +876,9 @@ const OVERFLOW: u32 = 3;
         writeln!(o, "    if (m[{}] >> {}) & 1 != 0 {{\n        let mut t = *s;\n        let t = &mut t;\n        let r: u32 = {};", k / 64, k % 64, slot_body(m, k, "        ")).unwrap();
         writeln!(o, "        let c = r & 3;\n        if c != DISABLED {{\n            let mut j = r >> 2;\n            while j > 0 {{\n                j -= 1;\n                n += 1;\n                sink.generated();\n                if c == BUILT {{\n                    sink.emit(t);\n                }} else if c == OVERFLOW {{\n                    sink.overflow();\n                }}\n            }}\n{}        }}\n    }}", pruned_call(k, "&[]")).unwrap();
     }
-    writeln!(o, "    n\n}}\n").unwrap();
+    if m.rt.is_none() {
+        writeln!(o, "    n\n}}\n").unwrap();
+    }
 
     if let Some(v) = &m.view
         && v.ok != "true"
@@ -724,6 +888,20 @@ const OVERFLOW: u32 = 3;
             writeln!(o, "    {st}").unwrap();
         }
         writeln!(o, "    {}\n}}\n", v.ok).unwrap();
+    }
+    if let Some(r) = &m.rt
+        && let Some(c) = &r.constraint
+    {
+        // TLC checks the invariants on a successor the CONSTRAINT prunes too, so what they
+        // print is printed; the pruned checks leave out an invariant that runs TLC's
+        // operators, which the generator refuses where it may fail
+        writeln!(o, "/// The CONSTRAINT conjuncts not compiled into bounds, evaluated as TLC evaluates them:\n/// 0 when they hold, 1 when they prune the state, 2 when a check they raised fails\n#[inline(always)]\nfn constraint_status(t: &State) -> u32 {{").unwrap();
+        let mut roots: Vec<&str> = vec![&c.holds, &c.checks];
+        roots.extend(c.effects.iter().map(String::as_str));
+        for s in needed(&c.stmts, &roots) {
+            writeln!(o, "    {s}").unwrap();
+        }
+        writeln!(o, "    if !({}) {{\n        2\n    }} else if !({}) {{\n        1\n    }} else {{\n        0\n    }}\n}}\n", c.checks, c.holds).unwrap();
     }
     let inv = &m.invariants;
     let names: Vec<String> = inv.each.iter().map(|i| text::str_lit(&i.name)).collect();
@@ -754,17 +932,32 @@ pub const PRUNED_TRUNCATED: u32 = 1 << 27;
 pub fn invariants_hold(s: &State, p: &Params) -> u32 {
 "#,
     );
-    let mut roots: Vec<&str> = Vec::new();
-    for i in &inv.each {
-        roots.push(&i.holds);
+    fn roots_of(i: &crate::Invariant) -> Vec<&str> {
+        let mut roots: Vec<&str> = vec![&i.holds];
         roots.extend(i.errors.iter().map(|c| c.as_str()));
         roots.extend(i.overflows.iter().map(|c| c.as_str()));
+        roots
     }
-    for s in needed(&inv.stmts, &roots) {
-        writeln!(o, "    {s}").unwrap();
+    if m.rt.is_none() {
+        let roots: Vec<&str> = inv.each.iter().flat_map(roots_of).collect();
+        for s in needed(&inv.stmts, &roots) {
+            writeln!(o, "    {s}").unwrap();
+        }
     }
+    // with the runtime's effects, each invariant's code runs only once those before it hold,
+    // as TLC stops at the first that fails
+    let mut emitted: HashSet<String> = HashSet::new();
     // a failed check leaves the invariant's value meaningless, so it is reported first
     for (k, i) in inv.each.iter().enumerate() {
+        if let Some(r) = &m.rt {
+            let mut roots = roots_of(i);
+            roots.extend(r.invariants[k].iter().map(String::as_str));
+            for s in needed(&inv.stmts, &roots) {
+                if emitted.insert(s.clone()) {
+                    writeln!(o, "    {s}").unwrap();
+                }
+            }
+        }
         let k = k + 1;
         if !i.overflows.is_empty() {
             writeln!(
@@ -1889,6 +2082,18 @@ fn trace_module(m: &Model, families: bool) -> String {
     // once per copy, as `successors` emits them, so each copy keeps the slot that built it
     let build = slot_body("BUILT", "for _ in 0..r >> 2 { f(k, &t); }");
     let overflow = slot_body("OVERFLOW", "f(k);");
+    // a model that runs TLC's runtime operators builds every slot in order, as its
+    // `successors` does, so a slot's guard reads the registers the slots before it wrote
+    let (mask, past) = if m.rt.is_some() {
+        (
+            "let m = [0xffff_ffff_ffff_ffffu64; MASK_WORDS];",
+            "if k >= super::SLOTS as u32 {\n                    break;\n                }\n                ",
+        )
+    } else {
+        ("let m = super::enabled(s);", "")
+    };
+    let build = format!("{past}{build}");
+    let overflow = format!("{past}{overflow}");
     // one pass, as the arms and universes quote spec strings that may spell a placeholder
     text::fill(
         TRACE_MODULE,
@@ -1896,6 +2101,7 @@ fn trace_module(m: &Model, families: bool) -> String {
             ("@DEPTH@", &depth.to_string()),
             ("@ARMS@", arms.trim_end()),
             ("@UNIVS@", univs.trim_end()),
+            ("@MASK@", mask),
             ("@BUILD@", &build),
             ("@OVERFLOW@", &overflow),
             ("@PRUNED_BUILD@", pruned_build),
@@ -2077,7 +2283,7 @@ pub mod trace {
     /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them and
     /// as many times
     pub fn successors<F: FnMut(u32, &State)>(s: &State, mut f: F) {
-        let m = super::enabled(s);
+        @MASK@
         let mut w = 0;
         while w < MASK_WORDS {
             let mut b = m[w];
@@ -2142,7 +2348,7 @@ pub mod trace {
     /// Every slot whose action, from `s`, gives a value outside the state encoding or raises
     /// an evaluation error, in the order `successors` tries them
     pub fn overflows<F: FnMut(u32)>(s: &State, mut f: F) {
-        let m = super::enabled(s);
+        @MASK@
         let mut w = 0;
         while w < MASK_WORDS {
             let mut b = m[w];

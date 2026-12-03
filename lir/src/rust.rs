@@ -17,8 +17,9 @@ use syn::{
 
 use crate::gpu::Blocker;
 use crate::ir::{
-    Arg, Arm, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Live,
-    Liveness, Local, LocalDecl, Meta, Module, Param, Pass, Place, SinkCall, Stmt, Table, Ty, UnOp,
+    Arg, Arm, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, HostFn, Int, Intrinsic, Label,
+    Live, Liveness, Local, LocalDecl, Meta, Module, Param, Pass, Place, SinkCall, Stmt, Table, Ty,
+    UnOp,
 };
 
 type R<T> = Result<T, String>;
@@ -78,6 +79,9 @@ fn lower_text(src: &str) -> R<Module> {
             .iter()
             .any(|i| matches!(i, Item::Fn(f) if f.sig.ident == "canon")),
         pruned_checks: m.pruned_checks,
+        // the generator writes `rt_start` only in a model that calls the checker's runtime
+        runtime: m.fns.contains_key("rt_start"),
+        one_worker: m.consts.contains_key("RT_ONE_WORKER") && m.int_const("RT_ONE_WORKER")? != 0,
     };
     // the atoms only the liveness pass reads: outside the subset, they are left out with the
     // reason, so the safety search still lowers
@@ -337,6 +341,15 @@ struct ModuleCx {
 
 /// Whether an item is compiled for the host only: `#[cfg(not(target_arch = "nvptx64"))]`
 /// marks the trace and liveness modules, and the device code has no other cfg
+/// The runtime function a path `rt::name` names
+fn host_fn(p: &syn::Path) -> Option<HostFn> {
+    let segs: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+    match segs.as_slice() {
+        [m, n] if m == "rt" => HostFn::from_name(n),
+        _ => None,
+    }
+}
+
 fn host_only(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| a.path().is_ident("cfg"))
 }
@@ -2204,6 +2217,9 @@ impl<'m> FnCx<'m> {
         let SynExpr::Path(p) = &*c.func else {
             return Err("call of a non-path".into());
         };
+        if let Some(f) = host_fn(&p.path) {
+            return self.host_call(f, c);
+        }
         let name = ident_of(&p.path).ok_or("call of a qualified path")?;
         let sig = self
             .m
@@ -2242,6 +2258,36 @@ impl<'m> FnCx<'m> {
                 ty,
             },
             sig.ret,
+        ))
+    }
+
+    /// A call of the checker's runtime, `rt::name(..)`
+    fn host_call(&mut self, f: HostFn, c: &syn::ExprCall) -> R<(Expr, T)> {
+        let (params, ret) = f.sig();
+        if params.len() != c.args.len() {
+            return Err(format!("rt::{}: argument count", f.name()));
+        }
+        let mut args = Vec::new();
+        for (a, pt) in c.args.iter().zip(&params) {
+            let pt = match pt {
+                Ty::Bool => T::Bool,
+                Ty::Int(i) => T::Int(*i),
+                _ => unreachable!("the runtime takes integers and booleans"),
+            };
+            let (code, at) = self.expr(a, Some(&pt))?;
+            args.push(self.coerce(code, &at, &pt)?);
+        }
+        let t = match &ret {
+            Ty::Bool => T::Bool,
+            Ty::Int(i) => T::Int(*i),
+            _ => unreachable!("the runtime returns integers and booleans"),
+        };
+        Ok((
+            Expr {
+                kind: ExprKind::Host(f, args),
+                ty: ret,
+            },
+            t,
         ))
     }
 

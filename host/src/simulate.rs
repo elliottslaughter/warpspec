@@ -106,15 +106,21 @@ struct Expansion<St> {
     generated: u64,
     overflow: bool,
     pruned: Vec<u32>,
+    /// For a model that calls the checker's runtime, the invariants, checked on each kept
+    /// successor as Next generates it, as TLC checks them, with their codes in `codes`
+    check: Option<fn(&St) -> u32>,
+    codes: Vec<u32>,
 }
 
-impl<St> Expansion<St> {
-    fn new() -> Self {
-        Self { kept: Vec::new(), generated: 0, overflow: false, pruned: Vec::new() }
+impl<St: Copy> Expansion<St> {
+    fn new<P: Spec<St = St>>() -> Self {
+        let check = P::meta().runtime.map(|_| P::invariants_hold as fn(&St) -> u32);
+        Self { kept: Vec::new(), generated: 0, overflow: false, pruned: Vec::new(), check, codes: Vec::new() }
     }
 
     fn clear(&mut self) {
         self.kept.clear();
+        self.codes.clear();
         self.generated = 0;
         self.overflow = false;
         self.pruned.clear();
@@ -127,6 +133,9 @@ impl<St: Copy> GenSink<St> for Expansion<St> {
     }
 
     fn emit(&mut self, s: &St) {
+        if let Some(check) = self.check {
+            self.codes.push(check(s));
+        }
         self.kept.push(*s);
     }
 
@@ -215,6 +224,8 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
 
         let cur = *path.last().expect("a behavior starts with its initial state");
         ex.clear();
+        // TLC's level of `cur`, which Init's states start at 1
+        crate::rt::set_thread_level(Some(path.len() as u64));
         let n = P::successors(&cur, plan.inline, ex);
         tally.generated += ex.generated;
 
@@ -222,7 +233,10 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
         // checks every state it adds; the lowest code wins, as it does across a level
         let (mut code, mut bad) = (0, None);
         for (j, t) in ex.kept.iter().enumerate() {
-            let c = P::invariants_hold(t);
+            let c = match ex.check {
+                Some(_) => ex.codes[j],
+                None => P::invariants_hold(t),
+            };
             if c != 0 && first_failure(code, c) != code {
                 (code, bad) = (c, Some(j));
             }
@@ -300,7 +314,7 @@ fn run_walks<P: Spec>(plan: Plan, threads: NonZeroUsize) -> (Tally, Option<Failu
                 sc.spawn(|| {
                     let mut mine = Vec::new();
                     let mut path = Vec::with_capacity(plan.depth.min(1 << 16) as usize + 1);
-                    let mut ex = Expansion::new();
+                    let mut ex = Expansion::new::<P>();
                     loop {
                         let b = next.fetch_add(1, Ordering::Relaxed);
                         if b >= blocks || b > stop.load(Ordering::Relaxed) {
@@ -358,7 +372,7 @@ fn replay<P: Spec>(plan: Plan, id: u64) -> Result<(Tally, Option<Failure<P::St>>
     }
     let mut tally = Tally::default();
     let mut path = Vec::new();
-    let mut ex = Expansion::new();
+    let mut ex = Expansion::new::<P>();
     Ok(match walk::<P>(plan, id, 0, &AtomicU64::new(u64::MAX), &mut tally, &mut path, &mut ex) {
         Walk::Done { steps } => {
             (tally.completed, tally.steps, tally.max_depth) = (1, steps, steps);
@@ -401,6 +415,7 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
 
     // TLC checks every initial state before it walks from any, so a failing one stops the run
     // whatever the seed, the CONSTRAINT's pruned ones included
+    crate::rt::set_thread_level(Some(0));
     let (mut code, mut bad) = P::init().iter().fold((0, None), |(code, bad), s| {
         let c = P::invariants_hold(s);
         if c != 0 && first_failure(code, c) != code { (c, Some((vec![*s], End::Kept))) } else { (code, bad) }

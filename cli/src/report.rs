@@ -94,7 +94,8 @@ pub struct Draft {
     /// Set for a `--simulate` check once its options parsed, from before it runs
     pub simulation: Option<Simulation>,
     pub notes: Vec<String>,
-    /// What the ASSUMEs and constant definitions printed through Print and PrintT
+    /// What Print and PrintT printed, in the order TLC prints it, one line each: the ASSUMEs'
+    /// and constant definitions' lines, then the search's
     pub prints: Vec<String>,
     /// Why the check did not run on its GPU backend, when it could not
     pub gpu_ineligible: Option<Ineligible>,
@@ -307,7 +308,8 @@ impl Report {
                 env!("CARGO_PKG_VERSION")
             );
         }
-        // TLC prints these as it evaluates the ASSUMEs and constants, before its search
+        // TLC prints these as it evaluates the ASSUMEs and constants and explores states,
+        // before its result
         for line in &self.draft.prints {
             println!("{line}");
         }

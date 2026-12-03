@@ -27,8 +27,8 @@ use cranelift_jit::JITModule;
 use cranelift_module::{DataId, Module as _};
 use warpspec_lir::analysis::{in_memory, leaf_count, pure_within};
 use warpspec_lir::ir::{
-    Arg, BinOp, Block as LBlock, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Local,
-    Module, Pass, Place, SinkCall, Stmt, Ty, UnOp,
+    Arg, BinOp, Block as LBlock, Const, ConstVal, Expr, ExprKind, Func, HostFn, Int, Intrinsic,
+    Local, Module, Pass, Place, SinkCall, Stmt, Ty, UnOp,
 };
 
 use crate::sink_layout;
@@ -130,6 +130,8 @@ pub(crate) struct ModuleCx<'m> {
     mem: HashMap<&'m str, Vec<bool>>,
     /// Words per state, the width of every emitted state
     words: usize,
+    /// The checker's runtime, for a model that calls it
+    runtime: Option<crate::Runtime>,
 }
 
 impl<'m> ModuleCx<'m> {
@@ -137,6 +139,7 @@ impl<'m> ModuleCx<'m> {
     pub(crate) fn new(
         m: &'m Module,
         data: HashMap<String, DataId>,
+        runtime: Option<crate::Runtime>,
     ) -> Result<Self, (String, String)> {
         let funcs: HashMap<&str, &Func> = m.funcs.iter().map(|f| (f.name.as_str(), f)).collect();
         let consts = m.consts.iter().map(|c| (c.name.as_str(), c)).collect();
@@ -158,6 +161,7 @@ impl<'m> ModuleCx<'m> {
             mem,
             words: usize::try_from(m.meta.words)
                 .map_err(|_| ("module".to_string(), "too many words per state".to_string()))?,
+            runtime,
         })
     }
 }
@@ -1233,6 +1237,7 @@ impl<'a> Tr<'a, '_> {
                 }))
             }
             ExprKind::Call { func, args, .. } => self.call(func, args),
+            ExprKind::Host(f, args) => self.host(*f, args),
             ExprKind::Sink(s) => {
                 self.sink_call(s)?;
                 Ok(Val::Unit)
@@ -1598,6 +1603,39 @@ impl<'a> Tr<'a, '_> {
 
     // ---- calls and the sink
 
+    /// A call of the checker's runtime, through its address
+    fn host(&mut self, f: HostFn, args: &'a [Expr]) -> R<Val> {
+        let rt = self.cx.runtime.ok_or_else(|| {
+            format!(
+                "rt::{}: the model calls the checker's runtime, and was compiled without it",
+                f.name()
+            )
+        })?;
+        let (params, ret) = f.sig();
+        if params.len() != args.len() {
+            return Err(format!("rt::{}: argument count", f.name()));
+        }
+        // a bool or a narrow integer is extended to 32 bits, as C callers on every target do
+        let abi = |t: &Ty| -> R<AbiParam> {
+            let ct = scalar_type(t).ok_or("a runtime value that is not a scalar")?;
+            let a = AbiParam::new(ct);
+            Ok(if ct.bits() < 32 { a.uext() } else { a })
+        };
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
+        for p in &params {
+            sig.params.push(abi(p)?);
+        }
+        sig.returns.push(abi(&ret)?);
+        let sr = self.b.import_signature(sig);
+        let mut vals = Vec::with_capacity(args.len());
+        for a in args {
+            vals.push(self.eval_scalar(a)?);
+        }
+        let callee = self.b.ins().iconst(types::I64, rt.addr(f) as i64);
+        let call = self.b.ins().call_indirect(sr, callee, &vals);
+        Ok(Val::S(self.b.inst_results(call)[0]))
+    }
+
     fn call(&mut self, func: &str, args: &'a [Arg]) -> R<Val> {
         let f: &'a Func = self
             .cx
@@ -1716,20 +1754,14 @@ impl<'a> Tr<'a, '_> {
                 self.b.set_cold_block(grow);
                 self.branch(full, grow, put);
                 self.open(grow);
-                let sig = match self.grow_sig {
-                    Some(s) => s,
-                    None => {
-                        let mut sig = Signature::new(self.module.isa().default_call_conv());
-                        sig.params.push(AbiParam::new(types::I64));
-                        let s = self.b.import_signature(sig);
-                        self.grow_sig = Some(s);
-                        s
-                    }
-                };
-                let f = self.b.ins().load(types::I64, fl, sink, sink_layout::GROW);
-                self.b.ins().call_indirect(sig, f, &[sink]);
+                self.call_grow(sink);
                 self.goto(put);
                 self.open(put);
+                // the runtime's grow may take the states out, so it can leave `len` changed
+                let len = match self.cx.runtime {
+                    Some(_) => self.b.ins().load(types::I64, fl, sink, sink_layout::LEN),
+                    None => len,
+                };
                 let states = self.b.ins().load(types::I64, fl, sink, sink_layout::STATES);
                 let off = self.b.ins().imul_imm_u(len, 8 * words.len() as i64);
                 let at = self.b.ins().iadd(states, off);
@@ -1738,9 +1770,33 @@ impl<'a> Tr<'a, '_> {
                 }
                 let len1 = self.b.ins().iadd_imm_s(len, 1);
                 self.b.ins().store(fl, len1, sink, sink_layout::LEN);
+                // TLC checks each successor as Next generates it, before the next one prints
+                // or sets anything, so the sink's owner sees it here
+                if self.cx.runtime.is_some() {
+                    self.call_grow(sink);
+                }
             }
         }
         Ok(())
+    }
+
+    /// Calls the sink's `grow`
+    fn call_grow(&mut self, sink: Value) {
+        let sig = match self.grow_sig {
+            Some(s) => s,
+            None => {
+                let mut sig = Signature::new(self.module.isa().default_call_conv());
+                sig.params.push(AbiParam::new(types::I64));
+                let s = self.b.import_signature(sig);
+                self.grow_sig = Some(s);
+                s
+            }
+        };
+        let f = self
+            .b
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), sink, sink_layout::GROW);
+        self.b.ins().call_indirect(sig, f, &[sink]);
     }
 }
 

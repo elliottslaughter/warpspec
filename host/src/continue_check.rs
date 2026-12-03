@@ -186,6 +186,7 @@ pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs, dead
         }
 
         tot.depth += 1;
+        crate::rt::set_level(tot.depth);
         tot.widest = tot.widest.max(width as u64);
         let depth = tot.depth;
         let sinks = par_over(&cur, threads, || Sink::<P>::new(&table, depth + 1), |sink, s| {
@@ -266,7 +267,7 @@ fn kinds<P: Spec>(found: Found) -> Result<Vec<Kind>> {
 fn report<P: Spec>(kinds: &[Kind], threads: usize, t: TraceArgs) -> Vec<Value> {
     let targets: Vec<Target> = kinds.iter().flat_map(|k| k.failures.iter().map(|f| f.target())).collect();
     let mut paths = match (t.no_trace, targets.is_empty()) {
-        (false, false) => trace::reconstruct_all::<P>(&targets, PrunedChecks::Checked, threads, t.trace_limit).into_iter().map(Some).collect(),
+        (false, false) => crate::generated::exploring_again::<P, _>(threads, |threads| trace::reconstruct_all::<P>(&targets, PrunedChecks::Checked, threads, t.trace_limit)).into_iter().map(Some).collect(),
         _ => targets.iter().map(|_| None).collect::<Vec<_>>(),
     }
     .into_iter();

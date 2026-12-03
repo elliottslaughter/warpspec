@@ -208,7 +208,9 @@ impl<'a> Gen<'a> {
         let mut g = Vec::new();
         for k in keys {
             let v = match &same {
-                V::B(c) => Self::under(cx, c, true, |cx| self.rtfun_apply(cx, f, &V::C(k.clone())))?,
+                V::B(c) => {
+                    Self::under(cx, c, true, |cx| self.rtfun_apply(cx, f, &V::C(k.clone())))?
+                }
                 V::C(CV::Bool(false)) => return Ok(like.clone()),
                 _ => self.rtfun_apply(cx, f, &V::C(k.clone()))?,
             };
