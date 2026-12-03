@@ -579,6 +579,15 @@ fn run_into(
     // searched on one worker, as TLC's -workers 1 does
     let source = std::fs::read_to_string(&model_src)
         .map_err(|e| usage(format!("read the generated model: {e}")))?;
+    // a tla-gpu-gen older than this warpspec writes no `invariant_failed`, so the zero-rustc
+    // backends would report only the first invariant an initial state fails
+    if opts.continue_search && !source.contains("pub fn invariant_failed(") {
+        return Err(Stop::new(
+            StopKind::Generation,
+            "unsupported: the generator wrote no invariant_failed, so --continue would report only the first invariant an initial state fails".to_string(),
+        )
+        .with_hint("install the tla-gpu-gen released with this warpspec, or point WARPSPEC_GEN at it"));
+    }
     if runner::RuntimeUse::of(&source).is_some_and(|r| r.one_worker) && plan.threads > 1 {
         plan.threads = 1;
         report.threads = Some(1);
