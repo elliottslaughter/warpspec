@@ -984,6 +984,15 @@ impl Spec {
         n += usize::from(self.type_ok) + usize::from(self.bounds);
         n += self.type_slack as usize;
         n += usize::from(self.check_deadlock);
+        // a lower cap is a smaller spec, or the minimizer's size filter drops that shrink
+        n += self
+            .vars
+            .iter()
+            .map(|v| match v.kind {
+                Kind::Seq { max } => max as usize,
+                _ => 0,
+            })
+            .sum::<usize>();
         n
     }
 }

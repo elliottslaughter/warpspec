@@ -115,6 +115,7 @@ pub struct Run {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
     /// warpspec's cached model directory when this run created it, for the session to remove
+    /// ([`Warpspec::check`] clears it for one that was there before)
     #[serde(skip)]
     pub model_dir: Option<PathBuf>,
 }
@@ -358,6 +359,10 @@ impl Warpspec {
 
     pub fn check(&self, dir: &Path, module: &str, mode: WsMode) -> Result<Run> {
         let mut cmd = self.command(dir, module, mode);
+        // a model directory is this run's only if it was not there before: the cache may
+        // hold the caller's models, or one another backend built
+        let models = self.cache_dir.join("models");
+        let before = model_dirs(&models);
         Ok(match util::capture(&mut cmd, Some(self.timeout))? {
             Waited::TimedOut => Run::new(
                 Outcome::Unanswered(Unanswered::Timeout),
@@ -368,10 +373,25 @@ impl Warpspec {
                 if run.outcome == Outcome::Fault && run.detail.is_empty() {
                     run.detail = one_line(&util::tail_lines(&c.stderr, 5));
                 }
+                if run
+                    .model_dir
+                    .as_ref()
+                    .and_then(|d| d.file_name())
+                    .is_some_and(|n| before.contains(n))
+                {
+                    run.model_dir = None;
+                }
                 run
             }
         })
     }
+}
+
+/// The model directories in a cache's `models/`, by name
+fn model_dirs(models: &Path) -> std::collections::HashSet<std::ffi::OsString> {
+    std::fs::read_dir(models)
+        .map(|it| it.filter_map(|e| e.ok().map(|e| e.file_name())).collect())
+        .unwrap_or_default()
 }
 
 #[derive(Deserialize)]
@@ -418,9 +438,6 @@ struct Found {
 #[derive(Deserialize)]
 struct ReportCache {
     dir: Option<PathBuf>,
-    /// Whether the model was cached before this run, so the run did not create it
-    #[serde(default)]
-    hit: bool,
 }
 
 /// Parses warpspec's `--json` report, trusted only when warpspec exited with the code it
@@ -496,8 +513,7 @@ pub fn parse_warpspec(json: &str, code: Option<i32>, backend: CpuBackend) -> Run
         .trace
         .filter(|t| !t.is_empty())
         .map(|t| t.len() as u64);
-    // only a model this run created is the session's to delete
-    run.model_dir = report.cache.filter(|c| !c.hit).and_then(|c| c.dir);
+    run.model_dir = report.cache.and_then(|c| c.dir);
     if let Some(found) = report.violations {
         let mut map = BTreeMap::new();
         for f in found {
@@ -521,6 +537,39 @@ pub fn parse_warpspec(json: &str, code: Option<i32>, backend: CpuBackend) -> Run
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A warpspec that reports `<cache>/models/k` as its model, creating it as a run would
+    fn fake_warpspec(dir: &Path) -> Warpspec {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("warpspec");
+        let cache = dir.join("cache");
+        let script = format!(
+            "#!/bin/sh\nmkdir -p '{m}'\nprintf '%s' '{{\"result\":\"ok\",\"exit_code\":0,\"stats\":{{\"distinct\":1,\"generated\":1,\"depth\":1}},\"cpu_backend\":\"rustc\",\"cache\":{{\"dir\":\"{m}\",\"hit\":false}}}}'\n",
+            m = cache.join("models/k").display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Warpspec {
+            bin: WarpspecBin::resolve(&bin).unwrap(),
+            cache_dir: cache,
+            timeout: Duration::from_secs(10),
+        }
+    }
+
+    #[test]
+    fn a_run_owns_only_a_model_it_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = fake_warpspec(dir.path());
+        let model = ws.cache_dir.join("models/k");
+        let created = ws.check(dir.path(), "M", WsMode::Bfs).unwrap();
+        assert_eq!(created.outcome, Outcome::Pass, "{created:?}");
+        assert_eq!(created.model_dir.as_deref(), Some(model.as_path()));
+        // the same model again, as another backend or the caller's cache would hold it: the
+        // report still says the runner was not cached, and the directory is not this run's
+        let again = ws.check(dir.path(), "M", WsMode::Bfs).unwrap();
+        assert_eq!(again.outcome, Outcome::Pass);
+        assert_eq!(again.model_dir, None);
+    }
 
     #[test]
     fn tlc_pass_and_violation() {
@@ -602,9 +651,6 @@ mod tests {
             parse_warpspec(&unnamed, Some(0), rustc).outcome,
             Outcome::Fault
         );
-        // a model that was cached before the run is not the run's to remove
-        let hit = pass.replace(r#""hit":false"#, r#""hit":true"#);
-        assert_eq!(parse_warpspec(&hit, Some(0), rustc).model_dir, None);
 
         let cont = r#"{"result":"violation","exit_code":12,"stats":{"distinct":136,"generated":338,"depth":6},"cpu_backend":"rustc","violation":{"property":"Inv2"},"trace":[{},{},{},{}],"violations":[{"kind":"invariant","name":"Inv2","states":10,"depth":4},{"kind":"invariant","name":"Inv1","states":3,"depth":1}]}"#;
         let run = parse_warpspec(cont, Some(12), rustc);

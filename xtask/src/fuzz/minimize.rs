@@ -380,6 +380,33 @@ mod tests {
     use crate::fuzz::spec::generate;
 
     #[test]
+    fn a_lower_sequence_cap_is_a_candidate_the_size_filter_keeps() {
+        let (spec, v, max) = (0..)
+            .map(generate)
+            .find_map(|s| {
+                let found = s.vars.iter().enumerate().find_map(|(i, v)| match v.kind {
+                    Kind::Seq { max } if max > 1 => Some((i, max)),
+                    _ => None,
+                });
+                found.map(|(i, max)| (s, i, max))
+            })
+            .expect("some seed generates a sequence with a cap above 1");
+        let mut lowered = spec.clone();
+        lowered.vars[v].kind = Kind::Seq { max: max - 1 };
+        assert!(
+            lowered.size() < spec.size(),
+            "{} vs {}",
+            lowered.size(),
+            spec.size()
+        );
+        assert!(
+            spec.candidates().contains(&lowered),
+            "no candidate lowers the cap of {}",
+            spec.vars[v].name
+        );
+    }
+
+    #[test]
     fn greedy_stops_at_a_local_minimum() {
         // numbers shrink by one; the predicate holds from 7 up
         #[derive(Clone)]

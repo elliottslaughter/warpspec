@@ -260,21 +260,66 @@ impl Drop for Group {
     }
 }
 
-/// Kills every registered child group, then lets the signal end this process as it would
-/// have without the handler
-extern "C" fn on_signal(sig: libc::c_int) {
+/// How long a child group gets after SIGTERM before SIGKILL: warpspec's own handler kills
+/// the compiler and runner groups it started, which SIGKILL would leave running
+const GRACE: Duration = Duration::from_millis(500);
+
+/// Sends `sig` to every registered child group; whether any group was still there
+fn signal_groups(sig: libc::c_int) -> bool {
+    let mut any = false;
     for g in &GROUPS {
         let pgid = g.load(Ordering::SeqCst);
-        if pgid > 0 {
-            // SAFETY: kill(2) on a group process_group(0) made for a child still waited on
-            unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        // SAFETY: kill(2) on a group process_group(0) made for a child still waited on
+        if pgid > 0 && unsafe { libc::kill(-pgid, sig) } == 0 {
+            any = true;
         }
+    }
+    any
+}
+
+/// Sleeps for `d` with nanosleep(2), which a signal handler may call
+fn pause_for(d: Duration) {
+    let ts = libc::timespec {
+        tv_sec: d.as_secs() as libc::time_t,
+        tv_nsec: d.subsec_nanos() as libc::c_long,
+    };
+    // SAFETY: nanosleep(2) reads `ts` only
+    unsafe { libc::nanosleep(&ts, std::ptr::null_mut()) };
+}
+
+/// Stops every registered child group, SIGTERM first so each can stop what it started and
+/// SIGKILL for any left after the grace period, then lets the signal end this process as it
+/// would have without the handler
+extern "C" fn on_signal(sig: libc::c_int) {
+    if signal_groups(libc::SIGTERM) {
+        let step = Duration::from_millis(10);
+        let mut waited = Duration::ZERO;
+        while waited < GRACE && signal_groups(0) {
+            pause_for(step);
+            waited += step;
+        }
+        signal_groups(libc::SIGKILL);
     }
     // SAFETY: restoring the default action and raising again is async-signal-safe
     unsafe {
         libc::signal(sig, libc::SIG_DFL);
         libc::raise(sig);
     }
+}
+
+/// Stops a child's process group, SIGTERM first and SIGKILL for whatever outlives the grace
+/// period
+fn stop_group(pgid: libc::pid_t) {
+    // SAFETY: kill(2) on the child's own process group, which process_group(0) made
+    let alive = || unsafe { libc::kill(-pgid, 0) } == 0;
+    // SAFETY: as above
+    unsafe { libc::kill(-pgid, libc::SIGTERM) };
+    let deadline = Instant::now() + GRACE;
+    while alive() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: as above
+    unsafe { libc::kill(-pgid, libc::SIGKILL) };
 }
 
 /// Waits for `child` and its `events - 1` pipe readers; with a limit, the whole wait has
@@ -305,8 +350,7 @@ fn wait(
         finished.recv_timeout(left).is_err()
     });
     if timed_out {
-        // SAFETY: kill(2) on the child's own process group, which process_group(0) made
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        stop_group(pid);
     }
 
     let status = waiter

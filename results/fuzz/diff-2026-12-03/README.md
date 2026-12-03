@@ -68,7 +68,7 @@ warpspec evaluates `(-c) + (IF b THEN x ELSE k)` as `-(c + (IF b THEN x ELSE k))
 
 ## Other observations
 
-- **JIT stack depth.** Spec 7 has deeply nested IFs. Its Cranelift JIT run overflowed the 2 MiB stack of a rayon worker thread, which aborted an earlier run of this campaign. The JIT check now runs in a child process (`xtask fuzz jit-check`) with a main thread's 8 MiB stack, and spec 7 agrees. It is unconfirmed whether the overflow is in compilation or in the search.
+- **JIT stack depth.** Spec 7 has deeply nested IFs. Its Cranelift JIT run overflowed the 2 MiB stack of a rayon worker thread, which aborted an earlier run of this campaign. The campaign then ran the JIT check in a child process with a main thread's 8 MiB stack, and spec 7 agrees. `fuzz diff` now runs `warpspec check --cpu-backend jit` as its own process. It is unconfirmed whether the overflow is in compilation or in the search.
 - **Minimizer drift.** The minimizer keeps the check, the field and the kinds of verdict, not the values. Spec 612's original differed on `Inv2`'s shortest trace, and it shrank to B1's missing invariant. That is the same cause, as its original shows.
 
 ## Files

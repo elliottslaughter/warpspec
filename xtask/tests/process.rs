@@ -92,3 +92,27 @@ fn a_signal_to_xtask_kills_its_limited_children() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn a_timed_out_child_gets_sigterm_before_sigkill() {
+    // warpspec kills the compiler and runner groups it started on SIGTERM, which an
+    // immediate SIGKILL would leave running
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("cleaned");
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        "trap 'echo cleaned > \"$1\"; exit 0' TERM; sleep 60 & wait",
+        "sh",
+    ])
+    .arg(&marker);
+    let start = Instant::now();
+    let waited = capture(&mut cmd, Some(Duration::from_millis(300))).unwrap();
+    assert!(matches!(waited, Waited::TimedOut));
+    assert!(marker.exists(), "the child's TERM trap never ran");
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+}

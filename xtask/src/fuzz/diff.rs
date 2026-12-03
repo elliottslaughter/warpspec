@@ -378,8 +378,12 @@ impl<'a> Session<'a> {
         // folding the constraints into Init and Next changes what TLC counts as generated,
         // so the folded run cannot vouch for that count: warpspec's must match the unfolded
         // run's, and a generated mismatch against it stays a mismatch
+        // the order explains only an invariant TLC finds violated on a state warpspec prunes:
+        // never a deadlock, which the folded run cannot see since folding turns every state
+        // the constraints prune into one
         if let CheckResult::Mismatch { mismatches } = &result
             && matches!(check, Check::Bfs | Check::Continue | Check::Dfid)
+            && matches!(reference.outcome, Outcome::Invariant(_))
             && ws.outcome != Outcome::Deadlock
             && !mismatches.iter().any(|m| {
                 matches!(
@@ -420,11 +424,7 @@ impl<'a> Session<'a> {
             .wrap_err("read the case's cfg")?;
         let tla = fs::read_to_string(self.dir.join(format!("{}.tla", self.module)))
             .wrap_err("read the case's module")?;
-        let cfg: String = cfg
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("INVARIANT"))
-            .map(|l| format!("{l}\n"))
-            .collect();
+        let cfg = without_invariants(&cfg);
         let dir = self.dir.join("no-invariants");
         write_case(&dir, &self.module, &tla, &cfg)?;
         write_siblings(&dir, &sibling_modules(&self.dir, &self.module)?)?;
@@ -461,6 +461,42 @@ fn mode_name(kind: u8, n: u32, tlc: bool) -> String {
             _ => "backend-c".into(),
         },
     }
+}
+
+/// The keywords that open a cfg section
+const CFG_KEYWORDS: &str = "CONSTANTS?|INIT|NEXT|SPECIFICATION|INVARIANTS?|PROPERTY|PROPERTIES|\
+     CONSTRAINTS?|ACTION_CONSTRAINTS?|SYMMETRY|VIEW|CHECK_DEADLOCK|ALIAS|POSTCONDITION";
+
+/// `cfg` without its INVARIANT sections: each keyword and every name after it up to the next
+/// section, across lines
+pub fn without_invariants(cfg: &str) -> String {
+    static KEYWORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(&format!(r"\b(?:{CFG_KEYWORDS})\b")).expect("static regex")
+    });
+    // a keyword inside a line comment opens nothing
+    let text: String = cfg
+        .lines()
+        .map(|l| l.split_once("\\*").map_or(l, |(code, _)| code))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut out = String::new();
+    let mut kept_from = 0;
+    let mut skipping = false;
+    for m in KEYWORD.find_iter(&text) {
+        let invariant = m.as_str().starts_with("INVARIANT");
+        if skipping && !invariant {
+            kept_from = m.start();
+            skipping = false;
+        } else if !skipping && invariant {
+            out.push_str(&text[kept_from..m.start()]);
+            skipping = true;
+        }
+    }
+    if !skipping {
+        out.push_str(&text[kept_from..]);
+    }
+    out.push('\n');
+    out
 }
 
 /// What a check compares
@@ -534,6 +570,17 @@ fn compare(check: Check, rules: &Rules, reference: &Run, ws: &Run) -> CheckResul
         reference: r,
         warpspec: w,
     };
+    // a reference warpspec run that faults is as much a bug as the checked one, and a check
+    // of the zero-rustc backends alone surfaces it nowhere else
+    if reference.outcome == Outcome::Fault {
+        return CheckResult::Mismatch {
+            mismatches: vec![mismatch(
+                Field::Fault,
+                reference.detail.clone(),
+                ws.outcome.to_string(),
+            )],
+        };
+    }
     if ws.outcome == Outcome::Fault {
         return CheckResult::Mismatch {
             mismatches: vec![mismatch(
@@ -558,46 +605,50 @@ fn compare(check: Check, rules: &Rules, reference: &Run, ws: &Run) -> CheckResul
     if !ws.outcome.answered() {
         return unanswered(ws);
     }
-    if !reference.outcome.answered() || reference.outcome == Outcome::Fault {
+    if !reference.outcome.answered() {
         return unanswered(reference);
     }
     let mut out = Vec::new();
     let opt = |v: Option<u64>| v.map_or("none".into(), |v| v.to_string());
-    if reference.outcome.label() != ws.outcome.label() {
+    let same = reference.outcome.label() == ws.outcome.label();
+    if !same {
         out.push(mismatch(
             Field::Verdict,
             reference.outcome.to_string(),
             ws.outcome.to_string(),
         ));
-    } else {
-        let full_search = reference.outcome == Outcome::Pass || rules.violations;
-        if full_search {
-            let (r, w) = (reference.stats, ws.stats);
-            let pick = |f: fn(&super::oracle::Stats) -> Option<u64>| {
-                (r.as_ref().and_then(f), w.as_ref().and_then(f))
-            };
-            let mut field = |name: Field, (a, b): (Option<u64>, Option<u64>)| {
-                if a.is_some() && b.is_some() && a != b {
-                    out.push(mismatch(name, opt(a), opt(b)));
-                }
-            };
-            field(Field::Distinct, pick(|s| Some(s.distinct)));
-            if rules.pass_generated {
-                field(Field::Generated, pick(|s| Some(s.generated)));
+    }
+    // a -continue run searches every reachable state whatever it finds, so its counts compare
+    // even when the verdicts differ
+    let full_search = rules.violations || (same && reference.outcome == Outcome::Pass);
+    if full_search {
+        let (r, w) = (reference.stats, ws.stats);
+        let pick = |f: fn(&super::oracle::Stats) -> Option<u64>| {
+            (r.as_ref().and_then(f), w.as_ref().and_then(f))
+        };
+        let mut field = |name: Field, (a, b): (Option<u64>, Option<u64>)| {
+            if a.is_some() && b.is_some() && a != b {
+                out.push(mismatch(name, opt(a), opt(b)));
             }
-            // TLC prints depth 1 for a search with no distinct state, warpspec 0
-            let empty = r.is_some_and(|s| s.distinct == 0) && w.is_some_and(|s| s.distinct == 0);
-            if rules.pass_depth && !empty {
-                field(Field::Depth, pick(|s| s.depth));
-            }
-            if r.is_none() || w.is_none() {
-                out.push(mismatch(
-                    Field::Distinct,
-                    format!("{r:?}"),
-                    format!("{w:?}"),
-                ));
-            }
+        };
+        field(Field::Distinct, pick(|s| Some(s.distinct)));
+        if rules.pass_generated {
+            field(Field::Generated, pick(|s| Some(s.generated)));
         }
+        // TLC prints depth 1 for a search with no distinct state, warpspec 0
+        let empty = r.is_some_and(|s| s.distinct == 0) && w.is_some_and(|s| s.distinct == 0);
+        if rules.pass_depth && !empty {
+            field(Field::Depth, pick(|s| s.depth));
+        }
+        if r.is_none() || w.is_none() {
+            out.push(mismatch(
+                Field::Distinct,
+                format!("{r:?}"),
+                format!("{w:?}"),
+            ));
+        }
+    }
+    if same {
         if rules.invariant
             && let (Outcome::Invariant(a), Outcome::Invariant(b)) =
                 (&reference.outcome, &ws.outcome)
@@ -611,13 +662,13 @@ fn compare(check: Check, rules: &Rules, reference: &Run, ws: &Run) -> CheckResul
         {
             out.push(mismatch(Field::Trace, opt(reference.trace), opt(ws.trace)));
         }
-        if rules.violations && reference.violations != ws.violations {
-            out.push(mismatch(
-                Field::Violations,
-                format!("{:?}", reference.violations),
-                format!("{:?}", ws.violations),
-            ));
-        }
+    }
+    if rules.violations && reference.violations != ws.violations {
+        out.push(mismatch(
+            Field::Violations,
+            format!("{:?}", reference.violations),
+            format!("{:?}", ws.violations),
+        ));
     }
     if out.is_empty() {
         CheckResult::Agree
@@ -838,6 +889,20 @@ fn sibling_modules(dir: &Path, module: &str) -> Result<Vec<(String, String)>> {
     }
     out.sort();
     Ok(out)
+}
+
+/// A new directory `<parent>/<prefix>-<pid>-<n>` that did not exist before
+fn fresh_dir(parent: &Path, prefix: &str) -> Result<PathBuf> {
+    fs::create_dir_all(parent).wrap_err_with(|| format!("create {}", parent.display()))?;
+    for n in 0.. {
+        let d = parent.join(format!("{prefix}-{}-{n}", std::process::id()));
+        match fs::create_dir(&d) {
+            Ok(()) => return Ok(d),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).wrap_err_with(|| format!("create {}", d.display())),
+        }
+    }
+    unreachable!("a free name turns up before the counter wraps")
 }
 
 /// Writes `siblings` into `dir` beside a case
@@ -1260,15 +1325,18 @@ pub fn minimize_files(root: &Path, a: &MinimizeArgs) -> Result<()> {
         &module,
     )?;
     let out = util::absolute(&a.out)?;
+    // the candidates and warpspec's cache go in a directory of this run's own, so nothing
+    // already in `out` is reused or removed
+    let scratch = fresh_dir(&out, ".minimize")?;
     let oracles = oracles(
         root,
         a.warpspec.as_deref(),
         a.tla2tools.as_deref(),
         &a.java,
-        out.join("warpspec-cache"),
+        scratch.join("warpspec-cache"),
         a.timeout,
     )?;
-    let work = out.join("work");
+    let work = scratch.join("work");
     write_case(&work, &module, &tla, &cfg)?;
     write_siblings(&work, &siblings)?;
     let first = Session::new(&oracles, &work, &module, a.dfid).check(a.check)?;
@@ -1294,38 +1362,49 @@ pub fn minimize_files(root: &Path, a: &MinimizeArgs) -> Result<()> {
         let _ = fs::remove_dir_all(&d);
         keeps
     })?;
-    // publish the minimized case only once a replay under the full limit still fails
-    let replay = work.join("replay");
-    write_case(
-        &replay,
-        &module,
-        &m.value.module_text(),
-        &m.value.cfg_text(),
-    )?;
-    write_siblings(&replay, &siblings)?;
-    let kept = still_fails(&oracles, &replay, &module, None, a.dfid, &sig)?;
-    let (tla_out, cfg_out) = if kept {
-        (m.value.module_text(), m.value.cfg_text())
-    } else {
-        util::say("the minimized case did not fail again on replay; writing the original");
-        (tla.clone(), cfg.clone())
+    // publish a case only once a replay under the full limit still fails: the minimized
+    // one, else the original, else neither, under unreproduced/
+    let replays = |name: &str, tla: &str, cfg: &str| -> Result<bool> {
+        let d = work.join(name);
+        write_case(&d, &module, tla, cfg)?;
+        write_siblings(&d, &siblings)?;
+        still_fails(&oracles, &d, &module, None, a.dfid, &sig)
     };
-    write_case(&out, &module, &tla_out, &cfg_out)?;
-    write_siblings(&out, &siblings)?;
+    let kept = replays("replay-min", &m.value.module_text(), &m.value.cfg_text())?;
+    let (published, tla_out, cfg_out) = if kept {
+        ("minimized", m.value.module_text(), m.value.cfg_text())
+    } else if replays("replay-orig", &tla, &cfg)? {
+        util::say("the minimized case did not fail again on replay; writing the original");
+        ("original", tla.clone(), cfg.clone())
+    } else {
+        ("unreproduced", tla.clone(), cfg.clone())
+    };
+    let target = if published == "unreproduced" {
+        out.join("unreproduced")
+    } else {
+        out.clone()
+    };
+    write_case(&target, &module, &tla_out, &cfg_out)?;
+    write_siblings(&target, &siblings)?;
     let repro = json!({
         "source": { "module": module_path, "cfg": cfg_path, "size": original_size },
         "signature": sig,
         "mismatch": mismatches[0],
-        "published": if kept { "minimized" } else { "original" },
+        "published": published,
         "siblings": siblings.iter().map(|(n, _)| n).collect::<Vec<_>>(),
         "minimized": { "size": m.value.size(), "tests": m.tests, "steps": m.steps, "budget_exhausted": m.exhausted, "kept_signature": kept },
     });
     fs::write(
-        out.join("repro.json"),
+        target.join("repro.json"),
         serde_json::to_string_pretty(&repro)? + "\n",
     )?;
-    let _ = fs::remove_dir_all(&work);
-    let _ = fs::remove_dir_all(out.join("warpspec-cache"));
+    let _ = fs::remove_dir_all(&scratch);
+    if published == "unreproduced" {
+        bail!(
+            "neither the minimized nor the original case failed again on replay; see {}",
+            target.display()
+        );
+    }
     util::say(&format!(
         "{} -> {} ({} of {} bytes, {} tests)",
         module_path.display(),
@@ -1426,6 +1505,165 @@ mod tests {
             compare(Check::Bfs, &bfs, &enc, &init),
             CheckResult::Unanswered { .. }
         ));
+    }
+
+    #[test]
+    fn a_reference_fault_is_a_mismatch_in_every_check() {
+        // a jit- or c-only campaign compares against the rustc run and nothing else
+        let fault = Run {
+            detail: "the runner crashed".into(),
+            ..run(Outcome::Fault, None, None)
+        };
+        let pass = run(Outcome::Pass, Some((3, 4, 2)), None);
+        for check in [Check::Jit, Check::C, Check::Threads, Check::Compact] {
+            let CheckResult::Mismatch { mismatches } =
+                compare(check, &Rules::for_check(check), &fault, &pass)
+            else {
+                panic!("{}: no mismatch", check.label());
+            };
+            assert_eq!(mismatches[0].field, Field::Fault);
+            assert_eq!(mismatches[0].reference, "the runner crashed");
+        }
+    }
+
+    #[test]
+    fn continue_compares_counts_whatever_the_verdicts() {
+        // both -continue runs searched every state; only TLC found an invariant violated
+        let cont = Rules::for_check(Check::Continue);
+        let tlc = Run {
+            violations: Some(BTreeMap::from([("Inv".to_string(), 2)])),
+            ..run(Outcome::Invariant("Inv".into()), Some((50, 99, 4)), Some(2))
+        };
+        let ws = Run {
+            violations: Some(BTreeMap::new()),
+            ..run(Outcome::Pass, Some((2, 2, 2)), None)
+        };
+        let CheckResult::Mismatch { mismatches } = compare(Check::Continue, &cont, &tlc, &ws)
+        else {
+            panic!("no mismatch");
+        };
+        let fields: Vec<Field> = mismatches.iter().map(|m| m.field).collect();
+        for f in [
+            Field::Verdict,
+            Field::Distinct,
+            Field::Generated,
+            Field::Depth,
+            Field::Violations,
+        ] {
+            assert!(fields.contains(&f), "{f:?} missing from {fields:?}");
+        }
+    }
+
+    /// A session whose runs are given, so checking it starts no process
+    fn primed<'a>(
+        oracles: &'a Oracles,
+        tlc: &[(TlcMode, Run)],
+        folded: &[(TlcMode, Run)],
+        ws: &[(WsMode, Run)],
+    ) -> Session<'a> {
+        let mut s = Session::new(oracles, Path::new("/nonexistent"), MODULE, 3);
+        s.folded = Some((String::new(), String::new()));
+        for (m, r) in tlc {
+            s.tlc.insert(tlc_key(*m), r.clone());
+        }
+        for (m, r) in folded {
+            s.tlc_folded.insert(tlc_key(*m), r.clone());
+        }
+        for (m, r) in ws {
+            s.ws.insert(ws_key(*m), r.clone());
+        }
+        s
+    }
+
+    fn unused_oracles() -> Oracles {
+        let none = Path::new("/nonexistent");
+        Oracles {
+            tlc: Tlc {
+                java: none.join("java"),
+                jar: none.join("tla2tools.jar"),
+                timeout: Duration::from_secs(1),
+            },
+            warpspec: Warpspec {
+                bin: WarpspecBin::resolve(&none.join("warpspec")).unwrap(),
+                cache_dir: none.join("cache"),
+                timeout: Duration::from_secs(1),
+            },
+        }
+    }
+
+    #[test]
+    fn constraint_order_never_waives_a_deadlock() {
+        // the folded run checks no deadlock, so its pass cannot speak for one TLC found
+        let o = unused_oracles();
+        let pass = run(Outcome::Pass, Some((3, 4, 2)), None);
+        let mut s = primed(
+            &o,
+            &[(TlcMode::Bfs, run(Outcome::Deadlock, None, Some(2)))],
+            &[(TlcMode::Bfs, pass.clone())],
+            &[(WsMode::Bfs, pass.clone())],
+        );
+        assert!(matches!(
+            s.check(Check::Bfs).unwrap(),
+            CheckResult::Mismatch { .. }
+        ));
+        // an invariant TLC finds on a state warpspec prunes is the documented order
+        let mut s = primed(
+            &o,
+            &[(
+                TlcMode::Bfs,
+                run(Outcome::Invariant("Inv".into()), None, Some(2)),
+            )],
+            &[(TlcMode::Bfs, pass.clone())],
+            &[(WsMode::Bfs, pass)],
+        );
+        assert!(matches!(
+            s.check(Check::Bfs).unwrap(),
+            CheckResult::Deviation {
+                kind: Deviation::ConstraintOrder,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn constraint_order_keeps_a_continue_generated_mismatch() {
+        let o = unused_oracles();
+        let tlc = Run {
+            violations: Some(BTreeMap::from([("Inv".to_string(), 2)])),
+            ..run(Outcome::Invariant("Inv".into()), Some((2, 99, 2)), Some(2))
+        };
+        let ws = Run {
+            violations: Some(BTreeMap::new()),
+            ..run(Outcome::Pass, Some((2, 2, 2)), None)
+        };
+        let ws_bfs = run(Outcome::Pass, Some((2, 2, 2)), None);
+        let mut s = primed(
+            &o,
+            &[(TlcMode::Continue, tlc)],
+            &[(TlcMode::Continue, ws.clone())],
+            &[(WsMode::Bfs, ws_bfs), (WsMode::Continue, ws)],
+        );
+        let CheckResult::Mismatch { mismatches } = s.check(Check::Continue).unwrap() else {
+            panic!("waived");
+        };
+        assert!(mismatches.iter().any(|m| m.field == Field::Generated));
+    }
+
+    #[test]
+    fn without_invariants_drops_every_name_of_the_section() {
+        let cfg = "SPECIFICATION Spec\nINVARIANTS\n  TypeOK\n  Inv1 \\* the first\n    Inv2\nCONSTRAINT Bounds\nINVARIANT Inv3 CHECK_DEADLOCK TRUE\n\\* INVARIANT Gone\nPROPERTY P\n";
+        let out = without_invariants(cfg);
+        for name in ["TypeOK", "Inv1", "Inv2", "Inv3", "INVARIANT"] {
+            assert!(!out.contains(name), "{name} left in {out:?}");
+        }
+        for kept in [
+            "SPECIFICATION Spec",
+            "CONSTRAINT Bounds",
+            "CHECK_DEADLOCK TRUE",
+            "PROPERTY P",
+        ] {
+            assert!(out.contains(kept), "{kept} missing from {out:?}");
+        }
     }
 
     #[test]
