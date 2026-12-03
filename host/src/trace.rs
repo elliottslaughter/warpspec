@@ -66,6 +66,72 @@ impl Val {
             }
         }
     }
+
+    #[cfg(any(feature = "dynamic", test))]
+    /// Appends the value as TLA+ text, the way TLC prints it and a generated model's
+    /// `trace::Text` writes it
+    pub fn write_tla(&self, out: &mut String) {
+        use std::fmt::Write as _;
+        let list = |out: &mut String, open: &str, xs: &[Val], close: &str| {
+            out.push_str(open);
+            for (i, x) in xs.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                x.write_tla(out);
+            }
+            out.push_str(close);
+        };
+        match self {
+            Val::Int(i) => {
+                let _ = write!(out, "{i}");
+            }
+            Val::Bool(b) => out.push_str(if *b { "TRUE" } else { "FALSE" }),
+            Val::Str(s) => {
+                out.push('"');
+                // TLC escapes a string's quotes, backslashes and control characters
+                for c in s.chars() {
+                    match c {
+                        '"' => out.push_str("\\\""),
+                        '\\' => out.push_str("\\\\"),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '\t' => out.push_str("\\t"),
+                        '\x0c' => out.push_str("\\f"),
+                        c => out.push(c),
+                    }
+                }
+                out.push('"');
+            }
+            Val::Model(s) => out.push_str(s),
+            Val::Set(xs) => list(out, "{", xs, "}"),
+            Val::Seq(xs) => list(out, "<<", xs, ">>"),
+            Val::Rec(fs) => {
+                out.push('[');
+                for (i, (n, v)) in fs.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(n);
+                    out.push_str(" |-> ");
+                    v.write_tla(out);
+                }
+                out.push(']');
+            }
+            Val::Fun(kv) => {
+                out.push('(');
+                for (i, (k, v)) in kv.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(" @@ ");
+                    }
+                    k.write_tla(out);
+                    out.push_str(" :> ");
+                    v.write_tla(out);
+                }
+                out.push(')');
+            }
+        }
+    }
 }
 
 /// One compound value being built
@@ -260,7 +326,7 @@ fn expand<P: Spec>(level: &[(P::St, usize)], seen: &FpSet, threads: usize, cap: 
                         let mut out = ChunkOut { kids: Vec::new(), dead: None, over: None };
                         for (i, (s, _)) in level.iter().enumerate().skip(c * CHUNK).take(CHUNK) {
                             sink.clear();
-                            if P::successors(s, false, &mut sink) == 0 && P::CHECK_DEADLOCK && out.dead.is_none() {
+                            if P::successors(s, false, &mut sink) == 0 && P::meta().check_deadlock && out.dead.is_none() {
                                 out.dead = Some(i);
                             }
 
@@ -448,7 +514,7 @@ fn slot_between<P: Spec>(from: &P::St, to: &P::St) -> Option<u32> {
 /// The values of every variable of `s`, by name
 fn vars_json<P: Spec>(s: &P::St) -> Result<(Value, Value)> {
     let (mut vars, mut tla) = (Map::new(), Map::new());
-    for (i, name) in P::VAR_NAMES.iter().enumerate() {
+    for (i, name) in P::meta().var_names.iter().enumerate() {
         vars.insert(name.to_string(), P::decode_var(s, i)?.to_json());
         let mut text = String::new();
         P::fmt_var(s, i, &mut text)?;
@@ -469,7 +535,7 @@ pub struct Rendered {
 fn action<P: Spec>(path: &Path<P::St>, i: usize) -> &'static str {
     match i {
         0 => "Initial predicate",
-        _ => P::SLOT_NAMES.get(path.slots[i - 1] as usize).copied().unwrap_or("Next"),
+        _ => P::meta().slot_names.get(path.slots[i - 1] as usize).copied().unwrap_or("Next"),
     }
 }
 
@@ -566,7 +632,7 @@ fn step_json<P: Spec>(s: &P::St, number: usize, action: &str, slot: Option<u32>)
 
 /// The action TLC names slot `k` by
 fn slot_name<P: Spec>(k: u32) -> &'static str {
-    P::SLOT_NAMES.get(k as usize).copied().unwrap_or("Next")
+    P::meta().slot_names.get(k as usize).copied().unwrap_or("Next")
 }
 
 /// `lasso`, a counterexample to the temporal property `property`, as TLC prints it and as
@@ -852,7 +918,7 @@ pub(crate) mod tests {
     /// order and ours can pick, so the states must match too
     fn check<P: Spec>(want: Want, log: &str, same: bool) -> Path<P::St> {
         let target = match want {
-            Want::Invariant(n) => Target::Invariant(1 + P::INVARIANT_NAMES.iter().position(|x| *x == n).unwrap() as u32),
+            Want::Invariant(n) => Target::Invariant(1 + P::meta().invariant_names.iter().position(|x| *x == n).unwrap() as u32),
             Want::Deadlock => Target::Deadlock,
         };
         let path = reconstruct::<P>(target, 1, 1 << 20).unwrap();
@@ -888,14 +954,14 @@ pub(crate) mod tests {
         let tlc = tlc_trace(log);
         assert_eq!(tlc.len(), path.states.len(), "TLC's trace length");
         for (i, (s, t)) in path.states.iter().zip(&tlc).enumerate() {
-            let action = if i == 0 { "Initial predicate" } else { P::SLOT_NAMES[path.slots[i - 1] as usize] };
+            let action = if i == 0 { "Initial predicate" } else { P::meta().slot_names[path.slots[i - 1] as usize] };
             assert_eq!(action, t.action, "state {}", i + 1);
-            assert_eq!(t.vars.len(), P::VAR_NAMES.len());
+            assert_eq!(t.vars.len(), P::meta().var_names.len());
             if !same {
                 continue;
             }
 
-            for (j, name) in P::VAR_NAMES.iter().enumerate() {
+            for (j, name) in P::meta().var_names.iter().enumerate() {
                 let mut ours = String::new();
                 P::fmt_var(s, j, &mut ours).unwrap();
                 assert_eq!(canon(&ours), canon(&t.vars[*name]), "state {} variable {name}", i + 1);
@@ -903,7 +969,7 @@ pub(crate) mod tests {
         }
 
         let inv = match want {
-            Want::Invariant(n) => Some(InvFailure::Violated(P::INVARIANT_NAMES.iter().find(|x| **x == n).unwrap())),
+            Want::Invariant(n) => Some(InvFailure::Violated(P::meta().invariant_names.iter().find(|x| **x == n).unwrap())),
             Want::Deadlock => None,
         };
         let r = render::<P>(&path, inv).unwrap();
@@ -961,7 +1027,7 @@ pub(crate) mod tests {
         const { assert!(trace_rich::W > 1) };
         let p = check::<P>(Want::Invariant("Safe"), "regress/trace_rich-w1.log", true);
         let last = p.states.last().unwrap();
-        let var = |n: &str| P::decode_var(last, P::VAR_NAMES.iter().position(|x| *x == n).unwrap()).unwrap().to_json();
+        let var = |n: &str| P::decode_var(last, P::meta().var_names.iter().position(|x| *x == n).unwrap()).unwrap().to_json();
         assert_eq!(var("msgs"), json!([{"from": "p1", "val": 0}, {"from": "p2", "val": 1}]));
         assert_eq!(var("trail"), json!([{"n": 0, "who": "p1"}, {"n": 0, "who": "p2"}]));
         assert_eq!(var("hist"), json!({"p1": [0, 7], "p2": [1, 7], "p3": []}));
@@ -970,7 +1036,7 @@ pub(crate) mod tests {
         assert_eq!(var("queue"), json!(["p1", "p2", "p3"]));
         assert_eq!(var("seen"), json!([true, false]));
         let mut text = String::new();
-        P::fmt_var(last, P::VAR_NAMES.iter().position(|x| *x == "trail").unwrap(), &mut text).unwrap();
+        P::fmt_var(last, P::meta().var_names.iter().position(|x| *x == "trail").unwrap(), &mut text).unwrap();
         assert_eq!(text, "<<[n |-> 0, who |-> p1], [n |-> 0, who |-> p2]>>");
     }
 
@@ -988,7 +1054,7 @@ pub(crate) mod tests {
         const { assert!(trace_values::W > 1) };
         let p = check::<P>(Want::Invariant("Inv"), "regress/trace_values-w1.log", true);
         let last = p.states.last().unwrap();
-        let ix = |n: &str| P::VAR_NAMES.iter().position(|x| *x == n).unwrap();
+        let ix = |n: &str| P::meta().var_names.iter().position(|x| *x == n).unwrap();
         let text = |n: &str| {
             let mut t = String::new();
             P::fmt_var(last, ix(n), &mut t).unwrap();
@@ -1003,6 +1069,39 @@ pub(crate) mod tests {
         assert_eq!(var("fn"), json!({"node-1": 0, "ok": 0}));
         assert_eq!(var("sub"), json!([[], ["a"]]));
         assert_eq!(var("big"), json!([1, 70]));
+    }
+
+    /// `Val::write_tla` over `decode_var` writes what the model's own `fmt_var` writes, on
+    /// the first few thousand states a breadth-first search of the model reaches
+    fn text_matches_model<P: Spec>() {
+        let mut seen = HashSet::new();
+        let mut level: Vec<P::St> = P::init().to_vec();
+        let mut checked = 0;
+        while !level.is_empty() && checked < 5000 {
+            let mut next = Vec::new();
+            for s in &level {
+                if !seen.insert(P::fingerprint(s)) {
+                    continue;
+                }
+                for i in 0..P::meta().var_names.len() {
+                    let (mut want, mut got) = (String::new(), String::new());
+                    P::fmt_var(s, i, &mut want).unwrap();
+                    P::decode_var(s, i).unwrap().write_tla(&mut got);
+                    assert_eq!(got, want, "{} variable {}", P::meta().name, P::meta().var_names[i]);
+                }
+                checked += 1;
+                next.extend(successors_of::<P>(s).1);
+            }
+            level = next;
+        }
+        assert!(checked > 1, "{}: only {checked} states", P::meta().name);
+    }
+
+    #[test]
+    fn val_text_matches_generated_text() {
+        text_matches_model::<trace_values::Params>();
+        text_matches_model::<trace_rich::Params>();
+        text_matches_model::<trace_hanoi::Params>();
     }
 
     #[test]

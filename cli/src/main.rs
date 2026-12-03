@@ -14,6 +14,7 @@
 
 mod backend;
 mod cache;
+mod cc_toolchain;
 mod check;
 mod eligibility;
 mod generator;
@@ -52,6 +53,24 @@ enum Cmd {
     Check(Box<CheckArgs>),
     /// Only generate the Rust model for a spec and cfg (what `check` compiles)
     Gen(GenArgs),
+    /// Find the C compiler that builds models compiled to C into shared libraries, and
+    /// download a pinned Zig into the cache when there is none and the download is allowed
+    Toolchain(ToolchainArgs),
+}
+
+#[derive(Args)]
+struct ToolchainArgs {
+    /// Download the pinned Zig release when no C compiler is found, without asking (also
+    /// WARPSPEC_INSTALL_ZIG set to 1, true or yes). Otherwise only an interactive terminal is
+    /// asked, so a non-interactive run downloads only with this flag or that variable
+    #[arg(long)]
+    install_zig: bool,
+    /// Print one JSON object on stdout instead of a line of text
+    #[arg(long)]
+    json: bool,
+    /// Where the downloaded Zig lives, under toolchains/ [default: as for check]
+    #[arg(long, value_name = "DIR")]
+    cache_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -245,6 +264,57 @@ fn main() -> ExitCode {
                     ExitCode::from(verdict.exit_code())
                 }
             }
+        }
+        Cmd::Toolchain(args) => toolchain(&args),
+    }
+}
+
+/// `warpspec toolchain`: reports the C compiler, or why there is none
+fn toolchain(args: &ToolchainArgs) -> ExitCode {
+    let cache = match cache::Cache::locate(args.cache_dir.as_deref()) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("warpspec: {e:#}");
+            return ExitCode::from(1);
+        }
+    };
+    let env = cc_toolchain::Env::from_process();
+    let consent =
+        cc_toolchain::Consent::resolve(args.install_zig, &env, cc_toolchain::interactive());
+    match cc_toolchain::discover(&cache.root, consent) {
+        Ok(cc) => {
+            let origin = match cc.origin {
+                cc_toolchain::Origin::Override => "override",
+                cc_toolchain::Origin::System => "system",
+                cc_toolchain::Origin::ZigOnPath => "zig-on-path",
+                cc_toolchain::Origin::ZigCached => "zig-cached",
+                cc_toolchain::Origin::ZigInstalled => "zig-installed",
+            };
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::json!({"c_compiler": {"command": cc.display(), "origin": origin}})
+                );
+            } else {
+                println!("C compiler: {} ({origin})", cc.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(none) => {
+            if args.json {
+                let tried: Vec<_> = none
+                    .tried
+                    .iter()
+                    .map(|(what, why)| serde_json::json!({"candidate": what, "reason": why}))
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::json!({"c_compiler": null, "tried": tried, "hint": none.hint})
+                );
+            } else {
+                eprintln!("warpspec: {none}\nhint: {}", none.hint);
+            }
+            ExitCode::from(1)
         }
     }
 }

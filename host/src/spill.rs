@@ -975,7 +975,7 @@ pub(crate) fn search<P: Spec, E: Engine<P>>(eng: &mut E, cfg: &Config, threads: 
             cur.seal(&mut s.store)?;
             let (c, cur) = s.level(cur, true, 0)?;
             // Init's states the CONSTRAINT rejects still count as generated, as in TLC
-            tot.gen_all += P::INIT_GENERATED;
+            tot.gen_all += P::meta().init_generated;
             tot.gen_in += c.gen_in;
             tot.distinct += cur.states;
             (tot, cur)

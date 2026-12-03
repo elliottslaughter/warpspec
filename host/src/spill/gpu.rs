@@ -182,10 +182,10 @@ pub(crate) fn run<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, ca
     let module = ctx.load_module(ptx)?;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let mut eng = Gpu::<P> {
-        seed_fn: module.load_function(&format!("{}_seed", P::NAME))?,
-        expand_fn: module.load_function(&format!("{}_expand{}", P::NAME, if inline { "_inline" } else { "" }))?,
-        filter_fn: module.load_function(&format!("{}_filter", P::NAME))?,
-        insert_fn: module.load_function(&format!("{}_vinsert", P::NAME))?,
+        seed_fn: module.load_function(&format!("{}_seed", P::meta().name))?,
+        expand_fn: module.load_function(&format!("{}_expand{}", P::meta().name, if inline { "_inline" } else { "" }))?,
+        filter_fn: module.load_function(&format!("{}_filter", P::meta().name))?,
+        insert_fn: module.load_function(&format!("{}_vinsert", P::meta().name))?,
         // main's validate has checked nb against cset::MIN_NB..=2^32
         g: cset::Geo::new(nb),
         set: stream.alloc_zeros::<u64>(buf_len(nb, cset::WORDS)?)?,

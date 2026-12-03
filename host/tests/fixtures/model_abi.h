@@ -1,0 +1,139 @@
+/* The warpspec model ABI, version 1, for C99 (host/src/model_abi.rs is the reference)
+ *
+ * A model library exports `warpspec_model_vtable`, returning a table that stays valid while
+ * the library is loaded. A state is `words` 64-bit words. Every callback may run on many
+ * threads at once with the same `ctx`, and must not keep a pointer it is passed past the call.
+ * Within one call the model calls the emit function or visitor it was handed from one thread
+ * at a time, and every state it emits is 8-byte aligned and not NULL. The runner never calls
+ * back into the model from inside an emit callback. A library with liveness checks must not
+ * set has_symmetry
+ */
+#ifndef WARPSPEC_MODEL_ABI_H
+#define WARPSPEC_MODEL_ABI_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define WS_ABI_VERSION 1u
+
+/* successors events */
+#define WS_SUCC_KEPT 0u        /* generated, kept by the CONSTRAINT; `state` points at it */
+#define WS_SUCC_CONSTRAINED 1u /* generated, pruned by the CONSTRAINT */
+#define WS_SUCC_OVERFLOW 2u    /* a value left the encoding or raised an error; stops the run */
+
+/* flags in an invariants_hold code, beside 1 + the failing invariant's index */
+#define WS_INV_EVAL_ERROR (1u << 30)
+#define WS_INV_OVERFLOW (1u << 29)
+
+/* ws_value_visitor.open kinds */
+#define WS_KIND_SET 0u
+#define WS_KIND_SEQ 1u
+#define WS_KIND_REC 2u
+#define WS_KIND_FUN 3u
+
+#if defined(_WIN32)
+#define WS_EXPORT __declspec(dllexport)
+#else
+#define WS_EXPORT __attribute__((visibility("default")))
+#endif
+
+/* UTF-8 text, not NUL-terminated */
+typedef struct {
+    const char *ptr;
+    size_t len;
+} ws_str;
+
+#define WS_STR(s) { (s), sizeof(s) - 1 }
+
+typedef struct {
+    const uint32_t *ptr;
+    size_t len;
+} ws_u32_slice;
+
+typedef struct {
+    bool strong;
+    uint32_t enabled_atom;
+    uint32_t step_atom;
+} ws_fairness;
+
+typedef struct {
+    ws_str property;
+    uint32_t atom;
+} ws_property_atom;
+
+typedef struct {
+    bool initial;
+    ws_u32_slice literals; /* atom << 2 | step << 1 | positive */
+    ws_u32_slice successors;
+} ws_tableau_node;
+
+typedef struct {
+    ws_str property;
+    const ws_tableau_node *nodes;
+    size_t n_nodes;
+    const ws_u32_slice *accepting;
+    size_t n_accepting;
+} ws_liveness_check;
+
+typedef struct {
+    size_t n_state_atoms;
+    size_t n_step_atoms;
+    const ws_str *atom_names; /* state atoms, then step atoms */
+    const ws_fairness *fairness;
+    size_t n_fairness;
+    const ws_property_atom *init;
+    size_t n_init;
+    const ws_property_atom *action;
+    size_t n_action;
+    const ws_liveness_check *checks;
+    size_t n_checks;
+} ws_liveness_tables;
+
+typedef struct {
+    size_t words;
+    ws_str name;
+    bool check_deadlock;
+    bool has_symmetry;
+    bool has_view;
+    uint64_t init_generated;
+    const ws_str *var_names;
+    size_t n_vars;
+    const ws_str *slot_names;
+    size_t n_slots;
+    const ws_str *invariant_names;
+    size_t n_invariants;
+    const ws_liveness_tables *liveness; /* NULL without liveness PROPERTIES */
+} ws_model_meta;
+
+typedef void (*ws_emit_state)(void *user, const uint64_t *state);
+typedef void (*ws_emit_successor)(void *user, uint32_t kind, const uint64_t *state);
+typedef void (*ws_emit_traced)(void *user, uint32_t slot, const uint64_t *state);
+
+typedef struct {
+    void (*int_)(void *user, int64_t v);
+    void (*boolean)(void *user, bool v);
+    void (*string)(void *user, ws_str s);
+    void (*model_value)(void *user, ws_str name);
+    void (*open)(void *user, uint32_t kind);
+    void (*field)(void *user, ws_str name);
+    void (*close)(void *user);
+} ws_value_visitor;
+
+typedef struct {
+    uint32_t abi_version; /* first in every version, so a runner reads it before the rest */
+    const ws_model_meta *meta;
+    void *ctx;
+    uint32_t (*init)(void *ctx, ws_emit_state emit, void *user);
+    /* one event per successor Next generates (none is a deadlock); returns 0 */
+    uint32_t (*successors)(void *ctx, const uint64_t *state, ws_emit_successor emit, void *user);
+    uint32_t (*traced_successors)(void *ctx, const uint64_t *state, ws_emit_traced emit, void *user);
+    uint32_t (*invariants_hold)(void *ctx, const uint64_t *state);
+    uint32_t (*decode_var)(void *ctx, const uint64_t *state, size_t var, const ws_value_visitor *v, void *user);
+    uint64_t (*fingerprint)(void *ctx, const uint64_t *state);                     /* optional; never 0 */
+    uint32_t (*canonicalize)(void *ctx, const uint64_t *state, uint64_t *out);     /* optional */
+    uint32_t (*live_state)(void *ctx, const uint64_t *state, bool init, uint64_t *out);
+    uint32_t (*live_step)(void *ctx, const uint64_t *s, const uint64_t *t, bool real, uint64_t *out);
+} ws_model_vtable;
+
+#endif

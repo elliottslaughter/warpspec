@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 use crate::Totals;
 use crate::cset;
-use crate::generated::{CSet, FpTable, Spec, par_over};
+use crate::generated::{CSet, FpTable, ModelCode, Spec, par_over};
 use crate::spill::{as_bytes, as_bytes_mut, decode};
 
 const MANIFEST: &str = "manifest.json";
@@ -107,8 +107,8 @@ impl Sum {
     }
 }
 
-/// FNV-1a of `bytes`, which identifies a generated model's source and checks a manifest
-fn fnv(bytes: &[u8]) -> u64 {
+/// FNV-1a of `bytes`, which identifies a model's code and checks a manifest
+pub(crate) fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
@@ -122,12 +122,16 @@ fn source_hash(src: &[u8]) -> u64 {
 /// What must match between the run that saved a checkpoint and the one that resumes it
 fn identity<P: Spec>() -> Value {
     json!({
-        "model": P::NAME,
-        "source_hash": format!("{:016x}", source_hash(P::SOURCE)),
+        "model": P::meta().name,
+        "source_hash": format!("{:016x}", match P::meta().code {
+            ModelCode::Generated(src) => source_hash(src),
+            // a library's bytes, whatever built them, are the model it runs
+            ModelCode::Library(hash) => hash,
+        }),
         "state_words": P::W,
-        "invariants": P::INVARIANT_NAMES,
-        "check_deadlock": P::CHECK_DEADLOCK,
-        "init_generated": P::INIT_GENERATED,
+        "invariants": P::meta().invariant_names,
+        "check_deadlock": P::meta().check_deadlock,
+        "init_generated": P::meta().init_generated,
         "little_endian": cfg!(target_endian = "little"),
     })
 }
@@ -574,7 +578,7 @@ fn load(dir: &Path, id: &Value) -> Result<Loaded> {
             let got = saved.get(k).unwrap_or(&Value::Null);
             if got != want {
                 let why = match k.as_str() {
-                    "source_hash" => "the checkpoint is of a different model: the spec, its cfg or a generator flag such as --int-bits differs from the run that saved it".to_string(),
+                    "source_hash" => "the checkpoint is of a different model: the spec, its cfg, a generator flag such as --int-bits or the --lib library differs from the run that saved it".to_string(),
                     _ => format!("the checkpoint is of a different model: its {k} is {got}, this model's is {want}"),
                 };
                 return Err(bad(&why));

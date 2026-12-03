@@ -24,6 +24,8 @@ mod lamport;
 mod liveness;
 mod memory;
 mod simulate;
+#[cfg(feature = "dynamic")]
+mod model_abi;
 mod spill;
 mod trace;
 
@@ -231,6 +233,7 @@ impl Cmd {
             Cmd::GenCpuSimulate { model, .. } => check_gen(model, None, &spill::SpillArgs::default())?,
             Cmd::GenGpuBfs { model, compact, candidates, spill, .. } => {
                 check_gen(model, *compact, spill)?;
+                model.compiled("gen-gpu-bfs")?;
                 if candidates.is_some() && compact.is_none() {
                     bail!("--candidates sizes the compact run's candidate buffer; it needs --compact");
                 }
@@ -247,10 +250,12 @@ impl Cmd {
     }
 }
 
-/// A generated model's name
+/// A generated model's name, when the run names one compiled in
 fn check_model(model: &generated::GenArgs) -> Result<()> {
-    if !generated::NAMES.contains(&model.model.as_str()) {
-        bail!("unknown generated model {}; have {}", model.model, generated::NAMES.join(", "));
+    if let generated::Source::Compiled(name) = model.source()
+        && !generated::NAMES.contains(&name)
+    {
+        bail!("unknown generated model {name}; have {}", generated::NAMES.join(", "));
     }
 
     Ok(())

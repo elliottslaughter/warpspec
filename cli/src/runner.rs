@@ -148,7 +148,7 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, BuildError> {
 
 /// `cargo` without the variables that would move the nested build's output away from
 /// `target/release`, such as an enclosing `cargo run`'s target directory
-fn cargo() -> Command {
+pub(crate) fn cargo() -> Command {
     let mut cmd = Command::new("cargo");
     for var in [
         "CARGO_TARGET_DIR",
@@ -161,7 +161,7 @@ fn cargo() -> Command {
 }
 
 /// The executable cargo's JSON messages report for the binary target `name`
-fn built_executable(messages: &str, name: &str) -> Option<PathBuf> {
+pub(crate) fn built_executable(messages: &str, name: &str) -> Option<PathBuf> {
     messages
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())

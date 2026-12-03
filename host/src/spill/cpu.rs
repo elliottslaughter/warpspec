@@ -77,7 +77,7 @@ impl<P: Spec> Engine<P> for Cpu<P> {
                 self.threads,
                 || LevelSink::<P>::bounded(level, probes),
                 |sink, s| {
-                    if P::successors(s, inline, sink) == 0 && P::CHECK_DEADLOCK {
+                    if P::successors(s, inline, sink) == 0 && P::meta().check_deadlock {
                         sink.err |= ERR_DEADLOCK;
                     }
                 },

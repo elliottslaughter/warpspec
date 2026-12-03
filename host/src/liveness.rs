@@ -184,7 +184,7 @@ impl<P: Spec> EdgeSink<'_, P> {
             // the model evaluates the conjuncts first and in order, stopping at an error, so
             // the first conjunct that errs or fails is the one TLC reports
             let bits = &self.out.ebits[at..];
-            self.out.action = P::LIVE_ACTION.iter().enumerate().find_map(|(k, &(_, a))| {
+            self.out.action = P::meta().live.action.iter().enumerate().find_map(|(k, &(_, a))| {
                 if e == a + 1 {
                     Some(ActionFail::Error(k))
                 } else if bits[a as usize / 64] >> (a % 64) & 1 == 0 {
@@ -275,7 +275,7 @@ impl Violation {
 
 fn atom_error<P: Spec>(base: usize, code: u32) -> Result<()> {
     if code != 0 {
-        let name = P::LIVE_ATOM_NAMES
+        let name = P::meta().live.atom_names
             .get(base + code as usize - 1)
             .copied()
             .unwrap_or("?");
@@ -306,8 +306,8 @@ fn search<P: Spec>(
     text: Option<&mut Option<String>>,
 ) -> Result<Value> {
     let start = Instant::now();
-    let sw = P::LIVE_STATE_ATOMS.div_ceil(64).max(1);
-    let ew = P::LIVE_STEP_ATOMS.div_ceil(64).max(1);
+    let sw = P::meta().live.state_atoms.div_ceil(64).max(1);
+    let ew = P::meta().live.step_atoms.div_ceil(64).max(1);
     let mut g = Graph::<P::St> {
         states: Vec::new(),
         sbits: Vec::new(),
@@ -333,7 +333,7 @@ fn search<P: Spec>(
         }
     }
 
-    tot.gen_all += P::INIT_GENERATED;
+    tot.gen_all += P::meta().init_generated;
     let (err, inv, aerr) = admit::<P>(&mut g, 0, threads)?;
     // an invariant's failure comes before an atom's, as TLC checks invariants first
     check::<P>(err, inv)?;
@@ -342,7 +342,7 @@ fn search<P: Spec>(
     // TLC checks a property's state-predicate conjuncts on the initial states before it
     // explores any
     for &s in &g.init {
-        if let Some(&(name, _)) = P::LIVE_INIT.iter().find(|&&(_, a)| !g.state_bit(s, a)) {
+        if let Some(&(name, _)) = P::meta().live.init.iter().find(|&&(_, a)| !g.state_bit(s, a)) {
             let v = Violation {
                 status: "property_violated",
                 kind: "initial",
@@ -388,7 +388,7 @@ fn search<P: Spec>(
                     };
                     // the stuttering step, which every behavior may take
                     sink.push(&s, false);
-                    if P::successors(&s, inline, &mut sink) == 0 && P::CHECK_DEADLOCK {
+                    if P::successors(&s, inline, &mut sink) == 0 && P::meta().check_deadlock {
                         sink.out.err |= ERR_DEADLOCK;
                     }
 
@@ -458,17 +458,17 @@ fn search<P: Spec>(
                 let v = Violation {
                     status: "property_violated",
                     kind: "action",
-                    property: P::LIVE_ACTION[k].0,
+                    property: P::meta().live.action[k].0,
                     lasso: None,
                 };
                 return Ok(report::<P>(&tot, &g, start, v.json(), None));
             }
             Some(ActionFail::Error(k)) => {
-                atom_error::<P>(P::LIVE_STATE_ATOMS, P::LIVE_ACTION[k].1 + 1)?;
+                atom_error::<P>(P::meta().live.state_atoms, P::meta().live.action[k].1 + 1)?;
             }
             None => {}
         }
-        atom_error::<P>(P::LIVE_STATE_ATOMS, atom_err)?;
+        atom_error::<P>(P::meta().live.state_atoms, atom_err)?;
         atom_error::<P>(0, aerr)?;
 
         lo = hi;
@@ -479,7 +479,7 @@ fn search<P: Spec>(
     let search_s = start.elapsed().as_secs_f64();
     let t_live = Instant::now();
     let mut product_nodes = 0u64;
-    for (k, c) in P::LIVE_CHECKS.iter().enumerate() {
+    for (k, c) in P::meta().live.checks.iter().enumerate() {
         let r = check_one::<P>(&g, c)?;
         product_nodes = product_nodes.max(r.nodes as u64);
         if let Some((stem, cycle)) = r.lasso {
@@ -575,7 +575,7 @@ fn report<P: Spec>(
     live: Option<(f64, f64, u64)>,
 ) -> Value {
     let secs = start.elapsed().as_secs_f64();
-    let mut extra = json!({"liveness": {"states": g.states.len(), "edges": g.dst.len(), "checks": P::LIVE_CHECKS.len(), "fairness": P::LIVE_FAIR.len()}});
+    let mut extra = json!({"liveness": {"states": g.states.len(), "edges": g.dst.len(), "checks": P::meta().live.checks.len(), "fairness": P::meta().live.fair.len()}});
     if let Some((search_s, live_s, nodes)) = live {
         extra["liveness"]["search_s"] = json!(search_s);
         extra["liveness"]["check_s"] = json!(live_s);
@@ -824,7 +824,7 @@ fn check_one<P: Spec>(g: &Graph<P::St>, c: &crate::generated::LiveCheck) -> Resu
             }
 
             let mut prune = Vec::new();
-            for &(strong, en, step) in P::LIVE_FAIR {
+            for &(strong, en, step) in P::meta().live.fair {
                 let taken = comp
                     .iter()
                     .any(|&v| internal(v).any(|i| g.step_bit(p.edge[i], step)));
@@ -899,7 +899,7 @@ fn lasso<P: Spec>(
     let mut node_preds: Vec<Box<dyn Fn(u32) -> bool + '_>> = Vec::new();
     let mut edge_preds: Vec<Box<dyn Fn(usize) -> bool + '_>> = Vec::new();
     let mut kinds: Vec<(Option<usize>, Option<usize>)> = Vec::new();
-    for &(strong, en, step) in P::LIVE_FAIR {
+    for &(strong, en, step) in P::meta().live.fair {
         let taken = move |i: usize| g.step_bit(p.edge[i], step);
         let has_taken = comp.iter().any(|&v| {
             (p.off[v as usize]..p.off[v as usize + 1])
