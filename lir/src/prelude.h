@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
+#include <stdlib.h>
 
 typedef int8_t ws_i8;
 typedef int16_t ws_i16;
@@ -22,6 +23,8 @@ __extension__ typedef unsigned __int128 ws_u128;
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
+/* a TLA+ `x = x`, which liveness atoms compare often, is a self-comparison in C too */
+#pragma GCC diagnostic ignored "-Wtautological-compare"
 #define WS_UNUSED __attribute__((unused))
 #define WS_UNREACHABLE() __builtin_unreachable()
 #elif defined(_MSC_VER)
@@ -33,6 +36,13 @@ __extension__ typedef unsigned __int128 ws_u128;
 #endif
 /* every function is static inline and may go unused, which clang warns of in a main file */
 #define WS_FN static inline WS_UNUSED
+
+/* the index of an element of an empty array, which Rust panics at: the process stops, as
+   Cranelift's bounds trap stops it */
+WS_FN size_t ws_empty_index(void) {
+    abort();
+    return 0;
+}
 
 /* Where successors puts what it produces; the host fills in emit and user */
 typedef struct ws_sink {

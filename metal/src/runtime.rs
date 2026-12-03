@@ -33,6 +33,20 @@ impl std::fmt::Display for CompileError {
 
 impl std::error::Error for CompileError {}
 
+/// A buffer Metal could not give: past its one-buffer limit, or more than the device would
+/// allocate. A limit of the machine rather than of the model, which a caller can route to
+/// the CPU
+#[derive(Debug)]
+pub struct AllocError(pub String);
+
+impl std::fmt::Display for AllocError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AllocError {}
+
 /// The system GPU and the queue every command buffer goes through
 pub struct Gpu {
     pub device: Retained<ProtocolObject<dyn MTLDevice>>,
@@ -200,15 +214,16 @@ impl Gpu {
     pub fn buffer(&self, bytes: usize, what: &str) -> Result<Buffer> {
         let bytes = bytes.max(16);
         if bytes > self.max_buffer() {
-            bail!(
+            return Err(AllocError(format!(
                 "{what}: {bytes} bytes exceeds Metal's {}-byte buffer limit",
                 self.max_buffer()
-            );
+            ))
+            .into());
         }
         let raw = self
             .device
             .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
-            .ok_or_else(|| eyre!("{what}: Metal could not allocate {bytes} bytes"))?;
+            .ok_or_else(|| AllocError(format!("{what}: Metal could not allocate {bytes} bytes")))?;
         Ok(Buffer { raw, bytes })
     }
 

@@ -952,9 +952,11 @@ impl<'a> Live<'a> {
         let mut fair = Vec::new();
         if !self.temporal.is_empty() {
             if symmetry {
-                // a cycle through symmetric states need not be a cycle of any behavior
-                return Err(
-                    "temporal PROPERTIES under SYMMETRY are not supported (the quotient graph's cycles are not behaviors)"
+                // a cycle through the orbits need not be a cycle of any behavior, and fairness
+                // can hold on an orbit's cycle that no behavior's meets, so the host checks
+                // these over every state (`host/src/liveness.rs`)
+                notes.push(
+                    "SYMMETRY with temporal PROPERTIES: the liveness check ignores SYMMETRY and searches every state, so its verdict and counterexample are those of the spec without SYMMETRY. TLC checks the symmetry-reduced graph instead, which can miss a violation or report a behavior the spec does not have. The state counts are those of the reduced search, as TLC's are"
                         .into(),
                 );
             }
