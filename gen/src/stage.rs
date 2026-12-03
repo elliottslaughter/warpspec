@@ -6477,6 +6477,13 @@ impl<'a> Gen<'a> {
                     None => Err(crate::bundled::override_error(op)),
                 };
             }
+            crate::bundled::QUALIFIED_NATIVE => {
+                let op = match args {
+                    [Ast::Str(op)] => op.as_str(),
+                    _ => "an operator",
+                };
+                return Err(crate::bundled::qualified_native_error(op));
+            }
             // TLC's output and assertion operators: values only, checks for Assert. A print
             // TLC makes once, in an ASSUME or a constant definition, is printed when the model
             // is generated; one it makes for each state is not, and is noted
@@ -6691,6 +6698,25 @@ impl<'a> Gen<'a> {
                         .map(|(_, v)| v)
                         .collect(),
                 )))
+            }
+            // a function on 1..n, such as `[1..2 -> S]`'s members or `[i \in 1..3 |-> i]`, is a
+            // sequence; packed here when it or a bound is known only at run time
+            ("SubSeq", [s, m, k]) if seq_graph(s).is_some() => {
+                let g = seq_graph(s).unwrap_or_default();
+                let mut elem: Option<Ty> = None;
+                for (_, x) in &g {
+                    let t = self.ty_of(x).ok_or_else(|| {
+                        format!("SubSeq of a sequence whose element has no packed type: {x:?}")
+                    })?;
+                    elem = Some(match elem {
+                        None => t,
+                        Some(u) => Self::ty_join(&u, &t).ok_or_else(|| {
+                            format!("SubSeq of a sequence whose elements have no common packed type: {u:?} and {t:?}")
+                        })?,
+                    });
+                }
+                let (t, c) = self.as_packed(cx, s, &elem.unwrap_or(Ty::Bool))?;
+                self.seq_subseq(cx, &t, &c, m, k)
             }
             ("Cardinality", [s]) => self.card(cx, s),
             ("AreConnectedIn", [m, k, g]) => self.are_connected(cx, m, k, g),
@@ -8697,12 +8723,138 @@ impl<'a> Gen<'a> {
         if !self.set_syntax(env, s) {
             return Ok(None);
         }
+        let x = match self.probe_set(cx, env, a, s)? {
+            Some(x) => x,
+            None => return Ok(None),
+        };
+        self.mem_through(cx, env, &x, s)
+    }
+
+    /// The value of `a` when `s` has no value, so `a \in s` or `a \subseteq s` is read through
+    /// the syntax of `s`, after evaluating what TLC evaluates to make `s` a value; None when
+    /// `s` has a value
+    fn probe_set(&self, cx: &mut Cx, env: &Env<'a>, a: &'a Ast, s: &'a Ast) -> R<Option<V>> {
         let mut probe = cx.clone();
         if self.ev(&mut probe, env, s).is_ok() {
             return Ok(None);
         }
+        // TLC evaluates `a` first
         let x = self.ev(cx, env, a)?;
-        self.mem_through(cx, env, &x, s)
+        self.ev_set_parts(cx, env, s)?;
+        Ok(Some(x))
+    }
+
+    /// Evaluates what TLC evaluates to make `s`, a set `set_syntax` accepts, a value, though
+    /// no element is tested: the sets it is built from, with their checks and errors, and a
+    /// filter over a set TLC lists, which TLC builds then, predicate and all
+    fn ev_set_parts(&self, cx: &mut Cx, env: &Env<'a>, s: &'a Ast) -> R<()> {
+        let base = match s {
+            Ast::Prefix("SUBSET", y) => &**y,
+            Ast::SetFilter(b, _) if self.listed_by_tlc(env, &b.set) => {
+                let mut built = cx.clone();
+                match self.ev(&mut built, env, s) {
+                    Ok(_) => {
+                        *cx = built;
+                        return Ok(());
+                    }
+                    // TLC's error building the filter, where it fails as TLC's evaluation does
+                    Err(m)
+                        if m.starts_with(crate::cv::EVAL_ERROR)
+                            || crate::bundled::is_override_error(&m) =>
+                    {
+                        return Err(m);
+                    }
+                    // a filter the generator cannot build is still tested element by element
+                    Err(_) => &b.set,
+                }
+            }
+            Ast::SetFilter(b, _) => &b.set,
+            Ast::Ident(n) => {
+                return match self.global_set_def(env, n) {
+                    Some(body) => self.ev_set_parts(cx, &None, body),
+                    None => Ok(()),
+                };
+            }
+            _ => return Ok(()),
+        };
+        if self.set_syntax(env, base) {
+            self.ev_set_parts(cx, env, base)
+        } else {
+            self.ev(cx, env, base).map(drop)
+        }
+    }
+
+    /// Whether TLC builds a filter over `t` when it evaluates it: when `t` is a set it lists,
+    /// such as an enumeration, an interval or what `\cup` or a set map gives. Over `SUBSET`, a
+    /// set of functions, records or tuples, `Seq` or `Nat`, TLC keeps the predicate and tests
+    /// it on the elements a membership asks about
+    fn listed_by_tlc(&self, env: &Env<'a>, t: &'a Ast) -> bool {
+        match t {
+            Ast::Prefix("SUBSET", _) | Ast::FuncSet(..) | Ast::RecordSet(_) | Ast::Product(_) => {
+                false
+            }
+            Ast::Apply(n, _) if n == "Seq" => false,
+            Ast::Ident(n) if matches!(n.as_str(), "Nat" | "Int" | "Real" | "STRING") => false,
+            Ast::SetFilter(b, _) => self.listed_by_tlc(env, &b.set),
+            Ast::Ident(n) => match self.global_def(env, n) {
+                Some(body) => self.listed_by_tlc(&None, body),
+                None => true,
+            },
+            _ => true,
+        }
+    }
+
+    /// Whether every element of `x` passes `inside`, tested as TLC tests a subset: in order,
+    /// each only where it is a member of `x` and every earlier one passed, so an element past
+    /// the first that fails is never tested. None when `inside` gives None
+    fn all_inside(
+        &self,
+        cx: &mut Cx,
+        x: &V,
+        mut inside: impl FnMut(&mut Cx, &V) -> R<Option<V>>,
+    ) -> R<Option<V>> {
+        let mut acc = V::C(CV::Bool(true));
+        for (e, g) in self.domain_of(cx, x)? {
+            let reach = self.and(cx, acc.clone(), g.clone())?;
+            let e = V::C(e);
+            let tested = match &reach {
+                V::C(CV::Bool(false)) => continue,
+                V::B(cs) => {
+                    let cs = cs.clone();
+                    Self::under(cx, &cs, true, |cx| inside(cx, &e))
+                }
+                _ => inside(cx, &e),
+            };
+            let ok = match tested {
+                Ok(Some(v)) => v,
+                Ok(None) => return Ok(None),
+                // TLC's error where the element is reached, and the test stops there
+                Err(m) if m.starts_with(crate::cv::EVAL_ERROR) && matches!(reach, V::B(_)) => {
+                    let ok = self.not(cx, reach)?;
+                    self.check(cx, bv(&ok)?, Kind::Error);
+                    V::C(CV::Bool(false))
+                }
+                Err(m) => return Err(m),
+            };
+            let ng = self.not(cx, g)?;
+            let ok = self.or(cx, ng, ok)?;
+            acc = self.and(cx, acc, ok)?;
+        }
+        Ok(Some(acc))
+    }
+
+    /// `a \subseteq s` for `s` that `set_syntax` accepts and that has no value, such as
+    /// `{n \in Nat : n > 0}`: every element of `a` is in `s`, tested through its syntax as TLC
+    /// tests it. None when `s` has a value
+    fn subseteq_syntax(&self, cx: &mut Cx, env: &Env<'a>, a: &'a Ast, s: &'a Ast) -> R<Option<V>> {
+        if !self.set_syntax(env, s) {
+            return Ok(None);
+        }
+        let x = match self.probe_set(cx, env, a, s)? {
+            Some(x) => x,
+            None => return Ok(None),
+        };
+        self.all_inside(cx, &x, |cx, e| self.mem_through(cx, env, e, s))
     }
 
     /// Whether `s` is a set `mem_through` reads through
@@ -8717,12 +8869,18 @@ impl<'a> Gen<'a> {
 
     /// The body of the definition `n` names when that is a module-level one without
     /// parameters, not shadowed, substituted or given a value by the cfg
-    fn global_set_def(&self, env: &Env<'a>, n: &str) -> Option<&'a Ast> {
+    fn global_def(&self, env: &Env<'a>, n: &str) -> Option<&'a Ast> {
         if lookup(env, n).is_some() || self.subst.contains_key(n) || self.consts.contains_key(n) {
             return None;
         }
         let d = self.defs.get(n).filter(|d| d.params.is_empty())?;
-        Some(&d.body).filter(|b| self.set_syntax(&None, b))
+        Some(&d.body)
+    }
+
+    /// `global_def`'s body when it is a set `mem_through` reads through
+    fn global_set_def(&self, env: &Env<'a>, n: &str) -> Option<&'a Ast> {
+        self.global_def(env, n)
+            .filter(|b| self.set_syntax(&None, b))
     }
 
     /// x \in s, for `s` that `set_syntax` accepts, or None when its value is a constant
@@ -8741,14 +8899,7 @@ impl<'a> Gen<'a> {
             Ast::Prefix("SUBSET", y) => {
                 if self.set_syntax(env, y) {
                     // every element of x is in y
-                    let mut acc = V::C(CV::Bool(true));
-                    for (e, g) in self.domain_of(cx, x)? {
-                        let inside = mem_in(cx, env, &V::C(e), y)?;
-                        let ng = self.not(cx, g)?;
-                        let ok = self.or(cx, ng, inside)?;
-                        acc = self.and(cx, acc, ok)?;
-                    }
-                    return Ok(Some(acc));
+                    return self.all_inside(cx, x, |cx, e| mem_in(cx, env, e, y).map(Some));
                 }
                 // x \in SUBSET y is x \subseteq y, which needs no SUBSET of a runtime y
                 let yv = self.ev(cx, env, y)?;
@@ -8764,7 +8915,10 @@ impl<'a> Gen<'a> {
                     return Ok(Some(inside));
                 }
                 let e2 = bind(env, &b.names[0], Bind::Val(x.clone()));
-                let p = self.ev_after(cx, &e2, &inside, true, pred)?;
+                // P is TLC's to evaluate only where x is in T, its error a check there
+                let p = self
+                    .ev_reached(cx, &e2, &inside, true, pred)?
+                    .unwrap_or(V::C(CV::Bool(false)));
                 Ok(Some(self.and(cx, inside, p)?))
             }
             Ast::Ident(n) => match self.global_set_def(env, n) {
@@ -8936,6 +9090,11 @@ impl<'a> Gen<'a> {
             && let Some(r) = self.mem_syntax(cx, env, a, b)?
         {
             return if op == "\\in" { Ok(r) } else { self.not(cx, r) };
+        }
+        if op == "\\subseteq"
+            && let Some(r) = self.subseteq_syntax(cx, env, a, b)?
+        {
+            return Ok(r);
         }
         // short-circuit forms first: TLC evaluates `=>` lazily
         if op == "=>" {

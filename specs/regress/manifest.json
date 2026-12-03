@@ -1684,6 +1684,126 @@
       ]
     },
     {
+      "path": "specs/regress/NestFwd.tla",
+      "models": [
+        {
+          "path": "specs/regress/NestFwd.cfg",
+          "result": "success",
+          "distinctStates": 13,
+          "totalStates": 30,
+          "stateDepth": 5
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/NestParam.tla",
+      "models": [
+        {
+          "path": "specs/regress/NestParam.cfg",
+          "result": "success",
+          "distinctStates": 35,
+          "totalStates": 59,
+          "stateDepth": 8
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/AssumeOnly.tla",
+      "models": [
+        {
+          "path": "specs/regress/AssumeOnly.cfg",
+          "result": "success",
+          "distinctStates": 0,
+          "totalStates": 0,
+          "stateDepth": 0
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SubSeqFun.tla",
+      "models": [
+        {
+          "path": "specs/regress/SubSeqFun.cfg",
+          "result": "success",
+          "distinctStates": 64,
+          "totalStates": 96,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SubSeqConst.tla",
+      "models": [
+        {
+          "path": "specs/regress/SubSeqConst.cfg",
+          "result": "success",
+          "distinctStates": 7,
+          "totalStates": 11,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ParamPassOp.tla",
+      "models": [
+        {
+          "path": "specs/regress/ParamPassOp.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ParamVarWith.tla",
+      "models": [
+        {
+          "path": "specs/regress/ParamVarWith.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SubsetLazy.tla",
+      "models": [
+        {
+          "path": "specs/regress/SubsetLazy.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SubsetNested.tla",
+      "models": [
+        {
+          "path": "specs/regress/SubsetNested.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/AssumeLazy.tla",
+      "models": [
+        {
+          "path": "specs/regress/AssumeLazy.cfg",
+          "result": "success",
+          "distinctStates": 0,
+          "totalStates": 0,
+          "stateDepth": 0
+        }
+      ]
+    },
+    {
       "path": "specs/regress/JavaBuiltins.tla",
       "models": [
         {

@@ -37,7 +37,7 @@ use std::rc::Rc;
 use ty::{Edge, Layout, Promotion, Reach, Step, Ty};
 use warpspec_lir::gpu::{Blocker, Kind};
 use warpspec_lir::{Dialect, LiveOff};
-use warpspec_syntax::lower::{Ast, Def, Module};
+use warpspec_syntax::lower::{Assume, Ast, Def, Module};
 use warpspec_syntax::resolved::Level;
 use warpspec_syntax::{Library, check_file};
 
@@ -448,6 +448,7 @@ fn load(
         load(sources, &e, out, uses, skipped)?;
     }
     for inst in m.instances.clone() {
+        let mut inst = inst;
         let mut group = Vec::new();
         // an INSTANCE the model never uses may fail to lower or expand; skip it then, as SANY
         // has already checked the spec
@@ -458,6 +459,11 @@ fn load(
             eprintln!("note: INSTANCE {} not loaded: {e}", inst.module);
             skipped.push(inst.module.clone());
             continue;
+        }
+        if !inst.name.is_empty() {
+            for g in &mut group {
+                bundled::refuse_qualified_natives(g, &uses.builtin_text);
+            }
         }
         // the modules whose names the INSTANCE sees: this one and those it extends
         let mut scope: Vec<&Module> = vec![&m];
@@ -472,14 +478,29 @@ fn load(
             }
             k += 1;
         }
-        let own = params.get(&inst.name).map_or(&[][..], Vec::as_slice);
+        // a parameter that names a variable of M is that variable's substitution
+        let ps = match params.get(&inst.name) {
+            Some(ps) => match pinst::variable_params(&inst, ps, &group) {
+                Ok((with_vars, ps)) => {
+                    inst = with_vars;
+                    Some(ps)
+                }
+                Err(e) => {
+                    eprintln!("note: INSTANCE {} not expanded: {e}", inst.module);
+                    skipped.push(inst.module.clone());
+                    continue;
+                }
+            },
+            None => None,
+        };
+        let own = ps.as_deref().unwrap_or(&[]);
         uses.identity.extend(
             inst.subs
                 .iter()
                 .filter(|(x, e)| matches!(e, Ast::Ident(y) if y == x))
                 .map(|(x, _)| (m.name.clone(), x.clone())),
         );
-        let expanded = match params.get(&inst.name) {
+        let expanded = match &ps {
             Some(ps) => pinst::expand(&inst, ps, &group),
             None => pinst::check_group(&inst, &group)
                 .and_then(|()| warpspec_syntax::lower::expand(&inst, &group)),
@@ -697,7 +718,7 @@ fn rename_local_clashes(
             .collect();
         while let Some(n) = inner.pop() {
             if n.defs.iter().any(|d| pinst::mentions(&d.body, x))
-                || n.assumes.iter().any(|a| pinst::mentions(a, x))
+                || n.assumes.iter().any(|a| pinst::mentions(&a.expr, x))
             {
                 return true;
             }
@@ -786,8 +807,17 @@ fn rename_local_clashes(
                 }))
             })
             .collect();
-        let assumes: std::result::Result<Vec<Ast>, String> = match scope {
-            Scope::Module => m.assumes.iter().map(|a| rename(a, &x, &y)).collect(),
+        let assumes: std::result::Result<Vec<Assume>, String> = match scope {
+            Scope::Module => m
+                .assumes
+                .iter()
+                .map(|a| {
+                    Ok(Assume {
+                        expr: rename(&a.expr, &x, &y)?,
+                        range: a.range,
+                    })
+                })
+                .collect(),
             Scope::Expansion(_) => Ok(m.assumes.clone()),
         };
         // a binder of the name leaves the clash for check_one_definition to refuse
@@ -935,59 +965,59 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result
     }
     g.builtins.set_startup(false);
     let mut notes = Vec::new();
-    for (i, a) in modules.iter().flat_map(|m| &m.assumes).enumerate() {
-        let mut cx = Cx::default();
-        // TLC evaluates an ASSUME once, before any state, so what it prints, draws or sets
-        // through TLC's Java operators stands
-        let name = format!("ASSUME {}", i + 1);
-        g.builtins.take_failed();
-        g.builtins.enter(const_eval::FrameKind::Assume, &name);
-        let staged = g.ev(&mut cx, &None, a);
-        g.builtins.leave(true, &name).map_err(|m| eyre!(m))?;
-        // an ASSUME is constant, so every guard folds away and an error check that is simply
-        // false, such as a false Assert's, is one TLC raises evaluating it, whatever the
-        // staging met after it
-        if cx
-            .checks
-            .iter()
-            .any(|c| *c == ("false".into(), stage::Kind::Error))
-        {
-            // TLC printed and wrote what came before, and stops here
-            g.builtins.stash_io();
-            bail!(
-                "ASSUME {}: {EVAL_ERROR}it raises an error, such as a false Assert",
-                i + 1
-            );
-        }
-        let why = match staged {
-            // a check raised while staging is an error TLC would report if it were reached
-            Ok(_) if !cx.checks.is_empty() => "it raises runtime checks".to_string(),
-            // TLC fails evaluating it too
-            Err(m) if m.starts_with(EVAL_ERROR) => {
-                g.builtins.stash_io();
-                bail!("ASSUME {}: {m}", i + 1)
-            }
-            Ok(V::C(CV::Bool(true))) => continue,
-            Ok(V::C(CV::Bool(false))) => {
+    for m in modules {
+        for a in &m.assumes {
+            let at = format!("{} of module {}", a.range, m.name);
+            let mut cx = Cx::default();
+            // TLC evaluates an ASSUME once, before any state, so what it prints, draws or sets
+            // through TLC's Java operators stands
+            let name = format!("ASSUME at {at}");
+            g.builtins.take_failed();
+            g.builtins.enter(const_eval::FrameKind::Assume, &name);
+            let v = g.ev(&mut cx, &None, &a.expr);
+            g.builtins.leave(true, &name).map_err(|m| eyre!(m))?;
+            // an ASSUME is constant, so every guard folds away and an error check that is
+            // simply false, such as `Assert(FALSE, msg)`'s, is one TLC raises evaluating it,
+            // whatever the staging met after it
+            if cx
+                .checks
+                .iter()
+                .any(|(c, k)| c == "false" && *k == stage::Kind::Error)
+            {
                 // TLC printed and wrote what came before, and stops here
                 g.builtins.stash_io();
-                bail!("ASSUME {} is false", i + 1)
+                bail!("ASSUME at {at}: an Assert in it fails")
             }
-            // TLC requires an ASSUME to be a Boolean
-            Ok(V::C(v)) => {
+            let why = match v {
+                // a check raised while staging is an error TLC would report if it were reached
+                Ok(_) if !cx.checks.is_empty() => "it raises runtime checks".to_string(),
+                Ok(V::C(CV::Bool(true))) => continue,
+                // TLC's words; TLC printed and wrote what came before, and stops here
+                Ok(V::C(CV::Bool(false))) => {
+                    g.builtins.stash_io();
+                    bail!("Assumption {at} is false")
+                }
+                // a constant TLC evaluates and finds no Boolean
+                Ok(V::C(c)) => {
+                    g.builtins.stash_io();
+                    bail!("ASSUME at {at}: its value {c} is not a Boolean")
+                }
+                Ok(v) => format!("it is not a constant boolean: {v:?}"),
+                Err(m) => m,
+            };
+            // TLC evaluates the Java, so an ASSUME it decides cannot be left unchecked, one
+            // whose Java fails fails in TLC too, and so does one whose evaluation fails as
+            // TLC's does
+            if strict
+                || bundled::is_override_error(&why)
+                || why.starts_with(EVAL_ERROR)
+                || g.builtins.take_failed()
+            {
                 g.builtins.stash_io();
-                bail!("ASSUME {}: {EVAL_ERROR}{v} is not a Boolean", i + 1)
+                bail!("ASSUME at {at}: {why}");
             }
-            Ok(v) => format!("it is not a constant boolean: {v:?}"),
-            Err(m) => m,
-        };
-        // TLC evaluates the Java, so an ASSUME it decides cannot be left unchecked, and one
-        // whose Java fails fails in TLC too
-        if strict || bundled::is_override_error(&why) || g.builtins.take_failed() {
-            g.builtins.stash_io();
-            bail!("ASSUME {}: {why}", i + 1);
+            notes.push(format!("ASSUME at {at} not checked: {why}"));
         }
-        notes.push(format!("ASSUME {} not checked: {why}", i + 1));
     }
     Ok(notes)
 }
@@ -3364,7 +3394,12 @@ mod tests {
         let err = run("ParamAssumeFalse")
             .err()
             .expect("a false ASSUME must be refused");
-        assert!(format!("{err:?}").contains("ASSUME 1 is false"), "{err:?}");
+        assert!(
+            format!("{err:?}").contains(
+                "Assumption line 8, col 8 to line 8, col 58 of module ParamAssume is false"
+            ),
+            "{err:?}"
+        );
         let (model, _) = run("ParamAssume").expect("a true ASSUME generates");
         assert_eq!((model.init.len(), model.init_generated), (0, 0));
         assert!(model.slots.is_empty());
@@ -3621,7 +3656,7 @@ mod tests {
                     ("N", "CONSTANTS k, F(_)\nGet == F(k)"),
                 ],
                 "",
-                "P!Get",
+                "Assumption line 6, col 8 to line 6, col 19 of module Main is false",
             ),
             // TLC: assumption false; Parent's LOCAL Scale is not Child's
             (
@@ -3651,7 +3686,7 @@ mod tests {
                     ),
                 ],
                 "",
-                "P!Get",
+                "Assumption line 5, col 8 to line 5, col 19 of module Main is false",
             ),
             // TLC: the assumption is false before any state is computed
             (
@@ -3664,7 +3699,7 @@ mod tests {
                     m,
                 ],
                 "INIT Init\nNEXT Next\n",
-                "ASSUME 1 is false",
+                "of module Main is false",
             ),
             // TLC: Unused has no value
             (
@@ -3995,7 +4030,10 @@ mod tests {
             let err = compile_main(case, &[("Main", &spec)], behavior)
                 .err()
                 .unwrap_or_else(|| panic!("{case} must fail"));
-            assert!(format!("{err}").starts_with("ASSUME 1: "), "{case}: {err}");
+            assert!(
+                format!("{err}").starts_with("ASSUME at line 4, col 8 to line 4, col "),
+                "{case}: {err}"
+            );
         }
 
         // TLC wrote the file before the false ASSUME
@@ -4008,8 +4046,11 @@ mod tests {
             )],
             behavior,
         )
-        .expect_err("ASSUME 2 is false");
-        assert_eq!(format!("{err}"), "ASSUME 2 is false");
+        .expect_err("the second ASSUME is false");
+        assert_eq!(
+            format!("{err}"),
+            "Assumption line 5, col 8 to line 5, col 12 of module Main is false"
+        );
         let io = crate::const_eval::failed_io().expect("the writes before it");
         assert_eq!(io.writes.len(), 1);
         assert_eq!(io.writes[0].path.display().to_string(), kept);
@@ -4036,7 +4077,10 @@ mod tests {
             &format!("CONSTANT C <- R\n{behavior}"),
         )
         .expect_err("the draws differ");
-        assert_eq!(format!("{err}"), "ASSUME 1 is false");
+        assert_eq!(
+            format!("{err}"),
+            "Assumption line 6, col 8 to line 6, col 12 of module Main is false"
+        );
 
         // R draws for itself, apart from Q, and each use of C evaluates R's body against Q's
         // value: TLC printed <<56, 34, 56, 56>> for <<C, R, C, Q>>
@@ -4049,7 +4093,10 @@ mod tests {
             &format!("CONSTANT C <- R\n{behavior}"),
         )
         .expect_err("R draws apart from Q");
-        assert_eq!(format!("{err}"), "ASSUME 2 is false");
+        assert_eq!(
+            format!("{err}"),
+            "Assumption line 8, col 8 to line 8, col 12 of module Main is false"
+        );
 
         // the same two hops away, where TLC printed <<380, 877, 380, 380>> for <<C, R, P, Q>>,
         // and C read for each state is Q's value, which TLC checks as one state
@@ -4064,7 +4111,10 @@ mod tests {
             &cfg,
         )
         .expect_err("R draws apart from P and Q");
-        assert_eq!(format!("{err}"), "ASSUME 2 is false");
+        assert_eq!(
+            format!("{err}"),
+            "Assumption line 9, col 8 to line 9, col 12 of module Main is false"
+        );
         compile_main(
             "drawstate",
             &[(
@@ -4255,18 +4305,18 @@ mod tests {
             "EXTENDS Naturals\nVARIABLE ctr\nInit == ctr = 0\nInc == ctr < 2 /\\ ctr' = ctr + 1\nFair == WF_ctr(Inc)",
         );
         let cases: &[Case] = &[
-            // the parameter would stand for C's variable, which ENABLED primes as C's own
+            // the parameter stands for C's variable, which C's ENABLED primes as C's own
             (
                 "paramvar",
                 &[
                     (
                         "Main",
-                        "VARIABLE x\nP(ctr) == INSTANCE C\nInit == x = 0\nNext == P(x)!Inc",
+                        "EXTENDS Naturals\nVARIABLE x\nP(ctr) == INSTANCE C\nInit == x = 0\nNext == P(x)!Inc\nSpec == Init /\\ [][Next]_x\nLive == P(x)!Fair",
                     ),
                     c,
                 ],
-                behavior,
-                "P!Inc",
+                "SPECIFICATION Spec\nPROPERTY Live\n",
+                "under ENABLED of a parameterized instance is not supported",
             ),
             // a variable stands for a state function, never x'
             (
@@ -4758,7 +4808,7 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
             "",
         );
         assert!(
-            format!("{:?}", wrong.err()).contains("ASSUME 1 is false"),
+            format!("{:?}", wrong.err()).contains("of module Main is false"),
             "different powersets must differ"
         );
     }
@@ -4925,7 +4975,7 @@ ASSUME (CHOOSE S \in {{<<0>>}, [{} -> Nat], [{1} -> {0, 1}]} : TRUE) = {<<>>}"#,
             "{:?}",
             lex.expect_err("the lexicographic pick is not TLC's")
         );
-        assert!(err.contains("ASSUME 1 is false"), "{err}");
+        assert!(err.contains("of module Main is false"), "{err}");
         // TLC orders these by members this order cannot see: sets of one size too large to
         // list, and one set in two forms
         for (name, body) in [

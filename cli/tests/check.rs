@@ -474,7 +474,98 @@ fn false_assumption_exits_10() {
     let v = json(&out);
     assert_eq!(v["result"], "error");
     assert_eq!(v["error"]["kind"], "assumption");
-    assert_eq!(v["error"]["message"], "Error: ASSUME 1 is false.");
+    // TLC's words, byte for byte
+    assert_eq!(
+        v["error"]["message"],
+        "Error: Assumption line 8, col 8 to line 8, col 58 of module ParamAssume is false."
+    );
+}
+
+/// Modules after the root in its file, nested instance paths, a nested module instantiated
+/// with its variables as parameters or under an explicit WITH, operator constants substituted
+/// by a LAMBDA and passed on, a spec with only ASSUMEs, SubSeq of a function on 1..n, and a
+/// subset of a filter over Nat, each against TLC's counts and exit codes
+#[test]
+fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
+    for (spec, cfg, want) in [
+        ("NestFwd", "NestFwd", (13, 30, 5)),
+        ("NestParam", "NestParam", (35, 59, 8)),
+        ("AssumeOnly", "AssumeOnly", (0, 0, 0)),
+        ("SubSeqFun", "SubSeqFun", (64, 96, 2)),
+        ("SubSeqConst", "SubSeqConst", (7, 11, 2)),
+        ("ParamPassOp", "ParamPassOp", (3, 3, 3)),
+        ("ParamVarWith", "ParamVarWith", (4, 4, 4)),
+        ("SubsetLazy", "SubsetLazy", (2, 4, 1)),
+        ("SubsetNested", "SubsetNested", (2, 4, 1)),
+        ("AssumeLazy", "AssumeLazy", (0, 0, 0)),
+    ] {
+        let out = run(&[
+            "check",
+            &format!("specs/regress/{spec}.tla"),
+            &format!("specs/regress/{cfg}.cfg"),
+            "--cpu",
+            "--json",
+        ]);
+        assert_eq!(out.status.code(), Some(0), "{spec}: {}", stdout(&out));
+        let v = json(&out);
+        assert_eq!(v["result"], "ok", "{spec}");
+        assert_eq!(counts(&v), want, "{spec}");
+    }
+    let out = run(&[
+        "check",
+        "specs/regress/AssumeOnly.tla",
+        "specs/regress/AssumeOnlyFalse.cfg",
+        "--cpu",
+    ]);
+    assert_eq!(out.status.code(), Some(10));
+    assert!(
+        stdout(&out).contains(
+            "Error: Assumption line 7, col 8 to line 7, col 46 of module AssumeOnly is false."
+        ),
+        "{}",
+        stdout(&out)
+    );
+    // TLC evaluates the set a filter ranges over though the subset tested is empty, builds a
+    // filter over a set it can list, stops on an ASSUME it fails to evaluate in a spec with
+    // behaviors too, and computes Bitwise's shiftR in Java through a named instance, also of
+    // a module that instantiates Bitwise without a name, so none of these passes
+    for (spec, want) in [
+        ("AssumeBase", "division by zero in 1 \\div 0"),
+        ("AssumeFilter", "division by zero in 1 \\div 0"),
+        ("AssumeNext", "division by zero in 1 \\div 0"),
+        ("AssumeAssert", "an Assert in it fails"),
+        ("AssumeNonBool", "its value 42 is not a Boolean"),
+        (
+            "QualWrapper",
+            "Bitwise!shiftR is computed by TLC in Java, which the generator reproduces only for the operator in scope unqualified, not through a named instance",
+        ),
+        (
+            "QualNative",
+            "Bitwise!shiftR is computed by TLC in Java, which the generator reproduces only for the operator in scope unqualified, not through a named instance",
+        ),
+    ] {
+        let out = run(&[
+            "check",
+            &format!("specs/regress/{spec}.tla"),
+            &format!("specs/regress/{spec}.cfg"),
+            "--cpu",
+        ]);
+        assert_eq!(out.status.code(), Some(10), "{spec}: {}", stdout(&out));
+        assert!(stdout(&out).contains(want), "{spec}: {}", stdout(&out));
+    }
+    // the set a filter over Nat ranges over is evaluated though no element is tested
+    let out = run(&[
+        "check",
+        "specs/regress/SubsetBaseCheck.tla",
+        "specs/regress/SubsetBaseCheck.cfg",
+        "--cpu",
+    ]);
+    assert_ne!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("Error: Evaluating invariant Inv failed."),
+        "{}",
+        stdout(&out)
+    );
 }
 
 #[test]
@@ -2193,7 +2284,8 @@ fn skill_example_passes_and_its_documented_bug_is_caught() {
 
 #[test]
 fn unchecked_assumption_is_reported_on_a_pass() {
-    // TLC passes it, testing the membership without listing Nat, which the generator cannot
+    // TLC holds this ASSUME, testing the membership without listing Nat, which the generator
+    // cannot evaluate
     let out = run(&[
         "check",
         "cli/tests/specs/UncheckedAssume.tla",
@@ -2205,16 +2297,29 @@ fn unchecked_assumption_is_reported_on_a_pass() {
     assert_eq!(v["result"], "ok");
     assert_eq!(
         v["unchecked_assumptions"],
-        serde_json::json!(["ASSUME 1 not checked: cannot enumerate the infinite set Nat"])
+        serde_json::json!([
+            "ASSUME at line 5, col 8 to line 5, col 45 of module UncheckedAssume not checked: cannot enumerate the infinite set Nat"
+        ])
     );
 
     let human = run(&["check", "cli/tests/specs/UncheckedAssume.tla", "--cpu"]);
     assert!(
         stdout(&human).contains(
-            "Warning: ASSUME 1 not checked: cannot enumerate the infinite set Nat. TLC evaluates every ASSUME first"
+            "Warning: ASSUME at line 5, col 8 to line 5, col 45 of module UncheckedAssume not checked: cannot enumerate the infinite set Nat. TLC evaluates every ASSUME first"
         ),
         "{}",
         stdout(&human)
+    );
+
+    // a failed Assert stops TLC before any state, with exit 10
+    let out = run(&["check", "cli/tests/specs/AssertAssume.tla", "--cpu"]);
+    assert_eq!(out.status.code(), Some(10), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains(
+            "Error: ASSUME at line 4, col 8 to line 4, col 38 of module AssertAssume: an Assert in it fails."
+        ),
+        "{}",
+        stdout(&out)
     );
 }
 
@@ -3967,7 +4072,11 @@ fn prints_before_a_false_assumption_are_kept() {
     let out = check(&["--json"]);
     assert_eq!(out.status.code(), Some(10));
     let v = json(&out);
-    assert_eq!(v["error"]["message"], "Error: ASSUME 2 is false.", "{v}");
+    assert_eq!(
+        v["error"]["message"],
+        "Error: Assumption line 5, col 8 to line 5, col 12 of module Said is false.",
+        "{v}"
+    );
     assert_eq!(v["prints"], serde_json::json!(["\"before\""]), "{v}");
 
     let out = check(&[]);
