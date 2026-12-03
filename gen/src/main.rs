@@ -1593,7 +1593,7 @@ fn compile_staged(
             let (code, line) = view_code(&g, n, body, args.int_bits, &mut notes)?;
             type_lines.push(line);
             notes.push(format!(
-                "VIEW {n}: states are fingerprinted by their view, so the first state found with each view stands for it, as in TLC; where states with one view differ in their successors, invariants or deadlock, which one is kept, and so the counts and verdict, can depend on the exploration order, as with several TLC workers"
+                "VIEW {n}: states are fingerprinted by their view, so the first state found with each view stands for it, as in TLC; where states with one view differ in their successors, invariants or deadlock, which one is kept, and so the counts and verdict, depends on the exploration order, which can differ from TLC's even with one worker: TLC orders strings by their first appearance in the spec, and several threads or the GPU fix no order"
             ));
             Some(code)
         }
@@ -2554,6 +2554,12 @@ fn view_code<'a>(
     let mut t = g.view_ty(&v).ok_or(eyre!(
         "VIEW {n}: its value has no packed type to fingerprint"
     ))?;
+    // TLC raises the error on just the states holding such a set; `view_ok` does not check it
+    if Gen::ty_may_fail(&t) {
+        bail!(
+            "VIEW {n}: its value can be a set of values TLC cannot order, such as {{TRUE, 1}}, which TLC fails to fingerprint on the states holding one; such a view is not supported"
+        );
+    }
     t.close(int_bits, VIEW_PATH, notes)
         .map_err(|m| eyre!("VIEW {n}: {m}"))?;
     let line = format!("VIEW {n}: {}", describe(&t));
@@ -2872,7 +2878,7 @@ mod tests {
     /// cannot fingerprint, stops the run at the first state the constraints keep
     #[test]
     fn view_errors_and_substitutions_follow_tlc() {
-        let main = "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nZero == 0\nPass == x\nNatPair == <<x, Nat>>\nMixed == {TRUE, x}\nPicky == Assert(x < 2, \"bad view\")\nDivZero == 1 \\div 0\nLow == x < 5\nNone == x > 5";
+        let main = "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nZero == 0\nPass == x\nNatPair == <<x, Nat>>\nMixed == {TRUE, x}\nPicky == Assert(x < 2, \"bad view\")\nDivZero == 1 \\div 0\nLow == x < 5\nNone == x > 5\nSometimes == IF x = 0 THEN {TRUE} ELSE {TRUE, 1}\nTups == {<<1>>, <<TRUE>>}\nTupRec == {<<1>>, [a |-> 1]}";
         let cfg = |rest: &str| format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{rest}");
         let run = |rest: &str| {
             compile_model("view-err", &[("Main", main)], &cfg(rest))
@@ -2900,6 +2906,29 @@ mod tests {
                 "{rest}"
             );
         }
+        // TLC fails only on the states whose view holds both TRUE and 1, and compares tuples'
+        // contents and functions' domains, which the generator refuses rather than models
+        for v in ["Sometimes", "Tups", "TupRec"] {
+            let Err(err) =
+                compile_model("view-err", &[("Main", main)], &cfg(&format!("VIEW {v}\n")))
+            else {
+                panic!("{v}: a view that can be a set TLC cannot order is refused");
+            };
+            assert!(
+                format!("{err:?}").contains("TLC cannot order"),
+                "{v}: {err:?}"
+            );
+        }
+        // a typed model value compares with no integer
+        let typed = format!("{main}\nCONSTANT A\nTyped == {{A, 1}}");
+        let (m, _) = compile_model(
+            "view-err",
+            &[("Main", &typed)],
+            &cfg("VIEW Typed\nCONSTANT A = a_1\n"),
+        )
+        .unwrap();
+        assert_eq!(m.view.as_ref().map(|v| v.ok.as_str()), Some("false"));
+        assert!(m.init_error);
     }
 
     /// TLC checks liveness over the views' graph, and fingerprints the view of each orbit's

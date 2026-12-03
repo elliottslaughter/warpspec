@@ -853,8 +853,8 @@ fn rec_parts(v: &V) -> Option<(V, Vec<(String, V)>)> {
 }
 
 /// The class of values TLC can order `c` among when it normalizes a set: Booleans, integers,
-/// strings, functions (records and tuples among them) and sets; none for a model value, whose
-/// order against other values the generator does not model
+/// strings, functions (records and tuples among them), sets, and each type of typed model
+/// value; none for an untyped model value, which TLC orders before any other value
 fn cv_kind(c: &CV) -> Option<u8> {
     match c {
         CV::Bool(_) => Some(0),
@@ -862,7 +862,100 @@ fn cv_kind(c: &CV) -> Option<u8> {
         CV::Str(_) => Some(2),
         CV::Tup(_) | CV::Rec(_) | CV::Fun(_) => Some(3),
         CV::Set(_) | CV::Sym(_) => Some(4),
-        CV::Model(_) => None,
+        CV::Model(m) => model_type(m).map(|t| 5u8.saturating_add(t as u8)),
+    }
+}
+
+/// What TLC compares a value by when it normalizes a set holding it: values whose shapes
+/// unify compare without error. A function's shape is its domain's and each argument's
+/// value's, since TLC compares two functions' domains, then their values argument by argument
+#[derive(Clone, PartialEq)]
+enum Shape {
+    /// an untyped model value or an empty collection, which compares with anything
+    Any,
+    Bool,
+    Int,
+    Str,
+    /// a typed model value, by its type
+    Model(char),
+    Set(Box<Shape>),
+    Fun(Box<Shape>, BTreeMap<CV, Shape>),
+    /// values TLC may fail to compare
+    Bad,
+}
+
+impl Shape {
+    fn of(c: &CV) -> Shape {
+        let fun = |dom: Shape, kv: BTreeMap<CV, Shape>| Shape::Fun(Box::new(dom), kv);
+        match c {
+            CV::Bool(_) => Shape::Bool,
+            CV::Int(_) => Shape::Int,
+            CV::Str(_) => Shape::Str,
+            CV::Model(m) => model_type(m).map_or(Shape::Any, Shape::Model),
+            CV::Tup(xs) => fun(
+                if xs.is_empty() {
+                    Shape::Any
+                } else {
+                    Shape::Int
+                },
+                (1..)
+                    .zip(xs)
+                    .map(|(i, x)| (CV::Int(i), Shape::of(x)))
+                    .collect(),
+            ),
+            CV::Rec(fs) => fun(
+                if fs.is_empty() {
+                    Shape::Any
+                } else {
+                    Shape::Str
+                },
+                fs.iter()
+                    .map(|(n, x)| (CV::Str(n.clone()), Shape::of(x)))
+                    .collect(),
+            ),
+            CV::Fun(kv) => fun(
+                Shape::all(kv.iter().map(|(k, _)| k)),
+                kv.iter().map(|(k, x)| (k.clone(), Shape::of(x))).collect(),
+            ),
+            CV::Set(xs) => Shape::Set(Box::new(Shape::all(xs.iter()))),
+            CV::Sym(_) => match (c.finite(), c.elems()) {
+                (Ok(true), Ok(xs)) => Shape::of(&CV::Set(xs)),
+                _ => Shape::Bad,
+            },
+        }
+    }
+
+    /// The shape of values that compare with every one of `xs`
+    fn all<'c>(xs: impl Iterator<Item = &'c CV>) -> Shape {
+        xs.fold(Shape::Any, |a, x| a.unify(Shape::of(x)))
+    }
+
+    fn unify(self, o: Shape) -> Shape {
+        match (self, o) {
+            (Shape::Any, x) | (x, Shape::Any) => x,
+            (Shape::Set(a), Shape::Set(b)) => Shape::Set(Box::new(a.unify(*b))),
+            (Shape::Fun(d1, mut m1), Shape::Fun(d2, m2)) => {
+                for (k, x) in m2 {
+                    let y = match m1.remove(&k) {
+                        Some(y) => y.unify(x),
+                        None => x,
+                    };
+                    m1.insert(k, y);
+                }
+                Shape::Fun(Box::new(d1.unify(*d2)), m1)
+            }
+            (a, b) if a == b && a != Shape::Bad => a,
+            _ => Shape::Bad,
+        }
+    }
+
+    fn bad(&self) -> bool {
+        match self {
+            Shape::Bad => true,
+            Shape::Set(x) => x.bad(),
+            Shape::Fun(d, m) => d.bad() || m.values().any(Shape::bad),
+            _ => false,
+        }
     }
 }
 
@@ -3394,6 +3487,25 @@ impl<'a> Gen<'a> {
                 xs.iter().any(Self::fingerprint_fails) || mixed(xs.iter().map(Self::v_kind))
             }
             _ => false,
+        }
+    }
+
+    /// Whether some value of the view type `t` can be one TLC fails to fingerprint, as far as
+    /// the generator can tell: a set whose universe holds values TLC cannot compare, such as
+    /// `{TRUE, 1}` or `{<<1>>, <<TRUE>>}`, fails only on the states where it holds two of them
+    pub(crate) fn ty_may_fail(t: &Ty) -> bool {
+        match t {
+            Ty::Int { .. } | Ty::Bool => false,
+            Ty::Enum(u) => u.list.iter().any(|c| Shape::of(c).bad()),
+            Ty::Set(u) => Shape::all(u.list.iter()).bad(),
+            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => {
+                fs.iter().any(|(_, t)| Self::ty_may_fail(t))
+            }
+            Ty::Fun(kv) => {
+                Shape::all(kv.iter().map(|(k, _)| k)).bad()
+                    || kv.iter().any(|(_, t)| Self::ty_may_fail(t))
+            }
+            Ty::Seq { elem, .. } => Self::ty_may_fail(elem),
         }
     }
 
