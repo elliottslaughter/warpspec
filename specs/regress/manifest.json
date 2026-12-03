@@ -1918,6 +1918,92 @@
           "result": "safety failure: Inv"
         }
       ]
+    },
+    {
+      "path": "specs/regress/MapStoreMixed.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapStoreMixedBad.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/MapStoreMixedHolds.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 6,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapTypedKeys.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapTypedKeysSame.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapTupleModel.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapTupleModelTuple.cfg",
+          "result": "evaluation error: Tuple"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapProductKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapProductKeyStr.cfg",
+          "result": "evaluation error: OnStr"
+        },
+        {
+          "path": "specs/regress/MapProductKeyInt.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 8,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SetClashWide.tla",
+      "models": [
+        {
+          "path": "specs/regress/SetClashWide.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapLazyChecks.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapLazyChecks.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapSeqConstraint.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapSeqConstraint.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 5,
+          "stateDepth": 2
+        }
+      ]
     }
   ]
 }

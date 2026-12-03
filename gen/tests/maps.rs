@@ -234,3 +234,20 @@ fn errors_whose_order_the_run_cannot_follow_stop_it() {
         "f = <<>>: holds\nf = (0 :> 4): holds\nf = <<5>>: holds\n"
     );
 }
+
+#[test]
+fn comparisons_whose_order_tlc_keeps_apart_stop_the_run() {
+    // TLC orders model values in an order the run does not know: {A_a, z} against
+    // {B_b, y} may compare A_a with B_b, TLC's error, or z with y first, so the run stops;
+    // sets of one size only differ in size for {A_a}
+    assert_eq!(
+        init_invariants("MapTypedKeys.tla", "MapTypedKeysOther.cfg"),
+        "d = {A_a}: holds\nd = {A_a, z}: encoding overflow in Other\n"
+    );
+    // a constant <<0>> may be TLC's tuple, which stops on the model value key m, or a
+    // function on the set {1}, which finds it unequal
+    assert_eq!(
+        init_invariants("MapTupleModel.tla", "MapTupleModelConst.cfg"),
+        "/\\ d = {m}\n/\\ x = 0: encoding overflow in Const\n/\\ d = {m, 0}\n/\\ x = 0: holds\n"
+    );
+}

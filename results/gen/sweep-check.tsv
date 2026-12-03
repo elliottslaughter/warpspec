@@ -382,3 +382,12 @@ specs/regress/MapLazyRuntime.cfg	s_specs_regress_maplazyruntime	success 2/4/1	su
 specs/regress/MapExceptSetKey.cfg	s_specs_regress_mapexceptsetkey	success 4/8/1	success 4/8/1	PASS
 specs/regress/MapVariantEq.cfg	s_specs_regress_mapvarianteq	success 4/8/1	success 4/8/1	PASS
 specs/regress/MapMixedTrace.cfg	s_specs_regress_mapmixedtrace	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/MapStoreMixedBad.cfg	s_specs_regress_mapstoremixedbad	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/MapStoreMixedHolds.cfg	s_specs_regress_mapstoremixedholds	success 4/6/2	success 4/6/2	PASS
+specs/regress/MapTypedKeysSame.cfg	s_specs_regress_maptypedkeyssame	success 2/4/1	success 2/4/1	PASS
+specs/regress/MapTupleModelTuple.cfg	s_specs_regress_maptuplemodeltuple	evaluation error: Tuple	error evaluating invariant Tuple	PASS
+specs/regress/MapProductKeyStr.cfg	s_specs_regress_mapproductkeystr	evaluation error: OnStr	error evaluating invariant OnStr	PASS
+specs/regress/MapProductKeyInt.cfg	s_specs_regress_mapproductkeyint	success 4/8/1	success 4/8/1	PASS
+specs/regress/SetClashWide.cfg	s_specs_regress_setclashwide	evaluation error: Inv	error evaluating invariant Inv	PASS
+specs/regress/MapLazyChecks.cfg	s_specs_regress_maplazychecks	success 2/4/1	success 2/4/1	PASS
+specs/regress/MapSeqConstraint.cfg	s_specs_regress_mapseqconstraint	success 3/5/2	success 3/5/2	PASS

@@ -7340,47 +7340,32 @@ impl<'a> Gen<'a> {
                         return Ok(v);
                     }
                 }
-                // building it is tried on a copy, so a build that fails leaves no code behind
-                let built = match &cons {
-                    Some(_) => {
-                        let mut probe = cx.clone();
-                        let r = self.ev(&mut probe, env, f);
-                        if r.is_ok() {
-                            *cx = probe;
-                        }
-                        r
-                    }
-                    None => self.ev(cx, env, f),
+                // building it is tried on a copy, so a build that fails leaves no code behind;
+                // one that raises an error at some key may raise it where TLC, evaluating e at
+                // the applied key alone, does not
+                let Some((a, (fenv, b, body, _))) = &cons else {
+                    let fv = self.ev(cx, env, f)?;
+                    return self.apply_args(cx, env, &fv, args);
                 };
-                let fv = match built {
-                    Ok(v) => v,
-                    // a constant function TLC never builds, which fails at a key other than
-                    // the one applied: e at each value the key may take, past the usual limit
-                    Err(m)
-                        if m.starts_with(crate::cv::EVAL_ERROR)
-                            && let Some((a, (fenv, b, body, _))) = &cons =>
-                    {
-                        let s = self.ev(cx, fenv, &b.set)?;
-                        let k = self.ev(cx, env, a)?;
-                        if !matches!(s, V::C(_)) {
-                            return Err(m);
-                        }
-                        let wide =
-                            self.apply_cons(cx, fenv, &b.names[0], &s, &k, body, MAX_WIDE_KEYS)?;
-                        return wide.ok_or(m);
+                let mut probe = cx.clone();
+                let why = match self.ev(&mut probe, env, f) {
+                    Ok(fv) if !Self::adds_errors(cx, &probe) => {
+                        *cx = probe;
+                        return self.apply_args(cx, env, &fv, args);
                     }
+                    Ok(_) => "applying a function at one key, whose other keys may raise errors"
+                        .to_string(),
+                    Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => m,
                     Err(m) => return Err(m),
                 };
-                let mut ks = Vec::new();
-                for a in args {
-                    ks.push(self.ev(cx, env, a)?);
+                // e at each value the key may take, past the usual limit
+                let s = self.ev(cx, fenv, &b.set)?;
+                let k = self.ev(cx, env, a)?;
+                if !matches!(s, V::C(_)) {
+                    return Err(why);
                 }
-                let k = if ks.len() == 1 {
-                    ks.pop().unwrap()
-                } else {
-                    norm(V::Tup(ks))
-                };
-                self.apply(cx, &fv, &k)?
+                let wide = self.apply_cons(cx, fenv, &b.names[0], &s, &k, body, MAX_WIDE_KEYS)?;
+                return wide.ok_or(why);
             }
             Ast::Field(r, f) => {
                 let rv = self.ev(cx, env, r)?;
@@ -7482,6 +7467,32 @@ impl<'a> Gen<'a> {
                 "applying a function outside its domain {s:?}, or where its value fails"
             ))),
         }
+    }
+
+    /// `fv[a1, ...]`, the arguments as one key, or a tuple of them
+    fn apply_args(&self, cx: &mut Cx, env: &Env<'a>, fv: &V, args: &'a [Ast]) -> R<V> {
+        let mut ks = Vec::new();
+        for a in args {
+            ks.push(self.ev(cx, env, a)?);
+        }
+        let k = if ks.len() == 1 {
+            ks.pop().unwrap()
+        } else {
+            norm(V::Tup(ks))
+        };
+        self.apply(cx, fv, &k)
+    }
+
+    /// Whether staging into `probe`, a copy of `cx`, raised an error check `cx` lacks
+    fn adds_errors(cx: &Cx, probe: &Cx) -> bool {
+        let errors = |c: &Cx| -> Vec<String> {
+            c.checks
+                .iter()
+                .filter(|(_, k)| *k == Kind::Error)
+                .map(|(code, _)| code.clone())
+                .collect()
+        };
+        errors(cx) != errors(probe)
     }
 
     /// `[x \in S |-> e][k]` as TLC evaluates it, at k alone, taken apart by each constant a
