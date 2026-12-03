@@ -722,8 +722,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "warpspec-lir"
+version = "0.1.0"
+dependencies = [
+ "quote",
+ "serde",
+ "serde_json",
+ "sha2",
+ "syn 2.0.119",
+ "warpspec-trace",
+]
+
+[[package]]
+name = "warpspec-ptx"
+version = "0.1.0"
+dependencies = [
+ "warpspec-lir",
+]
+
+[[package]]
 name = "warpspec-syntax"
 version = "0.1.0"
+
+[[package]]
+name = "warpspec-trace"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "windows-link"
@@ -755,6 +782,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "warpspec-ptx",
  "warpspec-syntax",
 ]
 

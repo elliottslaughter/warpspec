@@ -4,7 +4,7 @@
 
 use warpspec_lir::ir::Int;
 
-use crate::case::{Case, INTS, Ret, boundary, cross, rust_lit, rust_name, shift_amounts};
+use super::case::{Case, INTS, Ret, boundary, cross, rust_lit, rust_name, shift_amounts};
 
 /// How many rows a curated case runs at most
 const CAP: usize = 160;

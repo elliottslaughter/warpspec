@@ -691,15 +691,7 @@ impl<'i, 'm, 's> Run<'i, 'm, 's> {
                 Value::Tuple(mut vs) if (*j as usize) < vs.len() => vs.swap_remove(*j as usize),
                 v => return malformed(format!("field {j} of {v:?}")),
             },
-            ExprKind::Unary(op, x) => {
-                let v = self.expr(fr, x)?;
-                match (op, v) {
-                    (UnOp::Not, Value::Bool(b)) => Value::Bool(!b),
-                    (UnOp::BitNot, Value::Int(i, v)) => Value::int(i, !v),
-                    (UnOp::Neg, Value::Int(i, v)) => Value::int(i, v.wrapping_neg()),
-                    (op, v) => return malformed(format!("{op:?} of {v:?}")),
-                }
-            }
+            ExprKind::Unary(op, x) => unary(*op, self.expr(fr, x)?)?,
             ExprKind::Binary(op, l, r) => self.binary(fr, *op, l, r)?,
             ExprKind::Intrinsic(k, args) => {
                 let mut vs = Vec::with_capacity(args.len());
@@ -710,11 +702,7 @@ impl<'i, 'm, 's> Run<'i, 'm, 's> {
             }
             ExprKind::Cast(x) => {
                 let to = int.ok_or_else(|| Error::Malformed("a cast to a non-integer".into()))?;
-                match self.expr(fr, x)? {
-                    Value::Int(_, v) => Value::int(to, v),
-                    Value::Bool(b) => Value::Int(to, i128::from(b)),
-                    v => return malformed(format!("a cast of {v:?}")),
-                }
+                cast(to, self.expr(fr, x)?)?
             }
             ExprKind::Call { func, args, sink } => self.call(fr, func, args, *sink)?,
             ExprKind::Sink(s) => {
@@ -797,38 +785,7 @@ impl<'i, 'm, 's> Run<'i, 'm, 's> {
         }
         let a = self.expr(fr, l)?;
         let b = self.expr(fr, r)?;
-        if op.is_cmp() {
-            if ty_of(&a) != ty_of(&b) {
-                return malformed(format!("{op:?} of {a:?} and {b:?}"));
-            }
-            let ord = compare(&a, &b)?;
-            return Ok(Value::Bool(match op {
-                BinOp::Eq => ord.is_eq(),
-                BinOp::Ne => ord.is_ne(),
-                BinOp::Lt => ord.is_lt(),
-                BinOp::Le => ord.is_le(),
-                BinOp::Gt => ord.is_gt(),
-                _ => ord.is_ge(),
-            }));
-        }
-        match (a, b) {
-            (Value::Bool(x), Value::Bool(y)) => Ok(Value::Bool(match op {
-                BinOp::BitAnd => x & y,
-                BinOp::BitOr => x | y,
-                BinOp::BitXor => x ^ y,
-                _ => return malformed(format!("{op:?} of bools")),
-            })),
-            (Value::Int(i, x), Value::Int(j, y)) => {
-                if matches!(op, BinOp::Shl | BinOp::Shr) {
-                    return Ok(shift(op == BinOp::Shr, i, x, y));
-                }
-                if i != j {
-                    return malformed(format!("{op:?} of a {i:?} and a {j:?}"));
-                }
-                arith(op, i, x, y)
-            }
-            (a, b) => malformed(format!("{op:?} of {a:?} and {b:?}")),
-        }
+        binary(op, a, b)
     }
 
     fn call(&mut self, fr: &mut Frame<'m>, name: &str, args: &'m [Arg], sink: bool) -> R<Value> {
@@ -870,6 +827,62 @@ impl<'i, 'm, 's> Run<'i, 'm, 's> {
         self.mem.truncate(mark);
         Ok(v)
     }
+}
+
+/// `a op b` for an operator that evaluates both operands (none of `&&` and `||`), as a run
+/// computes it
+pub(crate) fn binary(op: BinOp, a: Value, b: Value) -> R<Value> {
+    if op.is_cmp() {
+        if ty_of(&a) != ty_of(&b) {
+            return malformed(format!("{op:?} of {a:?} and {b:?}"));
+        }
+        let ord = compare(&a, &b)?;
+        return Ok(Value::Bool(match op {
+            BinOp::Eq => ord.is_eq(),
+            BinOp::Ne => ord.is_ne(),
+            BinOp::Lt => ord.is_lt(),
+            BinOp::Le => ord.is_le(),
+            BinOp::Gt => ord.is_gt(),
+            _ => ord.is_ge(),
+        }));
+    }
+    match (a, b) {
+        (Value::Bool(x), Value::Bool(y)) => Ok(Value::Bool(match op {
+            BinOp::BitAnd => x & y,
+            BinOp::BitOr => x | y,
+            BinOp::BitXor => x ^ y,
+            _ => return malformed(format!("{op:?} of bools")),
+        })),
+        (Value::Int(i, x), Value::Int(j, y)) => {
+            if matches!(op, BinOp::Shl | BinOp::Shr) {
+                return Ok(shift(op == BinOp::Shr, i, x, y));
+            }
+            if i != j {
+                return malformed(format!("{op:?} of a {i:?} and a {j:?}"));
+            }
+            arith(op, i, x, y)
+        }
+        (a, b) => malformed(format!("{op:?} of {a:?} and {b:?}")),
+    }
+}
+
+/// `op x`, as a run computes it
+pub(crate) fn unary(op: UnOp, x: Value) -> R<Value> {
+    Ok(match (op, x) {
+        (UnOp::Not, Value::Bool(b)) => Value::Bool(!b),
+        (UnOp::BitNot, Value::Int(i, v)) => Value::int(i, !v),
+        (UnOp::Neg, Value::Int(i, v)) => Value::int(i, v.wrapping_neg()),
+        (op, v) => return malformed(format!("{op:?} of {v:?}")),
+    })
+}
+
+/// `x as to`, as a run computes it
+pub(crate) fn cast(to: Int, x: Value) -> R<Value> {
+    Ok(match x {
+        Value::Int(_, v) => Value::int(to, v),
+        Value::Bool(b) => Value::Int(to, i128::from(b)),
+        v => return malformed(format!("a cast of {v:?}")),
+    })
 }
 
 /// An address in a new frame, which tells how deep the stack is
@@ -1021,7 +1034,8 @@ fn divisible(i: Int, x: i128, y: i128) -> R<()> {
     Ok(())
 }
 
-fn intrinsic(k: Intrinsic, args: &[Value]) -> R<Value> {
+/// An intrinsic of `args`, as a run computes it
+pub(crate) fn intrinsic(k: Intrinsic, args: &[Value]) -> R<Value> {
     let ints: Vec<(Int, i128)> = args
         .iter()
         .map(|a| {
