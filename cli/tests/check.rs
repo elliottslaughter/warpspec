@@ -6240,7 +6240,7 @@ mod runtime_builtins {
     /// conjunct does not, and an action's TLCSet before its FALSE guard does
     #[test]
     fn effects_follow_tlcs_short_circuits() {
-        let cases: [Case; 2] = [
+        let cases: [Case; 4] = [
             (
                 "RuntimeConstraintGuard",
                 (3, 5, 3),
@@ -6256,6 +6256,8 @@ mod runtime_builtins {
                 (3, 3, 3),
                 &["<<0, 1>>", "<<1, 1>>"],
             ),
+            ("RuntimeFalseBranchWrite", (2, 2, 2), &[]),
+            ("RuntimeConstraintOrder", (4, 4, 4), &[]),
         ];
         for backend in BACKENDS {
             for (spec, want, printed) in cases {
@@ -6287,6 +6289,16 @@ mod runtime_builtins {
                 "{backend}: {v}"
             );
 
+            let (out, v) = check("RuntimeFirstViolation", &args);
+            assert_eq!(out.status.code(), Some(12), "{backend}: {v}");
+            assert_eq!(v["violation"]["property"], "IB", "{backend}: {v}");
+            assert!(prints(&v).is_empty(), "{backend}: {v}");
+            assert_eq!(
+                steps(&v),
+                [("Initial predicate", 0), ("A", 1)],
+                "{backend}: {v}"
+            );
+
             let (out, v) = check("RuntimeErrorPrint", &args);
             assert_eq!(out.status.code(), Some(75), "{backend}: {v}");
             assert_eq!(prints(&v), ["<<\"n\", 0>>", "<<\"n\", 1>>"], "{backend}");
@@ -6306,15 +6318,21 @@ mod runtime_builtins {
         }
     }
 
-    /// TLC checks each initial state before Init finds the next, which the generator, which
-    /// evaluates Init whole, does not follow when registers cross between them: an
-    /// invariant reading what Init's states write, or Init reading what the CONSTRAINT
-    /// writes, refuses the model rather than reading other values
+    /// What TLC checks where warpspec does not refuses the model rather than reading other
+    /// values or passing: TLC checks each initial state before Init finds the next, which the
+    /// generator, evaluating Init whole, does not follow when registers cross between them,
+    /// and TLC checks an invariant on a successor the CONSTRAINT prunes, which warpspec does
+    /// not yet
     #[test]
-    fn registers_across_several_initial_states_are_refused() {
+    fn checks_tlc_makes_where_warpspec_does_not_are_refused() {
         for (spec, why) in [
             ("RuntimeInitInvRegister", "an invariant reads a register"),
+            ("RuntimeInitExists", "an invariant reads a register"),
             ("RuntimeInitConRegister", "Init reads a register"),
+            (
+                "RuntimePrunedInvariant",
+                "may fail on a successor the CONSTRAINT prunes",
+            ),
         ] {
             let path = format!("cli/tests/specs/{spec}.tla");
             let out = run(&["check", path.as_str(), "--cpu", "--json"]);
@@ -6322,7 +6340,6 @@ mod runtime_builtins {
             assert_eq!(out.status.code(), Some(1), "{spec}: {v}");
             let msg = v["error"]["message"].as_str().expect("message");
             assert!(msg.contains(why), "{spec}: {v}");
-            assert!(msg.contains("several states"), "{spec}: {v}");
         }
     }
 

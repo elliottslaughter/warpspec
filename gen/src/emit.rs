@@ -225,7 +225,22 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
         )
         .unwrap();
     }
-    if let Some((_, _, ovf)) = &m.residual {
+    if m.residual.is_some()
+        && let Some(r) = &m.rt
+    {
+        // the CONSTRAINT's effects, reads and checks run in the order TLC evaluates them, so
+        // a read sees the write before it; an error it raises comes before the pruning
+        let pruned = if r.invariants.iter().any(|e| !e.is_empty()) {
+            "let _ = invariants_hold(t, &Params); "
+        } else {
+            ""
+        };
+        writeln!(
+            o,
+            "{ind}    let cs: u32 = constraint_status(t);\n{ind}    if cs == 2 {{ break 'b ({kc} << 2) | OVERFLOW; }}\n{ind}    if cs == 1 {{ {pruned}break 'b ({kc} << 2) | CONSTRAINED; }}"
+        )
+        .unwrap();
+    } else if let Some((_, _, ovf)) = &m.residual {
         if ovf != "true" {
             writeln!(
                 o,
@@ -233,17 +248,9 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
             )
             .unwrap();
         }
-        // TLC checks the invariants on a successor the CONSTRAINT prunes too, so what they
-        // print is printed, though their verdict there is not checked
-        let pruned = match &m.rt {
-            Some(r) if r.invariants.iter().any(|e| !e.is_empty()) => {
-                "let _ = invariants_hold(t, &Params); "
-            }
-            _ => "",
-        };
         writeln!(
             o,
-            "{ind}    if !constraint_holds(t) {{ {pruned}break 'b ({kc} << 2) | CONSTRAINED; }}"
+            "{ind}    if !constraint_holds(t) {{ break 'b ({kc} << 2) | CONSTRAINED; }}"
         )
         .unwrap();
     }
@@ -658,13 +665,20 @@ const OVERFLOW: u32 = 3;
         writeln!(o, "    n\n}}\n").unwrap();
     }
 
-    if let Some((stmts, expr, ovf)) = &m.residual {
-        writeln!(o, "/// The CONSTRAINT conjuncts not compiled into bounds\n#[inline(always)]\nfn constraint_holds(t: &State) -> bool {{").unwrap();
-        let mut roots: Vec<&str> = vec![expr];
-        if let Some(r) = &m.rt {
-            roots.extend(r.constraint.iter().map(String::as_str));
-        }
+    if let (Some((stmts, expr, ovf)), Some(r)) = (&m.residual, &m.rt) {
+        // TLC checks the invariants on a successor the CONSTRAINT prunes too, so what they
+        // print is printed; the generator refuses an invariant with effects that may fail
+        // there, whose verdict this does not check
+        writeln!(o, "/// The CONSTRAINT conjuncts not compiled into bounds, evaluated as TLC evaluates them:\n/// 0 when they hold, 1 when they prune the state, 2 when a check they raised fails\n#[inline(always)]\nfn constraint_status(t: &State) -> u32 {{").unwrap();
+        let mut roots: Vec<&str> = vec![expr, ovf];
+        roots.extend(r.constraint.iter().map(String::as_str));
         for s in needed(stmts, &roots) {
+            writeln!(o, "    {s}").unwrap();
+        }
+        writeln!(o, "    if !({ovf}) {{\n        2\n    }} else if !({expr}) {{\n        1\n    }} else {{\n        0\n    }}\n}}\n").unwrap();
+    } else if let Some((stmts, expr, ovf)) = &m.residual {
+        writeln!(o, "/// The CONSTRAINT conjuncts not compiled into bounds\n#[inline(always)]\nfn constraint_holds(t: &State) -> bool {{").unwrap();
+        for s in needed(stmts, &[expr]) {
             writeln!(o, "    {s}").unwrap();
         }
         writeln!(o, "    {expr}\n}}\n").unwrap();

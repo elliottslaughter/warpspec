@@ -1257,11 +1257,13 @@ impl<'a, P: Spec> CpuSink<'a, P> {
             0 => {}
             1 => {
                 self.added += 1;
-                let c = P::invariants_hold(s);
+                // TLC stops at the first violation, so a model with runtime operators, whose
+                // search keeps TLC's order, reports that one: what the search evaluates after
+                // it, to the level's end, is neither checked nor prints or sets anything
+                let rt = P::meta().runtime.is_some();
+                let c = if rt && self.err & ERR_INVARIANT != 0 { 0 } else { P::invariants_hold(s) };
                 if c != 0 {
-                    // TLC stops at the first violation, so what the search evaluates after it,
-                    // to the level's end, prints and sets nothing
-                    if P::meta().runtime.is_some() {
+                    if rt {
                         crate::rt::mute(crate::rt::Mute::All);
                     }
                     self.err |= ERR_INVARIANT;

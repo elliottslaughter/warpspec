@@ -2581,6 +2581,39 @@
           "result": "evaluation error"
         }
       ]
+    },
+    {
+      "path": "specs/regress/RuntimeConstraintOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeConstraintOrder.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeFalseBranchWrite.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeFalseBranchWrite.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 2,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeFirstViolation.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeFirstViolation.cfg",
+          "result": "safety failure: IB"
+        }
+      ]
     }
   ]
 }

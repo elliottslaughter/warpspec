@@ -1550,9 +1550,14 @@ mod tests {
             let got = outcome(generated::cpu_run::<generated::Models>(&args(None, true), 4, 1 << 16, None, &spill, &CheckpointArgs::default()));
             assert_eq!(got, want, "version {version}'s plain search");
         }
-        unsafe { install(Bridge::<P>::vtable(true), None, P::meta().code) }.unwrap();
-        let got = outcome(with_dynamic!(D, crate::explore::run::<D>(&args(None, true), 4, &diag)));
-        assert_eq!(got, labeled, "the labeled search through version 3");
+        // version 3 itself, as a library built before the runtime table declares it, and this one
+        for version in [3, ABI_VERSION] {
+            let vt = Bridge::<P>::vtable(true).cast_mut();
+            unsafe { (*vt).abi_version = version };
+            unsafe { install(vt, None, P::meta().code) }.unwrap();
+            let got = outcome(with_dynamic!(D, crate::explore::run::<D>(&args(None, true), 4, &diag)));
+            assert_eq!(got, labeled, "the labeled search through version {version}");
+        }
     }
 
     /// An `overflow_slot` a version 1 table cannot have; reading it would fail the run

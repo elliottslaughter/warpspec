@@ -2275,6 +2275,20 @@ fn compile_staged(
              finds the next, which is not supported"
         );
     }
+    // a successor the residual CONSTRAINT prunes has its invariants evaluated for what they
+    // print and set, but not checked, so one that runs those and may fail there is refused
+    if residual.is_some()
+        && let Some(i) = each.iter().zip(&invariant_effects).find_map(|(i, fx)| {
+            let may_fail = i.holds != "true" || !i.errors.is_empty() || !i.overflows.is_empty();
+            (!fx.is_empty() && may_fail).then_some(i)
+        })
+    {
+        bail!(
+            "invariant {} runs TLC's TLCSet, Print or PrintT and may fail on a successor the \
+             CONSTRAINT prunes, where TLC checks it and warpspec does not yet",
+            i.name
+        );
+    }
     // a check raised while evaluating an invariant stops the run rather than passing silently:
     // a failed Assert as the error TLC reports, a value outside the encoding as an overflow
     if !cx.checks.is_empty() {
