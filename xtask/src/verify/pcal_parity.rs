@@ -1,0 +1,577 @@
+//! `cargo xtask verify pcal-parity`: translates every PlusCal algorithm in the repo with both
+//! `warpspec-pcal` and pcal.trans (a dev-time oracle from `tools/tla2tools.jar`) and compares
+//! the rewritten modules and generated `.cfg` files byte for byte. With `--sany` it also parses
+//! both translations with SANY, and with `--tlc` it model-checks both with TLC and compares
+//! the outcomes, so a byte difference can be told apart from a semantic one
+
+use std::fmt::Write as _;
+use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use color_eyre::eyre::{Context, Result, bail};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::util::{Waited, capture};
+
+/// The directories searched for PlusCal algorithms, relative to the repo root
+pub const ROOTS: &[&str] = &["corpus/examples", "specs"];
+
+/// The module search path SANY and TLC get after the module's own directory
+const LIBRARY: &[&str] = &["third_party/CommunityModules/modules", "tools/tlapm-lib"];
+
+/// The TSV's header
+pub const HEADER: &str = "file\toracle\trust\ttla\tcfg\tsany\ttlc\tdetail";
+
+/// Options for [`pcal_parity`]
+#[derive(Debug)]
+pub struct PcalParityOpts {
+    /// Directories searched besides [`ROOTS`], such as the TLA+ tools' `test-model/pcal`
+    pub extra: Vec<PathBuf>,
+    /// Keep only files whose path contains one of these
+    pub only: Vec<String>,
+    /// The directory holding tla2tools.jar
+    pub tools: PathBuf,
+    /// Oracle runs at once
+    pub jobs: usize,
+    /// Parse both translations with SANY
+    pub sany: bool,
+    /// Model-check both translations with TLC
+    pub tlc: bool,
+    /// One TLC run's limit
+    pub tlc_timeout: Duration,
+    /// Ignore and overwrite cached oracle results
+    pub no_cache: bool,
+    pub tsv: PathBuf,
+}
+
+/// What one translator did to one module
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Outcome {
+    Translated { tla: String, cfg: String },
+    Failed { message: String },
+}
+
+impl Outcome {
+    fn label(&self) -> &'static str {
+        match self {
+            Outcome::Translated { .. } => "ok",
+            Outcome::Failed { .. } => "error",
+        }
+    }
+}
+
+/// One module's comparison
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub file: String,
+    oracle: Outcome,
+    rust: Outcome,
+    sany: Option<String>,
+    tlc: Option<String>,
+}
+
+impl Row {
+    /// Both translators wrote the same module and `.cfg`, or both refused it
+    pub fn byte_parity(&self) -> bool {
+        match (&self.oracle, &self.rust) {
+            (Outcome::Translated { .. }, Outcome::Translated { .. }) => self.oracle == self.rust,
+            (Outcome::Failed { .. }, Outcome::Failed { .. }) => true,
+            _ => false,
+        }
+    }
+
+    /// A row that fails the gate: no byte parity, and no SANY and TLC run showing the
+    /// translations mean the same
+    pub fn is_failure(&self) -> bool {
+        !self.byte_parity()
+            && !(self.sany.as_deref() == Some("same") && self.tlc.as_deref() == Some("same"))
+    }
+
+    fn tsv(&self) -> String {
+        let (tla, cfg, detail) = match (&self.oracle, &self.rust) {
+            (Outcome::Translated { tla: a, cfg: c }, Outcome::Translated { tla: b, cfg: d }) => (
+                same(a == b),
+                same(c == d),
+                first_difference(a, b).unwrap_or_default(),
+            ),
+            (Outcome::Failed { message: a }, Outcome::Failed { message: b }) => (
+                "-",
+                "-",
+                if a == b {
+                    String::new()
+                } else {
+                    format!("oracle: {a} | rust: {b}")
+                },
+            ),
+            (Outcome::Failed { message }, _) => ("-", "-", format!("oracle: {message}")),
+            (_, Outcome::Failed { message }) => ("-", "-", format!("rust: {message}")),
+        };
+        format!(
+            "{}\t{}\t{}\t{tla}\t{cfg}\t{}\t{}\t{}",
+            self.file,
+            self.oracle.label(),
+            self.rust.label(),
+            self.sany.as_deref().unwrap_or("-"),
+            self.tlc.as_deref().unwrap_or("-"),
+            detail.replace(['\t', '\n'], " ")
+        )
+    }
+}
+
+fn same(b: bool) -> &'static str {
+    if b { "same" } else { "diff" }
+}
+
+/// The first line where two texts differ, for the TSV
+fn first_difference(a: &str, b: &str) -> Option<String> {
+    let (la, lb): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
+    let n = la.len().max(lb.len());
+    (0..n).find_map(|i| {
+        let (x, y) = (la.get(i).copied(), lb.get(i).copied());
+        (x != y).then(|| {
+            format!(
+                "line {}: oracle {:?} rust {:?}",
+                i + 1,
+                x.unwrap_or("<none>"),
+                y.unwrap_or("<none>")
+            )
+        })
+    })
+}
+
+/// Whether a module has an algorithm pcal.trans would find
+fn has_algorithm(text: &str) -> bool {
+    text.contains("--algorithm") || text.contains("--fair")
+}
+
+/// Every `.tla` file under `dirs` with an algorithm, sorted
+pub fn discover(dirs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut stack: Vec<PathBuf> = dirs.iter().filter(|d| d.is_dir()).cloned().collect();
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).wrap_err_with(|| format!("reading {}", dir.display()))? {
+            let path = entry?.path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n != ".git") {
+                    stack.push(path);
+                }
+            } else if path.extension().is_some_and(|e| e == "tla")
+                && fs::read_to_string(&path).is_ok_and(|t| has_algorithm(&t))
+            {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Runs the comparison and writes the TSV; returns every row
+pub fn pcal_parity(root: &Path, opts: &PcalParityOpts) -> Result<Vec<Row>> {
+    let jar = opts.tools.join("tla2tools.jar");
+    if !jar.is_file() {
+        bail!("{} not found; pass --tools", jar.display());
+    }
+    let mut dirs: Vec<PathBuf> = ROOTS.iter().map(|r| root.join(r)).collect();
+    dirs.extend(opts.extra.iter().cloned());
+    let files: Vec<PathBuf> = discover(&dirs)?
+        .into_iter()
+        .filter(|f| {
+            opts.only.is_empty() || opts.only.iter().any(|o| f.to_string_lossy().contains(o))
+        })
+        .collect();
+    // a port stage that panics is reported in its row; the default hook would also print it
+    std::panic::set_hook(Box::new(|_| {}));
+    let work = root.join("target/pcal-parity");
+    fs::create_dir_all(&work)?;
+    let library: Vec<PathBuf> = LIBRARY.iter().map(|l| root.join(l)).collect();
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(opts.jobs.max(1))
+        .build()?;
+    let rows: Vec<Row> = pool.install(|| {
+        files
+            .par_iter()
+            .enumerate()
+            .map(|(i, file)| compare(root, &jar, &work.join(i.to_string()), &library, file, opts))
+            .collect::<Result<Vec<_>>>()
+    })?;
+
+    let mut out = String::from(HEADER);
+    out.push('\n');
+    for row in &rows {
+        out.push_str(&row.tsv());
+        out.push('\n');
+    }
+    if let Some(dir) = opts.tsv.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(&opts.tsv, out)?;
+
+    let parity = rows.iter().filter(|r| r.byte_parity()).count();
+    let translated = rows
+        .iter()
+        .filter(|r| matches!(r.oracle, Outcome::Translated { .. }))
+        .count();
+    let mut summary = format!(
+        "pcal parity: {parity}/{} byte-identical ({translated} the oracle translates)",
+        rows.len()
+    );
+    for (name, col) in [("sany", 0), ("tlc", 1)] {
+        let vals: Vec<&str> = rows
+            .iter()
+            .filter_map(|r| {
+                if col == 0 {
+                    r.sany.as_deref()
+                } else {
+                    r.tlc.as_deref()
+                }
+            })
+            .collect();
+        if !vals.is_empty() {
+            let same = vals.iter().filter(|v| **v == "same").count();
+            let _ = write!(summary, ", {name} same {same}/{}", vals.len());
+        }
+    }
+    println!("{summary}; wrote {}", opts.tsv.display());
+    for row in rows.iter().filter(|r| r.is_failure()) {
+        println!("  FAIL {}", row.tsv());
+    }
+    Ok(rows)
+}
+
+fn compare(
+    root: &Path,
+    jar: &Path,
+    work: &Path,
+    library: &[PathBuf],
+    file: &Path,
+    opts: &PcalParityOpts,
+) -> Result<Row> {
+    let text = fs::read_to_string(file)?;
+    let cfg_path = file.with_extension("cfg");
+    let existing_cfg = fs::read_to_string(&cfg_path).ok();
+    let oracle = oracle(
+        root,
+        jar,
+        work,
+        file,
+        &text,
+        existing_cfg.as_deref(),
+        opts.no_cache,
+    )?;
+    let rust = rust_translate(&text, existing_cfg.as_deref());
+    let rel = file
+        .strip_prefix(root)
+        .unwrap_or(file)
+        .to_string_lossy()
+        .into_owned();
+    let mut row = Row {
+        file: rel,
+        oracle,
+        rust,
+        sany: None,
+        tlc: None,
+    };
+    if let (Outcome::Translated { tla: a, cfg: ca }, Outcome::Translated { tla: b, cfg: cb }) =
+        (&row.oracle, &row.rust)
+    {
+        let dir = file.parent().unwrap_or(Path::new("."));
+        let mut lib = vec![dir.to_path_buf()];
+        lib.extend(library.iter().cloned());
+        let name = file.file_name().unwrap_or_default();
+        if opts.sany {
+            let sa = sany(jar, &work.join("sany-oracle"), name, a, &lib)?;
+            let sb = sany(jar, &work.join("sany-rust"), name, b, &lib)?;
+            row.sany = Some(if sa == sb {
+                "same".into()
+            } else {
+                format!("oracle {sa} rust {sb}")
+            });
+        }
+        if opts.tlc {
+            let ta = tlc(
+                jar,
+                &work.join("tlc-oracle"),
+                name,
+                a,
+                ca,
+                &lib,
+                opts.tlc_timeout,
+            )?;
+            let tb = tlc(
+                jar,
+                &work.join("tlc-rust"),
+                name,
+                b,
+                cb,
+                &lib,
+                opts.tlc_timeout,
+            )?;
+            row.tlc = Some(if ta == tb {
+                if ta == "timeout" {
+                    "timeout".into()
+                } else {
+                    "same".into()
+                }
+            } else {
+                format!("oracle {ta} | rust {tb}")
+            });
+        }
+    }
+    Ok(row)
+}
+
+/// The port's translation, as `warpspec pcal` writes the module and `.cfg`
+fn rust_translate(text: &str, existing_cfg: Option<&str>) -> Outcome {
+    let run = catch_unwind(AssertUnwindSafe(|| {
+        let mut params = warpspec_pcal::Params::default();
+        let t = warpspec_pcal::translate_source(text, &mut params)?;
+        let existing = existing_cfg.map(warpspec_pcal::split_lines);
+        let cfg = warpspec_pcal::build_cfg(existing.as_deref(), &params, &t.flags);
+        Ok::<_, warpspec_pcal::PcalError>((
+            warpspec_pcal::join_lines(&t.lines),
+            warpspec_pcal::join_lines(&cfg.lines),
+        ))
+    }));
+    match run {
+        Ok(Ok((tla, cfg))) => Outcome::Translated { tla, cfg },
+        Ok(Err(e)) => Outcome::Failed { message: e.message },
+        Err(panic) => Outcome::Failed {
+            message: format!(
+                "panic: {}",
+                panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| panic.downcast_ref::<&str>().map(ToString::to_string))
+                    .unwrap_or_default()
+            ),
+        },
+    }
+}
+
+/// pcal.trans's translation, cached by the input's hash under `target/pcal-oracle-cache`
+fn oracle(
+    root: &Path,
+    jar: &Path,
+    work: &Path,
+    file: &Path,
+    text: &str,
+    existing_cfg: Option<&str>,
+    no_cache: bool,
+) -> Result<Outcome> {
+    let mut hash = Sha256::new();
+    hash.update(jar.to_string_lossy().as_bytes());
+    hash.update(text.as_bytes());
+    hash.update([0]);
+    hash.update(existing_cfg.unwrap_or("\u{0}none").as_bytes());
+    let key = format!("{:x}", hash.finalize());
+    let cache = root
+        .join("target/pcal-oracle-cache")
+        .join(format!("{key}.json"));
+    if !no_cache
+        && let Ok(cached) = fs::read_to_string(&cache)
+        && let Ok(outcome) = serde_json::from_str(&cached)
+    {
+        return Ok(outcome);
+    }
+
+    let dir = work.join("oracle");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir)?;
+    let name = file.file_name().unwrap_or_default();
+    fs::write(dir.join(name), text)?;
+    let cfg_name = Path::new(name).with_extension("cfg");
+    if let Some(cfg) = existing_cfg {
+        fs::write(dir.join(&cfg_name), cfg)?;
+    }
+    let mut cmd = Command::new("java");
+    cmd.current_dir(&dir)
+        .arg("-XX:+UseSerialGC")
+        .arg("-Xmx1g")
+        .arg("-cp")
+        .arg(jar)
+        .arg("pcal.trans")
+        .arg(name);
+    let out = match capture(&mut cmd, Some(Duration::from_secs(120)))? {
+        Waited::Done(c) => c,
+        Waited::TimedOut => bail!("pcal.trans timed out on {}", file.display()),
+    };
+    let outcome = if out.status.success() {
+        Outcome::Translated {
+            tla: fs::read_to_string(dir.join(name))?,
+            cfg: fs::read_to_string(dir.join(&cfg_name)).unwrap_or_default(),
+        }
+    } else {
+        Outcome::Failed {
+            message: java_error(&out.stdout),
+        }
+    };
+    if let Some(parent) = cache.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&cache, serde_json::to_string(&outcome)?)?;
+    Ok(outcome)
+}
+
+/// The message pcal.trans prints after `Unrecoverable error:\n -- `, without its final `.`
+fn java_error(stdout: &str) -> String {
+    match stdout.split_once("Unrecoverable error:\n -- ") {
+        Some((_, rest)) => rest.trim_end().trim_end_matches('.').to_string(),
+        None => stdout.trim().to_string(),
+    }
+}
+
+fn java(jar: &Path, dir: &Path, lib: &[PathBuf], main: &str) -> Command {
+    let lib = lib
+        .iter()
+        .map(|d| d.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(":");
+    let mut cmd = Command::new("java");
+    cmd.current_dir(dir)
+        .arg("-XX:+UseSerialGC")
+        .arg("-Xmx2g")
+        .arg(format!("-DTLA-Library={lib}"))
+        .arg("-cp")
+        .arg(jar)
+        .arg(main);
+    cmd
+}
+
+/// SANY's verdict on a translation: `accept` or `reject`
+fn sany(
+    jar: &Path,
+    dir: &Path,
+    name: &std::ffi::OsStr,
+    tla: &str,
+    lib: &[PathBuf],
+) -> Result<String> {
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join(name), tla)?;
+    let mut cmd = java(jar, dir, lib, "tla2sany.SANY");
+    cmd.arg(name);
+    Ok(match capture(&mut cmd, Some(Duration::from_secs(120)))? {
+        Waited::TimedOut => "timeout".into(),
+        Waited::Done(c) => {
+            let out = format!("{}{}", c.stdout, c.stderr);
+            if c.status.success()
+                && !out.contains("*** Errors")
+                && !out.contains("***Parse Error***")
+            {
+                "accept".into()
+            } else {
+                "reject".into()
+            }
+        }
+    })
+}
+
+/// TLC's outcome on a translation with its `.cfg`: the error lines and the state counts
+fn tlc(
+    jar: &Path,
+    dir: &Path,
+    name: &std::ffi::OsStr,
+    tla: &str,
+    cfg: &str,
+    lib: &[PathBuf],
+    limit: Duration,
+) -> Result<String> {
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join(name), tla)?;
+    let cfg_name = Path::new(name).with_extension("cfg");
+    fs::write(dir.join(&cfg_name), cfg)?;
+    let mut cmd = java(jar, dir, lib, "tlc2.TLC");
+    cmd.args(["-workers", "1", "-cleanup", "-metadir"])
+        .arg(dir.join("states"))
+        .arg("-config")
+        .arg(&cfg_name)
+        .arg(name);
+    Ok(match capture(&mut cmd, Some(limit))? {
+        Waited::TimedOut => "timeout".into(),
+        Waited::Done(c) => summarize_tlc(&c.stdout),
+    })
+}
+
+/// The lines of TLC's output that decide whether two runs agree: errors and state counts
+fn summarize_tlc(out: &str) -> String {
+    let keep: Vec<&str> = out
+        .lines()
+        .filter(|l| {
+            l.starts_with("Error:")
+                || l.contains("distinct states found")
+                || l.starts_with("Model checking completed")
+                || l.contains("is violated")
+        })
+        .map(|l| l.split(" (20").next().unwrap_or(l))
+        .collect();
+    if keep.is_empty() {
+        "no-result".into()
+    } else {
+        keep.join(" / ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn java_error_message_is_extracted() {
+        let out = "pcal.trans Version 1.12 of 01 July 2024\n\nUnrecoverable error:\n -- Missing `;'\n    line 3, column 4.\n\n";
+        assert_eq!(java_error(out), "Missing `;'\n    line 3, column 4");
+    }
+
+    #[test]
+    fn rows_compare_bytes_or_errors() {
+        let t = |s: &str| Outcome::Translated {
+            tla: s.into(),
+            cfg: String::new(),
+        };
+        let row = |o, r| Row {
+            file: "f".into(),
+            oracle: o,
+            rust: r,
+            sany: None,
+            tlc: None,
+        };
+        assert!(row(t("a\n"), t("a\n")).byte_parity());
+        let diff = row(t("a\nb\n"), t("a\nc\n"));
+        assert!(!diff.byte_parity());
+        assert!(diff.tsv().contains("line 2: oracle \"b\" rust \"c\""));
+        let both = row(
+            Outcome::Failed {
+                message: "x".into(),
+            },
+            Outcome::Failed {
+                message: "y".into(),
+            },
+        );
+        assert!(both.byte_parity());
+        assert!(
+            !row(
+                t("a"),
+                Outcome::Failed {
+                    message: "x".into()
+                }
+            )
+            .byte_parity()
+        );
+    }
+
+    #[test]
+    fn tlc_summary_keeps_verdict_lines() {
+        let out = "TLC2 Version\nModel checking completed. No error has been found.\n12 states generated, 7 distinct states found, 0 states left on queue.\nFinished in 01s at (2026-12-03 15:00:00)\n";
+        assert_eq!(
+            summarize_tlc(out),
+            "Model checking completed. No error has been found. / 12 states generated, 7 distinct states found, 0 states left on queue."
+        );
+    }
+}

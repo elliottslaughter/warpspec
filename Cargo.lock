@@ -1086,6 +1086,7 @@ dependencies = [
  "warpspec-cuda",
  "warpspec-lir",
  "warpspec-metal",
+ "warpspec-pcal",
  "warpspec-syntax",
  "warpspec-trace",
  "windows-sys 0.61.2",

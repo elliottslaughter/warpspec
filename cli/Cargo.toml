@@ -47,6 +47,8 @@ warpspec-lir = { path = "../lir" }
 # the spec, as TLC does, when the spec is missing
 warpspec-syntax = { path = "../syntax" }
 warpspec-trace = { path = "../trace" }
+# `warpspec pcal`: the PlusCal translator
+warpspec-pcal = { path = "../pcal" }
 
 # passing Ctrl-C and SIGTERM to a checkpointing runner, which pauses on them
 [target.'cfg(unix)'.dependencies]

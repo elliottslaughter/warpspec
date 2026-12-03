@@ -733,6 +733,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "warpspec-pcal"
+version = "0.2.1"
+dependencies = [
+ "eyre",
+]
+
+[[package]]
 name = "warpspec-ptx"
 version = "0.2.1"
 dependencies = [
@@ -774,6 +781,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "warpspec-lir",
+ "warpspec-pcal",
  "warpspec-ptx",
  "warpspec-syntax",
 ]

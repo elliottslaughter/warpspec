@@ -22,6 +22,21 @@ pub enum ErrorKind {
     Bug,
 }
 
+impl ErrorKind {
+    /// The kind's name in `--json` output
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ErrorKind::Options => "options",
+            ErrorKind::Layout => "layout",
+            ErrorKind::Tokenize => "tokenize",
+            ErrorKind::Parse => "parse",
+            ErrorKind::SymbolTable => "symbol_table",
+            ErrorKind::Translate => "translate",
+            ErrorKind::Bug => "bug",
+        }
+    }
+}
+
 /// A 1-based position in the `.tla` file, as pcal.trans prints positions in its messages
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
