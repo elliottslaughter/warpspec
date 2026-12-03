@@ -36,5 +36,4 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
 
 # the integration tests include gen/src/emit_msl.rs by path to lower model/gen/*.rs
 [dev-dependencies]
-quote = "1"
-syn = { version = "2", features = ["full"] }
+warpspec-lir = { path = "../lir" }

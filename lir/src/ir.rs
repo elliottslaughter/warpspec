@@ -1,0 +1,431 @@
+//! The IR itself: a typed, structured model of one generated model's device code
+//!
+//! Every expression carries its type, every integer operation has Rust's release semantics
+//! (wrapping arithmetic, shifts that mask their amount), and control flow stays structured:
+//! `if`, `while`, `loop`, `switch` on an integer, and labeled blocks left by [`Stmt::Exit`].
+//! A block may stand where a value is wanted ([`ExprKind::Block`]); a backend without
+//! expression blocks hoists it into statements first
+
+/// An integer type
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Int {
+    I8,
+    I16,
+    I32,
+    I64,
+    I128,
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
+}
+
+impl Int {
+    /// The type a Rust integer type names; `isize` and `usize` are 64-bit, as on every target
+    /// the generated models run on
+    pub fn from_rust(s: &str) -> Option<Self> {
+        Some(match s {
+            "i8" => Self::I8,
+            "i16" => Self::I16,
+            "i32" => Self::I32,
+            "i64" | "isize" => Self::I64,
+            "i128" => Self::I128,
+            "u8" => Self::U8,
+            "u16" => Self::U16,
+            "u32" => Self::U32,
+            "u64" | "usize" => Self::U64,
+            "u128" => Self::U128,
+            _ => return None,
+        })
+    }
+
+    pub fn signed(self) -> bool {
+        matches!(
+            self,
+            Self::I8 | Self::I16 | Self::I32 | Self::I64 | Self::I128
+        )
+    }
+
+    pub fn bits(self) -> u32 {
+        match self {
+            Self::I8 | Self::U8 => 8,
+            Self::I16 | Self::U16 => 16,
+            Self::I32 | Self::U32 => 32,
+            Self::I64 | Self::U64 => 64,
+            Self::I128 | Self::U128 => 128,
+        }
+    }
+
+    pub fn min(self) -> i128 {
+        if self.signed() {
+            if self.bits() == 128 {
+                i128::MIN
+            } else {
+                -(1i128 << (self.bits() - 1))
+            }
+        } else {
+            0
+        }
+    }
+
+    /// The largest value, or `None` for u128, whose maximum `i128` cannot hold
+    pub fn max(self) -> Option<i128> {
+        match (self.signed(), self.bits()) {
+            (true, 128) => Some(i128::MAX),
+            (true, b) => Some((1i128 << (b - 1)) - 1),
+            (false, 128) => None,
+            (false, b) => Some((1i128 << b) - 1),
+        }
+    }
+
+    /// `v`, two's-complement bits, wrapped to this type as `as` leaves it; u128 values above
+    /// i128::MAX are held as their negative two's-complement twin
+    pub fn wrap(self, v: i128) -> i128 {
+        if self.bits() == 128 {
+            return v;
+        }
+        let m = (1i128 << self.bits()) - 1;
+        let u = v & m;
+        if self.signed() && u > self.max().unwrap_or(i128::MAX) {
+            u - (1i128 << self.bits())
+        } else {
+            u
+        }
+    }
+
+    /// Whether `v` is a value of this type (u128 values above i128::MAX excepted, see `wrap`)
+    pub fn holds(self, v: i128) -> bool {
+        match (self.signed(), self.bits()) {
+            (false, 128) => v >= 0,
+            _ => v >= self.min() && v <= self.max().unwrap_or(i128::MAX),
+        }
+    }
+}
+
+/// A value's type
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Ty {
+    Bool,
+    Int(Int),
+    Array(Box<Ty>, u64),
+    Tuple(Vec<Ty>),
+    Unit,
+}
+
+impl Ty {
+    pub fn int(&self) -> Option<Int> {
+        match self {
+            Ty::Int(i) => Some(*i),
+            _ => None,
+        }
+    }
+
+    /// The element type and length of an array
+    pub fn array(&self) -> Option<(&Ty, u64)> {
+        match self {
+            Ty::Array(e, n) => Some((e, *n)),
+            _ => None,
+        }
+    }
+}
+
+/// A local variable, an index into its function's [`Func::locals`]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Local(pub u32);
+
+/// A labeled block, an index into its function's [`Func::labels`]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Label(pub u32);
+
+/// A local's declaration: the name it had in the model (unique within its function) and its
+/// type; a reference binding has the type it refers to
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalDecl {
+    pub name: String,
+    pub ty: Ty,
+}
+
+/// How a parameter is passed
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pass {
+    Value,
+    /// A shared reference, read only
+    Ref,
+    /// A mutable reference
+    RefMut,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Param {
+    pub local: Local,
+    pub pass: Pass,
+}
+
+/// One function of the model
+#[derive(Clone, Debug, PartialEq)]
+pub struct Func {
+    pub name: String,
+    pub params: Vec<Param>,
+    /// Whether it takes the sink, `successors` and what it calls with it; the sink comes after
+    /// the other parameters
+    pub sink: bool,
+    pub ret: Ty,
+    pub locals: Vec<LocalDecl>,
+    pub labels: u32,
+    pub body: Block,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+}
+
+/// A place a value can be stored to
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+    Local(Local),
+    Index(Box<Place>, Box<Expr>),
+    Field(Box<Place>, u32),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stmt {
+    /// A new local holding `init`
+    Let {
+        local: Local,
+        init: Expr,
+    },
+    /// A new local naming `place`, which it reads and, when `mutable`, writes
+    LetRef {
+        local: Local,
+        place: Place,
+        mutable: bool,
+    },
+    Assign {
+        place: Place,
+        value: Expr,
+    },
+    /// An expression evaluated for its effect: a call or a sink call, or a value discarded
+    Expr(Expr),
+    If {
+        cond: Expr,
+        then: Block,
+        els: Option<Block>,
+    },
+    While {
+        cond: Expr,
+        body: Block,
+    },
+    Loop {
+        body: Block,
+    },
+    /// Leaves the innermost loop
+    Break,
+    Continue,
+    /// Returns from the function
+    Return(Option<Expr>),
+    /// A labeled block of statements, left at its end or by an [`Stmt::Exit`] to `label`
+    Labeled {
+        label: Label,
+        body: Block,
+    },
+    /// Leaves the labeled block `label`: a statement block, or an expression block, whose value
+    /// `value` then is; it may leave loops inside that block, never a function or another
+    /// expression block
+    Exit {
+        label: Label,
+        value: Option<Expr>,
+    },
+    Block(Block),
+    /// A switch on an integer whose arms each end by returning, exiting or diverging, so none
+    /// falls through
+    Switch {
+        scrutinee: Expr,
+        arms: Vec<Arm>,
+    },
+}
+
+/// A switch arm: the values it takes, `default` for the rest
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arm {
+    pub cases: Vec<i128>,
+    pub default: bool,
+    pub body: Block,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp {
+    /// Logical not of a bool
+    Not,
+    /// Bitwise not of an integer
+    BitNot,
+    /// Wrapping negation of a signed integer
+    Neg,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    /// Wrapping arithmetic
+    Add,
+    Sub,
+    Mul,
+    /// Truncating division and remainder, divisor nonzero
+    Div,
+    Rem,
+    /// Bitwise on integers, non-short-circuit on bools
+    BitAnd,
+    BitOr,
+    BitXor,
+    /// Shifts by an amount masked to the width; the right operand has any integer type
+    Shl,
+    Shr,
+    /// Comparisons; on arrays lexicographic
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    /// Short-circuit
+    And,
+    Or,
+}
+
+impl BinOp {
+    pub fn is_cmp(self) -> bool {
+        matches!(
+            self,
+            Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge
+        )
+    }
+}
+
+/// The integer methods the models call
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Intrinsic {
+    /// `wrapping_shl`/`wrapping_shr`: as Shl/Shr, the amount a u32
+    WrappingShl,
+    WrappingShr,
+    DivEuclid,
+    RemEuclid,
+    Min,
+    Max,
+    /// Wrapping absolute value
+    Abs,
+    /// Results are u32
+    CountOnes,
+    TrailingZeros,
+    LeadingZeros,
+}
+
+/// A call of the sink
+#[derive(Clone, Debug, PartialEq)]
+pub enum SinkCall {
+    /// One successor produced by Next, before the state constraint
+    Generated,
+    /// A value left the range its encoding holds
+    Overflow,
+    /// A successor that satisfies the CONSTRAINT
+    Emit(Box<Expr>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub ty: Ty,
+}
+
+/// An argument of a call: by reference only where the parameter is
+#[derive(Clone, Debug, PartialEq)]
+pub enum Arg {
+    Value(Expr),
+    Place(Place),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExprKind {
+    /// An integer of the expression's type (u128 above i128::MAX as its two's-complement twin)
+    Int(i128),
+    Bool(bool),
+    Local(Local),
+    /// A module constant
+    Const(String),
+    Unary(UnOp, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    Intrinsic(Intrinsic, Vec<Expr>),
+    /// A conversion to the expression's type, as `as` converts: integers truncate or extend,
+    /// a bool becomes 0 or 1
+    Cast(Box<Expr>),
+    Index(Box<Expr>, Box<Expr>),
+    Field(Box<Expr>, u32),
+    Call {
+        func: String,
+        args: Vec<Arg>,
+        sink: bool,
+    },
+    Sink(SinkCall),
+    /// `cond ? a : b`
+    Select(Box<Expr>, Box<Expr>, Box<Expr>),
+    Array(Vec<Expr>),
+    /// `[v; n]`, n from the type
+    Fill(Box<Expr>),
+    Tuple(Vec<Expr>),
+    /// A block whose value is the expression's: it ends with an [`Stmt::Exit`] to `label`
+    /// on every path that does not diverge
+    Block {
+        label: Label,
+        body: Block,
+    },
+}
+
+/// A module constant's value
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConstVal {
+    Int(i128),
+    Bool(bool),
+    Array(Vec<ConstVal>),
+    Tuple(Vec<ConstVal>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Const {
+    pub name: String,
+    pub ty: Ty,
+    pub value: ConstVal,
+}
+
+/// What the host needs besides the code
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Meta {
+    /// u64 words per state
+    pub words: u64,
+    /// Init's states that satisfy the CONSTRAINT, `words` words each
+    pub init: Vec<u64>,
+    /// Init's states as TLC counts them generated
+    pub init_generated: u64,
+    pub check_deadlock: bool,
+    /// The cfg's invariants, numbered from 1 by `invariants_hold`
+    pub invariant_names: Vec<String>,
+    pub inv_eval_error: u32,
+    pub inv_overflow: u32,
+    /// Whether the cfg's PROPERTIES need the liveness pass
+    pub live: bool,
+    /// Whether the cfg has a SYMMETRY
+    pub symmetry: bool,
+}
+
+/// A lowered model: its constants and functions, with `successors`, `invariants_hold` and
+/// `fingerprint` among them
+#[derive(Clone, Debug, PartialEq)]
+pub struct Module {
+    pub consts: Vec<Const>,
+    pub funcs: Vec<Func>,
+    pub meta: Meta,
+}
+
+impl Module {
+    pub fn func(&self, name: &str) -> Option<&Func> {
+        self.funcs.iter().find(|f| f.name == name)
+    }
+}
