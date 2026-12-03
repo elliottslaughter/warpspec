@@ -638,6 +638,58 @@ mod metal {
     }
 
     #[test]
+    fn compact_and_spill_on_metal_keep_tlc_counts() {
+        // 1,024 buckets hold about 8,000 states, so EWD998 N = 3 flushes the compact set into
+        // runs many times, and 64 KiB of host memory sends most runs and chunks to files
+        let dir = target().join("spill-cli-metal");
+        std::fs::create_dir_all(&dir).expect("spill dir");
+        let out = run(&[
+            "check",
+            "specs/ewd998/EWD998.tla",
+            "specs/ewd998/EWD998_N3_safety.cfg",
+            "--gpu",
+            "--compact",
+            "1024",
+            "--frontier",
+            "2^12",
+            "--spill",
+            dir.to_str().expect("utf-8"),
+            "--spill-ram",
+            "64K",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(0), "{v}");
+        assert_eq!(v["backend"], "metal");
+        assert_eq!(counts(&v), (1_520_618, 11_238_019, 59));
+        let spill = &v["runner"]["extra"]["spill"];
+        assert!(spill["flushes"].as_u64().expect("flushes") > 100, "{v}");
+        assert!(spill["file_runs"].as_u64().expect("file runs") > 0, "{v}");
+        assert_eq!(std::fs::read_dir(&dir).expect("spill dir").count(), 0);
+
+        // without --spill a set too small for the model stops as a capacity error
+        let full = run(&[
+            "check",
+            "specs/ewd998/EWD998.tla",
+            "specs/ewd998/EWD998_N3_safety.cfg",
+            "--gpu",
+            "--compact",
+            "2^14",
+            "--json",
+        ]);
+        let v = json(&full);
+        assert_eq!(v["backend"], "metal");
+        assert_eq!(v["error"]["kind"], "capacity", "{v}");
+        assert!(
+            v["error"]["hint"]
+                .as_str()
+                .expect("hint")
+                .contains("--compact"),
+            "{v}"
+        );
+    }
+
+    #[test]
     fn symmetry_on_metal_keeps_the_orbit_member_init_lists_first() {
         // which member of an orbit is expanded sets the generated count, and parallel seeding
         // raced for it, so one run in a few could pass by luck
@@ -924,6 +976,82 @@ State 6: <Send(p2,0)>
     }
 
     #[test]
+    fn full_compact_set_on_metal_still_reports_the_violation() {
+        // without the invariant the same search fills its set in the initial level
+        let spec = "cli/tests/specs/CompactFull.tla";
+        let sized = ["--gpu", "--compact", "16", "--frontier", "2^16", "--json"];
+        let mut args = vec!["check", spec, "cli/tests/specs/CompactFullNoInv.cfg"];
+        args.extend(sized);
+        let v = json(&run(&args));
+        assert_eq!(v["backend"], "metal");
+        assert_eq!(v["error"]["kind"], "capacity", "{v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("compact set full at depth 0"),
+            "{v}"
+        );
+
+        // with it, the violation in that level, seeded after the set filled, comes first, as
+        // the plain search reports it
+        let mut args = vec!["check", spec, "cli/tests/specs/CompactFull.cfg"];
+        args.extend(sized);
+        let out = run(&args);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(12), "{v}");
+        assert_eq!(v["backend"], "metal");
+        assert_eq!(v["violation"]["property"], "Small", "{v}");
+    }
+
+    #[test]
+    fn spilled_violation_on_metal_has_its_gpu_trace() {
+        // the walk fills a 16-bucket compact set long before the violation, so the search
+        // reaches it only by spilling, and the GPU traces it all the same
+        let dir = target().join("spill-cli-metal-trace");
+        std::fs::create_dir_all(&dir).expect("spill dir");
+        let spec = "cli/tests/specs/SpillTrace.tla";
+        let spilled = ["--spill", dir.to_str().expect("utf-8"), "--spill-ram", "0"];
+        let mut args = vec![
+            "check",
+            spec,
+            "--gpu",
+            "--compact",
+            "16",
+            "--frontier",
+            "64",
+        ];
+        args.extend(spilled);
+        args.push("--json");
+        let out = run(&args);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(12), "{v}");
+        assert_eq!(v["backend"], "metal");
+        assert_eq!(v["violation"]["property"], "NotFar", "{v}");
+        let steps = v["trace"].as_array().expect("trace array");
+        assert_eq!(steps.len(), 121, "{v}");
+        assert_eq!(steps[0]["vars"]["x"], 0, "{v}");
+        assert_eq!(steps[120]["vars"]["x"], 60, "{v}");
+        assert_eq!(steps[120]["vars"]["y"], 60, "{v}");
+        assert_eq!(std::fs::read_dir(&dir).expect("spill dir").count(), 0);
+
+        // the same set without --spill fills before the violation's level
+        let full = run(&[
+            "check",
+            spec,
+            "--gpu",
+            "--compact",
+            "16",
+            "--frontier",
+            "64",
+            "--json",
+        ]);
+        let v = json(&full);
+        assert_eq!(v["backend"], "metal");
+        assert_eq!(v["error"]["kind"], "capacity", "{v}");
+    }
+
+    #[test]
     fn deadlock_on_metal_exits_11() {
         let out = run(&[
             "check",
@@ -1009,21 +1137,42 @@ State 6: <Send(p2,0)>
     }
 
     #[test]
-    fn compact_names_the_flag_metal_lacks() {
+    fn frontier_past_metals_counts_names_the_flag() {
+        // the kernels count states in uints, so these sizes are past any Mac's GPU and none
+        // allocates: 2^31 candidates under --compact, 2^32 frontier states without it, and a
+        // --frontier whose level table would pass u64
+        let cases: [&[&str]; 4] = [
+            &["--compact", "16", "--frontier", "2^31"],
+            &["--compact", "16", "--frontier", "2^62"],
+            &["--frontier", "2^32"],
+            &["--slots", "2^20", "--frontier", "2^32"],
+        ];
+        for flags in cases {
+            let mut args = vec!["check", "cli/tests/specs/Jugs.tla", "--gpu", "--json"];
+            args.extend(flags);
+            let out = run(&args);
+            assert_eq!(out.status.code(), Some(1), "{flags:?}: {}", stdout(&out));
+            let v = json(&out);
+            let b = &v["gpu_ineligible"]["blockers"][0];
+            assert_eq!(b["kind"], "capacity", "{v}");
+            assert_eq!(b["subject"]["kind"], "flag", "{v}");
+            assert_eq!(b["subject"]["name"], "--frontier", "{v}");
+        }
+
+        // the default backend checks it on the CPU instead, which ignores --frontier
         let out = run(&[
             "check",
             "cli/tests/specs/Jugs.tla",
-            "--gpu",
             "--compact",
-            "1024",
+            "16",
+            "--frontier",
+            "2^62",
             "--json",
         ]);
-        assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+        assert_eq!(out.status.code(), Some(12), "{}", stdout(&out));
         let v = json(&out);
-        let b = &v["gpu_ineligible"]["blockers"][0];
-        assert_eq!(b["kind"], "mode", "{v}");
-        assert_eq!(b["subject"]["kind"], "flag", "{v}");
-        assert_eq!(b["subject"]["name"], "--compact", "{v}");
+        assert_eq!(v["backend"], "cpu", "{v}");
+        assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
     }
 }
 
@@ -2392,4 +2541,250 @@ fn simulate_follows_tlcs_simulator_at_its_edges() {
         text.contains("State 1: <Initial predicate>\nx = 0"),
         "{text}"
     );
+}
+
+/// Every file under `dir`, recursively
+#[cfg(unix)]
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).expect("read cache directory") {
+            let path = entry.expect("directory entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+// shell-script stand-ins for the tools
+#[cfg(unix)]
+#[test]
+fn cpu_checks_never_touch_the_gpu_toolchain() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // GPU tools first on PATH that record any call and fail, a rustc that does the same for
+    // the toolchain the kernels pin and runs the real one otherwise, and an arch
+    // that would otherwise make a GPU build go ahead without probing a GPU. The directory
+    // sits in the target directory, so the nested cargo build stays on its disk
+    let dir = tempfile::tempdir_in(target()).expect("temp dir");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).expect("create bin");
+    let calls = dir.path().join("gpu-calls");
+    let real_rustc = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|d| d.join("rustc"))
+        .find(|p| p.is_file())
+        .expect("rustc on PATH");
+    let pins = std::fs::read_to_string(repo().join("kernels/rust-toolchain.toml"))
+        .expect("read kernels/rust-toolchain.toml");
+    let gpu_toolchain = pins
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("channel = "))
+        .map(|v| v.trim_matches('"'))
+        .expect("a channel in kernels/rust-toolchain.toml");
+    let rustc = format!(
+        "case \"$1\" in +{gpu_toolchain}) echo rustc \"$@\" >> '{}'; exit 1;; esac\nexec '{}' \"$@\"\n",
+        calls.display(),
+        real_rustc.display()
+    );
+    for (tool, body) in [
+        ("cargo-oxide", None),
+        ("nvidia-smi", None),
+        ("nvcc", None),
+        ("rustc", Some(rustc)),
+    ] {
+        let script = bin.join(tool);
+        let body = body
+            .unwrap_or_else(|| format!("echo {tool} \"$@\" >> '{}'\nexit 1\n", calls.display()));
+        std::fs::write(&script, format!("#!/bin/sh\n{body}")).expect("write fake tool");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake tool");
+    }
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .expect("PATH");
+    // a fresh cache, so the check writes the runtime sources and compiles the host library
+    // from nothing
+    let cache = dir.path().join("cache");
+    let check = |extra: &[&str], arch: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
+        cmd.args(["check", "cli/tests/specs/Jugs.tla", "--json", "--no-trace"])
+            .args(extra)
+            .arg("--cache-dir")
+            .arg(&cache)
+            .current_dir(repo())
+            .env("WARPSPEC_GEN", generator())
+            .env_remove("WARPSPEC_CACHE_DIR")
+            .env("PATH", &path)
+            .env_remove("WARPSPEC_NO_GPU");
+        match arch {
+            Some(a) => cmd.env("WARPSPEC_ARCH", a),
+            None => cmd.env_remove("WARPSPEC_ARCH"),
+        };
+        json(&cmd.output().expect("run warpspec"))
+    };
+
+    // without an arch, a GPU probe would run the fake nvidia-smi
+    let probe = check(&["--cpu"], None);
+    assert_eq!(probe["backend"], "cpu", "{probe}");
+    assert_eq!(probe["result"], "violation", "{probe}");
+    assert_eq!(probe["cache"]["hit"], false, "{probe}");
+    let cpu = check(&["--cpu"], Some("sm_120"));
+    assert_eq!(cpu["backend"], "cpu", "{cpu}");
+    assert_eq!(cpu["result"], "violation", "{cpu}");
+    assert_eq!(cpu["violation"]["property"], "NotSolved", "{cpu}");
+    assert_eq!(cpu["cache"]["hit"], true, "{cpu}");
+    // without --cpu, an arch that is not a PTX target sends the check to the CPU
+    let auto = check(&[], Some("not-an-arch"));
+    assert_eq!(auto["backend"], "cpu", "{auto}");
+    assert_eq!(auto["result"], "violation", "{auto}");
+    assert!(
+        auto["notes"].to_string().contains("checking on the CPU"),
+        "{auto}"
+    );
+
+    assert!(
+        !calls.exists(),
+        "a GPU tool ran: {:?}",
+        std::fs::read_to_string(&calls)
+    );
+    let gpu_files: Vec<_> = files_under(&cache)
+        .into_iter()
+        .filter(|p| {
+            let p = p.strip_prefix(&cache).expect("under the cache");
+            p.components().any(|c| {
+                matches!(
+                    c.as_os_str().to_str(),
+                    Some("kernels" | "gpu-src" | "ptx-out" | "target-oxide")
+                )
+            }) || p.extension().is_some_and(|e| e == "ptx")
+        })
+        .collect();
+    assert!(
+        gpu_files.is_empty(),
+        "GPU build files in the cache: {gpu_files:?}"
+    );
+}
+
+#[test]
+fn unchanged_inputs_skip_the_generator_and_a_module_edit_reruns_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let write = |name: &str, text: &str| {
+        std::fs::write(dir.path().join(name), text).expect("write spec file");
+    };
+    write(
+        "Wrap.tla",
+        "---- MODULE Wrap ----\nEXTENDS Naturals, Limits\nVARIABLE x\nInit == x = 0\nNext == x' = IF x < Limit THEN x + 1 ELSE 0\n====\n",
+    );
+    write("Limits.tla", "---- MODULE Limits ----\nLimit == 3\n====\n");
+    write("Wrap.cfg", "INIT Init\nNEXT Next\n");
+    let spec = dir.path().join("Wrap.tla");
+    let lib = dir.path().join("lib");
+    let check_with = |extra: &[&str]| {
+        let mut args = vec![
+            "check",
+            spec.to_str().expect("utf-8 path"),
+            "--cpu",
+            "--json",
+        ];
+        args.extend(extra);
+        let v = json(&run(&args));
+        assert_eq!(v["result"], "ok", "{v}");
+        (
+            v["cache"]["inputs_hit"].as_bool().expect("inputs_hit"),
+            v["stats"]["distinct"].as_u64().expect("distinct"),
+        )
+    };
+    let check = || check_with(&[]);
+
+    assert_eq!(check(), (false, 4));
+    assert_eq!(check(), (true, 4));
+    // an edit to a module the spec extends, not to the spec, changes the model
+    write("Limits.tla", "---- MODULE Limits ----\nLimit == 5\n====\n");
+    assert_eq!(check(), (false, 6));
+    assert_eq!(check(), (true, 6));
+    // so does a module put in front of it on the search path: a spec-directory copy of a
+    // module the generator has built in
+    write(
+        "Wrap.tla",
+        "---- MODULE Wrap ----\nEXTENDS Naturals, Limits, Functions\nVARIABLE x\nInit == x = 0\nNext == x' = IF x < Limit THEN x + 1 ELSE 0\n====\n",
+    );
+    assert_eq!(check(), (false, 6));
+    write(
+        "Functions.tla",
+        "---- MODULE Functions ----\nEXTENDS Naturals\nStart == 0\n====\n",
+    );
+    assert_eq!(check(), (false, 6));
+    // and the cfg
+    std::fs::remove_file(dir.path().join("Functions.tla")).expect("remove Functions.tla");
+    assert_eq!(check(), (true, 6));
+    write("Wrap.cfg", "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n");
+    assert_eq!(check(), (false, 6));
+    // and a module the spec instances from a --lib directory
+    std::fs::create_dir(&lib).expect("create lib");
+    let bounds = |cap: u32| {
+        std::fs::write(
+            lib.join("Bounds.tla"),
+            format!("---- MODULE Bounds ----\nCap == {cap}\n====\n"),
+        )
+        .expect("write Bounds.tla")
+    };
+    bounds(2);
+    write(
+        "Wrap.tla",
+        "---- MODULE Wrap ----\nEXTENDS Naturals\nVARIABLE x\nB == INSTANCE Bounds\nInit == x = 0\nNext == x' = IF x < B!Cap THEN x + 1 ELSE 0\n====\n",
+    );
+    let lib_arg = ["--lib", lib.to_str().expect("utf-8 path")];
+    assert_eq!(check_with(&lib_arg), (false, 3));
+    assert_eq!(check_with(&lib_arg), (true, 3));
+    bounds(4);
+    assert_eq!(check_with(&lib_arg), (false, 5));
+    assert_eq!(check_with(&lib_arg), (true, 5));
+    // a module name that is no file, which the generator may fail to load, turns the
+    // shortcut off while it is there, whatever the extension's case
+    let stray = lib.join("Stray.TLA");
+    std::fs::create_dir(&stray).expect("create a directory named like a module");
+    assert_eq!(check_with(&lib_arg), (false, 5));
+    assert_eq!(check_with(&lib_arg), (false, 5));
+    std::fs::remove_dir(&stray).expect("remove the directory");
+    assert_eq!(check_with(&lib_arg), (true, 5));
+}
+
+// shell-script stand-ins for the tools
+#[cfg(unix)]
+#[test]
+fn a_script_generator_always_reruns() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // the script's own bytes stay the same when the generator it runs changes
+    let dir = tempfile::tempdir_in(target()).expect("temp dir");
+    let script = dir.path().join("gen.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nexec '{}' \"$@\"\n", generator().display()),
+    )
+    .expect("write launcher");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod launcher");
+    for _ in 0..2 {
+        let v = json(
+            &warpspec(&[
+                "check",
+                "cli/tests/specs/Jugs.tla",
+                "--cpu",
+                "--json",
+                "--no-trace",
+            ])
+            .env("WARPSPEC_GEN", &script)
+            .output()
+            .expect("run warpspec"),
+        );
+        assert_eq!(v["result"], "violation", "{v}");
+        assert_eq!(v["cache"]["inputs_hit"], false, "{v}");
+    }
 }

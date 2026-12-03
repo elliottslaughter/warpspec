@@ -1,0 +1,102 @@
+cfg	counterexample	states	verdict	detail
+specs/regress/RecordInFunctionSubset.cfg	invariant Inv	2	PASS	TLC replays all 2 states and confirms the invariant Inv; 1/1 action names checked
+specs/regress/GuardErr.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/DeadErr.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/IntOverflow.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/MemoChecks.cfg	evaluation error in Inv	2	PASS	TLC replays all 2 states and confirms the evaluation error in Inv; 1/1 action names checked
+specs/regress/MemoChecks2.cfg	evaluation error in Inv2	2	PASS	TLC replays all 2 states and confirms the evaluation error in Inv2; 1/1 action names checked
+specs/regress/LiveCounterUnfair.cfg	lasso ReachesN	2+1	PASS	TLC confirms the lasso (2 stem states + 1 cycle state) is a fair behavior of Unfair that violates ReachesN; 2/2 action names checked
+specs/regress/LiveCounterUnfairInf.cfg	lasso InfOftenZero	3+1	PASS	TLC confirms the lasso (3 stem states + 1 cycle state) is a fair behavior of Unfair that violates InfOftenZero; 3/3 action names checked
+specs/regress/LiveCounterUnfairLeads.cfg	lasso ZeroLeadsToN	2+1	PASS	TLC confirms the lasso (2 stem states + 1 cycle state) is a fair behavior of Unfair that violates ZeroLeadsToN; 2/2 action names checked
+specs/regress/LiveCounterStaysLow.cfg	lasso StaysLow	0+4	PASS	TLC confirms the lasso (0 stem states + 4 cycle states) is a fair behavior of Fair that violates StaysLow; 4/4 action names checked
+specs/regress/LiveCounterAction.cfg	-	-	SKIP	action property OnlyInc: warpspec prints no trace for it
+specs/regress/LiveCounterInit.cfg	-	-	SKIP	initial property StartsHigh: warpspec prints no trace for it
+specs/regress/LiveTermEachDone.cfg	lasso EachDone	2+1	PASS	TLC confirms the lasso (2 stem states + 1 cycle state) is a fair behavior of Spec that violates EachDone; 2/2 action names checked
+specs/regress/LiveLoop.cfg	lasso BackHome	1+2	PASS	TLC confirms the lasso (1 stem state + 2 cycle states) is a fair behavior of Spec that violates BackHome; 3/3 action names checked
+specs/regress/LiveWeak.cfg	lasso EventuallyHit	0+2	PASS	TLC confirms the lasso (0 stem states + 2 cycle states) is a fair behavior of Weak that violates EventuallyHit; 2/2 action names checked
+specs/regress/LiveReviewImpliedError.cfg	-	-	SKIP	evaluation error in BoxCheck: [A]_v without a trace
+specs/regress/LiveReviewAngleStutter.cfg	lasso RepeatedAngle	0+1	PASS	TLC confirms the lasso (0 stem states + 1 cycle state) is a fair behavior of Init /\ [][Stay]_vars that violates RepeatedAngle; 0/0 action names checked
+specs/regress/LiveReviewNamed.cfg	-	-	SKIP	action property NoStep: warpspec prints no trace for it
+specs/regress/LiveReviewInitMany.cfg	-	-	SKIP	initial property NoZero: warpspec prints no trace for it
+specs/regress/LiveReviewMixed.cfg	-	-	SKIP	action property NoStep: warpspec prints no trace for it
+specs/regress/LiveReviewActionFirst.cfg	-	-	SKIP	action property NoStep: warpspec prints no trace for it
+specs/regress/TraceDeadlock.cfg	deadlock	3	PASS	TLC replays all 3 states and confirms the deadlock; 2/2 action names checked
+specs/regress/TraceRich.cfg	invariant Safe	6	PASS	TLC replays all 6 states and confirms the invariant Safe; 5/5 action names checked
+specs/regress/TraceValues.cfg	invariant Inv	2	PASS	TLC replays all 2 states and confirms the invariant Inv; 1/1 action names checked
+specs/regress/ParamStateTrace.cfg	invariant NotBothFull	6	PASS	TLC replays all 6 states and confirms the invariant NotBothFull; 5/5 action names checked
+specs/regress/ParamStateLiveBack.cfg	lasso Back	2+3	PASS	TLC confirms the lasso (2 stem states + 3 cycle states) is a fair behavior of Spec that violates Back; 5/5 action names checked
+specs/regress/FairScopeOwn.cfg	lasso Own	0+1	PASS	TLC confirms the lasso (0 stem states + 1 cycle state) is a fair behavior of Plain that violates Own; 0/0 action names checked
+specs/regress/InvBoundLt.cfg	invariant Inv	3	PASS	TLC replays all 3 states and confirms the invariant Inv; 2/2 action names checked
+specs/regress/InvBoundLe.cfg	invariant Inv	2	PASS	TLC replays all 2 states and confirms the invariant Inv; 1/1 action names checked
+specs/regress/InvBoundIn.cfg	invariant Inv	3	PASS	TLC replays all 3 states and confirms the invariant Inv; 2/2 action names checked
+specs/regress/InvBoundNat.cfg	invariant Inv	3	PASS	TLC replays all 3 states and confirms the invariant Inv; 2/2 action names checked
+specs/regress/InvBoundInit.cfg	invariant Inv	1	PASS	TLC replays the 1 state and confirms the invariant Inv; 0/0 action names checked
+specs/regress/InvBoundCon.cfg	invariant Inv	2	PASS	TLC replays all 2 states and confirms the invariant Inv; 1/1 action names checked
+specs/regress/InvBoundConViol.cfg	invariant Inv	3	PASS	TLC replays all 3 states and confirms the invariant Inv; 2/2 action names checked
+specs/regress/InvBoundSeen.cfg	invariant TypeOK	2	PASS	TLC replays all 2 states and confirms the invariant TypeOK; 1/1 action names checked
+specs/regress/VariantMsgsTrace.cfg	invariant Inv	4	PASS	TLC replays all 4 states and confirms the invariant Inv; 3/3 action names checked
+specs/regress/VariantField.cfg	evaluation error in Bound	2	PASS	TLC replays all 2 states and confirms the evaluation error in Bound; 1/1 action names checked
+specs/regress/VariantFieldConstraint.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/VariantConstraintOrder.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/VariantConstraintKey.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/VariantConstraintParam.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/VariantConstraintLocal.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/ConstraintErrorOrder.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/ConstraintBoundHidesField.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/ChooseNoneInv.cfg	evaluation error in InvNone	2	PASS	TLC replays all 2 states and confirms the evaluation error in InvNone; 1/1 action names checked
+specs/regress/ChooseNoneNext.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/ChooseNoneRuntime.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/ChooseNoneTuple.cfg	evaluation error in InvTuple	3	PASS	TLC replays all 3 states and confirms the evaluation error in InvTuple; 2/2 action names checked
+specs/regress/EmptyDomainErrInvAll.cfg	evaluation error in InvAll	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvAll; 0/0 action names checked
+specs/regress/EmptyDomainErrInvChoose.cfg	evaluation error in InvChoose	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvChoose; 0/0 action names checked
+specs/regress/EmptyDomainErrInvExists.cfg	evaluation error in InvExists	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvExists; 0/0 action names checked
+specs/regress/EmptyDomainErrInvFcn.cfg	evaluation error in InvFcn	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvFcn; 0/0 action names checked
+specs/regress/EmptyDomainErrInvFilter.cfg	evaluation error in InvFilter	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvFilter; 0/0 action names checked
+specs/regress/EmptyDomainErrInvMap.cfg	evaluation error in InvMap	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvMap; 0/0 action names checked
+specs/regress/EmptyDomainErrNextAll.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/EmptyDomainErrNextCount.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/EmptyDomainErrNextEnabled.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/EmptyDomainErrNextExists.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/EmptyDomainErrNextFilter.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/EmptyDomainErrNextIn.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/EnabledErrInvAssigned.cfg	evaluation error in InvAssigned	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvAssigned; 0/0 action names checked
+specs/regress/EnabledErrInvBeforeGuard.cfg	evaluation error in InvBeforeGuard	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvBeforeGuard; 0/0 action names checked
+specs/regress/EnabledErrInvFirst.cfg	evaluation error in InvFirst	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvFirst; 0/0 action names checked
+specs/regress/EnabledErrInvIndex.cfg	evaluation error in InvIndex	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvIndex; 0/0 action names checked
+specs/regress/EnabledErrInvOrder.cfg	evaluation error in InvOrder	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvOrder; 0/0 action names checked
+specs/regress/EnabledErrNext.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/NonSetDomainExists.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/NonSetDomainIn.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/NonSetDomainRange.cfg	-	-	SKIP	encoding_overflow error without a trace
+specs/regress/SearchOrderCaseFails.cfg	evaluation error in InvCaseFails	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvCaseFails; 0/0 action names checked
+specs/regress/SearchOrderEmptyBound.cfg	evaluation error in InvEmptyBound	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvEmptyBound; 0/0 action names checked
+specs/regress/SearchOrderForallFails.cfg	evaluation error in InvForallFails	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvForallFails; 0/0 action names checked
+specs/regress/SearchOrderImpliesFails.cfg	evaluation error in InvImpliesFails	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvImpliesFails; 0/0 action names checked
+specs/regress/SearchOrderLiveFails.cfg	-	-	SKIP	evaluation error in LiveFails: state predicate 0 without a trace
+specs/regress/SearchOrderSetFails.cfg	evaluation error in InvSetOrderFails	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvSetOrderFails; 0/0 action names checked
+specs/regress/SearchOrderUnionFails.cfg	evaluation error in InvUnionFails	1	PASS	TLC replays the 1 state and confirms the evaluation error in InvUnionFails; 0/0 action names checked
+specifications/CheckpointCoordination/MCCheckpointCoordinationFailure.cfg	invariant SafetyInvariant	12	PASS	TLC replays all 12 states and confirms the invariant SafetyInvariant; 11/11 action names checked
+specifications/DieHard/DieHard.cfg	invariant NotSolved	7	PASS	TLC replays all 7 states and confirms the invariant NotSolved; 6/6 action names checked
+specifications/DieHard/MCDieHarder.cfg	invariant NotSolved	7	PASS	TLC replays all 7 states and confirms the invariant NotSolved; 6/6 action names checked
+specifications/DieHard/MCDieHardest.cfg	invariant NotSolved	12	PASS	TLC replays all 12 states and confirms the invariant NotSolved; 11/11 action names checked
+specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	invariant Solution	12	PASS	TLC replays all 12 states and confirms the invariant Solution; 11/11 action names checked
+specifications/N-Queens/Queens.toolbox/FourQueens/MC.cfg	invariant NoSolutions	5	PASS	TLC replays all 5 states and confirms the invariant NoSolutions; 4/4 action names checked
+specifications/N-Queens/QueensPluscal.toolbox/FourQueens/MC.cfg	invariant NoSolutions	5	PASS	TLC replays all 5 states and confirms the invariant NoSolutions; 4/4 action names checked
+specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	invariant Safety	16	PASS	TLC replays all 16 states and confirms the invariant Safety; 15/15 action names checked
+specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	invariant Safety	10	PASS	TLC replays all 10 states and confirms the invariant Safety; 9/9 action names checked
+specifications/acp/ACP_NB_WRONG_TLC.cfg	invariant AC1	13	PASS	TLC replays all 13 states and confirms the invariant AC1; 12/12 action names checked
+specifications/spanning/MC_spanning.cfg	invariant TypeOK	3	PASS	TLC replays all 3 states and confirms the invariant TypeOK; 2/2 action names checked
+specifications/tower_of_hanoi/Hanoi.toolbox/Model_1/MC.cfg	invariant NotSolved	32	PASS	TLC replays all 32 states and confirms the invariant NotSolved; 31/31 action names checked
+specifications/tower_of_hanoi/Hanoi_anim.cfg	invariant NotSolved	8	PASS	TLC replays all 8 states and confirms the invariant NotSolved; 7/7 action names checked
+results/fuzz/cpu-2026-12-02-v2/regress-candidates/FuzzChooseNone.cfg	evaluation error in Inv	2	PASS	TLC replays all 2 states and confirms the evaluation error in Inv; 1/1 action names checked
+results/fuzz/cpu-2026-12-02-v2/regress-candidates/FuzzChooseNoneNext.cfg	-	-	SKIP	encoding_overflow error without a trace
+results/fuzz/cpu-2026-12-02-v2/regress-candidates/FuzzEmptyDomainError.cfg	-	-	SKIP	encoding_overflow error without a trace
+results/fuzz/cpu-2026-12-02-v2/regress-candidates/FuzzEnabledError.cfg	evaluation error in Inv	1	PASS	TLC replays the 1 state and confirms the evaluation error in Inv; 0/0 action names checked
+results/fuzz/cpu-2026-12-02-v2/regress-candidates/FuzzEvalOrder.cfg	invariant Inv	1	PASS	TLC replays the 1 state and confirms the invariant Inv; 0/0 action names checked
+results/fuzz/cpu-2026-12-02-v2/regress-candidates/FuzzFnDomainGrow.cfg	-	-	SKIP	encoding_overflow error without a trace
+results/fuzz/cpu-2026-12-02-v2/regress-candidates/FuzzInvRange.cfg	invariant Inv	3	PASS	TLC replays all 3 states and confirms the invariant Inv; 2/2 action names checked
+results/fuzz/cpu-2026-12-02-v2/regress-candidates/FuzzInvRangeInit.cfg	invariant Inv	1	PASS	TLC replays the 1 state and confirms the invariant Inv; 0/0 action names checked
+results/fuzz/cpu-2026-12-02-v2/regress-candidates/FuzzParamLabel.cfg	-	-	SKIP	result ok
+results/fuzz/cpu-2026-12-02-v2/regress-candidates/FuzzPropBoxBoxExit.cfg	lasso Prop	0+1	PASS	TLC confirms the lasso (0 stem states + 1 cycle state) is a fair behavior of Spec that violates Prop; 0/0 action names checked
+results/fuzz/cpu-2026-12-02-v2/regress-candidates/FuzzPropInitExit.cfg	-	-	SKIP	initial property Prop: warpspec prints no trace for it
+results/fuzz/cpu-2026-12-02-v2/regress-candidates/FuzzTupleGrow.cfg	-	-	SKIP	encoding_overflow error without a trace

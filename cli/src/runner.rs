@@ -10,7 +10,7 @@ use crate::backend::GpuToolchain;
 use crate::cache::{self, Cache};
 use crate::gpu_build;
 use crate::outcome::{Stop, StopKind};
-use crate::runtime::{self, Tree};
+use crate::runtime::{self, SharedTree};
 
 /// The model's name inside the runner: its module, and the prefix of its GPU kernels
 pub const MODEL_NAME: &str = "user_spec";
@@ -147,19 +147,19 @@ fn includes(file: &Path, text: &[u8]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The cache key of the runner built for `source` on `arch` from the driver sources in
-/// `host_dir`: everything that changes the binary, Rust flags included, since
-/// `--cfg warpspec_gpu_pruned_checks` in them turns the GPU's checks of pruned states on
-pub fn cache_key(arch: &str, source: &str, host_dir: &Path) -> String {
-    key_of(arch, source, &RustFlags::from_env(host_dir))
+/// The cache entry for the runner of the model whose digest is `digest` on `arch`, built from
+/// the driver sources in `host_dir`: everything that changes the binary, Rust flags included,
+/// since `--cfg warpspec_gpu_pruned_checks` in them turns the GPU's checks of pruned states on
+pub fn cache_key(arch: &str, digest: &str, host_dir: &Path) -> String {
+    key_of(arch, digest, &RustFlags::from_env(host_dir))
 }
 
-fn key_of(arch: &str, source: &str, flags: &RustFlags) -> String {
+fn key_of(arch: &str, digest: &str, flags: &RustFlags) -> String {
     cache::hash_parts([
         runtime::hash().as_bytes(),
         arch.as_bytes(),
         MODEL_NAME.as_bytes(),
-        source.as_bytes(),
+        digest.as_bytes(),
         flags.key().as_bytes(),
     ])[..20]
         .to_string()
@@ -177,7 +177,7 @@ pub struct Runner {
 /// What a runner build needs
 pub struct BuildPlan<'a> {
     pub cache: &'a Cache,
-    pub tree: &'a Tree,
+    pub tree: &'a SharedTree,
     /// Where model.rs sits and the runner goes
     pub model_dir: &'a Path,
     pub gpu: Option<&'a GpuToolchain>,
@@ -232,9 +232,9 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, BuildError> {
 
     let start = Instant::now();
     let model = plan.model_dir.join("model.rs");
-    let (tree, features) = match plan.gpu {
-        None => (plan.tree.clone(), "sweep"),
-        Some(tc) => (gpu_build::tree(plan, tc, &model)?, "gpu,sweep"),
+    let (host_dir, features) = match plan.gpu {
+        None => (plan.tree.host_dir(), "sweep,lean"),
+        Some(tc) => (gpu_build::tree(plan, tc, &model)?.host_dir(), "gpu,sweep"),
     };
 
     let list = plan.model_dir.join("models.rs");
@@ -270,7 +270,7 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, BuildError> {
         "--message-format",
         "json-render-diagnostics",
     ])
-    .current_dir(tree.host_dir())
+    .current_dir(host_dir)
     .env("CARGO_TARGET_DIR", &target)
     // keep intermediate artifacts in the cache too, whatever build-dir cargo's config names
     .env("CARGO_BUILD_BUILD_DIR", &target)
@@ -278,6 +278,11 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, BuildError> {
     // deeply nested generated successor code overflows rustc's default stack
     .env("RUST_MIN_STACK", (256u64 << 20).to_string())
     .env("TLA_SWEEP_MODELS", &list);
+    if plan.gpu.is_none() {
+        // every CPU runner is the same host library and binary with another model, so
+        // incremental compilation reuses what the last one compiled outside the model
+        cmd.env("CARGO_PROFILE_RELEASE_INCREMENTAL", "true");
+    }
     let stdout = run_build(cmd, "compiling the runner")?;
 
     // a cargo config's build.target moves the binary under target/<triple>/, so the path

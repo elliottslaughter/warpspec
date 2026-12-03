@@ -311,20 +311,42 @@ pub(crate) fn traced<P: Spec>(
 }
 
 /// Forwards a generated module's `Sink` calls to a `GenSink`
-#[cfg_attr(feature = "dynamic", allow(dead_code, reason = "an engine built for model libraries alone compiles in no generated model"))]
 pub struct Adapter<'a, K>(pub &'a mut K);
 
 /// Forwards a generated module's `trace::Visit` calls to a `trace::Builder`
-#[cfg_attr(feature = "dynamic", allow(dead_code, reason = "an engine built for model libraries alone compiles in no generated model"))]
-pub struct Visitor(trace::Builder);
+pub struct Visitor(pub trace::Builder);
 
+/// A computation over one generated model, which a [`Registry`] runs with the model's type
+pub trait WithModel {
+    type Out;
+    fn run<P: Spec>(self) -> Self::Out;
+}
+
+/// The generated models a runner compiles in, which [`models!`] lists
+pub trait Registry {
+    /// The models' names, as `--model` takes them
+    const NAMES: &'static [&'static str];
+    /// Runs `f` with the model named `name`
+    fn with<F: WithModel>(name: &str, f: F) -> Result<F::Out>;
+}
+
+/// The error for a `--model` that names none of `names`
+pub fn unknown_model(name: &str, names: &[&str]) -> Report {
+    eyre!("unknown generated model {name}; have {}", names.join(", "))
+}
+
+/// Compiles each listed generated module (`name => "path/to/model.rs"`, the path relative
+/// to the invoking file) as `pub mod name`, implements [`Spec`] for its `Params`, and
+/// defines `pub struct Models`, the [`Registry`] of them all. Only this package's binary
+/// invokes it, since it reads this package's `lean` feature
+#[macro_export]
 macro_rules! models {
     ($($name:ident => $path:literal),* $(,)?) => {
         $(
             #[path = $path]
             pub mod $name;
 
-            impl<K: GenSink<$name::State>> $name::Sink for Adapter<'_, K> {
+            impl<K: $crate::generated::GenSink<$name::State>> $name::Sink for $crate::generated::Adapter<'_, K> {
                 const PRUNED: bool = true;
 
                 fn generated(&mut self) {
@@ -344,7 +366,7 @@ macro_rules! models {
                 }
             }
 
-            impl $name::trace::Visit for Visitor {
+            impl $name::trace::Visit for $crate::generated::Visitor {
                 fn int(&mut self, v: i64) {
                     self.0.int(v);
                 }
@@ -363,10 +385,10 @@ macro_rules! models {
 
                 fn open(&mut self, k: $name::trace::Kind) {
                     self.0.open(match k {
-                        $name::trace::Kind::Set => trace::Kind::Set,
-                        $name::trace::Kind::Seq => trace::Kind::Seq,
-                        $name::trace::Kind::Rec => trace::Kind::Rec,
-                        $name::trace::Kind::Fun => trace::Kind::Fun,
+                        $name::trace::Kind::Set => $crate::trace::Kind::Set,
+                        $name::trace::Kind::Seq => $crate::trace::Kind::Seq,
+                        $name::trace::Kind::Rec => $crate::trace::Kind::Rec,
+                        $name::trace::Kind::Fun => $crate::trace::Kind::Fun,
                     });
                 }
 
@@ -379,14 +401,14 @@ macro_rules! models {
                 }
             }
 
-            impl Spec for $name::Params {
+            impl $crate::generated::Spec for $name::Params {
                 const W: usize = $name::W;
                 type St = $name::State;
 
-                fn meta() -> &'static SpecMeta {
-                    static META: SpecMeta = SpecMeta {
+                fn meta() -> &'static $crate::generated::SpecMeta {
+                    static META: $crate::generated::SpecMeta = $crate::generated::SpecMeta {
                         name: stringify!($name),
-                        code: ModelCode::Generated(include_bytes!($path)),
+                        code: $crate::generated::ModelCode::Generated(include_bytes!($path)),
                         check_deadlock: $name::CHECK_DEADLOCK,
                         init_generated: $name::INIT_GENERATED,
                         invariant_names: $name::INVARIANT_NAMES,
@@ -397,7 +419,7 @@ macro_rules! models {
                         pruned_property: $name::PRUNED_PROPERTY,
                         pruned_truncated: $name::PRUNED_TRUNCATED,
                         init_pruned: $name::INIT_PRUNED,
-                        live: LiveMeta {
+                        live: $crate::generated::LiveMeta {
                             on: $name::live::ON,
                             state_atoms: $name::live::STATE_ATOMS,
                             step_atoms: $name::live::STEP_ATOMS,
@@ -422,13 +444,16 @@ macro_rules! models {
                     unsafe { $name::load(w.as_ptr()) }
                 }
 
-                fn successors<K: GenSink<Self::St>>(s: &Self::St, inline: bool, sink: &mut K) -> u32 {
-                    let mut a = Adapter(sink);
+                fn successors<K: $crate::generated::GenSink<Self::St>>(s: &Self::St, inline: bool, sink: &mut K) -> u32 {
+                    let mut a = $crate::generated::Adapter(sink);
+                    // the lean feature leaves out the ablation, a second copy of every action;
+                    // the cfg is the invoking crate's, which is this package's runner
+                    #[cfg(not(feature = "lean"))]
                     if inline {
-                        $name::successors_inline(s, &$name::Params, &mut a)
-                    } else {
-                        $name::successors(s, &$name::Params, &mut a)
+                        return $name::successors_inline(s, &$name::Params, &mut a);
                     }
+                    let _ = inline;
+                    $name::successors(s, &$name::Params, &mut a)
                 }
 
                 fn invariants_hold(s: &Self::St) -> u32 {
@@ -439,16 +464,15 @@ macro_rules! models {
                     $name::fingerprint(s)
                 }
 
-                fn decode_var(s: &Self::St, i: usize) -> Result<trace::Val> {
-                    let mut b = Visitor(trace::Builder::default());
+                fn decode_var(s: &Self::St, i: usize) -> $crate::ModelResult<$crate::trace::Val> {
+                    let mut b = $crate::generated::Visitor($crate::trace::Builder::default());
                     $name::trace::var(s, i, &mut b);
                     b.0.finish()
                 }
 
-                fn fmt_var(s: &Self::St, i: usize, out: &mut String) -> Result<()> {
+                fn fmt_var(s: &Self::St, i: usize, out: &mut String) -> $crate::ModelResult<()> {
                     Ok($name::trace::fmt_var(s, i, out)?)
                 }
-
 
                 fn traced_successors(s: &Self::St, f: &mut dyn FnMut(u32, &Self::St)) {
                     $name::trace::successors(s, f)
@@ -458,23 +482,23 @@ macro_rules! models {
                     $name::trace::pruned(s, f)
                 }
 
-                fn decode_pruned_var(s: &Self::St, k: u32, it: &[u64], i: usize) -> Result<trace::Val> {
-                    let mut b = Visitor(trace::Builder::default());
+                fn decode_pruned_var(s: &Self::St, k: u32, it: &[u64], i: usize) -> $crate::ModelResult<$crate::trace::Val> {
+                    let mut b = $crate::generated::Visitor($crate::trace::Builder::default());
                     $name::trace::pruned_var(s, k, it, i, &mut b);
                     b.0.finish()
                 }
 
-                fn decode_init_pruned_var(j: usize, i: usize) -> Result<trace::Val> {
-                    let mut b = Visitor(trace::Builder::default());
+                fn decode_init_pruned_var(j: usize, i: usize) -> $crate::ModelResult<$crate::trace::Val> {
+                    let mut b = $crate::generated::Visitor($crate::trace::Builder::default());
                     $name::trace::init_pruned_var(j, i, &mut b);
                     b.0.finish()
                 }
 
-                fn fmt_pruned_var(s: &Self::St, k: u32, it: &[u64], i: usize, out: &mut String) -> Result<()> {
+                fn fmt_pruned_var(s: &Self::St, k: u32, it: &[u64], i: usize, out: &mut String) -> $crate::ModelResult<()> {
                     Ok($name::trace::fmt_pruned_var(s, k, it, i, out)?)
                 }
 
-                fn fmt_init_pruned_var(j: usize, i: usize, out: &mut String) -> Result<()> {
+                fn fmt_init_pruned_var(j: usize, i: usize, out: &mut String) -> $crate::ModelResult<()> {
                     Ok($name::trace::fmt_init_pruned_var(j, i, out)?)
                 }
 
@@ -492,20 +516,18 @@ macro_rules! models {
             }
         )*
 
-        /// Names of the generated models compiled in
-        pub const NAMES: &[&str] = &[$(stringify!($name)),*];
+        /// The generated models compiled in
+        pub struct Models;
 
-        /// Runs `$body` with `$p` bound to the model type named `$m`
-        macro_rules! with_model {
-            ($m:expr, $p:ident, $body:expr) => {
-                match $m {
-                    $(stringify!($name) => {
-                        type $p = $name::Params;
-                        $body
-                    })*
-                    other => bail!("unknown generated model {other}; have {}", NAMES.join(", ")),
+        impl $crate::generated::Registry for Models {
+            const NAMES: &'static [&'static str] = &[$(stringify!($name)),*];
+
+            fn with<F: $crate::generated::WithModel>(name: &str, f: F) -> $crate::ModelResult<F::Out> {
+                match name {
+                    $(stringify!($name) => Ok(f.run::<$name::Params>()),)*
+                    other => Err($crate::generated::unknown_model(other, Self::NAMES)),
                 }
-            };
+            }
         }
     };
 }
@@ -563,10 +585,7 @@ models! {
     pruned_kept_trace => "../../model/gen/pruned_kept_trace.rs",
 }
 
-// a batch of the corpus models that generate, listed by cargo xtask verify sweep-check in the file
-// TLA_SWEEP_MODELS names at build time
-#[cfg(feature = "sweep")]
-include!(env!("TLA_SWEEP_MODELS"));
+// with the sweep feature the runner binary lists its models instead (src/main.rs)
 
 #[derive(clap::Args, Clone)]
 pub struct GenArgs {
@@ -615,18 +634,27 @@ impl GenArgs {
     }
 }
 
-/// Runs `$body` with `$p` bound to the model `$args` names: one compiled in, or the installed
-/// model library at its width
-macro_rules! with_spec {
-    ($args:expr, $p:ident, $body:expr) => {
-        match $args.source() {
-            Source::Compiled(m) => with_model!(m, $p, $body),
-            #[cfg(feature = "dynamic")]
-            Source::Library(_) => crate::model_abi::with_dynamic!($p, $body),
-            #[cfg(not(feature = "dynamic"))]
-            Source::Library(lib) => bail!("this runner was built without the dynamic feature, so it cannot load the model library {}", lib.display()),
-        }
-    };
+/// Runs `f` with the model `args` names, installing the model library first when it names
+/// one (`model_abi`)
+pub fn with_spec<M: Registry, F: WithModel>(args: &GenArgs, f: F) -> Result<F::Out> {
+    #[cfg(feature = "dynamic")]
+    if let Source::Library(path) = args.source() {
+        crate::model_abi::load(path)?;
+    }
+
+    with_installed::<M, F>(args, f)
+}
+
+/// Runs `f` with the model `args` names: one `M` compiles in, or the installed model library
+/// at its width
+pub(crate) fn with_installed<M: Registry, F: WithModel>(args: &GenArgs, f: F) -> Result<F::Out> {
+    match args.source() {
+        Source::Compiled(m) => M::with(m, f),
+        #[cfg(feature = "dynamic")]
+        Source::Library(_) => Ok(crate::model_abi::with_dynamic!(P, f.run::<P>())),
+        #[cfg(not(feature = "dynamic"))]
+        Source::Library(lib) => bail!("this runner was built without the dynamic feature, so it cannot load the model library {}", lib.display()),
+    }
 }
 
 /// Open-addressing set of nonzero 64-bit fingerprints, the CPU twin of the kernel's set
@@ -686,6 +714,7 @@ pub(crate) struct CSet {
     pub(crate) w: Box<[AtomicU64]>,
 }
 
+// the drivers call these once a state from a runner, another crate, so they carry #[inline]
 impl CSet {
     pub(crate) fn new(nb: u64) -> Result<Self> {
         if !(cset::MIN_NB..=1 << 32).contains(&nb) {
@@ -698,16 +727,19 @@ impl CSet {
         Ok(Self { g: cset::Geo::new(nb), w })
     }
 
+    #[inline]
     pub(crate) fn word(&self, j: u64, k: usize) -> &AtomicU64 {
         &self.w[j as usize * cset::WORDS + k]
     }
 
     /// Whether the set holds `fp`; no insert may run concurrently
+    #[inline]
     pub(crate) fn has(&self, fp: u64) -> bool {
         self.g.has(|j| std::array::from_fn(|k| self.word(j, k).load(Ordering::Relaxed)), fp)
     }
 
     /// Adds `fp`, absent and distinct from every concurrent insert; false when full
+    #[inline]
     pub(crate) fn add(&self, fp: u64) -> bool {
         self.g.add(
             |j| cset::count(self.word(j, 7).load(Ordering::Relaxed)),
@@ -1061,71 +1093,103 @@ pub(crate) fn summary<P: Spec>(mode: &str, t: &Totals, secs: f64, extra: Value) 
     })
 }
 
-pub fn cpu_bfs(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>, spill: &crate::spill::SpillArgs, ck: &CheckpointArgs) -> Result<Value> {
-    load_library(args)?;
-    cpu_run(args, threads, slots, compact, spill, ck)
+/// `gen-cpu-bfs`: the CPU search of one model, with the liveness pass when it has
+/// PROPERTIES to check
+pub struct CpuBfs<'a> {
+    pub args: &'a GenArgs,
+    pub threads: usize,
+    pub slots: u64,
+    pub compact: Option<u64>,
+    pub spill: &'a crate::spill::SpillArgs,
+    pub ck: &'a CheckpointArgs,
 }
 
-/// Installs the model library the run names, if it names one
-fn load_library(args: &GenArgs) -> Result<()> {
-    #[cfg(feature = "dynamic")]
-    if let Source::Library(path) = args.source() {
-        crate::model_abi::load(path)?;
-    }
+impl WithModel for CpuBfs<'_> {
+    type Out = Result<Value>;
 
-    #[cfg(not(feature = "dynamic"))]
-    let _ = args;
-    Ok(())
+    fn run<P: Spec>(self) -> Result<Value> {
+        let Self { args, threads, slots, compact, spill, ck } = self;
+        let t = args.trace;
+        if !args.skip_liveness && P::meta().live.on {
+            if compact.is_some() {
+                bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
+            }
+
+            if ck.active() {
+                bail!("checkpoints save the safety search, and the liveness pass keeps its own state graph; --checkpoint and --recover need --skip-liveness");
+            }
+
+            return traced::<P>(crate::liveness::run::<P>(args.inline, threads, !t.no_trace), t, trace::PrunedChecks::Checked, threads);
+        }
+
+        match (compact, spill.config()?) {
+            (Some(nb), Some(cfg)) => traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, slots, nb, &cfg, ck), t, trace::PrunedChecks::Checked, threads),
+            (Some(nb), None) => traced::<P>(cpu_compact_of::<P>(args.inline, threads, slots, nb, ck), t, trace::PrunedChecks::Checked, threads),
+            (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
+            (None, None) => traced::<P>(cpu_bfs_of::<P>(args.inline, threads, slots, ck), t, trace::PrunedChecks::Checked, threads),
+        }
+    }
 }
 
-/// `cpu_bfs` once a model library, if the run names one, is installed
-pub(crate) fn cpu_run(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>, spill: &crate::spill::SpillArgs, ck: &CheckpointArgs) -> Result<Value> {
-    let t = args.trace;
-    if !args.skip_liveness && with_spec!(args, P, Ok::<bool, Report>(P::meta().live.on))? {
-        if compact.is_some() {
-            bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
-        }
-
-        if ck.active() {
-            bail!("checkpoints save the safety search, and the liveness pass keeps its own state graph; --checkpoint and --recover need --skip-liveness");
-        }
-
-        return with_spec!(args, P, traced::<P>(crate::liveness::run::<P>(args.inline, threads, !t.no_trace), t, trace::PrunedChecks::Checked, threads));
-    }
-
-    match (compact, spill.config()?) {
-        (Some(nb), Some(cfg)) => with_spec!(args, P, traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, slots, nb, &cfg, ck), t, trace::PrunedChecks::Checked, threads)),
-        (Some(nb), None) => with_spec!(args, P, traced::<P>(cpu_compact_of::<P>(args.inline, threads, slots, nb, ck), t, trace::PrunedChecks::Checked, threads)),
-        (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
-        (None, None) => with_spec!(args, P, traced::<P>(cpu_bfs_of::<P>(args.inline, threads, slots, ck), t, trace::PrunedChecks::Checked, threads)),
-    }
+/// `gen-cpu-bfs` once a model library, if the run names one, is installed
+#[cfg_attr(not(all(test, feature = "dynamic", not(feature = "sweep"))), allow(dead_code, reason = "the model ABI's tests run the search on a model they install themselves"))]
+pub(crate) fn cpu_run<M: Registry>(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>, spill: &crate::spill::SpillArgs, ck: &CheckpointArgs) -> Result<Value> {
+    with_installed::<M, _>(args, CpuBfs { args, threads, slots, compact, spill, ck })?
 }
 
 /// The CPU search that keeps going past every failure (`--continue`, continue_check.rs)
-pub fn cpu_continue(args: &GenArgs, threads: usize, slots: u64) -> Result<Value> {
-    load_library(args)?;
-    if !args.skip_liveness && with_spec!(args, P, Ok::<bool, Report>(P::meta().live.on))? {
-        bail!("--continue checks safety only; pass --skip-liveness to leave the model's liveness PROPERTIES unchecked");
-    }
+pub struct CpuContinue<'a> {
+    pub args: &'a GenArgs,
+    pub threads: usize,
+    pub slots: u64,
+}
 
-    with_spec!(args, P, crate::continue_check::run::<P>(args.inline, threads, slots, args.trace))
+impl WithModel for CpuContinue<'_> {
+    type Out = Result<Value>;
+
+    fn run<P: Spec>(self) -> Result<Value> {
+        let Self { args, threads, slots } = self;
+        if !args.skip_liveness && P::meta().live.on {
+            bail!("--continue checks safety only; pass --skip-liveness to leave the model's liveness PROPERTIES unchecked");
+        }
+
+        crate::continue_check::run::<P>(args.inline, threads, slots, args.trace)
+    }
 }
 
 /// Depth-first iterative deepening over behaviors of at most `max_depth` states, TLC's
 /// `-dfid` (`dfid.rs`): safety only, on one thread, as TLC runs it
-pub fn cpu_dfid(args: &GenArgs, max_depth: u32) -> Result<Value> {
-    load_library(args)?;
-    if !args.skip_liveness && with_spec!(args, P, Ok::<bool, Report>(P::meta().live.on))? {
-        bail!("--dfid checks invariants, []P properties and deadlock only; the model has other PROPERTIES, so pass --skip-liveness");
-    }
-
-    with_spec!(args, P, crate::dfid::run::<P>(args.inline, max_depth, !args.trace.no_trace))
+pub struct CpuDfid<'a> {
+    pub args: &'a GenArgs,
+    pub max_depth: u32,
 }
 
-/// Walks random behaviors of the model `args` names, `crate::simulate::run`
-pub fn simulate(args: &GenArgs, threads: usize, sim: &crate::simulate::SimArgs) -> Result<Value> {
-    load_library(args)?;
-    with_spec!(args, P, crate::simulate::run::<P>(args, threads, sim))
+impl WithModel for CpuDfid<'_> {
+    type Out = Result<Value>;
+
+    fn run<P: Spec>(self) -> Result<Value> {
+        let Self { args, max_depth } = self;
+        if !args.skip_liveness && P::meta().live.on {
+            bail!("--dfid checks invariants, []P properties and deadlock only; the model has other PROPERTIES, so pass --skip-liveness");
+        }
+
+        crate::dfid::run::<P>(args.inline, max_depth, !args.trace.no_trace)
+    }
+}
+
+/// Walks random behaviors of one model, `crate::simulate::run`
+pub struct Simulate<'a> {
+    pub args: &'a GenArgs,
+    pub threads: usize,
+    pub sim: &'a crate::simulate::SimArgs,
+}
+
+impl WithModel for Simulate<'_> {
+    type Out = Result<Value>;
+
+    fn run<P: Spec>(self) -> Result<Value> {
+        crate::simulate::run::<P>(self.args, self.threads, self.sim)
+    }
 }
 
 pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, slots: u64, ck: &CheckpointArgs) -> Result<Value> {
@@ -1290,25 +1354,40 @@ pub mod gpu {
         LaunchConfig { grid_dim: (threads.div_ceil(BLOCK as u64).max(1) as u32, 1, 1), block_dim: (BLOCK, 1, 1), shared_mem_bytes: 0 }
     }
 
-    pub fn bfs(args: &GenArgs, slots: u64, frontier: u64, cands: u64, levels: bool, compact: Option<u64>, spill: &crate::spill::SpillArgs) -> Result<Value> {
-        let model = args.compiled("the GPU driver")?;
-        if !args.skip_liveness && with_model!(model, P, Ok::<bool, Report>(P::meta().live.on))? {
-            bail!("the GPU driver checks safety only; run gen-cpu-bfs for the model's liveness PROPERTIES, or pass --skip-liveness");
-        }
+    /// `gen-gpu-bfs`: the GPU search of one compiled-in model, safety only
+    pub struct Bfs<'a> {
+        pub args: &'a GenArgs,
+        pub slots: u64,
+        pub frontier: u64,
+        pub cands: u64,
+        pub levels: bool,
+        pub compact: Option<u64>,
+        pub spill: &'a crate::spill::SpillArgs,
+    }
 
-        // the trace search runs on the host, so the kernels stay as they are; it looks at pruned
-        // states only when the kernels checked them
-        let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
-        let checks = if PRUNED_CHECKS {
-            trace::PrunedChecks::Checked
-        } else {
-            trace::PrunedChecks::Unchecked
-        };
-        match (compact, spill.config()?) {
-            (Some(nb), Some(cfg)) => with_model!(model, P, ptx_for::<P>().and_then(|ptx| traced::<P>(crate::spill::gpu::run::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, &cfg), t, checks, threads))),
-            (Some(nb), None) => with_model!(model, P, ptx_for::<P>().and_then(|ptx| traced::<P>(compact_of::<P>(ptx, args.inline, slots, frontier, cands, levels, nb), t, checks, threads))),
-            (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
-            (None, None) => with_model!(model, P, ptx_for::<P>().and_then(|ptx| traced::<P>(bfs_of::<P>(ptx, args.inline, slots, frontier, levels), t, checks, threads))),
+    impl WithModel for Bfs<'_> {
+        type Out = Result<Value>;
+
+        fn run<P: Spec>(self) -> Result<Value> {
+            let Self { args, slots, frontier, cands, levels, compact, spill } = self;
+            if !args.skip_liveness && P::meta().live.on {
+                bail!("the GPU driver checks safety only; run gen-cpu-bfs for the model's liveness PROPERTIES, or pass --skip-liveness");
+            }
+
+            // the trace search runs on the host, so the kernels stay as they are; it looks at
+            // pruned states only when the kernels checked them
+            let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
+            let checks = if PRUNED_CHECKS {
+                trace::PrunedChecks::Checked
+            } else {
+                trace::PrunedChecks::Unchecked
+            };
+            match (compact, spill.config()?) {
+                (Some(nb), Some(cfg)) => ptx_for::<P>().and_then(|ptx| traced::<P>(crate::spill::gpu::run::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, &cfg), t, checks, threads)),
+                (Some(nb), None) => ptx_for::<P>().and_then(|ptx| traced::<P>(compact_of::<P>(ptx, args.inline, slots, frontier, cands, levels, nb), t, checks, threads)),
+                (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
+                (None, None) => ptx_for::<P>().and_then(|ptx| traced::<P>(bfs_of::<P>(ptx, args.inline, slots, frontier, levels), t, checks, threads)),
+            }
         }
     }
 

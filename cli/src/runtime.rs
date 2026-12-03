@@ -34,6 +34,19 @@ impl Tree {
     pub fn kernels_dir(&self) -> PathBuf {
         self.root.join("kernels")
     }
+}
+
+/// The shared tree under `runtime/<hash>/`: the embedded files except the GPU kernels,
+/// which only a GPU build reads, from its own full copy (`write_into`)
+#[derive(Clone, Debug)]
+pub struct SharedTree {
+    pub root: PathBuf,
+}
+
+impl SharedTree {
+    pub fn host_dir(&self) -> PathBuf {
+        self.root.join("host")
+    }
 
     /// The generator's bundled modules (TLC's Bags), passed as the last `--lib` so an
     /// installed generator finds them without its source directory
@@ -42,12 +55,17 @@ impl Tree {
     }
 }
 
+/// Whether the shared tree holds the embedded file `rel`
+fn shared_file(rel: &str) -> bool {
+    !rel.starts_with("kernels/")
+}
+
 /// The shared tree under `runtime/<hash>/`, written once
-pub fn shared(cache: &Cache) -> Result<Tree> {
+pub fn shared(cache: &Cache) -> Result<SharedTree> {
     let root = cache.runtime_dir(hash());
     if !root.join(".complete").is_file() {
         let tmp = cache.scratch("runtime")?;
-        write_into(tmp.path())?;
+        write_files(tmp.path(), shared_file)?;
         std::fs::write(tmp.path().join(".complete"), hash())?;
         std::fs::create_dir_all(root.parent().expect("runtime/<hash> has a parent"))?;
         // another process may have finished the same tree first; either copy is identical
@@ -56,12 +74,17 @@ pub fn shared(cache: &Cache) -> Result<Tree> {
         }
     }
 
-    Ok(Tree { root })
+    Ok(SharedTree { root })
 }
 
 /// Writes every embedded file under `dir`
 pub fn write_into(dir: &Path) -> Result<Tree> {
-    for (rel, contents) in FILES {
+    write_files(dir, |_| true)
+}
+
+/// Writes the embedded files `keep` picks under `dir`
+fn write_files(dir: &Path, keep: impl Fn(&str) -> bool) -> Result<Tree> {
+    for (rel, contents) in FILES.iter().filter(|(rel, _)| keep(rel)) {
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().expect("a file has a parent"))
             .wrap_err_with(|| format!("create {}", path.display()))?;

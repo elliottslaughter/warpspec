@@ -22,6 +22,7 @@ use crate::verify::bundle::{self, BuildOpts, MaxBytes};
 use crate::verify::compact::{self, CompactOpts, DirectHost, ModelSpec};
 use crate::verify::sany_parity::{self, ParityOpts};
 use crate::verify::sweep::{self, SweepOpts};
+use crate::verify::trace_validate::{self, ValidateOpts, Warpspec};
 use crate::verify::traces::{self, TraceOpts};
 
 /// Build, generation, verification, TLC, benchmark, scan, fuzzing and submission tasks for
@@ -130,6 +131,9 @@ pub enum VerifyCmd {
     /// single-worker TLC logs; writes results/gen/trace-check.tsv
     /// (trace-check-metal.tsv)
     Traces(TracesArgs),
+    /// Check every counterexample trace and liveness lasso `warpspec check --json` prints
+    /// against TLC as an independent oracle; writes results/gen/trace-validate.tsv
+    ValidateTraces(ValidateTracesArgs),
     /// Compare the warpspec-syntax front end with SANY on every TLA+ module in the repo;
     /// writes results/syntax/sany-parity.tsv
     SanyParity(SanyParityArgs),
@@ -227,6 +231,42 @@ pub struct TracesArgs {
     /// host binaries
     #[arg(long, value_name = "WARPSPEC")]
     pub warpspec: Option<PathBuf>,
+}
+
+/// `cargo xtask verify validate-traces`
+#[derive(Debug, Args)]
+pub struct ValidateTracesArgs {
+    /// Validate these comma-separated cfg paths instead of the regression fixtures TLC
+    /// fails and every fuzz campaign's regression candidates
+    #[arg(long, value_delimiter = ',')]
+    pub cfgs: Option<Vec<String>>,
+    /// Validate these saved `warpspec check --json` reports instead of running warpspec; each
+    /// report's `spec` and `cfg` fields name its model
+    #[arg(long, conflicts_with = "cfgs")]
+    pub report: Vec<PathBuf>,
+    /// The warpspec binary, with tla-gpu-gen beside it (default:
+    /// $CARGO_TARGET_DIR/release/warpspec, else target/release/warpspec)
+    #[arg(long, env = "WARPSPEC_BIN")]
+    pub warpspec: Option<PathBuf>,
+    /// warpspec's cache directory (default: its own)
+    #[arg(long)]
+    pub cache_dir: Option<PathBuf>,
+    /// The directory holding tla2tools.jar (default: tools/, or the main checkout's from a
+    /// linked worktree)
+    #[arg(long, env = "TRACE_VALIDATE_TOOLS")]
+    pub tools: Option<PathBuf>,
+    /// Cases validated at once
+    #[arg(long, default_value_t = 4)]
+    pub jobs: usize,
+    /// One warpspec check's limit in seconds, runner build included
+    #[arg(long, default_value_t = 600)]
+    pub timeout: u64,
+    /// One TLC run's limit in seconds
+    #[arg(long, default_value_t = 300)]
+    pub tlc_timeout: u64,
+    /// The output file (default results/gen/trace-validate.tsv; none with --report)
+    #[arg(long)]
+    pub tsv: Option<PathBuf>,
 }
 
 /// `cargo xtask verify sany-parity`
@@ -445,6 +485,55 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                     metal: a.warpspec,
                 };
                 return Ok(code(traces::trace_check(&root, &opts)?));
+            }
+            VerifyCmd::ValidateTraces(a) => {
+                let tools = trace_validate::tools_dir(&root, a.tools)?;
+                let oracle = trace_validate::oracle::Oracle::in_tools(
+                    &tools,
+                    Duration::from_secs(a.tlc_timeout),
+                )
+                .map_err(|e| color_eyre::eyre::eyre!(e))?
+                .with_modules([util::community_modules(&root)]);
+                let saved = !a.report.is_empty();
+                let cases = if saved {
+                    a.report
+                        .iter()
+                        .map(|p| trace_validate::report_case(p))
+                        .collect::<Result<Vec<_>>>()?
+                } else {
+                    match a.cfgs.filter(|c| c.iter().any(|s| !s.is_empty())) {
+                        Some(cfgs) => trace_validate::named_cases(&root, &cfgs)?,
+                        None => trace_validate::default_cases(&root)?,
+                    }
+                };
+                let warpspec = if saved {
+                    None
+                } else {
+                    Some(Warpspec {
+                        bin: trace_validate::warpspec_bin(&root, a.warpspec)?,
+                        cache_dir: a.cache_dir,
+                        timeout: Duration::from_secs(a.timeout),
+                    })
+                };
+                let tsv = match (a.tsv, saved) {
+                    (Some(t), _) => Some(t),
+                    (None, false) => Some(root.join("results/gen/trace-validate.tsv")),
+                    (None, true) => None,
+                };
+                let opts = ValidateOpts {
+                    cases,
+                    warpspec,
+                    oracle,
+                    jobs: a.jobs,
+                    work: root.join("target/trace-validate"),
+                    tsv,
+                };
+                let rows = trace_validate::validate_traces(&opts)?;
+                return Ok(code(
+                    !rows
+                        .iter()
+                        .any(|r| r.verdict == trace_validate::RowVerdict::Fail),
+                ));
             }
             VerifyCmd::Compact {
                 gpu,

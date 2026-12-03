@@ -12,6 +12,9 @@ use crate::runner::Simulate;
 #[derive(Debug)]
 pub struct CacheInfo {
     pub key: String,
+    /// The spec, cfg, modules and generator matched a recorded generation, so the generator
+    /// did not run
+    pub inputs_hit: bool,
     /// The runner was already compiled
     pub hit: bool,
     /// `None` under `--no-cache`, whose scratch entry is gone after the run
@@ -207,7 +210,7 @@ impl Report {
             "gpu_ineligible": self.draft.gpu_ineligible,
             "unchecked_assumptions": self.draft.unchecked_assumptions,
             "model": self.draft.model_summary,
-            "cache": self.draft.cache.as_ref().map(|c| json!({ "key": c.key, "hit": c.hit, "dir": c.dir.as_ref().map(|d| d.display().to_string()) })),
+            "cache": self.draft.cache.as_ref().map(|c| json!({ "key": c.key, "inputs_hit": c.inputs_hit, "hit": c.hit, "dir": c.dir.as_ref().map(|d| d.display().to_string()) })),
             "timings": {
                 "generate_s": self.draft.timings.generate_s,
                 "build_s": self.draft.timings.build_s,
@@ -358,9 +361,13 @@ impl Report {
             } else {
                 format!("compile {}", secs(t.build_s))
             };
+            let generate = if c.inputs_hit {
+                "generate cached".to_string()
+            } else {
+                format!("generate {}", secs(t.generate_s))
+            };
             println!(
-                "Times: generate {}, {compile}, run {}, total {}.",
-                secs(t.generate_s),
+                "Times: {generate}, {compile}, run {}, total {}.",
                 secs(t.run_s),
                 secs(t.total_s)
             );

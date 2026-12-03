@@ -1,6 +1,7 @@
 //! The on-disk cache: `runtime/<hash>/` holds the embedded host sources, `models/<key>/`
-//! one generated model and its compiled runner, and `target/` the cargo build directory
-//! every runner shares, so a new model recompiles only the host crate
+//! one generated model and its compiled runner, `inputs/<key>.json` what the generator wrote
+//! for one set of inputs, and `target/` the cargo build directory every runner shares, where
+//! the host library compiles once and a new model recompiles only the runner binary
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use sha2::{Digest, Sha256};
+
+use crate::generator::Generated;
 
 /// The cache root and the directories under it
 #[derive(Clone, Debug)]
@@ -42,6 +45,28 @@ impl Cache {
 
     pub fn model_dir(&self, key: &str) -> PathBuf {
         self.root.join("models").join(key)
+    }
+
+    /// The generation recorded for the generator inputs `key` (`generator::input_key`)
+    pub fn recorded(&self, key: &str) -> Option<Generated> {
+        let text = std::fs::read(self.inputs_file(key)).ok()?;
+        serde_json::from_slice(&text).ok()
+    }
+
+    /// Records `generated` as what the generator wrote for the inputs `key`
+    pub fn record(&self, key: &str, generated: &Generated) -> Result<()> {
+        let path = self.inputs_file(key);
+        let dir = path.parent().expect("inputs/<key>.json has a parent");
+        std::fs::create_dir_all(dir).wrap_err_with(|| format!("create {}", dir.display()))?;
+        let tmp = path.with_extension(format!("partial-{}", std::process::id()));
+        std::fs::write(&tmp, serde_json::to_vec(generated)?)
+            .wrap_err_with(|| format!("write {}", tmp.display()))?;
+        std::fs::rename(&tmp, &path)
+            .wrap_err_with(|| format!("rename {} to {}", tmp.display(), path.display()))
+    }
+
+    fn inputs_file(&self, key: &str) -> PathBuf {
+        self.root.join("inputs").join(format!("{key}.json"))
     }
 
     /// The cargo target directory every runner build shares

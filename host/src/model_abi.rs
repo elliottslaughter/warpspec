@@ -1230,7 +1230,7 @@ mod tests {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let spill = SpillArgs { spill: None, spill_ram: None };
         let name = P::meta().name;
-        let want = outcome(generated::cpu_run(&args(Some(name), false), 4, 1 << 23, compact, &spill, &CheckpointArgs::default()));
+        let want = outcome(generated::cpu_run::<generated::Models>(&args(Some(name), false), 4, 1 << 23, compact, &spill, &CheckpointArgs::default()));
         let t = args(None, true).trace;
         // --continue and --dfid run the same model through their own drivers
         // a fixed seed walks the same behaviors on one worker, so both runs see the same states
@@ -1251,7 +1251,7 @@ mod tests {
         for own_fp in [true, false] {
             unsafe { install(Bridge::<P>::vtable(own_fp), None, P::meta().code) }.unwrap();
             assert_eq!(installed_width(), width_for(P::W).unwrap());
-            let got = outcome(generated::cpu_run(&args(None, true), 4, 1 << 23, compact, &spill, &CheckpointArgs::default()));
+            let got = outcome(generated::cpu_run::<generated::Models>(&args(None, true), 4, 1 << 23, compact, &spill, &CheckpointArgs::default()));
             assert_eq!(got, want, "{name} through the ABI (own fingerprint: {own_fp})");
             if let Some((want_continue, want_dfid, want_sim)) = &others {
                 let got = outcome(with_dynamic!(D, crate::continue_check::run::<D>(false, 4, 1 << 23, t)));
@@ -1399,7 +1399,7 @@ mod tests {
         });
         assert!(msg.contains("fingerprint returned 0"), "{msg}");
         // a whole run stops too, rather than merging every state into one key
-        assert!(catch_unwind(AssertUnwindSafe(|| generated::cpu_run(&args(None, true), 2, 1 << 16, None, &spill, &CheckpointArgs::default()))).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| generated::cpu_run::<generated::Models>(&args(None, true), 2, 1 << 16, None, &spill, &CheckpointArgs::default()))).is_err());
 
         with(&|v| {
             v.fingerprint = None;
