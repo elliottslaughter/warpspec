@@ -233,12 +233,33 @@ impl<'a> Gen<'a> {
             _ => None,
         };
         if let Some((d, c)) = parts {
-            let mut acc = self.eq(cx, dom, &d)?;
+            // TLC tests the range only for a function of the set's domain, so a value
+            // outside the range of one with another domain is no error
+            let same = self.eq(cx, dom, &d)?;
+            if matches!(same, V::C(CV::Bool(false))) {
+                return Ok(same);
+            }
+            let mut acc = same.clone();
             for (_, g, v) in es {
-                let inside = match g {
-                    V::B(gc) => Self::under(cx, gc, true, |cx| self.mem(cx, v, &c))?,
-                    _ => self.mem(cx, v, &c)?,
-                };
+                if matches!(g, V::C(CV::Bool(false))) {
+                    continue;
+                }
+                let guards: Vec<&str> = [&same, g]
+                    .into_iter()
+                    .filter_map(|x| match x {
+                        V::B(c) => Some(c.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                // a value staging finds outside the range's kind is TLC's error only where
+                // the guards say the test is reached
+                let inside = Self::under_all(cx, &guards, |cx| match self.mem(cx, v, &c) {
+                    Err(m) if m.starts_with(crate::cv::EVAL_ERROR) && !guards.is_empty() => {
+                        self.check(cx, "false".into(), Kind::Error);
+                        Ok(V::C(CV::Bool(false)))
+                    }
+                    r => r,
+                })?;
                 let out = self.not(cx, g.clone())?;
                 let ok = self.or(cx, out, inside)?;
                 acc = self.and(cx, acc, ok)?;
@@ -263,6 +284,19 @@ impl<'a> Gen<'a> {
                 if matches!(a, V::Map(..)) { b } else { a }
             ));
         };
+        // two functions over one sparse set: one entry per slot of it in each, whose
+        // members are the same values staged twice, so only the bodies differ
+        if matches!(**da, V::Sparse(..))
+            && ea.len() == eb.len()
+            && format!("{da:?}") == format!("{db:?}")
+        {
+            let mut es = Vec::new();
+            for ((k, g, v), (_, _, w)) in ea.iter().zip(eb) {
+                let v2 = self.select(cx, c, v.clone(), w.clone())?;
+                es.push((k.clone(), g.clone(), v2));
+            }
+            return Ok(V::Map(da.clone(), es));
+        }
         let same_keys = ea.len() == eb.len()
             && ea
                 .iter()

@@ -1930,6 +1930,15 @@ impl<'a> Gen<'a> {
         r
     }
 
+    /// `f` with the checks it records guarded by every one of `cs` holding
+    fn under_all<T>(cx: &mut Cx, cs: &[&str], f: impl FnOnce(&mut Cx) -> T) -> T {
+        let n = cx.conds.len();
+        cx.conds.extend(cs.iter().map(|c| c.to_string()));
+        let r = f(cx);
+        cx.conds.truncate(n);
+        r
+    }
+
     fn select_set(&self, cx: &mut Cx, cs: &str, a: &V, b: &V, u: Rc<Univ>) -> R<V> {
         let x = Self::under(cx, cs, true, |cx| self.to_mask(cx, a, &u))?;
         let y = Self::under(cx, cs, false, |cx| self.to_mask(cx, b, &u))?;
@@ -5010,13 +5019,22 @@ impl<'a> Gen<'a> {
     /// run. `a` outside `S` is TLC's error applying a function outside its domain. None for
     /// any other `f`
     fn apply_cons(&self, cx: &mut Cx, env: &Env<'a>, f: &'a Ast, a: &'a Ast) -> R<Option<V>> {
-        let (bs, body, e) = match f {
-            Ast::FuncCons(bs, body) => (bs, &**body, env.clone()),
-            Ast::Apply(n, opargs) => match self.user_call(env, n, opargs)? {
-                Some((Ast::FuncCons(bs, body), e)) => (bs, &**body, e),
+        // an operator whose body is another's call, as `Wrap(S) == F(S)`, is followed to the
+        // function it builds, a bounded number of calls deep so a recursive one stops
+        const MAX_ALIASES: usize = 16;
+        let (mut f, mut e) = (f, env.clone());
+        let mut hops = 0;
+        let (bs, body) = loop {
+            match f {
+                Ast::FuncCons(bs, body) => break (bs, &**body),
+                Ast::Apply(n, opargs) if hops < MAX_ALIASES => {
+                    match self.user_call(&e, n, opargs)? {
+                        Some((g, e2)) => (f, e, hops) = (g, e2, hops + 1),
+                        None => return Ok(None),
+                    }
+                }
                 _ => return Ok(None),
-            },
-            _ => return Ok(None),
+            }
         };
         let [b] = &bs[..] else { return Ok(None) };
         let [x] = &b.names[..] else { return Ok(None) };

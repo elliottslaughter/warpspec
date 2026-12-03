@@ -1606,6 +1606,132 @@
           "stateDepth": 3
         }
       ]
+    },
+    {
+      "path": "specs/regress/SparseRecClash.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseRecClash.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseTupClash.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseTupClash.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseEqClash.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseEqClash.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseClashMiss.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseClashMiss.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseDiffEmpty.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseDiffEmpty.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseDiffKind.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseDiffKind.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/LazyAlias.tla",
+      "models": [
+        {
+          "path": "specs/regress/LazyAlias.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapDomOther.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapDomOther.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapDomRange.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapDomRange.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapIfSparse.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapIfSparse.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseHugeBase.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseHugeBase.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 4,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseCap64.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseCap64.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
     }
   ]
 }

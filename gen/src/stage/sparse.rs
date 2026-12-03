@@ -345,12 +345,18 @@ impl Gen<'_> {
         };
         // TLC compares `x` with the members and stops on a Boolean, integer or string
         // compared with a value of another of those kinds, so `TRUE \in s` for a nonempty
-        // set of integers is its error rather than FALSE
-        if let (Some(a), Some(b)) = (Scalar::of_value(x), Scalar::of_type(t))
-            && a != b
-        {
+        // set of integers is its error rather than FALSE, as is a record whose field clashes
+        // so with a member's that TLC reaches
+        if clashes(t, x) {
             if lit(n) != Some(0) {
-                self.check(cx, format!("({n}) == 0"), Kind::Error);
+                let mut err = V::C(CV::Bool(false));
+                for (m, g) in self.sp_members(cx, s)? {
+                    let c = self.tlc_clash(cx, t, x, &m)?;
+                    let hit = self.and(cx, g, c)?;
+                    err = self.or(cx, err, hit)?;
+                }
+                let ok = self.not(cx, err)?;
+                self.check(cx, bv(&ok)?, Kind::Error);
             }
             return Ok(V::C(CV::Bool(false)));
         }
@@ -391,7 +397,7 @@ impl Gen<'_> {
                 let xs = c.elems()?;
                 if xs.len() > MAX_ITEMS {
                     return Err(format!(
-                        "a set of {} members meets a sparse set, which holds at most {MAX_SET_CAP}",
+                        "a constant set of {} members meets a sparse set, past the {MAX_ITEMS} the generator unrolls",
                         xs.len()
                     ));
                 }
@@ -677,11 +683,20 @@ impl Gen<'_> {
                 self.sp_keep(cx, &a, keep)
             }
             // a set that is not sparse less a sparse one: a's own kind of set, less each
-            // member the sparse one holds
+            // member the sparse one holds. TLC tests only a's members against b, so a value
+            // a may hold but does not raises none of the errors the test may
             _ => {
                 let mut picked = Vec::new();
                 for (x, g) in self.domain_of(cx, &a)? {
-                    let inside = self.sp_mem(cx, &V::C(x.clone()), &b)?;
+                    let x_in = V::C(x.clone());
+                    let inside = match &g {
+                        V::C(CV::Bool(false)) => {
+                            picked.push((x, g));
+                            continue;
+                        }
+                        V::B(c) => Self::under(cx, c, true, |cx| self.sp_mem(cx, &x_in, &b))?,
+                        _ => self.sp_mem(cx, &x_in, &b)?,
+                    };
                     let out = self.not(cx, inside)?;
                     picked.push((x, self.and(cx, g, out)?));
                 }
@@ -778,10 +793,14 @@ impl Gen<'_> {
                 let y = self.to_sparse(cx, b, &t, self.sp_room(b)?, Kind::Overflow)?;
                 self.sp_eq(cx, &x, &y)
             }
-            (V::Sparse(t, _, ks), V::C(c)) | (V::C(c), V::Sparse(t, _, ks)) => {
+            (V::Sparse(t, n, ks), V::C(c)) | (V::C(c), V::Sparse(t, n, ks)) => {
                 let xs = c.elems()?;
                 if xs.len() > ks.len() {
                     return Ok(V::C(CV::Bool(false)));
+                }
+                let s = if matches!(a, V::Sparse(..)) { a } else { b };
+                if xs.iter().any(|x| clashes(t, &V::C(x.clone()))) {
+                    return self.sp_eq_clash(cx, s, n, &xs);
                 }
                 let Some(keys) = xs
                     .iter()
@@ -790,7 +809,6 @@ impl Gen<'_> {
                 else {
                     return Ok(V::C(CV::Bool(false)));
                 };
-                let s = if matches!(a, V::Sparse(..)) { a } else { b };
                 let lits = self.sp_build(
                     cx,
                     t,
@@ -808,6 +826,36 @@ impl Gen<'_> {
                 self.and(cx, one, two)
             }
         }
+    }
+
+    /// `s = c` for a sparse set `s` of `n` members and the members `xs` of a constant set,
+    /// one of which clashes with `s`'s type: FALSE, but TLC compares sets of one size member
+    /// by member in order, stopping at the first unequal pair, and stops with an error when
+    /// that pair is one it refuses to compare
+    fn sp_eq_clash(&self, cx: &mut Cx, s: &V, n: &str, xs: &[CV]) -> R<V> {
+        let V::Sparse(t, ..) = s else { unreachable!() };
+        let members = self.sp_members(cx, s)?;
+        if members.len() < xs.len() {
+            return Ok(V::C(CV::Bool(false)));
+        }
+        let mut reached = match lit(n) {
+            Some(c) => V::C(CV::Bool(c == xs.len() as u64)),
+            None => V::B(self.t(cx, "bool", format!("({n}) == {}", xs.len()))),
+        };
+        let mut err = V::C(CV::Bool(false));
+        for (x, (m, _)) in xs.iter().zip(&members) {
+            let x = V::C(x.clone());
+            if clashes(t, &x) {
+                let c = self.tlc_clash(cx, t, &x, m)?;
+                err = self.and(cx, reached, c)?;
+                break;
+            }
+            let same = self.eq(cx, &x, m)?;
+            reached = self.and(cx, reached, same)?;
+        }
+        let ok = self.not(cx, err)?;
+        self.check(cx, bv(&ok)?, Kind::Error);
+        Ok(V::C(CV::Bool(false)))
     }
 
     /// `IF c THEN a ELSE b` where an arm is a sparse set
@@ -962,6 +1010,106 @@ impl Gen<'_> {
         }
         Ok(())
     }
+}
+
+impl Gen<'_> {
+    /// Whether TLC stops comparing `x`, which `clashes` with type `t`, with `m`, a value of
+    /// `t`: it compares a record's fields by name and a tuple's elements in order, stopping
+    /// at the first that differ, so a clash counts only where every field before it is equal
+    fn tlc_clash(&self, cx: &mut Cx, t: &Ty, x: &V, m: &V) -> R<V> {
+        let tf = Self::scalar_clash(t, x);
+        if tf || !clashes(t, x) {
+            return Ok(V::C(CV::Bool(tf)));
+        }
+        let xf = cmp_fields(t, x).expect("a clash inside a value with fields");
+        // a variant record's member has the field set TLC compares values under only when
+        // its shape is the probe's
+        let (mut reached, mf) = match (t, rec_parts(m)) {
+            (Ty::Var { .. }, Some((shape, mf))) => {
+                let names = CV::set(xf.iter().map(|(k, ..)| k.clone()).collect());
+                let same = self.eq(cx, &shape, &V::C(names))?;
+                (same, mf.into_iter().map(|(n, v)| (CV::Str(n), v)).collect())
+            }
+            _ => (
+                V::C(CV::Bool(true)),
+                graph(m).ok_or_else(|| format!("a member of {t:?} without fields: {m:?}"))?,
+            ),
+        };
+        for (k, xv, ft) in &xf {
+            let Some((_, mv)) = mf.iter().find(|(j, _)| j == k) else {
+                return Err(format!("field {k} missing from a member of {t:?}"));
+            };
+            // a field that clashes equals no member's, so TLC compares no further
+            if clashes(ft, xv) {
+                let c = self.tlc_clash(cx, ft, xv, mv)?;
+                return self.and(cx, reached, c);
+            }
+            let same = self.eq(cx, xv, mv)?;
+            reached = self.and(cx, reached, same)?;
+            if matches!(reached, V::C(CV::Bool(false))) {
+                break;
+            }
+        }
+        Ok(V::C(CV::Bool(false)))
+    }
+
+    /// Whether `x` and a value of type `t` are scalars of kinds TLC refuses to compare
+    fn scalar_clash(t: &Ty, x: &V) -> bool {
+        matches!((Scalar::of_value(x), Scalar::of_type(t)), (Some(a), Some(b)) if a != b)
+    }
+}
+
+/// Whether comparing `x` with some value of type `t` stops TLC: a scalar of a kind
+/// `Scalar` refuses to compare with the type's, or such a scalar inside a record or tuple
+/// whose fields are the type's
+pub(super) fn clashes(t: &Ty, x: &V) -> bool {
+    Gen::scalar_clash(t, x)
+        || cmp_fields(t, x).is_some_and(|xf| xf.iter().any(|(_, v, ft)| clashes(ft, v)))
+}
+
+/// A field of a record or tuple compared with a member: its key, its value, and the type
+/// the member's field has
+type CmpField<'t> = (CV, V, &'t Ty);
+
+/// The fields of `x` in the order TLC compares them, with the type `t` gives each, when `x`
+/// is a record of one of `t`'s field sets or a tuple of `t`'s length
+fn cmp_fields<'t>(t: &'t Ty, x: &V) -> Option<Vec<CmpField<'t>>> {
+    let xf: Vec<(CV, V)> = match rec_parts(x) {
+        Some((V::C(_), fs)) => fs.into_iter().map(|(n, v)| (CV::Str(n), v)).collect(),
+        Some(_) => return None,
+        None => graph(x)?,
+    };
+    let fts = match t {
+        Ty::Rec(fs) => (fs.len() == xf.len()
+            && fs
+                .iter()
+                .zip(&xf)
+                .all(|((n, _), (k, _))| *k == CV::Str(n.clone())))
+        .then(|| fs.iter().map(|(_, t)| t).collect())?,
+        Ty::Fun(kv) => (kv.len() == xf.len() && kv.iter().zip(&xf).all(|((j, _), (k, _))| j == k))
+            .then(|| kv.iter().map(|(_, t)| t).collect())?,
+        Ty::Var { shapes, fields } => {
+            let names = CV::set(xf.iter().map(|(k, _)| k.clone()).collect());
+            if !shapes.list.contains(&names) {
+                return None;
+            }
+            xf.iter()
+                .map(|(k, _)| {
+                    fields
+                        .iter()
+                        .find(|(n, _)| CV::Str(n.clone()) == *k)
+                        .map(|(_, t)| t)
+                })
+                .collect::<Option<Vec<_>>>()?
+        }
+        _ => return None,
+    };
+    Some(
+        xf.into_iter()
+            .zip(fts)
+            .map(|((k, v), ft): ((CV, V), &Ty)| (k, v, ft))
+            .collect(),
+    )
 }
 
 /// The kinds of value TLC refuses to compare with one another: a Boolean, an integer or a

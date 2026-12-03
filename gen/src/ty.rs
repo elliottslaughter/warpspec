@@ -152,6 +152,10 @@ fn first_len(vals: &[CV]) -> usize {
 /// packs as a `Ty::Sparse` list of its members
 pub const MAX_SET_BITS: usize = 4096;
 
+/// The most values a SUBSET's base is listed with; past this, listing it to type its members
+/// could exhaust memory, so its type comes from its description
+const MAX_LISTED_BASE: u128 = 1 << 20;
+
 /// The widest packed sequence, held in a u128; its elements still fit a word each
 pub const WIDE_BITS: u32 = 128;
 
@@ -179,8 +183,9 @@ pub fn seq_fit(ew: u32, bits: u32) -> usize {
 /// The members a sparse set holds when no `Cardinality(v) <= k` bound gives its capacity
 pub const DEFAULT_SET_CAP: usize = 16;
 
-/// The most members one sparse set may hold, so its slot loops stay small
-pub const MAX_SET_CAP: usize = 64;
+/// The most slots one sparse set may have, so its slot loops stay small: a `Cardinality(v) <= 64`
+/// bound and the one member a successor may grow past it
+pub const MAX_SET_CAP: usize = 65;
 
 pub fn clog2(n: u128) -> u32 {
     if n <= 1 {
@@ -260,13 +265,20 @@ impl Ty {
                     let ct = Ty::of_set(c)?;
                     Ty::Fun(d.elems()?.into_iter().map(|k| (k, ct.clone())).collect())
                 }
-                // sets of sets too many for a bitset, as SUBSET of a described SUBSET: a
-                // sparse set typed from the inner powerset, never listing its members
+                // sets of sets too many for a bitset, as SUBSET of a described SUBSET, and
+                // bases too wide to list, as a record set whose fields multiply to millions:
+                // a sparse set typed from the base itself, never listing its members. Any
+                // other base is listed, and `sparsify` types a wide one from its members
                 Sym::Subset(b)
-                    if matches!(b, CV::Sym(x) if matches!(**x, Sym::Subset(_)))
-                        && b.count().is_some_and(|n| n > MAX_SET_BITS as u128) =>
+                    if b.count().is_some_and(|n| {
+                        n > MAX_LISTED_BASE
+                            || n > MAX_SET_BITS as u128
+                                && matches!(b, CV::Sym(x) if matches!(**x, Sym::Subset(_)))
+                    }) =>
                 {
-                    let elem = Ty::of_set(b)?;
+                    let elem = Ty::of_set(b).map_err(|m| {
+                        format!("SUBSET {b} is too wide to list and its members have no packed type: {m}")
+                    })?;
                     elem.key_segments()?;
                     Ty::Sparse {
                         elem: Box::new(elem),
@@ -1302,7 +1314,8 @@ impl Layout {
                         cap.ok_or_else(|| format!("{path}: a sparse set without a capacity"))?;
                     if cap > MAX_SET_CAP {
                         return Err(format!(
-                            "{path}: a sparse set of up to {cap} members is over the {MAX_SET_CAP} one may hold"
+                            "{path}: a sparse set of {cap} slots is over the {MAX_SET_CAP} one may have, a `Cardinality` bound of at most {}",
+                            MAX_SET_CAP - 1
                         ));
                     }
                     // a slot holds a member's order key, which key_segments fits in a word
