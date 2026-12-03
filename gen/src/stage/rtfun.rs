@@ -104,8 +104,31 @@ impl<'a> Gen<'a> {
             (b, a)
         };
         let V::Map(dom, es) = m else { unreachable!() };
+        match other {
+            V::Seq(t, c) => return self.map_eq_seq(cx, m, t, c),
+            // a function among several: equal to the one it is
+            V::E(u, _) => {
+                let mut acc = V::C(CV::Bool(false));
+                for y in u.list.clone() {
+                    let is = self.eq(cx, other, &V::C(y.clone()))?;
+                    if matches!(is, V::C(CV::Bool(false))) {
+                        continue;
+                    }
+                    let e = match &is {
+                        V::B(g) => Self::under(cx, g, true, |cx| self.map_eq(cx, m, &V::C(y)))?,
+                        _ => self.map_eq(cx, m, &V::C(y))?,
+                    };
+                    let both = self.and(cx, is, e)?;
+                    acc = self.or(cx, acc, both)?;
+                }
+                return Ok(acc);
+            }
+            _ => {}
+        }
         let Some(od) = self.fn_domain(other) else {
-            return Ok(V::C(CV::Bool(false)));
+            return Err(format!(
+                "comparing a function over a runtime domain with {other:?}"
+            ));
         };
         let same = self.eq(cx, dom, &od)?;
         if matches!(same, V::C(CV::Bool(false))) {
@@ -113,12 +136,58 @@ impl<'a> Gen<'a> {
         }
         let mut acc = same.clone();
         for (key, g, v) in es {
-            // the other function is applied only at a member of both domains
+            // the other function is applied only at a member of both domains, so a constant
+            // function is never applied, at generation time, outside its own
             let reach = self.and(cx, same.clone(), g.clone())?;
+            let inside = self.mem(cx, key, &od)?;
+            let reach = self.and(cx, reach, inside)?;
             let w = match &reach {
                 V::C(CV::Bool(false)) => continue,
                 V::B(c) => Self::under(cx, c, true, |cx| self.apply(cx, other, key))?,
                 _ => self.apply(cx, other, key)?,
+            };
+            let e = self.eq(cx, v, &w)?;
+            let out = self.not(cx, g.clone())?;
+            let ok = self.or(cx, out, e)?;
+            acc = self.and(cx, acc, ok)?;
+        }
+        Ok(acc)
+    }
+
+    /// `m = q` for a function `m` over a runtime domain and a sequence `q` (of type `t`,
+    /// code `c`): the domain has Len(q) members, each in 1..Len(q), and the values agree
+    fn map_eq_seq(&self, cx: &mut Cx, m: &V, t: &Ty, c: &str) -> R<V> {
+        let V::Map(_, es) = m else { unreachable!() };
+        let len = self.seq_len(cx, t, c);
+        let mut count = V::C(CV::Int(0));
+        let mut acc = V::C(CV::Bool(true));
+        for (key, g, _) in es {
+            let one = self.select(cx, g, V::C(CV::Int(1)), V::C(CV::Int(0)))?;
+            count = self.arith(cx, "+", count, one)?;
+            let inside = match key {
+                V::C(CV::Int(_)) | V::I(_) => {
+                    let lo = self.arith(cx, ">=", key.clone(), V::C(CV::Int(1)))?;
+                    let hi = self.arith(cx, "<=", key.clone(), len.clone())?;
+                    self.and(cx, lo, hi)?
+                }
+                _ => V::C(CV::Bool(false)),
+            };
+            let out = self.not(cx, g.clone())?;
+            let ok = self.or(cx, out, inside)?;
+            acc = self.and(cx, acc, ok)?;
+        }
+        let sized = self.eq(cx, &count, &len)?;
+        let same = self.and(cx, acc, sized)?;
+        if matches!(same, V::C(CV::Bool(false))) {
+            return Ok(same);
+        }
+        let mut acc = same.clone();
+        for (key, g, v) in es {
+            let reach = self.and(cx, same.clone(), g.clone())?;
+            let w = match &reach {
+                V::C(CV::Bool(false)) => continue,
+                V::B(r) => Self::under(cx, r, true, |cx| self.seq_at(cx, t, c, key))?,
+                _ => self.seq_at(cx, t, c, key)?,
             };
             let e = self.eq(cx, v, &w)?;
             let out = self.not(cx, g.clone())?;

@@ -1536,6 +1536,18 @@
           "result": "safety failure: Short"
         }
       ]
+    },
+    {
+      "path": "specs/regress/SparseMem.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseMem.cfg",
+          "result": "success",
+          "distinctStates": 2292,
+          "totalStates": 7727,
+          "stateDepth": 5
+        }
+      ]
     }
   ]
 }

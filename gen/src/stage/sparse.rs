@@ -80,6 +80,9 @@ impl Gen<'_> {
 
     /// The packed code of the order key `key` of type `t`, as a Rust expression
     pub(crate) fn code_expr(t: &Ty, key: &str) -> R<String> {
+        if let Some(k) = lit(key) {
+            return Ok(format!("{}u64", Self::code_bits(t, k)?));
+        }
         let perm = key_perm(t)?;
         if key_is_code(&perm) {
             return Ok(key.to_string());
@@ -113,6 +116,16 @@ impl Gen<'_> {
         }))
     }
 
+    /// The packed code of a constant order key, `key_bits` undone
+    pub(crate) fn code_bits(t: &Ty, key: u64) -> R<u64> {
+        Ok(key_perm(t)?.iter().fold(0, |c, (s, d)| {
+            c | match *s {
+                KeySeg::Bits { off, w } => ((key >> d) & mask(w)) << off,
+                KeySeg::Set { off, n } => rev_bits(!(key >> d) & mask(n), n) << off,
+            }
+        }))
+    }
+
     /// The order key of a constant member, or None when type `t` cannot hold it
     pub(crate) fn key_const(&self, t: &Ty, x: &CV) -> Option<u64> {
         // a member's code fits a word, as key_segments checks
@@ -120,7 +133,8 @@ impl Gen<'_> {
         Self::key_bits(t, code).ok()
     }
 
-    /// Each slot of a sparse set as (member, whether the slot holds one), one per slot
+    /// Each slot of a sparse set as (member, whether the slot holds one), one per slot that
+    /// may be used
     pub(super) fn sp_members(&self, cx: &mut Cx, s: &V) -> R<Vec<(V, V)>> {
         let V::Sparse(t, n, ks) = s else {
             return Err(format!("expected a sparse set, got {s:?}"));
@@ -128,12 +142,17 @@ impl Gen<'_> {
         let mut out = Vec::new();
         for (i, k) in ks.iter().enumerate() {
             let g = self.slot_used(cx, n, i);
-            let code = match lit(k) {
-                Some(_) => k.clone(),
-                None => {
-                    let e = Self::code_expr(t, k)?;
-                    if e == *k { e } else { self.t(cx, "u64", e) }
-                }
+            // a slot known to be unused holds padding, not a member, which must not be
+            // re-encoded or tested; such slots follow every used one
+            if matches!(g, V::C(CV::Bool(false))) {
+                continue;
+            }
+            // a literal key converts to a literal code, which decodes to constants
+            let e = Self::code_expr(t, k)?;
+            let code = if e == *k || lit(&e).is_some() {
+                e
+            } else {
+                self.t(cx, "u64", e)
             };
             let x = self.decode(cx, t, &code)?;
             out.push((x, g));
@@ -183,10 +202,36 @@ impl Gen<'_> {
             }
             (Ty::Bool, B(_)) => C(CV::Bool(true)),
             (Ty::Enum(u), _) => self.mem(cx, v, &C(CV::Set(u.list.clone())))?,
-            (Ty::Rec(_) | Ty::Fun(_), Var(..)) => {
+            (Ty::Rec(_) | Ty::Var { .. }, Var(..)) | (Ty::Var { .. }, _) => {
+                self.sp_fits_rec(cx, t, v)?
+            }
+            (Ty::Fun(_), Var(..)) => {
                 return Err(format!(
                     "a variant record tested against a sparse set of {t:?}"
                 ));
+            }
+            // a bitset fits when it holds nothing outside the type's universe
+            (Ty::Set(tu), Set(u, ws)) => {
+                let mut acc = C(CV::Bool(true));
+                for (i, y) in u.list.iter().enumerate() {
+                    let (code, m) = &ws[i / 64];
+                    if tu.idx.contains_key(y) || m >> (i % 64) & 1 == 0 {
+                        continue;
+                    }
+                    let bit = self.bit(cx, code, (i % 64) as u32);
+                    let clear = self.not(cx, bit)?;
+                    acc = self.and(cx, acc, clear)?;
+                }
+                acc
+            }
+            (Ty::Set(tu), Elems(xs)) => {
+                let all = C(CV::Set(tu.list.clone()));
+                let mut acc = C(CV::Bool(true));
+                for x in xs {
+                    let inside = self.mem(cx, x, &all)?;
+                    acc = self.and(cx, acc, inside)?;
+                }
+                acc
             }
             (Ty::Rec(_) | Ty::Fun(_), _) => {
                 let kv: Vec<(CV, &Ty)> = match t {
@@ -209,6 +254,55 @@ impl Gen<'_> {
             }
             _ => C(CV::Bool(false)),
         })
+    }
+
+    /// Whether the record `v`, whose field set may vary, fits the record type `t` (`Ty::Rec`
+    /// or `Ty::Var`): it has one of the type's field sets and each of its fields fits
+    fn sp_fits_rec(&self, cx: &mut Cx, t: &Ty, v: &V) -> R<V> {
+        use V::C;
+        let (shapes, fields): (Vec<CV>, &[(String, Ty)]) = match t {
+            Ty::Rec(fs) => (
+                vec![CV::set(
+                    fs.iter().map(|(n, _)| CV::Str(n.clone())).collect(),
+                )],
+                fs,
+            ),
+            Ty::Var { shapes, fields } => (shapes.list.clone(), fields),
+            _ => unreachable!(),
+        };
+        let Some((shape, vf)) = rec_parts(v) else {
+            return Ok(C(CV::Bool(false)));
+        };
+        let have = match &shape {
+            V::E(u, _) => u.list.clone(),
+            V::C(c) => vec![c.clone()],
+            _ => unreachable!(),
+        };
+        let mut acc = C(CV::Bool(false));
+        for sh in have {
+            if !shapes.contains(&sh) {
+                continue;
+            }
+            let mut ok = self.eq(cx, &shape, &C(sh.clone()))?;
+            for n in sh.elems()? {
+                let CV::Str(n) = n else {
+                    return Err(format!("a field set holding {n:?}"));
+                };
+                let (Some((_, ft)), Some((_, x))) = (
+                    fields.iter().find(|(m, _)| *m == n),
+                    vf.iter().find(|(m, _)| *m == n),
+                ) else {
+                    return Err(format!("field {n} of no shape"));
+                };
+                let fits = match &ok {
+                    V::B(g) => Self::under(cx, g, true, |cx| self.sp_fits(cx, ft, x))?,
+                    _ => self.sp_fits(cx, ft, x)?,
+                };
+                ok = self.and(cx, ok, fits)?;
+            }
+            acc = self.or(cx, acc, ok)?;
+        }
+        Ok(acc)
     }
 
     /// The order key of `v` as a member of type `t`; a value the type cannot hold stops the

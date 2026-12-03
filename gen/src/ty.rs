@@ -419,7 +419,7 @@ impl Ty {
         let names =
             |fs: &[(String, Ty)]| CV::set(fs.iter().map(|(n, _)| CV::Str(n.clone())).collect());
         let merge = |u: &Univ, w: &Univ| {
-            let CV::Set(list) = CV::set(u.list.iter().chain(&w.list).cloned().collect()) else {
+            let CV::Set(list) = CV::listed(u.list.iter().chain(&w.list).cloned().collect()) else {
                 unreachable!()
             };
             Rc::new(Univ::new(list))
@@ -954,7 +954,7 @@ impl Ty {
         let column = |f: &dyn Fn(&CV) -> Option<CV>| -> R<Ty> {
             let vals: Option<Vec<CV>> = list.iter().map(f).collect();
             let vals = vals.ok_or("members of different shapes")?;
-            let CV::Set(vals) = CV::set(vals) else {
+            let CV::Set(vals) = CV::listed(vals) else {
                 unreachable!()
             };
             Ty::elem_of(&vals)
@@ -982,7 +982,7 @@ impl Ty {
                 } else {
                     let mut acc: Option<Ty> = None;
                     for (_, xs) in groups {
-                        let CV::Set(xs) = CV::set(xs) else {
+                        let CV::Set(xs) = CV::listed(xs) else {
                             unreachable!()
                         };
                         let t = Ty::rec_of(&xs)?;
@@ -1016,7 +1016,7 @@ impl Ty {
                 for x in list {
                     all.extend(x.elems()?);
                 }
-                let CV::Set(all) = CV::set(all) else {
+                let CV::Set(all) = CV::listed(all) else {
                     unreachable!()
                 };
                 Ty::Set(Rc::new(Univ::new(all)))
@@ -1035,7 +1035,7 @@ impl Ty {
         let column = |f: &dyn Fn(&CV) -> Option<CV>| -> R<Ty> {
             let vals: Option<Vec<CV>> = list.iter().map(f).collect();
             let vals = vals.ok_or("members of different shapes")?;
-            let CV::Set(vals) = CV::set(vals) else {
+            let CV::Set(vals) = CV::listed(vals) else {
                 unreachable!()
             };
             Ty::elem_of(&vals)
