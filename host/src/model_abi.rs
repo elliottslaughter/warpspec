@@ -15,7 +15,10 @@
 //! reports each copy of a successor; `--dump-dot` and `--coverage` refuse an older library.
 //! Version 4 appends `runtime`, which a model running TLC's `TLCGet`, `TLCSet`, `Print` or
 //! `PrintT` sets: the runner installs the checker's runtime (`crate::rt`) in it before any
-//! other callback, and calls its `start` once before the search
+//! other callback, and calls its `start` once before the search. Version 5 appends `pruned`,
+//! which a model that checks the states CONSTRAINT or ACTION_CONSTRAINT prunes sets, as TLC
+//! checks them: Init's pruned states that fail, the `SUCC_PRUNED` event, and the callbacks a
+//! counterexample trace ending in a pruned state is printed through
 //!
 //! A state is `words` 64-bit words. The drivers keep states in fixed-size arrays, so a model of
 //! `words` words runs as `DynamicSpec<W>` for the smallest width in `WIDTHS` that holds it, with
@@ -49,9 +52,10 @@ use crate::generated::{GenSink, LiveCheck, LiveMeta, ModelCode, OverflowAction, 
 use crate::trace;
 
 /// The version of the table layout this runner reads, and a model it builds declares
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 /// The oldest table layout this runner reads: version 1 is version 2 without `overflow_slot`,
-/// version 3 is version 2's layout, and version 4 is version 3 with `runtime`
+/// version 3 is version 2's layout, version 4 is version 3 with `runtime`, and version 5 is
+/// version 4 with `pruned`
 pub const MIN_ABI_VERSION: u32 = 1;
 /// The symbol a model library exports
 pub const ENTRY_SYMBOL: &str = "warpspec_model_vtable";
@@ -68,6 +72,12 @@ pub const SUCC_CONSTRAINED: u32 = 1;
 /// raised an error TLC raises; it stops the run. `state` is unused, and the event names no slot:
 /// the overflow's trace names the action `overflow_slot` gives, if the table has it
 pub const SUCC_OVERFLOW: u32 = 2;
+/// `successors` event, version 5: a successor the CONSTRAINT or ACTION_CONSTRAINT pruned failed
+/// a check TLC still makes on it. `state` points at one word whose low 32 bits are the code: an
+/// `invariants_hold` code, `PRUNED_PROPERTY` | 1 + an index into the liveness tables' `action`
+/// (with `INV_EVAL_ERROR` when evaluating it raised an error), or `PRUNED_TRUNCATED`. It follows
+/// the pruned successor's own event, once per copy Next generates, and is not a successor itself
+pub const SUCC_PRUNED: u32 = 3;
 
 /// Set in an `invariants_hold` code when evaluating the invariant raised an error TLC reports
 /// too, as in a generated model
@@ -75,6 +85,12 @@ pub const INV_EVAL_ERROR: u32 = 1 << 30;
 /// Set in an `invariants_hold` code when evaluating the invariant gave a value outside the
 /// state encoding
 pub const INV_OVERFLOW: u32 = 1 << 29;
+/// Set in a pruned state's code (`SUCC_PRUNED`, `ModelPruned::init_codes`) when it fails a
+/// PROPERTY conjunct rather than an invariant
+pub const PRUNED_PROPERTY: u32 = 1 << 28;
+/// The code of a pruned successor whose sequence its slot cut short, so nothing on it can be
+/// checked
+pub const PRUNED_TRUNCATED: u32 = 1 << 27;
 
 /// `ValueVisitor::open` kinds
 pub const KIND_SET: u32 = 0;
@@ -195,6 +211,10 @@ pub type EmitState = unsafe extern "C" fn(user: *mut c_void, state: *const u64);
 pub type EmitSuccessor = unsafe extern "C" fn(user: *mut c_void, kind: u32, state: *const u64);
 /// Receives one successor with the slot (an index into `slot_names`) that built it
 pub type EmitTraced = unsafe extern "C" fn(user: *mut c_void, slot: u32, state: *const u64);
+/// Receives one pruned successor that fails a check: the slot that built it, the code as
+/// `SUCC_PRUNED` carries it, and the slot's cursor (`it_len` words at `it`), which
+/// `ModelPruned::decode_var` takes back
+pub type EmitPruned = unsafe extern "C" fn(user: *mut c_void, slot: u32, code: u32, it: *const u64, it_len: usize);
 
 /// Receives a decoded TLA+ value, depth first, as a generated model's `trace::Visit`
 #[repr(C)]
@@ -254,6 +274,26 @@ pub struct ModelVTable {
     pub overflow_slot: Option<unsafe extern "C" fn(ctx: *mut c_void, state: *const u64) -> u32>,
     /// Version 4: for a model that calls the checker's runtime, else null
     pub runtime: *const ModelRuntime,
+    /// Version 5: for a model that checks the states CONSTRAINT or ACTION_CONSTRAINT prunes,
+    /// else null, for a model whose CONSTRAINT prunes no state TLC still checks
+    pub pruned: *const ModelPruned,
+}
+
+/// What a model that checks the states CONSTRAINT or ACTION_CONSTRAINT prunes gives the runner
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ModelPruned {
+    /// Init's states the CONSTRAINT prunes that fail a check, one code each as `SUCC_PRUNED`
+    /// carries it, the property's index into the liveness tables' `init`
+    pub init_codes: U32Slice,
+    /// Required: emits each successor of `state` the CONSTRAINT or ACTION_CONSTRAINT prunes that
+    /// fails a check, in the order `successors` reports them
+    pub traced: Option<unsafe extern "C" fn(ctx: *mut c_void, state: *const u64, emit: EmitPruned, user: *mut c_void) -> u32>,
+    /// Required: decodes variable `var` of the pruned successor slot `slot` builds from
+    /// `state` with its cursor at `it`, as `traced` gave them, into `visitor`
+    pub decode_var: Option<unsafe extern "C" fn(ctx: *mut c_void, state: *const u64, slot: u32, it: *const u64, it_len: usize, var: usize, visitor: *const ValueVisitor, user: *mut c_void) -> u32>,
+    /// Required: decodes variable `var` of the initial state at index `j` of `init_codes`
+    pub decode_init_var: Option<unsafe extern "C" fn(ctx: *mut c_void, j: usize, var: usize, visitor: *const ValueVisitor, user: *mut c_void) -> u32>,
 }
 
 /// What a model that calls the checker's runtime needs from the runner
@@ -279,6 +319,17 @@ type CanonFn = unsafe extern "C" fn(*mut c_void, *const u64, *mut u64) -> u32;
 type LiveStateFn = unsafe extern "C" fn(*mut c_void, *const u64, bool, *mut u64) -> u32;
 type LiveStepFn = unsafe extern "C" fn(*mut c_void, *const u64, *const u64, bool, *mut u64) -> u32;
 type OverflowSlotFn = unsafe extern "C" fn(*mut c_void, *const u64) -> u32;
+type TracedPrunedFn = unsafe extern "C" fn(*mut c_void, *const u64, EmitPruned, *mut c_void) -> u32;
+type DecodePrunedFn = unsafe extern "C" fn(*mut c_void, *const u64, u32, *const u64, usize, usize, *const ValueVisitor, *mut c_void) -> u32;
+type DecodeInitPrunedFn = unsafe extern "C" fn(*mut c_void, usize, usize, *const ValueVisitor, *mut c_void) -> u32;
+
+/// The callbacks of a model that checks pruned states
+#[derive(Clone, Copy)]
+struct PrunedFns {
+    traced: TracedPrunedFn,
+    decode: DecodePrunedFn,
+    decode_init: DecodeInitPrunedFn,
+}
 
 /// How the runner fingerprints a state of a loaded model
 #[derive(Clone, Copy)]
@@ -308,6 +359,8 @@ struct Loaded {
     overflow_slot: Option<OverflowSlotFn>,
     /// The model's `runtime.start`, for a model that calls the checker's runtime
     rt_start: Option<unsafe extern "C" fn(*mut c_void)>,
+    /// For a model that checks pruned states
+    pruned: Option<PrunedFns>,
     meta: &'static SpecMeta,
     /// Init's states, `words` words each
     init: Vec<u64>,
@@ -477,6 +530,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
     let len = match version {
         1 => std::mem::offset_of!(ModelVTable, overflow_slot),
         2 | 3 => std::mem::offset_of!(ModelVTable, runtime),
+        4 => std::mem::offset_of!(ModelVTable, pruned),
         _ => size_of::<ModelVTable>(),
     };
     let mut table = std::mem::MaybeUninit::<ModelVTable>::zeroed();
@@ -529,6 +583,22 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         unsafe { install(vt.ctx, &crate::rt::HOOKS) };
         Some((start, r.one_worker))
     };
+    let (pruned, init_pruned) = if vt.pruned.is_null() {
+        (None, &[][..])
+    } else {
+        ensure!(vt.pruned.is_aligned(), "the pruned table's pointer is misaligned");
+        // SAFETY: the caller's contract
+        let p = unsafe { *vt.pruned };
+        let fns = PrunedFns {
+            traced: p.traced.ok_or_else(|| required("pruned.traced"))?,
+            decode: p.decode_var.ok_or_else(|| required("pruned.decode_var"))?,
+            decode_init: p.decode_init_var.ok_or_else(|| required("pruned.decode_init_var"))?,
+        };
+        // SAFETY: the caller's contract
+        let codes = unsafe { items(p.init_codes.ptr, p.init_codes.len, "pruned.init_codes")? };
+        ensure!(codes.iter().all(|&c| c != 0), "pruned.init_codes holds a 0, which is no failure");
+        (Some(fns), &*Vec::leak(codes.to_vec()))
+    };
     let meta: &'static SpecMeta = Box::leak(Box::new(SpecMeta {
         name,
         code,
@@ -544,11 +614,11 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         inv_overflow: INV_OVERFLOW,
         var_names,
         slot_names,
-        // the ABI's constrained event carries no failure, so a library reports no pruned state's
-        pruned_property: 0,
-        pruned_truncated: 0,
-        init_pruned: &[],
-        pruned_checks: false,
+        // a library without the pruned table reports no pruned state's failure
+        pruned_property: if pruned.is_some() { PRUNED_PROPERTY } else { 0 },
+        pruned_truncated: if pruned.is_some() { PRUNED_TRUNCATED } else { 0 },
+        init_pruned,
+        pruned_checks: pruned.is_some(),
         live,
         labels_each_copy: version >= 3,
     }));
@@ -571,6 +641,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         live: live_fns,
         overflow_slot,
         rt_start: runtime.map(|(start, _)| start),
+        pruned,
         meta,
         init: init.states,
         padded: Mutex::new(HashMap::new()),
@@ -687,11 +758,17 @@ fn hash_words(words: &[u64]) -> u64 {
 #[derive(Default)]
 struct Events {
     words: usize,
+    /// Whether the model checks pruned states, so may emit `SUCC_PRUNED`
+    pruned: bool,
     tags: Vec<u32>,
     states: Vec<u64>,
     /// The first emit that broke the contract
     bad: Option<String>,
 }
+
+/// Marks a buffered `SUCC_PRUNED` event, whose code fills the tag's other bits; no code sets
+/// the top bit
+const PRUNED_TAG: u32 = 1 << 31;
 
 thread_local! {
     /// Each search thread's event buffer, kept between calls so its allocation is reused
@@ -709,6 +786,7 @@ impl Events {
         self.tags.clear();
         self.states.clear();
         self.bad = None;
+        self.pruned = false;
         SPARE.set(Some(self));
     }
 
@@ -736,12 +814,30 @@ struct Inline<'a, K, const W: usize> {
     bad: Option<String>,
     /// A panic in the runner's code, resumed once the model returns
     panic: Option<Box<dyn std::any::Any + Send>>,
+    /// Whether the model checks pruned states, so may emit `SUCC_PRUNED`
+    pruned: bool,
+}
+
+/// The code a `SUCC_PRUNED` event carries at `state`, from a model with the pruned table
+fn pruned_code(pruned: bool, state: *const u64) -> std::result::Result<u32, String> {
+    if !pruned {
+        return Err("a pruned successor's failure from a model without the pruned table".into());
+    }
+    if let Some(why) = bad_state(state) {
+        return Err(format!("a pruned successor's failure with {why}"));
+    }
+    // SAFETY: the ABI's emit contract: the event's state is one readable word
+    let code = unsafe { state.read() } as u32;
+    if code == 0 || code & PRUNED_TAG != 0 {
+        return Err(format!("a pruned successor's failure with code {code:#x}, which the model ABI does not define"));
+    }
+    Ok(code)
 }
 
 /// `successors` of a model that calls the checker's runtime: each event goes to `sink` from
 /// inside the emit callback, which the ABI allows for such a model only
 fn inline_successors<K: GenSink<[u64; W]>, const W: usize>(l: &Loaded, s: &[u64; W], sink: &mut K) -> u32 {
-    let mut e = Inline::<K, W> { sink, words: l.words, n: 0, bad: None, panic: None };
+    let mut e = Inline::<K, W> { sink, words: l.words, n: 0, bad: None, panic: None, pruned: l.pruned.is_some() };
     // SAFETY: the ABI's successors contract; `e` outlives the call
     let status = unsafe { (l.successors)(l.ctx, s.as_ptr(), inline_emit::<K, W>, (&raw mut e).cast()) };
     if let Some(p) = e.panic.take() {
@@ -773,6 +869,21 @@ unsafe extern "C" fn inline_emit<K: GenSink<[u64; W]>, const W: usize>(user: *mu
             // SAFETY: the ABI's emit contract: a kept state is `words` readable words
             None => t[..e.words].copy_from_slice(unsafe { std::slice::from_raw_parts(state, e.words) }),
         },
+        SUCC_PRUNED => {
+            let code = match pruned_code(e.pruned, state) {
+                Ok(c) => c,
+                Err(why) => {
+                    e.bad = Some(why);
+                    return;
+                }
+            };
+            let sink = &mut *e.sink;
+            // a failed check on a pruned successor is not a successor of its own
+            if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink.pruned(code))) {
+                e.panic = Some(p);
+            }
+            return;
+        }
         SUCC_CONSTRAINED | SUCC_OVERFLOW => {}
         k => {
             e.bad = Some(format!("successor event {k}, which the model ABI does not define"));
@@ -802,6 +913,13 @@ unsafe extern "C" fn successor_emit(user: *mut c_void, kind: u32, state: *const 
         // SAFETY: the ABI's emit contract
         SUCC_KEPT => unsafe { e.push(kind, state, "a kept successor") },
         SUCC_CONSTRAINED | SUCC_OVERFLOW => e.tags.push(kind),
+        // the code goes in the tag, past the event kinds
+        SUCC_PRUNED => match pruned_code(e.pruned, state) {
+            Ok(code) => e.tags.push(PRUNED_TAG | code),
+            Err(why) => {
+                e.bad.get_or_insert(why);
+            }
+        },
         k => {
             e.bad.get_or_insert_with(|| format!("successor event {k}, which the model ABI does not define"));
         }
@@ -878,6 +996,19 @@ unsafe extern "C" fn v_close(user: *mut c_void) {
     unsafe { decode_of(user) }.b.close();
 }
 
+/// The value a decode callback, `call` with the visitor's user, hands `VISITOR` for variable `i`
+fn decode_with(l: &Loaded, i: usize, call: impl FnOnce(*mut c_void) -> u32) -> Result<trace::Val> {
+    let mut t = DecodeTramp { b: trace::Builder::default(), bad: None };
+    let status = call((&raw mut t).cast());
+    if status != 0 {
+        bail!("model library {} failed to decode variable {i} with status {status}", l.meta.name);
+    }
+    if let Some(e) = t.bad {
+        bail!("model library {} decoded variable {i} badly: {e}", l.meta.name);
+    }
+    t.b.finish()
+}
+
 static VISITOR: ValueVisitor = ValueVisitor { int: v_int, boolean: v_bool, string: v_string, model_value: v_model, open: v_open, field: v_field, close: v_close };
 
 impl<const W: usize> Spec for DynamicSpec<W> {
@@ -918,6 +1049,7 @@ impl<const W: usize> Spec for DynamicSpec<W> {
             return inline_successors(l, s, sink);
         }
         let mut e = Events::take(l.words);
+        e.pruned = l.pruned.is_some();
         // SAFETY: the ABI's successors contract; `e` outlives the call
         let status = unsafe { (l.successors)(l.ctx, s.as_ptr(), successor_emit, (&raw mut e).cast()) };
         if status != 0 {
@@ -926,11 +1058,17 @@ impl<const W: usize> Spec for DynamicSpec<W> {
         if let Some(why) = e.bad.take() {
             fault(l, why);
         }
-        // the events are the count, so a deadlock and the generated total cannot disagree
-        let n = u32::try_from(e.tags.len()).unwrap_or_else(|_| fault(l, "a state with more than 2^32 successors"));
+        // the events are the count, so a deadlock and the generated total cannot disagree; a
+        // pruned successor's failure is not a successor
+        let n = e.tags.iter().filter(|&&k| k & PRUNED_TAG == 0).count();
+        let n = u32::try_from(n).unwrap_or_else(|_| fault(l, "a state with more than 2^32 successors"));
         let mut t = [0u64; W];
         let mut words = e.states.chunks_exact(l.words);
         for &kind in &e.tags {
+            if kind & PRUNED_TAG != 0 {
+                sink.pruned(kind & !PRUNED_TAG);
+                continue;
+            }
             sink.generated();
             match kind {
                 SUCC_KEPT => {
@@ -995,16 +1133,8 @@ impl<const W: usize> Spec for DynamicSpec<W> {
 
     fn decode_var(s: &[u64; W], i: usize) -> Result<trace::Val> {
         let l = model::<W>();
-        let mut t = DecodeTramp { b: trace::Builder::default(), bad: None };
-        // SAFETY: the ABI's decode_var contract; `t` outlives the call
-        let status = unsafe { (l.decode)(l.ctx, s.as_ptr(), i, &VISITOR, (&raw mut t).cast()) };
-        if status != 0 {
-            bail!("model library {} failed to decode variable {i} with status {status}", l.meta.name);
-        }
-        if let Some(e) = t.bad {
-            bail!("model library {} decoded variable {i} badly: {e}", l.meta.name);
-        }
-        t.b.finish()
+        // SAFETY: the ABI's decode_var contract; the visitor's user outlives the call
+        decode_with(l, i, |user| unsafe { (l.decode)(l.ctx, s.as_ptr(), i, &VISITOR, user) })
     }
 
     fn fmt_var(s: &[u64; W], i: usize, out: &mut String) -> Result<()> {
@@ -1034,22 +1164,67 @@ impl<const W: usize> Spec for DynamicSpec<W> {
         e.give_back();
     }
 
-    fn traced_pruned(_: &[u64; W], _: &mut dyn FnMut(u32, u32, &[u64])) {}
-
-    fn decode_pruned_var(_: &[u64; W], _: u32, _: &[u64], _: usize) -> Result<trace::Val> {
-        bail!("a model library reports no pruned state")
+    fn traced_pruned(s: &[u64; W], f: &mut dyn FnMut(u32, u32, &[u64])) {
+        let l = model::<W>();
+        let Some(p) = l.pruned else {
+            return;
+        };
+        /// What `pruned_emit` records: per pruned successor its slot, code and cursor
+        #[derive(Default)]
+        struct Got {
+            found: Vec<(u32, u32, Vec<u64>)>,
+            bad: Option<String>,
+        }
+        unsafe extern "C" fn pruned_emit(user: *mut c_void, slot: u32, code: u32, it: *const u64, it_len: usize) {
+            // SAFETY: `user` is the `Got` `traced_pruned` passed
+            let g = unsafe { &mut *user.cast::<Got>() };
+            // SAFETY: the ABI's emit contract: `it` holds `it_len` words
+            match unsafe { items(it, it_len, "a pruned successor's cursor") } {
+                Ok(it) => g.found.push((slot, code, it.to_vec())),
+                Err(e) => {
+                    g.bad.get_or_insert(e.to_string());
+                }
+            }
+        }
+        let mut g = Got::default();
+        // SAFETY: the ABI's pruned.traced contract; `g` outlives the call
+        let status = unsafe { (p.traced)(l.ctx, s.as_ptr(), pruned_emit, (&raw mut g).cast()) };
+        if status != 0 {
+            fault(l, format_args!("pruned.traced failed with status {status}"));
+        }
+        if let Some(why) = g.bad {
+            fault(l, why);
+        }
+        for (slot, code, it) in g.found {
+            if slot as usize >= l.meta.slot_names.len() {
+                fault(l, format_args!("pruned.traced named slot {slot} of {}", l.meta.slot_names.len()));
+            }
+            f(slot, code, &it);
+        }
     }
 
-    fn decode_init_pruned_var(_: usize, _: usize) -> Result<trace::Val> {
-        bail!("a model library reports no pruned state")
+    fn decode_pruned_var(s: &[u64; W], k: u32, it: &[u64], i: usize) -> Result<trace::Val> {
+        let l = model::<W>();
+        let p = l.pruned.ok_or_else(|| eyre!("model library {} reports no pruned state", l.meta.name))?;
+        // SAFETY: the ABI's pruned.decode_var contract; the visitor's user outlives the call
+        decode_with(l, i, |user| unsafe { (p.decode)(l.ctx, s.as_ptr(), k, it.as_ptr(), it.len(), i, &VISITOR, user) })
     }
 
-    fn fmt_pruned_var(_: &[u64; W], _: u32, _: &[u64], _: usize, _: &mut String) -> Result<()> {
-        bail!("a model library reports no pruned state")
+    fn decode_init_pruned_var(j: usize, i: usize) -> Result<trace::Val> {
+        let l = current();
+        let p = l.pruned.ok_or_else(|| eyre!("model library {} reports no pruned state", l.meta.name))?;
+        // SAFETY: the ABI's pruned.decode_init_var contract; the visitor's user outlives the call
+        decode_with(l, i, |user| unsafe { (p.decode_init)(l.ctx, j, i, &VISITOR, user) })
     }
 
-    fn fmt_init_pruned_var(_: usize, _: usize, _: &mut String) -> Result<()> {
-        bail!("a model library reports no pruned state")
+    fn fmt_pruned_var(s: &[u64; W], k: u32, it: &[u64], i: usize, out: &mut String) -> Result<()> {
+        Self::decode_pruned_var(s, k, it, i)?.write_tla(out);
+        Ok(())
+    }
+
+    fn fmt_init_pruned_var(j: usize, i: usize, out: &mut String) -> Result<()> {
+        Self::decode_init_pruned_var(j, i)?.write_tla(out);
+        Ok(())
     }
 
     fn overflow_action(s: &[u64; W]) -> Option<OverflowAction> {
@@ -1206,8 +1381,44 @@ mod tests {
             unsafe { (self.emit)(self.user, SUCC_OVERFLOW, std::ptr::null()) };
         }
 
-        // the ABI has no event for a pruned successor's failure, so the export drops it
-        fn pruned(&mut self, _: u32) {}
+        fn pruned(&mut self, code: u32) {
+            self.flush();
+            let word = u64::from(code);
+            unsafe { (self.emit)(self.user, SUCC_PRUNED, &word) };
+        }
+    }
+
+    /// Visits `v` depth first, as a model's `decode_var` does
+    fn put(v: &trace::Val, vis: &ValueVisitor, user: *mut c_void) {
+        unsafe {
+            match v {
+                trace::Val::Int(i) => (vis.int)(user, *i),
+                trace::Val::Bool(b) => (vis.boolean)(user, *b),
+                trace::Val::Str(s) => (vis.string)(user, str_ref(s)),
+                trace::Val::Model(s) => (vis.model_value)(user, str_ref(s)),
+                trace::Val::Set(xs) | trace::Val::Seq(xs) => {
+                    (vis.open)(user, if matches!(v, trace::Val::Set(_)) { KIND_SET } else { KIND_SEQ });
+                    xs.iter().for_each(|x| put(x, vis, user));
+                    (vis.close)(user);
+                }
+                trace::Val::Rec(fs) => {
+                    (vis.open)(user, KIND_REC);
+                    for (n, x) in fs {
+                        (vis.field)(user, str_ref(n));
+                        put(x, vis, user);
+                    }
+                    (vis.close)(user);
+                }
+                trace::Val::Fun(kv) => {
+                    (vis.open)(user, KIND_FUN);
+                    for (k, x) in kv {
+                        put(k, vis, user);
+                        put(x, vis, user);
+                    }
+                    (vis.close)(user);
+                }
+            }
+        }
     }
 
     impl<P: Spec> Bridge<P> {
@@ -1265,37 +1476,6 @@ mod tests {
 
         unsafe extern "C" fn decode(_: *mut c_void, s: *const u64, i: usize, v: *const ValueVisitor, user: *mut c_void) -> u32 {
             enter();
-            fn put(v: &trace::Val, vis: &ValueVisitor, user: *mut c_void) {
-                unsafe {
-                    match v {
-                        trace::Val::Int(i) => (vis.int)(user, *i),
-                        trace::Val::Bool(b) => (vis.boolean)(user, *b),
-                        trace::Val::Str(s) => (vis.string)(user, str_ref(s)),
-                        trace::Val::Model(s) => (vis.model_value)(user, str_ref(s)),
-                        trace::Val::Set(xs) | trace::Val::Seq(xs) => {
-                            (vis.open)(user, if matches!(v, trace::Val::Set(_)) { KIND_SET } else { KIND_SEQ });
-                            xs.iter().for_each(|x| put(x, vis, user));
-                            (vis.close)(user);
-                        }
-                        trace::Val::Rec(fs) => {
-                            (vis.open)(user, KIND_REC);
-                            for (n, x) in fs {
-                                (vis.field)(user, str_ref(n));
-                                put(x, vis, user);
-                            }
-                            (vis.close)(user);
-                        }
-                        trace::Val::Fun(kv) => {
-                            (vis.open)(user, KIND_FUN);
-                            for (k, x) in kv {
-                                put(k, vis, user);
-                                put(x, vis, user);
-                            }
-                            (vis.close)(user);
-                        }
-                    }
-                }
-            }
             match P::decode_var(&Self::state(s), i) {
                 Ok(val) => {
                     put(&val, unsafe { &*v }, user);
@@ -1320,6 +1500,32 @@ mod tests {
         unsafe extern "C" fn fingerprint(_: *mut c_void, s: *const u64) -> u64 {
             enter();
             P::fingerprint(&Self::state(s))
+        }
+
+        unsafe extern "C" fn traced_pruned(_: *mut c_void, s: *const u64, emit: EmitPruned, user: *mut c_void) -> u32 {
+            emitting(|| P::traced_pruned(&Self::state(s), &mut |k, c, it| unsafe { emit(user, k, c, it.as_ptr(), it.len()) }));
+            0
+        }
+
+        fn visit(r: Result<trace::Val>, v: *const ValueVisitor, user: *mut c_void) -> u32 {
+            match r {
+                Ok(val) => {
+                    put(&val, unsafe { &*v }, user);
+                    0
+                }
+                Err(_) => 1,
+            }
+        }
+
+        unsafe extern "C" fn decode_pruned(_: *mut c_void, s: *const u64, k: u32, it: *const u64, it_len: usize, i: usize, v: *const ValueVisitor, user: *mut c_void) -> u32 {
+            enter();
+            let it = unsafe { items(it, it_len, "it") }.expect("a cursor");
+            Self::visit(P::decode_pruned_var(&Self::state(s), k, it, i), v, user)
+        }
+
+        unsafe extern "C" fn decode_init_pruned(_: *mut c_void, j: usize, i: usize, v: *const ValueVisitor, user: *mut c_void) -> u32 {
+            enter();
+            Self::visit(P::decode_init_pruned_var(j, i), v, user)
         }
 
         /// The table, fingerprinting through the model's own hash when `own_fp` is set and
@@ -1382,6 +1588,16 @@ mod tests {
                 live_step: l.on.then_some(Self::live_step as LiveStepFn),
                 overflow_slot: Some(Self::overflow_slot),
                 runtime: std::ptr::null(),
+                pruned: if m.pruned_checks {
+                    Box::leak(Box::new(ModelPruned {
+                        init_codes: u32s(m.init_pruned),
+                        traced: Some(Self::traced_pruned),
+                        decode_var: Some(Self::decode_pruned),
+                        decode_init_var: Some(Self::decode_init_pruned),
+                    }))
+                } else {
+                    std::ptr::null()
+                },
             }))
         }
     }
@@ -1498,6 +1714,14 @@ mod tests {
         same::<generated::trace_twoinv::Params>(None, false);
         same::<generated::trace_hanoi::Params>(None, false);
         same::<generated::ewd998_n3::Params>(None, false);
+    }
+
+    #[test]
+    fn pruned_checks_and_traces_match() {
+        same::<generated::trace_pruned::Params>(None, true);
+        same::<generated::trace_pruned_init::Params>(None, false);
+        same::<generated::pruned_kept_trace::Params>(None, false);
+        same::<generated::spill_all_pruned::Params>(None, false);
     }
 
     #[test]

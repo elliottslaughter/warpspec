@@ -143,6 +143,8 @@ static const ws_model_vtable ws_abi_vtable = {{
     {step},
     ws_abi_overflow_slot,
     {runtime},
+    /* the C lowering refuses a model that checks pruned states */
+    NULL,
 }};
 
 WS_EXPORT const ws_model_vtable *warpspec_model_vtable(void) {{
