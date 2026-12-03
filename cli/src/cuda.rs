@@ -193,9 +193,9 @@ pub fn stage(
             Ok((k, dir)) => {
                 if let DirectPtx::Fallback(missing) = why {
                     note_to(report, opts, PTX_FALLBACK_NOTE.to_string());
-                    if opts.progress {
-                        eprintln!("warpspec: no NVRTC: {}", missing.reason);
-                    }
+                    // why NVRTC is missing, such as a download `--install-nvrtc` asked for
+                    // that failed, is what to fix for full speed
+                    note_to(report, opts, format!("no NVRTC: {}", missing.reason));
                 }
                 (k, dir, String::new())
             }

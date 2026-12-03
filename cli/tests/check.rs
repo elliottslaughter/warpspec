@@ -678,7 +678,9 @@ fn without_nvrtc_a_json_check_falls_back_on_direct_ptx_and_fetches_nothing() {
     );
     assert!(!cache.path().join("nvrtc").exists());
 
-    // what the fallback refuses, NVRTC would compile, so the refusal names both
+    // what the fallback refuses, NVRTC would compile, so the refusal names both; on Windows,
+    // where NVRTC's integers are 64 bits too, the CUDA lowering refuses it for either
+    // compiler, so the missing NVRTC is no reason
     let out = nvrtc_check_of(&WIDE, cache.path(), &["--json"])
         .env_remove("WARPSPEC_NVRTC")
         .output()
@@ -691,8 +693,84 @@ fn without_nvrtc_a_json_check_falls_back_on_direct_ptx_and_fetches_nothing() {
         .iter()
         .map(|b| b["kind"].as_str().expect("a kind"))
         .collect();
-    assert_eq!(kinds, ["device", "wide_integer"], "{v}");
+    let want: &[&str] = if cfg!(windows) {
+        &["wide_integer"]
+    } else {
+        &["device", "wide_integer"]
+    };
+    assert_eq!(kinds, want, "{v}");
     assert!(!cache.path().join("nvrtc").exists());
+}
+
+/// A download `--install-nvrtc` asks for that fails (here a `curl` that cannot connect) leaves
+/// the direct PTX fallback, which says why there is no NVRTC, in `--json`'s notes and on
+/// stderr. Linux only, where warpspec pins a download and the fake `curl` runs. Skipped where
+/// an NVRTC is installed
+#[test]
+#[cfg(target_os = "linux")]
+fn a_failed_nvrtc_download_is_named_by_the_direct_ptx_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if let Ok(n) = warpspec_cuda::nvrtc::Nvrtc::load() {
+        eprintln!(
+            "skipped: this machine has NVRTC at {} ({})",
+            n.path,
+            n.source.name()
+        );
+        return;
+    }
+    let bin = tempfile::tempdir().expect("a temporary directory");
+    let curl = bin.path().join("curl");
+    std::fs::write(
+        &curl,
+        "#!/bin/sh\necho 'curl: (7) Failed to connect' >&2\nexit 7\n",
+    )
+    .expect("write the fake curl");
+    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755))
+        .expect("make the fake curl executable");
+    let path = std::env::join_paths(std::iter::once(bin.path().to_path_buf()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .expect("a PATH");
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let failed = |n: &str| {
+        n.starts_with("no NVRTC: could not install NVRTC")
+            && n.contains("curl")
+            && n.contains("Failed to connect")
+    };
+    let out = nvrtc_check(cache.path(), &["--json", "--install-nvrtc"])
+        .env_remove("WARPSPEC_NVRTC")
+        .env("PATH", &path)
+        .output()
+        .expect("run warpspec");
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["result"], "built", "{v}");
+    let notes: Vec<&str> = v["notes"]
+        .as_array()
+        .expect("notes")
+        .iter()
+        .filter_map(|n| n.as_str())
+        .collect();
+    assert!(
+        notes.iter().any(|n| n.contains("direct PTX fallback")),
+        "{v}"
+    );
+    assert!(notes.iter().any(|n| failed(n)), "{v}");
+
+    let out = nvrtc_check(cache.path(), &["--install-nvrtc"])
+        .env_remove("WARPSPEC_NVRTC")
+        .env("PATH", &path)
+        .output()
+        .expect("run warpspec");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr
+            .lines()
+            .any(|l| l.strip_prefix("warpspec: note: ").is_some_and(failed)),
+        "{stderr}"
+    );
 }
 
 /// A model whose state packs into a 124-bit integer, which NVRTC compiles and the direct PTX
@@ -705,7 +783,8 @@ const WIDE: [&str; 2] = [
 
 /// The direct PTX emitter's integers are 64 bits, so `WARPSPEC_CUDA_BACKEND=ptx` refuses a
 /// model with a 124-bit state variable with a `wide_integer` blocker under `--gpu`, before
-/// writing any PTX
+/// writing any PTX: the emitter's, for its 128-bit integers, or on Windows, where CUDA's
+/// integers are 64 bits under either compiler, the CUDA lowering's, for the variable
 #[test]
 #[cfg(not(all(target_os = "macos", feature = "metal")))]
 fn direct_ptx_refuses_a_128_bit_model() {
@@ -720,9 +799,10 @@ fn direct_ptx_refuses_a_128_bit_model() {
     assert_eq!(v["gpu_ineligible"]["outcome"], "refused", "{v}");
     let b = &v["gpu_ineligible"]["blockers"];
     assert_eq!(b.as_array().map(Vec::len), Some(1), "{v}");
+    let bits = if cfg!(windows) { 124 } else { 128 };
     assert_eq!(
         (&b[0]["kind"], &b[0]["bits"], &b[0]["limit"]),
-        (&"wide_integer".into(), &128.into(), &64.into()),
+        (&"wide_integer".into(), &bits.into(), &64.into()),
         "{v}"
     );
     let ptx = cache.path().join("ptx");
