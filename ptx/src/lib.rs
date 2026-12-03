@@ -105,8 +105,19 @@ impl fmt::Display for Target {
 /// `ws_fingerprints`, `ws_filter` and `ws_vinsert`, or the blocker that keeps the model off
 /// this backend. The module goes through [`warpspec_lir::opt::optimize`] first, as for
 /// Cranelift, since the driver's JIT does less of that folding than NVVM. Liveness is not
-/// checked here, so `m.live` is ignored
+/// checked here, so `m.live` is ignored. A model that checks the states CONSTRAINT or
+/// ACTION_CONSTRAINT prunes (`Meta::pruned_checks`) is refused: its lowering dropped those
+/// checks, so a search on the kernels would pass a violation only a pruned state shows
 pub fn emit(m: &Module, target: Target) -> Result<String, Blocker> {
+    if m.meta.pruned_checks {
+        return Err(Blocker::pruned_checks(BACKEND));
+    }
+    emit_skipping_pruned_checks(m, target)
+}
+
+/// [`emit`] for a model that may check pruned states, leaving those checks out: for a caller
+/// that only assembles or counts what the kernels keep, and never reports a verdict on them
+pub fn emit_skipping_pruned_checks(m: &Module, target: Target) -> Result<String, Blocker> {
     let ptx = kernels::module(&warpspec_lir::opt::optimize(m), target, m.meta.symmetry)
         .map_err(|why| Blocker::construct(BACKEND, why))?;
     Ok(ptx.print())

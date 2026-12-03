@@ -100,19 +100,9 @@ fn every_repo_config_parses() {
         .filter_map(|f| cfg::parse_file(f).err().map(|e| e.to_string()))
         .collect();
     failed.sort();
-    // the Disruptor configs written for Apalache, which TLC rejects for the same reason
-    let negative = |file: &str| {
-        format!(
-            "config error in module {file} at line 10, col 10 to line 10, col 10: a config value cannot be negative"
-        )
-    };
-    assert_eq!(
-        failed,
-        [
-            negative("APDisruptor_MPMC.cfg"),
-            negative("APDisruptor_SPMC.cfg")
-        ]
-    );
+    // the Disruptor configs written for Apalache give negative values, which TLC rejects
+    // and warpspec reads
+    assert!(failed.is_empty(), "{failed:#?}");
     // only the configs with no entries at all, which TLC runs to check ASSUMEs, parse empty
     let mut empty: Vec<String> = files
         .iter()
@@ -123,8 +113,13 @@ fn every_repo_config_parses() {
     assert_eq!(
         empty,
         [
+            "AssumeBase.cfg",
+            "AssumeFilter.cfg",
+            "AssumeLazy.cfg",
             "BlockDagTest.cfg",
             "PrintValues.cfg",
+            "QualNative.cfg",
+            "QualWrapper.cfg",
             "SmokeEWD998_SC.cfg",
             "TheoremTuple.cfg",
             "TransitiveClosure.cfg",
@@ -256,6 +251,9 @@ CONSTANTS
   B = FALSE
   E = {}
   T = {1, {}, {a, b}, "x"}
+  Neg = -5
+  Min = - 2147483648
+  Pair = <<1, <<>>, {-1}>>
   F <- G
   I ! D <- H
   Table(1, a) = "one"
@@ -295,10 +293,24 @@ NEXT Step
                     Value::Str("x".to_owned()),
                 ])
             ),
+            ("Neg", Value::Int(-5)),
+            ("Min", Value::Int(i32::MIN)),
+            (
+                "Pair",
+                Value::Tuple(vec![
+                    Value::Int(1),
+                    Value::Tuple(vec![]),
+                    Value::Set(vec![Value::Int(-1)]),
+                ])
+            ),
         ]
     );
     assert_eq!(
-        entries(&c)[6..],
+        c.values().map(|(_, v)| v.to_string()).collect::<Vec<_>>()[6..],
+        ["-5", "-2147483648", "<<1, <<>>, {-1}>>"]
+    );
+    assert_eq!(
+        entries(&c)[9..],
         [
             "F <- G",
             "I!D <- H",
@@ -313,7 +325,7 @@ NEXT Step
         ]
     );
     // a qualified name spans its parts
-    let qualified = c.constants[7].name();
+    let qualified = c.constants[10].name();
     assert_eq!((qualified.range.begin_col, qualified.range.end_col), (3, 7));
     // a list section given twice adds to the first
     assert_eq!(names(&c.invariants), ["Inv1", "Inv2", "Inv3"]);
@@ -408,14 +420,24 @@ fn malformed_configs_fail_where_they_go_wrong() {
             (1, 14),
         ),
         (
-            "CONSTANT N = -1\n",
-            "a config value cannot be negative",
+            "CONSTANT N = -2147483649\n",
+            "the number -2147483649 is smaller than TLC's smallest integer, -2147483648",
             (1, 14),
         ),
         (
-            "CONSTANT N = <<1, 2>>\n",
-            "a config value cannot be a tuple",
-            (1, 14),
+            "CONSTANT N = -x\n",
+            "expected a number after `-`, found x",
+            (1, 15),
+        ),
+        (
+            "CONSTANT N = <<1 2>>\n",
+            "expected `,` or `>>` in a value, found 2",
+            (1, 18),
+        ),
+        (
+            "CONSTANT N = <<1,\n",
+            "expected a value, found the end of the file",
+            (2, 1),
         ),
         ("CONSTANT N <- {}\n", "expected a name, found {", (1, 15)),
         (

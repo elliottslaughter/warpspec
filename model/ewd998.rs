@@ -203,7 +203,7 @@ pub fn successors<S: Sink>(s: u64, p: &Params, sink: &mut S) {
                 if j != i {
                     sink.generated();
                     let pj = pending(s, j) + 1;
-                    if c + 1 <= p.cmax && pj <= p.pmax {
+                    if c < p.cmax && pj <= p.pmax {
                         sink.emit(with_pending(with_counter(s, i, c + 1), j, pj));
                     }
                 }

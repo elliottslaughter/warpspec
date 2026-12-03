@@ -86,6 +86,34 @@ fn cases() -> Vec<(&'static str, String)> {
             "ws_trailing_zeros((ws_i128)1 << 127)",
             (1i128 << 127).trailing_zeros().to_string(),
         ),
+        (
+            "ws_reverse_bits((ws_u8)0x3)",
+            0x3u8.reverse_bits().to_string(),
+        ),
+        (
+            "ws_reverse_bits((ws_i16)1)",
+            1i16.reverse_bits().to_string(),
+        ),
+        (
+            "ws_reverse_bits((ws_u32)0x80000003u)",
+            0x8000_0003u32.reverse_bits().to_string(),
+        ),
+        (
+            "ws_reverse_bits((ws_u64)0x0123456789abcdefull)",
+            (0x0123_4567_89ab_cdefu64.reverse_bits() as i64).to_string(),
+        ),
+        (
+            "ws_reverse_bits((ws_u128)1) >> 64",
+            ((one.reverse_bits() >> 64) as i64).to_string(),
+        ),
+        (
+            "ws_reverse_bits(((ws_u128)0x5 << 64) | 0x3)",
+            (((5u128 << 64) | 3).reverse_bits() as i64).to_string(),
+        ),
+        (
+            "ws_reverse_bits((ws_i128)-2) >> 64",
+            (((-2i128).reverse_bits() >> 64) as i64).to_string(),
+        ),
     ]
 }
 

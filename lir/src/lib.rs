@@ -78,9 +78,30 @@ pub fn has_liveness_pass(dialect: Dialect) -> bool {
 /// what keeps it off that backend. Metal and C run the liveness pass, and atoms the dialect
 /// cannot write leave the safety lowering intact, saying why in [`Lowered::live_off`].
 /// Metal's and C's text carry the traced successors their counterexample traces are rebuilt
-/// from, so a model without the slot functions is refused
+/// from, so a model without the slot functions is refused. A model that checks the states
+/// CONSTRAINT or ACTION_CONSTRAINT prunes is refused with a [`gpu::Kind::PrunedChecks`]
+/// blocker, since the lowered code skips those checks and a search on it would pass a
+/// violation only a pruned state shows
 pub fn lower_model(src: &str, name: &str, dialect: Dialect) -> Result<Lowered, Blocker> {
-    let mut module = lower(src)?;
+    let module = lower(src)?;
+    if module.meta.pruned_checks {
+        return Err(Blocker::pruned_checks(dialect.backend()));
+    }
+    lower_module(module, name, dialect)
+}
+
+/// [`lower_model`] for a model that may check pruned states, leaving those checks out: for a
+/// caller that only counts the states a search keeps, such as a test against TLC's counts,
+/// and never reports a verdict on the model
+pub fn lower_model_skipping_pruned_checks(
+    src: &str,
+    name: &str,
+    dialect: Dialect,
+) -> Result<Lowered, Blocker> {
+    lower_module(lower(src)?, name, dialect)
+}
+
+fn lower_module(mut module: ir::Module, name: &str, dialect: Dialect) -> Result<Lowered, Blocker> {
     let has_pass = has_liveness_pass(dialect);
     let emit = |m: &ir::Module| match dialect {
         Dialect::C => c99::emit(m, c99::Trace::Required),

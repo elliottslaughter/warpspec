@@ -49,6 +49,8 @@ pub enum Outcome {
     /// An error TLC reports as a failed evaluation (75 to 77): an invariant whose evaluation
     /// failed, or the cfg's VIEW on an initial state
     EvalError { exit: u8, message: String },
+    /// A spec SANY rejects (150) or a cfg TLC rejects (151), with TLC's exit code
+    Rejected { exit: u8, message: String },
     /// warpspec's `encoding_overflow`: a successor value outside the state encoding, or an
     /// action whose evaluation failed, which warpspec does not tell apart. Also a generation
     /// stop on an initial value outside the encoding, the same stop in the first state. It
@@ -68,6 +70,7 @@ pub enum TlcViolation {
     Assumption = 10,
     Deadlock = 11,
     Safety = 12,
+    /// A temporal property, and, as TLC files them, an initial-state or action property
     Liveness = 13,
 }
 
@@ -102,7 +105,7 @@ impl Outcome {
         match self {
             Self::Passed { .. } => Verdict::Pass,
             Self::Counterexample { .. } => Verdict::Counterexample,
-            Self::EvalError { .. } => Verdict::Fail,
+            Self::EvalError { .. } | Self::Rejected { .. } => Verdict::Fail,
             _ => Verdict::Crashed,
         }
     }
@@ -112,7 +115,7 @@ impl Outcome {
         match self {
             Self::Passed { .. } => 0,
             Self::Counterexample { exit, .. } => *exit as u8,
-            Self::EvalError { exit, .. } => *exit,
+            Self::EvalError { exit, .. } | Self::Rejected { exit, .. } => *exit,
             Self::EncodingStop { .. } => EXIT_ENCODING,
             Self::Refused { .. } => EXIT_REFUSED,
             Self::Fault { .. } => EXIT_FAULT,
@@ -173,7 +176,7 @@ impl Outcome {
             },
             "violation" => {
                 let v = report.violation.unwrap_or_default();
-                let exit = if v.kind.as_deref() == Some("temporal") {
+                let exit = if matches!(v.kind.as_deref(), Some("temporal" | "initial" | "action")) {
                     TlcViolation::Liveness
                 } else {
                     TlcViolation::Safety
@@ -199,6 +202,10 @@ impl Outcome {
                 },
             },
             "stopped" => match error.kind.as_str() {
+                "spec" | "config" => Self::Rejected {
+                    exit: report.exit_code,
+                    message: message(),
+                },
                 // warpspec files every failed generator run as a generation stop, so a
                 // generator that panicked or died with nothing on stderr is a fault rather
                 // than a construct it declined
@@ -247,6 +254,10 @@ impl Outcome {
                 exit,
                 message: strip(message),
             },
+            Self::Rejected { exit, message } => Self::Rejected {
+                exit,
+                message: strip(message),
+            },
             Self::EncodingStop { message } => Self::EncodingStop {
                 message: strip(message),
             },
@@ -263,6 +274,7 @@ impl fmt::Display for Outcome {
                 write!(f, "counterexample exit={} {what}", *exit as u8)
             }
             Self::EvalError { exit, message } => write!(f, "error exit={exit} {message}"),
+            Self::Rejected { exit, message } => write!(f, "rejected exit={exit} {message}"),
             Self::EncodingStop { message } => write!(f, "encoding: {message}"),
             Self::Refused { reason, message } => {
                 write!(f, "refused {}: {message}", reason.label())
@@ -760,6 +772,37 @@ mod tests {
             Some(13),
         );
         assert_eq!(o.exit_code(), 13);
+        // TLC files initial-state and action properties with liveness too
+        for kind in ["initial", "action"] {
+            let o = Outcome::from_report(
+                &format!(
+                    r#"{{"result":"violation","exit_code":13,"violation":{{"kind":"{kind}","property":"Prop"}}}}"#
+                ),
+                Some(13),
+            );
+            assert_eq!(o.exit_code(), 13, "{kind}");
+            assert_eq!(o.verdict(), Verdict::Counterexample, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_rejected_spec_or_cfg_fails_with_tlcs_code() {
+        for (kind, exit) in [("spec", 150), ("config", 151)] {
+            let o = Outcome::from_report(
+                &format!(
+                    r#"{{"result":"stopped","exit_code":{exit},"error":{{"kind":"{kind}","message":"bad","hint":null}}}}"#
+                ),
+                Some(exit),
+            );
+            assert_eq!(
+                o,
+                Outcome::Rejected {
+                    exit: exit as u8,
+                    message: "bad".into()
+                }
+            );
+            assert_eq!((o.verdict(), o.exit_code()), (Verdict::Fail, exit as u8));
+        }
     }
 
     #[test]

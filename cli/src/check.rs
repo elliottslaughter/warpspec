@@ -159,32 +159,58 @@ pub struct Inputs {
 }
 
 impl Inputs {
-    /// `cfg`, or the .cfg named like the spec beside it
+    /// `cfg`, or the .cfg named like the spec beside it. As in TLC, which reads the cfg
+    /// first, a missing cfg is a cfg error (exit 151) even when the spec is missing too, and
+    /// a missing spec a spec error (exit 150)
     pub fn resolve(spec: &Path, cfg: Option<&Path>) -> Result<Self, Stop> {
         let usage = |m: String| Stop::new(StopKind::Usage, m);
-        if !spec.is_file() {
-            return Err(usage(format!("spec {} not found", spec.display())));
-        }
         if spec.extension().is_none_or(|e| e != "tla") {
             return Err(usage(format!("spec {} is not a .tla file", spec.display())));
         }
-        let spec =
-            std::path::absolute(spec).map_err(|e| usage(format!("{}: {e}", spec.display())))?;
+        let missing_spec = !spec.is_file();
+        let also = || match missing_spec {
+            true => format!(", nor is the spec {}", spec.display()),
+            false => String::new(),
+        };
         let cfg = match cfg {
             Some(c) if c.is_file() => c.to_path_buf(),
-            Some(c) => return Err(usage(format!("config {} not found", c.display()))),
+            Some(c) => {
+                return Err(Stop::new(
+                    StopKind::Config,
+                    format!("config {} not found{}", c.display(), also()),
+                ));
+            }
             None => {
                 let c = spec.with_extension("cfg");
                 if !c.is_file() {
-                    return Err(usage(format!(
-                        "no config given and {} does not exist",
-                        c.display()
-                    ))
+                    return Err(Stop::new(
+                        StopKind::Config,
+                        format!(
+                            "no config given and {} does not exist{}",
+                            c.display(),
+                            also()
+                        ),
+                    )
                     .with_hint("pass the .cfg as the second argument"));
                 }
                 c
             }
         };
+        if missing_spec {
+            // TLC reads the cfg first, so a malformed one is the error it reports
+            if let Err(d) = warpspec_syntax::cfg::parse_file(&cfg) {
+                return Err(Stop::new(
+                    StopKind::Config,
+                    format!("{d}, nor is the spec {} found", spec.display()),
+                ));
+            }
+            return Err(Stop::new(
+                StopKind::Spec,
+                format!("spec {} not found", spec.display()),
+            ));
+        }
+        let spec =
+            std::path::absolute(spec).map_err(|e| usage(format!("{}: {e}", spec.display())))?;
         let cfg =
             std::path::absolute(&cfg).map_err(|e| usage(format!("{}: {e}", cfg.display())))?;
         Ok(Self { spec, cfg })
@@ -436,7 +462,7 @@ fn run_into(
     };
     let (built, key, model_dir) = loop {
         let arch = runner_arch(&backend).expect("the Metal stage hands over to the CPU");
-        let key = model_key(&arch, &generated.digest);
+        let key = runner::cache_key(&arch, &generated.digest, &runtime::shared_host_dir(&cache));
         let model_dir = if opts.no_cache {
             files.scratch.path().to_path_buf()
         } else {
@@ -592,6 +618,7 @@ fn run_into(
     }
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
+    report.stopped_dfid = parsed.stopped_dfid;
     report.diagnostics = Diagnostics::parse(report.runner.as_ref());
     Ok(parsed.verdict)
 }
@@ -705,7 +732,11 @@ fn generate_for(
         .zip(known_digest.as_deref())
         .and_then(|(k, d)| cache.recorded(&k.key(d)))
         .and_then(|g| {
-            let dir = cache.model_dir(&model_key(&recorded_arch(backend, &g)?, &g.digest));
+            let dir = cache.model_dir(&runner::cache_key(
+                &recorded_arch(backend, &g)?,
+                &g.digest,
+                &runtime::shared_host_dir(cache),
+            ));
             let model = dir.join("model.rs");
             // a lowering the record says succeeded must be in the model's directory
             let lowered = |hash: &str| zero_rustc::ModelFiles::cached(&dir, hash).holds(hash);
@@ -1152,17 +1183,6 @@ fn recorded_arch(backend: &Backend, g: &Generated) -> Option<String> {
     }
 }
 
-/// The cache entry for a model's runner on `arch`, keyed on the model's digest
-fn model_key(arch: &str, digest: &str) -> String {
-    cache::hash_parts([
-        runtime::hash().as_bytes(),
-        arch.as_bytes(),
-        runner::MODEL_NAME.as_bytes(),
-        digest.as_bytes(),
-    ])[..20]
-        .to_string()
-}
-
 /// Keeps the generated model `model_src` in its cache directory `model_dir`, with the spec
 /// and cfg it came from
 fn store_model(model_dir: &Path, model_src: &Path, inputs: &Inputs) -> Result<(), Stop> {
@@ -1408,6 +1428,10 @@ mod tests {
         let arm = runner_arch_for(&Backend::Cpu, "macos", "aarch64").unwrap();
         let x64 = runner_arch_for(&Backend::Cpu, "macos", "x86_64").unwrap();
         assert_ne!(arm, x64);
-        assert_ne!(model_key(&arm, "digest"), model_key(&x64, "digest"));
+        let host_dir = Path::new("host");
+        assert_ne!(
+            runner::cache_key(&arm, "digest", host_dir),
+            runner::cache_key(&x64, "digest", host_dir)
+        );
     }
 }

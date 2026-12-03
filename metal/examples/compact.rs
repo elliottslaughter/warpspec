@@ -42,7 +42,9 @@ fn main() {
     };
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../model/gen/{name}.rs"));
     let src = std::fs::read_to_string(&path).expect("read the model");
-    let low = warpspec_lir::lower_model(&src, name, warpspec_lir::Dialect::Msl).expect("lower");
+    let low =
+        warpspec_lir::lower_model_skipping_pruned_checks(&src, name, warpspec_lir::Dialect::Msl)
+            .expect("lower");
     let model = Model {
         meta: low.meta,
         msl: low.code,

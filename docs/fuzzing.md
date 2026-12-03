@@ -53,10 +53,11 @@ The adapter replaces any `CHECK_DEADLOCK` line with `CHECK_DEADLOCK FALSE`, beca
 | `ok` | 0, plus TLC's `N states generated, M distinct states found, 0 states left on queue.` line | `pass`, with M compared against TLC's distinct states |
 | false assumption | 10 | `counterexample` |
 | deadlock | 11 | `counterexample` |
-| invariant or action property violated | 12 | `counterexample` |
-| temporal property violated | 13 | `counterexample` |
+| invariant or `[]P` property violated | 12 | `counterexample` |
+| temporal, initial-state or action property violated | 13 | `counterexample` |
 | an invariant whose evaluation failed | 76 | `fail` (spec_eval) |
 | `view_evaluation`: the cfg's VIEW failed to evaluate on an initial state | 75 | `fail` |
+| a spec SANY rejects, or a cfg TLC rejects (`error.kind` `spec` or `config`) | 150 or 151 | `fail` |
 | `encoding_overflow`: a successor value outside the state encoding, or an action whose evaluation failed; or a generation stop on an initial value outside the encoding (`initial value N does not fit …`) | 5 | `crash`: never compared |
 | refused: generation error, full table | 1 | `crash`: never compared |
 | generator crash: a generation stop whose message is a Rust panic, or none (`no error message`, as after a signal) | 3 | `crash`: never compared, reported as a `fault` |
@@ -162,8 +163,8 @@ Each check comes out in one of four ways:
 |---|---|
 | `agree` | Everything compared matched |
 | `mismatch` | A candidate bug. Every warpspec fault (a crash, a build failure, a report its exit status contradicts) is a mismatch. That includes a fault of the rustc run that `jit`, `c`, `threads` and `compact` compare against, so a campaign of only those checks still reports it. So is a stop on an initial value outside the encoding warpspec inferred where TLC gave a verdict, because Init produced that value and the inference is wrong |
-| `deviation` | A difference [architecture.md](architecture.md#errors-and-refusals) documents, shown to be that one. `constraint_order`: warpspec prunes by CONSTRAINT and ACTION_CONSTRAINT before checking a successor's invariants, where TLC checks first, and TLC agrees once the constraints are folded into `Init` and `Next`. It explains only an invariant TLC reports that warpspec does not: folding turns every state the constraints prune into a deadlock, so the folded run checks no deadlock, and a deadlock mismatch is never waived. Folding changes what TLC counts as generated, so a generated count that differs from the unfolded run's stays a mismatch, and so do `continue`'s counts, which both complete searches report whatever their verdicts. `deadlock_first`: warpspec reports a deadlock at depth d over a failed invariant at depth d + 1 found in the same level. It stands only when TLC, run without the INVARIANTs, finds a deadlock at depth d too, which also shows that the cfg checks for deadlock |
-| unanswered | A side had no answer: a refusal, an encoding stop on a successor, a timeout, a spec TLC rejects, or a model a zero-rustc backend cannot lower. Not compared |
+| `deviation` | A difference [architecture.md](architecture.md#errors-and-refusals) documents, shown to be that one. `deadlock_first`: warpspec reports a deadlock at depth d over a failed invariant at depth d + 1 found in the same level. It stands only when TLC, run without the INVARIANTs, finds a deadlock at depth d too, which also shows that the cfg checks for deadlock |
+| unanswered | A side had no answer: a refusal, an encoding stop on a successor, a timeout, a spec TLC rejects, or a model a zero-rustc backend cannot lower, such as one whose CONSTRAINT or ACTION_CONSTRAINT prunes states TLC checks the invariants on, which their lowering skips. Not compared |
 
 When TLC and warpspec name different invariants violated at the same depth, the name stands if TLC's `-continue` run finds warpspec's invariant violated at that depth too, as [architecture.md](architecture.md#errors-and-refusals) allows. TLC prints depth 1 for a search with no distinct state where warpspec prints 0, so the depth is not compared there.
 

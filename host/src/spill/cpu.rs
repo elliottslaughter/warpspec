@@ -77,7 +77,8 @@ impl<P: Spec> Engine for Cpu<P> {
             full |= s.err & ERR_TABLE_FULL != 0;
             c.gen_all += s.gen_all;
             c.gen_in += s.gen_in;
-            c.expand.err |= s.err;
+            // a successor CONSTRAINT pruned failed an invariant TLC still checks on it
+            c.expand.add(Faults { err: s.err, inv: s.inv });
             cands.extend(s.cand.0);
         }
 
@@ -96,7 +97,8 @@ impl<P: Spec> Engine for Cpu<P> {
                 }
             }
 
-            return Ok(Expanded::Overflow(Faults { err: c.expand.err & (ERR_DEADLOCK | ERR_ENCODING), inv: 0 }));
+            // a pruned successor is never a miss, so the invariant it failed rides along here
+            return Ok(Expanded::Overflow(Faults { err: c.expand.err & (ERR_DEADLOCK | ERR_ENCODING | ERR_INVARIANT), inv: c.expand.inv }));
         }
 
         // the misses' invariants are checked once the runs show which are new, in `check_new`
@@ -229,7 +231,7 @@ pub(crate) fn run<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, cf
     let mut eng = Cpu::<P> { level: FpTable::new(slots), hot: CSet::new(nb)?, threads, inline, chunk: (slots / 8).max(1) as usize, grow: false, _p: PhantomData };
     let alloc_s = t_alloc.elapsed().as_secs_f64();
     let start = Instant::now();
-    let (tot, spill, paused) = search::<P, _>(&mut eng, cfg, threads, false, ck.as_mut(), deadlock)?;
+    let (tot, spill, paused) = search::<P, _>(&mut eng, cfg, threads, false, ck.as_mut(), deadlock, true)?;
     let secs = start.elapsed().as_secs_f64();
     let g = eng.hot.g;
     let out = summary::<P>("cpu", &tot, secs, json!({"threads": threads, "level_slots": slots, "alloc_s": alloc_s, "inline": inline, "compact": {"buckets": g.nb, "entry_bits": g.wbits, "per_bucket": g.per, "bytes": g.bytes()}, "spill": spill}));
@@ -250,7 +252,7 @@ mod tests {
         std::fs::create_dir_all(&dir)?;
         let cfg = Config { dir, ram: 1 << 30 };
         let mut eng = Cpu::<P> { level: FpTable::new(slots), hot: CSet::new(1 << 16)?, threads: 4, inline: false, chunk: 1024, grow, _p: PhantomData };
-        let (t, _, _) = search::<P, _>(&mut eng, &cfg, 4, false, None, P::meta().check_deadlock)?;
+        let (t, _, _) = search::<P, _>(&mut eng, &cfg, 4, false, None, P::meta().check_deadlock, true)?;
         Ok((t.distinct, t.gen_all, t.depth))
     }
 

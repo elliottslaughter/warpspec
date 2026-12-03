@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use warpspec_lir::interp::{Interp, Value};
 use warpspec_lir::ir::{Int, Liveness};
-use warpspec_lir::{Dialect, ModelMeta, lower, lower_model};
+// the models here are searched for TLC's counts and built for their code, never for a verdict,
+// so the ones that check pruned states lower too, leaving those checks out
+use warpspec_lir::{Dialect, ModelMeta, lower, lower_model, lower_model_skipping_pruned_checks};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -122,7 +124,8 @@ fn driver(meta: &ModelMeta) -> String {
 
 /// The search of model/gen/`name` lowered to C, built strictly with the first compiler
 fn c_search(name: &str) -> Result<String, String> {
-    let low = lower_model(&model(name), name, Dialect::C).map_err(|b| format!("{name}: {b}"))?;
+    let low = lower_model_skipping_pruned_checks(&model(name), name, Dialect::C)
+        .map_err(|b| format!("{name}: {b}"))?;
     let dir = scratch(name);
     let (src, exe) = (dir.join(format!("{name}.c")), dir.join(name));
     std::fs::write(&src, format!("{}\n{}", low.code, driver(&low.meta))).unwrap();
@@ -141,7 +144,8 @@ fn c_search(name: &str) -> Result<String, String> {
 
 /// The CUDA host build's search, as tests/cuda_host.rs builds it
 fn cuda_search(name: &str) -> Result<String, String> {
-    let low = lower_model(&model(name), name, Dialect::Cuda).map_err(|b| format!("{name}: {b}"))?;
+    let low = lower_model_skipping_pruned_checks(&model(name), name, Dialect::Cuda)
+        .map_err(|b| format!("{name}: {b}"))?;
     let words = low.meta.words as u64;
     let mut init: Vec<String> = low.meta.init.iter().map(|w| format!("{w}ull")).collect();
     if init.is_empty() {
@@ -204,8 +208,8 @@ fn every_model_compiles_as_strict_c99() {
     let names = names();
     let ccs = compilers();
     let failed = each(&names, |name| {
-        let low =
-            lower_model(&model(name), name, Dialect::C).map_err(|b| format!("{name}: {b}"))?;
+        let low = lower_model_skipping_pruned_checks(&model(name), name, Dialect::C)
+            .map_err(|b| format!("{name}: {b}"))?;
         assert!(
             low.code
                 .contains("static WS_UNUSED void ws_traced_successors(")
@@ -284,9 +288,11 @@ fn c_and_cuda_host_builds_agree() {
         .collect();
     let compared = AtomicUsize::new(0);
     let failed = each(&names, |name| {
-        // a model the CUDA dialect refuses has nothing to compare
-        if lower_model(&model(name), name, Dialect::Cuda).is_err() {
-            return Ok(());
+        // a model the CUDA dialect refuses, or with no initial state to search from (the
+        // harness's loop over none fails -Wtype-limits), has nothing to compare
+        match lower_model_skipping_pruned_checks(&model(name), name, Dialect::Cuda) {
+            Ok(low) if !low.meta.init.is_empty() => {}
+            _ => return Ok(()),
         }
         let (c, cuda) = (c_search(name)?, cuda_search(name)?);
         if c != cuda {

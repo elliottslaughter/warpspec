@@ -85,6 +85,14 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
         "regress/map_mixed_trace-w1.log",
     ),
     (
+        "specs/regress/TracePruned.cfg",
+        "regress/trace_pruned-w1.log",
+    ),
+    (
+        "specs/regress/PrunedVariant.cfg",
+        "regress/pruned_variant-w1.log",
+    ),
+    (
         "specs/regress/ChooseNoneInv.cfg",
         "regress/choose_none_inv-w1.log",
     ),
@@ -95,6 +103,22 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
     (
         "specs/regress/ViewViolation.cfg",
         "regress/view_violation-w1.log",
+    ),
+    (
+        "specs/regress/SparseSetTrace.cfg",
+        "regress/sparse_set_trace-w1.log",
+    ),
+    (
+        "specs/regress/SparseCompTrace.cfg",
+        "regress/sparse_comp_trace-w1.log",
+    ),
+    (
+        "specs/regress/RuntimeFcnTrace.cfg",
+        "regress/runtime_fcn_trace-w1.log",
+    ),
+    (
+        "specs/regress/SparseNestedTrace.cfg",
+        "regress/sparse_nested_trace-w1.log",
     ),
     (
         "specs/regress/IntBelowInitInv.cfg",

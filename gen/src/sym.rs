@@ -149,7 +149,7 @@ fn encoding(t: &Ty) -> Ty {
             keys: keys.clone(),
             val: Box::new(encoding(val)),
         },
-        Ty::Bool | Ty::Enum(_) | Ty::Set(_) => t.clone(),
+        Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } => t.clone(),
     }
 }
 
@@ -275,7 +275,7 @@ impl Emit<'_> {
             Ty::Map { keys, val } => is_id(&remap(keys, self.p, path)?) && self.fixed(val, path)?,
             // a sequence bounded to length 0 is only `<<>>`, so its element type holds nothing
             Ty::Seq { cap: Some(0), .. } => true,
-            Ty::Seq { elem, .. } => self.fixed(elem, path)?,
+            Ty::Seq { elem, .. } | Ty::Sparse { elem, .. } => self.fixed(elem, path)?,
         })
     }
 
@@ -303,7 +303,7 @@ impl Emit<'_> {
                 }
                 any
             }
-            Ty::Seq { elem, .. } => self.reads_conds(elem, path)?,
+            Ty::Seq { elem, .. } | Ty::Sparse { elem, .. } => self.reads_conds(elem, path)?,
             // `leaf` refuses a map it would have to remap
             Ty::Map { .. } => false,
         })
@@ -402,6 +402,13 @@ impl Emit<'_> {
                     "{path}: SYMMETRY over a function whose domain varies, held in another value, is not supported"
                 ));
             }
+            // a permuted member would move to another slot to keep the slots sorted, which
+            // no per-leaf table does
+            Ty::Sparse { .. } => {
+                return Err(format!(
+                    "{path}: SYMMETRY permutes the members of a sparse set, which is not supported"
+                ));
+            }
             Ty::Var { shapes, fields } => {
                 let sw = crate::ty::clog2(shapes.len() as u128);
                 self.copy(&sub(a, 0, sw), &sub(b, 0, sw));
@@ -452,6 +459,11 @@ impl Emit<'_> {
             // argument, say 0..2 at f[a] and 1..3 at f[b]); copying bits between them would
             // give symmetric states different images, so they must be stored the same way
             (Lay::Leaf(_, t), Lay::Leaf(_, t2)) if encoding(t) != encoding(t2) => {
+                return Err(format!(
+                    "{path}: its type differs from its symmetric image's ({t:?} against {t2:?}), so SYMMETRY does not apply"
+                ));
+            }
+            (Lay::Sparse(t, ..), Lay::Sparse(t2, ..)) if encoding(t) != encoding(t2) => {
                 return Err(format!(
                     "{path}: its type differs from its symmetric image's ({t:?} against {t2:?}), so SYMMETRY does not apply"
                 ));
@@ -562,6 +574,19 @@ impl Emit<'_> {
                         tab,
                         conds,
                     });
+                }
+            }
+            // a permuted member would move to another slot to keep the slots sorted, which
+            // no per-leaf table does, so only a set the permutation leaves alone is supported
+            (Lay::Sparse(t, n, ps), Lay::Sparse(_, m, qs)) => {
+                if !self.fixed(t, path)? {
+                    return Err(format!(
+                        "{path}: SYMMETRY permutes the members of a sparse set, which is not supported"
+                    ));
+                }
+                self.copy(n, m);
+                for (a, b) in ps.iter().zip(qs) {
+                    self.copy(a, b);
                 }
             }
             (Lay::Rec(fs), Lay::Rec(gs)) => {
@@ -828,4 +853,54 @@ pub fn canon(s: &State) -> State {
 "#,
     );
     Ok(o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{canon_src, generators};
+    use crate::cv::CV;
+    use crate::ty::{Lay, Layout, Pos, Ty};
+    use std::rc::Rc;
+
+    /// f[a] and f[b] are sparse sets of integers with different bounds, so their slot keys
+    /// encode a member differently; copying keys between them would give symmetric states
+    /// different images, so the permutation must be refused
+    #[test]
+    fn symmetry_refuses_sparse_sets_with_different_encodings() {
+        let sparse = |lo, hi| {
+            Rc::new(Ty::Sparse {
+                elem: Box::new(Ty::int_range(lo, hi)),
+                cap: Some(1),
+            })
+        };
+        let at = |w| Pos {
+            id: w,
+            w,
+            off: 0,
+            width: 14,
+        };
+        let key = |name: &str, t, w| {
+            (
+                CV::Model(name.into()),
+                Lay::Sparse(t, at(w), vec![at(w + 1)]),
+            )
+        };
+        let layout = |tb| Layout {
+            vars: vec![(
+                "f".into(),
+                Lay::Fun(vec![key("a", sparse(0, 9999), 0), key("b", tb, 2)]),
+            )],
+            words: 4,
+            table: Vec::new(),
+        };
+        let group = generators(&[CV::Model("a".into()), CV::Model("b".into())]).unwrap();
+        let err = canon_src(&layout(sparse(1, 10000)), &group)
+            .expect_err("sparse sets of different encodings must be refused");
+        assert!(
+            err.contains("f[a]: its type differs from its symmetric image's"),
+            "{err}"
+        );
+        // the same encoding at both keys copies slot by slot
+        assert!(canon_src(&layout(sparse(0, 9999)), &group).is_ok());
+    }
 }

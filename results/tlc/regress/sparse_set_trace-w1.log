@@ -1,0 +1,61 @@
+host=code date=2026-12-02 21:13:17 CST workers=1 cfg=SparseSetTrace.cfg
+ 21:13:17 up 6 min,  2 users,  load average: 36.27, 69.45, 111.75
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 60 and seed 2851324368012158620 with 1 worker on 24 cores with 21845MB heap and 24576MB offheap memory [pid: 142964] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Starting... (2026-12-02 21:13:18)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 21:13:18.
+Error: Invariant Small is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ seen = {[from |-> 3, to |-> 4]}
+/\ n = 0
+/\ sent = {}
+
+State 2: <Send([from |-> 1, to |-> 2]) line 18, col 12 to line 21, col 35 of module SparseSet>
+/\ seen = {[from |-> 3, to |-> 4]}
+/\ n = 0
+/\ sent = {[from |-> 1, to |-> 2]}
+
+State 3: <Send([from |-> 7, to |-> 3]) line 18, col 12 to line 21, col 35 of module SparseSet>
+/\ seen = {[from |-> 3, to |-> 4]}
+/\ n = 0
+/\ sent = {[from |-> 1, to |-> 2], [from |-> 7, to |-> 3]}
+
+State 4: <Send([from |-> 50, to |-> 50]) line 18, col 12 to line 21, col 35 of module SparseSet>
+/\ seen = {[from |-> 3, to |-> 4]}
+/\ n = 0
+/\ sent = {[from |-> 1, to |-> 2], [from |-> 7, to |-> 3], [from |-> 50, to |-> 50]}
+
+State 5: <Recv line 22, col 9 to line 25, col 44 of module SparseSet>
+/\ seen = {[from |-> 1, to |-> 2], [from |-> 3, to |-> 4]}
+/\ n = 1
+/\ sent = {[from |-> 7, to |-> 3], [from |-> 50, to |-> 50]}
+
+State 6: <Send([from |-> 1, to |-> 2]) line 18, col 12 to line 21, col 35 of module SparseSet>
+/\ seen = {[from |-> 1, to |-> 2], [from |-> 3, to |-> 4]}
+/\ n = 1
+/\ sent = {[from |-> 1, to |-> 2], [from |-> 7, to |-> 3], [from |-> 50, to |-> 50]}
+
+State 7: <Recv line 22, col 9 to line 25, col 44 of module SparseSet>
+/\ seen = {[from |-> 1, to |-> 2], [from |-> 3, to |-> 4]}
+/\ n = 2
+/\ sent = {[from |-> 7, to |-> 3], [from |-> 50, to |-> 50]}
+
+State 8: <Recv line 22, col 9 to line 25, col 44 of module SparseSet>
+/\ seen = {[from |-> 1, to |-> 2], [from |-> 3, to |-> 4], [from |-> 7, to |-> 3]}
+/\ n = 3
+/\ sent = {[from |-> 50, to |-> 50]}
+
+State 9: <Recv line 22, col 9 to line 25, col 44 of module SparseSet>
+/\ seen = { [from |-> 1, to |-> 2],
+  [from |-> 3, to |-> 4],
+  [from |-> 7, to |-> 3],
+  [from |-> 50, to |-> 50] }
+/\ n = 4
+/\ sent = {}
+
+3236 states generated, 1141 distinct states found, 526 states left on queue.
+The depth of the complete state graph search is 9.
+Finished in 01s at (2026-12-02 21:13:19)
+Trace exploration spec path: ./SparseSet_TTrace_1796267597.tla

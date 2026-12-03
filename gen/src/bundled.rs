@@ -13,6 +13,10 @@ use warpspec_syntax::lower::{Ast, Def, Module};
 /// module can define or write it
 pub const JAVA_OVERRIDE: &str = "!java-override";
 
+/// The name a natively computed operator's body is rewritten to call where a named instance
+/// reads it, which the evaluator's native operators do not reach
+pub const QUALIFIED_NATIVE: &str = "!qualified-native";
+
 macro_rules! bundle {
     ($($dir:literal / $name:literal),* $(,)?) => {
         &[$(($name, include_str!(concat!("../modules/", $dir, $name, ".tla")))),*]
@@ -240,9 +244,17 @@ pub fn override_error(op: &str) -> String {
     format!("{op} {OVERRIDE_ERROR}")
 }
 
+const QUALIFIED_ERROR: &str = "is computed by TLC in Java, which the generator reproduces only for the operator in scope unqualified, not through a named instance";
+
+/// The staging error for a call of natively computed operator `op` (`Module!Op`) through a
+/// named instance
+pub fn qualified_native_error(op: &str) -> String {
+    format!("{op} {QUALIFIED_ERROR}")
+}
+
 /// Whether staging error `e` comes from a refused operator, which no fallback may hide
 pub fn is_override_error(e: &str) -> bool {
-    e.contains(OVERRIDE_ERROR)
+    e.contains(OVERRIDE_ERROR) || e.contains(QUALIFIED_ERROR)
 }
 
 /// Rewrites the body of each refused operator of `m` to call `JAVA_OVERRIDE` with its name
@@ -262,6 +274,38 @@ pub fn refuse_overrides(m: &mut Module) {
                 params: d.params.clone(),
                 op_arity: d.op_arity.clone(),
                 body: Ast::Apply(JAVA_OVERRIDE.into(), args),
+            });
+        }
+    }
+}
+
+/// Rewrites, in `m` as a named instance reads it, the body of each operator TLC computes in
+/// Java and the evaluator computes natively to fail staging with its name: the evaluator
+/// binds its native operators by their unqualified names, and the definitions differ from
+/// the Java, as Bitwise's shiftR does for a negative argument. `builtin_text` names the
+/// modules whose source is the built-in text, without which a helper's Java does not apply
+pub fn refuse_qualified_natives(m: &mut Module, builtin_text: &HashSet<String>) {
+    for d in &mut m.defs {
+        // a definition a bare INSTANCE brought in is bound by the module that wrote it
+        let (om, on) = m
+            .origins
+            .get(&d.name)
+            .cloned()
+            .unwrap_or_else(|| (m.name.clone(), d.name.clone()));
+        let java = NATIVE.iter().any(|(module, op, binding)| {
+            *module == om
+                && *op == on
+                && (*binding == Binding::Operator || builtin_text.contains(&om))
+        });
+        if java {
+            *d = Rc::new(Def {
+                name: d.name.clone(),
+                params: d.params.clone(),
+                op_arity: d.op_arity.clone(),
+                body: Ast::Apply(
+                    QUALIFIED_NATIVE.into(),
+                    vec![Ast::Str(format!("{om}!{on}"))],
+                ),
             });
         }
     }

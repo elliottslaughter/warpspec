@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{Config, Counts, Engine, Expanded, Faults, Misses, decode, fingerprints, search};
 use crate::cset;
-use crate::generated::gpu::{cfg, inv_code};
+use crate::generated::gpu::{PRUNED_CHECKS, cfg, inv_code};
 use crate::generated::{Spec, summary};
 use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_FRONTIER_FULL, ERR_INVARIANT, ERR_SET_FULL, ERR_TABLE_FULL, buf_len, check_err};
 
@@ -210,7 +210,7 @@ pub(crate) fn run<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, ca
     let setup_s = t_setup.elapsed().as_secs_f64();
 
     let start = Instant::now();
-    let (tot, spill, _) = search::<P, _>(&mut eng, cfg, threads, levels, None, deadlock)?;
+    let (tot, spill, _) = search::<P, _>(&mut eng, cfg, threads, levels, None, deadlock, PRUNED_CHECKS)?;
     let secs = start.elapsed().as_secs_f64();
     let g = eng.g;
     let dev = ctx.name()?;

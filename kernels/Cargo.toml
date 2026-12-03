@@ -11,6 +11,11 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
+# generated models inline their pruned-state checks, and the GPU drivers run them, only under
+# RUSTFLAGS="--cfg warpspec_gpu_pruned_checks"
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(warpspec_gpu_pruned_checks)"] }
+
 [features]
 # the hand-written EWD998 and LamportMutex kernels, the fingerprint-set benchmark and the
 # model/gen models host/'s non-sweep build runs; cargo xtask build ptx turns it on, while a

@@ -105,7 +105,7 @@ template <typename T> WS_FN T ws_div_euclid(T a, T b) {
 template <typename T> WS_FN T ws_min(T a, T b) { return b < a ? b : a; }
 template <typename T> WS_FN T ws_max(T a, T b) { return a < b ? b : a; }
 
-// bit counts of a signed value count its two's-complement pattern, as Rust's do
+// bit counts and reversals of a signed value use its two's-complement pattern, as Rust's do
 #ifdef WS_HOST
 WS_FN ws_u32 ws_popc64(ws_u64 x) { return (ws_u32)__builtin_popcountll(x); }
 WS_FN ws_u32 ws_ctz64(ws_u64 x) { return x == 0 ? 64u : (ws_u32)__builtin_ctzll(x); }
@@ -115,13 +115,26 @@ WS_FN ws_u32 ws_popc64(ws_u64 x) { return (ws_u32)__popcll(x); }
 WS_FN ws_u32 ws_ctz64(ws_u64 x) { return x == 0 ? 64u : (ws_u32)(__ffsll((long long)x) - 1); }
 WS_FN ws_u32 ws_clz64(ws_u64 x) { return (ws_u32)__clzll((long long)x); }
 #endif
+#ifdef WS_HOST
+WS_FN ws_u64 ws_brev64(ws_u64 x) {
+    x = ((x >> 1) & 0x5555555555555555ull) | ((x & 0x5555555555555555ull) << 1);
+    x = ((x >> 2) & 0x3333333333333333ull) | ((x & 0x3333333333333333ull) << 2);
+    x = ((x >> 4) & 0x0f0f0f0f0f0f0f0full) | ((x & 0x0f0f0f0f0f0f0f0full) << 4);
+    x = ((x >> 8) & 0x00ff00ff00ff00ffull) | ((x & 0x00ff00ff00ff00ffull) << 8);
+    x = ((x >> 16) & 0x0000ffff0000ffffull) | ((x & 0x0000ffff0000ffffull) << 16);
+    return (x >> 32) | (x << 32);
+}
+#else
+WS_FN ws_u64 ws_brev64(ws_u64 x) { return (ws_u64)__brevll((unsigned long long)x); }
+#endif
 #define WS_BITS(T, U, BITS)                                                                     \
     WS_FN ws_u32 ws_count_ones(T x) { return ws_popc64((ws_u64)(U)x); }                         \
     WS_FN ws_u32 ws_trailing_zeros(T x) {                                                       \
         ws_u32 n = ws_ctz64((ws_u64)(U)x);                                                      \
         return n > BITS ? BITS : n;                                                             \
     }                                                                                           \
-    WS_FN ws_u32 ws_leading_zeros(T x) { return ws_clz64((ws_u64)(U)x) - (64u - BITS); }
+    WS_FN ws_u32 ws_leading_zeros(T x) { return ws_clz64((ws_u64)(U)x) - (64u - BITS); }      \
+    WS_FN T ws_reverse_bits(T x) { return (T)(U)(ws_brev64((ws_u64)(U)x) >> (64u - BITS)); }
 WS_BITS(ws_u8, ws_u8, 8u)
 WS_BITS(ws_u16, ws_u16, 16u)
 WS_BITS(ws_u32, ws_u32, 32u)
@@ -142,6 +155,10 @@ WS_FN ws_u32 ws_leading_zeros(ws_u128 x) {
 WS_FN ws_u32 ws_count_ones(ws_i128 x) { return ws_count_ones((ws_u128)x); }
 WS_FN ws_u32 ws_trailing_zeros(ws_i128 x) { return ws_trailing_zeros((ws_u128)x); }
 WS_FN ws_u32 ws_leading_zeros(ws_i128 x) { return ws_leading_zeros((ws_u128)x); }
+WS_FN ws_u128 ws_reverse_bits(ws_u128 x) {
+    return ((ws_u128)ws_brev64((ws_u64)x) << 64) | ws_brev64((ws_u64)(x >> 64));
+}
+WS_FN ws_i128 ws_reverse_bits(ws_i128 x) { return (ws_i128)ws_reverse_bits((ws_u128)x); }
 #endif
 
 // `[v; N]`

@@ -83,7 +83,8 @@ pub enum Verdict {
     Simulated,
     /// A reachable state violates the named invariant or `[]P` property
     Violated { property: String },
-    /// An initial-state or action `PROPERTY` (`[][A]_v`) was violated
+    /// An initial-state or action `PROPERTY` (`[][A]_v`) was violated, which TLC exits 13 for,
+    /// as for a liveness violation
     PropertyViolated {
         kind: String,
         property: String,
@@ -246,8 +247,13 @@ pub struct Stop {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StopKind {
-    /// Bad arguments or missing input files
+    /// Bad arguments
     Usage,
+    /// The spec is missing, or SANY rejects it: TLC's exit 150
+    Spec,
+    /// The cfg is missing, does not parse, or names what the spec does not define: TLC's
+    /// exit 151
+    Config,
     /// The generator refused the spec, usually naming an unsupported construct
     Generation,
     /// Compiling the runner or the GPU kernels failed
@@ -258,6 +264,23 @@ pub enum StopKind {
     Capacity,
     /// The runner failed in a way the CLI does not recognise
     Runner,
+}
+
+impl StopKind {
+    /// The exit code of a check that stopped for this reason: TLC's for a spec or cfg TLC
+    /// rejects too, and 1 for the rest, which TLC has no code for
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Self::Spec => 150,
+            Self::Config => 151,
+            Self::Usage
+            | Self::Generation
+            | Self::Build
+            | Self::GpuUnavailable
+            | Self::Capacity
+            | Self::Runner => 1,
+        }
+    }
 }
 
 impl Stop {
@@ -286,15 +309,16 @@ impl std::fmt::Display for Stop {
 }
 
 impl Verdict {
-    /// TLC 1.8.0's exit code for this result (`EC.ExitStatus`), and 1 when the check never
-    /// reached one
+    /// TLC's exit code for this result (`EC.ExitStatus`), and 1 when the check stopped for a
+    /// reason TLC has no code for
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Passed(_) | Self::Simulated | Self::Built => 0,
             Self::Error(EvalError::Assumption(_)) => 10,
             Self::Deadlock => 11,
-            Self::Violated { .. } | Self::PropertyViolated { .. } => 12,
-            Self::LivenessViolated { .. } => 13,
+            Self::Violated { .. } => 12,
+            // TLC files a violated initial-state or action property with liveness
+            Self::PropertyViolated { .. } | Self::LivenessViolated { .. } => 13,
             // TLC's "Evaluating invariant X failed"
             Self::Error(
                 EvalError::Invariant(_) | EvalError::EncodingOverflow(OverflowSite::Invariant(_)),
@@ -303,7 +327,7 @@ impl Verdict {
             Self::Error(
                 EvalError::EncodingOverflow(OverflowSite::Next { .. }) | EvalError::InitView,
             ) => 75,
-            Self::Stopped(_) => 1,
+            Self::Stopped(s) => s.kind.exit_code(),
             Self::Violations { found, .. } => found.primary().failure.verdict().exit_code(),
             Self::Paused { .. } => 3,
         }
@@ -439,13 +463,23 @@ impl EyreReport {
     }
 }
 
-/// The verdict of a failed generator run
-pub fn parse_generator_failure(stderr: &str) -> Verdict {
+/// The generator's exit code for a spec SANY rejects, TLC's
+pub const GEN_SPEC_REJECTED: i32 = 150;
+/// The generator's exit code for a cfg TLC rejects, TLC's
+pub const GEN_CONFIG_REJECTED: i32 = 151;
+
+/// The verdict of a failed generator run that exited with `status`
+pub fn parse_generator_failure(stderr: &str, status: Option<i32>) -> Verdict {
     let report = EyreReport::parse(stderr);
     let msg = report.message();
-    // check_assumes in gen/src/main.rs: `ASSUME n is false` or `ASSUME n: why` when TLC
-    // requires every ASSUME to evaluate
-    if msg.starts_with("ASSUME ") {
+    match status {
+        Some(GEN_SPEC_REJECTED) => return Stop::new(StopKind::Spec, msg).into(),
+        Some(GEN_CONFIG_REJECTED) => return Stop::new(StopKind::Config, msg).into(),
+        _ => {}
+    }
+    // check_assumes in gen/src/main.rs: TLC's `Assumption <where> is false`, or
+    // `ASSUME at <where>: why` when TLC requires every ASSUME to evaluate
+    if msg.starts_with("Assumption ") || msg.starts_with("ASSUME ") {
         return Verdict::Error(EvalError::Assumption(msg));
     }
 
@@ -479,6 +513,9 @@ pub struct RunnerOutcome {
     pub log: Vec<String>,
     /// A simulation's counts, which it reports whether or not a behavior failed
     pub simulation: Option<SimRun>,
+    /// What a depth-first search counted before a failure stopped it; no other search
+    /// reports its counts with a failure
+    pub stopped_dfid: Option<Stats>,
 }
 
 /// Parses the host driver's output: one JSON object on stdout on success or property violation,
@@ -511,6 +548,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             trace_text: None,
             log,
             simulation,
+            stopped_dfid: None,
         };
     }
 
@@ -577,14 +615,17 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             other => Stop::new(StopKind::Runner, format!("runner status: {other}")).into(),
         };
         let lasso_trace = v.get("counterexample").cloned();
+        // a [][A]_v property's trace is a safety trace through the step that violates it
+        let trace = v.get("trace").cloned();
         return RunnerOutcome {
             verdict,
             raw,
-            trace: None,
+            trace,
             lasso_trace,
             trace_text,
             log,
             simulation,
+            stopped_dfid: None,
         };
     }
 
@@ -641,6 +682,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             trace_text,
         ),
     };
+    let stopped_dfid = raw.as_ref().and_then(stats_of).filter(|s| s.dfid.is_some());
     RunnerOutcome {
         verdict,
         raw,
@@ -649,6 +691,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         trace_text,
         log,
         simulation,
+        stopped_dfid,
     }
 }
 
@@ -686,6 +729,7 @@ fn continued(
         trace_text: None,
         log: log.clone(),
         simulation: None,
+        stopped_dfid: None,
     };
     let Some(stats) = stats else {
         return bad("the runner's --continue summary has no totals".to_string());
@@ -709,6 +753,7 @@ fn continued(
         trace_text: None,
         log,
         simulation: None,
+        stopped_dfid: None,
     }
 }
 
@@ -745,6 +790,7 @@ fn split_trace_text(before: Vec<String>) -> (Vec<String>, Option<String>) {
             || l.starts_with("Error: Evaluating invariant ")
             || l.starts_with("Error: The behavior up to this point is:")
             || l.starts_with("Error: Temporal property ")
+            || l.starts_with("Error: Action property ")
     });
     match start {
         Some(idx) => {
@@ -993,9 +1039,9 @@ mod tests {
         );
         assert_eq!(out.log, vec!["level 1".to_string()]);
 
-        let stderr_gen = "Error: \n   0: \u{1b}[91mASSUME 1 is false\u{1b}[0m\n\nLocation:\n   gen/src/main.rs:294\n";
+        let stderr_gen = "Error: \n   0: \u{1b}[91mAssumption line 3, col 8 to line 3, col 12 of module M is false\u{1b}[0m\n\nLocation:\n   gen/src/main.rs:294\n";
         assert!(
-            matches!(parse_generator_failure(stderr_gen), Verdict::Error(EvalError::Assumption(ref m)) if m == "ASSUME 1 is false")
+            matches!(parse_generator_failure(stderr_gen, Some(1)), Verdict::Error(EvalError::Assumption(ref m)) if m == "Assumption line 3, col 8 to line 3, col 12 of module M is false")
         );
     }
 
@@ -1242,7 +1288,7 @@ mod tests {
 
         let act_stdout = r#"{"init":1,"distinct":4,"generated_all":5,"depth":3,"widest_level":1,"seconds":0.01,"distinct_per_s":400.0,"generated_per_s":500.0,"status":"property_violated","kind":"action","property":"OnlyInc"}"#;
         let act = parse_runner(false, act_stdout, "");
-        assert_eq!(act.verdict.exit_code(), 12);
+        assert_eq!(act.verdict.exit_code(), 13);
         assert!(matches!(
             act.verdict,
             Verdict::PropertyViolated {

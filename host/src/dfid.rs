@@ -30,7 +30,7 @@ use std::time::Instant;
 use color_eyre::eyre::{Report, Result};
 use serde_json::{Value, json};
 
-use crate::generated::{Cause, GenSink, InvFailure, Spec, Stopped, summary};
+use crate::generated::{Cause, GenSink, InvFailure, PrunedFail, Spec, Stopped, summary};
 use crate::trace::{self, Target};
 use crate::Totals;
 
@@ -82,6 +82,21 @@ struct Collect<St> {
     gen_all: u64,
     gen_in: u64,
     overflow: bool,
+    /// The codes of the checks pruned successors fail, each with the number of kept
+    /// successors Next emitted before it, so they keep Next's order
+    pruned: Vec<(usize, u32)>,
+}
+
+impl<St> Collect<St> {
+    fn new() -> Self {
+        Self { out: Vec::new(), gen_all: 0, gen_in: 0, overflow: false, pruned: Vec::new() }
+    }
+
+    fn clear(&mut self) {
+        self.out.clear();
+        (self.gen_all, self.gen_in, self.overflow) = (0, 0, false);
+        self.pruned.clear();
+    }
 }
 
 impl<St: Copy> GenSink<St> for Collect<St> {
@@ -97,12 +112,21 @@ impl<St: Copy> GenSink<St> for Collect<St> {
     fn overflow(&mut self) {
         self.overflow = true;
     }
+
+    fn pruned(&mut self, code: u32) {
+        self.pruned.push((self.out.len(), code));
+    }
 }
 
 /// Why the search stopped early
 enum Failure<St> {
     /// The last state of the path fails the invariant with this `invariants_hold` code
     Invariant(u32, Vec<St>),
+    /// A successor CONSTRAINT or ACTION_CONSTRAINT prunes from the last state of the path
+    /// fails the invariant with this code, which TLC checks on it all the same
+    PrunedInvariant(u32, Vec<St>),
+    /// The initial state at this index of `SpecMeta::init_pruned` fails the invariant with this code
+    PrunedInit(u32, usize),
     /// The last state of the path has no successor
     Deadlock(Vec<St>),
     /// Expanding the path's last state left the state encoding or raised an error
@@ -135,7 +159,7 @@ impl<P: Spec> Search<P> {
             widths: Vec::new(),
             stack: Vec::new(),
             spare: Vec::new(),
-            sink: Collect { out: Vec::new(), gen_all: 0, gen_in: 0, overflow: false },
+            sink: Collect::new(),
             found: false,
         }
     }
@@ -174,9 +198,18 @@ impl<P: Spec> Search<P> {
         let mut kids = self.spare.pop().unwrap_or_default();
         kids.clear();
         self.stack.push(Frame { state: s, fp, kids: Vec::new(), next: 0 });
-        self.sink.out.clear();
-        (self.sink.gen_all, self.sink.gen_in, self.sink.overflow) = (0, 0, false);
+        self.sink.clear();
         let n = P::successors(&s, self.inline, &mut self.sink);
+        let pruned = std::mem::take(&mut self.sink.pruned);
+        let mut failed_pruned = None;
+        for &(at, code) in &pruned {
+            match PrunedFail::parse::<P>(code) {
+                PrunedFail::Invariant(c) if failed_pruned.is_none() => failed_pruned = Some((at, c)),
+                PrunedFail::Truncated => self.sink.overflow = true,
+                _ => {}
+            }
+        }
+        self.sink.pruned = pruned;
         self.tot.gen_all += self.sink.gen_all;
         self.tot.gen_in += self.sink.gen_in;
         // an error evaluating Next outranks the deadlock it leaves, as in the breadth-first
@@ -189,7 +222,15 @@ impl<P: Spec> Search<P> {
         let leaf = depth + 1 >= k;
         let mut all_done = true;
         let out = std::mem::take(&mut self.sink.out);
-        for t in &out {
+        for (j, t) in out.iter().enumerate() {
+            // a pruned successor Next emitted before this one fails first
+            if let Some((at, code)) = failed_pruned
+                && at <= j
+            {
+                self.sink.out = out;
+                return Err(Failure::PrunedInvariant(code, self.path(None)));
+            }
+
             let tf = P::fingerprint(t);
             let (m, new) = self.discover(tf, depth + 1);
             if new {
@@ -206,6 +247,10 @@ impl<P: Spec> Search<P> {
         }
 
         self.sink.out = out;
+        if let Some((_, code)) = failed_pruned {
+            return Err(Failure::PrunedInvariant(code, self.path(None)));
+        }
+
         if self.sink.overflow {
             // the state still heads the stack, so the path ends at it
             return Err(Failure::Encoding(self.path(None)));
@@ -274,6 +319,13 @@ impl<P: Spec> Search<P> {
             }
         }
 
+        // Init's states the CONSTRAINT prunes are checked too, as TLC checks them
+        for (j, &code) in P::meta().init_pruned.iter().enumerate() {
+            if let PrunedFail::Invariant(c) = PrunedFail::parse::<P>(code) {
+                return Err(Failure::PrunedInit(c, j));
+            }
+        }
+
         if roots.is_empty() {
             return Ok((true, 0));
         }
@@ -302,34 +354,66 @@ impl<P: Spec> Search<P> {
 pub fn run<P: Spec>(inline: bool, max_depth: u32, trace: bool, deadlock: bool) -> Result<Value> {
     let start = Instant::now();
     let mut search = Search::<P>::new(inline, deadlock);
-    let (complete, iterations) = match search.run(max_depth) {
-        Ok(r) => r,
-        Err(f) => return Err(stop::<P>(f, trace)),
-    };
-
+    let run = search.run(max_depth);
     let secs = start.elapsed().as_secs_f64();
     let mut tot = search.tot;
     tot.depth = search.widths.len() as u64;
     tot.widest = search.widths.iter().copied().max().unwrap_or(0);
-    let mut out = summary::<P>("cpu-dfid", &tot, secs, json!({"threads": 1, "inline": inline, "iterations": iterations, "widths": search.widths}));
-    out["dfid"] = json!({"max_depth": max_depth, "complete": complete, "deadlock": deadlock});
-    Ok(out)
+    let counted = |complete: bool, iterations: Option<u32>| {
+        let mut out = summary::<P>("cpu-dfid", &tot, secs, json!({"threads": 1, "inline": inline, "iterations": iterations, "widths": search.widths}));
+        out["dfid"] = json!({"max_depth": max_depth, "complete": complete, "deadlock": deadlock});
+        out
+    };
+    match run {
+        Ok((complete, iterations)) => Ok(counted(complete, Some(iterations))),
+        // TLC counts the states its depth-first search found before the failure too
+        Err(f) => Err(stop::<P>(f, trace, counted(false, None))),
+    }
 }
 
-/// The error a failure stops the run with, its counterexample rendered when `trace` is on
-fn stop<P: Spec>(f: Failure<P::St>, trace: bool) -> Report {
-    let (cause, inv, target, states) = match f {
-        Failure::Encoding(states) => (Cause::Overflow, None, Target::Overflow, states),
-        Failure::Deadlock(states) => (Cause::Deadlock, None, Target::Deadlock, states),
-        Failure::Invariant(code, states) => match InvFailure::parse::<P>(code) {
-            Ok(failure) => (Cause::Invariant { code, failure }, Some(failure), Target::Invariant(code), states),
+/// The error a failure stops the run with, carrying what the run counted, its counterexample
+/// rendered when `trace` is on
+fn stop<P: Spec>(f: Failure<P::St>, trace: bool, counted: Value) -> Report {
+    /// Where the trace ends
+    enum End {
+        /// At the last state of the path
+        Kept,
+        /// At a pruned successor of the last state of the path that fails with this code
+        PrunedSuccessor(u32),
+        /// At the initial state at this index of `SpecMeta::init_pruned`
+        PrunedInit(usize),
+    }
+
+    let invariant = |code: u32| InvFailure::parse::<P>(code).map(|failure| (Cause::Invariant { code, failure }, Target::Invariant(code)));
+    let (cause, target, states, end) = match f {
+        Failure::Encoding(states) => (Cause::Overflow, Target::Overflow, states, End::Kept),
+        Failure::Deadlock(states) => (Cause::Deadlock, Target::Deadlock, states, End::Kept),
+        Failure::Invariant(code, states) => match invariant(code) {
+            Ok((c, t)) => (c, t, states, End::Kept),
+            Err(e) => return e,
+        },
+        Failure::PrunedInvariant(code, states) => match invariant(code) {
+            Ok((c, t)) => (c, t, states, End::PrunedSuccessor(code)),
+            Err(e) => return e,
+        },
+        Failure::PrunedInit(code, j) => match invariant(code) {
+            Ok((c, t)) => (c, t, Vec::new(), End::PrunedInit(j)),
             Err(e) => return e,
         },
     };
+    let inv = match cause {
+        Cause::Invariant { failure, .. } => Some(failure),
+        _ => None,
+    };
 
-    let mut stop = Stopped { cause, other: 0, trace: None, summary: None };
+    let mut stop = Stopped { cause, other: 0, trace: None, summary: Some(counted) };
     if trace {
-        match trace::path_through::<P>(target, states, None).and_then(|p| trace::render::<P>(&p, inv)) {
+        let path = match end {
+            End::Kept => trace::path_through::<P>(target, states, None),
+            End::PrunedSuccessor(code) => trace::path_through::<P>(target, states, None).and_then(|p| trace::ends_pruned::<P>(p, code)),
+            End::PrunedInit(j) => Ok(trace::pruned_init(target, j)),
+        };
+        match path.and_then(|p| trace::render::<P>(&p, inv)) {
             Ok(r) => stop.trace = Some(r),
             Err(e) => eprintln!("no counterexample trace: {e}"),
         }
@@ -344,11 +428,11 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::generated::{ewd998_n3, german_control, lm_c6, pc_r2, trace_deadlock, trace_diehard, trace_hanoi, trace_mcdieharder, trace_overflow, trace_twoinv, voting};
+    use crate::generated::{ewd998_n3, german_control, lm_c6, pc_r2, trace_deadlock, trace_diehard, trace_hanoi, trace_mcdieharder, trace_overflow, trace_pruned, trace_pruned_init, trace_twoinv, voting};
 
     /// Every successor Next emits from `s`
     fn successors_of<P: Spec>(s: &P::St) -> (u32, Vec<P::St>) {
-        let mut c = Collect { out: Vec::new(), gen_all: 0, gen_in: 0, overflow: false };
+        let mut c = Collect::new();
         let n = P::successors(s, false, &mut c);
         (n, c.out)
     }
@@ -366,7 +450,7 @@ mod tests {
             let mut next = Vec::new();
             let mut generated = 0;
             for s in &level {
-                let mut c = Collect { out: Vec::new(), gen_all: 0, gen_in: 0, overflow: false };
+                let mut c = Collect::new();
                 P::successors(s, false, &mut c);
                 generated += c.gen_all;
                 next.extend(c.out.into_iter().filter(|t| seen.insert(P::fingerprint(t))));
@@ -476,7 +560,7 @@ mod tests {
         assert!(text.starts_with("Error: Invariant NotSolved is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n"), "{text}");
 
         // as long as the shortest trace the BFS driver reconstructs
-        let bfs = trace::reconstruct::<P>(Target::Invariant(code(&stop)), 1, 1 << 20).expect("a BFS trace");
+        let bfs = trace::reconstruct::<P>(Target::Invariant(code(&stop)), trace::PrunedChecks::Checked, 1, 1 << 20).expect("a BFS trace");
         assert_eq!(bfs.states.len(), states.len());
     }
 
@@ -485,7 +569,7 @@ mod tests {
         type P = trace_mcdieharder::Params;
         let stop = stopped::<P>(64);
         let path = stop.trace.as_ref().expect("a trace").json["trace"].as_array().expect("steps").len();
-        let bfs = trace::reconstruct::<P>(Target::Invariant(code(&stop)), 1, 1 << 20).expect("a BFS trace");
+        let bfs = trace::reconstruct::<P>(Target::Invariant(code(&stop)), trace::PrunedChecks::Checked, 1, 1 << 20).expect("a BFS trace");
         assert_eq!(path, bfs.states.len());
     }
 
@@ -531,6 +615,25 @@ mod tests {
         // the state that fails is the first successor Next emits, and its first failing
         // invariant in the cfg's order names it
         assert_eq!(InvFailure::parse::<P>(P::invariants_hold(&P::load(&last_words::<P>(&stop)))).expect("a code"), inv);
+    }
+
+    #[test]
+    fn pruned_successors_fail_invariants_like_tlc() {
+        // TLC -dfid 10 on TracePruned stops on Inv at x = 4, a CONSTRAINT-pruned successor of
+        // 0 -> 2
+        type P = trace_pruned::Params;
+        let stop = stopped::<P>(10);
+        assert_eq!(stop.cause, Cause::Invariant { code: 1, failure: InvFailure::Violated("Inv") });
+        let xs: Vec<Value> = trace_states(&stop).iter().map(|s| s["x"].clone()).collect();
+        assert_eq!(xs, vec![json!(0), json!(2), json!(4)]);
+
+        // and on PrunedStartInv at the pruned initial state x = 3
+        type Q = trace_pruned_init::Params;
+        let stop = stopped::<Q>(10);
+        assert!(matches!(stop.cause, Cause::Invariant { failure: InvFailure::Violated("Low"), .. }), "{:?}", stop.cause);
+        assert_eq!(trace_states(&stop), vec![json!({"x": 3})]);
+        let text = &stop.trace.as_ref().expect("a trace").text;
+        assert!(text.starts_with("Error: Invariant Low is violated by the initial state:\n"), "{text}");
     }
 
     #[test]

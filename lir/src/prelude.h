@@ -168,6 +168,30 @@ WS_COUNTS(u16, u16, 16)
 WS_COUNTS(u32, u32, 32)
 WS_COUNTS(u64, u64, 64)
 
+/* a value's bits in reverse order, a signed one's two's-complement pattern, as Rust's
+   reverse_bits */
+WS_FN uint64_t ws_rev64(uint64_t x) {
+    x = ((x >> 1) & 0x5555555555555555ull) | ((x & 0x5555555555555555ull) << 1);
+    x = ((x >> 2) & 0x3333333333333333ull) | ((x & 0x3333333333333333ull) << 2);
+    x = ((x >> 4) & 0x0f0f0f0f0f0f0f0full) | ((x & 0x0f0f0f0f0f0f0f0full) << 4);
+    x = ((x >> 8) & 0x00ff00ff00ff00ffull) | ((x & 0x00ff00ff00ff00ffull) << 8);
+    x = ((x >> 16) & 0x0000ffff0000ffffull) | ((x & 0x0000ffff0000ffffull) << 16);
+    return (x >> 32) | (x << 32);
+}
+#define WS_REVERSE(T, U, BITS)                                                                \
+    WS_FN ws_##T ws_reverse_bits_##T(ws_##T a) {                                              \
+        return (ws_##T)(ws_##U)(ws_rev64((uint64_t)(ws_##U)a) >> (64 - (BITS)));              \
+    }
+WS_REVERSE(i8, u8, 8)
+WS_REVERSE(i16, u16, 16)
+WS_REVERSE(i32, u32, 32)
+WS_REVERSE(i64, u64, 64)
+WS_REVERSE(u8, u8, 8)
+WS_REVERSE(u16, u16, 16)
+WS_REVERSE(u32, u32, 32)
+WS_REVERSE(u64, u64, 64)
+#undef WS_REVERSE
+
 #if defined(WS_HAVE_INT128)
 WS_SIGNED(i128, u128, ws_u128, 128)
 WS_UNSIGNED(u128, ws_u128, 128)
@@ -183,6 +207,10 @@ WS_FN uint32_t ws_leading_zeros_u128(ws_u128 a) {
 WS_FN uint32_t ws_count_ones_i128(ws_i128 a) { return ws_count_ones_u128((ws_u128)a); }
 WS_FN uint32_t ws_trailing_zeros_i128(ws_i128 a) { return ws_trailing_zeros_u128((ws_u128)a); }
 WS_FN uint32_t ws_leading_zeros_i128(ws_i128 a) { return ws_leading_zeros_u128((ws_u128)a); }
+WS_FN ws_u128 ws_reverse_bits_u128(ws_u128 a) {
+    return ((ws_u128)ws_rev64((uint64_t)a) << 64) | ws_rev64((uint64_t)(a >> 64));
+}
+WS_FN ws_i128 ws_reverse_bits_i128(ws_i128 a) { return (ws_i128)ws_reverse_bits_u128((ws_u128)a); }
 #endif
 
 #undef WS_COMMON

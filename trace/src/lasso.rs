@@ -40,7 +40,7 @@ impl Lasso {
 pub enum Error<E> {
     /// No action of Next builds state `to` (1-based, as printed) from the state before it
     NoStep { to: usize },
-    /// The lasso has no cycle
+    /// The lasso has no cycle, or the behavior no step
     Empty,
     /// The backend failed
     Expand(E),
@@ -55,7 +55,7 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
                     "no action builds lasso state {to} from the state before it"
                 )
             }
-            Error::Empty => write!(f, "the lasso has no cycle"),
+            Error::Empty => write!(f, "the counterexample has no step"),
             Error::Expand(e) => write!(f, "{e}"),
         }
     }
@@ -129,6 +129,49 @@ pub fn render_lasso<X: Expand>(
     Ok(Rendered {
         text,
         json: json!({"stem": stem, "cycle": cycle, "back_to": back_to}),
+    })
+}
+
+/// `states`, a behavior from an initial state whose last step violates the `[][A]_v`
+/// PROPERTY `property`, decoded with `layout`, as TLC prints it and as JSON
+/// (`{"violation": {"kind": "action", "name"}, "trace": [step]}`, a safety trace's shape), with
+/// each step's action found by `x`
+pub fn render_action<X: Expand>(
+    x: &mut X,
+    layout: &Layout,
+    property: &str,
+    states: &[Vec<u64>],
+) -> Result<Rendered, Error<X::Error>> {
+    // a violation is a step, so it takes two states
+    if states.len() < 2 {
+        return Err(Error::Empty);
+    }
+    let steps: Vec<(&[u64], &[u64])> = states
+        .windows(2)
+        .map(|w| (w[0].as_slice(), w[1].as_slice()))
+        .collect();
+    let slots = slots_between(x, &steps).map_err(Error::Expand)?;
+    let mut text = format!(
+        "Error: Action property {property} is violated.\nError: The behavior up to this point is:\n"
+    );
+    let mut trace = Vec::new();
+    for (i, s) in states.iter().enumerate() {
+        let k = match i {
+            0 => None,
+            _ => Some(slots[i - 1].ok_or(Error::NoStep { to: i + 1 })?),
+        };
+        let action = k.map_or("Initial predicate", |k| layout.slot_name(k));
+        text.push_str(&format!("State {}: <{action}>\n", i + 1));
+        text.push_str(&layout.fmt_state(s));
+        text.push_str("\n\n");
+        trace.push(step_json(layout, s, i + 1, action, k));
+    }
+    Ok(Rendered {
+        text,
+        json: json!({
+            "trace": trace,
+            "violation": {"kind": "action", "name": property},
+        }),
     })
 }
 
@@ -287,6 +330,31 @@ mod tests {
         };
         assert!(matches!(
             render_lasso(&mut Ring, &ring(), "Stops", &bad),
+            Err(Error::NoStep { to: 2 })
+        ));
+    }
+
+    #[test]
+    fn renders_an_action_property_as_tlc() {
+        let behavior = [vec![0], vec![1], vec![2], vec![0]];
+        let r = render_action(&mut Ring, &ring(), "Grows", &behavior).unwrap();
+        assert_eq!(
+            r.text,
+            "Error: Action property Grows is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nx = 0\n\nState 2: <Inc>\nx = 1\n\nState 3: <Inc>\nx = 2\n\nState 4: <Reset>\nx = 0\n\n"
+        );
+        assert_eq!(r.json["trace"][3]["slot"], 1);
+        assert_eq!(
+            r.json["violation"],
+            json!({"kind": "action", "name": "Grows"})
+        );
+
+        // the step that violates it is required, and must be one Next takes
+        assert!(matches!(
+            render_action(&mut Ring, &ring(), "Grows", &[vec![0]]),
+            Err(Error::Empty)
+        ));
+        assert!(matches!(
+            render_action(&mut Ring, &ring(), "Grows", &[vec![0], vec![2]]),
             Err(Error::NoStep { to: 2 })
         ));
     }

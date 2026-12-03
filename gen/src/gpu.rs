@@ -96,10 +96,15 @@ pub fn view(model: &Model, src: Option<&Source>, dialect: Dialect) -> Option<Blo
 
 /// The blockers for `backend` behind the lowering's blocker `b`: a wide integer becomes one
 /// blocker per state variable that packs wider than the backend's integers, named and with
-/// the length bound that would fit it
+/// the length bound that would fit it, and the checks on pruned states one per constraint,
+/// named with the checks it leaves to the CPU
 pub fn lowering(backend: &str, b: Blocker, model: &Model, src: Option<&Source>) -> Vec<Blocker> {
-    let Kind::WideInteger { limit, .. } = b.kind else {
-        return vec![b];
+    let limit = match b.kind {
+        Kind::WideInteger { limit, .. } => limit,
+        Kind::PrunedChecks => {
+            return pruned_checks(&format!("the {backend} lowering skips"), b, model, src);
+        }
+        _ => return vec![b],
     };
     let mut wide = Vec::new();
     for (name, lay) in &model.layout.vars {
@@ -109,6 +114,65 @@ pub fn lowering(backend: &str, b: Blocker, model: &Model, src: Option<&Source>) 
     }
     // a 128-bit value the layout does not explain is still the lowering's to report
     if wide.is_empty() { vec![b] } else { wide }
+}
+
+/// The blockers that keep a model whose pruned states have checks off cuda-oxide, whose
+/// kernels skip those checks unless built with `--cfg warpspec_gpu_pruned_checks`, which no
+/// GPU run has verified yet; none for a model with no such checks
+pub fn oxide_pruned_checks(model: &Model, src: Option<&Source>) -> Vec<Blocker> {
+    // the same test the lowering makes: a `pruned_<k>` function or a pruned initial state
+    if model.slots.iter().all(|s| s.pruned.is_none()) && model.init_pruned.is_empty() {
+        return Vec::new();
+    }
+    let skips = "cuda-oxide's kernels skip";
+    pruned_checks(skips, Blocker::pruned_checks("cuda-oxide"), model, src)
+}
+
+/// One blocker per CONSTRAINT and ACTION_CONSTRAINT for a model whose pruned states have
+/// checks that, as `skips` says, a backend skips, naming those checks: the invariants and `[]P` properties on a
+/// pruned state, the `[][A]_v` properties on a pruned step, and the PROPERTY conjuncts a
+/// pruned initial state fails
+fn pruned_checks(skips: &str, b: Blocker, model: &Model, src: Option<&Source>) -> Vec<Blocker> {
+    let action = |j: usize| model.live.actions.get(j).map(|(n, _)| n.as_str());
+    let pruned = model.slots.iter().filter_map(|s| s.pruned.as_ref());
+    let on_successors = pruned.flat_map(|p| {
+        let invs = p.invs.iter().map(|i| i.name.as_str());
+        invs.chain((0..p.actions.len()).filter_map(action))
+    });
+    let on_init = model
+        .init_pruned
+        .iter()
+        .filter_map(|(fail, _)| match *fail {
+            crate::InitFail::Invariant(i) => model.invariants.each.get(i).map(|v| v.name.as_str()),
+            crate::InitFail::Property(k) => model.live.inits.get(k).map(|(n, _)| n.as_str()),
+        });
+    let mut checks: Vec<&str> = Vec::new();
+    for n in on_successors.chain(on_init) {
+        if !checks.contains(&n) {
+            checks.push(n);
+        }
+    }
+    // a slot that only cuts a sequence short has no check to name, but stops the run on the CPU
+    let what = match checks.as_slice() {
+        [] => "the sequences it cuts short".to_string(),
+        cs => cs.join(", "),
+    };
+    if model.constraints.is_empty() {
+        return vec![b];
+    }
+    model
+        .constraints
+        .iter()
+        .map(|(kw, c)| {
+            Blocker::new(
+                Kind::PrunedChecks,
+                format!("{kw} {c} prunes states TLC still checks ({what}), which {skips}"),
+                b.hint.clone(),
+            )
+            .about(SubjectKind::Operator, c)
+            .at(src.and_then(|s| s.definition(c)))
+        })
+        .collect()
 }
 
 /// Calls `f` with the path, type and width of every wide sequence under `lay`
@@ -121,8 +185,8 @@ fn wides(lay: &Lay, path: &str, f: &mut impl FnMut(&str, &Ty, u32)) {
         Lay::Fun(kv) => kv
             .iter()
             .for_each(|(k, l)| wides(l, &format!("{path}[{k}]"), f)),
-        // a map's values sit in one leaf each
-        Lay::Leaf(..) | Lay::Set(..) | Lay::Map { .. } => {}
+        // a map's values sit in one leaf each, and a sparse set's slots hold one-word keys
+        Lay::Leaf(..) | Lay::Set(..) | Lay::Map { .. } | Lay::Sparse(..) => {}
     }
 }
 

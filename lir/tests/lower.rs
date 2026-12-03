@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Command;
 
-use warpspec_lir::{Dialect, emit, lower};
+use warpspec_lir::gpu::Kind;
+use warpspec_lir::{Dialect, emit, lower, lower_model, lower_model_skipping_pruned_checks};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -46,7 +47,8 @@ fn every_model_lowers_to_both_dialects() {
     let m = lower(&model("ewd998_n3")).expect("lowers");
     assert_eq!(m.meta.words, 1);
     assert_eq!(m.meta.init.len(), 192);
-    assert_eq!(m.meta.init[..2], [614167452, 1151038364]);
+    // pending and token.pos are encoded from -1, since Next steps past TypeOK's lower bounds
+    assert_eq!(m.meta.init[..2], [0x249b739c, 0x449b739c]);
     assert_eq!(m.meta.init_generated, 192);
     assert!(!m.meta.check_deadlock);
     assert_eq!(
@@ -57,6 +59,44 @@ fn every_model_lowers_to_both_dialects() {
         (m.meta.inv_eval_error, m.meta.inv_overflow),
         (1 << 30, 1 << 29)
     );
+}
+
+/// A model that checks the states a CONSTRAINT prunes, as TLC does, lowers only with those
+/// checks left out, so `lower_model` refuses it for both GPU dialects rather than give code
+/// that would pass a violation only a pruned state shows
+#[test]
+fn pruned_state_checks_keep_a_model_off_the_gpu() {
+    // TracePruned fails Inv only on a successor the CONSTRAINT prunes, PrunedStartInv only on
+    // an initial state it prunes, and MCLamportMutex's CONSTRAINT prunes states it checks
+    for name in ["trace_pruned", "trace_pruned_init", "lm_c6"] {
+        let src = model(name);
+        assert!(lower(&src).expect("lowers").meta.pruned_checks, "{name}");
+        for d in [Dialect::Msl, Dialect::Cuda] {
+            let b = lower_model(&src, name, d).expect_err(name);
+            assert_eq!(b.kind, Kind::PrunedChecks, "{name} {d:?}");
+            assert_eq!(b.kind_name(), "pruned_checks");
+            assert!(
+                b.reason
+                    .contains(&format!("the {} lowering skips", d.backend())),
+                "{b}"
+            );
+            let low = lower_model_skipping_pruned_checks(&src, name, d).expect(name);
+            assert!(!low.code.to_lowercase().contains("pruned"), "{name} {d:?}");
+        }
+    }
+    // without a constraint nothing is pruned, and the model lowers as before
+    let src = model("trace_diehard");
+    assert!(!lower(&src).expect("lowers").meta.pruned_checks);
+    assert!(lower_model(&src, "trace_diehard", Dialect::Cuda).is_ok());
+
+    // a failing initial state the CONSTRAINT prunes is enough on its own
+    let init_only = src.replace(
+        "pub const INIT_PRUNED: &[u32] = &[];",
+        "pub const INIT_PRUNED: &[u32] = &[1];",
+    );
+    assert_ne!(init_only, src);
+    let b = lower_model(&init_only, "init_only", Dialect::Msl).expect_err("a pruned initial state");
+    assert_eq!(b.kind, Kind::PrunedChecks);
 }
 
 /// Builds the model's MSL for the host with `tests/host/bfs.h` and gives the search's JSON line
@@ -153,15 +193,19 @@ probes! {
     fn p_not_flag() -> u64 { FLAG as u64 }
     fn p_unsigned_const() -> u64 { HALF }
     fn p_ref_const() -> u64 { let r = &u32::MAX; *r as u64 }
+    fn p_reverse_u64() -> u64 { let x: u64 = 0x0123_4567_89ab_cdef; x.reverse_bits() }
+    fn p_reverse_u32() -> u64 { let x: u32 = 0x8000_0003; x.reverse_bits() as u64 }
 }
 
-const PROBE_NAMES: [&str; 6] = [
+const PROBE_NAMES: [&str; 8] = [
     "p_cast_untyped",
     "p_mul_u16",
     "p_mul_u8",
     "p_not_flag",
     "p_unsigned_const",
     "p_ref_const",
+    "p_reverse_u64",
+    "p_reverse_u32",
 ];
 
 #[test]
@@ -207,6 +251,8 @@ fn probes_match_rustc_on_the_host() {
         p_not_flag(),
         p_unsigned_const(),
         p_ref_const(),
+        p_reverse_u64(),
+        p_reverse_u32(),
     ]
     .iter()
     .map(u64::to_string)

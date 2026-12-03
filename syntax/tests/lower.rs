@@ -554,7 +554,8 @@ Z == 0
     assert_eq!(*body(&m, "Thm!:"), bin(">", id("N"), num(0)));
     let pos = bin(">=", id("N"), num(1));
     assert_eq!(*body(&m, "Pos"), pos);
-    assert_eq!(m.assumes, [bin(">", id("N"), num(0)), pos]);
+    let assumed: Vec<&Ast> = m.assumes.iter().map(|a| &a.expr).collect();
+    assert_eq!(assumed, [&bin(">", id("N"), num(0)), &pos]);
     assert_eq!(*body(&m, "Uses"), Ast::Let(vec![], Box::new(id("J!Op"))));
     let inst =
         |name: &str, params: &[&str], module: &str, subs: Vec<(&str, Ast)>, local| Instance {
@@ -792,7 +793,8 @@ C == INSTANCE Inner WITH ctr <- c, Max <- 2
         lower::expand(&wrong, std::slice::from_ref(&inner)).unwrap_err(),
         "INSTANCE Inner: nope is not a constant or variable of Inner"
     );
-    // an operator constant M applies cannot become the argument-less `I!__sub_F`
+    // an operator constant substituted by an operator's name or a LAMBDA becomes the operator
+    // `I!__sub_F`, which M's applications call
     let ops = lower_src(
         r#"---- MODULE Ops ----
 CONSTANT F(_)
@@ -808,8 +810,21 @@ Shadow(F) == F
         local: false,
         bound: vec![],
     };
+    let x = lower::expand(&with(id("G")), std::slice::from_ref(&ops)).unwrap();
+    assert_eq!(x.defs[0].name, "I!__sub_F");
+    assert_eq!(x.defs[0].params, ["F!1"]);
+    assert_eq!(x.defs[0].body, apply("G", vec![id("F!1")]));
+    assert_eq!(x.defs[1].body, apply("I!__sub_F", vec![num(1)]));
+    // a parameter named F shadows the constant
+    assert_eq!(x.defs[2].body, id("F"));
+    let lambda = Ast::Lambda(vec!["v".into()], Box::new(bin("+", id("v"), num(1))));
+    let x = lower::expand(&with(lambda), std::slice::from_ref(&ops)).unwrap();
+    assert_eq!(x.defs[0].params, ["v"]);
+    assert_eq!(x.defs[0].body, bin("+", id("v"), num(1)));
+    assert_eq!(x.defs[1].body, apply("I!__sub_F", vec![num(1)]));
+    // any other expression has no arguments to take
     assert_eq!(
-        lower::expand(&with(id("G")), std::slice::from_ref(&ops)).unwrap_err(),
+        lower::expand(&with(num(3)), std::slice::from_ref(&ops)).unwrap_err(),
         "INSTANCE Ops: WITH substitutes F, which Read uses as an operator"
     );
     assert_eq!(ops.constant_arity.get("F"), Some(&1));
@@ -817,7 +832,7 @@ Shadow(F) == F
     let x = lower::expand(&with(id("F")), std::slice::from_ref(&ops)).unwrap();
     assert_eq!(x.defs[1].name, "I!Read");
     assert_eq!(x.defs[1].body, apply("F", vec![num(1)]));
-    // so for an infix operator constant, and for one passed to another operator
+    // an infix operator constant is applied by its symbol, so it cannot become `I!__sub_++`
     let infix = lower_src(
         r#"---- MODULE Infix ----
 CONSTANT _ ++ _
@@ -843,10 +858,35 @@ Run(Op(_)) == Op(1)
 Read == Run(F)
 ===="#,
     );
-    assert_eq!(
-        lower::expand(&sub("Passed", "F"), std::slice::from_ref(&passed)).unwrap_err(),
-        "INSTANCE Passed: WITH substitutes F, which Read uses as an operator"
+    // one passed to another operator passes `I!__sub_F`
+    let x = lower::expand(&sub("Passed", "F"), std::slice::from_ref(&passed)).unwrap();
+    assert_eq!(x.defs[2].name, "I!Read");
+    assert_eq!(x.defs[2].body, apply("I!Run", vec![id("I!__sub_F")]));
+    // a named instance's infix operator is called by its `I!` name, which no symbol names
+    let defines = lower_src(
+        r#"---- MODULE Defines ----
+a (+) b == a + b + 1
+Read == 1 (+) 2
+===="#,
     );
+    let named = Instance {
+        name: "I".into(),
+        params: vec![],
+        module: "Defines".into(),
+        subs: vec![],
+        local: false,
+        bound: vec![],
+    };
+    let x = lower::expand(&named, std::slice::from_ref(&defines)).unwrap();
+    assert_eq!(x.defs[0].name, "I!\\oplus");
+    assert_eq!(x.defs[1].body, apply("I!\\oplus", vec![num(1), num(2)]));
+    // a bare one keeps the symbol, which names the same definition
+    let bare = Instance {
+        name: String::new(),
+        ..named
+    };
+    let x = lower::expand(&bare, std::slice::from_ref(&defines)).unwrap();
+    assert_eq!(x.defs[1].body, bin("\\oplus", num(1), num(2)));
     // a LET instance whose implicit substitution would take a name bound around it
     let consts = lower_src("---- MODULE M ----\nCONSTANT C\nD == C\n====");
     let outer = lower_src(

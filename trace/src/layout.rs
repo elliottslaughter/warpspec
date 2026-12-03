@@ -110,6 +110,17 @@ pub struct VarField {
     pub ty: Ty,
 }
 
+/// One part of a sparse set member's order key: the `width` bits at `key_off` of the key are
+/// the member's bits at `off`, reversed and complemented when they are a bitset, as TLC
+/// orders sets by their least differing member
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyPart {
+    pub key_off: u32,
+    pub off: u32,
+    pub width: u32,
+    pub set: bool,
+}
+
 /// Where a variable's value sits in the state
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Lay {
@@ -119,6 +130,15 @@ pub enum Lay {
     Wide { lo: Pos, hi: Pos, ty: Ty },
     /// A bitset over universe `univ` split into chunks, chunk `c` holding members from `64 * c`
     Set { univ: usize, chunks: Vec<Pos> },
+    /// A set over a large universe: a member count, then one slot per possible member, the
+    /// first `count` holding the members' order keys in value order, each mapped back to the
+    /// member's packed bits through `key`
+    Sparse {
+        count: Pos,
+        slots: Vec<Pos>,
+        key: Vec<KeyPart>,
+        ty: Ty,
+    },
     /// A record or function whose members are placed apart
     Map(Map<Lay>),
     /// A function whose domain varies: its domain as bitset chunks over the universe, chunk
@@ -254,6 +274,25 @@ impl Layout {
             Lay::Set { univ, chunks } => {
                 self.check_univ(*univ)?;
                 chunks.iter().try_for_each(|p| self.check_pos(p))
+            }
+            Lay::Sparse {
+                count,
+                slots,
+                key,
+                ty,
+            } => {
+                self.check_pos(count)?;
+                slots.iter().try_for_each(|p| self.check_pos(p))?;
+                for k in key {
+                    let fits = |at: u32| at.checked_add(k.width).is_some_and(|end| end <= 64);
+                    if !fits(k.key_off) || !fits(k.off) {
+                        return Err(format!(
+                            "a sparse set's key part of {} bits at {} or {} lies outside a word",
+                            k.width, k.key_off, k.off
+                        ));
+                    }
+                }
+                self.check_ty(ty)
             }
             Lay::Map(m) => m.members().try_for_each(|x| self.check_lay(x)),
             Lay::Dom { dom, chunks, vals } => {
@@ -514,6 +553,21 @@ impl Layout {
                 }
                 Val::Set(out)
             }
+            Lay::Sparse {
+                count,
+                slots,
+                key,
+                ty,
+            } => {
+                let n = usize::try_from(Self::leaf(s, count)).unwrap_or(usize::MAX);
+                Val::Set(
+                    slots
+                        .iter()
+                        .take(n)
+                        .map(|p| self.ty(ty, Self::member_bits(key, Self::leaf(s, p))))
+                        .collect(),
+                )
+            }
             Lay::Map(m) => m.decode(|x| self.lay(s, x)),
             Lay::Dom { dom, chunks, vals } => self.dom(
                 dom.univ,
@@ -522,6 +576,24 @@ impl Layout {
                 |i| self.ty(&dom.val, Self::leaf(s, &vals[i])),
             ),
         }
+    }
+
+    /// A sparse set member's packed bits from its order key (`gen/src/stage/sparse.rs`,
+    /// `code_bits`)
+    fn member_bits(key: &[KeyPart], k: u128) -> u128 {
+        key.iter().fold(0, |c, p| {
+            let b = bits(k, p.key_off, p.width);
+            let b = if p.set {
+                // the complement, reversed within the part's width
+                (!b & bits(u128::MAX, 0, p.width))
+                    .reverse_bits()
+                    .checked_shr(128 - p.width)
+                    .unwrap_or(0)
+            } else {
+                b
+            };
+            c | b << p.off
+        })
     }
 
     /// Every variable of `state` (`words` words), by name in order
@@ -782,6 +854,22 @@ mod tests {
             })
             .is_err()
         );
+        // a sparse set's key part must lie inside its one-word key and member
+        let sparse = |key_off, off| Lay::Sparse {
+            count: pos(0, 0, 2),
+            slots: vec![pos(0, 2, 8)],
+            key: vec![KeyPart {
+                key_off,
+                off,
+                width: 8,
+                set: true,
+            }],
+            ty: Ty::Int { lo: 0 },
+        };
+        assert!(bad(sparse(0, 0)).is_ok());
+        let e = bad(sparse(60, 0)).unwrap_err();
+        assert!(e.contains("key part"), "{e}");
+        assert!(bad(sparse(0, 57)).is_err());
         // a 32-bit length over one-bit elements would decode billions of them
         let e = bad(Lay::Leaf {
             at: pos(0, 0, 32),

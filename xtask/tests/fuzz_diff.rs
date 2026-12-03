@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use xtask::fuzz::diff::{self, Check, CheckResult, Deviation, Oracles, Session};
 use xtask::fuzz::minimize;
-use xtask::fuzz::oracle::{CpuBackend, Outcome, Stats, TlcMode, WsMode};
+use xtask::fuzz::oracle::{Outcome, Stats, TlcMode, WsMode};
 use xtask::fuzz::spec::{Action, Cmp, Expr, Init, Kind, Spec, Update, Var};
 
 fn root() -> PathBuf {
@@ -89,25 +89,33 @@ fn every_mode_agrees_with_tlc_on_the_feature_spec() {
     );
     assert_eq!(session.ws(WsMode::Bfs).unwrap().stats, tlc.stats);
     for check in Check::all() {
-        assert_eq!(
-            session.check(check).unwrap(),
-            CheckResult::Agree,
-            "{}",
-            check.label()
-        );
+        match check {
+            // TLC checks TypeOK and Inv on the states the constraints prune, which the
+            // zero-rustc backends' lowering skips, so they refuse the spec
+            Check::Jit | Check::C => match session.check(check).unwrap() {
+                CheckResult::Unanswered { why, detail } => {
+                    assert_eq!(why, "backend_unanswered", "{}", check.label());
+                    assert!(
+                        detail.contains("prunes states TLC still checks (TypeOK, Inv)"),
+                        "{}: {detail}",
+                        check.label()
+                    );
+                }
+                other => panic!("{}: {other:?}", check.label()),
+            },
+            _ => assert_eq!(
+                session.check(check).unwrap(),
+                CheckResult::Agree,
+                "{}",
+                check.label()
+            ),
+        }
     }
-    // the reference runs on the rustc runner and each zero-rustc check on its own backend,
-    // so no backend is compared with itself
+    // the reference runs on the rustc runner
     assert_eq!(
         session.ws(WsMode::Bfs).unwrap().backend.as_deref(),
         Some("rustc")
     );
-    for b in [CpuBackend::Jit, CpuBackend::C] {
-        assert_eq!(
-            session.ws(WsMode::Backend(b)).unwrap().backend.as_deref(),
-            Some(b.name())
-        );
-    }
 }
 
 #[test]
@@ -150,7 +158,7 @@ fn one_to_one() -> Expr {
 }
 
 /// `f[1]` quadruples out of `Bounds` in one step, into a state that fails `Inv`: TLC checks the
-/// invariant before the constraint prunes the state, warpspec prunes first
+/// invariant before the constraint prunes the state, and so does warpspec
 fn pruned_violation() -> Spec {
     let f1 = Box::new(Expr::Apply(var(0), int(1)));
     Spec {
@@ -188,24 +196,29 @@ fn pruned_violation() -> Spec {
 }
 
 #[test]
-fn constraint_order_is_the_documented_deviation() {
+fn a_violation_on_a_pruned_state_agrees_with_tlc() {
     let scratch = tempfile::tempdir().unwrap();
     let oracles = oracles(&scratch.path().join("cache"));
     let spec = pruned_violation();
     diff::write_spec(scratch.path(), &spec).unwrap();
-    let mut session = Session::for_spec(&oracles, scratch.path(), &spec, 3);
-    // TLC reports Inv1 on the pruned successor <<4>>, warpspec passes
+    let mut session = Session::for_spec(&oracles, scratch.path(), 3);
+    // both report Inv1 on the pruned successor <<4>>
     assert_eq!(
         session.tlc(TlcMode::Bfs).unwrap().outcome,
         Outcome::Invariant("Inv1".into())
     );
-    assert_eq!(session.ws(WsMode::Bfs).unwrap().outcome, Outcome::Pass);
-    let CheckResult::Deviation { kind, mismatches } = session.check(Check::Bfs).unwrap() else {
-        panic!("the constraint order is not recognized");
-    };
-    assert_eq!(kind, Deviation::ConstraintOrder);
-    assert_eq!(mismatches[0].reference, "invariant Inv1");
-    assert_eq!(mismatches[0].warpspec, "pass");
+    assert_eq!(
+        session.ws(WsMode::Bfs).unwrap().outcome,
+        Outcome::Invariant("Inv1".into())
+    );
+    for check in [Check::Bfs, Check::Continue, Check::Dfid] {
+        assert_eq!(
+            session.check(check).unwrap(),
+            CheckResult::Agree,
+            "{}",
+            check.label()
+        );
+    }
 }
 
 #[test]
@@ -290,7 +303,7 @@ fn the_minimizer_shrinks_a_spec_under_a_real_tlc_predicate() {
         n += 1;
         let dir = scratch.path().join(format!("c{n}"));
         diff::write_spec(&dir, s)?;
-        let run = Session::for_spec(&oracles, &dir, s, 3).tlc(TlcMode::Bfs)?;
+        let run = Session::for_spec(&oracles, &dir, 3).tlc(TlcMode::Bfs)?;
         Ok(run.outcome == Outcome::Invariant("Inv1".into()) && run.trace == Some(3))
     };
     let m = minimize::minimize(spec.clone(), 200, fails).unwrap();
