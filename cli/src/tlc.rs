@@ -504,6 +504,7 @@ impl Invocation {
                 libs: Vec::new(),
                 int_bits: None,
                 skip_liveness: false,
+                ..GenFlags::default()
             },
             dfid: self.dfid,
             no_deadlock: self.no_deadlock,
@@ -515,6 +516,7 @@ impl Invocation {
             build_only: false,
             install_nvrtc: false,
             progress: true,
+            diagnostics: Default::default(),
         }
     }
 }

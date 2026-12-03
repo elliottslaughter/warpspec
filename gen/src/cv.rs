@@ -50,6 +50,9 @@ pub enum Sym {
     /// `a \ b` with `a` infinite and `b` listed, such as `Nat \ {0}`, which is only ever
     /// tested for membership, as TLC tests it: in `a` and not in `b`
     Diff(CV, CV),
+    /// `Permutations(b)` of a listed set too large to list its bijections, which is only
+    /// tested for membership and counted
+    Perms(CV),
 }
 
 pub type R<T> = Result<T, String>;
@@ -103,7 +106,7 @@ impl CV {
 
     /// How many members a finite set has, counted from its description without listing it;
     /// none for an infinite set or a count past `u128`
-    fn count(&self) -> Option<u128> {
+    pub fn count(&self) -> Option<u128> {
         fn product<'a>(mut xs: impl Iterator<Item = &'a CV>) -> Option<u128> {
             xs.try_fold(1u128, |acc, x| acc.checked_mul(x.count()?))
         }
@@ -118,6 +121,7 @@ impl CV {
                 Sym::RecSet(fs) => product(fs.iter().map(|(_, s)| s)),
                 Sym::Product(ss) => product(ss.iter()),
                 Sym::Subset(b) => 1u128.checked_shl(u32::try_from(b.count()?).ok()?),
+                Sym::Perms(b) => (1..=b.count()?).try_fold(1u128, |acc, k| acc.checked_mul(k)),
                 _ => None,
             },
             _ => None,
@@ -401,6 +405,10 @@ impl CV {
                     };
                     Ok(xs)
                 }
+                Sym::Perms(b) => Err(format!(
+                    "Permutations of {} elements is too large to list",
+                    b.elems()?.len()
+                )),
                 Sym::Nat | Sym::Int | Sym::Str | Sym::Seq(_) | Sym::Cup(_) | Sym::Diff(..) => {
                     Err(format!("cannot enumerate the infinite set {self}"))
                 }
@@ -451,6 +459,7 @@ impl CV {
                 }
                 // an infinite set less finitely many elements
                 Sym::Diff(..) => false,
+                Sym::Perms(_) => true,
             },
             _ => return Err(eval_error(format!("IsFiniteSet of a non-set {self}"))),
         })
@@ -543,6 +552,15 @@ impl CV {
                     Ok(false)
                 }
                 Sym::Diff(a, b) => Ok(self.member(a)? && !self.member(b)?),
+                // a bijection on b: its domain is b and its values are b, each once
+                Sym::Perms(b) => {
+                    let Some(g) = self.graph() else {
+                        return Ok(false);
+                    };
+                    let dom = CV::set(g.iter().map(|(k, _)| k.clone()).collect());
+                    let range = CV::set(g.iter().map(|(_, v)| v.clone()).collect());
+                    Ok(set_eq(&dom, b)? && set_eq(&range, b)?)
+                }
                 Sym::Product(ss) => match self {
                     CV::Tup(xs) if xs.len() == ss.len() => {
                         for (x, s) in xs.iter().zip(ss) {

@@ -427,6 +427,9 @@ pub struct Gen<'a> {
     /// Boolean temps that test one bit of a runtime bitset word: temp -> (word code, bit),
     /// so tests of many bits of one word combine into one masked test
     pub bits: RefCell<HashMap<String, (String, u32)>>,
+    /// The TLC and CommunityModules operators TLC implements in Java that the generator
+    /// evaluates on constants (`const_eval`), with their seed, registers and prints
+    pub builtins: crate::const_eval::Builtins,
     /// The order TLC sorts values in, which is the order it compares a set's elements and
     /// a record's or function's members in
     pub order: TlcOrder,
@@ -3431,6 +3434,17 @@ impl<'a> Gen<'a> {
     /// Cardinality(s)
     pub fn card(&self, cx: &mut Cx, s: &V) -> R<V> {
         match s {
+            // Permutations(S) past what is listed: |S|!, which TLC's 32-bit Cardinality holds
+            // only up to 12 elements
+            V::C(CV::Sym(sym)) if matches!(**sym, Sym::Perms(_)) => {
+                let n = CV::Sym(sym.clone())
+                    .count()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .ok_or_else(|| {
+                        eval_error(format!("Cardinality of {s:?} overflows TLC's integers"))
+                    })?;
+                Ok(V::C(CV::Int(n as i64)))
+            }
             V::C(c) => Ok(V::C(CV::Int(c.elems()?.len() as i64))),
             V::Set(_, ws) => {
                 let parts: Vec<String> = ws
@@ -4060,6 +4074,12 @@ impl<'a> Gen<'a> {
                 let out = self.mem(cx, x, &C(b.clone()))?;
                 let out = self.not(cx, out)?;
                 self.and(cx, inside, out)?
+            }
+            Sym::Perms(_) => {
+                return Err(format!(
+                    "membership of a runtime value in {}, which is too large to list",
+                    CV::Sym(Box::new(sym.clone()))
+                ));
             }
             Sym::Seq(e) => match x {
                 Seq(t, c) => {
@@ -5538,11 +5558,12 @@ impl<'a> Gen<'a> {
             }
             return Ok(m.v);
         }
-        let (reads, raised, unlogged, prime) = (
+        let (reads, raised, unlogged, prime, uncached) = (
             self.state_reads.get(),
             cx.raised,
             cx.unlogged,
             cx.used_prime,
+            self.builtins.uncached(),
         );
         cx.used_prime = false;
         cx.logs.push(Log {
@@ -5554,8 +5575,12 @@ impl<'a> Gen<'a> {
         let used_prime = cx.used_prime;
         cx.used_prime |= prime;
         let v = r?;
-        // a check pushed past `check`, or dropped after it, is not in the log to replay
-        if cx.raised == raised + log.count && cx.unlogged == unlogged {
+        // a check pushed past `check`, or dropped after it, is not in the log to replay, and
+        // a register read or a draw TLC makes again at each evaluation
+        if cx.raised == raised + log.count
+            && cx.unlogged == unlogged
+            && self.builtins.uncached() == uncached
+        {
             let read_state = self.state_reads.get() != reads;
             cx.memo.insert(
                 key,
@@ -5596,7 +5621,45 @@ impl<'a> Gen<'a> {
         if let Some(r) = self.subst.get(n)
             && r != n
         {
-            return self.ident(cx, &None, r);
+            // TLC evaluates the substituted definition's body at each use, against the other
+            // definitions' values. Its own value comes first, which says whether it draws
+            let v = self.ident(cx, &None, r)?;
+            if let Some(d) = self.defs.get(r.as_str()).filter(|d| d.params.is_empty()) {
+                // a body that draws draws afresh at each use in an ASSUME, and is refused
+                // outside one
+                if self.builtins.drew(r) && self.builtins.in_assume() {
+                    let name = self.builtins.fresh_name(n, r);
+                    let was = self.builtins.redraw(false);
+                    self.builtins
+                        .enter(crate::const_eval::FrameKind::Def, &name);
+                    let v = self.ev(cx, &None, &d.body);
+                    self.builtins.redraw(was);
+                    self.builtins.leave(true, &name)?;
+                    return v;
+                }
+                // one that only reads drawn values has their value at every use, while the
+                // definition's own value drew apart from them
+                if !self.builtins.drew(r) && self.builtins.draws_via(r) {
+                    let key = format!("{n} <- {r}");
+                    if let Some(c) = self.memo.borrow().get(&key) {
+                        return Ok(V::C(c.clone()));
+                    }
+                    let was = self.builtins.redraw(false);
+                    self.builtins.enter(crate::const_eval::FrameKind::Def, &key);
+                    let v = self.ev(cx, &None, &d.body);
+                    self.builtins.redraw(was);
+                    let constant = matches!(v, Ok(V::C(_)));
+                    let left = self.builtins.leave(constant, &key)?;
+                    if let Ok(V::C(c)) = &v
+                        && left.memoize
+                    {
+                        self.memo.borrow_mut().insert(key, c.clone());
+                    }
+                    return v;
+                }
+            }
+            self.builtins.substituted(n, r)?;
+            return Ok(v);
         }
         if let Some(c) = self.consts.get(n) {
             return Ok(V::C(c.clone()));
@@ -5605,20 +5668,42 @@ impl<'a> Gen<'a> {
             if !d.params.is_empty() {
                 return Err(format!("operator {n} used without arguments"));
             }
+            // TLC computes a definition the cfg substitutes for a constant apart from the
+            // others, so what the ones it reads drew is drawn again for it rather than lent
+            if self.builtins.redrawing() && (self.builtins.drew(n) || self.builtins.draws_via(n)) {
+                let name = self.builtins.redraw_name(n);
+                self.builtins
+                    .enter(crate::const_eval::FrameKind::Def, &name);
+                let v = self.ev(cx, &None, &d.body);
+                self.builtins.leave(matches!(v, Ok(V::C(_))), &name)?;
+                return v;
+            }
             if let Some(c) = self.memo.borrow().get(n) {
+                self.builtins.read_def(n);
                 return Ok(V::C(c.clone()));
             }
             let before = self.state_reads.get();
             let raised = (cx.raised, cx.unlogged);
+            // TLC computes a constant definition once, so what its Java operators draw,
+            // print or set is kept only when the value is memoized for the whole model
+            self.builtins.enter(crate::const_eval::FrameKind::Def, n);
+            // only a substituted definition's own body draws again, so the value memoized for
+            // any other definition is the one TLC computes for it
+            let was = self.builtins.redraw(self.subst.values().any(|r| r == n));
             let v = self.nested(n, || {
                 self.memo_ev(cx, format!("D{n}"), |cx| self.ev(cx, &None, &d.body))
-            })?;
+            });
+            self.builtins.redraw(was);
             // a constant that came from reading a constant-valued variable (in Init, or a
             // primed read of an assigned constant) holds only in this branch, and one whose
             // evaluation raised checks must raise them again at each use, under its guards
-            if let V::C(c) = &v
+            let constant = matches!(v, Ok(V::C(_)))
                 && self.state_reads.get() == before
-                && (cx.raised, cx.unlogged) == raised
+                && (cx.raised, cx.unlogged) == raised;
+            let left = self.builtins.leave(constant, n)?;
+            let v = v?;
+            if let V::C(c) = &v
+                && left.memoize
             {
                 self.memo.borrow_mut().insert(n.to_string(), c.clone());
             }
@@ -5632,7 +5717,10 @@ impl<'a> Gen<'a> {
             "Int" => CV::Sym(Box::new(Sym::Int)),
             "STRING" => CV::Sym(Box::new(Sym::Str)),
             "BOOLEAN" => CV::set(vec![CV::Bool(false), CV::Bool(true)]),
-            _ => return Err(format!("unknown name {n}")),
+            _ => match self.builtins.tlc_name(n) {
+                Some(r) => r?,
+                None => return Err(format!("unknown name {n}")),
+            },
         }))
     }
 
@@ -6331,15 +6419,98 @@ impl<'a> Gen<'a> {
         };
         match n {
             crate::bundled::JAVA_OVERRIDE => {
-                let op = match args {
-                    [Ast::Str(op)] => op.as_str(),
-                    _ => "an operator",
+                let (op, params) = match args {
+                    [Ast::Str(op), params @ ..] => (op.as_str(), params),
+                    _ => ("an operator", &[][..]),
                 };
-                return Err(crate::bundled::override_error(op));
+                // a file TLC writes for each state stops the run where it is reached, so a
+                // model that never reaches it, such as an export in the disjunct after an
+                // invariant that holds, still checks
+                if crate::const_eval::Builtins::is_effect(op) && !self.builtins.performs_effects() {
+                    self.builtins.trap(op);
+                    self.check(cx, "false".into(), Kind::Error);
+                    return Ok(V::C(CV::Bool(true)));
+                }
+                // the Java's result on constant arguments, where the generator computes it
+                let mut vals = Vec::new();
+                for p in params {
+                    match self.ev(cx, env, p)? {
+                        V::C(c) => vals.push(c),
+                        _ => return Err(crate::bundled::override_error(op)),
+                    }
+                }
+                return match self.builtins.java(op, &vals) {
+                    Some(r) => r.map(V::C),
+                    None => Err(crate::bundled::override_error(op)),
+                };
             }
-            // TLC's output and assertion operators: values only, checks for Assert
-            "PrintT" if args.len() == 1 => return Ok(V::C(CV::Bool(true))),
-            "Print" if args.len() == 2 => return self.ev(cx, env, &args[1]),
+            // TLC's output and assertion operators: values only, checks for Assert. A print
+            // TLC makes once, in an ASSUME or a constant definition, is printed when the model
+            // is generated; one it makes for each state is not, and is noted
+            // the argument is evaluated even where nothing is printed, as TLC evaluates it, so
+            // a write or a refusal inside it still acts
+            "PrintT" if args.len() == 1 => {
+                let v = self.ev(cx, env, &args[0])?;
+                if !self.builtins.prints_here() {
+                    self.builtins.print_skipped("PrintT");
+                    return Ok(V::C(CV::Bool(true)));
+                }
+                return match v {
+                    V::C(v) => Ok(V::C(self.builtins.print_t(&v))),
+                    _ => {
+                        self.builtins.print_skipped("PrintT");
+                        Ok(V::C(CV::Bool(true)))
+                    }
+                };
+            }
+            "Print" if args.len() == 2 => {
+                let out = self.ev(cx, env, &args[0])?;
+                let v = self.ev(cx, env, &args[1])?;
+                if !self.builtins.prints_here() {
+                    self.builtins.print_skipped("Print");
+                    return Ok(v);
+                }
+                return match (out, v) {
+                    (V::C(out), V::C(v)) => Ok(V::C(self.builtins.print2(&out, &v))),
+                    (_, v) => {
+                        self.builtins.print_skipped("Print");
+                        Ok(v)
+                    }
+                };
+            }
+            // TLC's Java sorts a constant sequence by insertion, calling Op on two elements
+            "SortSeq" if args.len() == 2 => {
+                let s = self.ev(cx, env, &args[0])?;
+                let op = self.op_arg(env, &args[1])?;
+                let V::C(c) = s else {
+                    return Err(
+                        crate::const_eval::Builtins::runtime_refusal("SortSeq").unwrap_or_default()
+                    );
+                };
+                // TLC's Java takes a tuple, which a record or any other function is not
+                let xs: Vec<CV> = match &c {
+                    CV::Tup(xs) => xs.clone(),
+                    CV::Fun(kv) if kv.is_empty() => Vec::new(),
+                    _ => {
+                        return Err(self.builtins.fail(eval_error(format!(
+                            "SortSeq of {c}, which is not a sequence"
+                        ))));
+                    }
+                };
+                let sorted = crate::const_eval::sort_seq(xs, |a, b| {
+                    match self.call_vals(cx, &op, vec![V::C(a.clone()), V::C(b.clone())])? {
+                        V::C(CV::Bool(r)) => Ok(r),
+                        // TLC's Java fails on a value it cannot compare by
+                        V::C(v) => Err(self.builtins.fail(eval_error(format!(
+                            "SortSeq's operator gave {v}, which is not a Boolean"
+                        )))),
+                        v => Err(format!(
+                            "SortSeq's operator gave {v:?}, not a constant Boolean"
+                        )),
+                    }
+                })?;
+                return Ok(V::C(sorted));
+            }
             "Assert" if args.len() == 2 => {
                 let c = self.ev(cx, env, &args[0])?;
                 match c {
@@ -6495,38 +6666,7 @@ impl<'a> Gen<'a> {
             ("Not", [n]) if self.natives.contains("Not") => self.bit_not(cx, n),
             ("IsFiniteSet", [x]) => Ok(V::C(CV::Bool(self.is_finite_v(x)?))),
             // TLC's Permutations(S): every bijection on a constant set, as functions
-            ("Permutations", [V::C(s)]) => {
-                let xs = s.elems()?;
-                if xs.len() > 8 {
-                    return Err(format!(
-                        "Permutations of {} elements is too large to list",
-                        xs.len()
-                    ));
-                }
-                let mut perms: Vec<Vec<usize>> = vec![vec![]];
-                for _ in 0..xs.len() {
-                    let mut next = Vec::new();
-                    for p in &perms {
-                        for i in (0..xs.len()).filter(|i| !p.contains(i)) {
-                            next.push([p.clone(), vec![i]].concat());
-                        }
-                    }
-                    perms = next;
-                }
-                Ok(V::C(CV::set(
-                    perms
-                        .into_iter()
-                        .map(|p| {
-                            CV::fun(
-                                xs.iter()
-                                    .cloned()
-                                    .zip(p.into_iter().map(|i| xs[i].clone()))
-                                    .collect(),
-                            )
-                        })
-                        .collect(),
-                )))
-            }
+            ("Permutations", [V::C(s)]) => crate::const_eval::permutations(s).map(V::C),
             ("Range", [V::Seq(t, c)]) => {
                 // the elements present, over the universe of every value an element can take
                 let Ty::Seq { cap, .. } = &**t else {
@@ -6645,7 +6785,39 @@ impl<'a> Gen<'a> {
                     ),
                 ))
             }
-            _ => Err(format!("unsupported operator {n} on {a:?}")),
+            ("TLCEval", [x]) => Ok(x.clone()),
+            // TLCSet("exit", TRUE) for a state stops TLC's search, and stops the run here;
+            // any other value leaves the search going
+            ("TLCSet", [V::C(CV::Str(k)), v]) if k == "exit" && !self.builtins.in_assume() => {
+                match v {
+                    V::C(CV::Bool(true)) => {
+                        self.builtins.trap("TLCSet(\"exit\")");
+                        self.check(cx, "false".into(), Kind::Error);
+                    }
+                    V::C(_) => {}
+                    v => {
+                        self.builtins.trap("TLCSet(\"exit\")");
+                        let stop = bv(v)?;
+                        self.check(cx, format!("!({stop})"), Kind::Error);
+                    }
+                }
+                Ok(V::C(CV::Bool(true)))
+            }
+            // the TLC module's other Java operators, on constants
+            _ => {
+                let consts: Option<Vec<CV>> = a
+                    .iter()
+                    .map(|v| match v {
+                        V::C(c) => Some(c.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                match consts.and_then(|cs| self.builtins.tlc(n, &cs)) {
+                    Some(r) => r.map(V::C),
+                    None => Err(crate::const_eval::Builtins::runtime_refusal(n)
+                        .unwrap_or_else(|| format!("unsupported operator {n} on {a:?}"))),
+                }
+            }
         }
     }
 
@@ -8814,6 +8986,10 @@ impl<'a> Gen<'a> {
         }
         if matches!(x, V::Seq(..)) || matches!(y, V::Seq(..)) {
             return self.seq_concat(cx, &x, &y);
+        }
+        // TLC joins two strings too
+        if let (V::C(CV::Str(a)), V::C(CV::Str(b))) = (&x, &y) {
+            return Ok(V::C(CV::Str(format!("{a}{b}"))));
         }
         // a record or a function on another domain is no sequence: TLC's error
         let (Some(g), Some(h)) = (seq_graph(&x), seq_graph(&y)) else {

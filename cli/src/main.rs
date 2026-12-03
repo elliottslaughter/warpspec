@@ -270,6 +270,16 @@ struct CheckArgs {
     /// report each with a shortest trace (TLC's -continue); runs on the CPU
     #[arg(long = "continue")]
     continue_search: bool,
+    /// Write the explored state graph to PATH as Graphviz DOT, as TLC's `-dump dot,actionlabels`
+    /// does: initial states filled, one edge per generated transition labeled with its action.
+    /// CPU only; runs a deterministic search that labels every transition
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["gpu", "compact", "continue_search", "dfid", "simulate", "checkpoint", "recover", "slots"])]
+    dump_dot: Option<PathBuf>,
+    /// Report how many states each action generated and how many were new, as TLC's
+    /// `-coverage` does, flagging actions that generated none. An action the generator finds
+    /// can never be taken has no row, where TLC lists it at 0:0. CPU only
+    #[arg(long, conflicts_with_all = ["gpu", "compact", "continue_search", "dfid", "simulate", "checkpoint", "recover", "slots"])]
+    coverage: bool,
     /// Print one JSON object on stdout instead of the human-readable summary
     #[arg(long)]
     json: bool,
@@ -353,6 +363,9 @@ fn main() -> ExitCode {
                 libs: args.generator.libs,
                 int_bits: args.generator.int_bits,
                 skip_liveness: args.generator.skip_liveness,
+                no_effects: false,
+                io_replay: None,
+                io_record: None,
             };
             match check::gen_only(
                 &args.spec,
@@ -447,11 +460,20 @@ fn install_nvrtc(args: &InstallNvrtcArgs) -> ExitCode {
 
 /// The options `warpspec check` runs with, from its arguments
 fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions {
+    let diagnostics = runner::Diagnostics {
+        // the runner may run elsewhere than here, and the report names the file it wrote
+        dump_dot: args.dump_dot.map(|p| std::path::absolute(&p).unwrap_or(p)),
+        coverage: args.coverage,
+    };
     CheckOptions {
         spec: args.spec,
         cfg: args.cfg,
-        // the depth-first search runs on the CPU only
-        backend: BackendChoice::from_flags(args.cpu || args.dfid.is_some(), args.gpu),
+        // the depth-first search, and the labeled search --dump-dot and --coverage need, run
+        // on the CPU only
+        backend: BackendChoice::from_flags(
+            args.cpu || args.dfid.is_some() || diagnostics.any(),
+            args.gpu,
+        ),
         cpu_backend,
         simulate: args.simulate.then(|| runner::Simulate {
             traces: args.num_traces.unwrap_or(runner::Simulate::DEFAULT_TRACES),
@@ -477,6 +499,9 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
             libs: args.generator.libs,
             int_bits: args.generator.int_bits,
             skip_liveness: args.generator.skip_liveness,
+            no_effects: false,
+            io_replay: None,
+            io_record: None,
         },
         dfid: args.dfid,
         no_deadlock: args.no_deadlock,
@@ -488,6 +513,7 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
         build_only: args.build_only,
         install_nvrtc: args.install_nvrtc,
         progress: !args.json,
+        diagnostics,
     }
 }
 

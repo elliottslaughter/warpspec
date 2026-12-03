@@ -534,7 +534,8 @@ fn traced_successors(types: &mut Types, m: &Module) -> R<String> {
     };
     let traced = walk(
         "static WS_UNUSED void ws_traced_successors(const uint64_t *s,\n    void (*f)(void *user, uint32_t slot, const uint64_t *t), void *user)",
-        "                if ((r & 3u) == m_BUILT && (r >> 2) > 0u) {\n                    f(user, k, t.v);\n                }\n",
+        // once per copy, as `ws_successors` emits them
+        "                if ((r & 3u) == m_BUILT) {\n                    uint32_t j;\n                    for (j = r >> 2; j > 0u; j--) {\n                        f(user, k, t.v);\n                    }\n                }\n",
         "",
     );
     let overflow = walk(
