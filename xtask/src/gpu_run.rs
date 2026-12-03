@@ -1,5 +1,6 @@
 //! `cargo xtask verify gpu-suite`: one GPU-queue job, after `cargo xtask build gpu` built the
-//! PTX and the host. `check` checks EWD998 N=3 against TLC (plus compute-sanitizer), `bench`
+//! PTX and the host. `check` checks EWD998 N=3 against TLC (plus compute-sanitizer's
+//! memcheck, racecheck and synccheck, as for every sanitizer gate below), `bench`
 //! times N=4, `fp` runs the fingerprint-capacity benchmark; the lm* phases do the same for
 //! LamportMutex, and the gen* phases for the models tla-gpu-gen wrote
 //!
@@ -33,7 +34,7 @@ use crate::verify::compact::{self, CompactOpts, HostOut, HostRun, ModelSpec};
 pub enum Phase {
     /// Refused: builds hold the GPU without using it
     Build,
-    /// EWD998 N=3 against TLC, plus memcheck
+    /// EWD998 N=3 against TLC, plus compute-sanitizer
     Check,
     /// EWD998 N=4 timing
     Bench,
@@ -53,7 +54,7 @@ pub enum Phase {
     Pciediag,
     /// A short fill of a 4 GB host table
     Pcie,
-    /// LamportMutex against TLC, plus memcheck
+    /// LamportMutex against TLC, plus compute-sanitizer
     Lmcheck,
     /// LamportMutex N=4 c4 timing
     Lmbench,
@@ -63,7 +64,7 @@ pub enum Phase {
     Lmncu,
     /// The compact visited set against the 8-byte table
     Compact,
-    /// The generated models against TLC, plus memcheck
+    /// The generated models against TLC, plus compute-sanitizer
     Gencheck,
     /// Hand-compiled against generated kernels, in ABBA rounds
     Genbench,
@@ -170,6 +171,87 @@ impl Phases {
     }
 }
 
+/// A compute-sanitizer tool the suite's sanitizer gates run the host under
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CudaSanitizer {
+    /// Out-of-bounds and misaligned device memory accesses, and leaks
+    Memcheck,
+    /// Shared-memory data races between the threads of a block
+    Racecheck,
+    /// Barriers and warp-synchronous primitives used with divergent or invalid masks
+    Synccheck,
+}
+
+const SANITIZER_NAMES: &[(&str, CudaSanitizer)] = &[
+    ("memcheck", CudaSanitizer::Memcheck),
+    ("racecheck", CudaSanitizer::Racecheck),
+    ("synccheck", CudaSanitizer::Synccheck),
+];
+
+impl CudaSanitizer {
+    /// The tool's name, as `--tool` takes it and the gates' result files and lines name it
+    pub fn name(self) -> &'static str {
+        SANITIZER_NAMES
+            .iter()
+            .find(|(_, s)| *s == self)
+            .map(|(n, _)| *n)
+            .expect("every tool has a name")
+    }
+
+    /// compute-sanitizer's flags for the tool; a finding exits 9, so a gate fails on it
+    fn args(self) -> Vec<String> {
+        args(&["--tool", self.name(), "--error-exitcode", "9"])
+    }
+}
+
+/// The compute-sanitizer tools every sanitizer gate runs, from a comma-separated list
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CudaSanitizers(BTreeSet<CudaSanitizer>);
+
+impl FromStr for CudaSanitizers {
+    type Err = color_eyre::Report;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let mut set = BTreeSet::new();
+        for name in s.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            let (_, t) = SANITIZER_NAMES
+                .iter()
+                .find(|(n, _)| *n == name)
+                .ok_or_else(|| {
+                    eyre!("unknown compute-sanitizer tool {name:?}; tools are memcheck,racecheck,synccheck")
+                })?;
+            set.insert(*t);
+        }
+
+        if set.is_empty() {
+            bail!("name at least one compute-sanitizer tool: memcheck,racecheck,synccheck");
+        }
+
+        Ok(Self(set))
+    }
+}
+
+impl fmt::Display for CudaSanitizers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.0.iter().map(|t| t.name()).collect();
+        f.write_str(&names.join(","))
+    }
+}
+
+impl Default for CudaSanitizers {
+    /// All three tools
+    fn default() -> Self {
+        Self(SANITIZER_NAMES.iter().map(|(_, t)| *t).collect())
+    }
+}
+
+impl CudaSanitizers {
+    /// The tools in the order the gates run them: memcheck, racecheck, synccheck
+    pub fn iter(&self) -> impl Iterator<Item = CudaSanitizer> + '_ {
+        self.0.iter().copied()
+    }
+}
+
 /// The LamportMutex big-run and ncu settings the shell script read from the environment
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LmOpts {
@@ -206,6 +288,8 @@ pub struct SuiteOpts {
     pub dry_only: bool,
     /// LamportMutex settings
     pub lm: LmOpts,
+    /// The compute-sanitizer tools each sanitizer gate runs (`GPU_SANITIZERS`)
+    pub sanitizers: CudaSanitizers,
 }
 
 /// The default host binary, which `cargo xtask build gpu` builds
@@ -245,10 +329,8 @@ struct Suite<'a> {
     opts: &'a SuiteOpts,
     out: PathBuf,
     mode: Mode,
-    compact_failed: bool,
+    phase_failed: bool,
 }
-
-const MEMCHECK: &[&str] = &["--tool", "memcheck", "--error-exitcode", "9"];
 
 static NCU_EWD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"Throughput|Duration|Achieved Occupancy|Hit Rate|Stall|Memory \[%\]|DRAM")
@@ -655,8 +737,29 @@ impl Suite<'_> {
         Ok(())
     }
 
-    fn memcheck(&mut self, a: &[String], path: &Path) -> Result<bool> {
-        self.tool("compute-sanitizer", &args(MEMCHECK), a, path)
+    /// Runs host command `a` under each selected compute-sanitizer tool into
+    /// `<prefix>-<tool><suffix>.txt`, echoing `<tool> clean` or `<tool> failed` (with
+    /// ` (label)` when there is one) and a failure's last 30 lines; whether every tool was
+    /// clean
+    fn sanitize(&mut self, a: &[String], prefix: &str, suffix: &str, label: &str) -> Result<bool> {
+        let mut clean = true;
+        for t in self.opts.sanitizers.clone().iter() {
+            let path = self.file(&format!("{prefix}-{}{suffix}.txt", t.name()));
+            let line = |state: &str| match label {
+                "" => format!("{} {state}", t.name()),
+                l => format!("{} {state} ({l})", t.name()),
+            };
+            if self.tool("compute-sanitizer", &t.args(), a, &path)? {
+                self.echo(&line("clean"));
+                self.tail(&path, 1);
+            } else {
+                self.echo(&line("failed"));
+                self.tail(&path, 30);
+                clean = false;
+            }
+        }
+
+        Ok(clean)
     }
 
     /// nvidia-smi, whose failure stops the job; in the dry pass it only queries and
@@ -885,16 +988,10 @@ impl Suite<'_> {
             &p2(22),
         ]);
         self.host_tee(&a, &self.file("n3.json"))?;
-        let mc = self.file("n3-memcheck.txt");
-        if self.memcheck(&a, &mc)? {
-            self.echo("memcheck clean");
-        } else {
-            self.echo("memcheck failed");
-            self.tail(&mc, 30);
-            bail!("memcheck failed");
+        if !self.sanitize(&a, "n3", "", "")? {
+            bail!("compute-sanitizer failed");
         }
 
-        self.tail(&mc, 3);
         Ok(())
     }
 
@@ -1051,13 +1148,8 @@ impl Suite<'_> {
                 self.show(summ(&text))?;
             }
 
-            let mc = self.file(&format!("lm-memcheck-{v}.txt"));
-            if self.memcheck(&self.lm(3, 6, v, &[]), &mc)? {
-                self.echo(&format!("memcheck clean ({v})"));
-            } else {
-                self.echo(&format!("memcheck failed ({v})"));
-                self.tail(&mc, 30);
-                bail!("memcheck failed ({v})");
+            if !self.sanitize(&self.lm(3, 6, v, &[]), "lm", &format!("-{v}"), v)? {
+                bail!("compute-sanitizer failed ({v})");
             }
         }
 
@@ -1217,8 +1309,7 @@ impl Suite<'_> {
             &[&wide],
             &self.file("compact-wide.tsv"),
         )?;
-        let mc = self.file("compact-memcheck.txt");
-        if self.memcheck(
+        if !self.sanitize(
             &args(&[
                 "gen-gpu-bfs",
                 "--model",
@@ -1230,24 +1321,23 @@ impl Suite<'_> {
                 "--compact",
                 "100000",
             ]),
-            &mc,
+            "compact",
+            "",
+            "compact lm_c6",
         )? {
-            self.echo("memcheck clean (compact lm_c6)");
-        } else {
-            self.echo("memcheck failed (compact lm_c6)");
-            self.tail(&mc, 30);
             ok = false;
         }
 
         if !ok {
             self.echo("compact phase FAILED");
-            self.compact_failed = true;
+            self.phase_failed = true;
         }
 
         Ok(())
     }
 
     fn gencheck(&mut self) -> Result<()> {
+        let mut clean = true;
         for v in VARIANTS {
             for (name, slots, front, want) in gen_models() {
                 let mut a = args(&[
@@ -1283,14 +1373,16 @@ impl Suite<'_> {
                     &p2(22),
                 ]);
                 a.extend(vflag(v));
-                let mc = self.file(&format!("gen-memcheck-{name}-{v}.txt"));
-                if self.memcheck(&a, &mc)? {
-                    self.echo(&format!("memcheck clean ({name} {v})"));
-                } else {
-                    self.echo(&format!("memcheck failed ({name} {v})"));
-                    self.tail(&mc, 30);
-                }
+                clean &=
+                    self.sanitize(&a, "gen", &format!("-{name}-{v}"), &format!("{name} {v}"))?;
             }
+        }
+
+        // a count gate's FAIL line is the job log's to read, but a sanitizer finding fails
+        // the job once every phase has run
+        if !clean {
+            self.echo("gencheck phase FAILED");
+            self.phase_failed = true;
         }
 
         Ok(())
@@ -1520,7 +1612,7 @@ impl Suite<'_> {
 
         if bad {
             self.echo("sizetest phase FAILED");
-            self.compact_failed = true;
+            self.phase_failed = true;
         }
 
         Ok(())
@@ -1668,7 +1760,7 @@ impl Suite<'_> {
 
         if bad {
             self.echo("kvs phase FAILED");
-            self.compact_failed = true;
+            self.phase_failed = true;
         }
 
         Ok(())
@@ -1753,7 +1845,7 @@ impl Suite<'_> {
 
         if bad {
             self.echo("spill phase FAILED");
-            self.compact_failed = true;
+            self.phase_failed = true;
         }
 
         Ok(())
@@ -1803,7 +1895,7 @@ impl Suite<'_> {
 
                 // the canonicalizer runs wherever a state is fingerprinted: in expand, and in
                 // filter and vinsert on the compact set, so the small models also run on the
-                // compact set, and every one of those runs repeats under memcheck
+                // compact set, and every one of those runs repeats under compute-sanitizer
                 let mut a = args(&[
                     "gen-gpu-bfs",
                     "--model",
@@ -1840,12 +1932,12 @@ impl Suite<'_> {
 
                     a.extend(args(&["--slots", &p2(20), "--frontier", &p2(18)]));
                     a.extend(vflag(v));
-                    let mc = self.file(&format!("sym-memcheck-{m}-{v}-{set}.txt"));
-                    if self.memcheck(&a, &mc)? {
-                        self.echo(&format!("memcheck clean ({m} {v} {set})"));
-                    } else {
-                        self.echo(&format!("memcheck failed ({m} {v} {set})"));
-                        self.tail(&mc, 30);
+                    if !self.sanitize(
+                        &a,
+                        "sym",
+                        &format!("-{m}-{v}-{set}"),
+                        &format!("{m} {v} {set}"),
+                    )? {
                         bad = true;
                     }
                 }
@@ -1854,7 +1946,7 @@ impl Suite<'_> {
 
         if bad {
             self.echo("sym phase FAILED");
-            self.compact_failed = true;
+            self.phase_failed = true;
         }
 
         Ok(())
@@ -2057,7 +2149,7 @@ fn dry_pass(opts: &SuiteOpts) -> Result<bool> {
             refused: Vec::new(),
             log,
         }),
-        compact_failed: false,
+        phase_failed: false,
     };
     let result = suite.run();
     let Mode::Dry(d) = suite.mode else {
@@ -2109,8 +2201,8 @@ pub fn suite(opts: &SuiteOpts) -> Result<bool> {
         opts,
         out,
         mode: Mode::Real,
-        compact_failed: false,
+        phase_failed: false,
     };
     suite.run()?;
-    Ok(!suite.compact_failed)
+    Ok(!suite.phase_failed)
 }

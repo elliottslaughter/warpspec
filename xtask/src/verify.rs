@@ -3,8 +3,10 @@
 
 pub mod bundle;
 pub mod compact;
+pub mod sanitizers;
 pub mod sany_parity;
 pub mod sany_xml;
+pub mod stress;
 pub mod sweep;
 pub mod trace_validate;
 pub mod traces;

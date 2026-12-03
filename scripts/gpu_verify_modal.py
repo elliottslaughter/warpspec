@@ -1,8 +1,11 @@
 """Runs the GPU verification bundle (cargo xtask verify gpu-build --arch sm_89) on one Modal
 L40S and copies its results back
 
-  [GPU_VERIFY_BUNDLE=~/.cache/tla-gpu/gpu-verify.tgz] modal run scripts/gpu_verify_modal.py [--out results/gpu/modal-l40s]
-  (or cargo xtask verify gpu-modal [--bundle ...] [--out ...])
+  [GPU_VERIFY_BUNDLE=~/.cache/tla-gpu/gpu-verify.tgz] modal run scripts/gpu_verify_modal.py [--out results/gpu/modal-l40s] [--sanitizers memcheck]
+  (or cargo xtask verify gpu-modal [--bundle ...] [--out ...] [--sanitizers ...])
+
+--sanitizers (default: GPU_SANITIZERS, else every tool) becomes the container's GPU_SANITIZERS,
+the compute-sanitizer tools the regression gates run the host under
 
 The container is a stock CUDA devel image: the bundled host and xtask runner need glibc 2.34
 or newer, and the regression gates call compute-sanitizer. Modal supplies the driver; the
@@ -27,7 +30,7 @@ app = modal.App("tla-gpu-verify", image=image)
 
 
 @app.function(gpu=GPU, timeout=TIMEOUT)
-def verify() -> tuple[int, bytes, str]:
+def verify(sanitizers: str) -> tuple[int, bytes, str]:
     start = time.monotonic()
     root = pathlib.Path("/root/bundle")
     root.mkdir()
@@ -36,6 +39,9 @@ def verify() -> tuple[int, bytes, str]:
     b = next(m.parent for m in root.glob("*/.gpu-verify-bundle"))
     # each model run JITs its shard's PTX module, so keep the JIT result for later processes
     env = {**os.environ, "CUDA_CACHE_MAXSIZE": str(4 << 30), "CUDA_CACHE_PATH": "/root/.nv-cache"}
+    # an empty list leaves gpu-run's default, every tool
+    if sanitizers:
+        env["GPU_SANITIZERS"] = sanitizers
     # xtask verify gpu-run does the corpus pass, then the gates; bound the whole of it
     left = GATE_BUDGET - (time.monotonic() - start)
     # its own process group, so a timeout also stops the host runs, which would hold the pipe open
@@ -57,8 +63,8 @@ def verify() -> tuple[int, bytes, str]:
 
 
 @app.local_entrypoint()
-def main(out: str = "results/gpu/modal-l40s"):
-    code, blob, log = verify.remote()
+def main(out: str = "results/gpu/modal-l40s", sanitizers: str = os.environ.get("GPU_SANITIZERS", "")):
+    code, blob, log = verify.remote(sanitizers)
     o = pathlib.Path(out)
     o.mkdir(parents=True, exist_ok=True)
     (o / "run.log").write_text(log)

@@ -34,7 +34,7 @@ cargo xtask fuzz extract --corpus ~/.cache/tla-gpu/fuzz-corpora/c1 6a93c60e ~/.c
 
 - `checkers = ["tlc", "apalache", "generic"]`.
 - `apalache = false` in the generic table, because warpspec reads neither the `Apalache` nor the `Variants` module. FuzzTLA then generates no folds or variants for any checker.
-- `label` in `[generator] ignore`, unless `--labels` is passed. warpspec's parser rejects labels with parameters (`l(p) :: e`), which FuzzTLA generates inside quantifiers and actions. They were 10 of the 17 refusals in a 20-entry trial run, so leaving them in would mostly measure that one gap.
+- `label` in `[generator] ignore`, unless `--labels` is passed. Labels with parameters (`l(p) :: e`), which FuzzTLA generates inside quantifiers and actions, were 10 of the 17 refusals in a 20-entry trial run, when warpspec's generator still parsed with `tla-mc`. It now parses them as SANY does, so `--labels` puts them back in the comparison.
 - A warpspec limit per check (`--warpspec-timeout`, default 240 s) below FuzzTLA's own limit for the generic stage, and a memory scope of 8 GB per invocation, because each check builds a runner with rustc.
 - `--archive <corpus>-warpspec-checked` for the adapter (see below).
 

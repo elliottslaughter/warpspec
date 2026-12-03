@@ -1,95 +1,16 @@
 //! `warpspec check` end to end: the generator, the cached runner build and the search on the
 //! CPU, and on macOS the Metal backend, compared against TLC's counts and exit codes
 
+#[path = "support/harness.rs"]
+mod harness;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use serde_json::Value;
 
-fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("cli/ sits in the repository root")
-        .to_path_buf()
-}
-
-/// The workspace's target directory, where the tests keep their generator build and cache
-fn target() -> PathBuf {
-    std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| repo().join("target"))
-}
-
-/// A release `tla-gpu-gen` built from this checkout, in a target directory of its own so the
-/// nested cargo never waits on the one running the tests
-fn generator() -> &'static Path {
-    static GEN: OnceLock<PathBuf> = OnceLock::new();
-    GEN.get_or_init(|| {
-        let dir = target().join("cli-test-gen");
-        let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-            .args([
-                "build",
-                "--release",
-                "--quiet",
-                "-p",
-                "tla-gpu-gen",
-                "--manifest-path",
-            ])
-            .arg(repo().join("Cargo.toml"))
-            .env("CARGO_TARGET_DIR", &dir)
-            .env("CARGO_BUILD_BUILD_DIR", &dir)
-            .status()
-            .expect("run cargo build for tla-gpu-gen");
-        assert!(status.success(), "building tla-gpu-gen failed");
-        dir.join("release/tla-gpu-gen")
-    })
-}
-
-/// The cache every test shares, so the runner's dependencies compile once per checkout
-fn cache_dir() -> PathBuf {
-    target().join("cli-test-cache")
-}
-
-fn warpspec(args: &[&str]) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
-    cmd.args(args)
-        .arg("--cache-dir")
-        .arg(cache_dir())
-        .env("WARPSPEC_GEN", generator())
-        .env_remove("WARPSPEC_CACHE_DIR")
-        .current_dir(repo());
-    cmd
-}
-
-fn run(args: &[&str]) -> Output {
-    warpspec(args).output().expect("run warpspec")
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stdout).into_owned()
-}
-
-fn json(o: &Output) -> Value {
-    serde_json::from_str(stdout(o).trim()).unwrap_or_else(|e| {
-        panic!(
-            "stdout is not one JSON object ({e}): {}\nstderr: {}",
-            stdout(o),
-            String::from_utf8_lossy(&o.stderr)
-        )
-    })
-}
-
-/// distinct, generated and depth from a JSON report
-fn counts(v: &Value) -> (u64, u64, u64) {
-    let s = &v["stats"];
-    (
-        s["distinct"].as_u64().expect("distinct"),
-        s["generated"].as_u64().expect("generated"),
-        s["depth"].as_u64().expect("depth"),
-    )
-}
+use harness::{counts, generator, json, repo, run, stdout, target, warpspec};
 
 #[test]
 fn ewd998_n3_matches_tlc_in_human_and_json_output() {

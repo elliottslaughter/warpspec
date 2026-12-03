@@ -13,14 +13,16 @@ use crate::bench::{self, BenchCommand};
 use crate::build::{self, Arch};
 use crate::fuzz::{self, FuzzCommand};
 use crate::generate::{self, ModelsOpts};
-use crate::gpu_run::{self, LmOpts, Phases, SuiteOpts};
+use crate::gpu_run::{self, CudaSanitizers, LmOpts, Phases, SuiteOpts};
 use crate::scan::{self, ScanArgs};
 use crate::submit::{self, SubmitCommand};
 use crate::tlc::{self, TlcCommand};
 use crate::util;
 use crate::verify::bundle::{self, BuildOpts, MaxBytes};
 use crate::verify::compact::{self, CompactOpts, DirectHost, ModelSpec};
+use crate::verify::sanitizers::{self, SanitizerOpts, Sanitizers};
 use crate::verify::sany_parity::{self, ParityOpts};
+use crate::verify::stress::{self, StressOpts, ThreadList};
 use crate::verify::sweep::{self, SweepOpts};
 use crate::verify::trace_validate::{self, ValidateOpts, Warpspec};
 use crate::verify::traces::{self, TraceOpts};
@@ -170,9 +172,50 @@ pub enum VerifyCmd {
         /// Where the results go (default results/gpu/modal-l40s)
         #[arg(long)]
         out: Option<PathBuf>,
+        /// compute-sanitizer tools the bundle's regression gates run the host under:
+        /// memcheck,racecheck,synccheck
+        #[arg(long, env = "GPU_SANITIZERS", default_value_t = CudaSanitizers::default())]
+        sanitizers: CudaSanitizers,
     },
     /// One GPU-queue job of benchmark and regression phases
     GpuSuite(SuiteArgs),
+    /// The chaos-sizing and metamorphic suites at full depth on the CPU: larger models,
+    /// every spill budget, a thread list and repeats
+    Stress(StressArgs),
+    /// The host's unit, chaos and spill tests under AddressSanitizer and ThreadSanitizer
+    /// (needs a nightly toolchain with rust-src)
+    Sanitizers(SanitizerArgs),
+}
+
+/// `cargo xtask verify stress`
+#[derive(Debug, Args)]
+pub struct StressArgs {
+    /// Runs of each configuration, so a race that loses one run in a few shows
+    #[arg(long, env = "WARPSPEC_STRESS_REPS", default_value = "3")]
+    pub reps: std::num::NonZeroUsize,
+    /// Comma-separated thread counts each configuration runs at (default: 1, 4 and every
+    /// core, at least 8)
+    #[arg(long, env = "WARPSPEC_STRESS_THREADS")]
+    pub threads: Option<ThreadList>,
+}
+
+/// `cargo xtask verify sanitizers`
+#[derive(Debug, Args)]
+pub struct SanitizerArgs {
+    /// Comma-separated sanitizers: address,thread
+    #[arg(long, default_value_t = Sanitizers::default())]
+    pub sanitizers: Sanitizers,
+    /// The nightly toolchain to build with
+    #[arg(long, env = "SANITIZER_TOOLCHAIN", default_value = "nightly")]
+    pub toolchain: String,
+    /// Where each sanitizer's build goes, as sanitize-<name> under it (default
+    /// $CARGO_TARGET_DIR, else host/target)
+    #[arg(long)]
+    pub target_dir: Option<PathBuf>,
+    /// Comma-separated thread counts the chaos suite runs at; instrumented runs are slow,
+    /// so the default stays small
+    #[arg(long, default_value = "1,4,8")]
+    pub threads: ThreadList,
 }
 
 /// `cargo xtask verify sweep-check`
@@ -341,6 +384,10 @@ pub struct SuiteArgs {
     /// lmncu's ncu --launch-skip
     #[arg(long, env = "LM_NCU_SKIP", default_value_t = LmOpts::default().ncu_skip)]
     pub lm_ncu_skip: u64,
+    /// compute-sanitizer tools each sanitizer gate runs the host under:
+    /// memcheck,racecheck,synccheck
+    #[arg(long, env = "GPU_SANITIZERS", default_value_t = CudaSanitizers::default())]
+    pub sanitizers: CudaSanitizers,
 }
 
 fn code(ok: bool) -> ExitCode {
@@ -566,11 +613,16 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                 bundle::gpu_build(&root, &opts)?;
             }
             VerifyCmd::GpuRun { .. } => unreachable!("handled before the root is needed"),
-            VerifyCmd::GpuModal { bundle, out } => {
+            VerifyCmd::GpuModal {
+                bundle,
+                out,
+                sanitizers,
+            } => {
                 return Ok(code(bundle::gpu_modal(
                     &root,
                     bundle.as_deref(),
                     out.as_deref(),
+                    &sanitizers,
                 )?));
             }
             VerifyCmd::GpuSuite(a) => {
@@ -590,12 +642,36 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                         frontier: a.lm_frontier,
                         ncu_skip: a.lm_ncu_skip,
                     },
+                    sanitizers: a.sanitizers,
                 };
                 if opts.tag.is_empty() {
                     bail!("the tag names results/gpu/<tag>; it can't be empty");
                 }
 
                 return Ok(code(gpu_run::suite(&opts)?));
+            }
+            VerifyCmd::Stress(a) => {
+                let opts = StressOpts {
+                    reps: a.reps,
+                    threads: a.threads.unwrap_or_else(ThreadList::spread),
+                };
+                return Ok(code(stress::stress(&root, &opts)?));
+            }
+            VerifyCmd::Sanitizers(a) => {
+                let target_base = match a.target_dir {
+                    Some(t) => t,
+                    None => std::env::var_os("CARGO_TARGET_DIR")
+                        .filter(|t| !t.is_empty())
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| root.join("host/target")),
+                };
+                let opts = SanitizerOpts {
+                    toolchain: a.toolchain,
+                    sanitizers: a.sanitizers,
+                    target_base,
+                    threads: a.threads,
+                };
+                return Ok(code(sanitizers::sanitizers(&root, &opts)?));
             }
         },
     }
