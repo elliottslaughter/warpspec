@@ -361,12 +361,15 @@ fn rust_translate(text: &str, existing_cfg: Option<&str>) -> Outcome {
     let run = catch_unwind(AssertUnwindSafe(|| {
         let mut params = warpspec_pcal::Params::default();
         let t = warpspec_pcal::translate_source(text, &mut params)?;
-        let existing = existing_cfg.map(warpspec_pcal::split_lines);
-        let cfg = warpspec_pcal::build_cfg(existing.as_deref(), &params, &t.flags);
-        Ok::<_, warpspec_pcal::PcalError>((
-            warpspec_pcal::join_lines(&t.lines),
-            warpspec_pcal::join_lines(&cfg.lines),
-        ))
+        // a `-nocfg` in the module leaves the `.cfg` as it was, as with pcal.trans
+        let cfg = if params.nocfg {
+            existing_cfg.unwrap_or_default().to_string()
+        } else {
+            let existing = existing_cfg.map(warpspec_pcal::split_lines);
+            let cfg = warpspec_pcal::build_cfg(existing.as_deref(), &params, &t.flags);
+            warpspec_pcal::join_lines(&cfg.lines)
+        };
+        Ok::<_, warpspec_pcal::PcalError>((warpspec_pcal::join_lines(&t.lines), cfg))
     }));
     match run {
         Ok(Ok((tla, cfg))) => Outcome::Translated { tla, cfg },
@@ -594,6 +597,20 @@ mod tests {
             )
             .byte_parity()
         );
+    }
+
+    #[test]
+    fn nocfg_in_the_module_leaves_the_cfg_alone() {
+        let module = "---- MODULE S ----\n\\* PlusCal options (-nocfg)\n(* --algorithm S\nvariables x = 0;\nbegin\n  a: x := 1;\nend algorithm *)\n====\n";
+        let Outcome::Translated { tla, cfg } = rust_translate(module, None) else {
+            panic!("a translation");
+        };
+        assert!(tla.contains("\\* BEGIN TRANSLATION"), "{tla}");
+        assert_eq!(cfg, "");
+        let Outcome::Translated { cfg, .. } = rust_translate(module, Some("INIT Init\n")) else {
+            panic!("a translation");
+        };
+        assert_eq!(cfg, "INIT Init\n");
     }
 
     #[test]

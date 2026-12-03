@@ -134,3 +134,128 @@ fn bad_options_are_refused() {
     let out = pcal(dir.path(), &["UniFeatures.txt"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("extension other than tla"));
 }
+
+/// A one-process module, with `extra` on the line before the algorithm
+fn tiny(name: &str, extra: &str, vars: &str) -> String {
+    format!(
+        "---- MODULE {name} ----\nEXTENDS Naturals\n{extra}\n(* --algorithm {name}\nvariables {vars};\nbegin\n  a: x := x + 1;\nend algorithm *)\n====\n"
+    )
+}
+
+#[test]
+fn a_dotted_name_keeps_its_own_old_and_cfg() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = tiny("S", "", "x = 0");
+    fs::write(dir.path().join("S.copy.tla"), &text).unwrap();
+    fs::write(dir.path().join("S.old"), "keep old").unwrap();
+    fs::write(dir.path().join("S.cfg"), "keep cfg").unwrap();
+    let out = pcal(dir.path(), &["S.copy.tla"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // pcal.trans names the files after `S.copy`, never `S`
+    assert_eq!(
+        fs::read_to_string(dir.path().join("S.old")).unwrap(),
+        "keep old"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("S.cfg")).unwrap(),
+        "keep cfg"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("S.copy.old")).unwrap(),
+        text
+    );
+    assert!(
+        fs::read_to_string(dir.path().join("S.copy.cfg"))
+            .unwrap()
+            .contains("SPECIFICATION Spec")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_old_link_is_replaced_not_written_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = tiny("S", "", "x = 0");
+    fs::write(dir.path().join("S.tla"), &text).unwrap();
+    std::os::unix::fs::symlink("S.tla", dir.path().join("S.old")).unwrap();
+    let out = pcal(dir.path(), &["S.tla"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let old = dir.path().join("S.old");
+    assert!(!fs::symlink_metadata(&old).unwrap().is_symlink());
+    assert_eq!(fs::read_to_string(&old).unwrap(), text);
+    assert!(
+        fs::read_to_string(dir.path().join("S.tla"))
+            .unwrap()
+            .contains("\\* BEGIN TRANSLATION")
+    );
+}
+
+#[test]
+fn an_unreadable_cfg_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("S.tla"), tiny("S", "", "x = 0")).unwrap();
+    fs::create_dir(dir.path().join("S.cfg")).unwrap();
+    let out = pcal(dir.path(), &["--json", "S.tla"]);
+    assert_eq!(out.status.code(), Some(1));
+    let v = json(&out);
+    assert_eq!(v["ok"], Value::Bool(false));
+    assert_eq!(v["error"]["message"], "Error reading file S.cfg.");
+}
+
+#[test]
+fn json_usage_errors_have_the_pcal_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = pcal(dir.path(), &["--json", "--wf", "--sf", "S.tla"]);
+    assert_eq!(out.status.code(), Some(1));
+    let v = json(&out);
+    assert_eq!(v["ok"], Value::Bool(false));
+    assert_eq!(v["error"]["kind"], "options");
+    assert!(v.get("result").is_none(), "{v}");
+}
+
+#[test]
+fn a_bad_option_in_the_file_is_reported_and_translation_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = "\\* PlusCal options (-wf, terminaton)";
+    fs::write(dir.path().join("S.tla"), tiny("S", options, "x = 0")).unwrap();
+    let out = pcal(dir.path(), &["--json", "S.tla"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v = json(&out);
+    assert!(
+        v["messages"][0].as_str().unwrap().contains("terminaton"),
+        "{v}"
+    );
+    // the options before the bad one still apply, as with pcal.trans
+    assert!(
+        fs::read_to_string(dir.path().join("S.tla"))
+            .unwrap()
+            .contains("/\\ WF_vars(Next)")
+    );
+}
+
+#[test]
+fn redefinitions_carry_their_position() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("S.tla"), tiny("S", "", "x = 1, x = 2")).unwrap();
+    let v = json(&pcal(dir.path(), &["--json", "S.tla"]));
+    assert_eq!(v["error"]["kind"], "symbol_table");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("redefined at line 5, column 18"),
+        "{message}"
+    );
+    assert_eq!(v["error"]["line"], 5);
+    assert_eq!(v["error"]["column"], 18);
+}

@@ -2,6 +2,7 @@
 //! `File.old`, and write `File.cfg`
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use eyre::{Result, WrapErr, bail};
@@ -33,28 +34,45 @@ pub struct FileReport {
     pub messages: Vec<String>,
 }
 
-/// The `.tla` file `arg` names: a path ending in `.tla` (any case), or one with no extension,
-/// to which `.tla` is added, as pcal.trans reads its argument
-pub fn resolve_input(arg: &Path) -> Result<PathBuf> {
+/// The path pcal.trans calls `TLAInputFile`: `arg` without its extension. A path whose name ends
+/// in `.tla` (any case) loses those four characters and one with no extension is kept, so a
+/// module `S.copy.tla` gets `S.copy.old` and `S.copy.cfg`
+fn input_base(arg: &Path) -> Result<PathBuf> {
     let name = arg
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| eyre::eyre!("Input file {} has no name", arg.display()))?;
     if !name.contains('.') {
-        return Ok(arg.with_file_name(format!("{name}.tla")));
+        return Ok(arg.to_path_buf());
     }
     if !name.to_lowercase().ends_with(".tla") {
         bail!("Command-line error: Input file has extension other than tla.");
     }
-    Ok(arg.to_path_buf())
+    let stem = &name[..name.len() - ".tla".len()];
+    Ok(arg.with_file_name(stem))
+}
+
+/// `base` with `suffix` appended to its last component, as pcal.trans builds its file names
+fn with_suffix(base: &Path, suffix: &str) -> PathBuf {
+    let mut path = base.as_os_str().to_owned();
+    path.push(suffix);
+    PathBuf::from(path)
+}
+
+/// Reads a file as pcal.trans's `fileToStringVector` does, with its messages
+fn read_text(path: &Path, what: &str) -> Result<String> {
+    fs::read_to_string(path).map_err(|e| match e.kind() {
+        ErrorKind::NotFound => eyre::eyre!("{what} {} not found", path.display()),
+        _ => eyre::eyre!("Error reading file {}.", path.display()),
+    })
 }
 
 /// Translates the module `arg` names. A translation error comes back as a [`PcalError`] inside
 /// the report, which `downcast_ref` recovers for its position
 pub fn translate_file(arg: &Path, options: &FileOptions) -> Result<FileReport> {
-    let tla = resolve_input(arg)?;
-    let text = fs::read_to_string(&tla)
-        .wrap_err_with(|| format!("Input file {} not found", tla.display()))?;
+    let base = input_base(arg)?;
+    let tla = with_suffix(&base, ".tla");
+    let text = read_text(&tla, "Input file")?;
     let mut params = options.params.clone();
     let translation = perform_translation(&split_lines(&text), &mut params)
         .map_err(eyre::Report::new::<PcalError>)?;
@@ -69,10 +87,11 @@ pub fn translate_file(arg: &Path, options: &FileOptions) -> Result<FileReport> {
         return Ok(report);
     }
 
-    let stem = tla.with_extension("");
     if !params.no_old {
-        let old = stem.with_extension("old");
-        fs::write(&old, &text).wrap_err_with(|| {
+        // the module is renamed, as pcal.trans renames it, so an existing `.old` (even a link
+        // to the module) is replaced rather than written through and the module is a new file
+        let old = with_suffix(&base, ".old");
+        fs::rename(&tla, &old).wrap_err_with(|| {
             format!(
                 "Could not rename input file {} to {}",
                 tla.display(),
@@ -90,17 +109,18 @@ pub fn translate_file(arg: &Path, options: &FileOptions) -> Result<FileReport> {
     if params.nocfg {
         return Ok(report);
     }
-    let cfg_path = stem.with_extension("cfg");
+    let cfg_path = with_suffix(&base, ".cfg");
     let existing = match fs::read_to_string(&cfg_path) {
         Ok(text) => Some(split_lines(&text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => {
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
             report.messages.push(format!(
                 "File {}.cfg is read only, new version not written.",
-                stem.display()
+                base.display()
             ));
             return Ok(report);
         }
+        Err(_) => bail!("Error reading file {}.", cfg_path.display()),
     };
     let CfgOutput {
         lines,
@@ -109,7 +129,7 @@ pub fn translate_file(arg: &Path, options: &FileOptions) -> Result<FileReport> {
     if kept_specification {
         report.messages.push(format!(
             "File {}.cfg already contains SPECIFICATION statement,\n   so new one not written.",
-            stem.display()
+            base.display()
         ));
     }
     fs::write(&cfg_path, join_lines(&lines))

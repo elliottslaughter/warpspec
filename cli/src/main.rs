@@ -364,7 +364,9 @@ struct GenArgs {
 }
 
 fn main() -> ExitCode {
-    let cli = match Cli::try_parse_from(pcal::rewrite_java_options(std::env::args_os().collect())) {
+    let args = pcal::rewrite_java_options(std::env::args_os().collect());
+    let is_pcal = pcal::is_pcal_command(&args);
+    let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(e) => {
             // clap's own exit code for a usage error is 2, which TLC reserves for nothing; the
@@ -374,7 +376,11 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             // a script that asked for JSON gets its one object even when the flags are wrong
-            if flag_given("--json") && std::env::args_os().nth(1).is_some_and(|a| a == "conform") {
+            if flag_given("--json") && is_pcal {
+                println!("{}", pcal::usage_error_json(&usage_message(&e)));
+            } else if flag_given("--json")
+                && std::env::args_os().nth(1).is_some_and(|a| a == "conform")
+            {
                 let report = conform::Report {
                     draft: report::Draft::new(None),
                     log: PathBuf::new(),

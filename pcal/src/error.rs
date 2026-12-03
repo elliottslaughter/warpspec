@@ -20,6 +20,9 @@ pub enum ErrorKind {
     Translate,
     /// An internal invariant failed: pcal.trans reports these as bugs in itself
     Bug,
+    /// The module asks for something pcal.trans does that the port does not, such as the
+    /// TLC-driven `spec` option
+    Unsupported,
 }
 
 impl ErrorKind {
@@ -33,6 +36,7 @@ impl ErrorKind {
             ErrorKind::SymbolTable => "symbol_table",
             ErrorKind::Translate => "translate",
             ErrorKind::Bug => "bug",
+            ErrorKind::Unsupported => "unsupported",
         }
     }
 }

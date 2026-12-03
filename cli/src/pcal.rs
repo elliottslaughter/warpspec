@@ -90,10 +90,15 @@ pub fn rewrite_java_options(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsSt
     {
         return args;
     }
+    // arguments after `--` are file names, never options
+    let end = args[at..]
+        .iter()
+        .position(|a| a == "--")
+        .map_or(args.len(), |p| at + p);
     args.into_iter()
         .enumerate()
         .map(|(i, a)| {
-            if i <= at {
+            if i <= at || i >= end {
                 return a;
             }
             let long = a
@@ -167,8 +172,11 @@ pub fn run(args: &PcalArgs) -> ExitCode {
 fn success(args: &PcalArgs, report: &FileReport) -> ExitCode {
     let stale = args.check && report.changed;
     if args.json {
+        // paths go out lossily, since serde refuses a path that is not UTF-8 and the files
+        // are already written
+        let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string());
         let mut out = serde_json::json!({
-            "file": report.tla,
+            "file": report.tla.display().to_string(),
             "ok": !stale,
             "messages": report.messages,
         });
@@ -176,8 +184,8 @@ fn success(args: &PcalArgs, report: &FileReport) -> ExitCode {
             out["up_to_date"] = serde_json::json!(!report.changed);
         } else {
             out["changed"] = serde_json::json!(report.changed);
-            out["old"] = serde_json::json!(report.old);
-            out["cfg"] = serde_json::json!(report.cfg);
+            out["old"] = serde_json::json!(path(&report.old));
+            out["cfg"] = serde_json::json!(path(&report.cfg));
         }
         println!("{out}");
     } else {
@@ -201,6 +209,29 @@ fn success(args: &PcalArgs, report: &FileReport) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// Whether the command line runs `warpspec pcal`, the first argument that is not an option
+pub fn is_pcal_command(args: &[std::ffi::OsString]) -> bool {
+    args.iter()
+        .skip(1)
+        .find(|a| !a.to_string_lossy().starts_with('-'))
+        .is_some_and(|a| a == "pcal")
+}
+
+/// The `--json` object for a command line clap refused, in the shape of a failed translation
+pub fn usage_error_json(message: &str) -> serde_json::Value {
+    serde_json::json!({
+        "file": null,
+        "ok": false,
+        "error": {
+            "kind": "options",
+            "message": message,
+            "file": null,
+            "line": null,
+            "column": null,
+        },
+    })
 }
 
 fn failure(args: &PcalArgs, file: &str, e: &eyre::Report) -> ExitCode {
@@ -269,6 +300,16 @@ mod tests {
             .map(Into::into)
             .collect();
         assert_eq!(rewrite_java_options(check.clone()), check);
+        // a file name after `--` is left alone
+        let named: Vec<std::ffi::OsString> = ["warpspec", "pcal", "-wf", "--", "-wf"]
+            .iter()
+            .map(Into::into)
+            .collect();
+        let out: Vec<String> = rewrite_java_options(named)
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(out, ["warpspec", "pcal", "--wf", "--", "-wf"]);
     }
 
     #[test]

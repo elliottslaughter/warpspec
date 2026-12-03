@@ -48,7 +48,16 @@ pub fn perform_translation(spec: &[String], params: &mut Params) -> PcalResult<T
         let rest: String = line.chars().skip(search.two).collect();
         if rest.starts_with("options") && parse::next_non_id_char(&rest, 0) == 7 {
             params.options_in_file = true;
-            parse::process_options(&untab, &mut search, params)?;
+            // pcal.trans prints a malformed options statement's error and translates with the
+            // options read before it
+            match parse::process_options(&untab, &mut search, params) {
+                Err(e) if e.kind == ErrorKind::Unsupported => return Err(e),
+                Err(e) => messages.push(format!(
+                    "Error in the PlusCal options statement: {}",
+                    e.message
+                )),
+                Ok(()) => {}
+            }
             break;
         }
     }

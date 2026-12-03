@@ -12,9 +12,9 @@ warpspec pcal --check Spec.tla         # exit 1 if the translation is out of dat
 warpspec pcal --json Spec.tla          # one JSON object on stdout
 ```
 
-Like pcal.trans, `warpspec pcal` reads the algorithm in the module's `(* --algorithm ... *)` or `(* --fair algorithm ... *)` comment, in either syntax (P-syntax with `begin`/`end`, or C-syntax with braces). It replaces whatever lies between the `\* BEGIN TRANSLATION` and `\* END TRANSLATION` lines with the new translation, or adds both lines after the comment when the module has none. It renames the old file to `Spec.old` unless `--noold` is given, and writes `Spec.cfg` unless `--nocfg` is given. The `.cfg` keeps everything from the line `\* Add statements after this line.` on (or the whole existing file, under a new delimiter line, when it has none) and puts `SPECIFICATION Spec`, `PROPERTY Termination` with `-termination` and `CONSTANT defaultInitValue = defaultInitValue` when a variable has no initial value above it. An existing `SPECIFICATION` line is kept rather than duplicated.
+Like pcal.trans, `warpspec pcal` reads the algorithm in the module's `(* --algorithm ... *)` or `(* --fair algorithm ... *)` comment, in either syntax (P-syntax with `begin`/`end`, or C-syntax with braces). It replaces whatever lies between the `\* BEGIN TRANSLATION` and `\* END TRANSLATION` lines with the new translation, or adds both lines after the comment when the module has none. It renames the old file to `Spec.old` unless `--noold` is given, and writes `Spec.cfg` unless `--nocfg` is given. Both names are the module's path without `.tla`, so `S.copy.tla` gets `S.copy.old` and `S.copy.cfg`. A `.cfg` without read permission is left as it is, with a message; one that cannot be read for another reason, such as a directory of that name, is an error. The `.cfg` keeps everything from the line `\* Add statements after this line.` on (or the whole existing file, under a new delimiter line, when it has none) and puts `SPECIFICATION Spec`, `PROPERTY Termination` with `-termination` and `CONSTANT defaultInitValue = defaultInitValue` when a variable has no initial value above it. An existing `SPECIFICATION` line is kept rather than duplicated.
 
-A `PlusCal options (...)` statement anywhere in the module adds options, as it does for pcal.trans. A fairness option there replaces the command line's.
+A `PlusCal options (...)` statement anywhere in the module adds options, as it does for pcal.trans. A fairness option there replaces the command line's. A malformed statement is reported and the module is still translated, with the options read before the error, as pcal.trans does. A `spec` or `myspec` option there is refused, since the port does not run TLC.
 
 | Option | pcal.trans | Meaning |
 | --- | --- | --- |
@@ -36,7 +36,7 @@ A `PlusCal options (...)` statement anywhere in the module adds options, as it d
 
 pcal.trans's TLC-driven modes (`-spec`, `-myspec`, `-spec2`, `-myspec2`), `-writeAST`, `-debug` and `-unixEOL` are not supported; files are always written with `\n` line ends.
 
-Errors print as `Spec.tla:LINE:COL: error: MESSAGE` when the message names a position, with pcal.trans's message text. With `--json` the error is an object with `kind` (`options`, `layout`, `tokenize`, `parse`, `symbol_table`, `translate` or `bug`), `message`, `file`, `line` and `column`. A successful run's object has `file`, `ok`, `changed`, `old`, `cfg` and `messages`, or `up_to_date` with `--check`.
+Errors print as `Spec.tla:LINE:COL: error: MESSAGE` when the message names a position, with pcal.trans's message text. With `--json` the error is an object with `kind` (`options`, `layout`, `tokenize`, `parse`, `symbol_table`, `translate`, `unsupported`, `bug`, or `io` for a file that cannot be read or written), `message`, `file`, `line` and `column`. A successful run's object has `file`, `ok`, `changed`, `old`, `cfg` and `messages`, or `up_to_date` with `--check`.
 
 ## How the port is laid out
 

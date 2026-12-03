@@ -172,6 +172,14 @@ impl Params {
                 }
                 // `spec` and `myspec` ask pcal.trans to translate by running TLC, which the
                 // port does not do
+                (_, "spec" | "myspec") => {
+                    return Err(PcalError::new(
+                        ErrorKind::Unsupported,
+                        format!(
+                            "The `{dashless}' option, which translates by running TLC, is not supported"
+                        ),
+                    ));
+                }
                 _ => {
                     return Err(command_line_error(&format!(
                         "Unknown or illegal option in options statement: {option}"

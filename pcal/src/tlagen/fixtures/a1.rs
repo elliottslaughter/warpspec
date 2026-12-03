@@ -3,7 +3,7 @@ Algorithm::Uniprocess(Uniprocess { meta: m(0, 0, -1, 0), name: "A1".to_string(),
 }
 
 fn st_a1() -> PcalSymTab {
-PcalSymTab { symtab: vec![], procs: vec![], processes: vec![], disambiguate_report: vec![], error_report: String::new(), i_pc: Some("a".to_string()) }
+PcalSymTab { symtab: vec![], procs: vec![], processes: vec![], disambiguate_report: vec![], error_report: String::new(), error_at: None, i_pc: Some("a".to_string()) }
 }
 
 fn flags_a1() -> ParseFlags {

@@ -150,6 +150,8 @@ pub struct PcalSymTab {
     /// Comments listing the renamed symbols, which head the translation
     pub disambiguate_report: Vec<String>,
     pub error_report: String,
+    /// Where the first redefinition in `error_report` is
+    pub error_at: Option<(i32, i32)>,
     /// The initial `pc` of a uniprocess algorithm
     pub i_pc: Option<String>,
 }
@@ -162,12 +164,20 @@ impl PcalSymTab {
         st.insert_sym(SymType::Global, "pc", "", "", 0, 0);
         st.extract_sym(ast)?;
         if !st.error_report.is_empty() {
-            return Err(PcalError::new(
-                ErrorKind::SymbolTable,
-                st.error_report.clone(),
-            ));
+            let message = st.error_report.clone();
+            return Err(match st.error_at {
+                Some((line, col)) => PcalError::at(ErrorKind::SymbolTable, message, line, col),
+                None => PcalError::new(ErrorKind::SymbolTable, message),
+            });
         }
         Ok(st)
+    }
+
+    /// Adds a redefinition to the error report pcal.trans prints
+    fn redefined(&mut self, what: String, line: i32, col: i32) {
+        self.error_report
+            .push_str(&format!("\n{what} redefined at line {line}, column {col}"));
+        self.error_at.get_or_insert((line, col));
     }
 
     /// `InsertSym`: adds a symbol unless it clashes with one already there. A variable
@@ -440,10 +450,11 @@ impl PcalSymTab {
 
     fn extract_procedure(&mut self, ast: &Procedure, context: &str) -> PcalResult<()> {
         if !self.insert_proc(ast)? {
-            self.error_report.push_str(&format!(
-                "\nProcedure {} redefined at line {}, column {}",
-                ast.name, ast.meta.line, ast.meta.col
-            ));
+            self.redefined(
+                format!("Procedure {}", ast.name),
+                ast.meta.line,
+                ast.meta.col,
+            );
         }
         self.insert_sym(
             SymType::Procedure,
@@ -467,10 +478,7 @@ impl PcalSymTab {
 
     fn extract_process(&mut self, ast: &Process, context: &str) -> PcalResult<()> {
         if !self.insert_process(ast)? {
-            self.error_report.push_str(&format!(
-                "\nProcess {} redefined at line {}, column {}",
-                ast.name, ast.meta.line, ast.meta.col
-            ));
+            self.redefined(format!("Process {}", ast.name), ast.meta.line, ast.meta.col);
         }
         self.insert_sym(
             SymType::Process,
@@ -504,13 +512,11 @@ impl PcalSymTab {
             ast.meta.line,
             ast.meta.col,
         ) {
-            self.error_report.push_str(&format!(
-                "\n{} {} redefined at line {}, column {}",
-                vtype.vtype_name(),
-                ast.var,
+            self.redefined(
+                format!("{} {}", vtype.vtype_name(), ast.var),
                 ast.meta.line,
-                ast.meta.col
-            ));
+                ast.meta.col,
+            );
         }
     }
 
@@ -529,10 +535,7 @@ impl PcalSymTab {
             } else {
                 "Procedure variable"
             };
-            self.error_report.push_str(&format!(
-                "\n{what} {} redefined at line {}, column {}",
-                ast.var, ast.meta.line, ast.meta.col
-            ));
+            self.redefined(format!("{what} {}", ast.var), ast.meta.line, ast.meta.col);
         }
     }
 
@@ -550,10 +553,7 @@ impl PcalSymTab {
             ast.meta.line,
             ast.meta.col,
         ) {
-            self.error_report.push_str(&format!(
-                "\nLabel {} redefined at line {}, column {}",
-                ast.label, ast.meta.line, ast.meta.col
-            ));
+            self.redefined(format!("Label {}", ast.label), ast.meta.line, ast.meta.col);
         }
         for s in &ast.stmts {
             self.extract_stmt(s, context, c_type)?;
