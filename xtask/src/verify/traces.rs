@@ -76,6 +76,14 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
         "regress/variant_msgs_trace-w1.log",
     ),
     (
+        "specs/regress/TracePruned.cfg",
+        "regress/trace_pruned-w1.log",
+    ),
+    (
+        "specs/regress/PrunedVariant.cfg",
+        "regress/pruned_variant-w1.log",
+    ),
+    (
         "specs/regress/ChooseNoneInv.cfg",
         "regress/choose_none_inv-w1.log",
     ),

@@ -385,6 +385,146 @@ fn invariant_violation_exits_12_and_names_the_invariant() {
 }
 
 #[test]
+fn one_levels_failures_weigh_alike_in_every_search() {
+    // the level after x = 1 holds a kept x = 3, a pruned x = 4 and the deadlock at x = 2.
+    // With no deadlock check TLC stops on Inv at the pruned x = 4 (LevelFailures.cfg), and on
+    // Early at the kept x = 3 before Late at x = 4 (LevelFailuresOrder.cfg), and so must the
+    // plain, compact and spill searches, which weigh the level's failures together. With it,
+    // every search reports the deadlock at x = 2, the shorter counterexample
+    // (LevelFailuresDead.cfg), where TLC reports Inv, as its queue reaches x = 4 first
+    let dir = target().join("spill-level-failures");
+    std::fs::create_dir_all(&dir).expect("spill dir");
+    let spill = dir.to_str().expect("utf-8");
+    for (cfg, name, trace) in [
+        ("LevelFailures.cfg", "Inv", &["0", "1", "4"][..]),
+        ("LevelFailuresOrder.cfg", "Early", &["0", "1", "3"][..]),
+        ("LevelFailuresDead.cfg", "deadlock", &["0", "2"][..]),
+    ] {
+        let cfg = format!("cli/tests/specs/{cfg}");
+        for mode in [
+            &[][..],
+            &["--compact", "1024"][..],
+            &["--compact", "1024", "--spill", spill][..],
+        ] {
+            let args = [
+                &[
+                    "check",
+                    "cli/tests/specs/LevelFailures.tla",
+                    &cfg,
+                    "--cpu",
+                    "--json",
+                ][..],
+                mode,
+            ]
+            .concat();
+            let out = run(&args);
+            let v = json(&out);
+            if name == "deadlock" {
+                assert_eq!(out.status.code(), Some(11), "{args:?}: {v}");
+                assert_eq!(v["result"], "deadlock", "{args:?}: {v}");
+            } else {
+                assert_eq!(out.status.code(), Some(12), "{args:?}: {v}");
+                assert_eq!(v["violation"]["property"], name, "{args:?}: {v}");
+            }
+            let xs: Vec<&str> = v["trace"]
+                .as_array()
+                .expect("a trace")
+                .iter()
+                .map(|s| s["tla"]["x"].as_str().expect("x"))
+                .collect();
+            assert_eq!(xs, trace, "{args:?}: {v}");
+        }
+    }
+}
+
+#[test]
+fn a_full_table_or_another_worker_keeps_the_levels_invariant() {
+    // a level's failed invariant wins over a full level table, at Init (a kept or a pruned
+    // state) and after it, and its deadlock over an invariant another worker found failed, in
+    // every search, as the plain search on one worker weighs them. TLC agrees on all five: on
+    // WorkerFailures it stops on the deadlock at x = 0, the first state it expands
+    let dir = target().join("spill-full-table");
+    std::fs::create_dir_all(&dir).expect("spill dir");
+    let spill = dir.to_str().expect("utf-8");
+    let tiny = &["--slots", "2", "--threads", "1"][..];
+    for (spec, cfg, name, trace, extra, runs) in [
+        ("FullInit", "FullInitKept", "Kept", &["0"][..], tiny, 1),
+        ("FullInit", "FullInitPruned", "Pruned", &["3"][..], tiny, 1),
+        ("FullSpan", "FullSpan", "Inv", &["0", "1"][..], tiny, 1),
+        ("LaterSpan", "LaterSpan", "Inv", &["1", "5"][..], tiny, 1),
+        // the workers race for chunks, so a few runs give the deadlocks a chance to land first
+        (
+            "WorkerFailures",
+            "WorkerFailures",
+            "deadlock",
+            &["0"][..],
+            &["--threads", "8"][..],
+            4,
+        ),
+    ] {
+        let (spec, cfg) = (
+            format!("cli/tests/specs/{spec}.tla"),
+            format!("cli/tests/specs/{cfg}.cfg"),
+        );
+        for mode in [
+            &[][..],
+            &["--compact", "4096"][..],
+            &["--compact", "4096", "--spill", spill][..],
+        ] {
+            let args = [&["check", &spec, &cfg, "--cpu", "--json"][..], extra, mode].concat();
+            for _ in 0..runs {
+                let out = run(&args);
+                let v = json(&out);
+                if name == "deadlock" {
+                    assert_eq!(out.status.code(), Some(11), "{args:?}: {v}");
+                    assert_eq!(v["result"], "deadlock", "{args:?}: {v}");
+                } else {
+                    assert_eq!(out.status.code(), Some(12), "{args:?}: {v}");
+                    assert_eq!(v["violation"]["property"], name, "{args:?}: {v}");
+                }
+                let xs: Vec<&str> = v["trace"]
+                    .as_array()
+                    .expect("a trace")
+                    .iter()
+                    .map(|s| s["tla"]["x"].as_str().expect("x"))
+                    .collect();
+                assert_eq!(xs, trace, "{args:?}: {v}");
+            }
+        }
+    }
+
+    // past an overflow the spill search checks, in a fresh table, successors the others' full
+    // table never took, so it can name another invariant the level fails (TLC: EarlierSeen)
+    let (spec, cfg) = (
+        "cli/tests/specs/LaterKept.tla",
+        "cli/tests/specs/LaterKept.cfg",
+    );
+    let small = ["--slots", "4", "--threads", "1"];
+    for (mode, name, trace) in [
+        (&[][..], "EarlierSeen", ["0", "2"]),
+        (&["--compact", "4096"][..], "EarlierSeen", ["0", "2"]),
+        (
+            &["--compact", "4096", "--spill", spill][..],
+            "Preferred",
+            ["1", "7"],
+        ),
+    ] {
+        let args = [&["check", spec, cfg, "--cpu", "--json"][..], &small, mode].concat();
+        let out = run(&args);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(12), "{args:?}: {v}");
+        assert_eq!(v["violation"]["property"], name, "{args:?}: {v}");
+        let xs: Vec<&str> = v["trace"]
+            .as_array()
+            .expect("a trace")
+            .iter()
+            .map(|s| s["tla"]["x"].as_str().expect("x"))
+            .collect();
+        assert_eq!(xs, trace, "{args:?}: {v}");
+    }
+}
+
+#[test]
 fn deadlock_exits_11() {
     let out = run(&["check", "cli/tests/specs/Countdown.tla", "--cpu", "--json"]);
     assert_eq!(out.status.code(), Some(11));
@@ -580,6 +720,114 @@ fn cuda_backend_names_a_compiler() {
         b["reason"], "WARPSPEC_CUDA_BACKEND=clang is none of nvrtc, ptx and oxide",
         "{v}"
     );
+}
+
+/// cuda-oxide's kernels skip the checks TLC makes on pruned states, so a model that has them
+/// stops `--gpu` and checks on the CPU by default, where only a pruned state fails Inv. The
+/// refusal comes from the model, so a stand-in toolchain that only answers the backend's
+/// probes takes the real one's place, and the test runs where cuda-oxide is not installed
+#[test]
+#[cfg(all(unix, not(all(target_os = "macos", feature = "metal"))))]
+fn cuda_oxide_refuses_a_model_with_pruned_checks() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // a cargo-oxide that records any call and fails, a rustc that answers the pinned
+    // toolchain's sysroot and host probes and runs the real one otherwise, the llc and
+    // libdevice files the probes look for, and an arch, so no GPU is probed. The directory
+    // sits in the target directory, so the CPU runner's cargo build stays on its disk
+    let dir = tempfile::tempdir_in(target()).expect("temp dir");
+    let (bin, sysroot, cuda) = (
+        dir.path().join("bin"),
+        dir.path().join("sysroot"),
+        dir.path().join("cuda"),
+    );
+    let calls = dir.path().join("oxide-calls");
+    let real_rustc = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|d| d.join("rustc"))
+        .find(|p| p.is_file())
+        .expect("rustc on PATH");
+    let vv = Command::new(&real_rustc)
+        .arg("-vV")
+        .output()
+        .expect("rustc -vV");
+    let host = String::from_utf8_lossy(&vv.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
+        .expect("a host triple");
+    for d in [
+        &bin,
+        &sysroot.join(format!("lib/rustlib/{host}/bin")),
+        &cuda.join("nvvm/libdevice"),
+    ] {
+        std::fs::create_dir_all(d).expect("create dir");
+    }
+    std::fs::write(sysroot.join(format!("lib/rustlib/{host}/bin/llc")), "").expect("write llc");
+    std::fs::write(cuda.join("nvvm/libdevice/libdevice.10.bc"), "").expect("write libdevice");
+    // the toolchain kernels/rust-toolchain.toml pins, which the backend probes
+    let pins = std::fs::read_to_string(repo().join("kernels/rust-toolchain.toml"))
+        .expect("read kernels/rust-toolchain.toml");
+    let pin = pins
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("channel = "))
+        .map(|v| format!("+{}", v.trim_matches('"')))
+        .expect("a channel in kernels/rust-toolchain.toml");
+    let rustc = format!(
+        "if [ \"$1\" = '{pin}' ]; then\n  case \"$2 $3\" in\n    '--print sysroot') echo '{}'; exit 0;;\n    '-vV ') echo 'host: {host}'; exit 0;;\n  esac\n  echo rustc \"$@\" >> '{}'; exit 1\nfi\nexec '{}' \"$@\"\n",
+        sysroot.display(),
+        calls.display(),
+        real_rustc.display()
+    );
+    let oxide = format!("echo cargo-oxide \"$@\" >> '{}'\nexit 1\n", calls.display());
+    for (tool, body) in [("cargo-oxide", oxide), ("rustc", rustc)] {
+        let script = bin.join(tool);
+        std::fs::write(&script, format!("#!/bin/sh\n{body}")).expect("write stand-in");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod stand-in");
+    }
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .expect("PATH");
+    let cache = dir.path().join("cache");
+    let run = |extra: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+            .args([
+                "check",
+                "specs/regress/PrunedChecks.tla",
+                "specs/regress/PrunedChecksAction.cfg",
+                "--json",
+                "--no-trace",
+            ])
+            .args(extra)
+            .arg("--cache-dir")
+            .arg(&cache)
+            .env("WARPSPEC_GEN", generator())
+            .env("WARPSPEC_CUDA_BACKEND", "oxide")
+            .env("WARPSPEC_ARCH", "sm_120")
+            .env("PATH", &path)
+            .env("CUDA_HOME", &cuda)
+            .env_remove("WARPSPEC_NO_GPU")
+            .stdin(std::process::Stdio::null())
+            .current_dir(repo())
+            .output()
+            .expect("run warpspec");
+        (out.status.code(), json(&out))
+    };
+    let reason = "ACTION_CONSTRAINT StepOk prunes states TLC still checks (Inv), which cuda-oxide's kernels skip";
+    let (code, v) = run(&["--gpu"]);
+    assert_eq!(code, Some(1), "{v}");
+    assert_eq!(v["error"]["kind"], "usage", "{v}");
+    let off = &v["gpu_ineligible"];
+    assert_eq!(off["outcome"], "refused", "{v}");
+    assert_eq!(off["blockers"][0]["kind"], "pruned_checks", "{v}");
+    assert_eq!(off["blockers"][0]["reason"], reason, "{v}");
+    let (code, v) = run(&[]);
+    assert_eq!(code, Some(12), "{v}");
+    assert_eq!(v["backend"], "cpu", "{v}");
+    assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
+    assert_eq!(v["gpu_ineligible"]["blockers"][0]["reason"], reason, "{v}");
+    // the backend took the stand-ins for cuda-oxide, and built nothing with them
+    assert!(!calls.exists(), "{:?}", std::fs::read_to_string(&calls));
 }
 
 /// A `--gpu` check with NVRTC settings of its own: no GPU probe, nothing downloaded unless a
@@ -1070,6 +1318,73 @@ fn nvrtc_names_a_target_it_does_not_support() {
     );
 }
 
+/// A model that checks the states its CONSTRAINT prunes, as TLC does, stays off the NVRTC
+/// kernels, whose lowering skips those checks and would pass the violation only a pruned state
+/// shows: `--gpu` refuses it naming the constraint and the invariant, and the default backend
+/// checks it on the CPU with the rustc runner and finds the violation. WARPSPEC_ARCH keeps
+/// both runs from probing the GPU
+#[test]
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+fn pruned_state_checks_keep_a_model_off_the_gpu() {
+    if let Err(e) = warpspec_cuda::nvrtc::Nvrtc::load() {
+        eprintln!("skipped: no NVRTC on this machine ({e})");
+        return;
+    }
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let check = |extra: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+            .args(["check", "specs/regress/TracePruned.tla", "--json"])
+            .args(extra)
+            .arg("--cache-dir")
+            .arg(cache.path())
+            .env("WARPSPEC_GEN", generator())
+            .env("WARPSPEC_ARCH", "sm_120")
+            .env_remove("WARPSPEC_CUDA_BACKEND")
+            .env_remove("WARPSPEC_NO_GPU")
+            .env_remove("WARPSPEC_INSTALL_NVRTC")
+            .stdin(std::process::Stdio::null())
+            .current_dir(repo())
+            .output()
+            .expect("run warpspec");
+        (out.status.code(), json(&out))
+    };
+
+    let (code, v) = check(&["--gpu"]);
+    assert_eq!(code, Some(1), "{v}");
+    assert_eq!(v["error"]["kind"], "usage", "{v}");
+    assert_eq!(v["gpu_ineligible"]["outcome"], "refused", "{v}");
+    let b = &v["gpu_ineligible"]["blockers"][0];
+    assert_eq!(b["kind"], "pruned_checks", "{v}");
+    assert_eq!(b["subject"]["name"], "Small", "{v}");
+    assert_eq!(
+        b["reason"],
+        "CONSTRAINT Small prunes states TLC still checks (Inv), which the CUDA lowering skips",
+        "{v}"
+    );
+    assert_eq!(b["location"]["line"], 14, "{v}");
+    let message = v["error"]["message"].as_str().expect("a message");
+    assert!(message.starts_with("--gpu: CONSTRAINT Small prunes"), "{v}");
+    assert!(
+        v["error"]["hint"]
+            .as_str()
+            .expect("a hint")
+            .ends_with("or rerun with --cpu"),
+        "{v}"
+    );
+
+    // TLC: Inv is violated at x = 4, a successor Small prunes
+    let (code, v) = check(&[]);
+    assert_eq!(code, Some(12), "{v}");
+    assert_eq!(v["backend"], "cpu", "{v}");
+    assert_eq!(v["cpu_backend"], "rustc", "{v}");
+    assert_eq!(v["violation"]["property"], "Inv", "{v}");
+    assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
+    assert_eq!(
+        v["gpu_ineligible"]["blockers"][0]["kind"], "pruned_checks",
+        "{v}"
+    );
+}
+
 /// The generator's `--gpu-eligibility`: what keeps a model off the GPU, named and placed in
 /// the spec, with how to make it GPU-eligible
 #[test]
@@ -1143,6 +1458,45 @@ fn generator_names_what_keeps_a_model_off_the_gpu() {
         std::fs::read_to_string(&lir).expect("the file beside the MSL"),
         "not the generator's"
     );
+
+    // the lowerings and cuda-oxide's kernels skip the checks TLC makes on states a constraint
+    // prunes, so a model that has them stays off every GPU backend, each constraint named
+    // with the checks it prunes past
+    let cu = dir.path().join("model.cu");
+    let cu = cu.to_str().expect("utf-8 path");
+    for (lower, skips) in [
+        (&["--emit-msl", msl][..], "the Metal lowering skips"),
+        (&["--emit-cuda", cu][..], "the CUDA lowering skips"),
+        (&[][..], "cuda-oxide's kernels skip"),
+    ] {
+        let v = generate(
+            "specs/regress/PrunedChecks.tla",
+            "specs/regress/PrunedChecksAction.cfg",
+            lower,
+        );
+        let b = &v["blockers"][0];
+        assert_eq!(v["blockers"].as_array().map(Vec::len), Some(1), "{v}");
+        assert_eq!(b["kind"], "pruned_checks", "{v}");
+        assert_eq!(b["subject"]["kind"], "operator", "{v}");
+        assert_eq!(b["subject"]["name"], "StepOk", "{v}");
+        assert_eq!(b["location"]["line"], 16, "{v}");
+        assert_eq!(
+            b["reason"],
+            format!("ACTION_CONSTRAINT StepOk prunes states TLC still checks (Inv), which {skips}"),
+            "{v}"
+        );
+        assert!(
+            lower.get(1).is_none_or(|l| !Path::new(l).exists()),
+            "no lowered code where {skips}"
+        );
+    }
+    let v = generate(
+        "specs/regress/PrunedStart.tla",
+        "specs/regress/PrunedStartProp.cfg",
+        &["--emit-msl", msl],
+    );
+    assert_eq!(v["blockers"][0]["kind"], "pruned_checks", "{v}");
+    assert_eq!(v["blockers"][0]["subject"]["name"], "Small", "{v}");
 
     // the eligibility file may not take the MSL metadata's place
     let out = Command::new(generator())
@@ -2937,6 +3291,23 @@ mod continue_search {
     }
 
     #[test]
+    fn pruned_states_count_once_per_generated_copy() {
+        // Next generates each step twice and the CONSTRAINT prunes x = 3: TLC -continue reports
+        // Small at the kept x = 2 once and at the pruned x = 3 once for each copy
+        let want = tlc("continue_pruned-continue-w1.log");
+        let (out, v) = continued(&["check", "cli/tests/specs/ContinuePruned.tla"]);
+        assert_eq!(out.status.code(), Some(12), "{v}");
+        assert_eq!(counts(&v), (want.distinct, want.generated, want.depth));
+        assert_eq!(counts(&v), (3, 7, 3));
+        let found = v["violations"].as_array().expect("violations");
+        assert_eq!(found.len(), 1, "{v}");
+        assert_eq!(found[0]["name"], "Small");
+        assert_eq!(found[0]["states"].as_u64(), Some(want.failed["Small"]));
+        assert_eq!(want.failed["Small"], 3);
+        assert_eq!(steps(&found[0]["trace"]), want.first["Small"]);
+    }
+
+    #[test]
     fn no_violation_passes_as_without_continue() {
         let want = tlc("continue_grid_clean-continue-w1.log");
         let plain = tlc("continue_grid_clean-w1.log");
@@ -3447,6 +3818,232 @@ fn simulate_deadlock_exits_11_with_its_path() {
         "{v}"
     );
     assert_eq!(v["simulation"]["failing_trace"], 0);
+}
+
+/// TLC's simulator checks every successor, a pruned one too, before it calls a state whose
+/// successors the CONSTRAINT all prunes deadlocked: a pruned successor that fails an invariant
+/// is the failure, and only when none fails is the state a deadlock. The search, as TLC's, calls
+/// no such state deadlocked
+#[test]
+fn simulate_checks_pruned_successors_before_a_deadlock() {
+    let xs = |v: &Value| -> Vec<Option<u64>> {
+        v["trace"]
+            .as_array()
+            .expect("the behavior's states")
+            .iter()
+            .map(|s| s["vars"]["x"].as_u64())
+            .collect()
+    };
+    let sim = |cfg: &str| {
+        run(&[
+            "check",
+            "cli/tests/specs/SimAllPruned.tla",
+            cfg,
+            "--simulate",
+            "--seed",
+            "1",
+            "--cpu",
+            "--json",
+        ])
+    };
+    let out = sim("cli/tests/specs/SimAllPruned.cfg");
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    assert_eq!(v["violation"]["property"], "Inv", "{v}");
+    assert_eq!(xs(&v), [Some(0), Some(1)], "{v}");
+    assert_eq!(v["trace"][1]["pruned"], true, "{v}");
+
+    let out = sim("cli/tests/specs/SimAllPrunedDead.cfg");
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(11), "{v}");
+    assert_eq!(v["result"], "deadlock", "{v}");
+    assert_eq!(xs(&v), [Some(0)], "{v}");
+
+    let out = run(&[
+        "check",
+        "cli/tests/specs/SimAllPruned.tla",
+        "cli/tests/specs/SimAllPrunedDead.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+}
+
+/// A pruned successor whose sequence its capacity cut short stops the check as an encoding
+/// overflow, with the trace to the state it was built from and the action that built it
+#[test]
+fn a_pruned_successor_cut_short_names_its_action() {
+    for mode in [&[][..], &["--compact", "1024"], &["--dfid", "4"]] {
+        let out = run(&[
+            &[
+                "check",
+                "cli/tests/specs/PrunedTruncated.tla",
+                "--cpu",
+                "--json",
+            ][..],
+            mode,
+        ]
+        .concat());
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(75), "{mode:?}: {v}");
+        assert_eq!(v["error"]["kind"], "encoding_overflow", "{mode:?}: {v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("with action Grow")),
+            "{mode:?}: {v}"
+        );
+        let trace = v["trace"].as_array().expect("a trace");
+        assert_eq!(trace.len(), 1, "{mode:?}: {v}");
+        assert_eq!(trace[0]["action"], "Initial predicate", "{mode:?}: {v}");
+    }
+}
+
+// TLC prunes by CONSTRAINT before it evaluates ACTION_CONSTRAINT or packs
+// the successor, so neither may stop a run on a state the constraint prunes
+#[test]
+fn a_state_constraint_prunes_before_later_successor_checks() {
+    for (spec, last) in [("ConstraintOrder", 1), ("ConstraintOutOfRange", 9999)] {
+        for mode in [&[][..], &["--compact", "1024"], &["--dfid", "4"]] {
+            let out = run(&[
+                &[
+                    "check",
+                    &format!("cli/tests/specs/{spec}.tla"),
+                    "--cpu",
+                    "--json",
+                ][..],
+                mode,
+            ]
+            .concat());
+            let v = json(&out);
+            assert_eq!(out.status.code(), Some(12), "{spec} {mode:?}: {v}");
+            assert_eq!(v["violation"]["property"], "Inv", "{spec} {mode:?}: {v}");
+            let xs: Vec<_> = v["trace"]
+                .as_array()
+                .expect("a trace")
+                .iter()
+                .map(|s| s["vars"]["x"].as_u64())
+                .collect();
+            assert_eq!(xs, [Some(0), Some(last)], "{spec} {mode:?}: {v}");
+            assert_eq!(v["trace"][1]["pruned"], true, "{spec} {mode:?}: {v}");
+        }
+    }
+    // a conjunct that prunes the successor keeps TLC from evaluating the failing one after it
+    let out = run(&[
+        "check",
+        "cli/tests/specs/ConstraintGuardOrder.tla",
+        "--cpu",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["stats"]["distinct"], 1, "{v}");
+    assert_eq!(v["stats"]["generated"], 2, "{v}");
+}
+
+// TLC reports TypeOK on GuardCutDirect and GuardCutMemo (exit 12) and passes
+// GuardCutUnread; warpspec cannot read the cut-short value, so it must stop on
+// the cut rather than let a guard over that value pass the spec
+#[test]
+fn a_guard_reading_a_cut_short_value_stops_on_the_cut() {
+    let check = |cfg: &str| {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/GuardCut.tla",
+            &format!("cli/tests/specs/GuardCut{cfg}.cfg"),
+            "--cpu",
+            "--json",
+        ]);
+        let v = json(&out);
+        (out.status.code(), v)
+    };
+    for next in ["Direct", "Memo"] {
+        let (code, v) = check(next);
+        assert_eq!(code, Some(75), "{next}: {v}");
+        assert_eq!(v["error"]["kind"], "encoding_overflow", "{next}: {v}");
+        assert_eq!(v["error"]["action"], next, "{next}: {v}");
+        assert_eq!(v["trace"].as_array().map(Vec::len), Some(1), "{next}: {v}");
+    }
+    let (code, v) = check("Unread");
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["result"], "ok", "{v}");
+}
+
+// TLC reports Inv on the 13-element successor under every cfg (exit 12); warpspec has no
+// room for it, so it must stop on the cut rather than let a folded guard or IF drop the
+// successor (Fold, FoldLet, FoldParam, FoldIf) or a CONSTRAINT prune it and its checks read
+// the cut-short value (Prune, and Reuse, whose ACTION_CONSTRAINT stages the same Append)
+#[test]
+fn an_append_cut_short_stops_before_a_fold_or_a_prune_hides_it() {
+    for next in ["Fold", "Prune", "FoldLet", "FoldParam", "FoldIf", "Reuse"] {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/AppendCut.tla",
+            &format!("cli/tests/specs/AppendCut{next}.cfg"),
+            "--cpu",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(75), "{next}: {v}");
+        assert_eq!(v["error"]["kind"], "encoding_overflow", "{next}: {v}");
+        assert_eq!(v["error"]["action"], next, "{next}: {v}");
+    }
+}
+
+// TLC evaluates CONSTRAINTs, then ACTION_CONSTRAINTs, then the invariants of a pruned state,
+// each in the cfg's order and stopping at the first that is false; an error a later one
+// would raise must not stop the run (TLC passes the first two, with 1 distinct state out of
+// 3 and 2 generated, and reports First on the third)
+#[test]
+fn constraints_and_invariants_stop_in_tlc_order() {
+    let check = |spec: &str, cfg: &str| {
+        let out = run(&[
+            "check",
+            &format!("cli/tests/specs/{spec}.tla"),
+            &format!("cli/tests/specs/{cfg}.cfg"),
+            "--cpu",
+            "--json",
+        ]);
+        (out.status.code(), json(&out))
+    };
+    let (code, v) = check("ConstraintsInOrder", "ConstraintsInOrder");
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(
+        (&v["stats"]["distinct"], &v["stats"]["generated"]),
+        (&1.into(), &3.into()),
+        "{v}"
+    );
+    for next in ["Jump", "Step"] {
+        let (code, v) = check(
+            "ActionConstraintsInOrder",
+            &format!("ActionConstraintsInOrder{next}"),
+        );
+        assert_eq!(code, Some(0), "{next}: {v}");
+        assert_eq!(
+            (&v["stats"]["distinct"], &v["stats"]["generated"]),
+            (&1.into(), &2.into()),
+            "{next}: {v}"
+        );
+    }
+    let (code, v) = check("InvariantsInOrder", "InvariantsInOrder");
+    assert_eq!(code, Some(12), "{v}");
+    assert_eq!(v["violation"]["property"], "First", "{v}");
+    assert_eq!(v["trace"].as_array().map(Vec::len), Some(2), "{v}");
+}
+
+// a constant TRUE CONSTRAINT prunes nothing, so it must not block ENABLED
+#[test]
+fn a_vacuous_constraint_keeps_enabled_checkable() {
+    let out = run(&[
+        "check",
+        "cli/tests/specs/VacuousKeep.tla",
+        "--cpu",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["result"], "ok", "{v}");
+    assert_eq!(v["stats"]["distinct"], 1, "{v}");
 }
 
 #[test]
@@ -5659,6 +6256,63 @@ fn cpu_backend_choice_falls_back_or_refuses() {
     assert_eq!(json(&out)["cpu_backend"], "c");
 }
 
+/// A model that checks the states its CONSTRAINT prunes, as TLC does, stays off the
+/// zero-rustc backends, whose lowering skips those checks and would pass the violation only a
+/// pruned state shows: `auto` checks it with the rustc runner and finds that violation, and
+/// an explicit `jit` or `c` refuses it naming the constraint and the invariant
+#[test]
+fn pruned_state_checks_keep_a_model_on_the_rustc_runner() {
+    let args = ["check", "specs/regress/TracePruned.tla", "--cpu", "--json"];
+    // TLC: Inv is violated at x = 4, a successor Small prunes
+    let out = run(&args);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    assert_eq!(v["cpu_backend"], "rustc", "{v}");
+    assert_eq!(v["violation"]["property"], "Inv", "{v}");
+    let notes = v["notes"].to_string();
+    assert!(
+        notes.contains(
+            "CONSTRAINT Small prunes states TLC still checks (Inv), which the C lowering skips"
+        ),
+        "{v}"
+    );
+
+    for backend in ["jit", "c"] {
+        let out = run(&[&args[..], &["--cpu-backend", backend]].concat());
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(1), "{v}");
+        assert_eq!(v["error"]["kind"], "usage", "{v}");
+        let msg = v["error"]["message"].as_str().expect("a message");
+        assert!(
+            msg.starts_with(&format!("--cpu-backend {backend}: "))
+                && msg.contains("CONSTRAINT Small prunes"),
+            "{v}"
+        );
+        let hint = v["error"]["hint"].as_str().expect("a hint");
+        assert!(hint.contains("rustc CPU runner"), "{v}");
+    }
+
+    // a PROPERTY's state predicate, checked on the initial states the constraint prunes,
+    // is refused the same way
+    let out = run(&[
+        "check",
+        "specs/regress/PrunedStart.tla",
+        "specs/regress/PrunedStartProp.cfg",
+        "--cpu",
+        "--cpu-backend",
+        "jit",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(1), "{v}");
+    let msg = v["error"]["message"].as_str().expect("a message");
+    assert!(
+        msg.starts_with("--cpu-backend jit: ")
+            && msg.contains("CONSTRAINT Small prunes states TLC still checks (Low)"),
+        "{v}"
+    );
+}
+
 /// The JIT's verification and the C library are cached with the model, so a second check
 /// compiles nothing; the human report names the backend
 #[test]
@@ -6204,6 +6858,18 @@ fn dump_dot_and_coverage_agree_across_cpu_backends() {
             let out = run(&args);
             let v = json(&out);
             let at = format!("{spec} {flags:?} {backend}");
+            // Coverage's TypeOK is checked on the states Bound prunes, which only the rustc
+            // runner checks, so the zero-rustc backends refuse it; OnlyPruned, which checks
+            // nothing there, compares the pruning across backends
+            if spec.ends_with("/Coverage.tla") && backend != "rustc" {
+                assert_eq!(out.status.code(), Some(1), "{at}: {v}");
+                let msg = v["error"]["message"].as_str().expect("a message");
+                assert!(
+                    msg.contains("CONSTRAINT Bound prunes states TLC still checks (TypeOK)"),
+                    "{at}: {v}"
+                );
+                continue;
+            }
             assert_eq!(v["cpu_backend"], backend, "{at}: {v}");
             assert_eq!(out.status.code(), Some(code), "{at}: {v}");
             assert_eq!(verdict(&v), verdict(&plain), "{at}");
@@ -6222,6 +6888,49 @@ fn dump_dot_and_coverage_agree_across_cpu_backends() {
             );
             assert_eq!(r, rows, "{spec} {flags:?}: {backend}'s coverage differs");
         }
+    }
+}
+
+/// `--dump-dot` and `--coverage` make the checks TLC makes on the states a CONSTRAINT prunes,
+/// as the plain search does: an initial state (`PrunedStartInv`) and a successor
+/// (`ConstraintOrder`) that fail an invariant TLC reports are reported
+#[test]
+fn dump_dot_and_coverage_check_pruned_states() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let dot = dir.path().join("pruned.dot");
+    for (spec, cfg, inv, states) in [
+        (
+            "specs/regress/PrunedStart",
+            "specs/regress/PrunedStartInv",
+            "Low",
+            1,
+        ),
+        (
+            "cli/tests/specs/ConstraintOrder",
+            "cli/tests/specs/ConstraintOrder",
+            "Inv",
+            2,
+        ),
+    ] {
+        let out = run(&[
+            "check",
+            &format!("{spec}.tla"),
+            &format!("{cfg}.cfg"),
+            "--cpu-backend",
+            "rustc",
+            "--coverage",
+            "--dump-dot",
+            dot.to_str().expect("utf-8 path"),
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(12), "{cfg}: {v}");
+        assert_eq!(v["violation"]["property"], inv, "{cfg}: {v}");
+        assert_eq!(
+            v["trace"].as_array().map(Vec::len),
+            Some(states),
+            "{cfg}: {v}"
+        );
     }
 }
 

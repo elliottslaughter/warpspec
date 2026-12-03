@@ -18,8 +18,10 @@ use std::time::Instant;
 use color_eyre::eyre::{Result, bail, eyre};
 use serde_json::{Value, json};
 
-use crate::fairstep::{At, Desc, Flags, LiveModel, Need, Rec, Sweep, Tally, ctl};
-use crate::generated::{GenSink, LiveCheck, Spec, check, mask_deadlock, summary};
+use crate::fairstep::{At, Desc, Flags, LiveModel, Need, PrunedCodes, Rec, Sweep, Tally, ctl};
+use crate::generated::{
+    GenSink, LiveCheck, PrunedFail, Spec, check, first_failure, init_pruned_inv, mask_deadlock, summary,
+};
 use crate::{ERR_ENCODING, Totals};
 
 /// Where the coloring pass runs its steps
@@ -163,6 +165,15 @@ impl<P: Spec> LiveModel for HostModel<P> {
 
     fn invariants_hold(s: &P::St) -> u32 {
         P::invariants_hold(s)
+    }
+
+    fn pruned_codes() -> PrunedCodes {
+        let m = P::meta();
+        PrunedCodes {
+            property: m.pruned_property,
+            truncated: m.pruned_truncated,
+            eval_error: m.inv_eval_error,
+        }
     }
 
     unsafe fn live_state(s: &P::St, init: bool, out: *mut u64) -> u32 {
@@ -373,6 +384,16 @@ impl<P: Spec> GenSink<P::St> for FirstSink<'_, P> {
     }
 
     fn overflow(&mut self) {}
+
+    fn pruned(&mut self, code: u32) {
+        // TLC checks the [][A]_v conjuncts on the step to a pruned successor too, in the
+        // order it generates them
+        if let PrunedFail::Property { k, error } = PrunedFail::parse::<P>(code)
+            && self.f.action.is_none()
+        {
+            self.f.action = Some((k, !error));
+        }
+    }
 }
 
 /// The first failures of the level reached after `depth` expansions, from an ordered search
@@ -482,8 +503,11 @@ pub fn run<P: Spec, D: Dev>(
     check_room(c[ctl::ERR], caps, slots)?;
     tot.gen_in = init.len() as u64;
     tot.gen_all = P::meta().init_generated;
-    // an invariant's failure comes before an atom's, as TLC checks invariants first
-    check::<P>(mask_deadlock(c[ctl::ERR], deadlock), inv_code(c[ctl::INV]))?;
+    // an invariant's failure comes before an atom's, as TLC checks invariants first, on the
+    // initial states CONSTRAINT prunes too
+    let pruned = init_pruned_inv::<P>();
+    let err = if pruned != 0 { c[ctl::ERR] | crate::fairstep::ERR_INVARIANT } else { c[ctl::ERR] };
+    check::<P>(mask_deadlock(err, deadlock), first_failure(inv_code(c[ctl::INV]), pruned))?;
     if c[ctl::STATE_ERR] != ctl::NONE {
         atom_error::<P>(0, firsts::<P>(0).state)?;
     }
@@ -518,6 +542,12 @@ pub fn run<P: Spec, D: Dev>(
             .find(|&&(_, a)| bits[a as usize / 64] >> (a % 64) & 1 == 0)
         {
             return Ok(report(&tot, violation("initial", name), 0, None));
+        }
+    }
+    for &code in P::meta().init_pruned {
+        if let PrunedFail::Property { k, .. } = PrunedFail::parse::<P>(code) {
+            // the generator refuses a conjunct that is not a constant boolean here, so this one is false
+            return Ok(report(&tot, violation("initial", P::meta().live.init[k].0), 0, None));
         }
     }
 
@@ -1089,6 +1119,10 @@ impl<P: Spec> GenSink<P::St> for SimSink<'_, P> {
 
     fn overflow(&mut self) {
         self.0.t.err |= ERR_ENCODING;
+    }
+
+    fn pruned(&mut self, code: u32) {
+        self.0.pruned(code);
     }
 }
 
@@ -1684,7 +1718,8 @@ mod tests {
     use crate::generated::{
         live_action_order, live_counter, live_counter_action, live_counter_init,
         live_unfair, live_ewd998_atd, live_review_enabled, live_review_mixed, live_strong,
-        live_strong_only, live_term, live_eachdone, live_weak,
+        live_strong_only, live_term, live_eachdone, live_weak, pruned_seq_guard_elem,
+        pruned_seq_guard_fold, pruned_seq_guard_fork, pruned_seq_prop,
     };
 
     const CAPS: LiveCaps = LiveCaps {
@@ -1766,6 +1801,24 @@ mod tests {
                 state: 0
             }
         );
+    }
+
+    #[test]
+    fn pruned_steps_fail_as_in_the_tarjan_pass() {
+        // TLC checks [A]_v on the step CONSTRAINT prunes, where Append passes the sequence
+        // cap, so evaluating it errs; both passes must stop there rather than pass
+        let runs = [
+            ("Prop", cross::<pruned_seq_prop::Params>(false, 1, 1 << 16, &CAPS, false, true)),
+            ("PropFold", cross::<pruned_seq_guard_fold::Params>(false, 1, 1 << 16, &CAPS, false, true)),
+            ("PropFork", cross::<pruned_seq_guard_fork::Params>(false, 1, 1 << 16, &CAPS, false, true)),
+            ("PropElem", cross::<pruned_seq_guard_elem::Params>(false, 1, 1 << 16, &CAPS, false, true)),
+        ];
+        for (prop, r) in runs {
+            assert_eq!(
+                r.unwrap_err().to_string(),
+                format!("checker error: error evaluating liveness atom {prop}: [A]_v")
+            );
+        }
     }
 
     #[test]

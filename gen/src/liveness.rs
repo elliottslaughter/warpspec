@@ -438,6 +438,23 @@ enum Form {
     Implied,
 }
 
+/// Stages the PROPERTY's `[][A]_v` conjunct `at` on the step to the successor whose values
+/// `base` assigns, as TLC checks it on each transition it generates, a pruned one included;
+/// its statements go to `out` (`seen` holds those already there), and it returns the value and
+/// the checks that must hold for it to be defined
+pub fn implied_step<'a>(
+    g: &Gen<'a>,
+    at: &Atom<'a>,
+    base: Cx,
+    out: &mut Cx,
+    seen: &mut std::collections::HashSet<String>,
+) -> R<(String, Vec<String>)> {
+    match at.kind {
+        AtomKind::Implied(v) => action(g, at, v, base, Form::Implied, out, seen),
+        _ => Err(format!("{}: not a [][A]_v conjunct", at.label)),
+    }
+}
+
 /// Stages the atom's action A as `form` over the branches A takes from `base`; its statements
 /// go to `out` (`seen` holds those already there), and it returns the value and the checks
 /// that must hold for it to be defined. A branch's checks apply only where no earlier branch
@@ -510,10 +527,12 @@ fn action<'a>(
         // an earlier branch already witnessed the action, which ends TLC's search
         let not_acc = g.not(out, acc.clone())?;
         let open = g.and(out, moved.clone(), not_acc)?;
+        // each check is `!(guard) || (ok)`, so it is wrapped whole before the checks are
+        // joined with `&&`, or a later check's guard would bind to an earlier one's `ok`
         oks.extend(
             g.witness_checks(out, &b, &gd, &open)?
                 .into_iter()
-                .map(|(c, _)| c),
+                .map(|(c, _)| format!("({c})")),
         );
         if error_only {
             continue;
@@ -536,7 +555,7 @@ fn action<'a>(
             b.checks
                 .iter()
                 .filter(|(ok, k)| *k != Kind::Constrained && ok != "true")
-                .map(|(ok, _)| format!("!({open}) || ({ok})")),
+                .map(|(ok, _)| format!("(!({open}) || ({ok}))")),
         );
         acc = g.or(out, acc, same)?;
     }

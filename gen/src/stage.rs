@@ -14,7 +14,7 @@ use crate::cv::{CV, R, Sym, Univ, eval_error, model_type, set_eq};
 use crate::ty::{Edge, Lay, Layout, Past, Reach, Ty, clog2};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use warpspec_syntax::lower::{Ast, Bound, Def, PathEl};
 
@@ -74,16 +74,42 @@ pub const FAMILY_SPAN: i64 = 8;
 /// The most loop levels a family slot nests
 pub const FAMILY_LEVELS: usize = 4;
 
+/// A value an Append past its room cut short
+#[derive(Clone, Debug)]
+pub struct Cut {
+    /// The temp holding the cut-short value
+    pub value: String,
+    /// The condition of its check, which holds where nothing was cut
+    pub ok: String,
+    /// Truncated at a CONSTRAINT cap, else Overflow
+    pub kind: Kind,
+    /// Its check's index in `Cx::checks`, fixed when the Append is staged: a later check of
+    /// the same condition that cannot merge with it, such as an ACTION_CONSTRAINT's, takes
+    /// over the condition's `check_ix` entry, but this check still runs where it was raised
+    pub ix: usize,
+}
+
 /// What a failed check means for a successor
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// outside a CONSTRAINT bound: generated, not explored
     Constrained,
+    /// outside a CONSTRAINT bound like `Constrained`, where the value staged for the successor
+    /// no longer holds it (an Append past the cap its word holds), so nothing TLC still
+    /// evaluates on a pruned successor, such as an invariant, can be evaluated on it
+    Truncated,
     /// outside the encoding: the run must stop with an error
     Overflow,
     /// an error TLC raises while building the successor, such as a failed Assert: the run
     /// stops even if a CONSTRAINT or ACTION_CONSTRAINT would prune the successor
     Error,
+}
+
+impl Kind {
+    /// Whether a failed check of this kind prunes the successor rather than stopping the run
+    pub fn prunes(self) -> bool {
+        matches!(self, Kind::Constrained | Kind::Truncated)
+    }
 }
 
 /// One evaluation context: a block of statements, plus, in an action, the branch so far
@@ -109,6 +135,16 @@ pub struct Cx {
     /// How many checks were raised through `check`, and how many were pushed past it
     pub raised: usize,
     pub unlogged: usize,
+    /// How many `Kind::Truncated` checks were raised, so a guard can tell it read a value an
+    /// Append past a CONSTRAINT cap cut short
+    pub truncs: usize,
+    /// Each value an Append past its room cut short, so a guard that reads the value raises
+    /// its check before it
+    pub cut: Vec<Cut>,
+    /// While Some, the variables read primed since it was set, through LET definitions and
+    /// operator parameters alike, so a guard that folds to a constant tells which successor
+    /// values it read
+    pub primed_seen: Option<BTreeSet<String>>,
     /// The temp holding each conjunction of conds a check was guarded by
     pub guard_tmps: HashMap<String, String>,
     /// The temp already bound to each `type = expr` on this branch, so a repeat reuses it
@@ -149,8 +185,10 @@ pub struct Cx {
     pub act: Act,
     /// each Error check raised, with how many guards over the current state, over primed
     /// variables, and how many family levels preceded it: TLC raises it before evaluating
-    /// the guards and domains after it
-    pub err_at: Vec<(String, usize, usize, usize)>,
+    /// the guards and domains after it. Where no successor is built (`builds_nothing`) a
+    /// Truncated check is kept here too, with its kind, since the guards after it may read
+    /// the value it cut short
+    pub err_at: Vec<(String, usize, usize, usize, Kind)>,
     /// the branch ends at a guard that is false wherever it is evaluated, after raising errors
     /// that hold under the guards before them, so it yields only those errors
     pub dead: bool,
@@ -208,6 +246,13 @@ impl Cx {
             ..Default::default()
         }
     }
+
+    /// Whether this branch evaluates an action without building its successor, as a search
+    /// for a witness (`ENABLED`) and a liveness atom on a step do: an Append past a
+    /// CONSTRAINT cap prunes nothing there, and the guards after it read the value it cut
+    pub fn builds_nothing(&self) -> bool {
+        self.witness || self.live
+    }
 }
 
 /// Booleans split by `Gen::by_word`
@@ -232,8 +277,8 @@ pub struct Level {
     pub next: String,
 }
 
-/// A check's slot in `Cx::checks`, its guard temp (None: unguarded), and for `Kind::Error`
-/// its slot in `Cx::err_at`
+/// A check's slot in `Cx::checks`, its guard temp (None: unguarded), and for a check kept
+/// in `Cx::err_at` its slot there
 pub type CheckIx = (usize, Option<String>, Option<usize>);
 
 /// A check raised while staging a memoized value: the conds pushed inside that staging when
@@ -460,6 +505,22 @@ pub fn mask(width: u32) -> u64 {
         u64::MAX
     } else {
         (1u64 << width) - 1
+    }
+}
+
+/// Whether the code of value `v` reads temp `t`, through the statements that define it
+pub fn v_reads(stmts: &[String], v: &V, t: &str) -> bool {
+    let r = |c: &str| crate::emit::reads(stmts, c, t);
+    match v {
+        V::C(_) => false,
+        V::I(c) | V::B(c) | V::E(_, c) | V::Seq(_, c) => r(c),
+        V::Rec(fs) => fs.iter().any(|(_, x)| v_reads(stmts, x, t)),
+        V::Fun(kv) => kv.iter().any(|(_, x)| v_reads(stmts, x, t)),
+        V::Tup(xs) | V::Elems(xs) => xs.iter().any(|x| v_reads(stmts, x, t)),
+        V::Set(_, ws) => ws.iter().any(|(c, _)| r(c)),
+        V::Var(_, c, fs) => r(c) || fs.iter().any(|(_, x)| v_reads(stmts, x, t)),
+        // a described set is ranged over or tested rather than read whole, so assume it does
+        V::X(_) => true,
     }
 }
 
@@ -1583,6 +1644,9 @@ impl<'a> Gen<'a> {
             }
         }
         cx.raised += 1;
+        if kind == Kind::Truncated {
+            cx.truncs += 1;
+        }
     }
 
     /// Records that `ok` must hold when `guard` does, merged into the check of the same
@@ -1614,9 +1678,12 @@ impl<'a> Gen<'a> {
             return;
         }
         let code = render(&guard);
-        let err_ix = if kind == Kind::Error {
+        // where no successor is built, an Append past a CONSTRAINT cap prunes nothing, and the
+        // guards after it would read the value it cut short: it stops the run wherever the
+        // guards before it hold, as an error does
+        let err_ix = if kind == Kind::Error || (kind == Kind::Truncated && cx.builds_nothing()) {
             let ei = cx.err_at.len();
-            cx.err_at.push((code.clone(), pos.0, pos.1, pos.2));
+            cx.err_at.push((code.clone(), pos.0, pos.1, pos.2, kind));
             Some(ei)
         } else {
             None
@@ -4403,20 +4470,63 @@ impl<'a> Gen<'a> {
         }
         // no room for another slot: past a CONSTRAINT cap the successor is pruned, which is
         // exact when the result is stored as is; a Tail that trims it back in the same action
-        // would lose a state, and only a wider word would keep it
+        // would lose a state, and only a wider word would keep it. The value staged here then
+        // drops the appended element, so it is truncated rather than merely constrained
         let len = self.t(cx, "u64", w.down(&format!("{c} & {:#x}", mask(lw))));
-        self.check(
-            cx,
-            format!("{len} < {cap}"),
-            if *cap_c {
-                Kind::Constrained
-            } else {
-                Kind::Overflow
-            },
-        );
+        let ok = format!("{len} < {cap}");
+        let kind = if *cap_c {
+            Kind::Truncated
+        } else {
+            Kind::Overflow
+        };
+        self.check(cx, ok.clone(), kind);
+        let ix = cx.check_ix.get(&(ok.clone(), kind)).map(|e| e.0);
         let full = w.mask(lw + ew * cap as u32);
         let next = w.up(&format!("({len} + 1)"));
-        Ok(V::Seq(t.clone(), self.t(cx, w.ty(), format!("((({c} & !{:#x}) | {raw}.wrapping_shl(({lw} + {ew} * {len}) as u32)) | {next}) & {full}", mask(lw)))))
+        let v = self.t(cx, w.ty(), format!("((({c} & !{:#x}) | {raw}.wrapping_shl(({lw} + {ew} * {len}) as u32)) | {next}) & {full}", mask(lw)));
+        // a check one of its own conds states was never raised, so nothing is cut
+        if let Some(ix) = ix {
+            cx.cut.push(Cut {
+                value: v.clone(),
+                ok,
+                kind,
+                ix,
+            });
+        }
+        Ok(V::Seq(t.clone(), v))
+    }
+
+    /// Moves each Truncated check whose cut-short value guard `c` reads to `err_at`, at the
+    /// guard's position: the guard would decide the branch on a value TLC never sees, so the
+    /// cut stops the run wherever the guards before it hold, as an error does
+    pub fn raise_cuts_read_by(&self, cx: &mut Cx, c: &str) {
+        self.raise_cuts(cx, |stmts, t| crate::emit::reads(stmts, c, t));
+    }
+
+    /// Moves the check of each value cut short that `reads` says the next guard reads to
+    /// `err_at`, at that guard's position, as `raise_cuts_read_by` does
+    pub fn raise_cuts(&self, cx: &mut Cx, reads: impl Fn(&[String], &str) -> bool) {
+        let pos = (cx.pre.len(), cx.post.len(), cx.family.len());
+        for c in &cx.cut {
+            let Some((code, kind)) = cx.checks.get(c.ix).cloned() else {
+                continue;
+            };
+            let key = (c.ok.clone(), c.kind);
+            // the condition's entry is this check's unless a later one took it over; then
+            // whether this one was raised shows in err_at
+            let entry = cx.check_ix.get(&key).cloned().filter(|e| e.0 == c.ix);
+            let raised = match &entry {
+                Some((_, _, err_ix)) => err_ix.is_some(),
+                None => cx.err_at.iter().any(|e| e.0 == code && e.4 == kind),
+            };
+            if kind != c.kind || raised || !reads(&cx.stmts, &c.value) {
+                continue;
+            }
+            if let Some((i, g, None)) = entry {
+                cx.check_ix.insert(key, (i, g, Some(cx.err_at.len())));
+            }
+            cx.err_at.push((code, pos.0, pos.1, pos.2, kind));
+        }
     }
 
     /// Whether two packed sequence types differ only in their cap
@@ -7972,6 +8082,9 @@ impl<'a> Gen<'a> {
                 Ast::Ident(v) if self.vars.contains(v) => {
                     cx.used_prime = true;
                     self.state_reads.set(self.state_reads.get() + 1);
+                    if let Some(seen) = &mut cx.primed_seen {
+                        seen.insert(v.clone());
+                    }
                     cx.assigns
                         .get(v)
                         .cloned()
@@ -8628,10 +8741,11 @@ impl<'a> Gen<'a> {
     /// earlier branch witnessed the action, since TLC's search stops at the first. An error
     /// is raised where the guards evaluated before it hold, so a later false guard cannot
     /// hide it, and a branch that fails or cannot be encoded fails where all its guards hold.
-    /// The successor is never built, so CONSTRAINT checks do not apply
+    /// The successor is never built, so CONSTRAINT checks do not apply, and an Append cut
+    /// short at a CONSTRAINT cap stops the run as an overflow where the guards before it hold
     pub fn witness_checks(&self, out: &mut Cx, b: &Cx, gd: &V, open: &V) -> R<Vec<(String, Kind)>> {
         let mut oks = Vec::new();
-        for (ok, np, nq, _) in &b.err_at {
+        for (ok, np, nq, _, k) in &b.err_at {
             if ok == "true" {
                 continue;
             }
@@ -8640,7 +8754,13 @@ impl<'a> Gen<'a> {
                 pg = self.and(out, pg, V::B(c.clone()))?;
             }
             let reached = bv(&self.and(out, pg, open.clone())?)?;
-            oks.push((format!("!({reached}) || ({ok})"), Kind::Error));
+            // a cut-short value is no error TLC raises, only one the encoding cannot hold
+            let kind = if *k == Kind::Truncated {
+                Kind::Overflow
+            } else {
+                Kind::Error
+            };
+            oks.push((format!("!({reached}) || ({ok})"), kind));
         }
         let all = bv(&self.and(out, gd.clone(), open.clone())?)?;
         if b.failed.is_some() {

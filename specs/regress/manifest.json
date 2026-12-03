@@ -1538,6 +1538,115 @@
       ]
     },
     {
+      "path": "specs/regress/PrunedChecks.tla",
+      "models": [
+        {
+          "path": "specs/regress/PrunedChecksBound.cfg",
+          "result": "safety failure: Inv"
+        },
+        {
+          "path": "specs/regress/PrunedChecksResidual.cfg",
+          "result": "safety failure: SumInv"
+        },
+        {
+          "path": "specs/regress/PrunedChecksAction.cfg",
+          "result": "safety failure: Inv"
+        },
+        {
+          "path": "specs/regress/PrunedChecksProp.cfg",
+          "result": "action property failure: NoBigStep"
+        },
+        {
+          "path": "specs/regress/PrunedChecksOk.cfg",
+          "result": "success",
+          "distinctStates": 5,
+          "totalStates": 7,
+          "stateDepth": 5
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/PrunedStart.tla",
+      "models": [
+        {
+          "path": "specs/regress/PrunedStartInv.cfg",
+          "result": "safety failure: Low"
+        },
+        {
+          "path": "specs/regress/PrunedStartProp.cfg",
+          "result": "initial property failure"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/TracePruned.tla",
+      "models": [
+        {
+          "path": "specs/regress/TracePruned.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/PrunedUnshown.tla",
+      "models": [
+        {
+          "path": "specs/regress/PrunedUnshown.cfg",
+          "result": "safety failure: Inv",
+          "untraced": "the pruned successor's vals, a set literal over x's full range, cannot be printed"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/PrunedKeptTrace.tla",
+      "models": [
+        {
+          "path": "specs/regress/PrunedKeptTrace.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/PrunedVariant.tla",
+      "models": [
+        {
+          "path": "specs/regress/PrunedVariant.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/PrunedChecksOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/PrunedChecksOrder.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/ActionCheckOrder.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SpillAllPruned.tla",
+      "models": [
+        {
+          "path": "specs/regress/SpillAllPruned.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SpillFullPruned.tla",
+      "models": [
+        {
+          "path": "specs/regress/SpillFullPruned.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
       "path": "specs/regress/SymFairExit.tla",
       "models": [
         {

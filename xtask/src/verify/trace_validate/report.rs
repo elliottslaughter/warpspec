@@ -68,6 +68,14 @@ pub enum Witness {
     },
 }
 
+impl Witness {
+    /// Whether this is an invariant violation or a deadlock, the failures a manifest's
+    /// `safety failure` or `deadlock failure` records
+    fn is_safety(&self) -> bool {
+        matches!(self, Self::Invariant(_) | Self::Deadlock)
+    }
+}
+
 impl fmt::Display for Witness {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -155,7 +163,10 @@ pub enum Counterexample {
 pub enum Parsed {
     /// The counterexamples to validate: one, or each failure a `--continue` run traced
     Counterexamples(Vec<Counterexample>),
-    /// No counterexample: a pass, or a verdict warpspec prints no trace for
+    /// An invariant violation or a deadlock, the failures TLC prints a trace for, that
+    /// warpspec reported without one: the first such failure, and a description
+    UntracedSafety(Witness, String),
+    /// No counterexample: a pass, or a failure of another kind warpspec prints no trace for
     NoTrace(String),
 }
 
@@ -270,9 +281,15 @@ fn safety_trace(
 
 fn parse_safety(report: &Value, witness: Witness) -> Result<Parsed, String> {
     let what = witness.to_string();
+    let safety = witness.is_safety();
     Ok(
-        match safety_trace(field(report, "trace"), witness, Search::FirstFailure)? {
+        match safety_trace(
+            field(report, "trace"),
+            witness.clone(),
+            Search::FirstFailure,
+        )? {
             Some(t) => Parsed::Counterexamples(vec![Counterexample::Safety(t)]),
+            None if safety => Parsed::UntracedSafety(witness, format!("{what} without a trace")),
             None => Parsed::NoTrace(format!("{what} without a trace")),
         },
     )
@@ -283,6 +300,7 @@ fn parse_safety(report: &Value, witness: Witness) -> Result<Parsed, String> {
 fn parse_continued(list: &[Value]) -> Result<Parsed, String> {
     let mut out = Vec::new();
     let mut untraced = Vec::new();
+    let mut untraced_safety = None;
     for (k, v) in list.iter().enumerate() {
         let name = text(v, "name");
         let witness = match (text(v, "kind"), name) {
@@ -301,19 +319,25 @@ fn parse_continued(list: &[Value]) -> Result<Parsed, String> {
             }
         };
         let what = witness.to_string();
+        let first = (witness.is_safety() && untraced_safety.is_none()).then(|| witness.clone());
         match safety_trace(field(v, "trace"), witness, Search::Continue)
             .map_err(|e| format!("`violations[{k}]`: {e}"))?
         {
             Some(t) => out.push(Counterexample::Safety(t)),
-            None => untraced.push(format!("{what} without a trace")),
+            None => {
+                untraced_safety = untraced_safety.or(first);
+                untraced.push(format!("{what} without a trace"));
+            }
         }
     }
     Ok(if out.is_empty() {
-        Parsed::NoTrace(if untraced.is_empty() {
-            "a --continue run without failures".into()
+        if untraced.is_empty() {
+            Parsed::NoTrace("a --continue run without failures".into())
+        } else if let Some(w) = untraced_safety {
+            Parsed::UntracedSafety(w, untraced.join(", "))
         } else {
-            untraced.join(", ")
-        })
+            Parsed::NoTrace(untraced.join(", "))
+        }
     } else {
         Parsed::Counterexamples(out)
     })

@@ -29,7 +29,7 @@ mod ty;
 
 use clap::Parser as _;
 use color_eyre::eyre::{Result, bail, eyre};
-use cv::CV;
+use cv::{CV, EVAL_ERROR};
 use stage::{Cx, Env, Gen, V};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1037,17 +1037,69 @@ pub struct Slot {
     pub label: String,
     pub cx: Cx,
     pub writes: Vec<(usize, u32, u32, String)>,
+    /// What TLC still checks on the successor when CONSTRAINT or ACTION_CONSTRAINT prunes it;
+    /// None for a slot whose successor is never pruned or has nothing to check
+    pub pruned: Option<Pruned>,
+    /// The CONSTRAINT conjuncts not compiled into bounds, staged over the successor's values
+    /// before they are packed; None where they hold on every successor the slot builds
+    pub constraint: Option<SlotConstraint>,
+    /// Where the ACTION_CONSTRAINT's checks start in `cx.checks`: TLC evaluates it only on a
+    /// successor the CONSTRAINT keeps, so its errors come after the CONSTRAINT's pruning
+    pub ac_from: usize,
+}
+
+/// The residual CONSTRAINT on one slot's successor, over the values the slot computes, so a
+/// value the constraint prunes need not fit the layout, as TLC needs no encoding for it
+pub struct SlotConstraint {
+    /// The checks evaluating the constraint raised, each of which stops the run when it fails,
+    /// as TLC's error would
+    pub checks: Vec<String>,
+    /// The constraint itself
+    pub holds: String,
+}
+
+/// The checks TLC makes on a successor that CONSTRAINT or ACTION_CONSTRAINT prunes, which it
+/// counts as generated but never explores: the invariants on the state and each `[][A]_v`
+/// conjunct on the transition. They are staged over the values the slot computes for the
+/// successor rather than over its packed form, since a value past a CONSTRAINT bound need not
+/// fit the layout
+pub struct Pruned {
+    /// The slot's statements, then those these checks add
+    pub stmts: Vec<String>,
+    /// The invariants, then the `[]P` properties, in `INVARIANT_NAMES` order
+    pub invs: Vec<Invariant>,
+    /// Each `[][A]_v` conjunct, in `live::ACTION` order: its value and the checks that must
+    /// hold for it to be defined
+    pub actions: Vec<(String, Vec<String>)>,
+    /// The successor's value of each variable as a trace prints it, every runtime set literal
+    /// placed in a universe so its members print once and in order, or why it cannot be
+    /// printed, which costs only a trace ending in this successor
+    pub shown: BTreeMap<String, Result<V, String>>,
+    /// `stmts`, then those `shown` adds, which only the trace module runs
+    pub shown_stmts: Vec<String>,
+}
+
+/// A check TLC makes on an initial state the CONSTRAINT prunes, which fails on it
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitFail {
+    /// The invariant at this index of `INVARIANT_NAMES` is false
+    Invariant(usize),
+    /// The PROPERTY's state-predicate conjunct at this index of `live::INIT` is false
+    Property(usize),
 }
 
 pub struct Model {
     pub layout: Layout,
     pub init: Vec<Vec<u64>>,
     pub init_generated: usize,
+    /// The initial states the CONSTRAINT prunes that fail a check TLC makes on them: which
+    /// check, and the state's values in layout order, for the counterexample trace
+    pub init_pruned: Vec<(InitFail, Vec<CV>)>,
     pub slots: Vec<Slot>,
-    /// Code for the CONSTRAINT conjuncts not turned into bounds, over `t`: statements, the
-    /// constraint, and the checks its evaluation raised
-    pub residual: Option<(Vec<String>, String, String)>,
     pub invariants: Invariants,
+    /// The cfg's CONSTRAINT and ACTION_CONSTRAINT operators, in its order, each with its
+    /// keyword
+    pub constraints: Vec<(&'static str, String)>,
     pub check_deadlock: bool,
     /// source for `canon`, when the cfg names a SYMMETRY set
     pub canon: Option<String>,
@@ -1182,6 +1234,12 @@ impl<'a> Gen<'a> {
             Ok(V::C(CV::Int(i))) => Some(i),
             _ => None,
         }
+    }
+
+    /// Whether `a` is TRUE in every state, so as a CONSTRAINT conjunct it neither prunes nor errs
+    fn const_true(&self, env: &Env<'a>, a: &'a Ast) -> bool {
+        let mut cx = Cx::default();
+        matches!(self.ev(&mut cx, env, a), Ok(V::C(CV::Bool(true))))
     }
 
     /// A bound `path op c` (or `c op path`, or on `Len(path)`) as (path, is_len, lo, hi)
@@ -1633,22 +1691,6 @@ fn compile_staged(
             })?;
         }
     }
-    // TLC checks these conjuncts on initial states and steps that CONSTRAINT and
-    // ACTION_CONSTRAINT prune, which the generated search never builds
-    if let Some((n, _)) = live.inits.first()
-        && !cfg.constraints.is_empty()
-    {
-        bail!(
-            "PROPERTY {n}: an initial-state conjunct under CONSTRAINT is not supported (--skip-liveness checks safety only)"
-        );
-    }
-    if let Some((n, _)) = live.actions.first()
-        && !(cfg.constraints.is_empty() && cfg.action_constraints.is_empty())
-    {
-        bail!(
-            "PROPERTY {n}: a [][A]_v conjunct under CONSTRAINT or ACTION_CONSTRAINT is not supported (--skip-liveness checks safety only)"
-        );
-    }
     for (n, p, env) in std::mem::take(&mut live.invs) {
         notes.push(format!(
             "PROPERTY {n} has a []P conjunct with P a state predicate, checked as an invariant"
@@ -1755,6 +1797,9 @@ fn compile_staged(
     // would prune a successor before TLC evaluates that conjunct on it, and narrow the types
     // it is staged under, hiding an error TLC raises there
     for (a, env) in &con_conj {
+        if g.const_true(env, a) {
+            continue;
+        }
         if residual.is_empty()
             && let Some((path, is_len, lo, hi)) = g.bound_atom(env, a)
             && Gen::apply_bound(&mut types, &path, is_len, lo, hi, Edge::Constraint)
@@ -1835,6 +1880,14 @@ fn compile_staged(
         }
     };
 
+    // the cfg's INVARIANTs, then its `[]P` PROPERTIES, in the order TLC checks them
+    let inv_list: Vec<(String, &Ast, Env)> = cfg
+        .invariants
+        .iter()
+        .map(|n| (n.clone(), &g.defs[n.as_str()].body, None))
+        .chain(prop_invs.iter().cloned())
+        .collect();
+
     // Init: constant, enumerated now
     let init_brs = g
         .enumerate(
@@ -1847,6 +1900,7 @@ fn compile_staged(
         )
         .map_err(e)?;
     let mut init = Vec::new();
+    let mut init_pruned = Vec::new();
     // Init's branches can repeat a state, and Init is a set of states: kept once, in the
     // order first reached, so the search finds the same levels and a simulation picks each
     // initial state as often as any other
@@ -1868,6 +1922,10 @@ fn compile_staged(
         }
         let mut ok = true;
         for c in &cfg.constraints {
+            // TLC stops at the first CONSTRAINT that is false, so the ones after it never fail
+            if !ok {
+                break;
+            }
             let d = g.defs[c.as_str()];
             match g.ev(&mut cx, &None, &d.body).map_err(e)? {
                 V::C(CV::Bool(x)) => ok &= x,
@@ -1883,25 +1941,51 @@ fn compile_staged(
             }
         }
         // an initial state the CONSTRAINT prunes need not fit bounds the CONSTRAINT set, but
-        // TLC still checks the invariants on it
+        // TLC still checks the invariants and the PROPERTIES' initial-state conjuncts on it, so
+        // the first that fails is recorded for the run to report
         if !ok {
-            let invs = cfg
-                .invariants
-                .iter()
-                .map(|n| (n.clone(), &g.defs[n.as_str()].body, None))
-                .chain(prop_invs.iter().cloned());
-            for (n, p, env) in invs {
+            let holds = |what: &str, env: &Env, p: &Ast| -> Result<bool> {
                 let mut cx = Cx {
                     init: true,
                     assigns: b.assigns.clone(),
                     ..Default::default()
                 };
-                let held = g.ev(&mut cx, &env, p);
-                if !matches!(held, Ok(V::C(CV::Bool(true)))) || !cx.checks.is_empty() {
-                    bail!(
-                        "invariant {n} may fail on an initial state the CONSTRAINT prunes, which TLC still checks"
-                    );
+                match g.ev(&mut cx, env, p) {
+                    Ok(V::C(CV::Bool(x))) if cx.checks.is_empty() => Ok(x),
+                    Ok(v) => bail!(
+                        "{what} on an initial state the CONSTRAINT prunes, which TLC checks, is not a constant boolean: {v:?}"
+                    ),
+                    Err(m) => bail!(
+                        "{what} on an initial state the CONSTRAINT prunes, which TLC checks: {m}"
+                    ),
                 }
+            };
+            let mut fail = None;
+            for (i, (n, p, env)) in inv_list.iter().enumerate() {
+                if !holds(&format!("invariant {n}"), env, p)? {
+                    fail = Some(InitFail::Invariant(i));
+                    break;
+                }
+            }
+            if fail.is_none() {
+                for (k, (n, a)) in live.inits.iter().enumerate() {
+                    let at = &live.state[*a];
+                    if !holds(&format!("PROPERTY {n}"), &at.env, at.ast)? {
+                        fail = Some(InitFail::Property(k));
+                        break;
+                    }
+                }
+            }
+            if let Some(f) = fail {
+                let vals = lay
+                    .vars
+                    .iter()
+                    .map(|(n, _)| match b.assigns.get(n) {
+                        Some(V::C(c)) => c.clone(),
+                        _ => unreachable!("checked constant above"),
+                    })
+                    .collect();
+                init_pruned.push((f, vals));
             }
             continue;
         }
@@ -1932,7 +2016,7 @@ fn compile_staged(
         // some of the branch's guards gets a slot of its own under only the guards before it
         let full = (b.pre.len(), b.post.len(), b.family.len());
         let mut at: BTreeMap<(usize, usize, usize), Vec<String>> = BTreeMap::new();
-        for (ok, np, nq, nf) in &b.err_at {
+        for (ok, np, nq, nf, _) in &b.err_at {
             if b.dead || (*np, *nq, *nf) != full {
                 at.entry((*np, *nq, *nf)).or_default().push(ok.clone());
             }
@@ -1967,10 +2051,14 @@ fn compile_staged(
                 p.pre = pre;
                 p.post.splice(0..0, dep);
             }
+            let ac_from = p.checks.len();
             slots.push(Slot {
                 label: format!("{} (error before a later guard)", b.label.join(" ")),
                 cx: p,
                 writes: Vec::new(),
+                pruned: None,
+                constraint: None,
+                ac_from,
             });
         }
         if b.dead {
@@ -1979,6 +2067,10 @@ fn compile_staged(
         let mut writes = Vec::new();
         let label = b.label.join(" ");
         let lay = g.layout.as_ref().unwrap();
+        // only a successor that is built can be pruned and checked
+        let mut builds = false;
+        let mut constraint = None;
+        let mut ac_from = None;
         let mut missing = Vec::new();
         for (n, l) in &lay.vars {
             match b.assigns.get(n).cloned() {
@@ -2010,26 +2102,51 @@ fn compile_staged(
                 b.src = Some("s");
                 b.memo.clear();
             }
+            builds = true;
+            constraint = stage_constraint(&g, &mut b, &residual)
+                .map_err(|m| eyre!("{label}: CONSTRAINT: {m}"))?;
+            // the ACTION_CONSTRAINT's checks stay apart from Next's, as they run later
+            ac_from = Some(b.checks.len());
+            b.check_floor = b.checks.len();
+            // TLC evaluates the ACTION_CONSTRAINTs in order and stops at the first that is false
+            // or fails, so each one's checks hold only where the ones before it do
+            let conds = b.conds.len();
             for n in &cfg.action_constraints {
                 let d = g
                     .defs
                     .get(n.as_str())
                     .ok_or(eyre!("no action constraint {n}"))?;
-                let r = g
-                    .ev(&mut b, &None, &d.body)
-                    .map_err(|m| eyre!("ACTION_CONSTRAINT {n}: {m}"))?;
                 // an Assert in the constraint is already a Kind::Error check, which fires before
                 // the pruning; encoding checks stay after it, since TLC has no encoding
-                match r {
-                    V::C(CV::Bool(true)) => {}
-                    V::C(CV::Bool(false)) => {
-                        b.checks.push(("false".into(), stage::Kind::Constrained))
+                match g.ev(&mut b, &None, &d.body) {
+                    Ok(V::C(CV::Bool(true))) => {}
+                    Ok(V::C(CV::Bool(false))) => {
+                        b.checks.push(("false".into(), stage::Kind::Constrained));
+                        break;
                     }
-                    V::B(c) => g.check(&mut b, c, stage::Kind::Constrained),
-                    v => bail!("ACTION_CONSTRAINT {n} is not a boolean: {v:?}"),
+                    Ok(V::B(c)) => {
+                        g.check(&mut b, c.clone(), stage::Kind::Constrained);
+                        b.conds.push(c);
+                    }
+                    Ok(v) => bail!("ACTION_CONSTRAINT {n} is not a boolean: {v:?}"),
+                    // the step's values are known here, so an error TLC raises on them can be
+                    // found while staging; it stops the run where the ones before it hold
+                    Err(m) if m.starts_with(EVAL_ERROR) => {
+                        g.check(&mut b, "false".into(), stage::Kind::Error);
+                        break;
+                    }
+                    Err(m) => bail!("ACTION_CONSTRAINT {n}: {m}"),
                 }
             }
+            b.conds.truncate(conds);
         }
+        let prunable = constraint.as_ref().is_some_and(|c| c.holds != "true")
+            || b.checks.iter().any(|(_, k)| k.prunes());
+        let pruned = if builds && prunable && !(inv_list.is_empty() && live.actions.is_empty()) {
+            Some(stage_pruned(&g, &b, &inv_list, &live).map_err(|m| eyre!("{label}: {m}"))?)
+        } else {
+            None
+        };
         // a family slot's guards over the subset it is at hold for some subsets only, so
         // they leave the enabled mask for the builder
         if !b.family.is_empty() {
@@ -2039,10 +2156,14 @@ fn compile_staged(
             b.pre = pre;
             b.post.splice(0..0, dep);
         }
+        let ac_from = ac_from.unwrap_or(b.checks.len());
         slots.push(Slot {
             label,
             cx: b,
             writes,
+            pruned,
+            constraint,
+            ac_from,
         });
     }
     if !incomplete.is_empty() {
@@ -2072,45 +2193,16 @@ fn compile_staged(
         ));
     }
 
-    let residual = if residual.is_empty() {
-        None
-    } else {
-        let mut cx = Cx::on("t");
-        let mut parts = Vec::new();
-        for (a, env) in &residual {
-            match g.ev(&mut cx, env, a).map_err(e)? {
-                V::C(CV::Bool(true)) => {}
-                V::C(CV::Bool(false)) => parts.push("false".to_string()),
-                V::B(c) => parts.push(c),
-                v => bail!("constraint is not a boolean: {v:?}"),
-            }
-        }
+    if !residual.is_empty() {
         notes.push(format!(
             "{} CONSTRAINT conjuncts are checked on each successor, not as bounds",
             residual.len()
         ));
-        // a check raised while evaluating the constraint stops the run, as TLC's error
-        // would, rather than pruning the successor
-        let ovf: Vec<String> = cx.checks.iter().map(|(c, _)| format!("({c})")).collect();
-        let join = |xs: &[String]| {
-            if xs.is_empty() {
-                "true".to_string()
-            } else {
-                xs.join(" && ")
-            }
-        };
-        Some((cx.stmts, join(&parts), join(&ovf)))
-    };
+    }
 
     let mut cx = Cx::on("s");
     let mut each = Vec::new();
-    let invs = cfg
-        .invariants
-        .iter()
-        .map(|n| (n.clone(), &g.defs[n.as_str()].body, None))
-        .chain(prop_invs.iter().cloned())
-        .collect::<Vec<_>>();
-    for (n, body, env) in invs {
+    for (n, body, env) in inv_list {
         // the checks this invariant raises are its own, so a failed one names it; a value an
         // earlier invariant cached keeps that one's checks, which run first anyway
         let first = cx.checks.len();
@@ -2176,6 +2268,24 @@ fn compile_staged(
         })
         .collect::<BTreeSet<_>>()
         .len();
+    let pruned_slots = slots.iter().filter(|s| s.pruned.is_some()).count();
+    if pruned_slots > 0 {
+        notes.push(format!(
+            "{pruned_slots} slots check the invariants{} on the successors CONSTRAINT or ACTION_CONSTRAINT prune, as TLC does",
+            if live.actions.is_empty() { "" } else { " and [][A]_v conjuncts" }
+        ));
+    }
+    for s in &slots {
+        let Some(p) = &s.pruned else { continue };
+        for (n, v) in &p.shown {
+            if let Err(m) = v {
+                notes.push(format!(
+                    "{}: a counterexample trace ending in a successor it builds and CONSTRAINT or ACTION_CONSTRAINT prunes cannot print {n} ({m}); the check itself still runs",
+                    s.label
+                ));
+            }
+        }
+    }
     // the ALIAS changes no code, but one the stager cannot fold is refused now rather than
     // when a trace is printed, tried on an initial state stepping to itself. What it gives
     // there, a `_format` included, is left to the trace's own steps, whose successors differ
@@ -2197,10 +2307,17 @@ fn compile_staged(
     let model = Model {
         layout: g.layout.take().unwrap(),
         init,
+        init_pruned,
         init_generated,
         slots,
-        residual,
         invariants,
+        constraints: (cfg.constraints.iter().map(|c| ("CONSTRAINT", c.clone())))
+            .chain(
+                cfg.action_constraints
+                    .iter()
+                    .map(|c| ("ACTION_CONSTRAINT", c.clone())),
+            )
+            .collect(),
         check_deadlock: cfg.check_deadlock,
         canon,
         live,
@@ -2214,6 +2331,183 @@ fn compile_staged(
         io: g.builtins.take_io(),
     };
     Ok((model, report))
+}
+
+/// Stages what TLC checks on the successor slot `b` builds when CONSTRAINT or ACTION_CONSTRAINT
+/// prunes it: each invariant read over the successor's values as the slot computes them
+/// (`Inv'`), then each `[][A]_v` conjunct on the step to it
+/// The residual CONSTRAINT conjuncts on the successor branch `b` builds, staged over the values
+/// it computes, which need not fit the layout: TLC evaluates the CONSTRAINT on the successor
+/// before the ACTION_CONSTRAINT and needs no encoding for a value it prunes. Its statements join
+/// the branch's; None when the conjuncts hold on every such successor and raise no check
+fn stage_constraint<'a>(
+    g: &Gen<'a>,
+    b: &mut Cx,
+    residual: &[(&'a Ast, Env<'a>)],
+) -> Result<Option<SlotConstraint>, String> {
+    if residual.is_empty() {
+        return Ok(None);
+    }
+    let mut cx = Cx {
+        src: b.src,
+        stmts: b.stmts.clone(),
+        assigns: b.assigns.clone(),
+        primed: true,
+        no_family: true,
+        ..Default::default()
+    };
+    // TLC evaluates the conjuncts in order and stops at the first that is false or fails,
+    // so each one's checks hold only where the ones before it do
+    let mut parts = Vec::new();
+    for (a, env) in residual {
+        match g.ev(&mut cx, env, a) {
+            Ok(V::C(CV::Bool(true))) => {}
+            Ok(V::C(CV::Bool(false))) => {
+                parts.push("false".to_string());
+                break;
+            }
+            Ok(V::B(c)) => {
+                cx.conds.push(c.clone());
+                parts.push(c);
+            }
+            Ok(v) => return Err(format!("constraint is not a boolean: {v:?}")),
+            // the successor's values are known here, so an error TLC raises on them can be
+            // found while staging; it still stops the run only where the conjuncts before it hold
+            Err(m) if m.starts_with(EVAL_ERROR) => {
+                g.check(&mut cx, "false".into(), stage::Kind::Error);
+                break;
+            }
+            Err(m) => return Err(m),
+        }
+    }
+    let checks: Vec<String> = cx.checks.iter().map(|(c, _)| format!("({c})")).collect();
+    if parts.is_empty() && checks.is_empty() {
+        return Ok(None);
+    }
+    b.stmts = cx.stmts;
+    Ok(Some(SlotConstraint {
+        checks,
+        holds: if parts.is_empty() {
+            "true".to_string()
+        } else {
+            parts.join(" && ")
+        },
+    }))
+}
+
+fn stage_pruned<'a>(
+    g: &Gen<'a>,
+    b: &Cx,
+    invs: &[(String, &'a Ast, Env<'a>)],
+    live: &liveness::Live<'a>,
+) -> Result<Pruned> {
+    let mut cx = Cx {
+        src: b.src,
+        stmts: b.stmts.clone(),
+        assigns: b.assigns.clone(),
+        primed: true,
+        no_family: true,
+        ..Default::default()
+    };
+    let mut each = Vec::new();
+    for (n, body, env) in invs {
+        let first = cx.checks.len();
+        cx.check_floor = first;
+        let holds = match g.ev(&mut cx, env, body) {
+            Ok(V::C(CV::Bool(x))) => x.to_string(),
+            Ok(V::B(c)) => c,
+            Ok(v) => bail!("invariant {n} is not a boolean: {v:?}"),
+            // the successor's values are known here, so an error TLC raises evaluating this
+            // invariant on them can be found while staging; the invariants before it are
+            // checked first, and TLC evaluates none after it
+            Err(m) if m.starts_with(EVAL_ERROR) => {
+                cx.checks.truncate(first);
+                each.push(Invariant {
+                    name: n.clone(),
+                    holds: "true".into(),
+                    errors: vec!["(false)".into()],
+                    overflows: Vec::new(),
+                });
+                break;
+            }
+            Err(m) => bail!(
+                "invariant {n} on a successor CONSTRAINT or ACTION_CONSTRAINT prunes, which TLC checks: {m}"
+            ),
+        };
+        let (mut errors, mut overflows) = (Vec::new(), Vec::new());
+        for (c, k) in &cx.checks[first..] {
+            match k {
+                stage::Kind::Error => errors.push(format!("({c})")),
+                _ => overflows.push(format!("({c})")),
+            }
+        }
+        each.push(Invariant {
+            name: n.clone(),
+            holds,
+            errors,
+            overflows,
+        });
+    }
+    cx.primed = false;
+    let mut seen: std::collections::HashSet<String> = cx.stmts.iter().cloned().collect();
+    let mut actions = Vec::new();
+    for (n, k) in &live.actions {
+        let base = Cx {
+            src: b.src,
+            assigns: b.assigns.clone(),
+            no_family: true,
+            live: true,
+            ..Default::default()
+        };
+        let a = liveness::implied_step(g, &live.step[*k], base, &mut cx, &mut seen).map_err(
+            |m| eyre!("PROPERTY {n} on a transition CONSTRAINT or ACTION_CONSTRAINT prunes, which TLC checks: {m}"),
+        )?;
+        actions.push(a);
+    }
+    let stmts = cx.stmts.clone();
+    let mut shown = BTreeMap::new();
+    for (n, v) in &b.assigns {
+        let at = cx.stmts.len();
+        let v = show(g, &mut cx, v);
+        if v.is_err() {
+            cx.stmts.truncate(at);
+        }
+        shown.insert(n.clone(), v);
+    }
+    Ok(Pruned {
+        stmts,
+        invs: each,
+        actions,
+        shown,
+        shown_stmts: cx.stmts,
+    })
+}
+
+/// `v` with each runtime set literal or described set inside it as a bitset over a universe,
+/// which the trace decoders print like a stored set
+fn show(g: &Gen, cx: &mut Cx, v: &V) -> cv::R<V> {
+    Ok(match v {
+        V::Elems(_) | V::X(_) => g.materialize(cx, v)?,
+        V::Rec(fs) => V::Rec(
+            fs.iter()
+                .map(|(n, x)| Ok((n.clone(), show(g, cx, x)?)))
+                .collect::<cv::R<_>>()?,
+        ),
+        V::Fun(kv) => V::Fun(
+            kv.iter()
+                .map(|(k, x)| Ok((k.clone(), show(g, cx, x)?)))
+                .collect::<cv::R<_>>()?,
+        ),
+        V::Var(u, c, fs) => V::Var(
+            u.clone(),
+            c.clone(),
+            fs.iter()
+                .map(|(n, x)| Ok((n.clone(), show(g, cx, x)?)))
+                .collect::<cv::R<_>>()?,
+        ),
+        V::Tup(xs) => V::Tup(xs.iter().map(|x| show(g, cx, x)).collect::<cv::R<_>>()?),
+        _ => v.clone(),
+    })
 }
 
 /// The generation rounds never stopped widening an inferred universe, with `leaves` the
@@ -2737,13 +3031,15 @@ fn run(args: &Args) -> Result<()> {
     match &args.gpu_eligibility {
         Some(path) => {
             let mut blockers: Vec<Blocker> = refused.into_iter().flat_map(|(_, bs)| bs).collect();
-            // with no lowering the backend is cuda-oxide, which has no liveness pass
+            // with no lowering the backend is cuda-oxide, which has no liveness pass and, as
+            // built, checks no pruned state
             if lowerings.is_empty() {
                 blockers = gpu::liveness(
                     &model,
                     spec_src.as_ref(),
                     gpu::NoPass::Gpu(&LiveOff::Backend),
                 );
+                blockers.extend(gpu::oxide_pruned_checks(&model, spec_src.as_ref()));
             }
             std::fs::write(
                 path,
@@ -4487,6 +4783,51 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
         assert!(
             format!("{:?}", wrong.err()).contains("ASSUME 1 is false"),
             "different powersets must differ"
+        );
+    }
+
+    /// TLC checks invariants on the successors CONSTRAINT prunes, so one the generator cannot
+    /// stage over a pruned successor's values is refused rather than skipped
+    #[test]
+    fn unstageable_pruned_checks_are_refused() {
+        // TLC: ENABLED Next holds on the pruned x = 2, so the model passes; the bound narrows x
+        // to 0..1, so neither the staged values nor a packed state can evaluate it there
+        let err = compile_main(
+            "prunedenabled",
+            &[(
+                "Main",
+                "EXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = x + 1\nBound == x <= 1\nInv == ENABLED Next",
+            )],
+            "INIT Init\nNEXT Next\nCONSTRAINT Bound\nINVARIANT Inv\n",
+        )
+        .expect_err("ENABLED on a pruned successor must be refused");
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("invariant Inv on a successor CONSTRAINT or ACTION_CONSTRAINT prunes, which TLC checks")
+                && msg.contains("ENABLED"),
+            "{msg}"
+        );
+    }
+
+    /// A guard of Next over an Append past a CONSTRAINT cap reads a cut-short value, so one
+    /// that the cap alone makes false is refused rather than dropped with the successor TLC
+    /// builds; inside ENABLED the cut stops the run instead (`PrunedSeqGuard*.cfg`)
+    #[test]
+    fn guard_false_only_by_a_cut_short_append_is_refused() {
+        // TLC: Len(Append(s, 1)) = 13, so Next steps to x = 1, which Bound prunes
+        let err = compile_main(
+            "cutshortguard",
+            &[(
+                "Main",
+                "EXTENDS Integers, Sequences\nVARIABLES s, x\nInit == s = <<0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>> /\\ x = 0\nNext == Len(Append(s, 1)) > 12 /\\ UNCHANGED s /\\ x' = 1\nBound == Len(s) <= 12 /\\ x <= 0\nTypeOK == s \\in Seq(Int)",
+            )],
+            "INIT Init\nNEXT Next\nCONSTRAINT Bound\nINVARIANT TypeOK\n",
+        )
+        .expect_err("a guard false only by the cap must be refused");
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("a guard that appends past the sequence capacity a CONSTRAINT bounds"),
+            "{msg}"
         );
     }
 

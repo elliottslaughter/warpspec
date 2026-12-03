@@ -495,6 +495,10 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         inv_overflow: INV_OVERFLOW,
         var_names,
         slot_names,
+        // the ABI's constrained event carries no failure, so a library reports no pruned state's
+        pruned_property: 0,
+        pruned_truncated: 0,
+        init_pruned: &[],
         live,
         labels_each_copy: version >= 3,
     }));
@@ -885,22 +889,6 @@ impl<const W: usize> Spec for DynamicSpec<W> {
         Ok(())
     }
 
-    fn fmt_state(s: &[u64; W], out: &mut String) -> Result<()> {
-        let names = current().meta.var_names;
-        for (i, name) in names.iter().enumerate() {
-            if i > 0 {
-                out.push('\n');
-            }
-            if names.len() > 1 {
-                out.push_str("/\\ ");
-            }
-            out.push_str(name);
-            out.push_str(" = ");
-            Self::fmt_var(s, i, out)?;
-        }
-        Ok(())
-    }
-
     fn traced_successors(s: &[u64; W], f: &mut dyn FnMut(u32, &[u64; W])) {
         let l = model::<W>();
         let mut e = Events::take(l.words);
@@ -923,6 +911,24 @@ impl<const W: usize> Spec for DynamicSpec<W> {
         e.give_back();
     }
 
+    fn traced_pruned(_: &[u64; W], _: &mut dyn FnMut(u32, u32, &[u64])) {}
+
+    fn decode_pruned_var(_: &[u64; W], _: u32, _: &[u64], _: usize) -> Result<trace::Val> {
+        bail!("a model library reports no pruned state")
+    }
+
+    fn decode_init_pruned_var(_: usize, _: usize) -> Result<trace::Val> {
+        bail!("a model library reports no pruned state")
+    }
+
+    fn fmt_pruned_var(_: &[u64; W], _: u32, _: &[u64], _: usize, _: &mut String) -> Result<()> {
+        bail!("a model library reports no pruned state")
+    }
+
+    fn fmt_init_pruned_var(_: usize, _: usize, _: &mut String) -> Result<()> {
+        bail!("a model library reports no pruned state")
+    }
+
     fn overflow_action(s: &[u64; W]) -> Option<OverflowAction> {
         /// Whether a state's successors include an overflow event
         struct Seen(bool);
@@ -932,6 +938,7 @@ impl<const W: usize> Spec for DynamicSpec<W> {
             fn overflow(&mut self) {
                 self.0 = true;
             }
+            fn pruned(&mut self, _: u32) {}
         }
         let mut seen = Seen(false);
         Self::successors(s, false, &mut seen);
@@ -1075,6 +1082,9 @@ mod tests {
             self.pending = false;
             unsafe { (self.emit)(self.user, SUCC_OVERFLOW, std::ptr::null()) };
         }
+
+        // the ABI has no event for a pruned successor's failure, so the export drops it
+        fn pruned(&mut self, _: u32) {}
     }
 
     impl<P: Spec> Bridge<P> {
@@ -1340,8 +1350,8 @@ mod tests {
                 // a width past the model's own pads its states with zero words
                 let t = args(None, true).trace;
                 let none = CheckpointArgs::default();
-                let got = outcome(generated::traced::<DynamicSpec<9>>(generated::cpu_bfs_of::<DynamicSpec<9>>(false, 4, &generated::Sizing::Fixed(1 << 16), &none, DynamicSpec::<9>::meta().check_deadlock), t, 4));
-                let want = outcome(generated::traced::<P>(generated::cpu_bfs_of::<P>(false, 4, &generated::Sizing::Fixed(1 << 16), &none, P::meta().check_deadlock), t, 4));
+                let got = outcome(generated::traced::<DynamicSpec<9>>(generated::cpu_bfs_of::<DynamicSpec<9>>(false, 4, &generated::Sizing::Fixed(1 << 16), &none, DynamicSpec::<9>::meta().check_deadlock), t, trace::PrunedChecks::Checked, 4));
+                let want = outcome(generated::traced::<P>(generated::cpu_bfs_of::<P>(false, 4, &generated::Sizing::Fixed(1 << 16), &none, P::meta().check_deadlock), t, trace::PrunedChecks::Checked, 4));
                 assert_eq!(got, want, "{name} padded to 9 words");
             }
         }
@@ -1513,6 +1523,7 @@ mod tests {
         fn generated(&mut self) {}
         fn emit(&mut self, _: &St) {}
         fn overflow(&mut self) {}
+        fn pruned(&mut self, _: u32) {}
     }
 
     /// The panic `f` stops with

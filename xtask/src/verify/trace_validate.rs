@@ -24,8 +24,8 @@ use serde_json::Value;
 
 use self::cfg::parse_cfg;
 use self::oracle::{Model, Oracle};
-use self::report::{Counterexample, Parsed, parse_report};
-use crate::util::{self, Catalog, Waited, capture, say};
+use self::report::{Counterexample, Parsed, Witness, parse_report};
+use crate::util::{self, Catalog, ManifestModel, Waited, capture, say};
 
 /// The header of `results/gen/trace-validate.tsv`
 pub const HEADER: &str = "cfg\tcounterexample\tstates\tverdict\tdetail";
@@ -38,12 +38,16 @@ const SWEEP_TSV: &str = "results/gen/sweep-check.tsv";
 const FUZZ_RESULTS: &str = "results/fuzz";
 
 /// The counterexample a case must produce, from its recorded TLC result
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expect {
     /// TLC reports an invariant violation or a deadlock, so warpspec must print a trace
     Safety,
     /// TLC reports a liveness violation, so warpspec must print a lasso
     Lasso,
+    /// TLC reports this invariant violation or deadlock, whose trace warpspec cannot print, as
+    /// the fixture's manifest `untraced` records, so a trace it prints is validated and none
+    /// is skipped when warpspec reports the same failure
+    Untraced(Witness),
     /// Validate whatever warpspec prints
     Any,
 }
@@ -55,6 +59,22 @@ impl Expect {
             Some(r) if r.starts_with("safety failure") || r == "deadlock failure" => Self::Safety,
             Some(r) if r.starts_with("liveness failure") => Self::Lasso,
             _ => Self::Any,
+        }
+    }
+
+    /// The expectation for a manifest model, which can waive the trace of the failure its
+    /// `result` names
+    pub fn of_model(m: &ManifestModel) -> Self {
+        let named = match m.result.as_deref() {
+            Some("deadlock failure") => Some(Witness::Deadlock),
+            Some(r) => r
+                .strip_prefix("safety failure: ")
+                .map(|n| Witness::Invariant(n.to_string())),
+            None => None,
+        };
+        match (Self::from_result(m.result.as_deref()), named) {
+            (Self::Safety, Some(w)) if m.untraced.is_some() => Self::Untraced(w),
+            (e, _) => e,
         }
     }
 }
@@ -172,17 +192,19 @@ pub fn validate_report(
         }
     };
     let cxs = match parsed {
-        Parsed::NoTrace(why) => {
-            return if expect == Expect::Any {
-                row("-".into(), "-".into(), RowVerdict::Skip, why)
-            } else {
-                row(
-                    "-".into(),
-                    "-".into(),
-                    RowVerdict::Fail,
-                    format!("TLC finds a counterexample, but warpspec printed none ({why})"),
-                )
+        // a waived trace waives only the trace: warpspec must still report the failure
+        Parsed::UntracedSafety(_, why) | Parsed::NoTrace(why) if expect == Expect::Any => {
+            return row("-".into(), "-".into(), RowVerdict::Skip, why);
+        }
+        Parsed::UntracedSafety(w, why) if matches!(&expect, Expect::Untraced(e) if *e == w) => {
+            return row("-".into(), "-".into(), RowVerdict::Skip, why);
+        }
+        Parsed::UntracedSafety(_, why) | Parsed::NoTrace(why) => {
+            let detail = match &expect {
+                Expect::Untraced(e) => format!("TLC finds {e}, but warpspec reported {why}"),
+                _ => format!("TLC finds a counterexample, but warpspec printed none ({why})"),
             };
+            return row("-".into(), "-".into(), RowVerdict::Fail, detail);
         }
         Parsed::Counterexamples(cxs) => cxs,
     };
@@ -206,8 +228,11 @@ pub fn validate_report(
         .join(",");
     let kind_ok = cxs.iter().all(|cx| {
         !matches!(
-            (expect, cx),
-            (Expect::Safety, Counterexample::Lasso(_)) | (Expect::Lasso, Counterexample::Safety(_))
+            (&expect, cx),
+            (
+                Expect::Safety | Expect::Untraced(_),
+                Counterexample::Lasso(_)
+            ) | (Expect::Lasso, Counterexample::Safety(_))
         )
     });
     if !kind_ok {
@@ -341,7 +366,7 @@ fn check_case(opts: &ValidateOpts, index: usize, case: &Case) -> Row {
         &case.spec,
         &case.cfg,
         &report,
-        case.expect,
+        case.expect.clone(),
         &work,
     );
     row.name = case.name.clone();
@@ -398,7 +423,7 @@ pub fn default_cases(root: &Path) -> Result<Vec<Case>> {
             name: name.clone(),
             spec: m.spec.clone(),
             cfg: m.cfg.clone(),
-            expect: Expect::from_result(m.result.as_deref()),
+            expect: Expect::of_model(m),
             report: None,
         });
     }
@@ -479,7 +504,7 @@ pub fn named_cases(root: &Path, cfgs: &[String]) -> Result<Vec<Case>> {
                 name: name.clone(),
                 spec: m.spec.clone(),
                 cfg: m.cfg.clone(),
-                expect: Expect::from_result(m.result.as_deref()),
+                expect: Expect::of_model(m),
                 report: None,
             });
             continue;

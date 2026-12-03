@@ -436,7 +436,7 @@ fn run_into(
     };
     let (built, key, model_dir) = loop {
         let arch = runner_arch(&backend).expect("the Metal stage hands over to the CPU");
-        let key = model_key(&arch, &generated.digest);
+        let key = runner::cache_key(&arch, &generated.digest, &runtime::shared_host_dir(&cache));
         let model_dir = if opts.no_cache {
             files.scratch.path().to_path_buf()
         } else {
@@ -705,7 +705,11 @@ fn generate_for(
         .zip(known_digest.as_deref())
         .and_then(|(k, d)| cache.recorded(&k.key(d)))
         .and_then(|g| {
-            let dir = cache.model_dir(&model_key(&recorded_arch(backend, &g)?, &g.digest));
+            let dir = cache.model_dir(&runner::cache_key(
+                &recorded_arch(backend, &g)?,
+                &g.digest,
+                &runtime::shared_host_dir(cache),
+            ));
             let model = dir.join("model.rs");
             // a lowering the record says succeeded must be in the model's directory
             let lowered = |hash: &str| zero_rustc::ModelFiles::cached(&dir, hash).holds(hash);
@@ -1152,17 +1156,6 @@ fn recorded_arch(backend: &Backend, g: &Generated) -> Option<String> {
     }
 }
 
-/// The cache entry for a model's runner on `arch`, keyed on the model's digest
-fn model_key(arch: &str, digest: &str) -> String {
-    cache::hash_parts([
-        runtime::hash().as_bytes(),
-        arch.as_bytes(),
-        runner::MODEL_NAME.as_bytes(),
-        digest.as_bytes(),
-    ])[..20]
-        .to_string()
-}
-
 /// Keeps the generated model `model_src` in its cache directory `model_dir`, with the spec
 /// and cfg it came from
 fn store_model(model_dir: &Path, model_src: &Path, inputs: &Inputs) -> Result<(), Stop> {
@@ -1408,6 +1401,10 @@ mod tests {
         let arm = runner_arch_for(&Backend::Cpu, "macos", "aarch64").unwrap();
         let x64 = runner_arch_for(&Backend::Cpu, "macos", "x86_64").unwrap();
         assert_ne!(arm, x64);
-        assert_ne!(model_key(&arm, "digest"), model_key(&x64, "digest"));
+        let host_dir = Path::new("host");
+        assert_ne!(
+            runner::cache_key(&arm, "digest", host_dir),
+            runner::cache_key(&x64, "digest", host_dir)
+        );
     }
 }

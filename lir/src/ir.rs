@@ -476,6 +476,10 @@ pub struct Meta {
     pub inv_overflow: u32,
     /// Whether the cfg has a SYMMETRY
     pub symmetry: bool,
+    /// Whether the model checks states CONSTRAINT or ACTION_CONSTRAINT prunes, as TLC does
+    /// (a `pruned_<k>` function or a nonempty `INIT_PRUNED`). The lowering leaves those checks
+    /// out, so [`crate::lower_model`] refuses such a model
+    pub pruned_checks: bool,
 }
 
 /// The liveness pass a model's PROPERTIES need, as the generator's `live` module gives it

@@ -53,6 +53,8 @@ pub trait At {
 
 /// A state broke an invariant
 pub const ERR_INVARIANT: u64 = 1;
+/// A value left the range its encoding holds, or a slot cut a sequence short
+pub const ERR_ENCODING: u64 = 4;
 /// The fingerprint table filled up
 pub const ERR_TABLE_FULL: u64 = 8;
 /// A state has no successor and deadlock is checked
@@ -374,6 +376,8 @@ pub trait LiveModel {
     unsafe fn store(p: *mut u64, s: &Self::St);
     /// 0 when every invariant holds, else the code of the first that fails
     fn invariants_hold(s: &Self::St) -> u32;
+    /// The bits a pruned successor's failure code (`Rec::pruned`) is read by
+    fn pruned_codes() -> PrunedCodes;
     /// Sets the state atom bits of `s` in the `SW` zeroed words at `out`; returns 0 or 1 +
     /// the first erring atom
     ///
@@ -385,6 +389,17 @@ pub trait LiveModel {
     /// # Safety
     /// `out` must point to `EW` writable words
     unsafe fn live_step(s: &Self::St, t: &Self::St, real: bool, out: *mut u64) -> u32;
+}
+
+/// A model's `PRUNED_PROPERTY`, `PRUNED_TRUNCATED` and `INV_EVAL_ERROR`
+#[derive(Clone, Copy, Debug)]
+pub struct PrunedCodes {
+    /// Set when the code names a `[][A]_v` conjunct, as 1 + its index, not an invariant
+    pub property: u32,
+    /// The whole code when the slot cut a sequence short, so nothing could be checked
+    pub truncated: u32,
+    /// Set with `property` when evaluating the conjunct raised an error
+    pub eval_error: u32,
 }
 
 /// One thread's counts and first failures, flushed into the control words once
@@ -590,6 +605,25 @@ impl<'a, M: LiveModel, A: At> Rec<'a, M, A> {
     pub unsafe fn stutter(&mut self) {
         let cur = self.cur;
         unsafe { self.edge(&cur, self.src | ID_REF, false) };
+    }
+
+    /// A successor a CONSTRAINT or ACTION_CONSTRAINT pruned failed a check TLC still makes
+    /// on it, with the model's nonzero code: an invariant, a `[][A]_v` conjunct on the step
+    /// to it, or a sequence the slot cut short. The step joins no behavior, so no edge
+    #[inline(always)]
+    pub fn pruned(&mut self, code: u32) {
+        let c = M::pruned_codes();
+        if code == c.truncated {
+            self.t.err |= ERR_ENCODING;
+        } else if code & c.property == 0 {
+            self.t.err |= ERR_INVARIANT;
+            self.t.inv = self.t.inv.min(code as u64);
+        } else {
+            // the key `action_key` gives the same failure on a kept step
+            let k = (code & !(c.property | c.eval_error)) as u64 - 1;
+            let key = 2 * k + (code & c.eval_error != 0) as u64;
+            self.t.action = self.t.action.min(key);
+        }
     }
 
     /// A successor Next generated and the constraints passed

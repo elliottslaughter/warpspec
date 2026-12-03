@@ -10,7 +10,7 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use warpspec_lir::{Dialect, ModelMeta, lower_model};
+use warpspec_lir::{Dialect, ModelMeta, lower_model, lower_model_skipping_pruned_checks};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -55,8 +55,10 @@ fn cuda_tu(code: &str, meta: &ModelMeta) -> String {
 /// The CUDA translation unit of cuda/cu/sim.cuh's walks over model/gen/`name`, built for the
 /// host, which walks `traces` behaviors of at most `depth` steps from `seed`
 fn sim_tu(name: &str, traces: u64, depth: u64, seed: u64) -> (String, ModelMeta) {
-    let low =
-        lower_model(&model(name), name, Dialect::Cuda).unwrap_or_else(|b| panic!("{name}: {b}"));
+    // the walks are compared with the CPU's, never judged, so a model that checks pruned states
+    // lowers too, leaving those checks out
+    let low = lower_model_skipping_pruned_checks(&model(name), name, Dialect::Cuda)
+        .unwrap_or_else(|b| panic!("{name}: {b}"));
     let meta = low.meta;
     let words = meta.words as u64;
     let init: Vec<String> = meta.init.iter().map(|w| format!("{w}ull")).collect();
@@ -127,15 +129,18 @@ fn build_run(tag: &str, tu: &str, flags: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// The CUDA host build's search of model/gen/`name`
+/// The CUDA host build's search of model/gen/`name`, which counts only the states it keeps, so
+/// a model's checks on pruned states may be left out
 fn cuda_search(name: &str) -> Result<String, String> {
-    let low = lower_model(&model(name), name, Dialect::Cuda).map_err(|b| format!("{name}: {b}"))?;
+    let low = lower_model_skipping_pruned_checks(&model(name), name, Dialect::Cuda)
+        .map_err(|b| format!("{name}: {b}"))?;
     build_run(&format!("{name}.cuda"), &cuda_tu(&low.code, &low.meta), &[])
 }
 
 /// The MSL host build's search of model/gen/`name`
 fn msl_search(name: &str) -> Result<String, String> {
-    let low = lower_model(&model(name), name, Dialect::Msl).map_err(|b| format!("{name}: {b}"))?;
+    let low = lower_model_skipping_pruned_checks(&model(name), name, Dialect::Msl)
+        .map_err(|b| format!("{name}: {b}"))?;
     // MSL's char is signed, which AArch64 Linux's C++ char is not
     build_run(
         &format!("{name}.msl"),
@@ -282,7 +287,9 @@ fn cuda_and_msl_host_builds_agree() {
             s.spawn(|| {
                 while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
                     // a model the CUDA dialect refuses has nothing to compare
-                    if lower_model(&model(name), name, Dialect::Cuda).is_err() {
+                    if lower_model_skipping_pruned_checks(&model(name), name, Dialect::Cuda)
+                        .is_err()
+                    {
                         continue;
                     }
                     let res = match (cuda_search(name), msl_search(name)) {

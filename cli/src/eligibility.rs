@@ -177,7 +177,7 @@ fn print(opts: &CheckOptions, lead: &str, gpu: Gpu, blockers: &[Blocker]) {
 fn stop_kind(b: &Blocker) -> StopKind {
     match b.kind {
         Kind::Device => StopKind::GpuUnavailable,
-        Kind::Mode | Kind::Liveness => StopKind::Usage,
+        Kind::Mode | Kind::Liveness | Kind::PrunedChecks => StopKind::Usage,
         Kind::KernelCompile => StopKind::Build,
         Kind::Capacity => StopKind::Capacity,
         Kind::WideInteger { .. }
