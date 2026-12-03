@@ -1,0 +1,1341 @@
+//! `cargo xtask fuzz diff`: generate specs ([`super::spec`]), check each with TLC and with
+//! warpspec in several modes, compare, and minimize every disagreement into a reproducer
+//!
+//! The checks, each a pair of runs:
+//!
+//! | Check | Reference | warpspec | Compared |
+//! |---|---|---|---|
+//! | `bfs` | TLC, one worker | `--cpu --threads 1` | verdict; on a pass the distinct and generated states and the depth; on a violation the trace length and the invariant |
+//! | `threads` | warpspec `bfs` | `--threads 4` | verdict; on a pass the counts |
+//! | `compact` | warpspec `bfs` | `--compact 2^14` | verdict, counts, trace length, invariant |
+//! | `continue` | TLC `-continue -deadlock` | `--continue --no-deadlock` | the counts and every violated invariant with its shortest trace |
+//! | `dfid` | TLC `-dfid D` | `--dfid D` | verdict; on a pass the distinct and generated states |
+//! | `jit` | warpspec `bfs` | the same `model.rs` through warpspec-lir and Cranelift | verdict, counts, invariant |
+//!
+//! A run with no answer (an encoding stop, a refusal, a timeout, a spec TLC rejects, a model
+//! the JIT cannot lower) leaves its check uncompared. A warpspec fault is always a mismatch,
+//! and so is a stop on an initial value outside the encoding warpspec inferred where TLC gave
+//! a verdict: Init produced that value, so the inference is wrong.
+//! Every mismatch is minimized under "this check still fails on this field", and the
+//! reproducer goes to `<out>/mismatches/<seed>-<index>/` with `repro.json`
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use clap::{Args, ValueEnum};
+use color_eyre::eyre::{Context, Result, bail, eyre};
+use rayon::prelude::*;
+use serde::Serialize;
+use serde_json::json;
+
+use super::adapter::WarpspecBin;
+use super::minimize::{self, Shrink, TextCase};
+use super::oracle::{Outcome, Run, Tlc, TlcMode, Unanswered, Warpspec, WsMode};
+use super::spec::{self, MODULE, Spec};
+use crate::util;
+
+/// One comparison between a reference run and a warpspec run
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    Bfs,
+    Threads,
+    Compact,
+    Continue,
+    Dfid,
+    Jit,
+}
+
+impl Check {
+    pub fn all() -> Vec<Check> {
+        let mut v = vec![
+            Check::Bfs,
+            Check::Threads,
+            Check::Compact,
+            Check::Continue,
+            Check::Dfid,
+        ];
+        if cfg!(feature = "jit") {
+            v.push(Check::Jit);
+        }
+        v
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Check::Bfs => "bfs",
+            Check::Threads => "threads",
+            Check::Compact => "compact",
+            Check::Continue => "continue",
+            Check::Dfid => "dfid",
+            Check::Jit => "jit",
+        }
+    }
+}
+
+/// What differed
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Field {
+    Verdict,
+    Invariant,
+    Distinct,
+    Generated,
+    Depth,
+    Trace,
+    Violations,
+    Fault,
+    /// warpspec stopped on an initial value outside the encoding it inferred, where TLC gave
+    /// a verdict
+    InitEncoding,
+}
+
+/// A disagreement between the two runs of a check
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Mismatch {
+    pub check: Check,
+    pub field: Field,
+    /// The two outcomes' kinds, which the minimizer keeps for a verdict mismatch
+    pub reference_kind: &'static str,
+    pub warpspec_kind: &'static str,
+    /// The values that differ, as text
+    pub reference: String,
+    pub warpspec: String,
+}
+
+/// What a minimized case must still show: the same check failing on the same field, and for
+/// a verdict, between the same kinds of outcome
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+pub struct Signature {
+    pub check: Check,
+    pub field: Field,
+    pub kinds: Option<(&'static str, &'static str)>,
+}
+
+impl Mismatch {
+    pub fn signature(&self) -> Signature {
+        Signature {
+            check: self.check,
+            field: self.field,
+            kinds: matches!(self.field, Field::Verdict)
+                .then_some((self.reference_kind, self.warpspec_kind)),
+        }
+    }
+}
+
+impl fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {:?}: reference {} vs warpspec {}",
+            self.check.label(),
+            self.field,
+            self.reference,
+            self.warpspec
+        )
+    }
+}
+
+/// How one check came out
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CheckResult {
+    Agree,
+    Mismatch {
+        mismatches: Vec<Mismatch>,
+    },
+    /// A disagreement docs/architecture.md documents, shown to be that one
+    Deviation {
+        kind: Deviation,
+        mismatches: Vec<Mismatch>,
+    },
+    /// One side had no answer: its label
+    Unanswered {
+        why: &'static str,
+        detail: String,
+    },
+}
+
+/// A documented difference from TLC that explains a disagreement
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Deviation {
+    /// warpspec prunes by CONSTRAINT and ACTION_CONSTRAINT before it checks a successor's
+    /// invariants, where TLC checks them first: TLC agrees once the constraints are folded
+    /// into Init and Next
+    ConstraintOrder,
+    /// Of a deadlock at depth d and a failed invariant at depth d + 1 found in the same
+    /// level, warpspec reports the deadlock, where TLC reports whichever its queue reaches
+    /// first
+    DeadlockFirst,
+}
+
+impl Deviation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Deviation::ConstraintOrder => "constraint_order",
+            Deviation::DeadlockFirst => "deadlock_first",
+        }
+    }
+}
+
+/// The checkers a campaign runs
+#[derive(Clone, Debug)]
+pub struct Oracles {
+    pub tlc: Tlc,
+    pub warpspec: Warpspec,
+    /// The xtask binary that answers `fuzz jit-check`, which runs the JIT out of process
+    pub xtask: PathBuf,
+}
+
+impl Oracles {
+    /// The same checkers under another per-check limit
+    pub fn with_timeout(&self, timeout: Duration) -> Self {
+        let mut o = self.clone();
+        o.tlc.timeout = timeout;
+        o.warpspec.timeout = timeout;
+        o
+    }
+}
+
+/// The runs of one case, each made once on demand and shared by the checks that read it
+pub struct Session<'a> {
+    oracles: &'a Oracles,
+    dir: PathBuf,
+    module: String,
+    dfid: u32,
+    /// The module and cfg with the constraints folded into Init and Next ([`Spec::folded`])
+    folded: Option<(String, String)>,
+    tlc: BTreeMap<TlcModeKey, Run>,
+    tlc_folded: BTreeMap<TlcModeKey, Run>,
+    ws: BTreeMap<WsModeKey, Run>,
+}
+
+type TlcModeKey = (u8, u32);
+type WsModeKey = (u8, u32);
+
+fn tlc_key(m: TlcMode) -> TlcModeKey {
+    match m {
+        TlcMode::Bfs => (0, 0),
+        TlcMode::Continue => (1, 0),
+        TlcMode::Dfid(d) => (2, d),
+    }
+}
+
+fn ws_key(m: WsMode) -> WsModeKey {
+    match m {
+        WsMode::Bfs => (0, 0),
+        WsMode::Threads(n) => (1, n),
+        WsMode::Compact => (2, 0),
+        WsMode::Continue => (3, 0),
+        WsMode::Dfid(d) => (4, d),
+    }
+}
+
+impl<'a> Session<'a> {
+    /// A session on `<dir>/<module>.tla` and `.cfg`, which must exist
+    pub fn new(oracles: &'a Oracles, dir: &Path, module: &str, dfid: u32) -> Self {
+        Self {
+            oracles,
+            dir: dir.to_path_buf(),
+            module: module.to_string(),
+            dfid,
+            folded: None,
+            tlc: BTreeMap::new(),
+            tlc_folded: BTreeMap::new(),
+            ws: BTreeMap::new(),
+        }
+    }
+
+    /// A session on a generated spec, written to `dir` as [`MODULE`]
+    pub fn for_spec(oracles: &'a Oracles, dir: &Path, spec: &Spec, dfid: u32) -> Self {
+        let mut s = Self::new(oracles, dir, MODULE, dfid);
+        s.folded = spec.constrained().then(|| spec.folded());
+        s
+    }
+
+    /// TLC on the folded variant, with deadlock checking off: folding makes a state whose
+    /// successors the constraints all prune a deadlock, which it is not for either checker
+    fn tlc_folded(&mut self, mode: TlcMode) -> Result<Option<Run>> {
+        let Some((tla, cfg)) = &self.folded else {
+            return Ok(None);
+        };
+        if let Some(r) = self.tlc_folded.get(&tlc_key(mode)) {
+            return Ok(Some(r.clone()));
+        }
+        let dir = self.dir.join("folded");
+        let cfg = super::adapter::without_deadlock(cfg);
+        write_case(&dir, &self.module, tla, &cfg)?;
+        let r = self.oracles.tlc.check(&dir, &self.module, mode)?;
+        self.tlc_folded.insert(tlc_key(mode), r.clone());
+        Ok(Some(r))
+    }
+
+    /// TLC's run in `mode`, made once
+    pub fn tlc(&mut self, mode: TlcMode) -> Result<Run> {
+        if let Some(r) = self.tlc.get(&tlc_key(mode)) {
+            return Ok(r.clone());
+        }
+        let r = self.oracles.tlc.check(&self.dir, &self.module, mode)?;
+        self.tlc.insert(tlc_key(mode), r.clone());
+        Ok(r)
+    }
+
+    /// warpspec's run in `mode`, made once
+    pub fn ws(&mut self, mode: WsMode) -> Result<Run> {
+        if let Some(r) = self.ws.get(&ws_key(mode)) {
+            return Ok(r.clone());
+        }
+        let r = self.oracles.warpspec.check(&self.dir, &self.module, mode)?;
+        self.ws.insert(ws_key(mode), r.clone());
+        Ok(r)
+    }
+
+    /// Every run made so far, labeled, for the reproducer
+    pub fn runs(&self) -> serde_json::Value {
+        let mut out = serde_json::Map::new();
+        for (k, r) in &self.tlc {
+            out.insert(format!("tlc/{}", mode_name(k.0, k.1, true)), json!(r));
+        }
+        for (k, r) in &self.tlc_folded {
+            out.insert(
+                format!("tlc-folded/{}", mode_name(k.0, k.1, true)),
+                json!(r),
+            );
+        }
+        for (k, r) in &self.ws {
+            out.insert(format!("warpspec/{}", mode_name(k.0, k.1, false)), json!(r));
+        }
+        out.into()
+    }
+
+    /// Runs one check
+    pub fn check(&mut self, check: Check) -> Result<CheckResult> {
+        let ws_bfs = self.ws(WsMode::Bfs)?;
+        // a spec warpspec declines is declined in every mode
+        if ws_bfs.outcome == Outcome::Unanswered(Unanswered::Refused) {
+            return Ok(unanswered(&ws_bfs));
+        }
+        let rules = Rules::for_check(check);
+        let (reference, ws) = match check {
+            Check::Bfs => (self.tlc(TlcMode::Bfs)?, ws_bfs),
+            Check::Threads => (ws_bfs, self.ws(WsMode::Threads(4))?),
+            Check::Compact => (ws_bfs, self.ws(WsMode::Compact)?),
+            Check::Continue => (self.tlc(TlcMode::Continue)?, self.ws(WsMode::Continue)?),
+            Check::Dfid => {
+                let d = self.dfid;
+                (self.tlc(TlcMode::Dfid(d))?, self.ws(WsMode::Dfid(d))?)
+            }
+            Check::Jit => (ws_bfs.clone(), self.jit(&ws_bfs)?),
+        };
+        let mut result = compare(check, &rules, &reference, &ws);
+        // TLC and warpspec may meet different invariants violated at the same depth first;
+        // the name stands if TLC's -continue finds that one violated at that depth too
+        if let CheckResult::Mismatch { mismatches } = &mut result
+            && check == Check::Bfs
+            && mismatches.iter().any(|m| m.field == Field::Invariant)
+        {
+            let cont = self.tlc(TlcMode::Continue)?;
+            if let (Outcome::Invariant(name), Some(depth), Some(found)) =
+                (&ws.outcome, reference.trace, &cont.violations)
+                && found.get(name) == Some(&depth)
+            {
+                mismatches.retain(|m| m.field != Field::Invariant);
+            }
+            if mismatches.is_empty() {
+                result = CheckResult::Agree;
+            }
+        }
+        if let CheckResult::Mismatch { mismatches } = &result
+            && matches!(check, Check::Bfs | Check::Continue | Check::Dfid)
+            && ws.outcome != Outcome::Deadlock
+            && !mismatches
+                .iter()
+                .any(|m| matches!(m.field, Field::Fault | Field::InitEncoding))
+        {
+            let mode = match check {
+                Check::Bfs => TlcMode::Bfs,
+                Check::Continue => TlcMode::Continue,
+                _ => TlcMode::Dfid(self.dfid),
+            };
+            // folding changes what TLC counts as generated, nothing else
+            let rules = Rules {
+                pass_generated: false,
+                ..Rules::for_check(check)
+            };
+            if let Some(folded) = self.tlc_folded(mode)?
+                && compare(check, &rules, &folded, &ws) == CheckResult::Agree
+            {
+                result = CheckResult::Deviation {
+                    kind: Deviation::ConstraintOrder,
+                    mismatches: mismatches.clone(),
+                };
+            }
+        }
+        Ok(result)
+    }
+
+    #[cfg(feature = "jit")]
+    fn jit(&mut self, ws_bfs: &Run) -> Result<Run> {
+        match &ws_bfs.model_dir {
+            Some(dir) => super::jit::check(&self.oracles.xtask, dir, self.oracles.warpspec.timeout),
+            None => Ok(unreachable_jit("warpspec reported no model directory")),
+        }
+    }
+
+    #[cfg(not(feature = "jit"))]
+    fn jit(&mut self, _ws_bfs: &Run) -> Result<Run> {
+        Ok(unreachable_jit("xtask was built without the jit feature"))
+    }
+}
+
+fn unreachable_jit(why: &str) -> Run {
+    Run {
+        outcome: Outcome::Unanswered(Unanswered::Jit),
+        stats: None,
+        trace: None,
+        violations: None,
+        detail: why.into(),
+        model_dir: None,
+    }
+}
+
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        // each spec's runner is used by this session alone; the shared build stays
+        for r in self.ws.values() {
+            if let Some(dir) = &r.model_dir {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
+
+fn mode_name(kind: u8, n: u32, tlc: bool) -> String {
+    match (tlc, kind) {
+        (true, 0) | (false, 0) => "bfs".into(),
+        (true, 1) => "continue".into(),
+        (true, _) => format!("dfid-{n}"),
+        (false, 1) => format!("threads-{n}"),
+        (false, 2) => "compact".into(),
+        (false, 3) => "continue".into(),
+        (false, _) => format!("dfid-{n}"),
+    }
+}
+
+/// What a check compares
+struct Rules {
+    pass_depth: bool,
+    pass_generated: bool,
+    trace: bool,
+    invariant: bool,
+    violations: bool,
+}
+
+impl Rules {
+    fn for_check(check: Check) -> Self {
+        match check {
+            Check::Bfs | Check::Compact => Self {
+                pass_depth: true,
+                pass_generated: true,
+                trace: true,
+                invariant: true,
+                violations: false,
+            },
+            Check::Threads => Self {
+                pass_depth: true,
+                pass_generated: true,
+                trace: false,
+                invariant: false,
+                violations: false,
+            },
+            Check::Continue => Self {
+                pass_depth: true,
+                pass_generated: true,
+                trace: false,
+                invariant: false,
+                violations: true,
+            },
+            // depth-first iterations meet violations in successor order, and TLC prints no
+            // depth for them
+            Check::Dfid => Self {
+                pass_depth: false,
+                pass_generated: true,
+                trace: false,
+                invariant: false,
+                violations: false,
+            },
+            Check::Jit => Self {
+                pass_depth: true,
+                pass_generated: true,
+                trace: false,
+                invariant: true,
+                violations: false,
+            },
+        }
+    }
+}
+
+fn unanswered(run: &Run) -> CheckResult {
+    CheckResult::Unanswered {
+        why: run.outcome.label(),
+        detail: run.detail.clone(),
+    }
+}
+
+/// Compares a reference run with a warpspec run under `rules`
+fn compare(check: Check, rules: &Rules, reference: &Run, ws: &Run) -> CheckResult {
+    let mismatch = |field, r: String, w: String| Mismatch {
+        check,
+        field,
+        reference_kind: reference.outcome.label(),
+        warpspec_kind: ws.outcome.label(),
+        reference: r,
+        warpspec: w,
+    };
+    if ws.outcome == Outcome::Fault {
+        return CheckResult::Mismatch {
+            mismatches: vec![mismatch(
+                Field::Fault,
+                reference.outcome.to_string(),
+                ws.detail.clone(),
+            )],
+        };
+    }
+    if check == Check::Bfs
+        && ws.outcome == Outcome::Unanswered(Unanswered::InitEncoding)
+        && reference.outcome.answered()
+    {
+        return CheckResult::Mismatch {
+            mismatches: vec![mismatch(
+                Field::InitEncoding,
+                reference.outcome.to_string(),
+                ws.detail.clone(),
+            )],
+        };
+    }
+    if !ws.outcome.answered() {
+        return unanswered(ws);
+    }
+    if !reference.outcome.answered() || reference.outcome == Outcome::Fault {
+        return unanswered(reference);
+    }
+    let mut out = Vec::new();
+    let opt = |v: Option<u64>| v.map_or("none".into(), |v| v.to_string());
+    if check == Check::Bfs
+        && matches!(reference.outcome, Outcome::Invariant(_))
+        && ws.outcome == Outcome::Deadlock
+        && let (Some(r), Some(w)) = (reference.trace, ws.trace)
+        && w + 1 == r
+    {
+        return CheckResult::Deviation {
+            kind: Deviation::DeadlockFirst,
+            mismatches: vec![mismatch(
+                Field::Verdict,
+                reference.outcome.to_string(),
+                ws.outcome.to_string(),
+            )],
+        };
+    }
+    if reference.outcome.label() != ws.outcome.label() {
+        out.push(mismatch(
+            Field::Verdict,
+            reference.outcome.to_string(),
+            ws.outcome.to_string(),
+        ));
+    } else {
+        let full_search = reference.outcome == Outcome::Pass || rules.violations;
+        if full_search {
+            let (r, w) = (reference.stats, ws.stats);
+            let pick = |f: fn(&super::oracle::Stats) -> Option<u64>| {
+                (r.as_ref().and_then(f), w.as_ref().and_then(f))
+            };
+            let mut field = |name: Field, (a, b): (Option<u64>, Option<u64>)| {
+                if a.is_some() && b.is_some() && a != b {
+                    out.push(mismatch(name, opt(a), opt(b)));
+                }
+            };
+            field(Field::Distinct, pick(|s| Some(s.distinct)));
+            if rules.pass_generated {
+                field(Field::Generated, pick(|s| Some(s.generated)));
+            }
+            // TLC prints depth 1 for a search with no distinct state, warpspec 0
+            let empty = r.is_some_and(|s| s.distinct == 0) && w.is_some_and(|s| s.distinct == 0);
+            if rules.pass_depth && !empty {
+                field(Field::Depth, pick(|s| s.depth));
+            }
+            if r.is_none() || w.is_none() {
+                out.push(mismatch(
+                    Field::Distinct,
+                    format!("{r:?}"),
+                    format!("{w:?}"),
+                ));
+            }
+        }
+        if rules.invariant
+            && let (Outcome::Invariant(a), Outcome::Invariant(b)) =
+                (&reference.outcome, &ws.outcome)
+            && a != b
+        {
+            out.push(mismatch(Field::Invariant, a.clone(), b.clone()));
+        }
+        if rules.trace
+            && matches!(reference.outcome, Outcome::Invariant(_) | Outcome::Deadlock)
+            && reference.trace != ws.trace
+        {
+            out.push(mismatch(Field::Trace, opt(reference.trace), opt(ws.trace)));
+        }
+        if rules.violations && reference.violations != ws.violations {
+            out.push(mismatch(
+                Field::Violations,
+                format!("{:?}", reference.violations),
+                format!("{:?}", ws.violations),
+            ));
+        }
+    }
+    if out.is_empty() {
+        CheckResult::Agree
+    } else {
+        CheckResult::Mismatch { mismatches: out }
+    }
+}
+
+/// `cargo xtask fuzz diff`
+#[derive(Debug, Args)]
+pub struct DiffArgs {
+    /// Specs to generate
+    #[arg(long, default_value_t = 200)]
+    pub count: u64,
+    /// The campaign seed; spec i is generated from it and i (default: drawn from the clock
+    /// and printed)
+    #[arg(long)]
+    pub seed: Option<u64>,
+    /// The first spec index, to continue a campaign
+    #[arg(long, default_value_t = 0)]
+    pub first: u64,
+    /// Check only these spec indexes (repeatable), to reproduce
+    #[arg(long)]
+    pub only: Vec<u64>,
+    /// The checks to run (default: every one this build has)
+    #[arg(long, value_delimiter = ',')]
+    pub checks: Vec<Check>,
+    /// Specs checked at once
+    #[arg(long, default_value_t = 4)]
+    pub jobs: usize,
+    /// Where summary.json, specs.tsv and the reproducers go
+    #[arg(long)]
+    pub out: PathBuf,
+    /// The warpspec binary, with tla-gpu-gen beside it (default:
+    /// ~/.cache/tla-gpu/target-fuzz/release/warpspec)
+    #[arg(long, env = "WARPSPEC_BIN")]
+    pub warpspec: Option<PathBuf>,
+    /// The tla2tools jar TLC runs from (default: tools/tla2tools.jar, or the main
+    /// checkout's from a linked worktree)
+    #[arg(long, env = "TLA2TOOLS_JAR")]
+    pub tla2tools: Option<PathBuf>,
+    /// The java executable
+    #[arg(long, env = "JAVA", default_value = "java")]
+    pub java: PathBuf,
+    /// warpspec's cache directory (default: <out>/warpspec-cache)
+    #[arg(long)]
+    pub cache_dir: Option<PathBuf>,
+    /// The limit on one check of one spec, in seconds
+    #[arg(long, default_value_t = 120)]
+    pub timeout: u64,
+    /// Predicate evaluations the minimizer may spend on each mismatch; 0 keeps the spec as
+    /// generated
+    #[arg(long, default_value_t = 150)]
+    pub minimize_budget: usize,
+    /// The limit on one check of a candidate while minimizing, in seconds: a shrink that
+    /// drops a bound can leave a state space with no end, and such a candidate keeps nothing
+    #[arg(long, default_value_t = 30)]
+    pub minimize_timeout: u64,
+    /// Keep each spec's working directory
+    #[arg(long)]
+    pub keep_work: bool,
+}
+
+/// `cargo xtask fuzz minimize`
+#[derive(Debug, Args)]
+pub struct MinimizeArgs {
+    /// The module; TLC needs its file name to be its module name
+    pub module: PathBuf,
+    /// Its cfg (default: the .cfg beside it)
+    pub cfg: Option<PathBuf>,
+    /// The check whose mismatch to keep
+    #[arg(long, value_enum, default_value = "bfs")]
+    pub check: Check,
+    /// The -dfid / --dfid depth for the dfid check
+    #[arg(long, default_value_t = 4)]
+    pub dfid: u32,
+    /// Where the minimized module, cfg and repro.json go
+    #[arg(long)]
+    pub out: PathBuf,
+    #[arg(long, env = "WARPSPEC_BIN")]
+    pub warpspec: Option<PathBuf>,
+    #[arg(long, env = "TLA2TOOLS_JAR")]
+    pub tla2tools: Option<PathBuf>,
+    #[arg(long, env = "JAVA", default_value = "java")]
+    pub java: PathBuf,
+    #[arg(long, default_value_t = 120)]
+    pub timeout: u64,
+    #[arg(long, default_value_t = 400)]
+    pub budget: usize,
+    /// The limit on one check of a candidate, in seconds
+    #[arg(long, default_value_t = 30)]
+    pub minimize_timeout: u64,
+}
+
+/// Resolves the checkers: warpspec (default: the release build in
+/// ~/.cache/tla-gpu/target-fuzz), TLC from `tla2tools` (default: `tools/tla2tools.jar`, or the
+/// main checkout's from a linked worktree) and warpspec's cache
+pub fn oracles(
+    root: &Path,
+    warpspec: Option<&Path>,
+    tla2tools: Option<&Path>,
+    java: &Path,
+    cache_dir: PathBuf,
+    timeout: u64,
+) -> Result<Oracles> {
+    let bin = match warpspec {
+        Some(b) => b.to_path_buf(),
+        None => util::cache_dir()?.join("target-fuzz/release/warpspec"),
+    };
+    let bin = WarpspecBin::resolve(&bin)?;
+    for b in [bin.path().to_path_buf(), bin.generator()] {
+        if !b.is_file() {
+            bail!(
+                "{} is missing; build it with `CARGO_TARGET_DIR=~/.cache/tla-gpu/target-fuzz cargo build --release -p warpspec -p tla-gpu-gen` or pass --warpspec",
+                b.display()
+            );
+        }
+    }
+    let jar = match tla2tools {
+        Some(j) => util::absolute(j)?,
+        None => crate::verify::trace_validate::tools_dir(root, None)?.join("tla2tools.jar"),
+    };
+    if !jar.is_file() {
+        bail!(
+            "{} is missing; pass --tla2tools or set TLA2TOOLS_JAR",
+            jar.display()
+        );
+    }
+    fs::create_dir_all(&cache_dir)?;
+    let timeout = Duration::from_secs(timeout);
+    Ok(Oracles {
+        tlc: Tlc {
+            java: java.to_path_buf(),
+            jar,
+            timeout,
+        },
+        warpspec: Warpspec {
+            bin,
+            cache_dir: util::absolute(&cache_dir)?,
+            timeout,
+        },
+        xtask: std::env::current_exe().wrap_err("find the xtask binary")?,
+    })
+}
+
+/// The `-dfid` depth spec `seed` is checked to
+pub fn dfid_depth(spec_seed: u64) -> u32 {
+    2 + (spec_seed % 4) as u32
+}
+
+/// One spec's result in the campaign
+#[derive(Clone, Debug, Serialize)]
+pub struct SpecResult {
+    pub index: u64,
+    pub spec_seed: u64,
+    pub features: Vec<&'static str>,
+    pub checks: BTreeMap<Check, CheckResult>,
+    /// Where its reproducers went
+    pub reproducers: Vec<String>,
+}
+
+impl SpecResult {
+    /// The spec's class: `mismatch`, `agree` when the bfs check compared, else why it did
+    /// not
+    pub fn class(&self) -> String {
+        if self
+            .checks
+            .values()
+            .any(|c| matches!(c, CheckResult::Mismatch { .. }))
+        {
+            return "mismatch".into();
+        }
+        if let Some(kind) = self.checks.values().find_map(|c| match c {
+            CheckResult::Deviation { kind, .. } => Some(kind),
+            _ => None,
+        }) {
+            return format!("deviation/{}", kind.label());
+        }
+        match self.checks.get(&Check::Bfs) {
+            Some(CheckResult::Agree) => "agree".into(),
+            Some(CheckResult::Unanswered { why, .. }) => (*why).into(),
+            _ => self
+                .checks
+                .values()
+                .find_map(|c| match c {
+                    CheckResult::Unanswered { why, .. } => Some((*why).to_string()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "agree".into()),
+        }
+    }
+}
+
+/// Writes a spec into `dir` as `Fuzz.tla` and `Fuzz.cfg`
+pub fn write_spec(dir: &Path, spec: &Spec) -> Result<()> {
+    write_case(dir, MODULE, &spec.module(), &spec.cfg())
+}
+
+fn write_case(dir: &Path, module: &str, tla: &str, cfg: &str) -> Result<()> {
+    fs::create_dir_all(dir).wrap_err_with(|| format!("create {}", dir.display()))?;
+    fs::write(dir.join(format!("{module}.tla")), tla)?;
+    fs::write(dir.join(format!("{module}.cfg")), cfg)?;
+    Ok(())
+}
+
+/// What every spec of a campaign shares
+pub struct Campaign<'a> {
+    pub oracles: &'a Oracles,
+    pub seed: u64,
+    pub checks: &'a [Check],
+    /// Where each spec's working directory goes
+    pub work: &'a Path,
+    /// Where the reproducers go, under `mismatches/`
+    pub out: &'a Path,
+    /// Predicate evaluations per mismatch
+    pub budget: usize,
+    /// The limit on one check of a candidate while minimizing
+    pub minimize_timeout: Duration,
+}
+
+/// Runs the campaign's checks on its spec `index`, minimizing every mismatch into
+/// `<out>/mismatches/`
+pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
+    let Campaign {
+        oracles,
+        seed,
+        checks,
+        work,
+        out,
+        budget,
+        minimize_timeout,
+    } = *c;
+    let spec_seed = spec::spec_seed(seed, index);
+    let spec = spec::generate(spec_seed);
+    let dfid = dfid_depth(spec_seed);
+    let dir = work.join(index.to_string());
+    write_spec(&dir, &spec)?;
+    let mut results = BTreeMap::new();
+    let runs;
+    {
+        let mut session = Session::for_spec(oracles, &dir, &spec, dfid);
+        for &c in checks {
+            results.insert(c, session.check(c)?);
+        }
+        runs = session.runs();
+    }
+    let mut reproducers = Vec::new();
+    let mut seen = Vec::new();
+    for result in results.values() {
+        let CheckResult::Mismatch { mismatches } = result else {
+            continue;
+        };
+        for m in mismatches {
+            let sig = m.signature();
+            if seen.contains(&sig) {
+                continue;
+            }
+            seen.push(sig.clone());
+            let name = format!(
+                "{seed}-{index}-{}-{}",
+                m.check.label(),
+                serde_json::to_value(m.field)?
+                    .as_str()
+                    .unwrap_or("field")
+                    .replace('_', "-")
+            );
+            let target = out.join("mismatches").join(&name);
+            let minimized = shrink_spec(
+                &oracles.with_timeout(minimize_timeout),
+                &spec,
+                dfid,
+                &sig,
+                &dir,
+                budget,
+            )?;
+            write_spec(&target.join("original"), &spec)?;
+            write_spec(&target, &minimized.value)?;
+            let min_runs = {
+                let mut s = Session::for_spec(oracles, &target, &minimized.value, dfid);
+                let r = s.check(m.check)?;
+                json!({ "result": r, "runs": s.runs() })
+            };
+            let repro = json!({
+                "campaign_seed": seed,
+                "index": index,
+                "spec_seed": spec_seed,
+                "dfid_depth": dfid,
+                "signature": sig,
+                "mismatch": m,
+                "features": spec.features(),
+                "original": { "size": spec.size(), "runs": runs },
+                "minimized": {
+                    "size": minimized.value.size(),
+                    "tests": minimized.tests,
+                    "steps": minimized.steps,
+                    "budget_exhausted": minimized.exhausted,
+                    "check": min_runs,
+                },
+                "reproduce": format!(
+                    "cargo xtask fuzz diff --seed {seed} --only {index} --checks {} --out <dir>",
+                    m.check.label()
+                ),
+                "warpspec": oracles.warpspec.command(&target, MODULE, ws_mode(m.check, dfid))
+                    .get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+            });
+            fs::write(
+                target.join("repro.json"),
+                serde_json::to_string_pretty(&repro)? + "\n",
+            )?;
+            reproducers.push(format!("mismatches/{name}"));
+        }
+    }
+    Ok(SpecResult {
+        index,
+        spec_seed,
+        features: spec.features().into_iter().collect(),
+        checks: results,
+        reproducers,
+    })
+}
+
+/// The warpspec mode a check runs
+fn ws_mode(check: Check, dfid: u32) -> WsMode {
+    match check {
+        Check::Bfs | Check::Jit => WsMode::Bfs,
+        Check::Threads => WsMode::Threads(4),
+        Check::Compact => WsMode::Compact,
+        Check::Continue => WsMode::Continue,
+        Check::Dfid => WsMode::Dfid(dfid),
+    }
+}
+
+/// Whether `sig` still fails when `check` runs on the case in `dir`
+fn still_fails(
+    oracles: &Oracles,
+    dir: &Path,
+    module: &str,
+    spec: Option<&Spec>,
+    dfid: u32,
+    sig: &Signature,
+) -> Result<bool> {
+    let mut s = match spec {
+        Some(spec) => Session::for_spec(oracles, dir, spec, dfid),
+        None => Session::new(oracles, dir, module, dfid),
+    };
+    Ok(match s.check(sig.check)? {
+        CheckResult::Mismatch { mismatches } => mismatches.iter().any(|m| m.signature() == *sig),
+        _ => false,
+    })
+}
+
+fn shrink_spec(
+    oracles: &Oracles,
+    spec: &Spec,
+    dfid: u32,
+    sig: &Signature,
+    dir: &Path,
+    budget: usize,
+) -> Result<minimize::Minimized<Spec>> {
+    let mut n = 0;
+    minimize::minimize(spec.clone(), budget, |cand| {
+        n += 1;
+        let d = dir.join(format!("min-{n}"));
+        write_spec(&d, cand)?;
+        let keeps = still_fails(oracles, &d, MODULE, Some(cand), dfid, sig);
+        let _ = fs::remove_dir_all(&d);
+        keeps
+    })
+}
+
+/// Runs a campaign
+pub fn diff(root: &Path, a: &DiffArgs) -> Result<bool> {
+    let started = Instant::now();
+    let seed = a.seed.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1)
+    });
+    let out = util::absolute(&a.out)?;
+    fs::create_dir_all(&out)?;
+    let cache = match &a.cache_dir {
+        Some(c) => c.clone(),
+        None => out.join("warpspec-cache"),
+    };
+    let oracles = oracles(
+        root,
+        a.warpspec.as_deref(),
+        a.tla2tools.as_deref(),
+        &a.java,
+        cache,
+        a.timeout,
+    )?;
+    let checks = if a.checks.is_empty() {
+        Check::all()
+    } else {
+        a.checks.clone()
+    };
+    if checks.contains(&Check::Jit) && !cfg!(feature = "jit") {
+        bail!("the jit check needs xtask built with --features jit");
+    }
+    let indexes: Vec<u64> = if a.only.is_empty() {
+        (a.first..a.first + a.count).collect()
+    } else {
+        a.only.clone()
+    };
+    util::say(&format!(
+        "fuzz diff: seed {seed}, {} specs, checks {}, {} jobs, TLC {}",
+        indexes.len(),
+        checks
+            .iter()
+            .map(|c| c.label())
+            .collect::<Vec<_>>()
+            .join(","),
+        a.jobs,
+        oracles.tlc.jar.display()
+    ));
+    let work = out.join("work");
+    fs::create_dir_all(&work)?;
+    let campaign = Campaign {
+        oracles: &oracles,
+        seed,
+        checks: &checks,
+        work: &work,
+        out: &out,
+        budget: a.minimize_budget,
+        minimize_timeout: Duration::from_secs(a.minimize_timeout),
+    };
+    let done = Mutex::new(0usize);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(a.jobs.max(1))
+        .build()?;
+    let results: Vec<SpecResult> = pool.install(|| {
+        indexes
+            .par_iter()
+            .map(|&i| {
+                let r = run_spec(&campaign, i).wrap_err_with(|| format!("spec {i}"))?;
+                if !a.keep_work {
+                    let _ = fs::remove_dir_all(work.join(i.to_string()));
+                }
+                let mut n = done.lock().map_err(|_| eyre!("progress lock"))?;
+                *n += 1;
+                let class = r.class();
+                if class == "mismatch" || *n % 50 == 0 {
+                    util::say(&format!("[{}/{}] spec {i}: {class}", *n, indexes.len()));
+                }
+                Ok(r)
+            })
+            .collect::<Result<Vec<_>>>()
+    })?;
+    if !a.keep_work {
+        let _ = fs::remove_dir_all(&work);
+    }
+    let summary = summarize(seed, &checks, &results, &oracles, started.elapsed());
+    fs::write(
+        out.join("summary.json"),
+        serde_json::to_string_pretty(&summary)? + "\n",
+    )?;
+    let mut tsv = vec!["index\tspec_seed\tclass\tchecks\tfeatures\treproducers".to_string()];
+    for r in &results {
+        let checks: Vec<String> = r
+            .checks
+            .iter()
+            .map(|(c, res)| {
+                let s = match res {
+                    CheckResult::Agree => "agree",
+                    CheckResult::Mismatch { .. } => "mismatch",
+                    CheckResult::Deviation { kind, .. } => kind.label(),
+                    CheckResult::Unanswered { why, .. } => why,
+                };
+                format!("{}={s}", c.label())
+            })
+            .collect();
+        tsv.push(format!(
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            r.index,
+            r.spec_seed,
+            r.class(),
+            checks.join(","),
+            r.features.join(","),
+            r.reproducers.join(",")
+        ));
+    }
+    util::write_lines(&out.join("specs.tsv"), &tsv)?;
+    let mismatches = summary["totals"]["mismatch"].as_u64().unwrap_or(0);
+    util::say(&format!(
+        "fuzz diff: {} specs in {:.0} s: {}",
+        results.len(),
+        started.elapsed().as_secs_f64(),
+        summary["totals"]
+    ));
+    Ok(mismatches == 0)
+}
+
+fn summarize(
+    seed: u64,
+    checks: &[Check],
+    results: &[SpecResult],
+    oracles: &Oracles,
+    elapsed: Duration,
+) -> serde_json::Value {
+    let mut totals: BTreeMap<String, u64> = BTreeMap::new();
+    let mut per_check: BTreeMap<&str, BTreeMap<String, u64>> = BTreeMap::new();
+    let mut features: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut mismatches = Vec::new();
+    let mut refusals: BTreeMap<String, u64> = BTreeMap::new();
+    for r in results {
+        *totals.entry(r.class()).or_default() += 1;
+        for f in &r.features {
+            *features.entry(f).or_default() += 1;
+        }
+        for (c, res) in &r.checks {
+            let key = match res {
+                CheckResult::Agree => "agree".to_string(),
+                CheckResult::Mismatch { mismatches: ms } => {
+                    for m in ms {
+                        mismatches.push(json!({
+                            "index": r.index,
+                            "spec_seed": r.spec_seed,
+                            "mismatch": m,
+                        }));
+                    }
+                    "mismatch".to_string()
+                }
+                CheckResult::Deviation { kind, .. } => format!("deviation/{}", kind.label()),
+                CheckResult::Unanswered { why, detail } => {
+                    if *c == Check::Bfs {
+                        let short: String = detail.chars().take(90).collect();
+                        *refusals.entry(format!("{why}: {short}")).or_default() += 1;
+                    }
+                    format!("unanswered/{why}")
+                }
+            };
+            *per_check
+                .entry(c.label())
+                .or_default()
+                .entry(key)
+                .or_default() += 1;
+        }
+    }
+    let mut refusals: Vec<(String, u64)> = refusals.into_iter().collect();
+    refusals.sort_by_key(|r| std::cmp::Reverse(r.1));
+    refusals.truncate(25);
+    json!({
+        "seed": seed,
+        "specs": results.len(),
+        "checks": checks.iter().map(|c| c.label()).collect::<Vec<_>>(),
+        "totals": totals,
+        "per_check": per_check,
+        "features": features,
+        "top_unanswered_bfs": refusals.into_iter().map(|(k, n)| json!({"why": k, "specs": n})).collect::<Vec<_>>(),
+        "mismatches": mismatches,
+        "warpspec": oracles.warpspec.bin.path(),
+        "tla2tools": oracles.tlc.jar,
+        "seconds": elapsed.as_secs_f64().round(),
+    })
+}
+
+/// `cargo xtask fuzz minimize`: shrinks a module and cfg as text while `check` keeps failing
+/// the way it first failed
+pub fn minimize_files(root: &Path, a: &MinimizeArgs) -> Result<()> {
+    let module_path = util::absolute(&a.module)?;
+    let module = module_path
+        .file_stem()
+        .ok_or_else(|| eyre!("{} has no name", module_path.display()))?
+        .to_string_lossy()
+        .into_owned();
+    let cfg_path = match &a.cfg {
+        Some(c) => util::absolute(c)?,
+        None => module_path.with_extension("cfg"),
+    };
+    let tla = super::read(&module_path)?;
+    let cfg = super::read(&cfg_path)?;
+    let out = util::absolute(&a.out)?;
+    let oracles = oracles(
+        root,
+        a.warpspec.as_deref(),
+        a.tla2tools.as_deref(),
+        &a.java,
+        out.join("warpspec-cache"),
+        a.timeout,
+    )?;
+    let work = out.join("work");
+    write_case(&work, &module, &tla, &cfg)?;
+    let first = Session::new(&oracles, &work, &module, a.dfid).check(a.check)?;
+    let CheckResult::Mismatch { mismatches } = first else {
+        bail!(
+            "the {} check does not fail on {}: {first:?}",
+            a.check.label(),
+            module_path.display()
+        );
+    };
+    let sig = mismatches[0].signature();
+    util::say(&format!("minimizing {}", mismatches[0]));
+    let mut n = 0;
+    let start = TextCase::new(&tla, &cfg);
+    let original_size = start.size();
+    let shrinking = oracles.with_timeout(Duration::from_secs(a.minimize_timeout));
+    let m = minimize::minimize(start, a.budget, |c| {
+        n += 1;
+        let d = work.join(format!("min-{n}"));
+        write_case(&d, &module, &c.module_text(), &c.cfg_text())?;
+        let keeps = still_fails(&shrinking, &d, &module, None, a.dfid, &sig);
+        let _ = fs::remove_dir_all(&d);
+        keeps
+    })?;
+    write_case(&out, &module, &m.value.module_text(), &m.value.cfg_text())?;
+    let repro = json!({
+        "source": { "module": module_path, "cfg": cfg_path, "size": original_size },
+        "signature": sig,
+        "mismatch": mismatches[0],
+        "minimized": { "size": m.value.size(), "tests": m.tests, "steps": m.steps, "budget_exhausted": m.exhausted },
+    });
+    fs::write(
+        out.join("repro.json"),
+        serde_json::to_string_pretty(&repro)? + "\n",
+    )?;
+    let _ = fs::remove_dir_all(&work);
+    let _ = fs::remove_dir_all(out.join("warpspec-cache"));
+    util::say(&format!(
+        "{} -> {} ({} of {} bytes, {} tests)",
+        module_path.display(),
+        out.display(),
+        m.value.size(),
+        original_size,
+        m.tests
+    ));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fuzz::oracle::Stats;
+
+    fn run(outcome: Outcome, stats: Option<(u64, u64, u64)>, trace: Option<u64>) -> Run {
+        Run {
+            outcome,
+            stats: stats.map(|(d, g, depth)| Stats {
+                distinct: d,
+                generated: g,
+                depth: Some(depth),
+            }),
+            trace,
+            violations: None,
+            detail: String::new(),
+            model_dir: None,
+        }
+    }
+
+    #[test]
+    fn compare_finds_each_field() {
+        let bfs = Rules::for_check(Check::Bfs);
+        let tlc = run(Outcome::Pass, Some((26, 36, 4)), None);
+        assert_eq!(
+            compare(Check::Bfs, &bfs, &tlc, &tlc.clone()),
+            CheckResult::Agree
+        );
+        let ws = run(Outcome::Pass, Some((29, 36, 4)), None);
+        let CheckResult::Mismatch { mismatches } = compare(Check::Bfs, &bfs, &tlc, &ws) else {
+            panic!("no mismatch");
+        };
+        assert_eq!(mismatches.len(), 1);
+        assert_eq!(
+            mismatches[0].signature(),
+            Signature {
+                check: Check::Bfs,
+                field: Field::Distinct,
+                kinds: None
+            }
+        );
+
+        let inv = run(Outcome::Invariant("Inv1".into()), None, Some(4));
+        let CheckResult::Mismatch { mismatches } = compare(Check::Bfs, &bfs, &tlc, &inv) else {
+            panic!("no mismatch");
+        };
+        assert_eq!(mismatches[0].signature().kinds, Some(("pass", "invariant")));
+
+        let short = run(Outcome::Invariant("Inv1".into()), None, Some(3));
+        let CheckResult::Mismatch { mismatches } = compare(Check::Bfs, &bfs, &inv, &short) else {
+            panic!("no mismatch");
+        };
+        assert_eq!(mismatches[0].field, Field::Trace);
+        // threads compares no trace
+        assert_eq!(
+            compare(
+                Check::Threads,
+                &Rules::for_check(Check::Threads),
+                &inv,
+                &short
+            ),
+            CheckResult::Agree
+        );
+
+        // an encoding stop is no answer, a fault always a mismatch
+        let enc = run(Outcome::Unanswered(Unanswered::Encoding), None, None);
+        assert!(matches!(
+            compare(Check::Bfs, &bfs, &tlc, &enc),
+            CheckResult::Unanswered {
+                why: "encoding",
+                ..
+            }
+        ));
+        let fault = run(Outcome::Fault, None, None);
+        assert!(matches!(
+            compare(Check::Bfs, &bfs, &enc, &fault),
+            CheckResult::Mismatch { .. }
+        ));
+        // an initial value outside the inferred encoding is a wrong inference
+        let init = run(Outcome::Unanswered(Unanswered::InitEncoding), None, None);
+        let CheckResult::Mismatch { mismatches } = compare(Check::Bfs, &bfs, &inv, &init) else {
+            panic!("no mismatch");
+        };
+        assert_eq!(mismatches[0].field, Field::InitEncoding);
+        assert!(matches!(
+            compare(Check::Bfs, &bfs, &enc, &init),
+            CheckResult::Unanswered { .. }
+        ));
+    }
+
+    #[test]
+    fn class_prefers_mismatch_then_bfs() {
+        let mut checks = BTreeMap::new();
+        checks.insert(
+            Check::Bfs,
+            CheckResult::Unanswered {
+                why: "encoding",
+                detail: String::new(),
+            },
+        );
+        let r = SpecResult {
+            index: 0,
+            spec_seed: 0,
+            features: vec![],
+            checks: checks.clone(),
+            reproducers: vec![],
+        };
+        assert_eq!(r.class(), "encoding");
+        checks.insert(Check::Dfid, CheckResult::Mismatch { mismatches: vec![] });
+        let r = SpecResult { checks, ..r };
+        assert_eq!(r.class(), "mismatch");
+    }
+}

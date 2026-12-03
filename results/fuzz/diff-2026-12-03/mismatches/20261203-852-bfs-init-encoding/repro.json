@@ -1,0 +1,176 @@
+{
+  "campaign_seed": 20261203,
+  "dfid_depth": 2,
+  "features": [
+    "action_param",
+    "bool_var",
+    "except",
+    "local_def",
+    "negative_literal",
+    "negative_range",
+    "nondet_init",
+    "record"
+  ],
+  "index": 852,
+  "minimized": {
+    "budget_exhausted": false,
+    "check": {
+      "result": {
+        "mismatches": [
+          {
+            "check": "bfs",
+            "field": "init_encoding",
+            "reference": "invariant Inv1",
+            "reference_kind": "invariant",
+            "warpspec": "initial value 0 does not fit Int { lo: Some(0), hi: Some(-1), lo_e: Encoding, hi_e: Encoding }",
+            "warpspec_kind": "encoding_init"
+          }
+        ],
+        "status": "mismatch"
+      },
+      "runs": {
+        "tlc/bfs": {
+          "detail": "Error: Invariant Inv1 is violated by the initial state:",
+          "outcome": {
+            "kind": "invariant",
+            "name": "Inv1"
+          },
+          "stats": null,
+          "trace": 1,
+          "violations": null
+        },
+        "warpspec/bfs": {
+          "detail": "initial value 0 does not fit Int { lo: Some(0), hi: Some(-1), lo_e: Encoding, hi_e: Encoding }",
+          "outcome": {
+            "kind": "unanswered",
+            "name": "init_encoding"
+          },
+          "stats": null,
+          "trace": null,
+          "violations": null
+        }
+      }
+    },
+    "size": 15,
+    "steps": 12,
+    "tests": 38
+  },
+  "mismatch": {
+    "check": "bfs",
+    "field": "init_encoding",
+    "reference": "invariant Inv1",
+    "reference_kind": "invariant",
+    "warpspec": "initial value 0 does not fit Int { lo: Some(-13), hi: Some(-3), lo_e: Encoding, hi_e: Encoding }",
+    "warpspec_kind": "encoding_init"
+  },
+  "original": {
+    "runs": {
+      "tlc/bfs": {
+        "detail": "Error: Invariant Inv1 is violated by the initial state:",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": null,
+        "trace": 1,
+        "violations": null
+      },
+      "tlc/continue": {
+        "detail": "Error: Invariant Inv1 is violated by the initial state:",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": {
+          "depth": 2,
+          "distinct": 3,
+          "generated": 7
+        },
+        "trace": 1,
+        "violations": {
+          "Inv1": 1,
+          "Inv2": 1
+        }
+      },
+      "tlc/dfid-2": {
+        "detail": "Error: Invariant Inv1 is violated by the initial state:",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": null,
+        "trace": 1,
+        "violations": null
+      },
+      "warpspec/bfs": {
+        "detail": "initial value 0 does not fit Int { lo: Some(-13), hi: Some(-3), lo_e: Encoding, hi_e: Encoding }",
+        "outcome": {
+          "kind": "unanswered",
+          "name": "init_encoding"
+        },
+        "stats": null,
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/compact": {
+        "detail": "initial value 0 does not fit Int { lo: Some(-13), hi: Some(-3), lo_e: Encoding, hi_e: Encoding }",
+        "outcome": {
+          "kind": "unanswered",
+          "name": "init_encoding"
+        },
+        "stats": null,
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/continue": {
+        "detail": "initial value 0 does not fit Int { lo: Some(-13), hi: Some(-3), lo_e: Encoding, hi_e: Encoding }",
+        "outcome": {
+          "kind": "unanswered",
+          "name": "init_encoding"
+        },
+        "stats": null,
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/dfid-2": {
+        "detail": "initial value 0 does not fit Int { lo: Some(-13), hi: Some(-3), lo_e: Encoding, hi_e: Encoding }",
+        "outcome": {
+          "kind": "unanswered",
+          "name": "init_encoding"
+        },
+        "stats": null,
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/threads-4": {
+        "detail": "initial value 0 does not fit Int { lo: Some(-13), hi: Some(-3), lo_e: Encoding, hi_e: Encoding }",
+        "outcome": {
+          "kind": "unanswered",
+          "name": "init_encoding"
+        },
+        "stats": null,
+        "trace": null,
+        "violations": null
+      }
+    },
+    "size": 129
+  },
+  "reproduce": "cargo xtask fuzz diff --seed 20261203 --only 852 --checks bfs --out <dir>",
+  "signature": {
+    "check": "bfs",
+    "field": "init_encoding",
+    "kinds": null
+  },
+  "spec_seed": 7904840474124898960,
+  "warpspec": [
+    "check",
+    "Fuzz.tla",
+    "Fuzz.cfg",
+    "--cpu",
+    "--json",
+    "--threads",
+    "1",
+    "--cache-dir",
+    "~/.cache/tla-gpu/fuzz-diff/diff-2026-12-03/warpspec-cache"
+  ]
+}

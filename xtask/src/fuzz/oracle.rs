@@ -1,0 +1,552 @@
+//! One check of a module and cfg by TLC or by warpspec in one of its modes, parsed into the
+//! terms `fuzz diff` compares: the verdict, TLC's counts, the counterexample's length and,
+//! for `-continue`, every invariant violated with its shortest trace
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use color_eyre::eyre::Result;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+use super::adapter::{WarpspecBin, generator_crashed, init_outside_encoding, one_line};
+use crate::util::{self, Waited};
+
+/// How a check ended
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "name", rename_all = "snake_case")]
+pub enum Outcome {
+    /// Every reachable state was searched, with no violation
+    Pass,
+    /// The named invariant was violated
+    Invariant(String),
+    Deadlock,
+    /// An ASSUME was false
+    Assumption,
+    /// An expression failed to evaluate
+    EvalError,
+    /// warpspec itself failed: a crash, a build error, output it should not give. A bug
+    Fault,
+    /// No answer to compare: why
+    Unanswered(Unanswered),
+}
+
+/// Why a check gave no answer to compare
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unanswered {
+    /// warpspec's encoding overflow, which also stands for an action that failed to evaluate
+    Encoding,
+    /// warpspec stopped because an initial value does not fit the encoding it inferred. Init
+    /// produced the value, so the inferred range or shape is wrong: `fuzz diff` counts this
+    /// as a mismatch wherever TLC gave a verdict
+    InitEncoding,
+    /// warpspec declined the spec, or filled its table
+    Refused,
+    Timeout,
+    /// TLC rejected the spec or crashed
+    Tlc,
+    /// The JIT could not lower or compile the model
+    Jit,
+}
+
+impl Outcome {
+    /// A short label: the verdict's kind, without the invariant's name
+    pub fn label(&self) -> &'static str {
+        match self {
+            Outcome::Pass => "pass",
+            Outcome::Invariant(_) => "invariant",
+            Outcome::Deadlock => "deadlock",
+            Outcome::Assumption => "assumption",
+            Outcome::EvalError => "eval_error",
+            Outcome::Fault => "fault",
+            Outcome::Unanswered(u) => match u {
+                Unanswered::Encoding => "encoding",
+                Unanswered::InitEncoding => "encoding_init",
+                Unanswered::Refused => "refused",
+                Unanswered::Timeout => "timeout",
+                Unanswered::Tlc => "tlc_unanswered",
+                Unanswered::Jit => "jit_unanswered",
+            },
+        }
+    }
+
+    pub fn answered(&self) -> bool {
+        !matches!(self, Outcome::Unanswered(_))
+    }
+}
+
+impl fmt::Display for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Outcome::Invariant(n) => write!(f, "invariant {n}"),
+            o => f.write_str(o.label()),
+        }
+    }
+}
+
+/// TLC's counts for a search
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stats {
+    pub distinct: u64,
+    pub generated: u64,
+    /// The search's depth; TLC prints none for `-dfid`
+    pub depth: Option<u64>,
+}
+
+/// One check's result
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    pub outcome: Outcome,
+    /// The counts, meaningful for a search that went to its end
+    pub stats: Option<Stats>,
+    /// The counterexample's length in states
+    pub trace: Option<u64>,
+    /// With `-continue`: each violated invariant, and `deadlock`, with its shortest trace
+    pub violations: Option<BTreeMap<String, u64>>,
+    /// The message behind the outcome, on one line
+    pub detail: String,
+    /// warpspec's cached model directory, which holds the generated `model.rs`
+    #[serde(skip)]
+    pub model_dir: Option<PathBuf>,
+}
+
+impl Run {
+    pub(crate) fn new(outcome: Outcome, detail: impl Into<String>) -> Self {
+        Self {
+            outcome,
+            stats: None,
+            trace: None,
+            violations: None,
+            detail: detail.into(),
+            model_dir: None,
+        }
+    }
+}
+
+/// How TLC searches
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub enum TlcMode {
+    /// Breadth first on one worker, so a counterexample is a shortest one
+    Bfs,
+    /// `-continue -deadlock`: past every invariant violation, without deadlock checking
+    Continue,
+    /// `-dfid N`
+    Dfid(u32),
+}
+
+/// How warpspec searches
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub enum WsMode {
+    /// The CPU's breadth-first search on one thread
+    Bfs,
+    /// The same on several threads
+    Threads(u32),
+    /// `--compact`: the visited set in compact buckets
+    Compact,
+    /// `--continue --no-deadlock`, to compare with TLC's `-continue -deadlock`
+    Continue,
+    /// `--dfid N`
+    Dfid(u32),
+}
+
+/// TLC, run from a tla2tools jar
+#[derive(Clone, Debug)]
+pub struct Tlc {
+    pub java: PathBuf,
+    pub jar: PathBuf,
+    pub timeout: Duration,
+}
+
+impl Tlc {
+    /// Checks `<dir>/<module>.tla` under `<dir>/<module>.cfg`
+    pub fn check(&self, dir: &Path, module: &str, mode: TlcMode) -> Result<Run> {
+        let meta = dir.join(format!("tlc-states-{}", std::process::id()));
+        let mut cmd = Command::new(&self.java);
+        cmd.args(["-XX:+UseSerialGC", "-Xss4m", "-Xmx1g", "-cp"])
+            .arg(&self.jar)
+            .args([
+                "tlc2.TLC",
+                "-workers",
+                "1",
+                "-nowarning",
+                "-noGenerateSpecTE",
+            ])
+            .arg("-metadir")
+            .arg(&meta)
+            .arg("-config")
+            .arg(format!("{module}.cfg"))
+            .current_dir(dir);
+        match mode {
+            TlcMode::Bfs => {}
+            TlcMode::Continue => {
+                cmd.args(["-continue", "-deadlock"]);
+            }
+            TlcMode::Dfid(d) => {
+                cmd.arg("-dfid").arg(d.to_string());
+            }
+        }
+        cmd.arg(module);
+        let waited = util::capture(&mut cmd, Some(self.timeout))?;
+        let _ = std::fs::remove_dir_all(&meta);
+        Ok(match waited {
+            Waited::TimedOut => Run::new(Outcome::Unanswered(Unanswered::Timeout), "TLC timed out"),
+            Waited::Done(c) => parse_tlc(&c.both(), c.status.code(), mode),
+        })
+    }
+}
+
+static STATS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^(\d+) states generated, (\d+) distinct states found").expect("regex")
+});
+static DEPTH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"The depth of the complete state graph search is (\d+)\.").expect("regex")
+});
+static VIOLATED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Error: Invariant (\S+) is violated").expect("regex"));
+static STATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^State (\d+):").expect("regex"));
+
+/// Parses TLC's output, given its exit status
+pub fn parse_tlc(out: &str, code: Option<i32>, mode: TlcMode) -> Run {
+    let stats = STATS.captures_iter(out).last().map(|c| Stats {
+        generated: c[1].parse().unwrap_or(0),
+        distinct: c[2].parse().unwrap_or(0),
+        depth: DEPTH
+            .captures_iter(out)
+            .last()
+            .and_then(|d| d[1].parse().ok()),
+    });
+    // each error with the length of the trace printed after it
+    let mut errors: Vec<(String, u64)> = Vec::new();
+    for line in out.lines() {
+        if let Some(c) = VIOLATED.captures(line) {
+            // an initial state's violation prints the state with no `State 1:` line
+            let initial = u64::from(line.contains("violated by the initial state"));
+            errors.push((c[1].to_string(), initial));
+        } else if line.starts_with("Error: Deadlock reached") {
+            errors.push(("deadlock".into(), 0));
+        } else if let Some(c) = STATE.captures(line)
+            && let Some(last) = errors.last_mut()
+        {
+            last.1 = last.1.max(c[1].parse().unwrap_or(0));
+        }
+    }
+    let first_error = out
+        .lines()
+        .find(|l| l.starts_with("Error:") && !l.contains("The behavior up to this point"))
+        .map(one_line)
+        .unwrap_or_default();
+    let outcome = match (mode, code) {
+        (TlcMode::Continue, Some(0 | 12)) => match errors.first() {
+            Some((name, _)) => Outcome::Invariant(name.clone()),
+            None => Outcome::Pass,
+        },
+        (_, Some(0)) => Outcome::Pass,
+        (_, Some(10)) => Outcome::Assumption,
+        (_, Some(11)) => Outcome::Deadlock,
+        (_, Some(12)) => match errors.first() {
+            Some((name, _)) if name != "deadlock" => Outcome::Invariant(name.clone()),
+            _ => Outcome::Unanswered(Unanswered::Tlc),
+        },
+        (_, Some(75..=77)) => Outcome::EvalError,
+        _ => Outcome::Unanswered(Unanswered::Tlc),
+    };
+    let mut run = Run::new(outcome, first_error);
+    if run.outcome == Outcome::Pass && stats.is_none() {
+        run.outcome = Outcome::Unanswered(Unanswered::Tlc);
+        run.detail = "TLC printed no statistics".into();
+    }
+    run.stats = stats;
+    run.trace = errors.first().map(|(_, n)| *n);
+    if mode == TlcMode::Continue {
+        let mut map = BTreeMap::new();
+        for (name, n) in errors {
+            let e = map.entry(name).or_insert(n);
+            *e = (*e).min(n);
+        }
+        run.violations = Some(map);
+    }
+    run
+}
+
+/// warpspec, with the generator built beside it
+#[derive(Clone, Debug)]
+pub struct Warpspec {
+    pub bin: WarpspecBin,
+    /// One cache for the campaign: every mode of a spec reuses the runner built for it
+    pub cache_dir: PathBuf,
+    pub timeout: Duration,
+}
+
+impl Warpspec {
+    pub fn command(&self, dir: &Path, module: &str, mode: WsMode) -> Command {
+        let mut cmd = Command::new(self.bin.path());
+        cmd.arg("check")
+            .arg(format!("{module}.tla"))
+            .arg(format!("{module}.cfg"))
+            .args(["--cpu", "--json", "--threads"])
+            .arg(match mode {
+                WsMode::Threads(n) => n.to_string(),
+                _ => "1".into(),
+            })
+            .arg("--cache-dir")
+            .arg(&self.cache_dir)
+            .current_dir(dir)
+            .env("WARPSPEC_GEN", self.bin.generator())
+            .env_remove("WARPSPEC_CACHE_DIR");
+        match mode {
+            WsMode::Bfs | WsMode::Threads(_) => {}
+            WsMode::Compact => {
+                cmd.args(["--compact", "2^14"]);
+            }
+            WsMode::Continue => {
+                cmd.args(["--continue", "--no-deadlock"]);
+            }
+            WsMode::Dfid(d) => {
+                cmd.arg("--dfid").arg(d.to_string());
+            }
+        }
+        cmd
+    }
+
+    pub fn check(&self, dir: &Path, module: &str, mode: WsMode) -> Result<Run> {
+        let mut cmd = self.command(dir, module, mode);
+        Ok(match util::capture(&mut cmd, Some(self.timeout))? {
+            Waited::TimedOut => Run::new(
+                Outcome::Unanswered(Unanswered::Timeout),
+                "warpspec timed out",
+            ),
+            Waited::Done(c) => {
+                let mut run = parse_warpspec(&c.stdout, c.status.code());
+                if run.outcome == Outcome::Fault && run.detail.is_empty() {
+                    run.detail = one_line(&util::tail_lines(&c.stderr, 5));
+                }
+                run
+            }
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Report {
+    result: String,
+    exit_code: i32,
+    stats: Option<ReportStats>,
+    violation: Option<ReportViolation>,
+    #[serde(default)]
+    trace: Option<Vec<serde_json::Value>>,
+    error: Option<ReportError>,
+    violations: Option<Vec<Found>>,
+    cache: Option<ReportCache>,
+}
+
+#[derive(Deserialize)]
+struct ReportStats {
+    distinct: u64,
+    generated: u64,
+    depth: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct ReportViolation {
+    kind: Option<String>,
+    property: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct ReportError {
+    #[serde(default)]
+    kind: String,
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Found {
+    kind: String,
+    name: Option<String>,
+    depth: u64,
+}
+
+#[derive(Deserialize)]
+struct ReportCache {
+    dir: Option<PathBuf>,
+}
+
+/// Parses warpspec's `--json` report, trusted only when warpspec exited with the code it
+/// names
+pub fn parse_warpspec(json: &str, code: Option<i32>) -> Run {
+    let report: Report = match serde_json::from_str(json.trim()) {
+        Ok(r) => r,
+        Err(e) => return Run::new(Outcome::Fault, format!("no JSON report: {e}")),
+    };
+    if code != Some(report.exit_code) {
+        return Run::new(
+            Outcome::Fault,
+            format!(
+                "the report names exit code {}, the process gave {code:?}",
+                report.exit_code
+            ),
+        );
+    }
+    let error = report.error.unwrap_or_default();
+    let message = one_line(error.message.as_deref().unwrap_or(""));
+    let outcome = match report.result.as_str() {
+        "ok" => Outcome::Pass,
+        "violation" => match report.violation {
+            Some(ReportViolation {
+                kind: Some(k),
+                property,
+            }) if k == "temporal" || k == "action" => {
+                Outcome::Invariant(format!("{k}:{}", property.unwrap_or_default()))
+            }
+            Some(v) => Outcome::Invariant(v.property.unwrap_or_default()),
+            None => Outcome::Fault,
+        },
+        "deadlock" => Outcome::Deadlock,
+        "error" => match error.kind.as_str() {
+            "assumption" => Outcome::Assumption,
+            "encoding_overflow" => Outcome::Unanswered(Unanswered::Encoding),
+            _ => Outcome::EvalError,
+        },
+        "stopped" => match error.kind.as_str() {
+            "generation" if generator_crashed(&message) => Outcome::Fault,
+            "generation" if init_outside_encoding(&message) => {
+                Outcome::Unanswered(Unanswered::InitEncoding)
+            }
+            "generation" | "capacity" => Outcome::Unanswered(Unanswered::Refused),
+            _ => Outcome::Fault,
+        },
+        _ => Outcome::Fault,
+    };
+    let mut run = Run::new(outcome, message);
+    run.stats = report.stats.map(|s| Stats {
+        distinct: s.distinct,
+        generated: s.generated,
+        depth: s.depth,
+    });
+    run.trace = report
+        .trace
+        .filter(|t| !t.is_empty())
+        .map(|t| t.len() as u64);
+    run.model_dir = report.cache.and_then(|c| c.dir);
+    if let Some(found) = report.violations {
+        let mut map = BTreeMap::new();
+        for f in found {
+            let name = match f.kind.as_str() {
+                "invariant" => f.name.unwrap_or_default(),
+                "deadlock" => "deadlock".into(),
+                // an overflow is no verdict TLC could match
+                _ => {
+                    run.outcome = Outcome::Unanswered(Unanswered::Encoding);
+                    continue;
+                }
+            };
+            let e = map.entry(name).or_insert(f.depth);
+            *e = (*e).min(f.depth);
+        }
+        run.violations = Some(map);
+    }
+    run
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tlc_pass_and_violation() {
+        let pass = "Model checking completed. No error has been found.\n\
+            36 states generated, 26 distinct states found, 0 states left on queue.\n\
+            The depth of the complete state graph search is 4.\n";
+        let run = parse_tlc(pass, Some(0), TlcMode::Bfs);
+        assert_eq!(run.outcome, Outcome::Pass);
+        assert_eq!(
+            run.stats,
+            Some(Stats {
+                distinct: 26,
+                generated: 36,
+                depth: Some(4)
+            })
+        );
+
+        let violation = "Error: Invariant Inv2 is violated.\n\
+            Error: The behavior up to this point is:\n\
+            State 1: <Initial predicate>\n/\\ x = 1\n\n\
+            State 2: <A line 8, col 11 to line 8, col 88 of module Q>\n/\\ x = 2\n\n\
+            State 3: <A line 8, col 11 to line 8, col 88 of module Q>\n/\\ x = 3\n\n\
+            36 states generated, 26 distinct states found, 14 states left on queue.\n";
+        let run = parse_tlc(violation, Some(12), TlcMode::Bfs);
+        assert_eq!(run.outcome, Outcome::Invariant("Inv2".into()));
+        assert_eq!(run.trace, Some(3));
+        assert_eq!(run.detail, "Error: Invariant Inv2 is violated.");
+
+        // -continue exits 0 with every violation it met, each with its own trace
+        let cont = format!(
+            "{violation}Error: Invariant Inv1 is violated.\nError: The behavior up to this point is:\n\
+             State 1: <Initial predicate>\n\
+             Error: Invariant Inv2 is violated.\nState 1: <Initial predicate>\nState 2: <A>\n\
+             338 states generated, 136 distinct states found, 0 states left on queue.\n"
+        );
+        let run = parse_tlc(&cont, Some(0), TlcMode::Continue);
+        assert_eq!(run.outcome, Outcome::Invariant("Inv2".into()));
+        assert_eq!(
+            run.violations,
+            Some(BTreeMap::from([("Inv1".into(), 1), ("Inv2".into(), 2)]))
+        );
+        assert_eq!(run.stats.map(|s| s.distinct), Some(136));
+
+        let initial = "Error: Invariant Inv1 is violated by the initial state:\n/\\ x = 0\n";
+        assert_eq!(parse_tlc(initial, Some(12), TlcMode::Bfs).trace, Some(1));
+
+        let rejected = "Error: The invariant of Inv1 is equal to FALSE\n";
+        assert_eq!(
+            parse_tlc(rejected, Some(150), TlcMode::Bfs).outcome,
+            Outcome::Unanswered(Unanswered::Tlc)
+        );
+    }
+
+    #[test]
+    fn warpspec_reports() {
+        let pass = r#"{"result":"ok","exit_code":0,"stats":{"distinct":7,"generated":12,"depth":3},"cache":{"dir":"/c/models/k"}}"#;
+        let run = parse_warpspec(pass, Some(0));
+        assert_eq!(run.outcome, Outcome::Pass);
+        assert_eq!(
+            run.stats,
+            Some(Stats {
+                distinct: 7,
+                generated: 12,
+                depth: Some(3)
+            })
+        );
+        assert_eq!(run.model_dir, Some(PathBuf::from("/c/models/k")));
+        // a report the exit status contradicts is warpspec's fault
+        assert_eq!(parse_warpspec(pass, Some(1)).outcome, Outcome::Fault);
+
+        let cont = r#"{"result":"violation","exit_code":12,"stats":{"distinct":136,"generated":338,"depth":6},"violation":{"property":"Inv2"},"trace":[{},{},{},{}],"violations":[{"kind":"invariant","name":"Inv2","states":10,"depth":4},{"kind":"invariant","name":"Inv1","states":3,"depth":1}]}"#;
+        let run = parse_warpspec(cont, Some(12));
+        assert_eq!(run.outcome, Outcome::Invariant("Inv2".into()));
+        assert_eq!(run.trace, Some(4));
+        assert_eq!(
+            run.violations,
+            Some(BTreeMap::from([("Inv1".into(), 1), ("Inv2".into(), 4)]))
+        );
+
+        let encoding = r#"{"result":"violation","exit_code":12,"violation":{"property":"Inv2"},"violations":[{"kind":"invariant","name":"Inv2","states":10,"depth":4},{"kind":"encoding_overflow","name":null,"states":6,"depth":1}]}"#;
+        assert_eq!(
+            parse_warpspec(encoding, Some(12)).outcome,
+            Outcome::Unanswered(Unanswered::Encoding)
+        );
+
+        let refused = r#"{"result":"stopped","exit_code":1,"error":{"kind":"generation","message":"unsupported: RandomElement"}}"#;
+        assert_eq!(
+            parse_warpspec(refused, Some(1)).outcome,
+            Outcome::Unanswered(Unanswered::Refused)
+        );
+        let panicked = r#"{"result":"stopped","exit_code":1,"error":{"kind":"generation","message":"thread 'main' panicked at gen/src/ty.rs"}}"#;
+        assert_eq!(parse_warpspec(panicked, Some(1)).outcome, Outcome::Fault);
+    }
+}
