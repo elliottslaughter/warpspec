@@ -341,8 +341,20 @@ fn atom_error<P: Spec>(base: usize, code: u32) -> Result<()> {
 /// `liveness_violated`. With `decode`, a violated temporal property's lasso is printed to
 /// stderr as TLC prints it and its decoded states go in the object's `counterexample`
 pub fn run<P: Spec>(inline: bool, threads: usize, decode: bool, deadlock: bool) -> Result<Value> {
+    run_counted::<P>(inline, threads, decode, deadlock, &mut Totals::default())
+}
+
+/// `run`, leaving in `tot` the counts of the search as far as it went, so the caller knows
+/// the level it stopped after even when it failed
+pub fn run_counted<P: Spec>(
+    inline: bool,
+    threads: usize,
+    decode: bool,
+    deadlock: bool,
+    tot: &mut Totals,
+) -> Result<Value> {
     let mut text = None;
-    let out = search::<P>(inline, threads, decode.then_some(&mut text), deadlock)?;
+    let out = search::<P>(inline, threads, decode.then_some(&mut text), deadlock, tot)?;
     if let Some(text) = text {
         eprint!("{text}");
     }
@@ -356,22 +368,24 @@ fn search<P: Spec>(
     threads: usize,
     text: Option<&mut Option<String>>,
     deadlock: bool,
+    tot: &mut Totals,
 ) -> Result<Value> {
     let m = P::meta();
     if !(m.symmetry && !m.live.checks.is_empty()) {
-        return explore::<P>(Nodes::Fingerprints, Checks::All, inline, threads, text, deadlock);
+        return explore::<P>(Nodes::Fingerprints, Checks::All, inline, threads, text, deadlock, tot);
     }
 
     // under SYMMETRY a cycle of orbits need not be one of any behavior, and a fairness
     // condition can hold somewhere on it though no behavior through it meets it, so the
     // temporal properties are checked over every state. The counts, the safety checks and
-    // the initial and `[][A]_v` properties are the reduced search's, as TLC's are
-    let reduced = explore::<P>(Nodes::Fingerprints, Checks::Safety, inline, threads, None, deadlock)?;
+    // the initial and `[][A]_v` properties are the reduced search's, as TLC's are, and so is
+    // the level `tot` says the search stopped after
+    let reduced = explore::<P>(Nodes::Fingerprints, Checks::Safety, inline, threads, None, deadlock, tot)?;
     if reduced["status"] != "ok" {
         return Ok(reduced);
     }
 
-    let mut full = explore::<P>(Nodes::States, Checks::Temporal, inline, threads, text, deadlock)?;
+    let mut full = explore::<P>(Nodes::States, Checks::Temporal, inline, threads, text, deadlock, &mut Totals::default())?;
     for k in ["distinct", "generated_all", "generated_in_model", "depth", "widest_level"] {
         full[k] = reduced[k].clone();
     }
@@ -384,7 +398,8 @@ fn search<P: Spec>(
     Ok(full)
 }
 
-/// The search with the graph recorded, its nodes standing for `nodes`, making `checks`
+/// The search with the graph recorded, its nodes standing for `nodes`, making `checks`,
+/// leaving its counts in `tot`
 fn explore<P: Spec>(
     nodes: Nodes,
     checks: Checks,
@@ -392,6 +407,7 @@ fn explore<P: Spec>(
     threads: usize,
     text: Option<&mut Option<String>>,
     deadlock: bool,
+    tot: &mut Totals,
 ) -> Result<Value> {
     let start = Instant::now();
     let sw = P::meta().live.state_atoms.div_ceil(64).max(1);
@@ -407,7 +423,6 @@ fn explore<P: Spec>(
         ew,
     };
     let mut index = FpMap::default();
-    let mut tot = Totals::default();
     let budget = memory_budget();
 
     // Init, through the same steps as the safety driver's seed
@@ -440,7 +455,7 @@ fn explore<P: Spec>(
                 property: name,
                 lasso: None,
             };
-            return Ok(report::<P>(&tot, &g, start, v.json(), None));
+            return Ok(report::<P>(tot, &g, start, v.json(), None));
         }
     }
 
@@ -560,7 +575,7 @@ fn explore<P: Spec>(
                     property: P::meta().live.action[k].0,
                     lasso: None,
                 };
-                return Ok(report::<P>(&tot, &g, start, v.json(), None));
+                return Ok(report::<P>(tot, &g, start, v.json(), None));
             }
             Some(ActionFail::Error(k)) => {
                 atom_error::<P>(P::meta().live.state_atoms, P::meta().live.action[k].1 + 1)?;
@@ -592,7 +607,7 @@ fn explore<P: Spec>(
                 lasso: Some((lasso.stem_steps(), lasso.cycle_steps())),
             };
             let mut out = report::<P>(
-                &tot,
+                tot,
                 &g,
                 start,
                 v.json(),
@@ -615,7 +630,7 @@ fn explore<P: Spec>(
     }
 
     Ok(report::<P>(
-        &tot,
+        tot,
         &g,
         start,
         json!({"status": "ok"}),
@@ -1291,7 +1306,14 @@ mod tests {
     /// states too
     fn check_lasso<P: Spec>(property: &str, log: &str, same: bool) -> Value {
         let mut text = None;
-        let out = search::<P>(false, 2, Some(&mut text), P::meta().check_deadlock).unwrap();
+        let out = search::<P>(
+            false,
+            2,
+            Some(&mut text),
+            P::meta().check_deadlock,
+            &mut Totals::default(),
+        )
+        .unwrap();
         let text = text.expect("a lasso's text");
         assert!(
             text.starts_with(&format!(
@@ -1415,7 +1437,7 @@ mod tests {
         // without fairness the counter may stutter at x = 0 forever, which never reaches
         // x = 3: a lasso of one state. TLC's search prints one that climbs to x = 2 first
         let mut text = None;
-        let out = search::<live_unfair::Params>(false, 2, Some(&mut text), true).unwrap();
+        let out = search::<live_unfair::Params>(false, 2, Some(&mut text), true, &mut Totals::default()).unwrap();
         assert_eq!(out["status"], "liveness_violated");
         assert_eq!(out["lasso"], json!({"stem": 0, "cycle": 1}));
         let ce = &out["counterexample"];

@@ -1,0 +1,76 @@
+strict digraph DiskGraph {
+node [shape=box,style=rounded]
+nodesep=0.35;
+subgraph cluster_graph {
+color="white";
+1204676698909638559 [label="/\\ x = 0\n/\\ y = 0",style = filled]
+1204676698909638559 -> 5842708740599270322 [label="Inc",color="black",fontcolor="black"];
+5842708740599270322 [label="/\\ x = 1\n/\\ y = 0",tooltip="/\\ x = 1\n/\\ y = 0"];
+1204676698909638559 -> -7385671100155122691 [label="Flip",color="black",fontcolor="black"];
+-7385671100155122691 [label="/\\ x = 0\n/\\ y = 1",tooltip="/\\ x = 0\n/\\ y = 1"];
+1204676698909638559 -> -7385671100155122691 [label="Flip",color="black",fontcolor="black"];
+1204676698909638559 -> -7385671100155122691 [label="Flip",color="black",fontcolor="black"];
+1204676698909638559 -> 1204676698909638559 [label="Wait",color="black",fontcolor="black"];
+5842708740599270322 -> -7786001939926509627 [label="Inc",color="black",fontcolor="black"];
+-7786001939926509627 [label="/\\ x = 2\n/\\ y = 0",tooltip="/\\ x = 2\n/\\ y = 0"];
+5842708740599270322 -> 1204676698909638559 [label="Dec",color="black",fontcolor="black"];
+5842708740599270322 -> -2872605020490227760 [label="Flip",color="black",fontcolor="black"];
+-2872605020490227760 [label="/\\ x = 1\n/\\ y = 1",tooltip="/\\ x = 1\n/\\ y = 1"];
+5842708740599270322 -> -2872605020490227760 [label="Flip",color="black",fontcolor="black"];
+5842708740599270322 -> -2872605020490227760 [label="Flip",color="black",fontcolor="black"];
+5842708740599270322 -> 5842708740599270322 [label="Wait",color="black",fontcolor="black"];
+5842708740599270322 -> 5842708740599270322 [label="Wait",color="black",fontcolor="black"];
+-7385671100155122691 -> -2872605020490227760 [label="Inc",color="black",fontcolor="black"];
+-7385671100155122691 -> 1204676698909638559 [label="Flip",color="black",fontcolor="black"];
+-7385671100155122691 -> 1204676698909638559 [label="Flip",color="black",fontcolor="black"];
+-7385671100155122691 -> 1204676698909638559 [label="Flip",color="black",fontcolor="black"];
+-7385671100155122691 -> -7385671100155122691 [label="Wait",color="black",fontcolor="black"];
+-7786001939926509627 -> -3292069981971143704 [label="Inc",color="black",fontcolor="black"];
+-3292069981971143704 [label="/\\ x = 3\n/\\ y = 0",tooltip="/\\ x = 3\n/\\ y = 0"];
+-7786001939926509627 -> 5842708740599270322 [label="Dec",color="black",fontcolor="black"];
+-7786001939926509627 -> 1929119728375022503 [label="Flip",color="black",fontcolor="black"];
+1929119728375022503 [label="/\\ x = 2\n/\\ y = 1",tooltip="/\\ x = 2\n/\\ y = 1"];
+-7786001939926509627 -> 1929119728375022503 [label="Flip",color="black",fontcolor="black"];
+-7786001939926509627 -> 1929119728375022503 [label="Flip",color="black",fontcolor="black"];
+-7786001939926509627 -> -7786001939926509627 [label="Wait",color="black",fontcolor="black"];
+-7786001939926509627 -> -7786001939926509627 [label="Wait",color="black",fontcolor="black"];
+-7786001939926509627 -> -7786001939926509627 [label="Wait",color="black",fontcolor="black"];
+-2872605020490227760 -> 1929119728375022503 [label="Inc",color="black",fontcolor="black"];
+-2872605020490227760 -> -7385671100155122691 [label="Dec",color="black",fontcolor="black"];
+-2872605020490227760 -> 5842708740599270322 [label="Flip",color="black",fontcolor="black"];
+-2872605020490227760 -> 5842708740599270322 [label="Flip",color="black",fontcolor="black"];
+-2872605020490227760 -> 5842708740599270322 [label="Flip",color="black",fontcolor="black"];
+-2872605020490227760 -> -2872605020490227760 [label="Wait",color="black",fontcolor="black"];
+-2872605020490227760 -> -2872605020490227760 [label="Wait",color="black",fontcolor="black"];
+-3292069981971143704 -> -7786001939926509627 [label="Dec",color="black",fontcolor="black"];
+-3292069981971143704 -> 6586298521122666378 [label="Flip",color="black",fontcolor="black"];
+6586298521122666378 [label="/\\ x = 3\n/\\ y = 1",tooltip="/\\ x = 3\n/\\ y = 1"];
+-3292069981971143704 -> 6586298521122666378 [label="Flip",color="black",fontcolor="black"];
+-3292069981971143704 -> 6586298521122666378 [label="Flip",color="black",fontcolor="black"];
+-3292069981971143704 -> -3292069981971143704 [label="Wait",color="black",fontcolor="black"];
+-3292069981971143704 -> -3292069981971143704 [label="Wait",color="black",fontcolor="black"];
+-3292069981971143704 -> -3292069981971143704 [label="Wait",color="black",fontcolor="black"];
+-3292069981971143704 -> -3292069981971143704 [label="Wait",color="black",fontcolor="black"];
+1929119728375022503 -> 6586298521122666378 [label="Inc",color="black",fontcolor="black"];
+1929119728375022503 -> -2872605020490227760 [label="Dec",color="black",fontcolor="black"];
+1929119728375022503 -> -7786001939926509627 [label="Flip",color="black",fontcolor="black"];
+1929119728375022503 -> -7786001939926509627 [label="Flip",color="black",fontcolor="black"];
+1929119728375022503 -> -7786001939926509627 [label="Flip",color="black",fontcolor="black"];
+1929119728375022503 -> 1929119728375022503 [label="Wait",color="black",fontcolor="black"];
+1929119728375022503 -> 1929119728375022503 [label="Wait",color="black",fontcolor="black"];
+1929119728375022503 -> 1929119728375022503 [label="Wait",color="black",fontcolor="black"];
+6586298521122666378 -> 1929119728375022503 [label="Dec",color="black",fontcolor="black"];
+6586298521122666378 -> -3292069981971143704 [label="Flip",color="black",fontcolor="black"];
+6586298521122666378 -> -3292069981971143704 [label="Flip",color="black",fontcolor="black"];
+6586298521122666378 -> -3292069981971143704 [label="Flip",color="black",fontcolor="black"];
+6586298521122666378 -> 6586298521122666378 [label="Wait",color="black",fontcolor="black"];
+6586298521122666378 -> 6586298521122666378 [label="Wait",color="black",fontcolor="black"];
+6586298521122666378 -> 6586298521122666378 [label="Wait",color="black",fontcolor="black"];
+6586298521122666378 -> 6586298521122666378 [label="Wait",color="black",fontcolor="black"];
+{rank = same; 1204676698909638559;}
+{rank = same; -7385671100155122691;5842708740599270322;}
+{rank = same; -7786001939926509627;-2872605020490227760;}
+{rank = same; -3292069981971143704;1929119728375022503;}
+{rank = same; 6586298521122666378;}
+}
+}

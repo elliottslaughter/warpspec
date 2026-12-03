@@ -1,0 +1,10 @@
+strict digraph DiskGraph {
+node [shape=box,style=rounded]
+nodesep=0.35;
+subgraph cluster_graph {
+color="white";
+1717235378279371284 [label="x = 0",style = filled]
+8146391702109864937 [label="x = 1",style = filled]
+{rank = same; 8146391702109864937;1717235378279371284;}
+}
+}

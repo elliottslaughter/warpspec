@@ -1815,6 +1815,14 @@ impl<'a> Gen<'a> {
                 let out = self.not(cx, out)?;
                 self.and(cx, inside, out)?
             }
+            // as for any runtime value, which the generator cannot test against bijections
+            // it does not list
+            Sym::Perms(_) => {
+                return Err(format!(
+                    "membership of a runtime value in {}, which is too large to list",
+                    CV::Sym(Box::new(sym.clone()))
+                ));
+            }
             // TLC stops on a function tested against a set of numbers, strings or sets
             Sym::Nat | Sym::Int | Sym::Str | Sym::Subset(_) => {
                 self.check(cx, "false".into(), Kind::Error);

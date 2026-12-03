@@ -117,6 +117,7 @@ fn apply_sym(s: &Sym, p: &Perm) -> Sym {
         Sym::Product(xs) => Sym::Product(xs.iter().map(|x| apply(x, p)).collect()),
         Sym::Cup(xs) => Sym::Cup(xs.iter().map(|x| apply(x, p)).collect()),
         Sym::Diff(a, b) => Sym::Diff(apply(a, p), apply(b, p)),
+        Sym::Perms(b) => Sym::Perms(apply(b, p)),
     }
 }
 

@@ -308,6 +308,11 @@ impl Ty {
                     }
                     Ty::Fun(out)
                 }
+                // a bijection on b is a function from b to b
+                Sym::Perms(b) => {
+                    let ct = Ty::of_set(b)?;
+                    Ty::Fun(b.elems()?.into_iter().map(|k| (k, ct.clone())).collect())
+                }
             });
         }
         // a listed SUBSET encodes as one, a bitset over its members

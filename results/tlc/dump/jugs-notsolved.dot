@@ -1,0 +1,99 @@
+strict digraph DiskGraph {
+node [shape=box,style=rounded]
+nodesep=0.35;
+subgraph cluster_graph {
+color="white";
+-1349693901357269917 [label="/\\ big = 0\n/\\ small = 0",style = filled]
+-1349693901357269917 -> -3140346218307231303 [label="FillSmall",color="black",fontcolor="black"];
+-3140346218307231303 [label="/\\ big = 0\n/\\ small = 3",tooltip="/\\ big = 0\n/\\ small = 3"];
+-1349693901357269917 -> -5249299038216818389 [label="FillBig",color="black",fontcolor="black"];
+-5249299038216818389 [label="/\\ big = 5\n/\\ small = 0",tooltip="/\\ big = 5\n/\\ small = 0"];
+-1349693901357269917 -> -1349693901357269917 [label="EmptySmall",color="black",fontcolor="black"];
+-1349693901357269917 -> -1349693901357269917 [label="EmptyBig",color="black",fontcolor="black"];
+-1349693901357269917 -> -1349693901357269917 [label="SmallToBig",color="black",fontcolor="black"];
+-1349693901357269917 -> -1349693901357269917 [label="BigToSmall",color="black",fontcolor="black"];
+-3140346218307231303 -> -3140346218307231303 [label="FillSmall",color="black",fontcolor="black"];
+-3140346218307231303 -> -8211912484021228303 [label="FillBig",color="black",fontcolor="black"];
+-8211912484021228303 [label="/\\ big = 5\n/\\ small = 3",tooltip="/\\ big = 5\n/\\ small = 3"];
+-3140346218307231303 -> -1349693901357269917 [label="EmptySmall",color="black",fontcolor="black"];
+-3140346218307231303 -> -3140346218307231303 [label="EmptyBig",color="black",fontcolor="black"];
+-3140346218307231303 -> -2637663773848238245 [label="SmallToBig",color="black",fontcolor="black"];
+-2637663773848238245 [label="/\\ big = 3\n/\\ small = 0",tooltip="/\\ big = 3\n/\\ small = 0"];
+-3140346218307231303 -> -3140346218307231303 [label="BigToSmall",color="black",fontcolor="black"];
+-5249299038216818389 -> -8211912484021228303 [label="FillSmall",color="black",fontcolor="black"];
+-5249299038216818389 -> -5249299038216818389 [label="FillBig",color="black",fontcolor="black"];
+-5249299038216818389 -> -5249299038216818389 [label="EmptySmall",color="black",fontcolor="black"];
+-5249299038216818389 -> -1349693901357269917 [label="EmptyBig",color="black",fontcolor="black"];
+-5249299038216818389 -> -5249299038216818389 [label="SmallToBig",color="black",fontcolor="black"];
+-5249299038216818389 -> 7719827387146615894 [label="BigToSmall",color="black",fontcolor="black"];
+7719827387146615894 [label="/\\ big = 2\n/\\ small = 3",tooltip="/\\ big = 2\n/\\ small = 3"];
+-8211912484021228303 -> -8211912484021228303 [label="FillSmall",color="black",fontcolor="black"];
+-8211912484021228303 -> -8211912484021228303 [label="FillBig",color="black",fontcolor="black"];
+-8211912484021228303 -> -5249299038216818389 [label="EmptySmall",color="black",fontcolor="black"];
+-8211912484021228303 -> -3140346218307231303 [label="EmptyBig",color="black",fontcolor="black"];
+-8211912484021228303 -> -8211912484021228303 [label="SmallToBig",color="black",fontcolor="black"];
+-8211912484021228303 -> -8211912484021228303 [label="BigToSmall",color="black",fontcolor="black"];
+-2637663773848238245 -> -2140633100826912127 [label="FillSmall",color="black",fontcolor="black"];
+-2140633100826912127 [label="/\\ big = 3\n/\\ small = 3",tooltip="/\\ big = 3\n/\\ small = 3"];
+-2637663773848238245 -> -5249299038216818389 [label="FillBig",color="black",fontcolor="black"];
+-2637663773848238245 -> -2637663773848238245 [label="EmptySmall",color="black",fontcolor="black"];
+-2637663773848238245 -> -1349693901357269917 [label="EmptyBig",color="black",fontcolor="black"];
+-2637663773848238245 -> -2637663773848238245 [label="SmallToBig",color="black",fontcolor="black"];
+-2637663773848238245 -> -3140346218307231303 [label="BigToSmall",color="black",fontcolor="black"];
+7719827387146615894 -> 7719827387146615894 [label="FillSmall",color="black",fontcolor="black"];
+7719827387146615894 -> -8211912484021228303 [label="FillBig",color="black",fontcolor="black"];
+7719827387146615894 -> 5912528498646081932 [label="EmptySmall",color="black",fontcolor="black"];
+5912528498646081932 [label="/\\ big = 2\n/\\ small = 0",tooltip="/\\ big = 2\n/\\ small = 0"];
+7719827387146615894 -> -3140346218307231303 [label="EmptyBig",color="black",fontcolor="black"];
+7719827387146615894 -> -5249299038216818389 [label="SmallToBig",color="black",fontcolor="black"];
+7719827387146615894 -> 7719827387146615894 [label="BigToSmall",color="black",fontcolor="black"];
+-2140633100826912127 -> -2140633100826912127 [label="FillSmall",color="black",fontcolor="black"];
+-2140633100826912127 -> -8211912484021228303 [label="FillBig",color="black",fontcolor="black"];
+-2140633100826912127 -> -2637663773848238245 [label="EmptySmall",color="black",fontcolor="black"];
+-2140633100826912127 -> -3140346218307231303 [label="EmptyBig",color="black",fontcolor="black"];
+-2140633100826912127 -> -6900623565247298147 [label="SmallToBig",color="black",fontcolor="black"];
+-6900623565247298147 [label="/\\ big = 5\n/\\ small = 1",tooltip="/\\ big = 5\n/\\ small = 1"];
+-2140633100826912127 -> -2140633100826912127 [label="BigToSmall",color="black",fontcolor="black"];
+5912528498646081932 -> 7719827387146615894 [label="FillSmall",color="black",fontcolor="black"];
+5912528498646081932 -> -5249299038216818389 [label="FillBig",color="black",fontcolor="black"];
+5912528498646081932 -> 5912528498646081932 [label="EmptySmall",color="black",fontcolor="black"];
+5912528498646081932 -> -1349693901357269917 [label="EmptyBig",color="black",fontcolor="black"];
+5912528498646081932 -> 5912528498646081932 [label="SmallToBig",color="black",fontcolor="black"];
+5912528498646081932 -> -4363549354418907889 [label="BigToSmall",color="black",fontcolor="black"];
+-4363549354418907889 [label="/\\ big = 0\n/\\ small = 2",tooltip="/\\ big = 0\n/\\ small = 2"];
+-6900623565247298147 -> -8211912484021228303 [label="FillSmall",color="black",fontcolor="black"];
+-6900623565247298147 -> -6900623565247298147 [label="FillBig",color="black",fontcolor="black"];
+-6900623565247298147 -> -5249299038216818389 [label="EmptySmall",color="black",fontcolor="black"];
+-6900623565247298147 -> -405783872804943659 [label="EmptyBig",color="black",fontcolor="black"];
+-405783872804943659 [label="/\\ big = 0\n/\\ small = 1",tooltip="/\\ big = 0\n/\\ small = 1"];
+-6900623565247298147 -> -6900623565247298147 [label="SmallToBig",color="black",fontcolor="black"];
+-6900623565247298147 -> -2140633100826912127 [label="BigToSmall",color="black",fontcolor="black"];
+-4363549354418907889 -> -3140346218307231303 [label="FillSmall",color="black",fontcolor="black"];
+-4363549354418907889 -> -7416342126173743033 [label="FillBig",color="black",fontcolor="black"];
+-7416342126173743033 [label="/\\ big = 5\n/\\ small = 2",tooltip="/\\ big = 5\n/\\ small = 2"];
+-4363549354418907889 -> -1349693901357269917 [label="EmptySmall",color="black",fontcolor="black"];
+-4363549354418907889 -> -4363549354418907889 [label="EmptyBig",color="black",fontcolor="black"];
+-4363549354418907889 -> 5912528498646081932 [label="SmallToBig",color="black",fontcolor="black"];
+-4363549354418907889 -> -4363549354418907889 [label="BigToSmall",color="black",fontcolor="black"];
+-405783872804943659 -> -3140346218307231303 [label="FillSmall",color="black",fontcolor="black"];
+-405783872804943659 -> -6900623565247298147 [label="FillBig",color="black",fontcolor="black"];
+-405783872804943659 -> -1349693901357269917 [label="EmptySmall",color="black",fontcolor="black"];
+-405783872804943659 -> -405783872804943659 [label="EmptyBig",color="black",fontcolor="black"];
+-405783872804943659 -> 7218226895172065972 [label="SmallToBig",color="black",fontcolor="black"];
+7218226895172065972 [label="/\\ big = 1\n/\\ small = 0",tooltip="/\\ big = 1\n/\\ small = 0"];
+-405783872804943659 -> -405783872804943659 [label="BigToSmall",color="black",fontcolor="black"];
+-7416342126173743033 -> -8211912484021228303 [label="FillSmall",color="black",fontcolor="black"];
+-7416342126173743033 -> -7416342126173743033 [label="FillBig",color="black",fontcolor="black"];
+-7416342126173743033 -> -5249299038216818389 [label="EmptySmall",color="black",fontcolor="black"];
+-7416342126173743033 -> -4363549354418907889 [label="EmptyBig",color="black",fontcolor="black"];
+-7416342126173743033 -> -7416342126173743033 [label="SmallToBig",color="black",fontcolor="black"];
+-7416342126173743033 -> 531928918813428262 [label="BigToSmall",color="black",fontcolor="black"];
+531928918813428262 [label="/\\ big = 4\n/\\ small = 3",tooltip="/\\ big = 4\n/\\ small = 3"];
+{rank = same; -1349693901357269917;}
+{rank = same; -5249299038216818389;-3140346218307231303;}
+{rank = same; -8211912484021228303;-2637663773848238245;7719827387146615894;}
+{rank = same; -2140633100826912127;5912528498646081932;}
+{rank = same; -6900623565247298147;-4363549354418907889;}
+{rank = same; -7416342126173743033;-405783872804943659;}
+}
+}
