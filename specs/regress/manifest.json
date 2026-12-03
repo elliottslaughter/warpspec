@@ -1452,6 +1452,24 @@
           "result": "evaluation error"
         }
       ]
+    },
+    {
+      "path": "specs/regress/SpillAllPruned.tla",
+      "models": [
+        {
+          "path": "specs/regress/SpillAllPruned.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SpillFullPruned.tla",
+      "models": [
+        {
+          "path": "specs/regress/SpillFullPruned.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
     }
   ]
 }

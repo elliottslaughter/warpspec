@@ -102,11 +102,9 @@ impl<P: Spec> Engine<P> for Cpu<P> {
                 level.0[slot].store(0, Ordering::Relaxed);
             }
 
-            return Ok(Expanded::Overflow(Faults { err: c.expand.err & (ERR_DEADLOCK | ERR_ENCODING), inv: 0 }));
-        }
-
-        if seed {
-            c.reached.add(Faults::init_pruned::<P>());
+            // a pruned successor's failed invariant is already found, so it outranks the full
+            // table as the plain search's verdict would
+            return Ok(Expanded::Overflow(Faults { err: c.expand.err & (ERR_DEADLOCK | ERR_ENCODING | ERR_INVARIANT), inv: c.expand.inv }));
         }
         let hot = &self.hot;
         let fresh = par(&cands, self.threads, Fresh::default, |f, &(s, fp, slot)| {
@@ -129,6 +127,10 @@ impl<P: Spec> Engine<P> for Cpu<P> {
         }
 
         Ok(Expanded::Done(c))
+    }
+
+    fn init_pruned(&self) -> Faults {
+        Faults::init_pruned::<P>()
     }
 
     fn end_level(&mut self) -> Result<()> {

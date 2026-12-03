@@ -69,10 +69,21 @@ fn forced_spills_keep_tlc_counts() {
 fn forced_spills_stop_where_the_plain_search_stops() {
     // the failure each fixture's TLC log reports
     // trace_pruned fails on a successor CONSTRAINT prunes and trace_pruned_init on an initial
-    // state it prunes, which TLC checks
-    for (model, want) in [("trace_diehard", "invariant violated: NotSolved"), ("trace_deadlock", "deadlock"), ("trace_twoinv", "invariant violated: "), ("trace_pruned", "invariant violated: Inv"), ("trace_pruned_init", "invariant violated: Low")] {
+    // state it prunes, which TLC checks. spill_all_pruned prunes every initial state, so no
+    // chunk is ever expanded, and spill_full_pruned's initial state overflows 32 slots after
+    // its pruned successor x = 64 has failed Inv
+    let cases = [
+        ("trace_diehard", "64", "invariant violated: NotSolved"),
+        ("trace_deadlock", "64", "deadlock"),
+        ("trace_twoinv", "64", "invariant violated: "),
+        ("trace_pruned", "64", "invariant violated: Inv"),
+        ("trace_pruned_init", "64", "invariant violated: Low"),
+        ("spill_all_pruned", "64", "invariant violated: Inv"),
+        ("spill_full_pruned", "32", "invariant violated: Inv"),
+    ];
+    for (model, slots, want) in cases {
         let (ok_plain, _, plain) = host(&["gen-cpu-bfs", "--model", model, "--threads", "4", "--skip-liveness", "--no-trace"]);
-        let (ok, _, stderr) = forced(model, "64", "0", &spill_dir(model));
+        let (ok, _, stderr) = forced(model, slots, "0", &spill_dir(model));
         assert!(!ok && !ok_plain, "{model} should stop");
         let line = |s: &str| s.lines().find(|l| l.contains("checker error:")).map(str::to_string);
         assert_eq!(line(&stderr), line(&plain), "{model}");

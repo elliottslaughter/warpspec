@@ -362,6 +362,20 @@ pub const GEN_MODELS: &[GenModel] = &[
         "PrunedSeqGuardElem.cfg",
         &[],
     ),
+    m(
+        "spill_all_pruned",
+        "regress",
+        "SpillAllPruned.tla",
+        "SpillAllPruned.cfg",
+        &[],
+    ),
+    m(
+        "spill_full_pruned",
+        "regress",
+        "SpillFullPruned.tla",
+        "SpillFullPruned.cfg",
+        &[],
+    ),
 ];
 
 /// Builds tla-gpu-gen from `root/gen` into `target` and returns the binary

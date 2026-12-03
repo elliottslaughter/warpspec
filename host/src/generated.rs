@@ -517,6 +517,8 @@ models! {
     pruned_seq_guard_fold => "../../model/gen/pruned_seq_guard_fold.rs",
     pruned_seq_guard_fork => "../../model/gen/pruned_seq_guard_fork.rs",
     pruned_seq_guard_elem => "../../model/gen/pruned_seq_guard_elem.rs",
+    spill_all_pruned => "../../model/gen/spill_all_pruned.rs",
+    spill_full_pruned => "../../model/gen/spill_full_pruned.rs",
     pruned_unshown => "../../model/gen/pruned_unshown.rs",
     pruned_kept_trace => "../../model/gen/pruned_kept_trace.rs",
 }

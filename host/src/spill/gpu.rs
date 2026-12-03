@@ -98,10 +98,7 @@ impl<P: Spec> Engine<P> for Gpu<P> {
 
         // stats[2] counts the keys the expand added to the level table
         self.fill += st[2];
-        // the kernels check pruned successors only under the opt-in cfg, so Init's pruned states
-        // join them only then
-        let reached = if seed && PRUNED_CHECKS { Faults::init_pruned::<P>() } else { Faults::default() };
-        let c = Counts { gen_all: st[0], gen_in: st[1], expand: Faults { err: st[3], inv: inv_code(st[4]) }, reached };
+        let c = Counts { gen_all: st[0], gen_in: st[1], expand: Faults { err: st[3], inv: inv_code(st[4]) }, reached: Faults::default() };
         if n_cand > 0 {
             self.stream.memset_zeros(&mut self.miss_len)?;
             self.stream.memset_zeros(&mut self.fstats)?;
@@ -126,6 +123,16 @@ impl<P: Spec> Engine<P> for Gpu<P> {
         }
 
         Ok(Expanded::Done(c))
+    }
+
+    fn init_pruned(&self) -> Faults {
+        // the kernels check pruned successors only under the opt-in cfg, so Init's pruned
+        // states join them only then
+        if PRUNED_CHECKS {
+            Faults::init_pruned::<P>()
+        } else {
+            Faults::default()
+        }
     }
 
     fn end_level(&mut self) -> Result<()> {

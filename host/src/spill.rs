@@ -168,6 +168,9 @@ pub(crate) trait Engine<P: Spec> {
     /// `seed`), removes duplicates within the level and appends to `out` those the hot tier
     /// lacks, with their invariants checked
     fn expand(&mut self, words: &[u64], seed: bool, out: &mut Misses) -> Result<Expanded>;
+    /// The failures of Init's states CONSTRAINT prunes that this engine reports, which no
+    /// expansion sees, so they hold even when every initial state is pruned
+    fn init_pruned(&self) -> Faults;
     /// Clears the level table
     fn end_level(&mut self) -> Result<()>;
     /// Adds states the hot tier lacks, all distinct, to it; the number that found no entry
@@ -929,6 +932,9 @@ impl<P: Spec, E: Engine<P>> Search<'_, P, E> {
         let mut misses = Misses::default();
         while let Some(words) = cur.pop(&mut self.store)? {
             self.expand(&words, seed, &mut misses, &mut acc, &mut next)?;
+        }
+        if seed {
+            acc.reached.add(self.eng.init_pruned());
         }
 
         self.drain(&mut misses, &mut next)?;
