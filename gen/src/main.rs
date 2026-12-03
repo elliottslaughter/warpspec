@@ -3434,6 +3434,22 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
         );
     }
 
+    /// The Metal lowering drops the checks on CONSTRAINT-pruned states, which its driver
+    /// skips as the default CUDA build does, so a model that has them still lowers, and Init's
+    /// pruned state stays out of the states it seeds while still counting as generated
+    #[test]
+    fn metal_lowering_drops_the_pruned_state_checks() {
+        let src = include_str!("../../model/gen/trace_pruned_init.rs");
+        assert!(src.contains("fn pruned_0(") && src.contains("S::PRUNED &&"));
+        assert!(src.contains("pub const INIT_PRUNED: &[u32] = &[1];"));
+        let low = crate::emit_msl::lower(src, "trace_pruned_init").expect("the model lowers");
+        assert!(!low.msl.to_lowercase().contains("pruned"), "{}", low.msl);
+        assert!(low.msl.contains("successors("), "{}", low.msl);
+        assert_eq!(low.meta["init"], serde_json::json!([0, 1, 2]));
+        assert_eq!(low.meta["invariant_names"], serde_json::json!(["Low"]));
+        assert_eq!(low.meta["init_generated"], serde_json::json!(4));
+    }
+
     /// CommunityModules and TLCExt load from the generator itself when no --lib is given, and
     /// a module of the same name in the spec's directory replaces the built-in one
     #[test]

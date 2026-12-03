@@ -223,6 +223,37 @@ struct Sig {
 /// Items the device code doesn't use, or that the Metal kernels provide themselves
 const SKIP_FNS: &[&str] = &["load", "store", "successors_inline", "slot_of"];
 
+/// Whether an item belongs to the checks TLC makes on the states and steps CONSTRAINT or
+/// ACTION_CONSTRAINT prunes. The Metal driver does not make them, as the default CUDA build
+/// does not (`warpspec_gpu_pruned_checks`), so they are dropped with each
+/// `if S::PRUNED && ..` that calls them, and the model lowers as it did before they existed
+fn pruned_check(name: &str) -> bool {
+    matches!(
+        name,
+        "pruned" | "INIT_PRUNED" | "PRUNED_PROPERTY" | "PRUNED_TRUNCATED"
+    ) || name
+        .strip_prefix("pruned_")
+        .is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `cond` is `S::PRUNED && ..`, which holds only for a sink that asks for the checks
+/// on pruned successors, which the Metal kernels never do
+fn asks_pruned(cond: &Expr) -> bool {
+    match cond {
+        Expr::Binary(b) if matches!(b.op, BinOp::And(_)) => asks_pruned(&b.left),
+        Expr::Path(p) => {
+            let segs: Vec<String> = p
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            segs == ["S", "PRUNED"]
+        }
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 struct Module {
     words: u64,
@@ -391,10 +422,11 @@ impl Module {
                         }
                     }
                 }
-                Item::Const(c) => self.collect_const(c)?,
+                Item::Const(c) if !pruned_check(&c.ident.to_string()) => self.collect_const(c)?,
                 Item::Fn(f)
                     if !host_only(&f.attrs)
-                        && !SKIP_FNS.contains(&f.sig.ident.to_string().as_str()) =>
+                        && !SKIP_FNS.contains(&f.sig.ident.to_string().as_str())
+                        && !pruned_check(&f.sig.ident.to_string()) =>
                 {
                     let sig = self.sig(f)?;
                     self.fns.insert(f.sig.ident.to_string(), sig);
@@ -1321,6 +1353,9 @@ impl<'m> FnCx<'m> {
     }
 
     fn if_stmt(&mut self, i: &ExprIf) -> R<()> {
+        if i.else_branch.is_none() && asks_pruned(&i.cond) {
+            return Ok(());
+        }
         let (c, ct) = self.expr(&i.cond, Some(&Ty::Bool))?;
         let c = self.coerce(c, &ct, &Ty::Bool)?;
         self.line(&format!("if ({c}) {{"));
