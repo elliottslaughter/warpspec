@@ -4,15 +4,20 @@
 //! - active: [4 keys -> BOOLEAN]
 //! - color: [4 keys -> enum of 2]
 //! - counter: [4 keys -> -59..4[c]]
-//! - pending: [4 keys -> 0..5[c]]
-//! - token: [color: enum of 2, pos: 0..3, q: -51..12[c]]
+//! - pending: [4 keys -> -1..5[c]]
+//! - token: [color: enum of 2, pos: -1..3, q: -51..12[c]]
 //!
 //! Notes:
 //! - counter[0]: no lower bound; encoded down to -59 (overflow is detected)
 //! - counter[1]: no lower bound; encoded down to -59 (overflow is detected)
 //! - counter[2]: no lower bound; encoded down to -59 (overflow is detected)
 //! - counter[3]: no lower bound; encoded down to -59 (overflow is detected)
+//! - pending[0]: Next steps past the invariant's 0..5; encoded as -1..5 so the violation is checked
+//! - pending[1]: Next steps past the invariant's 0..5; encoded as -1..5 so the violation is checked
+//! - pending[2]: Next steps past the invariant's 0..5; encoded as -1..5 so the violation is checked
+//! - pending[3]: Next steps past the invariant's 0..5; encoded as -1..5 so the violation is checked
 //! - token.q: no lower bound; encoded down to -51 (overflow is detected)
+//! - token.pos: Next steps past the invariant's 0..3; encoded as -1..3 so the violation is checked
 //!
 //! Layout, 1 words ([c] marks a bound from CONSTRAINT):
 //! - word 0 bit  0: counter[0]: 6 bits
@@ -24,16 +29,16 @@
 //! - word 0 bit 33: pending[1]: 3 bits
 //! - word 0 bit 36: pending[2]: 3 bits
 //! - word 0 bit 39: pending[3]: 3 bits
-//! - word 0 bit 42: token.pos: 2 bits
-//! - word 0 bit 44: active[0]: 1 bits
-//! - word 0 bit 45: active[1]: 1 bits
-//! - word 0 bit 46: active[2]: 1 bits
-//! - word 0 bit 47: active[3]: 1 bits
-//! - word 0 bit 48: color[0]: 1 bits
-//! - word 0 bit 49: color[1]: 1 bits
-//! - word 0 bit 50: color[2]: 1 bits
-//! - word 0 bit 51: color[3]: 1 bits
-//! - word 0 bit 52: token.color: 1 bits
+//! - word 0 bit 42: token.pos: 3 bits
+//! - word 0 bit 45: active[0]: 1 bits
+//! - word 0 bit 46: active[1]: 1 bits
+//! - word 0 bit 47: active[2]: 1 bits
+//! - word 0 bit 48: active[3]: 1 bits
+//! - word 0 bit 49: color[0]: 1 bits
+//! - word 0 bit 50: color[1]: 1 bits
+//! - word 0 bit 51: color[2]: 1 bits
+//! - word 0 bit 52: color[3]: 1 bits
+//! - word 0 bit 53: token.color: 1 bits
 //!
 //! Slots:
 //! - 0: Next System InitiateProbe
@@ -73,7 +78,8 @@ pub const CHECK_DEADLOCK: bool = false;
 pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["active", "color", "counter", "pending", "token"];
-/// The TLC action each slot belongs to, the name a counterexample trace gives its step
+/// The TLC action each slot belongs to: the call with its constant arguments where TLC
+/// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["InitiateProbe", "PassToken(1)", "PassToken(2)", "PassToken(3)", "SendMsg(0)", "SendMsg(0)", "SendMsg(0)", "RecvMsg(0)", "Deactivate(0)", "SendMsg(1)", "SendMsg(1)", "SendMsg(1)", "RecvMsg(1)", "Deactivate(1)", "SendMsg(2)", "SendMsg(2)", "SendMsg(2)", "RecvMsg(2)", "Deactivate(2)", "SendMsg(3)", "SendMsg(3)", "SendMsg(3)", "RecvMsg(3)", "Deactivate(3)"];
 
 pub type State = [u64; W];
@@ -119,1030 +125,1030 @@ pub unsafe fn store(p: *mut u64, s: &State) {
 
 /// Init's states that satisfy the CONSTRAINT
 pub const INIT: [State; 1024] = [
-    [0x33efbefb],
-    [0x40033efbefb],
-    [0x80033efbefb],
-    [0xc0033efbefb],
-    [0x8000033efbefb],
-    [0x8040033efbefb],
-    [0x8080033efbefb],
-    [0x80c0033efbefb],
-    [0x4000033efbefb],
-    [0x4040033efbefb],
-    [0x4080033efbefb],
-    [0x40c0033efbefb],
-    [0xc000033efbefb],
-    [0xc040033efbefb],
-    [0xc080033efbefb],
-    [0xc0c0033efbefb],
-    [0x2000033efbefb],
-    [0x2040033efbefb],
-    [0x2080033efbefb],
-    [0x20c0033efbefb],
-    [0xa000033efbefb],
-    [0xa040033efbefb],
-    [0xa080033efbefb],
-    [0xa0c0033efbefb],
-    [0x6000033efbefb],
-    [0x6040033efbefb],
-    [0x6080033efbefb],
-    [0x60c0033efbefb],
-    [0xe000033efbefb],
-    [0xe040033efbefb],
-    [0xe080033efbefb],
-    [0xe0c0033efbefb],
-    [0x1000033efbefb],
-    [0x1040033efbefb],
-    [0x1080033efbefb],
-    [0x10c0033efbefb],
-    [0x9000033efbefb],
-    [0x9040033efbefb],
-    [0x9080033efbefb],
-    [0x90c0033efbefb],
-    [0x5000033efbefb],
-    [0x5040033efbefb],
-    [0x5080033efbefb],
-    [0x50c0033efbefb],
-    [0xd000033efbefb],
-    [0xd040033efbefb],
-    [0xd080033efbefb],
-    [0xd0c0033efbefb],
-    [0x3000033efbefb],
-    [0x3040033efbefb],
-    [0x3080033efbefb],
-    [0x30c0033efbefb],
-    [0xb000033efbefb],
-    [0xb040033efbefb],
-    [0xb080033efbefb],
-    [0xb0c0033efbefb],
-    [0x7000033efbefb],
-    [0x7040033efbefb],
-    [0x7080033efbefb],
-    [0x70c0033efbefb],
-    [0xf000033efbefb],
-    [0xf040033efbefb],
-    [0xf080033efbefb],
-    [0xf0c0033efbefb],
-    [0x800033efbefb],
-    [0x840033efbefb],
-    [0x880033efbefb],
-    [0x8c0033efbefb],
-    [0x8800033efbefb],
-    [0x8840033efbefb],
-    [0x8880033efbefb],
-    [0x88c0033efbefb],
-    [0x4800033efbefb],
-    [0x4840033efbefb],
-    [0x4880033efbefb],
-    [0x48c0033efbefb],
-    [0xc800033efbefb],
-    [0xc840033efbefb],
-    [0xc880033efbefb],
-    [0xc8c0033efbefb],
-    [0x2800033efbefb],
-    [0x2840033efbefb],
-    [0x2880033efbefb],
-    [0x28c0033efbefb],
-    [0xa800033efbefb],
-    [0xa840033efbefb],
-    [0xa880033efbefb],
-    [0xa8c0033efbefb],
-    [0x6800033efbefb],
-    [0x6840033efbefb],
-    [0x6880033efbefb],
-    [0x68c0033efbefb],
-    [0xe800033efbefb],
-    [0xe840033efbefb],
-    [0xe880033efbefb],
-    [0xe8c0033efbefb],
-    [0x1800033efbefb],
-    [0x1840033efbefb],
-    [0x1880033efbefb],
-    [0x18c0033efbefb],
-    [0x9800033efbefb],
-    [0x9840033efbefb],
-    [0x9880033efbefb],
-    [0x98c0033efbefb],
-    [0x5800033efbefb],
-    [0x5840033efbefb],
-    [0x5880033efbefb],
-    [0x58c0033efbefb],
-    [0xd800033efbefb],
-    [0xd840033efbefb],
-    [0xd880033efbefb],
-    [0xd8c0033efbefb],
-    [0x3800033efbefb],
-    [0x3840033efbefb],
-    [0x3880033efbefb],
-    [0x38c0033efbefb],
-    [0xb800033efbefb],
-    [0xb840033efbefb],
-    [0xb880033efbefb],
-    [0xb8c0033efbefb],
-    [0x7800033efbefb],
-    [0x7840033efbefb],
-    [0x7880033efbefb],
-    [0x78c0033efbefb],
-    [0xf800033efbefb],
-    [0xf840033efbefb],
-    [0xf880033efbefb],
-    [0xf8c0033efbefb],
-    [0x400033efbefb],
-    [0x440033efbefb],
-    [0x480033efbefb],
-    [0x4c0033efbefb],
-    [0x8400033efbefb],
-    [0x8440033efbefb],
-    [0x8480033efbefb],
-    [0x84c0033efbefb],
-    [0x4400033efbefb],
-    [0x4440033efbefb],
-    [0x4480033efbefb],
-    [0x44c0033efbefb],
-    [0xc400033efbefb],
-    [0xc440033efbefb],
-    [0xc480033efbefb],
-    [0xc4c0033efbefb],
-    [0x2400033efbefb],
-    [0x2440033efbefb],
-    [0x2480033efbefb],
-    [0x24c0033efbefb],
-    [0xa400033efbefb],
-    [0xa440033efbefb],
-    [0xa480033efbefb],
-    [0xa4c0033efbefb],
-    [0x6400033efbefb],
-    [0x6440033efbefb],
-    [0x6480033efbefb],
-    [0x64c0033efbefb],
-    [0xe400033efbefb],
-    [0xe440033efbefb],
-    [0xe480033efbefb],
-    [0xe4c0033efbefb],
-    [0x1400033efbefb],
-    [0x1440033efbefb],
-    [0x1480033efbefb],
-    [0x14c0033efbefb],
-    [0x9400033efbefb],
-    [0x9440033efbefb],
-    [0x9480033efbefb],
-    [0x94c0033efbefb],
-    [0x5400033efbefb],
-    [0x5440033efbefb],
-    [0x5480033efbefb],
-    [0x54c0033efbefb],
-    [0xd400033efbefb],
-    [0xd440033efbefb],
-    [0xd480033efbefb],
-    [0xd4c0033efbefb],
-    [0x3400033efbefb],
-    [0x3440033efbefb],
-    [0x3480033efbefb],
-    [0x34c0033efbefb],
-    [0xb400033efbefb],
-    [0xb440033efbefb],
-    [0xb480033efbefb],
-    [0xb4c0033efbefb],
-    [0x7400033efbefb],
-    [0x7440033efbefb],
-    [0x7480033efbefb],
-    [0x74c0033efbefb],
-    [0xf400033efbefb],
-    [0xf440033efbefb],
-    [0xf480033efbefb],
-    [0xf4c0033efbefb],
-    [0xc00033efbefb],
-    [0xc40033efbefb],
-    [0xc80033efbefb],
-    [0xcc0033efbefb],
-    [0x8c00033efbefb],
-    [0x8c40033efbefb],
-    [0x8c80033efbefb],
-    [0x8cc0033efbefb],
-    [0x4c00033efbefb],
-    [0x4c40033efbefb],
-    [0x4c80033efbefb],
-    [0x4cc0033efbefb],
-    [0xcc00033efbefb],
-    [0xcc40033efbefb],
-    [0xcc80033efbefb],
-    [0xccc0033efbefb],
-    [0x2c00033efbefb],
-    [0x2c40033efbefb],
-    [0x2c80033efbefb],
-    [0x2cc0033efbefb],
-    [0xac00033efbefb],
-    [0xac40033efbefb],
-    [0xac80033efbefb],
-    [0xacc0033efbefb],
-    [0x6c00033efbefb],
-    [0x6c40033efbefb],
-    [0x6c80033efbefb],
-    [0x6cc0033efbefb],
-    [0xec00033efbefb],
-    [0xec40033efbefb],
-    [0xec80033efbefb],
-    [0xecc0033efbefb],
-    [0x1c00033efbefb],
-    [0x1c40033efbefb],
-    [0x1c80033efbefb],
-    [0x1cc0033efbefb],
-    [0x9c00033efbefb],
-    [0x9c40033efbefb],
-    [0x9c80033efbefb],
-    [0x9cc0033efbefb],
-    [0x5c00033efbefb],
-    [0x5c40033efbefb],
-    [0x5c80033efbefb],
-    [0x5cc0033efbefb],
-    [0xdc00033efbefb],
-    [0xdc40033efbefb],
-    [0xdc80033efbefb],
-    [0xdcc0033efbefb],
-    [0x3c00033efbefb],
-    [0x3c40033efbefb],
-    [0x3c80033efbefb],
-    [0x3cc0033efbefb],
-    [0xbc00033efbefb],
-    [0xbc40033efbefb],
-    [0xbc80033efbefb],
-    [0xbcc0033efbefb],
-    [0x7c00033efbefb],
-    [0x7c40033efbefb],
-    [0x7c80033efbefb],
-    [0x7cc0033efbefb],
-    [0xfc00033efbefb],
-    [0xfc40033efbefb],
-    [0xfc80033efbefb],
-    [0xfcc0033efbefb],
-    [0x200033efbefb],
-    [0x240033efbefb],
-    [0x280033efbefb],
-    [0x2c0033efbefb],
-    [0x8200033efbefb],
-    [0x8240033efbefb],
-    [0x8280033efbefb],
-    [0x82c0033efbefb],
-    [0x4200033efbefb],
-    [0x4240033efbefb],
-    [0x4280033efbefb],
-    [0x42c0033efbefb],
-    [0xc200033efbefb],
-    [0xc240033efbefb],
-    [0xc280033efbefb],
-    [0xc2c0033efbefb],
-    [0x2200033efbefb],
-    [0x2240033efbefb],
-    [0x2280033efbefb],
-    [0x22c0033efbefb],
-    [0xa200033efbefb],
-    [0xa240033efbefb],
-    [0xa280033efbefb],
-    [0xa2c0033efbefb],
-    [0x6200033efbefb],
-    [0x6240033efbefb],
-    [0x6280033efbefb],
-    [0x62c0033efbefb],
-    [0xe200033efbefb],
-    [0xe240033efbefb],
-    [0xe280033efbefb],
-    [0xe2c0033efbefb],
-    [0x1200033efbefb],
-    [0x1240033efbefb],
-    [0x1280033efbefb],
-    [0x12c0033efbefb],
-    [0x9200033efbefb],
-    [0x9240033efbefb],
-    [0x9280033efbefb],
-    [0x92c0033efbefb],
-    [0x5200033efbefb],
-    [0x5240033efbefb],
-    [0x5280033efbefb],
-    [0x52c0033efbefb],
-    [0xd200033efbefb],
-    [0xd240033efbefb],
-    [0xd280033efbefb],
-    [0xd2c0033efbefb],
-    [0x3200033efbefb],
-    [0x3240033efbefb],
-    [0x3280033efbefb],
-    [0x32c0033efbefb],
-    [0xb200033efbefb],
-    [0xb240033efbefb],
-    [0xb280033efbefb],
-    [0xb2c0033efbefb],
-    [0x7200033efbefb],
-    [0x7240033efbefb],
-    [0x7280033efbefb],
-    [0x72c0033efbefb],
-    [0xf200033efbefb],
-    [0xf240033efbefb],
-    [0xf280033efbefb],
-    [0xf2c0033efbefb],
-    [0xa00033efbefb],
-    [0xa40033efbefb],
-    [0xa80033efbefb],
-    [0xac0033efbefb],
-    [0x8a00033efbefb],
-    [0x8a40033efbefb],
-    [0x8a80033efbefb],
-    [0x8ac0033efbefb],
-    [0x4a00033efbefb],
-    [0x4a40033efbefb],
-    [0x4a80033efbefb],
-    [0x4ac0033efbefb],
-    [0xca00033efbefb],
-    [0xca40033efbefb],
-    [0xca80033efbefb],
-    [0xcac0033efbefb],
-    [0x2a00033efbefb],
-    [0x2a40033efbefb],
-    [0x2a80033efbefb],
-    [0x2ac0033efbefb],
-    [0xaa00033efbefb],
-    [0xaa40033efbefb],
-    [0xaa80033efbefb],
-    [0xaac0033efbefb],
-    [0x6a00033efbefb],
-    [0x6a40033efbefb],
-    [0x6a80033efbefb],
-    [0x6ac0033efbefb],
-    [0xea00033efbefb],
-    [0xea40033efbefb],
-    [0xea80033efbefb],
-    [0xeac0033efbefb],
-    [0x1a00033efbefb],
-    [0x1a40033efbefb],
-    [0x1a80033efbefb],
-    [0x1ac0033efbefb],
-    [0x9a00033efbefb],
-    [0x9a40033efbefb],
-    [0x9a80033efbefb],
-    [0x9ac0033efbefb],
-    [0x5a00033efbefb],
-    [0x5a40033efbefb],
-    [0x5a80033efbefb],
-    [0x5ac0033efbefb],
-    [0xda00033efbefb],
-    [0xda40033efbefb],
-    [0xda80033efbefb],
-    [0xdac0033efbefb],
-    [0x3a00033efbefb],
-    [0x3a40033efbefb],
-    [0x3a80033efbefb],
-    [0x3ac0033efbefb],
-    [0xba00033efbefb],
-    [0xba40033efbefb],
-    [0xba80033efbefb],
-    [0xbac0033efbefb],
-    [0x7a00033efbefb],
-    [0x7a40033efbefb],
-    [0x7a80033efbefb],
-    [0x7ac0033efbefb],
-    [0xfa00033efbefb],
-    [0xfa40033efbefb],
-    [0xfa80033efbefb],
-    [0xfac0033efbefb],
-    [0x600033efbefb],
-    [0x640033efbefb],
-    [0x680033efbefb],
-    [0x6c0033efbefb],
-    [0x8600033efbefb],
-    [0x8640033efbefb],
-    [0x8680033efbefb],
-    [0x86c0033efbefb],
-    [0x4600033efbefb],
-    [0x4640033efbefb],
-    [0x4680033efbefb],
-    [0x46c0033efbefb],
-    [0xc600033efbefb],
-    [0xc640033efbefb],
-    [0xc680033efbefb],
-    [0xc6c0033efbefb],
-    [0x2600033efbefb],
-    [0x2640033efbefb],
-    [0x2680033efbefb],
-    [0x26c0033efbefb],
-    [0xa600033efbefb],
-    [0xa640033efbefb],
-    [0xa680033efbefb],
-    [0xa6c0033efbefb],
-    [0x6600033efbefb],
-    [0x6640033efbefb],
-    [0x6680033efbefb],
-    [0x66c0033efbefb],
-    [0xe600033efbefb],
-    [0xe640033efbefb],
-    [0xe680033efbefb],
-    [0xe6c0033efbefb],
-    [0x1600033efbefb],
-    [0x1640033efbefb],
-    [0x1680033efbefb],
-    [0x16c0033efbefb],
-    [0x9600033efbefb],
-    [0x9640033efbefb],
-    [0x9680033efbefb],
-    [0x96c0033efbefb],
-    [0x5600033efbefb],
-    [0x5640033efbefb],
-    [0x5680033efbefb],
-    [0x56c0033efbefb],
-    [0xd600033efbefb],
-    [0xd640033efbefb],
-    [0xd680033efbefb],
-    [0xd6c0033efbefb],
-    [0x3600033efbefb],
-    [0x3640033efbefb],
-    [0x3680033efbefb],
-    [0x36c0033efbefb],
-    [0xb600033efbefb],
-    [0xb640033efbefb],
-    [0xb680033efbefb],
-    [0xb6c0033efbefb],
-    [0x7600033efbefb],
-    [0x7640033efbefb],
-    [0x7680033efbefb],
-    [0x76c0033efbefb],
-    [0xf600033efbefb],
-    [0xf640033efbefb],
-    [0xf680033efbefb],
-    [0xf6c0033efbefb],
-    [0xe00033efbefb],
-    [0xe40033efbefb],
-    [0xe80033efbefb],
-    [0xec0033efbefb],
-    [0x8e00033efbefb],
-    [0x8e40033efbefb],
-    [0x8e80033efbefb],
-    [0x8ec0033efbefb],
-    [0x4e00033efbefb],
-    [0x4e40033efbefb],
-    [0x4e80033efbefb],
-    [0x4ec0033efbefb],
-    [0xce00033efbefb],
-    [0xce40033efbefb],
-    [0xce80033efbefb],
-    [0xcec0033efbefb],
-    [0x2e00033efbefb],
-    [0x2e40033efbefb],
-    [0x2e80033efbefb],
-    [0x2ec0033efbefb],
-    [0xae00033efbefb],
-    [0xae40033efbefb],
-    [0xae80033efbefb],
-    [0xaec0033efbefb],
-    [0x6e00033efbefb],
-    [0x6e40033efbefb],
-    [0x6e80033efbefb],
-    [0x6ec0033efbefb],
-    [0xee00033efbefb],
-    [0xee40033efbefb],
-    [0xee80033efbefb],
-    [0xeec0033efbefb],
-    [0x1e00033efbefb],
-    [0x1e40033efbefb],
-    [0x1e80033efbefb],
-    [0x1ec0033efbefb],
-    [0x9e00033efbefb],
-    [0x9e40033efbefb],
-    [0x9e80033efbefb],
-    [0x9ec0033efbefb],
-    [0x5e00033efbefb],
-    [0x5e40033efbefb],
-    [0x5e80033efbefb],
-    [0x5ec0033efbefb],
-    [0xde00033efbefb],
-    [0xde40033efbefb],
-    [0xde80033efbefb],
-    [0xdec0033efbefb],
-    [0x3e00033efbefb],
-    [0x3e40033efbefb],
-    [0x3e80033efbefb],
-    [0x3ec0033efbefb],
-    [0xbe00033efbefb],
-    [0xbe40033efbefb],
-    [0xbe80033efbefb],
-    [0xbec0033efbefb],
-    [0x7e00033efbefb],
-    [0x7e40033efbefb],
-    [0x7e80033efbefb],
-    [0x7ec0033efbefb],
-    [0xfe00033efbefb],
-    [0xfe40033efbefb],
-    [0xfe80033efbefb],
-    [0xfec0033efbefb],
-    [0x100033efbefb],
-    [0x140033efbefb],
-    [0x180033efbefb],
-    [0x1c0033efbefb],
-    [0x8100033efbefb],
-    [0x8140033efbefb],
-    [0x8180033efbefb],
-    [0x81c0033efbefb],
-    [0x4100033efbefb],
-    [0x4140033efbefb],
-    [0x4180033efbefb],
-    [0x41c0033efbefb],
-    [0xc100033efbefb],
-    [0xc140033efbefb],
-    [0xc180033efbefb],
-    [0xc1c0033efbefb],
-    [0x2100033efbefb],
-    [0x2140033efbefb],
-    [0x2180033efbefb],
-    [0x21c0033efbefb],
-    [0xa100033efbefb],
-    [0xa140033efbefb],
-    [0xa180033efbefb],
-    [0xa1c0033efbefb],
-    [0x6100033efbefb],
-    [0x6140033efbefb],
-    [0x6180033efbefb],
-    [0x61c0033efbefb],
-    [0xe100033efbefb],
-    [0xe140033efbefb],
-    [0xe180033efbefb],
-    [0xe1c0033efbefb],
-    [0x1100033efbefb],
-    [0x1140033efbefb],
-    [0x1180033efbefb],
-    [0x11c0033efbefb],
-    [0x9100033efbefb],
-    [0x9140033efbefb],
-    [0x9180033efbefb],
-    [0x91c0033efbefb],
-    [0x5100033efbefb],
-    [0x5140033efbefb],
-    [0x5180033efbefb],
-    [0x51c0033efbefb],
-    [0xd100033efbefb],
-    [0xd140033efbefb],
-    [0xd180033efbefb],
-    [0xd1c0033efbefb],
-    [0x3100033efbefb],
-    [0x3140033efbefb],
-    [0x3180033efbefb],
-    [0x31c0033efbefb],
-    [0xb100033efbefb],
-    [0xb140033efbefb],
-    [0xb180033efbefb],
-    [0xb1c0033efbefb],
-    [0x7100033efbefb],
-    [0x7140033efbefb],
-    [0x7180033efbefb],
-    [0x71c0033efbefb],
-    [0xf100033efbefb],
-    [0xf140033efbefb],
-    [0xf180033efbefb],
-    [0xf1c0033efbefb],
-    [0x900033efbefb],
-    [0x940033efbefb],
-    [0x980033efbefb],
-    [0x9c0033efbefb],
-    [0x8900033efbefb],
-    [0x8940033efbefb],
-    [0x8980033efbefb],
-    [0x89c0033efbefb],
-    [0x4900033efbefb],
-    [0x4940033efbefb],
-    [0x4980033efbefb],
-    [0x49c0033efbefb],
-    [0xc900033efbefb],
-    [0xc940033efbefb],
-    [0xc980033efbefb],
-    [0xc9c0033efbefb],
-    [0x2900033efbefb],
-    [0x2940033efbefb],
-    [0x2980033efbefb],
-    [0x29c0033efbefb],
-    [0xa900033efbefb],
-    [0xa940033efbefb],
-    [0xa980033efbefb],
-    [0xa9c0033efbefb],
-    [0x6900033efbefb],
-    [0x6940033efbefb],
-    [0x6980033efbefb],
-    [0x69c0033efbefb],
-    [0xe900033efbefb],
-    [0xe940033efbefb],
-    [0xe980033efbefb],
-    [0xe9c0033efbefb],
-    [0x1900033efbefb],
-    [0x1940033efbefb],
-    [0x1980033efbefb],
-    [0x19c0033efbefb],
-    [0x9900033efbefb],
-    [0x9940033efbefb],
-    [0x9980033efbefb],
-    [0x99c0033efbefb],
-    [0x5900033efbefb],
-    [0x5940033efbefb],
-    [0x5980033efbefb],
-    [0x59c0033efbefb],
-    [0xd900033efbefb],
-    [0xd940033efbefb],
-    [0xd980033efbefb],
-    [0xd9c0033efbefb],
-    [0x3900033efbefb],
-    [0x3940033efbefb],
-    [0x3980033efbefb],
-    [0x39c0033efbefb],
-    [0xb900033efbefb],
-    [0xb940033efbefb],
-    [0xb980033efbefb],
-    [0xb9c0033efbefb],
-    [0x7900033efbefb],
-    [0x7940033efbefb],
-    [0x7980033efbefb],
-    [0x79c0033efbefb],
-    [0xf900033efbefb],
-    [0xf940033efbefb],
-    [0xf980033efbefb],
-    [0xf9c0033efbefb],
-    [0x500033efbefb],
-    [0x540033efbefb],
-    [0x580033efbefb],
-    [0x5c0033efbefb],
-    [0x8500033efbefb],
-    [0x8540033efbefb],
-    [0x8580033efbefb],
-    [0x85c0033efbefb],
-    [0x4500033efbefb],
-    [0x4540033efbefb],
-    [0x4580033efbefb],
-    [0x45c0033efbefb],
-    [0xc500033efbefb],
-    [0xc540033efbefb],
-    [0xc580033efbefb],
-    [0xc5c0033efbefb],
-    [0x2500033efbefb],
-    [0x2540033efbefb],
-    [0x2580033efbefb],
-    [0x25c0033efbefb],
-    [0xa500033efbefb],
-    [0xa540033efbefb],
-    [0xa580033efbefb],
-    [0xa5c0033efbefb],
-    [0x6500033efbefb],
-    [0x6540033efbefb],
-    [0x6580033efbefb],
-    [0x65c0033efbefb],
-    [0xe500033efbefb],
-    [0xe540033efbefb],
-    [0xe580033efbefb],
-    [0xe5c0033efbefb],
-    [0x1500033efbefb],
-    [0x1540033efbefb],
-    [0x1580033efbefb],
-    [0x15c0033efbefb],
-    [0x9500033efbefb],
-    [0x9540033efbefb],
-    [0x9580033efbefb],
-    [0x95c0033efbefb],
-    [0x5500033efbefb],
-    [0x5540033efbefb],
-    [0x5580033efbefb],
-    [0x55c0033efbefb],
-    [0xd500033efbefb],
-    [0xd540033efbefb],
-    [0xd580033efbefb],
-    [0xd5c0033efbefb],
-    [0x3500033efbefb],
-    [0x3540033efbefb],
-    [0x3580033efbefb],
-    [0x35c0033efbefb],
-    [0xb500033efbefb],
-    [0xb540033efbefb],
-    [0xb580033efbefb],
-    [0xb5c0033efbefb],
-    [0x7500033efbefb],
-    [0x7540033efbefb],
-    [0x7580033efbefb],
-    [0x75c0033efbefb],
-    [0xf500033efbefb],
-    [0xf540033efbefb],
-    [0xf580033efbefb],
-    [0xf5c0033efbefb],
-    [0xd00033efbefb],
-    [0xd40033efbefb],
-    [0xd80033efbefb],
-    [0xdc0033efbefb],
-    [0x8d00033efbefb],
-    [0x8d40033efbefb],
-    [0x8d80033efbefb],
-    [0x8dc0033efbefb],
-    [0x4d00033efbefb],
-    [0x4d40033efbefb],
-    [0x4d80033efbefb],
-    [0x4dc0033efbefb],
-    [0xcd00033efbefb],
-    [0xcd40033efbefb],
-    [0xcd80033efbefb],
-    [0xcdc0033efbefb],
-    [0x2d00033efbefb],
-    [0x2d40033efbefb],
-    [0x2d80033efbefb],
-    [0x2dc0033efbefb],
-    [0xad00033efbefb],
-    [0xad40033efbefb],
-    [0xad80033efbefb],
-    [0xadc0033efbefb],
-    [0x6d00033efbefb],
-    [0x6d40033efbefb],
-    [0x6d80033efbefb],
-    [0x6dc0033efbefb],
-    [0xed00033efbefb],
-    [0xed40033efbefb],
-    [0xed80033efbefb],
-    [0xedc0033efbefb],
-    [0x1d00033efbefb],
-    [0x1d40033efbefb],
-    [0x1d80033efbefb],
-    [0x1dc0033efbefb],
-    [0x9d00033efbefb],
-    [0x9d40033efbefb],
-    [0x9d80033efbefb],
-    [0x9dc0033efbefb],
-    [0x5d00033efbefb],
-    [0x5d40033efbefb],
-    [0x5d80033efbefb],
-    [0x5dc0033efbefb],
-    [0xdd00033efbefb],
-    [0xdd40033efbefb],
-    [0xdd80033efbefb],
-    [0xddc0033efbefb],
-    [0x3d00033efbefb],
-    [0x3d40033efbefb],
-    [0x3d80033efbefb],
-    [0x3dc0033efbefb],
-    [0xbd00033efbefb],
-    [0xbd40033efbefb],
-    [0xbd80033efbefb],
-    [0xbdc0033efbefb],
-    [0x7d00033efbefb],
-    [0x7d40033efbefb],
-    [0x7d80033efbefb],
-    [0x7dc0033efbefb],
-    [0xfd00033efbefb],
-    [0xfd40033efbefb],
-    [0xfd80033efbefb],
-    [0xfdc0033efbefb],
-    [0x300033efbefb],
-    [0x340033efbefb],
-    [0x380033efbefb],
-    [0x3c0033efbefb],
-    [0x8300033efbefb],
-    [0x8340033efbefb],
-    [0x8380033efbefb],
-    [0x83c0033efbefb],
-    [0x4300033efbefb],
-    [0x4340033efbefb],
-    [0x4380033efbefb],
-    [0x43c0033efbefb],
-    [0xc300033efbefb],
-    [0xc340033efbefb],
-    [0xc380033efbefb],
-    [0xc3c0033efbefb],
-    [0x2300033efbefb],
-    [0x2340033efbefb],
-    [0x2380033efbefb],
-    [0x23c0033efbefb],
-    [0xa300033efbefb],
-    [0xa340033efbefb],
-    [0xa380033efbefb],
-    [0xa3c0033efbefb],
-    [0x6300033efbefb],
-    [0x6340033efbefb],
-    [0x6380033efbefb],
-    [0x63c0033efbefb],
-    [0xe300033efbefb],
-    [0xe340033efbefb],
-    [0xe380033efbefb],
-    [0xe3c0033efbefb],
-    [0x1300033efbefb],
-    [0x1340033efbefb],
-    [0x1380033efbefb],
-    [0x13c0033efbefb],
-    [0x9300033efbefb],
-    [0x9340033efbefb],
-    [0x9380033efbefb],
-    [0x93c0033efbefb],
-    [0x5300033efbefb],
-    [0x5340033efbefb],
-    [0x5380033efbefb],
-    [0x53c0033efbefb],
-    [0xd300033efbefb],
-    [0xd340033efbefb],
-    [0xd380033efbefb],
-    [0xd3c0033efbefb],
-    [0x3300033efbefb],
-    [0x3340033efbefb],
-    [0x3380033efbefb],
-    [0x33c0033efbefb],
-    [0xb300033efbefb],
-    [0xb340033efbefb],
-    [0xb380033efbefb],
-    [0xb3c0033efbefb],
-    [0x7300033efbefb],
-    [0x7340033efbefb],
-    [0x7380033efbefb],
-    [0x73c0033efbefb],
-    [0xf300033efbefb],
-    [0xf340033efbefb],
-    [0xf380033efbefb],
-    [0xf3c0033efbefb],
-    [0xb00033efbefb],
-    [0xb40033efbefb],
-    [0xb80033efbefb],
-    [0xbc0033efbefb],
-    [0x8b00033efbefb],
-    [0x8b40033efbefb],
-    [0x8b80033efbefb],
-    [0x8bc0033efbefb],
-    [0x4b00033efbefb],
-    [0x4b40033efbefb],
-    [0x4b80033efbefb],
-    [0x4bc0033efbefb],
-    [0xcb00033efbefb],
-    [0xcb40033efbefb],
-    [0xcb80033efbefb],
-    [0xcbc0033efbefb],
-    [0x2b00033efbefb],
-    [0x2b40033efbefb],
-    [0x2b80033efbefb],
-    [0x2bc0033efbefb],
-    [0xab00033efbefb],
-    [0xab40033efbefb],
-    [0xab80033efbefb],
-    [0xabc0033efbefb],
-    [0x6b00033efbefb],
-    [0x6b40033efbefb],
-    [0x6b80033efbefb],
-    [0x6bc0033efbefb],
-    [0xeb00033efbefb],
-    [0xeb40033efbefb],
-    [0xeb80033efbefb],
-    [0xebc0033efbefb],
-    [0x1b00033efbefb],
-    [0x1b40033efbefb],
-    [0x1b80033efbefb],
-    [0x1bc0033efbefb],
-    [0x9b00033efbefb],
-    [0x9b40033efbefb],
-    [0x9b80033efbefb],
-    [0x9bc0033efbefb],
-    [0x5b00033efbefb],
-    [0x5b40033efbefb],
-    [0x5b80033efbefb],
-    [0x5bc0033efbefb],
-    [0xdb00033efbefb],
-    [0xdb40033efbefb],
-    [0xdb80033efbefb],
-    [0xdbc0033efbefb],
-    [0x3b00033efbefb],
-    [0x3b40033efbefb],
-    [0x3b80033efbefb],
-    [0x3bc0033efbefb],
-    [0xbb00033efbefb],
-    [0xbb40033efbefb],
-    [0xbb80033efbefb],
-    [0xbbc0033efbefb],
-    [0x7b00033efbefb],
-    [0x7b40033efbefb],
-    [0x7b80033efbefb],
-    [0x7bc0033efbefb],
-    [0xfb00033efbefb],
-    [0xfb40033efbefb],
-    [0xfb80033efbefb],
-    [0xfbc0033efbefb],
-    [0x700033efbefb],
-    [0x740033efbefb],
-    [0x780033efbefb],
-    [0x7c0033efbefb],
-    [0x8700033efbefb],
-    [0x8740033efbefb],
-    [0x8780033efbefb],
-    [0x87c0033efbefb],
-    [0x4700033efbefb],
-    [0x4740033efbefb],
-    [0x4780033efbefb],
-    [0x47c0033efbefb],
-    [0xc700033efbefb],
-    [0xc740033efbefb],
-    [0xc780033efbefb],
-    [0xc7c0033efbefb],
-    [0x2700033efbefb],
-    [0x2740033efbefb],
-    [0x2780033efbefb],
-    [0x27c0033efbefb],
-    [0xa700033efbefb],
-    [0xa740033efbefb],
-    [0xa780033efbefb],
-    [0xa7c0033efbefb],
-    [0x6700033efbefb],
-    [0x6740033efbefb],
-    [0x6780033efbefb],
-    [0x67c0033efbefb],
-    [0xe700033efbefb],
-    [0xe740033efbefb],
-    [0xe780033efbefb],
-    [0xe7c0033efbefb],
-    [0x1700033efbefb],
-    [0x1740033efbefb],
-    [0x1780033efbefb],
-    [0x17c0033efbefb],
-    [0x9700033efbefb],
-    [0x9740033efbefb],
-    [0x9780033efbefb],
-    [0x97c0033efbefb],
-    [0x5700033efbefb],
-    [0x5740033efbefb],
-    [0x5780033efbefb],
-    [0x57c0033efbefb],
-    [0xd700033efbefb],
-    [0xd740033efbefb],
-    [0xd780033efbefb],
-    [0xd7c0033efbefb],
-    [0x3700033efbefb],
-    [0x3740033efbefb],
-    [0x3780033efbefb],
-    [0x37c0033efbefb],
-    [0xb700033efbefb],
-    [0xb740033efbefb],
-    [0xb780033efbefb],
-    [0xb7c0033efbefb],
-    [0x7700033efbefb],
-    [0x7740033efbefb],
-    [0x7780033efbefb],
-    [0x77c0033efbefb],
-    [0xf700033efbefb],
-    [0xf740033efbefb],
-    [0xf780033efbefb],
-    [0xf7c0033efbefb],
-    [0xf00033efbefb],
-    [0xf40033efbefb],
-    [0xf80033efbefb],
-    [0xfc0033efbefb],
-    [0x8f00033efbefb],
-    [0x8f40033efbefb],
-    [0x8f80033efbefb],
-    [0x8fc0033efbefb],
-    [0x4f00033efbefb],
-    [0x4f40033efbefb],
-    [0x4f80033efbefb],
-    [0x4fc0033efbefb],
-    [0xcf00033efbefb],
-    [0xcf40033efbefb],
-    [0xcf80033efbefb],
-    [0xcfc0033efbefb],
-    [0x2f00033efbefb],
-    [0x2f40033efbefb],
-    [0x2f80033efbefb],
-    [0x2fc0033efbefb],
-    [0xaf00033efbefb],
-    [0xaf40033efbefb],
-    [0xaf80033efbefb],
-    [0xafc0033efbefb],
-    [0x6f00033efbefb],
-    [0x6f40033efbefb],
-    [0x6f80033efbefb],
-    [0x6fc0033efbefb],
-    [0xef00033efbefb],
-    [0xef40033efbefb],
-    [0xef80033efbefb],
-    [0xefc0033efbefb],
-    [0x1f00033efbefb],
-    [0x1f40033efbefb],
-    [0x1f80033efbefb],
-    [0x1fc0033efbefb],
-    [0x9f00033efbefb],
-    [0x9f40033efbefb],
-    [0x9f80033efbefb],
-    [0x9fc0033efbefb],
-    [0x5f00033efbefb],
-    [0x5f40033efbefb],
-    [0x5f80033efbefb],
-    [0x5fc0033efbefb],
-    [0xdf00033efbefb],
-    [0xdf40033efbefb],
-    [0xdf80033efbefb],
-    [0xdfc0033efbefb],
-    [0x3f00033efbefb],
-    [0x3f40033efbefb],
-    [0x3f80033efbefb],
-    [0x3fc0033efbefb],
-    [0xbf00033efbefb],
-    [0xbf40033efbefb],
-    [0xbf80033efbefb],
-    [0xbfc0033efbefb],
-    [0x7f00033efbefb],
-    [0x7f40033efbefb],
-    [0x7f80033efbefb],
-    [0x7fc0033efbefb],
-    [0xff00033efbefb],
-    [0xff40033efbefb],
-    [0xff80033efbefb],
-    [0xffc0033efbefb],
+    [0x49273efbefb],
+    [0x89273efbefb],
+    [0xc9273efbefb],
+    [0x109273efbefb],
+    [0x10049273efbefb],
+    [0x10089273efbefb],
+    [0x100c9273efbefb],
+    [0x10109273efbefb],
+    [0x8049273efbefb],
+    [0x8089273efbefb],
+    [0x80c9273efbefb],
+    [0x8109273efbefb],
+    [0x18049273efbefb],
+    [0x18089273efbefb],
+    [0x180c9273efbefb],
+    [0x18109273efbefb],
+    [0x4049273efbefb],
+    [0x4089273efbefb],
+    [0x40c9273efbefb],
+    [0x4109273efbefb],
+    [0x14049273efbefb],
+    [0x14089273efbefb],
+    [0x140c9273efbefb],
+    [0x14109273efbefb],
+    [0xc049273efbefb],
+    [0xc089273efbefb],
+    [0xc0c9273efbefb],
+    [0xc109273efbefb],
+    [0x1c049273efbefb],
+    [0x1c089273efbefb],
+    [0x1c0c9273efbefb],
+    [0x1c109273efbefb],
+    [0x2049273efbefb],
+    [0x2089273efbefb],
+    [0x20c9273efbefb],
+    [0x2109273efbefb],
+    [0x12049273efbefb],
+    [0x12089273efbefb],
+    [0x120c9273efbefb],
+    [0x12109273efbefb],
+    [0xa049273efbefb],
+    [0xa089273efbefb],
+    [0xa0c9273efbefb],
+    [0xa109273efbefb],
+    [0x1a049273efbefb],
+    [0x1a089273efbefb],
+    [0x1a0c9273efbefb],
+    [0x1a109273efbefb],
+    [0x6049273efbefb],
+    [0x6089273efbefb],
+    [0x60c9273efbefb],
+    [0x6109273efbefb],
+    [0x16049273efbefb],
+    [0x16089273efbefb],
+    [0x160c9273efbefb],
+    [0x16109273efbefb],
+    [0xe049273efbefb],
+    [0xe089273efbefb],
+    [0xe0c9273efbefb],
+    [0xe109273efbefb],
+    [0x1e049273efbefb],
+    [0x1e089273efbefb],
+    [0x1e0c9273efbefb],
+    [0x1e109273efbefb],
+    [0x1049273efbefb],
+    [0x1089273efbefb],
+    [0x10c9273efbefb],
+    [0x1109273efbefb],
+    [0x11049273efbefb],
+    [0x11089273efbefb],
+    [0x110c9273efbefb],
+    [0x11109273efbefb],
+    [0x9049273efbefb],
+    [0x9089273efbefb],
+    [0x90c9273efbefb],
+    [0x9109273efbefb],
+    [0x19049273efbefb],
+    [0x19089273efbefb],
+    [0x190c9273efbefb],
+    [0x19109273efbefb],
+    [0x5049273efbefb],
+    [0x5089273efbefb],
+    [0x50c9273efbefb],
+    [0x5109273efbefb],
+    [0x15049273efbefb],
+    [0x15089273efbefb],
+    [0x150c9273efbefb],
+    [0x15109273efbefb],
+    [0xd049273efbefb],
+    [0xd089273efbefb],
+    [0xd0c9273efbefb],
+    [0xd109273efbefb],
+    [0x1d049273efbefb],
+    [0x1d089273efbefb],
+    [0x1d0c9273efbefb],
+    [0x1d109273efbefb],
+    [0x3049273efbefb],
+    [0x3089273efbefb],
+    [0x30c9273efbefb],
+    [0x3109273efbefb],
+    [0x13049273efbefb],
+    [0x13089273efbefb],
+    [0x130c9273efbefb],
+    [0x13109273efbefb],
+    [0xb049273efbefb],
+    [0xb089273efbefb],
+    [0xb0c9273efbefb],
+    [0xb109273efbefb],
+    [0x1b049273efbefb],
+    [0x1b089273efbefb],
+    [0x1b0c9273efbefb],
+    [0x1b109273efbefb],
+    [0x7049273efbefb],
+    [0x7089273efbefb],
+    [0x70c9273efbefb],
+    [0x7109273efbefb],
+    [0x17049273efbefb],
+    [0x17089273efbefb],
+    [0x170c9273efbefb],
+    [0x17109273efbefb],
+    [0xf049273efbefb],
+    [0xf089273efbefb],
+    [0xf0c9273efbefb],
+    [0xf109273efbefb],
+    [0x1f049273efbefb],
+    [0x1f089273efbefb],
+    [0x1f0c9273efbefb],
+    [0x1f109273efbefb],
+    [0x849273efbefb],
+    [0x889273efbefb],
+    [0x8c9273efbefb],
+    [0x909273efbefb],
+    [0x10849273efbefb],
+    [0x10889273efbefb],
+    [0x108c9273efbefb],
+    [0x10909273efbefb],
+    [0x8849273efbefb],
+    [0x8889273efbefb],
+    [0x88c9273efbefb],
+    [0x8909273efbefb],
+    [0x18849273efbefb],
+    [0x18889273efbefb],
+    [0x188c9273efbefb],
+    [0x18909273efbefb],
+    [0x4849273efbefb],
+    [0x4889273efbefb],
+    [0x48c9273efbefb],
+    [0x4909273efbefb],
+    [0x14849273efbefb],
+    [0x14889273efbefb],
+    [0x148c9273efbefb],
+    [0x14909273efbefb],
+    [0xc849273efbefb],
+    [0xc889273efbefb],
+    [0xc8c9273efbefb],
+    [0xc909273efbefb],
+    [0x1c849273efbefb],
+    [0x1c889273efbefb],
+    [0x1c8c9273efbefb],
+    [0x1c909273efbefb],
+    [0x2849273efbefb],
+    [0x2889273efbefb],
+    [0x28c9273efbefb],
+    [0x2909273efbefb],
+    [0x12849273efbefb],
+    [0x12889273efbefb],
+    [0x128c9273efbefb],
+    [0x12909273efbefb],
+    [0xa849273efbefb],
+    [0xa889273efbefb],
+    [0xa8c9273efbefb],
+    [0xa909273efbefb],
+    [0x1a849273efbefb],
+    [0x1a889273efbefb],
+    [0x1a8c9273efbefb],
+    [0x1a909273efbefb],
+    [0x6849273efbefb],
+    [0x6889273efbefb],
+    [0x68c9273efbefb],
+    [0x6909273efbefb],
+    [0x16849273efbefb],
+    [0x16889273efbefb],
+    [0x168c9273efbefb],
+    [0x16909273efbefb],
+    [0xe849273efbefb],
+    [0xe889273efbefb],
+    [0xe8c9273efbefb],
+    [0xe909273efbefb],
+    [0x1e849273efbefb],
+    [0x1e889273efbefb],
+    [0x1e8c9273efbefb],
+    [0x1e909273efbefb],
+    [0x1849273efbefb],
+    [0x1889273efbefb],
+    [0x18c9273efbefb],
+    [0x1909273efbefb],
+    [0x11849273efbefb],
+    [0x11889273efbefb],
+    [0x118c9273efbefb],
+    [0x11909273efbefb],
+    [0x9849273efbefb],
+    [0x9889273efbefb],
+    [0x98c9273efbefb],
+    [0x9909273efbefb],
+    [0x19849273efbefb],
+    [0x19889273efbefb],
+    [0x198c9273efbefb],
+    [0x19909273efbefb],
+    [0x5849273efbefb],
+    [0x5889273efbefb],
+    [0x58c9273efbefb],
+    [0x5909273efbefb],
+    [0x15849273efbefb],
+    [0x15889273efbefb],
+    [0x158c9273efbefb],
+    [0x15909273efbefb],
+    [0xd849273efbefb],
+    [0xd889273efbefb],
+    [0xd8c9273efbefb],
+    [0xd909273efbefb],
+    [0x1d849273efbefb],
+    [0x1d889273efbefb],
+    [0x1d8c9273efbefb],
+    [0x1d909273efbefb],
+    [0x3849273efbefb],
+    [0x3889273efbefb],
+    [0x38c9273efbefb],
+    [0x3909273efbefb],
+    [0x13849273efbefb],
+    [0x13889273efbefb],
+    [0x138c9273efbefb],
+    [0x13909273efbefb],
+    [0xb849273efbefb],
+    [0xb889273efbefb],
+    [0xb8c9273efbefb],
+    [0xb909273efbefb],
+    [0x1b849273efbefb],
+    [0x1b889273efbefb],
+    [0x1b8c9273efbefb],
+    [0x1b909273efbefb],
+    [0x7849273efbefb],
+    [0x7889273efbefb],
+    [0x78c9273efbefb],
+    [0x7909273efbefb],
+    [0x17849273efbefb],
+    [0x17889273efbefb],
+    [0x178c9273efbefb],
+    [0x17909273efbefb],
+    [0xf849273efbefb],
+    [0xf889273efbefb],
+    [0xf8c9273efbefb],
+    [0xf909273efbefb],
+    [0x1f849273efbefb],
+    [0x1f889273efbefb],
+    [0x1f8c9273efbefb],
+    [0x1f909273efbefb],
+    [0x449273efbefb],
+    [0x489273efbefb],
+    [0x4c9273efbefb],
+    [0x509273efbefb],
+    [0x10449273efbefb],
+    [0x10489273efbefb],
+    [0x104c9273efbefb],
+    [0x10509273efbefb],
+    [0x8449273efbefb],
+    [0x8489273efbefb],
+    [0x84c9273efbefb],
+    [0x8509273efbefb],
+    [0x18449273efbefb],
+    [0x18489273efbefb],
+    [0x184c9273efbefb],
+    [0x18509273efbefb],
+    [0x4449273efbefb],
+    [0x4489273efbefb],
+    [0x44c9273efbefb],
+    [0x4509273efbefb],
+    [0x14449273efbefb],
+    [0x14489273efbefb],
+    [0x144c9273efbefb],
+    [0x14509273efbefb],
+    [0xc449273efbefb],
+    [0xc489273efbefb],
+    [0xc4c9273efbefb],
+    [0xc509273efbefb],
+    [0x1c449273efbefb],
+    [0x1c489273efbefb],
+    [0x1c4c9273efbefb],
+    [0x1c509273efbefb],
+    [0x2449273efbefb],
+    [0x2489273efbefb],
+    [0x24c9273efbefb],
+    [0x2509273efbefb],
+    [0x12449273efbefb],
+    [0x12489273efbefb],
+    [0x124c9273efbefb],
+    [0x12509273efbefb],
+    [0xa449273efbefb],
+    [0xa489273efbefb],
+    [0xa4c9273efbefb],
+    [0xa509273efbefb],
+    [0x1a449273efbefb],
+    [0x1a489273efbefb],
+    [0x1a4c9273efbefb],
+    [0x1a509273efbefb],
+    [0x6449273efbefb],
+    [0x6489273efbefb],
+    [0x64c9273efbefb],
+    [0x6509273efbefb],
+    [0x16449273efbefb],
+    [0x16489273efbefb],
+    [0x164c9273efbefb],
+    [0x16509273efbefb],
+    [0xe449273efbefb],
+    [0xe489273efbefb],
+    [0xe4c9273efbefb],
+    [0xe509273efbefb],
+    [0x1e449273efbefb],
+    [0x1e489273efbefb],
+    [0x1e4c9273efbefb],
+    [0x1e509273efbefb],
+    [0x1449273efbefb],
+    [0x1489273efbefb],
+    [0x14c9273efbefb],
+    [0x1509273efbefb],
+    [0x11449273efbefb],
+    [0x11489273efbefb],
+    [0x114c9273efbefb],
+    [0x11509273efbefb],
+    [0x9449273efbefb],
+    [0x9489273efbefb],
+    [0x94c9273efbefb],
+    [0x9509273efbefb],
+    [0x19449273efbefb],
+    [0x19489273efbefb],
+    [0x194c9273efbefb],
+    [0x19509273efbefb],
+    [0x5449273efbefb],
+    [0x5489273efbefb],
+    [0x54c9273efbefb],
+    [0x5509273efbefb],
+    [0x15449273efbefb],
+    [0x15489273efbefb],
+    [0x154c9273efbefb],
+    [0x15509273efbefb],
+    [0xd449273efbefb],
+    [0xd489273efbefb],
+    [0xd4c9273efbefb],
+    [0xd509273efbefb],
+    [0x1d449273efbefb],
+    [0x1d489273efbefb],
+    [0x1d4c9273efbefb],
+    [0x1d509273efbefb],
+    [0x3449273efbefb],
+    [0x3489273efbefb],
+    [0x34c9273efbefb],
+    [0x3509273efbefb],
+    [0x13449273efbefb],
+    [0x13489273efbefb],
+    [0x134c9273efbefb],
+    [0x13509273efbefb],
+    [0xb449273efbefb],
+    [0xb489273efbefb],
+    [0xb4c9273efbefb],
+    [0xb509273efbefb],
+    [0x1b449273efbefb],
+    [0x1b489273efbefb],
+    [0x1b4c9273efbefb],
+    [0x1b509273efbefb],
+    [0x7449273efbefb],
+    [0x7489273efbefb],
+    [0x74c9273efbefb],
+    [0x7509273efbefb],
+    [0x17449273efbefb],
+    [0x17489273efbefb],
+    [0x174c9273efbefb],
+    [0x17509273efbefb],
+    [0xf449273efbefb],
+    [0xf489273efbefb],
+    [0xf4c9273efbefb],
+    [0xf509273efbefb],
+    [0x1f449273efbefb],
+    [0x1f489273efbefb],
+    [0x1f4c9273efbefb],
+    [0x1f509273efbefb],
+    [0xc49273efbefb],
+    [0xc89273efbefb],
+    [0xcc9273efbefb],
+    [0xd09273efbefb],
+    [0x10c49273efbefb],
+    [0x10c89273efbefb],
+    [0x10cc9273efbefb],
+    [0x10d09273efbefb],
+    [0x8c49273efbefb],
+    [0x8c89273efbefb],
+    [0x8cc9273efbefb],
+    [0x8d09273efbefb],
+    [0x18c49273efbefb],
+    [0x18c89273efbefb],
+    [0x18cc9273efbefb],
+    [0x18d09273efbefb],
+    [0x4c49273efbefb],
+    [0x4c89273efbefb],
+    [0x4cc9273efbefb],
+    [0x4d09273efbefb],
+    [0x14c49273efbefb],
+    [0x14c89273efbefb],
+    [0x14cc9273efbefb],
+    [0x14d09273efbefb],
+    [0xcc49273efbefb],
+    [0xcc89273efbefb],
+    [0xccc9273efbefb],
+    [0xcd09273efbefb],
+    [0x1cc49273efbefb],
+    [0x1cc89273efbefb],
+    [0x1ccc9273efbefb],
+    [0x1cd09273efbefb],
+    [0x2c49273efbefb],
+    [0x2c89273efbefb],
+    [0x2cc9273efbefb],
+    [0x2d09273efbefb],
+    [0x12c49273efbefb],
+    [0x12c89273efbefb],
+    [0x12cc9273efbefb],
+    [0x12d09273efbefb],
+    [0xac49273efbefb],
+    [0xac89273efbefb],
+    [0xacc9273efbefb],
+    [0xad09273efbefb],
+    [0x1ac49273efbefb],
+    [0x1ac89273efbefb],
+    [0x1acc9273efbefb],
+    [0x1ad09273efbefb],
+    [0x6c49273efbefb],
+    [0x6c89273efbefb],
+    [0x6cc9273efbefb],
+    [0x6d09273efbefb],
+    [0x16c49273efbefb],
+    [0x16c89273efbefb],
+    [0x16cc9273efbefb],
+    [0x16d09273efbefb],
+    [0xec49273efbefb],
+    [0xec89273efbefb],
+    [0xecc9273efbefb],
+    [0xed09273efbefb],
+    [0x1ec49273efbefb],
+    [0x1ec89273efbefb],
+    [0x1ecc9273efbefb],
+    [0x1ed09273efbefb],
+    [0x1c49273efbefb],
+    [0x1c89273efbefb],
+    [0x1cc9273efbefb],
+    [0x1d09273efbefb],
+    [0x11c49273efbefb],
+    [0x11c89273efbefb],
+    [0x11cc9273efbefb],
+    [0x11d09273efbefb],
+    [0x9c49273efbefb],
+    [0x9c89273efbefb],
+    [0x9cc9273efbefb],
+    [0x9d09273efbefb],
+    [0x19c49273efbefb],
+    [0x19c89273efbefb],
+    [0x19cc9273efbefb],
+    [0x19d09273efbefb],
+    [0x5c49273efbefb],
+    [0x5c89273efbefb],
+    [0x5cc9273efbefb],
+    [0x5d09273efbefb],
+    [0x15c49273efbefb],
+    [0x15c89273efbefb],
+    [0x15cc9273efbefb],
+    [0x15d09273efbefb],
+    [0xdc49273efbefb],
+    [0xdc89273efbefb],
+    [0xdcc9273efbefb],
+    [0xdd09273efbefb],
+    [0x1dc49273efbefb],
+    [0x1dc89273efbefb],
+    [0x1dcc9273efbefb],
+    [0x1dd09273efbefb],
+    [0x3c49273efbefb],
+    [0x3c89273efbefb],
+    [0x3cc9273efbefb],
+    [0x3d09273efbefb],
+    [0x13c49273efbefb],
+    [0x13c89273efbefb],
+    [0x13cc9273efbefb],
+    [0x13d09273efbefb],
+    [0xbc49273efbefb],
+    [0xbc89273efbefb],
+    [0xbcc9273efbefb],
+    [0xbd09273efbefb],
+    [0x1bc49273efbefb],
+    [0x1bc89273efbefb],
+    [0x1bcc9273efbefb],
+    [0x1bd09273efbefb],
+    [0x7c49273efbefb],
+    [0x7c89273efbefb],
+    [0x7cc9273efbefb],
+    [0x7d09273efbefb],
+    [0x17c49273efbefb],
+    [0x17c89273efbefb],
+    [0x17cc9273efbefb],
+    [0x17d09273efbefb],
+    [0xfc49273efbefb],
+    [0xfc89273efbefb],
+    [0xfcc9273efbefb],
+    [0xfd09273efbefb],
+    [0x1fc49273efbefb],
+    [0x1fc89273efbefb],
+    [0x1fcc9273efbefb],
+    [0x1fd09273efbefb],
+    [0x249273efbefb],
+    [0x289273efbefb],
+    [0x2c9273efbefb],
+    [0x309273efbefb],
+    [0x10249273efbefb],
+    [0x10289273efbefb],
+    [0x102c9273efbefb],
+    [0x10309273efbefb],
+    [0x8249273efbefb],
+    [0x8289273efbefb],
+    [0x82c9273efbefb],
+    [0x8309273efbefb],
+    [0x18249273efbefb],
+    [0x18289273efbefb],
+    [0x182c9273efbefb],
+    [0x18309273efbefb],
+    [0x4249273efbefb],
+    [0x4289273efbefb],
+    [0x42c9273efbefb],
+    [0x4309273efbefb],
+    [0x14249273efbefb],
+    [0x14289273efbefb],
+    [0x142c9273efbefb],
+    [0x14309273efbefb],
+    [0xc249273efbefb],
+    [0xc289273efbefb],
+    [0xc2c9273efbefb],
+    [0xc309273efbefb],
+    [0x1c249273efbefb],
+    [0x1c289273efbefb],
+    [0x1c2c9273efbefb],
+    [0x1c309273efbefb],
+    [0x2249273efbefb],
+    [0x2289273efbefb],
+    [0x22c9273efbefb],
+    [0x2309273efbefb],
+    [0x12249273efbefb],
+    [0x12289273efbefb],
+    [0x122c9273efbefb],
+    [0x12309273efbefb],
+    [0xa249273efbefb],
+    [0xa289273efbefb],
+    [0xa2c9273efbefb],
+    [0xa309273efbefb],
+    [0x1a249273efbefb],
+    [0x1a289273efbefb],
+    [0x1a2c9273efbefb],
+    [0x1a309273efbefb],
+    [0x6249273efbefb],
+    [0x6289273efbefb],
+    [0x62c9273efbefb],
+    [0x6309273efbefb],
+    [0x16249273efbefb],
+    [0x16289273efbefb],
+    [0x162c9273efbefb],
+    [0x16309273efbefb],
+    [0xe249273efbefb],
+    [0xe289273efbefb],
+    [0xe2c9273efbefb],
+    [0xe309273efbefb],
+    [0x1e249273efbefb],
+    [0x1e289273efbefb],
+    [0x1e2c9273efbefb],
+    [0x1e309273efbefb],
+    [0x1249273efbefb],
+    [0x1289273efbefb],
+    [0x12c9273efbefb],
+    [0x1309273efbefb],
+    [0x11249273efbefb],
+    [0x11289273efbefb],
+    [0x112c9273efbefb],
+    [0x11309273efbefb],
+    [0x9249273efbefb],
+    [0x9289273efbefb],
+    [0x92c9273efbefb],
+    [0x9309273efbefb],
+    [0x19249273efbefb],
+    [0x19289273efbefb],
+    [0x192c9273efbefb],
+    [0x19309273efbefb],
+    [0x5249273efbefb],
+    [0x5289273efbefb],
+    [0x52c9273efbefb],
+    [0x5309273efbefb],
+    [0x15249273efbefb],
+    [0x15289273efbefb],
+    [0x152c9273efbefb],
+    [0x15309273efbefb],
+    [0xd249273efbefb],
+    [0xd289273efbefb],
+    [0xd2c9273efbefb],
+    [0xd309273efbefb],
+    [0x1d249273efbefb],
+    [0x1d289273efbefb],
+    [0x1d2c9273efbefb],
+    [0x1d309273efbefb],
+    [0x3249273efbefb],
+    [0x3289273efbefb],
+    [0x32c9273efbefb],
+    [0x3309273efbefb],
+    [0x13249273efbefb],
+    [0x13289273efbefb],
+    [0x132c9273efbefb],
+    [0x13309273efbefb],
+    [0xb249273efbefb],
+    [0xb289273efbefb],
+    [0xb2c9273efbefb],
+    [0xb309273efbefb],
+    [0x1b249273efbefb],
+    [0x1b289273efbefb],
+    [0x1b2c9273efbefb],
+    [0x1b309273efbefb],
+    [0x7249273efbefb],
+    [0x7289273efbefb],
+    [0x72c9273efbefb],
+    [0x7309273efbefb],
+    [0x17249273efbefb],
+    [0x17289273efbefb],
+    [0x172c9273efbefb],
+    [0x17309273efbefb],
+    [0xf249273efbefb],
+    [0xf289273efbefb],
+    [0xf2c9273efbefb],
+    [0xf309273efbefb],
+    [0x1f249273efbefb],
+    [0x1f289273efbefb],
+    [0x1f2c9273efbefb],
+    [0x1f309273efbefb],
+    [0xa49273efbefb],
+    [0xa89273efbefb],
+    [0xac9273efbefb],
+    [0xb09273efbefb],
+    [0x10a49273efbefb],
+    [0x10a89273efbefb],
+    [0x10ac9273efbefb],
+    [0x10b09273efbefb],
+    [0x8a49273efbefb],
+    [0x8a89273efbefb],
+    [0x8ac9273efbefb],
+    [0x8b09273efbefb],
+    [0x18a49273efbefb],
+    [0x18a89273efbefb],
+    [0x18ac9273efbefb],
+    [0x18b09273efbefb],
+    [0x4a49273efbefb],
+    [0x4a89273efbefb],
+    [0x4ac9273efbefb],
+    [0x4b09273efbefb],
+    [0x14a49273efbefb],
+    [0x14a89273efbefb],
+    [0x14ac9273efbefb],
+    [0x14b09273efbefb],
+    [0xca49273efbefb],
+    [0xca89273efbefb],
+    [0xcac9273efbefb],
+    [0xcb09273efbefb],
+    [0x1ca49273efbefb],
+    [0x1ca89273efbefb],
+    [0x1cac9273efbefb],
+    [0x1cb09273efbefb],
+    [0x2a49273efbefb],
+    [0x2a89273efbefb],
+    [0x2ac9273efbefb],
+    [0x2b09273efbefb],
+    [0x12a49273efbefb],
+    [0x12a89273efbefb],
+    [0x12ac9273efbefb],
+    [0x12b09273efbefb],
+    [0xaa49273efbefb],
+    [0xaa89273efbefb],
+    [0xaac9273efbefb],
+    [0xab09273efbefb],
+    [0x1aa49273efbefb],
+    [0x1aa89273efbefb],
+    [0x1aac9273efbefb],
+    [0x1ab09273efbefb],
+    [0x6a49273efbefb],
+    [0x6a89273efbefb],
+    [0x6ac9273efbefb],
+    [0x6b09273efbefb],
+    [0x16a49273efbefb],
+    [0x16a89273efbefb],
+    [0x16ac9273efbefb],
+    [0x16b09273efbefb],
+    [0xea49273efbefb],
+    [0xea89273efbefb],
+    [0xeac9273efbefb],
+    [0xeb09273efbefb],
+    [0x1ea49273efbefb],
+    [0x1ea89273efbefb],
+    [0x1eac9273efbefb],
+    [0x1eb09273efbefb],
+    [0x1a49273efbefb],
+    [0x1a89273efbefb],
+    [0x1ac9273efbefb],
+    [0x1b09273efbefb],
+    [0x11a49273efbefb],
+    [0x11a89273efbefb],
+    [0x11ac9273efbefb],
+    [0x11b09273efbefb],
+    [0x9a49273efbefb],
+    [0x9a89273efbefb],
+    [0x9ac9273efbefb],
+    [0x9b09273efbefb],
+    [0x19a49273efbefb],
+    [0x19a89273efbefb],
+    [0x19ac9273efbefb],
+    [0x19b09273efbefb],
+    [0x5a49273efbefb],
+    [0x5a89273efbefb],
+    [0x5ac9273efbefb],
+    [0x5b09273efbefb],
+    [0x15a49273efbefb],
+    [0x15a89273efbefb],
+    [0x15ac9273efbefb],
+    [0x15b09273efbefb],
+    [0xda49273efbefb],
+    [0xda89273efbefb],
+    [0xdac9273efbefb],
+    [0xdb09273efbefb],
+    [0x1da49273efbefb],
+    [0x1da89273efbefb],
+    [0x1dac9273efbefb],
+    [0x1db09273efbefb],
+    [0x3a49273efbefb],
+    [0x3a89273efbefb],
+    [0x3ac9273efbefb],
+    [0x3b09273efbefb],
+    [0x13a49273efbefb],
+    [0x13a89273efbefb],
+    [0x13ac9273efbefb],
+    [0x13b09273efbefb],
+    [0xba49273efbefb],
+    [0xba89273efbefb],
+    [0xbac9273efbefb],
+    [0xbb09273efbefb],
+    [0x1ba49273efbefb],
+    [0x1ba89273efbefb],
+    [0x1bac9273efbefb],
+    [0x1bb09273efbefb],
+    [0x7a49273efbefb],
+    [0x7a89273efbefb],
+    [0x7ac9273efbefb],
+    [0x7b09273efbefb],
+    [0x17a49273efbefb],
+    [0x17a89273efbefb],
+    [0x17ac9273efbefb],
+    [0x17b09273efbefb],
+    [0xfa49273efbefb],
+    [0xfa89273efbefb],
+    [0xfac9273efbefb],
+    [0xfb09273efbefb],
+    [0x1fa49273efbefb],
+    [0x1fa89273efbefb],
+    [0x1fac9273efbefb],
+    [0x1fb09273efbefb],
+    [0x649273efbefb],
+    [0x689273efbefb],
+    [0x6c9273efbefb],
+    [0x709273efbefb],
+    [0x10649273efbefb],
+    [0x10689273efbefb],
+    [0x106c9273efbefb],
+    [0x10709273efbefb],
+    [0x8649273efbefb],
+    [0x8689273efbefb],
+    [0x86c9273efbefb],
+    [0x8709273efbefb],
+    [0x18649273efbefb],
+    [0x18689273efbefb],
+    [0x186c9273efbefb],
+    [0x18709273efbefb],
+    [0x4649273efbefb],
+    [0x4689273efbefb],
+    [0x46c9273efbefb],
+    [0x4709273efbefb],
+    [0x14649273efbefb],
+    [0x14689273efbefb],
+    [0x146c9273efbefb],
+    [0x14709273efbefb],
+    [0xc649273efbefb],
+    [0xc689273efbefb],
+    [0xc6c9273efbefb],
+    [0xc709273efbefb],
+    [0x1c649273efbefb],
+    [0x1c689273efbefb],
+    [0x1c6c9273efbefb],
+    [0x1c709273efbefb],
+    [0x2649273efbefb],
+    [0x2689273efbefb],
+    [0x26c9273efbefb],
+    [0x2709273efbefb],
+    [0x12649273efbefb],
+    [0x12689273efbefb],
+    [0x126c9273efbefb],
+    [0x12709273efbefb],
+    [0xa649273efbefb],
+    [0xa689273efbefb],
+    [0xa6c9273efbefb],
+    [0xa709273efbefb],
+    [0x1a649273efbefb],
+    [0x1a689273efbefb],
+    [0x1a6c9273efbefb],
+    [0x1a709273efbefb],
+    [0x6649273efbefb],
+    [0x6689273efbefb],
+    [0x66c9273efbefb],
+    [0x6709273efbefb],
+    [0x16649273efbefb],
+    [0x16689273efbefb],
+    [0x166c9273efbefb],
+    [0x16709273efbefb],
+    [0xe649273efbefb],
+    [0xe689273efbefb],
+    [0xe6c9273efbefb],
+    [0xe709273efbefb],
+    [0x1e649273efbefb],
+    [0x1e689273efbefb],
+    [0x1e6c9273efbefb],
+    [0x1e709273efbefb],
+    [0x1649273efbefb],
+    [0x1689273efbefb],
+    [0x16c9273efbefb],
+    [0x1709273efbefb],
+    [0x11649273efbefb],
+    [0x11689273efbefb],
+    [0x116c9273efbefb],
+    [0x11709273efbefb],
+    [0x9649273efbefb],
+    [0x9689273efbefb],
+    [0x96c9273efbefb],
+    [0x9709273efbefb],
+    [0x19649273efbefb],
+    [0x19689273efbefb],
+    [0x196c9273efbefb],
+    [0x19709273efbefb],
+    [0x5649273efbefb],
+    [0x5689273efbefb],
+    [0x56c9273efbefb],
+    [0x5709273efbefb],
+    [0x15649273efbefb],
+    [0x15689273efbefb],
+    [0x156c9273efbefb],
+    [0x15709273efbefb],
+    [0xd649273efbefb],
+    [0xd689273efbefb],
+    [0xd6c9273efbefb],
+    [0xd709273efbefb],
+    [0x1d649273efbefb],
+    [0x1d689273efbefb],
+    [0x1d6c9273efbefb],
+    [0x1d709273efbefb],
+    [0x3649273efbefb],
+    [0x3689273efbefb],
+    [0x36c9273efbefb],
+    [0x3709273efbefb],
+    [0x13649273efbefb],
+    [0x13689273efbefb],
+    [0x136c9273efbefb],
+    [0x13709273efbefb],
+    [0xb649273efbefb],
+    [0xb689273efbefb],
+    [0xb6c9273efbefb],
+    [0xb709273efbefb],
+    [0x1b649273efbefb],
+    [0x1b689273efbefb],
+    [0x1b6c9273efbefb],
+    [0x1b709273efbefb],
+    [0x7649273efbefb],
+    [0x7689273efbefb],
+    [0x76c9273efbefb],
+    [0x7709273efbefb],
+    [0x17649273efbefb],
+    [0x17689273efbefb],
+    [0x176c9273efbefb],
+    [0x17709273efbefb],
+    [0xf649273efbefb],
+    [0xf689273efbefb],
+    [0xf6c9273efbefb],
+    [0xf709273efbefb],
+    [0x1f649273efbefb],
+    [0x1f689273efbefb],
+    [0x1f6c9273efbefb],
+    [0x1f709273efbefb],
+    [0xe49273efbefb],
+    [0xe89273efbefb],
+    [0xec9273efbefb],
+    [0xf09273efbefb],
+    [0x10e49273efbefb],
+    [0x10e89273efbefb],
+    [0x10ec9273efbefb],
+    [0x10f09273efbefb],
+    [0x8e49273efbefb],
+    [0x8e89273efbefb],
+    [0x8ec9273efbefb],
+    [0x8f09273efbefb],
+    [0x18e49273efbefb],
+    [0x18e89273efbefb],
+    [0x18ec9273efbefb],
+    [0x18f09273efbefb],
+    [0x4e49273efbefb],
+    [0x4e89273efbefb],
+    [0x4ec9273efbefb],
+    [0x4f09273efbefb],
+    [0x14e49273efbefb],
+    [0x14e89273efbefb],
+    [0x14ec9273efbefb],
+    [0x14f09273efbefb],
+    [0xce49273efbefb],
+    [0xce89273efbefb],
+    [0xcec9273efbefb],
+    [0xcf09273efbefb],
+    [0x1ce49273efbefb],
+    [0x1ce89273efbefb],
+    [0x1cec9273efbefb],
+    [0x1cf09273efbefb],
+    [0x2e49273efbefb],
+    [0x2e89273efbefb],
+    [0x2ec9273efbefb],
+    [0x2f09273efbefb],
+    [0x12e49273efbefb],
+    [0x12e89273efbefb],
+    [0x12ec9273efbefb],
+    [0x12f09273efbefb],
+    [0xae49273efbefb],
+    [0xae89273efbefb],
+    [0xaec9273efbefb],
+    [0xaf09273efbefb],
+    [0x1ae49273efbefb],
+    [0x1ae89273efbefb],
+    [0x1aec9273efbefb],
+    [0x1af09273efbefb],
+    [0x6e49273efbefb],
+    [0x6e89273efbefb],
+    [0x6ec9273efbefb],
+    [0x6f09273efbefb],
+    [0x16e49273efbefb],
+    [0x16e89273efbefb],
+    [0x16ec9273efbefb],
+    [0x16f09273efbefb],
+    [0xee49273efbefb],
+    [0xee89273efbefb],
+    [0xeec9273efbefb],
+    [0xef09273efbefb],
+    [0x1ee49273efbefb],
+    [0x1ee89273efbefb],
+    [0x1eec9273efbefb],
+    [0x1ef09273efbefb],
+    [0x1e49273efbefb],
+    [0x1e89273efbefb],
+    [0x1ec9273efbefb],
+    [0x1f09273efbefb],
+    [0x11e49273efbefb],
+    [0x11e89273efbefb],
+    [0x11ec9273efbefb],
+    [0x11f09273efbefb],
+    [0x9e49273efbefb],
+    [0x9e89273efbefb],
+    [0x9ec9273efbefb],
+    [0x9f09273efbefb],
+    [0x19e49273efbefb],
+    [0x19e89273efbefb],
+    [0x19ec9273efbefb],
+    [0x19f09273efbefb],
+    [0x5e49273efbefb],
+    [0x5e89273efbefb],
+    [0x5ec9273efbefb],
+    [0x5f09273efbefb],
+    [0x15e49273efbefb],
+    [0x15e89273efbefb],
+    [0x15ec9273efbefb],
+    [0x15f09273efbefb],
+    [0xde49273efbefb],
+    [0xde89273efbefb],
+    [0xdec9273efbefb],
+    [0xdf09273efbefb],
+    [0x1de49273efbefb],
+    [0x1de89273efbefb],
+    [0x1dec9273efbefb],
+    [0x1df09273efbefb],
+    [0x3e49273efbefb],
+    [0x3e89273efbefb],
+    [0x3ec9273efbefb],
+    [0x3f09273efbefb],
+    [0x13e49273efbefb],
+    [0x13e89273efbefb],
+    [0x13ec9273efbefb],
+    [0x13f09273efbefb],
+    [0xbe49273efbefb],
+    [0xbe89273efbefb],
+    [0xbec9273efbefb],
+    [0xbf09273efbefb],
+    [0x1be49273efbefb],
+    [0x1be89273efbefb],
+    [0x1bec9273efbefb],
+    [0x1bf09273efbefb],
+    [0x7e49273efbefb],
+    [0x7e89273efbefb],
+    [0x7ec9273efbefb],
+    [0x7f09273efbefb],
+    [0x17e49273efbefb],
+    [0x17e89273efbefb],
+    [0x17ec9273efbefb],
+    [0x17f09273efbefb],
+    [0xfe49273efbefb],
+    [0xfe89273efbefb],
+    [0xfec9273efbefb],
+    [0xff09273efbefb],
+    [0x1fe49273efbefb],
+    [0x1fe89273efbefb],
+    [0x1fec9273efbefb],
+    [0x1ff09273efbefb],
 ];
 /// Init's states as TLC counts them generated, before the CONSTRAINT
 pub const INIT_GENERATED: u64 = 1024;
@@ -1158,15 +1164,15 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     let mut m = [0u64; MASK_WORDS];
     {
         // Next System InitiateProbe
-        let v0: u64 = (s[0] >> 52) & 0x1;
-        let v1: u64 = (s[0] >> 42) & 0x3;
-        let v2: i64 = (v1 as i64) + 0;
+        let v0: u64 = (s[0] >> 53) & 0x1;
+        let v1: u64 = (s[0] >> 42) & 0x7;
+        let v2: i64 = (v1 as i64) + -1;
         let v3: u64 = (s[0] >> 24) & 0x3f;
         let v4: i64 = (v3 as i64) + -51;
         let v5: bool = v2 == 0i64;
         let v6: bool = v0 == 0;
         let v7: i64 = if v6 { 1i64 } else { 0i64 };
-        let v8: u64 = (s[0] >> 48) & 0x1;
+        let v8: u64 = (s[0] >> 49) & 0x1;
         let v12: bool = v8 == 0;
         let v13: i64 = if v12 { 1i64 } else { 0i64 };
         let v14: i64 = v7.wrapping_add(v13);
@@ -1181,155 +1187,155 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
     }
     {
         // Next System i=1 PassToken(1)
-        let v46: u64 = (s[0] >> 45) & 0x1;
+        let v46: u64 = (s[0] >> 46) & 0x1;
         let v47: bool = v46 != 0;
         let v52: bool = !v47;
-        let v54: u64 = (s[0] >> 42) & 0x3;
-        let v55: i64 = (v54 as i64) + 0;
+        let v54: u64 = (s[0] >> 42) & 0x7;
+        let v55: i64 = (v54 as i64) + -1;
         let v58: bool = v55 == 1i64;
         m[0] |= (((v52) && (v58)) as u64) << 1;
     }
     {
         // Next System i=2 PassToken(2)
-        let v87: u64 = (s[0] >> 46) & 0x1;
+        let v87: u64 = (s[0] >> 47) & 0x1;
         let v88: bool = v87 != 0;
         let v91: bool = !v88;
-        let v93: u64 = (s[0] >> 42) & 0x3;
-        let v94: i64 = (v93 as i64) + 0;
+        let v93: u64 = (s[0] >> 42) & 0x7;
+        let v94: i64 = (v93 as i64) + -1;
         let v97: bool = v94 == 2i64;
         m[0] |= (((v91) && (v97)) as u64) << 2;
     }
     {
         // Next System i=3 PassToken(3)
-        let v128: u64 = (s[0] >> 47) & 0x1;
+        let v128: u64 = (s[0] >> 48) & 0x1;
         let v129: bool = v128 != 0;
         let v130: bool = !v129;
-        let v132: u64 = (s[0] >> 42) & 0x3;
-        let v133: i64 = (v132 as i64) + 0;
+        let v132: u64 = (s[0] >> 42) & 0x7;
+        let v133: i64 = (v132 as i64) + -1;
         let v136: bool = v133 == 3i64;
         m[0] |= (((v130) && (v136)) as u64) << 3;
     }
     {
         // Next Environment i=0 SendMsg(0) j=1
-        let v161: u64 = (s[0] >> 44) & 0x1;
+        let v161: u64 = (s[0] >> 45) & 0x1;
         let v162: bool = v161 != 0;
         m[0] |= (((v162)) as u64) << 4;
     }
     {
         // Next Environment i=0 SendMsg(0) j=2
-        let v161: u64 = (s[0] >> 44) & 0x1;
+        let v161: u64 = (s[0] >> 45) & 0x1;
         let v162: bool = v161 != 0;
         m[0] |= (((v162)) as u64) << 5;
     }
     {
         // Next Environment i=0 SendMsg(0) j=3
-        let v161: u64 = (s[0] >> 44) & 0x1;
+        let v161: u64 = (s[0] >> 45) & 0x1;
         let v162: bool = v161 != 0;
         m[0] |= (((v162)) as u64) << 6;
     }
     {
         // Next Environment i=0 RecvMsg(0)
         let v232: u64 = (s[0] >> 30) & 0x7;
-        let v233: i64 = (v232 as i64) + 0;
+        let v233: i64 = (v232 as i64) + -1;
         let v240: bool = 0i64 < v233;
         m[0] |= (((v240)) as u64) << 7;
     }
     {
         // Next Environment i=0 Deactivate(0)
-        let v268: u64 = (s[0] >> 44) & 0x1;
+        let v268: u64 = (s[0] >> 45) & 0x1;
         let v269: bool = v268 != 0;
         m[0] |= (((v269)) as u64) << 8;
     }
     {
         // Next Environment i=1 SendMsg(1) j=0
-        let v303: u64 = (s[0] >> 45) & 0x1;
+        let v303: u64 = (s[0] >> 46) & 0x1;
         let v304: bool = v303 != 0;
         m[0] |= (((v304)) as u64) << 9;
     }
     {
         // Next Environment i=1 SendMsg(1) j=2
-        let v303: u64 = (s[0] >> 45) & 0x1;
+        let v303: u64 = (s[0] >> 46) & 0x1;
         let v304: bool = v303 != 0;
         m[0] |= (((v304)) as u64) << 10;
     }
     {
         // Next Environment i=1 SendMsg(1) j=3
-        let v303: u64 = (s[0] >> 45) & 0x1;
+        let v303: u64 = (s[0] >> 46) & 0x1;
         let v304: bool = v303 != 0;
         m[0] |= (((v304)) as u64) << 11;
     }
     {
         // Next Environment i=1 RecvMsg(1)
         let v374: u64 = (s[0] >> 33) & 0x7;
-        let v375: i64 = (v374 as i64) + 0;
+        let v375: i64 = (v374 as i64) + -1;
         let v380: bool = 0i64 < v375;
         m[0] |= (((v380)) as u64) << 12;
     }
     {
         // Next Environment i=1 Deactivate(1)
-        let v410: u64 = (s[0] >> 45) & 0x1;
+        let v410: u64 = (s[0] >> 46) & 0x1;
         let v411: bool = v410 != 0;
         m[0] |= (((v411)) as u64) << 13;
     }
     {
         // Next Environment i=2 SendMsg(2) j=0
-        let v445: u64 = (s[0] >> 46) & 0x1;
+        let v445: u64 = (s[0] >> 47) & 0x1;
         let v446: bool = v445 != 0;
         m[0] |= (((v446)) as u64) << 14;
     }
     {
         // Next Environment i=2 SendMsg(2) j=1
-        let v445: u64 = (s[0] >> 46) & 0x1;
+        let v445: u64 = (s[0] >> 47) & 0x1;
         let v446: bool = v445 != 0;
         m[0] |= (((v446)) as u64) << 15;
     }
     {
         // Next Environment i=2 SendMsg(2) j=3
-        let v445: u64 = (s[0] >> 46) & 0x1;
+        let v445: u64 = (s[0] >> 47) & 0x1;
         let v446: bool = v445 != 0;
         m[0] |= (((v446)) as u64) << 16;
     }
     {
         // Next Environment i=2 RecvMsg(2)
         let v516: u64 = (s[0] >> 36) & 0x7;
-        let v517: i64 = (v516 as i64) + 0;
+        let v517: i64 = (v516 as i64) + -1;
         let v520: bool = 0i64 < v517;
         m[0] |= (((v520)) as u64) << 17;
     }
     {
         // Next Environment i=2 Deactivate(2)
-        let v552: u64 = (s[0] >> 46) & 0x1;
+        let v552: u64 = (s[0] >> 47) & 0x1;
         let v553: bool = v552 != 0;
         m[0] |= (((v553)) as u64) << 18;
     }
     {
         // Next Environment i=3 SendMsg(3) j=0
-        let v587: u64 = (s[0] >> 47) & 0x1;
+        let v587: u64 = (s[0] >> 48) & 0x1;
         let v588: bool = v587 != 0;
         m[0] |= (((v588)) as u64) << 19;
     }
     {
         // Next Environment i=3 SendMsg(3) j=1
-        let v587: u64 = (s[0] >> 47) & 0x1;
+        let v587: u64 = (s[0] >> 48) & 0x1;
         let v588: bool = v587 != 0;
         m[0] |= (((v588)) as u64) << 20;
     }
     {
         // Next Environment i=3 SendMsg(3) j=2
-        let v587: u64 = (s[0] >> 47) & 0x1;
+        let v587: u64 = (s[0] >> 48) & 0x1;
         let v588: bool = v587 != 0;
         m[0] |= (((v588)) as u64) << 21;
     }
     {
         // Next Environment i=3 RecvMsg(3)
         let v658: u64 = (s[0] >> 39) & 0x7;
-        let v659: i64 = (v658 as i64) + 0;
+        let v659: i64 = (v658 as i64) + -1;
         let v660: bool = 0i64 < v659;
         m[0] |= (((v660)) as u64) << 22;
     }
     {
         // Next Environment i=3 Deactivate(3)
-        let v694: u64 = (s[0] >> 47) & 0x1;
+        let v694: u64 = (s[0] >> 48) & 0x1;
         let v695: bool = v694 != 0;
         m[0] |= (((v695)) as u64) << 23;
     }
@@ -1341,12 +1347,12 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
 fn build(s: &State, t: &mut State, k: u32) -> u32 {
     match k {
         0 => 'b: {
-            let v0: u64 = (s[0] >> 52) & 0x1;
+            let v0: u64 = (s[0] >> 53) & 0x1;
             let v3: u64 = (s[0] >> 24) & 0x3f;
             let v4: i64 = (v3 as i64) + -51;
             let v6: bool = v0 == 0;
             let v7: i64 = if v6 { 1i64 } else { 0i64 };
-            let v8: u64 = (s[0] >> 48) & 0x1;
+            let v8: u64 = (s[0] >> 49) & 0x1;
             let v12: bool = v8 == 0;
             let v13: i64 = if v12 { 1i64 } else { 0i64 };
             let v14: i64 = v7.wrapping_add(v13);
@@ -1357,72 +1363,72 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v25: i64 = if v24 { 1i64 } else { 0i64 };
             let v26: i64 = v14.wrapping_add(v25);
             let k: u32 = ((v26) as u32);
-            t[0] = (t[0] & !0x1000000000000) | (1u64 << 48);
-            t[0] = (t[0] & !0x10000000000000) | (1u64 << 52);
-            t[0] = (t[0] & !0xc0000000000) | (3u64 << 42);
+            t[0] = (t[0] & !0x2000000000000) | (1u64 << 49);
+            t[0] = (t[0] & !0x20000000000000) | (1u64 << 53);
+            t[0] = (t[0] & !0x1c0000000000) | (4u64 << 42);
             t[0] = (t[0] & !0x3f000000) | (51u64 << 24);
             (k << 2) | BUILT
         },
         1 => 'b: {
-            let v53: u64 = (s[0] >> 52) & 0x1;
-            let v54: u64 = (s[0] >> 42) & 0x3;
-            let v55: i64 = (v54 as i64) + 0;
+            let v53: u64 = (s[0] >> 53) & 0x1;
+            let v54: u64 = (s[0] >> 42) & 0x7;
+            let v55: i64 = (v54 as i64) + -1;
             let v56: u64 = (s[0] >> 24) & 0x3f;
             let v57: i64 = (v56 as i64) + -51;
             let v59: i64 = v55.wrapping_sub(1i64);
             let v62: u64 = (s[0] >> 6) & 0x3f;
             let v63: i64 = (v62 as i64) + -59;
             let v68: i64 = v57.wrapping_add(v63);
-            let v70: u64 = (s[0] >> 49) & 0x1;
+            let v70: u64 = (s[0] >> 50) & 0x1;
             let v73: bool = v70 == 0;
             let v74: u64 = if v73 { 0u64 } else { v53 };
             if !((v68 <= 12)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v59 >= 0) && (v59 <= 3) && (v68 >= -51)) { break 'b (1 << 2) | OVERFLOW; }
-            t[0] = (t[0] & !0x2000000000000) | (1u64 << 49);
-            t[0] = (t[0] & !0x10000000000000) | (v74 << 52);
-            t[0] = (t[0] & !0xc0000000000) | (((v59 - 0) as u64) << 42);
+            if !((v59 >= -1) && (v59 <= 3) && (v68 >= -51)) { break 'b (1 << 2) | OVERFLOW; }
+            t[0] = (t[0] & !0x4000000000000) | (1u64 << 50);
+            t[0] = (t[0] & !0x20000000000000) | (v74 << 53);
+            t[0] = (t[0] & !0x1c0000000000) | (((v59 - -1) as u64) << 42);
             t[0] = (t[0] & !0x3f000000) | (((v68 - -51) as u64) << 24);
             (1 << 2) | BUILT
         },
         2 => 'b: {
-            let v92: u64 = (s[0] >> 52) & 0x1;
-            let v93: u64 = (s[0] >> 42) & 0x3;
-            let v94: i64 = (v93 as i64) + 0;
+            let v92: u64 = (s[0] >> 53) & 0x1;
+            let v93: u64 = (s[0] >> 42) & 0x7;
+            let v94: i64 = (v93 as i64) + -1;
             let v95: u64 = (s[0] >> 24) & 0x3f;
             let v96: i64 = (v95 as i64) + -51;
             let v98: i64 = v94.wrapping_sub(1i64);
             let v103: u64 = (s[0] >> 12) & 0x3f;
             let v104: i64 = (v103 as i64) + -59;
             let v107: i64 = v96.wrapping_add(v104);
-            let v110: u64 = (s[0] >> 50) & 0x1;
+            let v110: u64 = (s[0] >> 51) & 0x1;
             let v112: bool = v110 == 0;
             let v113: u64 = if v112 { 0u64 } else { v92 };
             if !((v107 <= 12)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v98 >= 0) && (v98 <= 3) && (v107 >= -51)) { break 'b (1 << 2) | OVERFLOW; }
-            t[0] = (t[0] & !0x4000000000000) | (1u64 << 50);
-            t[0] = (t[0] & !0x10000000000000) | (v113 << 52);
-            t[0] = (t[0] & !0xc0000000000) | (((v98 - 0) as u64) << 42);
+            if !((v98 >= -1) && (v98 <= 3) && (v107 >= -51)) { break 'b (1 << 2) | OVERFLOW; }
+            t[0] = (t[0] & !0x8000000000000) | (1u64 << 51);
+            t[0] = (t[0] & !0x20000000000000) | (v113 << 53);
+            t[0] = (t[0] & !0x1c0000000000) | (((v98 - -1) as u64) << 42);
             t[0] = (t[0] & !0x3f000000) | (((v107 - -51) as u64) << 24);
             (1 << 2) | BUILT
         },
         3 => 'b: {
-            let v131: u64 = (s[0] >> 52) & 0x1;
-            let v132: u64 = (s[0] >> 42) & 0x3;
-            let v133: i64 = (v132 as i64) + 0;
+            let v131: u64 = (s[0] >> 53) & 0x1;
+            let v132: u64 = (s[0] >> 42) & 0x7;
+            let v133: i64 = (v132 as i64) + -1;
             let v134: u64 = (s[0] >> 24) & 0x3f;
             let v135: i64 = (v134 as i64) + -51;
             let v137: i64 = v133.wrapping_sub(1i64);
             let v144: u64 = (s[0] >> 18) & 0x3f;
             let v145: i64 = (v144 as i64) + -59;
             let v146: i64 = v135.wrapping_add(v145);
-            let v150: u64 = (s[0] >> 51) & 0x1;
+            let v150: u64 = (s[0] >> 52) & 0x1;
             let v151: bool = v150 == 0;
             let v152: u64 = if v151 { 0u64 } else { v131 };
             if !((v146 <= 12)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v137 >= 0) && (v137 <= 3) && (v146 >= -51)) { break 'b (1 << 2) | OVERFLOW; }
-            t[0] = (t[0] & !0x8000000000000) | (1u64 << 51);
-            t[0] = (t[0] & !0x10000000000000) | (v152 << 52);
-            t[0] = (t[0] & !0xc0000000000) | (((v137 - 0) as u64) << 42);
+            if !((v137 >= -1) && (v137 <= 3) && (v146 >= -51)) { break 'b (1 << 2) | OVERFLOW; }
+            t[0] = (t[0] & !0x10000000000000) | (1u64 << 52);
+            t[0] = (t[0] & !0x20000000000000) | (v152 << 53);
+            t[0] = (t[0] & !0x1c0000000000) | (((v137 - -1) as u64) << 42);
             t[0] = (t[0] & !0x3f000000) | (((v146 - -51) as u64) << 24);
             (1 << 2) | BUILT
         },
@@ -1431,12 +1437,12 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v170: i64 = (v169 as i64) + -59;
             let v177: i64 = v170.wrapping_add(1i64);
             let v180: u64 = (s[0] >> 33) & 0x7;
-            let v181: i64 = (v180 as i64) + 0;
+            let v181: i64 = (v180 as i64) + -1;
             let v186: i64 = v181.wrapping_add(1i64);
             if !((v177 <= 4) && (v186 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v177 >= -59) && (v186 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v177 >= -59) && (v186 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3f) | (((v177 - -59) as u64) << 0);
-            t[0] = (t[0] & !0xe00000000) | (((v186 - 0) as u64) << 33);
+            t[0] = (t[0] & !0xe00000000) | (((v186 - -1) as u64) << 33);
             (1 << 2) | BUILT
         },
         5 => 'b: {
@@ -1444,12 +1450,12 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v170: i64 = (v169 as i64) + -59;
             let v177: i64 = v170.wrapping_add(1i64);
             let v191: u64 = (s[0] >> 36) & 0x7;
-            let v192: i64 = (v191 as i64) + 0;
+            let v192: i64 = (v191 as i64) + -1;
             let v195: i64 = v192.wrapping_add(1i64);
             if !((v177 <= 4) && (v195 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v177 >= -59) && (v195 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v177 >= -59) && (v195 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3f) | (((v177 - -59) as u64) << 0);
-            t[0] = (t[0] & !0x7000000000) | (((v195 - 0) as u64) << 36);
+            t[0] = (t[0] & !0x7000000000) | (((v195 - -1) as u64) << 36);
             (1 << 2) | BUILT
         },
         6 => 'b: {
@@ -1457,31 +1463,31 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v170: i64 = (v169 as i64) + -59;
             let v177: i64 = v170.wrapping_add(1i64);
             let v202: u64 = (s[0] >> 39) & 0x7;
-            let v203: i64 = (v202 as i64) + 0;
+            let v203: i64 = (v202 as i64) + -1;
             let v204: i64 = v203.wrapping_add(1i64);
             if !((v177 <= 4) && (v204 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v177 >= -59) && (v204 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v177 >= -59) && (v204 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3f) | (((v177 - -59) as u64) << 0);
-            t[0] = (t[0] & !0x38000000000) | (((v204 - 0) as u64) << 39);
+            t[0] = (t[0] & !0x38000000000) | (((v204 - -1) as u64) << 39);
             (1 << 2) | BUILT
         },
         7 => 'b: {
             let v232: u64 = (s[0] >> 30) & 0x7;
-            let v233: i64 = (v232 as i64) + 0;
+            let v233: i64 = (v232 as i64) + -1;
             let v241: i64 = v233.wrapping_sub(1i64);
             let v242: u64 = (s[0] >> 0) & 0x3f;
             let v243: i64 = (v242 as i64) + -59;
             let v250: i64 = v243.wrapping_sub(1i64);
             if !((v250 <= 4) && (v241 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v250 >= -59) && (v241 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
-            t[0] = (t[0] & !0x100000000000) | (1u64 << 44);
-            t[0] = (t[0] & !0x1000000000000) | (0u64 << 48);
+            if !((v250 >= -59) && (v241 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            t[0] = (t[0] & !0x200000000000) | (1u64 << 45);
+            t[0] = (t[0] & !0x2000000000000) | (0u64 << 49);
             t[0] = (t[0] & !0x3f) | (((v250 - -59) as u64) << 0);
-            t[0] = (t[0] & !0x1c0000000) | (((v241 - 0) as u64) << 30);
+            t[0] = (t[0] & !0x1c0000000) | (((v241 - -1) as u64) << 30);
             (1 << 2) | BUILT
         },
         8 => 'b: {
-            t[0] = (t[0] & !0x100000000000) | (0u64 << 44);
+            t[0] = (t[0] & !0x200000000000) | (0u64 << 45);
             (1 << 2) | BUILT
         },
         9 => 'b: {
@@ -1489,12 +1495,12 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v312: i64 = (v311 as i64) + -59;
             let v317: i64 = v312.wrapping_add(1i64);
             let v318: u64 = (s[0] >> 30) & 0x7;
-            let v319: i64 = (v318 as i64) + 0;
+            let v319: i64 = (v318 as i64) + -1;
             let v326: i64 = v319.wrapping_add(1i64);
             if !((v317 <= 4) && (v326 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v317 >= -59) && (v326 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v317 >= -59) && (v326 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xfc0) | (((v317 - -59) as u64) << 6);
-            t[0] = (t[0] & !0x1c0000000) | (((v326 - 0) as u64) << 30);
+            t[0] = (t[0] & !0x1c0000000) | (((v326 - -1) as u64) << 30);
             (1 << 2) | BUILT
         },
         10 => 'b: {
@@ -1502,12 +1508,12 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v312: i64 = (v311 as i64) + -59;
             let v317: i64 = v312.wrapping_add(1i64);
             let v331: u64 = (s[0] >> 36) & 0x7;
-            let v332: i64 = (v331 as i64) + 0;
+            let v332: i64 = (v331 as i64) + -1;
             let v335: i64 = v332.wrapping_add(1i64);
             if !((v317 <= 4) && (v335 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v317 >= -59) && (v335 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v317 >= -59) && (v335 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xfc0) | (((v317 - -59) as u64) << 6);
-            t[0] = (t[0] & !0x7000000000) | (((v335 - 0) as u64) << 36);
+            t[0] = (t[0] & !0x7000000000) | (((v335 - -1) as u64) << 36);
             (1 << 2) | BUILT
         },
         11 => 'b: {
@@ -1515,31 +1521,31 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v312: i64 = (v311 as i64) + -59;
             let v317: i64 = v312.wrapping_add(1i64);
             let v342: u64 = (s[0] >> 39) & 0x7;
-            let v343: i64 = (v342 as i64) + 0;
+            let v343: i64 = (v342 as i64) + -1;
             let v344: i64 = v343.wrapping_add(1i64);
             if !((v317 <= 4) && (v344 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v317 >= -59) && (v344 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v317 >= -59) && (v344 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xfc0) | (((v317 - -59) as u64) << 6);
-            t[0] = (t[0] & !0x38000000000) | (((v344 - 0) as u64) << 39);
+            t[0] = (t[0] & !0x38000000000) | (((v344 - -1) as u64) << 39);
             (1 << 2) | BUILT
         },
         12 => 'b: {
             let v374: u64 = (s[0] >> 33) & 0x7;
-            let v375: i64 = (v374 as i64) + 0;
+            let v375: i64 = (v374 as i64) + -1;
             let v381: i64 = v375.wrapping_sub(1i64);
             let v384: u64 = (s[0] >> 6) & 0x3f;
             let v385: i64 = (v384 as i64) + -59;
             let v390: i64 = v385.wrapping_sub(1i64);
             if !((v390 <= 4) && (v381 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v390 >= -59) && (v381 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
-            t[0] = (t[0] & !0x200000000000) | (1u64 << 45);
-            t[0] = (t[0] & !0x2000000000000) | (0u64 << 49);
+            if !((v390 >= -59) && (v381 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            t[0] = (t[0] & !0x400000000000) | (1u64 << 46);
+            t[0] = (t[0] & !0x4000000000000) | (0u64 << 50);
             t[0] = (t[0] & !0xfc0) | (((v390 - -59) as u64) << 6);
-            t[0] = (t[0] & !0xe00000000) | (((v381 - 0) as u64) << 33);
+            t[0] = (t[0] & !0xe00000000) | (((v381 - -1) as u64) << 33);
             (1 << 2) | BUILT
         },
         13 => 'b: {
-            t[0] = (t[0] & !0x200000000000) | (0u64 << 45);
+            t[0] = (t[0] & !0x400000000000) | (0u64 << 46);
             (1 << 2) | BUILT
         },
         14 => 'b: {
@@ -1547,12 +1553,12 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v454: i64 = (v453 as i64) + -59;
             let v457: i64 = v454.wrapping_add(1i64);
             let v458: u64 = (s[0] >> 30) & 0x7;
-            let v459: i64 = (v458 as i64) + 0;
+            let v459: i64 = (v458 as i64) + -1;
             let v466: i64 = v459.wrapping_add(1i64);
             if !((v457 <= 4) && (v466 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v457 >= -59) && (v466 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v457 >= -59) && (v466 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3f000) | (((v457 - -59) as u64) << 12);
-            t[0] = (t[0] & !0x1c0000000) | (((v466 - 0) as u64) << 30);
+            t[0] = (t[0] & !0x1c0000000) | (((v466 - -1) as u64) << 30);
             (1 << 2) | BUILT
         },
         15 => 'b: {
@@ -1560,12 +1566,12 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v454: i64 = (v453 as i64) + -59;
             let v457: i64 = v454.wrapping_add(1i64);
             let v469: u64 = (s[0] >> 33) & 0x7;
-            let v470: i64 = (v469 as i64) + 0;
+            let v470: i64 = (v469 as i64) + -1;
             let v475: i64 = v470.wrapping_add(1i64);
             if !((v457 <= 4) && (v475 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v457 >= -59) && (v475 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v457 >= -59) && (v475 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3f000) | (((v457 - -59) as u64) << 12);
-            t[0] = (t[0] & !0xe00000000) | (((v475 - 0) as u64) << 33);
+            t[0] = (t[0] & !0xe00000000) | (((v475 - -1) as u64) << 33);
             (1 << 2) | BUILT
         },
         16 => 'b: {
@@ -1573,31 +1579,31 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v454: i64 = (v453 as i64) + -59;
             let v457: i64 = v454.wrapping_add(1i64);
             let v482: u64 = (s[0] >> 39) & 0x7;
-            let v483: i64 = (v482 as i64) + 0;
+            let v483: i64 = (v482 as i64) + -1;
             let v484: i64 = v483.wrapping_add(1i64);
             if !((v457 <= 4) && (v484 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v457 >= -59) && (v484 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v457 >= -59) && (v484 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3f000) | (((v457 - -59) as u64) << 12);
-            t[0] = (t[0] & !0x38000000000) | (((v484 - 0) as u64) << 39);
+            t[0] = (t[0] & !0x38000000000) | (((v484 - -1) as u64) << 39);
             (1 << 2) | BUILT
         },
         17 => 'b: {
             let v516: u64 = (s[0] >> 36) & 0x7;
-            let v517: i64 = (v516 as i64) + 0;
+            let v517: i64 = (v516 as i64) + -1;
             let v521: i64 = v517.wrapping_sub(1i64);
             let v526: u64 = (s[0] >> 12) & 0x3f;
             let v527: i64 = (v526 as i64) + -59;
             let v530: i64 = v527.wrapping_sub(1i64);
             if !((v530 <= 4) && (v521 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v530 >= -59) && (v521 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
-            t[0] = (t[0] & !0x400000000000) | (1u64 << 46);
-            t[0] = (t[0] & !0x4000000000000) | (0u64 << 50);
+            if !((v530 >= -59) && (v521 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            t[0] = (t[0] & !0x800000000000) | (1u64 << 47);
+            t[0] = (t[0] & !0x8000000000000) | (0u64 << 51);
             t[0] = (t[0] & !0x3f000) | (((v530 - -59) as u64) << 12);
-            t[0] = (t[0] & !0x7000000000) | (((v521 - 0) as u64) << 36);
+            t[0] = (t[0] & !0x7000000000) | (((v521 - -1) as u64) << 36);
             (1 << 2) | BUILT
         },
         18 => 'b: {
-            t[0] = (t[0] & !0x400000000000) | (0u64 << 46);
+            t[0] = (t[0] & !0x800000000000) | (0u64 << 47);
             (1 << 2) | BUILT
         },
         19 => 'b: {
@@ -1605,12 +1611,12 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v596: i64 = (v595 as i64) + -59;
             let v597: i64 = v596.wrapping_add(1i64);
             let v598: u64 = (s[0] >> 30) & 0x7;
-            let v599: i64 = (v598 as i64) + 0;
+            let v599: i64 = (v598 as i64) + -1;
             let v606: i64 = v599.wrapping_add(1i64);
             if !((v597 <= 4) && (v606 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v597 >= -59) && (v606 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v597 >= -59) && (v606 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xfc0000) | (((v597 - -59) as u64) << 18);
-            t[0] = (t[0] & !0x1c0000000) | (((v606 - 0) as u64) << 30);
+            t[0] = (t[0] & !0x1c0000000) | (((v606 - -1) as u64) << 30);
             (1 << 2) | BUILT
         },
         20 => 'b: {
@@ -1618,12 +1624,12 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v596: i64 = (v595 as i64) + -59;
             let v597: i64 = v596.wrapping_add(1i64);
             let v609: u64 = (s[0] >> 33) & 0x7;
-            let v610: i64 = (v609 as i64) + 0;
+            let v610: i64 = (v609 as i64) + -1;
             let v615: i64 = v610.wrapping_add(1i64);
             if !((v597 <= 4) && (v615 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v597 >= -59) && (v615 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v597 >= -59) && (v615 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xfc0000) | (((v597 - -59) as u64) << 18);
-            t[0] = (t[0] & !0xe00000000) | (((v615 - 0) as u64) << 33);
+            t[0] = (t[0] & !0xe00000000) | (((v615 - -1) as u64) << 33);
             (1 << 2) | BUILT
         },
         21 => 'b: {
@@ -1631,31 +1637,31 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
             let v596: i64 = (v595 as i64) + -59;
             let v597: i64 = v596.wrapping_add(1i64);
             let v620: u64 = (s[0] >> 36) & 0x7;
-            let v621: i64 = (v620 as i64) + 0;
+            let v621: i64 = (v620 as i64) + -1;
             let v624: i64 = v621.wrapping_add(1i64);
             if !((v597 <= 4) && (v624 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v597 >= -59) && (v624 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v597 >= -59) && (v624 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xfc0000) | (((v597 - -59) as u64) << 18);
-            t[0] = (t[0] & !0x7000000000) | (((v624 - 0) as u64) << 36);
+            t[0] = (t[0] & !0x7000000000) | (((v624 - -1) as u64) << 36);
             (1 << 2) | BUILT
         },
         22 => 'b: {
             let v658: u64 = (s[0] >> 39) & 0x7;
-            let v659: i64 = (v658 as i64) + 0;
+            let v659: i64 = (v658 as i64) + -1;
             let v661: i64 = v659.wrapping_sub(1i64);
             let v668: u64 = (s[0] >> 18) & 0x3f;
             let v669: i64 = (v668 as i64) + -59;
             let v670: i64 = v669.wrapping_sub(1i64);
             if !((v670 <= 4) && (v661 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v670 >= -59) && (v661 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
-            t[0] = (t[0] & !0x800000000000) | (1u64 << 47);
-            t[0] = (t[0] & !0x8000000000000) | (0u64 << 51);
+            if !((v670 >= -59) && (v661 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            t[0] = (t[0] & !0x1000000000000) | (1u64 << 48);
+            t[0] = (t[0] & !0x10000000000000) | (0u64 << 52);
             t[0] = (t[0] & !0xfc0000) | (((v670 - -59) as u64) << 18);
-            t[0] = (t[0] & !0x38000000000) | (((v661 - 0) as u64) << 39);
+            t[0] = (t[0] & !0x38000000000) | (((v661 - -1) as u64) << 39);
             (1 << 2) | BUILT
         },
         23 => 'b: {
-            t[0] = (t[0] & !0x800000000000) | (0u64 << 47);
+            t[0] = (t[0] & !0x1000000000000) | (0u64 << 48);
             (1 << 2) | BUILT
         },
         _ => OVERFLOW,
@@ -1706,12 +1712,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let mut t = *s;
         let t = &mut t;
         let r: u32 = 'b: {
-            let v0: u64 = (s[0] >> 52) & 0x1;
+            let v0: u64 = (s[0] >> 53) & 0x1;
             let v3: u64 = (s[0] >> 24) & 0x3f;
             let v4: i64 = (v3 as i64) + -51;
             let v6: bool = v0 == 0;
             let v7: i64 = if v6 { 1i64 } else { 0i64 };
-            let v8: u64 = (s[0] >> 48) & 0x1;
+            let v8: u64 = (s[0] >> 49) & 0x1;
             let v12: bool = v8 == 0;
             let v13: i64 = if v12 { 1i64 } else { 0i64 };
             let v14: i64 = v7.wrapping_add(v13);
@@ -1722,9 +1728,9 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v25: i64 = if v24 { 1i64 } else { 0i64 };
             let v26: i64 = v14.wrapping_add(v25);
             let k: u32 = ((v26) as u32);
-            t[0] = (t[0] & !0x1000000000000) | (1u64 << 48);
-            t[0] = (t[0] & !0x10000000000000) | (1u64 << 52);
-            t[0] = (t[0] & !0xc0000000000) | (3u64 << 42);
+            t[0] = (t[0] & !0x2000000000000) | (1u64 << 49);
+            t[0] = (t[0] & !0x20000000000000) | (1u64 << 53);
+            t[0] = (t[0] & !0x1c0000000000) | (4u64 << 42);
             t[0] = (t[0] & !0x3f000000) | (51u64 << 24);
             (k << 2) | BUILT
         };
@@ -1747,23 +1753,23 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let mut t = *s;
         let t = &mut t;
         let r: u32 = 'b: {
-            let v53: u64 = (s[0] >> 52) & 0x1;
-            let v54: u64 = (s[0] >> 42) & 0x3;
-            let v55: i64 = (v54 as i64) + 0;
+            let v53: u64 = (s[0] >> 53) & 0x1;
+            let v54: u64 = (s[0] >> 42) & 0x7;
+            let v55: i64 = (v54 as i64) + -1;
             let v56: u64 = (s[0] >> 24) & 0x3f;
             let v57: i64 = (v56 as i64) + -51;
             let v59: i64 = v55.wrapping_sub(1i64);
             let v62: u64 = (s[0] >> 6) & 0x3f;
             let v63: i64 = (v62 as i64) + -59;
             let v68: i64 = v57.wrapping_add(v63);
-            let v70: u64 = (s[0] >> 49) & 0x1;
+            let v70: u64 = (s[0] >> 50) & 0x1;
             let v73: bool = v70 == 0;
             let v74: u64 = if v73 { 0u64 } else { v53 };
             if !((v68 <= 12)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v59 >= 0) && (v59 <= 3) && (v68 >= -51)) { break 'b (1 << 2) | OVERFLOW; }
-            t[0] = (t[0] & !0x2000000000000) | (1u64 << 49);
-            t[0] = (t[0] & !0x10000000000000) | (v74 << 52);
-            t[0] = (t[0] & !0xc0000000000) | (((v59 - 0) as u64) << 42);
+            if !((v59 >= -1) && (v59 <= 3) && (v68 >= -51)) { break 'b (1 << 2) | OVERFLOW; }
+            t[0] = (t[0] & !0x4000000000000) | (1u64 << 50);
+            t[0] = (t[0] & !0x20000000000000) | (v74 << 53);
+            t[0] = (t[0] & !0x1c0000000000) | (((v59 - -1) as u64) << 42);
             t[0] = (t[0] & !0x3f000000) | (((v68 - -51) as u64) << 24);
             (1 << 2) | BUILT
         };
@@ -1786,23 +1792,23 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let mut t = *s;
         let t = &mut t;
         let r: u32 = 'b: {
-            let v92: u64 = (s[0] >> 52) & 0x1;
-            let v93: u64 = (s[0] >> 42) & 0x3;
-            let v94: i64 = (v93 as i64) + 0;
+            let v92: u64 = (s[0] >> 53) & 0x1;
+            let v93: u64 = (s[0] >> 42) & 0x7;
+            let v94: i64 = (v93 as i64) + -1;
             let v95: u64 = (s[0] >> 24) & 0x3f;
             let v96: i64 = (v95 as i64) + -51;
             let v98: i64 = v94.wrapping_sub(1i64);
             let v103: u64 = (s[0] >> 12) & 0x3f;
             let v104: i64 = (v103 as i64) + -59;
             let v107: i64 = v96.wrapping_add(v104);
-            let v110: u64 = (s[0] >> 50) & 0x1;
+            let v110: u64 = (s[0] >> 51) & 0x1;
             let v112: bool = v110 == 0;
             let v113: u64 = if v112 { 0u64 } else { v92 };
             if !((v107 <= 12)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v98 >= 0) && (v98 <= 3) && (v107 >= -51)) { break 'b (1 << 2) | OVERFLOW; }
-            t[0] = (t[0] & !0x4000000000000) | (1u64 << 50);
-            t[0] = (t[0] & !0x10000000000000) | (v113 << 52);
-            t[0] = (t[0] & !0xc0000000000) | (((v98 - 0) as u64) << 42);
+            if !((v98 >= -1) && (v98 <= 3) && (v107 >= -51)) { break 'b (1 << 2) | OVERFLOW; }
+            t[0] = (t[0] & !0x8000000000000) | (1u64 << 51);
+            t[0] = (t[0] & !0x20000000000000) | (v113 << 53);
+            t[0] = (t[0] & !0x1c0000000000) | (((v98 - -1) as u64) << 42);
             t[0] = (t[0] & !0x3f000000) | (((v107 - -51) as u64) << 24);
             (1 << 2) | BUILT
         };
@@ -1825,23 +1831,23 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let mut t = *s;
         let t = &mut t;
         let r: u32 = 'b: {
-            let v131: u64 = (s[0] >> 52) & 0x1;
-            let v132: u64 = (s[0] >> 42) & 0x3;
-            let v133: i64 = (v132 as i64) + 0;
+            let v131: u64 = (s[0] >> 53) & 0x1;
+            let v132: u64 = (s[0] >> 42) & 0x7;
+            let v133: i64 = (v132 as i64) + -1;
             let v134: u64 = (s[0] >> 24) & 0x3f;
             let v135: i64 = (v134 as i64) + -51;
             let v137: i64 = v133.wrapping_sub(1i64);
             let v144: u64 = (s[0] >> 18) & 0x3f;
             let v145: i64 = (v144 as i64) + -59;
             let v146: i64 = v135.wrapping_add(v145);
-            let v150: u64 = (s[0] >> 51) & 0x1;
+            let v150: u64 = (s[0] >> 52) & 0x1;
             let v151: bool = v150 == 0;
             let v152: u64 = if v151 { 0u64 } else { v131 };
             if !((v146 <= 12)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v137 >= 0) && (v137 <= 3) && (v146 >= -51)) { break 'b (1 << 2) | OVERFLOW; }
-            t[0] = (t[0] & !0x8000000000000) | (1u64 << 51);
-            t[0] = (t[0] & !0x10000000000000) | (v152 << 52);
-            t[0] = (t[0] & !0xc0000000000) | (((v137 - 0) as u64) << 42);
+            if !((v137 >= -1) && (v137 <= 3) && (v146 >= -51)) { break 'b (1 << 2) | OVERFLOW; }
+            t[0] = (t[0] & !0x10000000000000) | (1u64 << 52);
+            t[0] = (t[0] & !0x20000000000000) | (v152 << 53);
+            t[0] = (t[0] & !0x1c0000000000) | (((v137 - -1) as u64) << 42);
             t[0] = (t[0] & !0x3f000000) | (((v146 - -51) as u64) << 24);
             (1 << 2) | BUILT
         };
@@ -1868,12 +1874,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v170: i64 = (v169 as i64) + -59;
             let v177: i64 = v170.wrapping_add(1i64);
             let v180: u64 = (s[0] >> 33) & 0x7;
-            let v181: i64 = (v180 as i64) + 0;
+            let v181: i64 = (v180 as i64) + -1;
             let v186: i64 = v181.wrapping_add(1i64);
             if !((v177 <= 4) && (v186 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v177 >= -59) && (v186 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v177 >= -59) && (v186 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3f) | (((v177 - -59) as u64) << 0);
-            t[0] = (t[0] & !0xe00000000) | (((v186 - 0) as u64) << 33);
+            t[0] = (t[0] & !0xe00000000) | (((v186 - -1) as u64) << 33);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -1899,12 +1905,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v170: i64 = (v169 as i64) + -59;
             let v177: i64 = v170.wrapping_add(1i64);
             let v191: u64 = (s[0] >> 36) & 0x7;
-            let v192: i64 = (v191 as i64) + 0;
+            let v192: i64 = (v191 as i64) + -1;
             let v195: i64 = v192.wrapping_add(1i64);
             if !((v177 <= 4) && (v195 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v177 >= -59) && (v195 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v177 >= -59) && (v195 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3f) | (((v177 - -59) as u64) << 0);
-            t[0] = (t[0] & !0x7000000000) | (((v195 - 0) as u64) << 36);
+            t[0] = (t[0] & !0x7000000000) | (((v195 - -1) as u64) << 36);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -1930,12 +1936,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v170: i64 = (v169 as i64) + -59;
             let v177: i64 = v170.wrapping_add(1i64);
             let v202: u64 = (s[0] >> 39) & 0x7;
-            let v203: i64 = (v202 as i64) + 0;
+            let v203: i64 = (v202 as i64) + -1;
             let v204: i64 = v203.wrapping_add(1i64);
             if !((v177 <= 4) && (v204 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v177 >= -59) && (v204 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v177 >= -59) && (v204 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3f) | (((v177 - -59) as u64) << 0);
-            t[0] = (t[0] & !0x38000000000) | (((v204 - 0) as u64) << 39);
+            t[0] = (t[0] & !0x38000000000) | (((v204 - -1) as u64) << 39);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -1958,17 +1964,17 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let t = &mut t;
         let r: u32 = 'b: {
             let v232: u64 = (s[0] >> 30) & 0x7;
-            let v233: i64 = (v232 as i64) + 0;
+            let v233: i64 = (v232 as i64) + -1;
             let v241: i64 = v233.wrapping_sub(1i64);
             let v242: u64 = (s[0] >> 0) & 0x3f;
             let v243: i64 = (v242 as i64) + -59;
             let v250: i64 = v243.wrapping_sub(1i64);
             if !((v250 <= 4) && (v241 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v250 >= -59) && (v241 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
-            t[0] = (t[0] & !0x100000000000) | (1u64 << 44);
-            t[0] = (t[0] & !0x1000000000000) | (0u64 << 48);
+            if !((v250 >= -59) && (v241 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            t[0] = (t[0] & !0x200000000000) | (1u64 << 45);
+            t[0] = (t[0] & !0x2000000000000) | (0u64 << 49);
             t[0] = (t[0] & !0x3f) | (((v250 - -59) as u64) << 0);
-            t[0] = (t[0] & !0x1c0000000) | (((v241 - 0) as u64) << 30);
+            t[0] = (t[0] & !0x1c0000000) | (((v241 - -1) as u64) << 30);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -1990,7 +1996,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let mut t = *s;
         let t = &mut t;
         let r: u32 = 'b: {
-            t[0] = (t[0] & !0x100000000000) | (0u64 << 44);
+            t[0] = (t[0] & !0x200000000000) | (0u64 << 45);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2016,12 +2022,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v312: i64 = (v311 as i64) + -59;
             let v317: i64 = v312.wrapping_add(1i64);
             let v318: u64 = (s[0] >> 30) & 0x7;
-            let v319: i64 = (v318 as i64) + 0;
+            let v319: i64 = (v318 as i64) + -1;
             let v326: i64 = v319.wrapping_add(1i64);
             if !((v317 <= 4) && (v326 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v317 >= -59) && (v326 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v317 >= -59) && (v326 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xfc0) | (((v317 - -59) as u64) << 6);
-            t[0] = (t[0] & !0x1c0000000) | (((v326 - 0) as u64) << 30);
+            t[0] = (t[0] & !0x1c0000000) | (((v326 - -1) as u64) << 30);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2047,12 +2053,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v312: i64 = (v311 as i64) + -59;
             let v317: i64 = v312.wrapping_add(1i64);
             let v331: u64 = (s[0] >> 36) & 0x7;
-            let v332: i64 = (v331 as i64) + 0;
+            let v332: i64 = (v331 as i64) + -1;
             let v335: i64 = v332.wrapping_add(1i64);
             if !((v317 <= 4) && (v335 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v317 >= -59) && (v335 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v317 >= -59) && (v335 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xfc0) | (((v317 - -59) as u64) << 6);
-            t[0] = (t[0] & !0x7000000000) | (((v335 - 0) as u64) << 36);
+            t[0] = (t[0] & !0x7000000000) | (((v335 - -1) as u64) << 36);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2078,12 +2084,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v312: i64 = (v311 as i64) + -59;
             let v317: i64 = v312.wrapping_add(1i64);
             let v342: u64 = (s[0] >> 39) & 0x7;
-            let v343: i64 = (v342 as i64) + 0;
+            let v343: i64 = (v342 as i64) + -1;
             let v344: i64 = v343.wrapping_add(1i64);
             if !((v317 <= 4) && (v344 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v317 >= -59) && (v344 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v317 >= -59) && (v344 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xfc0) | (((v317 - -59) as u64) << 6);
-            t[0] = (t[0] & !0x38000000000) | (((v344 - 0) as u64) << 39);
+            t[0] = (t[0] & !0x38000000000) | (((v344 - -1) as u64) << 39);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2106,17 +2112,17 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let t = &mut t;
         let r: u32 = 'b: {
             let v374: u64 = (s[0] >> 33) & 0x7;
-            let v375: i64 = (v374 as i64) + 0;
+            let v375: i64 = (v374 as i64) + -1;
             let v381: i64 = v375.wrapping_sub(1i64);
             let v384: u64 = (s[0] >> 6) & 0x3f;
             let v385: i64 = (v384 as i64) + -59;
             let v390: i64 = v385.wrapping_sub(1i64);
             if !((v390 <= 4) && (v381 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v390 >= -59) && (v381 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
-            t[0] = (t[0] & !0x200000000000) | (1u64 << 45);
-            t[0] = (t[0] & !0x2000000000000) | (0u64 << 49);
+            if !((v390 >= -59) && (v381 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            t[0] = (t[0] & !0x400000000000) | (1u64 << 46);
+            t[0] = (t[0] & !0x4000000000000) | (0u64 << 50);
             t[0] = (t[0] & !0xfc0) | (((v390 - -59) as u64) << 6);
-            t[0] = (t[0] & !0xe00000000) | (((v381 - 0) as u64) << 33);
+            t[0] = (t[0] & !0xe00000000) | (((v381 - -1) as u64) << 33);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2138,7 +2144,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let mut t = *s;
         let t = &mut t;
         let r: u32 = 'b: {
-            t[0] = (t[0] & !0x200000000000) | (0u64 << 45);
+            t[0] = (t[0] & !0x400000000000) | (0u64 << 46);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2164,12 +2170,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v454: i64 = (v453 as i64) + -59;
             let v457: i64 = v454.wrapping_add(1i64);
             let v458: u64 = (s[0] >> 30) & 0x7;
-            let v459: i64 = (v458 as i64) + 0;
+            let v459: i64 = (v458 as i64) + -1;
             let v466: i64 = v459.wrapping_add(1i64);
             if !((v457 <= 4) && (v466 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v457 >= -59) && (v466 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v457 >= -59) && (v466 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3f000) | (((v457 - -59) as u64) << 12);
-            t[0] = (t[0] & !0x1c0000000) | (((v466 - 0) as u64) << 30);
+            t[0] = (t[0] & !0x1c0000000) | (((v466 - -1) as u64) << 30);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2195,12 +2201,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v454: i64 = (v453 as i64) + -59;
             let v457: i64 = v454.wrapping_add(1i64);
             let v469: u64 = (s[0] >> 33) & 0x7;
-            let v470: i64 = (v469 as i64) + 0;
+            let v470: i64 = (v469 as i64) + -1;
             let v475: i64 = v470.wrapping_add(1i64);
             if !((v457 <= 4) && (v475 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v457 >= -59) && (v475 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v457 >= -59) && (v475 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3f000) | (((v457 - -59) as u64) << 12);
-            t[0] = (t[0] & !0xe00000000) | (((v475 - 0) as u64) << 33);
+            t[0] = (t[0] & !0xe00000000) | (((v475 - -1) as u64) << 33);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2226,12 +2232,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v454: i64 = (v453 as i64) + -59;
             let v457: i64 = v454.wrapping_add(1i64);
             let v482: u64 = (s[0] >> 39) & 0x7;
-            let v483: i64 = (v482 as i64) + 0;
+            let v483: i64 = (v482 as i64) + -1;
             let v484: i64 = v483.wrapping_add(1i64);
             if !((v457 <= 4) && (v484 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v457 >= -59) && (v484 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v457 >= -59) && (v484 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0x3f000) | (((v457 - -59) as u64) << 12);
-            t[0] = (t[0] & !0x38000000000) | (((v484 - 0) as u64) << 39);
+            t[0] = (t[0] & !0x38000000000) | (((v484 - -1) as u64) << 39);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2254,17 +2260,17 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let t = &mut t;
         let r: u32 = 'b: {
             let v516: u64 = (s[0] >> 36) & 0x7;
-            let v517: i64 = (v516 as i64) + 0;
+            let v517: i64 = (v516 as i64) + -1;
             let v521: i64 = v517.wrapping_sub(1i64);
             let v526: u64 = (s[0] >> 12) & 0x3f;
             let v527: i64 = (v526 as i64) + -59;
             let v530: i64 = v527.wrapping_sub(1i64);
             if !((v530 <= 4) && (v521 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v530 >= -59) && (v521 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
-            t[0] = (t[0] & !0x400000000000) | (1u64 << 46);
-            t[0] = (t[0] & !0x4000000000000) | (0u64 << 50);
+            if !((v530 >= -59) && (v521 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            t[0] = (t[0] & !0x800000000000) | (1u64 << 47);
+            t[0] = (t[0] & !0x8000000000000) | (0u64 << 51);
             t[0] = (t[0] & !0x3f000) | (((v530 - -59) as u64) << 12);
-            t[0] = (t[0] & !0x7000000000) | (((v521 - 0) as u64) << 36);
+            t[0] = (t[0] & !0x7000000000) | (((v521 - -1) as u64) << 36);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2286,7 +2292,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let mut t = *s;
         let t = &mut t;
         let r: u32 = 'b: {
-            t[0] = (t[0] & !0x400000000000) | (0u64 << 46);
+            t[0] = (t[0] & !0x800000000000) | (0u64 << 47);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2312,12 +2318,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v596: i64 = (v595 as i64) + -59;
             let v597: i64 = v596.wrapping_add(1i64);
             let v598: u64 = (s[0] >> 30) & 0x7;
-            let v599: i64 = (v598 as i64) + 0;
+            let v599: i64 = (v598 as i64) + -1;
             let v606: i64 = v599.wrapping_add(1i64);
             if !((v597 <= 4) && (v606 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v597 >= -59) && (v606 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v597 >= -59) && (v606 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xfc0000) | (((v597 - -59) as u64) << 18);
-            t[0] = (t[0] & !0x1c0000000) | (((v606 - 0) as u64) << 30);
+            t[0] = (t[0] & !0x1c0000000) | (((v606 - -1) as u64) << 30);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2343,12 +2349,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v596: i64 = (v595 as i64) + -59;
             let v597: i64 = v596.wrapping_add(1i64);
             let v609: u64 = (s[0] >> 33) & 0x7;
-            let v610: i64 = (v609 as i64) + 0;
+            let v610: i64 = (v609 as i64) + -1;
             let v615: i64 = v610.wrapping_add(1i64);
             if !((v597 <= 4) && (v615 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v597 >= -59) && (v615 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v597 >= -59) && (v615 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xfc0000) | (((v597 - -59) as u64) << 18);
-            t[0] = (t[0] & !0xe00000000) | (((v615 - 0) as u64) << 33);
+            t[0] = (t[0] & !0xe00000000) | (((v615 - -1) as u64) << 33);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2374,12 +2380,12 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
             let v596: i64 = (v595 as i64) + -59;
             let v597: i64 = v596.wrapping_add(1i64);
             let v620: u64 = (s[0] >> 36) & 0x7;
-            let v621: i64 = (v620 as i64) + 0;
+            let v621: i64 = (v620 as i64) + -1;
             let v624: i64 = v621.wrapping_add(1i64);
             if !((v597 <= 4) && (v624 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v597 >= -59) && (v624 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
+            if !((v597 >= -59) && (v624 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
             t[0] = (t[0] & !0xfc0000) | (((v597 - -59) as u64) << 18);
-            t[0] = (t[0] & !0x7000000000) | (((v624 - 0) as u64) << 36);
+            t[0] = (t[0] & !0x7000000000) | (((v624 - -1) as u64) << 36);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2402,17 +2408,17 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let t = &mut t;
         let r: u32 = 'b: {
             let v658: u64 = (s[0] >> 39) & 0x7;
-            let v659: i64 = (v658 as i64) + 0;
+            let v659: i64 = (v658 as i64) + -1;
             let v661: i64 = v659.wrapping_sub(1i64);
             let v668: u64 = (s[0] >> 18) & 0x3f;
             let v669: i64 = (v668 as i64) + -59;
             let v670: i64 = v669.wrapping_sub(1i64);
             if !((v670 <= 4) && (v661 <= 5)) { break 'b (1 << 2) | CONSTRAINED; }
-            if !((v670 >= -59) && (v661 >= 0)) { break 'b (1 << 2) | OVERFLOW; }
-            t[0] = (t[0] & !0x800000000000) | (1u64 << 47);
-            t[0] = (t[0] & !0x8000000000000) | (0u64 << 51);
+            if !((v670 >= -59) && (v661 >= -1)) { break 'b (1 << 2) | OVERFLOW; }
+            t[0] = (t[0] & !0x1000000000000) | (1u64 << 48);
+            t[0] = (t[0] & !0x10000000000000) | (0u64 << 52);
             t[0] = (t[0] & !0xfc0000) | (((v670 - -59) as u64) << 18);
-            t[0] = (t[0] & !0x38000000000) | (((v661 - 0) as u64) << 39);
+            t[0] = (t[0] & !0x38000000000) | (((v661 - -1) as u64) << 39);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2434,7 +2440,7 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let mut t = *s;
         let t = &mut t;
         let r: u32 = 'b: {
-            t[0] = (t[0] & !0x800000000000) | (0u64 << 47);
+            t[0] = (t[0] & !0x1000000000000) | (0u64 << 48);
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -2470,9 +2476,9 @@ pub const INV_OVERFLOW: u32 = 1 << 29;
 /// when a check its evaluation raised failed
 #[inline(always)]
 pub fn invariants_hold(s: &State, p: &Params) -> u32 {
-    let v721: u64 = (s[0] >> 52) & 0x1;
-    let v722: u64 = (s[0] >> 42) & 0x3;
-    let v723: i64 = (v722 as i64) + 0;
+    let v721: u64 = (s[0] >> 53) & 0x1;
+    let v722: u64 = (s[0] >> 42) & 0x7;
+    let v723: i64 = (v722 as i64) + -1;
     let v724: u64 = (s[0] >> 24) & 0x3f;
     let v725: i64 = (v724 as i64) + -51;
     let v726: bool = v723 == 0i64;
@@ -2489,19 +2495,19 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v737: i64 = v725.wrapping_add(v730);
     let v738: bool = v737 == 0i64;
     let v739: bool = v728 & v738;
-    let v740: u64 = (s[0] >> 48) & 0x1;
-    let v741: u64 = (s[0] >> 49) & 0x1;
-    let v742: u64 = (s[0] >> 50) & 0x1;
-    let v743: u64 = (s[0] >> 51) & 0x1;
+    let v740: u64 = (s[0] >> 49) & 0x1;
+    let v741: u64 = (s[0] >> 50) & 0x1;
+    let v742: u64 = (s[0] >> 51) & 0x1;
+    let v743: u64 = (s[0] >> 52) & 0x1;
     let v744: bool = v740 == 1;
     let v745: bool = v739 & v744;
-    let v746: u64 = (s[0] >> 44) & 0x1;
+    let v746: u64 = (s[0] >> 45) & 0x1;
     let v747: bool = v746 != 0;
-    let v748: u64 = (s[0] >> 45) & 0x1;
+    let v748: u64 = (s[0] >> 46) & 0x1;
     let v749: bool = v748 != 0;
-    let v750: u64 = (s[0] >> 46) & 0x1;
+    let v750: u64 = (s[0] >> 47) & 0x1;
     let v751: bool = v750 != 0;
-    let v752: u64 = (s[0] >> 47) & 0x1;
+    let v752: u64 = (s[0] >> 48) & 0x1;
     let v753: bool = v752 != 0;
     let v754: bool = !v747;
     let v755: bool = v745 & v754;
@@ -2513,13 +2519,13 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v761: bool = !v753;
     let v762: bool = v760 & v761;
     let v763: u64 = (s[0] >> 30) & 0x7;
-    let v764: i64 = (v763 as i64) + 0;
+    let v764: i64 = (v763 as i64) + -1;
     let v765: u64 = (s[0] >> 33) & 0x7;
-    let v766: i64 = (v765 as i64) + 0;
+    let v766: i64 = (v765 as i64) + -1;
     let v767: u64 = (s[0] >> 36) & 0x7;
-    let v768: i64 = (v767 as i64) + 0;
+    let v768: i64 = (v767 as i64) + -1;
     let v769: u64 = (s[0] >> 39) & 0x7;
-    let v770: i64 = (v769 as i64) + 0;
+    let v770: i64 = (v769 as i64) + -1;
     let v771: i64 = v766.wrapping_add(v764);
     let v772: i64 = v768.wrapping_add(v771);
     let v773: i64 = v770.wrapping_add(v772);
@@ -2531,106 +2537,114 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v779: i64 = v736.wrapping_add(v778);
     let v780: bool = v773 == v779;
     let v781: i64 = v723.wrapping_add(1i64);
-    let v782: bool = v781 <= 1i64;
-    let v783: bool = v781 <= 2i64;
-    let v784: bool = v781 <= 3i64;
-    let v785: u64 = ((v782 as u64) << 1) | ((v783 as u64) << 2) | ((v784 as u64) << 3);
-    let v786: bool = (v785 >> 1) & 1 != 0;
-    let v787: bool = (v785 >> 2) & 1 != 0;
-    let v788: bool = (v785 >> 3) & 1 != 0;
-    let v789: bool = v749 == false;
-    let v790: bool = !v786;
-    let v791: bool = v790 | v789;
-    let v793: bool = v751 == false;
-    let v794: bool = !v787;
-    let v795: bool = v794 | v793;
-    let v796: bool = v791 & v795;
-    let v798: bool = v753 == false;
-    let v799: bool = !v788;
-    let v800: bool = v799 | v798;
-    let v801: bool = v796 & v800;
-    let v802: bool = v723 == 3i64;
-    let v803: bool = v725 == 0i64;
-    let v804: i64 = if v786 { v732 } else { 0i64 };
-    let v805: i64 = v734.wrapping_add(v804);
-    let v806: i64 = if v787 { v805 } else { v804 };
-    let v807: i64 = v736.wrapping_add(v806);
-    let v808: i64 = if v788 { v807 } else { v806 };
-    let v809: bool = v725 == v808;
-    let v810: bool = if v802 { v803 } else { v809 };
-    let v811: bool = v801 & v810;
-    let v812: bool = 1i64 <= v723;
-    let v813: bool = 2i64 <= v723;
-    let v814: bool = 3i64 <= v723;
-    let v815: u64 = ((v812 as u64) << 1) | ((v813 as u64) << 2) | ((v814 as u64) << 3) | 0x1u64;
-    let v816: bool = (v815 >> 0) & 1 != 0;
-    let v817: bool = (v815 >> 1) & 1 != 0;
-    let v818: bool = (v815 >> 2) & 1 != 0;
-    let v819: bool = (v815 >> 3) & 1 != 0;
-    let v820: i64 = if v816 { v730 } else { 0i64 };
-    let v821: i64 = v732.wrapping_add(v820);
-    let v822: i64 = if v817 { v821 } else { v820 };
-    let v823: i64 = v734.wrapping_add(v822);
-    let v824: i64 = if v818 { v823 } else { v822 };
-    let v825: i64 = v736.wrapping_add(v824);
-    let v826: i64 = if v819 { v825 } else { v824 };
-    let v827: i64 = v826.wrapping_add(v725);
-    let v828: bool = 0i64 < v827;
-    let v829: bool = v811 | v828;
-    let v830: bool = v740 == 0;
-    let v831: bool = v816 & v830;
-    let v834: bool = v741 == 0;
-    let v835: bool = v817 & v834;
-    let v839: bool = v742 == 0;
-    let v840: bool = v818 & v839;
-    let v844: bool = v743 == 0;
-    let v845: bool = v819 & v844;
-    let v848: bool = v831 | v835;
-    let v849: bool = v848 | v840;
-    let v850: bool = v849 | v845;
-    let v851: bool = v829 | v850;
-    let v852: bool = v721 == 0;
-    let v853: bool = v851 | v852;
-    let v854: bool = v780 & v853;
-    let v855: bool = v747 == false;
-    let v856: bool = v747 == true;
-    let v857: bool = v855 | v856;
-    let v858: bool = v749 == true;
-    let v859: bool = v789 | v858;
-    let v860: bool = v857 & v859;
-    let v861: bool = v751 == true;
-    let v862: bool = v793 | v861;
-    let v863: bool = v860 & v862;
-    let v864: bool = v753 == true;
-    let v865: bool = v798 | v864;
-    let v866: bool = v863 & v865;
-    let v867: bool = (0x3u64 >> v740) & 1 != 0;
-    let v868: bool = (0x3u64 >> v741) & 1 != 0;
-    let v869: bool = v867 & v868;
-    let v870: bool = (0x3u64 >> v742) & 1 != 0;
-    let v871: bool = v869 & v870;
-    let v872: bool = (0x3u64 >> v743) & 1 != 0;
-    let v873: bool = v871 & v872;
-    let v874: bool = v866 & v873;
-    let v875: bool = v764 >= 0;
-    let v876: bool = v766 >= 0;
-    let v877: bool = v875 & v876;
-    let v878: bool = v768 >= 0;
-    let v879: bool = v877 & v878;
-    let v880: bool = v770 >= 0;
-    let v881: bool = v879 & v880;
-    let v882: bool = v874 & v881;
-    let v883: bool = (0x3u64 >> v721) & 1 != 0;
-    let v884: bool = (v723 >= 0) & (v723 <= 3);
-    let v885: bool = v883 & v884;
-    let v886: bool = v882 & v885;
+    let v782: bool = v781 <= 0i64;
+    let v783: bool = v781 <= 1i64;
+    let v784: bool = v781 <= 2i64;
+    let v785: bool = v781 <= 3i64;
+    let v786: u64 = ((v782 as u64) << 0) | ((v783 as u64) << 1) | ((v784 as u64) << 2) | ((v785 as u64) << 3);
+    let v787: bool = (v786 >> 0) & 1 != 0;
+    let v788: bool = (v786 >> 1) & 1 != 0;
+    let v789: bool = (v786 >> 2) & 1 != 0;
+    let v790: bool = (v786 >> 3) & 1 != 0;
+    let v791: bool = v747 == false;
+    let v792: bool = !v787;
+    let v793: bool = v792 | v791;
+    let v795: bool = v749 == false;
+    let v796: bool = !v788;
+    let v797: bool = v796 | v795;
+    let v798: bool = v793 & v797;
+    let v800: bool = v751 == false;
+    let v801: bool = !v789;
+    let v802: bool = v801 | v800;
+    let v803: bool = v798 & v802;
+    let v805: bool = v753 == false;
+    let v806: bool = !v790;
+    let v807: bool = v806 | v805;
+    let v808: bool = v803 & v807;
+    let v809: bool = v723 == 3i64;
+    let v810: bool = v725 == 0i64;
+    let v811: i64 = if v787 { v730 } else { 0i64 };
+    let v812: i64 = v732.wrapping_add(v811);
+    let v813: i64 = if v788 { v812 } else { v811 };
+    let v814: i64 = v734.wrapping_add(v813);
+    let v815: i64 = if v789 { v814 } else { v813 };
+    let v816: i64 = v736.wrapping_add(v815);
+    let v817: i64 = if v790 { v816 } else { v815 };
+    let v818: bool = v725 == v817;
+    let v819: bool = if v809 { v810 } else { v818 };
+    let v820: bool = v808 & v819;
+    let v821: bool = 0i64 <= v723;
+    let v822: bool = 1i64 <= v723;
+    let v823: bool = 2i64 <= v723;
+    let v824: bool = 3i64 <= v723;
+    let v825: u64 = ((v821 as u64) << 0) | ((v822 as u64) << 1) | ((v823 as u64) << 2) | ((v824 as u64) << 3);
+    let v826: bool = (v825 >> 0) & 1 != 0;
+    let v827: bool = (v825 >> 1) & 1 != 0;
+    let v828: bool = (v825 >> 2) & 1 != 0;
+    let v829: bool = (v825 >> 3) & 1 != 0;
+    let v830: i64 = if v826 { v730 } else { 0i64 };
+    let v831: i64 = v732.wrapping_add(v830);
+    let v832: i64 = if v827 { v831 } else { v830 };
+    let v833: i64 = v734.wrapping_add(v832);
+    let v834: i64 = if v828 { v833 } else { v832 };
+    let v835: i64 = v736.wrapping_add(v834);
+    let v836: i64 = if v829 { v835 } else { v834 };
+    let v837: i64 = v836.wrapping_add(v725);
+    let v838: bool = 0i64 < v837;
+    let v839: bool = v820 | v838;
+    let v840: bool = v740 == 0;
+    let v841: bool = v826 & v840;
+    let v844: bool = v741 == 0;
+    let v845: bool = v827 & v844;
+    let v849: bool = v742 == 0;
+    let v850: bool = v828 & v849;
+    let v854: bool = v743 == 0;
+    let v855: bool = v829 & v854;
+    let v858: bool = v841 | v845;
+    let v859: bool = v858 | v850;
+    let v860: bool = v859 | v855;
+    let v861: bool = v839 | v860;
+    let v862: bool = v721 == 0;
+    let v863: bool = v861 | v862;
+    let v864: bool = v780 & v863;
+    let v865: bool = v747 == true;
+    let v866: bool = v791 | v865;
+    let v867: bool = v749 == true;
+    let v868: bool = v795 | v867;
+    let v869: bool = v866 & v868;
+    let v870: bool = v751 == true;
+    let v871: bool = v800 | v870;
+    let v872: bool = v869 & v871;
+    let v873: bool = v753 == true;
+    let v874: bool = v805 | v873;
+    let v875: bool = v872 & v874;
+    let v876: bool = (0x3u64 >> v740) & 1 != 0;
+    let v877: bool = (0x3u64 >> v741) & 1 != 0;
+    let v878: bool = v876 & v877;
+    let v879: bool = (0x3u64 >> v742) & 1 != 0;
+    let v880: bool = v878 & v879;
+    let v881: bool = (0x3u64 >> v743) & 1 != 0;
+    let v882: bool = v880 & v881;
+    let v883: bool = v875 & v882;
+    let v884: bool = v764 >= 0;
+    let v885: bool = v766 >= 0;
+    let v886: bool = v884 & v885;
+    let v887: bool = v768 >= 0;
+    let v888: bool = v886 & v887;
+    let v889: bool = v770 >= 0;
+    let v890: bool = v888 & v889;
+    let v891: bool = v883 & v890;
+    let v892: bool = (0x3u64 >> v721) & 1 != 0;
+    let v893: bool = (v723 >= 0) & (v723 <= 3);
+    let v894: bool = v892 & v893;
+    let v895: bool = v891 & v894;
     if !(v776) {
         return 1;
     }
-    if !(v854) {
+    if !(v864) {
         return 2;
     }
-    if !(v886) {
+    if !(v895) {
         return 3;
     }
     0
@@ -2690,11 +2704,11 @@ pub mod trace {
     /// Decodes variable `i` (an index into `VAR_NAMES`) of `s`
     pub fn var<V: Visit>(s: &State, i: usize, v: &mut V) {
         match i {
-            0 => { v.open(Kind::Fun); v.int(0); v.boolean((((s[0] >> 44) & 0x1)) != 0); v.int(1); v.boolean((((s[0] >> 45) & 0x1)) != 0); v.int(2); v.boolean((((s[0] >> 46) & 0x1)) != 0); v.int(3); v.boolean((((s[0] >> 47) & 0x1)) != 0); v.close(); }
-            1 => { v.open(Kind::Fun); v.int(0); u0(((s[0] >> 48) & 0x1), v); v.int(1); u0(((s[0] >> 49) & 0x1), v); v.int(2); u0(((s[0] >> 50) & 0x1), v); v.int(3); u0(((s[0] >> 51) & 0x1), v); v.close(); }
+            0 => { v.open(Kind::Fun); v.int(0); v.boolean((((s[0] >> 45) & 0x1)) != 0); v.int(1); v.boolean((((s[0] >> 46) & 0x1)) != 0); v.int(2); v.boolean((((s[0] >> 47) & 0x1)) != 0); v.int(3); v.boolean((((s[0] >> 48) & 0x1)) != 0); v.close(); }
+            1 => { v.open(Kind::Fun); v.int(0); u0(((s[0] >> 49) & 0x1), v); v.int(1); u0(((s[0] >> 50) & 0x1), v); v.int(2); u0(((s[0] >> 51) & 0x1), v); v.int(3); u0(((s[0] >> 52) & 0x1), v); v.close(); }
             2 => { v.open(Kind::Fun); v.int(0); v.int((((s[0] >> 0) & 0x3f)) as i64 + -59); v.int(1); v.int((((s[0] >> 6) & 0x3f)) as i64 + -59); v.int(2); v.int((((s[0] >> 12) & 0x3f)) as i64 + -59); v.int(3); v.int((((s[0] >> 18) & 0x3f)) as i64 + -59); v.close(); }
-            3 => { v.open(Kind::Fun); v.int(0); v.int((((s[0] >> 30) & 0x7)) as i64 + 0); v.int(1); v.int((((s[0] >> 33) & 0x7)) as i64 + 0); v.int(2); v.int((((s[0] >> 36) & 0x7)) as i64 + 0); v.int(3); v.int((((s[0] >> 39) & 0x7)) as i64 + 0); v.close(); }
-            4 => { v.open(Kind::Rec); v.field("color"); u0(((s[0] >> 52) & 0x1), v); v.field("pos"); v.int((((s[0] >> 42) & 0x3)) as i64 + 0); v.field("q"); v.int((((s[0] >> 24) & 0x3f)) as i64 + -51); v.close(); }
+            3 => { v.open(Kind::Fun); v.int(0); v.int((((s[0] >> 30) & 0x7)) as i64 + -1); v.int(1); v.int((((s[0] >> 33) & 0x7)) as i64 + -1); v.int(2); v.int((((s[0] >> 36) & 0x7)) as i64 + -1); v.int(3); v.int((((s[0] >> 39) & 0x7)) as i64 + -1); v.close(); }
+            4 => { v.open(Kind::Rec); v.field("color"); u0(((s[0] >> 53) & 0x1), v); v.field("pos"); v.int((((s[0] >> 42) & 0x7)) as i64 + -1); v.field("q"); v.int((((s[0] >> 24) & 0x3f)) as i64 + -51); v.close(); }
             _ => {}
         }
     }
@@ -2860,7 +2874,7 @@ pub mod trace {
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
                 if r & 3 == super::BUILT && r >> 2 > 0 {
-                    f(k, &t);
+                    for _ in 0..r >> 2 { f(k, &t); }
                 }
             }
             w += 1;

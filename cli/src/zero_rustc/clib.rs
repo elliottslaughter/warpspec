@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::cache::{self, Cache};
-use crate::cc_toolchain::{self, CCompiler, Consent, Unavailable};
+use crate::cc_toolchain::{self, CCompiler, Unavailable};
+use crate::download::sha256_file;
 
 /// A model library ready to load
 #[derive(Debug)]
@@ -19,7 +20,7 @@ pub struct Library {
 /// Why no model library was built
 #[derive(Debug)]
 pub enum Error {
-    /// No C compiler was found or allowed to be installed
+    /// No C compiler was found
     NoCompiler(Unavailable),
     /// The compiler refused the source, or the library could not be stored
     Build(String),
@@ -45,14 +46,8 @@ impl std::fmt::Display for Error {
 /// The library is named by the target architecture and the source's hash: the model
 /// directory is keyed by the Rust model, a newer `warpspec` may lower that same model to
 /// different C, and native/Rosetta macOS builds share the same cache directory
-pub fn ensure(
-    cache: &Cache,
-    dir: &Path,
-    src: &Path,
-    consent: Consent,
-    progress: bool,
-) -> Result<Library, Error> {
-    let hash = cc_toolchain::sha256_file(src)?;
+pub fn ensure(cache: &Cache, dir: &Path, src: &Path, progress: bool) -> Result<Library, Error> {
+    let hash = sha256_file(src)?;
     let lib = dir.join(cached_library_name(std::env::consts::ARCH, &hash));
     if lib.is_file() {
         return Ok(Library {
@@ -62,7 +57,7 @@ pub fn ensure(
         });
     }
     let start = Instant::now();
-    let cc: CCompiler = cc_toolchain::discover(&cache.root, consent).map_err(Error::NoCompiler)?;
+    let cc: CCompiler = cc_toolchain::discover(&cache.root).map_err(Error::NoCompiler)?;
     if progress {
         eprintln!(
             "warpspec: compiling the model library with {}",

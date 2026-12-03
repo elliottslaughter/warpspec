@@ -1,0 +1,49 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 34 and seed 6952991265730125594 with 1 worker on 24 cores with 1820MB heap and 64MB offheap memory [pid: 3419469] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-gen-quickfixes-cc5f2c1e7bc24df8/specs/regress/FieldImportReverse.tla
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-gen-quickfixes-cc5f2c1e7bc24df8/specs/regress/FieldImportReverseParent.tla
+Parsing file /tmp/tlc-14884049344846537481/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-gen-quickfixes-cc5f2c1e7bc24df8/specs/regress/FieldImportReverseLeaf.tla
+Parsing file /tmp/tlc-14884049344846537481/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-14884049344846537481/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-14884049344846537481/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-14884049344846537481/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-14884049344846537481/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-14884049344846537481/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module FieldImportReverseLeaf
+Semantic processing of module FieldImportReverseParent
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module FieldImportReverse
+Linting of module FieldImportReverseLeaf
+Linting of module FieldImportReverseParent
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module FieldImportReverse
+Starting... (2026-12-03 09:09:37)
+Computing initial states...
+Error: Attempted to check equality of integer 0 with non-integer:
+"s"
+While working on the initial state:
+x = 0
+
+Error: TLC was unable to fingerprint.
+
+Fingerprint Stack Trace:
+0. Line 6, column 9 to line 6, column 13 in FieldImportReverse
+1. Line 8, column 8 to line 8, column 25 in FieldImportReverse
+2. Line 3, column 12 to line 3, column 40 in FieldImportReverseParent
+3. Line 3, column 21 to line 3, column 28 in FieldImportReverseParent
+
+
+Reason:
+Attempted to check equality of integer 0 with non-integer:
+"s"
+1 states generated, 1 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 1.
+Finished in 00s at (2026-12-03 09:09:37)
