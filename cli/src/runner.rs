@@ -2,7 +2,7 @@
 //! `sweep` feature, which reads the model list from `TLA_SWEEP_MODELS`, and running it
 
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
@@ -109,8 +109,9 @@ fn config_digest(
     cache::hash_parts(parts)
 }
 
-/// The files the config file `file`, holding `text`, includes, each relative to its directory;
-/// none for text cargo cannot parse either
+/// The files the config file `file`, holding `text`, includes, each relative to its directory
+/// and with `.` and `..` folded away as cargo folds them before reading, so `missing/..`
+/// names the directory itself; none for text cargo cannot parse either
 fn includes(file: &Path, text: &[u8]) -> Vec<PathBuf> {
     let table = std::str::from_utf8(text)
         .ok()
@@ -128,7 +129,22 @@ fn includes(file: &Path, text: &[u8]) -> Vec<PathBuf> {
         _ => Vec::new(),
     };
     let base = file.parent().unwrap_or(Path::new(""));
-    paths.into_iter().map(|p| base.join(p)).collect()
+    paths
+        .into_iter()
+        .map(|p| {
+            let mut out = PathBuf::new();
+            for c in base.join(p).components() {
+                match c {
+                    Component::CurDir => {}
+                    Component::ParentDir => {
+                        out.pop();
+                    }
+                    c => out.push(c),
+                }
+            }
+            out
+        })
+        .collect()
 }
 
 /// The cache key of the runner built for `source` on `arch` from the driver sources in
@@ -595,7 +611,8 @@ mod tests {
         std::fs::write(home.join("config.toml"), "[build]\njobs = 2\n").unwrap();
         let homed = digest(vec![]);
         assert_ne!(ancestor, homed);
-        // an included file sets flags as its includer would, a nested include too
+        // an included file sets flags as its includer would, through a nested include and a
+        // path cargo folds (`missing/..`) too, and a cycle ends
         std::fs::write(
             home.join("config.toml"),
             "include = [\"flags.toml\", { path = \"more/extra.toml\", optional = true }]\n",
@@ -603,18 +620,30 @@ mod tests {
         .unwrap();
         std::fs::write(
             home.join("flags.toml"),
+            "include = [\"./missing/../nested.toml\"]\n[build]\njobs = 3\n",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("nested.toml"),
             "include = \"flags.toml\"\n[build]\nrustflags = [\"-Copt-level=0\"]\n",
         )
         .unwrap();
         let included = digest(vec![]);
         assert_ne!(homed, included);
         std::fs::write(
-            home.join("flags.toml"),
-            "[build]\nrustflags = [\"-Copt-level=1\"]\n",
+            home.join("nested.toml"),
+            "include = \"flags.toml\"\n[build]\nrustflags = [\"-Copt-level=1\"]\n",
         )
         .unwrap();
         let edited = digest(vec![]);
         assert_ne!(included, edited);
+        assert_eq!(
+            includes(
+                &home.join("flags.toml"),
+                &std::fs::read(home.join("flags.toml")).unwrap()
+            ),
+            [home.join("nested.toml")]
+        );
         std::fs::create_dir_all(home.join("more")).unwrap();
         std::fs::write(
             home.join("more/extra.toml"),
