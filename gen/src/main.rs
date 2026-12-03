@@ -2620,13 +2620,13 @@ fn view_code<'a>(
     let mut cx = Cx::on("s");
     let v = match g.ev(&mut cx, &None, body) {
         // TLC evaluates a constant-level view once, at startup, and rejects it when that
-        // succeeds; one whose evaluation or normalization fails, such as {TRUE, 1}, stays an
-        // expression, failing per state, and `ENABLED` lifts a view above constant level
-        Ok(V::C(c))
-            if !kept
-                && cx.checks.is_empty()
-                && !Gen::unnormalizable(&c)
-                && !above_constant(g, body, &mut HashSet::new()) =>
+        // succeeds; one whose evaluation or normalization fails, such as {<<1>>, <<TRUE>>},
+        // stays an expression, failing per state, and `ENABLED` lifts a view above that level
+        Ok(V::C(c)) if Gen::unnormalizable(&c) => {
+            return failing_view(n, "TLC cannot normalize its value", notes);
+        }
+        Ok(V::C(_))
+            if !kept && cx.checks.is_empty() && !above_constant(g, body, &mut HashSet::new()) =>
         {
             bail!(
                 "VIEW {n} is a constant, and TLC rejects such a view (\"The view function {n} cannot be a constant\")"
@@ -3009,7 +3009,7 @@ mod tests {
 
     #[test]
     fn view_errors_and_substitutions_follow_tlc() {
-        let main = "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nZero == 0\nPass == x\nNatPair == <<x, Nat>>\nMixed == {TRUE, x}\nPicky == Assert(x < 2, \"bad view\")\nDivZero == 1 \\div 0\nLow == x < 5\nNone == x > 5\nSometimes == IF x = 0 THEN {TRUE} ELSE {TRUE, 1}\nTups == IF x = 0 THEN {<<1>>} ELSE {<<1>>, <<TRUE>>}\nTupRec == IF x = 0 THEN {<<1>>} ELSE {<<1>>, [a |-> 1]}\nNatOnly == Nat\nSeven == 7\nYes == TRUE\nWord == \"w\"\nSum == 1 + 1\nFn == [i \\in 1..2 |-> i]\nEnTrue == ENABLED TRUE\nMixedConst == {TRUE, 1}";
+        let main = "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nZero == 0\nPass == x\nNatPair == <<x, Nat>>\nMixed == {TRUE, x}\nPicky == Assert(x < 2, \"bad view\")\nDivZero == 1 \\div 0\nLow == x < 5\nNone == x > 5\nSometimes == IF x = 0 THEN {TRUE} ELSE {TRUE, 1}\nTups == IF x = 0 THEN {<<1>>} ELSE {<<1>>, <<TRUE>>}\nTupRec == IF x = 0 THEN {<<1>>} ELSE {<<1>>, [a |-> 1]}\nNatOnly == Nat\nSeven == 7\nYes == TRUE\nWord == \"w\"\nSum == 1 + 1\nFn == [i \\in 1..2 |-> i]\nEnTrue == ENABLED TRUE\nMixedConst == {TRUE, 1}\nNestConst == {<<1>>, <<TRUE>>}\nRecConst == {[a |-> 1], [a |-> TRUE]}";
         let cfg = |rest: &str| format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{rest}");
         let run = |rest: &str| {
             compile_model("view-err", &[("Main", main)], &cfg(rest))
@@ -3064,6 +3064,8 @@ mod tests {
             );
         }
         // TLC rejects a constant-level view once it evaluates, as a constant, except
+            ("VIEW NestConst\n", 0, true, true),
+            ("VIEW RecConst\n", 0, true, true),
         // a numeral or string literal, which it never evaluates ahead, or a substitute for the
         // view; a substitute with a cfg value is that value
         for v in [

@@ -3511,6 +3511,7 @@ impl<'a> Gen<'a> {
 
     /// Whether TLC fails to normalize the constant `c`, as it does when it evaluates a constant
     /// definition at startup: `c` holds a set of values TLC cannot compare, such as {TRUE, 1}
+    /// or {<<1>>, <<TRUE>>}, which TLC compares element by element
     pub(crate) fn unnormalizable(c: &CV) -> bool {
         match c {
             CV::Tup(xs) => xs.iter().any(Self::unnormalizable),
@@ -3518,7 +3519,7 @@ impl<'a> Gen<'a> {
             CV::Fun(kv) => kv
                 .iter()
                 .any(|(k, x)| Self::unnormalizable(k) || Self::unnormalizable(x)),
-            CV::Set(xs) => mixed(xs.iter().map(cv_kind)) || xs.iter().any(Self::unnormalizable),
+            CV::Set(xs) => Shape::all(xs.iter()).bad() || xs.iter().any(Self::unnormalizable),
             CV::Sym(_) | CV::Bool(_) | CV::Int(_) | CV::Str(_) | CV::Model(_) => false,
         }
     }
