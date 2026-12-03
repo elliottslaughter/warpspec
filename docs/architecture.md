@@ -241,7 +241,7 @@ cargo xtask build ptx sm_120   # or sm_89 for an L40S; older-arch PTX JITs forwa
 | `specs/` | Specs and configs from tlaplus/Examples, local configs, and generator regression fixtures (`specs/regress/`) |
 | `npm/` | The `warpspec` npm package, its four platform packages and `npm/scripts/npm.mjs`, which versions, stages, smoke-tests and publishes them |
 | `skills/warpspec/` | Agent skill for modelling and checking with `warpspec check --json` |
-| `xtask/` | Rust maintenance CLI (`cargo xtask`) for builds, model generation, sweeps, benchmarks, TLC oracles, feature scans and Modal GPU verification |
+| `xtask/` | Rust maintenance CLI (`cargo xtask`) for builds, model generation, sweeps, benchmarks, TLC oracles, feature scans, FuzzTLA differential testing ([docs/fuzzing.md](fuzzing.md)) and Modal GPU verification |
 | `scripts/` | `install.sh` and `install.ps1` (end-user installers for Linux and macOS, and for Windows), `gpu_verify_modal.py` (Modal entrypoint) and `JfrSplit.java` (TLC JFR profiler helper) |
 | `results/` | Raw JSON, TLC logs, sweep tables and profiles behind the published numbers |
 

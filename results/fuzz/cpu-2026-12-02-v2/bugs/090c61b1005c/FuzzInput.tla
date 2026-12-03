@@ -1,0 +1,57 @@
+------------------------------- MODULE FuzzInput -------------------------------
+
+EXTENDS Integers, Sequences, FiniteSets, TLC
+
+VARIABLE
+  (*
+    @type: <<Bool>>;
+  *)
+  var0
+
+VARIABLE
+  (*
+    @type: Int;
+  *)
+  step
+
+(*
+  @type: (() => Bool);
+*)
+Init ==
+  var0 = (LET (*@type: (() => <<Bool>>); *) LocalOp1 == <<FALSE>> IN <<FALSE>>)
+    /\ step = 0
+
+(*
+  @type: (() => Bool);
+*)
+Next ==
+  ((\E actionParam2 \in DOMAIN (<<<<TRUE>>, <<FALSE>>>>[1]):
+        step < 5 /\ var0' = <<FALSE>> /\ step' = step + 1))
+    \/ UNCHANGED (<<var0, step>>)
+
+(*
+  @type: (() => Bool);
+*)
+Inv == FALSE
+
+(*
+  @type: (() => Bool);
+*)
+Fairness == TRUE
+
+(*
+  @type: (() => Bool);
+*)
+Spec == Init /\ []([Next]_(<<var0, step>>)) /\ Fairness
+
+(*
+  @type: (() => Bool);
+*)
+Prop == TRUE
+
+(*
+  @type: (() => Bool);
+*)
+Liveness == Fairness => Prop
+
+================================================================================

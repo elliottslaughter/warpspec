@@ -1,0 +1,3080 @@
+{
+  "agree": 1777,
+  "agree_by_basis": {
+    "category": 1039,
+    "failure_class": 132,
+    "states": 606
+  },
+  "bugs": [
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/0031104d0a5d",
+      "extract_error": null,
+      "hash": "0031104d0a5d4ee86b37351f8be834fe39745d3a10c19550867e6a390d8606e1",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/00ae219651ee",
+      "extract_error": null,
+      "hash": "00ae219651ee77420d504264a1ec12ef6624311b3d121cee62a0063700536bb3",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/00fe47f6d326",
+      "extract_error": null,
+      "hash": "00fe47f6d326df6ebe925303dd4d53305c1d1b44d40e7d996fee32c738cc9292",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "pass",
+      "class": "disagree",
+      "detail": "TLC pass but warpspec stopped on encoding_overflow",
+      "dir": "bugs/010605f79766",
+      "extract_error": null,
+      "hash": "010605f79766bbc822b00626176ca8727dfcca02d26f9eeee5ddecec742143d8",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/02dcfc9d9615",
+      "extract_error": null,
+      "hash": "02dcfc9d9615cdb5c8fe032c8ad8bb042c09c8f639e90cd62e272dbfb0520108",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/02ff29dc5925",
+      "extract_error": null,
+      "hash": "02ff29dc5925321aa74fcc5e33f00a628029599a8b0c8710ae04359bb3d60366",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/02ff8c16bad9",
+      "extract_error": null,
+      "hash": "02ff8c16bad94532eb4159f5e33ca5131a247845ef19d3d92261604d88141ef0",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/040c8ad085dc",
+      "extract_error": null,
+      "hash": "040c8ad085dcacd9b97c4ee6d26d6cafe7d2063c3c01a0c042c7e33f47a41d98",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/047fa113df3a",
+      "extract_error": null,
+      "hash": "047fa113df3a641156f15618c06242dd47edcb658939e37ef137ebeec6c05452",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/04924a9f9c4f",
+      "extract_error": null,
+      "hash": "04924a9f9c4faae85cfaf82aa86b7ed6e869d31f6c3a73cab6c3ecf33ddeb3f7",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/0597b6beabfb",
+      "extract_error": null,
+      "hash": "0597b6beabfbc9792d4ecc20854de991f1a6ed27134599d6df463d8baa773e11",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "pass",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec pass (TLC: 75 Attempted to evaluate a CASE with no conditions true.)",
+      "dir": "bugs/064ae8901035",
+      "extract_error": null,
+      "hash": "064ae8901035fb50338f56979809c99da31d887b226d2a8d800a3a7ae1701464",
+      "triage": "verdict"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/0785693d7582",
+      "extract_error": null,
+      "hash": "0785693d75823d72d67838413ec3e351a2fde4cf8e2fe5213b4f1ed7d7bc4d60",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/08b80e1e5c26",
+      "extract_error": null,
+      "hash": "08b80e1e5c260ad9f7c9e972222944660b9e0634e35078f1326a3a2efd7a77c0",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/090c61b1005c",
+      "extract_error": null,
+      "hash": "090c61b1005ce5152bf919f593f0f7d660191fbdaad310cc20425b1e3c2f2bc9",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/0a552142ccd7",
+      "extract_error": null,
+      "hash": "0a552142ccd736fccda87b3402995dd36306e6a1df0f409f8ec3382bf5ff2da5",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/0c5fc641762d",
+      "extract_error": null,
+      "hash": "0c5fc641762dc57b4773eb0f8c7ca585b05f6bbde143914f2d145daf2901e331",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/0c89b65e0cd8",
+      "extract_error": null,
+      "hash": "0c89b65e0cd820fadbf2384ecdc53643539eb1c23efdb5258194deeefff8be6e",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/101d6b2b2ed3",
+      "extract_error": null,
+      "hash": "101d6b2b2ed3409246712f379a004f17a2aa46a4ca9721e06ec837aebcf941f7",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/10dbddad271e",
+      "extract_error": null,
+      "hash": "10dbddad271ed2d65fe10578d1ea9fae07d66fdd0308de0a3a628b48cd6a16c1",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/10e331081a67",
+      "extract_error": null,
+      "hash": "10e331081a6742ac6d45ed67d35c40eeafd5a8a7e846c77d315547be0854baeb",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/130e9196b16d",
+      "extract_error": null,
+      "hash": "130e9196b16d3b138f1ab1b3022bb94b1b98f97df1de4c673ed678a0b5c640ba",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/14b7c631802e",
+      "extract_error": null,
+      "hash": "14b7c631802ea0e43aaff09d683875d568a4b670ced55e5dd08cc1ec41f584b7",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "fail",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 75 Attempted to access index 0 of tuple)",
+      "dir": "bugs/14dc101ca30f",
+      "extract_error": null,
+      "hash": "14dc101ca30f6ecd9f487e7b0ae7a9b40a632d018f32155c7bc0d61d0eacfa91",
+      "triage": "verdict"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/1589070299ce",
+      "extract_error": null,
+      "hash": "1589070299cec845e095b8074578f5c65db4ef3c43f3fca611f64959597afd55",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/18405246e989",
+      "extract_error": null,
+      "hash": "18405246e989ecd9f0921aa47ff24a1d394609447e429d9cd49d688d6484a979",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/1aa3465521c5",
+      "extract_error": null,
+      "hash": "1aa3465521c552765da00209594ff8f4c7b180f762b3952003e2433ee5c51f2e",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/1bc4773cf250",
+      "extract_error": null,
+      "hash": "1bc4773cf250beff3b4d93ffb02e2b9c7c7a0752eba27ea9803ae280fde6b48b",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/1bf4cbc3c823",
+      "extract_error": null,
+      "hash": "1bf4cbc3c82392c4a7023d612d63ef9969e2cbdcf60dbd5da4110dbd37ccd31f",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/1ca512ab1a27",
+      "extract_error": null,
+      "hash": "1ca512ab1a27d70b027f05d41d74e408ee2d222f789f0f32732dd2ca87046db3",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/1e986a8f845b",
+      "extract_error": null,
+      "hash": "1e986a8f845b51746570c4cd2cf6aa8d2f3ab3442ef238eb0da9be70b4281e30",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "fail",
+      "class": "disagree",
+      "detail": "TLC pass but warpspec stopped on encoding_overflow",
+      "dir": "bugs/1f8995c534ad",
+      "extract_error": null,
+      "hash": "1f8995c534ad336a210bc48162eea6a3e52c958b58f5f2974aab35b72d68be2c",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/201173ba3e8d",
+      "extract_error": null,
+      "hash": "201173ba3e8dc6dedf6d9ab7a6b7d20c8e2c32e4adb06e3ed370862f42d234d5",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/20591793afd5",
+      "extract_error": null,
+      "hash": "20591793afd5aef33f99fdca9f3d3cc5f5171fe67c20622ee8e6395cbadf427a",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/212db83a150c",
+      "extract_error": null,
+      "hash": "212db83a150c022bed8af61688841e28f4387d55233d9822fa4b2562eb7da90f",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/217bd2097aa3",
+      "extract_error": null,
+      "hash": "217bd2097aa37e2cce9aaeeabbbd22caf64067061f42da34fb2fe493764730be",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/21ad0ac2249f",
+      "extract_error": null,
+      "hash": "21ad0ac2249f68847653a0677f800bc51694be161b9ee5d60b298f4fdb2867e7",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/21b77cd9e016",
+      "extract_error": null,
+      "hash": "21b77cd9e01616836efe0a385685a03e73a5082e1a40d326f8a57960e00fbc3e",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/220dce52bd85",
+      "extract_error": null,
+      "hash": "220dce52bd859dab6d1e6f982ecd1c99a928db3868af86ac9a957438bf25a581",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "pass",
+      "class": "disagree",
+      "detail": "TLC pass but warpspec stopped on encoding_overflow",
+      "dir": "bugs/227e1558cf1e",
+      "extract_error": null,
+      "hash": "227e1558cf1e366cf45021c802ab6e58903cd113337aa090b665d576f9218c8f",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 75 Attempted to compute the value of an expression of form)",
+      "dir": "bugs/2334f42d7430",
+      "extract_error": null,
+      "hash": "2334f42d743026eabfaf7ee8ca28889e19c8c66ada03498ce20a199f68852460",
+      "triage": "verdict"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/24e55fc4224d",
+      "extract_error": null,
+      "hash": "24e55fc4224d15025aeced640a8237790349bce7b0d347a714a930af59c813d4",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/2572f0e2bd11",
+      "extract_error": null,
+      "hash": "2572f0e2bd11c16dec64ae820cb781766b22e1aa76e45246f218563057144b4c",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/26011c8e66db",
+      "extract_error": null,
+      "hash": "26011c8e66dbc312358817c66e84eb13872b64817b74952ee341d5673e5bfa87",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/2617de3bc2e5",
+      "extract_error": null,
+      "hash": "2617de3bc2e57492fb41dff207bdae2dcad7b4a71c543689ba4ba672c00d5daf",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/266407e8b6e8",
+      "extract_error": null,
+      "hash": "266407e8b6e88fa720a69c73e1d91675f5b5b2a55c1195ea2cf06adcf6a8bd71",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/271192b703b2",
+      "extract_error": null,
+      "hash": "271192b703b23f65ed350c387607530e934c08fc39857eb55546f5ea56240c1f",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/2850ced05692",
+      "extract_error": null,
+      "hash": "2850ced05692f817c8213b095966ced58faf9673ef5c121adc13728429e51848",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/28ba2af68b05",
+      "extract_error": null,
+      "hash": "28ba2af68b05fb3d84d90282e61a1f7ba545aaf0d500fbca1c3a6d290efaa6e8",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/29152982931d",
+      "extract_error": null,
+      "hash": "29152982931d1972e9b895d4888d4e2f4de0c7f90c0c44c1c67f20807f880712",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/296e4a10ce1e",
+      "extract_error": null,
+      "hash": "296e4a10ce1e2675db6cf8b3b7810825305747edb17e5bc4b18c2e768dcde815",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "fail",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 75 Attempted to compute the value of an expression of form)",
+      "dir": "bugs/2bbf2354aeba",
+      "extract_error": null,
+      "hash": "2bbf2354aeba7b61bcf1e348ae3cb371b0039ef74d47a059bae3e3f7f5cbc6e0",
+      "triage": "verdict"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/2bd389e5257f",
+      "extract_error": null,
+      "hash": "2bd389e5257fbf4553aaa19418219c8ddea0a9c883b86f27b6da7ea5eb406b9c",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/2c32542583a0",
+      "extract_error": null,
+      "hash": "2c32542583a01096efff002c318c3035af6efa282881a7aab81c8b7258b2d8ab",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/2cfb8a64ad13",
+      "extract_error": null,
+      "hash": "2cfb8a64ad13fa53908e7a2d30b4c6e00d4ddf53ce5e3d84c5ee36e28581179b",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/2d9c9781e3e1",
+      "extract_error": null,
+      "hash": "2d9c9781e3e11b2e76417a2da9e0d23d8c85d7c4868c3a04f505462ebf2c5fd6",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/2e41d61ff12c",
+      "extract_error": null,
+      "hash": "2e41d61ff12c0b25c23e1ca90e42c75ffc9d48261705fd11c9c9a137a69703b6",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/2e4cfeda197d",
+      "extract_error": null,
+      "hash": "2e4cfeda197dfd32bfd7c6344f671beb427ca5ec09d31cd3744678ec83018c9a",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/2f5956107152",
+      "extract_error": null,
+      "hash": "2f595610715279f1b62dda8e3d934b350e21ebee957facf6cad6a018992e7ae6",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/32829aef51a3",
+      "extract_error": null,
+      "hash": "32829aef51a3beb9b674bd79a4ab6a0eecf7734e563ff803f34cefee1b1c8375",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/354362cd5dfc",
+      "extract_error": null,
+      "hash": "354362cd5dfcd4dd2feae86a9291b077e949b20ad29e0c57ea8e08f6c2723448",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/362938dcf739",
+      "extract_error": null,
+      "hash": "362938dcf739d915ef2cf2fd959f2700d9b80048da84c91f0d46cffe089f8caa",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/3677998b5c8d",
+      "extract_error": null,
+      "hash": "3677998b5c8d0de71b96ce26be34d997322d5385d8728b84c5c8d9ff255e18d3",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "fail",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/3719921d2c01",
+      "extract_error": null,
+      "hash": "3719921d2c01ed95de141b745cb753cadad158a09f14b70e222088c591fc0628",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/376da6d298c2",
+      "extract_error": null,
+      "hash": "376da6d298c250ece3e5eb6e1b43907cd6d04ce8c8903cf7720a6c8cac8dd071",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/3867ba1b1227",
+      "extract_error": null,
+      "hash": "3867ba1b12274f77df617468225c77f3a5166b89aea94f3af8250eca5e689250",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "fail",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/386d7b52f093",
+      "extract_error": null,
+      "hash": "386d7b52f093c554d0235c4272c83d2d7f79f5058d21259dfe5558314c2f76f2",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "fail",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The spec is trivially false because FALSE is false.)",
+      "dir": "bugs/3a270632713f",
+      "extract_error": null,
+      "hash": "3a270632713fffaf773c320803926ff20d607d39776ff54d8cdc3652edf10332",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/3b04e6f23294",
+      "extract_error": null,
+      "hash": "3b04e6f23294fc2ef187c225d52cb919a127ead39111484e03acfb828b6a7616",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/3b2b5e48f490",
+      "extract_error": null,
+      "hash": "3b2b5e48f4905983b01a8ccc613b51c4f4e1d9dd181e2d5b789032379f558e53",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/3b82925da566",
+      "extract_error": null,
+      "hash": "3b82925da5665fb56ad109aa29eae2450ba3bf3f54ae4244a8bed3b3ae166a2d",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/3bfd68c3e1dc",
+      "extract_error": null,
+      "hash": "3bfd68c3e1dc1594e67604c63cca71e57bab9ab1cc4e2072e23bc478c9689139",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/3d317d5b6f1a",
+      "extract_error": null,
+      "hash": "3d317d5b6f1a5ded4fc91c2a5f72feae834127a8c71946cd58fd1d17dc27f67d",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "crashed",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 75 In applying the function)",
+      "dir": "bugs/3ddae508cb2a",
+      "extract_error": null,
+      "hash": "3ddae508cb2a090b6d90931ca1f795781e3fe7f6c79092c1c5f662330f456df7",
+      "triage": "verdict"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/3de60a392b9a",
+      "extract_error": null,
+      "hash": "3de60a392b9a8f8da3e90442bc7a285726866984e0518730feecc92421e1847e",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/3f069639e155",
+      "extract_error": null,
+      "hash": "3f069639e15519426d303852b286b05bdc17542957c2178b1ed9ab90193ea452",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/3faf23c1425b",
+      "extract_error": null,
+      "hash": "3faf23c1425b1686d321973666a46ce0ee08e9347a127f613542d758ec458205",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/407cfdc28f0a",
+      "extract_error": null,
+      "hash": "407cfdc28f0a99cb2e6d79a2d34f729db620932ecc60366d7cc4f6f39fdb467b",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/40b4097e8468",
+      "extract_error": null,
+      "hash": "40b4097e846880d418eb5bccb889aa10e300483b35fb8163cc51d3b54e870d22",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/417bb335c24b",
+      "extract_error": null,
+      "hash": "417bb335c24b7c38db687eb8af90dd0fb50bbb51a067781404289cc1d4093d83",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/418789c15506",
+      "extract_error": null,
+      "hash": "418789c1550697fbfad3e1562fd73c46a61687041de57380348aba98295f8420",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC failed (Rejected) but warpspec failed (Evaluation) (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/41a4ed67ee18",
+      "extract_error": null,
+      "hash": "41a4ed67ee188d1fe11bc9fb30a7fa83ec20be9c26a750e4e959551dcfd4779b",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/422a0427cafb",
+      "extract_error": null,
+      "hash": "422a0427cafb9d1332f1a17303980b2867df14eb75b8a171b7c4d0870a1b8aa6",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/449d1c1bf87b",
+      "extract_error": null,
+      "hash": "449d1c1bf87b04e9dd291ef3dde472793003a76d9dd9b79631a0185039e5b60f",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/4549f6dafbd4",
+      "extract_error": null,
+      "hash": "4549f6dafbd4e02b9911e96a69bb8ee30f1dc64c59d0a4dabd8d99699f5bdf97",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/455f9c00b449",
+      "extract_error": null,
+      "hash": "455f9c00b449c741260eea11f19f72e47ce2b227179641b6eed0a8e77ce2353c",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/457be538ba8a",
+      "extract_error": null,
+      "hash": "457be538ba8a4666d3ae313fc681f27703fc478d0973494916f99436744472b6",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/45ad0c616938",
+      "extract_error": null,
+      "hash": "45ad0c61693805b2885ba11fbe454664067bfb0d7919806be7b1d86572f4271c",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/46b6e1b1d5ab",
+      "extract_error": null,
+      "hash": "46b6e1b1d5aba5b5c9c96c256788cc5419ee4e8469c52cf7521b103b86f9d5f0",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/47e9a8dc583a",
+      "extract_error": null,
+      "hash": "47e9a8dc583a4d9b89424b72425dfd1ca6f7bacdc8f7731ed772d0360948807a",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/4829826df6f8",
+      "extract_error": null,
+      "hash": "4829826df6f811bb8ea3b77ae0effd2cb87b77c85625cd13328ee2fd0cc8ca30",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/48ae080bb6d0",
+      "extract_error": null,
+      "hash": "48ae080bb6d0cd716af029b123429c9c100b9cc14a7b83503334bf885e879e66",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/4a111f18be75",
+      "extract_error": null,
+      "hash": "4a111f18be75ce40fa755ea25e7094c9396376ad344ef3e9edb2c1a418467cd7",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/4ab190366a91",
+      "extract_error": null,
+      "hash": "4ab190366a91f80c164b5e68e1fe562743d8cbf8e71dc5647d4524defcffbe85",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/4be5cbe60e55",
+      "extract_error": null,
+      "hash": "4be5cbe60e55e23e1ddeebd49caff45abac90affa54950d0c23215b7f40aea76",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/4cb8ecd1201d",
+      "extract_error": null,
+      "hash": "4cb8ecd1201dc8604f52a21ac91c44b4f58f61c7cff1fb7fa83a538572745b9d",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec pass (TLC: 75 Attempted to compute the value of an expression of form)",
+      "dir": "bugs/4e0a0c6ecc0a",
+      "extract_error": null,
+      "hash": "4e0a0c6ecc0a253fa65852bb509c91d5584aa4aa8bcdc8b550130a06c675c9f3",
+      "triage": "verdict"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/4ed146a9f752",
+      "extract_error": null,
+      "hash": "4ed146a9f752817425a53c0b7eaaeef6322e982f75b51b9806412b2ca11ab9e0",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/4f7bd5472d5e",
+      "extract_error": null,
+      "hash": "4f7bd5472d5e61ae5d10651ad134ddd383113f0a8cde5cc3e1a592290e111ef8",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/4f8042a6cfd4",
+      "extract_error": null,
+      "hash": "4f8042a6cfd4a583150a0b730d8b77ef4d86ec76988a7d1dcfa9ca4c7007b549",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "pass",
+      "class": "disagree",
+      "detail": "TLC pass but warpspec stopped on encoding_overflow",
+      "dir": "bugs/500e938c0522",
+      "extract_error": null,
+      "hash": "500e938c052246a7d0c64486e43716bd2b1a7a55b5bc77f3fc9c75d359a3c7a2",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/50748dc1dbc1",
+      "extract_error": null,
+      "hash": "50748dc1dbc145b005bc59e5445f6f287a375edc903daf98c3a67f1d0504f814",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "crashed",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/50a9247f82e7",
+      "extract_error": null,
+      "hash": "50a9247f82e71cbb822eff269a286ed2bb2aec6501bb691bca00a538da368146",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/51dacdfb0212",
+      "extract_error": null,
+      "hash": "51dacdfb0212b425f059b899cdd44932e1731db39a5a6b5cb850a0e9a449faad",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/523226a4aa6a",
+      "extract_error": null,
+      "hash": "523226a4aa6aec6c4920c8e5ab154d7521a961a4096d626b0a711e80acc94b43",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/5335e41d921f",
+      "extract_error": null,
+      "hash": "5335e41d921fc1051c460388702ecd2a4bd6e2340a0fca033d1c2c4fbb9b827c",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/54ea09cd90b9",
+      "extract_error": null,
+      "hash": "54ea09cd90b97be3e66064b63891dbdd6c39b721bd89feb6fb93091bb6850384",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/554206332a1c",
+      "extract_error": null,
+      "hash": "554206332a1cf8d5d382feca39b228a11b2abca70feb87a1ef7d36c69f6b7f41",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/562d1be0a376",
+      "extract_error": null,
+      "hash": "562d1be0a37622b3ac31e54ccbd7736af0e1fc132f825c34e20e74a1f71752dd",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/563cdcd4b1b4",
+      "extract_error": null,
+      "hash": "563cdcd4b1b47694077027d88ee772b7535bab5fb047a279306e8957988b49ea",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/578e591f59d2",
+      "extract_error": null,
+      "hash": "578e591f59d2051e71231dcc9ffa462a6521e52c098de972d47637ff0de0f59b",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/57b40a68760d",
+      "extract_error": null,
+      "hash": "57b40a68760dd3d0113d36a64493b6ee83a8c050782b64f73d63dac3b0fb1f11",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/58bc5b7c6b32",
+      "extract_error": null,
+      "hash": "58bc5b7c6b329a410d5c1073d0b2522b98337a62909d3bb803caf989d68b0b39",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/5955641435b3",
+      "extract_error": null,
+      "hash": "5955641435b3027b7aa82e8797aa437e31c370e41c0361f09d1a4a4e26f4247b",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/5ac4acd29942",
+      "extract_error": null,
+      "hash": "5ac4acd29942350db4f905a80372bb38bda04b318e2aac8b73f142ead5e1d0d5",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/5ac834fbb785",
+      "extract_error": null,
+      "hash": "5ac834fbb7853bf08a526daf56fb95b75f546d97d5f1e02b41825a33873c7cae",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/5b1dc0a349aa",
+      "extract_error": null,
+      "hash": "5b1dc0a349aab2ccfd5eaf35425c155f6327d2584174b010d1a7400bca4bf396",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/5b7a4bf1fd8c",
+      "extract_error": null,
+      "hash": "5b7a4bf1fd8c9e0a2f761a795d24ba426c9614c7d8246ff44cbca4922aeb6b00",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/5d0c203d1f4d",
+      "extract_error": null,
+      "hash": "5d0c203d1f4d4908969ae7facc7e24cc04f3065c5b58a3450e4974b0670706d7",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/5e72bd9d8d47",
+      "extract_error": null,
+      "hash": "5e72bd9d8d479c5474af4dacabe80094e4e4c1853124bb34ac37c264db63f9b3",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/5eed0461a946",
+      "extract_error": null,
+      "hash": "5eed0461a9462dd14e911e2c6050dff2224353d4ae41eda9bb1d6d4855fabdcd",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/5f7d4871373b",
+      "extract_error": null,
+      "hash": "5f7d4871373be97b22500057121a27468cd576258ff4acf9717181ec77da42ba",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/5fed01c98e97",
+      "extract_error": null,
+      "hash": "5fed01c98e97c8c9f24bfa43158e00f7a9c1ec488f4240b865c8e901c809c6bf",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/607778754c28",
+      "extract_error": null,
+      "hash": "607778754c28a7d72c0f95a814f150df593c851f665ff9689b4d8c6511cf939c",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/60a6c95ae5cf",
+      "extract_error": null,
+      "hash": "60a6c95ae5cfb2380df7517a89cc39d8abcdf96600dd18bf7690e944d0259ab8",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/6129f0760973",
+      "extract_error": null,
+      "hash": "6129f0760973058d9188b2f1127e21ef9fde874faddba08595b69408512b193c",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/61f88246be94",
+      "extract_error": null,
+      "hash": "61f88246be9404deb7038601e03e3aa062124d27c0d19c715203437e77b0d13a",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/626397008e06",
+      "extract_error": null,
+      "hash": "626397008e06a70b5293fc79861bbbc94ef3cdbef447550bb28962235c05b073",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/62843441dcd1",
+      "extract_error": null,
+      "hash": "62843441dcd17cc85a53b955e1942b898842f1573714a109fa04c77177336876",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/62d9a7ad08f5",
+      "extract_error": null,
+      "hash": "62d9a7ad08f5165693b9dbee4588c55bd3ffd58f84b80e71635bfe438612c88d",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/636ba6526df1",
+      "extract_error": null,
+      "hash": "636ba6526df12cc214084d62d976fc435cdaa73f730c2eb299853238348a6e34",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The spec is trivially false because FALSE is false.)",
+      "dir": "bugs/648574dd0765",
+      "extract_error": null,
+      "hash": "648574dd07652f935d768ef595938c2232e3855b1834cc49333d30511c29d4df",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/649987d2f33d",
+      "extract_error": null,
+      "hash": "649987d2f33d7b3c22c26712c7de903ac49b5a6436ba5628f683ccb743d46c2a",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/6553d7bc0582",
+      "extract_error": null,
+      "hash": "6553d7bc05827804de0f85506d4a5bb62f4572ef3b923c94bb60d965cd71af20",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/66a30d3b0451",
+      "extract_error": null,
+      "hash": "66a30d3b04512091f81d7a21cbe268e2c74e0d0d441f7ff86e2714a129ee83e3",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/6746551be47c",
+      "extract_error": null,
+      "hash": "6746551be47c78184efcf5ea9d1ca1bfc314799e6a5011f0ba517534e4b82612",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/678a5ee5e0b3",
+      "extract_error": null,
+      "hash": "678a5ee5e0b39ea71070e1ad9ec9aa8ba6ba4c166fba637838bb1fb600fd4be4",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/681573ed9088",
+      "extract_error": null,
+      "hash": "681573ed90887b4420978a243c9e4d0109e21597459c1cba6effc36feda06227",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC failed (Rejected) but warpspec failed (Evaluation) (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/68c0e03c90ac",
+      "extract_error": null,
+      "hash": "68c0e03c90ac6f4359e3f2d09a6bf9d847173794994866e403a8dfe8d218660d",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/68f19d8ced2d",
+      "extract_error": null,
+      "hash": "68f19d8ced2dfac24fde28e66ef66d7d61f8c126cdeb83d1f7eb4e3797730a6a",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/696fd6efb5f8",
+      "extract_error": null,
+      "hash": "696fd6efb5f8aac25b68e787cd5204b6081337e305aaec756adb29f300ac6e2c",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/6a3c81e78869",
+      "extract_error": null,
+      "hash": "6a3c81e788698dcc5db324349922e515422dfa714960f432c5aa90ebf5397997",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/6b034c6089b2",
+      "extract_error": null,
+      "hash": "6b034c6089b201daf9ca55326cd208319322708716bf4a41a0835ac910ca8897",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/7059a0cc7236",
+      "extract_error": null,
+      "hash": "7059a0cc7236011541713a63140a7a0fac2a057a481d6002046cbf749b3cf014",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/7213a8b8e249",
+      "extract_error": null,
+      "hash": "7213a8b8e249af303a9ac2af632f4804f828b8598ef69c7fb88c1cd48fde83b9",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/731df8da7bec",
+      "extract_error": null,
+      "hash": "731df8da7bec869b23c966ae1640fd21977d7537227937957ea55b6524b061b7",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/73b2b6079f64",
+      "extract_error": null,
+      "hash": "73b2b6079f64fad6fc3a804a641c9a80bef50e45d431d571ed923359aba14032",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/766f6ec6197b",
+      "extract_error": null,
+      "hash": "766f6ec6197b2b367effbc143a131fd0036bc04be4fccfa1117a0f8f3be7a655",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 75 Attempted to compute the value of an expression of form)",
+      "dir": "bugs/7749f1ec1d5a",
+      "extract_error": null,
+      "hash": "7749f1ec1d5adf0ff80340d881aae3297f613b1a086707b52bcf027cc40d5565",
+      "triage": "verdict"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/79a10d064960",
+      "extract_error": null,
+      "hash": "79a10d064960fccc0763c4b90e7a57f671064f402d7266775cbfcbf359c0133b",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/7bb8d7e1e860",
+      "extract_error": null,
+      "hash": "7bb8d7e1e8609d86360bbf041d77f41abb63e0355d85a24e472e9649d70dff24",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/7d1e3d093273",
+      "extract_error": null,
+      "hash": "7d1e3d0932736ed5f94b97392a0028bd5da18623f87a725265484abdbd168b13",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/7dedf0120177",
+      "extract_error": null,
+      "hash": "7dedf01201777508c70df1c83b87f86b5fb948ebd18e5604f6509e0b7586a834",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/7e023cb6c09b",
+      "extract_error": null,
+      "hash": "7e023cb6c09b174151da844d88bb674134f94fd0d9cb096a4c9d26e40f271d6c",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/7e710c5391e1",
+      "extract_error": null,
+      "hash": "7e710c5391e1caaec833afda4049ba7cd5d2df468b5175dabf51039092e6f24b",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "pass",
+      "class": "disagree",
+      "detail": "TLC pass but warpspec stopped on encoding_overflow",
+      "dir": "bugs/7ebd3a22e4ae",
+      "extract_error": null,
+      "hash": "7ebd3a22e4ae0ff862140abaf31ef84217ad8f7b6896197a728f56672e7b792c",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/7fb0d3523637",
+      "extract_error": null,
+      "hash": "7fb0d35236379025d096a16812ff9aacc94bb9e086f894f0a3e2c8e3511b5ce7",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/80f0db12bb27",
+      "extract_error": null,
+      "hash": "80f0db12bb270215aa6b8bf20011b917898124ab0977a5253d730b89a610f523",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/810157bf4f14",
+      "extract_error": null,
+      "hash": "810157bf4f1460ef2e89784af5d83a85dab74f748e7f750f1d4b51abe612ea3b",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/826fde660eb1",
+      "extract_error": null,
+      "hash": "826fde660eb1a64d6d45c6d6410140a6c1ce4b8e78533e05c982f530992b03e8",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/82e0984f692f",
+      "extract_error": null,
+      "hash": "82e0984f692f4a914f6b4f19cbe3c272df3b46c6d9371d71954f13f23105bfa9",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/852475eb4743",
+      "extract_error": null,
+      "hash": "852475eb4743adbc44e8c3a54e1072a58cc431eb25f389a21c91715595353169",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/854cea008bc8",
+      "extract_error": null,
+      "hash": "854cea008bc85442ba389f3d5f486a7c8ba80de6abcd75582fbe2c833e58c0de",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/858f54e6b7a7",
+      "extract_error": null,
+      "hash": "858f54e6b7a724a6ea068a408499429d227c8ea179693906c20f76ed670e4dd7",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/863bb4535ff3",
+      "extract_error": null,
+      "hash": "863bb4535ff319ad8bb0e324b864859d4a42b6d0e7260417aec930a4c71fc18d",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/872870020c29",
+      "extract_error": null,
+      "hash": "872870020c29fb62f4e1d260f96ece73263a9a8f80af23bf3dc222076026b7bb",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/874a1af5ecdf",
+      "extract_error": null,
+      "hash": "874a1af5ecdfafd8eddd9d831d0932c7314e5a78fad0b89f0d4a703b8cce2706",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "crashed",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/87ebe43373cb",
+      "extract_error": null,
+      "hash": "87ebe43373cb0533a21e21b91a550383ca930bbda92c37dd6e18aea2154d29eb",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/893fccfe1d4d",
+      "extract_error": null,
+      "hash": "893fccfe1d4d0295953ebec96a20b5b5894d93d51db4fd41b4c0ec3c7cc928d4",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/89cf6796611f",
+      "extract_error": null,
+      "hash": "89cf6796611fafae09a6ad4913eca776ccf47230ebe1843fff828c3fe7168e59",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/8aad0e3c1a7c",
+      "extract_error": null,
+      "hash": "8aad0e3c1a7c976a32adec01a71dd743d744b373d74d6d9763975c8932d0ffba",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC failed (Rejected) but warpspec failed (Evaluation) (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/8ac699b18462",
+      "extract_error": null,
+      "hash": "8ac699b184629d2444f2976488582588e60e64f74e1dc556d2e573d01135f4f2",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/8b392438c0d6",
+      "extract_error": null,
+      "hash": "8b392438c0d64a715f06747fde14857b26ca1752435bf433637e0584fc9636eb",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/8b7de98284f0",
+      "extract_error": null,
+      "hash": "8b7de98284f02e424c28e80cced8576f5c46ca8fe7c94a4c7d065e7b449877d7",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/8c26153ba186",
+      "extract_error": null,
+      "hash": "8c26153ba186a0c735f751c6a6936b5bdfc6737d732e5ffbe0d80757d531a6d1",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/8cc1eeefcc0f",
+      "extract_error": null,
+      "hash": "8cc1eeefcc0f7ec2335f0e43fd0bc082739b1d3286b41962c906e46b4fbc4e4b",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/8d5e9d102ec5",
+      "extract_error": null,
+      "hash": "8d5e9d102ec54e51a14375c7644db057f4fe91ce180b9ecc074fbf8366105c37",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/8ef8c1a513de",
+      "extract_error": null,
+      "hash": "8ef8c1a513de96ab9b0479a835b3e022ef4a685c068f9f01521863eba4371d12",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/90bf5387bf02",
+      "extract_error": null,
+      "hash": "90bf5387bf023e4ed7c3d3af70790705d755aa17b6f61c82b116af4844ab312e",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/911f44a06b6f",
+      "extract_error": null,
+      "hash": "911f44a06b6f6c8c4cf491bfefb98abfae8a60a72d5c6a9050bc7f74362e199f",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/91645d2fb112",
+      "extract_error": null,
+      "hash": "91645d2fb112915e376048650798ae9424d02708b8c6a86086e417f4fa4d3714",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/9261f8bb027d",
+      "extract_error": null,
+      "hash": "9261f8bb027d94b1d87045f738955548ff9f2b01d4e4cb9fa071f3f1847c77b9",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/92a12549d3e2",
+      "extract_error": null,
+      "hash": "92a12549d3e262317b727509304c3121ed04553ab76a5bae6426d4b08a462e42",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/93b159a55657",
+      "extract_error": null,
+      "hash": "93b159a556572d52a99e42f3b82dd1b40ffe44bdc8f34fcbc6ce80e7714f685a",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/94487d6a159f",
+      "extract_error": null,
+      "hash": "94487d6a159faed836778fb889efc4eda45e4ed6e3fd3f674b014a3575268fe4",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/94e5a04de7c5",
+      "extract_error": null,
+      "hash": "94e5a04de7c57ee6952ddcf7fe7a0bddd177887e19f252f2a4429adea2b14c8a",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/9537e7708017",
+      "extract_error": null,
+      "hash": "9537e770801790117a03747dacce080b0fbec0002ada8bd42026e01e6dd7ed32",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "pass",
+      "class": "disagree",
+      "detail": "TLC pass but warpspec stopped on encoding_overflow",
+      "dir": "bugs/95b1604879a4",
+      "extract_error": null,
+      "hash": "95b1604879a48e18be9a853936666b8abf51461bc32c7c6a2ee849550862daf6",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/9701ea2e941f",
+      "extract_error": null,
+      "hash": "9701ea2e941fe42c17bf461dc199847a73bac40678ee79c82a6195cf6501f467",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "crashed",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/974d3cf6dbaf",
+      "extract_error": null,
+      "hash": "974d3cf6dbafe5f013c9cf9930a6ecb2e447d16bf7d03fe33c6764e522163507",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/9797c8724f3b",
+      "extract_error": null,
+      "hash": "9797c8724f3b762c33e682a5407c9cbdb06f6c7c91d21e287f2a4945479cb403",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "fail",
+      "class": "disagree",
+      "detail": "TLC pass but warpspec stopped on encoding_overflow",
+      "dir": "bugs/980d59f75a18",
+      "extract_error": null,
+      "hash": "980d59f75a1895e707e14f651710b5f17f74d003fc7d2562f1e4f806a5ec4724",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/985edfa70d5c",
+      "extract_error": null,
+      "hash": "985edfa70d5c466c8094b41a28a567748d0c7989c5d859e4ab51dce1b42f809b",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "fail",
+      "class": "disagree",
+      "detail": "TLC failed (Rejected) but warpspec failed (Evaluation) (TLC: 150 The spec is trivially false because FALSE is false.)",
+      "dir": "bugs/9a09032f3d4c",
+      "extract_error": null,
+      "hash": "9a09032f3d4ca2aa7f4947f3bcb05a93948c6e3cc01c7c3d189a6f1019bff035",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "crashed",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/9bf0a8bee011",
+      "extract_error": null,
+      "hash": "9bf0a8bee011f7f83d9619850dd37d892b980945094abe02c6df8040f1fc180e",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/9c9378299a66",
+      "extract_error": null,
+      "hash": "9c9378299a66e585defea57ddfdca4a35b4563436cac613e38ce9773262d101f",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/9d543acef947",
+      "extract_error": null,
+      "hash": "9d543acef947516d7624e6156e8e6c0901e93ef6cca884de4a54e293f09a244e",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 75 Attempted to compute the value of an expression of form)",
+      "dir": "bugs/9db1a65039a8",
+      "extract_error": null,
+      "hash": "9db1a65039a8a34affe5482b1675dcee0458066cc9d2abd1785ce92cacfa5bc9",
+      "triage": "verdict"
+    },
+    {
+      "apalache": "fail",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/9dd97ca2a91c",
+      "extract_error": null,
+      "hash": "9dd97ca2a91c40e4648136e3107e9de86ae79176f040393b294d07e9e5364e4d",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/9ee8e3e04505",
+      "extract_error": null,
+      "hash": "9ee8e3e045057fec0ca9cc3e1c1a3c24b365575c1b0336b35cf99fe5878ab9b1",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/a003e309c7bb",
+      "extract_error": null,
+      "hash": "a003e309c7bb560b599a13407e726ef27eb3e4e80bd2e915c9a8536e385a558b",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC failed (Rejected) but warpspec failed (Evaluation) (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/a012b8db1b34",
+      "extract_error": null,
+      "hash": "a012b8db1b3415bcf78fbf3cc9ab1f536f165511558aa4aa9fdff26685f5e1a7",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "fail",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/a015f0218054",
+      "extract_error": null,
+      "hash": "a015f0218054884f06b68fdd95a102e22500ff1211a103e25fa66ef0be219f63",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/a1ed4e5fe93f",
+      "extract_error": null,
+      "hash": "a1ed4e5fe93fce58e464fad752d9b561bf76ae33c621ecc0bb7b4ccb3f92eb06",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/a37f81adef86",
+      "extract_error": null,
+      "hash": "a37f81adef86f7adc67b27a1b58dd21ff47acf69356ac2a1c1d6951783d027a9",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/a39f7bbdb5ae",
+      "extract_error": null,
+      "hash": "a39f7bbdb5aecd1e3f9d775b91f8f5b6a8652f3bc5739c2cc8818b37fe16a5d8",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 75 TLC can't handle a number this big.)",
+      "dir": "bugs/a3ec2580e885",
+      "extract_error": null,
+      "hash": "a3ec2580e88544ac31857057125a6f47c4edf25b664e7bafc0edc2f59ad62977",
+      "triage": "tlc_integer_limit"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/a47f5ecf738c",
+      "extract_error": null,
+      "hash": "a47f5ecf738ca61d6af14715c2a0359b9666bef6f529be501347b0fee3eed2e2",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/a665a56a82d8",
+      "extract_error": null,
+      "hash": "a665a56a82d8c508e8c987b14f94716a951c2dee14b8cfcecdd4bc3bb19863c1",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/a6ca38f19d25",
+      "extract_error": null,
+      "hash": "a6ca38f19d25d2a3be4133499c79b8d79339ba7a982d97c41dd8a912d3ddd2d9",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/a707a84aeee8",
+      "extract_error": null,
+      "hash": "a707a84aeee898393337afe629ad0b7a5bc7dbc5b070abd22faab8b057ea1659",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/a719f246cbda",
+      "extract_error": null,
+      "hash": "a719f246cbdad4ebfff2b58229f3947b38d5c5fdcc126ccf9c4cdcc2ddeaa102",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 75 Attempted to compute the value of an expression of form)",
+      "dir": "bugs/a79b289ad581",
+      "extract_error": null,
+      "hash": "a79b289ad5816c0ff6a97499ccd289b93ed3b5f289f38e3adbe3dee01bc829db",
+      "triage": "verdict"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/a92a92e65908",
+      "extract_error": null,
+      "hash": "a92a92e659085a8177fc23680408fcff0bfc3829eae5c60e84ec5d4dbe03d37f",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/a94e1adf6869",
+      "extract_error": null,
+      "hash": "a94e1adf68691b54f685d7bd6e94122e8439fefafc1f0876752f08a8c8b0b059",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/aa1ad6c85077",
+      "extract_error": null,
+      "hash": "aa1ad6c85077b5bb156b3af097cd15880691e9e2c7a5e251b13a9f600064e775",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/ab3da6d59a7b",
+      "extract_error": null,
+      "hash": "ab3da6d59a7b0caef7dbacc8d9c8c76507978af6f8e64bd8b38f78f94901ba9c",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The spec is trivially false because FALSE is false.)",
+      "dir": "bugs/ab922a9246d0",
+      "extract_error": null,
+      "hash": "ab922a9246d0427b9934a2985418bee18e0674780a782e61acb5458184a8bf57",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "pass",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec pass (TLC: 75 TLC can't handle a number this big.)",
+      "dir": "bugs/abccd8a1a953",
+      "extract_error": null,
+      "hash": "abccd8a1a953fa99802a75754b77a86273b4ca77fa490b570da3bff82cd761b2",
+      "triage": "tlc_integer_limit"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/ad1d7a393b30",
+      "extract_error": null,
+      "hash": "ad1d7a393b3035d00845ce3ca9a0051fff26a56467cb0fa3c06545006e8d6bbe",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/ad42eda84109",
+      "extract_error": null,
+      "hash": "ad42eda84109f1fc8c76e2b5815ca304f6322e9e80f3f729bb369d654541137c",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "pass",
+      "class": "disagree",
+      "detail": "TLC pass but warpspec stopped on encoding_overflow",
+      "dir": "bugs/adb54f25b998",
+      "extract_error": null,
+      "hash": "adb54f25b9984e911b7e9362fcee90f2c1d9539b464850d6a4d4f0a192d49d00",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/ae136022ff45",
+      "extract_error": null,
+      "hash": "ae136022ff45e30ea03167c8c86962eb6d3ea2a58d660941b9a3ca9c49a5127c",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/ae390b6d7575",
+      "extract_error": null,
+      "hash": "ae390b6d7575721f21a6bbeb3ff3cce9d77521e811565f1e0be12c12e0c1132f",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/af5a953b9d03",
+      "extract_error": null,
+      "hash": "af5a953b9d03ff09e4729feb1a8886f3ec784782d11f3e374a0123e584b6dfb5",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/b02c40ea761c",
+      "extract_error": null,
+      "hash": "b02c40ea761c5f72e339156da8b8f5f4b415fc9fc5f4acadabfce2d2976392b8",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/b2d3f3a17115",
+      "extract_error": null,
+      "hash": "b2d3f3a17115e223cdf356556d42f373a99fd0a0d280e05681767d1f109c06b7",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/b346b6878417",
+      "extract_error": null,
+      "hash": "b346b6878417bcbe139f1aa7ad7ad547aa70187e04380ebccf3b8c983f320951",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/b41e020a4d4b",
+      "extract_error": null,
+      "hash": "b41e020a4d4b6e59767909179bc2dd20af52cc904bcaa627da889b4dd960cb2c",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/b4abb2fd7a13",
+      "extract_error": null,
+      "hash": "b4abb2fd7a131895a2f0cacbe95cc8c4cb47e355449802ae4cc5b1e89908610c",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/b4dc6483a622",
+      "extract_error": null,
+      "hash": "b4dc6483a622e716078d3f765923e54c6a716e527951401d8e592b336fa7d857",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/b4fb98ba5269",
+      "extract_error": null,
+      "hash": "b4fb98ba5269a5e111d9b4d06d70a0d50a881df2430256d23fc7c572a9b9b80e",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/b5fc8483b0af",
+      "extract_error": null,
+      "hash": "b5fc8483b0afa16d60e26404c9d4f2a3c1226c26a46891324b093ac89bb1df4d",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/b6ecd18fb48e",
+      "extract_error": null,
+      "hash": "b6ecd18fb48ee7afe92198bf6950f689ab052657cf632b99e2b859f94276ceb6",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/b7a74ff6ce13",
+      "extract_error": null,
+      "hash": "b7a74ff6ce134418653f5786e2794505d8ee32baa5e0ffca771d483e1ad5f4e0",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/b9e15fd8a1d2",
+      "extract_error": null,
+      "hash": "b9e15fd8a1d2e7b650ca11e2f0d8209b61b74678e86a8d1499d0e90e46c7bc59",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/ba7c28127e6b",
+      "extract_error": null,
+      "hash": "ba7c28127e6b48df071cc324a0d9706c220629e612d51288124c125478e286f7",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 75 TLC can't handle a number this big.)",
+      "dir": "bugs/bb47cccfcd4a",
+      "extract_error": null,
+      "hash": "bb47cccfcd4ad1fa7f358831bbc5ff74d819e72949534592c96085ad3abd93b9",
+      "triage": "tlc_integer_limit"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/bc5fec195a9a",
+      "extract_error": null,
+      "hash": "bc5fec195a9a8d6e6c26f8f501202257347c703ac3c30860729f89f418cd685b",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/be70c605fb79",
+      "extract_error": null,
+      "hash": "be70c605fb793d5e3589dd908d0a542f916f9794ba97d5d255dc33a817ca753f",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "pass",
+      "class": "disagree",
+      "detail": "TLC pass but warpspec stopped on encoding_overflow",
+      "dir": "bugs/be8df140142a",
+      "extract_error": null,
+      "hash": "be8df140142a88f87ee2cfaec66f4476a4cd06f241fdee015d9b1e7f3c59c9f8",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/bfce3beaf05b",
+      "extract_error": null,
+      "hash": "bfce3beaf05b2ce750e02b4c621d96cf07782defcf13b13aa2d499bfa2deec94",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/c07abfb70090",
+      "extract_error": null,
+      "hash": "c07abfb70090737a7c6477dfe5b581a27dc5ab2388845ce62fceeaac5c77ec48",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC failed (Rejected) but warpspec failed (Evaluation) (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/c128d6664aec",
+      "extract_error": null,
+      "hash": "c128d6664aecd2e4f03246d0d204938e19a22855a97fe4324f4fea432df879ab",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/c149c0606260",
+      "extract_error": null,
+      "hash": "c149c0606260b3009b3b57c2ccc7de89a9025aa6c5330f2fac49e76e2d41fdda",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/c14bbe8277f0",
+      "extract_error": null,
+      "hash": "c14bbe8277f0f8f94f25d4b5ac540e1fdb9532f58ee31aa6888ed04d956a8bf9",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/c3963a5fa230",
+      "extract_error": null,
+      "hash": "c3963a5fa23052be6851f980bddbcc4e6d7c9ad10ad6c119337e2b9bebdf103f",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "pass",
+      "class": "disagree",
+      "detail": "TLC pass but warpspec stopped on encoding_overflow",
+      "dir": "bugs/c44575912ae7",
+      "extract_error": null,
+      "hash": "c44575912ae7181038060e554e5f78e96573a7f4ba754ac2f930f7a77d77971f",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/c4eb51494eef",
+      "extract_error": null,
+      "hash": "c4eb51494eefa341dc20e555509ab32044d0db3e521f6eb58bc48be7839dac29",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/c5a5e2368a4b",
+      "extract_error": null,
+      "hash": "c5a5e2368a4bf83822856e9f042c549cee06d0bf1170311282853e7f394377d5",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/c5eada2b23c2",
+      "extract_error": null,
+      "hash": "c5eada2b23c28ae67fb64edcac2b6da73139afba56555f89bf62f45d18a603a5",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/c6883fa54e1e",
+      "extract_error": null,
+      "hash": "c6883fa54e1e920b345c70870d8520aa95f2a3d1f6937035fab13d815b8363bd",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/c6b804965df3",
+      "extract_error": null,
+      "hash": "c6b804965df3366f04b5b5f099c72d7c3921f13e35779bceb23f3b74fc45abb3",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "fail",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/c6de87b4efaf",
+      "extract_error": null,
+      "hash": "c6de87b4efaf93e5838a6346f019d1848f02bed6710d9a46a205d4950a84a295",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 75 Attempted to evaluate a CASE with no conditions true.)",
+      "dir": "bugs/c7ecbdd420cf",
+      "extract_error": null,
+      "hash": "c7ecbdd420cfd71dad505e4512021099811933a842704c4dbadb2c3c0a7e45d4",
+      "triage": "verdict"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/c7eede7667b5",
+      "extract_error": null,
+      "hash": "c7eede7667b5c354a2f1bc1c36acd79dca8513a2bbf5bb3747154841c3b8fe74",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/cd27ece7a8ad",
+      "extract_error": null,
+      "hash": "cd27ece7a8adbce82a77a0f4cc13d41d62fc4b1fcdb428029c159f7592339544",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/cdcc4df82d5b",
+      "extract_error": null,
+      "hash": "cdcc4df82d5b907393ed15fc6476cf45983bf9520d86423bc667abef96740b70",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/ce9ff9dbba2f",
+      "extract_error": null,
+      "hash": "ce9ff9dbba2fcb37d4ca8fbba461f5b2d714f48f6afef6945a9ba49248e99ef5",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/ced7f1732b7f",
+      "extract_error": null,
+      "hash": "ced7f1732b7fac904d462889565c3df1a06a0564905d1763274b185b1982bf3b",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/d03ce7926add",
+      "extract_error": null,
+      "hash": "d03ce7926addea88f094d5a504976715d822fe825c4b42762e5c97c2384dbc28",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/d081acaa24e7",
+      "extract_error": null,
+      "hash": "d081acaa24e7ecbe84d53c5a2759c896e2c82aac43fe777cb90a4ddcb9772b72",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/d2371c1a0749",
+      "extract_error": null,
+      "hash": "d2371c1a0749ce79dc65aca4b63144998900afb9a3600fe709d46dd6a48ade8b",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/d368311eb32e",
+      "extract_error": null,
+      "hash": "d368311eb32e556fb5189f38275d53bab78ebbf1c03ff997ddc03f883be5df36",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/d3e8f80d7793",
+      "extract_error": null,
+      "hash": "d3e8f80d77930aeefafee9bc9f5e6b6fb6c5e8e331edb8bc5fdef1c37d5abe80",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/d4a3d0ca9e4c",
+      "extract_error": null,
+      "hash": "d4a3d0ca9e4c725017c0be1f230ce2685bb9087e617ac623926bed2343750a2a",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC failed (Rejected) but warpspec failed (Evaluation) (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/d5a72c4fa70c",
+      "extract_error": null,
+      "hash": "d5a72c4fa70ca6da9dc70a8a38c2cb6f268e534d71536364e6be71cd66fb81a0",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/d6033c70aad1",
+      "extract_error": null,
+      "hash": "d6033c70aad17e67e0aa2f689c30b32a25350ab87edda76f99dcc440bdf65a5b",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/d6ea1bdcb1d6",
+      "extract_error": null,
+      "hash": "d6ea1bdcb1d6f94870bd447dab49cd7a1ab70b11752fc4ca9e69ba66129342dd",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/d7c9130372e3",
+      "extract_error": null,
+      "hash": "d7c9130372e394424373c93572a9e4a707096c795079025332bb6a3753f1a735",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/d83b17be6e44",
+      "extract_error": null,
+      "hash": "d83b17be6e44e56db5a53da87d8e7918db75aa9a95a248876a39b8f4b717e2e5",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC failed (Rejected) but warpspec failed (Evaluation) (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/d8dcf32bd8c8",
+      "extract_error": null,
+      "hash": "d8dcf32bd8c837dd5617b2df21360254d5738acea816f66f38b28f79f928d4c9",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "pass",
+      "class": "disagree",
+      "detail": "TLC pass but warpspec stopped on encoding_overflow",
+      "dir": "bugs/d9190de9a512",
+      "extract_error": null,
+      "hash": "d9190de9a5125746af7954cc03eff4fe8cf0c521282b024c74d68c0f0d2b8e02",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/d9849fb4dcda",
+      "extract_error": null,
+      "hash": "d9849fb4dcda7e2598b504b1a5fdc99821d57418c2f3354f8567d386b09a11ce",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/d9c6835196d0",
+      "extract_error": null,
+      "hash": "d9c6835196d0294ff6a46647dd09593a7c98f4668620592f99e87b13e5deb030",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/da1cd3ea2288",
+      "extract_error": null,
+      "hash": "da1cd3ea2288e0c69c6bdba9a06a876308b8034f164ebb53ead74b0a23b1df82",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/da644e29e956",
+      "extract_error": null,
+      "hash": "da644e29e956b7f7f25877eef1b7b2552da0d786eb6148ee33284ea3e6d83a10",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/db32cfa5870e",
+      "extract_error": null,
+      "hash": "db32cfa5870ecaaab93188095e4f3df366975360a42f94eeab5b360e7edee73d",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/dbd953d42737",
+      "extract_error": null,
+      "hash": "dbd953d427379a3d5719d596085b1af7bc7a4f81ca94449f4347b8f903bd60b8",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/deb2911a3b8b",
+      "extract_error": null,
+      "hash": "deb2911a3b8b5279e3ed9741d2ccb51b263a152e2c1bcb2c02b1fc0d2ebb5db2",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/deb474ddf29c",
+      "extract_error": null,
+      "hash": "deb474ddf29c7a0a9921a6368f3d6f5989990aa47399e2d8f159d8f3f5dbd1d6",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/debf92d6ad73",
+      "extract_error": null,
+      "hash": "debf92d6ad73be3f2be210010dcfaf2c93bdd27f39e335fc9df0a62ca6983dfc",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/dff368297ce9",
+      "extract_error": null,
+      "hash": "dff368297ce902feda10e350ea27e0ae8404c4f31570d0efceeab8554c36b5a9",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/dffd1abf48bd",
+      "extract_error": null,
+      "hash": "dffd1abf48bde8bc733094d70bb7351da3c54c6859fd2fc2fc9c9c24b05d9390",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/e00d17aa46b0",
+      "extract_error": null,
+      "hash": "e00d17aa46b0bec2f999f4fb9ef247154e11e66ccb53e92ff636651a490e26fd",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/e06bb098e143",
+      "extract_error": null,
+      "hash": "e06bb098e14369de42ccbf12699e02d4cd63c2ffdbce1babb5e913abebb2d248",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/e0954c396db9",
+      "extract_error": null,
+      "hash": "e0954c396db9c1def298edf351f3193d5eab5c2dc5558b75c5a97ed22f24cd87",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/e1e8ecf62ec6",
+      "extract_error": null,
+      "hash": "e1e8ecf62ec6a69d5d69400a4a0b8ec72c44bd6f5726c849518dac2385bd98b7",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "crashed",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/e2b6da75314a",
+      "extract_error": null,
+      "hash": "e2b6da75314a478369e7b3deb2546482660041b2f750619f8918ae72a4f59575",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "crashed",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/e33a94c2bfa4",
+      "extract_error": null,
+      "hash": "e33a94c2bfa4a92359c16a8bf3896eedaac2cd381f152b9081d5ea9117b7630e",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/e5f532f41507",
+      "extract_error": null,
+      "hash": "e5f532f41507392692b4ec6f7f02ff7cf31d0f1d58a37e13b0b95b46daab75f0",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/e7b8c951bc0d",
+      "extract_error": null,
+      "hash": "e7b8c951bc0da8522eb4f67b44b78779347eab1ae7b20fd01feb0480b0f2a729",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC failed (Rejected) but warpspec failed (Evaluation) (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/e8714be6cf80",
+      "extract_error": null,
+      "hash": "e8714be6cf805483ba883c14ad91ce911aa65f8804909ec457c2aea25f3a3b63",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/e8b3475124a4",
+      "extract_error": null,
+      "hash": "e8b3475124a4cbe0a216aa249303f34467bf05a7810febc425d06c0783aa386e",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/e8f8c7e6b5cd",
+      "extract_error": null,
+      "hash": "e8f8c7e6b5cd63c03bdc20272ffc3bc5afc43776bed610cb2265b6c3c6d4bd1c",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "fail",
+      "class": "disagree",
+      "detail": "TLC pass but warpspec stopped on encoding_overflow",
+      "dir": "bugs/e9f87aead050",
+      "extract_error": null,
+      "hash": "e9f87aead050a49b695b62765c083572bf2343e6e7145ddef46d44576dd0d367",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/ea732e944555",
+      "extract_error": null,
+      "hash": "ea732e94455570b960170fcb5cf19a35e989664f5c6f71888400a417d8dcd1d1",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/ec3c18e43699",
+      "extract_error": null,
+      "hash": "ec3c18e43699ec0ffa497aa49ac6336fdd348b193700b1ad885b6c7f08ed8bef",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/ecca5d9e02c8",
+      "extract_error": null,
+      "hash": "ecca5d9e02c87fa9ec227a549facb530686d2abbb16d31cab0fc2cb0b7f740a5",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/ed59e59ce107",
+      "extract_error": null,
+      "hash": "ed59e59ce107c282222e353599c94cfa501de47723f534fc7bf4f2015a4cd1f6",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/ed6f897f7ab7",
+      "extract_error": null,
+      "hash": "ed6f897f7ab7c80cde9ba66ce7925f577758a0e5cd808bb2ac67355bb36d2550",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/eeeae64a3156",
+      "extract_error": null,
+      "hash": "eeeae64a315675e477b6feadcfe2657d65e6294874fbbb5ff4ee85754d024d37",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/ef23ac0385fe",
+      "extract_error": null,
+      "hash": "ef23ac0385fed1b50b20198b1e70f5ffe52f88c5629d36b217d17641cb2ec2f3",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/ef3bd6f78ea4",
+      "extract_error": null,
+      "hash": "ef3bd6f78ea4a7e5ec9d08d058a76adb27ba44476d2460c5076bf3caa022680a",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/f172ffe9184f",
+      "extract_error": null,
+      "hash": "f172ffe9184fd0624017775758c8561ed96cc32223d894bf0ef106b2e29c18ca",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/f19284897e52",
+      "extract_error": null,
+      "hash": "f19284897e523ac803d4fea0bc504e77deb552d7a060dece00744ed94a155003",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/f1eae41f9c45",
+      "extract_error": null,
+      "hash": "f1eae41f9c458adf7087457b08f4788772a4a4114a0f778d4e8c1e837267fd61",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/f2f786cfc47b",
+      "extract_error": null,
+      "hash": "f2f786cfc47b98b37656f5efbf0b0cb6381733a899c65dc259cdd9a797ca4f0c",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "fail",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/f38bd07f3e05",
+      "extract_error": null,
+      "hash": "f38bd07f3e05d07619b9818f90d369dab8e2c9379c28e731c4d8402f98cad144",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/f45cbd62d01c",
+      "extract_error": null,
+      "hash": "f45cbd62d01cf6f170a81c127eb01ada92e396ec4cede764ddf04144cb3343f1",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC failed (Rejected) but warpspec failed (Evaluation) (TLC: 150 The property of Prop is equal to FALSE)",
+      "dir": "bugs/f55d4f38195c",
+      "extract_error": null,
+      "hash": "f55d4f38195ca88b30ac6fcdd728b472704374c9baa5d9f9aa1d58a08d58f746",
+      "triage": "tlc_rejects_false_property"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/f613454421c1",
+      "extract_error": null,
+      "hash": "f613454421c1ce4d7ee3c1608296d632f255409183949336791060df528ee6dd",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/f65599d23bd8",
+      "extract_error": null,
+      "hash": "f65599d23bd8ced7f01f947398ffd5d5963f874bf93abf2f257006837ba48c2d",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/f676669abaf1",
+      "extract_error": null,
+      "hash": "f676669abaf154d86609c9c60a2f7f1531d38908ddc4037faff54bbc5ee520ee",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/f7e2a2c6a5b8",
+      "extract_error": null,
+      "hash": "f7e2a2c6a5b8df9ae358263c59178e5d29ba3c2c48e0ebed159db51fb97fa278",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/f88cf3910cab",
+      "extract_error": null,
+      "hash": "f88cf3910cab62bd0bfc6896b01639a93b400fb0ad3451c4e5b9db4cf292ca27",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC counterexample but warpspec stopped on encoding_overflow",
+      "dir": "bugs/f8bfcf52c514",
+      "extract_error": null,
+      "hash": "f8bfcf52c514f3364b71d574350fe1ab4806033c7a73957e15ff0c0d05ebdc32",
+      "triage": "encoding_stop"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/f9d0f4a9b970",
+      "extract_error": null,
+      "hash": "f9d0f4a9b97078dec2f0afe92a6bfa4fd9efde9a1068535d3efa70e5fe517b81",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "pass",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec pass (TLC: 75 Attempted to evaluate a CASE with no conditions true.)",
+      "dir": "bugs/fa8817839efa",
+      "extract_error": null,
+      "hash": "fa8817839efa1ffb5043d2c5fc441ffcd94db9225191296bcc088da0b02d6cc7",
+      "triage": "verdict"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/fb0431b3f22d",
+      "extract_error": null,
+      "hash": "fb0431b3f22d133d992c143e49aa869571c618d5820bb4762438ff5ce92a7f15",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/fc4e98df8d57",
+      "extract_error": null,
+      "hash": "fc4e98df8d57c549e36a4e81aafcf5ab7ae68aa131063692b55e14959ee4c103",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/fc9bf1fed4c7",
+      "extract_error": null,
+      "hash": "fc9bf1fed4c7ba314c712466677156f975775d00b965b5f274ae249eefddf546",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/fcdf18c53b47",
+      "extract_error": null,
+      "hash": "fcdf18c53b47cd5d2c4332eb7f5dba8488d9a8a0485fd80c5a94653a50e967b4",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "crashed",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/fef9d5980ca9",
+      "extract_error": null,
+      "hash": "fef9d5980ca9f17b4f17c99e81dca35f1fd913cf6d1777503481086e8c9f8f5a",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "counterexample",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/ffe1900cbf97",
+      "extract_error": null,
+      "hash": "ffe1900cbf9740a3aa19d01fe82f0bcd81c3c4d88336b2e8b9ae7c24b8a738ef",
+      "triage": "tlc_rejects_false_invariant"
+    },
+    {
+      "apalache": "crashed",
+      "class": "disagree",
+      "detail": "TLC fail but warpspec counterexample (TLC: 150 The invariant of Inv is equal to FALSE)",
+      "dir": "bugs/ffff3f9ea5b5",
+      "extract_error": null,
+      "hash": "ffff3f9ea5b529dab542983fa5fbeeccf6f47f04ef289d3a26d835279c9f32a6",
+      "triage": "tlc_rejects_false_invariant"
+    }
+  ],
+  "candidate_bugs": 326,
+  "checked": 4000,
+  "corpus": "cpu-2026-12-02-v2",
+  "disagree": 326,
+  "disagree_by_triage": {
+    "encoding_stop": 86,
+    "tlc_integer_limit": 3,
+    "tlc_rejects_false_invariant": 186,
+    "tlc_rejects_false_property": 40,
+    "verdict": 11
+  },
+  "encoding_unconfirmed": 37,
+  "entries": 4477,
+  "fault": 0,
+  "fuzztla_rev": "5d81e3edd4fe0085f2c4db34809f1b73ae91d77c",
+  "refusal_reasons": [
+    [
+      "var#: no TypeOK type, and Init does not enumerate before a layout: CHOOSE with no element that can satisfy it",
+      358
+    ],
+    [
+      "var#: no TypeOK type, and Init does not enumerate before a layout: evaluation error: …",
+      348
+    ],
+    [
+      "no `var# \\in S` or `var# \\subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: va",
+      207
+    ],
+    [
+      "CHOOSE with no element that can satisfy it",
+      153
+    ],
+    [
+      "Init raises a check that may fail: false",
+      130
+    ],
+    [
+      "evaluation error: …",
+      90
+    ],
+    [
+      "var#: no TypeOK type, and Init does not enumerate before a layout: ENABLED in Init",
+      79
+    ],
+    [
+      "invariant Inv: CHOOSE with no element that can satisfy it",
+      69
+    ],
+    [
+      "invariant Inv: evaluation error: …",
+      55
+    ],
+    [
+      "var#: no TypeOK type, and Init does not enumerate before a layout: Head of <<>>",
+      47
+    ],
+    [
+      "Head of <<>>",
+      31
+    ],
+    [
+      "var#: no TypeOK type, and Init does not enumerate before a layout: CASE with no arm that can hold, and its last arm does",
+      22
+    ],
+    [
+      "FuzzInput.tla: line #### col ##: expected `)` (at Op(\"'\"))",
+      18
+    ],
+    [
+      "FuzzInput.tla: line ### col ##: expected `)` (at Op(\"'\"))",
+      17
+    ],
+    [
+      "Prop: initial predicate: CHOOSE with no element that can satisfy it (--skip-liveness checks safety only)",
+      11
+    ],
+    [
+      "var#: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Int",
+      11
+    ],
+    [
+      "invariant Inv: integer operator ^ on runtime values",
+      10
+    ],
+    [
+      "temporal operator inside an action",
+      10
+    ],
+    [
+      "invariant Inv: Head of <<>>",
+      9
+    ],
+    [
+      "cannot enumerate the infinite set Int",
+      8
+    ],
+    [
+      "var#: no TypeOK type, and Init does not enumerate before a layout: cannot enumerate the infinite set Nat",
+      8
+    ],
+    [
+      "Prop: initial predicate: evaluation error: …",
+      7
+    ],
+    [
+      "cannot enumerate the infinite set Nat",
+      7
+    ],
+    [
+      "invariant Prop: evaluation error: …",
+      7
+    ],
+    [
+      "Prop: state predicate #: evaluation error: …",
+      6
+    ]
+  ],
+  "refused": {
+    "unsupported": 1849
+  },
+  "refused_by_tlc": {
+    "counterexample": 112,
+    "crashed": 50,
+    "fail": 1599,
+    "pass": 88
+  },
+  "timeout": 0,
+  "tlc_inconclusive": 11,
+  "unchecked": 477,
+  "verdicts": {
+    "tlc counterexample / warpspec counterexample": 1039,
+    "tlc fail / warpspec counterexample": 226,
+    "tlc fail / warpspec fail": 142,
+    "tlc fail / warpspec pass": 4,
+    "tlc pass / warpspec pass": 606
+  }
+}
