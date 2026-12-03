@@ -21,7 +21,7 @@ curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/in
 # or from a checkout:      cargo install --path cli && cargo install --path gen  # Rust 1.89 or newer
 ```
 
-Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler (the Visual Studio C++ build tools on Windows), because the checker compiles every spec to native code. Only the first run builds dependencies; after that a new spec compiles in a second or two, and an unchanged one starts immediately.
+A CPU check needs nothing else: the checker compiles each spec to native code in-process. Specs with liveness `PROPERTIES`, or a check run with `--cpu-backend rustc`, also need `cargo` (Rust 1.88 or newer) and a C compiler (the Visual Studio C++ build tools on Windows); the first such run builds dependencies, after which a new spec compiles in a second or two. Without cargo, such a check stops and says so; `--skip-liveness` checks safety only, without it.
 
 ## Workflow
 
@@ -110,7 +110,8 @@ INVARIANTS TypeOK MutualExclusion
 ## Useful flags
 
 ```
-warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--threads N|auto] [--slots N] [--compact BUCKETS]
+warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--cpu-backend auto|jit|c|rustc]
+              [--threads N|auto] [--slots N] [--compact BUCKETS]
               [--frontier N] [--spill DIR [--spill-ram BYTES]] [--dfid MAX_DEPTH]
               [--checkpoint DIR [--checkpoint-interval SECS]] [--recover DIR]
               [--skip-liveness] [--no-deadlock] [--no-trace]

@@ -16,6 +16,8 @@
 //! bit-fields with a lookup in its truth table, the factoring LLVM's known-bits reasoning does
 //! for rustc and Cranelift's optimizer does not
 //!
+//! [`TracedModel`] compiles `traced_successors` apart, for counterexample traces only.
+//!
 //! [`bfs`] is a small single-threaded breadth-first search over these entry points with TLC's
 //! counts, the reference the tests and the benchmark (`examples/bench.rs`) run
 
@@ -35,6 +37,9 @@ use warpspec_lir::ir::{ConstVal, Func, Int, Meta, Module, Pass, Ty};
 pub mod bfs;
 mod lower;
 mod opt;
+mod traced;
+
+pub use traced::TracedModel;
 
 /// Why a model could not be compiled: the item (function or constant) and the reason
 #[derive(Clone, Debug, PartialEq, Eq)]

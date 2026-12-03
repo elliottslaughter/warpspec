@@ -33,10 +33,16 @@ pub struct Generated {
     pub unchecked_assumptions: Vec<String>,
     /// Words, slots, initial states and whether deadlock is checked
     pub summary: Option<String>,
-    /// What keeps the model off the GPU, when the run was asked (`--gpu-eligibility`); a
-    /// recorded generation without it cannot stand in for a GPU check's
+    /// What keeps the model off the backend the run lowered it for (a GPU, or the zero-rustc
+    /// CPU backends for `--emit-c`), when the run was asked (`--gpu-eligibility`); a recorded
+    /// generation without it cannot stand in for such a check's
     #[serde(default)]
     pub gpu_blockers: Option<Vec<Blocker>>,
+    /// The SHA-256 of the C lowering and its description, when the run lowered the model for
+    /// the zero-rustc CPU backends; the cache stores them under it, since another generator
+    /// may lower the same Rust model differently
+    #[serde(default)]
+    pub lowered: Option<String>,
     /// Time the generator took; zero for a recorded generation
     #[serde(skip)]
     pub seconds: f64,
@@ -126,6 +132,9 @@ pub fn generate(
         Some((Dialect::Cuda, p)) => {
             cmd.arg("--emit-cuda").arg(p);
         }
+        Some((Dialect::C, p)) => {
+            cmd.arg("--emit-c").arg(p);
+        }
         None => {}
     }
     for lib in lib_dirs(flags, bundled) {
@@ -138,6 +147,21 @@ pub fn generate(
     let seconds = start.elapsed().as_secs_f64();
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
+        // a generator older than the zero-rustc CPU backends refuses the flag they need
+        if matches!(lowering, Some((Dialect::C, _))) && stderr.contains("'--emit-c'") {
+            return Err(Verdict::Stopped(
+                Stop::new(
+                    StopKind::Usage,
+                    format!(
+                        "{} predates --emit-c, which the zero-rustc CPU backends need",
+                        bin.display()
+                    ),
+                )
+                .with_hint(
+                    "install the tla-gpu-gen released with this warpspec, or pass --cpu-backend rustc",
+                ),
+            ));
+        }
         return Err(parse_generator_failure(&stderr));
     }
 
@@ -154,6 +178,24 @@ pub fn generate(
         .and_then(|l| l.rsplit_once(": "))
         .map(|(_, s)| s.to_string());
     let gpu_blockers = gpu.map(eligibility::read).transpose()?;
+    let lowered = match lowering {
+        Some((Dialect::C, c)) if c.is_file() => {
+            let mut h = Sha256::new();
+            for p in [c.to_path_buf(), c.with_extension("json")] {
+                let bytes = std::fs::read(&p).map_err(|e| {
+                    Stop::new(
+                        StopKind::Generation,
+                        format!("read the C lowering {}: {e}", p.display()),
+                    )
+                })?;
+                // each file's length first, so no two pairs hash alike
+                h.update((bytes.len() as u64).to_le_bytes());
+                h.update(&bytes);
+            }
+            Some(hex(&h.finalize()))
+        }
+        _ => None,
+    };
     let source = std::fs::read(out).map_err(|e| {
         Stop::new(
             StopKind::Generation,
@@ -166,6 +208,7 @@ pub fn generate(
         unchecked_assumptions,
         summary,
         gpu_blockers,
+        lowered,
         seconds,
     })
 }
@@ -211,6 +254,7 @@ pub fn input_key(
     cfg: &Path,
     flags: &GenFlags,
     bundled: &Path,
+    lowering: Option<Dialect>,
 ) -> Option<InputKey> {
     // a script launcher's bytes say nothing about the generator it runs
     if bin
@@ -248,6 +292,8 @@ pub fn input_key(
     part(cfg.as_os_str().as_encoded_bytes());
     part(&read(cfg)?);
     part(format!("{:?} {}", flags.int_bits, flags.skip_liveness).as_bytes());
+    // a generation that lowered the model records that lowering's blockers
+    part(format!("lowering {lowering:?}").as_bytes());
     let dirs = std::iter::once(spec_dir(spec).to_path_buf()).chain(lib_dirs(flags, bundled));
     for dir in dirs {
         part(dir.as_os_str().as_encoded_bytes());

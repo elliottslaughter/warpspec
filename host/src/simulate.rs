@@ -400,7 +400,7 @@ mod tests {
 
     /// `simulate`, under `--no-deadlock` when `no_deadlock`
     fn simulate_with(model: &str, threads: usize, sim: SimArgs, no_deadlock: bool) -> std::result::Result<Value, (Cause, Option<Value>, Value)> {
-        let args = GenArgs { model: Some(model.into()), lib: None, inline: false, skip_liveness: true, no_deadlock, trace: crate::generated::TraceArgs { trace: false, no_trace: false, trace_limit: 1 << 20 } };
+        let args = GenArgs { model: Some(model.into()), lib: None, inline: false, skip_liveness: true, no_deadlock, installed: false, trace: crate::generated::TraceArgs { trace: false, no_trace: false, trace_limit: 1 << 20 } };
         crate::generated::with_spec::<crate::generated::Models, _>(&args, crate::generated::Simulate { args: &args, threads, sim: &sim }).and_then(|r| r).map_err(|e| {
             let s = e.downcast::<Stopped>().expect("a stopped run");
             (s.cause, s.trace.map(|t| t.json), s.summary.expect("a summary"))

@@ -55,7 +55,7 @@ def agrees(tlc, code, v, st, m):
 
 
 bin, extra = sys.argv[1], sys.argv[2:]
-rows, bad, kinds = [], [], Counter()
+rows, bad, kinds, cpu_backends = [], [], Counter(), Counter()
 for mod in json.load(open("specs/regress/manifest.json"))["modules"]:
     for m in mod["models"]:
         p = subprocess.run([bin, "check", mod["path"], m["path"], "--json", "--lib", "gen/modules", *extra], capture_output=True, text=True, timeout=600)
@@ -65,6 +65,7 @@ for mod in json.load(open("specs/regress/manifest.json"))["modules"]:
             v = {"raw": (p.stdout + p.stderr)[-500:]}
         st = v.get("stats") or {}
         backend = v.get("backend")
+        cpu_backends[v.get("cpu_backend")] += 1
         off = v.get("gpu_ineligible") or {}
         for b in off.get("blockers", []):
             kinds[(off.get("outcome"), b["kind"])] += 1
@@ -76,6 +77,7 @@ for mod in json.load(open("specs/regress/manifest.json"))["modules"]:
             bad.append((m["path"], m["result"], p.returncode, backend, json.dumps(v.get("error") or v.get("violation") or v.get("raw"))[:300]))
 print("backends:", Counter(r[1] for r in rows))
 print("blockers:", dict(kinds))
+print("cpu backends:", dict(cpu_backends))
 print("gpu ok:", sum(1 for r in rows if r[1] in ("gpu", "metal") and r[3]), "of", sum(1 for r in rows if r[1] in ("gpu", "metal")))
 print("total ok:", sum(1 for r in rows if r[3]), "of", len(rows))
 for b in bad:

@@ -6,7 +6,7 @@
 //! [`rust::lower`] parses the model's device subset into a [`ir::Module`], in which every
 //! expression is typed and every integer operation has Rust's release semantics, and
 //! [`c::emit`] writes that module in a C-family [`c::Dialect`] (MSL for Metal, CUDA C++ for
-//! NVRTC). A backend that needs a new language adds a dialect or an emitter over the IR, not
+//! NVRTC, portable C99 for a host C compiler). A backend that needs a new language adds a dialect or an emitter over the IR, not
 //! another reading of the Rust. [`interp`] evaluates the IR directly with the same semantics,
 //! an oracle to test a backend against
 //!
@@ -14,6 +14,8 @@
 //! GPU backend, which the generator and the CLI extend and report
 
 pub mod c;
+mod c99;
+pub mod cabi;
 pub mod gpu;
 pub mod interp;
 pub mod ir;
@@ -22,6 +24,7 @@ mod msl_trace;
 pub mod rust;
 
 pub use c::{Dialect, emit};
+pub use cabi::lower_library;
 pub use gpu::Blocker;
 pub use meta::ModelMeta;
 pub use rust::lower;
@@ -61,18 +64,24 @@ impl LiveOff {
 
 /// Lowers the generator's Rust model `src`, named `name` in reports, to `dialect`, or gives
 /// what keeps it off that backend. Only Metal runs the liveness pass, and atoms it cannot run
-/// leave the safety lowering intact, saying why in [`Lowered::live_off`]
+/// leave the safety lowering intact, saying why in [`Lowered::live_off`]. Metal's and C's text
+/// carry the traced successors their counterexample traces are rebuilt from, so a model
+/// without the slot functions is refused
 pub fn lower_model(src: &str, name: &str, dialect: Dialect) -> Result<Lowered, Blocker> {
     let mut module = lower(src)?;
     let has_pass = dialect == Dialect::Msl;
+    let emit = |m: &ir::Module| match dialect {
+        Dialect::C => c99::emit(m, c99::Trace::Required),
+        d => emit(m, d),
+    };
     if !has_pass && module.live != ir::Liveness::Off {
         module.live = ir::Liveness::Unsupported(LiveOff::Backend.why(dialect));
     }
-    let mut code = match emit(&module, dialect) {
+    let mut code = match emit(&module) {
         // atoms the dialect cannot hold, such as a 128-bit value, cost the liveness pass only
         Err(b) if matches!(module.live, ir::Liveness::Lowered(_)) => {
             module.live = ir::Liveness::Unsupported(b.reason);
-            emit(&module, dialect)?
+            emit(&module)?
         }
         r => r?,
     };

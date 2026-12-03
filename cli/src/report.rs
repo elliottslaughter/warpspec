@@ -83,6 +83,8 @@ pub struct Draft {
     pub spec: Option<PathBuf>,
     pub cfg: Option<PathBuf>,
     pub backend: Option<&'static str>,
+    /// What compiled the model a CPU check ran
+    pub cpu_backend: Option<crate::cpu_backend::CpuBackend>,
     pub threads: Option<usize>,
     pub device: Option<String>,
     pub mode: Mode,
@@ -122,6 +124,7 @@ impl Draft {
             spec: None,
             cfg: None,
             backend: None,
+            cpu_backend: None,
             threads: None,
             device: None,
             mode: Mode::Exhaustive,
@@ -204,6 +207,7 @@ impl Report {
             "spec": path(&self.draft.spec).or_else(|| path(&self.draft.spec_arg)),
             "cfg": path(&self.draft.cfg),
             "backend": self.draft.backend,
+            "cpu_backend": self.draft.cpu_backend.map(crate::cpu_backend::CpuBackend::name),
             "threads": self.draft.threads,
             "device": self.draft.device,
             "stats": stats,
@@ -254,11 +258,16 @@ impl Report {
             name(&self.draft.cfg),
             self.draft.backend,
         ) {
+            let with = self
+                .draft
+                .cpu_backend
+                .map(|b| format!(" with the {b}"))
+                .unwrap_or_default();
             let on = match (backend, self.draft.threads, &self.draft.device) {
                 (_, _, Some(dev)) => format!("on {dev}"),
-                (_, Some(1), None) => "on the CPU (1 thread)".to_string(),
-                (_, Some(t), None) => format!("on the CPU ({t} threads)"),
-                _ => "on the CPU".to_string(),
+                (_, Some(1), None) => format!("on the CPU (1 thread){with}"),
+                (_, Some(t), None) => format!("on the CPU ({t} threads){with}"),
+                _ => format!("on the CPU{with}"),
             };
             let verb = match self.draft.mode {
                 Mode::Simulate => "simulating",

@@ -1,0 +1,280 @@
+//! `traced_successors`: each successor with the slot that built it, which counterexample traces
+//! replay to name every step's action
+//!
+//! The search never calls it, so it is compiled apart from [`crate::CompiledModel`], only when
+//! a trace is wanted. It walks the slot functions every generated model has, `enabled` and
+//! `build` (and `cursor_done` for a model whose slots build one successor per value a cursor
+//! walks), as the generated Rust model's `trace::successors` does
+
+use std::ops::ControlFlow;
+
+use warpspec_lir::ir::{
+    Arg, Block, ConstVal, Expr, ExprKind, Func, Int, Local, LocalDecl, Module, Param, Pass, Place,
+    Stmt, Ty,
+};
+
+use crate::{Code, Error, Jit, opt};
+
+/// `ws_enabled_word(s, w)`: word `w` of `enabled(s)`, which returns an array the native
+/// signature cannot carry
+const ENABLED_WORD: &str = "ws_enabled_word";
+
+type BuildFn = unsafe extern "C" fn(*const u64, *mut u64, u32) -> u32;
+type BuildFamFn = unsafe extern "C" fn(*const u64, *mut u64, u32, *mut u64) -> u32;
+type CursorDoneFn = unsafe extern "C" fn(*const u64) -> u8;
+type EnabledWordFn = unsafe extern "C" fn(*const u64, u64) -> u64;
+
+/// How a model's slots build their successors
+#[derive(Clone, Copy)]
+enum Build {
+    /// One successor per enabled slot
+    Plain(BuildFn),
+    /// One per value a cursor of `fam` words walks, until `cursor_done`
+    Family {
+        build: BuildFamFn,
+        done: CursorDoneFn,
+        fam: usize,
+    },
+}
+
+/// A model's `traced_successors`, compiled to native code
+pub struct TracedModel {
+    _code: Code,
+    words: usize,
+    mask_words: u64,
+    built: u32,
+    overflow: u32,
+    enabled_word: EnabledWordFn,
+    build: Build,
+}
+
+// SAFETY: as CompiledModel's: the code is immutable once finalized
+unsafe impl Send for TracedModel {}
+unsafe impl Sync for TracedModel {}
+
+fn int_const(m: &Module, name: &str) -> Result<i128, Error> {
+    m.consts
+        .iter()
+        .find_map(|c| match (c.name.as_str(), &c.value) {
+            (n, ConstVal::Int(v)) if n == name => Some(*v),
+            _ => None,
+        })
+        .ok_or_else(|| Error::new("module", format!("the model has no constant {name}")))
+}
+
+impl TracedModel {
+    /// Compiles `m`'s traced successors; fails on a model without the slot functions, which
+    /// no generator writes
+    pub fn compile(m: &Module) -> Result<Self, Error> {
+        let enabled = m
+            .func("enabled")
+            .ok_or_else(|| Error::new("enabled", "the model has no such function"))?;
+        let mask_words = match &enabled.ret {
+            Ty::Array(e, n) if **e == Ty::Int(Int::U64) => *n,
+            t => return Err(Error::new("enabled", format!("returns {t:?}, not a mask"))),
+        };
+        if m.func("build").is_none() {
+            return Err(Error::new("build", "the model has no such function"));
+        }
+        let status = |name: &str| {
+            u32::try_from(int_const(m, name)?).map_err(|_| Error::new(name, "not a slot status"))
+        };
+        let built = status("BUILT")?;
+        let overflow = status("OVERFLOW")?;
+        let family = m.func("cursor_done").is_some();
+        let fam = if family {
+            usize::try_from(int_const(m, "FAM")?)
+                .map_err(|_| Error::new("FAM", "not a cursor length"))?
+        } else {
+            0
+        };
+
+        let mut with = opt::optimize(m);
+        with.funcs.push(enabled_word(m.meta.words, mask_words));
+        let mut exports = vec![ENABLED_WORD, "build"];
+        if family {
+            exports.push("cursor_done");
+        }
+        let jit = Jit::new(&with, &exports)?;
+        // SAFETY: the signatures below are the ones Jit::new compiled these functions with: a
+        // reference is a pointer, a u32 an i32, a bool an i8
+        let build = unsafe {
+            if family {
+                Build::Family {
+                    build: std::mem::transmute::<*const u8, BuildFamFn>(jit.ptr("build")),
+                    done: std::mem::transmute::<*const u8, CursorDoneFn>(jit.ptr("cursor_done")),
+                    fam,
+                }
+            } else {
+                Build::Plain(std::mem::transmute::<*const u8, BuildFn>(jit.ptr("build")))
+            }
+        };
+        // SAFETY: as above
+        let enabled_word =
+            unsafe { std::mem::transmute::<*const u8, EnabledWordFn>(jit.ptr(ENABLED_WORD)) };
+        check_build(m, family, fam)?;
+        Ok(TracedModel {
+            _code: Code(Some(jit.module)),
+            words: m.meta.words as usize,
+            mask_words,
+            built,
+            overflow,
+            enabled_word,
+            build,
+        })
+    }
+
+    /// Calls `f` with each successor of `s` that its slot builds and the CONSTRAINT keeps,
+    /// and the slot, in the order `successors` emits them
+    pub fn traced_successors(&self, s: &[u64], f: &mut dyn FnMut(u32, &[u64])) {
+        self.walk(s, self.built, &mut |k, t| {
+            f(k, t);
+            ControlFlow::Continue(())
+        });
+    }
+
+    /// The first slot, in the order `successors` tries them, whose action from `s` gives a
+    /// value outside the state encoding or raises an evaluation error, as the generated Rust
+    /// `trace::overflows` finds it
+    pub fn overflow_slot(&self, s: &[u64]) -> Option<u32> {
+        let mut first = None;
+        self.walk(s, self.overflow, &mut |k, _| {
+            first = Some(k);
+            ControlFlow::Break(())
+        });
+        first
+    }
+
+    /// Builds each enabled slot's successors of `s`, calling `f` with the slot and the state
+    /// of each build whose status is `status`, until `f` breaks
+    fn walk(&self, s: &[u64], status: u32, f: &mut dyn FnMut(u32, &[u64]) -> ControlFlow<()>) {
+        assert_eq!(s.len(), self.words, "a state of the model's width");
+        let mut t = vec![0u64; self.words];
+        let mut it = match self.build {
+            Build::Family { fam, .. } => vec![0u64; fam.max(1)],
+            Build::Plain(_) => Vec::new(),
+        };
+        for w in 0..self.mask_words {
+            // SAFETY: `s` holds one state and `w` is below the mask's length
+            let mut b = unsafe { (self.enabled_word)(s.as_ptr(), w) };
+            while b != 0 {
+                let k = (w as u32) * 64 + b.trailing_zeros();
+                b &= b - 1;
+                match self.build {
+                    Build::Plain(build) => {
+                        t.copy_from_slice(s);
+                        // SAFETY: `s` and `t` each hold one state and do not overlap
+                        let r = unsafe { build(s.as_ptr(), t.as_mut_ptr(), k) };
+                        if r & 3 == status && r >> 2 > 0 && f(k, &t).is_break() {
+                            return;
+                        }
+                    }
+                    Build::Family { build, done, .. } => {
+                        it.fill(0);
+                        loop {
+                            t.copy_from_slice(s);
+                            // SAFETY: as above, and `it` holds the cursor's words
+                            let r =
+                                unsafe { build(s.as_ptr(), t.as_mut_ptr(), k, it.as_mut_ptr()) };
+                            if r & 3 == status && r >> 2 > 0 && f(k, &t).is_break() {
+                                return;
+                            }
+                            // SAFETY: `it` holds the cursor's words
+                            if unsafe { done(it.as_ptr()) } != 0 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Checks `build` and `cursor_done` take what `traced_successors` passes them
+fn check_build(m: &Module, family: bool, fam: usize) -> Result<(), Error> {
+    let state = Ty::Array(Box::new(Ty::Int(Int::U64)), m.meta.words);
+    let cursor = Ty::Array(Box::new(Ty::Int(Int::U64)), fam as u64);
+    let ty = |f: &Func, p: &Param| f.locals[p.local.0 as usize].ty.clone();
+    let b = m.func("build").expect("checked by the caller");
+    let mut want = vec![
+        (Pass::Ref, state.clone()),
+        (Pass::RefMut, state),
+        (Pass::Value, Ty::Int(Int::U32)),
+    ];
+    if family {
+        want.push((Pass::RefMut, cursor.clone()));
+    }
+    let got: Vec<(Pass, Ty)> = b.params.iter().map(|p| (p.pass, ty(b, p))).collect();
+    if got != want || b.ret != Ty::Int(Int::U32) || b.sink {
+        return Err(Error::new(
+            "build",
+            "not the signature traced successors call",
+        ));
+    }
+    if family {
+        let d = m.func("cursor_done").expect("checked by the caller");
+        let got: Vec<(Pass, Ty)> = d.params.iter().map(|p| (p.pass, ty(d, p))).collect();
+        if got != [(Pass::Ref, cursor)] || d.ret != Ty::Bool || d.sink {
+            return Err(Error::new(
+                "cursor_done",
+                "not the signature traced successors call",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `fn ws_enabled_word(s: &State, w: u64) -> u64 { enabled(s)[w] }`
+fn enabled_word(words: u64, mask_words: u64) -> Func {
+    let state = Ty::Array(Box::new(Ty::Int(Int::U64)), words);
+    let u64_ = Ty::Int(Int::U64);
+    let (s, w) = (Local(0), Local(1));
+    let mask = Expr {
+        kind: ExprKind::Call {
+            func: "enabled".into(),
+            args: vec![Arg::Place(Place::Local(s))],
+            sink: false,
+        },
+        ty: Ty::Array(Box::new(u64_.clone()), mask_words),
+    };
+    let word = Expr {
+        kind: ExprKind::Index(
+            Box::new(mask),
+            Box::new(Expr {
+                kind: ExprKind::Local(w),
+                ty: u64_.clone(),
+            }),
+        ),
+        ty: u64_.clone(),
+    };
+    Func {
+        name: ENABLED_WORD.into(),
+        params: vec![
+            Param {
+                local: s,
+                pass: Pass::Ref,
+            },
+            Param {
+                local: w,
+                pass: Pass::Value,
+            },
+        ],
+        sink: false,
+        ret: u64_.clone(),
+        locals: vec![
+            LocalDecl {
+                name: "s".into(),
+                ty: state,
+            },
+            LocalDecl {
+                name: "w".into(),
+                ty: u64_,
+            },
+        ],
+        labels: 0,
+        body: Block {
+            stmts: vec![Stmt::Return(Some(word))],
+        },
+    }
+}

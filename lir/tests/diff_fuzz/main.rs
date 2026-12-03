@@ -1,9 +1,9 @@
 //! Cross-backend differential tests for warpspec-lir: every curated and randomly generated
 //! device function, on every argument row, must give the same bits under rustc (release
-//! semantics, the ground truth), the reference interpreter, and the MSL and CUDA C++ the
-//! emitter writes, both built for the host with UBSan and ASan so any C++ undefined behavior
-//! fails the run. MSL skips functions that need 128-bit integers, which it lacks. The
-//! checked-in models' searches also run under the sanitizers in both dialects.
+//! semantics, the ground truth), the reference interpreter, and the MSL, CUDA C++ and C99 the
+//! emitter writes, all built for the host with UBSan and ASan so any C or C++ undefined
+//! behavior fails the run. MSL skips functions that need 128-bit integers, which it lacks. The
+//! checked-in models' searches also run under the sanitizers in every dialect.
 //!
 //! The random cases come from a seeded generator: `WARPSPEC_LIR_FUZZ_SEED` picks the seed
 //! (a fixed one by default) and `WARPSPEC_LIR_FUZZ_CASES` how many (a few hundred by default,
@@ -24,7 +24,9 @@ use warpspec_lir::interp::{Interp, Sink, Value};
 use warpspec_lir::ir::Module;
 use warpspec_lir::{Dialect, emit, lower};
 
-use backends::{Results, c_family, c_head, device_source, interp, rustc, sanitized, scratch, wide};
+use backends::{
+    Results, c_family, c_head, device_source, interp, rustc, sanitized, sanitized_c, scratch, wide,
+};
 use case::{Case, PRELUDE_FNS};
 
 const DEFAULT_SEED: u64 = 0x5eed_1a5e_d1ff_f022;
@@ -84,36 +86,63 @@ fn msl_subset(m: &Module, cases: &[Case]) -> (Module, Vec<usize>) {
     (full, keep)
 }
 
-/// Runs one batch on all four backends and gives every disagreement with rustc
+/// Which emitted dialects a batch runs on besides rustc and the interpreter
+#[derive(Clone, Copy, PartialEq)]
+enum Dialects {
+    All,
+    /// C alone, for operands whose order the C++ dialects leave open and refuse
+    COnly,
+}
+
+/// Runs one batch on all five backends and gives every disagreement with rustc
 fn differ(cases: &[Case], tag: &str) -> Vec<String> {
+    differ_on(cases, tag, Dialects::All)
+}
+
+fn differ_on(cases: &[Case], tag: &str, dialects: Dialects) -> Vec<String> {
     let names: HashSet<&str> = cases.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names.len(), cases.len(), "case names repeat");
     let src = device_source(cases);
     let dir = scratch(&format!("diff-{tag}"));
     std::fs::write(dir.join("device.rs"), &src).unwrap();
     let m = lower(&src).unwrap_or_else(|e| panic!("{tag}: the cases do not lower: {e}"));
-    let (msl_m, msl_cases) = msl_subset(&m, cases);
+    let cxx = dialects == Dialects::All;
+    let (msl_m, msl_cases) = if cxx {
+        msl_subset(&m, cases)
+    } else {
+        (m.clone(), Vec::new())
+    };
     let msl_batch: Vec<Case> = msl_cases.iter().map(|&i| cases[i].clone()).collect();
-    let (want, cuda, msl, it) = std::thread::scope(|s| {
+    let (want, cuda, msl, c99, it) = std::thread::scope(|s| {
         let want = s.spawn(|| rustc(cases, &dir));
-        let cuda = s.spawn(|| c_family(Dialect::Cuda, &m, cases, &dir));
-        let msl = s.spawn(|| c_family(Dialect::Msl, &msl_m, &msl_batch, &dir));
+        let cuda = s.spawn(|| {
+            cxx.then(|| c_family(Dialect::Cuda, &m, cases, &dir))
+                .transpose()
+        });
+        let msl = s.spawn(|| {
+            cxx.then(|| c_family(Dialect::Msl, &msl_m, &msl_batch, &dir))
+                .transpose()
+        });
+        let c = s.spawn(|| c_family(Dialect::C, &m, cases, &dir));
         let it = interp(&m, cases);
         (
             want.join().unwrap(),
             cuda.join().unwrap(),
             msl.join().unwrap(),
+            c.join().unwrap(),
             it,
         )
     });
     let want = want.unwrap_or_else(|e| panic!("{tag}: {e}"));
     let cuda = cuda.unwrap_or_else(|e| panic!("{tag}: CUDA: {e}"));
     let msl = msl.unwrap_or_else(|e| panic!("{tag}: MSL: {e}"));
+    let c99 = c99.unwrap_or_else(|e| panic!("{tag}: C: {e}"));
     // MSL's results are numbered within its own batch
-    let msl: Results = msl
-        .into_iter()
-        .map(|((ci, k), v)| ((msl_cases[ci], k), v))
-        .collect();
+    let msl: Option<Results> = msl.map(|msl| {
+        msl.into_iter()
+            .map(|((ci, k), v)| ((msl_cases[ci], k), v))
+            .collect()
+    });
     let mut bad = Vec::new();
     for (ci, c) in cases.iter().enumerate() {
         let mut seen = HashSet::new();
@@ -121,13 +150,19 @@ fn differ(cases: &[Case], tag: &str) -> Vec<String> {
             let w = want.get(&(ci, k)).cloned();
             let got = [
                 ("interp", it.get(&(ci, k)).cloned()),
-                ("cuda", cuda.get(&(ci, k)).cloned()),
+                ("c", c99.get(&(ci, k)).cloned()),
+                (
+                    "cuda",
+                    match &cuda {
+                        Some(cuda) => cuda.get(&(ci, k)).cloned(),
+                        None => w.clone(),
+                    },
+                ),
                 (
                     "msl",
-                    if msl_cases.contains(&ci) {
-                        msl.get(&(ci, k)).cloned()
-                    } else {
-                        w.clone()
+                    match &msl {
+                        Some(msl) if msl_cases.contains(&ci) => msl.get(&(ci, k)).cloned(),
+                        _ => w.clone(),
                     },
                 ),
             ];
@@ -156,7 +191,11 @@ fn differ(cases: &[Case], tag: &str) -> Vec<String> {
 }
 
 fn check(cases: &[Case], tag: &str) {
-    let bad = differ(cases, tag);
+    check_on(cases, tag, Dialects::All);
+}
+
+fn check_on(cases: &[Case], tag: &str, dialects: Dialects) {
+    let bad = differ_on(cases, tag, dialects);
     assert!(
         bad.is_empty(),
         "{} disagreement(s) with rustc (first 20):\n\n{}",
@@ -228,6 +267,21 @@ fn sanitized_search(name: &str, d: Dialect, dir: &Path) -> String {
         init = init.join(", "),
     );
     let exe = format!("{name}-{d:?}").to_lowercase();
+    if d == Dialect::C {
+        let tu = format!(
+            "{code}\n#define WS_NINIT {n}ull\n#define WS_INIT_GENERATED {gen}ull\nstatic const uint64_t ws_init_words[] = {{{init}}};\n#define WS_CHECK_TRACE\n#include \"{bfs}\"\n",
+            bfs = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/host/c_bfs.h")
+                .display(),
+            n = m.meta.init.len() as u64 / words,
+            gen = m.meta.init_generated,
+            init = init.join(", "),
+        );
+        return sanitized_c(&tu, dir, &exe)
+            .unwrap_or_else(|e| panic!("{name} {d:?}: {e}"))
+            .trim()
+            .to_string();
+    }
     sanitized(&tu, dir, &exe)
         .unwrap_or_else(|e| panic!("{name} {d:?}: {e}"))
         .trim()
@@ -250,7 +304,7 @@ fn model_searches_are_free_of_undefined_behavior() {
         let hs: Vec<_> = models
             .iter()
             .flat_map(|&(name, want)| {
-                [Dialect::Msl, Dialect::Cuda].map(|d| {
+                [Dialect::Msl, Dialect::Cuda, Dialect::C].map(|d| {
                     let dir = &dir;
                     s.spawn(move || (name, d, want, sanitized_search(name, d, dir)))
                 })
@@ -764,4 +818,43 @@ fn every_model_compiles_as_host_cpp() {
     });
     assert!(failed.is_empty(), "{}", failed.join("\n"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the C++ dialects refuse for an operand order C++ leaves open, or for a comparison
+/// their preludes cannot spell, C writes: it evaluates operands that call in Rust's order, and
+/// compares nested arrays and tuples lexicographically
+#[test]
+fn c_orders_and_compares_what_cxx_refuses() {
+    let items = "fn bump(x: &mut u32) -> u32 {\n    *x = x.wrapping_mul(10).wrapping_add(1);\n    *x\n}\nfn pair(a: u32, b: u32) -> u32 {\n    a.wrapping_mul(10).wrapping_add(b)\n}\nfn step(i: &mut u64) -> u64 {\n    *i = i.wrapping_mul(3).wrapping_add(1);\n    *i\n}";
+    let bodies = [
+        "let mut x = a; pair(bump(&mut x), bump(&mut x))",
+        "let mut x = a; x.wrapping_add(bump(&mut x))",
+        "let mut x = a; bump(&mut x).min(x)",
+        "let mut x = a; let mut q = [x; 3]; q[(x % 3) as usize] = bump(&mut x); q[0] ^ q[1] ^ q[2]",
+        "let mut x = a; pair(x, { x += 1; x })",
+        "let mut x = a; let r = &x; pair(*r, bump(&mut x))",
+        "let mut x = a; let r = &mut x; pair(bump(r), x)",
+        "let mut x = a; let r = &mut x; pair(*r, bump(&mut x))",
+        "let mut x = a; let mut g = [[x; 2]; 2]; g[(x % 2) as usize][(bump(&mut x) % 2) as usize] = 1; g[0][0] ^ g[0][1] << 1 ^ g[1][0] << 2 ^ g[1][1] << 3",
+        "let mut x = a; let t: (u32, u32, u32) = (bump(&mut x), x, bump(&mut x)); t.0 ^ t.1 ^ t.2 ^ x",
+        "let mut x = a; let y = if x % 2 == 0 && bump(&mut x) > 5 { x } else { bump(&mut x) }; y ^ x",
+        "let mut x = a; let mut n = 0u32; while bump(&mut x) % 7 != 0 { n += 1; if n > 20 { break; } if n % 3 == 0 { continue; } n += 1; } n ^ x",
+        "let mut i = a as u64; let r = GRID[(step(&mut i) % 2) as usize]; r[0] as u32 ^ i as u32",
+        "let g = [[a, 1], [2, a]]; (g < [[a, 2], [0, 0]]) as u32 | ((g == [[a, 1], [2, a]]) as u32) << 1 | (([g, g] >= [[[a, 1], [2, 0]], g]) as u32) << 2",
+        "let t: (u32, i8) = (a, a as u8 as i8); let u: (u32, i8) = (a ^ 1, -1i8); (t < u) as u32 | ((t == t) as u32) << 1 | ((u > t) as u32) << 2 | (([t, u] < [t, t]) as u32) << 3",
+    ];
+    let cases: Vec<Case> = bodies
+        .iter()
+        .enumerate()
+        .map(|(k, body)| {
+            probe(
+                &format!("c_only{k}"),
+                if k == 0 { items } else { "" },
+                &[I::U32],
+                case::Ret::Int(I::U32),
+                body,
+            )
+        })
+        .collect();
+    check_on(&cases, "c-only", Dialects::COnly);
 }

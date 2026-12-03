@@ -1,7 +1,8 @@
-//! The C-family emitter: the IR as MSL for Metal or as CUDA C++ for NVRTC
+//! The C-family emitter: the IR as MSL for Metal, as CUDA C++ for NVRTC, or as portable C99
+//! for a host C compiler
 //!
-//! Both dialects are C++ underneath, so they share one emitter and differ only in spellings
-//! ([`Dialect`]): type names, address-space qualifiers, how a constant and a function are
+//! MSL and CUDA are C++ underneath, so they share this emitter and differ only in spellings:
+//! type names, address-space qualifiers, how a constant and a function are
 //! declared, literal suffixes. The output defines `successors`, `invariants_hold`,
 //! `fingerprint` and `CHECK_DEADLOCK` over `State` for the backend's BFS kernels, which also
 //! supply the prelude of `ws_*` helpers: metal/msl/prelude.metal for MSL, the CUDA backend's
@@ -13,7 +14,8 @@
 //! a helper that masks it, every binary expression is parenthesized (Rust ranks `&` above
 //! `==`, C++ below), and an 8- or 16-bit result is cast back to its type, since C++ promotes
 //! those operands to int. An expression block becomes an immediately invoked lambda whose
-//! `return` is its [`Stmt::Exit`]; a dialect without lambdas would hoist it first
+//! `return` is its [`Stmt::Exit`]. [`Dialect::C`] has no lambdas or references, so it has an
+//! emitter of its own (`c99.rs`) that hoists blocks into statements
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -35,6 +37,11 @@ pub enum Dialect {
     /// CUDA C++ for NVRTC; the same text compiles as host C++ under `WS_HOST`, where the
     /// prelude's `WS_FN` and `WS_CONST` drop the device qualifiers
     Cuda,
+    /// Portable C99 for a host C compiler (clang, gcc, `zig cc`, MinGW), one self-contained
+    /// translation unit with its own prelude and the `ws_successors`, `ws_invariants_hold`,
+    /// `ws_fingerprint` and `ws_traced_successors` entry points over a state's packed words;
+    /// 128-bit integers need a compiler that has `__int128`
+    C,
 }
 
 impl Dialect {
@@ -43,6 +50,7 @@ impl Dialect {
         match self {
             Dialect::Msl => "Metal",
             Dialect::Cuda => "CUDA",
+            Dialect::C => "C",
         }
     }
 
@@ -53,88 +61,97 @@ impl Dialect {
             // NVRTC takes __int128 (--device-int128) only where the host compiler has it,
             // which MSVC does not
             Dialect::Cuda if cfg!(windows) => 64,
-            Dialect::Cuda => 128,
+            Dialect::Cuda | Dialect::C => 128,
         }
     }
+}
 
+/// The C++ dialects, which share this emitter
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cxx {
+    Msl,
+    Cuda,
+}
+
+impl Cxx {
     fn int(self, i: Int) -> R<&'static str> {
         Ok(match (self, i) {
-            (Dialect::Msl, Int::I8) => "char",
-            (Dialect::Msl, Int::I16) => "short",
-            (Dialect::Msl, Int::I32) => "int",
-            (Dialect::Msl, Int::I64) => "long",
-            (Dialect::Msl, Int::U8) => "uchar",
-            (Dialect::Msl, Int::U16) => "ushort",
-            (Dialect::Msl, Int::U32) => "uint",
-            (Dialect::Msl, Int::U64) => "ulong",
-            (Dialect::Msl, Int::I128) => return Err("unsupported type i128".into()),
-            (Dialect::Msl, Int::U128) => return Err("unsupported type u128".into()),
-            (Dialect::Cuda, Int::I8) => "ws_i8",
-            (Dialect::Cuda, Int::I16) => "ws_i16",
-            (Dialect::Cuda, Int::I32) => "ws_i32",
-            (Dialect::Cuda, Int::I64) => "ws_i64",
-            (Dialect::Cuda, Int::I128) => "ws_i128",
-            (Dialect::Cuda, Int::U8) => "ws_u8",
-            (Dialect::Cuda, Int::U16) => "ws_u16",
-            (Dialect::Cuda, Int::U32) => "ws_u32",
-            (Dialect::Cuda, Int::U64) => "ws_u64",
-            (Dialect::Cuda, Int::U128) => "ws_u128",
+            (Cxx::Msl, Int::I8) => "char",
+            (Cxx::Msl, Int::I16) => "short",
+            (Cxx::Msl, Int::I32) => "int",
+            (Cxx::Msl, Int::I64) => "long",
+            (Cxx::Msl, Int::U8) => "uchar",
+            (Cxx::Msl, Int::U16) => "ushort",
+            (Cxx::Msl, Int::U32) => "uint",
+            (Cxx::Msl, Int::U64) => "ulong",
+            (Cxx::Msl, Int::I128) => return Err("unsupported type i128".into()),
+            (Cxx::Msl, Int::U128) => return Err("unsupported type u128".into()),
+            (Cxx::Cuda, Int::I8) => "ws_i8",
+            (Cxx::Cuda, Int::I16) => "ws_i16",
+            (Cxx::Cuda, Int::I32) => "ws_i32",
+            (Cxx::Cuda, Int::I64) => "ws_i64",
+            (Cxx::Cuda, Int::I128) => "ws_i128",
+            (Cxx::Cuda, Int::U8) => "ws_u8",
+            (Cxx::Cuda, Int::U16) => "ws_u16",
+            (Cxx::Cuda, Int::U32) => "ws_u32",
+            (Cxx::Cuda, Int::U64) => "ws_u64",
+            (Cxx::Cuda, Int::U128) => "ws_u128",
         })
     }
 
     /// The qualifier of a reference to a function's own memory
     fn thread(self) -> &'static str {
         match self {
-            Dialect::Msl => "thread ",
-            Dialect::Cuda => "",
+            Cxx::Msl => "thread ",
+            Cxx::Cuda => "",
         }
     }
 
     /// How a function is declared
     fn func(self) -> &'static str {
         match self {
-            Dialect::Msl => "inline",
-            Dialect::Cuda => "WS_FN",
+            Cxx::Msl => "inline",
+            Cxx::Cuda => "WS_FN",
         }
     }
 
     /// How a program-scope constant is declared
     fn constant(self) -> &'static str {
         match self {
-            Dialect::Msl => "constant",
-            Dialect::Cuda => "WS_CONST",
+            Cxx::Msl => "constant",
+            Cxx::Cuda => "WS_CONST",
         }
     }
 
     fn array(self, elem: &str, n: u64) -> String {
         match self {
-            Dialect::Msl => format!("array<{elem}, {n}>"),
-            Dialect::Cuda => format!("ws_array<{elem}, {n}>"),
+            Cxx::Msl => format!("array<{elem}, {n}>"),
+            Cxx::Cuda => format!("ws_array<{elem}, {n}>"),
         }
     }
 
     /// An array value from its elements
     fn array_lit(self, ty: &str, parts: &[String]) -> String {
         match self {
-            Dialect::Msl => format!("{ty}{{{}}}", parts.join(", ")),
+            Cxx::Msl => format!("{ty}{{{}}}", parts.join(", ")),
             // ws_array is a struct around a C array
-            Dialect::Cuda => format!("{ty}{{{{{}}}}}", parts.join(", ")),
+            Cxx::Cuda => format!("{ty}{{{{{}}}}}", parts.join(", ")),
         }
     }
 
     fn cast(self, ty: &str, code: &str) -> String {
         match self {
-            Dialect::Msl => format!("{ty}({code})"),
-            Dialect::Cuda => format!("(({ty})({code}))"),
+            Cxx::Msl => format!("{ty}({code})"),
+            Cxx::Cuda => format!("(({ty})({code}))"),
         }
     }
 
     fn min_max(self, max: bool) -> &'static str {
         match (self, max) {
-            (Dialect::Msl, false) => "min",
-            (Dialect::Msl, true) => "max",
-            (Dialect::Cuda, false) => "ws_min",
-            (Dialect::Cuda, true) => "ws_max",
+            (Cxx::Msl, false) => "min",
+            (Cxx::Msl, true) => "max",
+            (Cxx::Cuda, false) => "ws_min",
+            (Cxx::Cuda, true) => "ws_max",
         }
     }
 
@@ -145,8 +162,8 @@ impl Dialect {
             return Err(format!("literal {v} is out of range for {i:?}"));
         }
         let (l, ul) = match self {
-            Dialect::Msl => ("l", "ul"),
-            Dialect::Cuda => ("ll", "ull"),
+            Cxx::Msl => ("l", "ul"),
+            Cxx::Cuda => ("ll", "ull"),
         };
         Ok(match i {
             Int::U64 => format!("{v}{ul}"),
@@ -178,7 +195,9 @@ impl Dialect {
 }
 
 /// Emits `m` in dialect `d`, or gives the blocker that keeps it from that dialect's backend: a
-/// [`Kind::WideInteger`] wider than the dialect's integers, or the construct it cannot write
+/// [`Kind::WideInteger`] wider than the dialect's integers, or the construct it cannot write.
+/// [`Dialect::C`]'s text carries `ws_traced_successors` when the model has the slot functions
+/// it walks; [`crate::lower_model`] requires them
 pub fn emit(m: &Module, d: Dialect) -> Result<String, Blocker> {
     let widest = m.widest_int();
     let limit = d.max_int_bits();
@@ -195,10 +214,15 @@ pub fn emit(m: &Module, d: Dialect) -> Result<String, Blocker> {
             format!("narrow the state so every value packs into {limit} bits"),
         ));
     }
-    emit_text(m, d).map_err(|why| Blocker::construct(d.backend(), why))
+    let cxx = match d {
+        Dialect::Msl => Cxx::Msl,
+        Dialect::Cuda => Cxx::Cuda,
+        Dialect::C => return crate::c99::emit(m, crate::c99::Trace::IfPresent),
+    };
+    emit_text(m, cxx).map_err(|why| Blocker::construct(d.backend(), why))
 }
 
-fn emit_text(m: &Module, d: Dialect) -> R<String> {
+fn emit_text(m: &Module, d: Cxx) -> R<String> {
     let mut e = Emitter {
         d,
         tuples: Vec::new(),
@@ -273,7 +297,7 @@ fn emit_text(m: &Module, d: Dialect) -> R<String> {
 }
 
 /// Checks that the functions the kernels call have the signatures the wrappers assume
-fn entry_points(m: &Module) -> R<()> {
+pub(crate) fn entry_points(m: &Module) -> R<()> {
     let state = Ty::Array(Box::new(Ty::Int(Int::U64)), m.meta.words);
     for (name, sink, ret) in [
         ("successors", true, Int::U32),
@@ -338,7 +362,7 @@ fn entry_points(m: &Module) -> R<()> {
 }
 
 struct Emitter {
-    d: Dialect,
+    d: Cxx,
     /// The tuple types met so far, each one's own fields before it
     tuples: Vec<Vec<Ty>>,
 }
@@ -457,7 +481,7 @@ struct FnEmitter<'a> {
     f: &'a Func,
     /// Each reference local's root, the local it names through references to references
     aliases: HashMap<u32, u32>,
-    d: Dialect,
+    d: Cxx,
     out: String,
     ind: usize,
     /// The labels of the lambdas the code is inside, innermost last
@@ -718,7 +742,7 @@ impl<'a> FnEmitter<'a> {
                         if !i.signed() {
                             let zero = self.d.lit(i, 0)?;
                             self.narrow(int, format!("({zero} - {c})"))?
-                        } else if self.d == Dialect::Msl && i.bits() < 64 {
+                        } else if self.d == Cxx::Msl && i.bits() < 64 {
                             // MSL's prelude negates longs only
                             let long = self.d.cast("long", &c);
                             self.d.cast(self.d.int(i)?, &format!("ws_wneg({long})"))

@@ -20,7 +20,7 @@
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use sha2::{Digest, Sha256};
 
@@ -149,10 +149,10 @@ impl CCompiler {
         for dir in includes {
             cmd.arg("-I").arg(dir);
         }
-        cmd.arg(src).arg("-o").arg(out).stdin(Stdio::null());
-        let res = cmd
-            .output()
-            .map_err(|e| format!("run {}: {e}", self.display()))?;
+        cmd.arg(src).arg("-o").arg(out);
+        // in a process group of its own, so the compiler dies with warpspec
+        let res =
+            crate::proc::output(&mut cmd).map_err(|e| format!("run {}: {e}", self.display()))?;
         if !res.status.success() {
             let stderr = String::from_utf8_lossy(&res.stderr);
             let detail: Vec<&str> = stderr.lines().take(8).collect();
@@ -344,21 +344,21 @@ pub struct Curl;
 
 impl Fetch for Curl {
     fn fetch(&self, url: &str, dest: &Path) -> Result<(), String> {
-        let out = Command::new("curl")
-            .args([
-                "--proto",
-                "=https",
-                "--tlsv1.2",
-                "-fsSL",
-                "--retry",
-                "2",
-                "-o",
-            ])
-            .arg(dest)
-            .arg(url)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("run curl: {e}"))?;
+        let out = crate::proc::output(
+            Command::new("curl")
+                .args([
+                    "--proto",
+                    "=https",
+                    "--tlsv1.2",
+                    "-fsSL",
+                    "--retry",
+                    "2",
+                    "-o",
+                ])
+                .arg(dest)
+                .arg(url),
+        )
+        .map_err(|e| format!("run curl: {e}"))?;
         if out.status.success() {
             Ok(())
         } else {
@@ -666,14 +666,14 @@ pub fn install_zig(
     let unpacked = staging.path().join("unpacked");
     std::fs::create_dir_all(&unpacked)
         .map_err(|e| format!("create {}: {e}", unpacked.display()))?;
-    let out = Command::new("tar")
-        .arg("-xf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&unpacked)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("run tar: {e}"))?;
+    let out = crate::proc::output(
+        Command::new("tar")
+            .arg("-xf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&unpacked),
+    )
+    .map_err(|e| format!("run tar: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "tar could not unpack {}: {}",
@@ -736,6 +736,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(unix)]
     /// Copies a local file in place of a download, counting the calls
     #[cfg(unix)]
     struct LocalFetch {
@@ -753,6 +754,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     /// Answers a prompt with a fixed reply, counting the questions
     #[cfg(unix)]
     struct Answer(bool, u32);
@@ -1219,8 +1221,12 @@ mod tests {
         let cc = discover(r.path(), Consent::Refused).unwrap_or_else(|e| panic!("{e}"));
         let fixtures = repo.join("host/tests/fixtures");
         let lib = r.path().join(shared_library_name("diehard"));
-        cc.compile_shared(&fixtures.join("diehard.c"), &[&fixtures], &lib)
-            .unwrap();
+        cc.compile_shared(
+            &fixtures.join("diehard.c"),
+            &[&repo.join("host/include")],
+            &lib,
+        )
+        .unwrap();
 
         let tree = crate::runtime::write_into(&r.path().join("tree")).unwrap();
         let list = r.path().join("models.rs");

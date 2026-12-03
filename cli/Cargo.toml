@@ -27,7 +27,7 @@ path = "src/main.rs"
 [features]
 default = ["metal"]
 # the Metal backend, used on macOS only; other targets build without it either way
-metal = ["dep:warpspec-metal", "dep:warpspec-trace"]
+metal = ["dep:warpspec-metal"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
@@ -37,8 +37,13 @@ libloading = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
+# the CPU drivers, run in-process over models compiled without rustc (src/zero_rustc.rs); the
+# sweep feature keeps the repository's own models out, and lean the ablation drivers
+tla-gpu-host = { path = "../host", features = ["dynamic", "sweep", "lean"] }
+warpspec-cranelift = { path = "../cranelift" }
 warpspec-cuda = { path = "../cuda" }
 warpspec-lir = { path = "../lir" }
+warpspec-trace = { path = "../trace" }
 
 # passing Ctrl-C and SIGTERM to a checkpointing runner, which pauses on them
 [target.'cfg(unix)'.dependencies]
@@ -50,7 +55,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 # the Metal backend exists only on macOS
 [target.'cfg(target_os = "macos")'.dependencies]
 warpspec-metal = { path = "../metal", optional = true }
-warpspec-trace = { path = "../trace", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

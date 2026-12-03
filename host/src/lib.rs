@@ -34,7 +34,7 @@ mod liveness;
 mod memory;
 mod simulate;
 #[cfg(feature = "dynamic")]
-mod model_abi;
+pub mod model_abi;
 mod spill;
 pub mod trace;
 
@@ -794,7 +794,22 @@ mod gpu {
 /// models `M` lists, and prints its JSON
 pub fn main<M: Registry>() -> Result<()> {
     color_eyre::install()?;
-    let cmd = Cli::parse().cmd;
+    run_cli::<M>(Cli::parse())
+}
+
+/// [`main`] for a process that embeds the drivers, such as `warpspec` running a model it
+/// compiled itself: parses `args` (the program name first) as the runner's command line, and
+/// leaves installing an error report handler to the caller
+pub fn main_from<M: Registry, I, T>(args: I) -> Result<()>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    run_cli::<M>(Cli::parse_from(args))
+}
+
+fn run_cli<M: Registry>(cli: Cli) -> Result<()> {
+    let cmd = cli.cmd;
     cmd.validate::<M>()?;
     // cargo xtask verify gpu-suite's dry pass: the command line is fine, and nothing else runs
     if std::env::var_os("TLAGPU_ARGS_ONLY").is_some() {
