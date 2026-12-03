@@ -1,4 +1,4 @@
-/* The warpspec model ABI, version 4, for C99 (host/src/model_abi.rs is the reference)
+/* The warpspec model ABI, version 6, for C99 (host/src/model_abi.rs is the reference)
  *
  * A model library exports `warpspec_model_vtable`, returning a table that stays valid while
  * the library is loaded. A state is `words` 64-bit words. Every callback may run on many
@@ -12,7 +12,9 @@
  * 2's layout: successors reports its first overflow where Next meets it among the kept
  * successors, and traced_successors reports each copy of a successor, which --dump-dot and
  * --coverage need. Version 4 appends runtime, which a model running TLC's TLCGet, TLCSet,
- * Print or PrintT sets; a runner reads all four
+ * Print or PrintT sets. Version 5 appends pruned, for a model that checks the states CONSTRAINT
+ * or ACTION_CONSTRAINT prunes. Version 6 appends invariant_failed, which checks one invariant
+ * alone so --continue reports every invariant a state violates; a runner reads all six
  */
 #ifndef WARPSPEC_MODEL_ABI_H
 #define WARPSPEC_MODEL_ABI_H
@@ -21,7 +23,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define WS_ABI_VERSION 5u
+#define WS_ABI_VERSION 6u
 
 /* successors events, in the order Next generates the successors */
 #define WS_SUCC_KEPT 0u        /* generated, kept by the CONSTRAINT; `state` points at it */
@@ -191,6 +193,9 @@ typedef struct {
     const ws_model_runtime *runtime;
     /* version 5: for a model that checks pruned states, else NULL */
     const ws_model_pruned *pruned;
+    /* version 6, optional: the invariants_hold code of the invariant at the 1-based index k
+       into invariant_names alone, 0 when it holds; NULL with a runtime table */
+    uint32_t (*invariant_failed)(void *ctx, const uint64_t *state, uint32_t k);
 } ws_model_vtable;
 
 #endif

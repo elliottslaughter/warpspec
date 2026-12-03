@@ -1,5 +1,5 @@
 //! A lowered model as a model library: C99 that a C compiler builds into a shared library the
-//! CPU runner loads through the model ABI (host/src/model_abi.rs, version 4), so checking it
+//! CPU runner loads through the model ABI (host/src/model_abi.rs, version 6), so checking it
 //! runs no rustc
 //!
 //! [`lower_library`] writes the ABI's declarations (host/include/model_abi.h), the model in
@@ -125,11 +125,25 @@ static uint32_t ws_abi_live_step(void *ctx, const uint64_t *s, const uint64_t *t
 /// would pass a violation only a pruned state shows
 pub const PRUNED_CHECKS_ERROR: &str = "#error \"the model checks the states CONSTRAINT or ACTION_CONSTRAINT prunes, which the C lowering skips\"\n";
 
-/// The table and the entry point, with the liveness callbacks `live` names and the runtime
-/// table `runtime` names (`NULL` without either)
-fn vtable(live: Option<(&str, &str)>, runtime: Option<&str>) -> String {
+/// The callback that checks one invariant alone, after the glue
+const INVARIANT_FAILED_GLUE: &str = r#"
+static uint32_t ws_abi_invariant_failed(void *ctx, const uint64_t *s, uint32_t k) {
+    (void)ctx;
+    return ws_invariant_failed(s, k);
+}
+"#;
+
+/// The table and the entry point, with the liveness callbacks `live` names, the runtime
+/// table `runtime` names and the one-invariant check `invariant_failed` names (`NULL`
+/// without each)
+fn vtable(
+    live: Option<(&str, &str)>,
+    runtime: Option<&str>,
+    invariant_failed: Option<&str>,
+) -> String {
     let (state, step) = live.unwrap_or(("NULL", "NULL"));
     let runtime = runtime.unwrap_or("NULL");
+    let invariant_failed = invariant_failed.unwrap_or("NULL");
     format!(
         r#"
 static const ws_model_vtable ws_abi_vtable = {{
@@ -149,6 +163,7 @@ static const ws_model_vtable ws_abi_vtable = {{
     {runtime},
     /* the C lowering refuses a model that checks pruned states */
     NULL,
+    {invariant_failed},
 }};
 
 WS_EXPORT const ws_model_vtable *warpspec_model_vtable(void) {{
@@ -397,15 +412,15 @@ pub fn lower_library(src: &str, name: &str, layout: &Layout) -> Result<Lowered, 
     }
     let runtime = meta.runtime.map(|_| "&ws_abi_runtime");
     out.push_str(GLUE);
-    if live.is_some() {
+    let invariant_failed = crate::c99::invariant_failed(&low.module).then(|| {
+        out.push_str(INVARIANT_FAILED_GLUE);
+        "ws_abi_invariant_failed"
+    });
+    let live = live.map(|_| {
         out.push_str(LIVE_GLUE);
-        out.push_str(&vtable(
-            Some(("ws_abi_live_state", "ws_abi_live_step")),
-            runtime,
-        ));
-    } else {
-        out.push_str(&vtable(None, runtime));
-    }
+        ("ws_abi_live_state", "ws_abi_live_step")
+    });
+    out.push_str(&vtable(live, runtime, invariant_failed));
     Ok(Lowered {
         code: out,
         module: low.module,
