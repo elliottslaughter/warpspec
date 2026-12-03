@@ -1418,6 +1418,12 @@ impl WithModel for CpuDfid<'_> {
         if !args.skip_liveness && P::meta().live.on {
             bail!("--dfid checks invariants, []P properties and deadlock only; the model has other PROPERTIES, so pass --skip-liveness");
         }
+        // TLC's depth-first workers take successors in a random order, and under a VIEW the order
+        // picks which state stands for each view, so its counts and verdict follow no fixed order;
+        // the search also never stops at `INIT_ERROR`
+        if P::meta().view {
+            bail!("--dfid under the cfg's VIEW is not supported: which state stands for each view depends on the depth-first order, which TLC randomizes");
+        }
 
         crate::dfid::run::<P>(args.inline, max_depth, !args.trace.no_trace, args.deadlock::<P>())
     }
@@ -1434,6 +1440,11 @@ impl WithModel for Simulate<'_> {
     type Out = Result<Value>;
 
     fn run<P: Spec>(self) -> Result<Value> {
+        // the generated Init keeps one state per view, so a walk could not start from the others
+        if P::meta().view {
+            bail!("--simulate under the cfg's VIEW is not supported: the model's initial states are deduplicated by view, so a walk could not start from every one");
+        }
+
         crate::simulate::run::<P>(self.args, self.threads, self.sim)
     }
 }

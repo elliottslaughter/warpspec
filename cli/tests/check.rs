@@ -564,24 +564,33 @@ fn view_collapses_states_with_one_view() {
         "{all}"
     );
 
-    // --continue would note a view's evaluation error as an overflow and step past it
-    let out = run(&[
-        "check",
-        "cli/tests/specs/Countdown.tla",
-        "cli/tests/specs/CountdownView.cfg",
-        "--cpu",
-        "--continue",
-    ]);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    let all = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        all.contains("--continue under the cfg's VIEW is not supported"),
-        "{all}"
-    );
+    // --continue would step past a view's evaluation error, --dfid keeps a state per view in
+    // an order TLC randomizes, and --simulate could not start from every initial state
+    for mode in [&["--continue"][..], &["--dfid", "5"], &["--simulate"]] {
+        let out = run(&[
+            &[
+                "check",
+                "cli/tests/specs/Countdown.tla",
+                "cli/tests/specs/CountdownView.cfg",
+                "--cpu",
+            ][..],
+            mode,
+        ]
+        .concat());
+        assert_eq!(out.status.code(), Some(1), "{mode:?} {out:?}");
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            all.contains(&format!(
+                "{} under the cfg's VIEW is not supported",
+                mode[0]
+            )),
+            "{all}"
+        );
+    }
 }
 
 #[test]
