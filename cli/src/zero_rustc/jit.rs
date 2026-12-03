@@ -560,7 +560,18 @@ unsafe extern "C" fn overflow_slot(ctx: *mut c_void, s: *const u64) -> u32 {
     };
     // SAFETY: the ABI passes one state
     let st = unsafe { state(m, s) };
-    traced.overflow_slot(st).map_or(0, |k| k + 1)
+    // a sequence a pruned successor's slot cut short leaves the encoding too, as the search
+    // counts it
+    let slot = traced.overflow_slot(st).or_else(|| {
+        let mut first = None;
+        traced.traced_pruned(st, &mut |k, code, _| {
+            if code == PRUNED_TRUNCATED {
+                first.get_or_insert(k);
+            }
+        });
+        first
+    });
+    slot.map_or(0, |k| k + 1)
 }
 
 unsafe extern "C" fn traced_pruned(

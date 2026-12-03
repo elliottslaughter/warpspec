@@ -76,7 +76,8 @@ pub const SUCC_OVERFLOW: u32 = 2;
 /// a check TLC still makes on it. `state` points at one word whose low 32 bits are the code: an
 /// `invariants_hold` code, `PRUNED_PROPERTY` | 1 + an index into the liveness tables' `action`
 /// (with `INV_EVAL_ERROR` when evaluating it raised an error), or `PRUNED_TRUNCATED`. It follows
-/// the pruned successor's own event, once per copy Next generates, and is not a successor itself
+/// the kept successors and overflows Next generated before it, once per copy of the pruned
+/// successor, and is not a successor itself
 pub const SUCC_PRUNED: u32 = 3;
 
 /// Set in an `invariants_hold` code when evaluating the invariant raised an error TLC reports
@@ -1228,7 +1229,8 @@ impl<const W: usize> Spec for DynamicSpec<W> {
     }
 
     fn overflow_action(s: &[u64; W]) -> Option<OverflowAction> {
-        /// Whether a state's successors include an overflow event
+        /// Whether a state's successors include an overflow event, or a pruned successor whose
+        /// sequence its slot cut short, which leaves the encoding too
         struct Seen(bool);
         impl<St> GenSink<St> for Seen {
             fn generated(&mut self) {}
@@ -1236,7 +1238,9 @@ impl<const W: usize> Spec for DynamicSpec<W> {
             fn overflow(&mut self) {
                 self.0 = true;
             }
-            fn pruned(&mut self, _: u32) {}
+            fn pruned(&mut self, code: u32) {
+                self.0 |= code == PRUNED_TRUNCATED;
+            }
         }
         let mut seen = Seen(false);
         Self::successors(s, false, &mut seen);
@@ -1837,7 +1841,7 @@ mod tests {
             let err = unsafe { install(vt, None, ModelCode::Library(0)) }.err().map(|e| format!("{e:#}")).unwrap_or_default();
             assert!(err.contains(want), "want {want:?}, got {err:?}");
         };
-        refuse(&|v, _| v.abi_version = ABI_VERSION + 1, "ABI version 5");
+        refuse(&|v, _| v.abi_version = ABI_VERSION + 1, "ABI version 6");
         refuse(&|v, _| v.abi_version = 0, "ABI version 0");
         // a table of another version may be shorter than this one; only its version is read
         let short: &'static u64 = Box::leak(Box::new(7));
