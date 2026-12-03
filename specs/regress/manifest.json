@@ -1544,6 +1544,18 @@
           "stateDepth": 1
         }
       ]
+    },
+    {
+      "path": "specs/regress/AssumeLazy.tla",
+      "models": [
+        {
+          "path": "specs/regress/AssumeLazy.cfg",
+          "result": "success",
+          "distinctStates": 0,
+          "totalStates": 0,
+          "stateDepth": 0
+        }
+      ]
     }
   ]
 }

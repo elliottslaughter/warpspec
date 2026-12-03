@@ -7119,18 +7119,76 @@ impl<'a> Gen<'a> {
     }
 
     /// The value of `a` when `s` has no value, so `a \in s` or `a \subseteq s` is read through
-    /// the syntax of `s`; None when `s` has a value. A filter over a set TLC can list, it
-    /// builds as it evaluates it, so where that fails, such as on `1 \div 0` in the predicate,
-    /// that is TLC's error, raised after `a` is evaluated as TLC evaluates it first
+    /// the syntax of `s`, after evaluating what TLC evaluates to make `s` a value; None when
+    /// `s` has a value
     fn probe_set(&self, cx: &mut Cx, env: &Env<'a>, a: &'a Ast, s: &'a Ast) -> R<Option<V>> {
         let mut probe = cx.clone();
-        match self.ev(&mut probe, env, s) {
-            Ok(_) => Ok(None),
-            Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => {
-                self.ev(cx, env, a)?;
-                Err(m)
+        if self.ev(&mut probe, env, s).is_ok() {
+            return Ok(None);
+        }
+        // TLC evaluates `a` first
+        let x = self.ev(cx, env, a)?;
+        self.ev_set_parts(cx, env, s)?;
+        Ok(Some(x))
+    }
+
+    /// Evaluates what TLC evaluates to make `s`, a set `set_syntax` accepts, a value, though
+    /// no element is tested: the sets it is built from, with their checks and errors, and a
+    /// filter over a set TLC lists, which TLC builds then, predicate and all
+    fn ev_set_parts(&self, cx: &mut Cx, env: &Env<'a>, s: &'a Ast) -> R<()> {
+        let base = match s {
+            Ast::Prefix("SUBSET", y) => &**y,
+            Ast::SetFilter(b, _) if self.listed_by_tlc(env, &b.set) => {
+                let mut built = cx.clone();
+                match self.ev(&mut built, env, s) {
+                    Ok(_) => {
+                        *cx = built;
+                        return Ok(());
+                    }
+                    // TLC's error building the filter, where it fails as TLC's evaluation does
+                    Err(m)
+                        if m.starts_with(crate::cv::EVAL_ERROR)
+                            || crate::bundled::is_override_error(&m) =>
+                    {
+                        return Err(m);
+                    }
+                    // a filter the generator cannot build is still tested element by element
+                    Err(_) => &b.set,
+                }
             }
-            Err(_) => self.ev(cx, env, a).map(Some),
+            Ast::SetFilter(b, _) => &b.set,
+            Ast::Ident(n) => {
+                return match self.global_set_def(env, n) {
+                    Some(body) => self.ev_set_parts(cx, &None, body),
+                    None => Ok(()),
+                };
+            }
+            _ => return Ok(()),
+        };
+        if self.set_syntax(env, base) {
+            self.ev_set_parts(cx, env, base)
+        } else {
+            self.ev(cx, env, base).map(drop)
+        }
+    }
+
+    /// Whether TLC builds a filter over `t` when it evaluates it: when `t` is a set it lists,
+    /// such as an enumeration, an interval or what `\cup` or a set map gives. Over `SUBSET`, a
+    /// set of functions, records or tuples, `Seq` or `Nat`, TLC keeps the predicate and tests
+    /// it on the elements a membership asks about
+    fn listed_by_tlc(&self, env: &Env<'a>, t: &'a Ast) -> bool {
+        match t {
+            Ast::Prefix("SUBSET", _) | Ast::FuncSet(..) | Ast::RecordSet(_) | Ast::Product(_) => {
+                false
+            }
+            Ast::Apply(n, _) if n == "Seq" => false,
+            Ast::Ident(n) if matches!(n.as_str(), "Nat" | "Int" | "Real" | "STRING") => false,
+            Ast::SetFilter(b, _) => self.listed_by_tlc(env, &b.set),
+            Ast::Ident(n) => match self.global_def(env, n) {
+                Some(body) => self.listed_by_tlc(&None, body),
+                None => true,
+            },
+            _ => true,
         }
     }
 
@@ -7199,12 +7257,18 @@ impl<'a> Gen<'a> {
 
     /// The body of the definition `n` names when that is a module-level one without
     /// parameters, not shadowed, substituted or given a value by the cfg
-    fn global_set_def(&self, env: &Env<'a>, n: &str) -> Option<&'a Ast> {
+    fn global_def(&self, env: &Env<'a>, n: &str) -> Option<&'a Ast> {
         if lookup(env, n).is_some() || self.subst.contains_key(n) || self.consts.contains_key(n) {
             return None;
         }
         let d = self.defs.get(n).filter(|d| d.params.is_empty())?;
-        Some(&d.body).filter(|b| self.set_syntax(&None, b))
+        Some(&d.body)
+    }
+
+    /// `global_def`'s body when it is a set `mem_through` reads through
+    fn global_set_def(&self, env: &Env<'a>, n: &str) -> Option<&'a Ast> {
+        self.global_def(env, n)
+            .filter(|b| self.set_syntax(&None, b))
     }
 
     /// x \in s, for `s` that `set_syntax` accepts, or None when its value is a constant

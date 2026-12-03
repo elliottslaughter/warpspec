@@ -821,11 +821,22 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result
             let at = format!("{} of module {}", a.range, m.name);
             let mut cx = Cx::default();
             let why = match g.ev(&mut cx, &None, &a.expr) {
+                // a check that always fails, such as `Assert(FALSE, msg)`, is TLC's error
+                Ok(_)
+                    if cx
+                        .checks
+                        .iter()
+                        .any(|(c, k)| c == "false" && *k == stage::Kind::Error) =>
+                {
+                    bail!("ASSUME at {at}: an Assert in it fails")
+                }
                 // a check raised while staging is an error TLC would report if it were reached
                 Ok(_) if !cx.checks.is_empty() => "it raises runtime checks".to_string(),
                 Ok(V::C(CV::Bool(true))) => continue,
                 // TLC's words
                 Ok(V::C(CV::Bool(false))) => bail!("Assumption {at} is false"),
+                // a constant TLC evaluates and finds no Boolean
+                Ok(V::C(c)) => bail!("ASSUME at {at}: its value {c} is not a Boolean"),
                 Ok(v) => format!("it is not a constant boolean: {v:?}"),
                 Err(m) => m,
             };

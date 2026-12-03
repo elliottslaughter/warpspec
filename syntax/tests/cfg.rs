@@ -125,6 +125,7 @@ fn every_repo_config_parses() {
         [
             "AssumeBase.cfg",
             "AssumeFilter.cfg",
+            "AssumeLazy.cfg",
             "BlockDagTest.cfg",
             "PrintValues.cfg",
             "QualNative.cfg",

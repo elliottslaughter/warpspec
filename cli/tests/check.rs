@@ -494,6 +494,7 @@ fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
         ("ParamVarWith", "ParamVarWith", (4, 4, 4)),
         ("SubsetLazy", "SubsetLazy", (2, 4, 1)),
         ("SubsetNested", "SubsetNested", (2, 4, 1)),
+        ("AssumeLazy", "AssumeLazy", (0, 0, 0)),
     ] {
         let out = run(&[
             "check",
@@ -529,6 +530,8 @@ fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
         ("AssumeBase", "division by zero in 1 \\div 0"),
         ("AssumeFilter", "division by zero in 1 \\div 0"),
         ("AssumeNext", "division by zero in 1 \\div 0"),
+        ("AssumeAssert", "an Assert in it fails"),
+        ("AssumeNonBool", "its value 42 is not a Boolean"),
         (
             "QualWrapper",
             "Bitwise!shiftR is computed by TLC in Java, which the generator reproduces only for the operator in scope unqualified, not through a named instance",
@@ -547,6 +550,19 @@ fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
         assert_eq!(out.status.code(), Some(10), "{spec}: {}", stdout(&out));
         assert!(stdout(&out).contains(want), "{spec}: {}", stdout(&out));
     }
+    // the set a filter over Nat ranges over is evaluated though no element is tested
+    let out = run(&[
+        "check",
+        "specs/regress/SubsetBaseCheck.tla",
+        "specs/regress/SubsetBaseCheck.cfg",
+        "--cpu",
+    ]);
+    assert_ne!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("Error: Evaluating invariant Inv failed."),
+        "{}",
+        stdout(&out)
+    );
 }
 
 #[test]
@@ -1964,9 +1980,10 @@ fn skill_example_passes_and_its_documented_bug_is_caught() {
 
 #[test]
 fn unchecked_assumption_is_reported_on_a_pass() {
+    // TLC holds this ASSUME, which the generator cannot evaluate over Nat
     let out = run(&[
         "check",
-        "cli/tests/specs/AssertAssume.tla",
+        "cli/tests/specs/UncheckedAssume.tla",
         "--cpu",
         "--json",
     ]);
@@ -1976,17 +1993,28 @@ fn unchecked_assumption_is_reported_on_a_pass() {
     assert_eq!(
         v["unchecked_assumptions"],
         serde_json::json!([
-            "ASSUME at line 4, col 8 to line 4, col 38 of module AssertAssume not checked: it raises runtime checks"
+            "ASSUME at line 5, col 8 to line 5, col 45 of module UncheckedAssume not checked: cannot enumerate the infinite set Nat"
         ])
     );
 
-    let human = run(&["check", "cli/tests/specs/AssertAssume.tla", "--cpu"]);
+    let human = run(&["check", "cli/tests/specs/UncheckedAssume.tla", "--cpu"]);
     assert!(
         stdout(&human).contains(
-            "Warning: ASSUME at line 4, col 8 to line 4, col 38 of module AssertAssume not checked: it raises runtime checks. TLC evaluates every ASSUME first"
+            "Warning: ASSUME at line 5, col 8 to line 5, col 45 of module UncheckedAssume not checked: cannot enumerate the infinite set Nat. TLC evaluates every ASSUME first"
         ),
         "{}",
         stdout(&human)
+    );
+
+    // a failed Assert stops TLC before any state, with exit 10
+    let out = run(&["check", "cli/tests/specs/AssertAssume.tla", "--cpu"]);
+    assert_eq!(out.status.code(), Some(10), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains(
+            "Error: ASSUME at line 4, col 8 to line 4, col 38 of module AssertAssume: an Assert in it fails."
+        ),
+        "{}",
+        stdout(&out)
     );
 }
 
