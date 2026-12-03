@@ -351,10 +351,16 @@ fn capability(arch: &str) -> Option<u32> {
 
 type Cached = (Option<Vec<u8>>, Option<String>);
 
-/// The cached CUBIN and PTX under `key`, when there is at least one
+/// The cached CUBIN and PTX under `key`, when there is at least one. An empty CUBIN, or PTX
+/// with no `.version` directive, as a full disk or another tool may leave, reads as absent,
+/// so the caller compiles again and renames a whole file over it
 fn read_cached(dir: &Path, key: &str) -> Option<Cached> {
-    let cubin = std::fs::read(dir.join(format!("{key}.cubin"))).ok();
-    let ptx = std::fs::read_to_string(dir.join(format!("{key}.ptx"))).ok();
+    let cubin = std::fs::read(dir.join(format!("{key}.cubin")))
+        .ok()
+        .filter(|c| !c.is_empty());
+    let ptx = std::fs::read_to_string(dir.join(format!("{key}.ptx")))
+        .ok()
+        .filter(|p| p.lines().any(|l| l.trim_start().starts_with(".version")));
     (cubin.is_some() || ptx.is_some()).then_some((cubin, ptx))
 }
 
@@ -425,5 +431,26 @@ mod tests {
             options("sm_89").contains(&"--device-int128".to_string()),
             NVRTC_INT_BITS == 128
         );
+    }
+
+    /// A cached PTX file that is empty or has no `.version`, as a failed write leaves, is
+    /// written again rather than handed to the driver
+    #[test]
+    fn a_broken_ptx_cache_entry_is_written_again() {
+        let (model, rs) = wide_model();
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let first = compile_direct(&model, rs, "sm_89", Some(dir.path())).expect("PTX");
+        assert!(!first.cached);
+        let path = dir.path().join(format!("{}.ptx", first.key));
+        let whole = std::fs::read_to_string(&path).expect("the cached PTX");
+        let again = compile_direct(&model, rs, "sm_89", Some(dir.path())).expect("PTX");
+        assert!(again.cached);
+        for broken in ["", "// written by warpspec-ptx\n.target sm_89\n"] {
+            std::fs::write(&path, broken).expect("break the entry");
+            let k = compile_direct(&model, rs, "sm_89", Some(dir.path())).expect("PTX");
+            assert!(!k.cached, "{broken:?} read as a cache hit");
+            assert_eq!(k.ptx.as_deref(), Some(whole.as_str()));
+            assert_eq!(std::fs::read_to_string(&path).expect("rewritten"), whole);
+        }
     }
 }
