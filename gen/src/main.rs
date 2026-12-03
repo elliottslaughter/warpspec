@@ -1640,6 +1640,10 @@ fn compile_staged(
         )
         .map_err(e)?;
     let mut init = Vec::new();
+    // Init's branches can repeat a state, and Init is a set of states: kept once, in the
+    // order first reached, so the search finds the same levels and a simulation picks each
+    // initial state as often as any other
+    let mut seen = HashSet::new();
     let lay = g.layout.as_ref().unwrap();
     for b in &init_brs {
         if !b.pre.is_empty() || !b.post.is_empty() {
@@ -1700,7 +1704,9 @@ fn compile_staged(
             };
             g.pack_const(l, v, &mut words).map_err(e)?;
         }
-        init.push(words);
+        if seen.insert(words.clone()) {
+            init.push(words);
+        }
     }
 
     // Next: one slot per branch
@@ -2649,6 +2655,40 @@ mod tests {
         let (model, _) = run("ParamAssume").expect("a true ASSUME generates");
         assert_eq!((model.init.len(), model.init_generated), (0, 0));
         assert!(model.slots.is_empty());
+    }
+
+    /// Init's overlapping disjuncts give each initial state once, in the order first reached,
+    /// so a simulation picks each as often as any other
+    #[test]
+    fn init_keeps_each_state_once() {
+        let dir = std::env::temp_dir().join(format!("tla-gpu-gen-initdup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("InitDup.tla"),
+            "---- MODULE InitDup ----\nEXTENDS Naturals\nVARIABLE x\nInit == (x \\in 0..1) \\/ (x \\in 1..2)\nNext == x' = x\n====\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("InitDup.cfg"), "INIT Init\nNEXT Next\n").unwrap();
+        let args = Args::parse_from([
+            "tla-gpu-gen",
+            dir.join("InitDup.tla").to_str().unwrap(),
+            dir.join("InitDup.cfg").to_str().unwrap(),
+            dir.join("out.rs").to_str().unwrap(),
+        ]);
+        let (model, _) =
+            compile(&args, &BTreeMap::new(), &BTreeMap::new()).expect("InitDup generates");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((model.init.len(), model.init_generated), (3, 3));
+        assert_eq!(
+            model
+                .init
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            3,
+            "{:?}",
+            model.init
+        );
     }
 
     /// Specs SANY accepts that the tla-mc front end refused now generate: SanyFront has a proof

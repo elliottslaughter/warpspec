@@ -1775,6 +1775,69 @@ State 6: <Send(p2,0)>
         assert_eq!(v["backend"], "cpu", "{v}");
         assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
     }
+
+    /// `--simulate` walks the CPU runner's behaviors from the same seed, so the failure, its
+    /// trace and the counts are the CPU's, under `--gpu` and the default backend alike
+    #[test]
+    fn simulate_walks_the_cpu_s_behaviors_on_metal() {
+        let sim = |spec: &str, backend: &[&str], code: i32| {
+            let args = [
+                &["check", spec, "--simulate", "--seed", "3", "--json"][..],
+                backend,
+            ]
+            .concat();
+            let out = warpspec(&args)
+                .env_remove("WARPSPEC_NO_GPU")
+                .output()
+                .expect("run warpspec");
+            assert_eq!(
+                out.status.code(),
+                Some(code),
+                "{backend:?}: {}",
+                stdout(&out)
+            );
+            json(&out)
+        };
+        for (spec, code) in [
+            ("cli/tests/specs/Jugs.tla", 12),
+            ("cli/tests/specs/Countdown.tla", 11),
+            // an overflow computing a successor, whose trace names the action
+            ("specs/regress/TraceOverflow.tla", 75),
+        ] {
+            let cpu = sim(spec, &["--cpu"], code);
+            for backend in [&["--gpu"][..], &[]] {
+                let gpu = sim(spec, backend, code);
+                assert_eq!(gpu["backend"], "metal", "{gpu}");
+                assert_eq!(gpu["result"], cpu["result"], "{gpu}");
+                assert_eq!(gpu["violation"], cpu["violation"], "{gpu}");
+                assert_eq!(gpu["trace"], cpu["trace"], "{gpu}");
+                assert_eq!(gpu["error"], cpu["error"], "{gpu}");
+                assert_eq!(simulation_counts(&gpu), simulation_counts(&cpu), "{gpu}");
+            }
+        }
+        let quiet = sim("cli/tests/specs/Jugs.tla", &["--gpu", "--no-trace"], 12);
+        assert!(quiet["trace"].is_null(), "{quiet}");
+
+        // the kernels check invariants and deadlock only, as the CPU runner does
+        let live = run(&[
+            "check",
+            "specs/regress/LiveCounter.tla",
+            "specs/regress/LiveCounter.cfg",
+            "--simulate",
+            "--gpu",
+            "--json",
+        ]);
+        assert_eq!(live.status.code(), Some(1), "{}", stdout(&live));
+        let v = json(&live);
+        assert_eq!(v["error"]["kind"], "usage", "{v}");
+        assert!(
+            v["error"]["hint"]
+                .as_str()
+                .expect("hint")
+                .contains("--skip-liveness"),
+            "{v}"
+        );
+    }
 }
 
 #[test]
@@ -2796,6 +2859,7 @@ fn simulate_finds_the_same_violation_on_any_thread_count() {
             "3",
             "--threads",
             threads,
+            "--cpu",
             "--json",
         ]);
         assert_eq!(out.status.code(), Some(12), "{}", stdout(&out));
@@ -2831,12 +2895,6 @@ fn simulate_finds_the_same_violation_on_any_thread_count() {
     // the seed alone fixes the behaviors, the failure and the counts
     assert_eq!(one["trace"], four["trace"]);
     assert_eq!(simulation_counts(&one), simulation_counts(&four));
-    // the default backend says why it simulates on the CPU
-    let notes = one["notes"].to_string();
-    assert!(
-        notes.contains("--simulate has no GPU kernels yet"),
-        "{notes}"
-    );
 
     let human = run(&[
         "check",
@@ -2953,39 +3011,7 @@ fn simulate_safe_spec_walks_every_trace() {
 }
 
 #[test]
-fn simulate_refuses_gpu_and_unchecked_properties_with_hints() {
-    let gpu = run(&[
-        "check",
-        "cli/tests/specs/Jugs.tla",
-        "--simulate",
-        "--gpu",
-        "--json",
-    ]);
-    assert_eq!(gpu.status.code(), Some(1));
-    let v = json(&gpu);
-    assert_eq!(v["error"]["kind"], "usage");
-    assert!(
-        v["error"]["message"]
-            .as_str()
-            .expect("message")
-            .contains("--simulate"),
-        "{v}"
-    );
-    assert!(
-        v["error"]["hint"]
-            .as_str()
-            .expect("hint")
-            .contains("pass --cpu"),
-        "{v}"
-    );
-    let human = run(&["check", "cli/tests/specs/Jugs.tla", "--simulate", "--gpu"]);
-    assert_eq!(human.status.code(), Some(1));
-    assert!(
-        stdout(&human).contains("hint: drop --gpu or pass --cpu"),
-        "{}",
-        stdout(&human)
-    );
-
+fn simulate_refuses_unchecked_properties_with_hints() {
     let live = run(&[
         "check",
         "specs/regress/LiveCounter.tla",
@@ -4382,6 +4408,74 @@ fn checks_run_without_cargo_on_path() {
     let v = json(&out);
     assert_eq!(out.status.code(), Some(0), "{v}");
     assert_eq!(v["cpu_backend"], "jit", "{v}");
+}
+
+/// A GPU simulation's trace replays its failing behavior on the CPU runner
+/// (`gen-cpu-simulate --replay`), which the zero-rustc runner runs with no cargo on PATH:
+/// the behavior it walks alone is the one the whole run reported, with the same trace
+#[test]
+fn simulation_replays_without_cargo_on_path() {
+    let path = path_without_cargo();
+    let cache = tempfile::tempdir().expect("temp dir");
+    let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+        .args([
+            "check",
+            "cli/tests/specs/Jugs.tla",
+            "--simulate",
+            "--seed",
+            "3",
+            "--cpu",
+            "--json",
+        ])
+        .arg("--cache-dir")
+        .arg(cache.path())
+        .env("WARPSPEC_GEN", generator())
+        .env("PATH", &path)
+        .env_remove("WARPSPEC_CACHE_DIR")
+        .env_remove("WARPSPEC_CPU_BACKEND")
+        .current_dir(repo())
+        .output()
+        .expect("run warpspec");
+    let run = json(&out);
+    assert_eq!(out.status.code(), Some(12), "{run}");
+    assert_eq!(run["cpu_backend"], "jit", "{run}");
+    let failing = run["simulation"]["failing_trace"]
+        .as_u64()
+        .expect("a failing behavior");
+
+    // the model and its C lowering, as a check that handed its model to the CPU lowers it
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = dir.path().join("model.rs");
+    let lowered = Command::new(generator())
+        .arg(repo().join("cli/tests/specs/Jugs.tla"))
+        .arg(repo().join("cli/tests/specs/Jugs.cfg"))
+        .arg(&model)
+        .arg("--emit-c")
+        .arg(dir.path().join("model.c"))
+        .output()
+        .expect("run the generator");
+    assert!(
+        lowered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lowered.stderr)
+    );
+    let replay = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+        .arg("__runner")
+        .arg("--model")
+        .arg(&model)
+        .arg("--description")
+        .arg(dir.path().join("model.json"))
+        .args(["--", "gen-cpu-simulate", "--installed", "--threads", "1"])
+        .args(["--num-traces", "10000", "--depth", "100", "--seed", "3"])
+        .args(["--replay", &failing.to_string()])
+        .env("PATH", &path)
+        .output()
+        .expect("run the zero-rustc runner");
+    let v: Value = serde_json::from_str(stdout(&replay).trim())
+        .unwrap_or_else(|e| panic!("{e}: {}", stdout(&replay)));
+    assert!(!replay.status.success(), "{v}");
+    assert_eq!(v["simulation"]["failing_trace"], failing, "{v}");
+    assert_eq!(v["trace"], run["trace"], "{v}");
 }
 
 /// `auto` checks a model the zero-rustc backends cannot lower with rustc and says why; an

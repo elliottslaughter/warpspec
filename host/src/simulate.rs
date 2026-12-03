@@ -9,6 +9,12 @@
 //! in order, and when one fails the run reports the failure of the lowest-numbered behavior,
 //! with counts over the behaviors before it: every behavior below a failing one runs to its
 //! end, so the reported failure and the counts do not depend on scheduling either
+//!
+//! A step picks its successor as a reservoir of one picks from a stream, drawing a number
+//! for each successor the CONSTRAINT keeps after the first. The GPU kernels (metal/msl/sim.metal,
+//! cuda/cu/sim.cuh) pick that way as Next emits, with nowhere to keep the successors, and walk
+//! the same behaviors from a seed as this does, so `--replay` retraces a behavior the GPU
+//! found failing
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,6 +40,10 @@ pub struct SimArgs {
     /// The seed every behavior's random choices derive from; a random one when not given
     #[arg(long)]
     pub seed: Option<u64>,
+    /// Walk behavior N of the run alone, as the run with this seed walks it, for the
+    /// counterexample of a behavior the GPU found failing
+    #[arg(long, value_name = "N", requires = "seed")]
+    pub replay: Option<u64>,
 }
 
 /// A seed for a run that names none: 53 bits, so a JSON reader that holds numbers as doubles
@@ -68,15 +78,23 @@ impl Rng {
         mix(self.0)
     }
 
-    /// A uniform number below `n`, which is not 0 (Lemire's multiply and reject)
+    /// A uniform number below `n`, which is not 0 (Lemire's multiply and reject). The
+    /// threshold `2^64 mod n` is below `n`, so it is computed only when the low half is too
     fn below(&mut self, n: u64) -> u64 {
-        let threshold = n.wrapping_neg() % n;
-        loop {
-            let m = u128::from(self.next()) * u128::from(n);
-            if m as u64 >= threshold {
-                return (m >> 64) as u64;
+        let mut m = u128::from(self.next()) * u128::from(n);
+        if (m as u64) < n {
+            let threshold = n.wrapping_neg() % n;
+            while (m as u64) < threshold {
+                m = u128::from(self.next()) * u128::from(n);
             }
         }
+        (m >> 64) as u64
+    }
+
+    /// One of `n` successors, uniformly, as a reservoir of one picks from a stream: the j-th
+    /// from 0 replaces the pick with chance 1 / (j + 1), the first with no draw
+    fn pick(&mut self, n: usize) -> usize {
+        (1..n).fold(0, |p, j| if self.below(j as u64 + 1) == 0 { j } else { p })
     }
 }
 
@@ -205,7 +223,7 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
             break;
         }
 
-        path.push(ex.kept[rng.below(ex.kept.len() as u64) as usize]);
+        path.push(ex.kept[rng.pick(ex.kept.len())]);
     }
 
     Walk::Done { steps: path.len() as u64 - 1 }
@@ -284,6 +302,25 @@ fn run_walks<P: Spec>(plan: Plan, threads: NonZeroUsize) -> (Tally, Option<Failu
     (total, failure)
 }
 
+/// Behavior `id` of the run alone, its totals and its failure: what the run walks for it,
+/// whichever behaviors walk around it
+fn replay<P: Spec>(plan: Plan, id: u64) -> Result<(Tally, Option<Failure<P::St>>)> {
+    if id >= plan.traces {
+        bail!("--replay {id}: the run walks behaviors 0 to {}", plan.traces - 1);
+    }
+    let mut tally = Tally::default();
+    let mut path = Vec::new();
+    let mut ex = Expansion { kept: Vec::new(), generated: 0, overflow: false };
+    Ok(match walk::<P>(plan, id, 0, &AtomicU64::new(u64::MAX), &mut tally, &mut path, &mut ex) {
+        Walk::Done { steps } => {
+            (tally.completed, tally.steps, tally.max_depth) = (1, steps, steps);
+            (tally, None)
+        }
+        Walk::Failed(f) => (tally, Some(f)),
+        Walk::Abandoned => unreachable!("nothing stops a lone behavior"),
+    })
+}
+
 /// Walks the random behaviors `sim` asks for of model `P` on `threads` workers; the run's
 /// summary, or a `Stopped` error carrying it when a behavior fails
 pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Value> {
@@ -330,7 +367,11 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
         bail!("no initial state satisfies Init and the CONSTRAINT, so --simulate has no behavior to walk");
     }
 
-    match run_walks::<P>(plan, threads) {
+    let walked = match sim.replay {
+        Some(id) => replay::<P>(plan, id)?,
+        None => run_walks::<P>(plan, threads),
+    };
+    match walked {
         (tally, None) => Ok(summary(&tally, None)),
         (tally, Some(f)) => {
             let s = summary(&tally, Some(f.trace_id));
@@ -416,7 +457,7 @@ mod tests {
 
     #[test]
     fn violation_is_the_same_on_any_thread_count() {
-        let sim = SimArgs { num_traces: 2000, depth: 30, seed: Some(7) };
+        let sim = SimArgs { num_traces: 2000, depth: 30, seed: Some(7), replay: None };
         let one = simulate("trace_diehard", 1, sim).expect_err("the jugs reach 4 gallons");
         let many = simulate("trace_diehard", 6, sim).expect_err("the jugs reach 4 gallons");
         assert!(matches!(one.0, Cause::Invariant { .. }), "{:?}", one.0);
@@ -429,24 +470,51 @@ mod tests {
         assert_eq!(counts(&one.2), counts(&many.2));
         assert_eq!(one.2["simulation"]["seed"], 7);
         assert_eq!(one.2["simulation"]["traces_completed"], one.2["simulation"]["failing_trace"]);
+
+        // the failing behavior, walked alone, fails the same way with the same trace
+        let id = one.2["simulation"]["failing_trace"].as_u64().expect("a failing behavior");
+        let alone = simulate("trace_diehard", 1, SimArgs { replay: Some(id), ..sim }).expect_err("the same failure");
+        assert_eq!((alone.0, alone.1), (one.0, one.1));
+        assert_eq!(alone.2["simulation"]["failing_trace"], id);
+        // a behavior that passes walks alone to its end, and one past the run is refused
+        let passing = simulate("trace_diehard", 1, SimArgs { replay: Some(0), ..sim });
+        assert!(id == 0 || passing.is_ok_and(|v| v["simulation"]["traces_completed"] == 1));
+        let args = GenArgs { model: Some("trace_diehard".into()), lib: None, inline: false, skip_liveness: true, no_deadlock: false, installed: false, trace: crate::generated::TraceArgs { trace: false, no_trace: false, trace_limit: 1 << 20 } };
+        let past = crate::generated::with_spec::<crate::generated::Models, _>(&args, crate::generated::Simulate { args: &args, threads: 1, sim: &SimArgs { replay: Some(2000), ..sim } }).and_then(|r| r);
+        assert!(past.is_err_and(|e| e.to_string().contains("--replay 2000")));
+    }
+
+    /// A seed's behaviors are fixed: these counts are the GPU tests' expectations too
+    /// (metal/tests/sim.rs, lir/tests/cuda_host.rs), so CPU and GPU walk the same behaviors
+    #[test]
+    fn seeded_counts_are_fixed() {
+        let sim = SimArgs { num_traces: 2000, depth: 30, seed: Some(7), replay: None };
+        let (_, trace, summary) = simulate("trace_diehard", 3, sim).expect_err("the jugs reach 4 gallons");
+        let s = &summary["simulation"];
+        assert_eq!((s["failing_trace"].as_u64(), s["states_generated"].as_u64()), (Some(141), Some(25537)), "{summary}");
+        assert_eq!(trace.expect("a trace")["trace"].as_array().map(Vec::len), Some(27));
+        let sim = SimArgs { num_traces: 500, depth: 100, seed: Some(1), replay: None };
+        let v = simulate("ewd998_n3", 4, sim).expect("EWD998's invariants hold");
+        let s = &v["simulation"];
+        assert_eq!((s["states_generated"].as_u64(), s["max_depth_reached"].as_u64(), s["mean_depth"].as_f64()), (Some(156050), Some(100), Some(50.194)), "{v}");
     }
 
     #[test]
     fn deadlock_stops_with_its_path() {
-        let (err, trace, summary) = simulate("trace_deadlock", 3, SimArgs { num_traces: 50, depth: 100, seed: Some(1) }).expect_err("a deadlock");
+        let (err, trace, summary) = simulate("trace_deadlock", 3, SimArgs { num_traces: 50, depth: 100, seed: Some(1), replay: None }).expect_err("a deadlock");
         assert_eq!(err, Cause::Deadlock);
         let trace = trace.expect("a trace");
         assert_eq!(trace["violation"]["kind"], "deadlock");
         assert!(summary["simulation"]["failing_trace"].is_u64(), "{summary}");
 
         // without the deadlock check every behavior ends at the deadlocked state
-        let v = simulate_with("trace_deadlock", 3, SimArgs { num_traces: 50, depth: 100, seed: Some(1) }, true).expect("no deadlock reported");
+        let v = simulate_with("trace_deadlock", 3, SimArgs { num_traces: 50, depth: 100, seed: Some(1), replay: None }, true).expect("no deadlock reported");
         assert_eq!(v["simulation"]["traces_completed"], 50, "{v}");
     }
 
     #[test]
     fn overflow_stops_with_its_path_and_action() {
-        let (cause, trace, _) = simulate("trace_overflow", 2, SimArgs { num_traces: 50, depth: 100, seed: Some(3) }).expect_err("Div divides by zero at x = 2");
+        let (cause, trace, _) = simulate("trace_overflow", 2, SimArgs { num_traces: 50, depth: 100, seed: Some(3), replay: None }).expect_err("Div divides by zero at x = 2");
         assert_eq!(cause, Cause::Overflow);
         let trace = trace.expect("a trace");
         assert_eq!(trace["violation"], json!({"kind": "encoding overflow", "name": "Div"}));
@@ -459,7 +527,7 @@ mod tests {
 
     #[test]
     fn safe_model_walks_every_trace() {
-        let sim = SimArgs { num_traces: 300, depth: 40, seed: Some(11) };
+        let sim = SimArgs { num_traces: 300, depth: 40, seed: Some(11), replay: None };
         let v = simulate("voting", 4, sim).expect("Voting's invariant holds");
         let s = &v["simulation"];
         assert_eq!(s["traces_completed"], 300);

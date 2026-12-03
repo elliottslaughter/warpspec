@@ -1304,7 +1304,7 @@ mod tests {
         let t = args(None, true).trace;
         // --continue and --dfid run the same model through their own drivers
         // a fixed seed walks the same behaviors on one worker, so both runs see the same states
-        let sim = crate::simulate::SimArgs { num_traces: 200, depth: 20, seed: Some(11) };
+        let sim = crate::simulate::SimArgs { num_traces: 200, depth: 20, seed: Some(11), replay: None };
         let safety = GenArgs { skip_liveness: true, ..args(None, true) };
         let others = (!bfs_only).then(|| {
             (
