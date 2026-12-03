@@ -446,3 +446,43 @@ fn metal_traces_are_aliased_as_tlc_aliases_them() {
     assert_eq!(lasso.status.code(), Some(13), "{}", stdout(&lasso));
     assert_eq!(ours(&lasso), tlc("alias_lasso-w1.log"));
 }
+
+/// An ALIAS reads files against the directory warpspec runs in, as the generation and TLC
+/// do, not against the spec's
+#[test]
+fn an_alias_reads_files_where_the_check_runs() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (spec_dir, run_dir) = (dir.path().join("a/b"), dir.path().join("run"));
+    std::fs::create_dir_all(&spec_dir).expect("spec dir");
+    std::fs::create_dir_all(&run_dir).expect("run dir");
+    std::fs::write(dir.path().join("data.json"), "[7]").expect("data.json");
+    std::fs::write(
+        spec_dir.join("Read.tla"),
+        "---- MODULE Read ----\nEXTENDS Naturals, Json\nVARIABLE x\n\
+         Init == x = 0\nNext == x' = x + 1\nInv == x < 1\n\
+         Seen == [x |-> x, d |-> JsonDeserialize(\"../data.json\")]\n====\n",
+    )
+    .expect("write Read.tla");
+    std::fs::write(
+        spec_dir.join("Read.cfg"),
+        "INIT Init\nNEXT Next\nINVARIANT Inv\nALIAS Seen\n",
+    )
+    .expect("write Read.cfg");
+    let spec = spec_dir.join("Read.tla");
+    let out = warpspec(&[
+        "check",
+        spec.to_str().expect("utf-8 path"),
+        "--cpu",
+        "--json",
+    ])
+    .current_dir(&run_dir)
+    .output()
+    .expect("run warpspec");
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    assert_eq!(
+        v["trace"][1]["vars"],
+        serde_json::json!({"x": 1, "d": [7]}),
+        "{v}"
+    );
+}

@@ -658,6 +658,11 @@ fn slot_between<P: Spec>(from: &P::St, to: &P::St) -> Option<u32> {
     slot
 }
 
+/// Kept state `s` as TLC prints a state
+pub(crate) fn state_text<P: Spec>(s: &P::St) -> Result<String> {
+    Shown::Kept(s).text::<P>()
+}
+
 /// A state of a trace: one the search keeps, or the pruned state it ends in
 enum Shown<'a, St> {
     Kept(&'a St),

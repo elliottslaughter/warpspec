@@ -427,7 +427,8 @@ pub mod trace {
     }
 
     /// Every successor of `s` that Next builds and the CONSTRAINT keeps, each with the slot
-    /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them
+    /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them and
+    /// as many times
     pub fn successors<F: FnMut(u32, &State)>(s: &State, mut f: F) {
         let m = super::enabled(s);
         let mut w = 0;
@@ -439,7 +440,7 @@ pub mod trace {
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
                 if r & 3 == super::BUILT && r >> 2 > 0 {
-                    f(k, &t);
+                    for _ in 0..r >> 2 { f(k, &t); }
                 }
             }
             w += 1;

@@ -73,20 +73,21 @@ Of 86 tlaplus/Examples configurations with liveness properties, 66 match TLC on 
 
 | Outcome | Models |
 |---|---:|
-| Same distinct, generated and depth as TLC | 135 |
+| Same distinct, generated and depth as TLC | 137 |
 | Stops on the invariant or property TLC reports violated | 14 |
-| Not compared (below) | 3 |
-| **Generated** | **152** |
-| Refused at generation | 39 |
+| Not compared (below) | 4 |
+| **Generated** | **155** |
+| Refused at generation | 36 |
 
-`cargo xtask verify sweep-check` generates each model with its liveness properties enabled and checks them on the CPU, falling back to `--skip-liveness` only for models whose temporal properties the generator refuses or whose liveness graph passes the checker's memory budget. A row whose verdict differs from TLC's but matches the manifest's `soundResult`, a verdict TLC gets wrong, is marked `SOUND (TLC: ...)` and does not count as agreeing: under SYMMETRY TLC checks temporal properties over its orbits, which can miss a violation (`specs/regress/SymEdges.tla`) or report one no behavior has (`SymFairExit.tla`, `SymMutexSFStarve.cfg`), and warpspec checks them over every state. Of the 152 generated configurations, 144 run with liveness enabled and 8 fall back to safety only: MCWriteThroughCache, MCLiveWriteThroughCache, AllocatorImplementation and EWD998Chan (over 16 MB of generated Rust), Barrier (the generator refuses its `[][A]_v` property), DijkstraMutex's `LSpec-model` (ENABLED over a model value), glowingRaccoon's `product` (ENABLED over more than 256 candidates), and EWD998 (a state graph over the liveness memory budget).
+`cargo xtask verify sweep-check` generates each model with its liveness properties enabled and checks them on the CPU, falling back to `--skip-liveness` only for models whose temporal properties the generator refuses or whose liveness graph passes the checker's memory budget. A row whose verdict differs from TLC's but matches the manifest's `soundResult`, a verdict TLC gets wrong, is marked `SOUND (TLC: ...)` and does not count as agreeing: under SYMMETRY TLC checks temporal properties over its orbits, which can miss a violation (`specs/regress/SymEdges.tla`) or report one no behavior has (`SymFairExit.tla`, `SymMutexSFStarve.cfg`), and warpspec checks them over every state. Of the 155 generated configurations, 147 run with liveness enabled and 8 fall back to safety only: MCWriteThroughCache, MCLiveWriteThroughCache, AllocatorImplementation and EWD998Chan (over 16 MB of generated Rust), Barrier (the generator refuses its `[][A]_v` property), DijkstraMutex's `LSpec-model` (ENABLED over a model value), glowingRaccoon's `product` (ENABLED over more than 256 candidates), and EWD998 (a state graph over the liveness memory budget).
 
 The 14 violations, with the invariant or property both report: DieHard, MCDieHarder and MCDieHardest (`NotSolved`), MissionariesAndCannibals (`Solution`), FourQueens and QueensPluscal (`NoSolutions`), MCCheckpointCoordinationFailure (`SafetyInvariant`), StaleShrinkV3Cascade and StaleShrinkV6TooShort (`Safety`), ACP_NB_WRONG_TLC (`AC1`), MC_spanning (`TypeOK`), both Tower of Hanoi configs (`NotSolved`), and SpecificationRefinement's `bad` (action property). EWD998 runs at `--int-bits 8`. All 28 single-worker TLC counterexample traces (`cargo xtask verify traces`, 13 corpus + 15 trace fixtures) match TLC (27 identical canonical states, plus MissionariesAndCannibals's alternate shortest path re-verified by TLC).
 
-The 3 not compared:
+The 4 not compared:
 
 - `MCKVSSafetyLarge` does not fit the CPU sweep (over 600 s on 4 threads; its 594,616,815-state GPU counts are in the table above).
 - `c1cs` and `CarTalkPuzzle/Model_3` have no TLC result to compare with.
+- `SpanTreeRandom` draws its graph with `RandomElement`, and warpspec's seeded draw is not TLC's. With the graph warpspec draws substituted into `SpanTree.tla`, TLC gives the same 66,078 distinct and 1,065,839 generated states at depth 6.
 
 No generated model gives a count or verdict that differs from TLC's; `EWD998Chan`, whose channels mix two record shapes, packs them as variant records and matches TLC's counts. All 173 regression fixtures in `specs/regress/` also pass: safety, liveness (`Live*.cfg`), CONSTRAINT-pruned checks (`Pruned*.cfg`), bundled-module/front-end, and counterexample-trace fixtures.
 
@@ -95,13 +96,13 @@ No generated model gives a count or verdict that differs from TLC's; `EWD998Chan
 | Cause | Models |
 |---|---:|
 | Missing/unbounded type shape or runtime-domain function sets | 8 |
-| Java overrides, I/O, randomness or missing module (`IOEnv`, `JsonSerialize`, `CSVWrite`, `RandomElement`, `TLCGet`, `POSTCONDITION`, `Common`) | 8 |
+| Java overrides for each state, POSTCONDITION or missing module (`IOEnvExec`, `TLCGet("level")` in an invariant, `POSTCONDITION`, `Common`) | 4 |
 | VIEW | 5 |
 | Runtime recursion or generation over 120 s (`CoffeeCan3000Beans`, `MCQuicksort`, `MCbtree`, `TLCSailfish1/2`) | 5 |
 | Infinite sets or huge `SUBSET` (`Seq(S)`, `Int`, `SUBSET` of 32 elements) | 3 |
 | Bitsets over more than 4,096 elements | 3 |
 | Temporal inside action or non-SPECIFICATION fairness | 2 |
-| Other single constructs | 5 |
+| Other single constructs (`TestMCReachability`'s `@@` over a runtime domain, among others) | 6 |
 
 ### TLC references
 

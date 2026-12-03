@@ -42,7 +42,7 @@ specifications/LoopInvariance/MCQuicksort.cfg	timeout	4548	over 120 s
 specifications/Majority/MCMajority.cfg	ok	2733	1 words, 5 slots, 1092 initial states, deadlock check false, 0 liveness checks
 specifications/MisraReachability/MCParReach.cfg	ok	393	1 words, 25 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/MisraReachability/MCReachabilityTestAllGraphs.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true, 0 liveness checks
-specifications/MisraReachability/MCReachabilityTestRandomGraphs.cfg	rejected	0	ASSUME 1: unsupported operator RandomElement on [C(Sym(Subset(Set([Model("n1"), Model("n2"), Model("n3"), Model("n4")]))))]
+specifications/MisraReachability/MCReachabilityTestRandomGraphs.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true, 0 liveness checks
 specifications/MisraReachability/MCReachable.cfg	ok		1 words, 10 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	ok		1 words, 1 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/Moving_Cat_Puzzle/CatEvenBoxes.cfg	ok	48	1 words, 4 slots, 48 initial states, deadlock check true, 0 liveness checks
@@ -83,7 +83,7 @@ specifications/SlushProtocol/SlushLarge.cfg	ok		3 words, 107 slots, 1 initial st
 specifications/SlushProtocol/SlushMedium.cfg	ok		2 words, 72 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/SlushProtocol/SlushSmall.cfg	ok	274678	2 words, 69 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/SpanningTree/SpanTree.cfg	ok	1236	1 words, 14 slots, 1 initial states, deadlock check false, 0 liveness checks
-specifications/SpanningTree/SpanTreeRandom.cfg	rejected		unsupported operator RandomElement on [C(Sym(Subset(Set([Model("n2"), Model("n3"), Model("n4"), Model("n5"), Model("n6")]))))]
+specifications/SpanningTree/SpanTreeRandom.cfg	ok		1 words, 24 slots, 1 initial states, deadlock check false, 0 liveness checks
 specifications/SpanningTree/SpanTreeTest4Nodes.cfg	ok	3984	1 words, 12 slots, 64 initial states, deadlock check false, 0 liveness checks
 specifications/SpanningTree/SpanTreeTest5Nodes.cfg	rejected		Edges: no TypeOK type, and Init does not enumerate before a layout: SUBSET of 32 elements is too large to enumerate
 specifications/SpecificationRefinement/abstract.cfg	ok	4	1 words, 2 slots, 1 initial states, deadlock check false, 0 liveness checks
@@ -112,7 +112,7 @@ specifications/StaleViewShrink/StaleShrinkV3Cascade.cfg	ok		1 words, 14 slots, 1
 specifications/StaleViewShrink/StaleShrinkV6TooShort.cfg	ok		1 words, 14 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/Stones/Stones.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true, 0 liveness checks
 specifications/TLC/TestGraphs.cfg	rejected	2590	no definition Spec without parameters
-specifications/TLC/TestMCReachability.cfg	rejected		S: no TypeOK type, and Init does not enumerate before a layout: IOUtils!IOEnv is implemented by TLC in Java (I/O, randomness, the trace or its own value order), which the generator does not reproduce
+specifications/TLC/TestMCReachability.cfg	rejected		@@ of non-functions
 specifications/TeachingConcurrency/Simple.cfg	ok	723	1 words, 11 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/TeachingConcurrency/SimpleRegular.cfg	ok	277726	1 words, 33 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/TransitiveClosure/TransitiveClosure.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true, 0 liveness checks
@@ -160,7 +160,7 @@ specifications/echo/MCEcho.cfg	ok	75	1 words, 40 slots, 1 initial states, deadlo
 specifications/ewd426/TokenRing.cfg	ok	46656	1 words, 6 slots, 46656 initial states, deadlock check false, 0 liveness checks
 specifications/ewd687a/MCEWD687a.cfg	ok		1 words, 20 slots, 1 initial states, deadlock check false, 0 liveness checks
 specifications/ewd840/EWD840.cfg	ok	302	1 words, 12 slots, 192 initial states, deadlock check false, 0 liveness checks
-specifications/ewd840/EWD840_json.cfg	rejected	1566	invariant JsonInv: Json!JsonSerialize is implemented by TLC in Java (I/O, randomness, the trace or its own value order), which the generator does not reproduce
+specifications/ewd840/EWD840_json.cfg	ok	1566	1 words, 20 slots, 1024 initial states, deadlock check false, 0 liveness checks
 specifications/ewd840/SyncTerminationDetection.cfg	ok	129	1 words, 64 slots, 129 initial states, deadlock check true, 0 liveness checks
 specifications/ewd998/AsyncTerminationDetection.cfg	ok	4097	1 words, 29 slots, 17 initial states, deadlock check true, 0 liveness checks
 specifications/ewd998/EWD998.cfg	ok		1 words, 24 slots, 1024 initial states, deadlock check false, 0 liveness checks
@@ -168,10 +168,10 @@ specifications/ewd998/EWD998Small.cfg	ok		1 words, 15 slots, 192 initial states,
 specifications/ewd998/EWD998Chan.cfg	ok		4 words, 16 slots, 192 initial states, deadlock check false, 0 liveness checks
 specifications/ewd998/EWD998ChanID.cfg	rejected	14	VIEW is not supported
 specifications/ewd998/EWD998ChanID_export.cfg	rejected		invariant PostInv: unknown name EWD998Chan!EWD998!terminationDetected
-specifications/ewd998/EWD998ChanID_shiviz.cfg	rejected		invariant Inv: unsupported operator TLCGet on [C(Str("level"))]
+specifications/ewd998/EWD998ChanID_shiviz.cfg	rejected		invariant Inv: TLCGet("level") needs a count of the search TLC keeps as it explores; the generated model does not track it yet (move the call into an ASSUME or a constant definition, or check this spec with TLC) (at EWD998ChanID_shiviz.tla:50:5)
 specifications/ewd998/EWD998ChanTrace.cfg	rejected		POSTCONDITION is not supported
 specifications/ewd998/EWD998PCal.cfg	rejected	321370	no `network \in S` or `network \subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: network[_]: initial functions differ in domain
-specifications/ewd998/SmokeEWD998_SC.cfg	rejected		ASSUME 1: CSV!CSVWrite is implemented by TLC in Java (I/O, randomness, the trace or its own value order), which the generator does not reproduce
+specifications/ewd998/SmokeEWD998_SC.cfg	rejected		ASSUME 2: IOUtils!IOEnvExec is implemented by TLC in Java (I/O, randomness, the trace or its own value order), which the generator does not reproduce
 specifications/glowingRaccoon/clean.cfg	ok	63	1 words, 4 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/glowingRaccoon/product.cfg	ok	305	2 words, 4 slots, 1 initial states, deadlock check false, 0 liveness checks
 specifications/glowingRaccoon/stages.cfg	ok	83	1 words, 4 slots, 1 initial states, deadlock check false, 0 liveness checks

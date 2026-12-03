@@ -1793,6 +1793,30 @@
       ]
     },
     {
+      "path": "specs/regress/JavaBuiltins.tla",
+      "models": [
+        {
+          "path": "specs/regress/JavaBuiltins.cfg",
+          "result": "success",
+          "distinctStates": 6,
+          "totalStates": 55,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/JavaEffects.tla",
+      "models": [
+        {
+          "path": "specs/regress/JavaEffects.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
       "path": "specs/regress/CrossTypeEq.tla",
       "models": [
         {

@@ -35,6 +35,7 @@ specifications/LoopInvariance/MCBinarySearch.cfg	s_loopinvariance_mcbinarysearch
 specifications/Majority/MCMajority.cfg	s_majority_mcmajority	success 2733/3459/6	success 2733/3459/6	PASS
 specifications/MisraReachability/MCParReach.cfg	s_misrareachability_mcparreach	success 393/747/18 [misrareachability_mcparreach-w1.log]	success 393/747/18	PASS
 specifications/MisraReachability/MCReachabilityTestAllGraphs.cfg	s_misrareachability_mcreachabilitytestallgraphs	success 0/0/0	success 0/0/0	PASS
+specifications/MisraReachability/MCReachabilityTestRandomGraphs.cfg	s_misrareachability_mcreachabilitytestrandomgraphs	success 0/0/0	success 0/0/0	PASS
 specifications/MisraReachability/MCReachable.cfg	s_misrareachability_mcreachable	success 8/11/6 [misrareachability_mcreachable-w1.log]	success 8/11/6	PASS
 specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	s_missionariesandcannibals_missionariesandcannibals	safety failure: Solution [missionariesandcannibals_missionariesandcannibals-w1.log]	invariant violated: Solution	PASS
 specifications/Moving_Cat_Puzzle/CatEvenBoxes.cfg	s_moving_cat_puzzle_catevenboxes	success 48/128/1 [moving_cat_puzzle_catevenboxes-w1.log]	success 48/128/1	PASS
@@ -128,6 +129,7 @@ specifications/echo/MCEcho.cfg	s_echo_mcecho	success 75/116/16	success 75/116/16
 specifications/ewd426/TokenRing.cfg	s_ewd426_tokenring	success 46656/248832/1 [ewd426_tokenring-w1.log]	success 46656/248832/1	PASS
 specifications/ewd687a/MCEWD687a.cfg	s_ewd687a_mcewd687a	success 18028/137161/27 [ewd687a_mcewd687a-w1.log]	success 18028/137161/27	PASS
 specifications/ewd840/EWD840.cfg	s_ewd840_ewd840	success 302/2001/9 [ewd840_ewd840-w1.log]	success 302/2001/9	PASS
+specifications/ewd840/EWD840_json.cfg	s_ewd840_ewd840_json	success 1566/15986/12	success 1566/15986/12	PASS
 specifications/ewd840/SyncTerminationDetection.cfg	s_ewd840_syncterminationdetection	success 129/3722/1 [ewd840_syncterminationdetection-w1.log]	success 129/3722/1	PASS
 specifications/ewd998/AsyncTerminationDetection.cfg	s_ewd998_asyncterminationdetection	success 4097/53271/14 [ewd998_asyncterminationdetection-w1.log]	success 4097/53271/14	PASS
 specifications/ewd998/EWD998.cfg	s_ewd998_ewd998	success 248006200/2696907118/104 [ewd998-n4-w1.log]	success 248006200/2696907118/104	PASS (safety only) (--int-bits 8)
