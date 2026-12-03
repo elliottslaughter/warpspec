@@ -27,14 +27,30 @@ pub enum Failure {
         name: String,
     },
     Deadlock,
+    /// Building a successor of the last state overflowed the encoding, in the slot that first
+    /// did, when the model names one
+    Overflow {
+        slot: Option<u32>,
+    },
 }
 
 impl Failure {
-    /// The state the trace search looks for
-    pub fn target(&self) -> Target {
+    /// The state the breadth-first trace search looks for, which has no target for a
+    /// successor that overflowed
+    pub fn target(&self) -> Option<Target> {
         match self {
-            Failure::Invariant { code, .. } => Target::Invariant(*code),
-            Failure::Deadlock => Target::Deadlock,
+            Failure::Invariant { code, .. } => Some(Target::Invariant(*code)),
+            Failure::Deadlock => Some(Target::Deadlock),
+            Failure::Overflow { .. } => None,
+        }
+    }
+
+    /// The invariant code of the successor past a walk's last state that the trace ends on,
+    /// for `label`
+    pub fn end(&self) -> Option<u32> {
+        match self {
+            Failure::Invariant { code, .. } => Some(*code),
+            Failure::Deadlock | Failure::Overflow { .. } => None,
         }
     }
 }
@@ -49,15 +65,31 @@ pub struct Rendered {
 
 /// `path`, decoded with `layout`, as TLC prints a counterexample and as JSON
 pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
+    let n = path.states.len();
     let (kind, name, head) = match failure {
         Failure::Deadlock => ("deadlock", None, "Error: Deadlock reached.".to_string()),
+        Failure::Overflow { slot: Some(k) } => {
+            let a = layout.slot_name(*k);
+            (
+                "encoding overflow",
+                Some(a),
+                format!(
+                    "Error: Encoding overflow computing a successor of state {n} with action {a}"
+                ),
+            )
+        }
+        Failure::Overflow { slot: None } => (
+            "encoding overflow",
+            None,
+            format!("Error: Encoding overflow computing a successor of state {n}"),
+        ),
         Failure::Invariant {
             kind: InvKind::Violated,
             name,
             ..
         } => (
             "invariant",
-            Some(name),
+            Some(name.as_str()),
             format!("Error: Invariant {name} is violated"),
         ),
         Failure::Invariant {
@@ -66,7 +98,7 @@ pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
             ..
         } => (
             "invariant evaluation error",
-            Some(name),
+            Some(name.as_str()),
             format!("Error: Evaluating invariant {name} failed"),
         ),
         Failure::Invariant {
@@ -75,7 +107,7 @@ pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
             ..
         } => (
             "invariant encoding overflow",
-            Some(name),
+            Some(name.as_str()),
             format!("Error: Encoding overflow evaluating invariant {name}"),
         ),
     };
@@ -180,7 +212,6 @@ mod tests {
     #[test]
     fn renders_as_the_cpu_runner() {
         let path = Path {
-            target: Target::Invariant(1),
             states: vec![vec![0], vec![5]],
             slots: vec![1],
         };
@@ -200,13 +231,24 @@ mod tests {
         );
 
         let init = Path {
-            target: Target::Invariant(1),
             states: vec![vec![0]],
             slots: vec![],
         };
         assert_eq!(
             render(&jugs(), &init, &f).text,
             "Error: Invariant NotSolved is violated by the initial state:\n/\\ big = 0\n/\\ small = 0\n\n"
+        );
+        let over = render(&jugs(), &path, &Failure::Overflow { slot: Some(0) });
+        assert!(
+            over.text.starts_with(
+                "Error: Encoding overflow computing a successor of state 2 with action FillSmallJug.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n"
+            ),
+            "{}",
+            over.text
+        );
+        assert_eq!(
+            over.json["violation"].to_string(),
+            r#"{"kind":"encoding overflow","name":"FillSmallJug"}"#
         );
         let dead = render(&jugs(), &init, &Failure::Deadlock);
         assert!(

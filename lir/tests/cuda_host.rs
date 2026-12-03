@@ -52,6 +52,30 @@ fn cuda_tu(code: &str, meta: &ModelMeta) -> String {
     )
 }
 
+/// The CUDA translation unit of cuda/cu/sim.cuh's walks over model/gen/`name`, built for the
+/// host, which walks `traces` behaviors of at most `depth` steps from `seed`
+fn sim_tu(name: &str, traces: u64, depth: u64, seed: u64) -> (String, ModelMeta) {
+    let low =
+        lower_model(&model(name), name, Dialect::Cuda).unwrap_or_else(|b| panic!("{name}: {b}"));
+    let meta = low.meta;
+    let words = meta.words as u64;
+    let init: Vec<String> = meta.init.iter().map(|w| format!("{w}ull")).collect();
+    let tu = format!(
+        "#define WS_HOST\n#define WS_W {words}\n#include \"{prelude}\"\n{code}\n#include \"{sim}\"\n\
+         #define WS_NINIT {n}ull\n#define WS_SIM_TRACES {traces}ull\n#define WS_SIM_DEPTH {depth}ull\n\
+         #define WS_SIM_SEED {seed}ull\n#define WS_SIM_DEADLOCK {deadlock}\n\
+         static const unsigned long long ws_init_words[] = {{{init}}};\n#include \"{driver}\"\n",
+        prelude = root().join("cuda/cu/prelude.cuh").display(),
+        code = low.code,
+        sim = root().join("cuda/cu/sim.cuh").display(),
+        n = meta.init.len() as u64 / words,
+        deadlock = meta.check_deadlock,
+        init = init.join(", "),
+        driver = host_dir().join("sim.h").display(),
+    );
+    (tu, meta)
+}
+
 /// The MSL translation unit, as tests/lower.rs builds it: metal/msl/prelude.metal behind the
 /// MSL shim
 fn msl_tu(code: &str, meta: &ModelMeta) -> String {
@@ -165,6 +189,56 @@ fn cuda_stops_where_tlc_does_on_the_host() {
         got.ends_with(&format!("\"stop\":\"invariant\",\"code\":{code}}}")),
         "{got}"
     );
+}
+
+/// cuda/cu/sim.cuh walks the behaviors the CPU walks from a seed: the counts are
+/// host/src/simulate.rs `seeded_counts_are_fixed`'s and metal/tests/sim.rs's, built with the
+/// undefined behavior and address sanitizers
+#[test]
+fn cuda_simulates_the_cpu_s_behaviors_on_the_host() {
+    let sanitize = ["-fsanitize=undefined,address", "-fno-sanitize-recover=all"];
+    let run = |name: &str, traces, depth, seed| {
+        let (tu, meta) = sim_tu(name, traces, depth, seed);
+        let out =
+            build_run(&format!("{name}.sim"), &tu, &sanitize).unwrap_or_else(|e| panic!("{e}"));
+        let v: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|e| panic!("{out}: {e}"));
+        (v, meta)
+    };
+    let (v, meta) = run("trace_diehard", 2000, 30, 7);
+    assert_eq!(v["failing"], 141, "{v}");
+    assert_eq!(v["completed"], 141, "{v}");
+    // an invariant failed; the trace has the walk's states and the failing successor
+    assert_eq!(v["err"], 1, "{v}");
+    assert_eq!(v["failing_steps"].as_u64().unwrap() + 2, 27, "{v}");
+    assert_eq!(
+        v["generated"].as_u64().unwrap() + meta.init_generated,
+        25537,
+        "{v}"
+    );
+
+    let (v, meta) = run("ewd998_n3", 500, 100, 1);
+    assert_eq!(v["failing"], serde_json::Value::Null, "{v}");
+    assert_eq!(
+        (
+            v["completed"].as_u64(),
+            v["steps"].as_u64(),
+            v["max_depth"].as_u64()
+        ),
+        (Some(500), Some(25097), Some(100)),
+        "{v}"
+    );
+    assert_eq!(
+        v["generated"].as_u64().unwrap() + meta.init_generated,
+        156050,
+        "{v}"
+    );
+
+    // a deadlock (16) and an overflow computing a successor (4)
+    assert_eq!(run("trace_deadlock", 50, 100, 1).0["err"], 16);
+    assert_eq!(run("trace_overflow", 50, 100, 3).0["err"], 4);
+    let (v, _) = run("trace_initinv", 10, 10, 1);
+    assert!(v["init_failure"].is_u64(), "{v}");
 }
 
 /// Checked-in models whose search takes more than about two seconds on the host (most for

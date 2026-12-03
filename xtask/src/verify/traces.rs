@@ -463,7 +463,8 @@ fn run_host(hosts: &[PathBuf], cfg: &str, timeout: Duration) -> Result<Result<Va
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StateMatch {
-    /// TLC printed an ALIAS whose fields do not overlap the model's state variables
+    /// TLC printed an ALIAS whose fields do not overlap the trace's, as a sweep runner's
+    /// unaliased trace does (`warpspec check` prints the ALIAS's fields as TLC does)
     Alias,
     /// Every shared variable matches canonically on every step
     Exact,
@@ -496,12 +497,21 @@ fn compare_states(steps: &[Value], tlc: &[TlcState]) -> StateMatch {
     }
 }
 
+/// A step's variables as TLA+ text: under an ALIAS, `tla` holds the ALIAS's fields and
+/// `unaliased` the state's own
+fn state_tla(step: &Value) -> Option<&serde_json::Map<String, Value>> {
+    step.get("unaliased")
+        .and_then(|u| u.get("tla"))
+        .or_else(|| step.get("tla"))
+        .and_then(Value::as_object)
+}
+
 /// Extracts bare TLA+ identifiers from printed state values that are model values (excluding
 /// string literals, booleans and record field names before `|->`)
 fn model_values_in(steps: &[Value]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for step in steps {
-        let Some(tla) = step.get("tla").and_then(Value::as_object) else {
+        let Some(tla) = state_tla(step) else {
             continue;
         };
         for val in tla.values().filter_map(Value::as_str) {
@@ -557,7 +567,7 @@ fn verify_alternate_with_tlc(
         tla_src.push_str(&format!("CONSTANTS {}\n", mvs.join(", ")));
     }
     for (idx, step) in steps.iter().enumerate() {
-        let Some(tla) = step.get("tla").and_then(Value::as_object) else {
+        let Some(tla) = state_tla(step) else {
             return Err(format!("state {} missing tla map", idx + 1));
         };
         if tla.is_empty() {

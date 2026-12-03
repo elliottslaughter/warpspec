@@ -11,9 +11,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use color_eyre::eyre::{Result, bail, eyre};
+use serde_json::Value;
 
-use super::{Agreement, Got, Oracle, Outcome, parse_run};
-use crate::util::{self, Catalog, Waited, capture, py_splitlines, py_strip, say};
+use super::{Agreement, Got, Oracle, Outcome, counts_of, parse_run};
+use crate::util::{self, Catalog, ManifestModel, Waited, capture, py_splitlines, py_strip, say};
 
 /// The sweep's settings, each with the environment variable the Python script read
 #[derive(Clone, Debug)]
@@ -153,6 +154,42 @@ pub fn judge(oracle: &Oracle, got: &Got, safety_only: bool) -> (String, String) 
 
     exp.push_str(&oracle.source_suffix());
     (exp, verdict)
+}
+
+/// `verdict`, or `SOUND (TLC: ...)` when the run disagrees with TLC but reports the model's
+/// `soundResult`, a verdict TLC gets wrong, and its `summary` has the recorded counts, which
+/// are TLC's whatever the verdict and must all be recorded. Such a row does not count as agreeing with TLC
+pub fn sound(
+    m: &ManifestModel,
+    got: &Got,
+    summary: Option<&Value>,
+    expected: &str,
+    verdict: String,
+) -> Result<String> {
+    let Some(s) = &m.sound else {
+        return Ok(verdict);
+    };
+    let want = Outcome::from_result(s, m.counts);
+    if let Outcome::Other(_) = want {
+        bail!(
+            "{}: the manifest's soundResult {s:?} is not a verdict",
+            m.cfg_path
+        );
+    }
+    // TLC's counts are what a SOUND row still agrees on, so it needs all of them
+    let Some(c) = m.counts else {
+        bail!(
+            "{}: a soundResult needs the manifest's distinctStates, totalStates and stateDepth",
+            m.cfg_path
+        );
+    };
+    let counted = summary.and_then(|v| counts_of(v).ok()) == Some(c);
+    Ok(match want.compare(got) {
+        Agreement::Exact | Agreement::OutcomeOnly if verdict == "FAIL" && counted => {
+            format!("SOUND (TLC: {expected})")
+        }
+        _ => verdict,
+    })
 }
 
 /// The expected column for a model that never ran
@@ -371,11 +408,18 @@ impl Sweep<'_> {
         }
 
         let c = last.expect("the loop runs at least once");
-        let (got, _) = parse_run(c.status.success(), &c.stdout, &c.both(), 120)?;
+        let (got, summary) = parse_run(c.status.success(), &c.stdout, &c.both(), 120)?;
         let head = fs::read_to_string(self.out_dir.join(format!("{}.rs", g.name)))?;
         let safety_only =
             self.opts.spill.is_some() || util::first_chars(&head, 4000).contains("SAFETY ONLY");
         let (expected, verdict) = judge(&oracle, &got, safety_only);
+        let verdict = sound(
+            self.catalog.get(&g.cfg)?,
+            &got,
+            summary.as_ref(),
+            &expected,
+            verdict,
+        )?;
         Ok(row(expected, got.to_string(), &verdict))
     }
 
