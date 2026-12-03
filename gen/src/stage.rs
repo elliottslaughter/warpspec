@@ -434,6 +434,11 @@ const MAX_SPLIT: usize = 256;
 /// The most `let` temporaries one generation stages before it gives up
 const MAX_TEMPS: usize = 4_000_000;
 
+/// Whether a sequence type's elements fit a word each, as reading one into a u64 needs
+fn elem_fits_word(t: &Ty) -> bool {
+    matches!(t, Ty::Seq { elem, .. } if elem.width().is_ok_and(|e| e <= 64))
+}
+
 pub fn mask(width: u32) -> u64 {
     if width >= 64 {
         u64::MAX
@@ -448,6 +453,69 @@ fn mentions(a: &Ast, n: &str) -> bool {
         || tla_mc::compile::children(a)
             .into_iter()
             .any(|c| mentions(c, n))
+}
+
+/// The Rust integer a packed sequence lives in: u64, or u128 for one wider than a word.
+/// Every u64 sequence's code reads as it did before wide ones existed
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Word {
+    wide: bool,
+}
+
+impl Word {
+    pub fn of(t: &Ty) -> Word {
+        Word { wide: t.is_wide() }
+    }
+
+    /// The bits a sequence of this word may grow to, so a u64 sequence never turns u128
+    pub fn room(self) -> u32 {
+        if self.wide { crate::ty::WIDE_BITS } else { 64 }
+    }
+
+    pub fn ty(self) -> &'static str {
+        if self.wide { "u128" } else { "u64" }
+    }
+
+    pub fn zero(self) -> &'static str {
+        if self.wide { "0u128" } else { "0u64" }
+    }
+
+    /// `e`, a u64, as this word
+    pub fn up(self, e: &str) -> String {
+        if self.wide {
+            format!("(({e}) as u128)")
+        } else {
+            e.to_string()
+        }
+    }
+
+    /// `e`, of this word and at most 64 bits wide, as a u64
+    pub fn down(self, e: &str) -> String {
+        if self.wide {
+            format!("(({e}) as u64)")
+        } else {
+            e.to_string()
+        }
+    }
+
+    /// The low `width` bits, as a literal of this word
+    pub fn mask(self, width: u32) -> String {
+        if self.wide && width > 64 {
+            let m = if width >= 128 {
+                u128::MAX
+            } else {
+                (1u128 << width) - 1
+            };
+            format!("{m:#x}")
+        } else {
+            format!("{:#x}", mask(width))
+        }
+    }
+
+    /// The literal word `n`
+    pub fn lit(self, n: impl std::fmt::Display) -> String {
+        format!("{n}{}", self.ty())
+    }
 }
 
 fn bv(v: &V) -> R<String> {
@@ -1705,7 +1773,10 @@ impl<'a> Gen<'a> {
                     (Seq(x, _), Seq(y, _)) if Self::seq_kin(x, y) => Self::seq_wider(x, y),
                     // different element types: one holding both arms' elements, when it fits
                     (Seq(x, _), Seq(y, _)) => Self::ty_join(x, y)
-                        .filter(|j| j.width().is_ok_and(|w| w <= 64))
+                        .filter(|j| {
+                            let room = Word::of(x).room().max(Word::of(y).room());
+                            j.width().is_ok_and(|w| w <= room) && elem_fits_word(j)
+                        })
                         .map(Rc::new)
                         .ok_or_else(|| {
                             format!("IF between sequences of types {x:?} and {y:?} with no common packed type")
@@ -1728,9 +1799,10 @@ impl<'a> Gen<'a> {
                     .fold(t, |t, g| Self::seq_room(&t, g.len()));
                 let x = Self::under(cx, &cs, true, |cx| self.encode(cx, &t, &a))?;
                 let y = Self::under(cx, &cs, false, |cx| self.encode(cx, &t, &b))?;
+                let w = Word::of(&t);
                 Seq(
                     t,
-                    self.t(cx, "u64", format!("if {cs} {{ {x} }} else {{ {y} }}")),
+                    self.t(cx, w.ty(), format!("if {cs} {{ {x} }} else {{ {y} }}")),
                 )
             }
             (Set(..), _) | (_, Set(..)) => {
@@ -2901,6 +2973,7 @@ impl<'a> Gen<'a> {
     /// s[i], 1-based; out of range reads padding, which TLC would report as an error
     pub fn seq_at(&self, cx: &mut Cx, t: &Ty, c: &str, i: &V) -> R<V> {
         let (lw, ew, _) = Self::seq_parts(t);
+        let w = Word::of(t);
         let Ty::Seq { elem, .. } = t else {
             unreachable!()
         };
@@ -2914,21 +2987,21 @@ impl<'a> Gen<'a> {
             V::C(CV::Int(k)) => self.t(
                 cx,
                 "u64",
-                format!(
+                w.down(&format!(
                     "({c} >> {}) & {:#x}",
                     lw as i64 + ew as i64 * (k - 1),
                     mask(ew)
-                ),
+                )),
             ),
             _ => {
                 let k = iv(i)?;
                 self.t(
                     cx,
                     "u64",
-                    format!(
+                    w.down(&format!(
                         "{c}.wrapping_shr(({lw} + {ew} * ({k} - 1)) as u32) & {:#x}",
                         mask(ew)
-                    ),
+                    )),
                 )
             }
         };
@@ -2966,14 +3039,15 @@ impl<'a> Gen<'a> {
 
     fn seq_tail(&self, cx: &mut Cx, t: &Rc<Ty>, c: &str) -> V {
         let (lw, ew, _) = Self::seq_parts(t);
+        let w = Word::of(t);
         let m = mask(lw);
         // a one-element sequence filling the word has no second element to shift down
-        if lw + ew >= 64 {
+        if lw + ew >= w.room() {
             return V::Seq(
                 t.clone(),
                 self.t(
                     cx,
-                    "u64",
+                    w.ty(),
                     format!("({c} & {m:#x}).wrapping_sub(1) & {m:#x}"),
                 ),
             );
@@ -2982,7 +3056,7 @@ impl<'a> Gen<'a> {
             t.clone(),
             self.t(
                 cx,
-                "u64",
+                w.ty(),
                 format!(
                     "(({c} >> {}) << {lw}) | (({c} & {m:#x}).wrapping_sub(1) & {m:#x})",
                     lw + ew
@@ -2993,11 +3067,12 @@ impl<'a> Gen<'a> {
 
     fn seq_append(&self, cx: &mut Cx, t: &Rc<Ty>, c: &str, x: &V) -> R<V> {
         let (lw, ew, cap) = Self::seq_parts(t);
+        let w = Word::of(t);
         let Ty::Seq { elem, cap_c, .. } = &**t else {
             unreachable!()
         };
-        let raw = self.encode(cx, elem, x)?;
-        // the result gets one more slot when it still fits a word, so an Append that a Tail
+        let raw = w.up(&format!("({})", self.encode(cx, elem, x)?));
+        // the result gets one more slot when it still fits its word, so an Append that a Tail
         // trims back (`IF Len(s) > L THEN Tail(s) ELSE s`) stays in range; storing it into a
         // variable checks the length against that variable's cap and kind. The wider type is
         // no CONSTRAINT bound, so a further Append past its physical room is an overflow
@@ -3007,16 +3082,17 @@ impl<'a> Gen<'a> {
             cap_c: false,
         };
         let (wl, _, _) = Self::seq_parts(&wide);
-        if wl + ew * (cap as u32 + 1) <= 64 {
+        if wl + ew * (cap as u32 + 1) <= w.room() {
             let c = self.seq_cast(cx, t, c, &wide);
-            let len = self.t(cx, "u64", format!("{c} & {:#x}", mask(wl)));
-            let full = mask(wl + ew * (cap as u32 + 1));
-            return Ok(V::Seq(Rc::new(wide), self.t(cx, "u64", format!("((({c} & !{:#x}) | ({raw}).wrapping_shl(({wl} + {ew} * {len}) as u32)) | ({len} + 1)) & {full:#x}", mask(wl)))));
+            let len = self.t(cx, "u64", w.down(&format!("{c} & {:#x}", mask(wl))));
+            let full = w.mask(wl + ew * (cap as u32 + 1));
+            let next = w.up(&format!("({len} + 1)"));
+            return Ok(V::Seq(Rc::new(wide), self.t(cx, w.ty(), format!("((({c} & !{:#x}) | {raw}.wrapping_shl(({wl} + {ew} * {len}) as u32)) | {next}) & {full}", mask(wl)))));
         }
         // no room for another slot: past a CONSTRAINT cap the successor is pruned, which is
         // exact when the result is stored as is; a Tail that trims it back in the same action
         // would lose a state, and only a wider word would keep it
-        let len = self.t(cx, "u64", format!("{c} & {:#x}", mask(lw)));
+        let len = self.t(cx, "u64", w.down(&format!("{c} & {:#x}", mask(lw))));
         self.check(
             cx,
             format!("{len} < {cap}"),
@@ -3026,8 +3102,9 @@ impl<'a> Gen<'a> {
                 Kind::Overflow
             },
         );
-        let full = mask(lw + ew * cap as u32);
-        Ok(V::Seq(t.clone(), self.t(cx, "u64", format!("((({c} & !{:#x}) | ({raw}).wrapping_shl(({lw} + {ew} * {len}) as u32)) | ({len} + 1)) & {full:#x}", mask(lw)))))
+        let full = w.mask(lw + ew * cap as u32);
+        let next = w.up(&format!("({len} + 1)"));
+        Ok(V::Seq(t.clone(), self.t(cx, w.ty(), format!("((({c} & !{:#x}) | {raw}.wrapping_shl(({lw} + {ew} * {len}) as u32)) | {next}) & {full}", mask(lw)))))
     }
 
     /// Whether two packed sequence types differ only in their cap
@@ -3044,7 +3121,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// `t` with room for `n` elements while that still fits a word. Past a word the value
+    /// `t` with room for `n` elements while that still fits its word. Past it the value
     /// can't be held, and a later `Tail` could have brought it back in range, so the type
     /// keeps `t`'s cap as an overflow bound rather than a CONSTRAINT that would prune it
     fn seq_room(t: &Rc<Ty>, n: usize) -> Rc<Ty> {
@@ -3065,7 +3142,7 @@ impl<'a> Gen<'a> {
             cap: Some(n),
             cap_c: false,
         };
-        if wide.width().is_ok_and(|w| w <= 64) {
+        if wide.width().is_ok_and(|w| w <= Word::of(t).room()) {
             Rc::new(wide)
         } else {
             Rc::new(Ty::Seq {
@@ -3081,10 +3158,14 @@ impl<'a> Gen<'a> {
     fn seq_cast(&self, cx: &mut Cx, from: &Ty, c: &str, to: &Ty) -> String {
         let (fl, ew, fcap) = Self::seq_parts(from);
         let (tl, _, tcap) = Self::seq_parts(to);
+        let (wf, wt) = (Word::of(from), Word::of(to));
         if fl == tl && fcap <= tcap {
-            return c.to_string();
+            if wf == wt {
+                return c.to_string();
+            }
+            return self.t(cx, wt.ty(), Self::conv(wf, wt, c));
         }
-        let len = self.t(cx, "u64", format!("{c} & {:#x}", mask(fl)));
+        let len = self.t(cx, "u64", wf.down(&format!("{c} & {:#x}", mask(fl))));
         if fcap > tcap {
             let Ty::Seq { cap_c, .. } = to else {
                 unreachable!()
@@ -3099,20 +3180,29 @@ impl<'a> Gen<'a> {
                 },
             );
         }
-        let body = mask(ew * fcap.min(tcap) as u32);
+        let body = wf.mask(ew * fcap.min(tcap) as u32);
         if fl == tl {
             // same length field, so only the slots past `to`'s cap go
             return self.t(
                 cx,
-                "u64",
-                format!("{c} & {:#x}", mask(tl + ew * tcap as u32)),
+                wt.ty(),
+                Self::conv(wf, wt, &format!("{c} & {}", wf.mask(tl + ew * tcap as u32))),
             );
         }
-        self.t(
-            cx,
-            "u64",
-            format!("((({c} >> {fl}) & {body:#x}) << {tl}) | {len}"),
-        )
+        let moved = Self::conv(wf, wt, &format!("(({c} >> {fl}) & {body})"));
+        self.t(cx, wt.ty(), format!("({moved} << {tl}) | {}", wt.up(&len)))
+    }
+
+    /// `e`, held in word `from`, as word `to`; narrowing keeps the low 64 bits, which hold
+    /// all of a value that fits `to`
+    fn conv(from: Word, to: Word, e: &str) -> String {
+        if from == to {
+            e.to_string()
+        } else if !from.wide {
+            to.up(e)
+        } else {
+            from.down(e)
+        }
     }
 
     /// `c`, a packed sequence of type `from`, repacked as `to`, a sequence type with another
@@ -3122,13 +3212,14 @@ impl<'a> Gen<'a> {
     fn seq_recast(&self, cx: &mut Cx, from: &Ty, c: &str, to: &Ty) -> R<String> {
         let (fl, _, fcap) = Self::seq_parts(from);
         let (tl, tew, tcap) = Self::seq_parts(to);
+        let (wf, wt) = (Word::of(from), Word::of(to));
         let Ty::Seq {
             elem: telem, cap_c, ..
         } = to
         else {
             unreachable!()
         };
-        let len = self.t(cx, "u64", format!("{c} & {:#x}", mask(fl)));
+        let len = self.t(cx, "u64", wf.down(&format!("{c} & {:#x}", mask(fl))));
         if fcap > tcap {
             self.check(
                 cx,
@@ -3140,7 +3231,7 @@ impl<'a> Gen<'a> {
                 },
             );
         }
-        let mut parts = vec![len.clone()];
+        let mut parts = vec![wt.up(&len)];
         for k in 1..=fcap.min(tcap) {
             let inside = self.t(cx, "bool", format!("{k}u64 <= {len}"));
             let raw = Self::under(cx, &inside, true, |cx| {
@@ -3149,12 +3240,13 @@ impl<'a> Gen<'a> {
             })?;
             if tew > 0 {
                 parts.push(format!(
-                    "(if {inside} {{ ({raw}) << {} }} else {{ 0 }})",
+                    "(if {inside} {{ {} << {} }} else {{ 0 }})",
+                    wt.up(&format!("({raw})")),
                     tl + tew * (k as u32 - 1)
                 ));
             }
         }
-        Ok(self.t(cx, "u64", parts.join(" | ")))
+        Ok(self.t(cx, wt.ty(), parts.join(" | ")))
     }
 
     /// The packed type of a runtime value's every possible value, when it has one: integers
@@ -3225,7 +3317,8 @@ impl<'a> Gen<'a> {
                     cap: *cap,
                     cap_c: false,
                 };
-                if w.width().is_ok_and(|b| b <= 64) {
+                // elements stay within a word even in a u128 sequence
+                if w.width().is_ok_and(|b| b <= Word::of(t).room()) && elem_fits_word(&w) {
                     Rc::new(w)
                 } else {
                     t.clone()
@@ -3493,6 +3586,10 @@ impl<'a> Gen<'a> {
     /// A value read from `raw`, a u64 holding exactly `t.width()` bits
     pub fn decode(&self, cx: &mut Cx, t: &Ty, raw: &str) -> R<V> {
         let w = t.width()?;
+        // only a sequence is held in a u128; an aggregate holding one is never packed whole
+        if w > 64 && !t.is_wide() {
+            return Err(format!("a value of {w} bits does not fit a word: {t:?}"));
+        }
         Ok(match t {
             Ty::Int { lo, .. } if w == 0 => V::C(CV::Int(lo.unwrap())),
             Ty::Int { lo, hi, .. } => self.ti(
@@ -3557,9 +3654,14 @@ impl<'a> Gen<'a> {
         })
     }
 
-    /// The `t.width()` bits that encode `v`, recording range checks
+    /// The `t.width()` bits that encode `v`, recording range checks: a u64, or a u128 for a
+    /// sequence wider than a word
     pub fn encode(&self, cx: &mut Cx, t: &Ty, v: &V) -> R<String> {
         let w = t.width()?;
+        // only a sequence is held in a u128; an aggregate holding one is never packed whole
+        if w > 64 && !t.is_wide() {
+            return Err(format!("a value of {w} bits does not fit a word: {t:?}"));
+        }
         // one of several constants into an aggregate type: each member's encoding, whose
         // checks hold only when the value is that member
         if let V::E(u, c) = v
@@ -3581,7 +3683,7 @@ impl<'a> Gen<'a> {
                 });
             }
             // an inferred universe Next has not widened yet holds no value
-            return Ok(acc.unwrap_or_else(|| "0u64".into()));
+            return Ok(acc.unwrap_or_else(|| Word::of(t).zero().into()));
         }
         Ok(match t {
             Ty::Int { lo, hi, lo_e, hi_e } => {
@@ -3653,6 +3755,7 @@ impl<'a> Gen<'a> {
                 V::Seq(t2, c) => self.seq_recast(cx, t2, c, t)?,
                 _ => {
                     let (lw, ew, _) = Self::seq_parts(t);
+                    let wd = Word::of(t);
                     let Some(g) = graph(v) else {
                         return Err(format!("expected a sequence, got {v:?}"));
                     };
@@ -3660,7 +3763,7 @@ impl<'a> Gen<'a> {
                     // values as one would make it equal to one
                     if seq_graph(v).is_none() {
                         self.check(cx, "false".into(), Kind::Overflow);
-                        return Ok("0u64".into());
+                        return Ok(wd.zero().into());
                     }
 
                     if g.len() > cap.unwrap() {
@@ -3673,12 +3776,12 @@ impl<'a> Gen<'a> {
                                 Kind::Overflow
                             },
                         );
-                        return Ok("0u64".into());
+                        return Ok(wd.zero().into());
                     }
-                    let mut parts = vec![format!("{}u64", g.len())];
+                    let mut parts = vec![wd.lit(g.len())];
                     for (i, (_, x)) in g.iter().enumerate() {
                         let e = self.encode(cx, elem, x)?;
-                        parts.push(format!("({e} << {})", lw + ew * i as u32));
+                        parts.push(format!("({} << {})", wd.up(&e), lw + ew * i as u32));
                     }
                     format!("({})", parts.join(" | "))
                 }
@@ -3757,8 +3860,9 @@ impl<'a> Gen<'a> {
         })
     }
 
-    /// The constant bits of `v` (generation time, for initial states)
-    pub fn encode_const(&self, t: &Ty, v: &CV) -> R<u64> {
+    /// The constant bits of `v` (generation time, for initial states); only a sequence wider
+    /// than a word has bits past the low 64
+    pub fn encode_const(&self, t: &Ty, v: &CV) -> R<u128> {
         let bad = || format!("initial value {v} does not fit {t:?}");
         Ok(match t {
             Ty::Var { shapes, fields } => {
@@ -3766,7 +3870,7 @@ impl<'a> Gen<'a> {
                     return Err(bad());
                 };
                 let names = CV::set(fs.iter().map(|(n, _)| CV::Str(n.clone())).collect());
-                let mut m = *shapes.idx.get(&names).ok_or_else(bad)? as u64;
+                let mut m = *shapes.idx.get(&names).ok_or_else(bad)? as u128;
                 let mut off = clog2(shapes.len() as u128);
                 for (n, ft) in fields {
                     let fw = ft.width()?;
@@ -3786,12 +3890,12 @@ impl<'a> Gen<'a> {
                 if x < lo.unwrap() || x > hi.unwrap() {
                     return Err(bad());
                 }
-                (x - lo.unwrap()) as u64
+                (x - lo.unwrap()) as u128
             }
-            Ty::Bool => v.as_bool()? as u64,
-            Ty::Enum(u) => *u.idx.get(v).ok_or_else(bad)? as u64,
+            Ty::Bool => v.as_bool()? as u128,
+            Ty::Enum(u) => *u.idx.get(v).ok_or_else(bad)? as u128,
             Ty::Set(u) => {
-                let mut m = 0u64;
+                let mut m = 0u128;
                 for x in v.elems()? {
                     m |= 1 << u.idx.get(&x).ok_or_else(bad)?;
                 }
@@ -3800,10 +3904,15 @@ impl<'a> Gen<'a> {
             Ty::Seq { elem, cap, .. } => {
                 let (lw, ew, _) = Self::seq_parts(t);
                 let g = v.graph().ok_or_else(bad)?;
-                if g.len() > cap.unwrap() {
+                // a function whose domain is not 1..n is no sequence, though it may fit one
+                let keyed = g
+                    .iter()
+                    .enumerate()
+                    .all(|(i, (k, _))| *k == CV::Int(i as i64 + 1));
+                if g.len() > cap.unwrap() || !keyed {
                     return Err(bad());
                 }
-                let mut m = g.len() as u64;
+                let mut m = g.len() as u128;
                 for (i, (_, x)) in g.iter().enumerate() {
                     m |= self.encode_const(elem, x)? << (lw + ew * i as u32);
                 }
@@ -3823,7 +3932,7 @@ impl<'a> Gen<'a> {
                     return Err(bad());
                 }
                 let mut off = 0;
-                let mut m = 0u64;
+                let mut m = 0u128;
                 for ((_, x), (_, ft)) in g.iter().zip(&kv) {
                     let fw = ft.width()?;
                     let bits = self.encode_const(ft, x)?;
@@ -3842,10 +3951,15 @@ impl<'a> Gen<'a> {
     pub fn pack_const(&self, lay: &Lay, v: &CV, words: &mut [u64]) -> R<()> {
         match lay {
             Lay::Leaf(p, t) => {
-                let bits = self.encode_const(t, v)?;
+                let bits = self.encode_const(t, v)? as u64;
                 if p.width > 0 {
                     words[p.w] |= bits << p.off;
                 }
+            }
+            Lay::Wide(lo, hi, t) => {
+                let bits = self.encode_const(t, v)?;
+                words[lo.w] |= bits as u64;
+                words[hi.w] |= ((bits >> 64) as u64) << hi.off;
             }
             Lay::Set(u, ps) => {
                 for x in v.elems()? {
@@ -3936,6 +4050,21 @@ impl<'a> Gen<'a> {
                 }
                 v
             }
+            Lay::Wide(lo, hi, t) => {
+                let raw = self.t(
+                    cx,
+                    "u128",
+                    format!(
+                        "({src}[{}] as u128) | ((({src}[{}] >> {}) & {:#x}) as u128) << 64",
+                        lo.w,
+                        hi.w,
+                        hi.off,
+                        mask(hi.width)
+                    ),
+                );
+                self.reads.borrow_mut().insert(raw.clone(), (src, lo.id));
+                V::Seq(Rc::new(t.clone()), raw)
+            }
             Lay::Set(u, ps) => {
                 let mut ws = Vec::new();
                 for p in ps {
@@ -3985,6 +4114,17 @@ impl<'a> Gen<'a> {
                 if p.width > 0 {
                     out.push((p.w, p.off, p.width, raw));
                 }
+            }
+            Lay::Wide(lo, hi, t) => {
+                if let V::Seq(_, c) = v
+                    && self.is_read(c, lo.id)
+                {
+                    return Ok(());
+                }
+                let raw = self.encode(cx, t, v)?;
+                let raw = self.t(cx, "u128", raw);
+                out.push((lo.w, lo.off, lo.width, format!("({raw} as u64)")));
+                out.push((hi.w, hi.off, hi.width, format!("(({raw} >> 64) as u64)")));
             }
             Lay::Set(u, ps) => {
                 let ws = self.to_mask(cx, v, u)?;
@@ -5127,6 +5267,9 @@ impl<'a> Gen<'a> {
                 let V::Seq(t, c0) = &xs[0] else {
                     unreachable!()
                 };
+                if xs.iter().any(|x| matches!(x, V::Seq(t, _) if t.is_wide())) {
+                    return Err("LongestCommonPrefix of sequences wider than a word".into());
+                }
                 let parts: Vec<(&str, u32, u32, usize)> = xs
                     .iter()
                     .map(|x| {
@@ -5762,10 +5905,15 @@ impl<'a> Gen<'a> {
             _ => format!("(({lw} + {ew} * ({} - 1)) as u32)", iv(key)?),
         };
         let m = mask(ew);
+        let w = Word::of(t);
+        let bits = w.up(&format!("(({raw}) & {m:#x})"));
         let upd = self.t(
             cx,
-            "u64",
-            format!("({c} & !({m:#x}u64.wrapping_shl({shift}))) | (({raw}) & {m:#x}).wrapping_shl({shift})"),
+            w.ty(),
+            format!(
+                "({c} & !({}.wrapping_shl({shift}))) | {bits}.wrapping_shl({shift})",
+                w.lit(format!("{m:#x}"))
+            ),
         );
         self.select(
             cx,
@@ -5826,6 +5974,8 @@ impl<'a> Gen<'a> {
         }
         let (_, ew, capa) = Self::seq_parts(&ta);
         let (_, _, capb) = Self::seq_parts(&tb);
+        let (wa, wb) = (Word::of(&ta), Word::of(&tb));
+        let room = wa.room().max(wb.room());
         let mut cap = capa + capb;
         while cap > 0
             && (Ty::Seq {
@@ -5834,7 +5984,7 @@ impl<'a> Gen<'a> {
                 cap_c: false,
             })
             .width()?
-                > 64
+                > room
         {
             cap -= 1;
         }
@@ -5846,19 +5996,22 @@ impl<'a> Gen<'a> {
         let (lw, _, _) = Self::seq_parts(&t);
         let (la, _, _) = Self::seq_parts(&ta);
         let (lb, _, _) = Self::seq_parts(&tb);
-        let na = self.t(cx, "u64", format!("{ca} & {:#x}", mask(la)));
-        let nb = self.t(cx, "u64", format!("{cb} & {:#x}", mask(lb)));
+        let w = Word::of(&t);
+        let na = self.t(cx, "u64", wa.down(&format!("{ca} & {:#x}", mask(la))));
+        let nb = self.t(cx, "u64", wb.down(&format!("{cb} & {:#x}", mask(lb))));
         self.check(cx, format!("{na} + {nb} <= {cap}"), Kind::Overflow);
-        let body_a = self.t(cx, "u64", format!("{ca} >> {la}"));
-        let body_b = self.t(cx, "u64", format!("{cb} >> {lb}"));
-        let full = mask(lw + ew * cap as u32);
+        // each operand's elements, in the result's word; the check above keeps both in it
+        let body_a = self.t(cx, w.ty(), Self::conv(wa, w, &format!("{ca} >> {la}")));
+        let body_b = self.t(cx, w.ty(), Self::conv(wb, w, &format!("{cb} >> {lb}")));
+        let full = w.mask(lw + ew * cap as u32);
+        let n = w.up(&format!("({na} + {nb})"));
         Ok(V::Seq(
             t,
             self.t(
                 cx,
-                "u64",
+                w.ty(),
                 format!(
-                    "((({body_a} | {body_b}.wrapping_shl(({ew} * {na}) as u32)) << {lw}) | ({na} + {nb})) & {full:#x}"
+                    "((({body_a} | {body_b}.wrapping_shl(({ew} * {na}) as u32)) << {lw}) | {n}) & {full}"
                 ),
             ),
         ))
@@ -6040,9 +6193,10 @@ impl<'a> Gen<'a> {
             unreachable!()
         };
         let len = self.seq_len(cx, t, c);
+        let w = Word::of(t);
         // each kept element goes in the next free slot; the length field in the low bits
         // counts them, and never passes Len(s), so it never carries into the elements
-        let mut acc = "0u64".to_string();
+        let mut acc = w.zero().to_string();
         for k in 1..=cap {
             let x = self.seq_at(cx, t, c, &V::C(CV::Int(k as i64)))?;
             let inside = self.arith(cx, "<=", V::C(CV::Int(k as i64)), len.clone())?;
@@ -6061,12 +6215,12 @@ impl<'a> Gen<'a> {
             if matches!(keep, V::C(CV::Bool(false))) {
                 continue;
             }
-            let raw = self.encode(cx, elem, &x)?;
-            let n = self.t(cx, "u64", format!("{acc} & {:#x}", mask(lw)));
-            let next = format!("(({acc} | ({raw}).wrapping_shl(({lw} + {ew} * {n}) as u32)) + 1)");
+            let raw = w.up(&format!("({})", self.encode(cx, elem, &x)?));
+            let n = self.t(cx, "u64", w.down(&format!("{acc} & {:#x}", mask(lw))));
+            let next = format!("(({acc} | {raw}.wrapping_shl(({lw} + {ew} * {n}) as u32)) + 1)");
             acc = self.t(
                 cx,
-                "u64",
+                w.ty(),
                 format!("if {} {{ {next} }} else {{ {acc} }}", bv(&keep)?),
             );
         }
@@ -6091,20 +6245,23 @@ impl<'a> Gen<'a> {
             "u64",
             format!("if {ni} >= {mi} {{ ({ni} - {mi} + 1) as u64 }} else {{ 0 }}"),
         );
+        let w = Word::of(t);
+        let (wt, bits) = (w.ty(), w.room());
         let body = self.t(
             cx,
-            "u64",
+            wt,
             format!(
-                "({c} >> {lw}).wrapping_shr(({ew} * ({mi} - 1)) as u32) & (if {k} * {ew} >= 64 {{ u64::MAX }} else {{ (1u64 << ({k} * {ew})) - 1 }})"
+                "({c} >> {lw}).wrapping_shr(({ew} * ({mi} - 1)) as u32) & (if {k} * {ew} >= {bits} {{ {wt}::MAX }} else {{ (1{wt} << ({k} * {ew})) - 1 }})"
             ),
         );
         let _ = cap;
+        let k_up = w.up(&k);
         Ok(V::Seq(
             t.clone(),
             self.t(
                 cx,
-                "u64",
-                format!("if {k} == 0 {{ 0 }} else {{ ({body} << {lw}) | {k} }}"),
+                wt,
+                format!("if {k} == 0 {{ 0 }} else {{ ({body} << {lw}) | {k_up} }}"),
             ),
         ))
     }

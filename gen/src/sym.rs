@@ -337,6 +337,20 @@ impl Emit<'_> {
                     }
                 }
             }
+            (Lay::Wide(a0, a1, t), Lay::Wide(b0, b1, t2)) => {
+                if encoding(t) != encoding(t2) {
+                    return Err(format!(
+                        "{path}: its type differs from its symmetric image's ({t:?} against {t2:?}), so SYMMETRY does not apply"
+                    ));
+                }
+                if !self.fixed(t, path)? {
+                    return Err(format!(
+                        "{path}: SYMMETRY over a sequence wider than a word whose elements it permutes is not supported"
+                    ));
+                }
+                self.copy(a0, b0, u32::MAX, NO_COND);
+                self.copy(a1, b1, u32::MAX, NO_COND);
+            }
             (Lay::Set(u, ps), Lay::Set(_, qs)) => {
                 let m = remap(u, self.p, path)?;
                 for (i, j) in m.iter().enumerate() {

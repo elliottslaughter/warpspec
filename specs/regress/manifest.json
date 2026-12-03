@@ -1302,6 +1302,54 @@
           "result": "evaluation error"
         }
       ]
+    },
+    {
+      "path": "specs/regress/LocalScope.tla",
+      "models": [
+        {
+          "path": "specs/regress/LocalScope.cfg",
+          "result": "success",
+          "distinctStates": 16,
+          "totalStates": 33,
+          "stateDepth": 7
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/LocalInstance.tla",
+      "models": [
+        {
+          "path": "specs/regress/LocalInstance.cfg",
+          "result": "success",
+          "distinctStates": 80,
+          "totalStates": 241,
+          "stateDepth": 11
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/LocalEnabled.tla",
+      "models": [
+        {
+          "path": "specs/regress/LocalEnabled.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/WideSeq.tla",
+      "models": [
+        {
+          "path": "specs/regress/WideSeq.cfg",
+          "result": "success",
+          "distinctStates": 29524,
+          "totalStates": 263873,
+          "stateDepth": 19
+        }
+      ]
     }
   ]
 }

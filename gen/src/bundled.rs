@@ -204,6 +204,12 @@ pub fn natives(
         .collect()
 }
 
+/// Whether the generator computes operator `op` of module `module` natively, as TLC's Java
+/// override does, when it is in scope
+pub fn has_native(module: &str, op: &str) -> bool {
+    NATIVE.iter().any(|(m, o, _)| *m == module && *o == op)
+}
+
 /// Whether TLC overrides operator `op` of module `module` in a way the generator refuses
 pub fn refused(module: &str, op: &str) -> bool {
     REFUSED

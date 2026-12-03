@@ -1037,11 +1037,13 @@ fn ty_calls(t: &Ty, raw: &str, l: usize, us: &mut Univs, o: &mut String) -> usiz
             let cap = cap.unwrap_or(0);
             let lw = crate::ty::clog2(cap as u128 + 1);
             let ew = elem.width().unwrap_or(0);
+            let w = crate::stage::Word::of(t);
+            let e = w.down(&format!("(r{l} >> ({lw} + {ew} * i{l})) & {:#x}", mask(ew)));
             write!(
                 o,
-                "{{ let r{l}: u64 = {raw}; let n{l} = (r{l} & {:#x}).min({cap}) as u32; v.open(Kind::Seq); let mut i{l} = 0u32; while i{l} < n{l} {{ let e{l}: u64 = (r{l} >> ({lw} + {ew} * i{l})) & {:#x}; ",
+                "{{ let r{l}: {} = {raw}; let n{l} = (r{l} & {:#x}).min({cap}) as u32; v.open(Kind::Seq); let mut i{l} = 0u32; while i{l} < n{l} {{ let e{l}: u64 = {e}; ",
+                w.ty(),
                 mask(lw),
-                mask(ew)
             )
             .unwrap();
             let d = ty_calls(elem, &format!("e{l}"), l + 1, us, o);
@@ -1126,6 +1128,19 @@ fn lay_calls(lay: &Lay, l: usize, us: &mut Univs, o: &mut String) -> usize {
     };
     match lay {
         Lay::Leaf(p, t) => ty_calls(t, &leaf(p), l, us, o),
+        Lay::Wide(lo, hi, t) => ty_calls(
+            t,
+            &format!(
+                "((s[{}] as u128) | (((s[{}] >> {}) & {:#x}) as u128) << 64)",
+                lo.w,
+                hi.w,
+                hi.off,
+                mask(hi.width)
+            ),
+            l,
+            us,
+            o,
+        ),
         Lay::Set(u, ps) => {
             let k = us.ix(u);
             o.push_str("v.open(Kind::Set); ");
