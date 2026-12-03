@@ -1572,6 +1572,12 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 let need = held >= fill || !part.pending.is_empty();
                 if over || (need && !can_grow) {
                     let why = if over { "the fingerprint table and frontier reached" } else { "the fingerprint table can grow no further within" };
+                    // the compact set checks the invariants of states whose view it already
+                    // holds, as `compact_view` says, so a VIEW run stops at the budget
+                    if P::meta().view {
+                        bail!("{why} the {} memory budget at depth {} with {held} states, and a run under the cfg's VIEW cannot move to the compact set and spill; raise --auto-ram, or set a fixed table with --slots", human_bytes(a.ram), tot.depth);
+                    }
+
                     eprintln!("{why} the {} memory budget at depth {} with {held} states; moving to the compact set and spilling to {}", human_bytes(a.ram), tot.depth, a.dir.display());
                     let at = chunks.get(from).copied().unwrap_or((cur.len(), 0));
                     let acc = crate::spill::Counts { gen_all: part.gen_all, gen_in: part.gen_in, expand: crate::spill::Faults { err: part.err, inv: part.inv }, ..Default::default() };

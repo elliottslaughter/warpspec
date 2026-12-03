@@ -186,6 +186,38 @@ fn symmetry_copies_of_visited_states_pass_unchecked_after_a_spill() {
 }
 
 #[test]
+fn a_view_run_stops_at_the_budget_rather_than_spill() {
+    // the compact set would check the invariants of states whose view it already holds
+    let dir = target().join("view-spill");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("spill dir");
+    let out = runner_bfs_output(
+        "specs/regress/ViewHistory.tla",
+        &[
+            "--threads",
+            "4",
+            "--auto-start",
+            "16",
+            "--auto-ram",
+            "128",
+            "--auto-spill-dir",
+            dir.to_str().expect("utf-8"),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("a run under the cfg's VIEW cannot move to the compact set and spill"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_dir(&dir).expect("spill dir").count(), 0);
+    // the table it starts with holds the search when the budget does
+    let (ok, v) = runner_bfs("specs/regress/ViewHistory.tla", &["--threads", "4"]);
+    assert!(ok, "{v}");
+    assert_eq!(v["extra"]["auto"]["spilled"], false, "{v}");
+}
+
+#[test]
 fn symmetry_keeps_inits_first_state_of_an_orbit_on_any_thread_count() {
     // Init lists x = a first in each orbit, and only x = b has a second successor
     let spec = "cli/tests/specs/SymInitWide.tla";
