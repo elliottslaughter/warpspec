@@ -167,10 +167,6 @@ pub enum CheckResult {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Deviation {
-    /// warpspec prunes by CONSTRAINT and ACTION_CONSTRAINT before it checks a successor's
-    /// invariants, where TLC checks them first: TLC agrees once the constraints are folded
-    /// into Init and Next
-    ConstraintOrder,
     /// Of a deadlock at depth d and a failed invariant at depth d + 1 found in the same
     /// level, warpspec reports the deadlock, where TLC reports whichever its queue reaches
     /// first
@@ -180,7 +176,6 @@ pub enum Deviation {
 impl Deviation {
     pub fn label(self) -> &'static str {
         match self {
-            Deviation::ConstraintOrder => "constraint_order",
             Deviation::DeadlockFirst => "deadlock_first",
         }
     }
@@ -209,10 +204,7 @@ pub struct Session<'a> {
     dir: PathBuf,
     module: String,
     dfid: u32,
-    /// The module and cfg with the constraints folded into Init and Next ([`Spec::folded`])
-    folded: Option<(String, String)>,
     tlc: BTreeMap<TlcModeKey, Run>,
-    tlc_folded: BTreeMap<TlcModeKey, Run>,
     /// TLC without the INVARIANTs, which confirms a deadlock warpspec reports first
     tlc_alone: Option<Run>,
     ws: BTreeMap<WsModeKey, Run>,
@@ -248,37 +240,15 @@ impl<'a> Session<'a> {
             dir: dir.to_path_buf(),
             module: module.to_string(),
             dfid,
-            folded: None,
             tlc: BTreeMap::new(),
-            tlc_folded: BTreeMap::new(),
             tlc_alone: None,
             ws: BTreeMap::new(),
         }
     }
 
     /// A session on a generated spec, written to `dir` as [`MODULE`]
-    pub fn for_spec(oracles: &'a Oracles, dir: &Path, spec: &Spec, dfid: u32) -> Self {
-        let mut s = Self::new(oracles, dir, MODULE, dfid);
-        s.folded = spec.constrained().then(|| spec.folded());
-        s
-    }
-
-    /// TLC on the folded variant, with deadlock checking off: folding makes a state whose
-    /// successors the constraints all prune a deadlock, which it is not for either checker
-    fn tlc_folded(&mut self, mode: TlcMode) -> Result<Option<Run>> {
-        let Some((tla, cfg)) = &self.folded else {
-            return Ok(None);
-        };
-        if let Some(r) = self.tlc_folded.get(&tlc_key(mode)) {
-            return Ok(Some(r.clone()));
-        }
-        let dir = self.dir.join("folded");
-        let cfg = super::adapter::without_deadlock(cfg);
-        write_case(&dir, &self.module, tla, &cfg)?;
-        write_siblings(&dir, &sibling_modules(&self.dir, &self.module)?)?;
-        let r = self.oracles.tlc.check(&dir, &self.module, mode)?;
-        self.tlc_folded.insert(tlc_key(mode), r.clone());
-        Ok(Some(r))
+    pub fn for_spec(oracles: &'a Oracles, dir: &Path, dfid: u32) -> Self {
+        Self::new(oracles, dir, MODULE, dfid)
     }
 
     /// TLC's run in `mode`, made once
@@ -306,12 +276,6 @@ impl<'a> Session<'a> {
         let mut out = serde_json::Map::new();
         for (k, r) in &self.tlc {
             out.insert(format!("tlc/{}", mode_name(k.0, k.1, true)), json!(r));
-        }
-        for (k, r) in &self.tlc_folded {
-            out.insert(
-                format!("tlc-folded/{}", mode_name(k.0, k.1, true)),
-                json!(r),
-            );
         }
         for (k, r) in &self.ws {
             out.insert(format!("warpspec/{}", mode_name(k.0, k.1, false)), json!(r));
@@ -371,42 +335,6 @@ impl<'a> Session<'a> {
             if alone.outcome == Outcome::Deadlock && alone.trace == Some(w) {
                 result = CheckResult::Deviation {
                     kind: Deviation::DeadlockFirst,
-                    mismatches: mismatches.clone(),
-                };
-            }
-        }
-        // folding the constraints into Init and Next changes what TLC counts as generated,
-        // so the folded run cannot vouch for that count: warpspec's must match the unfolded
-        // run's, and a generated mismatch against it stays a mismatch
-        // the order explains only an invariant TLC finds violated on a state warpspec prunes:
-        // never a deadlock, which the folded run cannot see since folding turns every state
-        // the constraints prune into one
-        if let CheckResult::Mismatch { mismatches } = &result
-            && matches!(check, Check::Bfs | Check::Continue | Check::Dfid)
-            && matches!(reference.outcome, Outcome::Invariant(_))
-            && ws.outcome != Outcome::Deadlock
-            && !mismatches.iter().any(|m| {
-                matches!(
-                    m.field,
-                    Field::Fault | Field::InitEncoding | Field::Generated
-                )
-            })
-        {
-            let mode = match check {
-                Check::Bfs => TlcMode::Bfs,
-                Check::Continue => TlcMode::Continue,
-                _ => TlcMode::Dfid(self.dfid),
-            };
-            // folding changes what TLC counts as generated, nothing else
-            let rules = Rules {
-                pass_generated: false,
-                ..Rules::for_check(check)
-            };
-            if let Some(folded) = self.tlc_folded(mode)?
-                && compare(check, &rules, &folded, &ws) == CheckResult::Agree
-            {
-                result = CheckResult::Deviation {
-                    kind: Deviation::ConstraintOrder,
                     mismatches: mismatches.clone(),
                 };
             }
@@ -502,7 +430,6 @@ pub fn without_invariants(cfg: &str) -> String {
 /// What a check compares
 struct Rules {
     pass_depth: bool,
-    pass_generated: bool,
     trace: bool,
     invariant: bool,
     violations: bool,
@@ -513,21 +440,18 @@ impl Rules {
         match check {
             Check::Bfs | Check::Compact => Self {
                 pass_depth: true,
-                pass_generated: true,
                 trace: true,
                 invariant: true,
                 violations: false,
             },
             Check::Threads => Self {
                 pass_depth: true,
-                pass_generated: true,
                 trace: false,
                 invariant: false,
                 violations: false,
             },
             Check::Continue => Self {
                 pass_depth: true,
-                pass_generated: true,
                 trace: false,
                 invariant: false,
                 violations: true,
@@ -536,7 +460,6 @@ impl Rules {
             // depth for them
             Check::Dfid => Self {
                 pass_depth: false,
-                pass_generated: true,
                 trace: false,
                 invariant: false,
                 violations: false,
@@ -544,7 +467,6 @@ impl Rules {
             // the zero-rustc backends drive the same host search as the rustc runner
             Check::Jit | Check::C => Self {
                 pass_depth: true,
-                pass_generated: true,
                 trace: true,
                 invariant: true,
                 violations: false,
@@ -632,9 +554,7 @@ fn compare(check: Check, rules: &Rules, reference: &Run, ws: &Run) -> CheckResul
             }
         };
         field(Field::Distinct, pick(|s| Some(s.distinct)));
-        if rules.pass_generated {
-            field(Field::Generated, pick(|s| Some(s.generated)));
-        }
+        field(Field::Generated, pick(|s| Some(s.generated)));
         // TLC prints depth 1 for a search with no distinct state, warpspec 0
         let empty = r.is_some_and(|s| s.distinct == 0) && w.is_some_and(|s| s.distinct == 0);
         if rules.pass_depth && !empty {
@@ -948,7 +868,7 @@ pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
     let mut results = BTreeMap::new();
     let runs;
     {
-        let mut session = Session::for_spec(oracles, &dir, &spec, dfid);
+        let mut session = Session::for_spec(oracles, &dir, dfid);
         for &c in checks {
             results.insert(c, session.check(c)?);
         }
@@ -1059,7 +979,7 @@ fn replay(
     sig: &Signature,
 ) -> Result<(bool, serde_json::Value)> {
     write_spec(dir, spec)?;
-    let mut s = Session::for_spec(oracles, dir, spec, dfid);
+    let mut s = Session::for_spec(oracles, dir, dfid);
     let r = s.check(sig.check)?;
     let kept = matches!(&r, CheckResult::Mismatch { mismatches }
         if mismatches.iter().any(|m| m.signature() == *sig));
@@ -1089,7 +1009,7 @@ fn still_fails(
     sig: &Signature,
 ) -> Result<bool> {
     let mut s = match spec {
-        Some(spec) => Session::for_spec(oracles, dir, spec, dfid),
+        Some(_) => Session::for_spec(oracles, dir, dfid),
         None => Session::new(oracles, dir, module, dfid),
     };
     Ok(match s.check(sig.check)? {
@@ -1552,101 +1472,6 @@ mod tests {
         ] {
             assert!(fields.contains(&f), "{f:?} missing from {fields:?}");
         }
-    }
-
-    /// A session whose runs are given, so checking it starts no process
-    fn primed<'a>(
-        oracles: &'a Oracles,
-        tlc: &[(TlcMode, Run)],
-        folded: &[(TlcMode, Run)],
-        ws: &[(WsMode, Run)],
-    ) -> Session<'a> {
-        let mut s = Session::new(oracles, Path::new("/nonexistent"), MODULE, 3);
-        s.folded = Some((String::new(), String::new()));
-        for (m, r) in tlc {
-            s.tlc.insert(tlc_key(*m), r.clone());
-        }
-        for (m, r) in folded {
-            s.tlc_folded.insert(tlc_key(*m), r.clone());
-        }
-        for (m, r) in ws {
-            s.ws.insert(ws_key(*m), r.clone());
-        }
-        s
-    }
-
-    fn unused_oracles() -> Oracles {
-        let none = Path::new("/nonexistent");
-        Oracles {
-            tlc: Tlc {
-                java: none.join("java"),
-                jar: none.join("tla2tools.jar"),
-                timeout: Duration::from_secs(1),
-            },
-            warpspec: Warpspec {
-                bin: WarpspecBin::resolve(&none.join("warpspec")).unwrap(),
-                cache_dir: none.join("cache"),
-                timeout: Duration::from_secs(1),
-            },
-        }
-    }
-
-    #[test]
-    fn constraint_order_never_waives_a_deadlock() {
-        // the folded run checks no deadlock, so its pass cannot speak for one TLC found
-        let o = unused_oracles();
-        let pass = run(Outcome::Pass, Some((3, 4, 2)), None);
-        let mut s = primed(
-            &o,
-            &[(TlcMode::Bfs, run(Outcome::Deadlock, None, Some(2)))],
-            &[(TlcMode::Bfs, pass.clone())],
-            &[(WsMode::Bfs, pass.clone())],
-        );
-        assert!(matches!(
-            s.check(Check::Bfs).unwrap(),
-            CheckResult::Mismatch { .. }
-        ));
-        // an invariant TLC finds on a state warpspec prunes is the documented order
-        let mut s = primed(
-            &o,
-            &[(
-                TlcMode::Bfs,
-                run(Outcome::Invariant("Inv".into()), None, Some(2)),
-            )],
-            &[(TlcMode::Bfs, pass.clone())],
-            &[(WsMode::Bfs, pass)],
-        );
-        assert!(matches!(
-            s.check(Check::Bfs).unwrap(),
-            CheckResult::Deviation {
-                kind: Deviation::ConstraintOrder,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn constraint_order_keeps_a_continue_generated_mismatch() {
-        let o = unused_oracles();
-        let tlc = Run {
-            violations: Some(BTreeMap::from([("Inv".to_string(), 2)])),
-            ..run(Outcome::Invariant("Inv".into()), Some((2, 99, 2)), Some(2))
-        };
-        let ws = Run {
-            violations: Some(BTreeMap::new()),
-            ..run(Outcome::Pass, Some((2, 2, 2)), None)
-        };
-        let ws_bfs = run(Outcome::Pass, Some((2, 2, 2)), None);
-        let mut s = primed(
-            &o,
-            &[(TlcMode::Continue, tlc)],
-            &[(TlcMode::Continue, ws.clone())],
-            &[(WsMode::Bfs, ws_bfs), (WsMode::Continue, ws)],
-        );
-        let CheckResult::Mismatch { mismatches } = s.check(Check::Continue).unwrap() else {
-            panic!("waived");
-        };
-        assert!(mismatches.iter().any(|m| m.field == Field::Generated));
     }
 
     #[test]

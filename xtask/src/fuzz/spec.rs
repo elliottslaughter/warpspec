@@ -754,49 +754,6 @@ impl Spec {
         o
     }
 
-    /// Whether the cfg prunes states or transitions
-    pub fn constrained(&self) -> bool {
-        self.bounds || !self.constraints.is_empty() || !self.action_constraints.is_empty()
-    }
-
-    /// The module and cfg with the CONSTRAINT folded into Init and Next' and the
-    /// ACTION_CONSTRAINT into Next, so TLC never builds a state or transition they prune.
-    /// warpspec prunes before it checks invariants where TLC checks them first
-    /// (docs/architecture.md, Errors and refusals), so a disagreement this variant removes is
-    /// that documented difference
-    pub fn folded(&self) -> (String, String) {
-        let mut state: Vec<String> = Vec::new();
-        if self.bounds {
-            state.push("Bounds".into());
-        }
-        state.extend((1..=self.constraints.len()).map(|i| format!("Con{i}")));
-        let mut init = vec!["Init".to_string()];
-        init.extend(state.iter().cloned());
-        let mut next = vec!["Next".to_string()];
-        next.extend(state.iter().map(|c| format!("({c})'")));
-        next.extend((1..=self.action_constraints.len()).map(|i| format!("ACon{i}")));
-        let module = self.module();
-        let body = module.trim_end().trim_end_matches("====");
-        let module = format!(
-            "{body}FoldInit == {}\nFoldNext == {}\nFoldSpec == FoldInit /\\ [][FoldNext]_vars\n====\n",
-            init.join(" /\\ "),
-            next.join(" /\\ ")
-        );
-        let cfg: String = self
-            .cfg()
-            .lines()
-            .filter(|l| !l.starts_with("CONSTRAINT") && !l.starts_with("ACTION_CONSTRAINT"))
-            .map(|l| {
-                if l.starts_with("SPECIFICATION") {
-                    "SPECIFICATION FoldSpec\n".to_string()
-                } else {
-                    format!("{l}\n")
-                }
-            })
-            .collect();
-        (module, cfg)
-    }
-
     /// The features the spec exercises, for the campaign's coverage counts
     pub fn features(&self) -> BTreeSet<&'static str> {
         let mut f = BTreeSet::new();
@@ -1816,26 +1773,6 @@ mod tests {
         assert_eq!(
             spec.cfg(),
             "SPECIFICATION Spec\nINVARIANT TypeOK\nINVARIANT Inv1\nCONSTRAINT Bounds\nCHECK_DEADLOCK FALSE\n"
-        );
-
-        // the constraints folded into Init and Next, for TLC to check what warpspec builds
-        let mut constrained = spec.clone();
-        constrained.constraints = vec![Expr::Cmp(Cmp::Ne, b(Expr::Var(0, false)), b(Expr::Int(0)))];
-        constrained.action_constraints = vec![Expr::Cmp(
-            Cmp::Ge,
-            b(Expr::Var(0, true)),
-            b(Expr::Var(0, false)),
-        )];
-        let (module, cfg) = constrained.folded();
-        assert!(module.ends_with(
-            "ACon1 == (i1' >= i1)\n\
-             FoldInit == Init /\\ Bounds /\\ Con1\n\
-             FoldNext == Next /\\ (Bounds)' /\\ (Con1)' /\\ ACon1\n\
-             FoldSpec == FoldInit /\\ [][FoldNext]_vars\n====\n"
-        ));
-        assert_eq!(
-            cfg,
-            "SPECIFICATION FoldSpec\nINVARIANT TypeOK\nINVARIANT Inv1\nCHECK_DEADLOCK FALSE\n"
         );
     }
 }
