@@ -654,6 +654,33 @@ fn view_collapses_states_with_one_view() {
             "{all}"
         );
     }
+
+    // the labeled search behind --coverage and --dump-dot does not stop at INIT_ERROR, so
+    // it refuses before it writes anything
+    let dot = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/never-written.dot");
+    for mode in [&["--coverage"][..], &["--dump-dot", dot]] {
+        let out = run(&[
+            &[
+                "check",
+                "cli/tests/specs/Countdown.tla",
+                "cli/tests/specs/CountdownView.cfg",
+                "--cpu",
+            ][..],
+            mode,
+        ]
+        .concat());
+        assert_eq!(out.status.code(), Some(1), "{mode:?} {out:?}");
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            all.contains("--dump-dot and --coverage under the cfg's VIEW are not supported"),
+            "{mode:?}: {all}"
+        );
+    }
+    assert!(!std::path::Path::new(dot).exists());
 }
 
 #[test]

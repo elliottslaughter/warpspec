@@ -414,6 +414,13 @@ fn fails_action<P: Spec>(s: &P::St, t: &P::St, bits: &mut Vec<u64>) -> bool {
 /// The liveness pass when the model needs one, then the search; the runner's JSON object,
 /// with `coverage` and `dump_dot` added
 pub fn run<P: Spec>(args: &GenArgs, threads: usize, diag: &DiagArgs) -> Result<Value> {
+    // this search neither stops at INIT_ERROR nor keeps the liveness pass off the graph of
+    // views, so a VIEW model, generated or a library's, stays on the plain search
+    if P::meta().view {
+        return Err(eyre!(
+            "--dump-dot and --coverage under the cfg's VIEW are not supported: their search does not stop at an error evaluating the view on an initial state"
+        ));
+    }
     if !P::meta().labels_each_copy {
         return Err(eyre!(
             "--dump-dot and --coverage need a model library built for model ABI version 3 or later, which reports each successor's copies and its first overflow in Next's order; rebuild it against host/include/model_abi.h"
