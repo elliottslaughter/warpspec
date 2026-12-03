@@ -14,6 +14,10 @@
 //!   (`PR_SET_PDEATHSIG`), which covers `kill -9`, where no handler runs. Only the child
 //!   gets it: rustc jobs cargo started finish their crate and exit on their own
 //! - on Windows the child is killed when the guard drops
+//!
+//! While a [`Deferred`] guard lives, a signal still kills the running groups, and a group
+//! registered after it, as it was being spawned, but `warpspec` dies of it only when the guard
+//! finishes, so it can first remove what a killed runner left
 
 use std::io::{self, Read};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -69,6 +73,11 @@ impl Drop for Group {
 /// `cmd.output()`, with the child run as a [`Group`] so it cannot outlive `warpspec`.
 /// Stdin is null, as `Command::output` leaves it
 pub fn output(cmd: &mut Command) -> io::Result<Output> {
+    output_with_id(cmd).map(|(_, out)| out)
+}
+
+/// `output`, with the child's process id
+pub fn output_with_id(cmd: &mut Command) -> io::Result<(u32, Output)> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -86,11 +95,34 @@ pub fn output(cmd: &mut Command) -> io::Result<Output> {
         .join()
         .map_err(|_| io::Error::other("the stderr reader panicked"))??;
     let status = group.wait()?;
-    Ok(Output {
-        status,
-        stdout,
-        stderr,
-    })
+    Ok((
+        group.child.id(),
+        Output {
+            status,
+            stdout,
+            stderr,
+        },
+    ))
+}
+
+/// Holds off `warpspec`'s death from SIGINT, SIGTERM, SIGHUP or SIGQUIT until `finish`, while
+/// the signal still kills the running groups
+pub struct Deferred(());
+
+impl Deferred {
+    /// Starts the hold, which ends, dying of a signal that came during it, when the guard drops
+    pub fn start() -> Self {
+        #[cfg(unix)]
+        unix::defer(true);
+        Self(())
+    }
+}
+
+impl Drop for Deferred {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unix::defer(false);
+    }
 }
 
 /// A process group a caller spawned with its own setup (the checkpointing runner, whose
@@ -131,6 +163,10 @@ mod unix {
     /// The process groups running now; warpspec runs one child at a time, and the spare
     /// slots keep a second one safe
     static GROUPS: [AtomicI32; 4] = [const { AtomicI32::new(0) }; 4];
+
+    /// Whether a `Deferred` holds off dying of a signal, and the signal it held off, or 0
+    static DEFER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static HELD: AtomicI32 = AtomicI32::new(0);
 
     const SIGNALS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
 
@@ -183,14 +219,21 @@ mod unix {
     }
 
     pub(super) fn register(pid: u32) {
-        let pid = pid as i32;
+        let id = pid as i32;
         for slot in &GROUPS {
             if slot
-                .compare_exchange(0, pid, Ordering::SeqCst, Ordering::SeqCst)
+                .compare_exchange(0, id, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
             {
-                return;
+                break;
             }
+        }
+
+        // a signal held off before this group was registered, as it was being spawned, found
+        // no group to kill; the handler marks it held before it looks, so one of the two
+        // sees the other
+        if HELD.load(Ordering::SeqCst) != 0 {
+            kill_group(pid);
         }
     }
 
@@ -209,7 +252,14 @@ mod unix {
     }
 
     extern "C" fn on_signal(sig: libc::c_int) {
+        let defer = DEFER.load(Ordering::SeqCst);
+        if defer {
+            HELD.store(sig, Ordering::SeqCst);
+        }
         signal_groups(libc::SIGKILL);
+        if defer {
+            return;
+        }
 
         // die of the signal itself, so the shell sees 128 + sig
         // SAFETY: signal and raise are async-signal-safe
@@ -229,6 +279,23 @@ mod unix {
             libc::raise(libc::SIGSTOP);
         }
         signal_groups(libc::SIGCONT);
+    }
+
+    /// Starts or ends a hold; ending one dies of the signal it held off
+    pub(super) fn defer(on: bool) {
+        DEFER.store(on, Ordering::SeqCst);
+        if on {
+            return;
+        }
+
+        let sig = HELD.swap(0, Ordering::SeqCst);
+        if sig > 0 {
+            // SAFETY: signal and raise have no memory-safety preconditions
+            unsafe {
+                libc::signal(sig, libc::SIG_DFL);
+                libc::raise(sig);
+            }
+        }
     }
 
     pub(super) fn install() {
@@ -380,6 +447,56 @@ mod tests {
                 .unwrap_or_else(|| panic!("no sleep pid in {text}"));
             assert_dies(sleep);
         }
+    }
+
+    /// Set in the copy of this test binary that `a_signal_held_before_a_spawn_kills_it` runs
+    const HELD_CHILD: &str = "WARPSPEC_PROC_HELD_CHILD";
+
+    #[test]
+    fn a_signal_held_before_a_spawn_kills_it() {
+        use std::os::unix::process::ExitStatusExt;
+
+        if std::env::var_os(HELD_CHILD).is_some() {
+            // the copy: SIGTERM comes while a `Deferred` holds it and before the child is
+            // spawned, as when it lands mid-spawn, so no group is there to kill yet
+            // SAFETY: signal has no memory-safety preconditions
+            unsafe {
+                libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            }
+            install_signal_handlers();
+            let deferred = Deferred::start();
+            // SAFETY: raise has no memory-safety preconditions
+            unsafe {
+                libc::raise(libc::SIGTERM);
+            }
+            let start = std::time::Instant::now();
+            let out = output(Command::new("sh").args(["-c", "sleep 30"])).expect("run sh");
+            println!("ran {} ms, {:?}", start.elapsed().as_millis(), out.status);
+            drop(deferred);
+            unreachable!("the held signal ends the process");
+        }
+
+        let out = Command::new(std::env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                "proc::tests::a_signal_held_before_a_spawn_kills_it",
+                "--nocapture",
+            ])
+            .env(HELD_CHILD, "1")
+            .output()
+            .expect("run the copy");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.signal(), Some(libc::SIGTERM), "{text}");
+        let ms: u64 = text
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("ran ")?
+                    .split_once(" ms")
+                    .map(|(m, _)| m.to_string())
+            })
+            .and_then(|m| m.parse().ok())
+            .unwrap_or_else(|| panic!("no run time in {text}"));
+        assert!(ms < 10_000, "the child ran {ms} ms after the signal");
     }
 
     /// Set in the copy of this test binary that `a_signal_kills_a_registered_group` runs

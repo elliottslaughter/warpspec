@@ -151,6 +151,8 @@ cargo xtask tlc examples-oracle             # optional: single-worker TLC logs
 cargo xtask verify sweep-check              # results/gen/sweep-check.tsv
 ```
 
+Each model runs once on the auto-sized table (no `--slots`). `--auto-ram 1M` (`SWEEP_AUTO_RAM`) gives every run a 1 MiB budget, so any model past a few tens of thousands of states moves to the compact set and spills to files partway through, into `results/gen/sweep-check-autospill.tsv`; `--spill BUCKETS` forces the `--compact --spill` tier instead.
+
 GPU timing and regression runs: after `cargo xtask build gpu` (or with `TLAGPU_BIN` set), run `cargo xtask verify gpu-suite <tag> <phases>`, where `gencheck`, `genbench`, `genpc`, `kvs` and `sym` are the phases for generated models and `spill` checks the `--spill` tier (forced flushes, file runs and span reruns against TLC, then PaxosCommit R=3 and EWD998 N=4 at pending ≤ 5 with hot tiers a quarter to a third of their states). Results land in `results/gpu/<tag>/`.
 
 GPU verification of the corpus. Build the bundle on a CPU machine with cuda-oxide installed, then run it on the GPU machine:
