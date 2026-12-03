@@ -1875,10 +1875,20 @@ fn compile_staged(
         // earlier invariant cached keeps that one's checks, which run first anyway
         let first = cx.checks.len();
         cx.check_floor = first;
-        let holds = match g
-            .ev(&mut cx, &env, body)
-            .map_err(|m| eyre!("invariant {n}: {m}"))?
-        {
+        let errs = cx.err_at.len();
+        let v = match g.ev(&mut cx, &env, body) {
+            Ok(v) => v,
+            // staging found TLC's error with no condition guarding it, so evaluating the
+            // invariant fails on every state, the first of which TLC reports it on
+            Err(m) if m.starts_with(cv::EVAL_ERROR) => {
+                cx.checks.truncate(first);
+                cx.err_at.truncate(errs);
+                g.check(&mut cx, "false".into(), stage::Kind::Error);
+                V::C(CV::Bool(true))
+            }
+            Err(m) => bail!("invariant {n}: {m}"),
+        };
+        let holds = match v {
             V::C(CV::Bool(true)) => "true".to_string(),
             V::C(CV::Bool(false)) => "false".to_string(),
             V::B(c) => c,
@@ -3299,13 +3309,6 @@ mod tests {
                 cfg.replace("{p1, p2}", "{1_x, 2_x}"),
                 "which TLC stops on",
             ),
-            // TLC: tests "val" \in Nat, its error, before it reaches the names x and z
-            (
-                "varsetorder",
-                "EXTENDS Naturals\nVARIABLES m, s\nTypeOK == m \\in [a : {\"val\"}, x : Nat] \\cup [a : {\"val\"}, y : BOOLEAN]\nInit == m \\in {[a |-> \"val\", x |-> 0], [a |-> \"val\", y |-> TRUE]} /\\ s = {0}\nNext == UNCHANGED <<m, s>>\nInv == m \\notin [a : Nat, z : s]".to_string(),
-                cfg.to_string(),
-                "compared with the members of Nat",
-            ),
         ];
         for (case, body, cfg, want) in cases {
             let err = compile_main(case, &[("Main", &body)], &cfg)
@@ -3313,6 +3316,18 @@ mod tests {
                 .unwrap_or_else(|| panic!("{case} must be refused"));
             assert!(format!("{err:?}").contains(want), "{case}: {err:?}");
         }
+        // TLC: tests "val" \in Nat, its error, before it reaches the names x and z, on every
+        // state, so the invariant is generated as one that fails evaluating on the first
+        let body = "EXTENDS Naturals\nVARIABLES m, s\nTypeOK == m \\in [a : {\"val\"}, x : Nat] \\cup [a : {\"val\"}, y : BOOLEAN]\nInit == m \\in {[a |-> \"val\", x |-> 0], [a |-> \"val\", y |-> TRUE]} /\\ s = {0}\nNext == UNCHANGED <<m, s>>\nInv == m \\notin [a : Nat, z : s]";
+        let report = compile_report("varsetorder", &[("Main", body)], cfg).unwrap();
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("checks raised in the INVARIANTs stop the run")),
+            "{:?}",
+            report.notes
+        );
     }
 
     /// `{E \in SUBSET Y : \A e \in E : P}` becomes `SUBSET {e \in Y : P}` only when P cannot

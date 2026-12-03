@@ -5022,6 +5022,7 @@ impl<'a> Gen<'a> {
         // an operator whose body is another's call, as `Wrap(S) == F(S)`, is followed to the
         // function it builds, a bounded number of calls deep so a recursive one stops
         const MAX_ALIASES: usize = 16;
+        let named = f;
         let (mut f, mut e) = (f, env.clone());
         let mut hops = 0;
         // whether a name of no arguments led here, as `F == [k \in s |-> e]` applied as `F[a]`
@@ -5048,12 +5049,24 @@ impl<'a> Gen<'a> {
             return Ok(None);
         }
         // a named function over a constant domain stays the table generation folds once,
-        // which a runtime argument selects from; over a runtime domain it is built per state,
-        // so it is applied at the argument alone, as TLC applies it
+        // which a runtime argument selects from, unless building it fails or raises checks at
+        // members TLC never applies it to; then, as over a runtime domain, where it is built
+        // per state, it is applied at the argument alone, as TLC applies it
         let named_dom = if by_name {
             let d = self.ev(cx, &e, &b.set)?;
             if matches!(d, V::C(_)) {
-                return Ok(None);
+                let mark = (cx.checks.len(), cx.err_at.len());
+                match self.ev(cx, env, named) {
+                    Ok(fv) if cx.checks.len() == mark.0 => {
+                        let k = self.ev(cx, env, a)?;
+                        return self.apply(cx, &fv, &k).map(Some);
+                    }
+                    Err(m) if !m.starts_with(crate::cv::EVAL_ERROR) => return Err(m),
+                    _ => {
+                        cx.checks.truncate(mark.0);
+                        cx.err_at.truncate(mark.1);
+                    }
+                }
             }
             Some(d)
         } else {
