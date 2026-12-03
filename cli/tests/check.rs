@@ -650,23 +650,27 @@ fn sparse_set_past_its_capacity_stops_and_its_bound_matches_tlc() {
 }
 
 /// A CONSTRAINT bound on a sparse set's size leaves room for one member more; a successor
-/// past even that stops the run as an overflow, never pruned before the invariants TLC checks
-/// on it. Those checks of pruned states keep the model off the zero-rustc backends, which
-/// refuse it naming the constraint
+/// past even that is checked against the invariants on the values its action built, all its
+/// members kept, and then pruned, as TLC does. Those checks of pruned states keep the model off
+/// the zero-rustc backends, which refuse it naming the constraint
 #[test]
-fn sparse_set_past_its_constraint_room_stops() {
-    for backend in ["jit", "c"] {
+fn sparse_set_past_its_constraint_room_is_checked_then_pruned() {
+    let check = |cfg: &str, backend: &str| {
         let out = run(&[
             "check",
             "cli/tests/specs/SparseConstraintJump.tla",
-            "cli/tests/specs/SparseConstraintJump.cfg",
+            cfg,
             "--cpu",
             "--cpu-backend",
             backend,
             "--json",
         ]);
         let v = json(&out);
-        assert_eq!(out.status.code(), Some(1), "{backend}: {v}");
+        (out.status.code(), v)
+    };
+    for backend in ["jit", "c"] {
+        let (code, v) = check("cli/tests/specs/SparseConstraintJump.cfg", backend);
+        assert_eq!(code, Some(1), "{backend}: {v}");
         assert_eq!(v["error"]["kind"], "usage", "{backend}: {v}");
         let msg = v["error"]["message"].as_str().expect("a message");
         assert!(
@@ -674,21 +678,15 @@ fn sparse_set_past_its_constraint_room_stops() {
             "{backend}: {v}"
         );
     }
-    for backend in ["rustc"] {
-        let out = run(&[
-            "check",
-            "cli/tests/specs/SparseConstraintJump.tla",
-            "cli/tests/specs/SparseConstraintJump.cfg",
-            "--cpu",
-            "--cpu-backend",
-            backend,
-            "--json",
-        ]);
-        assert_eq!(out.status.code(), Some(75), "{backend}");
-        let v = json(&out);
-        assert_eq!(v["error"]["kind"], "encoding_overflow", "{backend}: {v}");
-        assert_eq!(v["error"]["action"], "Next", "{backend}: {v}");
-    }
+    // TLC: no error, 2 states generated, 1 distinct
+    let (code, v) = check("cli/tests/specs/SparseConstraintJump.cfg", "rustc");
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["stats"]["distinct"], 1, "{v}");
+    assert_eq!(v["stats"]["generated"], 2, "{v}");
+    // TLC: Small is violated by the pruned {1, 2, 3}, all three members counted
+    let (code, v) = check("cli/tests/specs/SparseConstraintJumpSmall.cfg", "rustc");
+    assert_eq!(code, Some(12), "{v}");
+    assert_eq!(v["violation"]["property"], "Small", "{v}");
 }
 
 /// A counterexample through sparse sets of records with set fields prints the same states
