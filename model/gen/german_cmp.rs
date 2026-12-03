@@ -63,7 +63,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = true;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["cache", "chan1", "chan2", "chan3", "invSet", "shrSet", "exGntd", "curCmd", "curPtr"];
-/// The TLC action each slot belongs to, the name a counterexample trace gives its step
+/// The TLC action each slot belongs to: the call with its constant arguments where TLC
+/// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["SendReq(n1)", "SendReq(n1)", "RecvReq(n1)", "SendInv(n1)", "SendInvAck(n1)", "RecvInvAck(n1)", "SendGnt(n1)", "RecvGnt(n1)", "SendReq(n2)", "SendReq(n2)", "RecvReq(n2)", "SendInv(n2)", "SendInvAck(n2)", "RecvInvAck(n2)", "SendGnt(n2)", "RecvGnt(n2)", "ABS_RecvReq", "ABS_RecvReq", "ABS_SendGnt", "ABS_RecvInvAck"];
 
 pub type State = [u64; W];
@@ -1265,22 +1266,22 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v419: u64 = (s[0] >> 18) & 0x3;
     let v420: bool = (0xfu64 >> v419) & 1 != 0;
     let v421: bool = v418 & v420;
-    let v422: bool = v385 == 0;
+    let v422: bool = v386 == 0;
     let v423: bool = !v422;
-    let v424: bool = v386 == 1;
+    let v424: bool = v385 == 1;
     let v425: bool = v423 | v424;
-    let v426: bool = v385 == 2;
+    let v426: bool = v386 == 2;
     let v427: bool = !v426;
-    let v428: bool = (0x6u64 >> v386) & 1 != 0;
+    let v428: bool = (0x6u64 >> v385) & 1 != 0;
     let v429: bool = v427 | v428;
     let v430: bool = v425 & v429;
-    let v431: bool = v386 == 0;
+    let v431: bool = v385 == 0;
     let v432: bool = !v431;
-    let v433: bool = v385 == 1;
+    let v433: bool = v386 == 1;
     let v434: bool = v432 | v433;
-    let v435: bool = v386 == 2;
+    let v435: bool = v385 == 2;
     let v436: bool = !v435;
-    let v437: bool = (0x6u64 >> v385) & 1 != 0;
+    let v437: bool = (0x6u64 >> v386) & 1 != 0;
     let v438: bool = v436 | v437;
     let v439: bool = v434 & v438;
     let v440: bool = v430 & v439;
@@ -1292,7 +1293,7 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v446: bool = !v445;
     let v447: bool = v397 == 1;
     let v448: bool = !v447;
-    let v449: bool = v432 & v448;
+    let v449: bool = v423 & v448;
     let v450: bool = v403 == 1;
     let v451: bool = !v450;
     let v452: bool = v449 & v451;
@@ -1302,7 +1303,7 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v456: bool = !v455;
     let v457: bool = v396 == 1;
     let v458: bool = !v457;
-    let v459: bool = v423 & v458;
+    let v459: bool = v432 & v458;
     let v460: bool = !v441;
     let v461: bool = v459 & v460;
     let v462: bool = v456 | v461;
