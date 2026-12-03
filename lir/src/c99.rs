@@ -1144,6 +1144,12 @@ impl<'a> FnEmitter<'a> {
             }
             ExprKind::Call { func, args, sink } => self.call(func, args, *sink)?,
             ExprKind::Host(f, args) => {
+                if f.is_visit() {
+                    return Err(format!(
+                        "{}: a trace decoder's call, which the C lowering does not write",
+                        f.name()
+                    ));
+                }
                 // the generator passes the runtime temps and literals, which call nothing
                 if args.iter().any(Expr::has_call) {
                     return Err(format!("rt::{}: an argument that calls", f.name()));
@@ -1156,6 +1162,12 @@ impl<'a> FnEmitter<'a> {
                     return Err("a sink call from a function without one".into());
                 }
                 match s {
+                    // lower_model refuses a model that checks pruned states first
+                    SinkCall::Pruned(_) => {
+                        return Err(
+                            "a check on a pruned state, which this backend does not make".into(),
+                        );
+                    }
                     SinkCall::Generated => format!("ws_sink_generated({SINK})"),
                     SinkCall::Overflow => format!("ws_sink_overflow({SINK})"),
                     SinkCall::Emit(x) => {

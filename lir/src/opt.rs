@@ -292,7 +292,7 @@ impl Forward<'_> {
                 }
             }
             ExprKind::Sink(s) => {
-                if let SinkCall::Emit(x) = s {
+                if let SinkCall::Emit(x) | SinkCall::Pruned(x) = s {
                     self.expr(x);
                 }
             }
@@ -593,7 +593,7 @@ fn sweep_expr(e: &mut Expr, info: &Info, reads: &[u32]) {
                 }
             }
         }
-        ExprKind::Sink(SinkCall::Emit(x)) => sweep_expr(x, info, reads),
+        ExprKind::Sink(SinkCall::Emit(x) | SinkCall::Pruned(x)) => sweep_expr(x, info, reads),
         _ => {}
     }
 }
@@ -694,7 +694,7 @@ fn visit_expr(e: &Expr, v: &mut impl Visit) {
         | ExprKind::Cast(x)
         | ExprKind::Field(x, _)
         | ExprKind::Fill(x)
-        | ExprKind::Sink(SinkCall::Emit(x)) => visit_expr(x, v),
+        | ExprKind::Sink(SinkCall::Emit(x) | SinkCall::Pruned(x)) => visit_expr(x, v),
         ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
             visit_expr(a, v);
             visit_expr(b, v);

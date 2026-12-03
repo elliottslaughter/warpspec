@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 /// The hint of a [`Kind::PrunedChecks`] blocker: no lowered backend, GPU or C, checks pruned
 /// states yet
-pub const PRUNED_HINT: &str = "none yet: only the rustc CPU runner makes the checks TLC makes on the states a constraint prunes";
+pub const PRUNED_HINT: &str = "check it on the CPU (--cpu), where the Cranelift JIT and the rustc runner check the states a constraint prunes, as TLC does";
 
 /// One reason a model cannot run on a GPU backend
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,8 +135,8 @@ impl Blocker {
         Self::new(
             Kind::PrunedChecks,
             format!(
-                "CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks against the \
-                 invariants and properties, which the {backend} lowering skips"
+                "the CONSTRAINT or ACTION_CONSTRAINT drops states that TLC still checks against \
+                 the invariants and properties, and the {backend} backend does not check them"
             ),
             PRUNED_HINT,
         )

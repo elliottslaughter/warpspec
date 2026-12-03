@@ -235,21 +235,118 @@ fn violated_invariant_is_found() {
     );
 }
 
-/// A model that checks the states its CONSTRAINT prunes is refused, since its lowering drops
-/// those checks and a search on the code would pass the violation TLC finds on pruned x = 4;
-/// the count-only variant compiles it, and a model without such checks compiles either way
+#[rustfmt::skip]
+#[path = "../../model/gen/trace_pruned.rs"]
+mod trace_pruned;
+#[rustfmt::skip]
+#[path = "../../model/gen/trace_pruned_init.rs"]
+mod trace_pruned_init;
+#[rustfmt::skip]
+#[path = "../../model/gen/pruned_seq_prop.rs"]
+mod pruned_seq_prop;
+#[rustfmt::skip]
+#[path = "../../model/gen/pruned_seq_guard_elem.rs"]
+mod pruned_seq_guard_elem;
+#[rustfmt::skip]
+#[path = "../../model/gen/spill_all_pruned.rs"]
+mod spill_all_pruned;
+
+/// What one `successors` call reports: the kept states' words, the successors generated, the
+/// overflows and the failed checks on pruned successors, in order
+type Step = (Vec<u64>, u64, u64, Vec<u32>);
+
+/// The rustc build's `successors`, Init's states and `INIT_PRUNED`
+type RustcBuild = (fn(&[u64]) -> Step, &'static [u64], &'static [u32]);
+
+/// `successors` of the rustc build of a model, with a sink that asks for the pruned checks
+macro_rules! rustc_step {
+    ($m:ident) => {{
+        fn step(s: &[u64]) -> Step {
+            struct K(Step);
+            impl $m::Sink for K {
+                fn generated(&mut self) {
+                    self.0.1 += 1;
+                }
+                fn emit(&mut self, s: &$m::State) {
+                    self.0.0.extend_from_slice(s);
+                }
+                fn overflow(&mut self) {
+                    self.0.2 += 1;
+                }
+                const PRUNED: bool = true;
+                fn pruned(&mut self, code: u32) {
+                    self.0.3.push(code);
+                }
+            }
+            let mut k = K(Default::default());
+            $m::successors(s.try_into().expect("a state"), &$m::Params, &mut k);
+            k.0
+        }
+        (
+            step as fn(&[u64]) -> Step,
+            $m::INIT.as_flattened(),
+            $m::INIT_PRUNED,
+        )
+    }};
+}
+
+/// The Cranelift build of `name`, lowered with its checks on pruned states, reports the same
+/// successors, overflows and failed pruned checks as the rustc build from every reachable state,
+/// and the same `INIT_PRUNED`
+fn pruned_checks_match(name: &str, (rustc, init, init_pruned): RustcBuild) {
+    let m = CompiledModel::from_source(&model(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert!(m.meta().pruned_checks && m.meta().pruned_lowered, "{name}");
+    assert_eq!(m.meta().init_pruned, init_pruned, "{name}");
+    let w = m.words();
+    let mut seen: std::collections::HashSet<Vec<u64>> =
+        init.chunks(w).map(<[u64]>::to_vec).collect();
+    let mut todo: Vec<Vec<u64>> = seen.iter().cloned().collect();
+    let mut buf = StateBuf::new(w);
+    let mut failures = 0;
+    while let Some(s) = todo.pop() {
+        buf.clear();
+        m.successors(&s, &mut buf);
+        let jit: Step = (
+            buf.words().to_vec(),
+            buf.generated_count(),
+            buf.overflow_count(),
+            buf.pruned().iter().map(|p| p.code).collect(),
+        );
+        let want = rustc(&s);
+        assert_eq!(jit, want, "{name}: successors of {s:?}");
+        failures += want.3.len();
+        for t in want.0.chunks(w) {
+            if seen.insert(t.to_vec()) {
+                todo.push(t.to_vec());
+            }
+        }
+    }
+    assert!(
+        failures > 0 || !init_pruned.is_empty(),
+        "{name}: no pruned check failed"
+    );
+}
+
+/// A model that checks the states its CONSTRAINT prunes compiles with those checks: TLC's
+/// violation on pruned x = 4 shows up as the rustc build reports it. The skipping lowering
+/// leaves them out, so compiling it as the checked model is refused
 #[test]
-fn pruned_state_checks_are_refused() {
-    let err = CompiledModel::from_source(&model("trace_pruned"))
+fn pruned_state_checks_match_rustc() {
+    pruned_checks_match("trace_pruned", rustc_step!(trace_pruned));
+    pruned_checks_match("trace_pruned_init", rustc_step!(trace_pruned_init));
+    pruned_checks_match("pruned_seq_prop", rustc_step!(pruned_seq_prop));
+    pruned_checks_match("pruned_seq_guard_elem", rustc_step!(pruned_seq_guard_elem));
+    pruned_checks_match("spill_all_pruned", rustc_step!(spill_all_pruned));
+    // the search stops on Inv at pruned x = 4, and at the pruned initial state x = 3
+    let m = CompiledModel::from_source(&model("trace_pruned")).expect("compiles");
+    assert_eq!(bfs::search(&m).stop, Some(Stop::Pruned(1)));
+    let m = CompiledModel::from_source(&model("trace_pruned_init")).expect("compiles");
+    assert_eq!(bfs::search(&m).stop, Some(Stop::Pruned(1)));
+    let module = warpspec_lir::lower(&model("trace_pruned")).expect("lowers");
+    let err = CompiledModel::compile(&module)
         .err()
         .expect("pruned checks refused");
-    assert_eq!(err.item, "module");
-    assert!(
-        err.reason.contains("which the Cranelift lowering skips"),
-        "{err}"
-    );
-    let module = warpspec_lir::lower(&model("trace_pruned")).expect("lowers");
-    assert!(CompiledModel::compile(&module).is_err());
+    assert!(err.reason.contains("lowered without the checks"), "{err}");
     assert!(CompiledModel::compile_skipping_pruned_checks(&module).is_ok());
     assert!(CompiledModel::from_source(&model("trace_diehard")).is_ok());
 }

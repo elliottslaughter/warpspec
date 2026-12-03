@@ -21,13 +21,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define WS_ABI_VERSION 4u
+#define WS_ABI_VERSION 5u
 
 /* successors events, in the order Next generates the successors */
 #define WS_SUCC_KEPT 0u        /* generated, kept by the CONSTRAINT; `state` points at it */
 #define WS_SUCC_CONSTRAINED 1u /* generated, pruned by the CONSTRAINT */
 #define WS_SUCC_OVERFLOW 2u    /* a value left the encoding or raised an error; stops the run, and
                                   names no slot: its trace names overflow_slot's action, if any */
+#define WS_SUCC_PRUNED 3u      /* version 5: a pruned successor failed a check TLC still makes; `state`
+                                  points at one word holding the code, and it is no successor */
+
+/* flags in a pruned state's code, beside an invariants_hold code or 1 + a property's index */
+#define WS_PRUNED_PROPERTY (1u << 28)
+#define WS_PRUNED_TRUNCATED (1u << 27)
 
 /* flags in an invariants_hold code, beside 1 + the failing invariant's index */
 #define WS_INV_EVAL_ERROR (1u << 30)
@@ -116,6 +122,7 @@ typedef struct {
 typedef void (*ws_emit_state)(void *user, const uint64_t *state);
 typedef void (*ws_emit_successor)(void *user, uint32_t kind, const uint64_t *state);
 typedef void (*ws_emit_traced)(void *user, uint32_t slot, const uint64_t *state);
+typedef void (*ws_emit_pruned)(void *user, uint32_t slot, uint32_t code, const uint64_t *it, size_t it_len);
 
 typedef struct {
     void (*int_)(void *user, int64_t v);
@@ -151,6 +158,17 @@ typedef struct {
     bool one_worker; /* the search must run on one worker, as the model writes registers */
 } ws_model_runtime;
 
+/* version 5: what a model that checks the states CONSTRAINT or ACTION_CONSTRAINT prunes gives */
+typedef struct {
+    ws_u32_slice init_codes; /* Init's pruned states that fail a check, one code each */
+    /* required: each pruned successor of state that fails a check, in successors' order */
+    uint32_t (*traced)(void *ctx, const uint64_t *state, ws_emit_pruned emit, void *user);
+    /* required: variable var of the pruned successor slot builds from state with cursor it */
+    uint32_t (*decode_var)(void *ctx, const uint64_t *state, uint32_t slot, const uint64_t *it, size_t it_len, size_t var, const ws_value_visitor *v, void *user);
+    /* required: variable var of the initial state at index j of init_codes */
+    uint32_t (*decode_init_var)(void *ctx, size_t j, size_t var, const ws_value_visitor *v, void *user);
+} ws_model_pruned;
+
 typedef struct {
     uint32_t abi_version; /* first in every version, so a runner reads it before the rest */
     const ws_model_meta *meta;
@@ -171,6 +189,8 @@ typedef struct {
     uint32_t (*overflow_slot)(void *ctx, const uint64_t *state);
     /* version 4: for a model that calls the checker's runtime, else NULL */
     const ws_model_runtime *runtime;
+    /* version 5: for a model that checks pruned states, else NULL */
+    const ws_model_pruned *pruned;
 } ws_model_vtable;
 
 #endif

@@ -56,6 +56,10 @@ impl interp::Sink for Rec {
     fn emit(&mut self, s: Value) {
         self.0.push(Call::Emit(s));
     }
+
+    fn pruned(&mut self, _: u32) {
+        unreachable!("a model lowered without its pruned checks reports no pruned state")
+    }
 }
 
 fn state(s: &[u64]) -> Value {

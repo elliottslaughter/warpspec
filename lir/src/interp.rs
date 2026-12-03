@@ -16,8 +16,8 @@
 use std::collections::HashMap;
 
 use crate::ir::{
-    Arg, BinOp, Block, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Module, Pass, Place,
-    SinkCall, Stmt, Ty, UnOp,
+    Arg, BinOp, Block, ConstVal, Expr, ExprKind, Func, HostFn, Int, Intrinsic, Label, Module, Pass,
+    Place, SinkCall, Stmt, Ty, UnOp,
 };
 
 /// A value of the IR
@@ -134,6 +134,14 @@ pub trait Sink {
     fn overflow(&mut self);
     /// A successor that satisfies the CONSTRAINT
     fn emit(&mut self, state: Value);
+    /// A successor the CONSTRAINT or ACTION_CONSTRAINT pruned failed a check TLC still makes on
+    /// it, with this code; only a module lowered with its pruned checks calls it
+    fn pruned(&mut self, code: u32);
+    /// A trace decoder's visitor call ([`HostFn::is_visit`]) with its arguments; a sink that
+    /// decodes nothing refuses it
+    fn visit(&mut self, f: HostFn, _args: &[Value]) -> R<()> {
+        malformed(format!("{}: the sink decodes no value", f.name()))
+    }
 }
 
 /// Steps a call may take by default
@@ -705,7 +713,19 @@ impl<'i, 'm, 's> Run<'i, 'm, 's> {
                 cast(to, self.expr(fr, x)?)?
             }
             ExprKind::Call { func, args, sink } => self.call(fr, func, args, *sink)?,
-            // the oracle checks the model's own semantics, not the checker's
+            // a trace decoder's visitor calls go to the sink; the oracle checks the model's own
+            // semantics, not the checker's runtime
+            ExprKind::Host(f, xs) if f.is_visit() => {
+                let mut vs = Vec::with_capacity(xs.len());
+                for x in xs {
+                    vs.push(self.expr(fr, x)?);
+                }
+                let sink = self.sink.as_deref_mut().ok_or_else(|| {
+                    Error::Malformed(format!("{}: a visitor call without a sink", f.name()))
+                })?;
+                sink.visit(*f, &vs)?;
+                Value::Unit
+            }
             ExprKind::Host(f, _) => {
                 return malformed(format!(
                     "rt::{}: the interpreter has no checker runtime",
@@ -714,7 +734,7 @@ impl<'i, 'm, 's> Run<'i, 'm, 's> {
             }
             ExprKind::Sink(s) => {
                 let v = match s {
-                    SinkCall::Emit(x) => Some(self.expr(fr, x)?),
+                    SinkCall::Emit(x) | SinkCall::Pruned(x) => Some(self.expr(fr, x)?),
                     _ => None,
                 };
                 if !fr.f.sink {
@@ -728,7 +748,20 @@ impl<'i, 'm, 's> Run<'i, 'm, 's> {
                     (SinkCall::Generated, _) => sink.generated(),
                     (SinkCall::Overflow, _) => sink.overflow(),
                     (SinkCall::Emit(_), Some(v)) => sink.emit(v),
-                    (SinkCall::Emit(_), None) => unreachable!("evaluated above"),
+                    (SinkCall::Pruned(_), Some(Value::Int(_, c))) => {
+                        sink.pruned(u32::try_from(c).map_err(|_| {
+                            Error::Malformed(format!("a pruned state's code {c} is not a u32"))
+                        })?)
+                    }
+                    (SinkCall::Pruned(_), Some(_)) => {
+                        return malformed(format!(
+                            "{}: a pruned state's code that is not an integer",
+                            fr.f.name
+                        ));
+                    }
+                    (SinkCall::Emit(_) | SinkCall::Pruned(_), None) => {
+                        unreachable!("evaluated above")
+                    }
                 }
                 Value::Unit
             }
