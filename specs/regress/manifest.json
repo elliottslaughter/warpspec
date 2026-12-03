@@ -1631,6 +1631,22 @@
           "stateDepth": 1
         }
       ]
+    },
+    {
+      "path": "specs/regress/MapSearch.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapSearchHolds.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 8,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapSearchLiteralLate.cfg",
+          "result": "evaluation error: LiteralLate"
+        }
+      ]
     }
   ]
 }

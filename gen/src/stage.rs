@@ -2603,6 +2603,9 @@ impl<'a> Gen<'a> {
                         format!("({word} >> ({c} & 63)) & 1 != 0"),
                     )));
                 }
+                if let Map { .. } = x {
+                    return self.map_in_bits(cx, x, u, ws);
+                }
                 let mut hits = Vec::new();
                 for (i, y) in u.list.iter().enumerate() {
                     let (code, m) = &ws[i / 64];
@@ -2618,6 +2621,7 @@ impl<'a> Gen<'a> {
                 }
                 self.any(cx, hits)
             }
+            Elems(xs) if matches!(x, Map { .. }) => self.map_in_elems(cx, x, xs),
             Elems(xs) => {
                 let mut acc = C(CV::Bool(false));
                 for y in xs {
@@ -6957,6 +6961,14 @@ impl<'a> Gen<'a> {
                                 // TLC sorts the set before it ranges over it
                                 self.guarded_norm(cx, ms, true)?;
                                 self.guarded_bindings(env, &b.names[0], ms)
+                            }
+                            // a set literal holding maps, each element always present
+                            V::Elems(xs) if xs.iter().any(|x| matches!(x, V::Map { .. })) => {
+                                let ms: Vec<(V, V)> =
+                                    xs.iter().map(|x| (x.clone(), C(CV::Bool(true)))).collect();
+                                unordered = ms.len() > 1;
+                                self.guarded_norm(cx, &ms, true)?;
+                                self.guarded_bindings(env, &b.names[0], &ms)
                             }
                             _ => Self::tlc_sorted(self.domain_of(cx, &s)?)
                                 .into_iter()

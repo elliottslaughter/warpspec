@@ -304,6 +304,35 @@ impl<'a> Gen<'a> {
         self.test_reached(cx, reached, |cx| self.eq(cx, a, b))
     }
 
+    /// A map's membership in a set literal `{y1, y2, ...}`, which TLC searches in the order
+    /// the spec writes it, stopping at the first equal element, so comparing an element is
+    /// reached only where every earlier one differs
+    pub(super) fn map_in_elems(&self, cx: &mut Cx, x: &V, ys: &[V]) -> R<V> {
+        let mut found = V::C(CV::Bool(false));
+        for y in ys {
+            let reached = self.not(cx, found.clone())?;
+            let same = self.eq_reached(cx, &reached, x, y)?;
+            found = self.or(cx, found, same)?;
+            if matches!(found, V::C(CV::Bool(true))) {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
+    /// A map's membership in a runtime set, a bitset `ws` over `u`. TLC searches the set's
+    /// sorted members in an order their values decide, comparing only members it holds, so
+    /// the search is unordered over the members present
+    pub(super) fn map_in_bits(&self, cx: &mut Cx, x: &V, u: &Univ, ws: &[(String, u64)]) -> R<V> {
+        let items: Vec<(CV, V)> = (0..u.len())
+            .filter(|&i| may(ws, i))
+            .map(|i| (u.list[i].clone(), self.dom_bit(cx, ws, i)))
+            .collect();
+        self.search_unordered(cx, false, items, |cx, y, g| {
+            self.test_reached(cx, g, |cx| self.eq(cx, x, &V::C(y.clone())))
+        })
+    }
+
     /// Raises TLC's error where `sure` holds and stops the run where `unsure` does
     fn raise_sure(&self, cx: &mut Cx, (sure, unsure): (V, V)) -> R<()> {
         for (c, kind) in [(sure, Kind::Error), (unsure, Kind::Overflow)] {
