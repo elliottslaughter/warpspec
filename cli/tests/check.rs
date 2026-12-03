@@ -3175,6 +3175,29 @@ fn deadlock_outranks_an_overflow_in_the_same_level() {
 }
 
 #[test]
+fn deadlock_outranks_a_view_error_in_the_same_level() {
+    // the initial state other than Src deadlocks, and Src's successor has a failing view; TLC
+    // reports whichever it expands first, x = 0: 75 for Src = 0 and 11 for Src = 1. A level
+    // reports the deadlock either way, the shortest counterexample, as over an action's error
+    for (src, stuck) in [("0", 1), ("1", 0)] {
+        let cfg = format!("cli/tests/specs/ViewDeadlock{src}.cfg");
+        let out = run(&[
+            "check",
+            "cli/tests/specs/ViewDeadlock.tla",
+            &cfg,
+            "--cpu",
+            "--threads",
+            "1",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(11), "Src = {src}: {v}");
+        assert_eq!(v["result"], "deadlock", "Src = {src}: {v}");
+        assert_eq!(v["trace"][0]["vars"]["x"], stuck, "Src = {src}: {v}");
+    }
+}
+
+#[test]
 fn simulate_follows_tlcs_simulator_at_its_edges() {
     // an Init no state satisfies has no behavior to walk, which is no pass
     let empty = run(&[
