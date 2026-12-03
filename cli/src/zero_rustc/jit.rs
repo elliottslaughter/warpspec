@@ -18,13 +18,15 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 use tla_gpu_host::generated::ModelCode;
 use tla_gpu_host::model_abi::{
     self, ABI_VERSION, EmitState, EmitSuccessor, EmitTraced, Fairness, KIND_FUN, KIND_REC,
-    KIND_SEQ, KIND_SET, LivenessCheck, LivenessTables, ModelAbiMeta, ModelVTable, PropertyAtom,
-    SUCC_CONSTRAINED, SUCC_KEPT, SUCC_OVERFLOW, StrRef, TableauNode, U32Slice, ValueVisitor,
+    KIND_SEQ, KIND_SET, LivenessCheck, LivenessTables, ModelAbiMeta, ModelRuntime, ModelVTable,
+    PropertyAtom, SUCC_CONSTRAINED, SUCC_KEPT, SUCC_OVERFLOW, StrRef, TableauNode, U32Slice,
+    ValueVisitor,
 };
+use tla_gpu_host::rt::{HOOKS, Hooks};
 use warpspec_cranelift::{
-    CompiledModel, EntryPoints, LiveModel, LiveStateFn, LiveStepFn, StateBuf, TracedModel,
+    CompiledModel, EntryPoints, LiveModel, LiveStateFn, LiveStepFn, Runtime, StateBuf, TracedModel,
 };
-use warpspec_lir::ir::Module;
+use warpspec_lir::ir::{HostFn, Module};
 use warpspec_lir::meta::{LiveMeta, Liveness};
 use warpspec_trace::{Layout, Val};
 
@@ -45,6 +47,8 @@ struct JitModel {
     traced: OnceLock<Option<TracedModel>>,
     layout: Layout,
     init: Vec<u64>,
+    /// The checker's runtime, for a model that calls it
+    runtime: Option<Runtime>,
 }
 
 fn model<'a>(ctx: *mut c_void) -> &'a JitModel {
@@ -185,7 +189,8 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         .wrap_err_with(|| format!("read the generated model {}", model_rs.display()))?;
     let desc = Description::read(description)?;
     let module = warpspec_lir::lower(&src).map_err(|b| eyre!("lower the model: {b}"))?;
-    let compiled = CompiledModel::compile(&module)
+    let runtime = module.meta.runtime.then(runtime);
+    let compiled = CompiledModel::compile_with(&module, runtime)
         .map_err(|e| eyre!("compile the model with Cranelift: {e}"))?;
     let meta = &desc.meta;
     let (live, liveness): (Option<LiveModel>, *const LivenessTables) =
@@ -229,6 +234,7 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         traced: OnceLock::new(),
         layout: desc.layout,
         init: desc.meta.init.clone(),
+        runtime,
     }));
     let vt: &'static ModelVTable = Box::leak(Box::new(ModelVTable {
         abi_version: ABI_VERSION,
@@ -244,12 +250,47 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         live_state: jit.live.is_some().then_some(live_state as LiveStateAbi),
         live_step: jit.live.is_some().then_some(live_step as LiveStepAbi),
         overflow_slot: Some(overflow_slot),
+        runtime: match &meta.runtime {
+            Some(rt) => Box::leak(Box::new(ModelRuntime {
+                install: Some(rt_install),
+                start: Some(rt_start),
+                one_worker: rt.one_worker,
+            })),
+            None => std::ptr::null(),
+        },
     }));
     // a checkpoint is the generated model's, whichever backend compiled it
     let code = ModelCode::Generated(String::leak(src).as_bytes());
     // SAFETY: the table, its names and the code it points at are leaked, so they live as long
     // as the process, and the callbacks below keep the ABI's contract
     unsafe { model_abi::install(vt, None, code) }
+}
+
+/// The runner's runtime functions, which the compiled code calls by address
+fn runtime() -> Runtime {
+    let h: &Hooks = &HOOKS;
+    Runtime(HostFn::ALL.map(|f| match f {
+        HostFn::Level => h.level as usize,
+        HostFn::RegHas => h.reg_has as usize,
+        HostFn::RegGet => h.reg_get as usize,
+        HostFn::RegSet => h.reg_set as usize,
+        HostFn::PrBegin => h.pr_begin as usize,
+        HostFn::PrText => h.pr_text as usize,
+        HostFn::PrInt => h.pr_int as usize,
+        HostFn::PrNext => h.pr_next as usize,
+        HostFn::PrEnd => h.pr_end as usize,
+        HostFn::ExpandBegin => h.expand_begin as usize,
+    }))
+}
+
+/// The code was compiled against the runner's own runtime, so there is nothing to install
+unsafe extern "C" fn rt_install(_ctx: *mut c_void, _runtime: *const Hooks) {}
+
+unsafe extern "C" fn rt_start(ctx: *mut c_void) {
+    if let Some(start) = model(ctx).entry.rt_start {
+        // SAFETY: the compiled `rt_start` takes nothing and calls only the runtime
+        unsafe { start() };
+    }
 }
 
 unsafe extern "C" fn init(ctx: *mut c_void, emit: EmitState, user: *mut c_void) -> u32 {
@@ -317,7 +358,7 @@ unsafe extern "C" fn traced_successors(
     // a model without the slot functions, which no generator writes, fails the trace
     let Some(traced) = m
         .traced
-        .get_or_init(|| TracedModel::compile(&m.module).ok())
+        .get_or_init(|| TracedModel::compile_with(&m.module, m.runtime).ok())
         .as_ref()
     else {
         return 1;
@@ -336,7 +377,7 @@ unsafe extern "C" fn overflow_slot(ctx: *mut c_void, s: *const u64) -> u32 {
     // without the slot functions the overflow goes unnamed, as the ABI allows
     let Some(traced) = m
         .traced
-        .get_or_init(|| TracedModel::compile(&m.module).ok())
+        .get_or_init(|| TracedModel::compile_with(&m.module, m.runtime).ok())
         .as_ref()
     else {
         return 0;
@@ -497,7 +538,8 @@ pub fn verify(dir: &Path, files: &super::ModelFiles) -> Result<Verified> {
         .wrap_err_with(|| format!("read the generated model {}", files.rust.display()))?;
     let desc = Description::read(&files.description)?;
     let module = warpspec_lir::lower(&src).map_err(|b| eyre!("lower the model: {b}"))?;
-    CompiledModel::compile(&module).map_err(|e| eyre!("{e}"))?;
+    let runtime = module.meta.runtime.then(runtime);
+    CompiledModel::compile_with(&module, runtime).map_err(|e| eyre!("{e}"))?;
     compile_live(&module, desc.meta.liveness.as_ref())?;
     if let Some(stamp) = stamp {
         // only spares the next check this compile, so failing to write it fails nothing

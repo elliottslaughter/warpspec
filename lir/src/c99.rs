@@ -90,6 +90,10 @@ fn emit_text(m: &Module, traced: bool) -> Result<String, Blocker> {
     }
     // the types go first, though writing the code and the trace is what defines them
     out.push('\n');
+    if m.meta.runtime {
+        // the checker's runtime (`ws_runtime`, model_abi.h), which the runner installs
+        out.push_str("static ws_runtime ws_rt;\n");
+    }
     out.push_str(&types.defs);
     out.push_str(&model);
     out.push_str(&trace);
@@ -646,9 +650,10 @@ impl Facts {
                 self.expr(a);
                 self.expr(b);
             }
-            ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
-                xs.iter().for_each(|x| self.expr(x))
-            }
+            ExprKind::Intrinsic(_, xs)
+            | ExprKind::Array(xs)
+            | ExprKind::Tuple(xs)
+            | ExprKind::Host(_, xs) => xs.iter().for_each(|x| self.expr(x)),
             ExprKind::Call { args, .. } => {
                 for a in args {
                     match a {
@@ -911,7 +916,9 @@ impl<'a> FnEmitter<'a> {
             Stmt::Expr(e) => {
                 let c = self.expr(e)?;
                 match &e.kind {
-                    ExprKind::Call { .. } | ExprKind::Sink(_) => self.line(&format!("{c};")),
+                    ExprKind::Call { .. } | ExprKind::Sink(_) | ExprKind::Host(..) => {
+                        self.line(&format!("{c};"))
+                    }
                     _ if e.ty == Ty::Unit => {}
                     _ => self.line(&format!("(void){};", paren(&c))),
                 }
@@ -1112,6 +1119,14 @@ impl<'a> FnEmitter<'a> {
                 }
             }
             ExprKind::Call { func, args, sink } => self.call(func, args, *sink)?,
+            ExprKind::Host(f, args) => {
+                // the generator passes the runtime temps and literals, which call nothing
+                if args.iter().any(Expr::has_call) {
+                    return Err(format!("rt::{}: an argument that calls", f.name()));
+                }
+                let cs = args.iter().map(|a| self.expr(a)).collect::<R<Vec<_>>>()?;
+                format!("ws_rt.{}({})", f.name(), cs.join(", "))
+            }
             ExprKind::Sink(s) => {
                 if !self.f.sink {
                     return Err("a sink call from a function without one".into());

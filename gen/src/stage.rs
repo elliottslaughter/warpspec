@@ -177,6 +177,15 @@ pub struct Cx {
     /// loop level's value into one boolean, which counts its forks only for a constant
     /// argument; the family then unrolls instead
     pub collapsed: bool,
+    /// When TLC evaluates this code, which decides what `TLCGet("level")` reads and whether
+    /// Print, PrintT and TLCSet act while generating or when the model runs (`crate::rt`)
+    pub when: crate::rt::When,
+    /// The temps of the runtime effects (Print, PrintT, TLCSet) staged on this branch, in
+    /// evaluation order; the code that runs the branch keeps each as a root
+    pub effects: Vec<String>,
+    /// The effects evaluated while generating, in Init and the CONSTRAINT on its states,
+    /// which the model replays when a run starts
+    pub start: Vec<crate::rt::Start>,
 }
 
 /// The name TLC gives an action: the cfg's NEXT, or the last operator Next reaches through
@@ -424,6 +433,9 @@ pub struct Gen<'a> {
     /// Boolean temps that test one bit of a runtime bitset word: temp -> (word code, bit),
     /// so tests of many bits of one word combine into one masked test
     pub bits: RefCell<HashMap<String, (String, u32)>>,
+    /// What the model's TLC runtime operators need: the registers while generating, and
+    /// which operators the model calls as it runs (`crate::rt`)
+    pub rt: crate::rt::Runtime,
 }
 
 /// Staging unrolls every call, so recursion must bottom out on generation-time values;
@@ -4842,7 +4854,7 @@ impl<'a> Gen<'a> {
             _ => op.clone(),
         };
         self.depth.set(d + 1);
-        let r = self.call_split(cx, &op, args);
+        let r = self.rt.within(n, || self.call_split(cx, &op, args));
         self.depth.set(d);
         r
     }
@@ -4992,7 +5004,9 @@ impl<'a> Gen<'a> {
                 return Err(format!("{n}: calls nest past {MAX_CALL_DEPTH}"));
             }
             self.depth.set(d + 1);
-            let r = self.scoped(cx, body, |cx| self.ev(cx, &e, body));
+            let r = self
+                .rt
+                .within(n, || self.scoped(cx, body, |cx| self.ev(cx, &e, body)));
             self.depth.set(d);
             return r;
         }
@@ -5003,6 +5017,10 @@ impl<'a> Gen<'a> {
             }
             Ok(())
         };
+        // TLC's operators that read or change the checker's state as it explores
+        if let Some(r) = self.runtime_op(cx, env, n, args) {
+            return r;
+        }
         match n {
             crate::bundled::JAVA_OVERRIDE => {
                 let op = match args {

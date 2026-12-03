@@ -20,6 +20,7 @@ mod layout;
 mod liveness;
 mod locate;
 mod pinst;
+mod rt;
 mod stage;
 mod sym;
 mod text;
@@ -889,6 +890,8 @@ pub struct Model {
     pub canon: Option<String>,
     /// the liveness pass's atoms, fairness and tableaux (empty for a safety-only model)
     pub live: liveness::LiveCode,
+    /// what TLC's runtime operators need, for a model that runs them as the search does
+    pub rt: Option<rt::RtModel>,
 }
 
 /// The cfg's INVARIANTs, then its `[]P` PROPERTIES, staged over `s`: the shared statements,
@@ -1310,6 +1313,7 @@ fn compile_staged(
         cont: Default::default(),
         cdot,
         bits: Default::default(),
+        rt: Default::default(),
     };
     let e = |s: String| eyre!(s);
     let no_behavior = cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none();
@@ -1447,7 +1451,8 @@ fn compile_staged(
             }
             None => {
                 if init_vals.is_none() {
-                    let brs = g.enumerate(init_ast, &None, Cx { init: true, ..Default::default() }).map_err(|m| eyre!("{v}: no TypeOK type, and Init does not enumerate before a layout: {m}"))?;
+                    g.rt.restart();
+                    let brs = g.enumerate(init_ast, &None, Cx { init: true, when: rt::When::Init, ..Default::default() }).map_err(|m| eyre!("{v}: no TypeOK type, and Init does not enumerate before a layout: {m}"))?;
                     let mut m: HashMap<String, Vec<CV>> = HashMap::new();
                     for b in &brs {
                         for (n, x) in &b.assigns {
@@ -1508,6 +1513,10 @@ fn compile_staged(
                 &None,
                 Cx {
                     init: true,
+                    when: {
+                        g.rt.restart();
+                        rt::When::Init
+                    },
                     ..Default::default()
                 },
             )
@@ -1566,16 +1575,22 @@ fn compile_staged(
     };
 
     // Init: constant, enumerated now
+    g.rt.restart();
     let init_brs = g
         .enumerate(
             init_ast,
             &None,
             Cx {
                 init: true,
+                when: rt::When::Init,
                 ..Default::default()
             },
         )
         .map_err(e)?;
+    // what Init printed and set, each once though branches share it, then what the CONSTRAINT
+    // and invariants evaluated on its states did, which the model replays as a run starts
+    let mut start: Vec<rt::Start> = Vec::new();
+    let mut started = BTreeSet::new();
     let mut init = Vec::new();
     let lay = g.layout.as_ref().unwrap();
     for b in &init_brs {
@@ -1583,8 +1598,14 @@ fn compile_staged(
             bail!("Init has a guard that is not constant");
         }
         let mut words = vec![0u64; lay.words];
+        for x in &b.start {
+            if started.insert(x.id) {
+                start.push(x.clone());
+            }
+        }
         let mut cx = Cx {
             init: true,
+            when: rt::When::InitState,
             assigns: b.assigns.clone(),
             ..Default::default()
         };
@@ -1603,6 +1624,7 @@ fn compile_staged(
         if let Some((c, _)) = cx.checks.first() {
             bail!("a CONSTRAINT on an initial state raises a check that may fail: {c}");
         }
+        start.append(&mut cx.start);
         for (n, _) in &lay.vars {
             if !matches!(b.assigns.get(n), Some(V::C(_))) {
                 bail!("Init leaves {n} unassigned or not constant")
@@ -1619,10 +1641,12 @@ fn compile_staged(
             for (n, p, env) in invs {
                 let mut cx = Cx {
                     init: true,
+                    when: rt::When::InitState,
                     assigns: b.assigns.clone(),
                     ..Default::default()
                 };
                 let held = g.ev(&mut cx, &env, p);
+                start.append(&mut cx.start);
                 if !matches!(held, Ok(V::C(CV::Bool(true)))) || !cx.checks.is_empty() {
                     bail!(
                         "invariant {n} may fail on an initial state the CONSTRAINT prunes, which TLC still checks"
@@ -1642,6 +1666,7 @@ fn compile_staged(
 
     // Next: one slot per branch
     let mut cx = Cx::on("s");
+    cx.when = rt::When::Next;
     // TLC names Next's actions after the cfg's NEXT until it splits Next at another operator
     if let (None, Some(n)) = (&cfg.spec, &cfg.next) {
         cx.act.enter(n);
@@ -1796,10 +1821,12 @@ fn compile_staged(
         ));
     }
 
+    let mut constraint_effects = Vec::new();
     let residual = if residual.is_empty() {
         None
     } else {
         let mut cx = Cx::on("t");
+        cx.when = rt::When::Successor;
         let mut parts = Vec::new();
         for (a, env) in &residual {
             match g.ev(&mut cx, env, a).map_err(e)? {
@@ -1823,11 +1850,14 @@ fn compile_staged(
                 xs.join(" && ")
             }
         };
+        constraint_effects = std::mem::take(&mut cx.effects);
         Some((cx.stmts, join(&parts), join(&ovf)))
     };
 
     let mut cx = Cx::on("s");
+    cx.when = rt::When::Successor;
     let mut each = Vec::new();
+    let mut invariant_effects = Vec::new();
     let invs = cfg
         .invariants
         .iter()
@@ -1839,6 +1869,7 @@ fn compile_staged(
         // earlier invariant cached keeps that one's checks, which run first anyway
         let first = cx.checks.len();
         cx.check_floor = first;
+        let effects_from = cx.effects.len();
         let holds = match g
             .ev(&mut cx, &env, body)
             .map_err(|m| eyre!("invariant {n}: {m}"))?
@@ -1855,6 +1886,7 @@ fn compile_staged(
                 _ => overflows.push(format!("({c})")),
             }
         }
+        invariant_effects.push(cx.effects[effects_from..].to_vec());
         each.push(Invariant {
             name: n,
             holds,
@@ -1880,6 +1912,28 @@ fn compile_staged(
         .map_err(|m| eyre!("{m} (--skip-liveness checks safety only)"))?;
     notes.extend(live_notes);
 
+    let ops = g.rt.ops();
+    let rt = (!ops.is_empty() || !start.is_empty()).then(|| rt::RtModel {
+        start,
+        one_worker: g.rt.writes(),
+        ops: ops.clone(),
+        constraint: constraint_effects,
+        invariants: invariant_effects,
+    });
+    if rt.is_some() && live.on() {
+        bail!(
+            "{} with liveness PROPERTIES is not supported: the liveness pass explores the state graph again (--skip-liveness checks safety only)",
+            rt::names(&ops)
+        );
+    }
+    if let Some(r) = &rt {
+        notes.push(format!(
+            "{} run as the CPU explores states, as TLC runs them{}",
+            rt::names(&r.ops),
+            if r.one_worker { ", on one worker" } else { "" }
+        ));
+    }
+
     // TLC counts the distinct initial states as generated (ModelChecker.java sets the count
     // to its fingerprint set's size after Init), while Init's branches can repeat a state, as
     // the disjuncts of a P => Q that both hold do
@@ -1903,6 +1957,7 @@ fn compile_staged(
         check_deadlock: cfg.check_deadlock,
         canon,
         live,
+        rt,
     };
     let report = Report {
         spec: args.spec.display().to_string(),
@@ -2079,7 +2134,28 @@ fn main() -> Result<()> {
     // PROPERTIES whose liveness pass that backend cannot run
     let mut refused: Vec<(Dialect, Vec<Blocker>)> = Vec::new();
     let described = (!lowerings.is_empty()).then(|| layout::describe(&model));
+    // a caller that loads the paths must not find an earlier model's code there
+    let remove_stale = |path: &Path| -> Result<()> {
+        for p in [path.to_path_buf(), path.with_extension("json")] {
+            match std::fs::remove_file(&p) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    bail!("remove the stale {}: {e}", p.display())
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    };
     for (dialect, path) in &lowerings {
+        // TLC's runtime operators run on the CPU only, the C model library among its backends
+        if let (Some(r), Dialect::Msl | Dialect::Cuda) = (&model.rt, dialect) {
+            remove_stale(path)?;
+            refused.push((
+                *dialect,
+                rt::blockers(&r.ops, &args.spec, dialect.backend()),
+            ));
+            continue;
+        }
         let described = described.as_ref().expect("described for every lowering");
         let lowered = match dialect {
             // a model library decodes its own counterexample states, so it needs the layout
@@ -2118,15 +2194,7 @@ fn main() -> Result<()> {
                 refused.push((*dialect, live));
             }
             Err(b) => {
-                // a caller that loads the paths must not find an earlier model's code there
-                for p in [path.to_path_buf(), path.with_extension("json")] {
-                    match std::fs::remove_file(&p) {
-                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                            bail!("remove the stale {}: {e}", p.display())
-                        }
-                        _ => {}
-                    }
-                }
+                remove_stale(path)?;
                 // a model library whose liveness atoms do not lower keeps the model off the
                 // library, said once per PROPERTY; any other refusal stands alone, since the
                 // liveness PROPERTIES would not lift it
@@ -2149,6 +2217,9 @@ fn main() -> Result<()> {
                     spec_src.as_ref(),
                     gpu::NoPass::Gpu(&LiveOff::Backend),
                 );
+                if let Some(r) = &model.rt {
+                    blockers.extend(rt::blockers(&r.ops, &args.spec, "CUDA"));
+                }
             }
             std::fs::write(
                 path,

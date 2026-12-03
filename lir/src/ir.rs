@@ -323,6 +323,90 @@ pub enum Intrinsic {
     LeadingZeros,
 }
 
+/// A call of the checker's runtime, which a model running TLC's `TLCGet`, `TLCSet`, `Print`
+/// or `PrintT` makes as the search runs (`rt::name(..)` in the generated model,
+/// host/src/rt.rs); only the CPU backends provide it
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostFn {
+    /// `level() -> i64`: the TLC level of the state being expanded
+    Level,
+    /// `reg_has(i: i64) -> bool`: whether register `i` is set
+    RegHas,
+    /// `reg_get(i: i64) -> i64`
+    RegGet,
+    /// `reg_set(on: bool, fx: u64, i: i64, v: i64) -> u64`
+    RegSet,
+    /// `pr_begin(on: bool, fx: u64) -> u64`: starts a print, returning its token
+    PrBegin,
+    /// `pr_text(tok: u64, on: bool, word: u64, n: u32) -> u64`: the first `n` bytes of `word`,
+    /// little-endian
+    PrText,
+    /// `pr_int(tok: u64, on: bool, v: i64) -> u64`
+    PrInt,
+    /// `pr_next(tok: u64, on: bool) -> u64`: between `Print`'s two values
+    PrNext,
+    /// `pr_end(tok: u64, on: bool) -> u64`: prints the line
+    PrEnd,
+    /// `expand_begin() -> u64`: `successors` starts expanding a state
+    ExpandBegin,
+}
+
+impl HostFn {
+    pub const ALL: [HostFn; 10] = [
+        HostFn::Level,
+        HostFn::RegHas,
+        HostFn::RegGet,
+        HostFn::RegSet,
+        HostFn::PrBegin,
+        HostFn::PrText,
+        HostFn::PrInt,
+        HostFn::PrNext,
+        HostFn::PrEnd,
+        HostFn::ExpandBegin,
+    ];
+
+    /// Its name in the generated model, after `rt::`
+    pub fn name(self) -> &'static str {
+        match self {
+            HostFn::Level => "level",
+            HostFn::RegHas => "reg_has",
+            HostFn::RegGet => "reg_get",
+            HostFn::RegSet => "reg_set",
+            HostFn::PrBegin => "pr_begin",
+            HostFn::PrText => "pr_text",
+            HostFn::PrInt => "pr_int",
+            HostFn::PrNext => "pr_next",
+            HostFn::PrEnd => "pr_end",
+            HostFn::ExpandBegin => "expand_begin",
+        }
+    }
+
+    pub fn from_name(n: &str) -> Option<HostFn> {
+        HostFn::ALL.into_iter().find(|f| f.name() == n)
+    }
+
+    /// Its parameter types and result type
+    pub fn sig(self) -> (Vec<Ty>, Ty) {
+        let (b, i, u32_, u) = (
+            Ty::Bool,
+            Ty::Int(Int::I64),
+            Ty::Int(Int::U32),
+            Ty::Int(Int::U64),
+        );
+        match self {
+            HostFn::Level => (vec![], i),
+            HostFn::ExpandBegin => (vec![], u),
+            HostFn::RegHas => (vec![i], b),
+            HostFn::RegGet => (vec![i.clone()], i),
+            HostFn::RegSet => (vec![b, u.clone(), i.clone(), i], u),
+            HostFn::PrBegin => (vec![b, u.clone()], u),
+            HostFn::PrText => (vec![u.clone(), b, u.clone(), u32_], u),
+            HostFn::PrInt => (vec![u.clone(), b, i], u),
+            HostFn::PrNext | HostFn::PrEnd => (vec![u.clone(), b], u),
+        }
+    }
+}
+
 /// A call of the sink
 #[derive(Clone, Debug, PartialEq)]
 pub enum SinkCall {
@@ -369,6 +453,8 @@ pub enum ExprKind {
         sink: bool,
     },
     Sink(SinkCall),
+    /// A call of the checker's runtime, its arguments by value
+    Host(HostFn, Vec<Expr>),
     /// `cond ? a : b`
     Select(Box<Expr>, Box<Expr>, Box<Expr>),
     Array(Vec<Expr>),
@@ -390,7 +476,10 @@ impl Expr {
         self.any(&|e| {
             matches!(
                 e.kind,
-                ExprKind::Call { .. } | ExprKind::Sink(_) | ExprKind::Block { .. }
+                ExprKind::Call { .. }
+                    | ExprKind::Sink(_)
+                    | ExprKind::Host(..)
+                    | ExprKind::Block { .. }
             )
         })
     }
@@ -414,9 +503,10 @@ impl Expr {
             | ExprKind::Sink(SinkCall::Emit(x)) => x.any(f),
             ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => a.any(f) || b.any(f),
             ExprKind::Select(c, a, b) => c.any(f) || a.any(f) || b.any(f),
-            ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
-                xs.iter().any(|x| x.any(f))
-            }
+            ExprKind::Intrinsic(_, xs)
+            | ExprKind::Array(xs)
+            | ExprKind::Tuple(xs)
+            | ExprKind::Host(_, xs) => xs.iter().any(|x| x.any(f)),
             ExprKind::Call { args, .. } => args.iter().any(|a| match a {
                 Arg::Value(x) => x.any(f),
                 Arg::Place(p) => p.any(f),
@@ -476,6 +566,11 @@ pub struct Meta {
     pub inv_overflow: u32,
     /// Whether the cfg has a SYMMETRY
     pub symmetry: bool,
+    /// Whether the model calls the checker's runtime ([`HostFn`]), with `rt_start` replaying
+    /// what Init printed and set
+    pub runtime: bool,
+    /// Whether the search must run on one worker, as the model writes TLC's registers
+    pub one_worker: bool,
 }
 
 /// The liveness pass a model's PROPERTIES need, as the generator's `live` module gives it
@@ -658,9 +753,10 @@ impl Widest {
                 self.expr(l);
                 self.expr(r);
             }
-            ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
-                xs.iter().for_each(|x| self.expr(x))
-            }
+            ExprKind::Intrinsic(_, xs)
+            | ExprKind::Array(xs)
+            | ExprKind::Tuple(xs)
+            | ExprKind::Host(_, xs) => xs.iter().for_each(|x| self.expr(x)),
             ExprKind::Call { args, .. } => args.iter().for_each(|a| match a {
                 Arg::Value(x) => self.expr(x),
                 Arg::Place(p) => self.place(p),

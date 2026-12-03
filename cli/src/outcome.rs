@@ -469,6 +469,18 @@ pub struct RunnerOutcome {
     pub log: Vec<String>,
     /// A simulation's counts, which it reports whether or not a behavior failed
     pub simulation: Option<SimRun>,
+    /// What Print and PrintT printed as the search ran, one line each
+    pub prints: Vec<String>,
+}
+
+/// The lines Print and PrintT printed, which the runner writes to stdout after `print: `
+/// (host/src/rt.rs)
+pub fn runner_prints(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("print: "))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Parses the host driver's output: one JSON object on stdout on success or property violation,
@@ -481,6 +493,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         .find(|l| l.trim_start().starts_with('{'))
         .and_then(|l| serde_json::from_str::<Value>(l).ok());
     let simulation = raw.as_ref().and_then(simulation_of);
+    let prints = runner_prints(stdout);
 
     if success {
         let log = strip_ansi(stderr).lines().map(str::to_string).collect();
@@ -501,6 +514,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             trace_text: None,
             log,
             simulation,
+            prints,
         };
     }
 
@@ -575,6 +589,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             trace_text,
             log,
             simulation,
+            prints,
         };
     }
 
@@ -639,6 +654,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         trace_text,
         log,
         simulation,
+        prints,
     }
 }
 
@@ -676,6 +692,7 @@ fn continued(
         trace_text: None,
         log: log.clone(),
         simulation: None,
+        prints: Vec::new(),
     };
     let Some(stats) = stats else {
         return bad("the runner's --continue summary has no totals".to_string());
@@ -699,6 +716,7 @@ fn continued(
         trace_text: None,
         log,
         simulation: None,
+        prints: Vec::new(),
     }
 }
 

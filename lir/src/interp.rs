@@ -717,6 +717,13 @@ impl<'i, 'm, 's> Run<'i, 'm, 's> {
                 }
             }
             ExprKind::Call { func, args, sink } => self.call(fr, func, args, *sink)?,
+            // the oracle checks the model's own semantics, not the checker's
+            ExprKind::Host(f, _) => {
+                return malformed(format!(
+                    "rt::{}: the interpreter has no checker runtime",
+                    f.name()
+                ));
+            }
             ExprKind::Sink(s) => {
                 let v = match s {
                     SinkCall::Emit(x) => Some(self.expr(fr, x)?),

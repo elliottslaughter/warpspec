@@ -32,6 +32,7 @@ pub mod generated;
 mod lamport;
 mod liveness;
 mod memory;
+pub mod rt;
 mod simulate;
 #[cfg(feature = "dynamic")]
 pub mod model_abi;

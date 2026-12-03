@@ -535,6 +535,19 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     }
 
     let mut plan = run_plan(opts, gpu);
+    // TLC's registers are shared by every state's expansion, so a model that writes them is
+    // searched on one worker, as TLC's -workers 1 does
+    let source = std::fs::read_to_string(&model_src)
+        .map_err(|e| usage(format!("read the generated model: {e}")))?;
+    if runner::RuntimeUse::of(&source).is_some_and(|r| r.one_worker) && plan.threads > 1 {
+        plan.threads = 1;
+        report.threads = Some(1);
+        note_to(
+            report,
+            opts,
+            "the model writes TLC's registers with TLCSet, so the search runs on one worker, as TLC's does".to_string(),
+        );
+    }
     // the cache is on a disk the user chose for builds, where /tmp may be memory
     if let Search::Bfs(b) = &mut plan.search {
         b.auto_spill_dir = Some(cache.root.join("spill"));
@@ -578,6 +591,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         report.timings.search_s = run.seconds;
         sim.run = Some(run);
     }
+    report.prints.extend(parsed.prints);
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
     Ok(parsed.verdict)

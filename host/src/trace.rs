@@ -392,6 +392,9 @@ pub fn reconstruct_all<P: Spec>(targets: &[Target], threads: usize, limit: u64) 
     };
     let mut first = Vec::new();
     let mut failing = Vec::new();
+    // TLCGet("level") evaluates as the search did: at each level's depth, on every worker
+    crate::rt::set_thread_level(None);
+    crate::rt::set_level(0);
     for s in P::init() {
         if seen.insert(P::fingerprint(s)) {
             let code = P::invariants_hold(s);
@@ -424,6 +427,7 @@ pub fn reconstruct_all<P: Spec>(targets: &[Target], threads: usize, limit: u64) 
 
             let wants = |k: Target| targets.iter().zip(&ends).any(|(t, e)| *t == k && e.is_none());
             let (dead, overflow) = (wants(Target::Deadlock), wants(Target::Overflow));
+            crate::rt::set_level(d as u64 + 1);
             let level = expand::<P>(&levels[d], &seen, threads, cap, dead || overflow);
             // the run reports a deadlock only when the level's successors hold every invariant,
             // so a deadlocked state in this level already ends the path
@@ -499,7 +503,9 @@ fn path_to<P: Spec>(levels: &[Vec<(P::St, usize)>], target: Target, (mut d, mut 
 /// as `target` says, with the slot of each step and the last state's place `end` in its level
 pub fn path_through<P: Spec>(target: Target, states: Vec<P::St>, end: Option<usize>) -> Result<Path<P::St>> {
     let mut slots = Vec::with_capacity(states.len().saturating_sub(1));
+    crate::rt::set_thread_level(None);
     for (j, w) in states.windows(2).enumerate() {
+        crate::rt::set_level(j as u64 + 1);
         slots.push(slot_between::<P>(&w[0], &w[1]).ok_or_else(|| eyre!("no slot builds trace state {} from state {}", j + 2, j + 1))?);
     }
 

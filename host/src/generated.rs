@@ -88,6 +88,8 @@ pub struct SpecMeta {
     /// The TLC action of each slot
     pub slot_names: &'static [&'static str],
     pub live: LiveMeta,
+    /// For a model that runs TLC's `TLCGet`, `TLCSet`, `Print` or `PrintT` as it explores
+    pub runtime: Option<crate::rt::RuntimeMeta>,
 }
 
 /// The code a model runs, as a checkpoint identifies it
@@ -278,6 +280,28 @@ pub struct TraceArgs {
     pub trace_limit: u64,
 }
 
+/// Readies the checker's runtime (`crate::rt`) for a model that calls it, before its search:
+/// replays what Init printed and set, unless the search resumes from a checkpoint, after which
+/// they were done, and gives the workers the search runs on, one when the model writes TLC's
+/// registers, which every state's expansion shares
+pub(crate) fn rt_begin<P: Spec>(threads: usize, recover: bool) -> Result<usize> {
+    let Some(rt) = P::meta().runtime else {
+        return Ok(threads);
+    };
+    if recover && rt.one_worker {
+        bail!("a checkpoint does not save TLC's registers, so a model that calls TLCSet cannot resume from one; rerun it from the start");
+    }
+    crate::rt::set_level(0);
+    if !recover {
+        (rt.start)();
+    }
+    if rt.one_worker && threads > 1 {
+        eprintln!("note: the model writes TLC's registers with TLCSet, so the search runs on one worker, as TLC's does");
+        return Ok(1);
+    }
+    Ok(threads)
+}
+
 /// `res` with a counterexample trace attached when the run stopped on the spec
 pub(crate) fn traced<P: Spec>(res: Result<Value>, t: TraceArgs, threads: usize) -> Result<Value> {
     let e = match res {
@@ -289,7 +313,11 @@ pub(crate) fn traced<P: Spec>(res: Result<Value>, t: TraceArgs, threads: usize) 
         Cause::Invariant { failure, .. } => Some(failure),
         _ => None,
     };
-    match trace::reconstruct::<P>(stop.cause.target(), threads, t.trace_limit).and_then(|p| trace::render::<P>(&p, inv)) {
+    // exploring again to find the trace does not print or set registers a second time
+    let was = crate::rt::mute(true);
+    let found = trace::reconstruct::<P>(stop.cause.target(), threads, t.trace_limit);
+    crate::rt::mute(was);
+    match found.and_then(|p| trace::render::<P>(&p, inv)) {
         Ok(r) => stop.trace = Some(r),
         Err(e) => eprintln!("no counterexample trace: {e}"),
     }
@@ -324,11 +352,16 @@ pub fn unknown_model(name: &str, names: &[&str]) -> Report {
 
 /// Compiles each listed generated module (`name => "path/to/model.rs"`, the path relative
 /// to the invoking file) as `pub mod name`, implements [`Spec`] for its `Params`, and
-/// defines `pub struct Models`, the [`Registry`] of them all. Only this package's binary
-/// invokes it, since it reads this package's `lean` feature
+/// defines `pub struct Models`, the [`Registry`] of them all. A model that runs TLC's
+/// runtime operators is listed with `[runtime]` after its path, and reaches the runtime
+/// (`crate::rt`) as `super::ws_rt`. Only this package's binary invokes it, since it reads
+/// this package's `lean` feature
 #[macro_export]
 macro_rules! models {
-    ($($name:ident => $path:literal),* $(,)?) => {
+    ($($name:ident => $path:literal $([$rt:ident])?),* $(,)?) => {
+        #[allow(unused_imports)]
+        use $crate::rt as ws_rt;
+
         $(
             #[path = $path]
             pub mod $name;
@@ -407,6 +440,7 @@ macro_rules! models {
                             action: $name::live::ACTION,
                             checks: $name::live::CHECKS,
                         },
+                        runtime: $crate::__runtime_meta!($name $($rt)?),
                     };
                     &META
                 }
@@ -495,6 +529,23 @@ macro_rules! models {
                 }
             }
         }
+    };
+}
+
+/// The [`SpecMeta::runtime`] of a model `models!` lists, `[runtime]` or not
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __runtime_meta {
+    ($name:ident) => {
+        None
+    };
+    ($name:ident runtime) => {
+        Some($crate::rt::RuntimeMeta {
+            one_worker: $name::RT_ONE_WORKER,
+            start: || {
+                $name::rt_start();
+            },
+        })
     };
 }
 
@@ -978,6 +1029,7 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
         }
 
         tot.depth += 1;
+        crate::rt::set_level(tot.depth);
         tot.widest = tot.widest.max(width as u64);
         let sinks = par_over(&cur, threads, || LevelSink::<P>::new(&level), |sink, s| {
             if P::successors(s, inline, sink) == 0 && deadlock {
@@ -1314,6 +1366,7 @@ impl WithModel for CpuBfs<'_> {
     fn run<P: Spec>(self) -> Result<Value> {
         let Self { args, threads, slots, compact, spill, auto, ck } = self;
         let t = args.trace;
+        let threads = rt_begin::<P>(threads, ck.recover.is_some())?;
         if !args.skip_liveness && P::meta().live.on {
             if compact.is_some() {
                 bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
@@ -1367,6 +1420,7 @@ impl WithModel for CpuContinue<'_> {
         if !args.skip_liveness && P::meta().live.on {
             bail!("--continue checks safety only; pass --skip-liveness to leave the model's liveness PROPERTIES unchecked");
         }
+        let threads = rt_begin::<P>(threads, false)?;
 
         crate::continue_check::run::<P>(args.inline, threads, slots, args.trace, args.deadlock::<P>())
     }
@@ -1387,6 +1441,7 @@ impl WithModel for CpuDfid<'_> {
         if !args.skip_liveness && P::meta().live.on {
             bail!("--dfid checks invariants, []P properties and deadlock only; the model has other PROPERTIES, so pass --skip-liveness");
         }
+        rt_begin::<P>(1, false)?;
 
         crate::dfid::run::<P>(args.inline, max_depth, !args.trace.no_trace, args.deadlock::<P>())
     }
@@ -1403,7 +1458,8 @@ impl WithModel for Simulate<'_> {
     type Out = Result<Value>;
 
     fn run<P: Spec>(self) -> Result<Value> {
-        crate::simulate::run::<P>(self.args, self.threads, self.sim)
+        let threads = rt_begin::<P>(self.threads, false)?;
+        crate::simulate::run::<P>(self.args, threads, self.sim)
     }
 }
 
@@ -1479,6 +1535,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             tot.depth += 1;
             tot.widest = tot.widest.max(width);
         }
+        crate::rt::set_level(tot.depth);
 
         let chunks: Vec<(usize, usize)> = cur.iter().enumerate().flat_map(|(g, v)| (0..v.len()).step_by(CHUNK).map(move |a| (g, a))).collect();
         let mut part = Part::<P::St>::default();

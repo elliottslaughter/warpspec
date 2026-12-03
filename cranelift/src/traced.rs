@@ -66,6 +66,12 @@ impl TracedModel {
     /// Compiles `m`'s traced successors; fails on a model without the slot functions, which
     /// no generator writes
     pub fn compile(m: &Module) -> Result<Self, Error> {
+        Self::compile_with(m, None)
+    }
+
+    /// Compiles `m`'s traced successors against the checker's runtime, which a model that
+    /// calls it needs
+    pub fn compile_with(m: &Module, runtime: Option<crate::Runtime>) -> Result<Self, Error> {
         let enabled = m
             .func("enabled")
             .ok_or_else(|| Error::new("enabled", "the model has no such function"))?;
@@ -95,7 +101,7 @@ impl TracedModel {
         if family {
             exports.push("cursor_done");
         }
-        let jit = Jit::new(&with, &exports)?;
+        let jit = Jit::new(&with, &exports, runtime)?;
         // SAFETY: the signatures below are the ones Jit::new compiled these functions with: a
         // reference is a pointer, a u32 an i32, a bool an i8
         let build = unsafe {

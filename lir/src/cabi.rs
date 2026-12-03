@@ -1,5 +1,5 @@
 //! A lowered model as a model library: C99 that a C compiler builds into a shared library the
-//! CPU runner loads through the model ABI (host/src/model_abi.rs, version 2), so checking it
+//! CPU runner loads through the model ABI (host/src/model_abi.rs, version 3), so checking it
 //! runs no rustc
 //!
 //! [`lower_library`] writes the ABI's declarations (host/include/model_abi.h), the model in
@@ -114,9 +114,11 @@ static uint32_t ws_abi_live_step(void *ctx, const uint64_t *s, const uint64_t *t
 }
 "#;
 
-/// The table and the entry point, with the liveness callbacks `live` names (`NULL` without)
-fn vtable(live: Option<(&str, &str)>) -> String {
+/// The table and the entry point, with the liveness callbacks `live` names and the runtime
+/// table `runtime` names (`NULL` without either)
+fn vtable(live: Option<(&str, &str)>, runtime: Option<&str>) -> String {
     let (state, step) = live.unwrap_or(("NULL", "NULL"));
+    let runtime = runtime.unwrap_or("NULL");
     format!(
         r#"
 static const ws_model_vtable ws_abi_vtable = {{
@@ -133,6 +135,7 @@ static const ws_model_vtable ws_abi_vtable = {{
     {state},
     {step},
     ws_abi_overflow_slot,
+    {runtime},
 }};
 
 WS_EXPORT const ws_model_vtable *warpspec_model_vtable(void) {{
@@ -362,12 +365,27 @@ pub fn lower_library(src: &str, name: &str, layout: &Layout) -> Result<Lowered, 
         meta.invariant_names.len(),
     )
     .unwrap();
+    // the runner installs its runtime, then replays what Init printed and set
+    if let Some(rt) = meta.runtime {
+        writeln!(
+            out,
+            "static void ws_abi_rt_install(void *ctx, const ws_runtime *runtime) {{\n    (void)ctx;\n    ws_rt = *runtime;\n}}\n\
+             static void ws_abi_rt_start(void *ctx) {{\n    (void)ctx;\n    (void)m_rt_start();\n}}\n\
+             static const ws_model_runtime ws_abi_runtime = {{ws_abi_rt_install, ws_abi_rt_start, {}}};",
+            rt.one_worker
+        )
+        .unwrap();
+    }
+    let runtime = meta.runtime.map(|_| "&ws_abi_runtime");
     out.push_str(GLUE);
     if live.is_some() {
         out.push_str(LIVE_GLUE);
-        out.push_str(&vtable(Some(("ws_abi_live_state", "ws_abi_live_step"))));
+        out.push_str(&vtable(
+            Some(("ws_abi_live_state", "ws_abi_live_step")),
+            runtime,
+        ));
     } else {
-        out.push_str(&vtable(None));
+        out.push_str(&vtable(None, runtime));
     }
     Ok(Lowered {
         code: out,

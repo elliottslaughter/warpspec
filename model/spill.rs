@@ -243,6 +243,9 @@ pub trait Engine {
     }
     /// Clears the level table
     fn end_level(&mut self) -> Result<()>;
+    /// Starts expanding the level at `depth` (0 for Init's states put through the emit
+    /// site), which a model that reads TLC's level needs to know
+    fn begin_level(&mut self, _depth: u64) {}
     /// Adds states the hot tier lacks, all distinct, to it; the number that found no entry
     fn insert(&mut self, words: &[u64], fps: &[u64]) -> Result<u64>;
     /// Calls `f` with every key in the hot tier, in pieces of at most `piece` keys, then
@@ -1219,6 +1222,7 @@ impl<'e, E: Engine + ?Sized> Search<'e, E> {
     /// expansion counted and the next level. A level's errors are reported once all of it has
     /// run, as the plain search reports them
     fn level(&mut self, mut cur: Frontier, mut next: Frontier, mut misses: Misses, mut acc: Counts, seed: bool, depth: u64) -> Result<(Counts, Frontier)> {
+        self.eng.begin_level(depth);
         let t = Instant::now();
         let width = cur.states;
         let mut full = false;

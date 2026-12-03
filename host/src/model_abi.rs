@@ -9,7 +9,10 @@
 //! and tables into the runner, evaluates Init, and installs the model, after which
 //! `DynamicSpec<W>` is the `Spec` the drivers run over it. The table's layout is stable within
 //! one `ABI_VERSION`; `host/include/model_abi.h` declares it for C. Version 2 appends
-//! `overflow_slot` to version 1's table, which still loads, with no overflow's action named
+//! `overflow_slot` to version 1's table, which still loads, with no overflow's action named.
+//! Version 3 appends `runtime`, which a model running TLC's `TLCGet`, `TLCSet`, `Print` or
+//! `PrintT` sets: the runner installs the checker's runtime (`crate::rt`) in it before any
+//! other callback, and calls its `start` once before the search
 //!
 //! A state is `words` 64-bit words. The drivers keep states in fixed-size arrays, so a model of
 //! `words` words runs as `DynamicSpec<W>` for the smallest width in `WIDTHS` that holds it, with
@@ -40,8 +43,9 @@ use crate::generated::{GenSink, LiveCheck, LiveMeta, ModelCode, OverflowAction, 
 use crate::trace;
 
 /// The version of the table layout this runner reads, and a model it builds declares
-pub const ABI_VERSION: u32 = 2;
-/// The oldest table layout this runner reads: version 1 is version 2 without `overflow_slot`
+pub const ABI_VERSION: u32 = 3;
+/// The oldest table layout this runner reads: version 1 is version 2 without `overflow_slot`,
+/// and version 2 is version 3 without `runtime`
 pub const MIN_ABI_VERSION: u32 = 1;
 /// The symbol a model library exports
 pub const ENTRY_SYMBOL: &str = "warpspec_model_vtable";
@@ -242,6 +246,21 @@ pub struct ModelVTable {
     /// action overflows from `state`, or 0 when the model cannot name one, so the overflow's
     /// trace names that action
     pub overflow_slot: Option<unsafe extern "C" fn(ctx: *mut c_void, state: *const u64) -> u32>,
+    /// Version 3: for a model that calls the checker's runtime, else null
+    pub runtime: *const ModelRuntime,
+}
+
+/// What a model that calls the checker's runtime needs from the runner
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ModelRuntime {
+    /// Required: hands the model the runtime's functions, which stay valid while it is loaded;
+    /// the runner calls it once, before any other callback
+    pub install: Option<unsafe extern "C" fn(ctx: *mut c_void, runtime: *const crate::rt::Hooks)>,
+    /// Required: replays what Init printed and set; the runner calls it once, before the search
+    pub start: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
+    /// The search must run on one worker, as the model writes TLC's registers
+    pub one_worker: bool,
 }
 
 type InitFn = unsafe extern "C" fn(*mut c_void, EmitState, *mut c_void) -> u32;
@@ -281,6 +300,8 @@ struct Loaded {
     fingerprint: Fingerprint,
     live: Option<LiveFns>,
     overflow_slot: Option<OverflowSlotFn>,
+    /// The model's `runtime.start`, for a model that calls the checker's runtime
+    rt_start: Option<unsafe extern "C" fn(*mut c_void)>,
     meta: &'static SpecMeta,
     /// Init's states, `words` words each
     init: Vec<u64>,
@@ -303,6 +324,15 @@ fn current() -> &'static Loaded {
     assert!(!p.is_null(), "no model library is installed");
     // SAFETY: an installed `Loaded` is leaked, so it lives for the rest of the process
     unsafe { &*p }
+}
+
+/// `RuntimeMeta::start` of an installed model that calls the checker's runtime
+fn dynamic_start() {
+    let l = current();
+    if let Some(start) = l.rt_start {
+        // SAFETY: the ABI's start contract
+        unsafe { start(l.ctx) };
+    }
 }
 
 /// The installed model, for a driver that runs it at width `W`. The callbacks read `words`
@@ -440,6 +470,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
     // the field reads as absent; every field is valid all zero
     let len = match version {
         1 => std::mem::offset_of!(ModelVTable, overflow_slot),
+        2 => std::mem::offset_of!(ModelVTable, runtime),
         _ => size_of::<ModelVTable>(),
     };
     let mut table = std::mem::MaybeUninit::<ModelVTable>::zeroed();
@@ -480,9 +511,22 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         (unsafe { parse_live(&*m.liveness)? }, Some(fns))
     };
 
+    let runtime = if vt.runtime.is_null() {
+        None
+    } else {
+        ensure!(vt.runtime.is_aligned(), "the runtime table's pointer is misaligned");
+        // SAFETY: the caller's contract
+        let r = unsafe { *vt.runtime };
+        let install = r.install.ok_or_else(|| required("runtime.install"))?;
+        let start = r.start.ok_or_else(|| required("runtime.start"))?;
+        // SAFETY: the ABI's install contract; the hooks are a static
+        unsafe { install(vt.ctx, &crate::rt::HOOKS) };
+        Some((start, r.one_worker))
+    };
     let meta: &'static SpecMeta = Box::leak(Box::new(SpecMeta {
         name,
         code,
+        runtime: runtime.map(|(_, one_worker)| crate::rt::RuntimeMeta { one_worker, start: dynamic_start }),
         check_deadlock: m.check_deadlock,
         init_generated: m.init_generated,
         invariant_names,
@@ -513,6 +557,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         fingerprint,
         live: live_fns,
         overflow_slot,
+        rt_start: runtime.map(|(start, _)| start),
         meta,
         init: init.states,
         padded: Mutex::new(HashMap::new()),
@@ -1245,6 +1290,7 @@ mod tests {
                 live_state: l.on.then_some(Self::live_state as LiveStateFn),
                 live_step: l.on.then_some(Self::live_step as LiveStepFn),
                 overflow_slot: Some(Self::overflow_slot),
+                runtime: std::ptr::null(),
             }))
         }
     }
@@ -1425,7 +1471,7 @@ mod tests {
             let err = unsafe { install(vt, None, ModelCode::Library(0)) }.err().map(|e| format!("{e:#}")).unwrap_or_default();
             assert!(err.contains(want), "want {want:?}, got {err:?}");
         };
-        refuse(&|v, _| v.abi_version = ABI_VERSION + 1, "ABI version 3");
+        refuse(&|v, _| v.abi_version = ABI_VERSION + 1, "ABI version 4");
         refuse(&|v, _| v.abi_version = 0, "ABI version 0");
         // a table of another version may be shorter than this one; only its version is read
         let short: &'static u64 = Box::leak(Box::new(7));

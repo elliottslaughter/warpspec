@@ -26,8 +26,8 @@ use cranelift_frontend::{FunctionBuilder, Switch, Variable};
 use cranelift_jit::JITModule;
 use cranelift_module::{DataId, Module as _};
 use warpspec_lir::ir::{
-    Arg, BinOp, Block as LBlock, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Local,
-    Module, Pass, Place, SinkCall, Stmt, Ty, UnOp,
+    Arg, BinOp, Block as LBlock, Const, ConstVal, Expr, ExprKind, Func, HostFn, Int, Intrinsic,
+    Local, Module, Pass, Place, SinkCall, Stmt, Ty, UnOp,
 };
 
 use crate::sink_layout;
@@ -139,6 +139,8 @@ pub(crate) struct ModuleCx<'m> {
     mem: HashMap<&'m str, Vec<bool>>,
     /// Words per state, the width of every emitted state
     words: usize,
+    /// The checker's runtime, for a model that calls it
+    runtime: Option<crate::Runtime>,
 }
 
 impl<'m> ModuleCx<'m> {
@@ -146,6 +148,7 @@ impl<'m> ModuleCx<'m> {
     pub(crate) fn new(
         m: &'m Module,
         data: HashMap<String, DataId>,
+        runtime: Option<crate::Runtime>,
     ) -> Result<Self, (String, String)> {
         let funcs: HashMap<&str, &Func> = m.funcs.iter().map(|f| (f.name.as_str(), f)).collect();
         let consts = m.consts.iter().map(|c| (c.name.as_str(), c)).collect();
@@ -167,6 +170,7 @@ impl<'m> ModuleCx<'m> {
             mem,
             words: usize::try_from(m.meta.words)
                 .map_err(|_| ("module".to_string(), "too many words per state".to_string()))?,
+            runtime,
         })
     }
 }
@@ -335,9 +339,10 @@ impl Analysis<'_, '_> {
                 self.expr(l);
                 self.expr(r);
             }
-            ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
-                xs.iter().for_each(|x| self.expr(x))
-            }
+            ExprKind::Intrinsic(_, xs)
+            | ExprKind::Array(xs)
+            | ExprKind::Tuple(xs)
+            | ExprKind::Host(_, xs) => xs.iter().for_each(|x| self.expr(x)),
             ExprKind::Select(c, a, b) => {
                 self.expr(c);
                 self.expr(a);
@@ -1433,6 +1438,7 @@ impl<'a> Tr<'a, '_> {
                 }))
             }
             ExprKind::Call { func, args, .. } => self.call(func, args),
+            ExprKind::Host(f, args) => self.host(*f, args),
             ExprKind::Sink(s) => {
                 self.sink_call(s)?;
                 Ok(Val::Unit)
@@ -1796,6 +1802,39 @@ impl<'a> Tr<'a, '_> {
 
     // ---- calls and the sink
 
+    /// A call of the checker's runtime, through its address
+    fn host(&mut self, f: HostFn, args: &'a [Expr]) -> R<Val> {
+        let rt = self.cx.runtime.ok_or_else(|| {
+            format!(
+                "rt::{}: the model calls the checker's runtime, and was compiled without it",
+                f.name()
+            )
+        })?;
+        let (params, ret) = f.sig();
+        if params.len() != args.len() {
+            return Err(format!("rt::{}: argument count", f.name()));
+        }
+        // a bool or a narrow integer is extended to 32 bits, as C callers on every target do
+        let abi = |t: &Ty| -> R<AbiParam> {
+            let ct = scalar_type(t).ok_or("a runtime value that is not a scalar")?;
+            let a = AbiParam::new(ct);
+            Ok(if ct.bits() < 32 { a.uext() } else { a })
+        };
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
+        for p in &params {
+            sig.params.push(abi(p)?);
+        }
+        sig.returns.push(abi(&ret)?);
+        let sr = self.b.import_signature(sig);
+        let mut vals = Vec::with_capacity(args.len());
+        for a in args {
+            vals.push(self.eval_scalar(a)?);
+        }
+        let callee = self.b.ins().iconst(types::I64, rt.addr(f) as i64);
+        let call = self.b.ins().call_indirect(sr, callee, &vals);
+        Ok(Val::S(self.b.inst_results(call)[0]))
+    }
+
     fn call(&mut self, func: &str, args: &'a [Arg]) -> R<Val> {
         let f: &'a Func = self
             .cx
@@ -2003,7 +2042,9 @@ fn safe_in(e: &Expr, budget: &mut u32) -> bool {
         // an index not known at compile time may be out of bounds
         ExprKind::Index(a, i) => is_const_index(i) && safe_in(a, budget),
         ExprKind::Select(c, a, b) => safe_in(c, budget) && safe_in(a, budget) && safe_in(b, budget),
-        ExprKind::Call { .. } | ExprKind::Sink(_) | ExprKind::Block { .. } => false,
+        ExprKind::Call { .. } | ExprKind::Host(..) | ExprKind::Sink(_) | ExprKind::Block { .. } => {
+            false
+        }
     }
 }
 

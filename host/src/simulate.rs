@@ -167,6 +167,8 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
         ex.kept.clear();
         ex.generated = 0;
         ex.overflow = false;
+        // TLC's level of `cur`, which Init's states start at 1
+        crate::rt::set_thread_level(Some(path.len() as u64));
         let n = P::successors(&cur, plan.inline, ex);
         tally.generated += ex.generated;
 
@@ -316,6 +318,7 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
 
     // TLC checks every initial state before it walks from any, so a failing one stops the run
     // whatever the seed
+    crate::rt::set_thread_level(Some(0));
     let (code, bad) = P::init().iter().fold((0, None), |(code, bad), s| {
         let c = P::invariants_hold(s);
         if c != 0 && first_failure(code, c) != code { (c, Some(*s)) } else { (code, bad) }

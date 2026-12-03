@@ -20,6 +20,11 @@
 //! [`LiveModel`] the liveness pass's atoms `live_state` and `live_step`, for a model whose
 //! PROPERTIES need that pass.
 //!
+//! A model that runs TLC's `TLCGet`, `TLCSet`, `Print` or `PrintT` calls the checker's runtime
+//! ([`warpspec_lir::ir::HostFn`]); it is compiled against the addresses of the runtime's
+//! functions ([`Runtime`]), which it calls indirectly, and has a fourth entry point,
+//! `rt_start() -> u64`, which replays what Init printed and set
+//!
 //! [`bfs`] is a small single-threaded breadth-first search over these entry points with TLC's
 //! counts, the reference the tests and the benchmark (`examples/bench.rs`) run
 
@@ -34,7 +39,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{DataDescription, Linkage, Module as _, default_libcall_names};
-use warpspec_lir::ir::{ConstVal, Func, Int, Meta, Module, Pass, Ty};
+use warpspec_lir::ir::{ConstVal, Func, HostFn, Int, Meta, Module, Pass, Ty};
 
 pub mod bfs;
 mod live;
@@ -44,6 +49,24 @@ mod traced;
 
 pub use live::{LiveModel, LiveStateFn, LiveStepFn};
 pub use traced::TracedModel;
+
+/// The addresses of the checker's runtime functions, in [`HostFn::ALL`]'s order, each an
+/// `extern "C"` function of the signature [`HostFn::sig`] gives
+#[derive(Clone, Copy, Debug)]
+pub struct Runtime(pub [usize; HostFn::ALL.len()]);
+
+impl Runtime {
+    pub(crate) fn addr(&self, f: HostFn) -> usize {
+        let i = HostFn::ALL
+            .iter()
+            .position(|&g| g == f)
+            .expect("every HostFn is in ALL");
+        self.0[i]
+    }
+}
+
+/// `rt_start() -> u64`
+pub type RtStartFn = unsafe extern "C" fn() -> u64;
 
 /// Why a model could not be compiled: the item (function or constant) and the reason
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,6 +263,8 @@ pub struct EntryPoints {
     pub successors: SuccessorsFn,
     pub invariants_hold: InvariantsFn,
     pub fingerprint: FingerprintFn,
+    /// For a model that calls the checker's runtime
+    pub rt_start: Option<RtStartFn>,
 }
 
 /// A model compiled to native code
@@ -276,11 +301,21 @@ impl CompiledModel {
 
     /// Compiles `m`'s entry points
     pub fn compile(m: &Module) -> Result<Self, Error> {
+        Self::compile_with(m, None)
+    }
+
+    /// Compiles `m`'s entry points against the checker's runtime, which a model that calls it
+    /// needs
+    pub fn compile_with(m: &Module, runtime: Option<Runtime>) -> Result<Self, Error> {
         let start = Instant::now();
         check_entry_points(m)?;
         let optimized = opt::optimize(m);
         let m = &optimized;
-        let jit = Jit::new(m, &["successors", "invariants_hold", "fingerprint"])?;
+        let mut exports = vec!["successors", "invariants_hold", "fingerprint"];
+        if m.meta.runtime {
+            exports.push("rt_start");
+        }
+        let jit = Jit::new(m, &exports, runtime)?;
         let succ = jit.ptr("successors");
         let inv = jit.ptr("invariants_hold");
         let fp = jit.ptr("fingerprint");
@@ -290,6 +325,10 @@ impl CompiledModel {
                 successors: std::mem::transmute::<*const u8, SuccessorsFn>(succ),
                 invariants_hold: std::mem::transmute::<*const u8, InvariantsFn>(inv),
                 fingerprint: std::mem::transmute::<*const u8, FingerprintFn>(fp),
+                rt_start: m
+                    .meta
+                    .runtime
+                    .then(|| std::mem::transmute::<*const u8, RtStartFn>(jit.ptr("rt_start"))),
             }
         };
         Ok(CompiledModel {
@@ -424,12 +463,16 @@ impl Jit {
     /// Compiles the functions `exports` of `m` (each with every call inlined), as functions
     /// whose by-value parameters are scalars, references are pointers and the sink is a
     /// [`Sink`] pointer last
-    pub(crate) fn new(m: &Module, exports: &[&str]) -> Result<Self, Error> {
+    pub(crate) fn new(
+        m: &Module,
+        exports: &[&str],
+        runtime: Option<Runtime>,
+    ) -> Result<Self, Error> {
         let isa = host_isa()?;
         let call_conv = isa.default_call_conv();
         let mut module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
         let data = define_consts(&mut module, m)?;
-        let cx = lower::ModuleCx::new(m, data).map_err(|(item, e)| Error::new(item, e))?;
+        let cx = lower::ModuleCx::new(m, data, runtime).map_err(|(item, e)| Error::new(item, e))?;
 
         let mut ctx = module.make_context();
         let mut fctx = FunctionBuilderContext::new();
@@ -596,7 +639,7 @@ fn write_const(v: &ConstVal, t: &Ty, out: &mut [u8], off: u32) -> Result<(), Str
 /// Compiles `exports` of `m` as standalone functions and gives their addresses, for tests that
 /// compare single functions with rustc
 pub fn compile_functions(m: &Module, exports: &[&str]) -> Result<CompiledFunctions, Error> {
-    let jit = Jit::new(&opt::optimize(m), exports)?;
+    let jit = Jit::new(&opt::optimize(m), exports, None)?;
     Ok(CompiledFunctions {
         ptrs: jit.ptrs.clone(),
         _code: Code(Some(jit.module)),
