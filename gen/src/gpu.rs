@@ -9,10 +9,20 @@ use crate::Model;
 use crate::locate::Source;
 use crate::ty::{Lay, Ty, seq_fit};
 
+/// The backend that runs no liveness pass for the cfg's PROPERTIES
+#[derive(Clone, Copy, Debug)]
+pub enum NoPass<'a> {
+    /// A GPU backend, for the reason given
+    Gpu(&'a LiveOff),
+    /// A model library (the C lowering), which the CPU runs without rustc: only the rustc
+    /// runner has the liveness pass
+    Library,
+}
+
 /// One blocker for each PROPERTY whose liveness checks survived simplification, which the
-/// backend does not run, as `why` says: the names come from the lowered checks, so a
+/// backend does not run, as `off` says: the names come from the lowered checks, so a
 /// PROPERTY that folds to TRUE or to invariants blocks nothing
-pub fn liveness(model: &Model, src: Option<&Source>, why: &LiveOff) -> Vec<Blocker> {
+pub fn liveness(model: &Model, src: Option<&Source>, off: NoPass) -> Vec<Blocker> {
     let l = &model.live;
     let mut names: Vec<&str> = Vec::new();
     let all = l.inits.iter().map(|(n, _)| n);
@@ -26,13 +36,21 @@ pub fn liveness(model: &Model, src: Option<&Source>, why: &LiveOff) -> Vec<Block
     // in the spec's order where it is known, as the cfg usually lists them
     names.sort_by_key(|n| at(n).map(|l| (l.line, l.column)));
     let skip = "rerun with --skip-liveness to check safety on the GPU, leaving the liveness PROPERTIES unchecked";
-    let (why, hint) = match why {
-        LiveOff::Backend => ("which runs on the CPU only".to_string(), skip.to_string()),
-        LiveOff::Atoms(w) => (
+    let (why, hint) = match off {
+        NoPass::Library => (
+            "which only the rustc runner has".to_string(),
+            "rerun with --skip-liveness to check safety without rustc, leaving the liveness \
+             PROPERTIES unchecked"
+                .to_string(),
+        ),
+        NoPass::Gpu(LiveOff::Backend) => {
+            ("which runs on the CPU only".to_string(), skip.to_string())
+        }
+        NoPass::Gpu(LiveOff::Atoms(w)) => (
             format!("and the Metal lowering cannot translate its atoms: {w}"),
             skip.to_string(),
         ),
-        LiveOff::Symmetry => (
+        NoPass::Gpu(LiveOff::Symmetry) => (
             "which the Metal backend does not run under the cfg's SYMMETRY: its pass keeps \
              every state, not one per symmetry class"
                 .to_string(),
@@ -112,7 +130,7 @@ fn pruned_checks(backend: &str, b: Blocker, model: &Model, src: Option<&Source>)
             Blocker::new(
                 Kind::PrunedChecks,
                 format!(
-                    "{kw} {c} prunes states TLC still checks ({what}), which the {backend} kernels skip"
+                    "{kw} {c} prunes states TLC still checks ({what}), which the {backend} lowering skips"
                 ),
                 b.hint.clone(),
             )

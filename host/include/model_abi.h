@@ -1,4 +1,4 @@
-/* The warpspec model ABI, version 1, for C99 (host/src/model_abi.rs is the reference)
+/* The warpspec model ABI, version 2, for C99 (host/src/model_abi.rs is the reference)
  *
  * A model library exports `warpspec_model_vtable`, returning a table that stays valid while
  * the library is loaded. A state is `words` 64-bit words. Every callback may run on many
@@ -6,7 +6,7 @@
  * Within one call the model calls the emit function or visitor it was handed from one thread
  * at a time, and every state it emits is 8-byte aligned and not NULL. The runner never calls
  * back into the model from inside an emit callback. A library with liveness checks must not
- * set has_symmetry
+ * set has_symmetry. Version 2 appends overflow_slot to version 1's table; a runner reads both
  */
 #ifndef WARPSPEC_MODEL_ABI_H
 #define WARPSPEC_MODEL_ABI_H
@@ -15,13 +15,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define WS_ABI_VERSION 1u
+#define WS_ABI_VERSION 2u
 
 /* successors events */
 #define WS_SUCC_KEPT 0u        /* generated, kept by the CONSTRAINT; `state` points at it */
 #define WS_SUCC_CONSTRAINED 1u /* generated, pruned by the CONSTRAINT */
 #define WS_SUCC_OVERFLOW 2u    /* a value left the encoding or raised an error; stops the run, and
-                                  names no slot, so its trace names no action */
+                                  names no slot: its trace names overflow_slot's action, if any */
 
 /* flags in an invariants_hold code, beside 1 + the failing invariant's index */
 #define WS_INV_EVAL_ERROR (1u << 30)
@@ -135,6 +135,9 @@ typedef struct {
     uint32_t (*canonicalize)(void *ctx, const uint64_t *state, uint64_t *out);     /* optional */
     uint32_t (*live_state)(void *ctx, const uint64_t *state, bool init, uint64_t *out);
     uint32_t (*live_step)(void *ctx, const uint64_t *s, const uint64_t *t, bool real, uint64_t *out);
+    /* version 2, optional: 1 + the first slot, in the order successors tries them, whose action
+       overflows from state, or 0 when the model cannot name one */
+    uint32_t (*overflow_slot)(void *ctx, const uint64_t *state);
 } ws_model_vtable;
 
 #endif

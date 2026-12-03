@@ -77,7 +77,7 @@ fn pruned_state_checks_keep_a_model_off_the_gpu() {
             assert_eq!(b.kind_name(), "pruned_checks");
             assert!(
                 b.reason
-                    .contains(&format!("the {} kernels skip", d.backend())),
+                    .contains(&format!("the {} lowering skips", d.backend())),
                 "{b}"
             );
             let low = lower_model_skipping_pruned_checks(&src, name, d).expect(name);

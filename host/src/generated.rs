@@ -20,6 +20,11 @@ use crate::trace;
 pub trait Spec: 'static {
     /// Words per state
     const W: usize;
+    /// The model's own words per state, the first of the `W` its states hold; the rest are
+    /// zero padding a model the drivers run at a wider width has
+    fn words() -> usize {
+        Self::W
+    }
     type St: Copy + Send + Sync + AsRef<[u64]> + 'static;
     /// The model's names, counts and liveness tables
     fn meta() -> &'static SpecMeta;
@@ -671,12 +676,16 @@ models! {
 #[derive(clap::Args, Clone)]
 pub struct GenArgs {
     /// Generated model name (model/gen/<name>.rs)
-    #[arg(long, required_unless_present = "lib", conflicts_with = "lib")]
+    #[arg(long, required_unless_present_any = ["lib", "installed"], conflicts_with_all = ["lib", "installed"])]
     pub model: Option<String>,
     /// A model library to load instead (`model_abi`): a shared library exporting
     /// `warpspec_model_vtable`, which runs on the CPU only
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", conflicts_with = "installed")]
     pub lib: Option<std::path::PathBuf>,
+    /// Run the model the embedding process installed through `model_abi::install` before
+    /// calling [`crate::main_from`], such as one a JIT compiled in that process
+    #[arg(long, hide = true)]
+    pub installed: bool,
     /// Ablation: emit code inlined at every action (`successors_inline`), not the mask loop
     #[arg(long)]
     pub inline: bool,
@@ -698,6 +707,8 @@ pub enum Source<'a> {
     Compiled(&'a str),
     /// A model library loaded through the model ABI
     Library(&'a std::path::Path),
+    /// A model the embedding process installed through the model ABI
+    Installed,
 }
 
 impl GenArgs {
@@ -705,7 +716,8 @@ impl GenArgs {
         match (&self.model, &self.lib) {
             (_, Some(lib)) => Source::Library(lib),
             (Some(m), None) => Source::Compiled(m),
-            (None, None) => unreachable!("clap requires --model or --lib"),
+            (None, None) if self.installed => Source::Installed,
+            (None, None) => unreachable!("clap requires --model, --lib or --installed"),
         }
     }
 
@@ -713,7 +725,7 @@ impl GenArgs {
     pub fn compiled(&self, driver: &str) -> Result<&str> {
         match self.source() {
             Source::Compiled(m) => Ok(m),
-            Source::Library(_) => bail!("{driver} runs only models compiled into the runner; a model library (--lib) runs on the CPU"),
+            Source::Library(_) | Source::Installed => bail!("{driver} runs only models compiled into the runner; a model library (--lib) runs on the CPU"),
         }
     }
 
@@ -740,9 +752,11 @@ pub(crate) fn with_installed<M: Registry, F: WithModel>(args: &GenArgs, f: F) ->
     match args.source() {
         Source::Compiled(m) => M::with(m, f),
         #[cfg(feature = "dynamic")]
-        Source::Library(_) => Ok(crate::model_abi::with_dynamic!(P, f.run::<P>())),
+        Source::Library(_) | Source::Installed => Ok(crate::model_abi::with_dynamic!(P, f.run::<P>())),
         #[cfg(not(feature = "dynamic"))]
         Source::Library(lib) => bail!("this runner was built without the dynamic feature, so it cannot load the model library {}", lib.display()),
+        #[cfg(not(feature = "dynamic"))]
+        Source::Installed => bail!("this runner was built without the dynamic feature, so no model can be installed in it"),
     }
 }
 

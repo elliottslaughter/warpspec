@@ -12,9 +12,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// The hint of a [`Kind::PrunedChecks`] blocker: no GPU backend checks pruned states yet
-pub const PRUNED_HINT: &str =
-    "none yet: only the CPU backend makes the checks TLC makes on the states a constraint prunes";
+/// The hint of a [`Kind::PrunedChecks`] blocker: no lowered backend, GPU or C, checks pruned
+/// states yet
+pub const PRUNED_HINT: &str = "none yet: only the rustc CPU runner makes the checks TLC makes on the states a constraint prunes";
 
 /// One reason a model cannot run on a GPU backend
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,13 +130,13 @@ impl Blocker {
     }
 
     /// A model whose CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks, which
-    /// `backend`'s kernels skip, so a violation only a pruned state shows would pass there
+    /// `backend`'s lowering skips, so a violation only a pruned state shows would pass there
     pub fn pruned_checks(backend: &str) -> Self {
         Self::new(
             Kind::PrunedChecks,
             format!(
                 "CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks against the \
-                 invariants and properties, which the {backend} kernels skip"
+                 invariants and properties, which the {backend} lowering skips"
             ),
             PRUNED_HINT,
         )

@@ -8,7 +8,8 @@
 //! library, checks the ABI version and every table the metadata points at, copies the names
 //! and tables into the runner, evaluates Init, and installs the model, after which
 //! `DynamicSpec<W>` is the `Spec` the drivers run over it. The table's layout is stable within
-//! one `ABI_VERSION`; `host/tests/fixtures/model_abi.h` declares it for C
+//! one `ABI_VERSION`; `host/include/model_abi.h` declares it for C. Version 2 appends
+//! `overflow_slot` to version 1's table, which still loads, with no overflow's action named
 //!
 //! A state is `words` 64-bit words. The drivers keep states in fixed-size arrays, so a model of
 //! `words` words runs as `DynamicSpec<W>` for the smallest width in `WIDTHS` that holds it, with
@@ -38,8 +39,10 @@ use color_eyre::eyre::{Result, WrapErr, bail, ensure, eyre};
 use crate::generated::{GenSink, LiveCheck, LiveMeta, ModelCode, OverflowAction, Spec, SpecMeta};
 use crate::trace;
 
-/// The version of the table layout this runner reads
-pub const ABI_VERSION: u32 = 1;
+/// The version of the table layout this runner reads, and a model it builds declares
+pub const ABI_VERSION: u32 = 2;
+/// The oldest table layout this runner reads: version 1 is version 2 without `overflow_slot`
+pub const MIN_ABI_VERSION: u32 = 1;
 /// The symbol a model library exports
 pub const ENTRY_SYMBOL: &str = "warpspec_model_vtable";
 /// The state widths, in words, the drivers are compiled for
@@ -52,8 +55,8 @@ pub const SUCC_KEPT: u32 = 0;
 /// `successors` event: a successor Next generated that the CONSTRAINT prunes; `state` is unused
 pub const SUCC_CONSTRAINED: u32 = 1;
 /// `successors` event: a successor whose value left the state encoding, or whose evaluation
-/// raised an error TLC raises; it stops the run. `state` is unused, and the event names no slot,
-/// so the overflow's trace names no action
+/// raised an error TLC raises; it stops the run. `state` is unused, and the event names no slot:
+/// the overflow's trace names the action `overflow_slot` gives, if the table has it
 pub const SUCC_OVERFLOW: u32 = 2;
 
 /// Set in an `invariants_hold` code when evaluating the invariant raised an error TLC reports
@@ -235,6 +238,10 @@ pub struct ModelVTable {
     /// Required with `liveness`: sets bit k of `out` when step atom k holds on `s -> t`, a
     /// transition Next generated when `real` is set; returns as `live_state`
     pub live_step: Option<unsafe extern "C" fn(ctx: *mut c_void, s: *const u64, t: *const u64, real: bool, out: *mut u64) -> u32>,
+    /// Version 2, optional: 1 + the first slot, in the order `successors` tries them, whose
+    /// action overflows from `state`, or 0 when the model cannot name one, so the overflow's
+    /// trace names that action
+    pub overflow_slot: Option<unsafe extern "C" fn(ctx: *mut c_void, state: *const u64) -> u32>,
 }
 
 type InitFn = unsafe extern "C" fn(*mut c_void, EmitState, *mut c_void) -> u32;
@@ -246,6 +253,7 @@ type FpFn = unsafe extern "C" fn(*mut c_void, *const u64) -> u64;
 type CanonFn = unsafe extern "C" fn(*mut c_void, *const u64, *mut u64) -> u32;
 type LiveStateFn = unsafe extern "C" fn(*mut c_void, *const u64, bool, *mut u64) -> u32;
 type LiveStepFn = unsafe extern "C" fn(*mut c_void, *const u64, *const u64, bool, *mut u64) -> u32;
+type OverflowSlotFn = unsafe extern "C" fn(*mut c_void, *const u64) -> u32;
 
 /// How the runner fingerprints a state of a loaded model
 #[derive(Clone, Copy)]
@@ -272,6 +280,7 @@ struct Loaded {
     decode: DecodeFn,
     fingerprint: Fingerprint,
     live: Option<LiveFns>,
+    overflow_slot: Option<OverflowSlotFn>,
     meta: &'static SpecMeta,
     /// Init's states, `words` words each
     init: Vec<u64>,
@@ -330,6 +339,18 @@ pub fn load(path: &Path) -> Result<()> {
     let path = &std::path::absolute(path).wrap_err_with(|| format!("resolve {}", path.display()))?;
     // a checkpoint of this library resumes only under the same bytes
     let code = ModelCode::Library(crate::checkpoint::fnv(&std::fs::read(path).wrap_err_with(|| format!("read model library {}", path.display()))?));
+    load_as(path, code)
+}
+
+/// `load`, for a library lowered from the generated model `src`, which it must run exactly: a
+/// checkpoint names the model by that source, as a runner with the model compiled in does, so
+/// it resumes under either
+pub fn load_generated(path: &Path, src: &'static [u8]) -> Result<()> {
+    let path = &std::path::absolute(path).wrap_err_with(|| format!("resolve {}", path.display()))?;
+    load_as(path, ModelCode::Generated(src))
+}
+
+fn load_as(path: &Path, code: ModelCode) -> Result<()> {
     // SAFETY: loading a library runs its initializers; the user asked for this library
     let lib = unsafe { libloading::Library::new(path) }.wrap_err_with(|| format!("load model library {}", path.display()))?;
     let vt = {
@@ -413,10 +434,20 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
     // SAFETY: every version's table starts with its version, so these 4 bytes are the table's
     // whatever layout follows them
     let version = unsafe { version.read() };
-    ensure!(version == ABI_VERSION, "built for model ABI version {version}, this runner reads version {ABI_VERSION}");
+    ensure!((MIN_ABI_VERSION..=ABI_VERSION).contains(&version), "built for model ABI version {version}, this runner reads versions {MIN_ABI_VERSION} to {ABI_VERSION}");
     ensure!(vt.is_aligned(), "{ENTRY_SYMBOL} returned a misaligned table pointer");
-    // SAFETY: the caller's contract, now that the version names this layout
-    let vt = unsafe { &*vt };
+    // a version 1 table ends where `overflow_slot` starts, so only its own bytes are read and
+    // the field reads as absent; every field is valid all zero
+    let len = match version {
+        1 => std::mem::offset_of!(ModelVTable, overflow_slot),
+        _ => size_of::<ModelVTable>(),
+    };
+    let mut table = std::mem::MaybeUninit::<ModelVTable>::zeroed();
+    // SAFETY: the caller's contract, now that the version names this layout and its length
+    let vt = unsafe {
+        std::ptr::copy_nonoverlapping(vt.cast::<u8>(), table.as_mut_ptr().cast::<u8>(), len);
+        table.assume_init()
+    };
     ensure!(!vt.meta.is_null() && vt.meta.is_aligned(), "the table's metadata pointer is invalid");
     // SAFETY: the caller's contract
     let m = unsafe { *vt.meta };
@@ -427,6 +458,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
     let traced = vt.traced_successors.ok_or_else(|| required("traced_successors"))?;
     let invariants = vt.invariants_hold.ok_or_else(|| required("invariants_hold"))?;
     let decode = vt.decode_var.ok_or_else(|| required("decode_var"))?;
+    let overflow_slot = vt.overflow_slot;
     let fingerprint = match (vt.fingerprint, vt.canonicalize) {
         (Some(f), _) => Fingerprint::Model(f),
         (None, Some(c)) => Fingerprint::Canonical(c),
@@ -484,6 +516,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         decode,
         fingerprint,
         live: live_fns,
+        overflow_slot,
         meta,
         init: init.states,
         padded: Mutex::new(HashMap::new()),
@@ -730,6 +763,10 @@ impl<const W: usize> Spec for DynamicSpec<W> {
     const W: usize = W;
     type St = [u64; W];
 
+    fn words() -> usize {
+        model::<W>().words
+    }
+
     fn meta() -> &'static SpecMeta {
         current().meta
     }
@@ -902,8 +939,22 @@ impl<const W: usize> Spec for DynamicSpec<W> {
         }
         let mut seen = Seen(false);
         Self::successors(s, false, &mut seen);
-        // the ABI's overflow event names no slot
-        seen.0.then_some(OverflowAction::Unnamed)
+        if !seen.0 {
+            return None;
+        }
+        // the overflow event names no slot; `overflow_slot`, where the table has it, does
+        let l = model::<W>();
+        let Some(slot) = l.overflow_slot else {
+            return Some(OverflowAction::Unnamed);
+        };
+        // SAFETY: the ABI's overflow_slot contract
+        match unsafe { slot(l.ctx, s.as_ptr()) } {
+            0 => Some(OverflowAction::Unnamed),
+            k if (k - 1) as usize >= l.meta.slot_names.len() => {
+                fault(l, format_args!("overflow_slot named slot {} of {}", k - 1, l.meta.slot_names.len()))
+            }
+            k => Some(OverflowAction::Slot(k - 1)),
+        }
     }
 }
 
@@ -1063,6 +1114,14 @@ mod tests {
             0
         }
 
+        unsafe extern "C" fn overflow_slot(_: *mut c_void, s: *const u64) -> u32 {
+            enter();
+            match P::overflow_action(&Self::state(s)) {
+                Some(OverflowAction::Slot(k)) => k + 1,
+                Some(OverflowAction::Unnamed) | None => 0,
+            }
+        }
+
         /// The model's invariant code with its flags moved to the ABI's
         unsafe extern "C" fn invariants(_: *mut c_void, s: *const u64) -> u32 {
             enter();
@@ -1195,6 +1254,7 @@ mod tests {
                 canonicalize: None,
                 live_state: l.on.then_some(Self::live_state as LiveStateFn),
                 live_step: l.on.then_some(Self::live_step as LiveStepFn),
+                overflow_slot: Some(Self::overflow_slot),
             }))
         }
     }
@@ -1206,6 +1266,7 @@ mod tests {
         GenArgs {
             model: model.map(str::to_string),
             lib: lib.then(|| "bridge".into()),
+            installed: false,
             inline: false,
             skip_liveness: false,
             no_deadlock: false,
@@ -1321,9 +1382,9 @@ mod tests {
     }
 
     #[test]
-    fn overflow_trace_names_no_action() {
-        // the ABI's overflow event names no slot, so the trace is the compiled-in model's path
-        // with no action named
+    fn overflow_trace_names_the_action_overflow_slot_gives() {
+        // the overflow event names no slot, so the action is `overflow_slot`'s, and a table
+        // without it (version 1's or one that leaves it out) gives the path with no action
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         type P = generated::trace_overflow::Params;
         let run = |args: &GenArgs| {
@@ -1334,12 +1395,32 @@ mod tests {
             stop.trace.expect("a trace")
         };
         let want = run(&args(Some(P::meta().name), false));
-        unsafe { install(Bridge::<P>::vtable(true), None, P::meta().code) }.unwrap();
-        let got = run(&args(None, true));
         assert_eq!(want.json["violation"], json!({"kind": "encoding overflow", "name": "Div"}));
-        assert_eq!(got.json["violation"], json!({"kind": "encoding overflow", "name": null}));
-        assert_eq!(got.json["trace"], want.json["trace"]);
-        assert!(got.text.starts_with("Error: Encoding overflow computing a successor of state 3.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nx = 0\n"), "{}", got.text);
+        unsafe { install(Bridge::<P>::vtable(true), None, P::meta().code) }.unwrap();
+        let named = run(&args(None, true));
+        assert_eq!(named.json["violation"], want.json["violation"]);
+        assert_eq!(named.json["trace"], want.json["trace"]);
+        assert_eq!(named.text, want.text);
+        let unnamed = |edit: &dyn Fn(&mut ModelVTable)| {
+            let vt = Bridge::<P>::vtable(true).cast_mut();
+            edit(unsafe { &mut *vt });
+            unsafe { install(vt, None, P::meta().code) }.unwrap();
+            let got = run(&args(None, true));
+            assert_eq!(got.json["violation"], json!({"kind": "encoding overflow", "name": null}));
+            assert_eq!(got.json["trace"], want.json["trace"]);
+            assert!(got.text.starts_with("Error: Encoding overflow computing a successor of state 3.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nx = 0\n"), "{}", got.text);
+        };
+        unnamed(&|v| v.overflow_slot = None);
+        // a version 1 table's bytes end before `overflow_slot`, which is never read
+        unnamed(&|v| {
+            v.abi_version = 1;
+            v.overflow_slot = Some(bad_overflow_slot);
+        });
+    }
+
+    /// An `overflow_slot` a version 1 table cannot have; reading it would fail the run
+    unsafe extern "C" fn bad_overflow_slot(_: *mut c_void, _: *const u64) -> u32 {
+        u32::MAX
     }
 
     /// A table the runner must refuse, by what it gets wrong
@@ -1354,7 +1435,8 @@ mod tests {
             let err = unsafe { install(vt, None, ModelCode::Library(0)) }.err().map(|e| format!("{e:#}")).unwrap_or_default();
             assert!(err.contains(want), "want {want:?}, got {err:?}");
         };
-        refuse(&|v, _| v.abi_version = ABI_VERSION + 1, "ABI version 2");
+        refuse(&|v, _| v.abi_version = ABI_VERSION + 1, "ABI version 3");
+        refuse(&|v, _| v.abi_version = 0, "ABI version 0");
         // a table of another version may be shorter than this one; only its version is read
         let short: &'static u64 = Box::leak(Box::new(7));
         let err = unsafe { install((short as *const u64).cast(), None, ModelCode::Library(0)) }.unwrap_err();

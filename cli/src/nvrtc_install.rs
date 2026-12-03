@@ -22,7 +22,7 @@
 //! the system's `curl` and `tar`
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use warpspec_cuda::nvrtc::{Candidate, Loaded, NAMES, Nvrtc, NvrtcError, Source, load_first};
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
@@ -531,10 +531,7 @@ fn tar() -> Command {
 
 /// Runs a `tar` command, its stdout on success
 fn run_tar(mut cmd: Command, what: &str) -> Result<String, String> {
-    let out = cmd
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("run tar: {e}"))?;
+    let out = crate::proc::output(&mut cmd).map_err(|e| format!("run tar: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "tar could not {what}: {}",

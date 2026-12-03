@@ -125,9 +125,9 @@ pub struct Var {
 #[serde(try_from = "Unchecked")]
 pub struct Layout {
     words: usize,
-    vars: Vec<Var>,
+    pub(crate) vars: Vec<Var>,
     slots: Vec<String>,
-    univs: Vec<Vec<Val>>,
+    pub(crate) univs: Vec<Vec<Val>>,
 }
 
 /// A layout as read, before `Layout::new` checks it
@@ -286,6 +286,25 @@ impl Layout {
     /// The state variables' names, in the order states print them
     pub fn var_names(&self) -> impl Iterator<Item = &str> {
         self.vars.iter().map(|v| v.name.as_str())
+    }
+
+    /// The TLC action of every successor slot, by slot
+    pub fn slot_names(&self) -> &[String] {
+        &self.slots
+    }
+
+    /// Variable `i` of `state` (`words` words), or `None` past the last variable
+    ///
+    /// # Panics
+    /// When `state` holds fewer than `words` words
+    pub fn decode_var(&self, state: &[u64], i: usize) -> Option<Val> {
+        assert!(
+            state.len() >= self.words,
+            "a state of {} words decoded as {}",
+            state.len(),
+            self.words
+        );
+        self.vars.get(i).map(|v| self.lay(state, &v.lay))
     }
 
     /// The TLC action successor slot `k` belongs to, the name a trace gives its step

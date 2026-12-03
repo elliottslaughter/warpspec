@@ -18,7 +18,7 @@ fn build(name: &str, defines: &[&str]) -> PathBuf {
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     let mut cmd = Command::new(&cc);
-    cmd.args(["-std=c99", "-O2", "-shared", "-fPIC", "-I"]).arg(fixtures()).args(defines).arg(fixtures().join("diehard.c")).arg("-o").arg(&out);
+    cmd.args(["-std=c99", "-O2", "-shared", "-fPIC", "-I"]).arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("include")).args(defines).arg(fixtures().join("diehard.c")).arg("-o").arg(&out);
     let res = cmd.output().unwrap_or_else(|e| panic!("run {cc}: {e}"));
     assert!(res.status.success(), "{cc} failed: {}", String::from_utf8_lossy(&res.stderr));
     out

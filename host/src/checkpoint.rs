@@ -3,9 +3,11 @@
 //! asks the run to pause, and `--recover DIR` continues a saved search to the end
 //!
 //! A checkpoint is what a level boundary holds: the totals, the visited set as fingerprints
-//! and the next level's states, packed `W` words each. The fingerprints do not depend on how
-//! the run kept them, so a checkpoint of the plain table, of the compact set or of the spill
-//! tier's runs resumes under any of the three. `DIR/manifest.json` names the one valid
+//! and the next level's states, packed in the model's own words each (`Spec::words`, without
+//! the padding a model the drivers run at a wider width has). The fingerprints do not depend
+//! on how the run kept them, so a checkpoint of the plain table, of the compact set or of the
+//! spill tier's runs resumes under any of the three, and a generated model's checkpoint
+//! resumes whether rustc, Cranelift or a C compiler compiled the model. `DIR/manifest.json` names the one valid
 //! checkpoint; its data sits in `DIR/ckpt-<seq>/`, written first under a `.tmp` name, synced
 //! and renamed, before a new manifest replaces the old one by a rename. A run killed while it
 //! saves leaves the last committed checkpoint whole, and the next save removes what it left.
@@ -112,6 +114,22 @@ pub(crate) fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// `v` as compact JSON with every object's keys in order, which the manifest's checksum
+/// covers: a runner whose serde_json keeps insertion order and one that sorts keys then agree
+/// on the same manifest, and the sorted form is what a sorting runner always wrote
+fn canonical(v: &Value) -> String {
+    match v {
+        Value::Object(o) => {
+            let mut keys: Vec<&String> = o.keys().collect();
+            keys.sort();
+            let fields: Vec<String> = keys.iter().map(|k| format!("{}:{}", Value::String((*k).clone()), canonical(&o[k.as_str()]))).collect();
+            format!("{{{}}}", fields.join(","))
+        }
+        Value::Array(a) => format!("[{}]", a.iter().map(canonical).collect::<Vec<_>>().join(",")),
+        v => v.to_string(),
+    }
+}
+
 /// The hash of a generated model's code: its lines without comments, since the header names
 /// the spec and cfg by path, and the same files elsewhere give the same model
 fn source_hash(src: &[u8]) -> u64 {
@@ -120,16 +138,17 @@ fn source_hash(src: &[u8]) -> u64 {
 }
 
 /// What must match between the run that saved a checkpoint and the one that resumes it;
-/// `deadlock` is whether the run checks deadlock, which `--no-deadlock` turns off
+/// `deadlock` is whether the run checks deadlock, which `--no-deadlock` turns off. Nothing in
+/// it depends on how the model was compiled (its name in the runner, or the width the drivers
+/// pad its states to), so a generated model's checkpoint resumes under any CPU backend
 fn identity<P: Spec>(deadlock: bool) -> Value {
     json!({
-        "model": P::meta().name,
         "source_hash": format!("{:016x}", match P::meta().code {
             ModelCode::Generated(src) => source_hash(src),
             // a library's bytes, whatever built them, are the model it runs
             ModelCode::Library(hash) => hash,
         }),
-        "state_words": P::W,
+        "state_words": P::words(),
         "invariants": P::meta().invariant_names,
         "check_deadlock": deadlock,
         "init_generated": P::meta().init_generated,
@@ -167,16 +186,33 @@ pub(crate) struct Out {
     name: String,
     words: u64,
     sum: Sum,
+    /// For states the drivers pad: the padded width, the model's own, and how far into the
+    /// current padded state the words put so far reach; only the model's own words are saved
+    trim: Option<(usize, usize, usize)>,
 }
 
 impl Out {
     fn create(dir: &Path, name: String) -> Result<Self> {
         let path = dir.join(&name);
         let file = File::create(&path).map_err(|e| eyre!("checkpoint {}: {e}", path.display()))?;
-        Ok(Self { file: BufWriter::with_capacity(1 << 20, file), name, words: 0, sum: Sum::new() })
+        Ok(Self { file: BufWriter::with_capacity(1 << 20, file), name, words: 0, sum: Sum::new(), trim: None })
     }
 
     pub(crate) fn put(&mut self, words: &[u64]) -> Result<()> {
+        let Some((w, own, mut at)) = self.trim else { return self.put_words(words) };
+        let mut rest = words;
+        while !rest.is_empty() {
+            let n = rest.len().min(w - at);
+            let keep = own.saturating_sub(at).min(n);
+            self.put_words(&rest[..keep])?;
+            at = (at + n) % w;
+            rest = &rest[n..];
+        }
+        self.trim = Some((w, own, at));
+        Ok(())
+    }
+
+    fn put_words(&mut self, words: &[u64]) -> Result<()> {
         self.sum.add(words);
         self.file.write_all(as_bytes(words))?;
         self.words += words.len() as u64;
@@ -252,6 +288,8 @@ pub(crate) struct Stage {
     dir: PathBuf,
     visited: Vec<Segment>,
     frontier: Option<(Entry, u64)>,
+    /// The model's own words per state, which the frontier saves of each state
+    words: usize,
 }
 
 impl Stage {
@@ -265,13 +303,20 @@ impl Stage {
 
     /// Writes the next level's states, `w` words each, through `f`
     pub(crate) fn frontier(&mut self, w: usize, f: impl FnOnce(&mut Out) -> Result<()>) -> Result<()> {
+        let own = self.words;
         let mut out = Out::create(&self.dir, "frontier.bin".to_string())?;
+        if own > w {
+            bail!("checker error: states of {own} words held in {w}");
+        }
+        if own < w {
+            out.trim = Some((w, own, 0));
+        }
         f(&mut out)?;
-        if out.words % w as u64 != 0 {
-            bail!("checker error: a frontier of {} words does not hold whole states of {w} words", out.words);
+        if out.trim.is_some_and(|(_, _, at)| at != 0) || out.words % own as u64 != 0 {
+            bail!("checker error: a frontier of {} words does not hold whole states of {own} words", out.words);
         }
 
-        let states = out.words / w as u64;
+        let states = out.words / own as u64;
         self.frontier = Some((out.finish()?, states));
         Ok(())
     }
@@ -289,6 +334,8 @@ pub(crate) struct Loaded {
     visited: Vec<Segment>,
     frontier: Entry,
     pub(crate) states: u64,
+    /// The model's own words per state, which the frontier holds of each
+    words: usize,
     seconds: f64,
 }
 
@@ -316,9 +363,25 @@ impl Loaded {
         })
     }
 
-    /// Calls `f` with the frontier's packed states in blocks of whole states
-    pub(crate) fn read_frontier(&self, w: usize, f: impl FnMut(&[u64]) -> Result<()>) -> Result<()> {
-        self.read_entry_in(&self.frontier, BLOCK / w * w, f)
+    /// Calls `f` with the frontier's packed states, `w` words each with the words past the
+    /// model's own zero, in blocks of whole states
+    pub(crate) fn read_frontier(&self, w: usize, mut f: impl FnMut(&[u64]) -> Result<()>) -> Result<()> {
+        let own = self.words;
+        if own == w {
+            return self.read_entry_in(&self.frontier, BLOCK / w * w, f);
+        }
+        if own > w {
+            bail!("checker error: states of {own} words held in {w}");
+        }
+        let mut wide = Vec::with_capacity(BLOCK / own * w);
+        self.read_entry_in(&self.frontier, BLOCK / own * own, |words| {
+            wide.clear();
+            for s in words.chunks_exact(own) {
+                wide.extend_from_slice(s);
+                wide.resize(wide.len() + (w - own), 0);
+            }
+            f(&wide)
+        })
     }
 
     fn read_entry(&self, e: &Entry, f: impl FnMut(&[u64]) -> Result<()>) -> Result<()> {
@@ -369,6 +432,8 @@ pub(crate) struct Session {
     save_s: f64,
     mode: Mode,
     identity: Value,
+    /// The model's own words per state
+    words: usize,
     resume: Option<Loaded>,
     /// `--recover`'s directory and depth, for the report
     resumed: Option<(PathBuf, u64)>,
@@ -569,7 +634,7 @@ fn load(dir: &Path, id: &Value) -> Result<Loaded> {
 
     let mut body = m.clone();
     let sum = body.as_object_mut().and_then(|o| o.remove("checksum"));
-    if sum.as_ref().and_then(Value::as_str) != Some(format!("{:016x}", fnv(body.to_string().as_bytes())).as_str()) {
+    if sum.as_ref().and_then(Value::as_str) != Some(format!("{:016x}", fnv(canonical(&body).as_bytes())).as_str()) {
         return Err(bad(&format!("{MANIFEST} is corrupt: its contents do not match its checksum")));
     }
 
@@ -610,6 +675,7 @@ fn load(dir: &Path, id: &Value) -> Result<Loaded> {
             visited,
             frontier: Entry::parse(f)?,
             states: f.get("states")?.as_u64()?,
+            words: usize::try_from(id.get("state_words")?.as_u64()?).ok().filter(|&w| w > 0)?,
             seconds: m.get("milliseconds").and_then(Value::as_u64).unwrap_or(0) as f64 / 1000.0,
         })
     };
@@ -689,6 +755,7 @@ impl Session {
             save_s: 0.0,
             mode,
             identity: id,
+            words: P::words(),
             resumed: resume.as_ref().map(|l| (l.from.clone(), l.tot.depth)),
             prior_s: resume.as_ref().map_or(0.0, |l| l.seconds),
             resume,
@@ -744,7 +811,7 @@ impl Session {
         }
 
         fs::create_dir(&tmp).map_err(|e| eyre!("--checkpoint {}: {e}", tmp.display()))?;
-        let mut st = Stage { dir: tmp.clone(), visited: Vec::new(), frontier: None };
+        let mut st = Stage { dir: tmp.clone(), visited: Vec::new(), frontier: None, words: self.words };
         write(&mut st)?;
         let (frontier, states) = st.frontier.take().ok_or_else(|| eyre!("checker error: a checkpoint without its frontier"))?;
         sync_dir(&tmp)?;
@@ -764,7 +831,7 @@ impl Session {
             // a whole number, since a float may not parse back to the bits the checksum saw
             "milliseconds": ((self.prior_s + self.started.elapsed().as_secs_f64()) * 1000.0).round() as u64,
         });
-        manifest["checksum"] = json!(format!("{:016x}", fnv(manifest.to_string().as_bytes())));
+        manifest["checksum"] = json!(format!("{:016x}", fnv(canonical(&manifest).as_bytes())));
         let next = self.dir.join(format!("{MANIFEST}.tmp"));
         {
             let mut f = File::create(&next)?;
