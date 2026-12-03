@@ -1331,6 +1331,7 @@ fn compile_staged(
         bits: Default::default(),
     };
     let e = |s: String| eyre!(s);
+    check_substitutions(&g, &cfg.substitutions, &modules)?;
     let no_behavior = cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none();
     let assume_notes = check_assumes(&g, &modules, no_behavior)?;
     let mut fair_src = Vec::new();
@@ -1569,14 +1570,9 @@ fn compile_staged(
     let view_def = match &cfg.view {
         None => None,
         Some(n) => {
-            // the cfg's `n <- m` makes m the view, as TLC evaluates it
-            let mut r = n.as_str();
-            for _ in 0..g.subst.len() {
-                match g.subst.get(r) {
-                    Some(m) if m != r => r = m,
-                    _ => break,
-                }
-            }
+            // the cfg's `n <- m` makes m the view, as TLC evaluates it; `check_substitutions`
+            // refuses a chain of them
+            let r = g.subst.get(n.as_str()).map_or(n.as_str(), String::as_str);
             // a variable is no definition, and TLC refuses it as the view too
             let d = g.defs.get(r).ok_or(eyre!(
                 "VIEW {n}: the view function is not defined in the specification"
@@ -2520,6 +2516,37 @@ const VIEW_PATH: &str = "(VIEW)";
 
 /// Whether `a` reads a state variable, through the definitions it names, as TLC's level
 /// analysis decides whether a definition is a constant
+/// Refuses the cfg substitutions TLC refuses before it computes a state: a name on both sides
+/// of a `<-`, in any order, which a chain or a cycle needs; a variable as the replacement; and a
+/// replacement above constant level for a declared CONSTANT, which TLC evaluates at startup
+fn check_substitutions(g: &Gen, subs: &[(String, String)], modules: &[Module]) -> Result<()> {
+    let replaced: HashSet<&str> = subs.iter().map(|(x, _)| x.as_str()).collect();
+    if let Some((_, y)) = subs.iter().find(|(_, y)| replaced.contains(y.as_str())) {
+        bail!(
+            "the cfg substitutes {y} for a name and a name for {y}, which TLC refuses (\"the identifier {y} appears on the right-hand side of a <- after already appearing on the left-hand side of one\")"
+        );
+    }
+    if let Some((x, y)) = subs.iter().find(|(_, y)| g.vars.contains(y)) {
+        bail!("the cfg substitutes the variable {y} for {x}, which TLC refuses as undefined");
+    }
+    let declared: HashSet<&str> = modules
+        .iter()
+        .flat_map(|m| &m.constants)
+        .map(String::as_str)
+        .collect();
+    for (x, y) in subs.iter().filter(|(x, _)| declared.contains(x.as_str())) {
+        if let Some(d) = g.defs.get(y.as_str())
+            && d.params.is_empty()
+            && above_constant(g, &d.body, &mut HashSet::new())
+        {
+            bail!(
+                "the cfg substitutes {y}, which is not a constant, for the constant {x}, which TLC refuses (\"substitutes constant {x} with non-constant {y}\")"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Whether `a` is above SANY's constant level, through the definitions it names: it reads a
 /// variable, or primes, `UNCHANGED`, `[A]_v`, `\cdot`, `ENABLED` or a temporal operator raise
 /// it. TLC evaluates a constant-level definition once at startup and leaves the others be
@@ -2945,6 +2972,41 @@ mod tests {
 
     /// The view TLC evaluates is the cfg's substitute for it, and one that fails, or that TLC
     /// cannot fingerprint, stops the run at the first state the constraints keep
+    /// TLC refuses a name on both sides of a `<-`, in any order, a variable as the
+    /// replacement, and a replacement above constant level for a declared CONSTANT
+    #[test]
+    fn substitutions_follow_tlcs_cfg_rules() {
+        let main = "EXTENDS Naturals\nCONSTANT C\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nPass == x\nTwo == 1 + 1\nUses == C >= 0\nA == x\nB == x";
+        let run = |rest: &str| {
+            let cfg = format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{rest}");
+            compile_model("subst", &[("Main", main)], &cfg).map(|_| ())
+        };
+        let both = "appears on the right-hand side of a <- after already appearing";
+        let cases = [
+            (
+                "CONSTANT C = 1\nCONSTANT A <- B\nCONSTANT B <- Pass\nVIEW A\n",
+                both,
+            ),
+            (
+                "CONSTANT C = 1\nCONSTANT B <- Pass\nCONSTANT A <- B\nINVARIANT Uses\n",
+                both,
+            ),
+            (
+                "CONSTANT C = 1\nCONSTANT A <- B\nCONSTANT B <- A\nVIEW A\n",
+                both,
+            ),
+            ("CONSTANT C = 1\nCONSTANT A <- A\n", both),
+            ("CONSTANT C <- x\nINVARIANT Uses\n", "the variable x"),
+            ("CONSTANT C <- Pass\nVIEW C\n", "non-constant Pass"),
+            ("CONSTANT C <- Pass\nINVARIANT Uses\n", "non-constant Pass"),
+        ];
+        for (rest, want) in cases {
+            let err = run(rest).expect_err(rest);
+            assert!(format!("{err:?}").contains(want), "{rest}: {err:?}");
+        }
+        run("CONSTANT C <- Two\nINVARIANT Uses\n").unwrap();
+    }
+
     #[test]
     fn view_errors_and_substitutions_follow_tlc() {
         let main = "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nZero == 0\nPass == x\nNatPair == <<x, Nat>>\nMixed == {TRUE, x}\nPicky == Assert(x < 2, \"bad view\")\nDivZero == 1 \\div 0\nLow == x < 5\nNone == x > 5\nSometimes == IF x = 0 THEN {TRUE} ELSE {TRUE, 1}\nTups == IF x = 0 THEN {<<1>>} ELSE {<<1>>, <<TRUE>>}\nTupRec == IF x = 0 THEN {<<1>>} ELSE {<<1>>, [a |-> 1]}\nNatOnly == Nat\nSeven == 7\nYes == TRUE\nWord == \"w\"\nSum == 1 + 1\nFn == [i \\in 1..2 |-> i]\nEnTrue == ENABLED TRUE\nMixedConst == {TRUE, 1}";
