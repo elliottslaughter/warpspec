@@ -1033,7 +1033,8 @@ fn intrinsic(k: Intrinsic, args: &[Value]) -> R<Value> {
         Intrinsic::Abs
         | Intrinsic::CountOnes
         | Intrinsic::TrailingZeros
-        | Intrinsic::LeadingZeros => 1,
+        | Intrinsic::LeadingZeros
+        | Intrinsic::ReverseBits => 1,
         _ => 2,
     };
     if ints.len() != arity {
@@ -1099,5 +1100,9 @@ fn intrinsic(k: Intrinsic, args: &[Value]) -> R<Value> {
         Intrinsic::CountOnes => count(ubits(i, x).count_ones()),
         Intrinsic::TrailingZeros => count(ubits(i, x).trailing_zeros().min(i.bits())),
         Intrinsic::LeadingZeros => count(ubits(i, x).leading_zeros() - (128 - i.bits())),
+        // reversing all 128 bits leaves the width's reversal in its top bits
+        Intrinsic::ReverseBits => {
+            Value::int(i, (ubits(i, x).reverse_bits() >> (128 - i.bits())) as i128)
+        }
     })
 }

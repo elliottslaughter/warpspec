@@ -1015,9 +1015,19 @@ impl<'a> FnEmitter<'a> {
             Intrinsic::WrappingShl | Intrinsic::WrappingShr => {
                 return self.shift(k == Intrinsic::WrappingShr, arg_int, &args[0], &args[1]);
             }
-            // a narrow value would reverse within its promoted width
             Intrinsic::ReverseBits if arg_int.bits() < 32 => {
-                return Err("reverse_bits of an integer narrower than 32 bits".into());
+                // reverse a narrow value's own bits, zero-extended to 32, which leaves them on top
+                let x = self.expr(&args[0])?;
+                let unsigned = match arg_int.bits() {
+                    8 => Int::U8,
+                    _ => Int::U16,
+                };
+                let wide = self.d.cast(
+                    self.d.int(Int::U32)?,
+                    &self.d.cast(self.d.int(unsigned)?, &x),
+                );
+                let bits = arg_int.bits();
+                return self.narrow(int, format!("(ws_reverse_bits({wide}) >> {}u)", 32 - bits));
             }
             Intrinsic::CountOnes | Intrinsic::TrailingZeros | Intrinsic::LeadingZeros
                 if arg_int.bits() < 32 =>

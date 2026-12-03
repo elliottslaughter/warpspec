@@ -106,6 +106,7 @@ fn operations(out: &mut Vec<Case>) {
         un("ones", u32_, "a.count_ones()", out);
         un("lz", u32_, "a.leading_zeros()", out);
         un("tz", u32_, "a.trailing_zeros()", out);
+        un("rev", r, "a.reverse_bits()", out);
         // a constant amount in range shifts directly in C, the rest through a masking helper
         let top = t.bits() - 1;
         un(

@@ -1721,7 +1721,8 @@ impl<'a> Tr<'a, '_> {
             Intrinsic::Abs
             | Intrinsic::CountOnes
             | Intrinsic::TrailingZeros
-            | Intrinsic::LeadingZeros => 1,
+            | Intrinsic::LeadingZeros
+            | Intrinsic::ReverseBits => 1,
             _ => 2,
         };
         if args.len() != arity {
@@ -1764,6 +1765,7 @@ impl<'a> Tr<'a, '_> {
                     self.b.ins().select(neg, nx, x)
                 }
             }
+            Intrinsic::ReverseBits => self.b.ins().bitrev(x),
             Intrinsic::CountOnes | Intrinsic::TrailingZeros | Intrinsic::LeadingZeros => {
                 let bits = i.bits();
                 let (w, wt) = if bits < 32 {

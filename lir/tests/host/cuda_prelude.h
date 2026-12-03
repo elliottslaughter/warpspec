@@ -84,6 +84,21 @@ WS_FN ws_u32 ws_trailing_zeros(ws_i128 x) { return ws_trailing_zeros((ws_u128)x)
 WS_FN ws_u32 ws_leading_zeros(ws_i32 x) { return ws_leading_zeros((ws_u32)x); }
 WS_FN ws_u32 ws_leading_zeros(ws_i64 x) { return ws_leading_zeros((ws_u64)x); }
 WS_FN ws_u32 ws_leading_zeros(ws_i128 x) { return ws_leading_zeros((ws_u128)x); }
+// bit reversal of the two's-complement pattern, as Rust's reverse_bits
+WS_FN ws_u32 ws_reverse_bits(ws_u32 x) {
+    ws_u32 r = 0;
+    for (int i = 0; i < 32; i++) r = (r << 1) | ((x >> i) & 1u);
+    return r;
+}
+WS_FN ws_u64 ws_reverse_bits(ws_u64 x) {
+    return ((ws_u64)ws_reverse_bits((ws_u32)x) << 32) | ws_reverse_bits((ws_u32)(x >> 32));
+}
+WS_FN ws_u128 ws_reverse_bits(ws_u128 x) {
+    return ((ws_u128)ws_reverse_bits((ws_u64)x) << 64) | ws_reverse_bits((ws_u64)(x >> 64));
+}
+WS_FN ws_i32 ws_reverse_bits(ws_i32 x) { return (ws_i32)ws_reverse_bits((ws_u32)x); }
+WS_FN ws_i64 ws_reverse_bits(ws_i64 x) { return (ws_i64)ws_reverse_bits((ws_u64)x); }
+WS_FN ws_i128 ws_reverse_bits(ws_i128 x) { return (ws_i128)ws_reverse_bits((ws_u128)x); }
 
 template <typename T> WS_FN T ws_min(T a, T b) { return b < a ? b : a; }
 template <typename T> WS_FN T ws_max(T a, T b) { return a < b ? b : a; }
