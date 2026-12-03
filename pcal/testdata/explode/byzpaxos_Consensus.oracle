@@ -1,0 +1,81 @@
+=== AST
+ (Uni (M 0 0 -1 0 "" (R (C 61 11) (C 67 1))) "Consensus" (decls (VD (M 63 12 -1 0 "" (R (C 62 11) (C 62 22))) "chosen" 1 (E (R (C 62 20) (C 62 22)) (lines (L (T "{" 0 1 (R (C 62 20) (C 62 21)) 0 (bs) (es)) (T "}" 1 1 (R (C 62 21) (C 62 22)) 0 (bs) (es)))) (anchors nil) (cols 0)))) (E nil (lines) (anchors) (cols)) (prcds) (body (LS (M 66 11 -1 0 "" (R (C 65 5) (C 65 33))) "lbl" (stmts (While (M 66 11 -1 0 "lbl" (R (C 65 10) (C 65 33))) (E (R (C 65 17) (C 65 21)) (lines (L (T "TRUE" 0 1 (R (C 65 17) (C 65 21)) 0 (bs) (es)))) (anchors nil) (cols 0)) (unlab (When (M 64 20 66 26 "" (R (C 63 19) (C 63 35))) (E (R (C 63 24) (C 63 35)) (lines (L (T "chosen" 0 4 (R (C 63 24) (C 63 30)) 0 (bs) (es)) (T "=" 7 1 (R (C 63 31) (C 63 32)) 0 (bs) (es)) (T "{" 9 1 (R (C 63 33) (C 63 34)) 0 (bs) (es)) (T "}" 10 1 (R (C 63 34) (C 63 35)) 0 (bs) (es)))) (anchors nil) (cols 0))) (With (M 65 25 66 26 "" (R (C 64 19) (C 64 53))) "v" 0 (E (R (C 64 31) (C 64 36)) (lines (L (T "Value" 0 4 (R (C 64 31) (C 64 36)) 0 (bs) (es)))) (anchors nil) (cols 0)) (do (Assign (M 65 41 66 26 "" (R (C 64 40) (C 64 53))) (ass (SA (M 65 41 66 26 "" (R (C 64 40) (C 64 53))) (Lhs (M 0 0 -1 0 "" (R (C 64 40) (C 64 53))) "chosen" (E nil (lines) (anchors) (cols))) (E (R (C 64 50) (C 64 53)) (lines (L (T "{" 0 1 (R (C 64 50) (C 64 51)) 0 (bs) (es)) (T "v" 1 4 (R (C 64 51) (C 64 52)) 0 (bs) (es)) (T "}" 2 1 (R (C 64 52) (C 64 53)) 0 (bs) (es)))) (anchors nil) (cols 0)))))))) (lab))))))
+=== FLAGS
+true false 1903
+=== DISAMBIG
+
+=== SYMTAB
+[Global variable :pc line 0 col 0 (pc), Global variable :chosen line 63 col 12 (chosen), Label :lbl line 66 col 11 (lbl)]
+=== FIXED
+[type     |-> "uniprocess", 
+ name  |-> "Consensus", 
+ decls  |-> <<[var |-> "chosen", eqOrIn |-> "=", val |-> << "{", "}" >>]>>,
+ defs   |-> <<  >>,
+ prcds  |-> <<>>,
+ body  |-> <<[label |-> "lbl",
+              stmts |-> <<[type    |-> "while", 
+                           test    |-> << "TRUE" >>,
+                           labDo   |-> <<>>,
+                           unlabDo |-> <<[type |-> "when", 
+                                          exp |-> << "chosen", "=", "{", "}" >>], 
+                                         [type   |-> "with", 
+                                          var    |-> "v",
+                                          eqOrIn |-> "\\in",
+                                          exp    |-> << "Value" >>,
+                                          do     |-> <<[type |-> "assignment",
+                                                        ass  |-> <<[lhs |-> [var |-> "chosen", sub |-> <<  >>],
+                                                                    rhs |-> << "{", "v", "}" >>]>>]>>]>>]>>]>>]
+=== EXPLODED
+[type     |-> "uniprocess", 
+ name  |-> "Consensus", 
+ decls  |-> <<[var |-> "chosen", eqOrIn |-> "=", val |-> << "{", "}" >>]>>,
+ defs   |-> <<  >>,
+ prcds  |-> <<>>,
+ body  |-> <<[label |-> "lbl",
+              stmts |-> <<[type |-> "when", 
+                           exp |-> << "chosen", "=", "{", "}" >>], 
+                          [type   |-> "with", 
+                           var    |-> "v",
+                           eqOrIn |-> "\\in",
+                           exp    |-> << "Value" >>,
+                           do     |-> <<[type |-> "assignment",
+                                         ass  |-> <<[lhs |-> [var |-> "chosen", sub |-> <<  >>],
+                                                     rhs |-> << "{", "v", "}" >>]>>]>>]>>]>>]
+=== ORIG_AFTER_EXPLODE
+[type     |-> "uniprocess", 
+ name  |-> "Consensus", 
+ decls  |-> <<[var |-> "chosen", eqOrIn |-> "=", val |-> << "{", "}" >>]>>,
+ defs   |-> <<  >>,
+ prcds  |-> <<>>,
+ body  |-> <<[label |-> "lbl",
+              stmts |-> <<[type    |-> "while", 
+                           test    |-> << "TRUE" >>,
+                           labDo   |-> <<>>,
+                           unlabDo |-> <<[type |-> "when", 
+                                          exp |-> << "chosen", "=", "{", "}" >>], 
+                                         [type   |-> "with", 
+                                          var    |-> "v",
+                                          eqOrIn |-> "\\in",
+                                          exp    |-> << "Value" >>,
+                                          do     |-> <<[type |-> "assignment",
+                                                        ass  |-> <<[lhs |-> [var |-> "chosen", sub |-> <<  >>],
+                                                                    rhs |-> << "{", "v", "}" >>]>>]>>]>>]>>]>>]
+=== ORIG_AFTER_GEN
+[type     |-> "uniprocess", 
+ name  |-> "Consensus", 
+ decls  |-> <<[var |-> "chosen", eqOrIn |-> "=", val |-> << "{", "}" >>]>>,
+ defs   |-> <<  >>,
+ prcds  |-> <<>>,
+ body  |-> <<[label |-> "lbl",
+              stmts |-> <<[type    |-> "while", 
+                           test    |-> << "TRUE" >>,
+                           labDo   |-> <<>>,
+                           unlabDo |-> <<[type |-> "when", 
+                                          exp |-> << "chosen", "=", "{", "}" >>], 
+                                         [type   |-> "with", 
+                                          var    |-> "v",
+                                          eqOrIn |-> "\\in",
+                                          exp    |-> << "Value" >>,
+                                          do     |-> <<[type |-> "assignment",
+                                                        ass  |-> <<[lhs |-> [var |-> "chosen", sub |-> <<  >>],
+                                                                    rhs |-> << "{", "v", "}" >>]>>]>>]>>]>>]>>]

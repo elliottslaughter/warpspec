@@ -1,0 +1,45 @@
+=== AST
+ (Multi (M 0 0 -1 0 "" (R (C 2 14) (C 18 13))) "T9" (decls (VD (M 4 11 -1 0 "" (R (C 3 10) (C 3 15))) "q" 1 (E (R (C 3 14) (C 3 15)) (lines (L (T "0" 0 2 (R (C 3 14) (C 3 15)) 0 (bs) (es)))) (anchors nil) (cols 0)))) (E nil (lines) (anchors) (cols)) (prcds (Prcd (M 5 1 -1 0 "" (R (C 4 0) (C 8 13))) "q" (minus) (plus) (called) (params (PVD (M 5 13 -1 0 "" (R (C 4 12) (C 4 17))) "n" (E (R (C 4 16) (C 4 17)) (lines (L (T "0" 0 2 (R (C 4 16) (C 4 17)) 0 (bs) (es)))) (anchors nil) (cols 0)))) (decls) (body (LS (M 7 7 -1 0 "" (R (C 6 2) (C 7 12))) "Q1" (stmts (Assign (M 7 7 -1 0 "Q1" (R (C 6 6) (C 6 12))) (ass (SA (M 7 7 -1 0 "" (R (C 6 6) (C 6 12))) (Lhs (M 7 7 -1 0 "" (R (C 6 6) (C 6 7))) "q" (E nil (lines) (anchors) (cols))) (E (R (C 6 11) (C 6 12)) (lines (L (T "n" 0 4 (R (C 6 11) (C 6 12)) 0 (bs) (es)))) (anchors nil) (cols 0))))) (Return (M 8 7 -1 0 "" (R (C 7 6) (C 7 12))) "q")))))) (procs (Proc (M 10 1 -1 0 "" (R (C 9 0) (C 12 11))) "a" 0 1 (E (R (C 9 12) (C 9 13)) (lines (L (T "1" 0 2 (R (C 9 12) (C 9 13)) 0 (bs) (es)))) (anchors nil) (cols 0)) (minus) (plus) (called "q") (decls) (body (LS (M 12 7 -1 0 "" (R (C 11 2) (C 11 15))) "A1" (stmts (Call (M 12 7 -1 0 "A1" (R (C 11 6) (C 11 15))) "" "q" (args (E (R (C 11 13) (C 11 14)) (lines (L (T "1" 0 2 (R (C 11 13) (C 11 14)) 0 (bs) (es)))) (anchors nil) (cols 0)))))))) (Proc (M 14 1 -1 0 "" (R (C 13 0) (C 17 11))) "b" 0 1 (E (R (C 13 12) (C 13 13)) (lines (L (T "2" 0 2 (R (C 13 12) (C 13 13)) 0 (bs) (es)))) (anchors nil) (cols 0)) (minus) (plus) (called) (decls (VD (M 15 10 -1 0 "" (R (C 14 9) (C 14 14))) "z" 1 (E (R (C 14 13) (C 14 14)) (lines (L (T "0" 0 2 (R (C 14 13) (C 14 14)) 0 (bs) (es)))) (anchors nil) (cols 0)))) (body (LS (M 17 7 -1 0 "" (R (C 16 2) (C 16 12))) "B1" (stmts (Assign (M 17 7 -1 0 "B1" (R (C 16 6) (C 16 12))) (ass (SA (M 17 7 -1 0 "" (R (C 16 6) (C 16 12))) (Lhs (M 17 7 -1 0 "" (R (C 16 6) (C 16 7))) "z" (E nil (lines) (anchors) (cols))) (E (R (C 16 11) (C 16 12)) (lines (L (T "1" 0 2 (R (C 16 11) (C 16 12)) 0 (bs) (es)))) (anchors nil) (cols 0)))))))))))
+=== FLAGS
+false false 1903
+=== DISAMBIG
+\* Procedure q at line 5 col 1 changed to q_
+
+=== SYMTAB
+[Global variable :pc line 0 col 0 (pc), Global variable :stack line 0 col 0 (stack), Global variable :q line 4 col 11 (q), Procedure :q line 5 col 1 (q_), Parameter q:n line 5 col 13 (n), Label q:Q1 line 7 col 7 (Q1), Process :a line 10 col 1 (a), Label a:A1 line 12 col 7 (A1), Process :b line 14 col 1 (b), Process variable b:z line 15 col 10 (z), Label b:B1 line 17 col 7 (B1)]
+=== FIXED
+[type    |-> "multiprocess", 
+ name  |-> "T9", 
+ decls |-> <<[var |-> "q", eqOrIn |-> "=", val |-> << "0" >>]>>,
+ defs  |-> <<  >>,
+ prcds |-> <<[name   |-> "q_", 
+             minusLabels |-> <<>>, plusLabels |-><<>>, proceduresCalled |-><<>>,
+              params |-> <<[var |-> "n", eqOrIn |-> "=", val |-> << "0" >>]>>,
+              decls  |-> <<>>,
+              body   |-> <<[label |-> "Q1",
+                            stmts |-> <<[type |-> "assignment",
+                                         ass  |-> <<[lhs |-> [var |-> "q", sub |-> <<  >>],
+                                                     rhs |-> << "n" >>]>>], 
+                                        [type |-> "return", from |-> "q"]>>]>>]>>,
+ procs |-> <<[name   |-> "a",
+              fairness |-> "unfair", minusLabels |-> <<>>, plusLabels |-><<>>, proceduresCalled |-><<"q">>,
+              eqOrIn |-> "=",
+              id     |-> << "1" >>,
+              decls  |-> <<>>,
+              body   |-> <<[label |-> "A1",
+                            stmts |-> <<[type     |-> "call",
+                                         returnTo |-> "",
+                                         to       |-> "q",
+                                         args     |-> <<<< "1" >>>>]>>]>>], 
+             [name   |-> "b",
+              fairness |-> "unfair", minusLabels |-> <<>>, plusLabels |-><<>>, proceduresCalled |-><<>>,
+              eqOrIn |-> "=",
+              id     |-> << "2" >>,
+              decls  |-> <<[var |-> "z", eqOrIn |-> "=", val |-> << "0" >>]>>,
+              body   |-> <<[label |-> "B1",
+                            stmts |-> <<[type |-> "assignment",
+                                         ass  |-> <<[lhs |-> [var |-> "z", sub |-> <<  >>],
+                                                     rhs |-> << "1" >>]>>]>>]>>]>>]
+=== ERROR
+Error in procedure (perhaps name used elsewhere)
+    at line 8, column 7
