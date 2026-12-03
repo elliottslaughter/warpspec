@@ -723,11 +723,72 @@ fn cuda_backend_names_a_compiler() {
 }
 
 /// cuda-oxide's kernels skip the checks TLC makes on pruned states, so a model that has them
-/// stops `--gpu` and checks on the CPU by default, where only a pruned state fails Inv
+/// stops `--gpu` and checks on the CPU by default, where only a pruned state fails Inv. The
+/// refusal comes from the model, so a stand-in toolchain that only answers the backend's
+/// probes takes the real one's place, and the test runs where cuda-oxide is not installed
 #[test]
-#[cfg(not(all(target_os = "macos", feature = "metal")))]
+#[cfg(all(unix, not(all(target_os = "macos", feature = "metal"))))]
 fn cuda_oxide_refuses_a_model_with_pruned_checks() {
-    let cache = tempfile::tempdir().expect("temp dir");
+    use std::os::unix::fs::PermissionsExt;
+
+    // a cargo-oxide that records any call and fails, a rustc that answers the pinned
+    // toolchain's sysroot and host probes and runs the real one otherwise, the llc and
+    // libdevice files the probes look for, and an arch, so no GPU is probed. The directory
+    // sits in the target directory, so the CPU runner's cargo build stays on its disk
+    let dir = tempfile::tempdir_in(target()).expect("temp dir");
+    let (bin, sysroot, cuda) = (
+        dir.path().join("bin"),
+        dir.path().join("sysroot"),
+        dir.path().join("cuda"),
+    );
+    let calls = dir.path().join("oxide-calls");
+    let real_rustc = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|d| d.join("rustc"))
+        .find(|p| p.is_file())
+        .expect("rustc on PATH");
+    let vv = Command::new(&real_rustc)
+        .arg("-vV")
+        .output()
+        .expect("rustc -vV");
+    let host = String::from_utf8_lossy(&vv.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
+        .expect("a host triple");
+    for d in [
+        &bin,
+        &sysroot.join(format!("lib/rustlib/{host}/bin")),
+        &cuda.join("nvvm/libdevice"),
+    ] {
+        std::fs::create_dir_all(d).expect("create dir");
+    }
+    std::fs::write(sysroot.join(format!("lib/rustlib/{host}/bin/llc")), "").expect("write llc");
+    std::fs::write(cuda.join("nvvm/libdevice/libdevice.10.bc"), "").expect("write libdevice");
+    // the toolchain kernels/rust-toolchain.toml pins, which the backend probes
+    let pins = std::fs::read_to_string(repo().join("kernels/rust-toolchain.toml"))
+        .expect("read kernels/rust-toolchain.toml");
+    let pin = pins
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("channel = "))
+        .map(|v| format!("+{}", v.trim_matches('"')))
+        .expect("a channel in kernels/rust-toolchain.toml");
+    let rustc = format!(
+        "if [ \"$1\" = '{pin}' ]; then\n  case \"$2 $3\" in\n    '--print sysroot') echo '{}'; exit 0;;\n    '-vV ') echo 'host: {host}'; exit 0;;\n  esac\n  echo rustc \"$@\" >> '{}'; exit 1\nfi\nexec '{}' \"$@\"\n",
+        sysroot.display(),
+        calls.display(),
+        real_rustc.display()
+    );
+    let oxide = format!("echo cargo-oxide \"$@\" >> '{}'\nexit 1\n", calls.display());
+    for (tool, body) in [("cargo-oxide", oxide), ("rustc", rustc)] {
+        let script = bin.join(tool);
+        std::fs::write(&script, format!("#!/bin/sh\n{body}")).expect("write stand-in");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod stand-in");
+    }
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .expect("PATH");
+    let cache = dir.path().join("cache");
     let run = |extra: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
             .args([
@@ -739,10 +800,12 @@ fn cuda_oxide_refuses_a_model_with_pruned_checks() {
             ])
             .args(extra)
             .arg("--cache-dir")
-            .arg(cache.path())
+            .arg(&cache)
             .env("WARPSPEC_GEN", generator())
             .env("WARPSPEC_CUDA_BACKEND", "oxide")
             .env("WARPSPEC_ARCH", "sm_120")
+            .env("PATH", &path)
+            .env("CUDA_HOME", &cuda)
             .env_remove("WARPSPEC_NO_GPU")
             .stdin(std::process::Stdio::null())
             .current_dir(repo())
@@ -763,6 +826,8 @@ fn cuda_oxide_refuses_a_model_with_pruned_checks() {
     assert_eq!(v["backend"], "cpu", "{v}");
     assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
     assert_eq!(v["gpu_ineligible"]["blockers"][0]["reason"], reason, "{v}");
+    // the backend took the stand-ins for cuda-oxide, and built nothing with them
+    assert!(!calls.exists(), "{:?}", std::fs::read_to_string(&calls));
 }
 
 /// A `--gpu` check with NVRTC settings of its own: no GPU probe, nothing downloaded unless a
