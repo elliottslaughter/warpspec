@@ -1077,6 +1077,37 @@ fn missing_gpu_gives_a_setup_hint() {
             .any(|n| n == "checking on the CPU (--cpu skips this probe): WARPSPEC_NO_GPU is set"),
         "{v}"
     );
+
+    // a machine with no GPU is told nothing on stderr on every check it runs
+    let out = warpspec(&["check", "cli/tests/specs/Jugs.tla", "--no-trace"])
+        .env("WARPSPEC_NO_GPU", "1")
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(12));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !err.contains("WARPSPEC_NO_GPU") && !err.contains("skips this probe"),
+        "{err}"
+    );
+
+    // and --gpu names the reason and its hint once
+    let out = warpspec(&["check", "cli/tests/specs/Jugs.tla", "--gpu"])
+        .env("WARPSPEC_NO_GPU", "1")
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(1));
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(all.matches("WARPSPEC_NO_GPU is set").count(), 1, "{all}");
+    assert_eq!(
+        all.matches("unset WARPSPEC_NO_GPU (it keeps every check off the GPU)")
+            .count(),
+        1,
+        "{all}"
+    );
 }
 
 /// A one-word model whose sequence of a one-value type may grow past the 65,536 elements the
@@ -1543,7 +1574,7 @@ fn installs_nvidia_s_nvrtc_and_compiles_with_it() {
     let cache = tempfile::tempdir().expect("a temporary directory");
     let install = || {
         let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
-            .args(["install-nvrtc", "--json", "--cache-dir"])
+            .args(["install-nvrtc", "--json", "--force", "--cache-dir"])
             .arg(cache.path())
             .env("WARPSPEC_ARCH", "sm_120")
             .output()
@@ -1711,6 +1742,47 @@ fn nvrtc_names_a_target_it_does_not_support() {
     let reason = b["reason"].as_str().expect("a reason");
     assert!(
         reason.contains("does not compile for sm_10; it supports sm_"),
+        "{v}"
+    );
+}
+
+/// A violation the exhaustive CUDA search finds gets its counterexample trace from the
+/// zero-rustc CPU runner, with no cargo on PATH: the search's rerun lowers the model for the
+/// Cranelift JIT as a CPU check does. Skipped where no CUDA device runs the search
+#[test]
+#[cfg(target_os = "linux")]
+fn a_cuda_violation_is_traced_without_cargo() {
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+        .args(["check", "cli/tests/specs/Jugs.tla", "--gpu", "--json"])
+        .arg("--cache-dir")
+        .arg(cache.path())
+        .env("WARPSPEC_GEN", generator())
+        // cargo and rustup live under ~/.cargo/bin, which this PATH leaves out
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("WARPSPEC_CUDA_BACKEND")
+        .env_remove("WARPSPEC_CPU_BACKEND")
+        .env_remove("WARPSPEC_NO_GPU")
+        .env_remove("WARPSPEC_ARCH")
+        .env_remove("WARPSPEC_INSTALL_NVRTC")
+        .stdin(std::process::Stdio::null())
+        .current_dir(repo())
+        .output()
+        .expect("run warpspec");
+    let v = json(&out);
+    if v["error"]["kind"] == "gpu_unavailable" {
+        eprintln!("skipped: no CUDA device runs the search here: {v}");
+        return;
+    }
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    assert_eq!(v["backend"], "gpu", "{v}");
+    assert_eq!(v["violation"]["property"], "NotSolved", "{v}");
+    assert_eq!(v["cpu_backend"], "jit", "{v}");
+    assert!(v["trace"].as_array().is_some_and(|t| t.len() > 1), "{v}");
+    assert!(
+        v["notes"]
+            .to_string()
+            .contains("the CPU runner reconstructed its trace"),
         "{v}"
     );
 }
@@ -2943,32 +3015,67 @@ fn skill_example_passes_and_its_documented_bug_is_caught() {
 }
 
 #[test]
-fn unchecked_assumption_is_reported_on_a_pass() {
-    // TLC holds this ASSUME, testing the membership without listing Nat, which the generator
-    // cannot evaluate
+fn function_set_assumes_are_checked_and_an_unevaluable_one_stops() {
+    // TLC tests `Cap \in [{"a"} -> {n \in Nat : n > 0}]` without listing Nat, as the
+    // generator now does: each value against the filter
     let out = run(&[
         "check",
         "cli/tests/specs/UncheckedAssume.tla",
         "--cpu",
         "--json",
     ]);
-    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
     let v = json(&out);
     assert_eq!(v["result"], "ok");
+    assert_eq!(v["stats"]["distinct"], 2, "{v}");
+
+    // a value outside the codomain is TLC's false assumption, exit 10
+    let out = run(&[
+        "check",
+        "cli/tests/specs/FnSetAssumeFalse.tla",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(10), "{}", stdout(&out));
+    let v = json(&out);
+    assert_eq!(v["result"], "error", "{v}");
+    assert_eq!(v["error"]["kind"], "assumption", "{v}");
     assert_eq!(
-        v["unchecked_assumptions"],
-        serde_json::json!([
-            "ASSUME at line 5, col 8 to line 5, col 45 of module UncheckedAssume not checked: cannot enumerate the infinite set Nat"
-        ])
+        v["error"]["message"],
+        "Error: Assumption line 5, col 8 to line 5, col 45 of module FnSetAssumeFalse is false.",
+        "{v}"
     );
 
-    let human = run(&["check", "cli/tests/specs/UncheckedAssume.tla", "--cpu"]);
+    // a number tested against a set of functions is TLC's evaluation error, exit 10, which
+    // the negation around it must not turn into a pass
+    let out = run(&[
+        "check",
+        "cli/tests/specs/FnSetAssumeNotFn.tla",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(10), "{}", stdout(&out));
+    let v = json(&out);
+    assert_eq!(v["result"], "error", "{v}");
+
+    // one the generator cannot evaluate stops the check rather than pass without it, which
+    // would hide a FALSE one
+    let out = run(&[
+        "check",
+        "cli/tests/specs/AssumeUnevaluable.tla",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    let v = json(&out);
+    assert_eq!(v["result"], "stopped", "{v}");
+    assert_eq!(v["error"]["kind"], "generation", "{v}");
+    let message = v["error"]["message"].as_str().expect("a message");
     assert!(
-        stdout(&human).contains(
-            "Warning: ASSUME at line 5, col 8 to line 5, col 45 of module UncheckedAssume not checked: cannot enumerate the infinite set Nat. TLC evaluates every ASSUME first"
+        message.starts_with(
+            "unsupported: the generator cannot evaluate the ASSUME at line 4, col 8 to line 4, col 28 of module AssumeUnevaluable (cannot enumerate the infinite set Nat)"
         ),
-        "{}",
-        stdout(&human)
+        "{message}"
     );
 
     // a failed Assert stops TLC before any state, with exit 10
@@ -2995,7 +3102,6 @@ fn an_assume_whose_assert_fails_exits_as_tlc_does() {
     assert_eq!(out.status.code(), Some(10));
     let v = json(&out);
     assert_eq!(v["exit_code"], 10, "{v}");
-    assert_eq!(v["unchecked_assumptions"], serde_json::json!([]), "{v}");
 }
 
 #[test]

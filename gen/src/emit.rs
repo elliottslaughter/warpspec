@@ -981,6 +981,55 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     }
     o.push_str("    0\n}\n\n");
 
+    // a plain u32 index rather than a callback, so the GPU and C lowerings translate it too
+    o.push_str(
+        r#"/// The `invariants_hold` code of the cfg's INVARIANT at the 1-based index `k` into
+/// `INVARIANT_NAMES` alone, 0 when it holds, so TLC's `-continue` can check every one on an
+/// initial state. A model with TLC's runtime effects gives 0, as each invariant's effects run
+/// only as `invariants_hold` runs them, and the runner checks it that way
+pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
+"#,
+    );
+    if m.rt.is_none() {
+        let roots: Vec<&str> = inv.each.iter().flat_map(roots_of).collect();
+        for s in needed(&inv.stmts, &roots) {
+            writeln!(o, "    {s}").unwrap();
+        }
+        // a failed check first, as in `invariants_hold`
+        for (k, i) in inv.each.iter().enumerate() {
+            let k = k + 1;
+            let mut body = String::new();
+            if !i.overflows.is_empty() {
+                writeln!(
+                    body,
+                    "        if !({}) {{\n            return INV_OVERFLOW | {k};\n        }}",
+                    conj(&i.overflows)
+                )
+                .unwrap();
+            }
+            if !i.errors.is_empty() {
+                writeln!(
+                    body,
+                    "        if !({}) {{\n            return INV_EVAL_ERROR | {k};\n        }}",
+                    conj(&i.errors)
+                )
+                .unwrap();
+            }
+            if i.holds != "true" {
+                writeln!(
+                    body,
+                    "        if !({}) {{\n            return {k};\n        }}",
+                    i.holds
+                )
+                .unwrap();
+            }
+            if !body.is_empty() {
+                write!(o, "    if k == {k} {{\n{body}    }}\n").unwrap();
+            }
+        }
+    }
+    o.push_str("    0\n}\n\n");
+
     o.push_str(
         r#"/// splitmix64's finalizer, a bijection on u64
 #[inline(always)]

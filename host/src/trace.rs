@@ -572,10 +572,10 @@ pub fn reconstruct_all<P: Spec>(targets: &[Target], checks: PrunedChecks, thread
     crate::rt::set_level(0);
     for s in P::init() {
         if seen.insert(P::fingerprint(s)) {
-            let code = P::invariants_hold(s);
-            if code != 0 {
-                failing.push((code, first.len()));
-            }
+            // an initial state ends a trace for each invariant it fails, as `--continue` notes
+            // every one there
+            let i = first.len();
+            P::invariant_failures(s, &mut |code| failing.push((code, i)));
 
             first.push((*s, usize::MAX));
         }

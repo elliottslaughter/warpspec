@@ -3089,6 +3089,29 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     0
 }
 
+/// The `invariants_hold` code of the cfg's INVARIANT at the 1-based index `k` into
+/// `INVARIANT_NAMES` alone, 0 when it holds, so TLC's `-continue` can check every one on an
+/// initial state. A model with TLC's runtime effects gives 0, as each invariant's effects run
+/// only as `invariants_hold` runs them, and the runner checks it that way
+pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
+    let v630: u64 = (s[1] >> 16) & 0x3;
+    let v631: bool = (v630 == 0x3u64);
+    let v633: u64 = (s[1] >> 0) & 0x3f;
+    let v634: bool = (v633 >> 5) & 1 != 0;
+    let v635: bool = !v634;
+    if k == 1 {
+        if !(v631) {
+            return 1;
+        }
+    }
+    if k == 2 {
+        if !(v635) {
+            return 2;
+        }
+    }
+    0
+}
+
 /// splitmix64's finalizer, a bijection on u64
 #[inline(always)]
 fn fmix(mut x: u64) -> u64 {

@@ -8,7 +8,7 @@ use warpspec_lir::Dialect;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
 use crate::alias::AliasRun;
-use crate::backend::{Backend, BackendChoice, GpuSetup};
+use crate::backend::{Backend, BackendChoice, GpuSetup, NoGpu};
 use crate::cache::{self, Cache};
 use crate::cpu_backend::{CpuBackend, CpuBackendChoice};
 use crate::download;
@@ -169,7 +169,7 @@ impl Inputs {
         }
         let missing_spec = !spec.is_file();
         let also = || match missing_spec {
-            true => format!(", nor is the spec {}", spec.display()),
+            true => format!(", nor is the spec {} found", spec.display()),
             false => String::new(),
         };
         let cfg = match cfg {
@@ -307,8 +307,12 @@ fn run_into(
     };
     let backend = match Backend::resolve(choice, setup) {
         Ok(b) => b,
-        Err((gpu, missing)) => {
-            eligibility::off_gpu(opts, report, gpu, vec![missing])?;
+        Err((gpu, NoGpu::Absent(b))) => {
+            eligibility::no_gpu(opts, report, gpu, b)?;
+            Backend::Cpu
+        }
+        Err((gpu, NoGpu::Unusable(b))) => {
+            eligibility::off_gpu(opts, report, gpu, vec![b])?;
             Backend::Cpu
         }
     };
@@ -401,6 +405,19 @@ fn run_into(
             s.clone()
         }
     });
+    // a tla-gpu-gen older than this warpspec skips an ASSUME it cannot evaluate with a note,
+    // which this one stops on, so a pass never rests on an unchecked ASSUME
+    if let Some(n) = generated
+        .notes
+        .iter()
+        .find(|n| n.starts_with("ASSUME ") && n.contains(" not checked"))
+    {
+        return Err(Stop::new(
+            StopKind::Generation,
+            format!("unsupported: the generator left an ASSUME unchecked ({n})"),
+        )
+        .with_hint("install the tla-gpu-gen released with this warpspec, which stops on it, or point WARPSPEC_GEN at it"));
+    }
     for n in &generated.notes {
         if opts.progress {
             eprintln!("warpspec: note: {n}");
@@ -408,12 +425,6 @@ fn run_into(
         report.notes.push(n.clone());
     }
     report.prints = earlier_prints.unwrap_or_else(|| generated.prints.clone());
-    for a in &generated.unchecked_assumptions {
-        if opts.progress {
-            eprintln!("warpspec: note: {a}");
-        }
-    }
-    report.unchecked_assumptions = generated.unchecked_assumptions.clone();
 
     // what keeps the model off its GPU (liveness PROPERTIES, what the lowering refused) sends
     // it to the CPU before anything is built for the GPU
@@ -474,12 +485,9 @@ fn run_into(
             return without_trace(opts, report, cuda_found.as_ref(), stop, "");
         }
 
-        // a GPU simulation's replay runs one behavior with the drivers any CPU runner holds,
-        // so it needs no cargo either
-        if matches!(backend, Backend::Cpu)
-            && opts.cpu_backend.wants_lowering()
-            && cuda_found.as_ref().is_none_or(|f| f.replay.is_some())
-        {
+        // a CUDA violation's trace, from the search's rerun or a simulation's replay, comes
+        // from the zero-rustc runner like any CPU check's, so it needs no cargo either
+        if matches!(backend, Backend::Cpu) && opts.cpu_backend.wants_lowering() {
             let stage = if zero {
                 zero_rustc_stage(opts, report, &cache, &generated, &files.c_lib, &model_dir)
             } else {
@@ -1395,7 +1403,6 @@ mod tests {
         Generated {
             digest: "d".into(),
             notes: Vec::new(),
-            unchecked_assumptions: Vec::new(),
             summary: None,
             gpu_blockers,
             lowered: None,

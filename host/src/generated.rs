@@ -41,6 +41,15 @@ pub trait Spec: 'static {
     fn successors<K: GenSink<Self::St>>(s: &Self::St, inline: bool, sink: &mut K) -> u32;
     /// 0 when every invariant holds, else the code of the first that fails (`InvFailure`)
     fn invariants_hold(s: &Self::St) -> u32;
+    /// Calls `f` with the code of each invariant that fails in `s`, in the cfg's order, as TLC's
+    /// `-continue` checks every one on an initial state. A model that cannot check them one by
+    /// one, such as a model library, whose ABI checks only the first, reports that one alone
+    fn invariant_failures(s: &Self::St, f: &mut dyn FnMut(u32)) {
+        let code = Self::invariants_hold(s);
+        if code != 0 {
+            f(code);
+        }
+    }
     fn fingerprint(s: &Self::St) -> u64;
     fn slot_of(fp: u64, cap: u64) -> u64;
     /// Sets the bits of the state atoms that hold in `s`, an initial state when `init` is set;
@@ -654,6 +663,28 @@ macro_rules! models {
                     $name::invariants_hold(s, &$name::Params)
                 }
 
+                fn invariant_failures(s: &Self::St, f: &mut dyn FnMut(u32)) {
+                    // a model with runtime effects checks its invariants only in order
+                    if Self::meta().runtime.is_some() {
+                        let code = $name::invariants_hold(s, &$name::Params);
+                        if code != 0 {
+                            f(code);
+                        }
+                        return;
+                    }
+                    for k in 1..=$name::INVARIANT_NAMES.len() as u32 {
+                        let code = $name::invariant_failed(s, &$name::Params, k);
+                        if code != 0 {
+                            f(code);
+                        }
+                        // TLC stops on an invariant it fails to evaluate, so no later one is
+                        // checked to outrank that error
+                        if code & ($name::INV_EVAL_ERROR | $name::INV_OVERFLOW) != 0 {
+                            return;
+                        }
+                    }
+                }
+
                 fn fingerprint(s: &Self::St) -> u64 {
                     $name::fingerprint(s)
                 }
@@ -795,6 +826,7 @@ models! {
     trace_rich => "../../model/gen/trace_rich.rs",
     trace_values => "../../model/gen/trace_values.rs",
     trace_twoinv => "../../model/gen/trace_twoinv.rs",
+    continue_all => "../../model/gen/continue_all.rs",
     trace_overflow => "../../model/gen/trace_overflow.rs",
     trace_deadinv => "../../model/gen/trace_deadinv.rs",
     trace_widedead => "../../model/gen/trace_widedead.rs",

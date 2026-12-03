@@ -263,6 +263,13 @@ pub const GEN_MODELS: &[GenModel] = &[
         &[],
     ),
     m(
+        "continue_all",
+        "regress",
+        "ContinueAll.tla",
+        "ContinueAll.cfg",
+        &[],
+    ),
+    m(
         "trace_overflow",
         "regress",
         "TraceOverflow.tla",

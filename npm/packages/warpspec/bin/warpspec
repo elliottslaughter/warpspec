@@ -6,14 +6,14 @@
 // tla-gpu-gen beside itself. There is no postinstall step: it works under --ignore-scripts,
 // npx, pnpm dlx and bunx alike
 
-const { spawn } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
 const WINDOWS = process.platform === "win32";
 const INSTALL = WINDOWS
-  ? 'powershell -ExecutionPolicy Bypass -c "irm https://github.com/praveenperera/warpspec/releases/latest/download/install.ps1 | iex"'
+  ? 'powershell -ExecutionPolicy Bypass -c "& ([scriptblock]::Create((irm https://github.com/praveenperera/warpspec/releases/latest/download/install.ps1)))"'
   : "curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/install.sh | sh";
 const FROM_SOURCE =
   "cargo install --locked --git https://github.com/praveenperera/warpspec warpspec tla-gpu-gen";
@@ -111,17 +111,59 @@ function binaryPath() {
   return bin;
 }
 
-const child = spawn(binaryPath(), process.argv.slice(2), { stdio: "inherit" });
+const bin = binaryPath();
+const args = process.argv.slice(2);
 
-// a terminal's Ctrl-C reaches the child through the process group; a signal sent to this
-// process alone is passed on, and the child's exit decides how this one exits. On Windows the
-// console sends Ctrl-C to the child itself, and child.kill would terminate it outright, so the
-// shim only waits for it to exit
+// replacing this process with the binary leaves no wrapper between it and the caller, so every
+// signal reaches it exactly once however it was sent: a terminal's Ctrl-C to the whole process
+// group, or kill to this pid alone. A wrapper that forwards signals sends a group signal twice,
+// and warpspec reads a second Ctrl-C as "abort now" rather than "save the checkpoint". A
+// wrapper can't tell the two apart (Node doesn't expose the sender), and moving the child into
+// a group of its own takes it out of the terminal's foreground, so it would stop on tty reads
+// and miss Ctrl-Z. binaryPath has checked the file is there and executable, since a failed
+// execve aborts Node rather than throwing
+// @ts-ignore: process.execve is newer than the bundled typings
+if (!WINDOWS && typeof process.execve === "function") {
+  // @ts-ignore: as above
+  process.execve(bin, [bin, ...args], process.env);
+}
+
+const child = spawn(bin, args, { stdio: "inherit" });
+
+/** Whether this process is in its terminal's foreground group, which a terminal signals itself */
+function inForeground() {
+  try {
+    let pgrp;
+    let tpgid;
+    if (process.platform === "linux") {
+      // the command name in field 2 can hold spaces, so count fields after its closing paren
+      const stat = fs.readFileSync("/proc/self/stat", "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      [pgrp, tpgid] = [fields[2], fields[5]];
+    } else {
+      const out = spawnSync("ps", ["-o", "pgid=,tpgid=", "-p", String(process.pid)], {
+        encoding: "utf8",
+      });
+      [pgrp, tpgid] = out.stdout.trim().split(/\s+/);
+    }
+    return Number(tpgid) > 0 && pgrp === tpgid;
+  } catch {
+    return false;
+  }
+}
+
+// Node without process.execve has to stay as a wrapper. A signal sent to this process alone is
+// passed on, except SIGINT and SIGQUIT while this group is the terminal's foreground: those
+// most likely came from the keyboard, which already signalled the child too. A group signal
+// sent some other way still arrives twice here; Node 22.15 and newer take the path above. On
+// Windows the console sends Ctrl-C to the child itself, and child.kill would terminate it
+// outright, so the shim only waits for it to exit
 /** @type {NodeJS.Signals[]} */
 const forwarded = ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
 const handlers = forwarded.map((signal) => {
   const handler = () => {
     if (WINDOWS) return;
+    if ((signal === "SIGINT" || signal === "SIGQUIT") && inForeground()) return;
     try {
       child.kill(signal);
     } catch {

@@ -4,7 +4,6 @@
 //! - contents: [2 keys -> -31..31]
 //!
 //! Notes:
-//! - ASSUME at line 19, col 8 to line 20, col 22 of module DieHarder not checked: cannot enumerate the infinite set Nat
 //! - contents["j1"]: no upper bound; encoded up to 31 (overflow is detected)
 //! - contents["j2"]: no upper bound; encoded up to 31 (overflow is detected)
 //! - contents["j1"]: Next steps past the invariant's 0..31; encoded as -31..31 so the violation is checked
@@ -445,6 +444,36 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     }
     if !(v45) {
         return 2;
+    }
+    0
+}
+
+/// The `invariants_hold` code of the cfg's INVARIANT at the 1-based index `k` into
+/// `INVARIANT_NAMES` alone, 0 when it holds, so TLC's `-continue` can check every one on an
+/// initial state. A model with TLC's runtime effects gives 0, as each invariant's effects run
+/// only as `invariants_hold` runs them, and the runner checks it that way
+pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
+    let v34: u64 = (s[0] >> 0) & 0x3f;
+    let v35: i64 = (v34 as i64) + -31;
+    let v36: u64 = (s[0] >> 6) & 0x3f;
+    let v37: i64 = (v36 as i64) + -31;
+    let v38: bool = v35 >= 0;
+    let v39: bool = v37 >= 0;
+    let v40: bool = v38 & v39;
+    let v41: bool = v35 == 4i64;
+    let v42: bool = !v41;
+    let v43: bool = v37 == 4i64;
+    let v44: bool = !v43;
+    let v45: bool = v42 & v44;
+    if k == 1 {
+        if !(v40) {
+            return 1;
+        }
+    }
+    if k == 2 {
+        if !(v45) {
+            return 2;
+        }
     }
     0
 }

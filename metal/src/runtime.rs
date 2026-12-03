@@ -15,8 +15,8 @@ use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo, NSString};
 use objc2_metal::{
     MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
     MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineState,
-    MTLCreateSystemDefaultDevice, MTLDevice, MTLLanguageVersion, MTLLibrary, MTLMathMode,
-    MTLResourceOptions, MTLSize,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily, MTLLanguageVersion, MTLLibrary,
+    MTLMathMode, MTLResourceOptions, MTLSize,
 };
 
 /// Metal refused to compile the MSL or to build a kernel's pipeline from it, a failure of
@@ -122,7 +122,7 @@ pub enum Arg<'a> {
 impl Gpu {
     /// The system default GPU. Fails before macOS 15, whose Metal first has MSL 3.2 and
     /// `MTLMathMode`, so a caller can fall back to the CPU instead of aborting on a missing
-    /// selector
+    /// selector, and on a GPU that is not Apple silicon's
     pub fn new() -> Result<Self> {
         let at_least = NSOperatingSystemVersion {
             majorVersion: 15,
@@ -136,6 +136,14 @@ impl Gpu {
             );
         }
         let device = MTLCreateSystemDefaultDevice().ok_or_else(|| eyre!("no Metal device"))?;
+        // the kernels are verified on Apple silicon (Apple7 and newer) only, so an Intel Mac's
+        // Intel or AMD GPU is refused rather than trusted with a search nobody has checked on it
+        if !device.supportsFamily(MTLGPUFamily::Apple7) {
+            bail!(
+                "the Metal backend runs on Apple silicon GPUs only, not {}",
+                device.name()
+            );
+        }
         let queue = device
             .newCommandQueue()
             .ok_or_else(|| eyre!("Metal could not create a command queue"))?;
