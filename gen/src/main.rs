@@ -168,6 +168,9 @@ struct Uses {
     locals: HashMap<String, Locals>,
     /// every constant and variable a loaded module declares, instantiated ones included
     declared: HashSet<String>,
+    /// the definitions of the `STANDARD` modules the spec loads, which are evaluated natively
+    /// rather than lowered, so a cfg substitution for one still names a definition
+    standard_defs: HashSet<String>,
     /// (module, definition) -> how many leading parameters a definition brought by
     /// parameterized instances takes from them, `P(a, b)!X` two
     instance_params: HashMap<(String, String), usize>,
@@ -268,6 +271,10 @@ fn check_spec(args: &Args, uses: &mut Uses) -> Result<Sources> {
     };
     for file in checked.sources() {
         if STANDARD.contains(&&*file.name) {
+            if let Ok(m) = warpspec_syntax::lower::lower(&file.module) {
+                uses.standard_defs
+                    .extend(m.defs.iter().map(|d| d.name.clone()));
+            }
             continue;
         }
         // a module copied out of the root file has the root file's path
@@ -1051,8 +1058,27 @@ pub struct Model {
     pub check_deadlock: bool,
     /// source for `canon`, when the cfg names a SYMMETRY set
     pub canon: Option<String>,
+    /// the cfg's VIEW, which `fingerprint` hashes in place of the state
+    pub view: Option<ViewCode>,
+    /// whether TLC stops evaluating the VIEW of the initial state after the last of `init`
+    pub init_error: bool,
     /// the liveness pass's atoms, fairness and tableaux (empty for a safety-only model)
     pub live: liveness::LiveCode,
+}
+
+/// The cfg's VIEW staged over `s`: the statements, the checks evaluating it raised (joined, or
+/// `true`), and the writes packing its value into words of its own, laid out by `lay`
+pub struct ViewCode {
+    /// The definition the cfg's VIEW names, after substitution
+    pub name: String,
+    pub stmts: Vec<String>,
+    pub ok: String,
+    pub writes: Vec<(usize, u32, u32, String)>,
+    pub words: usize,
+    /// whether the view packs into one word whose top bit is free, so `fmix` over it is a
+    /// bijection that never gives 0, as for a one-word state
+    pub one_word: bool,
+    pub lay: ty::Lay,
 }
 
 /// The cfg's INVARIANTs, then its `[]P` PROPERTIES, staged over `s`: the shared statements,
@@ -1376,6 +1402,9 @@ struct Front {
     cdot: bool,
     /// The level SANY gave each definition in the root module's scope
     levels: HashMap<String, Level>,
+    /// The definition the cfg's VIEW names (through a `<-`) as its module wrote it: TLC
+    /// takes the view's body from there, past the cfg's module-scoped overrides
+    view_written: Option<Rc<Def>>,
     /// The order TLC sorts strings and model values in
     order: stage::TlcOrder,
 }
@@ -1401,6 +1430,19 @@ fn front(args: &Args) -> Result<Front> {
     // before the cfg's scoped overrides, which find a renamed definition by its origin and
     // then put the root module's names into it
     let shared = rename_local_clashes(&mut modules, &mut uses, &name);
+    let view_written = cfg.view.as_ref().and_then(|n| {
+        let r = cfg
+            .substitutions
+            .iter()
+            .find(|(x, _)| x == n)
+            .map_or(n, |(_, y)| y);
+        // the stager's table keeps the last definition of a name
+        modules
+            .iter()
+            .flat_map(|m| &m.defs)
+            .rfind(|d| d.name == *r)
+            .cloned()
+    });
     for (m, x, y) in &cfg.scoped_substitutions {
         if let Some((_, n)) = shared.iter().find(|(om, _)| om == m) {
             bail!(
@@ -1440,11 +1482,12 @@ fn front(args: &Args) -> Result<Front> {
     }
     // after the cfg's scoped overrides, which can tell apart two definitions that were alike
     check_one_definition(&modules)?;
-    if cfg.view.is_some() {
-        // TLC keeps the first state it reaches with each view, so which state stands for a
-        // view, and what its successors and invariants give, depends on an exploration order
-        // a parallel search does not reproduce
-        bail!("VIEW is not supported");
+    if let (Some(v), Some(s)) = (&cfg.view, &cfg.symmetry) {
+        // TLC hashes the view of the least state of each orbit in its own value order, while
+        // `canon` takes the least packed image, so the two can collapse different orbits
+        bail!(
+            "VIEW {v} together with SYMMETRY {s} is not supported: TLC fingerprints the view of each orbit's least state in its value order, which the generator's symmetry reduction does not reproduce"
+        );
     }
 
     let levels = std::mem::take(&mut sources.levels);
@@ -1457,6 +1500,7 @@ fn front(args: &Args) -> Result<Front> {
         scoped_values,
         cdot,
         levels,
+        view_written,
         order,
     })
 }
@@ -1546,6 +1590,8 @@ fn new_gen<'a>(
         rec_cache: Default::default(),
         ibounds: Default::default(),
         state_reads: Default::default(),
+        resolving: Default::default(),
+        subst_cycle: Default::default(),
         cont: Default::default(),
         cdot,
         bits: Default::default(),
@@ -1570,6 +1616,7 @@ fn compile_staged(
         scoped_values,
         cdot,
         levels,
+        view_written,
         order,
     } = front(args)?;
     let mut g = new_gen(
@@ -1582,8 +1629,17 @@ fn compile_staged(
         const_eval::Builtins::new(builtins_config(args, &cfg)?),
     );
     let e = |s: String| eyre!(s);
+    // the cfg names the root module's scope: its constants and those of the modules it
+    // extends, not those only a named instance declares
+    let root_constants: HashSet<&str> = modules
+        .iter()
+        .flat_map(|m| &m.constants)
+        .map(String::as_str)
+        .collect();
+    check_substitutions(&g, &cfg.substitutions, &root_constants, &uses.standard_defs)?;
     let no_behavior = cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none();
     let assume_notes = check_assumes(&g, &modules, no_behavior)?;
+    check_substitutes(&g, &cfg.substitutions, &root_constants)?;
     let mut fair_src = Vec::new();
     let (init_ast, next_ast): (&Ast, &Ast) = match (&cfg.spec, &cfg.init, &cfg.next) {
         (Some(s), _, _) => {
@@ -1819,11 +1875,59 @@ fn compile_staged(
         // bound rather than from past it
         t.widen(int_bits, reach, &mut notes);
     }
-    let type_lines: Vec<String> = types
+    let mut type_lines: Vec<String> = types
         .iter()
         .map(|(n, t)| format!("{n}: {}", describe(t)))
         .collect();
     g.layout = Some(Layout::build(&types).map_err(e)?);
+
+    // the cfg's VIEW, staged over `s` once the state's layout is known
+    let view_def = match &cfg.view {
+        None => None,
+        Some(n) => {
+            // the cfg's `n <- m` makes m the view, as TLC evaluates it; `check_substitutions`
+            // refuses a chain of them
+            let r = g.subst.get(n.as_str()).map_or(n.as_str(), String::as_str);
+            // a variable is no definition, and TLC refuses it as the view too
+            let d = g.defs.get(r).ok_or(eyre!(
+                "VIEW {n}: the view function is not defined in the specification"
+            ))?;
+            // a module-scoped override (`<-[M]`) of the view's own definition does not reach
+            // TLC's view, which takes the body as the module wrote it
+            let written = view_written
+                .as_deref()
+                .filter(|w| !std::ptr::eq(*w, *d) && w.params.is_empty())
+                // a cfg value is the view's value, which TLC rejects as a constant
+                .filter(|_| !g.consts.contains_key(r));
+            let d = written.unwrap_or(d);
+            if !d.params.is_empty() {
+                bail!("VIEW {n} takes arguments");
+            }
+            // TLC replaces each constant definition by its value before it looks the view up,
+            // and rejects a value, but leaves a numeral or string literal a definition, and
+            // `n <- m` binds n to m's definition, which that replacement never reaches
+            let kept = !g.consts.contains_key(r)
+                && (r != n.as_str() || matches!(d.body, Ast::Num(_) | Ast::Str(_)));
+            // staged by name, so a cfg value or substitution for it applies as anywhere else,
+            // unless a scoped override replaced the body TLC takes
+            let body: &'static Ast = Box::leak(Box::new(match written {
+                Some(w) => w.body.clone(),
+                None => Ast::Ident(n.clone()),
+            }));
+            Some((n.as_str(), body, kept))
+        }
+    };
+    let view = match view_def {
+        None => None,
+        Some((n, body, kept)) => {
+            let (code, line) = view_code(&g, n, body, kept, int_bits, &mut notes)?;
+            type_lines.push(line);
+            notes.push(format!(
+                "VIEW {n}: states are fingerprinted by their view, so the first state found with each view stands for it, as in TLC; where states with one view differ in their successors, invariants or deadlock, which one is kept, and so the counts and verdict, depends on the exploration order, which can differ from TLC's even with one worker: TLC orders strings by their first appearance in the spec, and several threads or the GPU fix no order"
+            ));
+            Some(code)
+        }
+    };
 
     let canon = match &cfg.symmetry {
         None => None,
@@ -1861,6 +1965,10 @@ fn compile_staged(
     // initial state as often as any other
     let mut seen = HashSet::new();
     let lay = g.layout.as_ref().unwrap();
+    // the packed views of the initial states kept so far, and whether TLC stops on the view
+    // of the state after them
+    let mut init_views: HashSet<Vec<u64>> = HashSet::new();
+    let mut init_error = false;
     for b in &init_brs {
         if !b.pre.is_empty() || !b.post.is_empty() {
             bail!("Init has a guard that is not constant");
@@ -1913,6 +2021,44 @@ fn compile_staged(
                 }
             }
             continue;
+        }
+        // TLC fingerprints an initial state the CONSTRAINT keeps, so it evaluates the view
+        // there, and keeps only the first state found with each view
+        if let (Some((n, body, _)), Some(vc)) = (view_def, &view) {
+            let mut cx = Cx {
+                init: true,
+                assigns: b.assigns.clone(),
+                ..Default::default()
+            };
+            // on an initial state every check is constant, so one left is one that fails,
+            // such as a false Assert
+            let ev = match g.ev(&mut cx, &None, body) {
+                _ if vc.ok == "false" => Err(cv::eval_error("it fails on every state".into())),
+                Ok(V::C(_)) if !cx.checks.is_empty() => {
+                    Err(cv::eval_error(format!("a check fails: {}", cx.checks[0].0)))
+                }
+                r => r,
+            };
+            match ev {
+                Ok(V::C(v)) => {
+                    let mut vw = vec![0u64; vc.words];
+                    g.pack_const(&vc.lay, &v, &mut vw)
+                        .map_err(|m| eyre!("VIEW {n} of an initial state: {m}"))?;
+                    if !init_views.insert(vw) {
+                        continue;
+                    }
+                }
+                // TLC stops here, once the initial states before this one are checked
+                Err(m) if m.starts_with(cv::EVAL_ERROR) => {
+                    notes.push(format!(
+                        "VIEW {n}: evaluating it on an initial state fails ({m}), so the run stops there, as TLC does"
+                    ));
+                    init_error = true;
+                    break;
+                }
+                Err(m) => bail!("VIEW {n} of an initial state: {m}"),
+                Ok(v) => bail!("VIEW {n} of an initial state is not constant: {v:?}"),
+            }
         }
         for (n, l) in &lay.vars {
             let Some(V::C(v)) = b.assigns.get(n) else {
@@ -2170,6 +2316,13 @@ fn compile_staged(
     let (live, live_notes) = live
         .lower(&g, canon.is_some())
         .map_err(|m| eyre!("{m} (--skip-liveness checks safety only)"))?;
+    // TLC checks them over the views' graph, with the first state found for each view standing
+    // for it, where a cycle need not be one of the behaviors'
+    if let (Some(n), true) = (&cfg.view, live.on()) {
+        bail!(
+            "liveness PROPERTIES under VIEW {n} are not supported: TLC checks them on the graph of views, whose cycles need not be behaviors' (--skip-liveness checks safety only)"
+        );
+    }
     notes.extend(live_notes);
 
     // TLC counts the distinct initial states as generated (ModelChecker.java sets the count
@@ -2212,6 +2365,8 @@ fn compile_staged(
         invariants,
         check_deadlock: cfg.check_deadlock,
         canon,
+        view,
+        init_error,
         live,
     };
     notes.extend(g.builtins.take_notes());
@@ -2676,7 +2831,10 @@ fn run(args: &Args) -> Result<()> {
     let described = (!lowerings.is_empty()).then(|| layout::describe(&model));
     for (dialect, path) in &lowerings {
         let described = described.as_ref().expect("described for every lowering");
+        // only the Rust model stops at `INIT_ERROR` and refuses the modes a VIEW breaks
+        let view = gpu::view(&model, spec_src.as_ref(), *dialect);
         let lowered = match dialect {
+            _ if let Some(b) = view => Err(b),
             // a model library decodes its own counterexample states, so it needs the layout
             Dialect::C => match described {
                 Ok(l) => warpspec_lir::lower_library(&src, &name, l),
@@ -3012,6 +3170,220 @@ fn leaf_name((var, path): &(String, Vec<Step>)) -> String {
     out
 }
 
+/// The layout name of the VIEW's value, which no TLA+ variable can take
+const VIEW_PATH: &str = "(VIEW)";
+
+/// Refuses the cfg substitutions TLC refuses by their names: one for a name that is neither
+/// one of the root module's `constants` nor a definition it sees; a name on both sides of a
+/// `<-`, in any order, which a chain or a cycle needs; a variable as the replacement; and two
+/// definitions that take different numbers of arguments
+fn check_substitutions(
+    g: &Gen,
+    subs: &[(String, String)],
+    constants: &HashSet<&str>,
+    standard_defs: &HashSet<String>,
+) -> Result<()> {
+    // neither a variable nor a constant only a named instance declares is in the root's scope
+    let known =
+        |x: &str| constants.contains(x) || g.defs.contains_key(x) || standard_defs.contains(x);
+    if let Some((x, _)) = subs.iter().find(|(x, _)| !known(x)) {
+        bail!(
+            "the cfg substitutes for {x}, which the spec neither declares nor defines, and TLC refuses that (\"the identifier {x} does not appear in the specification\")"
+        );
+    }
+    let replaced: HashSet<&str> = subs.iter().map(|(x, _)| x.as_str()).collect();
+    if let Some((_, y)) = subs.iter().find(|(_, y)| replaced.contains(y.as_str())) {
+        bail!(
+            "the cfg substitutes {y} for a name and a name for {y}, which TLC refuses (\"the identifier {y} appears on the right-hand side of a <- after already appearing on the left-hand side of one\")"
+        );
+    }
+    if let Some((x, y)) = subs.iter().find(|(_, y)| g.vars.contains(y)) {
+        bail!("the cfg substitutes the variable {y} for {x}, which TLC refuses as undefined");
+    }
+    let arity = |n: &str| g.defs.get(n).map(|d| d.params.len());
+    if let Some((x, y)) = subs
+        .iter()
+        .find(|(x, y)| matches!((arity(x), arity(y)), (Some(a), Some(b)) if a != b))
+    {
+        bail!(
+            "the cfg substitutes {y} for {x}, which take different numbers of arguments, and TLC refuses that (\"substitutes for {x} with {y} of different number of arguments\")"
+        );
+    }
+    Ok(())
+}
+
+/// Refuses the cfg substitutions TLC refuses by their replacement's value: for a declared
+/// CONSTANT, a replacement whose evaluation reads a variable, unless the cfg gives the
+/// replacement a value, and a replacement that refers back to the name it replaces, on which
+/// TLC overflows its stack. It runs once the startup definitions and the ASSUMEs have
+/// evaluated, so what it computes, and the generator memoizes, sees what their file writes
+/// and register sets left
+fn check_substitutes(g: &Gen, subs: &[(String, String)], constants: &HashSet<&str>) -> Result<()> {
+    for (x, y) in subs {
+        let Some(d) = g.defs.get(y.as_str()).filter(|d| d.params.is_empty()) else {
+            continue;
+        };
+        // a replacement the cfg gives a value is that value, whatever its body
+        if g.consts.contains_key(y.as_str()) {
+            continue;
+        }
+        let before = g.state_reads.get();
+        let failed = g.ev(&mut Cx::default(), &None, &d.body).is_err();
+        if g.subst_cycle.get() {
+            bail!(
+                "the cfg substitutes {y} for {x}, and {y} refers back to {x} through the cfg's substitutions, on which TLC overflows its stack"
+            );
+        }
+        // TLC fails only where its evaluation reaches a variable, so `IF TRUE THEN 2 ELSE x`
+        // and `ENABLED TRUE` stand, and an evaluation error of another kind is not this one
+        if constants.contains(x.as_str()) && failed && g.state_reads.get() > before {
+            bail!(
+                "the cfg substitutes {y}, which is not a constant, for the constant {x}, which TLC refuses (\"substitutes constant {x} with non-constant {y}\")"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whether `a` is above SANY's constant level, through the definitions it names: it reads a
+/// variable, or primes, `UNCHANGED`, `[A]_v`, `\cdot`, `ENABLED` or a temporal operator raise
+/// it. TLC evaluates a constant-level definition once at startup and leaves the others be
+fn above_constant(g: &Gen, a: &Ast, seen: &mut HashSet<usize>) -> bool {
+    match a {
+        Ast::Prime(_) | Ast::Unchanged(_) | Ast::BoxAction(..) | Ast::Temporal(..) => return true,
+        Ast::Bin(op, ..) if *op == act::CDOT => return true,
+        _ => {}
+    }
+    if warpspec_syntax::lower::children(a)
+        .into_iter()
+        .any(|c| above_constant(g, c, seen))
+    {
+        return true;
+    }
+    let (Ast::Ident(n) | Ast::Apply(n, _)) = a else {
+        return false;
+    };
+    let n = g.subst.get(n.as_str()).map_or(n.as_str(), String::as_str);
+    if g.consts.contains_key(n) {
+        return false;
+    }
+    if g.vars.iter().any(|v| v == n) {
+        return true;
+    }
+    match g.defs.get(n) {
+        Some(d) if seen.insert(&d.body as *const Ast as usize) => above_constant(g, &d.body, seen),
+        _ => false,
+    }
+}
+
+/// The view of `n` when it fails on every state, which TLC reports only once it fingerprints
+/// a state the constraints keep: such a state fails `view_ok`, and the one bit is never read
+fn failing_view(n: &str, why: &str, notes: &mut Vec<String>) -> Result<(ViewCode, String)> {
+    notes.push(format!(
+        "VIEW {n}: evaluating it fails on every state ({why})"
+    ));
+    let t = Ty::Bool;
+    let line = format!("VIEW {n}: {}", describe(&t));
+    let mut layout =
+        Layout::build(&[(VIEW_PATH.to_string(), t)]).map_err(|m| eyre!("VIEW {n}: {m}"))?;
+    let (_, lay) = layout.vars.pop().expect("the view's one layout entry");
+    Ok((
+        ViewCode {
+            name: n.to_string(),
+            stmts: Vec::new(),
+            ok: "false".into(),
+            writes: Vec::new(),
+            words: 1,
+            one_word: true,
+            lay,
+        },
+        line,
+    ))
+}
+
+/// The cfg's VIEW `n`, defined as `body`, staged over `s` and packed into words of its own,
+/// with its type's line for the generated file's header. The type is the one `Gen::view_ty`
+/// derives from the staged value, so every view a state can have is encoded and none widens.
+/// `kept` is whether TLC keeps the view a definition rather than its constant value: a
+/// numeral or string literal, or a definition the cfg substitutes for `n`, which TLC accepts
+/// even when it is constant-level
+fn view_code<'a>(
+    g: &Gen<'a>,
+    n: &str,
+    body: &'a Ast,
+    kept: bool,
+    int_bits: u32,
+    notes: &mut Vec<String>,
+) -> Result<(ViewCode, String)> {
+    let mut cx = Cx::on("s");
+    let v = match g.ev(&mut cx, &None, body) {
+        // TLC evaluates a constant-level view once, at startup, and rejects it when that
+        // succeeds; one whose evaluation or normalization fails, such as {<<1>>, <<TRUE>>},
+        // stays an expression, failing per state, and `ENABLED` lifts a view above that level
+        Ok(V::C(c)) if Gen::unnormalizable(&c) => {
+            return failing_view(n, "TLC cannot normalize its value", notes);
+        }
+        Ok(V::C(_))
+            if !kept && cx.checks.is_empty() && !above_constant(g, body, &mut HashSet::new()) =>
+        {
+            bail!(
+                "VIEW {n} is a constant, and TLC rejects such a view (\"The view function {n} cannot be a constant\")"
+            );
+        }
+        Ok(v) if Gen::fingerprint_fails(&v) => {
+            return failing_view(n, "TLC cannot fingerprint its value", notes);
+        }
+        Ok(v) => v,
+        Err(m) if m.starts_with(cv::EVAL_ERROR) => return failing_view(n, &m, notes),
+        Err(m) => bail!("VIEW {n}: {m}"),
+    };
+    let mut t = g.view_ty(&v).ok_or(eyre!(
+        "VIEW {n}: its value has no packed type to fingerprint"
+    ))?;
+    // TLC raises the error on just the states holding such a set; `view_ok` does not check it
+    if Gen::ty_may_fail(&t) {
+        bail!(
+            "VIEW {n}: its value can be a set of values TLC cannot order, such as {{TRUE, 1}}, which TLC fails to fingerprint on the states holding one; such a view is not supported"
+        );
+    }
+    t.close(int_bits, VIEW_PATH, notes)
+        .map_err(|m| eyre!("VIEW {n}: {m}"))?;
+    let line = format!("VIEW {n}: {}", describe(&t));
+    let mut layout =
+        Layout::build(&[(VIEW_PATH.to_string(), t)]).map_err(|m| eyre!("VIEW {n}: {m}"))?;
+    let (words, one_word) = (layout.words, layout.words == 1 && layout.used_bits(0) < 64);
+    let (_, mut lay) = layout.vars.pop().expect("the view's one layout entry");
+    // leaf ids past the state's, so `write_lay` never takes a view leaf for the state leaf a
+    // value was read from and skips writing it
+    let mut ps = Vec::new();
+    for (_, l) in &g.layout.as_ref().expect("the state's layout").vars {
+        l.positions(&mut ps);
+    }
+    lay.shift_ids(ps.iter().map(|p| p.id + 1).max().unwrap_or(0));
+    let mut writes = Vec::new();
+    g.write_lay(&mut cx, &lay, &v, &mut writes)
+        .map_err(|m| eyre!("VIEW {n}: {m}"))?;
+    // any check failing is an error TLC raises evaluating the view, or a value its encoding
+    // cannot hold; either stops the run
+    let ok: Vec<String> = cx.checks.iter().map(|(c, _)| format!("({c})")).collect();
+    Ok((
+        ViewCode {
+            name: n.to_string(),
+            stmts: cx.stmts,
+            ok: if ok.is_empty() {
+                "true".into()
+            } else {
+                ok.join(" && ")
+            },
+            writes,
+            words,
+            one_word,
+            lay,
+        },
+        line,
+    ))
+}
+
 /// The constant set an invariant conjunct confines `v` to: `v \in S` gives S, `v \subseteq S`
 /// gives SUBSET S, `v = e` gives {e}, and a disjunction of those gives their union
 fn type_set<'a>(g: &Gen<'a>, env: &Env<'a>, v: &str, a: &'a Ast) -> Option<CV> {
@@ -3044,12 +3416,13 @@ fn type_set<'a>(g: &Gen<'a>, env: &Env<'a>, v: &str, a: &'a Ast) -> Option<CV> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, Report, compile, distinct_outputs, generate, refuse_shared_outputs};
+    use super::{Args, Report, compile, distinct_outputs, emit, generate, refuse_shared_outputs};
     use crate::ty::{Edge, Past, Reach, Ty};
     use clap::Parser;
     use std::collections::{BTreeMap, BTreeSet};
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use warpspec_lir::Dialect;
 
     /// f[a] and f[b] get different integer encodings from the invariant, so permuting a and
     /// b can't copy bits between them; TLC counts 3/7/1 here, and copying gave 4/8/1
@@ -3329,6 +3702,317 @@ mod tests {
 
     /// A case name, its modules (name, body), and its cfg
     type CfgCase<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+
+    /// TLC fingerprints a state by its VIEW: the view is hashed in `fingerprint` from words of
+    /// its own, so the state keeps the words it has without a VIEW, Init keeps the first state
+    /// with each view, and an error evaluating the view stops the run where TLC stops
+    #[test]
+    fn view_fingerprints_the_view_without_state_words() {
+        let main = "EXTENDS Naturals, Sequences\nVARIABLES x, tag, hist\nInit == x \\in 0..2 /\\ tag \\in {\"a\", \"b\"} /\\ hist = <<>>\nNext == x < 3 /\\ x' = x + 1 /\\ UNCHANGED tag /\\ hist' = Append(hist, x)\nW == [i \\in 0..2 |-> i * 10]\nPlain == x\nPicky == W[x]\nPair == <<x, {x, 3 - x}, [k |-> tag]>>";
+        let cfg = |view: &str| format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{view}");
+        let (base, _) = compile_model("view-none", &[("Main", main)], &cfg("")).unwrap();
+        assert!(crate::gpu::view(&base, None, Dialect::C).is_none());
+        for v in ["Plain", "Picky", "Pair"] {
+            let (m, r) =
+                compile_model("view", &[("Main", main)], &cfg(&format!("VIEW {v}\n"))).unwrap();
+            assert_eq!(
+                m.layout.words, base.layout.words,
+                "{v}: the state takes no view words"
+            );
+            let vc = m.view.as_ref().expect("a VIEW model has view code");
+            assert!(!vc.writes.is_empty(), "{v}: the view packs some bits");
+            // every lowering leaves the VIEW to the Rust model, naming it
+            for d in [Dialect::Msl, Dialect::Cuda, Dialect::C] {
+                let b = crate::gpu::view(&m, None, d).expect("a lowering refuses a VIEW model");
+                assert_eq!(b.subject.map(|s| s.name), Some(v.to_string()));
+            }
+            assert!(
+                r.notes.iter().any(|n| n.contains("exploration order")),
+                "{v}"
+            );
+            // six initial states, three views
+            assert_eq!((base.init.len(), base.init_generated), (6, 6));
+            let kept = if v == "Pair" { 6 } else { 3 };
+            assert_eq!(
+                (m.init.len(), m.init_generated, m.init_error),
+                (kept, 6, false),
+                "{v}"
+            );
+            let src = emit::file(&m, &r);
+            assert!(src.contains("let mut view = [0u64;"), "{v}");
+            // W[x] fails at x = 3, which the build checks before the successor is kept
+            if v == "Picky" {
+                assert!(src.contains("if !view_ok(t)"), "{v}");
+                assert!(vc.ok.contains("<= 2"), "{v}: {}", vc.ok);
+            }
+        }
+        // TLC stops on the first initial state whose view fails, after checking those before
+        let init_fail = main.replace("x \\in 0..2", "x \\in {1, 2, 3, 0}");
+        let (m, _) =
+            compile_model("view-init", &[("Main", &init_fail)], &cfg("VIEW Picky\n")).unwrap();
+        assert!(m.init_error);
+        // the set is enumerated in value order, so x = 0, 1 and 2 come before x = 3
+        assert_eq!(m.init.len(), 3);
+    }
+
+    /// The view TLC evaluates is the cfg's substitute for it, and one that fails, or that TLC
+    /// cannot fingerprint, stops the run at the first state the constraints keep
+    /// TLC refuses a name on both sides of a `<-`, in any order, a variable as the
+    /// replacement, and a replacement above constant level for a declared CONSTANT
+    #[test]
+    fn substitutions_follow_tlcs_cfg_rules() {
+        let main = "EXTENDS Naturals, TLC\nCONSTANT C\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nPass == x\nTwo == 1 + 1\nUses == C >= 0\nA == x\nB == x\nIfTrue == IF TRUE THEN 2 ELSE x\nIfX == IF x = 0 THEN 2 ELSE 3\nEnTrue == ENABLED TRUE\nI == INSTANCE Param WITH D <- 0, Missing <- 0\nD == x + 1\nShown == PrintT(x)\nPrinted == Print(x, 2)\nBack == C\nArg(p) == p";
+        // constants only the named instance declares, one of them a root definition too
+        let param = "CONSTANT D, Missing\nPD == <<D, Missing>>";
+        let run = |rest: &str| {
+            let cfg = format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{rest}");
+            compile_model("subst", &[("Main", main), ("Param", param)], &cfg).map(|_| ())
+        };
+        let both = "appears on the right-hand side of a <- after already appearing";
+        let cases = [
+            (
+                "CONSTANT C = 1\nCONSTANT A <- B\nCONSTANT B <- Pass\nVIEW A\n",
+                both,
+            ),
+            (
+                "CONSTANT C = 1\nCONSTANT B <- Pass\nCONSTANT A <- B\nINVARIANT Uses\n",
+                both,
+            ),
+            (
+                "CONSTANT C = 1\nCONSTANT A <- B\nCONSTANT B <- A\nVIEW A\n",
+                both,
+            ),
+            ("CONSTANT C = 1\nCONSTANT A <- A\n", both),
+            ("CONSTANT C <- x\nINVARIANT Uses\n", "the variable x"),
+            ("CONSTANT C <- Pass\nVIEW C\n", "non-constant Pass"),
+            ("CONSTANT C <- Pass\nINVARIANT Uses\n", "non-constant Pass"),
+            ("CONSTANT C <- IfX\nINVARIANT Uses\n", "non-constant IfX"),
+            (
+                "CONSTANT C = 1\nCONSTANT Missing <- Pass\nVIEW Missing\n",
+                "the identifier Missing does not appear in the specification",
+            ),
+            (
+                "CONSTANT C = 1\nCONSTANT Missing <- Pass\n",
+                "the identifier Missing does not appear in the specification",
+            ),
+            (
+                "CONSTANT C = 1\nCONSTANT x <- Two\n",
+                "the identifier x does not appear in the specification",
+            ),
+            // TLC evaluates what Print and PrintT print
+            (
+                "CONSTANT C <- Shown\nINVARIANT Uses\n",
+                "non-constant Shown",
+            ),
+            (
+                "CONSTANT C <- Printed\nINVARIANT Uses\n",
+                "non-constant Printed",
+            ),
+            ("CONSTANT C <- Back\n", "Back refers back to C"),
+            (
+                "CONSTANT C = 1\nCONSTANT Arg <- Two\n",
+                "substitutes for Arg with Two of different number of arguments",
+            ),
+            (
+                "CONSTANT C = 1\nVIEW Arg\nCONSTANT Arg <- Pass\n",
+                "substitutes for Arg with Pass of different number of arguments",
+            ),
+        ];
+        for (rest, want) in cases {
+            let err = run(rest).expect_err(rest);
+            assert!(format!("{err:?}").contains(want), "{rest}: {err:?}");
+        }
+        // TLC evaluates the replacement, so a branch it never takes and ENABLED stand
+        for ok in [
+            "CONSTANT C <- Two\nINVARIANT Uses\n",
+            "CONSTANT C <- IfTrue\nINVARIANT Uses\n",
+            "CONSTANT C <- EnTrue\n",
+            // the root's D is a definition, whatever the instance declares
+            "CONSTANT C = 1\nCONSTANT D <- Two\n",
+            // a replacement with a cfg value is that value
+            "CONSTANT C <- Pass\nCONSTANT Pass = 0\nINVARIANT Uses\n",
+        ] {
+            run(ok).unwrap_or_else(|e| panic!("{ok}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn view_takes_the_body_its_module_wrote() {
+        let main = "EXTENDS Sub\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1";
+        let sub = "EXTENDS Naturals\nVARIABLE x\nViewOp == x\nRep == x \\div 2";
+        let kept = |rest: &str| {
+            let cfg = format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nVIEW ViewOp\n{rest}");
+            let (m, _) = compile_model("scoped", &[("Main", main), ("Sub", sub)], &cfg).unwrap();
+            m.init.len()
+        };
+        // TLC's view stays x past a module-scoped override, and takes Rep through `<-`
+        assert_eq!(kept("CONSTANT ViewOp <-[Sub] Rep\n"), 3);
+        assert_eq!(kept("CONSTANT ViewOp <- Rep\n"), 2);
+        // a cfg value is the view's value, which TLC rejects as a constant
+        let cfg = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nVIEW ViewOp\nCONSTANT ViewOp <-[Sub] Rep\nCONSTANT ViewOp = 0\n";
+        let Err(err) = compile_model("scoped", &[("Main", main), ("Sub", sub)], cfg) else {
+            panic!("a VIEW with a cfg value is refused");
+        };
+        assert!(
+            format!("{err:?}").contains("cannot be a constant"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn view_errors_and_substitutions_follow_tlc() {
+        let main = "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nZero == 0\nPass == x\nNatPair == <<x, Nat>>\nMixed == {TRUE, x}\nPicky == Assert(x < 2, \"bad view\")\nDivZero == 1 \\div 0\nLow == x < 5\nNone == x > 5\nSometimes == IF x = 0 THEN {TRUE} ELSE {TRUE, 1}\nTups == IF x = 0 THEN {<<1>>} ELSE {<<1>>, <<TRUE>>}\nTupRec == IF x = 0 THEN {<<1>>} ELSE {<<1>>, [a |-> 1]}\nNatOnly == Nat\nSeven == 7\nYes == TRUE\nWord == \"w\"\nSum == 1 + 1\nFn == [i \\in 1..2 |-> i]\nEnTrue == ENABLED TRUE\nMixedConst == {TRUE, 1}\nNestConst == {<<1>>, <<TRUE>>}\nRecConst == {[a |-> 1], [a |-> TRUE]}\nTupFirst == {<<0, 1>>, <<1, TRUE>>}\nRecFirst == {[a |-> 0, b |-> 1], [a |-> 1, b |-> TRUE]}\nTupLen == {<<1>>, <<TRUE, 1>>}\nTupThree == {<<0, TRUE>>, <<1, 1>>, <<1, TRUE>>}\nRecLast == {[a |-> 1, b |-> 0], [a |-> TRUE, b |-> 1]}\nShown == IF PrintT(1 \\div x) THEN x ELSE 0";
+        let cfg = |rest: &str| format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{rest}");
+        let run = |rest: &str| {
+            compile_model("view-err", &[("Main", main)], &cfg(rest))
+                .unwrap()
+                .0
+        };
+        // (cfg, initial states kept, init error, the view fails everywhere)
+        let cases = [
+            ("VIEW Zero\nCONSTANT Zero <- Pass\n", 3, false, false),
+            // TLC keeps a numeral or string literal a definition, so every state has one view
+            ("VIEW Zero\n", 1, false, false),
+            ("VIEW Word\n", 1, false, false),
+            ("VIEW Pass\nCONSTANT Pass <- Zero\n", 1, false, false),
+            // `n <- m` binds the view to m's definition, which TLC never replaces by its value
+            ("VIEW Pass\nCONSTANT Pass <- Sum\n", 1, false, false),
+            ("VIEW Pass\nCONSTANT Pass <- Yes\n", 1, false, false),
+            ("VIEW Pass\nCONSTANT Pass <- Fn\n", 1, false, false),
+            ("VIEW Pass\nCONSTANT Pass <- NatOnly\n", 0, true, true),
+            ("VIEW Pass\nCONSTANT Pass <- DivZero\n", 0, true, true),
+            // ENABLED lifts it above constant level, so TLC never evaluates it ahead
+            ("VIEW EnTrue\n", 1, false, false),
+            // TLC fails to normalize it ahead, so it stays a definition and fails per state
+            ("VIEW MixedConst\n", 0, true, true),
+            ("VIEW NestConst\n", 0, true, true),
+            ("VIEW RecConst\n", 0, true, true),
+            ("VIEW TupThree\n", 0, true, true),
+            ("VIEW RecLast\n", 0, true, true),
+            // TLC evaluates what PrintT prints, so x = 0 fails
+            ("VIEW Shown\n", 0, true, false),
+            ("VIEW NatPair\n", 0, true, true),
+            ("VIEW Mixed\n", 0, true, true),
+            // the view is TRUE wherever it holds, so x = 0 stands for x = 1, and x = 2 fails
+            ("VIEW Picky\n", 1, true, false),
+            ("VIEW DivZero\nCONSTRAINT Low\n", 0, true, true),
+            // TLC never fingerprints a state when the constraint keeps none
+            ("VIEW DivZero\nCONSTRAINT None\n", 0, false, true),
+        ];
+        for (rest, kept, init_error, fails) in cases {
+            let m = run(rest);
+            let vc = m.view.as_ref().expect("a VIEW model has view code");
+            assert_eq!(
+                (m.init.len(), m.init_error, vc.ok == "false"),
+                (kept, init_error, fails),
+                "{rest}"
+            );
+        }
+        // TLC fails only on the states whose view holds both TRUE and 1, and compares tuples'
+        // contents and functions' domains, which the generator refuses rather than models
+        for v in ["Sometimes", "Tups", "TupRec"] {
+            let Err(err) =
+                compile_model("view-err", &[("Main", main)], &cfg(&format!("VIEW {v}\n")))
+            else {
+                panic!("{v}: a view that can be a set TLC cannot order is refused");
+            };
+            assert!(
+                format!("{err:?}").contains("TLC cannot order"),
+                "{v}: {err:?}"
+            );
+        }
+        // TLC rejects a constant-level view once it evaluates, as a constant, except
+        // a numeral or string literal, which it never evaluates ahead, or a substitute for the
+        // view; a substitute with a cfg value is that value
+        for v in [
+            "NatOnly",
+            "Yes",
+            "Sum",
+            "Seven\nCONSTANT Seven = 7",
+            "Pass\nCONSTANT Pass <- Seven\nCONSTANT Seven = 7",
+            // TLC stops comparing two tuples or records at their first difference
+            "TupFirst",
+            "RecFirst",
+            "TupLen",
+        ] {
+            let Err(err) =
+                compile_model("view-err", &[("Main", main)], &cfg(&format!("VIEW {v}\n")))
+            else {
+                panic!("{v}: a constant view is refused");
+            };
+            assert!(
+                format!("{err:?}").contains("cannot be a constant"),
+                "{v}: {err:?}"
+            );
+        }
+        // a typed model value compares with no integer
+        let typed = format!("{main}\nCONSTANT A\nTyped == {{A, x}}");
+        let (m, _) = compile_model(
+            "view-err",
+            &[("Main", &typed)],
+            &cfg("VIEW Typed\nCONSTANT A = a_1\n"),
+        )
+        .unwrap();
+        assert_eq!(m.view.as_ref().map(|v| v.ok.as_str()), Some("false"));
+        assert!(m.init_error);
+    }
+
+    /// TLC checks liveness over the views' graph, and fingerprints the view of each orbit's
+    /// least state in its own order; both are refused, as is a VIEW that names no definition
+    #[test]
+    fn view_refusals_name_the_reason() {
+        let main = "EXTENDS Naturals, TLC\nCONSTANT P\nVARIABLES x, n\nInit == x = 0 /\\ n = 0\nNext == x' = 1 - x /\\ n' = (n + 1) % 3\nView == x\nViewOf(a) == a\nSpec == Init /\\ [][Next]_<<x, n>> /\\ WF_<<x, n>>(Next)\nLive == []<>(x = 1)\nSym == Permutations(P)";
+        let cases = [
+            (
+                "SPECIFICATION Spec\nCONSTANT P = {p1, p2}\nVIEW View\nPROPERTY Live\n",
+                "liveness PROPERTIES under VIEW View are not supported",
+            ),
+            (
+                "INIT Init\nNEXT Next\nCONSTANT P = {p1, p2}\nVIEW View\nSYMMETRY Sym\n",
+                "VIEW View together with SYMMETRY Sym is not supported",
+            ),
+            (
+                "INIT Init\nNEXT Next\nCONSTANT P = {p1, p2}\nVIEW x\n",
+                "VIEW x: the view function is not defined",
+            ),
+            (
+                "INIT Init\nNEXT Next\nCONSTANT P = {p1, p2}\nVIEW ViewOf\n",
+                "VIEW ViewOf takes arguments",
+            ),
+        ];
+        for (i, (cfg, want)) in cases.into_iter().enumerate() {
+            let err = compile_main(&format!("view{i}"), &[("Main", main)], cfg)
+                .expect_err("must be refused");
+            assert!(format!("{err:?}").contains(want), "{err:?}");
+        }
+        // --skip-liveness leaves the property unchecked, so safety under the VIEW generates
+        let cfg = "SPECIFICATION Spec\nCONSTANT P = {p1, p2}\nVIEW View\nPROPERTY Live\n";
+        let dir =
+            std::env::temp_dir().join(format!("tla-gpu-gen-view-skip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Main.tla"),
+            format!("---- MODULE Main ----\n{main}\n====\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("Main.cfg"), cfg).unwrap();
+        let args = Args::parse_from([
+            "tla-gpu-gen",
+            dir.join("Main.tla").to_str().unwrap(),
+            dir.join("Main.cfg").to_str().unwrap(),
+            dir.join("out.rs").to_str().unwrap(),
+            "--skip-liveness",
+        ]);
+        let r = compile(
+            &args,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut BTreeSet::new(),
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (m, _) = r.expect("safety only under the VIEW generates");
+        assert!(m.view.is_some() && !m.live.on());
+    }
 
     /// A case name, its modules (name, body), its cfg, and what the refusal must mention
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str);
@@ -3825,6 +4509,22 @@ mod tests {
             behavior,
         )
         .expect("Old reads [1]");
+
+        // the cfg's substitution check evaluates after the startup writes, so the constant it
+        // reads, which the generator memoizes, holds what they wrote
+        let file = at("substituted.json");
+        std::fs::write(&file, "[1]").unwrap();
+        compile_main(
+            "subafter",
+            &[(
+                "Main",
+                &format!(
+                    "EXTENDS Naturals, Json\nCONSTANT C\nVARIABLE x\nUpdate == JsonSerialize({file:?}, <<2>>)\nGet == JsonDeserialize({file:?})\nRep == IF Get = <<1>> THEN 0 ELSE 1\nASSUME Get = <<2>>\nInit == x = 0\nNext == x' = x\nInv == TRUE"
+                ),
+            )],
+            &format!("{behavior}CONSTANT C <- Rep\n"),
+        )
+        .expect("Get reads what Update wrote");
 
         // a comparator reading a register sorts by the register's value at each call
         compile_main(

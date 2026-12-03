@@ -83,6 +83,11 @@ pub struct SpecMeta {
     pub symmetry: bool,
     /// Init's states as TLC counts them generated, before the CONSTRAINT
     pub init_generated: u64,
+    /// Whether TLC stops with an error evaluating the VIEW of the initial state after the last
+    /// of `init()`, once those are checked (`init_error`)
+    pub init_error: bool,
+    /// Whether the cfg's VIEW fingerprints the states, so one fingerprint can stand for several
+    pub view: bool,
     /// The cfg's invariants, in the order `invariants_hold` checks them
     pub invariant_names: &'static [&'static str],
     /// The flags `invariants_hold` sets for an error or an overflow while evaluating one
@@ -272,6 +277,16 @@ pub(crate) fn mask_deadlock(err: u64, deadlock: bool) -> u64 {
     if deadlock { err } else { err & !ERR_DEADLOCK }
 }
 
+/// The checker error of a run that stops where TLC fails to evaluate the VIEW of an initial
+/// state (TLC's exit 75), told apart from an overflow computing a successor
+pub const INIT_VIEW_ERROR: &str = "error evaluating the cfg's VIEW on an initial state";
+
+/// Stops the run, once the initial states are checked, where TLC stops evaluating the VIEW of
+/// the initial state after them
+pub(crate) fn init_error<P: Spec>() -> Result<()> {
+    if P::meta().init_error { bail!("checker error: {INIT_VIEW_ERROR}") } else { Ok(()) }
+}
+
 /// Whether and how a run that stops on the spec looks for its counterexample
 #[derive(clap::Args, Clone, Copy)]
 pub struct TraceArgs {
@@ -420,6 +435,8 @@ macro_rules! models {
                         check_deadlock: $name::CHECK_DEADLOCK,
                         symmetry: $crate::symmetry_of!($name),
                         init_generated: $name::INIT_GENERATED,
+                        init_error: $name::INIT_ERROR,
+                        view: $name::VIEW,
                         invariant_names: $name::INVARIANT_NAMES,
                         inv_eval_error: $name::INV_EVAL_ERROR,
                         inv_overflow: $name::INV_OVERFLOW,
@@ -987,6 +1004,7 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
             // a full level table stops the run after the filter, which checks the initial
             // states the table kept, so a failed invariant among them still outranks it
             let cur = filter_insert::<P>(&seed.cand.0, &level, &v, threads, 0, 0, seed.err)?;
+            init_error::<P>()?;
             tot.distinct += cur.iter().map(|c| c.len() as u64).sum::<u64>();
             (tot, cur)
         }
@@ -1327,6 +1345,17 @@ pub(crate) fn summary<P: Spec>(mode: &str, t: &Totals, secs: f64, extra: Value) 
 /// The per-level table `--compact` gets without `--slots`
 pub const LEVEL_SLOTS: u64 = 1 << 27;
 
+/// Refuses `--compact` under the cfg's VIEW: a compact run checks the invariants of states
+/// before it drops those whose fingerprint its cold tier or another chunk of the level holds,
+/// which is sound only while one fingerprint means one state
+fn compact_view<P: Spec>(compact: Option<u64>) -> Result<()> {
+    if compact.is_some() && P::meta().view {
+        bail!("--compact under the cfg's VIEW is not supported: a compact run checks the invariants of states whose view it has already seen, so it can report a violation TLC does not");
+    }
+
+    Ok(())
+}
+
 /// `gen-cpu-bfs`: the CPU search of one model, with the liveness pass when it has
 /// PROPERTIES to check
 pub struct CpuBfs<'a> {
@@ -1347,11 +1376,17 @@ impl WithModel for CpuBfs<'_> {
     fn run<P: Spec>(self) -> Result<Value> {
         let Self { args, threads, slots, compact, spill, auto, ck, diag } = self;
         let t = args.trace;
+        compact_view::<P>(compact)?;
         if diag.any() {
             return traced::<P>(crate::explore::run::<P>(args, threads, diag), t, threads);
         }
 
         if !args.skip_liveness && P::meta().live.on {
+            // the generator refuses these, and a model library's `has_view` is checked here
+            if P::meta().view {
+                bail!("liveness PROPERTIES under the cfg's VIEW are not supported: TLC checks them on the graph of views, whose cycles need not be behaviors' (--skip-liveness checks safety only)");
+            }
+
             if compact.is_some() {
                 bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
             }
@@ -1405,6 +1440,11 @@ impl WithModel for CpuContinue<'_> {
         if !args.skip_liveness && P::meta().live.on {
             bail!("--continue checks safety only; pass --skip-liveness to leave the model's liveness PROPERTIES unchecked");
         }
+        // the search neither stops at `INIT_ERROR` nor tells a view's evaluation error, which TLC
+        // stops at even with -continue, from an encoding overflow it notes and passes
+        if P::meta().view {
+            bail!("--continue under the cfg's VIEW is not supported: it would step past an error evaluating the view, where TLC stops");
+        }
 
         crate::continue_check::run::<P>(args.inline, threads, slots, args.trace, args.deadlock::<P>())
     }
@@ -1425,6 +1465,12 @@ impl WithModel for CpuDfid<'_> {
         if !args.skip_liveness && P::meta().live.on {
             bail!("--dfid checks invariants, []P properties and deadlock only; the model has other PROPERTIES, so pass --skip-liveness");
         }
+        // TLC's depth-first workers take successors in a random order, and under a VIEW the order
+        // picks which state stands for each view, so its counts and verdict follow no fixed order;
+        // the search also never stops at `INIT_ERROR`
+        if P::meta().view {
+            bail!("--dfid under the cfg's VIEW is not supported: which state stands for each view depends on the depth-first order, which TLC randomizes");
+        }
 
         crate::dfid::run::<P>(args.inline, max_depth, !args.trace.no_trace, args.deadlock::<P>())
     }
@@ -1441,6 +1487,11 @@ impl WithModel for Simulate<'_> {
     type Out = Result<Value>;
 
     fn run<P: Spec>(self) -> Result<Value> {
+        // the generated Init keeps one state per view, so a walk could not start from the others
+        if P::meta().view {
+            bail!("--simulate under the cfg's VIEW is not supported: the model's initial states are deduplicated by view, so a walk could not start from every one");
+        }
+
         crate::simulate::run::<P>(self.args, self.threads, self.sim)
     }
 }
@@ -1498,6 +1549,10 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
     loop {
         let width: u64 = cur.iter().map(|v| v.len() as u64).sum();
         if width == 0 {
+            // a view that fails on Init's first state leaves `INIT` empty
+            if seed {
+                init_error::<P>()?;
+            }
             break;
         }
 
@@ -1559,6 +1614,12 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 let need = held >= fill || !part.pending.is_empty();
                 if over || (need && !can_grow) {
                     let why = if over { "the fingerprint table and frontier reached" } else { "the fingerprint table can grow no further within" };
+                    // the compact set checks the invariants of states whose view it already
+                    // holds, as `compact_view` says, so a VIEW run stops at the budget
+                    if P::meta().view {
+                        bail!("{why} the {} memory budget at depth {} with {held} states, and a run under the cfg's VIEW cannot move to the compact set and spill; raise --auto-ram, or set a fixed table with --slots", human_bytes(a.ram), tot.depth);
+                    }
+
                     eprintln!("{why} the {} memory budget at depth {} with {held} states; moving to the compact set and spilling to {}", human_bytes(a.ram), tot.depth, a.dir.display());
                     let at = chunks.get(from).copied().unwrap_or((cur.len(), 0));
                     let acc = crate::spill::Counts { gen_all: part.gen_all, gen_in: part.gen_in, expand: crate::spill::Faults { err: part.err, inv: part.inv }, ..Default::default() };
@@ -1614,6 +1675,9 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
 
         // a level's errors stop the run once all of it has run, whichever worker found them
         check::<P>(part.err, part.inv)?;
+        if seed {
+            init_error::<P>()?;
+        }
         // Init's states go through the emit site unexpanded, so the seed level counts none
         tot.gen_all += part.gen_all;
         tot.gen_in += part.gen_in;
@@ -1686,6 +1750,7 @@ pub mod gpu {
                 bail!("the GPU driver checks safety only; run gen-cpu-bfs for the model's liveness PROPERTIES, or pass --skip-liveness");
             }
 
+            super::compact_view::<P>(compact)?;
             // the trace search runs on the host, so the kernels stay as they are
             let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
             // the kernels flag deadlocks as the cfg says; --no-deadlock masks them out on the host
@@ -1752,6 +1817,9 @@ pub mod gpu {
             let n_cand = stream.clone_dtoh(&cand_len)?[0];
             let st = stream.clone_dtoh(&stats)?;
             check::<P>(mask_deadlock(st[3], deadlock), inv_code(st[4]))?;
+            if tot.depth == 0 {
+                init_error::<P>()?;
+            }
             if n_cand > cands {
                 bail!("candidate overflow: {n_cand} > {cands}");
             }
@@ -1860,6 +1928,9 @@ pub mod gpu {
             let n_cur = stream.clone_dtoh(&next_len)?[0];
             let st = stream.clone_dtoh(&stats)?;
             check::<P>(mask_deadlock(st[3], deadlock), inv_code(st[4]))?;
+            if tot.depth == 0 {
+                init_error::<P>()?;
+            }
             if n_cur > frontier {
                 bail!("frontier overflow: {n_cur} > {frontier}");
             }

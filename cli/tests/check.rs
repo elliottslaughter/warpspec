@@ -186,6 +186,38 @@ fn symmetry_copies_of_visited_states_pass_unchecked_after_a_spill() {
 }
 
 #[test]
+fn a_view_run_stops_at_the_budget_rather_than_spill() {
+    // the compact set would check the invariants of states whose view it already holds
+    let dir = target().join("view-spill");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("spill dir");
+    let out = runner_bfs_output(
+        "specs/regress/ViewHistory.tla",
+        &[
+            "--threads",
+            "4",
+            "--auto-start",
+            "16",
+            "--auto-ram",
+            "128",
+            "--auto-spill-dir",
+            dir.to_str().expect("utf-8"),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("a run under the cfg's VIEW cannot move to the compact set and spill"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_dir(&dir).expect("spill dir").count(), 0);
+    // the table it starts with holds the search when the budget does
+    let (ok, v) = runner_bfs("specs/regress/ViewHistory.tla", &["--threads", "4"]);
+    assert!(ok, "{v}");
+    assert_eq!(v["extra"]["auto"]["spilled"], false, "{v}");
+}
+
+#[test]
 fn symmetry_keeps_inits_first_state_of_an_orbit_on_any_thread_count() {
     // Init lists x = a first in each orbit, and only x = b has a second successor
     let spec = "cli/tests/specs/SymInitWide.tla";
@@ -477,12 +509,40 @@ fn false_assumption_exits_10() {
     assert_eq!(v["error"]["message"], "Error: ASSUME 1 is false.");
 }
 
+/// The VIEW fails on Init's second state (ViewEvalErrorInit), or on its first, so that no
+/// initial state is kept (ViewEvalErrorNat): TLC's exit 75, named for the view rather than for
+/// a successor's encoding, which wider ints cannot fix
+#[test]
+fn view_error_on_an_initial_state_exits_75() {
+    for cfg in ["ViewEvalErrorInit", "ViewEvalErrorNat"] {
+        let out = run(&[
+            "check",
+            "specs/regress/ViewEvalError.tla",
+            &format!("specs/regress/{cfg}.cfg"),
+            "--cpu",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(75), "{cfg}: {v}");
+        assert_eq!(v["result"], "error", "{cfg}");
+        assert_eq!(v["error"]["kind"], "view_evaluation", "{cfg}");
+        assert_eq!(
+            v["error"]["message"], "Error: Evaluating the cfg's VIEW on an initial state failed.",
+            "{cfg}"
+        );
+        assert!(
+            !v["error"]["hint"].to_string().contains("--int-bits"),
+            "{cfg}: {v}"
+        );
+    }
+}
+
 #[test]
 fn unsupported_construct_exits_1_with_the_generators_reason() {
     let out = run(&[
         "check",
         "cli/tests/specs/Countdown.tla",
-        "cli/tests/specs/CountdownView.cfg",
+        "cli/tests/specs/CountdownViewLive.cfg",
         "--cpu",
         "--json",
     ]);
@@ -490,7 +550,137 @@ fn unsupported_construct_exits_1_with_the_generators_reason() {
     let v = json(&out);
     assert_eq!(v["result"], "stopped");
     assert_eq!(v["error"]["kind"], "generation");
-    assert_eq!(v["error"]["message"], "VIEW is not supported");
+    let message = v["error"]["message"].as_str().expect("a message");
+    assert!(
+        message.starts_with("liveness PROPERTIES under VIEW Parity are not supported"),
+        "{message}"
+    );
+}
+
+/// TLC keeps the first state found with each view: x = 1 repeats x = 3's parity, so the
+/// countdown stops there with TLC's counts and never deadlocks
+#[test]
+fn view_collapses_states_with_one_view() {
+    let out = run(&[
+        "check",
+        "cli/tests/specs/Countdown.tla",
+        "cli/tests/specs/CountdownView.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let v = json(&out);
+    assert_eq!(v["result"], "ok");
+    let stats = &v["stats"];
+    assert_eq!(
+        (&stats["distinct"], &stats["generated"], &stats["depth"]),
+        (
+            &serde_json::json!(2),
+            &serde_json::json!(3),
+            &serde_json::json!(2)
+        )
+    );
+    // the C lowering leaves the VIEW to the rustc runner, and says so
+    assert_eq!(v["cpu_backend"], "rustc", "{v}");
+    assert!(v["notes"].to_string().contains("VIEW"), "{v}");
+    for backend in ["jit", "c"] {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/Countdown.tla",
+            "cli/tests/specs/CountdownView.cfg",
+            "--cpu",
+            "--json",
+            "--cpu-backend",
+            backend,
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(1), "{backend}: {v}");
+        assert!(
+            v["error"]["message"].to_string().contains("VIEW"),
+            "{backend}: {v}"
+        );
+        assert!(
+            v["error"]["hint"]
+                .to_string()
+                .contains("--cpu-backend rustc"),
+            "{backend}: {v}"
+        );
+    }
+
+    // a compact run checks invariants before it drops views it has seen, so it is refused
+    let out = run(&[
+        "check",
+        "cli/tests/specs/Countdown.tla",
+        "cli/tests/specs/CountdownView.cfg",
+        "--cpu",
+        "--compact",
+        "1024",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        all.contains("--compact under the cfg's VIEW is not supported"),
+        "{all}"
+    );
+
+    // --continue would step past a view's evaluation error, --dfid keeps a state per view in
+    // an order TLC randomizes, and --simulate could not start from every initial state
+    for mode in [&["--continue"][..], &["--dfid", "5"], &["--simulate"]] {
+        let out = run(&[
+            &[
+                "check",
+                "cli/tests/specs/Countdown.tla",
+                "cli/tests/specs/CountdownView.cfg",
+                "--cpu",
+            ][..],
+            mode,
+        ]
+        .concat());
+        assert_eq!(out.status.code(), Some(1), "{mode:?} {out:?}");
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            all.contains(&format!(
+                "{} under the cfg's VIEW is not supported",
+                mode[0]
+            )),
+            "{all}"
+        );
+    }
+
+    // the labeled search behind --coverage and --dump-dot does not stop at INIT_ERROR, so
+    // it refuses before it writes anything
+    let dot = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/never-written.dot");
+    for mode in [&["--coverage"][..], &["--dump-dot", dot]] {
+        let out = run(&[
+            &[
+                "check",
+                "cli/tests/specs/Countdown.tla",
+                "cli/tests/specs/CountdownView.cfg",
+                "--cpu",
+            ][..],
+            mode,
+        ]
+        .concat());
+        assert_eq!(out.status.code(), Some(1), "{mode:?} {out:?}");
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            all.contains("--dump-dot and --coverage under the cfg's VIEW are not supported"),
+            "{mode:?}: {all}"
+        );
+    }
+    assert!(!std::path::Path::new(dot).exists());
 }
 
 #[test]
@@ -3550,6 +3740,29 @@ fn deadlock_outranks_an_overflow_in_the_same_level() {
     let text = stdout(&run(&spec));
     assert!(text.contains("Deadlock reached"), "{text}");
     assert!(!text.contains("Error: Encoding overflow"), "{text}");
+}
+
+#[test]
+fn deadlock_outranks_a_view_error_in_the_same_level() {
+    // the initial state other than Src deadlocks, and Src's successor has a failing view; TLC
+    // reports whichever it expands first, x = 0: 75 for Src = 0 and 11 for Src = 1. A level
+    // reports the deadlock either way, the shortest counterexample, as over an action's error
+    for (src, stuck) in [("0", 1), ("1", 0)] {
+        let cfg = format!("cli/tests/specs/ViewDeadlock{src}.cfg");
+        let out = run(&[
+            "check",
+            "cli/tests/specs/ViewDeadlock.tla",
+            &cfg,
+            "--cpu",
+            "--threads",
+            "1",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(11), "Src = {src}: {v}");
+        assert_eq!(v["result"], "deadlock", "Src = {src}: {v}");
+        assert_eq!(v["trace"][0]["vars"]["x"], stuck, "Src = {src}: {v}");
+    }
 }
 
 #[test]

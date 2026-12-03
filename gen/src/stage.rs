@@ -439,6 +439,10 @@ pub struct Gen<'a> {
     /// How many variable reads staging has made, so a named operator's value is memoized
     /// only when evaluating it read no state (current, primed or Init's)
     pub state_reads: Cell<u64>,
+    /// The cfg-substituted names whose replacement is being evaluated
+    pub resolving: RefCell<HashSet<String>>,
+    /// Whether a cfg substitution's replacement referred back to the name it replaces
+    pub subst_cycle: Cell<bool>,
     /// whether more conjuncts follow the action being enumerated
     pub cont: Cell<bool>,
     /// whether a module writes `\\cdot`, so `act::CDOT` is action composition
@@ -968,6 +972,128 @@ fn rec_parts(v: &V) -> Option<(V, Vec<(String, V)>)> {
     fs.sort_by(|a, b| a.0.cmp(&b.0));
     let names = CV::set(fs.iter().map(|(n, _)| CV::Str(n.clone())).collect());
     Some((V::C(names), fs))
+}
+
+/// The class of values TLC can order `c` among when it normalizes a set: Booleans, integers,
+/// strings, functions (records and tuples among them), sets, and each type of typed model
+/// value; none for an untyped model value, which TLC orders before any other value
+fn cv_kind(c: &CV) -> Option<u8> {
+    match c {
+        CV::Bool(_) => Some(0),
+        CV::Int(_) => Some(1),
+        CV::Str(_) => Some(2),
+        CV::Tup(_) | CV::Rec(_) | CV::Fun(_) => Some(3),
+        CV::Set(_) | CV::Sym(_) => Some(4),
+        CV::Model(m) => model_type(m).map(|t| 5u8.saturating_add(t as u8)),
+    }
+}
+
+/// What TLC compares a value by when it normalizes a set holding it: values whose shapes
+/// unify compare without error. A function's shape is its domain's and each argument's
+/// value's, since TLC compares two functions' domains, then their values argument by argument
+#[derive(Clone, PartialEq)]
+enum SortShape {
+    /// an untyped model value or an empty collection, which compares with anything
+    Any,
+    Bool,
+    Int,
+    Str,
+    /// a typed model value, by its type
+    Model(char),
+    Set(Box<SortShape>),
+    Fun(Box<SortShape>, BTreeMap<CV, SortShape>),
+    /// values TLC may fail to compare
+    Bad,
+}
+
+impl SortShape {
+    fn of(c: &CV) -> SortShape {
+        let fun = |dom: SortShape, kv: BTreeMap<CV, SortShape>| SortShape::Fun(Box::new(dom), kv);
+        match c {
+            CV::Bool(_) => SortShape::Bool,
+            CV::Int(_) => SortShape::Int,
+            CV::Str(_) => SortShape::Str,
+            CV::Model(m) => model_type(m).map_or(SortShape::Any, SortShape::Model),
+            CV::Tup(xs) => fun(
+                if xs.is_empty() {
+                    SortShape::Any
+                } else {
+                    SortShape::Int
+                },
+                (1..)
+                    .zip(xs)
+                    .map(|(i, x)| (CV::Int(i), SortShape::of(x)))
+                    .collect(),
+            ),
+            CV::Rec(fs) => fun(
+                if fs.is_empty() {
+                    SortShape::Any
+                } else {
+                    SortShape::Str
+                },
+                fs.iter()
+                    .map(|(n, x)| (CV::Str(n.clone()), SortShape::of(x)))
+                    .collect(),
+            ),
+            CV::Fun(kv) => fun(
+                SortShape::all(kv.iter().map(|(k, _)| k)),
+                kv.iter()
+                    .map(|(k, x)| (k.clone(), SortShape::of(x)))
+                    .collect(),
+            ),
+            CV::Set(xs) => SortShape::Set(Box::new(SortShape::all(xs.iter()))),
+            CV::Sym(_) => match (c.finite(), c.elems()) {
+                (Ok(true), Ok(xs)) => SortShape::of(&CV::Set(xs)),
+                _ => SortShape::Bad,
+            },
+        }
+    }
+
+    /// The shape of values that compare with every one of `xs`
+    fn all<'c>(xs: impl Iterator<Item = &'c CV>) -> SortShape {
+        xs.fold(SortShape::Any, |a, x| a.unify(SortShape::of(x)))
+    }
+
+    fn unify(self, o: SortShape) -> SortShape {
+        match (self, o) {
+            (SortShape::Any, x) | (x, SortShape::Any) => x,
+            (SortShape::Set(a), SortShape::Set(b)) => SortShape::Set(Box::new(a.unify(*b))),
+            (SortShape::Fun(d1, mut m1), SortShape::Fun(d2, m2)) => {
+                for (k, x) in m2 {
+                    let y = match m1.remove(&k) {
+                        Some(y) => y.unify(x),
+                        None => x,
+                    };
+                    m1.insert(k, y);
+                }
+                SortShape::Fun(Box::new(d1.unify(*d2)), m1)
+            }
+            (a, b) if a == b && a != SortShape::Bad => a,
+            _ => SortShape::Bad,
+        }
+    }
+
+    fn bad(&self) -> bool {
+        match self {
+            SortShape::Bad => true,
+            SortShape::Set(x) => x.bad(),
+            SortShape::Fun(d, m) => d.bad() || m.values().any(SortShape::bad),
+            _ => false,
+        }
+    }
+}
+
+/// Whether two of the known classes differ
+fn mixed(ks: impl Iterator<Item = Option<u8>>) -> bool {
+    let mut seen = None;
+    for k in ks.flatten() {
+        match seen {
+            None => seen = Some(k),
+            Some(s) if s != k => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// A value's kind, as TLC's equality tells kinds apart: tuples, records and functions are all
@@ -4806,6 +4932,200 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// The packed type of every value a VIEW staged as `v` can take, for a layout of the view's
+    /// own: `ty_of`, extended to integers of unknown bounds, bitsets of any width, a runtime set
+    /// literal whose members have such types, and a constant of any kind, which takes no bits
+    pub(crate) fn view_ty(&self, v: &V) -> Option<Ty> {
+        Some(match v {
+            // an integer whose bounds staging lost is still one of TLC's 32-bit integers, as
+            // the arithmetic producing it checks
+            V::I(_) => match self.irange(v) {
+                Some((lo, hi)) => Ty::int_range(lo, hi),
+                None => Ty::int_range(i32::MIN.into(), i32::MAX.into()),
+            },
+            V::C(CV::Int(_) | CV::Bool(_) | CV::Str(_) | CV::Model(_)) => self.ty_of(v)?,
+            V::C(CV::Rec(_) | CV::Fun(_) | CV::Tup(_)) | V::Fun(_) | V::Tup(_) => {
+                let kv: Vec<(CV, Ty)> = graph(v)?
+                    .iter()
+                    .map(|(k, x)| Some((k.clone(), self.view_ty(x)?)))
+                    .collect::<Option<_>>()?;
+                match v {
+                    V::C(CV::Rec(_)) => Ty::Rec(
+                        kv.into_iter()
+                            .map(|(k, t)| match k {
+                                CV::Str(n) => Some((n, t)),
+                                _ => None,
+                            })
+                            .collect::<Option<_>>()?,
+                    ),
+                    _ => Ty::Fun(kv),
+                }
+            }
+            V::C(c) => Ty::Enum(Rc::new(Univ::new(vec![c.clone()]))),
+            V::Set(u, _) => Ty::Set(u.clone()),
+            V::Elems(xs) => {
+                let mut all = Vec::new();
+                for x in xs {
+                    all.extend(Self::values_of(&self.view_ty(x)?)?);
+                }
+                Ty::Set(Rc::new(Univ::new(all)))
+            }
+            V::Rec(fs) => Ty::Rec(
+                fs.iter()
+                    .map(|(n, x)| Some((n.clone(), self.view_ty(x)?)))
+                    .collect::<Option<_>>()?,
+            ),
+            V::Var(u, _, fs) => Ty::Var {
+                shapes: u.clone(),
+                fields: fs
+                    .iter()
+                    .map(|(n, x)| Some((n.clone(), self.view_ty(x)?)))
+                    .collect::<Option<_>>()?,
+            },
+            _ => self.ty_of(v)?,
+        })
+    }
+
+    /// Whether TLC fails to fingerprint every value a VIEW staged as `v` takes: it raises an
+    /// error on an infinite set such as `Nat`, and on a set whose members it cannot order, such
+    /// as `{TRUE, 1}`
+    pub(crate) fn fingerprint_fails(v: &V) -> bool {
+        match v {
+            V::C(c) => !Self::printable(c),
+            V::Rec(fs) | V::Var(_, _, fs) => fs.iter().any(|(_, x)| Self::fingerprint_fails(x)),
+            V::Fun(kv) => kv
+                .iter()
+                .any(|(k, x)| !Self::printable(k) || Self::fingerprint_fails(x)),
+            V::Tup(xs) => xs.iter().any(Self::fingerprint_fails),
+            V::Elems(xs) => {
+                xs.iter().any(Self::fingerprint_fails) || mixed(xs.iter().map(Self::v_kind))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether some value of the view type `t` can be one TLC fails to fingerprint, as far as
+    /// the generator can tell: a set whose universe holds values TLC cannot compare, such as
+    /// `{TRUE, 1}` or `{<<1>>, <<TRUE>>}`, fails only on the states where it holds two of them
+    pub(crate) fn ty_may_fail(t: &Ty) -> bool {
+        match t {
+            Ty::Int { .. } | Ty::Bool => false,
+            Ty::Enum(u) => u.list.iter().any(|c| SortShape::of(c).bad()),
+            Ty::Set(u) => SortShape::all(u.list.iter()).bad(),
+            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => {
+                fs.iter().any(|(_, t)| Self::ty_may_fail(t))
+            }
+            Ty::Fun(kv) => {
+                SortShape::all(kv.iter().map(|(k, _)| k)).bad()
+                    || kv.iter().any(|(_, t)| Self::ty_may_fail(t))
+            }
+            Ty::Seq { elem, .. } => Self::ty_may_fail(elem),
+        }
+    }
+
+    /// Whether TLC fails to normalize the constant `c`, as it does when it evaluates a constant
+    /// definition at startup: `c` holds a set with two values TLC cannot compare, such as
+    /// {TRUE, 1} or {<<1>>, <<TRUE>>}. Of a bigger set TLC's sort compares only some pairs,
+    /// so a set whose every failing pair TLC's sort skips is taken as failing too
+    pub(crate) fn unnormalizable(c: &CV) -> bool {
+        match c {
+            CV::Tup(xs) => xs.iter().any(Self::unnormalizable),
+            CV::Rec(fs) => fs.iter().any(|(_, x)| Self::unnormalizable(x)),
+            CV::Fun(kv) => kv
+                .iter()
+                .any(|(k, x)| Self::unnormalizable(k) || Self::unnormalizable(x)),
+            CV::Set(xs) => {
+                xs.iter().any(Self::unnormalizable)
+                    || xs
+                        .iter()
+                        .enumerate()
+                        .any(|(i, a)| xs[i + 1..].iter().any(|b| Self::tlc_equal(a, b).is_none()))
+            }
+            CV::Sym(_) | CV::Bool(_) | CV::Int(_) | CV::Str(_) | CV::Model(_) => false,
+        }
+    }
+
+    /// Whether the constants `a` and `b` are equal by TLC's comparison, or None where it fails:
+    /// TLC compares tuples of one length, and records of one size, element by element and stops
+    /// at the first that differs, so {<<0, 1>>, <<1, TRUE>>} compares and {<<1, 1>>, <<1, TRUE>>}
+    /// does not
+    fn tlc_equal(a: &CV, b: &CV) -> Option<bool> {
+        match (a, b) {
+            (CV::Tup(xs), CV::Tup(ys)) if xs.len() != ys.len() => Some(false),
+            (CV::Tup(xs), CV::Tup(ys)) => {
+                for (x, y) in xs.iter().zip(ys) {
+                    if !Self::tlc_equal(x, y)? {
+                        return Some(false);
+                    }
+                }
+                Some(true)
+            }
+            (CV::Rec(fs), CV::Rec(gs)) if fs.len() != gs.len() => Some(false),
+            // both lists are sorted by field name, the order TLC compares fields in
+            (CV::Rec(fs), CV::Rec(gs)) => {
+                for ((n, x), (m, y)) in fs.iter().zip(gs) {
+                    if n != m || !Self::tlc_equal(x, y)? {
+                        return Some(false);
+                    }
+                }
+                Some(true)
+            }
+            _ => (!SortShape::all([a, b].into_iter()).bad()).then(|| a == b),
+        }
+    }
+
+    /// Whether TLC fingerprints the constant `c` without error
+    fn printable(c: &CV) -> bool {
+        match c {
+            CV::Tup(xs) => xs.iter().all(Self::printable),
+            CV::Rec(fs) => fs.iter().all(|(_, x)| Self::printable(x)),
+            CV::Fun(kv) => kv
+                .iter()
+                .all(|(k, x)| Self::printable(k) && Self::printable(x)),
+            CV::Set(xs) => xs.iter().all(Self::printable) && !mixed(xs.iter().map(cv_kind)),
+            // a described set TLC lists to fingerprint, as it can when it is finite; one too
+            // big to list here is left to `view_ty` to refuse
+            CV::Sym(_) => match c.finite() {
+                Ok(true) => c.elems().map_or(true, |xs| Self::printable(&CV::Set(xs))),
+                _ => false,
+            },
+            CV::Bool(_) | CV::Int(_) | CV::Str(_) | CV::Model(_) => true,
+        }
+    }
+
+    /// The class of values TLC orders `v` among, as `cv_kind` gives for constants
+    fn v_kind(v: &V) -> Option<u8> {
+        match v {
+            V::C(c) => cv_kind(c),
+            V::B(_) => Some(0),
+            V::I(_) => Some(1),
+            V::E(u, _) => {
+                let ks: Vec<Option<u8>> = u.list.iter().map(cv_kind).collect();
+                if ks.windows(2).all(|w| w[0] == w[1]) {
+                    ks.first().copied().flatten()
+                } else {
+                    None
+                }
+            }
+            V::Rec(_) | V::Fun(_) | V::Tup(_) | V::Seq(..) | V::Var(..) => Some(3),
+            V::Set(..) | V::Elems(_) | V::X(_) => Some(4),
+        }
+    }
+
+    /// Every value of a scalar type, when there are at most `MAX_RANGE`
+    fn values_of(t: &Ty) -> Option<Vec<CV>> {
+        Some(match t {
+            Ty::Bool => vec![CV::Bool(false), CV::Bool(true)],
+            Ty::Enum(u) => u.list.clone(),
+            Ty::Int {
+                lo: Some(lo),
+                hi: Some(hi),
+                ..
+            } if hi.checked_sub(*lo)? < MAX_RANGE as i64 => (*lo..=*hi).map(CV::Int).collect(),
+            _ => return None,
+        })
+    }
+
     /// `t`, a packed sequence type, with elements wide enough to hold `x` too, when `x` has a
     /// packed type and the result fits a word; else `t`, whose encoding checks `x`
     fn seq_holding(&self, t: &Rc<Ty>, x: &V) -> Rc<Ty> {
@@ -5948,6 +6268,49 @@ impl<'a> Gen<'a> {
         Ok(v)
     }
 
+    /// The value of `n`, which the cfg substitutes by `r`
+    fn substituted_ident(&self, cx: &mut Cx, n: &str, r: &str) -> R<V> {
+        // TLC evaluates the substituted definition's body at each use, against the other
+        // definitions' values. Its own value comes first, which says whether it draws
+        let v = self.ident(cx, &None, r)?;
+        if let Some(d) = self.defs.get(r).filter(|d| d.params.is_empty()) {
+            // a body that draws draws afresh at each use in an ASSUME, and is refused
+            // outside one
+            if self.builtins.drew(r) && self.builtins.in_assume() {
+                let name = self.builtins.fresh_name(n, r);
+                let was = self.builtins.redraw(false);
+                self.builtins
+                    .enter(crate::const_eval::FrameKind::Def, &name);
+                let v = self.ev(cx, &None, &d.body);
+                self.builtins.redraw(was);
+                self.builtins.leave(true, &name)?;
+                return v;
+            }
+            // one that only reads drawn values has their value at every use, while the
+            // definition's own value drew apart from them
+            if !self.builtins.drew(r) && self.builtins.draws_via(r) {
+                let key = format!("{n} <- {r}");
+                if let Some(c) = self.memo.borrow().get(&key) {
+                    return Ok(V::C(c.clone()));
+                }
+                let was = self.builtins.redraw(false);
+                self.builtins.enter(crate::const_eval::FrameKind::Def, &key);
+                let v = self.ev(cx, &None, &d.body);
+                self.builtins.redraw(was);
+                let constant = matches!(v, Ok(V::C(_)));
+                let left = self.builtins.leave(constant, &key)?;
+                if let Ok(V::C(c)) = &v
+                    && left.memoize
+                {
+                    self.memo.borrow_mut().insert(key, c.clone());
+                }
+                return v;
+            }
+        }
+        self.builtins.substituted(n, r)?;
+        Ok(v)
+    }
+
     fn ident(&self, cx: &mut Cx, env: &Env<'a>, n: &str) -> R<V> {
         if let Some(f) = lookup_frame(env, n) {
             return match f.b.clone() {
@@ -5973,45 +6336,14 @@ impl<'a> Gen<'a> {
         if let Some(r) = self.subst.get(n)
             && r != n
         {
-            // TLC evaluates the substituted definition's body at each use, against the other
-            // definitions' values. Its own value comes first, which says whether it draws
-            let v = self.ident(cx, &None, r)?;
-            if let Some(d) = self.defs.get(r.as_str()).filter(|d| d.params.is_empty()) {
-                // a body that draws draws afresh at each use in an ASSUME, and is refused
-                // outside one
-                if self.builtins.drew(r) && self.builtins.in_assume() {
-                    let name = self.builtins.fresh_name(n, r);
-                    let was = self.builtins.redraw(false);
-                    self.builtins
-                        .enter(crate::const_eval::FrameKind::Def, &name);
-                    let v = self.ev(cx, &None, &d.body);
-                    self.builtins.redraw(was);
-                    self.builtins.leave(true, &name)?;
-                    return v;
-                }
-                // one that only reads drawn values has their value at every use, while the
-                // definition's own value drew apart from them
-                if !self.builtins.drew(r) && self.builtins.draws_via(r) {
-                    let key = format!("{n} <- {r}");
-                    if let Some(c) = self.memo.borrow().get(&key) {
-                        return Ok(V::C(c.clone()));
-                    }
-                    let was = self.builtins.redraw(false);
-                    self.builtins.enter(crate::const_eval::FrameKind::Def, &key);
-                    let v = self.ev(cx, &None, &d.body);
-                    self.builtins.redraw(was);
-                    let constant = matches!(v, Ok(V::C(_)));
-                    let left = self.builtins.leave(constant, &key)?;
-                    if let Ok(V::C(c)) = &v
-                        && left.memoize
-                    {
-                        self.memo.borrow_mut().insert(key, c.clone());
-                    }
-                    return v;
-                }
+            // a replacement that refers back to the name it replaces would recurse without end
+            if !self.resolving.borrow_mut().insert(n.to_string()) {
+                self.subst_cycle.set(true);
+                return Err(format!("the cfg's substitution for {n} refers back to {n}"));
             }
-            self.builtins.substituted(n, r)?;
-            return Ok(v);
+            let v = self.substituted_ident(cx, n, r);
+            self.resolving.borrow_mut().remove(n);
+            return v;
         }
         if let Some(c) = self.consts.get(n) {
             return Ok(V::C(c.clone()));

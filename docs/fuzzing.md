@@ -56,6 +56,7 @@ The adapter replaces any `CHECK_DEADLOCK` line with `CHECK_DEADLOCK FALSE`, beca
 | invariant or action property violated | 12 | `counterexample` |
 | temporal property violated | 13 | `counterexample` |
 | an invariant whose evaluation failed | 76 | `fail` (spec_eval) |
+| `view_evaluation`: the cfg's VIEW failed to evaluate on an initial state | 75 | `fail` |
 | `encoding_overflow`: a successor value outside the state encoding, or an action whose evaluation failed; or a generation stop on an initial value outside the encoding (`initial value N does not fit …`) | 5 | `crash`: never compared |
 | refused: generation error, full table | 1 | `crash`: never compared |
 | generator crash: a generation stop whose message is a Rust panic, or none (`no error message`, as after a signal) | 3 | `crash`: never compared, reported as a `fault` |

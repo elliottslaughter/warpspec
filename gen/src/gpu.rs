@@ -2,8 +2,8 @@
 //! with what only the generator knows (which state variable a wide value is, which PROPERTIES
 //! need the liveness pass) and where the spec declares them
 
-use warpspec_lir::LiveOff;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
+use warpspec_lir::{Dialect, LiveOff};
 
 use crate::Model;
 use crate::locate::Source;
@@ -72,6 +72,26 @@ pub fn liveness(model: &Model, src: Option<&Source>, off: NoPass) -> Vec<Blocker
             .at(at(n))
         })
         .collect()
+}
+
+/// The blocker for `dialect` under the cfg's VIEW: a lowered model neither stops at
+/// `INIT_ERROR` nor tells the runner to refuse the modes that need one state per fingerprint,
+/// so the Rust model checks the VIEW, on the CPU or through cuda-oxide
+pub fn view(model: &Model, src: Option<&Source>, dialect: Dialect) -> Option<Blocker> {
+    let n = &model.view.as_ref()?.name;
+    let hint = match dialect {
+        Dialect::C => "--cpu-backend rustc checks it",
+        Dialect::Msl | Dialect::Cuda => "WARPSPEC_CUDA_BACKEND=oxide checks it on a CUDA GPU",
+    };
+    Some(
+        Blocker::new(
+            Kind::UnsupportedConstruct,
+            format!("the cfg's VIEW {n} is checked by the rustc CPU runner and cuda-oxide only"),
+            hint,
+        )
+        .about(SubjectKind::Operator, n.as_str())
+        .at(src.and_then(|s| s.definition(n))),
+    )
 }
 
 /// The blockers for `backend` behind the lowering's blocker `b`: a wide integer becomes one

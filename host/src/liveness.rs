@@ -24,7 +24,7 @@ use std::time::Instant;
 use color_eyre::eyre::{Result, bail};
 use serde_json::{Value, json};
 
-use crate::generated::{GenSink, Spec, check, first_failure, summary};
+use crate::generated::{GenSink, Spec, check, first_failure, init_error, summary};
 use crate::trace::{Lasso, render_lasso};
 use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, Totals};
 
@@ -443,6 +443,7 @@ fn explore<P: Spec>(
     if safety {
         check::<P>(err, inv)?;
     }
+    init_error::<P>()?;
     atom_error::<P>(0, aerr)?;
     tot.distinct = g.states.len() as u64;
     // TLC checks a property's state-predicate conjuncts on the initial states before it

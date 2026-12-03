@@ -93,6 +93,10 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
         "regress/choose_none_tuple-w1.log",
     ),
     (
+        "specs/regress/ViewViolation.cfg",
+        "regress/view_violation-w1.log",
+    ),
+    (
         "specs/regress/IntBelowInitInv.cfg",
         "regress/int_below_init_inv-w1.log",
     ),

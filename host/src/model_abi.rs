@@ -165,8 +165,8 @@ pub struct ModelAbiMeta {
     /// emitting orbit representatives. The runner refuses a library's temporal PROPERTIES with
     /// it; only a generated model's are checked, over every state
     pub has_symmetry: bool,
-    /// Whether the model fingerprints a VIEW through `fingerprint`; describes the model, and
-    /// the runner does not read it
+    /// Whether the model fingerprints a VIEW through `fingerprint`, so one fingerprint can
+    /// stand for several states; the runner refuses the modes that need one per state
     pub has_view: bool,
     /// Init's states as TLC counts them generated, before the CONSTRAINT
     pub init_generated: u64,
@@ -490,6 +490,9 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         check_deadlock: m.check_deadlock,
         symmetry: m.has_symmetry,
         init_generated: m.init_generated,
+        // the generator leaves a VIEW model off the model library, so its Init never fails
+        init_error: false,
+        view: m.has_view,
         invariant_names,
         inv_eval_error: INV_EVAL_ERROR,
         inv_overflow: INV_OVERFLOW,
@@ -1224,7 +1227,7 @@ mod tests {
                 name: str_ref(m.name),
                 check_deadlock: m.check_deadlock,
                 has_symmetry: false,
-                has_view: false,
+                has_view: m.view,
                 init_generated: m.init_generated,
                 var_names: strs(m.var_names),
                 n_vars: m.var_names.len(),
@@ -1409,6 +1412,26 @@ mod tests {
             v.abi_version = 1;
             v.overflow_slot = Some(bad_overflow_slot);
         });
+    }
+
+    /// A library that fingerprints a VIEW gets the refusals a generated VIEW model does:
+    /// TLC checks liveness on the graph of views, whose cycles need not be behaviors'
+    #[test]
+    fn view_library_refuses_liveness() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        type P = generated::live_unfair::Params;
+        let spill = SpillArgs { spill: None, spill_ram: None };
+        let run = |args: &GenArgs| outcome(generated::cpu_run::<generated::Models>(args, 2, 1 << 16, None, &spill, &CheckpointArgs::default()));
+        let want_live = run(&args(Some(P::meta().name), false));
+        let want_safety = run(&GenArgs { skip_liveness: true, ..args(Some(P::meta().name), false) });
+        // without the VIEW the same model runs the liveness pass
+        assert!(!want_live.starts_with("error"), "{want_live}");
+        let vt = Bridge::<P>::vtable(true).cast_mut();
+        unsafe { (*(*vt).meta.cast_mut()).has_view = true };
+        unsafe { install(vt, None, P::meta().code) }.unwrap();
+        let got = run(&args(None, true));
+        assert!(got.contains("liveness PROPERTIES under the cfg's VIEW are not supported"), "{got}");
+        assert_eq!(run(&GenArgs { skip_liveness: true, ..args(None, true) }), want_safety);
     }
 
     /// A table before version 3 may report an overflow after the kept successors and each

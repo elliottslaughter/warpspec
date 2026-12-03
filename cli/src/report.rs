@@ -191,6 +191,7 @@ impl Report {
                     EvalError::EncodingOverflow(OverflowSite::Next { .. }) => {
                         ("encoding_overflow", None)
                     }
+                    EvalError::InitView => ("view_evaluation", None),
                 };
                 let mut error = json!({ "kind": kind, "invariant": invariant, "message": describe(verdict), "hint": eval_hint(e) });
                 if let EvalError::EncodingOverflow(OverflowSite::Next { action }) = e {
@@ -646,8 +647,9 @@ pub fn describe(v: &Verdict) -> String {
         Verdict::Error(EvalError::Assumption(m)) => format!("Error: {m}."),
         Verdict::Error(EvalError::Invariant(n)) => format!("Error: Evaluating invariant {n} failed."),
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Invariant(n))) => format!("Error: Encoding overflow while evaluating invariant {n}."),
-        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: None })) => "Error: Encoding overflow: a successor holds a value outside the state encoding, or evaluating an action failed.".to_string(),
-        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: Some(a) })) => format!("Error: Encoding overflow computing a successor with action {a}: a value fell outside the state encoding, or evaluating the action failed."),
+        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: None })) => "Error: Encoding overflow: a successor holds a value outside the state encoding, or evaluating an action or the cfg's VIEW failed.".to_string(),
+        Verdict::Error(EvalError::InitView) => "Error: Evaluating the cfg's VIEW on an initial state failed.".to_string(),
+        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: Some(a) })) => format!("Error: Encoding overflow computing a successor with action {a}: a value fell outside the state encoding, or evaluating the action or the cfg's VIEW failed."),
         Verdict::Stopped(s) => format!("{}: {}", serde_json::to_value(s.kind).ok().and_then(|k| k.as_str().map(str::to_string)).unwrap_or_default().replace('_', " "), s.message),
         Verdict::Violations { found, .. } => describe(&found.primary().failure.verdict()),
     }
@@ -660,6 +662,9 @@ fn eval_hint(e: &EvalError) -> Option<&'static str> {
         ),
         EvalError::Invariant(_) => Some(
             "TLC reports an error evaluating this invariant too, such as a failed Assert or a function applied outside its domain",
+        ),
+        EvalError::InitView => Some(
+            "TLC stops with this error too, such as a function the view applies outside its domain",
         ),
         EvalError::Assumption(_) => None,
     }
