@@ -54,7 +54,7 @@ pub fn describe(m: &Model) -> Result<desc::Layout, String> {
 }
 
 /// Constant `c` as the generated decoder rebuilds it (`emit.rs`, `cv_calls`)
-fn value(c: &CV) -> Val {
+pub(crate) fn value(c: &CV) -> Val {
     match c {
         CV::Bool(b) => Val::Bool(*b),
         CV::Int(i) => Val::Int(*i),

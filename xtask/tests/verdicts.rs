@@ -6,7 +6,7 @@ use xtask::util::{
     Catalog, Counts, ManifestModel, load_manifest, py_round, py_splitlines, slug, tail_lines,
 };
 use xtask::verify::bundle::{ExpectedRow, gpu_expectation, strip_source};
-use xtask::verify::sweep::{CheckRow, expected_unrun, judge};
+use xtask::verify::sweep::{CheckRow, expected_unrun, judge, sound};
 use xtask::verify::{Agreement, Got, Oracle, Outcome, Source, parse_run, tlc_log_outcome};
 
 fn counts(d: u64, g: u64, depth: u64) -> Counts {
@@ -395,4 +395,71 @@ fn python_formatting_helpers_match_the_old_scripts() {
     assert_eq!(py_splitlines("a\r\nb\rc\n\nd\n"), ["a", "b", "c", "", "d"]);
     assert_eq!(tail_lines("a\nb\nc\n", 2), "b\nc\n");
     assert_eq!(tail_lines("", 3), "");
+}
+
+/// A run that disagrees with TLC but reports the manifest's `soundResult`, with TLC's counts
+/// in its summary, is marked SOUND, which does not count as agreeing; one that reports
+/// neither, or other counts, stays FAIL
+#[test]
+fn sweep_check_marks_sound_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let man = dir.path().join("manifest.json");
+    fs::write(
+        &man,
+        r#"{"modules": [{"path": "specs/regress/S.tla", "models": [
+            {"path": "specs/regress/Edges.cfg", "result": "success", "soundResult": "liveness failure: Prop", "distinctStates": 2, "totalStates": 5, "stateDepth": 2},
+            {"path": "specs/regress/Fair.cfg", "result": "liveness failure: Prop", "soundResult": "success", "distinctStates": 4, "totalStates": 8, "stateDepth": 3},
+            {"path": "specs/regress/Bad.cfg", "result": "success", "soundResult": "fine"},
+            {"path": "specs/regress/Uncounted.cfg", "result": "liveness failure: Prop", "soundResult": "success", "distinctStates": 4, "totalStates": 8}
+        ]}]}"#,
+    )
+    .unwrap();
+    let models = load_manifest(dir.path(), &man).unwrap();
+    let summary = |d: u64, g: u64, depth: u64| serde_json::json!({"distinct": d, "generated_all": g, "depth": depth});
+    let verdict = |m: &ManifestModel, got: &Got, summary: Option<&serde_json::Value>| {
+        let oracle = Oracle {
+            outcome: Outcome::from_result(m.result.as_deref().unwrap(), m.counts),
+            source: Source::Manifest,
+        };
+        let (expected, verdict) = judge(&oracle, got, false);
+        sound(m, got, summary, &expected, verdict).map_err(|e| e.to_string())
+    };
+    let violated = Got::Error("liveness violated: Prop".into());
+    assert_eq!(
+        verdict(&models[0], &violated, Some(&summary(2, 5, 2))).unwrap(),
+        "SOUND (TLC: success 2/5/2)"
+    );
+    // the counts of the search are TLC's whatever the verdict
+    assert_eq!(
+        verdict(&models[0], &violated, Some(&summary(400, 500, 600))).unwrap(),
+        "FAIL"
+    );
+    assert_eq!(verdict(&models[0], &violated, None).unwrap(), "FAIL");
+    let ok = Got::Success(counts(2, 5, 2));
+    assert_eq!(
+        verdict(&models[0], &ok, Some(&summary(2, 5, 2))).unwrap(),
+        "PASS"
+    );
+    let fair = Got::Success(counts(4, 8, 3));
+    assert_eq!(
+        verdict(&models[1], &fair, Some(&summary(4, 8, 3))).unwrap(),
+        "SOUND (TLC: liveness failure: Prop)"
+    );
+    let off = Got::Success(counts(4, 9, 3));
+    assert_eq!(
+        verdict(&models[1], &off, Some(&summary(4, 9, 3))).unwrap(),
+        "FAIL"
+    );
+    assert!(
+        verdict(&models[2], &violated, None)
+            .unwrap_err()
+            .contains("soundResult \"fine\" is not a verdict")
+    );
+    // a SOUND row agrees with TLC on its counts, so a soundResult without all three is an error
+    assert_eq!(models[3].counts, None);
+    assert!(
+        verdict(&models[3], &fair, Some(&summary(4, 8, 3)))
+            .unwrap_err()
+            .contains("Uncounted.cfg: a soundResult needs the manifest's distinctStates")
+    );
 }

@@ -4,8 +4,8 @@
 //   template <typename F> uint traced_successors(thread const State& s, thread F& f);
 //
 // which calls f.emit(k, t) for each successor t that slot k builds and the CONSTRAINT keeps,
-// in the order `successors` emits them, and returns what `successors` returns (0 is a
-// deadlock). One thread expands one state; the host lays the successors out by parent, so
+// in the order `successors` emits them, and f.overflow(k) for each build of slot k that left
+// the encoding, and returns what `successors` returns (0 is a deadlock). One thread expands one state; the host lays the successors out by parent, so
 // the order a level's states are found in is the CPU runner's, whatever order threads run in
 
 /// The number of states a dispatch covers
@@ -20,6 +20,8 @@ struct TrCount {
     void emit(uint k, thread const State& t) {
         kids += 1;
     }
+
+    void overflow(uint k) {}
 };
 
 /// Writes a state's successors from `at` on, each with its fingerprint, invariant code and
@@ -37,6 +39,23 @@ struct TrEmit {
         code[at] = invariants_hold(t);
         slot[at] = k;
         at += 1;
+    }
+
+    void overflow(uint k) {}
+};
+
+/// The first slot whose build overflows, in the order `successors` builds them, as the CPU
+/// runner's `overflow_action` names it; WS_NO_SLOT when none does
+constant uint WS_NO_SLOT = 0xffffffffu;
+struct TrOverflow {
+    uint first;
+
+    void emit(uint k, thread const State& t) {}
+
+    void overflow(uint k) {
+        if (first == WS_NO_SLOT) {
+            first = k;
+        }
     }
 };
 
@@ -97,4 +116,22 @@ kernel void ws_tr_eval(
     State s = ws_load(cur + ulong(tid) * WS_W);
     fp[tid] = fingerprint(s);
     code[tid] = invariants_hold(s);
+}
+
+/// Per state of `cur`: the first slot whose build of a successor overflows the encoding, or
+/// WS_NO_SLOT
+kernel void ws_tr_overflow(
+    device const ulong* cur [[buffer(0)]],
+    device uint* slot [[buffer(1)]],
+    constant TrArgs& a [[buffer(2)]],
+    uint tid [[thread_position_in_grid]])
+{
+    if (ulong(tid) >= a.n) {
+        return;
+    }
+    State s = ws_load(cur + ulong(tid) * WS_W);
+    TrOverflow o;
+    o.first = WS_NO_SLOT;
+    traced_successors(s, o);
+    slot[tid] = o.first;
 }

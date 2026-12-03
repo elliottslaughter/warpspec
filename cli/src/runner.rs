@@ -249,6 +249,12 @@ pub enum Search {
     /// sizes
     Dfid(NonZeroU32),
     Simulate(Simulate),
+    /// One behavior of a simulation alone, as the whole run walks it: the counterexample of
+    /// the behavior a GPU simulation found failing
+    Replay {
+        sim: Simulate,
+        behavior: u64,
+    },
 }
 
 /// A breadth-first search's sizing, on the CPU or the GPU driver
@@ -451,13 +457,16 @@ pub fn command_for(exe: &Exe, plan: &RunPlan) -> Command {
     cmd.args(lead);
     let threads = plan.threads.to_string();
     match &plan.search {
-        Search::Simulate(sim) => {
+        Search::Simulate(sim) | Search::Replay { sim, .. } => {
             cmd.arg("gen-cpu-simulate")
                 .args(&model)
                 .args(["--threads", &threads]);
             cmd.arg("--num-traces").arg(sim.traces.to_string());
             cmd.arg("--depth").arg(sim.depth.to_string());
             cmd.arg("--seed").arg(sim.seed.to_string());
+            if let Search::Replay { behavior, .. } = &plan.search {
+                cmd.arg("--replay").arg(behavior.to_string());
+            }
         }
         Search::Dfid(depth) => {
             cmd.arg("gen-cpu-dfid")
@@ -697,6 +706,30 @@ mod tests {
         assert_eq!(
             args.join(" "),
             "gen-cpu-simulate --model user_spec --threads 3 --num-traces 500 --depth 40 --seed 9 --no-trace"
+        );
+
+        // the replay of one behavior keeps the run's plan, so it draws what the run drew
+        let replay = RunPlan {
+            threads: 1,
+            skip_liveness: true,
+            no_deadlock: true,
+            no_trace: false,
+            search: Search::Replay {
+                sim: Simulate {
+                    traces: 500,
+                    depth: 40,
+                    seed: 9,
+                },
+                behavior: 141,
+            },
+        };
+        let args: Vec<String> = command_for(&Exe::Built("/r".into()), &replay)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args.join(" "),
+            "gen-cpu-simulate --model user_spec --threads 1 --num-traces 500 --depth 40 --seed 9 --replay 141 --skip-liveness --no-deadlock"
         );
     }
 }

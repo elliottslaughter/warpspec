@@ -45,8 +45,8 @@ pub enum LiveOff {
     Backend,
     /// The atoms are outside what the lowering translates, for the reason given
     Atoms(String),
-    /// The cfg has a SYMMETRY, by which Metal's pass does not reduce its graph (the CPU's
-    /// does, for the initial and `[][A]_v` conjuncts the generator allows with one)
+    /// The cfg has a SYMMETRY: Metal's pass does not search twice, by orbits for the counts and
+    /// by states for the temporal checks, as the CPU's does
     Symmetry,
 }
 
@@ -57,7 +57,7 @@ impl LiveOff {
             LiveOff::Backend => format!("the {} backend has no liveness pass", dialect.backend()),
             LiveOff::Atoms(why) => why.clone(),
             LiveOff::Symmetry => {
-                "the Metal liveness pass does not reduce its graph by the cfg's SYMMETRY".into()
+                "the Metal liveness pass does not check the temporal PROPERTIES of a cfg with a SYMMETRY over every state".into()
             }
         }
     }
@@ -104,9 +104,8 @@ pub fn lower_model(src: &str, name: &str, dialect: Dialect) -> Result<Lowered, B
         ir::Liveness::Off => (None, None),
         _ if !has_pass => unsupported(LiveOff::Backend),
         ir::Liveness::Unsupported(why) => unsupported(LiveOff::Atoms(why.clone())),
-        // the CPU pass checks a SYMMETRY model's initial and `[][A]_v` PROPERTIES (the
-        // generator refuses temporal ones) over the reduced graph; the Metal recording keeps
-        // every state
+        // the CPU pass counts a SYMMETRY model by orbits and checks its temporal PROPERTIES
+        // over every state, which Metal's does not do
         ir::Liveness::Lowered(_) if module.meta.symmetry && dialect == Dialect::Msl => {
             unsupported(LiveOff::Symmetry)
         }
