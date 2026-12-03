@@ -135,7 +135,7 @@ pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
                 });
                 text.push_str("Error: The behavior up to this point is:\n");
             }
-            text.push_str(&format!("State {}: <{action}>\n", i + 1));
+            text.push_str(&format!("State {}: <{}>\n", i + 1, op_name(action)));
         }
         text.push_str(&layout.fmt_state(s));
         text.push_str("\n\n");
@@ -150,6 +150,22 @@ pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
     }
 }
 
+/// The operator an action names, as TLC 1.7 prints a step: `Send` for the call
+/// `Send(p1,0)` a slot of TLC's split Next is named by
+pub fn op_name(action: &str) -> &str {
+    action.split_once('(').map_or(action, |(op, _)| op)
+}
+
+/// A step's `action`, its operator, and where the action is a call with constant arguments,
+/// its `call`
+pub(crate) fn action_fields(action: &str) -> Vec<(String, Value)> {
+    let mut out = vec![("action".to_string(), json!(op_name(action)))];
+    if action.contains('(') {
+        out.push(("call".to_string(), json!(action)));
+    }
+    out
+}
+
 /// One decoded state as JSON, `number` counting from 1 as TLC does, with its keys sorted
 pub(crate) fn step_json(
     layout: &Layout,
@@ -159,8 +175,8 @@ pub(crate) fn step_json(
     slot: Option<u32>,
 ) -> Value {
     let vars = layout.decode(s);
-    let mut step = vec![
-        ("action".to_string(), json!(action)),
+    let mut step = action_fields(action);
+    step.extend([
         ("state".to_string(), json!(number)),
         (
             "tla".to_string(),
@@ -170,7 +186,7 @@ pub(crate) fn step_json(
             "vars".to_string(),
             object(vars.iter().map(|(n, v)| (n.to_string(), v.to_json()))),
         ),
-    ];
+    ]);
     if let Some(k) = slot {
         step.push(("slot".to_string(), json!(k)));
     }
@@ -183,6 +199,11 @@ mod tests {
     use crate::layout::{Lay, Pos, Ty, Var};
 
     fn jugs() -> Layout {
+        jugs_named(&["FillSmallJug", "FillBigJug"])
+    }
+
+    /// `jugs` with these slot names
+    fn jugs_named(slots: &[&str]) -> Layout {
         let leaf = |off| Lay::Leaf {
             at: Pos {
                 word: 0,
@@ -203,7 +224,7 @@ mod tests {
                     lay: leaf(3),
                 },
             ],
-            vec!["FillSmallJug".into(), "FillBigJug".into()],
+            slots.iter().map(|s| s.to_string()).collect(),
             vec![],
         )
         .unwrap()
@@ -267,5 +288,25 @@ mod tests {
         assert!(render(&jugs(), &init, &eval).text.starts_with(
             "Error: Evaluating invariant Inv failed.\nError: The behavior up to this point is:\n"
         ));
+    }
+
+    /// A slot named by a call with constant arguments prints as its operator, as TLC 1.7
+    /// prints it, and keeps the call in its JSON `call`
+    #[test]
+    fn names_a_call_by_its_operator() {
+        let path = Path {
+            states: vec![vec![0], vec![5]],
+            slots: vec![1],
+        };
+        let f = Failure::Invariant {
+            code: 1,
+            kind: InvKind::Violated,
+            name: "NotSolved".into(),
+        };
+        let r = render(&jugs_named(&["Fill(small)", "Fill(big)"]), &path, &f);
+        assert!(r.text.contains("State 2: <Fill>\n"));
+        assert_eq!(r.json["trace"][1]["action"], "Fill");
+        assert_eq!(r.json["trace"][1]["call"], "Fill(big)");
+        assert!(r.json["trace"][0].get("call").is_none());
     }
 }

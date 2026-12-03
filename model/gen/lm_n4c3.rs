@@ -148,7 +148,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["clock", "req", "ack", "network", "crit"];
-/// The TLC action each slot belongs to, the name a counterexample trace gives its step
+/// The TLC action each slot belongs to: the call with its constant arguments where TLC
+/// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Request(1)", "Enter(1)", "Exit(1)", "Request(2)", "Enter(2)", "Exit(2)", "Request(3)", "Enter(3)", "Exit(3)", "Request(4)", "Enter(4)", "Exit(4)", "ReceiveRequest(1,2)", "ReceiveRequest(1,2)", "ReceiveAck(1,2)", "ReceiveAck(1,2)", "ReceiveRelease(1,2)", "ReceiveRelease(1,2)", "ReceiveRequest(1,3)", "ReceiveRequest(1,3)", "ReceiveAck(1,3)", "ReceiveAck(1,3)", "ReceiveRelease(1,3)", "ReceiveRelease(1,3)", "ReceiveRequest(1,4)", "ReceiveRequest(1,4)", "ReceiveAck(1,4)", "ReceiveAck(1,4)", "ReceiveRelease(1,4)", "ReceiveRelease(1,4)", "ReceiveRequest(2,1)", "ReceiveRequest(2,1)", "ReceiveAck(2,1)", "ReceiveAck(2,1)", "ReceiveRelease(2,1)", "ReceiveRelease(2,1)", "ReceiveRequest(2,3)", "ReceiveRequest(2,3)", "ReceiveAck(2,3)", "ReceiveAck(2,3)", "ReceiveRelease(2,3)", "ReceiveRelease(2,3)", "ReceiveRequest(2,4)", "ReceiveRequest(2,4)", "ReceiveAck(2,4)", "ReceiveAck(2,4)", "ReceiveRelease(2,4)", "ReceiveRelease(2,4)", "ReceiveRequest(3,1)", "ReceiveRequest(3,1)", "ReceiveAck(3,1)", "ReceiveAck(3,1)", "ReceiveRelease(3,1)", "ReceiveRelease(3,1)", "ReceiveRequest(3,2)", "ReceiveRequest(3,2)", "ReceiveAck(3,2)", "ReceiveAck(3,2)", "ReceiveRelease(3,2)", "ReceiveRelease(3,2)", "ReceiveRequest(3,4)", "ReceiveRequest(3,4)", "ReceiveAck(3,4)", "ReceiveAck(3,4)", "ReceiveRelease(3,4)", "ReceiveRelease(3,4)", "ReceiveRequest(4,1)", "ReceiveRequest(4,1)", "ReceiveAck(4,1)", "ReceiveAck(4,1)", "ReceiveRelease(4,1)", "ReceiveRelease(4,1)", "ReceiveRequest(4,2)", "ReceiveRequest(4,2)", "ReceiveAck(4,2)", "ReceiveAck(4,2)", "ReceiveRelease(4,2)", "ReceiveRelease(4,2)", "ReceiveRequest(4,3)", "ReceiveRequest(4,3)", "ReceiveAck(4,3)", "ReceiveAck(4,3)", "ReceiveRelease(4,3)", "ReceiveRelease(4,3)"];
 
 pub type State = [u64; W];
@@ -6683,28 +6684,28 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v5090: bool = v5077 & v5074;
     let v5091: bool = v5077 & v5075;
     let v5092: bool = v5077 & v5076;
-    let v5094: bool = !v5079;
-    let v5096: bool = !v5080;
+    let v5094: bool = !v5082;
+    let v5096: bool = !v5086;
     let v5097: bool = v5094 & v5096;
-    let v5099: bool = !v5081;
+    let v5099: bool = !v5090;
     let v5100: bool = v5097 & v5099;
-    let v5102: bool = !v5082;
+    let v5102: bool = !v5079;
     let v5103: bool = v5100 & v5102;
-    let v5106: bool = !v5084;
+    let v5106: bool = !v5087;
     let v5107: bool = v5103 & v5106;
-    let v5109: bool = !v5085;
+    let v5109: bool = !v5091;
     let v5110: bool = v5107 & v5109;
-    let v5112: bool = !v5086;
+    let v5112: bool = !v5080;
     let v5113: bool = v5110 & v5112;
-    let v5115: bool = !v5087;
+    let v5115: bool = !v5084;
     let v5116: bool = v5113 & v5115;
-    let v5119: bool = !v5089;
+    let v5119: bool = !v5092;
     let v5120: bool = v5116 & v5119;
-    let v5122: bool = !v5090;
+    let v5122: bool = !v5081;
     let v5123: bool = v5120 & v5122;
-    let v5125: bool = !v5091;
+    let v5125: bool = !v5085;
     let v5126: bool = v5123 & v5125;
-    let v5128: bool = !v5092;
+    let v5128: bool = !v5089;
     let v5129: bool = v5126 & v5128;
     if !(v5072) {
         return 1;
