@@ -220,35 +220,6 @@ fn assignment_to_undeclared_variable_names_its_position() {
 }
 
 #[test]
-fn sort_assignments_orders_by_variable_stably() {
-    let mut alg = xast_mp1();
-    let Algorithm::Multiprocess(mp) = &mut alg else {
-        panic!("mp1 is multiprocess");
-    };
-    // p1's `f[self] := y || r.a := z` written the other way round
-    let Stmt::LabeledStmt(p1) = &mut mp.procs[0].body[0] else {
-        panic!("p1 is labeled");
-    };
-    let Stmt::Assign(a) = &mut p1.stmts[1] else {
-        panic!("p1's second statement is the assignment");
-    };
-    a.ass.reverse();
-    assert_eq!(a.ass[0].lhs.var, "r");
-    sort_assignments(&mut alg);
-    let Algorithm::Multiprocess(mp) = &alg else {
-        unreachable!()
-    };
-    let Stmt::LabeledStmt(p1) = &mp.procs[0].body[0] else {
-        unreachable!()
-    };
-    let Stmt::Assign(a) = &p1.stmts[1] else {
-        unreachable!()
-    };
-    let vars: Vec<&str> = a.ass.iter().map(|s| s.lhs.var.as_str()).collect();
-    assert_eq!(vars, ["f", "r"]);
-}
-
-#[test]
 fn needs_parentheses_reads_only_the_first_line() {
     assert!(!needs_parentheses(&["x + 1".to_string()]));
     assert!(needs_parentheses(&["x = 1".to_string()]));

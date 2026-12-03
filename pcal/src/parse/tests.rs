@@ -89,37 +89,6 @@ fn process_options_applies_the_options_statement() {
     assert_eq!(p, IntPair::new(2, 0));
 }
 
-#[test]
-fn strings_comments_and_braces_are_skipped_like_java() {
-    assert_eq!(find_end_of_string("x \"a\\\"b\" y", 2, 0).unwrap(), 8);
-    let err = find_end_of_string("x \"ab", 2, 4).unwrap_err();
-    assert_eq!(
-        err.message,
-        "Unterminated string begun at line \n    line 5, column 3"
-    );
-
-    let c = lines(&["a (* b (* c *) d", "e *) f"]);
-    let mut p = IntPair::new(0, 2);
-    goto_end_of_comment(&c, &mut p).unwrap();
-    assert_eq!(p, IntPair::new(1, 4));
-    let mut p = IntPair::new(0, 2);
-    let err = goto_end_of_comment(&lines(&["a (* b", "c"]), &mut p).unwrap_err();
-    assert_eq!(
-        err.message,
-        "Unterminated comment begun at line \n    line 3, column 1"
-    );
-    assert_eq!(p, IntPair::new(2, 0));
-
-    let b = lines(&["{ a { b } \"}\" (* } *) c \\* }", "} d"]);
-    let mut p = IntPair::new(0, 0);
-    find_matching_brace(&b, &mut p, "nomatch").unwrap();
-    assert_eq!(p, IntPair::new(1, 1));
-    let mut p = IntPair::new(0, 0);
-    let err = find_matching_brace(&lines(&["{ a"]), &mut p, "nomatch").unwrap_err();
-    assert_eq!(err.message, "nomatch");
-    assert_eq!(p, IntPair::new(1, 0));
-}
-
 /// The one-line expression of `toks`, each token one space after the last, as the harness
 /// builds them
 fn ex(line: i32, toks: &[&str]) -> TLAExpr {

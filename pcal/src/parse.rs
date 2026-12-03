@@ -2646,45 +2646,6 @@ pub fn find_token(lines: &[String], cur_loc: &mut IntPair, tok: &str, msg: &str)
     Ok(())
 }
 
-/// `ParseAlgorithm.FindMatchingBrace`: from the `{` at `cur_loc`, moves `cur_loc` just past
-/// its matching `}`, skipping comments and strings, or fails with `msg`
-pub fn find_matching_brace(lines: &[String], cur_loc: &mut IntPair, msg: &str) -> PcalResult<()> {
-    cur_loc.two += 1;
-    while cur_loc.one < lines.len() {
-        let mut cur_line = chars_of(&lines[cur_loc.one]);
-        while cur_loc.two < cur_line.len() {
-            cur_loc.two = next_brace_quote_or_comment_col(&cur_line, cur_loc.two);
-            if cur_loc.two < cur_line.len() {
-                let c = cur_line[cur_loc.two];
-                if c == '}' {
-                    cur_loc.two += 1;
-                    return Ok(());
-                } else if c == '{' {
-                    find_matching_brace(lines, cur_loc, msg)?;
-                    cur_line = chars_of(&lines[cur_loc.one]);
-                } else if c == '('
-                    && cur_loc.two + 1 < cur_line.len()
-                    && cur_line[cur_loc.two + 1] == '*'
-                {
-                    goto_end_of_comment(lines, cur_loc)?;
-                    cur_line = chars_of(&lines[cur_loc.one]);
-                } else if c == '\\'
-                    && cur_loc.two + 1 < cur_line.len()
-                    && cur_line[cur_loc.two + 1] == '*'
-                {
-                    cur_loc.two = cur_line.len();
-                } else if c == '"' {
-                    cur_loc.two =
-                        find_end_of_string(&lines[cur_loc.one], cur_loc.two, cur_loc.one)?;
-                }
-            }
-        }
-        cur_loc.one += 1;
-        cur_loc.two = 0;
-    }
-    Err(layout_error(msg))
-}
-
 /// `ParseAlgorithm.NextDelimiterCol`: the first space, `,` or `)` at or after `col`
 fn next_delimiter_col(s: &[char], col: usize) -> usize {
     s[col..]
@@ -2699,21 +2660,6 @@ fn next_space_col(s: &[char], col: usize) -> usize {
         .iter()
         .position(|&c| c == ' ')
         .map_or(s.len(), |p| col + p)
-}
-
-/// `ParseAlgorithm.NextBraceQuoteOrCommentCol`: the first `{`, `}`, `"`, `(*` or `\*` at or
-/// after `col`
-fn next_brace_quote_or_comment_col(s: &[char], col: usize) -> usize {
-    let mut i = col;
-    while i < s.len() {
-        let c = s[i];
-        let next_is_star = s.get(i + 1) == Some(&'*');
-        if c == '{' || c == '}' || c == '"' || ((c == '(' || c == '\\') && next_is_star) {
-            return i;
-        }
-        i += 1;
-    }
-    s.len()
 }
 
 /// `ParseAlgorithm.NextNonIdChar`: the index of the first character at or after `col` that
@@ -2753,81 +2699,6 @@ pub fn goto_next_non_space(lines: &[String], cur_loc: &mut IntPair) -> String {
         }
     }
     lines.get(cur_loc.one).cloned().unwrap_or_default()
-}
-
-/// `ParseAlgorithm.findEndOfString`: the index just past the `"` closing the string that
-/// starts at `loc` in `s`, which is line `line` (0-based)
-pub fn find_end_of_string(s: &str, loc: usize, line: usize) -> PcalResult<usize> {
-    let chars = chars_of(s);
-    let mut pos = loc + 1;
-    let mut found = false;
-    while !found && pos < chars.len() {
-        let c = chars[pos];
-        if c == '"' {
-            found = true;
-        } else if c == '\\' && pos + 1 < chars.len() {
-            pos += 1;
-        }
-        pos += 1;
-    }
-    if !found {
-        return Err(PcalError::at(
-            ErrorKind::Layout,
-            format!(
-                "Unterminated string begun at line \n    line {}, column {}",
-                line + 1,
-                loc + 1
-            ),
-            line as i32 + 1,
-            loc as i32 + 1,
-        ));
-    }
-    Ok(pos)
-}
-
-/// `ParseAlgorithm.gotoEndOfComment`: from the `(*` at `cur_loc`, moves `cur_loc` just past
-/// the `*)` that closes it, counting nested comments
-pub fn goto_end_of_comment(lines: &[String], cur_loc: &mut IntPair) -> PcalResult<()> {
-    let mut found = false;
-    let mut cur_line = chars_of(&lines[cur_loc.one]);
-    cur_loc.two += 2;
-    while !found && cur_loc.one < lines.len() {
-        while !found && cur_loc.two < cur_line.len() {
-            let c = cur_line[cur_loc.two];
-            if c == '(' && cur_loc.two + 1 < cur_line.len() && cur_line[cur_loc.two + 1] == '*' {
-                goto_end_of_comment(lines, cur_loc)?;
-                cur_line = chars_of(&lines[cur_loc.one]);
-            } else if c == '*'
-                && cur_loc.two + 1 < cur_line.len()
-                && cur_line[cur_loc.two + 1] == ')'
-            {
-                cur_loc.two += 2;
-                found = true;
-            } else {
-                cur_loc.two += 1;
-            }
-        }
-        if !found {
-            cur_loc.one += 1;
-            cur_loc.two = 0;
-            if cur_loc.one < lines.len() {
-                cur_line = chars_of(&lines[cur_loc.one]);
-            }
-        }
-    }
-    if !found {
-        return Err(PcalError::at(
-            ErrorKind::Layout,
-            format!(
-                "Unterminated comment begun at line \n    line {}, column {}",
-                cur_loc.one + 1,
-                cur_loc.two + 1
-            ),
-            cur_loc.one as i32 + 1,
-            cur_loc.two as i32 + 1,
-        ));
-    }
-    Ok(())
 }
 
 /// `ParseAlgorithm.ProcessOptions`: reads a `PlusCal options (...)` statement at `cur_loc`
