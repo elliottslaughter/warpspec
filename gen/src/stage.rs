@@ -683,6 +683,11 @@ fn shape(g: &Gen, v: &V) -> Option<CV> {
                 .collect::<Option<_>>()?,
         ),
         V::Tup(xs) => CV::Tup(xs.iter().map(|x| shape(g, x)).collect::<Option<_>>()?),
+        V::Fun(kv) => CV::fun(
+            kv.iter()
+                .map(|(k, x)| Some((k.clone(), shape(g, x)?)))
+                .collect::<Option<_>>()?,
+        ),
         _ => return None,
     })
 }
@@ -842,7 +847,8 @@ fn seq_graph(v: &V) -> Option<Vec<(CV, V)>> {
         .then_some(g)
 }
 
-/// A function-like value of the same kind as `like`, from a graph
+/// A function-like value of the same kind as `like`, from a graph. A tuple stays one, as
+/// TLC keeps the interval a tuple's domain is, while a constant on 1..n becomes a function
 fn regraph(like: &V, g: Vec<(CV, V)>) -> V {
     let out = match like {
         V::Rec(_) | V::C(CV::Rec(_)) => V::Rec(
@@ -859,7 +865,8 @@ fn regraph(like: &V, g: Vec<(CV, V)>) -> V {
                 })
                 .collect(),
         ),
-        V::Tup(_) | V::C(CV::Tup(_)) => V::Tup(g.into_iter().map(|(_, v)| v).collect()),
+        // a constant on 1..n may be a function TLC built on a set rather than an interval
+        V::Tup(_) => V::Tup(g.into_iter().map(|(_, v)| v).collect()),
         _ => V::Fun(g),
     };
     norm(out)
@@ -1935,7 +1942,13 @@ impl<'a> Gen<'a> {
                 for ((k, x), (_, y)) in g.into_iter().zip(h) {
                     out.push((k, self.select(cx, c, x, y)?));
                 }
-                regraph(&a, out)
+                // a tuple only where both are, as either may be what TLC holds
+                let like = match (&a, &b) {
+                    (V::Tup(_), V::Tup(_)) => a,
+                    (V::Tup(_), _) | (_, V::Tup(_)) => V::Fun(vec![]),
+                    _ => a,
+                };
+                regraph(&like, out)
             }
         })
     }
@@ -7244,10 +7257,13 @@ impl<'a> Gen<'a> {
                     kv.push((k, self.ev(cx, &e2, body)?));
                 }
                 kv.sort_by(|a, b| a.0.cmp(&b.0));
+                // TLC keeps an interval domain, which decides how the function compares, so
+                // a function on a set that happens to be 1..n is no tuple
                 let like = if kv
                     .iter()
                     .enumerate()
                     .all(|(i, (k, _))| *k == CV::Int(i as i64 + 1))
+                    && matches!(bounds.as_slice(), [b] if !b.tuple && self.interval_set(env, &b.set))
                 {
                     V::Tup(vec![])
                 } else {
@@ -7349,11 +7365,11 @@ impl<'a> Gen<'a> {
                 };
                 let mut probe = cx.clone();
                 let why = match self.ev(&mut probe, env, f) {
-                    Ok(fv) if !Self::adds_errors(cx, &probe) => {
+                    Ok(fv) if !Self::adds_checks(cx, &probe) => {
                         *cx = probe;
                         return self.apply_args(cx, env, &fv, args);
                     }
-                    Ok(_) => "applying a function at one key, whose other keys may raise errors"
+                    Ok(_) => "applying a function at one key, whose other keys may add checks"
                         .to_string(),
                     Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => m,
                     Err(m) => return Err(m),
@@ -7469,6 +7485,25 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Whether set expression `s` is an interval `a..b`, possibly named through definitions
+    /// without parameters, which TLC keeps as the domain of a function built on it
+    fn interval_set(&self, env: &Env<'a>, s: &'a Ast) -> bool {
+        /// The most names followed
+        const MAX_NAMES: usize = 32;
+        let (mut s, mut env) = (s, env.clone());
+        for _ in 0..MAX_NAMES {
+            let Ast::Ident(n) = s else {
+                return matches!(s, Ast::Bin("..", ..));
+            };
+            (s, env) = match (lookup(&env, n), self.op_named(&env, n)) {
+                (Some(Bind::Lazy(x, e)), _) => (*x, e.clone()),
+                (_, Some(Bind::Op([], _, body, e))) => (body, e),
+                _ => return false,
+            };
+        }
+        false
+    }
+
     /// `fv[a1, ...]`, the arguments as one key, or a tuple of them
     fn apply_args(&self, cx: &mut Cx, env: &Env<'a>, fv: &V, args: &'a [Ast]) -> R<V> {
         let mut ks = Vec::new();
@@ -7483,16 +7518,10 @@ impl<'a> Gen<'a> {
         self.apply(cx, fv, &k)
     }
 
-    /// Whether staging into `probe`, a copy of `cx`, raised an error check `cx` lacks
-    fn adds_errors(cx: &Cx, probe: &Cx) -> bool {
-        let errors = |c: &Cx| -> Vec<String> {
-            c.checks
-                .iter()
-                .filter(|(_, k)| *k == Kind::Error)
-                .map(|(code, _)| code.clone())
-                .collect()
-        };
-        errors(cx) != errors(probe)
+    /// Whether staging into `probe`, a copy of `cx`, added a check `cx` lacks, which would
+    /// stop or prune the run at a key TLC never evaluates
+    fn adds_checks(cx: &Cx, probe: &Cx) -> bool {
+        cx.checks != probe.checks
     }
 
     /// `[x \in S |-> e][k]` as TLC evaluates it, at k alone, taken apart by each constant a

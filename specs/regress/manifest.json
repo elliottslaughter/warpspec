@@ -2004,6 +2004,60 @@
           "stateDepth": 2
         }
       ]
+    },
+    {
+      "path": "specs/regress/MapSortShapes.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapSortShapesTuple.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 6,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapLazyOverflow.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapLazyOverflow.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapTypedSure.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapTypedSure.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapTupleSource.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapTupleSourceInterval.cfg",
+          "result": "evaluation error: Interval"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapPairSingle.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapPairSingle.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 6,
+          "stateDepth": 1
+        }
+      ]
     }
   ]
 }

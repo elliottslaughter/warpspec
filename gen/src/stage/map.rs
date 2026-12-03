@@ -145,6 +145,64 @@ pub(super) fn tlc_eq(a: &CV, b: &CV) -> Option<bool> {
     }
 }
 
+/// Whether TLC may stop ordering `a` against `b` in either direction, as sorting a set
+/// compares its members both ways. A record takes the other side as a record whatever the
+/// sizes, so a function on a key that is no string stops it; a function on an interval
+/// tests each key of one as large an integer; otherwise sizes come first, then the keys and
+/// then the values in order up to the first pair that differs
+pub(super) fn order_stops(a: &CV, b: &CV) -> bool {
+    let (ca, cb) = (cv_class(a), cv_class(b));
+    if clashes(ca, cb) {
+        return true;
+    }
+    if ca != cb {
+        return false;
+    }
+    // Some(stop) once a pair stops TLC or differs, None where every pair is equal
+    let first = |xs: &[&CV], ys: &[&CV]| -> Option<bool> {
+        xs.iter().zip(ys).find_map(|(x, y)| {
+            if order_stops(x, y) {
+                Some(true)
+            } else {
+                (x != y).then_some(false)
+            }
+        })
+    };
+    match (a, b) {
+        _ if ca == Class::Fun => {
+            let (Some(ga), Some(gb)) = (a.graph(), b.graph()) else {
+                return false;
+            };
+            let all = |g: &[(CV, CV)], f: fn(&CV) -> bool| g.iter().all(|(k, _)| f(k));
+            let named = |g: &[(CV, CV)]| all(g, |k| matches!(k, CV::Str(_)));
+            if !ga.is_empty() && !gb.is_empty() && named(&ga) != named(&gb) {
+                return true;
+            }
+            if ga.len() != gb.len() {
+                return false;
+            }
+            let ints = |g: &[(CV, CV)]| all(g, |k| matches!(k, CV::Int(_)));
+            if ints(&ga) != ints(&gb) {
+                return true;
+            }
+            let (ka, va): (Vec<&CV>, Vec<&CV>) = ga.iter().map(|(k, v)| (k, v)).unzip();
+            let (kb, vb): (Vec<&CV>, Vec<&CV>) = gb.iter().map(|(k, v)| (k, v)).unzip();
+            first(&ka, &kb).unwrap_or_else(|| first(&va, &vb).unwrap_or(false))
+        }
+        (CV::Set(xs), CV::Set(ys)) => {
+            let xs: Vec<&CV> = xs.iter().collect();
+            let ys: Vec<&CV> = ys.iter().collect();
+            xs.len() == ys.len() && first(&xs, &ys).unwrap_or(false)
+        }
+        _ => false,
+    }
+}
+
+/// Whether TLC stops testing `a` and `b` for equality
+fn eq_stops(a: &CV, b: &CV) -> bool {
+    tlc_eq(a, b).is_none()
+}
+
 /// The kinds of values two of which TLC compares without error, such as two functions on keys
 /// of one kind whose values are again of one shape
 #[derive(PartialEq, Eq, Debug)]
@@ -250,11 +308,16 @@ fn may_clash(a: &Form, b: &Form) -> bool {
     }
 }
 
-/// The members at indices `yi` of universe `u` that TLC cannot compare with each member at
-/// indices `xi`, listing only the members with one. Members are grouped by form, so only
-/// pairs of forms that may clash are compared; past a limit the generator refuses rather
-/// than leave a clash unchecked
-fn clash_pairs(u: &Univ, xi: &[usize], yi: &[usize]) -> R<Vec<(usize, Vec<usize>)>> {
+/// The members at indices `yi` of universe `u` that `stops` says TLC cannot compare with
+/// each member at indices `xi`, listing only the members with one. Members are grouped by
+/// form, so only pairs of forms that may clash are compared; past a limit the generator
+/// refuses rather than leave a clash unchecked
+fn clash_pairs(
+    u: &Univ,
+    xi: &[usize],
+    yi: &[usize],
+    stops: fn(&CV, &CV) -> bool,
+) -> R<Vec<(usize, Vec<usize>)>> {
     /// The most pairs of members of two forms the generator compares
     const MAX_PAIRS: usize = 1 << 20;
     let group = |ix: &[usize]| -> BTreeMap<Form, Vec<usize>> {
@@ -284,7 +347,7 @@ fn clash_pairs(u: &Univ, xi: &[usize], yi: &[usize]) -> R<Vec<(usize, Vec<usize>
                 let js: Vec<usize> = ys
                     .iter()
                     .copied()
-                    .filter(|&j| tlc_eq(&u.list[i], &u.list[j]).is_none())
+                    .filter(|&j| stops(&u.list[i], &u.list[j]))
                     .collect();
                 if !js.is_empty() {
                     out.entry(i).or_default().extend(js);
@@ -340,14 +403,15 @@ impl<'a> Gen<'a> {
     /// TLC's error comparing two sets of keys, bitsets `xa` and `xb` over `keys`, as a sure
     /// part and a part whose order the run does not follow. Sets of one size compare member
     /// by member in order, stopping at the first pair that differs, and a pair it cannot
-    /// compare stops it. Each set TLC builds holds keys of one class, as building one
-    /// compares its members, so two sets whose classes clash stop it at their first members.
-    /// TLC orders model values before any other value, so the other members are compared
-    /// only where both sets hold the same ones. Among themselves it orders them in an order
-    /// the run does not know, so where the sets differ in a typed model value that may meet
-    /// a value it cannot be compared with, the run stops; an untyped one is only unequal to
-    /// any other value. An earlier pair where two functions or sets of one class clash only
-    /// within may also end the comparison, unless each set holds that one key
+    /// compare stops it. Each set TLC builds holds keys of one class besides untyped model
+    /// values, as building one compares its members, so two sets whose classes clash stop it
+    /// at their first members. TLC orders untyped model values before any value that is no
+    /// model value, so the other members are compared only where both hold the same ones.
+    /// Among model values it orders them in an order the run does not know, so where the sets
+    /// also hold untyped ones and differ in a typed model value that may meet a value it
+    /// cannot be compared with, the run stops; with no untyped one, their least members meet
+    /// first. An earlier pair where two functions or sets of one class clash only within may
+    /// also end the comparison, unless each set holds that one key
     pub(super) fn keys_clash(
         &self,
         cx: &mut Cx,
@@ -357,35 +421,40 @@ impl<'a> Gen<'a> {
     ) -> R<(V, V)> {
         let no = || V::C(CV::Bool(false));
         let by = key_classes(keys);
-        let models: Vec<usize> = by
-            .iter()
-            .filter(|(c, _)| matches!(c, Class::Model(_)))
-            .flat_map(|(_, ix)| ix.iter().copied())
-            .collect();
+        let untyped: Vec<usize> = by.get(&Class::Model(None)).cloned().unwrap_or_default();
         let rest: Vec<usize> = by
             .iter()
             .filter(|(c, _)| !matches!(c, Class::Model(_)))
             .flat_map(|(_, ix)| ix.iter().copied())
             .collect();
         let one_code = format!("{} == 1", Self::count_code(&select(xa, &rest)));
-        let (mut sure, mut unsure, mut typed) = (no(), no(), no());
+        // class clashes, apart for those with a typed model value, whose order differs
+        let (mut plain, mut models) = (no(), no());
+        let (mut unsure, mut typed) = (no(), no());
         for (x, xi) in &by {
             for (y, yi) in &by {
                 if clashes(*x, *y) {
                     let pa = self.holds_any(cx, xa, xi);
                     let pb = self.holds_any(cx, xb, yi);
                     let both = self.and(cx, pa, pb)?;
-                    sure = self.or(cx, sure, both)?;
+                    if matches!(x, Class::Model(_)) || matches!(y, Class::Model(_)) {
+                        models = self.or(cx, models, both)?;
+                    } else {
+                        plain = self.or(cx, plain, both)?;
+                    }
                 } else if x == y && matches!(x, Class::Fun | Class::Set) {
-                    let held: Vec<usize> = xi.iter().copied().filter(|&i| may(xa, i)).collect();
-                    for (i, js) in clash_pairs(keys, &held, yi)? {
+                    let held = |ws: &[(String, u64)], ix: &[usize]| -> Vec<usize> {
+                        ix.iter().copied().filter(|&i| may(ws, i)).collect()
+                    };
+                    let pairs = clash_pairs(keys, &held(xa, xi), &held(xb, yi), eq_stops)?;
+                    for (i, js) in pairs {
                         let pa = self.dom_bit(cx, xa, i);
                         let pb = self.holds_any(cx, xb, &js);
                         let both = self.and(cx, pa, pb)?;
                         // sets of one key past the model values compare that pair alone
                         let one = V::B(self.t(cx, "bool", one_code.clone()));
                         let lone = self.and(cx, both.clone(), one.clone())?;
-                        sure = self.or(cx, sure, lone)?;
+                        plain = self.or(cx, plain, lone)?;
                         let many = self.not(cx, one)?;
                         let both = self.and(cx, both, many)?;
                         unsure = self.or(cx, unsure, both)?;
@@ -409,7 +478,7 @@ impl<'a> Gen<'a> {
                 typed = self.or(cx, typed, hit)?;
             }
         }
-        if [&sure, &unsure, &typed]
+        if [&plain, &models, &unsure, &typed]
             .iter()
             .all(|c| matches!(c, V::C(CV::Bool(false))))
         {
@@ -420,25 +489,35 @@ impl<'a> Gen<'a> {
             "bool",
             format!("{} == {}", Self::count_code(xa), Self::count_code(xb)),
         ));
-        // the members past the model values meet only where both hold the same ones, or
-        // where each set holds one member, which is compared alone
-        let models_same = if models.is_empty() {
-            V::C(CV::Bool(true))
+        // the members past the untyped model values meet only where both hold the same
+        // ones, or where each set holds one member, which is compared alone; a typed model
+        // value meets the other set's least member only where neither holds an untyped one
+        let (untyped_same, none_untyped) = if untyped.is_empty() {
+            (V::C(CV::Bool(true)), V::C(CV::Bool(true)))
         } else {
-            self.masks_eq(cx, &select(xa, &models), &select(xb, &models))?
+            let same = self.masks_eq(cx, &select(xa, &untyped), &select(xb, &untyped))?;
+            let ua = self.holds_any(cx, xa, &untyped);
+            let ub = self.holds_any(cx, xb, &untyped);
+            let some = self.or(cx, ua, ub)?;
+            (same, self.not(cx, some)?)
         };
         let both_one = {
             let x1 = V::B(self.t(cx, "bool", format!("{} == 1", Self::count_code(xa))));
             self.and(cx, count.clone(), x1)?
         };
-        let past = self.or(cx, models_same.clone(), both_one.clone())?;
+        let past = self.or(cx, untyped_same.clone(), both_one.clone())?;
+        let plain = self.and(cx, plain, past)?;
+        let first = self.or(cx, none_untyped.clone(), both_one.clone())?;
+        let models = self.and(cx, models, first)?;
+        let sure = self.or(cx, plain, models)?;
         let sure = self.and(cx, sure, count.clone())?;
-        let sure = self.and(cx, sure, past)?;
         let unsure = self.and(cx, unsure, count.clone())?;
-        let unsure = self.and(cx, unsure, models_same)?;
+        let unsure = self.and(cx, unsure, untyped_same)?;
         let lone = self.not(cx, both_one)?;
         let typed = self.and(cx, typed, count)?;
         let typed = self.and(cx, typed, lone)?;
+        let open = self.not(cx, none_untyped)?;
+        let typed = self.and(cx, typed, open)?;
         let unsure = self.or(cx, unsure, typed)?;
         Ok((sure, unsure))
     }
@@ -675,7 +754,14 @@ impl<'a> Gen<'a> {
         let no = || V::C(CV::Bool(false));
         match (a, b) {
             (V::C(_) | V::E(..), _) => Ok((self.cmp_clash(cx, a, &V::C(b.clone()))?, no())),
-            (V::Tup(xs), CV::Tup(ys)) if xs.len() == ys.len() => {
+            (V::Tup(_) | V::Fun(_), CV::Tup(ys))
+                if super::seq_graph(a).is_some_and(|g| g.len() == ys.len()) =>
+            {
+                let xs: Vec<V> = graph(a)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(_, x)| x)
+                    .collect();
                 let (mut sure, mut unsure, mut reached) = (no(), no(), V::C(CV::Bool(true)));
                 for (x, y) in xs.iter().zip(ys) {
                     let (s, u) = self.clash_with(cx, x, y)?;
@@ -691,8 +777,10 @@ impl<'a> Gen<'a> {
                 }
                 Ok((sure, unsure))
             }
-            // tuples of two lengths are unequal before any element is compared
-            (V::Tup(_), CV::Tup(_)) => Ok((no(), no())),
+            // functions on 1..n of two lengths are unequal before any element is compared
+            (V::Tup(_) | V::Fun(_), CV::Tup(_)) if super::seq_graph(a).is_some() => {
+                Ok((no(), no()))
+            }
             (V::Set(..), CV::Set(_)) => {
                 let c = V::C(b.clone());
                 let Some(w) = self.join_univ(a, &c) else {
@@ -761,7 +849,7 @@ impl<'a> Gen<'a> {
                     || matches!(a, Class::Model(Some(_)))
                     || (a == b
                         && matches!(a, Class::Fun | Class::Set)
-                        && !clash_pairs(u, &xi, &yi)?.is_empty());
+                        && !clash_pairs(u, &xi, &yi, eq_stops)?.is_empty());
             }
         }
         if !meet {
@@ -978,7 +1066,8 @@ impl<'a> Gen<'a> {
         // a function on an interval of integers, such as a tuple, compares its domain with
         // one as large by testing that each key is an integer, so a model value stops TLC
         // there, while a function on the same integers listed as a set finds a model value
-        // only unequal; a tuple written out is the former, any other value may be either
+        // only unequal; a tuple (written out, from a sequence operator or built on an
+        // interval) is the former, any other value may be either
         let models: Vec<usize> = (0..keys.len())
             .filter(|&i| matches!(&keys.list[i], CV::Model(m) if model_type(m).is_none()))
             .collect();
@@ -1837,8 +1926,8 @@ impl<'a> Gen<'a> {
     /// Raises TLC's error storing a map whose domain, bitset `ws` over `keys`, holds keys TLC
     /// cannot sort, as it sorts a function's domain before the state holding it is kept: keys
     /// of two classes it cannot compare, two of which any sort compares, are its error, while
-    /// two functions or sets that clash only within stop the run, as a sort need not compare
-    /// that pair
+    /// two functions or sets TLC may not order (`order_stops`), such as a record and a tuple,
+    /// stop the run, as a sort need not compare that pair, nor in a known direction
     fn check_sortable(&self, cx: &mut Cx, keys: &Univ, ws: &[(String, u64)]) -> R<()> {
         let by = key_classes(keys);
         let mut sure = V::C(CV::Bool(false));
@@ -1854,7 +1943,7 @@ impl<'a> Gen<'a> {
             }
             if matches!(x, Class::Fun | Class::Set) {
                 let held: Vec<usize> = xi.iter().copied().filter(|&i| may(ws, i)).collect();
-                for (i, js) in clash_pairs(keys, &held, &held)? {
+                for (i, js) in clash_pairs(keys, &held, &held, order_stops)? {
                     let a = self.dom_bit(cx, ws, i);
                     let b = self.holds_any(cx, ws, &js);
                     let both = self.and(cx, a, b)?;

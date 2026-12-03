@@ -143,7 +143,8 @@ Sym == Permutations({a, b})
 }
 
 /// Generates a fixture and runs its invariants on each initial state, one line per state:
-/// its value, then `holds` or the failure `invariants_hold` returns
+/// its value, then `holds` or the failure `invariants_hold` returns, and whether computing
+/// its successors stops the run
 fn init_invariants(name: &str, cfg: &str) -> String {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("maps")
@@ -152,8 +153,14 @@ fn init_invariants(name: &str, cfg: &str) -> String {
     let g = generate(&regress(name), &regress(cfg), &dir.join("model.rs"));
     assert!(g.status.success(), "{}", String::from_utf8_lossy(&g.stderr));
     let main = r#"mod model;
+use model::*;
+struct Over(bool);
+impl Sink for Over {
+    fn generated(&mut self) {}
+    fn emit(&mut self, _: &State) {}
+    fn overflow(&mut self) { self.0 = true; }
+}
 fn main() {
-    use model::*;
     for s in INIT {
         let mut text = String::new();
         trace::fmt_state(&s, &mut text).unwrap();
@@ -167,7 +174,10 @@ fn main() {
             Some(n) if code & INV_EVAL_ERROR != 0 => format!("error evaluating {n}"),
             Some(n) => format!("violated {n}"),
         };
-        println!("{text}: {verdict}");
+        let mut next = Over(false);
+        successors(&s, &Params, &mut next);
+        let stop = if next.0 { ", next stops" } else { "" };
+        println!("{text}: {verdict}{stop}");
     }
 }
 "#;
@@ -249,5 +259,17 @@ fn comparisons_whose_order_tlc_keeps_apart_stop_the_run() {
     assert_eq!(
         init_invariants("MapTupleModel.tla", "MapTupleModelConst.cfg"),
         "/\\ d = {m}\n/\\ x = 0: encoding overflow in Const\n/\\ d = {m, 0}\n/\\ x = 0: holds\n"
+    );
+    // so may [i \in {1} |-> x], which TLC builds on the set {1}, while the run holds it as
+    // it holds a function on the interval 1..1
+    assert_eq!(
+        init_invariants("MapTupleSource.tla", "MapTupleSourceSet.cfg"),
+        "/\\ d = {m}\n/\\ x = 0: encoding overflow in OnSet\n/\\ d = {m, 0}\n/\\ x = 0: holds\n"
+    );
+    // storing a domain that holds [a |-> 0] and <<1, 2>> stops TLC only where its sort
+    // takes the record first
+    assert_eq!(
+        init_invariants("MapSortShapes.tla", "MapSortShapesMixed.cfg"),
+        "f = ([a |-> 0] :> 0): holds, next stops\nf = (<<1>> :> 0): holds\n"
     );
 }

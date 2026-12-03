@@ -391,3 +391,8 @@ specs/regress/MapProductKeyInt.cfg	s_specs_regress_mapproductkeyint	success 4/8/
 specs/regress/SetClashWide.cfg	s_specs_regress_setclashwide	evaluation error: Inv	error evaluating invariant Inv	PASS
 specs/regress/MapLazyChecks.cfg	s_specs_regress_maplazychecks	success 2/4/1	success 2/4/1	PASS
 specs/regress/MapSeqConstraint.cfg	s_specs_regress_mapseqconstraint	success 3/5/2	success 3/5/2	PASS
+specs/regress/MapSortShapesTuple.cfg	s_specs_regress_mapsortshapestuple	success 4/6/2	success 4/6/2	PASS
+specs/regress/MapLazyOverflow.cfg	s_specs_regress_maplazyoverflow	success 2/4/1	success 2/4/1	PASS
+specs/regress/MapTypedSure.cfg	s_specs_regress_maptypedsure	evaluation error: Inv	error evaluating invariant Inv	PASS
+specs/regress/MapTupleSourceInterval.cfg	s_specs_regress_maptuplesourceinterval	evaluation error: Interval	error evaluating invariant Interval	PASS
+specs/regress/MapPairSingle.cfg	s_specs_regress_mappairsingle	success 3/6/1	success 3/6/1	PASS
