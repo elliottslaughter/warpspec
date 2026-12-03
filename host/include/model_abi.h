@@ -1,4 +1,4 @@
-/* The warpspec model ABI, version 2, for C99 (host/src/model_abi.rs is the reference)
+/* The warpspec model ABI, version 3, for C99 (host/src/model_abi.rs is the reference)
  *
  * A model library exports `warpspec_model_vtable`, returning a table that stays valid while
  * the library is loaded. A state is `words` 64-bit words. Every callback may run on many
@@ -6,7 +6,10 @@
  * Within one call the model calls the emit function or visitor it was handed from one thread
  * at a time, and every state it emits is 8-byte aligned and not NULL. The runner never calls
  * back into the model from inside an emit callback. A library with temporal liveness checks
- * (`checks`) must not set has_symmetry; initial and `[][A]_v` conjuncts may. Version 2 appends overflow_slot to version 1's table; a runner reads both
+ * (`checks`) must not set has_symmetry; initial and `[][A]_v` conjuncts may. Version 2 appends
+ * overflow_slot to version 1's table; a runner reads both. Version 3 keeps version 2's layout:
+ * successors reports its first overflow where Next meets it among the kept successors, and
+ * traced_successors reports each copy of a successor, which --dump-dot and --coverage need
  */
 #ifndef WARPSPEC_MODEL_ABI_H
 #define WARPSPEC_MODEL_ABI_H
@@ -15,9 +18,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define WS_ABI_VERSION 2u
+#define WS_ABI_VERSION 3u
 
-/* successors events */
+/* successors events, in the order Next generates the successors */
 #define WS_SUCC_KEPT 0u        /* generated, kept by the CONSTRAINT; `state` points at it */
 #define WS_SUCC_CONSTRAINED 1u /* generated, pruned by the CONSTRAINT */
 #define WS_SUCC_OVERFLOW 2u    /* a value left the encoding or raised an error; stops the run, and
@@ -128,6 +131,7 @@ typedef struct {
     uint32_t (*init)(void *ctx, ws_emit_state emit, void *user);
     /* one event per successor Next generates (none is a deadlock); returns 0 */
     uint32_t (*successors)(void *ctx, const uint64_t *state, ws_emit_successor emit, void *user);
+    /* each kept successor with the slot that built it, once per copy, in successors' order */
     uint32_t (*traced_successors)(void *ctx, const uint64_t *state, ws_emit_traced emit, void *user);
     uint32_t (*invariants_hold)(void *ctx, const uint64_t *state);
     uint32_t (*decode_var)(void *ctx, const uint64_t *state, size_t var, const ws_value_visitor *v, void *user);

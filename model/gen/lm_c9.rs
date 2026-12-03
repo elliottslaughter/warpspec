@@ -93,7 +93,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["clock", "req", "ack", "network", "crit"];
-/// The TLC action each slot belongs to, the name a counterexample trace gives its step
+/// The TLC action each slot belongs to: the call with its constant arguments where TLC
+/// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Request(1)", "Enter(1)", "Exit(1)", "Request(2)", "Enter(2)", "Exit(2)", "Request(3)", "Enter(3)", "Exit(3)", "ReceiveRequest(1,2)", "ReceiveRequest(1,2)", "ReceiveAck(1,2)", "ReceiveAck(1,2)", "ReceiveRelease(1,2)", "ReceiveRelease(1,2)", "ReceiveRequest(1,3)", "ReceiveRequest(1,3)", "ReceiveAck(1,3)", "ReceiveAck(1,3)", "ReceiveRelease(1,3)", "ReceiveRelease(1,3)", "ReceiveRequest(2,1)", "ReceiveRequest(2,1)", "ReceiveAck(2,1)", "ReceiveAck(2,1)", "ReceiveRelease(2,1)", "ReceiveRelease(2,1)", "ReceiveRequest(2,3)", "ReceiveRequest(2,3)", "ReceiveAck(2,3)", "ReceiveAck(2,3)", "ReceiveRelease(2,3)", "ReceiveRelease(2,3)", "ReceiveRequest(3,1)", "ReceiveRequest(3,1)", "ReceiveAck(3,1)", "ReceiveAck(3,1)", "ReceiveRelease(3,1)", "ReceiveRelease(3,1)", "ReceiveRequest(3,2)", "ReceiveRequest(3,2)", "ReceiveAck(3,2)", "ReceiveAck(3,2)", "ReceiveRelease(3,2)", "ReceiveRelease(3,2)"];
 
 pub type State = [u64; W];
@@ -4123,16 +4124,16 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v2660: bool = v2653 & v2654;
     let v2661: bool = v2654 & v2652;
     let v2662: bool = v2654 & v2653;
-    let v2664: bool = !v2656;
-    let v2666: bool = !v2657;
+    let v2664: bool = !v2658;
+    let v2666: bool = !v2661;
     let v2667: bool = v2664 & v2666;
-    let v2669: bool = !v2658;
+    let v2669: bool = !v2656;
     let v2670: bool = v2667 & v2669;
-    let v2673: bool = !v2660;
+    let v2673: bool = !v2662;
     let v2674: bool = v2670 & v2673;
-    let v2676: bool = !v2661;
+    let v2676: bool = !v2657;
     let v2677: bool = v2674 & v2676;
-    let v2679: bool = !v2662;
+    let v2679: bool = !v2660;
     let v2680: bool = v2677 & v2679;
     if !(v2650) {
         return 1;
@@ -4381,7 +4382,7 @@ pub mod trace {
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
                 if r & 3 == super::BUILT && r >> 2 > 0 {
-                    f(k, &t);
+                    for _ in 0..r >> 2 { f(k, &t); }
                 }
             }
             w += 1;

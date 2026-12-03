@@ -299,24 +299,37 @@ unsafe extern "C" fn successors(
             (m.entry.successors)(s, buf.sink());
             buf.finish();
         }
-        // one event per successor Next generated: the kept ones, an overflow, and the ones
-        // the CONSTRAINT pruned
-        for t in buf.states() {
+        // one event per successor Next generated: the kept ones with the overflows where the
+        // first came among them (the sink places only the first), then the ones the
+        // CONSTRAINT pruned
+        let at = buf.overflow_at().unwrap_or(usize::MAX);
+        for (i, t) in buf.states().enumerate() {
+            if i == at {
+                emit_overflows(emit, user, buf.overflow_count());
+            }
             // SAFETY: the ABI's emit contract; `t` is one aligned state
             unsafe { emit(user, SUCC_KEPT, t.as_ptr()) };
         }
-        let mut rest = buf.generated_count().saturating_sub(buf.len() as u64);
-        if buf.overflowed() {
-            // SAFETY: as above; an overflow carries no state
-            unsafe { emit(user, SUCC_OVERFLOW, std::ptr::null()) };
-            rest = rest.saturating_sub(1);
+        if at >= buf.len() && buf.overflowed() {
+            emit_overflows(emit, user, buf.overflow_count());
         }
+        let rest = buf
+            .generated_count()
+            .saturating_sub(buf.len() as u64 + buf.overflow_count());
         for _ in 0..rest {
             // SAFETY: as above
             unsafe { emit(user, SUCC_CONSTRAINED, std::ptr::null()) };
         }
     });
     0
+}
+
+/// `n` overflow events, which carry no state
+fn emit_overflows(emit: EmitSuccessor, user: *mut c_void, n: u64) {
+    for _ in 0..n {
+        // SAFETY: the ABI's emit contract; an overflow carries no state
+        unsafe { emit(user, SUCC_OVERFLOW, std::ptr::null()) };
+    }
 }
 
 unsafe extern "C" fn traced_successors(

@@ -46,7 +46,7 @@ fn every_model_lowers_to_both_dialects() {
     let m = lower(&model("ewd998_n3")).expect("lowers");
     assert_eq!(m.meta.words, 1);
     assert_eq!(m.meta.init.len(), 192);
-    assert_eq!(m.meta.init[..2], [750492, 67859356]);
+    assert_eq!(m.meta.init[..2], [614167452, 1151038364]);
     assert_eq!(m.meta.init_generated, 192);
     assert!(!m.meta.check_deadlock);
     assert_eq!(
