@@ -474,12 +474,9 @@ fn run_into(
             return without_trace(opts, report, cuda_found.as_ref(), stop, "");
         }
 
-        // a GPU simulation's replay runs one behavior with the drivers any CPU runner holds,
-        // so it needs no cargo either
-        if matches!(backend, Backend::Cpu)
-            && opts.cpu_backend.wants_lowering()
-            && cuda_found.as_ref().is_none_or(|f| f.replay.is_some())
-        {
+        // a CUDA violation's trace, from the search's rerun or a simulation's replay, comes
+        // from the zero-rustc runner like any CPU check's, so it needs no cargo either
+        if matches!(backend, Backend::Cpu) && opts.cpu_backend.wants_lowering() {
             let stage = if zero {
                 zero_rustc_stage(opts, report, &cache, &generated, &files.c_lib, &model_dir)
             } else {

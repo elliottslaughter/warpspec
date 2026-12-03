@@ -1715,6 +1715,47 @@ fn nvrtc_names_a_target_it_does_not_support() {
     );
 }
 
+/// A violation the exhaustive CUDA search finds gets its counterexample trace from the
+/// zero-rustc CPU runner, with no cargo on PATH: the search's rerun lowers the model for the
+/// Cranelift JIT as a CPU check does. Skipped where no CUDA device runs the search
+#[test]
+#[cfg(target_os = "linux")]
+fn a_cuda_violation_is_traced_without_cargo() {
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+        .args(["check", "cli/tests/specs/Jugs.tla", "--gpu", "--json"])
+        .arg("--cache-dir")
+        .arg(cache.path())
+        .env("WARPSPEC_GEN", generator())
+        // cargo and rustup live under ~/.cargo/bin, which this PATH leaves out
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("WARPSPEC_CUDA_BACKEND")
+        .env_remove("WARPSPEC_CPU_BACKEND")
+        .env_remove("WARPSPEC_NO_GPU")
+        .env_remove("WARPSPEC_ARCH")
+        .env_remove("WARPSPEC_INSTALL_NVRTC")
+        .stdin(std::process::Stdio::null())
+        .current_dir(repo())
+        .output()
+        .expect("run warpspec");
+    let v = json(&out);
+    if v["error"]["kind"] == "gpu_unavailable" {
+        eprintln!("skipped: no CUDA device runs the search here: {v}");
+        return;
+    }
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    assert_eq!(v["backend"], "gpu", "{v}");
+    assert_eq!(v["violation"]["property"], "NotSolved", "{v}");
+    assert_eq!(v["cpu_backend"], "jit", "{v}");
+    assert!(v["trace"].as_array().is_some_and(|t| t.len() > 1), "{v}");
+    assert!(
+        v["notes"]
+            .to_string()
+            .contains("the CPU runner reconstructed its trace"),
+        "{v}"
+    );
+}
+
 /// A model that checks the states its CONSTRAINT prunes, as TLC does, stays off the NVRTC
 /// kernels, whose lowering skips those checks and would pass the violation only a pruned state
 /// shows: `--gpu` refuses it naming the constraint and the invariant, and the default backend
