@@ -1524,6 +1524,216 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     0
 }
 
+/// The `invariants_hold` code of the cfg's INVARIANT at the 1-based index `k` into
+/// `INVARIANT_NAMES` alone, 0 when it holds, so TLC's `-continue` can check every one on an
+/// initial state. A model with TLC's runtime effects gives 0, as each invariant's effects run
+/// only as `invariants_hold` runs them, and the runner checks it that way
+pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
+    let v592: u64 = (s[0] >> 0) & 0x3;
+    let v593: u64 = (s[0] >> 2) & 0x3;
+    let v594: u64 = (s[0] >> 4) & 0x3;
+    let v595: u64 = (s[0] >> 6) & 0x3;
+    let v596: bool = (0x7u64 >> v592) & 1 != 0;
+    let v597: bool = (0x7u64 >> v593) & 1 != 0;
+    let v598: bool = v596 & v597;
+    let v599: bool = (0x7u64 >> v594) & 1 != 0;
+    let v600: bool = (0x7u64 >> v595) & 1 != 0;
+    let v601: bool = v599 & v600;
+    let v602: bool = v598 & v601;
+    let v603: u64 = (s[0] >> 8) & 0x3;
+    let v604: u64 = (s[0] >> 10) & 0x3;
+    let v605: u64 = (s[0] >> 12) & 0x3;
+    let v606: u64 = (s[0] >> 14) & 0x3;
+    let v607: bool = (0x7u64 >> v603) & 1 != 0;
+    let v608: bool = (0x7u64 >> v604) & 1 != 0;
+    let v609: bool = v607 & v608;
+    let v610: bool = (0x7u64 >> v605) & 1 != 0;
+    let v611: bool = (0x7u64 >> v606) & 1 != 0;
+    let v612: bool = v610 & v611;
+    let v613: bool = v609 & v612;
+    let v614: bool = v602 & v613;
+    let v615: u64 = (s[0] >> 16) & 0x3;
+    let v616: u64 = (s[0] >> 18) & 0x3;
+    let v617: u64 = (s[0] >> 20) & 0x3;
+    let v618: u64 = (s[0] >> 22) & 0x3;
+    let v619: bool = (0xfu64 >> v615) & 1 != 0;
+    let v620: bool = (0x7u64 >> v616) & 1 != 0;
+    let v621: bool = v619 & v620;
+    let v622: bool = (0xfu64 >> v617) & 1 != 0;
+    let v623: bool = (0x7u64 >> v618) & 1 != 0;
+    let v624: bool = v622 & v623;
+    let v625: bool = v621 & v624;
+    let v626: bool = v614 & v625;
+    let v627: u64 = (s[0] >> 36) & 0x1;
+    let v628: u64 = (s[0] >> 24) & 0x3;
+    let v629: u64 = (s[0] >> 37) & 0x1;
+    let v630: u64 = (s[0] >> 26) & 0x3;
+    let v631: bool = (0x3u64 >> v627) & 1 != 0;
+    let v632: bool = (0x7u64 >> v628) & 1 != 0;
+    let v633: bool = v631 & v632;
+    let v634: bool = (0x3u64 >> v629) & 1 != 0;
+    let v635: bool = (0x7u64 >> v630) & 1 != 0;
+    let v636: bool = v634 & v635;
+    let v637: bool = v633 & v636;
+    let v638: bool = v626 & v637;
+    let v640: u64 = (s[0] >> 30) & 0x3;
+    let v641: u64 = (s[0] >> 38) & 0x1;
+    let v642: bool = v641 != 0;
+    let v643: bool = v642 == false;
+    let v644: bool = v642 == true;
+    let v645: bool = v643 | v644;
+    let v646: bool = v638 & v645;
+    let v647: u64 = (s[0] >> 32) & 0x3;
+    let v648: bool = (0x7u64 >> v647) & 1 != 0;
+    let v649: bool = v646 & v648;
+    let v650: u64 = (s[0] >> 34) & 0x3;
+    let v651: bool = (0x7u64 >> v650) & 1 != 0;
+    let v652: bool = v649 & v651;
+    let v653: u64 = (s[0] >> 39) & 0x1;
+    let v654: bool = (0x3u64 >> v653) & 1 != 0;
+    let v655: bool = v652 & v654;
+    let v656: u64 = (s[0] >> 40) & 0x1;
+    let v657: bool = (0x3u64 >> v656) & 1 != 0;
+    let v658: bool = v655 & v657;
+    let v659: bool = v595 == 0;
+    let v660: bool = !v659;
+    let v661: bool = v593 == 1;
+    let v662: bool = v660 | v661;
+    let v663: bool = v595 == 2;
+    let v664: bool = !v663;
+    let v665: bool = (0x6u64 >> v593) & 1 != 0;
+    let v666: bool = v664 | v665;
+    let v667: bool = v662 & v666;
+    let v668: bool = v593 == 0;
+    let v669: bool = !v668;
+    let v670: bool = v595 == 1;
+    let v671: bool = v669 | v670;
+    let v672: bool = v593 == 2;
+    let v673: bool = !v672;
+    let v674: bool = (0x6u64 >> v595) & 1 != 0;
+    let v675: bool = v673 | v674;
+    let v676: bool = v671 & v675;
+    let v677: bool = v667 & v676;
+    let v678: bool = !v643;
+    let v679: bool = v653 == v656;
+    let v680: bool = v678 | v679;
+    let v681: bool = !v661;
+    let v682: bool = !v681;
+    let v683: bool = v592 == 0;
+    let v684: bool = v656 == 0;
+    let v685: bool = v683 & v684;
+    let v686: bool = v592 == 1;
+    let v687: bool = v656 == 1;
+    let v688: bool = v686 & v687;
+    let v689: bool = v685 | v688;
+    let v691: bool = v682 | v689;
+    let v692: bool = !v670;
+    let v693: bool = !v692;
+    let v694: bool = v594 == 0;
+    let v695: bool = v694 & v684;
+    let v696: bool = v594 == 1;
+    let v697: bool = v696 & v687;
+    let v698: bool = v695 | v697;
+    let v700: bool = v693 | v698;
+    let v701: bool = v691 & v700;
+    let v702: bool = v680 & v701;
+    let v703: bool = v647 == 0;
+    let v704: bool = v650 == 2;
+    let v705: bool = v703 == v704;
+    let v706: bool = (0x5u64 >> v593) & 1 != 0;
+    let v707: bool = !v706;
+    let v708: bool = (v640 >> 0) & 1 != 0;
+    let v709: bool = v707 | v708;
+    let v710: bool = (0x5u64 >> v595) & 1 != 0;
+    let v711: bool = !v710;
+    let v712: bool = (v640 >> 1) & 1 != 0;
+    let v713: bool = v711 | v712;
+    let v714: bool = v709 & v713;
+    let v715: bool = (0x6u64 >> v617) & 1 != 0;
+    let v716: bool = !v715;
+    let v717: bool = v670 & v716;
+    let v718: bool = v629 == 1;
+    let v719: bool = !v718;
+    let v720: bool = v717 & v719;
+    let v721: bool = v644 & v720;
+    let v722: bool = v669 | v721;
+    let v723: bool = (0x6u64 >> v615) & 1 != 0;
+    let v724: bool = !v723;
+    let v725: bool = v661 & v724;
+    let v726: bool = v627 == 1;
+    let v727: bool = !v726;
+    let v728: bool = v725 & v727;
+    let v729: bool = v644 & v728;
+    let v730: bool = v660 | v729;
+    let v731: bool = v722 & v730;
+    let v732: bool = !v703;
+    let v733: bool = v726 & v732;
+    let v734: bool = v733 & v644;
+    let v735: bool = !v734;
+    let v736: bool = v628 == 0;
+    let v737: bool = v736 & v684;
+    let v738: bool = v628 == 1;
+    let v739: bool = v738 & v687;
+    let v740: bool = v737 | v739;
+    let v742: bool = v617 == 1;
+    let v743: bool = !v742;
+    let v744: bool = v660 & v743;
+    let v745: bool = v744 & v719;
+    let v746: bool = v740 & v745;
+    let v747: bool = v735 | v746;
+    let v748: bool = v718 & v732;
+    let v749: bool = v748 & v644;
+    let v750: bool = !v749;
+    let v751: bool = v630 == 0;
+    let v752: bool = v751 & v684;
+    let v753: bool = v630 == 1;
+    let v754: bool = v753 & v687;
+    let v755: bool = v752 | v754;
+    let v757: bool = v615 == 1;
+    let v758: bool = !v757;
+    let v759: bool = v669 & v758;
+    let v760: bool = v759 & v727;
+    let v761: bool = v755 & v760;
+    let v762: bool = v750 | v761;
+    let v763: bool = v747 & v762;
+    if k == 1 {
+        if !(v658) {
+            return 1;
+        }
+    }
+    if k == 2 {
+        if !(v677) {
+            return 2;
+        }
+    }
+    if k == 3 {
+        if !(v702) {
+            return 3;
+        }
+    }
+    if k == 4 {
+        if !(v705) {
+            return 4;
+        }
+    }
+    if k == 5 {
+        if !(v714) {
+            return 5;
+        }
+    }
+    if k == 6 {
+        if !(v731) {
+            return 6;
+        }
+    }
+    if k == 7 {
+        if !(v763) {
+            return 7;
+        }
+    }
+    0
+}
+
 /// splitmix64's finalizer, a bijection on u64
 #[inline(always)]
 fn fmix(mut x: u64) -> u64 {

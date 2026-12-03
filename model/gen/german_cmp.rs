@@ -1365,6 +1365,106 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     0
 }
 
+/// The `invariants_hold` code of the cfg's INVARIANT at the 1-based index `k` into
+/// `INVARIANT_NAMES` alone, 0 when it holds, so TLC's `-continue` can check every one on an
+/// initial state. A model with TLC's runtime effects gives 0, as each invariant's effects run
+/// only as `invariants_hold` runs them, and the runner checks it that way
+pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
+    let v385: u64 = (s[0] >> 0) & 0x3;
+    let v386: u64 = (s[0] >> 2) & 0x3;
+    let v387: bool = (0x7u64 >> v385) & 1 != 0;
+    let v388: bool = (0x7u64 >> v386) & 1 != 0;
+    let v389: bool = v387 & v388;
+    let v390: u64 = (s[0] >> 4) & 0x3;
+    let v391: u64 = (s[0] >> 6) & 0x3;
+    let v392: bool = (0x7u64 >> v390) & 1 != 0;
+    let v393: bool = (0x7u64 >> v391) & 1 != 0;
+    let v394: bool = v392 & v393;
+    let v395: bool = v389 & v394;
+    let v396: u64 = (s[0] >> 8) & 0x3;
+    let v397: u64 = (s[0] >> 10) & 0x3;
+    let v398: bool = (0xfu64 >> v396) & 1 != 0;
+    let v399: bool = (0xfu64 >> v397) & 1 != 0;
+    let v400: bool = v398 & v399;
+    let v401: bool = v395 & v400;
+    let v402: u64 = (s[0] >> 20) & 0x1;
+    let v403: u64 = (s[0] >> 21) & 0x1;
+    let v404: bool = (0x3u64 >> v402) & 1 != 0;
+    let v405: bool = (0x3u64 >> v403) & 1 != 0;
+    let v406: bool = v404 & v405;
+    let v407: bool = v401 & v406;
+    let v410: u64 = (s[0] >> 22) & 0x1;
+    let v411: bool = v410 != 0;
+    let v412: bool = v411 == false;
+    let v413: bool = v411 == true;
+    let v414: bool = v412 | v413;
+    let v415: bool = v407 & v414;
+    let v416: u64 = (s[0] >> 16) & 0x3;
+    let v417: bool = (0x7u64 >> v416) & 1 != 0;
+    let v418: bool = v415 & v417;
+    let v419: u64 = (s[0] >> 18) & 0x3;
+    let v420: bool = (0xfu64 >> v419) & 1 != 0;
+    let v421: bool = v418 & v420;
+    let v422: bool = v386 == 0;
+    let v423: bool = !v422;
+    let v424: bool = v385 == 1;
+    let v425: bool = v423 | v424;
+    let v426: bool = v386 == 2;
+    let v427: bool = !v426;
+    let v428: bool = (0x6u64 >> v385) & 1 != 0;
+    let v429: bool = v427 | v428;
+    let v430: bool = v425 & v429;
+    let v431: bool = v385 == 0;
+    let v432: bool = !v431;
+    let v433: bool = v386 == 1;
+    let v434: bool = v432 | v433;
+    let v435: bool = v385 == 2;
+    let v436: bool = !v435;
+    let v437: bool = (0x6u64 >> v386) & 1 != 0;
+    let v438: bool = v436 | v437;
+    let v439: bool = v434 & v438;
+    let v440: bool = v430 & v439;
+    let v441: bool = v402 == 1;
+    let v442: bool = v416 == 0;
+    let v443: bool = !v442;
+    let v444: bool = v441 & v443;
+    let v445: bool = v444 & v413;
+    let v446: bool = !v445;
+    let v447: bool = v397 == 1;
+    let v448: bool = !v447;
+    let v449: bool = v423 & v448;
+    let v450: bool = v403 == 1;
+    let v451: bool = !v450;
+    let v452: bool = v449 & v451;
+    let v453: bool = v446 | v452;
+    let v454: bool = v450 & v443;
+    let v455: bool = v454 & v413;
+    let v456: bool = !v455;
+    let v457: bool = v396 == 1;
+    let v458: bool = !v457;
+    let v459: bool = v432 & v458;
+    let v460: bool = !v441;
+    let v461: bool = v459 & v460;
+    let v462: bool = v456 | v461;
+    let v463: bool = v453 & v462;
+    if k == 1 {
+        if !(v421) {
+            return 1;
+        }
+    }
+    if k == 2 {
+        if !(v440) {
+            return 2;
+        }
+    }
+    if k == 3 {
+        if !(v463) {
+            return 3;
+        }
+    }
+    0
+}
+
 /// splitmix64's finalizer, a bijection on u64
 #[inline(always)]
 fn fmix(mut x: u64) -> u64 {

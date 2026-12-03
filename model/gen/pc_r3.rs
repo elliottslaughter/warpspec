@@ -8203,6 +8203,126 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     0
 }
 
+/// The `invariants_hold` code of the cfg's INVARIANT at the 1-based index `k` into
+/// `INVARIANT_NAMES` alone, 0 when it holds, so TLC's `-continue` can check every one on an
+/// initial state. A model with TLC's runtime effects gives 0, as each invariant's effects run
+/// only as `invariants_hold` runs them, and the runner checks it that way
+pub fn invariant_failed(s: &State, p: &Params, k: u32) -> u32 {
+    let v12922: u64 = (s[3] >> 23) & 0x3;
+    let v12923: u64 = (s[3] >> 25) & 0x3;
+    let v12924: u64 = (s[3] >> 27) & 0x3;
+    let v12925: bool = (0xfu64 >> v12922) & 1 != 0;
+    let v12926: bool = (0xfu64 >> v12923) & 1 != 0;
+    let v12927: bool = v12925 & v12926;
+    let v12928: bool = (0xfu64 >> v12924) & 1 != 0;
+    let v12929: bool = v12927 & v12928;
+    let v12930: u64 = (s[3] >> 29) & 0x3;
+    let v12931: i64 = (v12930 as i64) + -1;
+    let v12932: u64 = (s[3] >> 63) & 0x1;
+    let v12933: i64 = (v12932 as i64) + 0;
+    let v12934: u64 = (s[3] >> 31) & 0x3;
+    let v12935: u64 = (s[3] >> 33) & 0x3;
+    let v12936: i64 = (v12935 as i64) + -1;
+    let v12937: u64 = (s[4] >> 2) & 0x1;
+    let v12938: i64 = (v12937 as i64) + 0;
+    let v12939: u64 = (s[3] >> 35) & 0x3;
+    let v12940: u64 = (s[3] >> 37) & 0x3;
+    let v12941: i64 = (v12940 as i64) + -1;
+    let v12942: u64 = (s[4] >> 3) & 0x1;
+    let v12943: i64 = (v12942 as i64) + 0;
+    let v12944: u64 = (s[3] >> 39) & 0x3;
+    let v12945: u64 = (s[3] >> 41) & 0x3;
+    let v12946: i64 = (v12945 as i64) + -1;
+    let v12947: u64 = (s[4] >> 4) & 0x1;
+    let v12948: i64 = (v12947 as i64) + 0;
+    let v12949: u64 = (s[3] >> 43) & 0x3;
+    let v12950: u64 = (s[3] >> 45) & 0x3;
+    let v12951: i64 = (v12950 as i64) + -1;
+    let v12952: u64 = (s[4] >> 5) & 0x1;
+    let v12953: i64 = (v12952 as i64) + 0;
+    let v12954: u64 = (s[3] >> 47) & 0x3;
+    let v12955: u64 = (s[3] >> 49) & 0x3;
+    let v12956: i64 = (v12955 as i64) + -1;
+    let v12957: u64 = (s[4] >> 6) & 0x1;
+    let v12958: i64 = (v12957 as i64) + 0;
+    let v12959: u64 = (s[3] >> 51) & 0x3;
+    let v12960: u64 = (s[3] >> 53) & 0x3;
+    let v12961: i64 = (v12960 as i64) + -1;
+    let v12962: u64 = (s[4] >> 7) & 0x1;
+    let v12963: i64 = (v12962 as i64) + 0;
+    let v12964: u64 = (s[3] >> 55) & 0x3;
+    let v12965: u64 = (s[3] >> 57) & 0x3;
+    let v12966: i64 = (v12965 as i64) + -1;
+    let v12967: u64 = (s[4] >> 8) & 0x1;
+    let v12968: i64 = (v12967 as i64) + 0;
+    let v12969: u64 = (s[3] >> 59) & 0x3;
+    let v12970: u64 = (s[3] >> 61) & 0x3;
+    let v12971: i64 = (v12970 as i64) + -1;
+    let v12972: u64 = (s[4] >> 9) & 0x1;
+    let v12973: i64 = (v12972 as i64) + 0;
+    let v12974: u64 = (s[4] >> 0) & 0x3;
+    let v12975: bool = (v12931 >= -1) & (v12931 <= 1);
+    let v12976: bool = (v12933 >= 0) & (v12933 <= 1);
+    let v12977: bool = v12975 & v12976;
+    let v12978: bool = (0x7u64 >> v12934) & 1 != 0;
+    let v12979: bool = v12977 & v12978;
+    let v12980: bool = (v12936 >= -1) & (v12936 <= 1);
+    let v12981: bool = (v12938 >= 0) & (v12938 <= 1);
+    let v12982: bool = v12980 & v12981;
+    let v12983: bool = (0x7u64 >> v12939) & 1 != 0;
+    let v12984: bool = v12982 & v12983;
+    let v12985: bool = v12979 & v12984;
+    let v12986: bool = (v12941 >= -1) & (v12941 <= 1);
+    let v12987: bool = (v12943 >= 0) & (v12943 <= 1);
+    let v12988: bool = v12986 & v12987;
+    let v12989: bool = (0x7u64 >> v12944) & 1 != 0;
+    let v12990: bool = v12988 & v12989;
+    let v12991: bool = v12985 & v12990;
+    let v12992: bool = (v12946 >= -1) & (v12946 <= 1);
+    let v12993: bool = (v12948 >= 0) & (v12948 <= 1);
+    let v12994: bool = v12992 & v12993;
+    let v12995: bool = (0x7u64 >> v12949) & 1 != 0;
+    let v12996: bool = v12994 & v12995;
+    let v12997: bool = (v12951 >= -1) & (v12951 <= 1);
+    let v12998: bool = (v12953 >= 0) & (v12953 <= 1);
+    let v12999: bool = v12997 & v12998;
+    let v13000: bool = (0x7u64 >> v12954) & 1 != 0;
+    let v13001: bool = v12999 & v13000;
+    let v13002: bool = v12996 & v13001;
+    let v13003: bool = (v12956 >= -1) & (v12956 <= 1);
+    let v13004: bool = (v12958 >= 0) & (v12958 <= 1);
+    let v13005: bool = v13003 & v13004;
+    let v13006: bool = (0x7u64 >> v12959) & 1 != 0;
+    let v13007: bool = v13005 & v13006;
+    let v13008: bool = v13002 & v13007;
+    let v13009: bool = v12991 & v13008;
+    let v13010: bool = (v12961 >= -1) & (v12961 <= 1);
+    let v13011: bool = (v12963 >= 0) & (v12963 <= 1);
+    let v13012: bool = v13010 & v13011;
+    let v13013: bool = (0x7u64 >> v12964) & 1 != 0;
+    let v13014: bool = v13012 & v13013;
+    let v13015: bool = (v12966 >= -1) & (v12966 <= 1);
+    let v13016: bool = (v12968 >= 0) & (v12968 <= 1);
+    let v13017: bool = v13015 & v13016;
+    let v13018: bool = (0x7u64 >> v12969) & 1 != 0;
+    let v13019: bool = v13017 & v13018;
+    let v13020: bool = v13014 & v13019;
+    let v13021: bool = (v12971 >= -1) & (v12971 <= 1);
+    let v13022: bool = (v12973 >= 0) & (v12973 <= 1);
+    let v13023: bool = v13021 & v13022;
+    let v13024: bool = (0x7u64 >> v12974) & 1 != 0;
+    let v13025: bool = v13023 & v13024;
+    let v13026: bool = v13020 & v13025;
+    let v13027: bool = v13009 & v13026;
+    let v13028: bool = v12929 & v13027;
+    if k == 1 {
+        if !(v13028) {
+            return 1;
+        }
+    }
+    0
+}
+
 /// splitmix64's finalizer, a bijection on u64
 #[inline(always)]
 fn fmix(mut x: u64) -> u64 {

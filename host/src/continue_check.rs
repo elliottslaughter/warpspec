@@ -3,9 +3,10 @@
 //! `-continue` does for invariants, then traces the first state of each kind of failure
 //!
 //! The default search stops at the first failure and keeps none of this bookkeeping, so it
-//! pays nothing for this mode. Each kind of failure is one invariant failing as the first in
-//! the cfg's order that fails in a state (TLC reports only that one too), a successor outside
-//! the encoding, or a deadlock. A kind counts its states and the least depth one sits at, and
+//! pays nothing for this mode. Each kind of failure is one invariant failing in an initial
+//! state, where TLC checks every invariant, or failing as the first in the cfg's order that
+//! fails in a successor (TLC reports only that one there too), a successor outside the
+//! encoding, or a deadlock. A kind counts its states and the least depth one sits at, and
 //! one trace search after the run leads to the first such state at that depth
 
 use std::collections::BTreeMap;
@@ -101,9 +102,16 @@ impl<P: Spec> GenSink<P::St> for Sink<'_, P> {
             0 => {}
             1 => {
                 self.added += 1;
-                let code = P::invariants_hold(s);
-                if code != 0 {
-                    self.found.note(Failure::Invariant(code), self.depth);
+                // TLC's -continue checks every invariant on an initial state, and only up to the
+                // first that fails on a successor
+                if self.depth == 1 {
+                    let (found, depth) = (&mut self.found, self.depth);
+                    P::invariant_failures(s, &mut |code| found.note(Failure::Invariant(code), depth));
+                } else {
+                    let code = P::invariants_hold(s);
+                    if code != 0 {
+                        self.found.note(Failure::Invariant(code), self.depth);
+                    }
                 }
 
                 // a failing state is explored on, as TLC's -continue explores it
@@ -314,7 +322,7 @@ fn report<P: Spec>(kinds: &[Kind], threads: usize, t: TraceArgs) -> Vec<Value> {
 #[cfg(all(test, not(feature = "sweep")))]
 mod tests {
     use super::*;
-    use crate::generated::{trace_deadlock, trace_pruned, trace_pruned_init, trace_twoinv};
+    use crate::generated::{continue_all, trace_deadlock, trace_pruned, trace_pruned_init, trace_twoinv};
 
     fn args(no_trace: bool) -> TraceArgs {
         TraceArgs { trace: !no_trace, no_trace, trace_limit: 1 << 20 }
@@ -346,6 +354,21 @@ mod tests {
         let bare = run::<trace_twoinv::Params>(false, 1, 1 << 10, args(true), true).unwrap();
         assert!(bare["violations"].as_array().unwrap().iter().all(|f| f["trace"].is_null() && f["text"].is_null()));
         assert_eq!(bare["violations"][0]["states"], 1);
+    }
+
+    #[test]
+    fn every_invariant_an_initial_state_fails() {
+        // TLC -continue on ContinueAll: the one initial state violates Inv1 and Inv2, and each
+        // is reported with that state as its trace
+        let v = run::<continue_all::Params>(false, 2, 1 << 10, args(false), continue_all::Params::meta().check_deadlock).unwrap();
+        assert_eq!((v["distinct"].as_u64(), v["depth"].as_u64()), (Some(1), Some(1)));
+        assert_eq!(v["status"], "violations");
+        assert_eq!(failures(&v, "s"), vec![("invariant".into(), json!("Inv1"), 1, 1, json!(0)), ("invariant".into(), json!("Inv2"), 1, 1, json!(0))]);
+        for (f, name) in v["violations"].as_array().unwrap().iter().zip(["Inv1", "Inv2"]) {
+            assert_eq!(f["trace"].as_array().map(Vec::len), Some(1));
+            let text = f["text"].as_str().unwrap();
+            assert!(text.starts_with(&format!("Error: Invariant {name} is violated by the initial state:\n")), "{text}");
+        }
     }
 
     #[test]
