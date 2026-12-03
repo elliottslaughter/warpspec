@@ -509,6 +509,21 @@ pub struct Live {
 }
 
 impl Live {
+    /// The tables as the liveness pass's hosts read them, every index in range
+    pub fn meta(&self) -> Result<crate::meta::LiveMeta, String> {
+        let m = serde_json::to_value(self)
+            .and_then(serde_json::from_value::<crate::meta::LiveMeta>)
+            .map_err(|e| format!("the liveness tables do not parse: {e}"))?;
+        if (u64::from(m.state_atoms), u64::from(m.step_atoms))
+            != (self.state_atoms, self.step_atoms)
+        {
+            return Err("the liveness tables' atom counts are not the module's".into());
+        }
+        m.check()
+            .map_err(|e| format!("the liveness tables are inconsistent: {e}"))?;
+        Ok(m)
+    }
+
     /// u64 words of state atom bits, one at least so every buffer has a word
     pub fn state_words(&self) -> u64 {
         self.state_atoms.div_ceil(64).max(1)

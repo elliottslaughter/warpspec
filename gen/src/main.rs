@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use ty::{Edge, Layout, Reach, Step, Ty};
+use warpspec_lir::gpu::{Blocker, Kind};
 use warpspec_lir::{Dialect, LiveOff};
 use warpspec_syntax::lower::{Ast, Def, Module};
 use warpspec_syntax::{Library, check_file};
@@ -2275,27 +2276,23 @@ fn run() -> Result<()> {
         .map_or_else(|| "model".into(), |s| s.to_string_lossy());
     // each lowering's own blockers: what it refused or, when it lowered the model, the
     // PROPERTIES whose liveness pass that backend cannot run
-    let mut refused: Vec<(Dialect, Vec<warpspec_lir::gpu::Blocker>)> = Vec::new();
+    let mut refused: Vec<(Dialect, Vec<Blocker>)> = Vec::new();
     let described = (!lowerings.is_empty()).then(|| layout::describe(&model));
     for (dialect, path) in &lowerings {
         let described = described.as_ref().expect("described for every lowering");
         let lowered = match dialect {
-            // the model ABI's liveness callbacks are the Rust model's alone, so each PROPERTY
-            // that needs them keeps the model off the library, said once per PROPERTY
-            Dialect::C if model.live.on() => Err(None),
             // a model library decodes its own counterexample states, so it needs the layout
             Dialect::C => match described {
                 Ok(l) => warpspec_lir::lower_library(&src, &name, l),
-                Err(e) => Err(warpspec_lir::gpu::Blocker::new(
-                    warpspec_lir::gpu::Kind::UnsupportedConstruct,
+                Err(e) => Err(Blocker::new(
+                    Kind::UnsupportedConstruct,
                     format!(
                         "the state layout cannot be described for the model library's decoder: {e}"
                     ),
                     "none in the spec: report it with the spec",
                 )),
-            }
-            .map_err(Some),
-            d => warpspec_lir::lower_model(&src, &name, *d).map_err(Some),
+            },
+            d => warpspec_lir::lower_model(&src, &name, *d),
         };
         // a model the lowering refuses still checks on the CPU, and the blockers say why
         match lowered {
@@ -2329,10 +2326,13 @@ fn run() -> Result<()> {
                         _ => {}
                     }
                 }
-                // the liveness PROPERTIES would not lift the refusal, so it stands alone
-                let bs = match b {
-                    Some(b) => gpu::lowering(dialect.backend(), b, &model, spec_src.as_ref()),
-                    None => gpu::liveness(&model, spec_src.as_ref(), gpu::NoPass::Library),
+                // a model library whose liveness atoms do not lower keeps the model off the
+                // library, said once per PROPERTY; any other refusal stands alone, since the
+                // liveness PROPERTIES would not lift it
+                let bs = if *dialect == Dialect::C && b.kind == Kind::Liveness {
+                    gpu::liveness(&model, spec_src.as_ref(), gpu::NoPass::Library(&b.reason))
+                } else {
+                    gpu::lowering(dialect.backend(), b, &model, spec_src.as_ref())
                 };
                 refused.push((*dialect, bs));
             }
@@ -2340,8 +2340,7 @@ fn run() -> Result<()> {
     }
     match &args.gpu_eligibility {
         Some(path) => {
-            let mut blockers: Vec<warpspec_lir::gpu::Blocker> =
-                refused.into_iter().flat_map(|(_, bs)| bs).collect();
+            let mut blockers: Vec<Blocker> = refused.into_iter().flat_map(|(_, bs)| bs).collect();
             // with no lowering the backend is cuda-oxide, which has no liveness pass
             if lowerings.is_empty() {
                 blockers = gpu::liveness(

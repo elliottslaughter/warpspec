@@ -5,8 +5,8 @@
  * threads at once with the same `ctx`, and must not keep a pointer it is passed past the call.
  * Within one call the model calls the emit function or visitor it was handed from one thread
  * at a time, and every state it emits is 8-byte aligned and not NULL. The runner never calls
- * back into the model from inside an emit callback. A library with liveness checks must not
- * set has_symmetry. Version 2 appends overflow_slot to version 1's table; a runner reads both
+ * back into the model from inside an emit callback. A library with temporal liveness checks
+ * (`checks`) must not set has_symmetry; initial and `[][A]_v` conjuncts may. Version 2 appends overflow_slot to version 1's table; a runner reads both
  */
 #ifndef WARPSPEC_MODEL_ABI_H
 #define WARPSPEC_MODEL_ABI_H
@@ -80,7 +80,7 @@ typedef struct {
 typedef struct {
     size_t n_state_atoms;
     size_t n_step_atoms;
-    const ws_str *atom_names; /* state atoms, then step atoms */
+    const ws_str *atom_names; /* exactly n_state_atoms + n_step_atoms: state atoms, then step atoms */
     const ws_fairness *fairness;
     size_t n_fairness;
     const ws_property_atom *init;
