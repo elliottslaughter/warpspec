@@ -341,6 +341,10 @@ impl Sink for Collect {
     fn emit(&mut self, state: Value) {
         self.out.push(state);
     }
+
+    fn pruned(&mut self, _: u32) {
+        unreachable!("a model lowered without its pruned checks reports no pruned state")
+    }
 }
 
 fn u64_of(v: &Value) -> u64 {

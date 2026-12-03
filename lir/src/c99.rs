@@ -1156,6 +1156,12 @@ impl<'a> FnEmitter<'a> {
                     return Err("a sink call from a function without one".into());
                 }
                 match s {
+                    // lower_model refuses a model that checks pruned states first
+                    SinkCall::Pruned(_) => {
+                        return Err(
+                            "a check on a pruned state, which this backend does not make".into(),
+                        );
+                    }
                     SinkCall::Generated => format!("ws_sink_generated({SINK})"),
                     SinkCall::Overflow => format!("ws_sink_overflow({SINK})"),
                     SinkCall::Emit(x) => {

@@ -207,7 +207,7 @@ impl Analysis<'_, '_> {
                 self.expr(a);
                 self.expr(b);
             }
-            ExprKind::Sink(SinkCall::Emit(x)) => self.expr(x),
+            ExprKind::Sink(SinkCall::Emit(x) | SinkCall::Pruned(x)) => self.expr(x),
             ExprKind::Sink(_) => {}
             ExprKind::Block { body, .. } => self.block(body),
             ExprKind::Call { func, args, .. } => {

@@ -1788,6 +1788,21 @@ impl<'a> Tr<'a, '_> {
                 let ov = self.b.ins().iadd_imm_s(ov, 1);
                 self.b.ins().store(fl, ov, sink, sink_layout::OVERFLOW);
             }
+            SinkCall::Pruned(x) => {
+                let code = self.eval(x)?.s()?;
+                if self.b.func.dfg.value_type(code) != types::I32 {
+                    return Err("a pruned state's code that is not a u32".into());
+                }
+                if !self.live {
+                    return Ok(());
+                }
+                let mut sig = Signature::new(self.module.isa().default_call_conv());
+                sig.params.push(AbiParam::new(types::I64));
+                sig.params.push(AbiParam::new(types::I32));
+                let sig = self.b.import_signature(sig);
+                let f = self.b.ins().load(types::I64, fl, sink, sink_layout::PRUNED);
+                self.b.ins().call_indirect(sig, f, &[sink, code]);
+            }
             SinkCall::Emit(x) => {
                 let v = self.eval(x)?;
                 let mut words = Vec::new();

@@ -418,6 +418,9 @@ pub enum SinkCall {
     Overflow,
     /// A successor that satisfies the CONSTRAINT
     Emit(Box<Expr>),
+    /// A successor the CONSTRAINT or ACTION_CONSTRAINT pruned failed a check TLC still makes
+    /// on it, with this `u32` code; once per generated copy
+    Pruned(Box<Expr>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -502,7 +505,7 @@ impl Expr {
             | ExprKind::Cast(x)
             | ExprKind::Field(x, _)
             | ExprKind::Fill(x)
-            | ExprKind::Sink(SinkCall::Emit(x)) => x.any(f),
+            | ExprKind::Sink(SinkCall::Emit(x) | SinkCall::Pruned(x)) => x.any(f),
             ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => a.any(f) || b.any(f),
             ExprKind::Select(c, a, b) => c.any(f) || a.any(f) || b.any(f),
             ExprKind::Intrinsic(_, xs)
@@ -569,9 +572,25 @@ pub struct Meta {
     /// Whether the cfg has a SYMMETRY
     pub symmetry: bool,
     /// Whether the model checks states CONSTRAINT or ACTION_CONSTRAINT prunes, as TLC does
-    /// (a `pruned_<k>` function or a nonempty `INIT_PRUNED`). The lowering leaves those checks
-    /// out, so [`crate::lower_model`] refuses such a model
+    /// (a `pruned_<k>` function or a nonempty `INIT_PRUNED`). [`crate::lower`] leaves those
+    /// checks out, so [`crate::lower_model`] refuses such a model
     pub pruned_checks: bool,
+    /// Whether the lowering kept those checks ([`crate::rust::lower_checking_pruned`]): the
+    /// slots' `pruned_<k>`, their [`SinkCall::Pruned`] calls and `init_pruned`
+    #[serde(default)]
+    pub pruned_lowered: bool,
+    /// Init's states the CONSTRAINT prunes that fail a check TLC still makes on them, one code
+    /// each as `Sink::pruned` takes it, when the lowering kept the checks
+    #[serde(default)]
+    pub init_pruned: Vec<u32>,
+    /// The flag set in a pruned state's code when it fails a `[][A]_v` or initial `[]P`
+    /// property rather than an invariant, when the lowering kept the checks
+    #[serde(default)]
+    pub pruned_property: u32,
+    /// The code of a pruned successor whose sequence its slot cut short, when the lowering
+    /// kept the checks
+    #[serde(default)]
+    pub pruned_truncated: u32,
     /// Whether the model calls the checker's runtime ([`HostFn`]), with `rt_start` replaying
     /// what Init printed and set
     pub runtime: bool,
@@ -767,7 +786,7 @@ impl Widest {
                 Arg::Value(x) => self.expr(x),
                 Arg::Place(p) => self.place(p),
             }),
-            ExprKind::Sink(SinkCall::Emit(x)) => self.expr(x),
+            ExprKind::Sink(SinkCall::Emit(x) | SinkCall::Pruned(x)) => self.expr(x),
             ExprKind::Sink(SinkCall::Generated | SinkCall::Overflow) => {}
             ExprKind::Select(c, a, b) => {
                 self.expr(c);

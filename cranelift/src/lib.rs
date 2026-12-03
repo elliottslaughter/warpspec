@@ -113,7 +113,9 @@ impl std::error::Error for Error {}
 /// `len` again after each call, so its `grow` may take the states out and set `len` to 0. It
 /// adds one to `generated` per successor Next generates, and one to `overflow` per successor
 /// whose value leaves the range its encoding holds, setting `overflow_at` to `len` at the first
-/// of those, so a host can place it among the states. [`StateBuf`] is a safe owner of one
+/// of those, so a host can place it among the states. It calls `pruned` with the code of each
+/// failed check on a successor the CONSTRAINT or ACTION_CONSTRAINT pruned, which only code
+/// lowered with its pruned checks reports. [`StateBuf`] is a safe owner of one
 #[repr(C)]
 #[derive(Debug)]
 pub struct Sink {
@@ -127,6 +129,7 @@ pub struct Sink {
     pub grow: unsafe extern "C" fn(*mut Sink),
     /// The states emitted before the first overflow; meaningful once `overflow` is nonzero
     pub overflow_at: u64,
+    pub pruned: unsafe extern "C" fn(*mut Sink, u32),
 }
 
 /// Byte offsets of [`Sink`]'s fields, as the compiled code addresses them
@@ -138,6 +141,7 @@ pub(crate) mod sink_layout {
     pub const OVERFLOW: i32 = 32;
     pub const GROW: i32 = 40;
     pub const OVERFLOW_AT: i32 = 48;
+    pub const PRUNED: i32 = 56;
 }
 
 const _: () = {
@@ -148,6 +152,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Sink, overflow) == sink_layout::OVERFLOW as usize);
     assert!(std::mem::offset_of!(Sink, grow) == sink_layout::GROW as usize);
     assert!(std::mem::offset_of!(Sink, overflow_at) == sink_layout::OVERFLOW_AT as usize);
+    assert!(std::mem::offset_of!(Sink, pruned) == sink_layout::PRUNED as usize);
 };
 
 /// A growable buffer of states behind a [`Sink`], for one `successors` call at a time
@@ -161,6 +166,20 @@ pub struct StateBuf {
     forward: Option<Forward>,
     /// The overflows `forward` has handed on
     forwarded_overflows: u64,
+    /// The failed checks on pruned successors since the last clear, in order
+    pruned: Vec<PrunedAt>,
+}
+
+/// A failed check on a successor the CONSTRAINT or ACTION_CONSTRAINT pruned, placed among the
+/// kept states and overflows the compiled code met before it
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrunedAt {
+    /// The states emitted before it
+    pub at: usize,
+    /// The overflows met before it
+    pub overflows: u64,
+    /// The failure's code, as `Sink::pruned` takes it
+    pub code: u32,
 }
 
 /// What [`StateBuf::forward`] hands on, in the order the compiled code met it
@@ -170,6 +189,9 @@ pub enum Forwarded<'a> {
     Overflow,
     /// A successor the CONSTRAINT kept
     State(&'a [u64]),
+    /// A successor the CONSTRAINT or ACTION_CONSTRAINT pruned failed a check TLC still makes
+    /// on it, with this code
+    Pruned(u32),
 }
 
 /// A callback for each item, by a context pointer and a function of it
@@ -193,11 +215,13 @@ impl StateBuf {
                 overflow: 0,
                 grow: grow_state_buf,
                 overflow_at: 0,
+                pruned: pruned_state_buf,
             },
             words,
             store,
             forward: None,
             forwarded_overflows: 0,
+            pruned: Vec::new(),
         }
     }
 
@@ -208,6 +232,7 @@ impl StateBuf {
         self.sink.generated = 0;
         self.sink.overflow = 0;
         self.sink.overflow_at = 0;
+        self.pruned.clear();
     }
 
     /// Points the sink at the store as it is now
@@ -316,6 +341,12 @@ impl StateBuf {
         self.sink.overflow
     }
 
+    /// The failed checks on pruned successors since the last clear, in the order the compiled
+    /// code met them; [`StateBuf::forward`] hands them on instead
+    pub fn pruned(&self) -> &[PrunedAt] {
+        &self.pruned
+    }
+
     /// The states emitted before the first overflow, or None without one
     pub fn overflow_at(&self) -> Option<usize> {
         self.overflowed().then_some(self.sink.overflow_at as usize)
@@ -340,26 +371,56 @@ impl StateBuf {
     }
 }
 
+unsafe extern "C" fn pruned_state_buf(sink: *mut Sink, code: u32) {
+    // SAFETY: as in grow_state_buf
+    let buf = unsafe { &mut *(sink as *mut StateBuf) };
+    match buf.forward {
+        Some(f) => {
+            // what came before it goes first
+            // SAFETY: the compiled code calls this only on the sink StateBuf::sink handed out
+            unsafe { hand_on(buf, f) };
+            // SAFETY: `forward` set `f` from the callback it holds borrowed for the call
+            unsafe { (f.each)(f.ctx, Forwarded::Pruned(code)) };
+        }
+        None => buf.pruned.push(PrunedAt {
+            at: buf.sink.len as usize,
+            overflows: buf.sink.overflow,
+            code,
+        }),
+    }
+}
+
+/// Hands on, through `f`, the overflows and states the compiled code met since the last time,
+/// leaving the sink's buffer empty
+///
+/// # Safety
+/// The compiled code wrote `len` whole states from the sink's `states`
+unsafe fn hand_on(buf: &mut StateBuf, f: Forward) {
+    let words = buf.words;
+    // every state before this call was handed on, so the overflows since came before the
+    // states appended since
+    for _ in buf.forwarded_overflows..buf.sink.overflow {
+        // SAFETY: `forward` set `f` from the callback it holds borrowed for the call
+        unsafe { (f.each)(f.ctx, Forwarded::Overflow) };
+    }
+    buf.forwarded_overflows = buf.sink.overflow;
+    for k in 0..buf.sink.len as usize {
+        // SAFETY: the caller's contract
+        let s = unsafe { std::slice::from_raw_parts(buf.sink.states.add(k * words), words) };
+        // SAFETY: as above
+        unsafe { (f.each)(f.ctx, Forwarded::State(s)) };
+    }
+    buf.sink.len = 0;
+}
+
 unsafe extern "C" fn grow_state_buf(sink: *mut Sink) {
     // SAFETY: the sink is the first field of a repr(C) StateBuf, and compiled code calls grow
     // only on the sink StateBuf::sink handed out
     let buf = unsafe { &mut *(sink as *mut StateBuf) };
     let words = buf.words;
     if let Some(f) = buf.forward {
-        // every state before this call was handed on, so the overflows since came before the
-        // states appended since
-        for _ in buf.forwarded_overflows..buf.sink.overflow {
-            // SAFETY: `forward` set `f` from the callback it holds borrowed for the call
-            unsafe { (f.each)(f.ctx, Forwarded::Overflow) };
-        }
-        buf.forwarded_overflows = buf.sink.overflow;
-        for k in 0..buf.sink.len as usize {
-            // SAFETY: the compiled code wrote `len` whole states from `states`
-            let s = unsafe { std::slice::from_raw_parts(buf.sink.states.add(k * words), words) };
-            // SAFETY: as above
-            unsafe { (f.each)(f.ctx, Forwarded::State(s)) };
-        }
-        buf.sink.len = 0;
+        // SAFETY: the compiled code wrote `len` whole states from `states`
+        unsafe { hand_on(buf, f) };
     }
     unsafe { buf.store.set_len(buf.sink.len as usize * words) };
     let want = buf.store.len().max(words * 64);
@@ -417,11 +478,15 @@ fn lower(src: &str) -> Result<Module, Error> {
     warpspec_lir::lower(src).map_err(|e| Error::new("module", e.to_string()))
 }
 
+fn lower_checking_pruned(src: &str) -> Result<Module, Error> {
+    warpspec_lir::rust::lower_checking_pruned(src).map_err(|e| Error::new("module", e.to_string()))
+}
+
 impl CompiledModel {
     /// Lowers the generated model `src` (model/gen/*.rs) and compiles it, refusing a model that
     /// checks the states CONSTRAINT or ACTION_CONSTRAINT prunes, as [`Self::compile`] does
     pub fn from_source(src: &str) -> Result<Self, Error> {
-        Self::compile(&lower(src)?)
+        Self::compile(&lower_checking_pruned(src)?)
     }
 
     /// [`Self::from_source`] for a model that may check pruned states, leaving those checks out,
@@ -431,15 +496,16 @@ impl CompiledModel {
     }
 
     /// Compiles `m`'s entry points. A model that checks the states CONSTRAINT or
-    /// ACTION_CONSTRAINT prunes (`Meta::pruned_checks`) is refused: its lowering dropped those
-    /// checks, so a search on the code would pass a violation only a pruned state shows
+    /// ACTION_CONSTRAINT prunes (`Meta::pruned_checks`) is refused unless it was lowered with
+    /// those checks (`Meta::pruned_lowered`): without them a search on the code would pass a
+    /// violation only a pruned state shows
     pub fn compile(m: &Module) -> Result<Self, Error> {
         Self::compile_with(m, None)
     }
 
     /// [`Self::compile`] against the checker's runtime, which a model that calls it needs
     pub fn compile_with(m: &Module, runtime: Option<Runtime>) -> Result<Self, Error> {
-        if m.meta.pruned_checks {
+        if m.meta.pruned_checks && !m.meta.pruned_lowered {
             return Err(Error::new(
                 "module",
                 warpspec_lir::Blocker::pruned_checks("Cranelift").reason,

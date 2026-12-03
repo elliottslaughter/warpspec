@@ -828,6 +828,12 @@ impl<'a> FnEmitter<'a> {
                     SinkCall::Generated => format!("{SINK}.generated()"),
                     SinkCall::Overflow => format!("{SINK}.overflow()"),
                     SinkCall::Emit(x) => format!("{SINK}.emit({})", self.expr(x)?),
+                    // lower_model refuses a model that checks pruned states first
+                    SinkCall::Pruned(_) => {
+                        return Err(
+                            "a check on a pruned state, which this backend does not make".into(),
+                        );
+                    }
                 }
             }
             ExprKind::Select(c, x, y) => {

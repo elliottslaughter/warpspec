@@ -27,12 +27,23 @@ type R<T> = Result<T, String>;
 /// Lowers the generated model `src`, the generator's Rust output; a construct outside the
 /// subset the IR holds is an [`Kind::UnsupportedConstruct`](crate::gpu::Kind) blocker naming it
 pub fn lower(src: &str) -> Result<Module, Blocker> {
-    lower_text(src).map_err(|why| Blocker::construct("GPU", why))
+    lower_text(src, false).map_err(|why| Blocker::construct("GPU", why))
 }
 
-fn lower_text(src: &str) -> R<Module> {
+/// [`lower`], keeping the checks TLC makes on the states CONSTRAINT or ACTION_CONSTRAINT
+/// prunes: each slot's `pruned_<k>`, the `Sink::pruned` calls that report its failures
+/// ([`SinkCall::Pruned`]) and `INIT_PRUNED` ([`Meta::init_pruned`]), for a backend that runs
+/// them ([`Meta::pruned_lowered`])
+pub fn lower_checking_pruned(src: &str) -> Result<Module, Blocker> {
+    lower_text(src, true).map_err(|why| Blocker::construct("GPU", why))
+}
+
+fn lower_text(src: &str, keep_pruned: bool) -> R<Module> {
     let file = syn::parse_file(src).map_err(|e| format!("parse the generated model: {e}"))?;
-    let mut m = ModuleCx::default();
+    let mut m = ModuleCx {
+        keep_pruned,
+        ..ModuleCx::default()
+    };
     m.collect(&file)?;
     let mut funcs = Vec::new();
     for item in &file.items {
@@ -79,6 +90,18 @@ fn lower_text(src: &str) -> R<Module> {
             .iter()
             .any(|i| matches!(i, Item::Fn(f) if f.sig.ident == "canon")),
         pruned_checks: m.pruned_checks,
+        pruned_lowered: keep_pruned,
+        init_pruned: m.init_pruned.clone(),
+        pruned_property: if keep_pruned && m.consts.contains_key("PRUNED_PROPERTY") {
+            u32_of("PRUNED_PROPERTY")?
+        } else {
+            0
+        },
+        pruned_truncated: if keep_pruned && m.consts.contains_key("PRUNED_TRUNCATED") {
+            u32_of("PRUNED_TRUNCATED")?
+        } else {
+            0
+        },
         // the generator writes `rt_start` only in a model that calls the checker's runtime
         runtime: m.fns.contains_key("rt_start"),
         one_worker: m.consts.contains_key("RT_ONE_WORKER") && m.int_const("RT_ONE_WORKER")? != 0,
@@ -328,8 +351,12 @@ fn asks_pruned(cond: &SynExpr) -> bool {
 #[derive(Default)]
 struct ModuleCx {
     words: u64,
-    /// Whether the model checks pruned states, which the lowering leaves out
+    /// Whether the model checks pruned states
     pruned_checks: bool,
+    /// Whether the lowering keeps those checks rather than leaving them out
+    keep_pruned: bool,
+    /// `INIT_PRUNED`'s codes, when the lowering keeps the checks
+    init_pruned: Vec<u32>,
     consts: HashMap<String, ConstCx>,
     fns: HashMap<String, Sig>,
     init: Vec<u64>,
@@ -564,6 +591,7 @@ impl ModuleCx {
     /// Reads the constants, signatures and metadata before any code is lowered
     fn collect(&mut self, file: &syn::File) -> R<()> {
         let mut live_items = None;
+        let mut init_pruned = None;
         for item in &file.items {
             match item {
                 Item::Mod(md) if md.ident == "live" => {
@@ -581,9 +609,32 @@ impl ModuleCx {
                 }
                 Item::Const(c) if c.ident == "INIT_PRUNED" => {
                     self.pruned_checks |= !matches!(&*c.expr, SynExpr::Reference(r) if matches!(&*r.expr, SynExpr::Array(a) if a.elems.is_empty()));
+                    init_pruned = Some(&*c.expr);
                 }
-                Item::Fn(f) if pruned_slot(&f.sig.ident.to_string()) => self.pruned_checks = true,
-                Item::Const(c) if !pruned_check(&c.ident.to_string()) => self.collect_const(c)?,
+                Item::Fn(f) if pruned_slot(&f.sig.ident.to_string()) => {
+                    self.pruned_checks = true;
+                    if self.keep_pruned {
+                        let sig = self.sig(f)?;
+                        self.fns.insert(f.sig.ident.to_string(), sig);
+                    }
+                }
+                // the slots' dispatcher, which the steps of a model without per-slot steps call
+                Item::Fn(f) if f.sig.ident == "pruned" => {
+                    if self.keep_pruned {
+                        let sig = self.sig(f)?;
+                        self.fns.insert(f.sig.ident.to_string(), sig);
+                    }
+                }
+                Item::Const(c)
+                    if !pruned_check(&c.ident.to_string())
+                        || (self.keep_pruned
+                            && matches!(
+                                c.ident.to_string().as_str(),
+                                "PRUNED_PROPERTY" | "PRUNED_TRUNCATED"
+                            )) =>
+                {
+                    self.collect_const(c)?
+                }
                 Item::Fn(f)
                     if !host_only(&f.attrs)
                         && !SKIP_FNS.contains(&f.sig.ident.to_string().as_str())
@@ -597,6 +648,22 @@ impl ModuleCx {
         }
         if self.words == 0 {
             return Err("the model defines no W".into());
+        }
+        // after the flags its codes are built from
+        if self.keep_pruned
+            && let Some(e) = init_pruned
+        {
+            let SynExpr::Reference(r) = e else {
+                return Err("INIT_PRUNED is not a slice".into());
+            };
+            let SynExpr::Array(a) = &*r.expr else {
+                return Err("INIT_PRUNED is not a slice".into());
+            };
+            for c in &a.elems {
+                let v = self.eval(c, &T::Int(Int::U32))?;
+                self.init_pruned
+                    .push(u32::try_from(v).map_err(|_| "an INIT_PRUNED code out of range")?);
+            }
         }
         // after the constants and W, which the atoms' signatures and code read
         self.live = live_items.map(|items| LiveCode::collect(self, &items));
@@ -706,7 +773,22 @@ impl ModuleCx {
             let FnArg::Typed(pt) = a else {
                 return Err(format!("{}: a method", f.sig.ident));
             };
-            let t = self.ty(&pt.ty)?;
+            let t = match &*pt.ty {
+                // a slot's `pruned_<k>` takes its cursor as a slice, which the steps pass as
+                // their `[u64; FAM]` or as `&[]` for a slot with no families
+                Type::Reference(r)
+                    if r.mutability.is_none()
+                        && (f.sig.ident == "pruned" || pruned_slot(&f.sig.ident.to_string()))
+                        && matches!(&*r.elem, Type::Slice(sl) if matches!(&*sl.elem, Type::Path(p) if p.path.is_ident("u64"))) =>
+                {
+                    let fam = match self.consts.get("FAM").and_then(|c| c.value) {
+                        Some(n) => u64::try_from(n).map_err(|_| "FAM out of range")?,
+                        None => 1,
+                    };
+                    T::Ref(Box::new(T::Array(Box::new(T::Int(Int::U64)), fam.max(1))), false)
+                }
+                t => self.ty(t)?,
+            };
             params.push(match t.deref() {
                 T::Params => ParamKind::Params,
                 T::Sink => {
@@ -1439,7 +1521,11 @@ impl<'m> FnCx<'m> {
                 });
                 Ok(())
             }
-            SynExpr::If(i) if i.else_branch.is_none() && asks_pruned(&i.cond) => Ok(()),
+            SynExpr::If(i)
+                if i.else_branch.is_none() && !self.m.keep_pruned && asks_pruned(&i.cond) =>
+            {
+                Ok(())
+            }
             SynExpr::If(i) => {
                 let s = self.if_stmt(i, fn_ret)?;
                 out.stmts.push(s);
@@ -1757,6 +1843,28 @@ impl<'m> FnCx<'m> {
                     Ok(())
                 })
             }
+            // the `&[]` cursor of a slot with no families, passed where `pruned_<k>` takes a
+            // `[u64; FAM]` it never reads
+            SynExpr::Array(a)
+                if a.elems.is_empty()
+                    && matches!(want.map(|w| w.deref()), Some(T::Array(e, n)) if *n > 0 && matches!(**e, T::Int(_))) =>
+            {
+                let t = want.expect("matched above").deref().clone();
+                let T::Array(e, _) = &t else {
+                    unreachable!("matched above")
+                };
+                let T::Int(i) = **e else {
+                    unreachable!("matched above")
+                };
+                let ty = self.ir_ty(&t)?;
+                Ok((
+                    Expr {
+                        kind: ExprKind::Fill(Box::new(int_lit(i, 0)?)),
+                        ty,
+                    },
+                    t,
+                ))
+            }
             SynExpr::Array(a) => {
                 let et = match want.map(|w| w.deref()) {
                     Some(T::Array(e, _)) => Some((**e).clone()),
@@ -1939,6 +2047,15 @@ impl<'m> FnCx<'m> {
                 }
                 Err(format!("unknown name {n}"))
             }
+            // a sink that asks for the checks on pruned successors, as every lowered one that
+            // keeps them does
+            [s, which] if s == "S" && which == "PRUNED" && self.m.keep_pruned => Ok((
+                Expr {
+                    kind: ExprKind::Bool(true),
+                    ty: Ty::Bool,
+                },
+                T::Bool,
+            )),
             [t, which] => {
                 let i = Int::from_rust(t).ok_or_else(|| format!("unknown path {t}::{which}"))?;
                 let v = match which.as_str() {
@@ -2129,6 +2246,11 @@ impl<'m> FnCx<'m> {
                 ("generated", 0) => SinkCall::Generated,
                 ("overflow", 0) => SinkCall::Overflow,
                 ("emit", 1) => SinkCall::Emit(Box::new(self.expr(&mc.args[0], None)?.0)),
+                ("pruned", 1) if self.m.keep_pruned => {
+                    let u = T::Int(Int::U32);
+                    let (c, t) = self.expr(&mc.args[0], Some(&u))?;
+                    SinkCall::Pruned(Box::new(self.coerce(c, &t, &u)?))
+                }
                 _ => return Err(format!("unknown sink call {name}")),
             };
             return Ok((

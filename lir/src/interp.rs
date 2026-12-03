@@ -134,6 +134,9 @@ pub trait Sink {
     fn overflow(&mut self);
     /// A successor that satisfies the CONSTRAINT
     fn emit(&mut self, state: Value);
+    /// A successor the CONSTRAINT or ACTION_CONSTRAINT pruned failed a check TLC still makes on
+    /// it, with this code; only a module lowered with its pruned checks calls it
+    fn pruned(&mut self, code: u32);
 }
 
 /// Steps a call may take by default
@@ -714,7 +717,7 @@ impl<'i, 'm, 's> Run<'i, 'm, 's> {
             }
             ExprKind::Sink(s) => {
                 let v = match s {
-                    SinkCall::Emit(x) => Some(self.expr(fr, x)?),
+                    SinkCall::Emit(x) | SinkCall::Pruned(x) => Some(self.expr(fr, x)?),
                     _ => None,
                 };
                 if !fr.f.sink {
@@ -728,7 +731,17 @@ impl<'i, 'm, 's> Run<'i, 'm, 's> {
                     (SinkCall::Generated, _) => sink.generated(),
                     (SinkCall::Overflow, _) => sink.overflow(),
                     (SinkCall::Emit(_), Some(v)) => sink.emit(v),
-                    (SinkCall::Emit(_), None) => unreachable!("evaluated above"),
+                    (SinkCall::Pruned(_), Some(Value::Int(_, c))) => {
+                        sink.pruned(u32::try_from(c).map_err(|_| {
+                            Error::Malformed(format!("a pruned state's code {c} is not a u32"))
+                        })?)
+                    }
+                    (SinkCall::Pruned(_), Some(_)) => {
+                        return malformed(format!("{}: a pruned state's code that is not an integer", fr.f.name));
+                    }
+                    (SinkCall::Emit(_) | SinkCall::Pruned(_), None) => {
+                        unreachable!("evaluated above")
+                    }
                 }
                 Value::Unit
             }
