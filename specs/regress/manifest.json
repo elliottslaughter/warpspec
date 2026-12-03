@@ -1548,6 +1548,64 @@
           "stateDepth": 5
         }
       ]
+    },
+    {
+      "path": "specs/regress/FunAsRecord.tla",
+      "models": [
+        {
+          "path": "specs/regress/FunAsRecord.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 11,
+          "stateDepth": 2
+        },
+        {
+          "path": "specs/regress/FunAsRecordTrace.cfg",
+          "result": "safety failure: Out"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseMemKind.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseMemKind.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/LazyApply.tla",
+      "models": [
+        {
+          "path": "specs/regress/LazyApply.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 10,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/LazyApplyOut.tla",
+      "models": [
+        {
+          "path": "specs/regress/LazyApplyOut.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseConstraint.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseConstraint.cfg",
+          "result": "success",
+          "distinctStates": 11,
+          "totalStates": 29,
+          "stateDepth": 3
+        }
+      ]
     }
   ]
 }

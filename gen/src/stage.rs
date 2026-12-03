@@ -817,6 +817,26 @@ fn graph(v: &V) -> Option<Vec<(CV, V)>> {
     }
 }
 
+/// The fields of `v` by name when it is a record: a record, or a function whose nonempty
+/// domain is all strings, which TLC holds to be the same value
+fn rec_fields(v: &V) -> Option<Vec<(String, V)>> {
+    if let V::Rec(fs) = v {
+        return Some(fs.clone());
+    }
+    let mut fs = graph(v)?
+        .into_iter()
+        .map(|(k, v)| match k {
+            CV::Str(s) => Some((s, v)),
+            _ => None,
+        })
+        .collect::<Option<Vec<(String, V)>>>()?;
+    if fs.is_empty() {
+        return None;
+    }
+    fs.sort_by(|a, b| a.0.cmp(&b.0));
+    Some(fs)
+}
+
 /// The graph of `v` when its domain is 1..n, so it is a sequence
 fn seq_graph(v: &V) -> Option<Vec<(CV, V)>> {
     let g = graph(v)?;
@@ -2615,11 +2635,12 @@ impl<'a> Gen<'a> {
         else {
             return Ok(None);
         };
-        let shape = |c: &CV| matches!(c, CV::Rec(_)) == matches!(xs[0], CV::Rec(_));
+        // a record, a tuple and a function are one value when their graphs are, as in TLC,
+        // so only the keys decide the shape
         let mut cols: Vec<Vec<CV>> = vec![Vec::new(); keys.len()];
         for y in xs {
             let Some(g) = y.graph() else { return Ok(None) };
-            if !shape(y) || g.len() != keys.len() || g.iter().zip(&keys).any(|((k, _), j)| k != j) {
+            if g.len() != keys.len() || g.iter().zip(&keys).any(|((k, _), j)| k != j) {
                 return Ok(None);
             }
             for (c, (_, v)) in cols.iter_mut().zip(g) {
@@ -2635,15 +2656,13 @@ impl<'a> Gen<'a> {
             return Ok(None);
         }
         let Some(g) = graph(x) else { return Ok(None) };
-        if matches!(x, V::Rec(_)) != matches!(xs[0], CV::Rec(_))
-            || g.len() != keys.len()
-            || g.iter().zip(&keys).any(|((k, _), j)| k != j)
-        {
+        let by_key: BTreeMap<&CV, &V> = g.iter().map(|(k, v)| (k, v)).collect();
+        if by_key.len() != keys.len() || keys.iter().any(|k| !by_key.contains_key(k)) {
             return Ok(Some(C(CV::Bool(false))));
         }
         let mut acc = C(CV::Bool(true));
-        for ((_, v), col) in g.iter().zip(&cols) {
-            let inside = self.mem(cx, v, &C(col.clone()))?;
+        for (k, col) in keys.iter().zip(&cols) {
+            let inside = self.mem(cx, by_key[k], &C(col.clone()))?;
             acc = self.and(cx, acc, inside)?;
         }
         Ok(Some(acc))
@@ -2766,27 +2785,8 @@ impl<'a> Gen<'a> {
             }
             SetX::Subset(s) => self.subseteq(cx, x, s),
             SetX::RecSet(fs) => {
-                let Rec(rf) = x else {
-                    return match x {
-                        C(CV::Rec(_)) => {
-                            let g = graph(x).unwrap();
-                            let rf: Vec<(String, V)> = g
-                                .into_iter()
-                                .map(|(k, v)| {
-                                    (
-                                        if let CV::Str(s) = k {
-                                            s
-                                        } else {
-                                            unreachable!()
-                                        },
-                                        v,
-                                    )
-                                })
-                                .collect();
-                            self.mem_x(cx, &Rec(rf), sx)
-                        }
-                        _ => Ok(C(CV::Bool(false))),
-                    };
+                let Some(rf) = rec_fields(x) else {
+                    return Ok(C(CV::Bool(false)));
                 };
                 if rf.len() != fs.len() || rf.iter().zip(fs).any(|((a, _), (b, _))| a != b) {
                     return Ok(C(CV::Bool(false)));
@@ -3209,7 +3209,8 @@ impl<'a> Gen<'a> {
                         fs.iter().map(|(n, s)| (n.clone(), C(s.clone()))).collect();
                     self.var_in_rec_set(cx, x, &fs)?
                 }
-                Rec(rf) => {
+                Rec(..) | Fun(..) | C(CV::Rec(_)) if rec_fields(x).is_some() => {
+                    let rf = rec_fields(x).expect("a record");
                     let mut sorted = fs.clone();
                     sorted.sort_by(|a, b| a.0.cmp(&b.0));
                     if rf.len() != sorted.len()
@@ -3589,7 +3590,6 @@ impl<'a> Gen<'a> {
             V::Sparse(t, _, ks) => Ty::Sparse {
                 elem: Box::new((**t).clone()),
                 cap: Some(ks.len()),
-                cap_c: false,
             },
             V::Rec(fs) => Ty::Rec(
                 fs.iter()
@@ -5002,6 +5002,45 @@ impl<'a> Gen<'a> {
             },
             _ => self.mult_leaf(cx, env, e)?,
         })
+    }
+
+    /// `[x \in S |-> e][a]`, with the constructor written out or the body of the operator
+    /// `f` calls: `e` at `a` alone, as TLC evaluates a function's values only when applied, so
+    /// a value at another member that fails to evaluate, such as `1 \div 0`, never stops the
+    /// run. `a` outside `S` is TLC's error applying a function outside its domain. None for
+    /// any other `f`
+    fn apply_cons(&self, cx: &mut Cx, env: &Env<'a>, f: &'a Ast, a: &'a Ast) -> R<Option<V>> {
+        let (bs, body, e) = match f {
+            Ast::FuncCons(bs, body) => (bs, &**body, env.clone()),
+            Ast::Apply(n, opargs) => match self.user_call(env, n, opargs)? {
+                Some((Ast::FuncCons(bs, body), e)) => (bs, &**body, e),
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let [b] = &bs[..] else { return Ok(None) };
+        let [x] = &b.names[..] else { return Ok(None) };
+        if b.tuple {
+            return Ok(None);
+        }
+        let k = self.ev(cx, env, a)?;
+        let dom = self.ev(cx, &e, &b.set)?;
+        let inside = self.mem(cx, &k, &dom)?;
+        let e2 = bind(&e, x, Bind::Val(k));
+        let v = match &inside {
+            V::C(CV::Bool(true)) => self.ev(cx, &e2, body)?,
+            V::C(CV::Bool(false)) => {
+                self.check(cx, "false".into(), Kind::Error);
+                // no state reaches the value, which only needs a type
+                Self::under(cx, "false", true, |cx| self.ev(cx, &e2, body))?
+            }
+            _ => {
+                let c = bv(&inside)?;
+                self.check(cx, c.clone(), Kind::Error);
+                Self::under(cx, &c, true, |cx| self.ev(cx, &e2, body))?
+            }
+        };
+        Ok(Some(v))
     }
 
     /// For a function LET defines, recursive or not: its bound variable, body, scope, and
@@ -7313,6 +7352,11 @@ impl<'a> Gen<'a> {
                         };
                         return self.call_rec(cx, &op, &app, vec![k]);
                     }
+                }
+                if let [a] = &args[..]
+                    && let Some(v) = self.apply_cons(cx, env, f, a)?
+                {
+                    return Ok(v);
                 }
                 let fv = self.ev(cx, env, f)?;
                 let mut ks = Vec::new();

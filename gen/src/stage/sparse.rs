@@ -340,7 +340,20 @@ impl Gen<'_> {
 
     /// `x \in s` for a sparse set `s`
     pub(super) fn sp_mem(&self, cx: &mut Cx, x: &V, s: &V) -> R<V> {
-        let V::Sparse(t, ..) = s else { unreachable!() };
+        let V::Sparse(t, n, _) = s else {
+            unreachable!()
+        };
+        // TLC compares `x` with the members and stops on a Boolean, integer or string
+        // compared with a value of another of those kinds, so `TRUE \in s` for a nonempty
+        // set of integers is its error rather than FALSE
+        if let (Some(a), Some(b)) = (Scalar::of_value(x), Scalar::of_type(t))
+            && a != b
+        {
+            if lit(n) != Some(0) {
+                self.check(cx, format!("({n}) == 0"), Kind::Error);
+            }
+            return Ok(V::C(CV::Bool(false)));
+        }
         let ok = self.sp_fits(cx, t, x)?;
         let key = match &ok {
             V::C(CV::Bool(false)) => return Ok(ok),
@@ -865,17 +878,11 @@ impl Gen<'_> {
         let Lay::Sparse(t, n, ps) = lay else {
             unreachable!()
         };
-        let Ty::Sparse { elem, cap_c, .. } = &**t else {
+        let Ty::Sparse { elem, .. } = &**t else {
             unreachable!()
         };
-        let cap_c = *cap_c;
         let elem = Rc::new((**elem).clone());
-        let kind = if cap_c {
-            Kind::Constrained
-        } else {
-            Kind::Overflow
-        };
-        let s = self.to_sparse(cx, v, &elem, ps.len(), kind)?;
+        let s = self.to_sparse(cx, v, &elem, ps.len(), Kind::Overflow)?;
         let V::Sparse(_, count, ks) = &s else {
             unreachable!()
         };
@@ -954,5 +961,51 @@ impl Gen<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// The kinds of value TLC refuses to compare with one another: a Boolean, an integer or a
+/// string compared with a value of another of these kinds is an error, where a model value
+/// or a compound value compares as unequal or as TLC decides elsewhere
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scalar {
+    Bool,
+    Int,
+    Str,
+}
+
+impl Scalar {
+    fn of_const(c: &CV) -> Option<Self> {
+        match c {
+            CV::Bool(_) => Some(Self::Bool),
+            CV::Int(_) => Some(Self::Int),
+            CV::Str(_) => Some(Self::Str),
+            _ => None,
+        }
+    }
+
+    /// The one kind every value of `xs` has, if they share one
+    fn of_all<'c>(mut xs: impl Iterator<Item = &'c CV>) -> Option<Self> {
+        let k = Self::of_const(xs.next()?)?;
+        xs.all(|x| Self::of_const(x) == Some(k)).then_some(k)
+    }
+
+    fn of_value(v: &V) -> Option<Self> {
+        match v {
+            V::B(_) => Some(Self::Bool),
+            V::I(_) => Some(Self::Int),
+            V::C(c) => Self::of_const(c),
+            V::E(u, _) => Self::of_all(u.list.iter()),
+            _ => None,
+        }
+    }
+
+    fn of_type(t: &Ty) -> Option<Self> {
+        match t {
+            Ty::Bool => Some(Self::Bool),
+            Ty::Int { .. } => Some(Self::Int),
+            Ty::Enum(u) => Self::of_all(u.list.iter()),
+            _ => None,
+        }
     }
 }

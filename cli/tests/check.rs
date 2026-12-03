@@ -506,6 +506,28 @@ fn sparse_set_past_its_capacity_stops_and_its_bound_matches_tlc() {
     }
 }
 
+/// A CONSTRAINT bound on a sparse set's size leaves room for one member more; a successor
+/// past even that stops the run as an overflow on every backend, never pruned before the
+/// invariants TLC checks on it
+#[test]
+fn sparse_set_past_its_constraint_room_stops() {
+    for backend in ["jit", "c", "rustc"] {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/SparseConstraintJump.tla",
+            "cli/tests/specs/SparseConstraintJump.cfg",
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ]);
+        assert_eq!(out.status.code(), Some(75), "{backend}");
+        let v = json(&out);
+        assert_eq!(v["error"]["kind"], "encoding_overflow", "{backend}: {v}");
+        assert_eq!(v["error"]["action"], "Next", "{backend}: {v}");
+    }
+}
+
 /// A counterexample through sparse sets of records with set fields prints the same states
 /// whichever backend decodes them: the C model library through its generated decoder, the
 /// others through the layout

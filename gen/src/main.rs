@@ -1098,19 +1098,20 @@ impl<'a> Gen<'a> {
                 }
                 true
             }
-            // an invariant's bound leaves room for one member more, so a successor that
-            // grows past it is encoded and reported as violating the invariant
-            (Ty::Sparse { cap, cap_c, .. }, Measure::Card) => {
+            // the bound leaves room for one member more, so a successor that grows past it is
+            // encoded: an invariant's bound reports it as violated, and a CONSTRAINT's stays a
+            // conjunct evaluated on it, after the invariants TLC checks on every successor. A
+            // successor past even that room stops the run as an overflow, never pruned unseen
+            (Ty::Sparse { cap, .. }, Measure::Card) => {
                 let Some(h) = hi else { return false };
                 if h < 0 {
                     return false;
                 }
-                let room = if from_constraint { h } else { h + 1 } as usize;
-                if cap.is_none_or(|c| room < c || (room == c && from_constraint)) {
+                let room = h as usize + 1;
+                if cap.is_none_or(|c| room < c) {
                     *cap = Some(room);
-                    *cap_c = from_constraint;
                 }
-                true
+                !from_constraint
             }
             (
                 Ty::Int {
@@ -1182,11 +1183,10 @@ fn describe(t: &Ty) -> String {
             }
         }
         Ty::Set(u) => format!("subset of {} values", u.len()),
-        Ty::Sparse { elem, cap, cap_c } => format!(
-            "sparse set of {} cap {}{}",
+        Ty::Sparse { elem, cap } => format!(
+            "sparse set of {} cap {}",
             describe(elem),
-            cap.map_or("?".into(), |c| c.to_string()),
-            if *cap_c { "[c]" } else { "" }
+            cap.map_or("?".into(), |c| c.to_string())
         ),
         Ty::Seq { elem, cap, cap_c } => format!(
             "Seq({}) cap {}{}",

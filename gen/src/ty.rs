@@ -40,11 +40,10 @@ pub enum Ty {
     /// a subset of a universe too wide for a bitset (over `MAX_SET_BITS` values): at most
     /// `cap` members, each packed as `elem` and stored as its order key (`key_segments`),
     /// sorted ascending in the first slots with the rest zero, so equal sets pack the same,
-    /// then the member count. `cap_c` says the cap came from a CONSTRAINT
+    /// then the member count
     Sparse {
         elem: Box<Ty>,
         cap: Option<usize>,
-        cap_c: bool,
     },
     /// a sequence of at most `cap` elements, packed as a length then the elements, head first
     Seq {
@@ -272,7 +271,6 @@ impl Ty {
                     Ty::Sparse {
                         elem: Box::new(elem),
                         cap: None,
-                        cap_c: false,
                     }
                 }
                 Sym::Subset(b) => Ty::Set(Rc::new(Univ::new(b.elems()?))),
@@ -465,7 +463,6 @@ impl Ty {
             ) => Ty::Sparse {
                 elem: Box::new(x.union(y)?),
                 cap: c.zip(*d).map(|(c, d)| c.max(d)),
-                cap_c: false,
             },
             (Ty::Fun(x), Ty::Fun(y))
                 if x.len() == y.len() && x.iter().zip(y).all(|((k, _), (j, _))| k == j) =>
@@ -930,7 +927,6 @@ impl Ty {
                 *self = Ty::Sparse {
                     elem: Box::new(elem),
                     cap: None,
-                    cap_c: false,
                 };
                 Ok(())
             }
