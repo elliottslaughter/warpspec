@@ -177,6 +177,44 @@ impl Phases {
 /// compute-sanitizer's exit code for a finding (`--error-exitcode`)
 const SANITIZER_FINDING: i32 = 9;
 
+/// What a compute-sanitizer run's summary lines say
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SanitizerSummary {
+    /// Every summary counts no error, hazard or leak
+    Clean,
+    /// A summary that counts one, as printed
+    Finding(String),
+    /// No ERROR or RACECHECK summary, so the tool never got to report
+    Missing,
+}
+
+static SANITIZER_SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^=+ (?:ERROR SUMMARY: (\d+) errors?|RACECHECK SUMMARY: (\d+) hazards? displayed \((\d+) errors?, (\d+) warnings?\)|LEAK SUMMARY: (\d+) bytes leaked.*)\s*$").expect("static regex")
+});
+
+impl SanitizerSummary {
+    /// Reads compute-sanitizer's output: memcheck and synccheck end with an ERROR summary,
+    /// racecheck with a RACECHECK one, and a leak check adds a LEAK one. The exit code alone
+    /// does not decide, as `--error-exitcode` need not replace a target's own nonzero exit
+    pub fn of(text: &str) -> Self {
+        let mut seen = false;
+        for c in SANITIZER_SUMMARY.captures_iter(text) {
+            let counts = [c.get(1), c.get(2), c.get(3), c.get(4), c.get(5)];
+            let nonzero = counts
+                .iter()
+                .flatten()
+                .any(|n| n.as_str().parse::<u64>() != Ok(0));
+            if nonzero {
+                return Self::Finding(c[0].trim().to_string());
+            }
+            // a leak summary alone is not the tool's last word
+            seen |= c.get(5).is_none();
+        }
+
+        if seen { Self::Clean } else { Self::Missing }
+    }
+}
+
 /// A compute-sanitizer tool the suite's sanitizer gates run the host under
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CudaSanitizer {
@@ -2178,12 +2216,21 @@ impl Suite<'_> {
                 .map_or("", |(_, w)| w);
             for t in self.opts.sanitizers.clone().iter() {
                 let path = self.file(&format!("live-{}-{name}.txt", t.name()));
-                // a lasso exits nonzero, so the run's verdict and the tool's finding exit
+                // a lasso exits nonzero, and the tool need not replace that exit with its
+                // finding's, so the run's verdict, the finding exit and the tool's summary all
                 // decide: a run that stopped early is no clean run
-                let code =
-                    self.tool_code("compute-sanitizer", &t.args(), &live(name, &["--slots", &p2(16)]), &path)?;
-                let verdict = live_gate(&read(&path), name, want).is_ok_and(|g| g.starts_with("PASS"));
-                if self.dry() || (verdict && code.is_some_and(|c| c != SANITIZER_FINDING)) {
+                let code = self.tool_code(
+                    "compute-sanitizer",
+                    &t.args(),
+                    &live(name, &["--slots", &p2(16)]),
+                    &path,
+                )?;
+                let text = read(&path);
+                let verdict = live_gate(&text, name, want).is_ok_and(|g| g.starts_with("PASS"));
+                let clean = verdict
+                    && code.is_some_and(|c| c != SANITIZER_FINDING)
+                    && SanitizerSummary::of(&text) == SanitizerSummary::Clean;
+                if self.dry() || clean {
                     self.echo(&format!("{} clean ({name})", t.name()));
                 } else {
                     ok = false;
@@ -2405,4 +2452,63 @@ pub fn suite(opts: &SuiteOpts) -> Result<bool> {
     };
     suite.run()?;
     Ok(!suite.phase_failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SanitizerSummary;
+
+    #[test]
+    fn sanitizer_summaries_decide_a_clean_run() {
+        let clean = [
+            "{}\n========= ERROR SUMMARY: 0 errors\n",
+            "========= RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)\n",
+        ];
+        for text in clean {
+            assert_eq!(
+                SanitizerSummary::of(text),
+                SanitizerSummary::Clean,
+                "{text}"
+            );
+        }
+
+        let found = [
+            (
+                "========= ERROR SUMMARY: 1 error\n",
+                "========= ERROR SUMMARY: 1 error",
+            ),
+            (
+                "========= RACECHECK SUMMARY: 1 hazard displayed (1 error, 0 warnings)\n",
+                "========= RACECHECK SUMMARY: 1 hazard displayed (1 error, 0 warnings)",
+            ),
+            (
+                "========= RACECHECK SUMMARY: 2 hazards displayed (0 errors, 2 warnings)\n",
+                "========= RACECHECK SUMMARY: 2 hazards displayed (0 errors, 2 warnings)",
+            ),
+            (
+                "========= LEAK SUMMARY: 1024 bytes leaked in 1 allocations\n========= ERROR SUMMARY: 0 errors\n",
+                "========= LEAK SUMMARY: 1024 bytes leaked in 1 allocations",
+            ),
+        ];
+        for (text, line) in found {
+            assert_eq!(
+                SanitizerSummary::of(text),
+                SanitizerSummary::Finding(line.into()),
+                "{text}"
+            );
+        }
+
+        // a run the tool never summarized, or one that only names a summary in passing
+        for text in [
+            "{}\n",
+            "the ERROR SUMMARY: 0 errors\n",
+            "========= LEAK SUMMARY: 0 bytes leaked in 0 allocations\n",
+        ] {
+            assert_eq!(
+                SanitizerSummary::of(text),
+                SanitizerSummary::Missing,
+                "{text}"
+            );
+        }
+    }
 }

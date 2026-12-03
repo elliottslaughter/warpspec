@@ -477,20 +477,36 @@ printf '{"spec": "%s", "mode": "%s", "status": "%s"%s, "init": 1, "distinct": %s
 [ $status = ok ]
 "#;
 
-#[test]
-fn gpu_suite_gates_the_liveness_models_on_the_cpu_verdict() {
+/// A compute-sanitizer for the genlive phase: it runs the program, prints the summary the
+/// tool prints, with `FAKE_FINDINGS` errors (0 by default) or none under
+/// `FAKE_NO_SUMMARY`, and exits as the program did, as the real tool may even on a finding
+const FAKE_LIVE_SANITIZER: &str = r#"#!/bin/sh
+tool= prev=
+while [ $# -gt 0 ] && case "$1" in */*) false;; *) true;; esac; do
+  [ "$prev" = --tool ] && tool=$1
+  prev=$1
+  shift
+done
+[ $# -eq 0 ] && exit 0
+"$@"; s=$?
+n=${FAKE_FINDINGS:-0}
+[ -n "$FAKE_NO_SUMMARY" ] && exit $s
+case "$tool" in
+  racecheck) echo "========= RACECHECK SUMMARY: $n hazards displayed ($n errors, 0 warnings)";;
+  *) echo "========= ERROR SUMMARY: $n errors";;
+esac
+exit $s
+"#;
+
+/// Runs the genlive phase against `FAKE_LIVE_HOST` and `FAKE_LIVE_SANITIZER` with `envs`
+fn genlive(envs: &[(&str, &str)]) -> Output {
     let tmp = tempfile::tempdir().unwrap();
     gpu_tools(tmp.path());
-    // a sanitizer that runs the program and then prints its clean summary
-    script(
-        tmp.path(),
-        "compute-sanitizer",
-        "#!/bin/sh\nwhile [ $# -gt 0 ] && case \"$1\" in */*) false;; *) true;; esac; do shift; done\n[ $# -eq 0 ] && exit 0\n\"$@\"; s=$?\necho '========= ERROR SUMMARY: 0 errors'\nexit $s\n",
-    );
+    script(tmp.path(), "compute-sanitizer", FAKE_LIVE_SANITIZER);
     let host = script(tmp.path(), "fake-host", FAKE_LIVE_HOST);
     let root = tmp.path().join("root");
     fs::create_dir_all(&root).unwrap();
-    let o = xtask(
+    xtask_env(
         &[
             "--root",
             root.to_str().unwrap(),
@@ -502,7 +518,13 @@ fn gpu_suite_gates_the_liveness_models_on_the_cpu_verdict() {
             host.to_str().unwrap(),
         ],
         Some(tmp.path()),
-    );
+        envs,
+    )
+}
+
+#[test]
+fn gpu_suite_gates_the_liveness_models_on_the_cpu_verdict() {
+    let o = genlive(&[]);
     let (out, err) = (text(&o.stdout), text(&o.stderr));
     // 13 models, 2 models under memcheck, racecheck and synccheck, and 2 timed AbaAsynByz runs
     assert!(
@@ -525,12 +547,41 @@ fn gpu_suite_gates_the_liveness_models_on_the_cpu_verdict() {
     assert!(out.contains("FAIL live_counter gpu-coloring-liveness property_violated StartsHigh 1/1/0 want property_violated StartsHigh 1/1/0\n"), "{out}");
     // the fake host's counts for live_ewd998_atd are wrong, so its sanitizer runs are no clean runs
     for tool in ["memcheck", "racecheck", "synccheck"] {
-        assert!(out.contains(&format!("{tool} clean (live_weak)\n")), "{out}");
-        assert!(out.contains(&format!("{tool} failed (live_ewd998_atd)\n")), "{out}");
+        assert!(
+            out.contains(&format!("{tool} clean (live_weak)\n")),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("{tool} failed (live_ewd998_atd)\n")),
+            "{out}"
+        );
     }
     assert!(out.contains("aba r2 PASS live_aba_asyn_byz gpu-coloring-liveness ok - 5843977/85612896/45 want ok - 5843977/85612896/45 | 0.5 5843977 85612896 45\n"), "{out}");
     assert!(out.contains("genlive phase FAILED\n"), "{out}");
     assert_eq!(o.status.code(), Some(1));
+}
+
+#[test]
+fn gpu_suite_fails_genlive_on_a_finding_behind_a_violation() {
+    // live_weak's lasso exits 1, and so does the tool on a finding: only its summary tells,
+    // and a run it never summarized is no clean run either
+    for envs in [[("FAKE_FINDINGS", "2")], [("FAKE_NO_SUMMARY", "1")]] {
+        let o = genlive(&envs);
+        let out = text(&o.stdout);
+        assert!(out.contains("PASS live_weak gpu-coloring-liveness liveness_violated EventuallyHit 3/4/3 want liveness_violated EventuallyHit 3/4/3\n"), "{out}");
+        for tool in ["memcheck", "racecheck", "synccheck"] {
+            assert!(
+                out.contains(&format!("{tool} failed (live_weak)\n")),
+                "{envs:?}: {out}"
+            );
+            assert!(
+                !out.contains(&format!("{tool} clean (live_weak)")),
+                "{envs:?}: {out}"
+            );
+        }
+        assert!(out.contains("genlive phase FAILED\n"), "{out}");
+        assert_eq!(o.status.code(), Some(1));
+    }
 }
 
 #[test]
