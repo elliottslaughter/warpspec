@@ -11,13 +11,12 @@ pub struct Stats {
     /// Every state Next generated, TLC's "states generated"
     pub generated: u64,
     pub depth: u64,
-    /// What a runner on this machine measures besides the totals; the remote service reports
-    /// only the totals
+    /// What the runner measures besides the totals
     #[serde(flatten)]
-    pub search: Option<SearchStats>,
+    pub search: SearchStats,
 }
 
-/// A local search's measurements beyond TLC's totals
+/// A search's measurements beyond TLC's totals
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct SearchStats {
     pub init: u64,
@@ -98,9 +97,6 @@ pub enum StopKind {
     Capacity,
     /// The runner failed in a way the CLI does not recognise
     Runner,
-    /// The remote service could not be reached, or refused or lost the check
-    #[cfg(feature = "remote")]
-    Remote,
 }
 
 impl Stop {
@@ -455,33 +451,19 @@ fn stats_of(v: &Value) -> Option<Stats> {
         distinct: u("distinct")?,
         generated: u("generated_all")?,
         depth: u("depth")?,
-        search: Some(SearchStats {
+        search: SearchStats {
             init: u("init")?,
             widest_level: u("widest_level").unwrap_or(0),
             seconds: f("seconds")?,
             distinct_per_s: f("distinct_per_s").unwrap_or(0.0),
             generated_per_s: f("generated_per_s").unwrap_or(0.0),
-        }),
+        },
     })
 }
 
 /// What to do when a GPU level outgrows its frontier buffers, or under --compact its candidate
 /// buffer, which --frontier also sizes
 const FRONTIER_HINT: &str = "a GPU frontier or candidate buffer filled: raise --frontier (states per buffer, default 2^24; under --compact it sizes the candidate buffer too), or rerun on the CPU with --cpu in place of --gpu and without --frontier";
-
-/// The verdict for a remote check's `error` message. The service sends the runner's
-/// `checker error:` list as it is for a failed search, so it ranks the same way a local run's
-/// does; anything else, such as a failed build or a timeout, stops the check
-#[cfg(feature = "remote")]
-pub fn remote_run_error(message: &str) -> Verdict {
-    match checker_errors(message) {
-        Verdict::Stopped(Stop {
-            kind: StopKind::Runner,
-            ..
-        }) => Stop::new(StopKind::Runner, message).into(),
-        v => v,
-    }
-}
 
 /// One error the drivers report in a `checker error:` list
 #[derive(Debug, PartialEq)]

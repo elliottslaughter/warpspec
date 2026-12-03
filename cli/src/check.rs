@@ -268,8 +268,8 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     let output = runner::run(&built.path, &plan)?;
     report.timings.run_s = output.seconds;
     let parsed = parse_runner(output.success, &output.stdout, &output.stderr);
-    if let Some(search) = parsed.verdict.stats().and_then(|s| s.search.as_ref()) {
-        report.timings.search_s = search.seconds;
+    if let Some(stats) = parsed.verdict.stats() {
+        report.timings.search_s = stats.search.seconds;
     }
     report.runner_log = parsed.log;
     report.runner = parsed.raw;

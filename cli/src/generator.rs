@@ -145,7 +145,7 @@ pub fn generate(
 
 /// Splits the generator's notes (its `note: ` lines without the prefix) into the ASSUMEs it
 /// could not evaluate and everything else, in order
-pub fn sort_notes(notes: impl IntoIterator<Item = String>) -> (Vec<String>, Vec<String>) {
+fn sort_notes(notes: impl IntoIterator<Item = String>) -> (Vec<String>, Vec<String>) {
     notes
         .into_iter()
         .partition(|n| n.starts_with("ASSUME ") && n.contains(" not checked"))

@@ -27,10 +27,6 @@ cargo run --release --manifest-path host/Cargo.toml -- gen-cpu-bfs --model my_sp
 
 CommunityModules and TLC's `TLCExt`, `Randomization` and `Bags` are built into the generator, so a spec that extends them needs no `--lib`. A `--lib DIR` module, or one in the spec's own directory, replaces the built-in module of the same name. Liveness properties are checked by `gen-cpu-bfs` only; to run such a spec on the GPU, or with `--compact`, generate and run it with `--skip-liveness`, which checks safety only.
 
-### Remote checks
-
-A CLI built with the `remote` feature also has `warpspec check --remote` (`cli/src/remote.rs`), which runs none of the above locally. It bundles the spec, its cfg and the modules beside it with `remote/client`, sends them to the gateway at `--remote-url` or `WARPSPEC_REMOTE_URL` with the key in `WARPSPEC_API_KEY`, and maps the answer onto the same verdicts, report and exit codes. The service generates and builds the model and runs `gen-gpu-bfs` on Modal, checks safety only, and returns TLC's totals without a trace, so the report's `stats` hold only `distinct`, `generated` and `depth`. [remote/README.md](../remote/README.md) describes the service, which is not deployed, and [remote/PROTOCOL.md](../remote/PROTOCOL.md) its wire protocol.
-
 ## Front end
 
 `gen/` (`tla-gpu-gen SPEC CFG OUT.rs`) parses the spec with [tla-mc](https://crates.io/crates/tla-mc)'s parser. There is no SANY front end. The generator reads INIT and NEXT (or a SPECIFICATION of the form `Init /\ [][Next]_vars`, with any fairness conjuncts, possibly through definitions such as `LiveSpec == Spec /\ Fairness`), CONSTANTS, INVARIANTS, PROPERTIES, CONSTRAINT, ACTION_CONSTRAINT and SYMMETRY. PROPERTIES beyond `[]P` and the SPECIFICATION's fairness go to the liveness pass (below); `--skip-liveness` leaves them unchecked and names them in the model's notes. VIEW is refused, because TLC keeps the first state to reach each view, so its generated count depends on its exploration order.
@@ -220,7 +216,6 @@ cargo xtask build ptx sm_120   # or sm_89 for an L40S; older-arch PTX JITs forwa
 | `model/ewd998.rs`, `model/lamport.rs` | Hand-written models the generator was measured against |
 | `model/cset.rs` | The compact visited set |
 | `cli/` | `warpspec`, the one-command CLI: generate, compile into a cached runner, run and report |
-| `remote/` | The remote GPU service, not yet deployed: its Rust client (`client/`, used by the CLI's `remote` feature), the Cloudflare Worker gateway (`worker/`) and the Modal backend (`modal/`) |
 | `host/` | The CPU and GPU (`--features gpu`) BFS drivers; prints one JSON object per run |
 | `kernels/` | The cuda-oxide kernel crate and the committed PTX |
 | `specs/` | Specs and configs from tlaplus/Examples, local configs, and generator regression fixtures (`specs/regress/`) |
