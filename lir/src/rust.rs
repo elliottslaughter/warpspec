@@ -296,7 +296,7 @@ const SKIP_FNS: &[&str] = &["load", "store", "successors_inline", "slot_of"];
 fn pruned_check(name: &str) -> bool {
     matches!(
         name,
-        "pruned" | "INIT_PRUNED" | "PRUNED_PROPERTY" | "PRUNED_TRUNCATED"
+        "pruned" | "INIT_PRUNED" | "PRUNED_PROPERTY" | "PRUNED_TRUNCATED" | "HAS_PRUNED_CHECKS"
     ) || pruned_slot(name)
 }
 
