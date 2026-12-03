@@ -72,11 +72,9 @@ pub const INIT: [State; 1] = [
 ];
 /// Init's states as TLC counts them generated, before the CONSTRAINT
 pub const INIT_GENERATED: u64 = 1;
-
 /// Whether TLC stops with an error evaluating the VIEW of the initial state after the last of
-/// `INIT`: the run stops as an encoding overflow once `INIT` is checked
+/// `INIT`, once `INIT` is checked
 pub const INIT_ERROR: bool = false;
-
 /// Whether the cfg's VIEW fingerprints the states, so one fingerprint can stand for several
 pub const VIEW: bool = false;
 

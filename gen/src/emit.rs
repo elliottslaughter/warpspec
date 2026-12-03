@@ -445,8 +445,10 @@ const OVERFLOW: u32 = 3;
         )
         .unwrap();
     }
-    writeln!(o, "];\n/// Init's states as TLC counts them generated, before the CONSTRAINT\npub const INIT_GENERATED: u64 = {};\n", m.init_generated).unwrap();
-    writeln!(o, "/// Whether TLC stops with an error evaluating the VIEW of the initial state after the last of\n/// `INIT`: the run stops as an encoding overflow once `INIT` is checked\npub const INIT_ERROR: bool = {};\n", m.init_error).unwrap();
+    writeln!(o, "];\n/// Init's states as TLC counts them generated, before the CONSTRAINT\npub const INIT_GENERATED: u64 = {};", m.init_generated).unwrap();
+    // no blank line before either, so a model without a VIEW, whose checkpoint identity
+    // leaves out their `false` lines, hashes as before they were added
+    writeln!(o, "/// Whether TLC stops with an error evaluating the VIEW of the initial state after the last of\n/// `INIT`, once `INIT` is checked\npub const INIT_ERROR: bool = {};", m.init_error).unwrap();
     writeln!(o, "/// Whether the cfg's VIEW fingerprints the states, so one fingerprint can stand for several\npub const VIEW: bool = {};\n", m.view.is_some()).unwrap();
 
     // enabled
