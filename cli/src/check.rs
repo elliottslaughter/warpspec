@@ -169,7 +169,7 @@ impl Inputs {
         }
         let missing_spec = !spec.is_file();
         let also = || match missing_spec {
-            true => format!(", nor is the spec {}", spec.display()),
+            true => format!(", nor is the spec {} found", spec.display()),
             false => String::new(),
         };
         let cfg = match cfg {

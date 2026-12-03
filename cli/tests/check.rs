@@ -1574,7 +1574,7 @@ fn installs_nvidia_s_nvrtc_and_compiles_with_it() {
     let cache = tempfile::tempdir().expect("a temporary directory");
     let install = || {
         let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
-            .args(["install-nvrtc", "--json", "--cache-dir"])
+            .args(["install-nvrtc", "--json", "--force", "--cache-dir"])
             .arg(cache.path())
             .env("WARPSPEC_ARCH", "sm_120")
             .output()

@@ -56,7 +56,7 @@ use crate::outcome::{Stop, StopKind};
 #[command(
     name = "warpspec",
     version,
-    about = "Explicit-state TLA+ model checking on an NVIDIA GPU or every CPU core"
+    about = "Explicit-state TLA+ model checking on an NVIDIA or Apple silicon GPU, or every CPU core"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -100,6 +100,10 @@ struct InstallNvrtcArgs {
     /// Where NVRTC goes, under nvrtc/ [default: as for check]
     #[arg(long, value_name = "DIR")]
     cache_dir: Option<PathBuf>,
+    /// Download NVIDIA's NVRTC even when an NVRTC found elsewhere, such as the CUDA
+    /// toolkit's, already compiles for the GPU
+    #[arg(long)]
+    force: bool,
 }
 
 #[derive(Args)]
@@ -149,7 +153,7 @@ struct GeneratorFlags {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=32))]
     int_bits: Option<u32>,
     /// Skip liveness, action and initial-state PROPERTY checks (required for --compact, and
-    /// for --gpu on NVIDIA; Metal runs a model with them on the CPU)
+    /// for --gpu on NVIDIA; Metal checks them on the GPU)
     #[arg(long)]
     skip_liveness: bool,
 }
@@ -171,8 +175,8 @@ struct CheckArgs {
     /// auto]
     #[arg(long, value_name = "BACKEND", value_enum, conflicts_with = "gpu")]
     cpu_backend: Option<CpuBackendChoice>,
-    /// Run on the GPU: Metal on macOS, else NVIDIA GPU 0; fails with a setup hint when no GPU
-    /// is found. NVIDIA GPUs need only the driver: warpspec writes the model's kernels as PTX
+    /// Run on the GPU: Metal on Apple silicon Macs, else NVIDIA GPU 0; fails with a setup hint
+    /// when no GPU is found. NVIDIA GPUs need only the driver: warpspec writes the model's kernels as PTX
     /// itself, and compiles with NVRTC (CUDA's runtime compiler) only a model it refuses and
     /// --simulate
     #[arg(long)]
@@ -406,11 +410,35 @@ fn install_nvrtc(args: &InstallNvrtcArgs) -> ExitCode {
         Err(e) => return fail(format!("{e:#}")),
     };
     let arch = backend::gpu_arch();
-    let done = match nvrtc_install::install_command(&cache.root, arch.as_deref()) {
-        Ok(d) => d,
+    let version = |n: &warpspec_cuda::nvrtc::Nvrtc| format!("{}.{}", n.version.0, n.version.1);
+    let done = match nvrtc_install::install_command(&cache.root, arch.as_deref(), args.force) {
+        Ok(nvrtc_install::InstallOutcome::Installed(d)) => d,
+        Ok(nvrtc_install::InstallOutcome::Usable(l)) => {
+            let n = &l.nvrtc;
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "nvrtc": null,
+                        "selected": {
+                            "library": n.path, "builtins": n.builtins, "source": n.source.name(),
+                            "version": version(n), "compiles_for_gpu": l.fits,
+                        },
+                        "eula": nvrtc_install::EULA,
+                    })
+                );
+            } else {
+                println!(
+                    "checks use NVRTC {} at {} ({}), which compiles for this GPU, so nothing was downloaded (--force downloads NVIDIA's copy into the cache anyway)",
+                    version(n),
+                    n.path,
+                    n.source.name()
+                );
+            }
+            return ExitCode::SUCCESS;
+        }
         Err(e) => return fail(e),
     };
-    let version = |n: &warpspec_cuda::nvrtc::Nvrtc| format!("{}.{}", n.version.0, n.version.1);
     if args.json {
         let selected = done.selected.as_ref().ok().map(|l| {
             let n = &l.nvrtc;

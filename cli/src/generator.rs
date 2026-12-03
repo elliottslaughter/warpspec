@@ -113,8 +113,17 @@ fn find() -> Result<PathBuf, Stop> {
         StopKind::Usage,
         "tla-gpu-gen not found next to warpspec or on PATH",
     )
-    .with_hint("install both binaries with scripts/install.sh, or set WARPSPEC_GEN"))
+    .with_hint(format!(
+        "reinstall warpspec, whose release ships both binaries ({REINSTALL}), or set WARPSPEC_GEN to tla-gpu-gen's path"
+    )))
 }
+
+/// The install command for this platform's release, which puts tla-gpu-gen beside warpspec
+const REINSTALL: &str = if cfg!(windows) {
+    "powershell -ExecutionPolicy Bypass -c \"& ([scriptblock]::Create((irm https://github.com/praveenperera/warpspec/releases/latest/download/install.ps1)))\""
+} else {
+    "curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/install.sh | sh"
+};
 
 /// Generates the model for `spec` and `cfg` into `out`; with `gpu` also what keeps it off
 /// the GPU there (`--gpu-eligibility`), and with `lowering` its MSL or CUDA C++ there
