@@ -1,0 +1,251 @@
+{
+  "campaign_seed": 20261203,
+  "dfid_depth": 4,
+  "features": [
+    "action_param",
+    "bool_var",
+    "div",
+    "exists",
+    "forall",
+    "head",
+    "local_def",
+    "mod",
+    "negative_literal",
+    "nondet_init",
+    "nondet_update",
+    "tight_type_ok"
+  ],
+  "index": 212,
+  "minimized": {
+    "budget_exhausted": false,
+    "check": {
+      "result": {
+        "mismatches": [
+          {
+            "check": "continue",
+            "field": "verdict",
+            "reference": "pass",
+            "reference_kind": "pass",
+            "warpspec": "invariant Inv1",
+            "warpspec_kind": "invariant"
+          }
+        ],
+        "status": "mismatch"
+      },
+      "runs": {
+        "tlc/continue": {
+          "detail": "",
+          "outcome": {
+            "kind": "pass"
+          },
+          "stats": {
+            "depth": 1,
+            "distinct": 2,
+            "generated": 4
+          },
+          "trace": null,
+          "violations": {}
+        },
+        "warpspec/bfs": {
+          "detail": "",
+          "outcome": {
+            "kind": "invariant",
+            "name": "Inv1"
+          },
+          "stats": null,
+          "trace": 1,
+          "violations": null
+        },
+        "warpspec/continue": {
+          "detail": "",
+          "outcome": {
+            "kind": "invariant",
+            "name": "Inv1"
+          },
+          "stats": {
+            "depth": 1,
+            "distinct": 2,
+            "generated": 4
+          },
+          "trace": 1,
+          "violations": {
+            "Inv1": 1
+          }
+        }
+      }
+    },
+    "size": 23,
+    "steps": 10,
+    "tests": 72
+  },
+  "mismatch": {
+    "check": "continue",
+    "field": "verdict",
+    "reference": "pass",
+    "reference_kind": "pass",
+    "warpspec": "invariant Inv1",
+    "warpspec_kind": "invariant"
+  },
+  "original": {
+    "runs": {
+      "tlc-folded/bfs": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 1,
+          "distinct": 2,
+          "generated": 103
+        },
+        "trace": null,
+        "violations": null
+      },
+      "tlc-folded/continue": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 1,
+          "distinct": 2,
+          "generated": 103
+        },
+        "trace": null,
+        "violations": {}
+      },
+      "tlc-folded/dfid-4": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": null,
+          "distinct": 2,
+          "generated": 103
+        },
+        "trace": null,
+        "violations": null
+      },
+      "tlc/bfs": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 1,
+          "distinct": 2,
+          "generated": 103
+        },
+        "trace": null,
+        "violations": null
+      },
+      "tlc/continue": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 1,
+          "distinct": 2,
+          "generated": 103
+        },
+        "trace": null,
+        "violations": {}
+      },
+      "tlc/dfid-4": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": null,
+          "distinct": 2,
+          "generated": 103
+        },
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/bfs": {
+        "detail": "",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": null,
+        "trace": 1,
+        "violations": null
+      },
+      "warpspec/compact": {
+        "detail": "",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": null,
+        "trace": 1,
+        "violations": null
+      },
+      "warpspec/continue": {
+        "detail": "",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": {
+          "depth": 1,
+          "distinct": 2,
+          "generated": 103
+        },
+        "trace": 1,
+        "violations": {
+          "Inv1": 1
+        }
+      },
+      "warpspec/dfid-4": {
+        "detail": "",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": null,
+        "trace": 1,
+        "violations": null
+      },
+      "warpspec/threads-4": {
+        "detail": "",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": null,
+        "trace": 1,
+        "violations": null
+      }
+    },
+    "size": 117
+  },
+  "reproduce": "cargo xtask fuzz diff --seed 20261203 --only 212 --checks continue --out <dir>",
+  "signature": {
+    "check": "continue",
+    "field": "verdict",
+    "kinds": [
+      "pass",
+      "invariant"
+    ]
+  },
+  "spec_seed": 17240566096686792330,
+  "warpspec": [
+    "check",
+    "Fuzz.tla",
+    "Fuzz.cfg",
+    "--cpu",
+    "--json",
+    "--threads",
+    "1",
+    "--cache-dir",
+    "~/.cache/tla-gpu/fuzz-diff/diff-2026-12-03/warpspec-cache",
+    "--continue",
+    "--no-deadlock"
+  ]
+}

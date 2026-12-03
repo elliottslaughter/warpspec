@@ -8,7 +8,11 @@
 
 pub mod adapter;
 pub mod corpus;
+pub mod diff;
+pub mod minimize;
+pub mod oracle;
 pub mod setup;
+pub mod spec;
 
 use std::ffi::OsString;
 use std::fs;
@@ -41,6 +45,13 @@ pub enum FuzzCommand {
     /// The generic checker FuzzTLA runs: check a module with warpspec on the CPU and exit
     /// with TLC's status
     Adapter(AdapterArgs),
+    /// Generate specs with records, sequences, functions, CHOOSE, LOCAL definitions and
+    /// constraints, compare TLC with warpspec's BFS, --threads, --compact, --continue and
+    /// --dfid, and its Cranelift and C CPU backends with its rustc runner, and minimize every
+    /// mismatch into a reproducer; exits 1 when any mismatch was found
+    Diff(diff::DiffArgs),
+    /// Shrink a module and cfg on which a `fuzz diff` check fails, keeping that failure
+    Minimize(diff::MinimizeArgs),
 }
 
 /// Where the downloaded tools live
@@ -274,6 +285,16 @@ pub fn run(root: Option<&Path>, command: FuzzCommand) -> Result<std::process::Ex
             return Ok(std::process::ExitCode::from(outcome.exit_code()));
         }
         FuzzCommand::Setup(t) => setup::setup(&t.dir()?)?,
+        FuzzCommand::Diff(a) => {
+            let root = root.ok_or_else(|| eyre!("fuzz diff needs the checkout"))?;
+            if !diff::diff(root, &a)? {
+                return Ok(std::process::ExitCode::FAILURE);
+            }
+        }
+        FuzzCommand::Minimize(a) => {
+            let root = root.ok_or_else(|| eyre!("fuzz minimize needs the checkout"))?;
+            diff::minimize_files(root, &a)?;
+        }
         FuzzCommand::Init(a) => {
             let root = root.ok_or_else(|| eyre!("fuzz init needs the checkout"))?;
             init(root, &a)?;
