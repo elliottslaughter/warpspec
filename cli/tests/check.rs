@@ -2975,6 +2975,34 @@ fn a_state_constraint_prunes_before_later_successor_checks() {
     }
 }
 
+// TLC reports TypeOK on GuardCutDirect and GuardCutMemo (exit 12) and passes
+// GuardCutUnread; warpspec cannot read the cut-short value, so it must stop on
+// the cut rather than let a guard over that value pass the spec
+#[test]
+fn a_guard_reading_a_cut_short_value_stops_on_the_cut() {
+    let check = |cfg: &str| {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/GuardCut.tla",
+            &format!("cli/tests/specs/GuardCut{cfg}.cfg"),
+            "--cpu",
+            "--json",
+        ]);
+        let v = json(&out);
+        (out.status.code(), v)
+    };
+    for next in ["Direct", "Memo"] {
+        let (code, v) = check(next);
+        assert_eq!(code, Some(75), "{next}: {v}");
+        assert_eq!(v["error"]["kind"], "encoding_overflow", "{next}: {v}");
+        assert_eq!(v["error"]["action"], next, "{next}: {v}");
+        assert_eq!(v["trace"].as_array().map(Vec::len), Some(1), "{next}: {v}");
+    }
+    let (code, v) = check("Unread");
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["result"], "ok", "{v}");
+}
+
 // a constant TRUE CONSTRAINT prunes nothing, so it must not block ENABLED
 #[test]
 fn a_vacuous_constraint_keeps_enabled_checkable() {

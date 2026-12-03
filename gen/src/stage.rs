@@ -122,6 +122,9 @@ pub struct Cx {
     /// How many `Kind::Truncated` checks were raised, so a guard can tell it read a value an
     /// Append past a CONSTRAINT cap cut short
     pub truncs: usize,
+    /// Each value an Append past a CONSTRAINT cap cut short, as its temp and the condition of
+    /// its Truncated check, so a guard that reads the value raises the check before it
+    pub cut: Vec<(String, String)>,
     /// The temp holding each conjunction of conds a check was guarded by
     pub guard_tmps: HashMap<String, String>,
     /// The temp already bound to each `type = expr` on this branch, so a repeat reuses it
@@ -3123,9 +3126,10 @@ impl<'a> Gen<'a> {
         // would lose a state, and only a wider word would keep it. The value staged here then
         // drops the appended element, so it is truncated rather than merely constrained
         let len = self.t(cx, "u64", w.down(&format!("{c} & {:#x}", mask(lw))));
+        let ok = format!("{len} < {cap}");
         self.check(
             cx,
-            format!("{len} < {cap}"),
+            ok.clone(),
             if *cap_c {
                 Kind::Truncated
             } else {
@@ -3134,7 +3138,31 @@ impl<'a> Gen<'a> {
         );
         let full = w.mask(lw + ew * cap as u32);
         let next = w.up(&format!("({len} + 1)"));
-        Ok(V::Seq(t.clone(), self.t(cx, w.ty(), format!("((({c} & !{:#x}) | {raw}.wrapping_shl(({lw} + {ew} * {len}) as u32)) | {next}) & {full}", mask(lw)))))
+        let v = self.t(cx, w.ty(), format!("((({c} & !{:#x}) | {raw}.wrapping_shl(({lw} + {ew} * {len}) as u32)) | {next}) & {full}", mask(lw)));
+        if *cap_c {
+            cx.cut.push((v.clone(), ok));
+        }
+        Ok(V::Seq(t.clone(), v))
+    }
+
+    /// Moves each Truncated check whose cut-short value guard `c` reads to `err_at`, at the
+    /// guard's position: the guard would decide the branch on a value TLC never sees, so the
+    /// cut stops the run wherever the guards before it hold, as an error does
+    pub fn raise_cuts_read_by(&self, cx: &mut Cx, c: &str) {
+        let pos = (cx.pre.len(), cx.post.len(), cx.family.len());
+        for (t, ok) in &cx.cut {
+            let key = (ok.clone(), Kind::Truncated);
+            // a check one of its own conds states was never raised, so nothing was cut
+            let Some((i, g, None)) = cx.check_ix.get(&key).cloned() else {
+                continue;
+            };
+            if i >= cx.checks.len() || !crate::emit::reads(&cx.stmts, c, t) {
+                continue;
+            }
+            cx.check_ix.insert(key, (i, g, Some(cx.err_at.len())));
+            cx.err_at
+                .push((cx.checks[i].0.clone(), pos.0, pos.1, pos.2, Kind::Truncated));
+        }
     }
 
     /// Whether two packed sequence types differ only in their cap

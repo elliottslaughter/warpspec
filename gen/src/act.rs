@@ -39,6 +39,7 @@ impl<'a> Gen<'a> {
                 Some(br)
             }
             V::B(c) => {
+                self.raise_cuts_read_by(&mut br, &c);
                 if br.used_prime {
                     br.post.push(c);
                 } else {
