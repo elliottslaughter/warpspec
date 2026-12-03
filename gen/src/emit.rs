@@ -95,7 +95,47 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     let cons = pick(next, &|k| k.prunes());
     let action_err = pick(action, &|k| k == Kind::Error);
     let action_cons = pick(action, &|k| k.prunes());
-    let ovf = pick(sl.cx.checks.as_slice(), &|k| k == Kind::Overflow);
+    let prunes = !cons.is_empty()
+        || !action_cons.is_empty()
+        || sl.constraint.as_ref().is_some_and(|c| c.holds != "true");
+    // an Append with no room cuts its value short, so what the pruning and the pruned
+    // successor's checks read of it is wrong, and it stops the run before either; any other
+    // encoding check only fails to pack a successor, which a pruned one never needs
+    let cut: Vec<usize> = if prunes {
+        sl.cx
+            .cut
+            .iter()
+            .filter(|(_, _, kind)| *kind == Kind::Overflow)
+            .filter_map(|(_, ok, kind)| sl.cx.check_ix.get(&(ok.clone(), *kind)))
+            .map(|(i, _, _)| *i)
+            .filter(|i| {
+                sl.cx
+                    .checks
+                    .get(*i)
+                    .is_some_and(|(_, k)| *k == Kind::Overflow)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let pick_cut = |range: std::ops::Range<usize>| -> Vec<String> {
+        let mut ix: Vec<usize> = cut.iter().copied().filter(|i| range.contains(i)).collect();
+        ix.sort_unstable();
+        ix.dedup();
+        ix.iter()
+            .map(|i| format!("({})", sl.cx.checks[*i].0))
+            .collect()
+    };
+    let next_cut = pick_cut(0..next.len());
+    let action_cut = pick_cut(next.len()..sl.cx.checks.len());
+    let ovf: Vec<String> = sl
+        .cx
+        .checks
+        .iter()
+        .enumerate()
+        .filter(|(i, (_, k))| *k == Kind::Overflow && !cut.contains(i))
+        .map(|(_, (c, _))| format!("({c})"))
+        .collect();
     let post: Vec<String> = sl.cx.post.iter().map(|c| format!("({c})")).collect();
     let mut roots: Vec<&str> = Vec::new();
     roots.extend(post.iter().map(|s| s.as_str()));
@@ -103,6 +143,8 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     roots.extend(cons.iter().map(|s| s.as_str()));
     roots.extend(action_err.iter().map(|s| s.as_str()));
     roots.extend(action_cons.iter().map(|s| s.as_str()));
+    roots.extend(next_cut.iter().map(|s| s.as_str()));
+    roots.extend(action_cut.iter().map(|s| s.as_str()));
     roots.extend(ovf.iter().map(|s| s.as_str()));
     if let Some(c) = &sl.constraint {
         roots.extend(c.checks.iter().map(|s| s.as_str()));
@@ -181,8 +223,9 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     }
     // TLC's errors building the successor come before any pruning; then its CONSTRAINT, the
     // bounds and the conjuncts left over, an error evaluating which stops the run; then its
-    // ACTION_CONSTRAINT, evaluated only on a successor the CONSTRAINT keeps. The encoding is
-    // checked last, as TLC has none and a pruned successor is never packed
+    // ACTION_CONSTRAINT, evaluated only on a successor the CONSTRAINT keeps. A value an Append
+    // cut short stops the run before anything reads it. The rest of the encoding is checked
+    // last, as TLC has none and a pruned successor is never packed
     let stop = |o: &mut String, xs: &[String]| {
         if !xs.is_empty() {
             writeln!(
@@ -204,6 +247,7 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
         }
     };
     stop(&mut o, &err);
+    stop(&mut o, &next_cut);
     prune(&mut o, &cons);
     if let Some(c) = &sl.constraint {
         stop(&mut o, &c.checks);
@@ -212,6 +256,7 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
         }
     }
     stop(&mut o, &action_err);
+    stop(&mut o, &action_cut);
     prune(&mut o, &action_cons);
     if !ovf.is_empty() {
         writeln!(

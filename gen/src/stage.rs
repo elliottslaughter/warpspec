@@ -122,9 +122,10 @@ pub struct Cx {
     /// How many `Kind::Truncated` checks were raised, so a guard can tell it read a value an
     /// Append past a CONSTRAINT cap cut short
     pub truncs: usize,
-    /// Each value an Append past a CONSTRAINT cap cut short, as its temp and the condition of
-    /// its Truncated check, so a guard that reads the value raises the check before it
-    pub cut: Vec<(String, String)>,
+    /// Each value an Append past its room cut short, as its temp and its check's condition and
+    /// kind (Truncated at a CONSTRAINT cap, else Overflow), so a guard that reads the value
+    /// raises the check before it
+    pub cut: Vec<(String, String, Kind)>,
     /// The temp holding each conjunction of conds a check was guarded by
     pub guard_tmps: HashMap<String, String>,
     /// The temp already bound to each `type = expr` on this branch, so a repeat reuses it
@@ -470,6 +471,22 @@ pub fn mask(width: u32) -> u64 {
         u64::MAX
     } else {
         (1u64 << width) - 1
+    }
+}
+
+/// Whether the code of value `v` reads temp `t`, through the statements that define it
+pub fn v_reads(stmts: &[String], v: &V, t: &str) -> bool {
+    let r = |c: &str| crate::emit::reads(stmts, c, t);
+    match v {
+        V::C(_) => false,
+        V::I(c) | V::B(c) | V::E(_, c) | V::Seq(_, c) => r(c),
+        V::Rec(fs) => fs.iter().any(|(_, x)| v_reads(stmts, x, t)),
+        V::Fun(kv) => kv.iter().any(|(_, x)| v_reads(stmts, x, t)),
+        V::Tup(xs) | V::Elems(xs) => xs.iter().any(|x| v_reads(stmts, x, t)),
+        V::Set(_, ws) => ws.iter().any(|(c, _)| r(c)),
+        V::Var(_, c, fs) => r(c) || fs.iter().any(|(_, x)| v_reads(stmts, x, t)),
+        // a described set is ranged over or tested rather than read whole, so assume it does
+        V::X(_) => true,
     }
 }
 
@@ -3127,21 +3144,16 @@ impl<'a> Gen<'a> {
         // drops the appended element, so it is truncated rather than merely constrained
         let len = self.t(cx, "u64", w.down(&format!("{c} & {:#x}", mask(lw))));
         let ok = format!("{len} < {cap}");
-        self.check(
-            cx,
-            ok.clone(),
-            if *cap_c {
-                Kind::Truncated
-            } else {
-                Kind::Overflow
-            },
-        );
+        let kind = if *cap_c {
+            Kind::Truncated
+        } else {
+            Kind::Overflow
+        };
+        self.check(cx, ok.clone(), kind);
         let full = w.mask(lw + ew * cap as u32);
         let next = w.up(&format!("({len} + 1)"));
         let v = self.t(cx, w.ty(), format!("((({c} & !{:#x}) | {raw}.wrapping_shl(({lw} + {ew} * {len}) as u32)) | {next}) & {full}", mask(lw)));
-        if *cap_c {
-            cx.cut.push((v.clone(), ok));
-        }
+        cx.cut.push((v.clone(), ok, kind));
         Ok(V::Seq(t.clone(), v))
     }
 
@@ -3149,19 +3161,25 @@ impl<'a> Gen<'a> {
     /// guard's position: the guard would decide the branch on a value TLC never sees, so the
     /// cut stops the run wherever the guards before it hold, as an error does
     pub fn raise_cuts_read_by(&self, cx: &mut Cx, c: &str) {
+        self.raise_cuts(cx, |stmts, t| crate::emit::reads(stmts, c, t));
+    }
+
+    /// Moves the check of each value cut short that `reads` says the next guard reads to
+    /// `err_at`, at that guard's position, as `raise_cuts_read_by` does
+    pub fn raise_cuts(&self, cx: &mut Cx, reads: impl Fn(&[String], &str) -> bool) {
         let pos = (cx.pre.len(), cx.post.len(), cx.family.len());
-        for (t, ok) in &cx.cut {
-            let key = (ok.clone(), Kind::Truncated);
+        for (t, ok, kind) in &cx.cut {
+            let key = (ok.clone(), *kind);
             // a check one of its own conds states was never raised, so nothing was cut
             let Some((i, g, None)) = cx.check_ix.get(&key).cloned() else {
                 continue;
             };
-            if i >= cx.checks.len() || !crate::emit::reads(&cx.stmts, c, t) {
+            if i >= cx.checks.len() || !reads(&cx.stmts, t) {
                 continue;
             }
             cx.check_ix.insert(key, (i, g, Some(cx.err_at.len())));
             cx.err_at
-                .push((cx.checks[i].0.clone(), pos.0, pos.1, pos.2, Kind::Truncated));
+                .push((cx.checks[i].0.clone(), pos.0, pos.1, pos.2, *kind));
         }
     }
 

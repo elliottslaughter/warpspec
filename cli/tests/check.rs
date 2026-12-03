@@ -3322,6 +3322,26 @@ fn a_guard_reading_a_cut_short_value_stops_on_the_cut() {
     assert_eq!(v["result"], "ok", "{v}");
 }
 
+// TLC reports Inv on the 13-element successor under both cfgs (exit 12); warpspec has no
+// room for it, so it must stop on the cut rather than let a folded guard drop the successor
+// (Fold) or a CONSTRAINT prune it and its checks read the cut-short value (Prune)
+#[test]
+fn an_append_cut_short_stops_before_a_fold_or_a_prune_hides_it() {
+    for next in ["Fold", "Prune"] {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/AppendCut.tla",
+            &format!("cli/tests/specs/AppendCut{next}.cfg"),
+            "--cpu",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(75), "{next}: {v}");
+        assert_eq!(v["error"]["kind"], "encoding_overflow", "{next}: {v}");
+        assert_eq!(v["error"]["action"], next, "{next}: {v}");
+    }
+}
+
 // TLC evaluates CONSTRAINTs, then ACTION_CONSTRAINTs, then the invariants of a pruned state,
 // each in the cfg's order and stopping at the first that is false; an error a later one
 // would raise must not stop the run (TLC passes the first two, with 1 distinct state out of

@@ -89,9 +89,55 @@ impl<'a> Gen<'a> {
                 "a guard that appends past the sequence capacity a CONSTRAINT bounds, and is false by that bound alone, is not supported"
                     .into(),
             ),
+            Some(V::C(CV::Bool(false))) => {
+                // a guard over a value an Append cut short, such as `Len(s') > N` past a cap of
+                // N, can fold to false by the cap alone, so the cut it reads stops the run where
+                // the guards before it hold, as TLC finds the guard true
+                let primed = self.primed_reads(e);
+                let held: Vec<V> = primed
+                    .iter()
+                    .filter_map(|n| br.assigns.get(n).cloned())
+                    .collect();
+                self.raise_cuts(&mut br, |stmts, t| {
+                    held.iter().any(|v| crate::stage::v_reads(stmts, v, t))
+                });
+                self.guard(br, V::C(CV::Bool(false)))
+            }
             Some(v) => self.guard(br, v),
             None => Ok(Some(br)),
         }
+    }
+
+    /// The variables `e` reads primed, through the operators it applies
+    fn primed_reads(&self, e: &'a Ast) -> Vec<String> {
+        fn walk<'a>(
+            g: &Gen<'a>,
+            a: &'a Ast,
+            primed: bool,
+            seen: &mut Vec<&'a str>,
+            out: &mut Vec<String>,
+        ) {
+            match a {
+                Ast::Prime(x) => return walk(g, x, true, seen, out),
+                Ast::Ident(n) if primed && g.vars.contains(n) && !out.contains(n) => {
+                    out.push(n.clone());
+                }
+                _ => {}
+            }
+            if let Ast::Ident(n) | Ast::Apply(n, _) = a
+                && !seen.contains(&n.as_str())
+                && let Some(d) = g.defs.get(n.as_str())
+            {
+                seen.push(n);
+                walk(g, &d.body, primed, seen, out);
+            }
+            for c in warpspec_syntax::lower::children(a) {
+                walk(g, c, primed, seen, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, e, false, &mut Vec::new(), &mut out);
+        out
     }
 
     /// Evaluates `e` in branch `br`, or ends the branch at a TLA+ evaluation error, which TLC
