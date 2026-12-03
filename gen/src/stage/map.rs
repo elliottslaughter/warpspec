@@ -198,11 +198,6 @@ pub(super) fn order_stops(a: &CV, b: &CV) -> bool {
     }
 }
 
-/// Whether TLC stops testing `a` and `b` for equality
-fn eq_stops(a: &CV, b: &CV) -> bool {
-    tlc_eq(a, b).is_none()
-}
-
 /// The kinds of values two of which TLC compares without error, such as two functions on keys
 /// of one kind whose values are again of one shape
 #[derive(PartialEq, Eq, Debug)]
@@ -308,16 +303,64 @@ fn may_clash(a: &Form, b: &Form) -> bool {
     }
 }
 
-/// The members at indices `yi` of universe `u` that `stops` says TLC cannot compare with
-/// each member at indices `xi`, listing only the members with one. Members are grouped by
-/// form, so only pairs of forms that may clash are compared; past a limit the generator
-/// refuses rather than leave a clash unchecked
-fn clash_pairs(
-    u: &Univ,
-    xi: &[usize],
-    yi: &[usize],
-    stops: fn(&CV, &CV) -> bool,
-) -> R<Vec<(usize, Vec<usize>)>> {
+/// Whether two values of forms `a` and `b` may stop TLC ordering them in either direction
+/// (`order_stops`): as `may_clash`, except that a record takes any other function as a
+/// record, and a function on an interval tests each key of one as large an integer
+fn may_misorder(a: &Form, b: &Form) -> bool {
+    fn any<'f>(mut xs: impl Iterator<Item = (&'f Form, &'f Form)>) -> bool {
+        xs.any(|(x, y)| may_misorder(x, y))
+    }
+    let ints = |kv: &[(Form, Form)]| kv.iter().all(|(k, _)| *k == Form::Scalar(Class::Int));
+    match (a, b) {
+        (Form::Scalar(x), Form::Scalar(y)) => clashes(*x, *y),
+        (Form::Tup(xs), Form::Tup(ys)) => xs.len() == ys.len() && any(xs.iter().zip(ys)),
+        (Form::Rec(fs), Form::Rec(gs)) => {
+            fs.len() == gs.len()
+                && fs.iter().zip(gs).all(|((n, _), (m, _))| n == m)
+                && any(fs.iter().zip(gs).map(|((_, x), (_, y))| (x, y)))
+        }
+        (Form::Fun(kv), Form::Fun(kw)) => {
+            kv.len() == kw.len()
+                && (ints(kv) != ints(kw)
+                    || any(kv.iter().zip(kw).map(|((k, _), (j, _))| (k, j)))
+                    || any(kv.iter().zip(kw).map(|((_, x), (_, y))| (x, y))))
+        }
+        (Form::Set(Some(x)), Form::Set(Some(y))) => may_misorder(x, y),
+        (Form::Set(_), Form::Set(_)) => false,
+        _ => true,
+    }
+}
+
+/// How TLC compares two keys: testing them for equality, or ordering them as a sort does
+#[derive(Clone, Copy)]
+enum Cmp {
+    Eq,
+    Order,
+}
+
+impl Cmp {
+    /// Whether two keys of forms `a` and `b` may stop TLC
+    fn forms(self, a: &Form, b: &Form) -> bool {
+        match self {
+            Cmp::Eq => may_clash(a, b),
+            Cmp::Order => may_misorder(a, b),
+        }
+    }
+
+    /// Whether keys `a` and `b` may stop TLC
+    fn stops(self, a: &CV, b: &CV) -> bool {
+        match self {
+            Cmp::Eq => tlc_eq(a, b).is_none(),
+            Cmp::Order => order_stops(a, b),
+        }
+    }
+}
+
+/// The members at indices `yi` of universe `u` that TLC cannot compare with each member at
+/// indices `xi` as `cmp` compares them, listing only the members with one. Members are
+/// grouped by form, so only pairs of forms that may clash are compared; past a limit the
+/// generator refuses rather than leave a clash unchecked
+fn clash_pairs(u: &Univ, xi: &[usize], yi: &[usize], cmp: Cmp) -> R<Vec<(usize, Vec<usize>)>> {
     /// The most pairs of members of two forms the generator compares
     const MAX_PAIRS: usize = 1 << 20;
     let group = |ix: &[usize]| -> BTreeMap<Form, Vec<usize>> {
@@ -332,7 +375,7 @@ fn clash_pairs(
     let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (fx, xs) in &gx {
         for (fy, ys) in &gy {
-            if !may_clash(fx, fy) {
+            if !cmp.forms(fx, fy) {
                 continue;
             }
             work += xs.len() * ys.len();
@@ -347,7 +390,7 @@ fn clash_pairs(
                 let js: Vec<usize> = ys
                     .iter()
                     .copied()
-                    .filter(|&j| stops(&u.list[i], &u.list[j]))
+                    .filter(|&j| cmp.stops(&u.list[i], &u.list[j]))
                     .collect();
                 if !js.is_empty() {
                     out.entry(i).or_default().extend(js);
@@ -446,7 +489,7 @@ impl<'a> Gen<'a> {
                     let held = |ws: &[(String, u64)], ix: &[usize]| -> Vec<usize> {
                         ix.iter().copied().filter(|&i| may(ws, i)).collect()
                     };
-                    let pairs = clash_pairs(keys, &held(xa, xi), &held(xb, yi), eq_stops)?;
+                    let pairs = clash_pairs(keys, &held(xa, xi), &held(xb, yi), Cmp::Eq)?;
                     for (i, js) in pairs {
                         let pa = self.dom_bit(cx, xa, i);
                         let pb = self.holds_any(cx, xb, &js);
@@ -849,7 +892,7 @@ impl<'a> Gen<'a> {
                     || matches!(a, Class::Model(Some(_)))
                     || (a == b
                         && matches!(a, Class::Fun | Class::Set)
-                        && !clash_pairs(u, &xi, &yi, eq_stops)?.is_empty());
+                        && !clash_pairs(u, &xi, &yi, Cmp::Eq)?.is_empty());
             }
         }
         if !meet {
@@ -1943,7 +1986,7 @@ impl<'a> Gen<'a> {
             }
             if matches!(x, Class::Fun | Class::Set) {
                 let held: Vec<usize> = xi.iter().copied().filter(|&i| may(ws, i)).collect();
-                for (i, js) in clash_pairs(keys, &held, &held, order_stops)? {
+                for (i, js) in clash_pairs(keys, &held, &held, Cmp::Order)? {
                     let a = self.dom_bit(cx, ws, i);
                     let b = self.holds_any(cx, ws, &js);
                     let both = self.and(cx, a, b)?;

@@ -272,4 +272,10 @@ fn comparisons_whose_order_tlc_keeps_apart_stop_the_run() {
         init_invariants("MapSortShapes.tla", "MapSortShapesMixed.cfg"),
         "f = ([a |-> 0] :> 0): holds, next stops\nf = (<<1>> :> 0): holds\n"
     );
+    // a function on the interval 2..2 tests the key m of one as large an integer when a
+    // sort orders them, which their equality never reaches
+    assert_eq!(
+        init_invariants("MapSortInterval.tla", "MapSortIntervalModel.cfg"),
+        "f = ((2 :> 0) :> 0): holds\nf = ((m :> 0) :> 0): holds, next stops\n"
+    );
 }

@@ -2058,6 +2058,18 @@
           "stateDepth": 1
         }
       ]
+    },
+    {
+      "path": "specs/regress/MapSortInterval.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapSortIntervalInt.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 5,
+          "stateDepth": 2
+        }
+      ]
     }
   ]
 }

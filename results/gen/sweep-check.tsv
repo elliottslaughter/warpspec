@@ -396,3 +396,4 @@ specs/regress/MapLazyOverflow.cfg	s_specs_regress_maplazyoverflow	success 2/4/1	
 specs/regress/MapTypedSure.cfg	s_specs_regress_maptypedsure	evaluation error: Inv	error evaluating invariant Inv	PASS
 specs/regress/MapTupleSourceInterval.cfg	s_specs_regress_maptuplesourceinterval	evaluation error: Interval	error evaluating invariant Interval	PASS
 specs/regress/MapPairSingle.cfg	s_specs_regress_mappairsingle	success 3/6/1	success 3/6/1	PASS
+specs/regress/MapSortIntervalInt.cfg	s_specs_regress_mapsortintervalint	success 3/5/2	success 3/5/2	PASS
