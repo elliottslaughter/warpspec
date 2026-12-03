@@ -1907,6 +1907,10 @@ impl<'m> Tr<'_, 'm> {
     fn sink_call(&mut self, s: &'m SinkCall) -> R<()> {
         let sink = self.sink.ok_or("a sink call from a function without one")?;
         match s {
+            // emit refuses a model that checks pruned states first
+            SinkCall::Pruned(_) => {
+                return Err("a check on a pruned state, which the PTX lowering does not make".into());
+            }
             SinkCall::Generated => {
                 self.b.push(Inst::Op2 {
                     op: Op2::Add,

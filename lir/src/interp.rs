@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 
 use crate::ir::{
-    Arg, BinOp, Block, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Module, Pass, Place,
+    Arg, BinOp, Block, ConstVal, Expr, ExprKind, Func, HostFn, Int, Intrinsic, Label, Module, Pass, Place,
     SinkCall, Stmt, Ty, UnOp,
 };
 
@@ -137,6 +137,11 @@ pub trait Sink {
     /// A successor the CONSTRAINT or ACTION_CONSTRAINT pruned failed a check TLC still makes on
     /// it, with this code; only a module lowered with its pruned checks calls it
     fn pruned(&mut self, code: u32);
+    /// A trace decoder's visitor call ([`HostFn::is_visit`]) with its arguments; a sink that
+    /// decodes nothing refuses it
+    fn visit(&mut self, f: HostFn, _args: &[Value]) -> R<()> {
+        malformed(format!("{}: the sink decodes no value", f.name()))
+    }
 }
 
 /// Steps a call may take by default
@@ -708,7 +713,20 @@ impl<'i, 'm, 's> Run<'i, 'm, 's> {
                 cast(to, self.expr(fr, x)?)?
             }
             ExprKind::Call { func, args, sink } => self.call(fr, func, args, *sink)?,
-            // the oracle checks the model's own semantics, not the checker's
+            // a trace decoder's visitor calls go to the sink; the oracle checks the model's own
+            // semantics, not the checker's runtime
+            ExprKind::Host(f, xs) if f.is_visit() => {
+                let mut vs = Vec::with_capacity(xs.len());
+                for x in xs {
+                    vs.push(self.expr(fr, x)?);
+                }
+                let sink = self
+                    .sink
+                    .as_deref_mut()
+                    .ok_or_else(|| Error::Malformed(format!("{}: a visitor call without a sink", f.name())))?;
+                sink.visit(*f, &vs)?;
+                Value::Unit
+            }
             ExprKind::Host(f, _) => {
                 return malformed(format!(
                     "rt::{}: the interpreter has no checker runtime",

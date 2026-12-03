@@ -77,6 +77,7 @@ fn toy() -> Model {
             inv_overflow: 0,
             liveness: None,
             runtime: None,
+            pruned_checks: false,
             symmetry: false,
             int_bits: 64,
         },

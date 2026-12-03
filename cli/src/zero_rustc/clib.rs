@@ -47,6 +47,12 @@ impl std::fmt::Display for Error {
 /// directory is keyed by the Rust model, a newer `warpspec` may lower that same model to
 /// different C, and native/Rosetta macOS builds share the same cache directory
 pub fn ensure(cache: &Cache, dir: &Path, src: &Path, progress: bool) -> Result<Library, Error> {
+    // its C code skips the checks, so the compiler would refuse it; say why instead
+    if std::fs::read_to_string(src).is_ok_and(|c| c.contains(warpspec_lir::cabi::PRUNED_CHECKS_ERROR)) {
+        return Err(Error::Build(
+            "the model checks the states CONSTRAINT or ACTION_CONSTRAINT prunes, which the C model library skips; --cpu-backend jit or rustc checks it".into(),
+        ));
+    }
     let hash = sha256_file(src)?;
     let lib = dir.join(cached_library_name(std::env::consts::ARCH, &hash));
     if lib.is_file() {

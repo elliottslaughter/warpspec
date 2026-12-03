@@ -38,6 +38,11 @@ pub struct ModelMeta {
     /// `Print` or `PrintT`; absent from the metadata of every other model
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Runtime>,
+    /// Whether the model checks the states CONSTRAINT or ACTION_CONSTRAINT prunes, which the
+    /// lowered code skips: a backend that runs it must make those checks itself, as the
+    /// Cranelift JIT does lowering the Rust model again, or refuse the model; absent when false
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pruned_checks: bool,
 }
 
 /// What the runner needs to know of a model that calls the checker's runtime
@@ -219,6 +224,7 @@ impl ModelMeta {
             runtime: m.runtime.then_some(Runtime {
                 one_worker: m.one_worker,
             }),
+            pruned_checks: m.pruned_checks,
         }
     }
 
@@ -305,6 +311,7 @@ mod tests {
             inv_overflow: 1 << 29,
             liveness: None,
             runtime: None,
+            pruned_checks: false,
             symmetry: false,
             int_bits: 64,
         }

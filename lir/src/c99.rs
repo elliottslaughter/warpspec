@@ -1144,6 +1144,9 @@ impl<'a> FnEmitter<'a> {
             }
             ExprKind::Call { func, args, sink } => self.call(func, args, *sink)?,
             ExprKind::Host(f, args) => {
+                if f.is_visit() {
+                    return Err(format!("{}: a trace decoder's call, which the C lowering does not write", f.name()));
+                }
                 // the generator passes the runtime temps and literals, which call nothing
                 if args.iter().any(Expr::has_call) {
                     return Err(format!("rt::{}: an argument that calls", f.name()));

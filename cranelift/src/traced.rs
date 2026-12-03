@@ -24,6 +24,7 @@ type BuildFn = unsafe extern "C" fn(*const u64, *mut u64, u32) -> u32;
 type BuildFamFn = unsafe extern "C" fn(*const u64, *mut u64, u32, *mut u64) -> u32;
 type CursorDoneFn = unsafe extern "C" fn(*const u64) -> u8;
 type EnabledWordFn = unsafe extern "C" fn(*const u64, u64) -> u64;
+type PrunedFn = unsafe extern "C" fn(*const u64, u32, *const u64) -> u32;
 
 /// How a model's slots build their successors
 #[derive(Clone, Copy)]
@@ -51,6 +52,9 @@ pub struct TracedModel {
     /// in order rather than those `enabled` lists, so a slot's guard reads the registers the
     /// slots before it wrote
     every: Option<u64>,
+    /// `pruned(s, k, it)` and the `CONSTRAINED` status, for a model lowered with its checks on
+    /// the states CONSTRAINT or ACTION_CONSTRAINT prunes
+    pruned: Option<(PrunedFn, u32, usize)>,
 }
 
 // SAFETY: as CompiledModel's: the code is immutable once finalized
@@ -108,6 +112,17 @@ impl TracedModel {
         if family {
             exports.push("cursor_done");
         }
+        let pruned = m.meta.pruned_lowered && m.func("pruned").is_some();
+        // the lowering gives `pruned`'s cursor `FAM` words, or one for a model without them
+        let pruned_fam = match int_const(m, "FAM") {
+            Ok(n) => usize::try_from(n).map_err(|_| Error::new("FAM", "not a cursor length"))?,
+            Err(_) => 1,
+        }
+        .max(1);
+        if pruned {
+            check_pruned(m, pruned_fam)?;
+            exports.push("pruned");
+        }
         let jit = Jit::new(&with, &exports, runtime)?;
         // SAFETY: the signatures below are the ones Jit::new compiled these functions with: a
         // reference is a pointer, a u32 an i32, a bool an i8
@@ -133,7 +148,15 @@ impl TracedModel {
         } else {
             None
         };
+        let pruned = if pruned {
+            // SAFETY: check_pruned fixed the signature Jit::new compiled it with
+            let f = unsafe { std::mem::transmute::<*const u8, PrunedFn>(jit.ptr("pruned")) };
+            Some((f, status("CONSTRAINED")?, pruned_fam))
+        } else {
+            None
+        };
         Ok(TracedModel {
+            pruned,
             _code: jit.code,
             words: m.meta.words as usize,
             mask_words,
@@ -164,6 +187,75 @@ impl TracedModel {
             ControlFlow::Break(())
         });
         first
+    }
+
+    /// Calls `f` with the slot, the failure's code and the cursor of each successor of `s` the
+    /// CONSTRAINT or ACTION_CONSTRAINT prunes that fails a check TLC still makes on it, in the
+    /// order `successors` reports them, as the generated Rust `trace::pruned` does; nothing for
+    /// a model compiled without those checks
+    pub fn traced_pruned(&self, s: &[u64], f: &mut dyn FnMut(u32, u32, &[u64])) {
+        let Some((pruned, constrained, fam)) = self.pruned else {
+            return;
+        };
+        assert_eq!(s.len(), self.words, "a state of the model's width");
+        let mut t = vec![0u64; self.words];
+        // a model without families passes `pruned` a cursor it never reads
+        let mut it = vec![0u64; fam];
+        let _ = self.slots(s, &mut |k| {
+            match self.build {
+                Build::Plain(build) => {
+                    t.copy_from_slice(s);
+                    // SAFETY: `s` and `t` each hold one state and do not overlap
+                    let r = unsafe { build(s.as_ptr(), t.as_mut_ptr(), k) };
+                    if r & 3 == constrained && r >> 2 > 0 {
+                        // SAFETY: `s` holds one state and `it` the cursor's words
+                        let code = unsafe { pruned(s.as_ptr(), k, it.as_ptr()) };
+                        if code != 0 {
+                            f(k, code, &[]);
+                        }
+                    }
+                }
+                Build::Family { build, done, .. } => {
+                    it.fill(0);
+                    loop {
+                        let from = it.clone();
+                        t.copy_from_slice(s);
+                        // SAFETY: as above, and `it` holds the cursor's words
+                        let r = unsafe { build(s.as_ptr(), t.as_mut_ptr(), k, it.as_mut_ptr()) };
+                        if r & 3 == constrained && r >> 2 > 0 {
+                            // SAFETY: `s` holds one state and `from` the cursor's words
+                            let code = unsafe { pruned(s.as_ptr(), k, from.as_ptr()) };
+                            if code != 0 {
+                                f(k, code, &from);
+                            }
+                        }
+                        // SAFETY: `it` holds the cursor's words
+                        if unsafe { done(it.as_ptr()) } != 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+            ControlFlow::Continue(())
+        });
+    }
+
+    /// Calls `f` with each slot `successors` tries from `s`, in its order, until `f` breaks
+    fn slots(&self, s: &[u64], f: &mut dyn FnMut(u32) -> ControlFlow<()>) -> ControlFlow<()> {
+        for w in 0..self.mask_words {
+            let mut b = match self.every {
+                Some(n) if n >= (w + 1) * 64 => u64::MAX,
+                Some(n) => (1u64 << n.saturating_sub(w * 64).min(63)) - 1,
+                // SAFETY: `s` holds one state and `w` is below the mask's length
+                None => unsafe { (self.enabled_word)(s.as_ptr(), w) },
+            };
+            while b != 0 {
+                let k = (w as u32) * 64 + b.trailing_zeros();
+                b &= b - 1;
+                f(k)?;
+            }
+        }
+        ControlFlow::Continue(())
     }
 
     /// Builds each enabled slot's successors of `s`, calling `f` with the slot and the state
@@ -276,6 +368,30 @@ fn check_build(m: &Module, family: bool, fam: usize) -> Result<(), Error> {
                 "not the signature traced successors call",
             ));
         }
+    }
+    Ok(())
+}
+
+/// Checks `pruned` takes the state, the slot and the cursor, as `traced_pruned` passes them
+fn check_pruned(m: &Module, fam: usize) -> Result<(), Error> {
+    let p = m.func("pruned").expect("checked by the caller");
+    let state = Ty::Array(Box::new(Ty::Int(Int::U64)), m.meta.words);
+    let cursor = Ty::Array(Box::new(Ty::Int(Int::U64)), fam as u64);
+    let got: Vec<(Pass, Ty)> = p
+        .params
+        .iter()
+        .filter_map(|q| Some((q.pass, p.locals.get(q.local.0 as usize)?.ty.clone())))
+        .collect();
+    let want = [
+        (Pass::Ref, state),
+        (Pass::Value, Ty::Int(Int::U32)),
+        (Pass::Ref, cursor),
+    ];
+    if got != want || p.ret != Ty::Int(Int::U32) || p.sink {
+        return Err(Error::new(
+            "pruned",
+            "not the signature traced pruned successors call",
+        ));
     }
     Ok(())
 }

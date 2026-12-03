@@ -563,6 +563,7 @@ mod tests {
                 inv_overflow: 1 << 29,
                 liveness: None,
                 runtime: None,
+                pruned_checks: false,
                 symmetry: false,
                 int_bits: 64,
             },

@@ -7,6 +7,7 @@
 //! function, as Rust's inference would. Any construct outside the subset is an error, so a
 //! model lowers faithfully or not at all
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 use syn::{
@@ -18,8 +19,8 @@ use syn::{
 use crate::gpu::Blocker;
 use crate::ir::{
     Arg, Arm, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, HostFn, Int, Intrinsic, Label,
-    Live, Liveness, Local, LocalDecl, Meta, Module, Param, Pass, Place, SinkCall, Stmt, Table, Ty,
-    UnOp,
+    Live, Liveness, Local, LocalDecl, Meta, Module, Param, Pass, Place, PrunedTrace, SinkCall, Stmt,
+    Table, Ty, UnOp, VisitOp,
 };
 
 type R<T> = Result<T, String>;
@@ -116,12 +117,183 @@ fn lower_text(src: &str, keep_pruned: bool) -> R<Module> {
             Err(why) => Liveness::Unsupported(format!("live::{why}")),
         },
     };
+    // the decoders only a trace ending in a pruned state runs: outside the subset, the trace
+    // fails to print that state, and the search keeps its checks
+    let pruned_trace = keep_pruned.then(|| {
+        m.trace_items
+            .take()
+            .ok_or_else(|| "the model has no trace module".to_string())
+            .and_then(|items| pruned_trace(&mut m, &items))
+    });
     Ok(Module {
         consts,
         funcs,
         meta,
         live,
+        pruned_trace,
     })
+}
+
+/// The `trace` module's `pruned_var`, the universe decoders `u<n>` it calls and
+/// `init_pruned_var`'s visitor calls
+fn pruned_trace(m: &mut ModuleCx, items: &[Item]) -> R<PrunedTrace> {
+    let fns: Vec<&ItemFn> = items
+        .iter()
+        .filter_map(|it| match it {
+            Item::Fn(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    let decoder = |f: &ItemFn| {
+        let n = f.sig.ident.to_string();
+        n == "pruned_var"
+            || n.strip_prefix('u')
+                .is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
+    };
+    m.in_trace = true;
+    let mut sigs = Vec::new();
+    for f in fns.iter().filter(|f| decoder(f)) {
+        let name = f.sig.ident.to_string();
+        if m.fns.contains_key(&name) {
+            return Err(format!("trace::{name} shares the name of a model function"));
+        }
+        let sig = m.sig(f).map_err(|e| format!("trace::{e}"))?;
+        sigs.push((*f, sig.clone()));
+        m.fns.insert(name, sig);
+    }
+    let mut funcs = Vec::new();
+    let mut failed = None;
+    for (f, sig) in &sigs {
+        match FnCx::lower(m, f, sig) {
+            Ok(func) => funcs.push(func),
+            Err(e) => {
+                failed = Some(format!("trace::{e}"));
+                break;
+            }
+        }
+    }
+    // the decoders' names leave the model's functions as they were
+    for (f, _) in &sigs {
+        m.fns.remove(&f.sig.ident.to_string());
+    }
+    m.in_trace = false;
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    if !funcs.iter().any(|f| f.name == "pruned_var") {
+        return Err("the trace module has no pruned_var".into());
+    }
+    let init = match fns.iter().find(|f| f.sig.ident == "init_pruned_var") {
+        Some(f) => init_pruned_ops(f)?,
+        None => Vec::new(),
+    };
+    Ok(PrunedTrace {
+        funcs,
+        strings: m.strings.take(),
+        init,
+    })
+}
+
+/// `init_pruned_var`'s arms, `(j, i) => { v.int(3); .. }`, as the visitor calls each makes
+fn init_pruned_ops(f: &ItemFn) -> R<Vec<((usize, usize), Vec<VisitOp>)>> {
+    let [SynStmt::Expr(SynExpr::Match(mt), _)] = f.block.stmts.as_slice() else {
+        return Err("init_pruned_var is not one match".into());
+    };
+    let mut out = Vec::new();
+    for arm in &mt.arms {
+        let (j, i) = match &arm.pat {
+            Pat::Wild(_) => continue,
+            Pat::Tuple(t) if t.elems.len() == 2 => {
+                let lit = |p: &Pat| match p {
+                    Pat::Lit(syn::ExprLit {
+                        lit: Lit::Int(n), ..
+                    }) => n.base10_parse::<usize>().map_err(|e| e.to_string()),
+                    _ => Err("an init_pruned_var arm that is not two indices".to_string()),
+                };
+                (lit(&t.elems[0])?, lit(&t.elems[1])?)
+            }
+            _ => return Err("an init_pruned_var arm that is not two indices".into()),
+        };
+        let mut ops = Vec::new();
+        visit_ops(&arm.body, &mut ops)?;
+        out.push(((j, i), ops));
+    }
+    Ok(out)
+}
+
+/// The constant visitor calls of `e`, a block of `v.<op>(literal)` calls
+fn visit_ops(e: &SynExpr, ops: &mut Vec<VisitOp>) -> R<()> {
+    match e {
+        SynExpr::Block(b) => {
+            for st in &b.block.stmts {
+                match st {
+                    SynStmt::Expr(x, _) => visit_ops(x, ops)?,
+                    _ => return Err("an init_pruned_var statement that is no visitor call".into()),
+                }
+            }
+            Ok(())
+        }
+        SynExpr::MethodCall(mc) => {
+            let name = mc.method.to_string();
+            let arg = mc.args.first();
+            let str_arg = || match arg {
+                Some(SynExpr::Lit(syn::ExprLit {
+                    lit: Lit::Str(s), ..
+                })) => Ok(s.value()),
+                _ => Err(format!("v.{name} of no string literal")),
+            };
+            ops.push(match name.as_str() {
+                "int" => VisitOp::Int(match arg {
+                    Some(SynExpr::Lit(syn::ExprLit {
+                        lit: Lit::Int(n), ..
+                    })) => n.base10_parse::<i64>().map_err(|e| e.to_string())?,
+                    Some(SynExpr::Unary(u)) if matches!(u.op, SynUn::Neg(_)) => match &*u.expr {
+                        SynExpr::Lit(syn::ExprLit {
+                            lit: Lit::Int(n), ..
+                        }) => n
+                            .base10_parse::<i128>()
+                            .ok()
+                            .and_then(|n| i64::try_from(-n).ok())
+                            .ok_or("v.int of an integer past i64")?,
+                        _ => return Err("v.int of no integer literal".into()),
+                    },
+                    _ => return Err("v.int of no integer literal".into()),
+                }),
+                "boolean" => VisitOp::Bool(match arg {
+                    Some(SynExpr::Lit(syn::ExprLit {
+                        lit: Lit::Bool(b), ..
+                    })) => b.value,
+                    _ => return Err("v.boolean of no bool literal".into()),
+                }),
+                "string" => VisitOp::String(str_arg()?),
+                "model_value" => VisitOp::ModelValue(str_arg()?),
+                "field" => VisitOp::Field(str_arg()?),
+                "open" => VisitOp::Open(match arg {
+                    Some(SynExpr::Path(p)) => kind_code(&p.path)?,
+                    _ => return Err("v.open of no kind".into()),
+                }),
+                "close" => VisitOp::Close,
+                _ => return Err(format!("unknown visitor call {name}")),
+            });
+            Ok(())
+        }
+        _ => Err(format!(
+            "an init_pruned_var arm holding {}",
+            expr_kind(e)
+        )),
+    }
+}
+
+/// `Kind::Set`, `Kind::Seq`, `Kind::Rec` or `Kind::Fun` as the visitor's kind code
+fn kind_code(p: &syn::Path) -> R<u32> {
+    let segs: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+    match segs.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["Kind", "Set"] => Ok(0),
+        ["Kind", "Seq"] => Ok(1),
+        ["Kind", "Rec"] => Ok(2),
+        ["Kind", "Fun"] => Ok(3),
+        _ => Err("an unknown value kind".into()),
+    }
 }
 
 /// What the lowering takes from a model's `live` module before lowering its code
@@ -357,6 +529,13 @@ struct ModuleCx {
     keep_pruned: bool,
     /// `INIT_PRUNED`'s codes, when the lowering keeps the checks
     init_pruned: Vec<u32>,
+    /// The `trace` module's items, when the lowering keeps the checks
+    trace_items: Option<Vec<Item>>,
+    /// Set while the trace module's decoders lower: their visitor `v` is dropped like
+    /// `Params`, and its calls become the `Visit*` host calls
+    in_trace: bool,
+    /// The strings the decoders' visitor calls name, by index
+    strings: RefCell<Vec<String>>,
     consts: HashMap<String, ConstCx>,
     fns: HashMap<String, Sig>,
     init: Vec<u64>,
@@ -607,6 +786,9 @@ impl ModuleCx {
                     }
                     live_items = on.then_some(items);
                 }
+                Item::Mod(md) if md.ident == "trace" && self.keep_pruned => {
+                    self.trace_items = md.content.as_ref().map(|(_, items)| items.clone());
+                }
                 Item::Const(c) if c.ident == "INIT_PRUNED" => {
                     self.pruned_checks |= !matches!(&*c.expr, SynExpr::Reference(r) if matches!(&*r.expr, SynExpr::Array(a) if a.elems.is_empty()));
                     init_pruned = Some(&*c.expr);
@@ -765,7 +947,14 @@ impl ModuleCx {
             .params
             .iter()
             .any(|g| matches!(g, GenericParam::Type(t) if t.ident == "S"));
-        if f.sig.generics.params.len() > usize::from(generic) {
+        // a trace decoder's visitor, which the lowering drops
+        let visitor = self.in_trace
+            && f.sig
+                .generics
+                .params
+                .iter()
+                .any(|g| matches!(g, GenericParam::Type(t) if t.ident == "V"));
+        if f.sig.generics.params.len() > usize::from(generic) + usize::from(visitor) {
             return Err(format!("{}: unsupported generics", f.sig.ident));
         }
         let mut params = Vec::new();
@@ -774,11 +963,20 @@ impl ModuleCx {
                 return Err(format!("{}: a method", f.sig.ident));
             };
             let t = match &*pt.ty {
+                Type::Reference(r)
+                    if visitor
+                        && r.mutability.is_some()
+                        && matches!(&*r.elem, Type::Path(p) if p.path.is_ident("V")) =>
+                {
+                    T::Params
+                }
                 // a slot's `pruned_<k>` takes its cursor as a slice, which the steps pass as
                 // their `[u64; FAM]` or as `&[]` for a slot with no families
                 Type::Reference(r)
                     if r.mutability.is_none()
-                        && (f.sig.ident == "pruned" || pruned_slot(&f.sig.ident.to_string()))
+                        && (f.sig.ident == "pruned"
+                            || pruned_slot(&f.sig.ident.to_string())
+                            || (self.in_trace && f.sig.ident == "pruned_var"))
                         && matches!(&*r.elem, Type::Slice(sl) if matches!(&*sl.elem, Type::Path(p) if p.path.is_ident("u64"))) =>
                 {
                     let fam = match self.consts.get("FAM").and_then(|c| c.value) {
@@ -1269,11 +1467,18 @@ impl<'m> FnCx<'m> {
                 });
                 Ok(())
             }
+            SynExpr::Match(mt) if self.m.in_trace && *ret == T::Unit => {
+                let s = self.unit_switch(mt)?;
+                out.stmts.push(s);
+                Ok(())
+            }
             SynExpr::Match(mt) => {
                 let s = self.switch(mt, ret)?;
                 out.stmts.push(s);
                 Ok(())
             }
+            // a trace decoder's arm, which yields nothing: its call is a statement
+            e if self.m.in_trace && *ret == T::Unit => self.stmt_expr(e, ret, out),
             e => {
                 let (c, t) = self.expr(e, Some(ret))?;
                 let c = self.coerce(c, &t, ret)?;
@@ -1286,6 +1491,24 @@ impl<'m> FnCx<'m> {
     fn cond(&mut self, e: &SynExpr) -> R<Expr> {
         let (c, ct) = self.expr(e, Some(&T::Bool))?;
         self.coerce(c, &ct, &T::Bool)
+    }
+
+    /// A `match` on an integer that yields nothing, as a switch whose arms each leave the
+    /// labeled block around it, so none falls through
+    fn unit_switch(&mut self, mt: &ExprMatch) -> R<Stmt> {
+        let label = self.label();
+        let Stmt::Switch { scrutinee, mut arms } = self.switch(mt, &T::Unit)? else {
+            unreachable!("switch gives a switch")
+        };
+        for a in &mut arms {
+            a.body.stmts.push(Stmt::Exit { label, value: None });
+        }
+        Ok(Stmt::Labeled {
+            label,
+            body: Block {
+                stmts: vec![Stmt::Switch { scrutinee, arms }],
+            },
+        })
     }
 
     /// A `match` on an integer as a switch whose arms yield their values
@@ -1477,6 +1700,12 @@ impl<'m> FnCx<'m> {
 
     fn stmt_expr(&mut self, e: &SynExpr, fn_ret: &T, out: &mut Block) -> R<()> {
         match e {
+            // a trace decoder's `match` picks the visitor calls to make, and yields nothing
+            SynExpr::Match(mt) if self.m.in_trace => {
+                let s = self.unit_switch(mt)?;
+                out.stmts.push(s);
+                Ok(())
+            }
             SynExpr::Assign(a) => {
                 let (l, lt) = self.expr(&a.left, None)?;
                 let (r, rt) = self.expr(&a.right, Some(lt.deref()))?;
@@ -2236,6 +2465,61 @@ impl<'m> FnCx<'m> {
         Ok((bin(bop, l, r, ty), t))
     }
 
+    /// A trace decoder's call on its visitor, as a `Visit*` host call; a string it names
+    /// becomes its index in the module's strings
+    fn visit_call(&mut self, mc: &syn::ExprMethodCall) -> R<(Expr, T)> {
+        let name = mc.method.to_string();
+        let u32_lit = |n: u32| Expr {
+            kind: ExprKind::Int(i128::from(n)),
+            ty: Ty::Int(Int::U32),
+        };
+        let string = |e: Option<&SynExpr>| -> R<Expr> {
+            let Some(SynExpr::Lit(syn::ExprLit {
+                lit: Lit::Str(s), ..
+            })) = e
+            else {
+                return Err(format!("v.{name} of no string literal"));
+            };
+            let mut strings = self.m.strings.borrow_mut();
+            let k = match strings.iter().position(|x| *x == s.value()) {
+                Some(k) => k,
+                None => {
+                    strings.push(s.value());
+                    strings.len() - 1
+                }
+            };
+            Ok(u32_lit(u32::try_from(k).map_err(|_| "too many strings")?))
+        };
+        let arg = mc.args.first();
+        let (f, args) = match (name.as_str(), mc.args.len()) {
+            ("int", 1) => {
+                let want = T::Int(Int::I64);
+                let (c, t) = self.expr(&mc.args[0], Some(&want))?;
+                (HostFn::VisitInt, vec![self.coerce(c, &t, &want)?])
+            }
+            ("boolean", 1) => {
+                let (c, _) = self.expr(&mc.args[0], Some(&T::Bool))?;
+                (HostFn::VisitBool, vec![c])
+            }
+            ("string", 1) => (HostFn::VisitString, vec![string(arg)?]),
+            ("model_value", 1) => (HostFn::VisitModelValue, vec![string(arg)?]),
+            ("field", 1) => (HostFn::VisitField, vec![string(arg)?]),
+            ("open", 1) => match arg {
+                Some(SynExpr::Path(p)) => (HostFn::VisitOpen, vec![u32_lit(kind_code(&p.path)?)]),
+                _ => return Err("v.open of no kind".into()),
+            },
+            ("close", 0) => (HostFn::VisitClose, vec![]),
+            _ => return Err(format!("unknown visitor call {name}")),
+        };
+        Ok((
+            Expr {
+                kind: ExprKind::Host(f, args),
+                ty: Ty::Unit,
+            },
+            T::Unit,
+        ))
+    }
+
     fn method(&mut self, mc: &syn::ExprMethodCall, want: Option<&T>) -> R<(Expr, T)> {
         let name = mc.method.to_string();
         if let SynExpr::Path(p) = &*mc.receiver
@@ -2260,6 +2544,13 @@ impl<'m> FnCx<'m> {
                 },
                 T::Unit,
             ));
+        }
+        if self.m.in_trace
+            && let SynExpr::Path(p) = &*mc.receiver
+            && let Some(b) = ident_of(&p.path).and_then(|n| self.lookup(&n).cloned())
+            && *b.ty.deref() == T::Params
+        {
+            return self.visit_call(mc);
         }
         let (rc, rt) = if is_untyped(&mc.receiver) && mc.args.len() == 1 {
             // `5.rem_euclid(x)`: the literal takes the argument's type

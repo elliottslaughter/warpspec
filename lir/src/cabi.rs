@@ -121,6 +121,10 @@ static uint32_t ws_abi_live_step(void *ctx, const uint64_t *s, const uint64_t *t
 }
 "#;
 
+/// What the C code of a model that checks pruned states starts with: a library built from it
+/// would pass a violation only a pruned state shows
+pub const PRUNED_CHECKS_ERROR: &str = "#error \"the model checks the states CONSTRAINT or ACTION_CONSTRAINT prunes, which the C lowering skips\"\n";
+
 /// The table and the entry point, with the liveness callbacks `live` names and the runtime
 /// table `runtime` names (`NULL` without either)
 fn vtable(live: Option<(&str, &str)>, runtime: Option<&str>) -> String {
@@ -275,7 +279,10 @@ fn live_tables(out: &mut String, l: &LiveMeta) {
 /// Lowers the generator's Rust model `src`, named `name` in reports, to a model library's C
 /// source, decoding states as `layout` does; or gives what keeps it from the C backend
 pub fn lower_library(src: &str, name: &str, layout: &Layout) -> Result<Lowered, Blocker> {
-    let low = crate::lower_model(src, name, Dialect::C)?;
+    // a model that checks pruned states still lowers, for its description and the Cranelift
+    // JIT, which lowers the Rust model again with those checks; its C code skips them, so it
+    // refuses to compile, and the metadata says so
+    let low = crate::lower_model_skipping_pruned_checks(src, name, Dialect::C)?;
     let meta = low.meta;
     let refuse = |why: String| {
         Blocker::new(
@@ -331,6 +338,9 @@ pub fn lower_library(src: &str, name: &str, layout: &Layout) -> Result<Lowered, 
     let mut out = String::from(
         "/* a model library for the warpspec runner, lowered from the generated Rust model by warpspec-lir */\n",
     );
+    if meta.pruned_checks {
+        out.push_str(PRUNED_CHECKS_ERROR);
+    }
     out.push_str(ABI_HEADER);
     out.push('\n');
     out.push_str(&low.code);

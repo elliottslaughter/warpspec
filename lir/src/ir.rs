@@ -351,6 +351,23 @@ pub enum HostFn {
     PrEnd,
     /// `expand_begin() -> u64`: `successors` starts expanding a state
     ExpandBegin,
+    /// `visit_int(v: i64)`: a trace decoder's integer ([`PrunedTrace`]); not the runtime's, so
+    /// not in [`HostFn::ALL`], and only the interpreter answers it
+    VisitInt,
+    /// `visit_bool(v: bool)`
+    VisitBool,
+    /// `visit_string(s: u32)`: the string at index `s` of [`PrunedTrace::strings`]
+    VisitString,
+    /// `visit_model_value(s: u32)`: the model value named at index `s` of the strings
+    VisitModelValue,
+    /// `visit_open(k: u32)`: starts a compound value, of kind set, sequence, record or
+    /// function (0 to 3)
+    VisitOpen,
+    /// `visit_field(s: u32)`: names the record field, at index `s` of the strings, whose
+    /// value follows
+    VisitField,
+    /// `visit_close()`: ends the innermost compound value
+    VisitClose,
 }
 
 impl HostFn {
@@ -380,7 +397,19 @@ impl HostFn {
             HostFn::PrNext => "pr_next",
             HostFn::PrEnd => "pr_end",
             HostFn::ExpandBegin => "expand_begin",
+            HostFn::VisitInt => "visit_int",
+            HostFn::VisitBool => "visit_bool",
+            HostFn::VisitString => "visit_string",
+            HostFn::VisitModelValue => "visit_model_value",
+            HostFn::VisitOpen => "visit_open",
+            HostFn::VisitField => "visit_field",
+            HostFn::VisitClose => "visit_close",
         }
+    }
+
+    /// Whether it is a trace decoder's visitor call rather than the checker's runtime
+    pub fn is_visit(self) -> bool {
+        !HostFn::ALL.contains(&self)
     }
 
     pub fn from_name(n: &str) -> Option<HostFn> {
@@ -405,6 +434,12 @@ impl HostFn {
             HostFn::PrText => (vec![u.clone(), b, u.clone(), u32_], u),
             HostFn::PrInt => (vec![u.clone(), b, i], u),
             HostFn::PrNext | HostFn::PrEnd => (vec![u.clone(), b], u),
+            HostFn::VisitInt => (vec![i], Ty::Unit),
+            HostFn::VisitBool => (vec![b], Ty::Unit),
+            HostFn::VisitString | HostFn::VisitModelValue | HostFn::VisitOpen | HostFn::VisitField => {
+                (vec![u32_], Ty::Unit)
+            }
+            HostFn::VisitClose => (vec![], Ty::Unit),
         }
     }
 }
@@ -676,6 +711,37 @@ pub struct Module {
     /// The liveness pass's atoms, apart from `funcs` so a backend that cannot write them
     /// still writes the safety search
     pub live: Liveness,
+    /// How a counterexample trace prints a state CONSTRAINT or ACTION_CONSTRAINT prunes, for a
+    /// module lowered with those checks ([`Meta::pruned_lowered`]): the decoders, or why they
+    /// are outside the subset, which leaves the search's checks intact
+    pub pruned_trace: Option<Result<PrunedTrace, String>>,
+}
+
+/// One call a trace decoder makes on its value visitor
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VisitOp {
+    Int(i64),
+    Bool(bool),
+    String(String),
+    ModelValue(String),
+    /// Starts a compound value of kind set, sequence, record or function (0 to 3)
+    Open(u32),
+    Field(String),
+    Close,
+}
+
+/// The generated `trace` module's decoders of the states CONSTRAINT or ACTION_CONSTRAINT
+/// prunes, which only the interpreter runs: a counterexample prints one such state at most
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PrunedTrace {
+    /// `pruned_var(s: &State, k: u32, it: &[u64; FAM], i: usize)` and the universe decoders it
+    /// calls, whose visitor calls are the `Visit*` [`HostFn`]s
+    pub funcs: Vec<Func>,
+    /// The strings the visitor calls name, by index
+    pub strings: Vec<String>,
+    /// `init_pruned_var`: the visitor calls that decode variable `i` of the initial state at
+    /// index `j` of [`Meta::init_pruned`], by `(j, i)`
+    pub init: Vec<((usize, usize), Vec<VisitOp>)>,
 }
 
 impl Module {

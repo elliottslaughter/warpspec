@@ -55,7 +55,8 @@ struct In {
 /// with a liveness pass, which the file does not hold: only safety models run on the backends
 /// that read it
 pub fn to_string(module: &Module, src: &str) -> Option<String> {
-    if module.live != Liveness::Off {
+    // the file holds neither the liveness atoms nor the pruned states' decoders
+    if module.live != Liveness::Off || module.pruned_trace.is_some() {
         return None;
     }
     let out = Out {
@@ -88,5 +89,6 @@ pub fn from_str(text: &str, src: &str) -> Result<Module, String> {
         funcs: wire.funcs,
         meta: wire.meta,
         live: Liveness::Off,
+        pruned_trace: None,
     })
 }

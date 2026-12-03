@@ -1647,6 +1647,9 @@ impl<'a> Tr<'a, '_> {
 
     /// A call of the checker's runtime, through its address
     fn host(&mut self, f: HostFn, args: &'a [Expr]) -> R<Val> {
+        if f.is_visit() {
+            return Err(format!("{}: a trace decoder's call, which only the interpreter runs", f.name()));
+        }
         let rt = self.cx.runtime.ok_or_else(|| {
             format!(
                 "rt::{}: the model calls the checker's runtime, and was compiled without it",
