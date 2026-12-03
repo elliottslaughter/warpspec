@@ -493,6 +493,7 @@ fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
         ("ParamPassOp", "ParamPassOp", (3, 3, 3)),
         ("ParamVarWith", "ParamVarWith", (4, 4, 4)),
         ("SubsetLazy", "SubsetLazy", (2, 4, 1)),
+        ("SubsetNested", "SubsetNested", (2, 4, 1)),
     ] {
         let out = run(&[
             "check",
@@ -520,10 +521,18 @@ fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
         "{}",
         stdout(&out)
     );
-    // TLC evaluates the set a filter ranges over though the subset tested is empty, and
-    // computes Bitwise's shiftR in Java through a named instance too, so neither passes
+    // TLC evaluates the set a filter ranges over though the subset tested is empty, builds a
+    // filter over a set it can list, stops on an ASSUME it fails to evaluate in a spec with
+    // behaviors too, and computes Bitwise's shiftR in Java through a named instance, also of
+    // a module that instantiates Bitwise without a name, so none of these passes
     for (spec, want) in [
         ("AssumeBase", "division by zero in 1 \\div 0"),
+        ("AssumeFilter", "division by zero in 1 \\div 0"),
+        ("AssumeNext", "division by zero in 1 \\div 0"),
+        (
+            "QualWrapper",
+            "Bitwise!shiftR is computed by TLC in Java, which the generator reproduces only for the operator in scope unqualified, not through a named instance",
+        ),
         (
             "QualNative",
             "Bitwise!shiftR is computed by TLC in Java, which the generator reproduces only for the operator in scope unqualified, not through a named instance",

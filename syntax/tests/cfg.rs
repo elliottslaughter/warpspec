@@ -124,9 +124,11 @@ fn every_repo_config_parses() {
         empty,
         [
             "AssumeBase.cfg",
+            "AssumeFilter.cfg",
             "BlockDagTest.cfg",
             "PrintValues.cfg",
             "QualNative.cfg",
+            "QualWrapper.cfg",
             "SmokeEWD998_SC.cfg",
             "TheoremTuple.cfg",
             "TransitiveClosure.cfg",

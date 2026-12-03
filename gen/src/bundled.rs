@@ -276,12 +276,20 @@ pub fn refuse_overrides(m: &mut Module) {
 /// Rewrites, in `m` as a named instance reads it, the body of each operator TLC computes in
 /// Java and the evaluator computes natively to fail staging with its name: the evaluator
 /// binds its native operators by their unqualified names, and the definitions differ from
-/// the Java, as Bitwise's shiftR does for a negative argument. `builtin_text` says whether
-/// `m`'s source is the built-in text, without which a helper's Java does not apply
-pub fn refuse_qualified_natives(m: &mut Module, builtin_text: bool) {
+/// the Java, as Bitwise's shiftR does for a negative argument. `builtin_text` names the
+/// modules whose source is the built-in text, without which a helper's Java does not apply
+pub fn refuse_qualified_natives(m: &mut Module, builtin_text: &HashSet<String>) {
     for d in &mut m.defs {
+        // a definition a bare INSTANCE brought in is bound by the module that wrote it
+        let (om, on) = m
+            .origins
+            .get(&d.name)
+            .cloned()
+            .unwrap_or_else(|| (m.name.clone(), d.name.clone()));
         let java = NATIVE.iter().any(|(module, op, binding)| {
-            *module == m.name && *op == d.name && (*binding == Binding::Operator || builtin_text)
+            *module == om
+                && *op == on
+                && (*binding == Binding::Operator || builtin_text.contains(&om))
         });
         if java {
             *d = Rc::new(Def {
@@ -290,7 +298,7 @@ pub fn refuse_qualified_natives(m: &mut Module, builtin_text: bool) {
                 op_arity: d.op_arity.clone(),
                 body: Ast::Apply(
                     QUALIFIED_NATIVE.into(),
-                    vec![Ast::Str(format!("{}!{}", m.name, d.name))],
+                    vec![Ast::Str(format!("{om}!{on}"))],
                 ),
             });
         }

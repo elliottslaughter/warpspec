@@ -1532,6 +1532,18 @@
           "stateDepth": 1
         }
       ]
+    },
+    {
+      "path": "specs/regress/SubsetNested.tla",
+      "models": [
+        {
+          "path": "specs/regress/SubsetNested.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
     }
   ]
 }

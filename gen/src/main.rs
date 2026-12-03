@@ -347,8 +347,7 @@ fn load(
         }
         if !inst.name.is_empty() {
             for g in &mut group {
-                let builtin = uses.builtin_text.contains(&g.name);
-                bundled::refuse_qualified_natives(g, builtin);
+                bundled::refuse_qualified_natives(g, &uses.builtin_text);
             }
         }
         // the modules whose names the INSTANCE sees: this one and those it extends
@@ -830,8 +829,9 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result
                 Ok(v) => format!("it is not a constant boolean: {v:?}"),
                 Err(m) => m,
             };
-            // TLC evaluates the Java, so an ASSUME it decides cannot be left unchecked
-            if strict || bundled::is_override_error(&why) {
+            // TLC evaluates the Java, so an ASSUME it decides cannot be left unchecked, and an
+            // ASSUME whose evaluation fails as TLC's does is TLC's error
+            if strict || bundled::is_override_error(&why) || why.starts_with(cv::EVAL_ERROR) {
                 bail!("ASSUME at {at}: {why}");
             }
             notes.push(format!("ASSUME at {at} not checked: {why}"));
