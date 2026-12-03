@@ -15,14 +15,11 @@ curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/in
 # on Windows x64 (PowerShell):     & ([scriptblock]::Create((irm https://github.com/praveenperera/warpspec/releases/latest/download/install.ps1)))
 # or with npm (Node 18 or newer):  npm install -g warpspec
 # or without installing:           npx warpspec check Spec.tla --json
-# or with cargo-binstall (both binaries, one per call):
-#   cargo binstall --git https://github.com/praveenperera/warpspec warpspec
-#   cargo binstall --git https://github.com/praveenperera/warpspec tla-gpu-gen
 ```
 
-A CPU check needs nothing else: the checker compiles each spec in-process with the Cranelift JIT, liveness `PROPERTIES` included, with no Rust toolchain or C compiler. On Apple silicon (macOS 15 or later) the GPU check runs through Metal, also with no toolchain. On an NVIDIA GPU warpspec writes the kernels as PTX itself, so a check needs only the driver; `--simulate`, GPUs older than `sm_70` and models the PTX emitter refuses compile with NVRTC, which `warpspec install-nvrtc` (or `--install-nvrtc`) downloads from NVIDIA when no CUDA toolkit has it. A counterexample trace after an NVIDIA search is rebuilt by the rustc runner, so it needs a stable Rust toolchain; without one the violation is reported without a trace (or pass `--cpu` to search and trace on the JIT).
+A CPU check needs nothing else: the checker compiles each spec in-process with the Cranelift JIT, liveness `PROPERTIES` included, with no Rust toolchain or C compiler. On Apple silicon (macOS 15 or later) the GPU check runs through Metal, also with no toolchain. On an NVIDIA GPU warpspec writes the kernels as PTX itself, so a check needs only the driver; `--simulate`, GPUs older than `sm_70` and models the PTX emitter refuses compile with NVRTC, which `warpspec install-nvrtc` (or `--install-nvrtc`) downloads from NVIDIA when no CUDA toolkit has it.
 
-Some models still need the rustc runner and so a stable Rust toolchain from https://rustup.rs: one with a `VIEW`, a `CONSTRAINT` or `ACTION_CONSTRAINT` whose pruned states still have invariants or properties to check (TLC checks them, so warpspec does too), a state wider than 64 words, or liveness atoms the lowering cannot translate; `--cpu-backend rustc` asks for it too. On Windows the rustc runner also needs the Visual Studio C++ build tools. The `notes` say when a check took that path and why. Without cargo, such a check stops (exit 1, `error.kind` `build`) and says why it needed it.
+Some models still need the rustc runner and so a stable Rust toolchain from https://rustup.rs: one with a `VIEW`, a state wider than 64 words, or liveness atoms the lowering cannot translate; `--cpu-backend rustc` asks for it too. On Windows the rustc runner also needs the Visual Studio C++ build tools. The `notes` say when a check took that path and why. Without cargo, such a check stops (exit 1, `error.kind` `build`) and says why it needed it.
 
 ## Workflow
 

@@ -31,10 +31,6 @@ curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/in
 npm i -g warpspec
 npx warpspec check Spec.tla        # or run it without installing
 
-# cargo-binstall: install both binaries, warpspec and tla-gpu-gen (one per call)
-cargo binstall --git https://github.com/praveenperera/warpspec warpspec
-cargo binstall --git https://github.com/praveenperera/warpspec tla-gpu-gen
-
 # from source (stable Rust; the Cranelift dependency needs 1.97 or newer)
 cargo install --locked --git https://github.com/praveenperera/warpspec warpspec tla-gpu-gen
 ```
@@ -47,8 +43,8 @@ cargo install --locked --git https://github.com/praveenperera/warpspec warpspec 
 |---|---|
 | CPU (the default without a usable GPU) | Nothing else. The model is compiled in-process with the Cranelift JIT, liveness `PROPERTIES` included, with no Rust toolchain or C compiler |
 | Apple silicon GPU | macOS 15 or later. The model is lowered to Metal and compiled in-process, with no Rust toolchain or Xcode |
-| NVIDIA GPU | Only the NVIDIA driver. warpspec writes the kernels as PTX itself for `sm_70` and newer. `--simulate`, older GPUs and the models the PTX emitter refuses compile with NVRTC instead, which `warpspec install-nvrtc` (or `--install-nvrtc`) downloads from NVIDIA when no CUDA toolkit has it. A counterexample trace after an NVIDIA search is rebuilt by the rustc runner, so it needs a stable Rust toolchain; without one the violation is still reported, without a trace |
-| `--cpu-backend rustc`, or a model the JIT cannot run yet | A stable Rust toolchain from [rustup.rs](https://rustup.rs). These are models with a `VIEW`, a `CONSTRAINT` or `ACTION_CONSTRAINT` whose pruned states still have invariants or properties to check (as TLC checks them), a state wider than 64 words, or liveness atoms the lowering cannot translate. On Windows the rustc runner also needs the Visual Studio C++ build tools. Without `cargo` on `PATH`, such a check stops and says why it needs Rust |
+| NVIDIA GPU | Only the NVIDIA driver. warpspec writes the kernels as PTX itself for `sm_70` and newer. `--simulate`, older GPUs and the models the PTX emitter refuses compile with NVRTC instead, which `warpspec install-nvrtc` (or `--install-nvrtc`) downloads from NVIDIA when no CUDA toolkit has it. |
+| `--cpu-backend rustc`, or a model the JIT cannot run yet | A stable Rust toolchain from [rustup.rs](https://rustup.rs). These are models with a `VIEW`, a state wider than 64 words, or liveness atoms the lowering cannot translate. On Windows the rustc runner also needs the Visual Studio C++ build tools. Without `cargo` on `PATH`, such a check stops and says why it needs Rust |
 
 ## Quickstart
 
