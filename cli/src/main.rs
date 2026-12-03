@@ -12,6 +12,7 @@
 //! compiles and searches in-process, so a GPU check needs no rustc (`metal` feature, on by
 //! default)
 
+mod alias;
 mod backend;
 mod cache;
 mod cc_toolchain;
@@ -163,7 +164,8 @@ struct CheckArgs {
     /// What compiles the model a CPU check runs: `jit` compiles it in-process with
     /// Cranelift, `c` with a C compiler into a cached model library, `rustc` into a cached
     /// runner; `auto` takes the JIT and falls back to rustc for a model the JIT cannot run,
-    /// such as one with liveness PROPERTIES [default: $WARPSPEC_CPU_BACKEND, else auto]
+    /// such as one whose state is wider than 64 words [default: $WARPSPEC_CPU_BACKEND, else
+    /// auto]
     #[arg(long, value_name = "BACKEND", value_enum, conflicts_with = "gpu")]
     cpu_backend: Option<CpuBackendChoice>,
     /// With the C backend: download a pinned Zig into the cache when no C compiler is found,
@@ -183,8 +185,10 @@ struct CheckArgs {
     /// CPU worker threads, or `auto` for one per core
     #[arg(long, value_name = "N|auto", default_value = "auto", value_parser = check::parse_threads)]
     threads: check::Threads,
-    /// Fingerprint-table slots, 8 bytes each (a number or 2^k); with --compact, the
-    /// per-level table's
+    /// Fingerprint-table slots, 8 bytes each (a number or 2^k): a fixed table that stops with
+    /// `table full` once full; with --compact, the per-level table's. Without it, CPU runs
+    /// start with 2^20 slots, double the table as it fills, and past half the memory available
+    /// keep checking with the compact set, spilling to files under the cache directory
     #[arg(long, value_name = "N", value_parser = check::parse_slots)]
     slots: Option<u64>,
     /// Keep the visited set in a compact table of this many 64-byte buckets (a number or

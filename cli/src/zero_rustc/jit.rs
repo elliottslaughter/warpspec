@@ -3,8 +3,11 @@
 //!
 //! The code is the generated Rust model lowered to warpspec-lir and compiled by
 //! warpspec-cranelift; the names, Init's states and the state decoder come from the
-//! description the generator wrote beside its C lowering ([`Description`]). Every table and
-//! the compiled code are leaked: the process runs this one model until it exits
+//! description the generator wrote beside its C lowering ([`Description`]). The liveness
+//! pass's tables, when the PROPERTIES need one, come from the generated model's `live` module
+//! with the atoms `live_state` and `live_step` Cranelift compiles, and the description's must
+//! match them. Every table and the compiled code are leaked: the process runs
+//! this one model until it exits
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -14,12 +17,15 @@ use std::sync::OnceLock;
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use tla_gpu_host::generated::ModelCode;
 use tla_gpu_host::model_abi::{
-    self, ABI_VERSION, EmitState, EmitSuccessor, EmitTraced, KIND_FUN, KIND_REC, KIND_SEQ,
-    KIND_SET, ModelAbiMeta, ModelVTable, SUCC_CONSTRAINED, SUCC_KEPT, SUCC_OVERFLOW, StrRef,
-    ValueVisitor,
+    self, ABI_VERSION, EmitState, EmitSuccessor, EmitTraced, Fairness, KIND_FUN, KIND_REC,
+    KIND_SEQ, KIND_SET, LivenessCheck, LivenessTables, ModelAbiMeta, ModelVTable, PropertyAtom,
+    SUCC_CONSTRAINED, SUCC_KEPT, SUCC_OVERFLOW, StrRef, TableauNode, U32Slice, ValueVisitor,
 };
-use warpspec_cranelift::{CompiledModel, EntryPoints, StateBuf, TracedModel};
+use warpspec_cranelift::{
+    CompiledModel, EntryPoints, LiveModel, LiveStateFn, LiveStepFn, StateBuf, TracedModel,
+};
 use warpspec_lir::ir::Module;
+use warpspec_lir::meta::{LiveMeta, Liveness};
 use warpspec_trace::{Layout, Val};
 
 use super::Description;
@@ -30,6 +36,10 @@ struct JitModel {
     entry: EntryPoints,
     /// Keeps `entry` valid
     _compiled: CompiledModel,
+    /// The liveness atoms, for a model whose PROPERTIES need the pass
+    live: Option<(LiveStateFn, LiveStepFn)>,
+    /// Keeps `live` valid
+    _live: Option<LiveModel>,
     /// For `traced_successors`, compiled the first time a trace asks
     module: Module,
     traced: OnceLock<Option<TracedModel>>,
@@ -65,6 +75,109 @@ fn leak_names<'a>(names: impl Iterator<Item = &'a str>) -> (*const StrRef, usize
     (v.as_ptr(), v.len())
 }
 
+fn leak_u32s(xs: &[u32]) -> U32Slice {
+    let v: &'static [u32] = Vec::leak(xs.to_vec());
+    U32Slice {
+        ptr: v.as_ptr(),
+        len: v.len(),
+    }
+}
+
+/// The liveness pass's tables as the model ABI reads them, leaked
+fn leak_liveness(l: &LiveMeta) -> &'static LivenessTables {
+    let props = |ps: &[(String, u32)]| -> &'static [PropertyAtom] {
+        Vec::leak(
+            ps.iter()
+                .map(|(p, atom)| PropertyAtom {
+                    property: leak_str(p),
+                    atom: *atom,
+                })
+                .collect(),
+        )
+    };
+    let fairness: &'static [Fairness] = Vec::leak(
+        l.fair
+            .iter()
+            .map(|f| Fairness {
+                strong: f.strong,
+                enabled_atom: f.enabled,
+                step_atom: f.step,
+            })
+            .collect(),
+    );
+    let checks: &'static [LivenessCheck] = Vec::leak(
+        l.checks
+            .iter()
+            .map(|c| {
+                let nodes: &'static [TableauNode] = Vec::leak(
+                    c.nodes
+                        .iter()
+                        .map(|n| TableauNode {
+                            initial: n.init,
+                            literals: leak_u32s(&n.lits),
+                            successors: leak_u32s(&n.succ),
+                        })
+                        .collect(),
+                );
+                let accepting: &'static [U32Slice] =
+                    Vec::leak(c.accept.iter().map(|a| leak_u32s(a)).collect());
+                LivenessCheck {
+                    property: leak_str(&c.property),
+                    nodes: nodes.as_ptr(),
+                    n_nodes: nodes.len(),
+                    accepting: accepting.as_ptr(),
+                    n_accepting: accepting.len(),
+                }
+            })
+            .collect(),
+    );
+    let (atom_names, _) = leak_names(l.atom_names.iter().map(String::as_str));
+    let (init, action) = (props(&l.init), props(&l.action));
+    Box::leak(Box::new(LivenessTables {
+        n_state_atoms: l.state_atoms as usize,
+        n_step_atoms: l.step_atoms as usize,
+        atom_names,
+        fairness: fairness.as_ptr(),
+        n_fairness: fairness.len(),
+        init: init.as_ptr(),
+        n_init: init.len(),
+        action: action.as_ptr(),
+        n_action: action.len(),
+        checks: checks.as_ptr(),
+        n_checks: checks.len(),
+    }))
+}
+
+/// The liveness atoms of `module`, compiled, with the pass's tables, both from the generated
+/// model itself: `None` for a model without a pass, and an error, never a model without its
+/// checks, when the atoms do not compile or the description's tables are not the model's
+fn compile_live(
+    module: &Module,
+    liveness: Option<&Liveness>,
+) -> Result<Option<(LiveModel, LiveMeta)>> {
+    let live = LiveModel::compile(module)
+        .map_err(|e| eyre!("compile the liveness atoms with Cranelift: {e}"))?;
+    let tables = match &module.live {
+        warpspec_lir::ir::Liveness::Lowered(l) => Some(
+            l.meta()
+                .map_err(|e| eyre!("the model's liveness atoms: {e}"))?,
+        ),
+        _ => None,
+    };
+    match (liveness, live, tables) {
+        (None, None, None) => Ok(None),
+        // the description is only a cross-check: a cached one edited or from another
+        // generator must not drop or change a check the model has
+        (Some(Liveness::Lowered(d)), Some(live), Some(t)) if *d == t => Ok(Some((live, t))),
+        (Some(Liveness::Unsupported(why)), ..) => {
+            Err(eyre!("the model's liveness atoms did not lower: {why}"))
+        }
+        _ => Err(eyre!(
+            "the model's liveness atoms and its description's liveness tables disagree"
+        )),
+    }
+}
+
 /// Lowers and compiles the generated model at `model_rs`, described by the generator's
 /// `description`, and installs it as the model the drivers run
 pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
@@ -75,6 +188,11 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
     let compiled = CompiledModel::compile(&module)
         .map_err(|e| eyre!("compile the model with Cranelift: {e}"))?;
     let meta = &desc.meta;
+    let (live, liveness): (Option<LiveModel>, *const LivenessTables) =
+        match compile_live(&module, meta.liveness.as_ref())? {
+            Some((live, tables)) => (Some(live), leak_liveness(&tables)),
+            None => (None, std::ptr::null()),
+        };
     if compiled.words() != meta.words {
         return Err(eyre!(
             "the model has {}-word states and its description {}",
@@ -99,12 +217,14 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         n_slots,
         invariant_names,
         n_invariants,
-        liveness: std::ptr::null(),
+        liveness,
     }));
     let jit: &'static JitModel = Box::leak(Box::new(JitModel {
         words: meta.words,
         entry: compiled.entry_points(),
         _compiled: compiled,
+        live: live.as_ref().map(LiveModel::entry_points),
+        _live: live,
         module,
         traced: OnceLock::new(),
         layout: desc.layout,
@@ -121,8 +241,8 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         decode_var: Some(decode_var),
         fingerprint: Some(fingerprint),
         canonicalize: None,
-        live_state: None,
-        live_step: None,
+        live_state: jit.live.is_some().then_some(live_state as LiveStateAbi),
+        live_step: jit.live.is_some().then_some(live_step as LiveStepAbi),
         overflow_slot: Some(overflow_slot),
     }));
     // a checkpoint is the generated model's, whichever backend compiled it
@@ -224,6 +344,31 @@ unsafe extern "C" fn overflow_slot(ctx: *mut c_void, s: *const u64) -> u32 {
     // SAFETY: the ABI passes one state
     let st = unsafe { state(m, s) };
     traced.overflow_slot(st).map_or(0, |k| k + 1)
+}
+
+type LiveStateAbi = unsafe extern "C" fn(*mut c_void, *const u64, bool, *mut u64) -> u32;
+type LiveStepAbi = unsafe extern "C" fn(*mut c_void, *const u64, *const u64, bool, *mut u64) -> u32;
+
+unsafe extern "C" fn live_state(ctx: *mut c_void, s: *const u64, init: bool, out: *mut u64) -> u32 {
+    let (state, _) = model(ctx)
+        .live
+        .expect("the table has live_state only with the atoms");
+    // SAFETY: the ABI passes one state and the words of every state atom's bit
+    unsafe { state(s, init, out) }
+}
+
+unsafe extern "C" fn live_step(
+    ctx: *mut c_void,
+    s: *const u64,
+    t: *const u64,
+    real: bool,
+    out: *mut u64,
+) -> u32 {
+    let (_, step) = model(ctx)
+        .live
+        .expect("the table has live_step only with the atoms");
+    // SAFETY: the ABI passes two states and the words of every step atom's bit
+    unsafe { step(s, t, real, out) }
 }
 
 unsafe extern "C" fn invariants_hold(ctx: *mut c_void, s: *const u64) -> u32 {
@@ -348,11 +493,12 @@ pub fn verify(dir: &Path, files: &super::ModelFiles) -> Result<Verified> {
         });
     }
     let start = std::time::Instant::now();
-    Description::read(&files.description)?;
     let src = std::fs::read_to_string(&files.rust)
         .wrap_err_with(|| format!("read the generated model {}", files.rust.display()))?;
+    let desc = Description::read(&files.description)?;
     let module = warpspec_lir::lower(&src).map_err(|b| eyre!("lower the model: {b}"))?;
     CompiledModel::compile(&module).map_err(|e| eyre!("{e}"))?;
+    compile_live(&module, desc.meta.liveness.as_ref())?;
     if let Some(stamp) = stamp {
         // only spares the next check this compile, so failing to write it fails nothing
         let _ = std::fs::write(&marker, stamp);

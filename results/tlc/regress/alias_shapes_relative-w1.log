@@ -1,0 +1,30 @@
+TLC2 Version 2026.12.01.201816 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 69 and seed 3930374966226057217 with 1 worker on 14 cores with 10923MB heap and 64MB offheap memory [pid: 38945] (Mac OS X 27.2.1 aarch64, JetBrains s.r.o. 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/praveen/.t3/worktrees/warpspec/v03-parity-alias-9010d60332c9c7ef/cli/tests/specs/AliasShapes.tla
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-15646181314013529487/Naturals.tla (jar:file:/private/tmp/warpspec-review.N2KFTD/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-15646181314013529487/TLC.tla (jar:file:/private/tmp/warpspec-review.N2KFTD/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-15646181314013529487/Sequences.tla (jar:file:/private/tmp/warpspec-review.N2KFTD/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-15646181314013529487/FiniteSets.tla (jar:file:/private/tmp/warpspec-review.N2KFTD/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module AliasShapes
+Linting of module AliasShapes
+Starting... (2026-12-03 10:06:16)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-03 10:06:16.
+Error: Invariant Small is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x=0 (0)
+
+State 2: <Next line 12, col 9 to line 12, col 30 of module AliasShapes>
+x=1 (1)
+
+State 3: <Next line 12, col 9 to line 12, col 30 of module AliasShapes>
+x=2 (2)
+
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 00s at (2026-12-03 10:06:16)

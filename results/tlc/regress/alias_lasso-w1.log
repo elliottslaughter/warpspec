@@ -1,0 +1,35 @@
+TLC2 Version 2026.12.01.201816 (rev: faafd17)
+Running breadth-first search Model-Checking with fp 47 and seed 663248947070128296 with 1 worker on 14 cores with 10923MB heap and 64MB offheap memory [pid: 61907] (Mac OS X 27.2.1 aarch64, JetBrains s.r.o. 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/praveen/.t3/worktrees/warpspec/v03-parity-alias-9010d60332c9c7ef/cli/tests/specs/AliasLasso.tla
+Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-9775586076057778529/Naturals.tla (jar:file:/private/tmp/warpspec-review.N2KFTD/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Semantic processing of module Naturals
+Semantic processing of module AliasLasso
+Linting of module AliasLasso
+Starting... (2026-12-03 09:21:45)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-03 09:21:45.
+Progress(3) at 2026-12-03 09:21:45: 4 states generated, 3 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 3 total distinct states at (2026-12-03 09:21:45)
+Error: Temporal property Reaches was violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+/\ now = 0
+/\ then = 1
+
+State 2: <Next line 8, col 9 to line 8, col 44 of module AliasLasso>
+/\ now = 1
+/\ then = 2
+
+State 3: <Next line 8, col 9 to line 8, col 44 of module AliasLasso>
+/\ now = 2
+/\ then = 0
+
+Back to state 1: <Next line 8, col 9 to line 8, col 44 of module AliasLasso>
+
+Finished checking temporal properties in 00s at 2026-12-03 09:21:45
+4 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 00s at (2026-12-03 09:21:45)

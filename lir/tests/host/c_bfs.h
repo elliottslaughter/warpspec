@@ -5,8 +5,11 @@
 
    With WS_CHECK_TRACE defined, every expanded state's ws_traced_successors must give its kept
    successors in order, one call per slot that built any: each kept successor is either the
-   next traced state or a further copy of the last one. The includer defines WS_NINIT,
-   WS_INIT_GENERATED and ws_init_words after the model */
+   next traced state or a further copy of the last one. With WS_LIVE_DUMP defined, for a model
+   whose liveness atoms lowered, it prints a line per reached state under both values of init
+   (`S init words... code bits...`) and per step it takes, each kept successor and the
+   stutter (`E real s-words... t-words... code bits...`), in hex, before its result. The
+   includer defines WS_NINIT, WS_INIT_GENERATED and ws_init_words after the model */
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -101,6 +104,43 @@ static int bfs_finish(size_t distinct, uint64_t gen, uint64_t depth, const char 
     return 0;
 }
 
+#ifdef WS_LIVE_DUMP
+static void bfs_words(const uint64_t *w, size_t n) {
+    size_t k;
+    for (k = 0; k < n; k++) {
+        printf(" %llx", (unsigned long long)w[k]);
+    }
+}
+
+static void bfs_live_state(const uint64_t *s) {
+    int init;
+    for (init = 0; init < 2; init++) {
+        uint64_t out[WS_LIVE_SW];
+        uint32_t c;
+        memset(out, 0, sizeof out);
+        c = ws_live_state(s, init != 0, out);
+        printf("S %d", init);
+        bfs_words(s, WS_WORDS);
+        printf(" %x", (unsigned)c);
+        bfs_words(out, WS_LIVE_SW);
+        printf("\n");
+    }
+}
+
+static void bfs_live_step(const uint64_t *s, const uint64_t *t, bool real) {
+    uint64_t out[WS_LIVE_EW];
+    uint32_t c;
+    memset(out, 0, sizeof out);
+    c = ws_live_step(s, t, real, out);
+    printf("E %d", real ? 1 : 0);
+    bfs_words(s, WS_WORDS);
+    bfs_words(t, WS_WORDS);
+    printf(" %x", (unsigned)c);
+    bfs_words(out, WS_LIVE_EW);
+    printf("\n");
+}
+#endif
+
 #ifdef WS_CHECK_TRACE
 static bool bfs_same(const uint64_t *a, const uint64_t *b) { return memcmp(a, b, WS_WORDS * sizeof(uint64_t)) == 0; }
 
@@ -148,6 +188,9 @@ int main(void) {
         if (!bfs_insert(&seen, ws_fingerprint(s))) {
             continue;
         }
+#ifdef WS_LIVE_DUMP
+        bfs_live_state(s);
+#endif
         c = ws_invariants_hold(s);
         if (c != 0) {
             return bfs_finish(seen.len, gen, 1, "invariant", c);
@@ -186,12 +229,21 @@ int main(void) {
 #ifdef WS_CHECK_TRACE
             bfs_check_trace(s, &succ, &traced);
 #endif
+#ifdef WS_LIVE_DUMP
+            bfs_live_step(s, s, false);
+#endif
             for (j = 0; j < succ.len; j++) {
                 const uint64_t *t = bfs_at(&succ, j);
                 uint32_t c;
+#ifdef WS_LIVE_DUMP
+                bfs_live_step(s, t, true);
+#endif
                 if (!bfs_insert(&seen, ws_fingerprint(t))) {
                     continue;
                 }
+#ifdef WS_LIVE_DUMP
+                bfs_live_state(t);
+#endif
                 c = ws_invariants_hold(t);
                 if (c != 0) {
                     return bfs_finish(seen.len, gen, depth + 1, "invariant", c);

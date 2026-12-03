@@ -17,7 +17,9 @@
 //! a lookup in its truth table, the factoring LLVM's known-bits reasoning does for rustc and
 //! Cranelift's optimizer does not
 //!
-//! [`TracedModel`] compiles `traced_successors` apart, for counterexample traces only.
+//! [`TracedModel`] compiles `traced_successors` apart, for counterexample traces only, and
+//! [`LiveModel`] the liveness pass's atoms `live_state` and `live_step`, for a model whose
+//! PROPERTIES need that pass.
 //!
 //! [`bfs`] is a small single-threaded breadth-first search over these entry points with TLC's
 //! counts, the reference the tests and the benchmark (`examples/bench.rs`) run
@@ -36,9 +38,11 @@ use cranelift_module::{DataDescription, Linkage, Module as _, default_libcall_na
 use warpspec_lir::ir::{ConstVal, Func, Int, Meta, Module, Pass, Ty};
 
 pub mod bfs;
+mod live;
 mod lower;
 mod traced;
 
+pub use live::{LiveModel, LiveStateFn, LiveStepFn};
 pub use traced::TracedModel;
 
 /// Why a model could not be compiled: the item (function or constant) and the reason

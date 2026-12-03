@@ -45,7 +45,8 @@ pub fn generator() -> &'static Path {
             .status()
             .expect("run cargo build for tla-gpu-gen");
         assert!(status.success(), "building tla-gpu-gen failed");
-        dir.join("release/tla-gpu-gen")
+        dir.join("release")
+            .join(format!("tla-gpu-gen{}", std::env::consts::EXE_SUFFIX))
     })
 }
 

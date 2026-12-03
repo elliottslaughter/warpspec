@@ -20,8 +20,8 @@ use serde_json::Value;
 use crate::Totals;
 use crate::checkpoint::{Kind, Loaded, Out, Session, Stage};
 use crate::generated::{Spec, check, mask_deadlock};
-use tier::{Checkpoints, Put, Resume, Save, Shape};
-pub(crate) use tier::{Config, Counts, Engine, Expanded, Faults, Misses, SpillTotals, as_bytes, as_bytes_mut, decode, first_failure};
+use tier::{Checkpoints, Handover, Put, Resume, Save, Shape};
+pub(crate) use tier::{Config, Counts, Engine, Expanded, Faults, MIN_PIECE, Misses, SpillTotals, Store, as_bytes, as_bytes_mut, decode, first_failure, par_sort};
 
 /// `--spill` and `--spill-ram`, as the command line gives them
 #[derive(clap::Args, Clone, Debug, Default)]
@@ -84,6 +84,84 @@ pub(crate) fn search<P: Spec, E: Engine>(eng: &mut E, cfg: &Config, threads: usi
     let shape = Shape { w: P::W, init: &init, init_generated: P::meta().init_generated, check: &check, table_full: crate::ERR_TABLE_FULL };
     let (t, report, paused) = tier::search(eng, &shape, cfg, threads, levels, ck.map(|c| c as &mut dyn Checkpoints))?;
     Ok((totals(&t), report, paused))
+}
+
+/// A search the plain CPU search began with an auto-sized table and hands over partway through
+/// a level, once its table can grow no further within the memory budget. Its visited states
+/// are the table's keys, which go to the spill tier's runs
+pub(crate) struct Handed<P: Spec> {
+    /// The levels before this one, with this one's depth and width counted
+    pub tot: Totals,
+    /// Whether this level is Init's, whose states go through the emit site unexpanded
+    pub seed: bool,
+    /// This level's states and the first of them not yet expanded: (segment, index)
+    pub cur: Vec<Vec<P::St>>,
+    pub at: (usize, usize),
+    /// The next level's states found so far, all in the table
+    pub next: Vec<Vec<P::St>>,
+    /// Successors found so far that the table had no room for, which may be new or not
+    pub pending: Vec<P::St>,
+    /// What expanding the states before `at` counted, its errors as expansion errors
+    pub acc: Counts,
+    /// Whether the run reports a state with no successor as a deadlock
+    pub deadlock: bool,
+}
+
+/// Carries on the search `r` hands over on `eng`, whose `store` holds every state visited so
+/// far in its runs while the hot tier is empty; the totals and the tier's report
+pub(crate) fn resume<P: Spec, E: Engine>(eng: &mut E, store: Store, ram: u64, threads: usize, r: Handed<P>) -> Result<(Totals, Value)> {
+    // the waiting successors are misses of the empty hot tier, whose invariants the tier checks
+    // once the runs show which are new
+    let mut pending = Misses::default();
+    for st in &r.pending {
+        pending.words.extend_from_slice(st.as_ref());
+        pending.fps.push(P::fingerprint(st));
+    }
+
+    drop(r.pending);
+    let (g0, a0) = r.at;
+    let cur = r.cur;
+    let next = r.next;
+    let h = Handover {
+        tot: spill_totals(&r.tot),
+        seed: r.seed,
+        // each segment is freed once it is in the frontier
+        cur: Box::new(move |out| {
+            for (g, seg) in cur.into_iter().enumerate().skip(g0) {
+                put_states::<P>(out, &seg[if g == g0 { a0 } else { 0 }..])?;
+            }
+            Ok(())
+        }),
+        next: Box::new(move |out| {
+            for seg in next {
+                put_states::<P>(out, &seg)?;
+            }
+            Ok(())
+        }),
+        pending,
+        acc: r.acc,
+    };
+    let deadlock = r.deadlock;
+    let check = |err: u64, inv: u32| check::<P>(mask_deadlock(err, deadlock), inv);
+    let shape = Shape { w: P::W, init: &[], init_generated: 0, check: &check, table_full: crate::ERR_TABLE_FULL };
+    let (t, report) = tier::resume(eng, &shape, store, ram, threads, h)?;
+    Ok((totals(&t), report))
+}
+
+/// Puts `states` packed 2^16 at a time
+fn put_states<P: Spec>(out: &mut dyn Put, states: &[P::St]) -> Result<()> {
+    const PIECE: usize = 1 << 16;
+    let mut words = Vec::with_capacity(PIECE.min(states.len()) * P::W);
+    for part in states.chunks(PIECE) {
+        words.clear();
+        for st in part {
+            words.extend_from_slice(st.as_ref());
+        }
+
+        out.put(&words)?;
+    }
+
+    Ok(())
 }
 
 fn totals(t: &SpillTotals) -> Totals {
