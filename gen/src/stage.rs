@@ -5024,6 +5024,8 @@ impl<'a> Gen<'a> {
         const MAX_ALIASES: usize = 16;
         let (mut f, mut e) = (f, env.clone());
         let mut hops = 0;
+        // whether a name of no arguments led here, as `F == [k \in s |-> e]` applied as `F[a]`
+        let mut by_name = false;
         let (bs, body) = loop {
             match f {
                 Ast::FuncCons(bs, body) => break (bs, &**body),
@@ -5033,6 +5035,10 @@ impl<'a> Gen<'a> {
                         None => return Ok(None),
                     }
                 }
+                Ast::Ident(n) if hops < MAX_ALIASES => match self.nullary_body(&e, n) {
+                    Some((g, e2)) => (f, e, hops, by_name) = (g, e2, hops + 1, true),
+                    None => return Ok(None),
+                },
                 _ => return Ok(None),
             }
         };
@@ -5041,8 +5047,23 @@ impl<'a> Gen<'a> {
         if b.tuple {
             return Ok(None);
         }
+        // a named function over a constant domain stays the table generation folds once,
+        // which a runtime argument selects from; over a runtime domain it is built per state,
+        // so it is applied at the argument alone, as TLC applies it
+        let named_dom = if by_name {
+            let d = self.ev(cx, &e, &b.set)?;
+            if matches!(d, V::C(_)) {
+                return Ok(None);
+            }
+            Some(d)
+        } else {
+            None
+        };
         let k = self.ev(cx, env, a)?;
-        let dom = self.ev(cx, &e, &b.set)?;
+        let dom = match named_dom {
+            Some(d) => d,
+            None => self.ev(cx, &e, &b.set)?,
+        };
         let inside = self.mem(cx, &k, &dom)?;
         let e2 = bind(&e, x, Bind::Val(k));
         let v = match &inside {
@@ -5059,6 +5080,28 @@ impl<'a> Gen<'a> {
             }
         };
         Ok(Some(v))
+    }
+
+    /// The body and scope of the operator of no arguments `n` names, a LET definition, a
+    /// module's or one a cfg substitution gives; None for any other name
+    fn nullary_body(&self, env: &Env<'a>, n: &str) -> Option<(&'a Ast, Env<'a>)> {
+        if let Some(f) = lookup_frame(env, n) {
+            return match &f.b {
+                Bind::Lazy(a, e) => Some((*a, e.clone())),
+                Bind::Op([], _, body, e) => Some((*body, e.clone())),
+                _ => None,
+            };
+        }
+        if self.vars.iter().any(|v| v == n) || self.consts.contains_key(n) {
+            return None;
+        }
+        if let Some(r) = self.subst.get(n)
+            && r != n
+        {
+            return self.nullary_body(&None, r);
+        }
+        let d = self.defs.get(n).copied()?;
+        d.params.is_empty().then_some((&d.body, None))
     }
 
     /// For a function LET defines, recursive or not: its bound variable, body, scope, and

@@ -358,7 +358,10 @@ impl Gen<'_> {
                 let ok = self.not(cx, err)?;
                 self.check(cx, bv(&ok)?, Kind::Error);
             }
-            return Ok(V::C(CV::Bool(false)));
+            // a variant record that may hold a record without the clash may be a member
+            if surely_clashes(t, x) {
+                return Ok(V::C(CV::Bool(false)));
+            }
         }
         let ok = self.sp_fits(cx, t, x)?;
         let key = match &ok {
@@ -760,9 +763,15 @@ impl Gen<'_> {
                 .map(|(e, g)| (V::C(e), g))
                 .collect(),
         };
+        // TLC tests only the members x holds, so a value x may hold but does not raises none
+        // of the errors testing it against y may
         let mut acc = V::C(CV::Bool(true));
         for (e, g) in members {
-            let inside = self.sp_mem(cx, &e, y)?;
+            let inside = match &g {
+                V::C(CV::Bool(false)) => continue,
+                V::B(c) => Self::under(cx, c, true, |cx| self.sp_mem(cx, &e, y))?,
+                _ => self.sp_mem(cx, &e, y)?,
+            };
             let ng = self.not(cx, g)?;
             let ok = self.or(cx, ng, inside)?;
             acc = self.and(cx, acc, ok)?;
@@ -820,10 +829,22 @@ impl Gen<'_> {
                 )?;
                 self.sp_eq(cx, s, &lits)
             }
+            // TLC compares sets of different sizes as unequal without comparing a member, so
+            // the members are tested only where the sizes match
             _ => {
-                let one = self.sp_subseteq(cx, a, b)?;
-                let two = self.sp_subseteq(cx, b, a)?;
-                self.and(cx, one, two)
+                let (m, n) = (self.card(cx, a)?, self.card(cx, b)?);
+                let sized = self.eq(cx, &m, &n)?;
+                let both = |cx: &mut Cx| -> R<V> {
+                    let one = self.sp_subseteq(cx, a, b)?;
+                    let two = self.sp_subseteq(cx, b, a)?;
+                    self.and(cx, one, two)
+                };
+                let same = match &sized {
+                    V::C(CV::Bool(false)) => return Ok(sized),
+                    V::B(c) => Self::under(cx, c, true, both)?,
+                    _ => both(cx)?,
+                };
+                self.and(cx, sized, same)
             }
         }
     }
@@ -1021,6 +1042,35 @@ impl Gen<'_> {
         if tf || !clashes(t, x) {
             return Ok(V::C(CV::Bool(tf)));
         }
+        // a value only the run picks clashes as the one it holds. Choices that clash alike,
+        // as records that agree up to the clashing field do, share one test of the choice
+        if let Some((sel, views)) = alternatives(x) {
+            let mut groups: Vec<(V, Vec<CV>)> = Vec::new();
+            for (which, view) in views {
+                if !clashes(t, &view) {
+                    continue;
+                }
+                let c = self.tlc_clash(cx, t, &view, m)?;
+                if matches!(c, V::C(CV::Bool(false))) {
+                    continue;
+                }
+                let key = format!("{c:?}");
+                match groups.iter_mut().find(|(g, _)| format!("{g:?}") == key) {
+                    Some((_, ws)) => ws.push(which),
+                    None => groups.push((c, vec![which])),
+                }
+            }
+            let mut err = V::C(CV::Bool(false));
+            for (c, ws) in groups {
+                let is = match &ws[..] {
+                    [w] => self.eq(cx, &sel, &V::C(w.clone()))?,
+                    _ => self.mem(cx, &sel, &V::C(CV::set(ws)))?,
+                };
+                let hit = self.and(cx, is, c)?;
+                err = self.or(cx, err, hit)?;
+            }
+            return Ok(err);
+        }
         let xf = cmp_fields(t, x).expect("a clash inside a value with fields");
         // a variant record's member has the field set TLC compares values under only when
         // its shape is the probe's
@@ -1035,14 +1085,19 @@ impl Gen<'_> {
                 graph(m).ok_or_else(|| format!("a member of {t:?} without fields: {m:?}"))?,
             ),
         };
+        let mut err = V::C(CV::Bool(false));
         for (k, xv, ft) in &xf {
             let Some((_, mv)) = mf.iter().find(|(j, _)| j == k) else {
                 return Err(format!("field {k} missing from a member of {t:?}"));
             };
-            // a field that clashes equals no member's, so TLC compares no further
             if clashes(ft, xv) {
                 let c = self.tlc_clash(cx, ft, xv, mv)?;
-                return self.and(cx, reached, c);
+                let hit = self.and(cx, reached.clone(), c)?;
+                err = self.or(cx, err, hit)?;
+                // a field that surely clashes equals no member's, so TLC compares no further
+                if surely_clashes(ft, xv) {
+                    return Ok(err);
+                }
             }
             let same = self.eq(cx, xv, mv)?;
             reached = self.and(cx, reached, same)?;
@@ -1050,7 +1105,7 @@ impl Gen<'_> {
                 break;
             }
         }
-        Ok(V::C(CV::Bool(false)))
+        Ok(err)
     }
 
     /// Whether `x` and a value of type `t` are scalars of kinds TLC refuses to compare
@@ -1063,8 +1118,59 @@ impl Gen<'_> {
 /// `Scalar` refuses to compare with the type's, or such a scalar inside a record or tuple
 /// whose fields are the type's
 pub(super) fn clashes(t: &Ty, x: &V) -> bool {
+    clash_in(t, x, false)
+}
+
+/// Whether comparing `x` with every value of type `t` stops TLC, whatever record a variant
+/// record among its parts holds, so `x` equals none of them
+pub(super) fn surely_clashes(t: &Ty, x: &V) -> bool {
+    clash_in(t, x, true)
+}
+
+/// `clashes` when `all` is false, else `surely_clashes`: a value only the run picks clashes
+/// in some or in every value it may hold
+fn clash_in(t: &Ty, x: &V, all: bool) -> bool {
+    if let Some((_, views)) = alternatives(x) {
+        let mut each = views.iter().map(|(_, v)| clash_in(t, v, all));
+        return if all {
+            each.all(|c| c)
+        } else {
+            each.any(|c| c)
+        };
+    }
     Gen::scalar_clash(t, x)
-        || cmp_fields(t, x).is_some_and(|xf| xf.iter().any(|(_, v, ft)| clashes(ft, v)))
+        || cmp_fields(t, x).is_some_and(|xf| xf.iter().any(|(_, v, ft)| clash_in(ft, v, all)))
+}
+
+/// A value of an enum of compound values, or a variant record, whose choice only the run
+/// knows: the runtime value that picks the choice, and each choice as (the constant that
+/// picks it, the value it then is). An enum's choices are its values; a variant record's are
+/// its field sets, with the record of those fields
+fn alternatives(x: &V) -> Option<(V, Vec<(CV, V)>)> {
+    if let V::E(u, _) = x {
+        // an enum of scalars clashes as one kind, which `Scalar` reads off it
+        if u.list.iter().all(|y| Scalar::of_const(y).is_some()) {
+            return None;
+        }
+        let views = u.list.iter().map(|y| (y.clone(), V::C(y.clone())));
+        return Some((x.clone(), views.collect()));
+    }
+    let V::Var(u, c, fs) = x else { return None };
+    let shape = V::E(u.clone(), c.clone());
+    let mut out = Vec::new();
+    for sh in &u.list {
+        let names = sh.elems().ok()?;
+        let view: Vec<(String, V)> = fs
+            .iter()
+            .filter(|(n, _)| names.contains(&CV::Str(n.clone())))
+            .cloned()
+            .collect();
+        if view.len() != names.len() {
+            return None;
+        }
+        out.push((sh.clone(), norm(V::Rec(view))));
+    }
+    Some((shape, out))
 }
 
 /// A field of a record or tuple compared with a member: its key, its value, and the type

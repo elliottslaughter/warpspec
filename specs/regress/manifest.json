@@ -1732,6 +1732,81 @@
           "result": "safety failure: Inv"
         }
       ]
+    },
+    {
+      "path": "specs/regress/SparseVarClash.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseVarClash.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseVarMiss.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseVarMiss.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 4,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseSubsetAbsent.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseSubsetAbsent.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseSubsetKind.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseSubsetKind.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseEqSize.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseEqSize.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseEqSizeKind.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseEqSizeKind.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/LazyNamed.tla",
+      "models": [
+        {
+          "path": "specs/regress/LazyNamed.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
     }
   ]
 }
