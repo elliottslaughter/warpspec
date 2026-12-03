@@ -1,0 +1,452 @@
+//! The desugared expression tree the model generator evaluates, lowered from the syntax tree
+//!
+//! [`ast`] keeps every construct SANY's parser distinguishes, with ranges. The
+//! generator wants less: one node per evaluation rule, names as strings it resolves itself,
+//! and operator symbols in one spelling. [`lower`] turns a parsed [`ast::Module`] into that
+//! form, the shape of the tree `tla-mc` 0.2.2's parser built, so the generator can move off
+//! `tla-mc` without rewriting its evaluator:
+//!
+//! - parentheses and labels disappear; bulleted and infix `/\` and `\/` become [`Ast::And`]
+//!   and [`Ast::Or`], an infix one extending a list on its left
+//! - a bound `x, y \in S` becomes one [`Bound`] per name, each with its own copy of `S`
+//! - operator symbols take one spelling ([`spelling`]): `#` for `/=` and `≠`, `<=` for
+//!   `=<` and `\leq`, `>=` for `\geq`, `<=>` for `\equiv`, `\cup`, `\cap` and `\X` for their
+//!   synonyms; any other symbol keeps SANY's canonical spelling, such as `\cdot` or `|`
+//! - `-e` is [`Ast::Neg`], `~e` is [`Ast::Not`], `e'` is [`Ast::Prime`], `UNCHANGED e` is
+//!   [`Ast::Unchanged`], `SUBSET`, `UNION` and `DOMAIN` are [`Ast::Prefix`]
+//! - temporal forms are [`Ast::Temporal`]: `[]` and `<>` with one operand, `~>` with two,
+//!   `ENABLED` with one, `WF` and `SF` with the subscript then the action, `<<>>_` with the
+//!   action then the subscript, and `\AA` and `\EE` with one [`Ast::Lambda`] binding their
+//!   names; `[A]_v` is [`Ast::BoxAction`]
+//! - a qualified name `I!J!Op` is one name with its parts joined by `!`, and the arguments of
+//!   every part are passed in order, so `P(a)!Op(b)` is `Apply("P!Op", [a, b])`; `Thm!:` and
+//!   `D!2` keep their selectors
+//! - an operator symbol passed as an argument, as in `F(+, S)`, is a [`Ast::Lambda`] over the
+//!   parameters `$l` and `$r` (or `$l` alone for a prefix or postfix operator)
+//! - a function definition `f[x \in S] == e` is the pair of definitions `f!app($arg)` and
+//!   `f` described at [`lower`], so it can be applied one argument at a time
+//! - `CHOOSE x : P` and the unbounded quantifiers range over the set [`UNBOUNDED`]; a decimal
+//!   literal is an application of [`DECIMAL`] to its text; both are names no spec can write,
+//!   so a model that evaluates them fails there rather than the whole module failing to lower
+//!
+//! The lowered tree is untyped on purpose: it keeps tla-mc's shape so the generator's
+//! evaluator moves over unchanged. Name resolution, arity and level checking are
+//! [`check_file`](crate::check_file)'s; run it first and lower only an accepted spec
+
+mod from_ast;
+mod instance;
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::ast;
+use crate::diag::Diagnostic;
+
+pub use from_ast::spelling;
+pub use instance::{Expanded, expand};
+
+/// The set an unbounded `CHOOSE x : P`, `\A x : P` or `\E x : P` ranges over; no TLA+ name
+/// holds a `$`, so a spec cannot define it
+pub const UNBOUNDED: &str = "$unbounded";
+
+/// The operator a decimal literal `1.5` applies to its text `"1.5"`
+pub const DECIMAL: &str = "$decimal";
+
+/// The parameter of the operator `f!app` a recursive function definition becomes
+pub const FUNCTION_ARG: &str = "$arg";
+
+/// The suffix of the operator a recursive function definition `f[x \in S] == e` becomes:
+/// `f!app`
+pub const FUNCTION_APP: &str = "!app";
+
+/// The suffix of the definition a named theorem's statement becomes: `THEOREM T == e` is the
+/// definition `T!:` of `e`
+pub const THEOREM_STATEMENT: &str = "!:";
+
+/// A lowered expression
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ast {
+    /// A natural number
+    Num(i64),
+    /// A string literal's value
+    Str(String),
+    /// `TRUE` or `FALSE`
+    Bool(bool),
+    /// A name with no arguments, possibly qualified (`I!Op`)
+    Ident(String),
+    /// A name applied to arguments, possibly qualified (`I!Op(a)`)
+    Apply(String, Vec<Ast>),
+    /// `@` in an EXCEPT
+    At,
+    /// `e'`
+    Prime(Box<Ast>),
+    /// `UNCHANGED e`
+    Unchanged(Box<Ast>),
+    /// `~e`
+    Not(Box<Ast>),
+    /// `-e`
+    Neg(Box<Ast>),
+    /// A conjunction, bulleted or infix
+    And(Vec<Ast>),
+    /// A disjunction, bulleted or infix
+    Or(Vec<Ast>),
+    /// Any other infix operator, in the spelling [`spelling`] gives it
+    Bin(&'static str, Box<Ast>, Box<Ast>),
+    /// `A \X B \X C`, kept n-ary
+    Product(Vec<Ast>),
+    /// `SUBSET`, `UNION` or `DOMAIN`
+    Prefix(&'static str, Box<Ast>),
+    /// `IF c THEN a ELSE b`
+    If(Box<Ast>, Box<Ast>, Box<Ast>),
+    /// `CASE p -> a [] ... [] OTHER -> o`
+    Case(Vec<(Ast, Ast)>, Option<Box<Ast>>),
+    /// `LET defs IN e`
+    Let(Vec<Rc<Def>>, Box<Ast>),
+    /// `\A` (true) or `\E` (false) over the bounds
+    Quant(bool, Vec<Bound>, Box<Ast>),
+    /// `CHOOSE x \in S : P`
+    Choose(Box<Bound>, Box<Ast>),
+    /// `{a, b}`
+    SetEnum(Vec<Ast>),
+    /// `{x \in S : P}`
+    SetFilter(Box<Bound>, Box<Ast>),
+    /// `{e : x \in S}`
+    SetMap(Box<Ast>, Vec<Bound>),
+    /// `[x \in S |-> e]`
+    FuncCons(Vec<Bound>, Box<Ast>),
+    /// `[S -> T]`
+    FuncSet(Box<Ast>, Box<Ast>),
+    /// `[a |-> e, ...]`
+    Record(Vec<(String, Ast)>),
+    /// `[a : S, ...]`
+    RecordSet(Vec<(String, Ast)>),
+    /// `[f EXCEPT !path = e, ...]`
+    Except(Box<Ast>, Vec<(Vec<PathEl>, Ast)>),
+    /// `f[a, b]`
+    App(Box<Ast>, Vec<Ast>),
+    /// `r.f`
+    Field(Box<Ast>, String),
+    /// `<<a, b>>`
+    Tuple(Vec<Ast>),
+    /// `LAMBDA x, y : e`
+    Lambda(Vec<String>, Box<Ast>),
+    /// `[A]_v`
+    BoxAction(Box<Ast>, Box<Ast>),
+    /// The temporal and fairness forms: `[]` and `<>` (one operand), `~>` (two), `ENABLED`
+    /// (one), `WF` and `SF` (the subscript, then the action), `<<>>_` (the action, then the
+    /// subscript), `\AA` and `\EE` (one [`Ast::Lambda`] binding the quantified names)
+    Temporal(&'static str, Vec<Ast>),
+}
+
+/// One selector of an EXCEPT path
+#[derive(Clone, Debug, PartialEq)]
+pub enum PathEl {
+    /// `[a, b]`
+    Idx(Vec<Ast>),
+    /// `.f`
+    Field(String),
+}
+
+/// `x \in S` or `<<x, y>> \in S`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bound {
+    /// The bound name, or the names of the tuple
+    pub names: Vec<String>,
+    /// Whether the names are a tuple `<<x, y>>`
+    pub tuple: bool,
+    /// The set they range over
+    pub set: Ast,
+}
+
+/// An operator definition
+#[derive(Debug, PartialEq)]
+pub struct Def {
+    /// The defined name, or an operator symbol in [`spelling`]'s spelling
+    pub name: String,
+    /// The parameters, in order
+    pub params: Vec<String>,
+    /// Per parameter: 0, or the arity of an operator parameter (`op(_, _)` is 2)
+    pub op_arity: Vec<usize>,
+    /// The right-hand side
+    pub body: Ast,
+}
+
+/// `I(p) == INSTANCE M WITH x <- e, ...`, or a bare `INSTANCE M` (`name` empty)
+#[derive(Clone, Debug, PartialEq)]
+pub struct Instance {
+    /// The instance's name, empty for a bare INSTANCE
+    pub name: String,
+    /// The parameters of a parameterized instance `I(p) == INSTANCE M`, in order
+    pub params: Vec<String>,
+    /// The instantiated module
+    pub module: String,
+    /// The explicit substitutions `x <- e`, in order
+    pub subs: Vec<(String, Ast)>,
+    /// Whether it is LOCAL
+    pub local: bool,
+    /// For an instance brought from a LET, the names bound in the definition around it,
+    /// sorted: a superset of the local names its implicit substitutions could take, which
+    /// module level cannot see, so [`expand`] refuses one; empty for any other instance
+    pub bound: Vec<String>,
+}
+
+/// A module-level declaration, in source order, as SANY adds it to the module's symbol table
+#[derive(Clone, Debug, PartialEq)]
+pub enum Decl {
+    /// A constant, variable, definition or RECURSIVE declaration
+    Sym {
+        /// The declared name
+        name: String,
+        /// Whether it is LOCAL
+        local: bool,
+        /// Whether it is a VARIABLE
+        var: bool,
+    },
+    /// `name == INSTANCE module`, the name empty for a bare INSTANCE
+    Instance {
+        /// The instance's name
+        name: String,
+        /// The instantiated module
+        module: String,
+        /// Whether it is LOCAL
+        local: bool,
+    },
+}
+
+/// A lowered module
+#[derive(Clone, Debug, Default)]
+pub struct Module {
+    /// The module's name
+    pub name: String,
+    /// The modules named by EXTENDS, in order
+    pub extends: Vec<String>,
+    /// The declared constants, in order
+    pub constants: Vec<String>,
+    /// The arity of each constant declared with arguments, `F(_, _)` or `_ ++ _`; any other
+    /// constant takes none
+    pub constant_arity: HashMap<String, usize>,
+    /// The declared variables, in order
+    pub variables: Vec<String>,
+    /// The definitions, in order; a recursive function definition is two (see [`lower`])
+    pub defs: Vec<Rc<Def>>,
+    /// The ASSUME expressions, in order
+    pub assumes: Vec<Ast>,
+    /// The module's INSTANCEs in order, then those of LET expressions, which are brought to
+    /// module level under their own names (`LET I == INSTANCE M IN I!D` reads `I!D`), once
+    /// for each name
+    pub instances: Vec<Instance>,
+    /// The declarations in source order
+    pub decls: Vec<Decl>,
+    /// For a definition brought in by [`expand`]: the module that defines it and its name
+    /// there, which a cfg override scoped `<-[M]` names; empty after [`lower`]
+    pub origins: HashMap<String, (String, String)>,
+    /// The modules nested in this one, in order, each lowered on its own
+    pub inner: Vec<Module>,
+}
+
+/// Lowers a parsed module and the modules nested in it
+///
+/// A function definition `f[x \in S, y \in T] == e` becomes two definitions, so the function
+/// can be applied one argument at a time, as TLC evaluates a recursive one: the operator
+/// `f!app($arg)` ([`FUNCTION_APP`], [`FUNCTION_ARG`]), whose body is `CASE` over the argument
+/// being in the domain, binding `x` and `y` to the parts of `$arg` in a LET around `e`, where,
+/// when `e` mentions `f`, every application `f[a, b]` is `f!app(<<a, b>>)` and every other `f`
+/// is the function itself; and `f == [x \in S, y \in T |-> f!app(<<x, y>>)]`
+///
+/// Fails only on a number too large for an `i64`, on an `INSTANCE ... WITH` or a
+/// parameterized INSTANCE inside a LET, which module level, where the instance is brought,
+/// cannot evaluate, and on two LET instances of one name that instantiate different modules
+pub fn lower(module: &ast::Module) -> Result<Module, Diagnostic> {
+    from_ast::module(module)
+}
+
+/// Parses `src` with [`parse`](crate::parse) and lowers the module with [`lower`]
+pub fn parse_module(name: &str, src: &str) -> Result<Module, Diagnostic> {
+    lower(&crate::parse(name, src)?)
+}
+
+/// The direct subexpressions of `a`, in evaluation order: for a binder, the bounds' sets
+/// before the body
+pub fn children(a: &Ast) -> Vec<&Ast> {
+    match a {
+        Ast::Num(_) | Ast::Str(_) | Ast::Bool(_) | Ast::Ident(_) | Ast::At => vec![],
+        Ast::Lambda(_, x) => vec![x],
+        Ast::Apply(_, v)
+        | Ast::And(v)
+        | Ast::Or(v)
+        | Ast::Product(v)
+        | Ast::SetEnum(v)
+        | Ast::Tuple(v)
+        | Ast::Temporal(_, v) => v.iter().collect(),
+        Ast::Prime(x)
+        | Ast::Unchanged(x)
+        | Ast::Not(x)
+        | Ast::Neg(x)
+        | Ast::Prefix(_, x)
+        | Ast::Field(x, _) => vec![x],
+        Ast::Bin(_, x, y) | Ast::FuncSet(x, y) | Ast::BoxAction(x, y) => vec![x, y],
+        Ast::If(c, x, y) => vec![c, x, y],
+        Ast::Case(arms, other) => {
+            let mut v: Vec<&Ast> = arms.iter().flat_map(|(p, e)| [p, e]).collect();
+            v.extend(other.as_deref());
+            v
+        }
+        Ast::Let(defs, body) => {
+            let mut v: Vec<&Ast> = defs.iter().map(|d| &d.body).collect();
+            v.push(body);
+            v
+        }
+        Ast::Quant(_, bounds, body) | Ast::FuncCons(bounds, body) | Ast::SetMap(body, bounds) => {
+            let mut v: Vec<&Ast> = bounds.iter().map(|b| &b.set).collect();
+            v.push(body);
+            v
+        }
+        Ast::Choose(bound, body) | Ast::SetFilter(bound, body) => vec![&bound.set, body],
+        Ast::Record(fields) | Ast::RecordSet(fields) => fields.iter().map(|(_, e)| e).collect(),
+        Ast::Except(f, updates) => {
+            let mut v = vec![&**f];
+            for (path, e) in updates {
+                for el in path {
+                    if let PathEl::Idx(ix) = el {
+                        v.extend(ix.iter());
+                    }
+                }
+                v.push(e);
+            }
+            v
+        }
+        Ast::App(f, args) => {
+            let mut v = vec![&**f];
+            v.extend(args.iter());
+            v
+        }
+    }
+}
+
+/// `a` with each direct subexpression (those [`children`] lists) replaced by `f` of it, and
+/// everything else, including bound names and LET definitions' names and parameters, kept
+///
+/// `f` sees the subexpressions in [`children`]'s order, except that `{e : x \in S}` maps `e`
+/// before `S`
+pub fn map_children(a: &Ast, f: &mut dyn FnMut(&Ast) -> Ast) -> Ast {
+    let b = |x: Ast| Box::new(x);
+    let bounds = |bs: &[Bound], f: &mut dyn FnMut(&Ast) -> Ast| -> Vec<Bound> {
+        bs.iter()
+            .map(|x| Bound {
+                names: x.names.clone(),
+                tuple: x.tuple,
+                set: f(&x.set),
+            })
+            .collect()
+    };
+    let bound = |x: &Bound, f: &mut dyn FnMut(&Ast) -> Ast| -> Box<Bound> {
+        Box::new(Bound {
+            names: x.names.clone(),
+            tuple: x.tuple,
+            set: f(&x.set),
+        })
+    };
+    let all = |v: &[Ast], f: &mut dyn FnMut(&Ast) -> Ast| -> Vec<Ast> { v.iter().map(f).collect() };
+    match a {
+        Ast::Num(_) | Ast::Str(_) | Ast::Bool(_) | Ast::Ident(_) | Ast::At => a.clone(),
+        Ast::Lambda(ps, x) => Ast::Lambda(ps.clone(), b(f(x))),
+        Ast::Apply(n, v) => Ast::Apply(n.clone(), all(v, f)),
+        Ast::And(v) => Ast::And(all(v, f)),
+        Ast::Or(v) => Ast::Or(all(v, f)),
+        Ast::Product(v) => Ast::Product(all(v, f)),
+        Ast::SetEnum(v) => Ast::SetEnum(all(v, f)),
+        Ast::Tuple(v) => Ast::Tuple(all(v, f)),
+        Ast::Temporal(k, v) => Ast::Temporal(k, all(v, f)),
+        Ast::Prime(x) => Ast::Prime(b(f(x))),
+        Ast::Unchanged(x) => Ast::Unchanged(b(f(x))),
+        Ast::Not(x) => Ast::Not(b(f(x))),
+        Ast::Neg(x) => Ast::Neg(b(f(x))),
+        Ast::Prefix(k, x) => Ast::Prefix(k, b(f(x))),
+        Ast::Field(x, n) => Ast::Field(b(f(x)), n.clone()),
+        Ast::Bin(k, x, y) => {
+            let x = f(x);
+            Ast::Bin(k, b(x), b(f(y)))
+        }
+        Ast::FuncSet(x, y) => {
+            let x = f(x);
+            Ast::FuncSet(b(x), b(f(y)))
+        }
+        Ast::BoxAction(x, y) => {
+            let x = f(x);
+            Ast::BoxAction(b(x), b(f(y)))
+        }
+        Ast::If(c, x, y) => {
+            let c = f(c);
+            let x = f(x);
+            Ast::If(b(c), b(x), b(f(y)))
+        }
+        Ast::Case(arms, other) => {
+            let arms = arms
+                .iter()
+                .map(|(p, e)| {
+                    let p = f(p);
+                    (p, f(e))
+                })
+                .collect();
+            Ast::Case(arms, other.as_deref().map(|x| b(f(x))))
+        }
+        Ast::Let(defs, body) => {
+            let defs = defs
+                .iter()
+                .map(|d| {
+                    Rc::new(Def {
+                        name: d.name.clone(),
+                        params: d.params.clone(),
+                        op_arity: d.op_arity.clone(),
+                        body: f(&d.body),
+                    })
+                })
+                .collect();
+            Ast::Let(defs, b(f(body)))
+        }
+        Ast::Quant(k, bs, body) => {
+            let bs = bounds(bs, f);
+            Ast::Quant(*k, bs, b(f(body)))
+        }
+        Ast::FuncCons(bs, body) => {
+            let bs = bounds(bs, f);
+            Ast::FuncCons(bs, b(f(body)))
+        }
+        Ast::SetMap(body, bs) => {
+            // the body is mapped before the sets, as tla-mc's `map_children` maps them
+            let body = f(body);
+            Ast::SetMap(b(body), bounds(bs, f))
+        }
+        Ast::Choose(bd, body) => {
+            let bd = bound(bd, f);
+            Ast::Choose(bd, b(f(body)))
+        }
+        Ast::SetFilter(bd, body) => {
+            let bd = bound(bd, f);
+            Ast::SetFilter(bd, b(f(body)))
+        }
+        Ast::Record(fs) => Ast::Record(fs.iter().map(|(n, e)| (n.clone(), f(e))).collect()),
+        Ast::RecordSet(fs) => Ast::RecordSet(fs.iter().map(|(n, e)| (n.clone(), f(e))).collect()),
+        Ast::Except(g, updates) => {
+            let g = f(g);
+            let updates = updates
+                .iter()
+                .map(|(path, e)| {
+                    let path = path
+                        .iter()
+                        .map(|el| match el {
+                            PathEl::Idx(ix) => PathEl::Idx(all(ix, f)),
+                            PathEl::Field(n) => PathEl::Field(n.clone()),
+                        })
+                        .collect();
+                    (path, f(e))
+                })
+                .collect();
+            Ast::Except(b(g), updates)
+        }
+        Ast::App(g, args) => {
+            let g = f(g);
+            Ast::App(b(g), all(args, f))
+        }
+    }
+}

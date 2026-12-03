@@ -258,6 +258,14 @@ pub fn canonical(spelling: &str) -> &str {
     spelling
 }
 
+/// Every spelling of every operator: the canonical names and their synonyms
+pub fn spellings() -> impl Iterator<Item = &'static str> {
+    OPERATORS
+        .iter()
+        .map(|op| op.name)
+        .chain(SYNONYMS.iter().flat_map(|group| group[1..].iter().copied()))
+}
+
 /// The operator a spelling names, after resolving synonyms
 pub fn get(spelling: &str) -> Option<&'static Operator> {
     let name = canonical(spelling);

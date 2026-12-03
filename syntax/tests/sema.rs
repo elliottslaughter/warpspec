@@ -534,6 +534,14 @@ fn modules_after_the_root_come_from_the_root_file() {
         dump.iter().any(|entry| entry.contains("I!Twice")),
         "{dump:#?}"
     );
+    // a module copied out of the root file was read from it
+    let copied = checked
+        .sources()
+        .iter()
+        .find(|s| &*s.name == "MonolithInst")
+        .expect("MonolithInst is loaded");
+    assert_eq!(copied.path.as_deref(), Some(&*fixture("Monolith")));
+    assert!(copied.text.starts_with("---- MODULE MonolithInst ----"));
 
     // trailing text after the dashes keeps the line from matching, so SANY finds nothing
     let checked = check("MonolithHeader");

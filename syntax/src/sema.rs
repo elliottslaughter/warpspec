@@ -70,6 +70,8 @@ pub fn check(path: &Path, library: &Library) -> Checked {
                 diagnostics: errors,
                 warnings: Vec::new(),
                 dump: None,
+                sources: Vec::new(),
+                resolved: None,
             };
         }
     };
@@ -89,13 +91,14 @@ pub fn check(path: &Path, library: &Library) -> Checked {
             level::check_module(&mut graph, module, &mut report);
         }
     }
-    let dump = report
-        .is_success()
-        .then(|| dump::dump(&graph, &modules, &root));
+    let accepted = report.is_success();
+    let dump = accepted.then(|| dump::dump(&graph, &modules, &root));
     Checked {
         root,
         diagnostics: report.errors,
         warnings: report.warnings,
         dump,
+        sources: files,
+        resolved: accepted.then_some((graph, modules)),
     }
 }

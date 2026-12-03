@@ -4,7 +4,8 @@
 //! resolves needs no file: the context holds the inner modules defined before it, those of
 //! the modules it extends, and the inner modules of the files it extends. Any other name is
 //! looked up as `Name.tla` in the root file's directory, then in each library directory,
-//! then among the standard modules built into this crate. Failing those, SANY's
+//! then among the library's in-memory modules, then among the standard modules built into
+//! this crate. Failing those, SANY's
 //! `MonolithSpecExtractor` copies the module out of the root file itself, which is how TLC's
 //! trace-explorer files carry several modules after the root one. The files come back in
 //! the order SANY analyzes them in, dependencies first
@@ -57,15 +58,21 @@ const STANDARD_MODULES: &[(&str, &str)] = &[
     ),
 ];
 
-/// One parsed file
-#[derive(Debug)]
+/// One parsed file of a spec
+#[derive(Clone, Debug)]
 pub struct SourceFile {
     /// The outermost module's name, which is also the file's stem
     pub name: Rc<str>,
     /// The outermost module, shared with other checks when it is a standard module
     pub module: Rc<ast::Module>,
-    /// Whether it is one of the standard modules built into this crate
+    /// Whether it is one of the standard modules built into this crate, rather than a file or
+    /// one of the library's in-memory modules
     pub standard: bool,
+    /// The file it was read from, the root module's file for a module copied out of it;
+    /// `None` for a standard or in-memory module
+    pub path: Option<PathBuf>,
+    /// The text it was parsed from
+    pub text: Rc<str>,
 }
 
 /// Reads and parses the module in `path` and every file it depends on, returning them in the
@@ -95,11 +102,17 @@ pub fn load(path: &Path, library: &Library) -> Result<Vec<SourceFile>, Vec<Diagn
             .chain(library.dirs().iter().cloned())
             .collect(),
         root_src: root_src.clone(),
+        root_path: path.to_path_buf(),
+        modules: library
+            .modules()
+            .map(|(name, src)| (name.to_owned(), src.to_owned()))
+            .collect(),
         units: Vec::new(),
         by_name: HashMap::new(),
         mods: Vec::new(),
     };
-    spec.load(&stem, root_src).map_err(|error| vec![error])
+    spec.load(&stem, path, root_src)
+        .map_err(|error| vec![error])
 }
 
 /// Reads a module file as SANY's reader does, decoding malformed UTF-8 to U+FFFD, which no
@@ -149,6 +162,9 @@ struct ModPtr {
 struct Spec {
     dirs: Vec<PathBuf>,
     root_src: String,
+    root_path: PathBuf,
+    /// The library's in-memory modules
+    modules: Vec<(String, String)>,
     units: Vec<ParseUnit>,
     by_name: HashMap<Rc<str>, usize>,
     mods: Vec<ModPtr>,
@@ -161,8 +177,13 @@ enum Next {
 }
 
 impl Spec {
-    fn load(&mut self, root: &str, root_src: String) -> Result<Vec<SourceFile>, Diagnostic> {
-        let root_unit = self.parse_unit(root, Cow::Owned(root_src), false)?;
+    fn load(
+        &mut self,
+        root: &str,
+        path: &Path,
+        root_src: String,
+    ) -> Result<Vec<SourceFile>, Diagnostic> {
+        let root_unit = self.parse_unit(root, Cow::Owned(root_src), false, Some(path.into()))?;
         let root_mod = self.units[root_unit].root;
         loop {
             let (name, extender, next) = if let Some((name, extender)) =
@@ -213,8 +234,8 @@ impl Spec {
     }
 
     /// `findOrCreateParsedUnit` for a name no context resolves: the file `Name.tla` in the
-    /// root module's directory or a library directory, a standard module, or failing those
-    /// the module copied out of the root file
+    /// root module's directory or a library directory, a library module, a standard module,
+    /// or failing those the module copied out of the root file
     fn find_unit(&mut self, name: &str, importer: ModId) -> Result<usize, Diagnostic> {
         // SANY takes the first path that exists, so one it then cannot read (a directory, say)
         // is a missing module rather than a reason to try the standard modules
@@ -224,17 +245,25 @@ impl Spec {
             .map(|dir| dir.join(format!("{name}.tla")))
             .find(|path| path.exists());
         let found = match local {
-            Some(path) => read_source(&path).map(|src| (Cow::Owned(src), false)),
-            None => STANDARD_MODULES
+            Some(path) => read_source(&path).map(|src| (Cow::Owned(src), false, Some(path))),
+            None => self
+                .modules
                 .iter()
-                .find(|(standard, _)| *standard == name)
-                .map(|&(_, src)| (Cow::Borrowed(src), true))
+                .find(|(module, _)| module == name)
+                .map(|(_, src)| (Cow::Owned(src.clone()), false, None))
                 .or_else(|| {
-                    extract_module(&self.root_src, name).map(|src| (Cow::Owned(src), false))
+                    STANDARD_MODULES
+                        .iter()
+                        .find(|(standard, _)| *standard == name)
+                        .map(|&(_, src)| (Cow::Borrowed(src), true, None))
+                })
+                .or_else(|| {
+                    extract_module(&self.root_src, name)
+                        .map(|src| (Cow::Owned(src), false, Some(self.root_path.clone())))
                 }),
         };
         let importer_name = self.mods[importer].name.clone();
-        let Some((src, standard)) = found else {
+        let Some((src, standard, path)) = found else {
             return Err(Diagnostic::new(
                 Phase::Load,
                 importer_name.to_string(),
@@ -244,7 +273,7 @@ impl Spec {
                 ),
             ));
         };
-        self.parse_unit(name, src, standard)
+        self.parse_unit(name, src, standard, path)
     }
 
     /// Parses a file and builds its modules' pointers and contexts
@@ -253,6 +282,7 @@ impl Spec {
         name: &str,
         src: Cow<'_, str>,
         standard: bool,
+        path: Option<PathBuf>,
     ) -> Result<usize, Diagnostic> {
         let name: Rc<str> = Rc::from(name);
         let parsed = if standard {
@@ -281,6 +311,8 @@ impl Spec {
                 name,
                 module: module.clone(),
                 standard,
+                path,
+                text: Rc::from(&*src),
             },
             root,
             extendees: Vec::new(),

@@ -1,0 +1,734 @@
+//! Lowering a parsed module, one syntax node at a time (see [`super`] for the rules)
+
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use crate::ast::{
+    self, AssumeProveOrExpr, DefKind, ExceptComponent, ExprKind, GeneralId, LetItem, OpOrExpr,
+    PathKind, Quant, QuantBound, Unit,
+};
+use crate::diag::{Diagnostic, Phase, Range};
+use crate::ops;
+
+use super::{
+    Ast, Bound, DECIMAL, Decl, Def, FUNCTION_APP, FUNCTION_ARG, Instance, Module, PathEl,
+    THEOREM_STATEMENT, UNBOUNDED, children, map_children,
+};
+
+type R<T> = Result<T, Diagnostic>;
+
+/// The spelling the lowered tree gives an operator symbol written in any of its synonyms, or
+/// `None` when `symbol` is not one of TLA+'s operator symbols
+///
+/// It is SANY's canonical name except for the synonyms tla-mc spelled differently: `#` (for
+/// `/=`, `#`, `≠`), `<=` (`\leq`, `=<`), `>=` (`\geq`), `<=>` (`\equiv`), `\cup`
+/// (`\union`), `\cap` (`\intersect`), `\X` (`\times`), `/\` (`\land`), `\/` (`\lor`) and `~`
+/// (`\lnot`, `\neg`)
+pub fn spelling(symbol: &str) -> Option<&'static str> {
+    let name = ops::get(symbol)?.name;
+    Some(match name {
+        "/=" => "#",
+        "\\leq" => "<=",
+        "\\geq" => ">=",
+        "\\equiv" => "<=>",
+        "\\union" => "\\cup",
+        "\\intersect" => "\\cap",
+        "\\times" => "\\X",
+        "\\land" => "/\\",
+        "\\lor" => "\\/",
+        "\\lnot" => "~",
+        other => other,
+    })
+}
+
+/// A declared or defined name in the lowered spelling: an operator symbol in [`spelling`]'s,
+/// any other name as it is
+fn name(name: &str) -> String {
+    spelling(name).unwrap_or(name).to_owned()
+}
+
+/// Adds the names `a` binds anywhere: LET definitions and their parameters, quantified and
+/// other bound names, and LAMBDA parameters
+fn bound_names(a: &Ast, out: &mut BTreeSet<String>) {
+    fn bounds(bs: &[Bound], out: &mut BTreeSet<String>) {
+        out.extend(bs.iter().flat_map(|b| b.names.iter().cloned()));
+    }
+    match a {
+        Ast::Let(defs, _) => {
+            for d in defs {
+                out.insert(d.name.clone());
+                out.extend(d.params.iter().cloned());
+                bound_names(&d.body, out);
+            }
+        }
+        Ast::Quant(_, bs, _) | Ast::SetMap(_, bs) | Ast::FuncCons(bs, _) => bounds(bs, out),
+        Ast::Choose(b, _) | Ast::SetFilter(b, _) => bounds(std::slice::from_ref(&**b), out),
+        Ast::Lambda(ps, _) => out.extend(ps.iter().cloned()),
+        _ => {}
+    }
+    for c in children(a) {
+        bound_names(c, out);
+    }
+}
+
+/// Lowers `module` and its inner modules
+pub fn module(module: &ast::Module) -> R<Module> {
+    let mut lowerer = Lowerer {
+        module: module.name.name.to_string(),
+        hoisted: Vec::new(),
+    };
+    let mut out = Module {
+        name: module.name.name.to_string(),
+        extends: module.extends.iter().map(|e| e.name.to_string()).collect(),
+        ..Module::default()
+    };
+    for unit in &module.units {
+        let (hoisted, defs, assumes) = (lowerer.hoisted.len(), out.defs.len(), out.assumes.len());
+        lowerer.unit(unit, &mut out)?;
+        if lowerer.hoisted.len() > hoisted {
+            // the names bound anywhere in the unit, a superset of those around each LET
+            // instance in it, which implicit substitution could take
+            let mut bound = BTreeSet::new();
+            for def in &out.defs[defs..] {
+                bound.extend(def.params.iter().cloned());
+                bound_names(&def.body, &mut bound);
+            }
+            for a in &out.assumes[assumes..] {
+                bound_names(a, &mut bound);
+            }
+            for (inst, _) in &mut lowerer.hoisted[hoisted..] {
+                inst.bound = bound.iter().cloned().collect();
+            }
+        }
+    }
+    for (inst, range) in std::mem::take(&mut lowerer.hoisted) {
+        // at module level, two LET instances named alike share their `I!D` names, which is
+        // harmless only when they instantiate the same module
+        match out.instances.iter_mut().find(|i| i.name == inst.name) {
+            Some(other) if other.module == inst.module => {
+                let mut bound: BTreeSet<String> = other.bound.drain(..).collect();
+                bound.extend(inst.bound);
+                other.bound = bound.into_iter().collect();
+            }
+            Some(other) => {
+                return Err(lowerer.error(
+                    range,
+                    format!(
+                        "the INSTANCE {} of {} in a LET has the name of the INSTANCE of {}, which module level cannot tell apart",
+                        inst.name, inst.module, other.module
+                    ),
+                ));
+            }
+            None => out.instances.push(inst),
+        }
+    }
+    Ok(out)
+}
+
+struct Lowerer {
+    /// The module's name, for errors
+    module: String,
+    /// The instances of LET expressions, brought to module level, with where each is
+    hoisted: Vec<(Instance, Range)>,
+}
+
+impl Lowerer {
+    fn error(&self, range: Range, message: String) -> Diagnostic {
+        Diagnostic::new(Phase::Lower, self.module.clone(), Some(range), message)
+    }
+
+    fn unit(&mut self, unit: &Unit, out: &mut Module) -> R<()> {
+        let sym = |name: String, local: bool, var: bool| Decl::Sym { name, local, var };
+        match unit {
+            Unit::Variables { names, .. } => {
+                for v in names {
+                    out.decls.push(sym(v.name.to_string(), false, true));
+                    out.variables.push(v.name.to_string());
+                }
+            }
+            Unit::Constants { decls, .. } => {
+                for decl in decls {
+                    let c = name(&decl.name.name);
+                    out.decls.push(sym(c.clone(), false, false));
+                    if decl.arity > 0 {
+                        out.constant_arity.insert(c.clone(), decl.arity);
+                    }
+                    out.constants.push(c);
+                }
+            }
+            Unit::Recursive(decls) => {
+                for d in decls {
+                    out.decls.push(sym(name(&d.name.name), false, false));
+                }
+            }
+            Unit::Def(def) => match &def.kind {
+                DefKind::Instance { params, instance } => {
+                    let instance = self.instance(
+                        def.name.name.to_string(),
+                        params.iter().map(|p| p.name.name.to_string()).collect(),
+                        instance,
+                        def.local,
+                    )?;
+                    out.decls.push(Decl::Instance {
+                        name: instance.name.clone(),
+                        module: instance.module.clone(),
+                        local: def.local,
+                    });
+                    out.instances.push(instance);
+                }
+                _ => {
+                    let defs = self.def(def)?;
+                    let last = defs.last().expect("a definition lowers to at least one");
+                    out.decls.push(sym(last.name.clone(), def.local, false));
+                    out.defs.extend(defs);
+                }
+            },
+            Unit::Instance { local, instance } => {
+                let instance = self.instance(String::new(), Vec::new(), instance, *local)?;
+                out.decls.push(Decl::Instance {
+                    name: String::new(),
+                    module: instance.module.clone(),
+                    local: *local,
+                });
+                out.instances.push(instance);
+            }
+            Unit::Assume { name, expr, .. } => {
+                let e = self.expr(expr)?;
+                if let Some(n) = name {
+                    out.decls.push(sym(n.name.to_string(), false, false));
+                    out.defs.push(Rc::new(Def {
+                        name: n.name.to_string(),
+                        params: vec![],
+                        op_arity: vec![],
+                        body: e.clone(),
+                    }));
+                }
+                out.assumes.push(e);
+            }
+            Unit::Theorem(theorem) => {
+                // a named theorem's statement is the definition `T!:`, as `T!:` names it;
+                // an ASSUME/PROVE statement is no expression, and proofs are for TLAPS
+                if let (Some(n), AssumeProveOrExpr::Expr(e)) = (&theorem.name, &theorem.body) {
+                    let body = self.expr(e)?;
+                    out.defs.push(Rc::new(Def {
+                        name: format!("{}{THEOREM_STATEMENT}", n.name),
+                        params: vec![],
+                        op_arity: vec![],
+                        body,
+                    }));
+                }
+            }
+            Unit::Module(inner) => out.inner.push(module(inner)?),
+            Unit::UseOrHide(_) | Unit::Separator => {}
+        }
+        Ok(())
+    }
+
+    fn instance(
+        &mut self,
+        name: String,
+        params: Vec<String>,
+        instance: &ast::Instance,
+        local: bool,
+    ) -> R<Instance> {
+        let subs = instance
+            .substs
+            .iter()
+            .map(|s| Ok((self::name(&s.target.name), self.op_or_expr(&s.value)?)))
+            .collect::<R<Vec<_>>>()?;
+        Ok(Instance {
+            name,
+            params,
+            module: instance.module.name.to_string(),
+            subs,
+            local,
+            bound: Vec::new(),
+        })
+    }
+
+    /// An operator or function definition; a recursive function is two (see [`super::lower`])
+    fn def(&mut self, def: &ast::Def) -> R<Vec<Rc<Def>>> {
+        let def_name = name(&def.name.name);
+        match &def.kind {
+            DefKind::Op { params, body } => Ok(vec![Rc::new(Def {
+                name: def_name,
+                params: params.iter().map(|p| p.name.name.to_string()).collect(),
+                op_arity: params.iter().map(|p| p.arity).collect(),
+                body: self.expr(body)?,
+            })]),
+            DefKind::Fcn { bounds, body } => {
+                let bounds = self.bounds(bounds)?;
+                let body = self.expr(body)?;
+                Ok(function_def(def_name, bounds, body))
+            }
+            DefKind::Instance { .. } => Err(self.error(
+                def.range,
+                "a named INSTANCE is not an operator definition".to_owned(),
+            )),
+        }
+    }
+
+    fn bounds(&mut self, bounds: &[QuantBound]) -> R<Vec<Bound>> {
+        let mut out = Vec::new();
+        for b in bounds {
+            let set = self.expr(&b.set)?;
+            if b.tuple {
+                out.push(Bound {
+                    names: b.names.iter().map(|n| n.name.to_string()).collect(),
+                    tuple: true,
+                    set,
+                });
+            } else {
+                for n in &b.names {
+                    out.push(Bound {
+                        names: vec![n.name.to_string()],
+                        tuple: false,
+                        set: set.clone(),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn bound(&mut self, bound: &QuantBound) -> R<Bound> {
+        Ok(Bound {
+            names: bound.names.iter().map(|n| n.name.to_string()).collect(),
+            tuple: bound.tuple,
+            set: self.expr(&bound.set)?,
+        })
+    }
+
+    fn unbounded(names: &[ast::Ident]) -> Vec<Bound> {
+        names
+            .iter()
+            .map(|n| Bound {
+                names: vec![n.name.to_string()],
+                tuple: false,
+                set: Ast::Ident(UNBOUNDED.to_owned()),
+            })
+            .collect()
+    }
+
+    fn all(&mut self, exprs: &[ast::Expr]) -> R<Vec<Ast>> {
+        exprs.iter().map(|e| self.expr(e)).collect()
+    }
+
+    fn boxed(&mut self, e: &ast::Expr) -> R<Box<Ast>> {
+        Ok(Box::new(self.expr(e)?))
+    }
+
+    fn op_or_expr(&mut self, arg: &OpOrExpr) -> R<Ast> {
+        match arg {
+            OpOrExpr::Expr(e) => self.expr(e),
+            OpOrExpr::Lambda(l) => Ok(Ast::Lambda(
+                l.params.iter().map(|p| p.name.to_string()).collect(),
+                self.boxed(&l.body)?,
+            )),
+            OpOrExpr::Op(op) => {
+                let l = || Ast::Ident("$l".to_owned());
+                let r = || Ast::Ident("$r".to_owned());
+                let symbol = ops::get(&op.name)
+                    .ok_or_else(|| self.error(op.range, format!("unknown operator {}", op.name)))?;
+                let (params, body) = if symbol.is_prefix() {
+                    (vec!["$l"], self.prefix(op, l())?)
+                } else if symbol.is_postfix() {
+                    (vec!["$l"], self.postfix(op, l()))
+                } else {
+                    (vec!["$l", "$r"], self.infix(op, l(), r())?)
+                };
+                Ok(Ast::Lambda(
+                    params.into_iter().map(str::to_owned).collect(),
+                    Box::new(body),
+                ))
+            }
+        }
+    }
+
+    fn infix(&self, op: &ast::Ident, l: Ast, r: Ast) -> R<Ast> {
+        let spelled = spelling(&op.name)
+            .ok_or_else(|| self.error(op.range, format!("unknown infix operator {}", op.name)))?;
+        Ok(match spelled {
+            "/\\" => match l {
+                Ast::And(mut v) => {
+                    v.push(r);
+                    Ast::And(v)
+                }
+                l => Ast::And(vec![l, r]),
+            },
+            "\\/" => match l {
+                Ast::Or(mut v) => {
+                    v.push(r);
+                    Ast::Or(v)
+                }
+                l => Ast::Or(vec![l, r]),
+            },
+            "~>" => Ast::Temporal("~>", vec![l, r]),
+            "\\X" => Ast::Product(vec![l, r]),
+            other => Ast::Bin(other, Box::new(l), Box::new(r)),
+        })
+    }
+
+    fn prefix(&self, op: &ast::Ident, e: Ast) -> R<Ast> {
+        let e = Box::new(e);
+        Ok(match spelling(&op.name) {
+            Some("~") => Ast::Not(e),
+            Some("-.") => Ast::Neg(e),
+            Some("UNCHANGED") => Ast::Unchanged(e),
+            Some(k @ ("[]" | "<>" | "ENABLED")) => Ast::Temporal(k, vec![*e]),
+            Some(k @ ("SUBSET" | "UNION" | "DOMAIN")) => Ast::Prefix(k, e),
+            _ => {
+                return Err(self.error(op.range, format!("unknown prefix operator {}", op.name)));
+            }
+        })
+    }
+
+    fn postfix(&self, op: &ast::Ident, e: Ast) -> Ast {
+        match &*op.name {
+            "'" => Ast::Prime(Box::new(e)),
+            other => Ast::Apply(name(other), vec![e]),
+        }
+    }
+
+    fn name_expr(&mut self, id: &GeneralId) -> R<Ast> {
+        if let Some(ident) = id.simple() {
+            return Ok(match &*ident.name {
+                "TRUE" => Ast::Bool(true),
+                "FALSE" => Ast::Bool(false),
+                "@" => Ast::At,
+                n => Ast::Ident(n.to_owned()),
+            });
+        }
+        let mut parts = Vec::new();
+        let mut args = Vec::new();
+        let mut applied = false;
+        for el in &id.path {
+            match &el.kind {
+                PathKind::Name(n) => parts.push(name(&n.name)),
+                PathKind::Struct(s) => parts.push(s.to_string()),
+                PathKind::Args => {}
+            }
+            if let Some(a) = &el.args {
+                applied = true;
+                for item in &a.items {
+                    args.push(self.op_or_expr(item)?);
+                }
+            }
+        }
+        let joined = parts.join("!");
+        Ok(if applied {
+            Ast::Apply(joined, args)
+        } else {
+            Ast::Ident(joined)
+        })
+    }
+
+    fn number(&self, text: &str, range: Range) -> R<i64> {
+        let (digits, radix) = match text.get(..2) {
+            Some("\\b" | "\\B") => (&text[2..], 2),
+            Some("\\o" | "\\O") => (&text[2..], 8),
+            Some("\\h" | "\\H") => (&text[2..], 16),
+            _ => (text, 10),
+        };
+        i64::from_str_radix(digits, radix)
+            .map_err(|_| self.error(range, format!("the number {text} does not fit in 64 bits")))
+    }
+
+    fn expr(&mut self, e: &ast::Expr) -> R<Ast> {
+        let b = |x: Ast| Box::new(x);
+        Ok(match &e.kind {
+            ExprKind::Name(id) => self.name_expr(id)?,
+            ExprKind::Prefix(op, x) => {
+                let x = self.expr(x)?;
+                self.prefix(op, x)?
+            }
+            ExprKind::Infix(op, l, r) => {
+                let l = self.expr(l)?;
+                let r = self.expr(r)?;
+                self.infix(op, l, r)?
+            }
+            ExprKind::Postfix(op, x) => {
+                let x = self.expr(x)?;
+                self.postfix(op, x)
+            }
+            ExprKind::Times(v) => Ast::Product(self.all(v)?),
+            ExprKind::FcnAppl(f, args) => Ast::App(self.boxed(f)?, self.all(args)?),
+            ExprKind::Select(r, f) => Ast::Field(self.boxed(r)?, f.name.to_string()),
+            ExprKind::Number(text) => Ast::Num(self.number(text, e.range)?),
+            ExprKind::Decimal(int, frac) => {
+                Ast::Apply(DECIMAL.to_owned(), vec![Ast::Str(format!("{int}.{frac}"))])
+            }
+            ExprKind::Str(s) => Ast::Str(s.to_string()),
+            ExprKind::Paren(x) => self.expr(x)?,
+            ExprKind::SetEnum(v) => Ast::SetEnum(self.all(v)?),
+            ExprKind::SubsetOf(bound, p) => {
+                let bound = self.bound(bound)?;
+                Ast::SetFilter(Box::new(bound), self.boxed(p)?)
+            }
+            ExprKind::SetOfAll(x, bounds) => {
+                let x = self.boxed(x)?;
+                Ast::SetMap(x, self.bounds(bounds)?)
+            }
+            ExprKind::FcnConst(bounds, body) => {
+                let bounds = self.bounds(bounds)?;
+                Ast::FuncCons(bounds, self.boxed(body)?)
+            }
+            ExprKind::SetOfFcns(d, r) => {
+                let d = self.boxed(d)?;
+                Ast::FuncSet(d, self.boxed(r)?)
+            }
+            ExprKind::Record(fields) => Ast::Record(self.fields(fields)?),
+            ExprKind::RecordSet(fields) => Ast::RecordSet(self.fields(fields)?),
+            ExprKind::Except(f, specs) => {
+                let f = self.boxed(f)?;
+                let mut updates = Vec::new();
+                for spec in specs {
+                    let mut path = Vec::new();
+                    for c in &spec.path {
+                        path.push(match c {
+                            ExceptComponent::Field(n) => PathEl::Field(n.name.to_string()),
+                            ExceptComponent::Index(ix) => PathEl::Idx(self.all(ix)?),
+                        });
+                    }
+                    updates.push((path, self.expr(&spec.value)?));
+                }
+                Ast::Except(f, updates)
+            }
+            ExprKind::Action {
+                square,
+                action,
+                sub,
+            } => {
+                let action = self.expr(action)?;
+                let sub = self.expr(sub)?;
+                if *square {
+                    Ast::BoxAction(b(action), b(sub))
+                } else {
+                    Ast::Temporal("<<>>_", vec![action, sub])
+                }
+            }
+            ExprKind::Tuple(v) => Ast::Tuple(self.all(v)?),
+            ExprKind::Fairness {
+                strong,
+                sub,
+                action,
+            } => {
+                let sub = self.expr(sub)?;
+                let action = self.op_or_expr(action)?;
+                Ast::Temporal(if *strong { "SF" } else { "WF" }, vec![sub, action])
+            }
+            ExprKind::BareBracket { open, .. } => {
+                return Err(self.error(
+                    *open,
+                    "a bracket with no function before it, which SANY rejects".to_owned(),
+                ));
+            }
+            ExprKind::Quant {
+                quant,
+                bounds,
+                body,
+            } => {
+                let bounds = self.bounds(bounds)?;
+                Ast::Quant(*quant == Quant::Forall, bounds, self.boxed(body)?)
+            }
+            ExprKind::UnboundQuant { quant, names, body } => Ast::Quant(
+                *quant == Quant::Forall,
+                Self::unbounded(names),
+                self.boxed(body)?,
+            ),
+            ExprKind::TemporalQuant { quant, names, body } => {
+                let k = if *quant == Quant::Forall {
+                    "\\AA"
+                } else {
+                    "\\EE"
+                };
+                let names = names.iter().map(|n| n.name.to_string()).collect();
+                Ast::Temporal(k, vec![Ast::Lambda(names, self.boxed(body)?)])
+            }
+            ExprKind::If(c, t, f) => {
+                let c = self.boxed(c)?;
+                let t = self.boxed(t)?;
+                Ast::If(c, t, self.boxed(f)?)
+            }
+            ExprKind::Case { arms, other } => {
+                let mut lowered = Vec::new();
+                for (p, x) in arms {
+                    let p = self.expr(p)?;
+                    lowered.push((p, self.expr(x)?));
+                }
+                let other = match other {
+                    Some(o) => Some(self.boxed(o)?),
+                    None => None,
+                };
+                Ast::Case(lowered, other)
+            }
+            ExprKind::Let(items, body) => {
+                let mut defs = Vec::new();
+                for item in items {
+                    match item {
+                        LetItem::Recursive(_) => {}
+                        LetItem::Def(def) => match &def.kind {
+                            DefKind::Instance { params, instance } => {
+                                self.let_instance(def, params, instance)?
+                            }
+                            _ => defs.extend(self.def(def)?),
+                        },
+                    }
+                }
+                Ast::Let(defs, self.boxed(body)?)
+            }
+            ExprKind::Choose {
+                names,
+                tuple,
+                set,
+                body,
+            } => {
+                let set = match set {
+                    Some(s) => self.expr(s)?,
+                    None => Ast::Ident(UNBOUNDED.to_owned()),
+                };
+                let bound = Bound {
+                    names: names.iter().map(|n| n.name.to_string()).collect(),
+                    tuple: *tuple,
+                    set,
+                };
+                Ast::Choose(Box::new(bound), self.boxed(body)?)
+            }
+            ExprKind::Conj(v) => Ast::And(self.all(v)?),
+            ExprKind::Disj(v) => Ast::Or(self.all(v)?),
+            ExprKind::Label { body, .. } => self.expr(body)?,
+        })
+    }
+
+    fn fields(&mut self, fields: &[(ast::Ident, ast::Expr)]) -> R<Vec<(String, Ast)>> {
+        fields
+            .iter()
+            .map(|(n, e)| Ok((n.name.to_string(), self.expr(e)?)))
+            .collect()
+    }
+
+    /// `LET I == INSTANCE M IN e`: the instance is brought to module level, where its
+    /// definitions `I!D` collide with nothing; a WITH clause or parameters could name the
+    /// LET's own bound names, which module level cannot see
+    fn let_instance(
+        &mut self,
+        def: &ast::Def,
+        params: &[ast::Decl],
+        instance: &ast::Instance,
+    ) -> R<()> {
+        if !instance.substs.is_empty() || !params.is_empty() {
+            return Err(self.error(
+                def.range,
+                "an INSTANCE with WITH or parameters inside a LET is not supported".to_owned(),
+            ));
+        }
+        let lowered = self.instance(def.name.name.to_string(), Vec::new(), instance, false)?;
+        self.hoisted.push((lowered, def.range));
+        Ok(())
+    }
+}
+
+/// `f[x \in S, ...] == e`, as [`super::lower`] describes
+fn function_def(name: String, bounds: Vec<Bound>, body: Ast) -> Vec<Rc<Def>> {
+    fn mentions(a: &Ast, n: &str) -> bool {
+        match a {
+            Ast::Ident(x) | Ast::Apply(x, _) if x == n => true,
+            _ => children(a).into_iter().any(|c| mentions(c, n)),
+        }
+    }
+    fn rewrite(a: &Ast, f: &str, app: &str, whole: &Ast) -> Ast {
+        match a {
+            Ast::App(g, args) if matches!(&**g, Ast::Ident(x) if x == f) => {
+                let mut args: Vec<Ast> = args.iter().map(|x| rewrite(x, f, app, whole)).collect();
+                let arg = if args.len() == 1 {
+                    args.remove(0)
+                } else {
+                    Ast::Tuple(args)
+                };
+                Ast::Apply(app.to_owned(), vec![arg])
+            }
+            Ast::Ident(x) if x == f => whole.clone(),
+            _ => map_children(a, &mut |c| rewrite(c, f, app, whole)),
+        }
+    }
+    let arg_of = |bs: &[Bound]| -> Ast {
+        let mut parts: Vec<Ast> = bs
+            .iter()
+            .map(|b| {
+                if b.tuple {
+                    Ast::Tuple(b.names.iter().map(|n| Ast::Ident(n.clone())).collect())
+                } else {
+                    Ast::Ident(b.names[0].clone())
+                }
+            })
+            .collect();
+        if parts.len() == 1 {
+            parts.remove(0)
+        } else {
+            Ast::Tuple(parts)
+        }
+    };
+    let app = format!("{name}{FUNCTION_APP}");
+    let whole = Ast::FuncCons(
+        bounds.clone(),
+        Box::new(Ast::Apply(app.clone(), vec![arg_of(&bounds)])),
+    );
+    // the argument is destructured into the bound names
+    let arg = Ast::Ident(FUNCTION_ARG.to_owned());
+    let nth = |v: &Ast, i: usize| Ast::App(Box::new(v.clone()), vec![Ast::Num(i as i64 + 1)]);
+    let part = |j: usize| {
+        if bounds.len() == 1 {
+            arg.clone()
+        } else {
+            nth(&arg, j)
+        }
+    };
+    let mut lets = Vec::new();
+    for (j, b) in bounds.iter().enumerate() {
+        if b.tuple {
+            for (i, n) in b.names.iter().enumerate() {
+                lets.push(Rc::new(Def {
+                    name: n.clone(),
+                    params: vec![],
+                    op_arity: vec![],
+                    body: nth(&part(j), i),
+                }));
+            }
+        } else {
+            lets.push(Rc::new(Def {
+                name: b.names[0].clone(),
+                params: vec![],
+                op_arity: vec![],
+                body: part(j),
+            }));
+        }
+    }
+    let body = if mentions(&body, &name) {
+        rewrite(&body, &name, &app, &whole)
+    } else {
+        body
+    };
+    // an argument outside the domain is an error, as in TLC: a CASE no arm matches
+    let in_domain = Ast::And(
+        bounds
+            .iter()
+            .enumerate()
+            .map(|(j, b)| Ast::Bin("\\in", Box::new(part(j)), Box::new(b.set.clone())))
+            .collect(),
+    );
+    let app_body = Ast::Case(vec![(in_domain, Ast::Let(lets, Box::new(body)))], None);
+    vec![
+        Rc::new(Def {
+            name: app,
+            params: vec![FUNCTION_ARG.to_owned()],
+            op_arity: vec![0],
+            body: app_body,
+        }),
+        Rc::new(Def {
+            name,
+            params: vec![],
+            op_arity: vec![],
+            body: whole,
+        }),
+    ]
+}

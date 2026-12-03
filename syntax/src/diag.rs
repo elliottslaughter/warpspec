@@ -14,6 +14,10 @@ pub enum Phase {
     Semantic,
     /// Level-checking error
     Level,
+    /// A construct [`lower`](crate::lower) has no form for
+    Lower,
+    /// A TLC model config ([`cfg`](crate::cfg)) that does not parse
+    Config,
 }
 
 impl fmt::Display for Phase {
@@ -23,6 +27,8 @@ impl fmt::Display for Phase {
             Phase::Parse => "parse",
             Phase::Semantic => "semantic",
             Phase::Level => "level",
+            Phase::Lower => "lowering",
+            Phase::Config => "config",
         })
     }
 }
