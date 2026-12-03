@@ -51924,7 +51924,7 @@ $L__BB44_52:                            // %bb23.i
 	bra.uni 	$L__BB44_53;
 $L__BB44_53:                            // %bb26.i.lr.ph
                                         //   in Loop: Header=BB44_52 Depth=1
-	add.s32 	%r16, %r15, -15;
+	add.s32 	%r16, %r15, -16;
 	add.s64 	%rd140, %rd25, 1;
 	mov.b64 	%rd141, 31;
 	shl.b64 	%rd142, %rd141, %r146;
@@ -51944,7 +51944,7 @@ $L__BB44_54:                            // %bb26.i
 	bra.uni 	$L__BB44_55;
 $L__BB44_55:                            // %bb27.i
                                         //   in Loop: Header=BB44_54 Depth=2
-	setp.gt.s32 	%p81, %r16, %r27;
+	setp.ge.s32 	%p81, %r16, %r27;
 	add.s64 	%rd300, %rd300, 1;
 	mad.lo.s32 	%r81, %r165, 3, 35;
 	and.b32 	%r82, %r81, 63;
