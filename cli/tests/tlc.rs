@@ -1,0 +1,566 @@
+//! `warpspec tlc` end to end: TLC's options, its `-tool` frames and plain messages, and TLC's
+//! exit codes, shared with `warpspec check`, on the small models in `tests/specs/tlc`
+//!
+//! The exit codes in `CASES` are TLC's (2026.12.01, rev faafd17). With TLC's jar at hand
+//! (`TLA2TOOLS_JAR`, or `tools/tla2tools.jar`) and `java` on the PATH,
+//! `the_codes_are_tlcs` runs TLC on every case and checks them; TLC is a dev-time oracle only
+
+#[path = "support/harness.rs"]
+mod harness;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+use harness::{cache_dir, generator, json, repo, stdout};
+
+const DIR: &str = "cli/tests/specs/tlc";
+
+/// One check: TLC's options and spec, run in the repository, and the exit code TLC gives
+struct Case {
+    args: &'static [&'static str],
+    exit: i32,
+}
+
+const fn case(args: &'static [&'static str], exit: i32) -> Case {
+    Case { args, exit }
+}
+
+/// Each `-config` names a file beside the spec, which TLC finds there when the working
+/// directory holds no such file
+const CASES: &[Case] = &[
+    case(&["cli/tests/specs/tlc/Counter"], 0),
+    case(
+        &[
+            "-config",
+            "CounterAssume.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        10,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterDeadlock.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        11,
+    ),
+    case(
+        &[
+            "-deadlock",
+            "-config",
+            "CounterDeadlock.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        0,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterInvariant.cfg",
+            "cli/tests/specs/tlc/Counter.tla",
+        ],
+        12,
+    ),
+    case(
+        &[
+            "-dfid",
+            "4",
+            "-config",
+            "CounterInvariant.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        12,
+    ),
+    case(
+        &[
+            "-simulate",
+            "num=5",
+            "-depth",
+            "5",
+            "-seed",
+            "1",
+            "-config",
+            "CounterInvariant.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        12,
+    ),
+    case(
+        &[
+            "-simulate",
+            "num=5",
+            "-depth",
+            "5",
+            "-seed",
+            "1",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        0,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterBoxProperty.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        12,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterBoxBoxProperty.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        12,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterInitProperty.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        13,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterActionProperty.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        13,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterLiveness.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        13,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterNextError.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        75,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterInvariantError.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        76,
+    ),
+    case(&["cli/tests/specs/tlc/ParseError"], 150),
+    case(&["cli/tests/specs/tlc/SemanticError"], 150),
+    // TLC reads the cfg first, so a missing spec with no cfg beside it is a cfg error
+    case(
+        &["-config", "Counter.cfg", "cli/tests/specs/tlc/Missing"],
+        150,
+    ),
+    case(&["cli/tests/specs/tlc/Missing"], 151),
+    case(
+        &[
+            "-config",
+            "CounterUndefined.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        151,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterNoValue.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        151,
+    ),
+    case(
+        &[
+            "-config",
+            "CounterMalformed.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        151,
+    ),
+    case(
+        &["-config", "Nowhere.cfg", "cli/tests/specs/tlc/Counter"],
+        151,
+    ),
+    case(&["cli/tests/specs/tlc/Table"], 0),
+    case(
+        &["-config", "TableArity.cfg", "cli/tests/specs/tlc/Table"],
+        151,
+    ),
+];
+
+/// `warpspec tlc` with TLC's command line `args`, on the CPU, sharing the tests' cache
+fn tlc(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_warpspec"))
+        .arg("tlc")
+        .args(args)
+        .env("WARPSPEC_GEN", generator())
+        .env("WARPSPEC_CACHE_DIR", cache_dir())
+        .env("WARPSPEC_NO_GPU", "1")
+        .current_dir(repo())
+        .output()
+        .expect("run warpspec tlc")
+}
+
+/// `warpspec check --cpu --json` on what the TLC command line `args` checks
+fn check(args: &[&str]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
+    cmd.arg("check");
+    let mut args = args.iter();
+    let mut spec_and_cfg: (Option<String>, Option<String>) = (None, None);
+    while let Some(&a) = args.next() {
+        match a {
+            "-config" => spec_and_cfg.1 = args.next().map(|c| format!("{DIR}/{c}")),
+            "-deadlock" => {
+                cmd.arg("--no-deadlock");
+            }
+            "-dfid" | "-depth" | "-seed" => {
+                cmd.arg(format!("-{a}")).arg(args.next().expect("a value"));
+            }
+            "-simulate" => {
+                let num = args.next().expect("num=N");
+                cmd.arg("--simulate")
+                    .arg("--num-traces")
+                    .arg(num.trim_start_matches("num="));
+            }
+            spec => {
+                let spec = spec.strip_suffix(".tla").unwrap_or(spec);
+                spec_and_cfg.0 = Some(format!("{spec}.tla"));
+            }
+        }
+    }
+    let (spec, cfg) = spec_and_cfg;
+    cmd.arg(spec.expect("a spec"));
+    if let Some(cfg) = cfg {
+        cmd.arg(cfg);
+    }
+    cmd.args(["--cpu", "--json", "--cache-dir"])
+        .arg(cache_dir())
+        .env("WARPSPEC_GEN", generator())
+        .env_remove("WARPSPEC_CACHE_DIR")
+        .current_dir(repo())
+        .output()
+        .expect("run warpspec check")
+}
+
+#[test]
+fn tlc_and_check_exit_as_tlc_does() {
+    std::thread::scope(|s| {
+        let runs: Vec<_> = CASES
+            .iter()
+            .map(|c| s.spawn(move || (c, tlc(c.args), check(c.args))))
+            .collect();
+        for run in runs {
+            let (c, tlc, check) = run.join().expect("the run finished");
+            assert_eq!(
+                tlc.status.code(),
+                Some(c.exit),
+                "warpspec tlc {:?}: {}\n{}",
+                c.args,
+                stdout(&tlc),
+                String::from_utf8_lossy(&tlc.stderr)
+            );
+            let v = json(&check);
+            assert_eq!(
+                check.status.code(),
+                Some(c.exit),
+                "warpspec check {:?}: {v}",
+                c.args
+            );
+            assert_eq!(v["exit_code"], c.exit, "{:?}: {v}", c.args);
+            let kind = match c.exit {
+                150 => Some("spec"),
+                151 => Some("config"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                assert_eq!(v["result"], "stopped", "{:?}: {v}", c.args);
+                assert_eq!(v["error"]["kind"], kind, "{:?}: {v}", c.args);
+            }
+        }
+    });
+}
+
+/// TLC's jar, when it is at hand
+fn tlc_jar() -> Option<PathBuf> {
+    let jar = std::env::var_os("TLA2TOOLS_JAR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo().join("tools/tla2tools.jar"));
+    let java = Command::new("java").arg("-version").output();
+    (jar.is_file() && java.is_ok_and(|o| o.status.success())).then_some(jar)
+}
+
+#[test]
+fn the_codes_are_tlcs() {
+    let Some(jar) = tlc_jar() else {
+        eprintln!("skipped: no TLC (set TLA2TOOLS_JAR, or put tla2tools.jar in tools/) or no java");
+        return;
+    };
+    let meta = tempfile::tempdir().expect("a temporary directory");
+    std::thread::scope(|s| {
+        let runs: Vec<_> = CASES
+            .iter()
+            .map(|c| {
+                let (jar, meta) = (&jar, meta.path());
+                s.spawn(move || {
+                    let dir = meta.join(c.args.join("_").replace('/', "-"));
+                    let out = Command::new("java")
+                        .arg("-cp")
+                        .arg(jar)
+                        // without -noGenerateSpecTE TLC writes trace specs beside the fixtures
+                        .args(["tlc2.TLC", "-noGenerateSpecTE", "-workers", "1", "-metadir"])
+                        .arg(&dir)
+                        .args(c.args)
+                        .current_dir(repo())
+                        .output()
+                        .expect("run TLC");
+                    (c, out)
+                })
+            })
+            .collect();
+        for run in runs {
+            let (c, out) = run.join().expect("TLC finished");
+            assert_eq!(
+                out.status.code(),
+                Some(c.exit),
+                "TLC {:?}: {}",
+                c.args,
+                stdout(&out)
+            );
+        }
+    });
+}
+
+/// The frames of `-tool` output, as (code, class, text), checking each closes as it opened
+fn frames(out: &str) -> Vec<(u16, u8, String)> {
+    let mut frames = Vec::new();
+    let mut lines = out.lines();
+    while let Some(line) = lines.next() {
+        let head = line
+            .strip_prefix("@!@!@STARTMSG ")
+            .and_then(|l| l.strip_suffix(" @!@!@"))
+            .unwrap_or_else(|| panic!("a line outside a frame: {line:?}\n{out}"));
+        let (code, class) = head.split_once(':').expect("code:class");
+        let (code, class) = (
+            code.parse().expect("a code"),
+            class.parse().expect("a class"),
+        );
+        let mut text = Vec::new();
+        let end = format!("@!@!@ENDMSG {code} @!@!@");
+        for l in lines.by_ref() {
+            if l == end {
+                break;
+            }
+            assert!(!l.starts_with("@!@!@"), "frame {code} not closed:\n{out}");
+            text.push(l);
+        }
+        frames.push((code, class, text.join("\n")));
+    }
+    frames
+}
+
+#[test]
+fn tool_frames_every_message_as_tlc_does() {
+    let inv = tlc(&[
+        "-tool",
+        "-config",
+        "CounterInvariant.cfg",
+        "cli/tests/specs/tlc/Counter",
+    ]);
+    assert_eq!(inv.status.code(), Some(12));
+    let f = frames(&stdout(&inv));
+    let codes: Vec<u16> = f.iter().map(|(c, ..)| *c).collect();
+    assert_eq!(
+        codes,
+        [
+            2262, 2187, 2220, 2219, 2185, 2189, 2110, 2121, 2217, 2217, 2217, 2186
+        ],
+        "{f:#?}"
+    );
+    let errors: Vec<&str> = f
+        .iter()
+        .filter(|(_, class, _)| *class == 1)
+        .map(|(.., t)| t.as_str())
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            "Invariant Bounded is violated.",
+            "The behavior up to this point is:"
+        ]
+    );
+    let states: Vec<&str> = f
+        .iter()
+        .filter(|(_, class, _)| *class == 4)
+        .map(|(.., t)| t.as_str())
+        .collect();
+    assert_eq!(
+        states,
+        [
+            "1: <Initial predicate>\nx = 0\n",
+            "2: <Next>\nx = 1\n",
+            "3: <Next>\nx = 2\n",
+        ]
+    );
+
+    let live = tlc(&[
+        "-tool",
+        "-config",
+        "CounterLiveness.cfg",
+        "cli/tests/specs/tlc/Counter",
+    ]);
+    assert_eq!(live.status.code(), Some(13));
+    let f = frames(&stdout(&live));
+    let tail: Vec<(u16, u8, &str)> = f
+        .iter()
+        .skip_while(|(c, ..)| *c != 2116)
+        .map(|(c, class, t)| (*c, *class, t.as_str()))
+        .collect();
+    assert_eq!(
+        tail[..4],
+        [
+            (2116, 1, "Temporal property ReachesFive was violated.\n"),
+            (
+                2264,
+                1,
+                "The following behavior constitutes a counter-example:\n"
+            ),
+            (2217, 4, "1: <Initial predicate>\nx = 0\n"),
+            (2218, 4, "2: Stuttering"),
+        ],
+        "{f:#?}"
+    );
+    assert!(
+        tail.contains(&(
+            2199,
+            0,
+            "4 states generated, 3 distinct states found, 0 states left on queue."
+        )),
+        "{f:#?}"
+    );
+
+    let parse = tlc(&["-tool", "cli/tests/specs/tlc/ParseError"]);
+    assert_eq!(parse.status.code(), Some(150));
+    let f = frames(&stdout(&parse));
+    assert!(
+        f.iter().any(|(c, class, t)| (*c, *class) == (3002, 1)
+            && t == "Parsing or semantic analysis failed."),
+        "{f:#?}"
+    );
+    assert!(!f.iter().any(|(c, ..)| *c == 2219), "{f:#?}");
+}
+
+#[test]
+fn plain_output_reads_as_tlcs() {
+    let out = tlc(&[
+        "-config",
+        "CounterInvariant.cfg",
+        "cli/tests/specs/tlc/Counter",
+    ]);
+    assert_eq!(out.status.code(), Some(12));
+    let text = stdout(&out);
+    assert!(
+        text.contains(concat!(
+            "Error: Invariant Bounded is violated.\n",
+            "Error: The behavior up to this point is:\n",
+            "State 1: <Initial predicate>\nx = 0\n\n",
+            "State 2: <Next>\nx = 1\n\n",
+        )),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .last()
+            .is_some_and(|l| l.starts_with("Finished in ")),
+        "{text}"
+    );
+
+    let ok = tlc(&["-workers", "2", "cli/tests/specs/tlc/Counter"]);
+    let text = stdout(&ok);
+    assert_eq!(ok.status.code(), Some(0), "{text}");
+    for line in [
+        "Running breadth-first search Model-Checking with 2 workers on the CPU",
+        "Finished computing initial states: 1 distinct state generated at ",
+        "Model checking completed. No error has been found.",
+        "4 states generated, 3 distinct states found, 0 states left on queue.",
+        "The depth of the complete state graph search is 3.",
+    ] {
+        assert!(text.contains(line), "{line:?} in:\n{text}");
+    }
+}
+
+#[test]
+fn ignores_tlc_tuning_and_refuses_what_it_cannot_honour() {
+    let tuned = tlc(&[
+        "-cleanup",
+        "-fpmem",
+        "0.5",
+        "-coverage",
+        "1",
+        "cli/tests/specs/tlc/Counter",
+    ]);
+    let text = stdout(&tuned);
+    assert_eq!(tuned.status.code(), Some(0), "{text}");
+    assert!(text.contains("Warning: -fpmem is ignored: "), "{text}");
+    let quiet = tlc(&["-nowarning", "-cleanup", "cli/tests/specs/tlc/Counter"]);
+    assert!(!stdout(&quiet).contains("Warning:"), "{}", stdout(&quiet));
+
+    let dump = tlc(&[
+        "-tool",
+        "-dump",
+        "dot",
+        "states.dot",
+        "cli/tests/specs/tlc/Counter",
+    ]);
+    assert_eq!(dump.status.code(), Some(1));
+    let f = frames(&stdout(&dump));
+    assert_eq!(f.len(), 1, "{f:#?}");
+    let (code, class, text) = &f[0];
+    assert_eq!((*code, *class), (1102, 1));
+    assert!(
+        text.starts_with(
+            "the TLC option -dump is not supported: warpspec does not write the state graph yet"
+        ),
+        "{text}"
+    );
+    assert!(!Path::new(&repo()).join("states.dot").exists());
+
+    for (args, want) in [
+        (
+            &["-bogus", "cli/tests/specs/tlc/Counter"][..],
+            "Error: unrecognized option: -bogus",
+        ),
+        (&["-workers"], "Error: the option -workers needs a value"),
+        (&[], "Error: missing input TLA+ module"),
+        (
+            &["-simulate", "-continue", "cli/tests/specs/tlc/Counter"],
+            "Error: warpspec does not run -simulate together with -continue",
+        ),
+    ] {
+        let out = tlc(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(stdout(&out).starts_with(want), "{args:?}: {}", stdout(&out));
+    }
+    let help = tlc(&["-help"]);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(stdout(&help).contains("Usage: warpspec tlc [-option] SPEC[.tla]"));
+}
+
+#[test]
+fn cfg_values_beyond_tlcs() {
+    // TLC's cfg parser rejects negative numbers and tuples; warpspec reads both
+    let out = check(&["cli/tests/specs/tlc/CfgValues"]);
+    let v: Value = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["stats"]["distinct"], 3, "{v}");
+}

@@ -9,9 +9,12 @@
 //! | `INVARIANT(S)`, `PROPERTY`/`PROPERTIES`, `CONSTRAINT(S)`, `ACTION_CONSTRAINT(S)`, `POSTCONDITION(S)` | names |
 //! | `CHECK_DEADLOCK` | `TRUE` or `FALSE` |
 //!
-//! A value `v` is a natural number up to 2147483647, a string without escape sequences,
-//! `TRUE`, `FALSE`, a model value (any other name), or a set `{...}` of values separated by
-//! commas; as in TLC, there are no negative numbers and no tuples. A name may be an operator
+//! A value `v` is an integer from -2147483648 to 2147483647, a string without escape
+//! sequences, `TRUE`, `FALSE`, a model value (any other name), a set `{...}` or a tuple
+//! `<<...>>` of values separated by commas. Negative numbers and tuples go beyond TLC, whose
+//! config parser rejects both (it reads one token too many after `-n`), as everystate's does.
+//! `F(a, b) = v` gives the operator constant `F` the value `v` at the arguments `a, b`, as in
+//! TLC, which looks each call up in the table of every such entry for `F`. A name may be an operator
 //! symbol, such as `++` or `\\oplus`, and the constant or definition an entry names may be
 //! qualified, `I!D`. Comments are TLA+'s `\*` and nested `(* *)`. A
 //! section keyword starts a section only where an entry could start, so `S = {NEXT}` is the set
@@ -199,8 +202,8 @@ impl Constant {
 /// A value in a config
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Value {
-    /// A natural number, at most TLC's largest integer
-    Int(u32),
+    /// An integer within TLC's 32-bit range
+    Int(i32),
     /// A string
     Str(String),
     /// `TRUE` or `FALSE`
@@ -209,6 +212,8 @@ pub enum Value {
     Model(String),
     /// `{a, b}`, members in the order written
     Set(Vec<Value>),
+    /// `<<a, b>>`, a sequence
+    Tuple(Vec<Value>),
 }
 
 impl fmt::Display for Value {
@@ -218,18 +223,21 @@ impl fmt::Display for Value {
             Value::Str(s) => write!(f, "{s:?}"),
             Value::Bool(b) => f.write_str(if *b { "TRUE" } else { "FALSE" }),
             Value::Model(m) => f.write_str(m),
-            Value::Set(items) => {
-                f.write_str("{")?;
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{item}")?;
-                }
-                f.write_str("}")
-            }
+            Value::Set(items) => write_list(f, "{", items, "}"),
+            Value::Tuple(items) => write_list(f, "<<", items, ">>"),
         }
     }
+}
+
+fn write_list(f: &mut fmt::Formatter<'_>, open: &str, items: &[Value], close: &str) -> fmt::Result {
+    f.write_str(open)?;
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            f.write_str(", ")?;
+        }
+        write!(f, "{item}")?;
+    }
+    f.write_str(close)
 }
 
 /// Parses the config text `src`; `file` names it in errors
@@ -271,8 +279,7 @@ enum Tok {
     Ident(String),
     Num(String),
     Str(String),
-    /// `=`, `<-`, `[`, `]`, `{`, `}`, `(`, `)`, `,`, `!`, and `<<`, `>>` and `-`, which TLC's
-    /// values do not take but are lexed to say so
+    /// `=`, `<-`, `[`, `]`, `{`, `}`, `(`, `)`, `,`, `!`, `<<`, `>>` and `-`
     Sym(&'static str),
     Eof,
 }
@@ -757,23 +764,24 @@ impl Parser {
         match self.peek().tok.clone() {
             Tok::Num(digits) => {
                 self.bump();
-                digits
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|&n| n <= i32::MAX as u32)
-                    .map(Value::Int)
-                    .ok_or_else(|| {
-                        (
-                            range,
-                            format!(
-                                "the number {digits} is larger than TLC's largest integer, {}",
-                                i32::MAX
-                            ),
-                        )
-                    })
+                int(&digits, false, range)
             }
-            Tok::Sym("-") => Err((range, "a config value cannot be negative".to_owned())),
-            Tok::Sym("<<") => Err((range, "a config value cannot be a tuple".to_owned())),
+            Tok::Sym("-") => {
+                self.bump();
+                match self.peek().tok.clone() {
+                    Tok::Num(digits) => {
+                        let end = self.peek().range;
+                        self.bump();
+                        let span = Range {
+                            end_line: end.end_line,
+                            end_col: end.end_col,
+                            ..range
+                        };
+                        int(&digits, true, span)
+                    }
+                    _ => self.unexpected("a number after `-`"),
+                }
+            }
             Tok::Str(s) => {
                 self.bump();
                 Ok(Value::Str(s))
@@ -786,25 +794,49 @@ impl Parser {
                     _ => Value::Model(s),
                 })
             }
-            Tok::Sym("{") => {
-                self.bump();
-                let mut items = Vec::new();
-                if !self.is("}") {
-                    loop {
-                        items.push(self.value()?);
-                        if self.is(",") {
-                            self.bump();
-                        } else if self.is("}") {
-                            break;
-                        } else {
-                            return self.unexpected("`,` or `}` in a value");
-                        }
-                    }
-                }
-                self.bump();
-                Ok(Value::Set(items))
-            }
+            Tok::Sym("{") => self.values("}").map(Value::Set),
+            Tok::Sym("<<") => self.values(">>").map(Value::Tuple),
             _ => self.unexpected("a value"),
         }
     }
+
+    /// The values of a set or tuple after its opening symbol, up to and with `close`
+    fn values(&mut self, close: &str) -> Result<Vec<Value>, Error> {
+        self.bump();
+        let mut items = Vec::new();
+        if !self.is(close) {
+            loop {
+                items.push(self.value()?);
+                if self.is(",") {
+                    self.bump();
+                } else if self.is(close) {
+                    break;
+                } else {
+                    return self.unexpected(&format!("`,` or `{close}` in a value"));
+                }
+            }
+        }
+        self.bump();
+        Ok(items)
+    }
+}
+
+/// The integer `digits`, negated when `negative`, if it is within TLC's 32-bit range
+fn int(digits: &str, negative: bool, range: Range) -> Result<Value, Error> {
+    let sign = if negative { "-" } else { "" };
+    format!("{sign}{digits}")
+        .parse::<i32>()
+        .map(Value::Int)
+        .map_err(|_| {
+            let bound = if negative { i32::MIN } else { i32::MAX };
+            let side = if negative {
+                "smaller than TLC's smallest"
+            } else {
+                "larger than TLC's largest"
+            };
+            (
+                range,
+                format!("the number {sign}{digits} is {side} integer, {bound}"),
+            )
+        })
 }

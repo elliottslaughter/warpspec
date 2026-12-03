@@ -53,9 +53,10 @@ The adapter replaces any `CHECK_DEADLOCK` line with `CHECK_DEADLOCK FALSE`, beca
 | `ok` | 0, plus TLC's `N states generated, M distinct states found, 0 states left on queue.` line | `pass`, with M compared against TLC's distinct states |
 | false assumption | 10 | `counterexample` |
 | deadlock | 11 | `counterexample` |
-| invariant or action property violated | 12 | `counterexample` |
-| temporal property violated | 13 | `counterexample` |
+| invariant or `[]P` property violated | 12 | `counterexample` |
+| temporal, initial-state or action property violated | 13 | `counterexample` |
 | an invariant whose evaluation failed | 76 | `fail` (spec_eval) |
+| a spec SANY rejects, or a cfg TLC rejects (`error.kind` `spec` or `config`) | 150 or 151 | `fail` |
 | `encoding_overflow`: a successor value outside the state encoding, or an action whose evaluation failed; or a generation stop on an initial value outside the encoding (`initial value N does not fit …`) | 5 | `crash`: never compared |
 | refused: generation error, full table | 1 | `crash`: never compared |
 | generator crash: a generation stop whose message is a Rust panic, or none (`no error message`, as after a signal) | 3 | `crash`: never compared, reported as a `fault` |

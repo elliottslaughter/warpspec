@@ -12,12 +12,12 @@ from collections import Counter
 
 
 # TLC's property failures: the exit code and the `violation.kind` warpspec reports for each
-# (a safety failure is an invariant's, which carries no kind). Action and initial properties
-# take warpspec's current exit, 12, until it gives them TLC's 13
+# (a safety failure is an invariant's, which carries no kind). TLC exits 13 for action and
+# initial properties, as for liveness
 VIOLATIONS = {
     "safety failure": (12, None),
-    "action property failure": (12, "action"),
-    "initial property failure": (12, "initial"),
+    "action property failure": (13, "action"),
+    "initial property failure": (13, "initial"),
     "liveness failure": (13, "temporal"),
 }
 

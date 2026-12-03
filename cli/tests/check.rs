@@ -1584,7 +1584,7 @@ State 6: <Send(p2,0)>
             "--gpu",
             "--json",
         ]);
-        assert_eq!(action.status.code(), Some(12), "{}", stdout(&action));
+        assert_eq!(action.status.code(), Some(13), "{}", stdout(&action));
         let v = json(&action);
         assert_eq!(v["backend"], "metal", "{v}");
         assert_eq!(v["violation"]["kind"], "action");
@@ -1645,7 +1645,7 @@ State 6: <Send(p2,0)>
             "--json",
         ];
         let auto = run(&args);
-        assert_eq!(auto.status.code(), Some(12), "{}", stdout(&auto));
+        assert_eq!(auto.status.code(), Some(13), "{}", stdout(&auto));
         let v = json(&auto);
         assert_eq!(v["backend"], "cpu", "{v}");
         assert_eq!(v["violation"]["kind"], "initial", "{v}");
@@ -1685,7 +1685,7 @@ State 6: <Send(p2,0)>
             "--no-trace",
             "--json",
         ]);
-        assert_eq!(init.status.code(), Some(12), "{}", stdout(&init));
+        assert_eq!(init.status.code(), Some(13), "{}", stdout(&init));
         let v = json(&init);
         assert_eq!(v["backend"], "cpu", "{v}");
         assert_eq!(v["violation"]["property"], "P", "{v}");
@@ -2131,7 +2131,7 @@ fn liveness_and_action_properties_check_with_tlc_exit_codes() {
         "--cpu",
         "--json",
     ]);
-    assert_eq!(act_fail.status.code(), Some(12), "{}", stdout(&act_fail));
+    assert_eq!(act_fail.status.code(), Some(13), "{}", stdout(&act_fail));
     let v = json(&act_fail);
     assert_eq!(v["result"], "violation");
     assert_eq!(v["violation"]["kind"], "action");

@@ -159,6 +159,10 @@ Master's #19 ("Raise TLC's evaluation errors in TLC's order") has since addresse
 - **F1 still matches TLC.**
 - **F3, F4, F9 and F2 still disagree with TLC.** This covers `FuzzTupleGrow`, `FuzzFnDomainGrow`, `FuzzEvalOrder`, `FuzzPropInitExit`, `FuzzPropBoxBoxExit` and `FuzzParamLabel`.
 
+## F9 since
+
+warpspec now exits 13 for a PROPERTY that fails in an initial state or on a step, and checks `[][]P` as `[]P` with exit 12. So `FuzzPropInitExit` exits 13 and `FuzzPropBoxBoxExit` exits 12, as TLC does. Only the two regress candidates were rerun, with a debug build on the CPU, not the family's eight entries.
+
 ## Disagreements TLC gives no verdict on
 
 A recheck counts as agreement on the same basis as the report: for two failures, the same failure class, not the same code. For example, 29152982931d agrees with TLC exiting 75 and warpspec 76.

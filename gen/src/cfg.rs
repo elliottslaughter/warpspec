@@ -3,12 +3,19 @@
 //!
 //! TLC reads `X = [M]v` as the value v for the definition X of module M, which replaces X's
 //! body wherever M is extended or instantiated, as `X <-[M] Y` replaces it by the definition Y
+//!
+//! TLC reads the entries `F(a, b) = v` for an operator constant F as a table, which a call
+//! `F(x, y)` looks up: the first entry for the arguments gives the value, and a call with
+//! arguments no entry names is an error
 
+use color_eyre::eyre::{Result, eyre};
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use warpspec_syntax::cfg::{self as syntax, Constant, Name};
 use warpspec_syntax::lower::{Ast, Def, Module};
+
+use crate::config_error;
 
 pub use warpspec_syntax::cfg::Value;
 
@@ -18,6 +25,16 @@ pub struct ScopedValue {
     pub module: String,
     pub name: String,
     pub value: Value,
+}
+
+/// The entries `F(a, b) = v` for one operator constant F, in order
+#[derive(Debug, Clone)]
+pub struct Table {
+    pub name: String,
+    /// How many arguments every entry gives
+    pub arity: usize,
+    /// Each entry's arguments and value
+    pub rows: Vec<(Vec<Value>, Value)>,
 }
 
 /// The cfg's sections the generator reads, without the scoped values, which are kept apart
@@ -31,6 +48,8 @@ pub struct Base {
     pub substitutions: Vec<(String, String)>,
     /// each `X <-[M] Y`, as (M, X, Y)
     pub scoped_substitutions: Vec<(String, String, String)>,
+    /// the `F(a, b) = v` tables, in the order of each F's first entry
+    pub tables: Vec<Table>,
     pub invariants: Vec<String>,
     pub properties: Vec<String>,
     pub constraints: Vec<String>,
@@ -53,10 +72,48 @@ fn plain(n: &Name) -> bool {
         && n.as_str().chars().any(|c| c.is_alphabetic())
 }
 
-/// Reads and parses the cfg in `path`, refusing the entries the generator does not evaluate
-pub fn parse(path: &Path) -> Result<Cfg, String> {
-    let c = syntax::parse_file(path).map_err(|e| e.to_string())?;
-    from_config(c)
+/// Reads and parses the cfg in `path`, refusing the entries the generator does not evaluate.
+/// A cfg that does not parse, or gives a table entries of different arities, is rejected as
+/// TLC rejects it
+pub fn parse(path: &Path) -> Result<Cfg> {
+    let c = syntax::parse_file(path).map_err(|e| config_error(e.to_string()))?;
+    let tables = tables(&c)?;
+    let mut cfg = from_config(c).map_err(|e| eyre!(e))?;
+    cfg.base.tables = tables;
+    Ok(cfg)
+}
+
+/// The unscoped `F(a, b) = v` entries, grouped by F
+fn tables(c: &syntax::Config) -> Result<Vec<Table>> {
+    let mut tables: Vec<Table> = Vec::new();
+    for entry in &c.constants {
+        let Constant::Point {
+            name,
+            args,
+            module: None,
+            value,
+        } = entry
+        else {
+            continue;
+        };
+        let row = (args.clone(), value.clone());
+        match tables.iter_mut().find(|t| t.name == name.as_str()) {
+            Some(t) if t.arity != args.len() => {
+                return Err(config_error(format!(
+                    "the cfg gives the operator {name} {} and {} arguments",
+                    t.arity,
+                    args.len()
+                )));
+            }
+            Some(t) => t.rows.push(row),
+            None => tables.push(Table {
+                name: name.as_str().to_string(),
+                arity: args.len(),
+                rows: vec![row],
+            }),
+        }
+    }
+    Ok(tables)
 }
 
 fn from_config(c: syntax::Config) -> Result<Cfg, String> {
@@ -69,9 +126,11 @@ fn from_config(c: syntax::Config) -> Result<Cfg, String> {
     for entry in &c.constants {
         let name = entry.name();
         match entry {
-            Constant::Point { .. } => {
+            Constant::Point {
+                module: Some(m), ..
+            } => {
                 return Err(format!(
-                    "CONSTANT {name}(..) = v: a value of an operator constant at given arguments is not supported"
+                    "CONSTANT {name}(..) = [{m}] v: a value of module {m}'s operator at given arguments is not supported"
                 ));
             }
             Constant::Replace { by, .. } if !plain(by) => {
@@ -100,6 +159,7 @@ fn from_config(c: syntax::Config) -> Result<Cfg, String> {
                 .scoped_replacements()
                 .map(|(m, x, y)| (s(m), s(x), s(y)))
                 .collect(),
+            tables: Vec::new(),
             invariants: names(&c.invariants),
             properties: names(&c.properties),
             constraints: names(&c.constraints),
@@ -122,6 +182,52 @@ fn from_config(c: syntax::Config) -> Result<Cfg, String> {
 /// The name the definition X of module M reads its cfg value under; no TLA+ name holds a `[`
 pub fn value_name(module: &str, name: &str) -> String {
     format!("[{module}]{name}")
+}
+
+/// The name of the constant that holds the table of the operator `name`, as a function from
+/// the tuple of its arguments
+pub fn table_name(name: &str) -> String {
+    format!("[cfg]{name}")
+}
+
+/// Defines `[cfg]F(p1, ..., pn) == [cfg]F[<<p1, ..., pn>>]` beside the declaration of the
+/// operator constant F, and gives its name, which replaces F. TLC refuses a table for a name
+/// the spec does not declare, and one whose arity is not the declared one
+pub fn install_table(modules: &mut [Module], t: &Table) -> Result<String> {
+    let Some(md) = modules.iter_mut().find(|m| m.constants.contains(&t.name)) else {
+        let defined = modules
+            .iter()
+            .any(|m| m.defs.iter().any(|d| d.name == t.name));
+        return Err(if defined {
+            eyre!(
+                "CONSTANT {}(..) = v: a value of the definition {} at given arguments is not supported",
+                t.name,
+                t.name
+            )
+        } else {
+            config_error(format!(
+                "the cfg gives a value of {} at given arguments, but the spec declares no constant {}",
+                t.name, t.name
+            ))
+        });
+    };
+    let declared = md.constant_arity.get(&t.name).copied().unwrap_or(0);
+    if declared != t.arity {
+        return Err(config_error(format!(
+            "the cfg gives the operator {} {} arguments, but the spec declares it with {declared}",
+            t.name, t.arity
+        )));
+    }
+    let name = table_name(&t.name);
+    let params: Vec<String> = (1..=t.arity).map(|i| format!("p{i}")).collect();
+    let args = params.iter().cloned().map(Ast::Ident).collect();
+    md.defs.push(Rc::new(Def {
+        name: format!("{name}()"),
+        op_arity: vec![0; t.arity],
+        params,
+        body: Ast::App(Box::new(Ast::Ident(name.clone())), vec![Ast::Tuple(args)]),
+    }));
+    Ok(format!("{name}()"))
 }
 
 /// Replaces the body of module `s.module`'s definition `s.name`, in every module that
@@ -236,6 +342,36 @@ mod tests {
         assert!(err.contains("Main.cfg"), "{err}");
     }
 
+    /// The `F(a, b) = v` entries make one table per operator, in the order of their first
+    /// entries, and entries of two arities for one operator are a cfg error, as in TLC
+    #[test]
+    fn point_values_make_tables() {
+        let src = "CONSTANTS\n  F(1, a) = 2\n  G(<<1>>) = -1\n  F(2, b) = {}\nINIT Init\n";
+        let parsed = tables(&syntax::parse("Main.cfg", src).unwrap()).unwrap();
+        let shown: Vec<String> = parsed
+            .iter()
+            .map(|t| {
+                let rows: Vec<String> = t
+                    .rows
+                    .iter()
+                    .map(|(args, v)| {
+                        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+                        format!("({}) = {v}", args.join(", "))
+                    })
+                    .collect();
+                format!("{}/{}: {}", t.name, t.arity, rows.join("; "))
+            })
+            .collect();
+        assert_eq!(shown, ["F/2: (1, a) = 2; (2, b) = {}", "G/1: (<<1>>) = -1"]);
+        let mixed = syntax::parse("Main.cfg", "CONSTANTS\n  F(1) = 2\n  F(1, 2) = 3\n").unwrap();
+        let err = tables(&mixed).expect_err("two arities");
+        assert_eq!(
+            err.to_string(),
+            "the cfg gives the operator F 1 and 2 arguments"
+        );
+        assert!(err.downcast_ref::<crate::Rejected>().is_some());
+    }
+
     /// Entries TLC reads that the generator does not evaluate are refused, not dropped
     #[test]
     fn unsupported_entries_are_refused() {
@@ -245,7 +381,7 @@ mod tests {
                 "POSTCONDITION Done",
             ),
             ("INIT Init\nNEXT Next\n_PERIODIC Tick\n", "_PERIODIC Tick"),
-            ("CONSTANT F(1) = 2\nINIT Init\n", "F(..) = v"),
+            ("CONSTANT F(1) = [M] 2\nINIT Init\n", "F(..) = [M] v"),
             ("CONSTANT I!D = 2\nINIT Init\n", "I!D"),
             ("CONSTANT I!D <- E\nINIT Init\n", "I!D"),
             ("CONSTANT ++ <- Plus\nINIT Init\n", "++"),

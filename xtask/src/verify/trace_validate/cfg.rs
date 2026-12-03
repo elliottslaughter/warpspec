@@ -51,6 +51,10 @@ fn value(v: &Value) -> String {
             let items: Vec<String> = items.iter().map(value).collect();
             format!("{{{}}}", items.join(", "))
         }
+        Value::Tuple(items) => {
+            let items: Vec<String> = items.iter().map(value).collect();
+            format!("<<{}>>", items.join(", "))
+        }
     }
 }
 

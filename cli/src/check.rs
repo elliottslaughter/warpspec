@@ -159,32 +159,51 @@ pub struct Inputs {
 }
 
 impl Inputs {
-    /// `cfg`, or the .cfg named like the spec beside it
+    /// `cfg`, or the .cfg named like the spec beside it. As in TLC, which reads the cfg
+    /// first, a missing cfg is a cfg error (exit 151) even when the spec is missing too, and
+    /// a missing spec a spec error (exit 150)
     pub fn resolve(spec: &Path, cfg: Option<&Path>) -> Result<Self, Stop> {
         let usage = |m: String| Stop::new(StopKind::Usage, m);
-        if !spec.is_file() {
-            return Err(usage(format!("spec {} not found", spec.display())));
-        }
         if spec.extension().is_none_or(|e| e != "tla") {
             return Err(usage(format!("spec {} is not a .tla file", spec.display())));
         }
-        let spec =
-            std::path::absolute(spec).map_err(|e| usage(format!("{}: {e}", spec.display())))?;
+        let missing_spec = !spec.is_file();
+        let also = || match missing_spec {
+            true => format!(", nor is the spec {}", spec.display()),
+            false => String::new(),
+        };
         let cfg = match cfg {
             Some(c) if c.is_file() => c.to_path_buf(),
-            Some(c) => return Err(usage(format!("config {} not found", c.display()))),
+            Some(c) => {
+                return Err(Stop::new(
+                    StopKind::Config,
+                    format!("config {} not found{}", c.display(), also()),
+                ));
+            }
             None => {
                 let c = spec.with_extension("cfg");
                 if !c.is_file() {
-                    return Err(usage(format!(
-                        "no config given and {} does not exist",
-                        c.display()
-                    ))
+                    return Err(Stop::new(
+                        StopKind::Config,
+                        format!(
+                            "no config given and {} does not exist{}",
+                            c.display(),
+                            also()
+                        ),
+                    )
                     .with_hint("pass the .cfg as the second argument"));
                 }
                 c
             }
         };
+        if missing_spec {
+            return Err(Stop::new(
+                StopKind::Spec,
+                format!("spec {} not found", spec.display()),
+            ));
+        }
+        let spec =
+            std::path::absolute(spec).map_err(|e| usage(format!("{}: {e}", spec.display())))?;
         let cfg =
             std::path::absolute(&cfg).map_err(|e| usage(format!("{}: {e}", cfg.display())))?;
         Ok(Self { spec, cfg })

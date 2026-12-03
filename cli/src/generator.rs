@@ -162,7 +162,7 @@ pub fn generate(
                 ),
             ));
         }
-        return Err(parse_generator_failure(&stderr));
+        return Err(parse_generator_failure(&stderr, output.status.code()));
     }
 
     let text = strip_ansi(&stderr);

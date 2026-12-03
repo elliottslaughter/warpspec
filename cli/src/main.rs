@@ -2,11 +2,16 @@
 //! generator, compiles the generated model against the host driver into a cached runner,
 //! runs it on the GPU or the CPU and prints a TLC-style summary or one JSON object
 //!
-//! Exit codes are TLC 1.8.0's: 0 no error, 10 a false assumption, 11 deadlock, 12 invariant or
-//! safety property violated, 13 temporal/liveness property violated, 76 an error evaluating an
-//! invariant, 75 one computing a successor, and 1 for anything that stopped the check itself
-//! (usage, an unsupported construct, a build failure, a full table). A check paused at a
-//! checkpoint (`--checkpoint`, then Ctrl-C or SIGTERM) exits 3 and resumes with `--recover`
+//! Exit codes are TLC's: 0 no error, 10 a false assumption, 11 deadlock, 12 an invariant or a
+//! `[]P` property violated, 13 a temporal, initial-state or action (`[][A]_v`) property
+//! violated, 76 an error evaluating an invariant, 75 one computing a successor, 150 a spec that
+//! is missing or that SANY rejects, 151 a cfg that is missing, does not parse or names what the
+//! spec does not define, and 1 for anything else that stopped the check itself (usage, an
+//! unsupported construct, a build failure, a full table). A check paused at a checkpoint
+//! (`--checkpoint`, then Ctrl-C or SIGTERM) exits 3 and resumes with `--recover`
+//!
+//! `warpspec tlc` takes TLC's own command line (`-config`, `-workers`, `-tool`, ...) and prints
+//! TLC's messages; see `tlc.rs`
 //!
 //! On macOS the GPU is Metal: the generator also lowers the model to MSL, which the CLI
 //! compiles and searches in-process, so a GPU check needs no rustc (`metal` feature, on by
@@ -30,6 +35,7 @@ mod proc;
 mod report;
 mod runner;
 mod runtime;
+mod tlc;
 mod zero_rustc;
 
 use std::ffi::OsString;
@@ -58,6 +64,11 @@ struct Cli {
 enum Cmd {
     /// Check a spec: generate, compile (cached) and run the model checker
     Check(Box<CheckArgs>),
+    /// Check a spec with TLC's command line: `warpspec tlc [-option] SPEC[.tla]` takes
+    /// TLC's options, prints TLC's messages (framed for tools with -tool) and exits with TLC's
+    /// exit codes; `warpspec tlc -help` lists the options
+    #[command(disable_help_flag = true)]
+    Tlc(TlcArgs),
     /// Only generate the Rust model for a spec and cfg (what `check` compiles)
     Gen(GenArgs),
     /// Find the C compiler that builds models compiled to C into shared libraries, and
@@ -71,6 +82,13 @@ enum Cmd {
     /// starts it, with the command line a rustc-built runner takes
     #[command(name = "__runner", hide = true)]
     Runner(RunnerArgs),
+}
+
+#[derive(Args)]
+struct TlcArgs {
+    /// TLC's options and the spec, as `java tlc2.TLC` takes them
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<OsString>,
 }
 
 #[derive(Args)]
@@ -345,6 +363,7 @@ fn main() -> ExitCode {
             finish(&report, json)
         }
         Cmd::Runner(args) => zero_rustc::runner_main(args.installed(), args.args),
+        Cmd::Tlc(args) => tlc::main(&args.args),
         Cmd::Gen(args) => {
             let flags = generator::GenFlags {
                 libs: args.generator.libs,

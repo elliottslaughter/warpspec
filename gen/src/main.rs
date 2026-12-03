@@ -105,6 +105,41 @@ impl std::fmt::Display for NotLowered {
 
 impl std::error::Error for NotLowered {}
 
+/// A spec or cfg that TLC rejects too. The generator exits with TLC's exit code for it, so the
+/// CLI reports it as TLC does
+#[derive(Debug)]
+pub enum Rejected {
+    /// SANY rejects the spec, or a module it needs cannot be read: TLC's exit 150
+    Spec(String),
+    /// The cfg does not parse, or names what the spec does not define: TLC's exit 151
+    Config(String),
+}
+
+impl Rejected {
+    /// TLC's exit code for the rejection
+    fn exit_code(&self) -> i32 {
+        match self {
+            Self::Spec(_) => 150,
+            Self::Config(_) => 151,
+        }
+    }
+}
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spec(m) | Self::Config(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for Rejected {}
+
+/// A cfg that names what the spec does not define, or that does not parse
+pub fn config_error(message: impl Into<String>) -> color_eyre::Report {
+    Rejected::Config(message.into()).into()
+}
+
 /// What loading the modules learned about them, beyond their definitions
 #[derive(Default)]
 struct Uses {
@@ -195,15 +230,8 @@ fn check_spec(args: &Args, uses: &mut Uses) -> Result<Sources> {
     });
     let checked = check_file(&args.spec, &library);
     if !checked.accepted() {
-        bail!(
-            "{}",
-            checked
-                .errors()
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
+        let errors: Vec<String> = checked.errors().iter().map(ToString::to_string).collect();
+        return Err(Rejected::Spec(errors.join("\n")).into());
     }
     let mut sources = Sources {
         modules: HashMap::new(),
@@ -821,11 +849,24 @@ fn check_no_behavior(
         ("SYMMETRY", usize::from(cfg.symmetry.is_some())),
     ];
     if let Some((what, _)) = listed.iter().find(|(_, n)| *n > 0) {
-        bail!("the cfg names {what} but neither SPECIFICATION nor INIT and NEXT");
+        return Err(config_error(format!(
+            "the cfg names {what} but neither SPECIFICATION nor INIT and NEXT"
+        )));
     }
     if let Some(m) = skipped.first() {
         bail!("INSTANCE {m} did not load or expand");
     }
+    check_constants(modules, defs, cfg)
+}
+
+/// Checks that the cfg gives every constant of the root module and the modules it extends a
+/// value, a replacement or a table, and replaces only by definitions, as TLC requires before
+/// it checks anything
+fn check_constants(
+    modules: &[Module],
+    defs: &HashMap<String, &Def>,
+    cfg: &cfg::Base,
+) -> Result<()> {
     let given: BTreeSet<&str> = cfg
         .constants
         .iter()
@@ -837,14 +878,18 @@ fn check_no_behavior(
         .flat_map(|m| &m.constants)
         .find(|c| !given.contains(c.as_str()))
     {
-        bail!("constant {c} has no value in the cfg");
+        return Err(config_error(format!(
+            "constant {c} has no value in the cfg"
+        )));
     }
     if let Some((x, y)) = cfg
         .substitutions
         .iter()
         .find(|(_, y)| !defs.contains_key(y.as_str()))
     {
-        bail!("the cfg substitutes {y}, which is not defined, for {x}");
+        return Err(config_error(format!(
+            "the cfg substitutes {y}, which is not defined, for {x}"
+        )));
     }
     Ok(())
 }
@@ -856,6 +901,7 @@ fn cfg_cv(v: &cfg::Value) -> CV {
         cfg::Value::Bool(b) => CV::Bool(*b),
         cfg::Value::Model(s) => CV::Model(s.clone()),
         cfg::Value::Set(xs) => CV::set(xs.iter().map(cfg_cv).collect()),
+        cfg::Value::Tuple(xs) => CV::Tup(xs.iter().map(cfg_cv).collect()),
     }
 }
 
@@ -928,6 +974,10 @@ impl<'a> Gen<'a> {
             {
                 out.push(&xs[0]);
                 true
+            }
+            // [][]P is []P, which TLC checks as an invariant too
+            Ast::Temporal("[]", xs) if matches!(xs.as_slice(), [Ast::Temporal("[]", _)]) => {
+                self.boxed_state_preds(&xs[0], out)
             }
             Ast::Ident(n)
                 if !self.vars.contains(n)
@@ -1199,9 +1249,9 @@ fn compile_staged(
         .flat_map(|m| &m.defs)
         .any(|d| writes_cdot(&d.body));
     let cfg::Cfg {
-        base: cfg,
+        base: mut cfg,
         scoped_values,
-    } = cfg::parse(&args.cfg).map_err(|e| eyre!(e))?;
+    } = cfg::parse(&args.cfg)?;
     // before the cfg's scoped overrides, which find a renamed definition by its origin and
     // then put the root module's names into it
     let shared = rename_local_clashes(&mut modules, &mut uses, &name);
@@ -1242,6 +1292,19 @@ fn compile_staged(
         }
         cfg::scope_value(&mut modules, &uses.instance_params, s).map_err(|e| eyre!(e))?;
     }
+    // each `F(a, b) = v` table becomes a constant function and a definition reading it,
+    // which replaces F
+    let mut tables = Vec::new();
+    for t in std::mem::take(&mut cfg.tables) {
+        let def = cfg::install_table(&mut modules, &t)?;
+        let graph = t.rows.iter().map(|(args, v)| {
+            let key = CV::Tup(args.iter().map(cfg_cv).collect());
+            (key, cfg_cv(v))
+        });
+        // the sort is stable and keeps the first of equal keys, so the first entry wins, as in TLC
+        tables.push((cfg::table_name(&t.name), CV::fun(graph.collect())));
+        cfg.substitutions.push((t.name, def));
+    }
     // after the cfg's scoped overrides, which can tell apart two definitions that were alike
     check_one_definition(&modules)?;
     if cfg.view.is_some() {
@@ -1280,6 +1343,7 @@ fn compile_staged(
             Some((k.1, Rc::new(set.iter().cloned().collect())))
         })
         .collect();
+    check_constants(&modules, &defs, &cfg)?;
     let inst_scope = stage::instance_scopes(&defs, &fresh_sets);
     let mut g = Gen {
         defs,
@@ -1294,6 +1358,7 @@ fn compile_staged(
                     .iter()
                     .map(|s| (cfg::value_name(&s.module, &s.name), cfg_cv(&s.value))),
             )
+            .chain(tables)
             .collect(),
         subst: cfg.substitutions.iter().cloned().collect(),
         abstract_vars: std::mem::take(&mut uses.abstract_vars),
@@ -1314,15 +1379,29 @@ fn compile_staged(
     let no_behavior = cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none();
     let assume_notes = check_assumes(&g, &modules, no_behavior)?;
     let mut fair_src = Vec::new();
+    let undefined = |what: &str, n: &str| {
+        config_error(format!(
+            "the {what} {n} named in the cfg is not defined in the spec"
+        ))
+    };
     let (init_ast, next_ast): (&Ast, &Ast) = match (&cfg.spec, &cfg.init, &cfg.next) {
         (Some(s), _, _) => {
+            if !g.defs.contains_key(s.as_str()) {
+                return Err(undefined("SPECIFICATION", s));
+            }
             let (i, n, f) = g.spec_parts(s).map_err(e)?;
             fair_src = f;
             (i, n)
         }
         (None, Some(i), Some(n)) => (
-            &g.defs.get(i.as_str()).ok_or(eyre!("no {i}"))?.body,
-            &g.defs.get(n.as_str()).ok_or(eyre!("no {n}"))?.body,
+            &g.defs
+                .get(i.as_str())
+                .ok_or_else(|| undefined("INIT", i))?
+                .body,
+            &g.defs
+                .get(n.as_str())
+                .ok_or_else(|| undefined("NEXT", n))?
+                .body,
         ),
         (None, None, None) if g.vars.is_empty() => {
             check_no_behavior(&modules, &g.defs, &cfg, &skipped)?;
@@ -1330,7 +1409,11 @@ fn compile_staged(
             let none: &'static Ast = Box::leak(Box::new(Ast::Bool(false)));
             (none, none)
         }
-        _ => bail!("the cfg names neither SPECIFICATION nor INIT and NEXT"),
+        _ => {
+            return Err(config_error(
+                "the cfg names neither SPECIFICATION nor INIT and NEXT",
+            ));
+        }
     };
 
     // a PROPERTY that is []P for a state predicate P is an invariant to TLC as well; the
@@ -1344,7 +1427,10 @@ fn compile_staged(
         ..Default::default()
     };
     for n in &cfg.properties {
-        let d = g.defs.get(n.as_str()).ok_or(eyre!("no property {n}"))?;
+        let d = g
+            .defs
+            .get(n.as_str())
+            .ok_or_else(|| undefined("PROPERTY", n))?;
         let mut ps = Vec::new();
         if d.params.is_empty() && g.boxed_state_preds(&d.body, &mut ps) {
             notes.push(format!(
@@ -1399,7 +1485,10 @@ fn compile_staged(
     // types from `v \in S` conjuncts of the invariants, then bounds
     let mut inv_conj = Vec::new();
     for n in &cfg.invariants {
-        let d = g.defs.get(n.as_str()).ok_or(eyre!("no invariant {n}"))?;
+        let d = g
+            .defs
+            .get(n.as_str())
+            .ok_or_else(|| undefined("INVARIANT", n))?;
         g.conjuncts(&d.body, &None, &mut inv_conj).map_err(e)?;
     }
     let mut types: Vec<(String, Ty)> = Vec::new();
@@ -1475,7 +1564,10 @@ fn compile_staged(
     }
     let mut con_conj = Vec::new();
     for n in &cfg.constraints {
-        let d = g.defs.get(n.as_str()).ok_or(eyre!("no constraint {n}"))?;
+        let d = g
+            .defs
+            .get(n.as_str())
+            .ok_or_else(|| undefined("CONSTRAINT", n))?;
         g.conjuncts(&d.body, &None, &mut con_conj).map_err(e)?;
     }
     let mut residual = Vec::new();
@@ -1551,7 +1643,7 @@ fn compile_staged(
             let d = g
                 .defs
                 .get(n.as_str())
-                .ok_or(eyre!("no SYMMETRY definition {n}"))?;
+                .ok_or_else(|| undefined("SYMMETRY", n))?;
             let mut gens = Vec::new();
             g.sym_gens(&None, &d.body, &mut gens)
                 .map_err(|m| eyre!("SYMMETRY {n}: {m}"))?;
@@ -1737,7 +1829,7 @@ fn compile_staged(
                 let d = g
                     .defs
                     .get(n.as_str())
-                    .ok_or(eyre!("no action constraint {n}"))?;
+                    .ok_or_else(|| undefined("ACTION_CONSTRAINT", n))?;
                 let r = g
                     .ev(&mut b, &None, &d.body)
                     .map_err(|m| eyre!("ACTION_CONSTRAINT {n}: {m}"))?;
@@ -2015,6 +2107,18 @@ fn distinct_outputs(inputs: &[(&str, &Path)], outputs: &[(&str, &Path)]) -> Resu
 
 fn main() -> Result<()> {
     color_eyre::install()?;
+    let out = run();
+    if let Err(e) = &out
+        && let Some(rejected) = e.downcast_ref::<Rejected>()
+    {
+        // printed as returning the error prints it, with TLC's exit code
+        eprintln!("Error: {e:?}");
+        std::process::exit(rejected.exit_code());
+    }
+    out
+}
+
+fn run() -> Result<()> {
     let args = Args::parse();
     let lowerings: Vec<(Dialect, &PathBuf)> = [
         (Dialect::Msl, &args.emit_msl),

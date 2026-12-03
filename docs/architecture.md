@@ -294,6 +294,37 @@ The walk keeps its path, so a failing behavior is its own counterexample. It is 
 | `failing_trace` | The failing behavior's number, counting from 0, or `null` |
 | `seconds`, `states_per_s` | Time spent walking, and `states_generated` per second |
 
+## Exit codes and TLC's command line
+
+`warpspec check` and `warpspec tlc` exit with TLC's codes (`cli/src/outcome.rs`), which `cli/tests/tlc.rs` checks fixture by fixture against TLC 2026.12.01 whenever `TLA2TOOLS_JAR` (or `tools/tla2tools.jar`) and `java` are present:
+
+| Outcome | Exit |
+|---|---:|
+| no error | 0 |
+| an ASSUME that is false | 10 |
+| a deadlock | 11 |
+| an invariant, or a `[]P` or `[][]P` PROPERTY, violated | 12 |
+| a temporal PROPERTY, or one that fails in an initial state or on a step (`[][A]_v`), violated | 13 |
+| an error evaluating an action | 75 |
+| an error evaluating an invariant | 76 |
+| a spec SANY rejects, or a spec file that is missing | 150 |
+| a cfg TLC rejects: malformed, missing, naming an operator the spec does not define, or leaving a CONSTANT without a value | 151 |
+| anything else that stops the check (a usage error, a construct warpspec cannot lower, a capacity limit) | 1 |
+
+As in TLC, the cfg is read before the spec, so a check with neither file exits 151. In `--json`, a rejected spec or cfg is a stop whose `error.kind` is `spec` or `config`.
+
+`warpspec tlc [-option] SPEC[.tla]` (`cli/src/tlc.rs`) takes TLC's own command line and runs `warpspec check` with it, so a script or tool written for `java tlc2.TLC` can call warpspec instead. It reads `-config` (relative to the working directory, then to the spec's), `-deadlock`, `-workers N|auto`, `-continue`, `-dfid N`, `-simulate [num=N]` with `-depth` and `-seed`, `-checkpoint MIN` with `-metadir`, `-recover DIR`, `-tool` and `-nowarning`, and finds `SPEC.cfg` beside the spec when no `-config` names one. Options that only tune TLC itself (`-cleanup`, `-terse`, `-gzip`, `-coverage`, `-fp`, `-fpbits`, `-fpmem`, `-maxSetSize`, `-noGenerateSpecTE`, `-teSpecOutDir`, `-lncheck`, `-aril`, `-difftrace`, `-view`) are accepted with a warning that says why each is ignored. Options whose output warpspec cannot produce (`-dump`, `-dumpTrace`, `-generateSpecTE`, `-userFile`, `-debugger`, `-postcondition`) are refused by name, with the reason, rather than ignored. An unknown option, a missing or malformed value, or two options TLC will not combine (`-simulate` with `-continue`, `-dfid` or `-checkpoint`; `-dfid` or `-checkpoint` with `-continue`; `-checkpoint` with `-dfid`) is TLC's message 1102 and exit 1.
+
+The output is TLC's messages in TLC's order: the version, the mode, SANY's start and finish, `Starting...`, the initial states, the verdict with its counterexample, the state counts, the depth and `Finished in`. With `-tool`, each message is framed as TLC frames it, `@!@!@STARTMSG <code>:<class> @!@!@` and `@!@!@ENDMSG <code> @!@!@` around the text, with TLC's codes (2110 for an invariant, 2114 for a deadlock, 2116 for a temporal property, 2217 for each state of a trace, and so on) and classes (0 information, 1 error, 3 warning, 4 state), so a tool that parses TLC's `-tool` output reads warpspec's.
+
+Defaults differ from TLC's where TLC's would make warpspec slower or never stop: `-workers` defaults to `auto` rather than 1, `-simulate` walks 10000 behaviors rather than running until stopped, and checkpointing is off unless `-checkpoint` asks for it, where TLC saves every 30 minutes. The backend is chosen as `warpspec check` chooses it.
+
+warpspec departs from TLC's exit codes in three places:
+
+- an `Assert` that fails in an action exits 75, where TLC exits 14. Every backend raises one overflow flag for a failed `Assert`, an out-of-domain read and a value outside the encoding, so the runner cannot tell the `Assert` apart
+- an error evaluating Init is found when the generator computes the initial states, and stops the check with exit 1, where TLC exits 75
+- `-continue` (and `warpspec check --continue`) exits with the code of the first failure it found, where TLC exits 0 after a search that went past violations
+
 ## Errors and refusals
 
 The generator is designed to stop with an error naming any construct it cannot lower rather than emitting an approximate model; the TLC sweep checks that goal on the corpus. Text from the spec or cfg (labels, notes, names, string and model values) reaches the generated Rust only through `gen/src/text.rs`: comments escape everything outside printable ASCII, string literals escape quotes and backslashes too, and the trace module's template is filled in one pass, so no spec text can end a comment or literal and be compiled (`specs/regress/HostileText.tla` and `gen/tests/hostile_text.rs` check this). At run time:

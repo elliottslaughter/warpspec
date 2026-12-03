@@ -1,0 +1,1178 @@
+//! `warpspec tlc`: TLC's command line over `warpspec check`, for the scripts, editors and agents
+//! written for `java tlc2.TLC`. It takes TLC's single-dash options and the spec as TLC names it
+//! (`Spec` or `Spec.tla`, with `Spec.cfg` beside it unless `-config` names another), prints
+//! TLC's messages, framed as TLC's `-tool` frames them when asked, and exits with TLC's exit
+//! codes
+//!
+//! A TLC option with no counterpart in warpspec is either ignored with a warning, when it only
+//! tunes TLC itself (`-fpmem`, `-gzip`), or refused with an error naming it, when ignoring it
+//! would lose what the user asked for (`-dump`)
+
+use std::ffi::OsString;
+use std::fmt;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::SystemTime;
+
+use crate::backend::BackendChoice;
+use crate::check::{self, CheckOptions, Threads};
+use crate::cpu_backend::{self, CpuBackendChoice};
+use crate::generator::GenFlags;
+use crate::outcome::{EvalError, OverflowSite, Stop, StopKind, Verdict};
+use crate::report::{self, Draft, Mode, Report};
+use crate::runner;
+
+/// TLC's message code for a command line it cannot run
+const CODE_BAD_COMMAND_LINE: u16 = 1102;
+/// TLC's code for a message with no code of its own (`EC.GENERAL`)
+const CODE_GENERAL: u16 = 1000;
+
+const USAGE: &str = "Usage: warpspec tlc [-option] SPEC[.tla]";
+
+const HELP: &str = "\
+warpspec tlc: check a spec with TLC's command line
+
+Usage: warpspec tlc [-option] SPEC[.tla]
+
+Runs `warpspec check` on SPEC.tla with the cfg beside it, printing TLC's messages and exiting
+with TLC's exit codes: 0 no error, 10 assumption, 11 deadlock, 12 safety, 13 liveness or an
+initial-state or action property, 75 and 76 evaluation errors, 150 a spec SANY rejects, 151 a
+cfg TLC rejects, and 1 for anything else that stopped the check.
+
+Options:
+  -config FILE        the cfg [default: SPEC.cfg]
+  -deadlock           do not check for deadlock
+  -workers N|auto     CPU worker threads [default: auto, where TLC's is 1]
+  -continue           keep checking past violations
+  -dfid N             depth-first iterative deepening to behaviors of at most N states
+  -simulate [num=N]   walk N random behaviors [default: 10000, where TLC's is unbounded]
+  -depth N            with -simulate, the most steps a behavior takes [default: 100]
+  -seed N             with -simulate, the seed of every random choice
+  -checkpoint MIN     save the search every MIN minutes into -metadir; 0 saves none
+                      [default: 0, where TLC's is 30]
+  -recover DIR        resume the search a checkpoint in DIR saved
+  -metadir DIR        where -checkpoint saves [default: SPEC's directory/states/TIME]
+  -tool               frame each message for tools, as TLC's -tool does
+  -nowarning          print no warnings
+  -cleanup, -terse, -gzip, -coverage MIN, -fp N, -fpbits N, -fpmem X, -maxSetSize N,
+  -noGenerateSpecTE, -teSpecOutDir DIR, -lncheck WHEN, -aril N, -difftrace, -view
+                      accepted and ignored with a warning: they tune TLC itself
+  -dump, -dumpTrace, -generateSpecTE, -userFile, -debugger, -postcondition
+                      refused: warpspec has no counterpart yet
+
+The backend is chosen as `warpspec check` chooses it: the GPU when there is one, else the CPU.
+`warpspec check --help` lists warpspec's own options.";
+
+/// TLC options that only tune TLC itself, which are accepted and ignored with a warning, with
+/// whether each takes a value and why it is ignored
+const IGNORED: &[(&str, bool, &str)] = &[
+    (
+        "-cleanup",
+        false,
+        "warpspec leaves no states directory to clean up",
+    ),
+    (
+        "-terse",
+        false,
+        "warpspec prints values as TLC does without it",
+    ),
+    ("-gzip", false, "warpspec compresses no checkpoint"),
+    (
+        "-noGenerateSpecTE",
+        false,
+        "warpspec writes no trace-exploration spec",
+    ),
+    (
+        "-difftrace",
+        false,
+        "warpspec prints every variable of every state",
+    ),
+    (
+        "-view",
+        false,
+        "warpspec prints states without the cfg's VIEW",
+    ),
+    ("-coverage", true, "warpspec reports no coverage yet"),
+    ("-fp", true, "warpspec chooses its own fingerprint function"),
+    (
+        "-fpbits",
+        true,
+        "warpspec sizes its fingerprint table itself",
+    ),
+    (
+        "-fpmem",
+        true,
+        "warpspec sizes its fingerprint table itself",
+    ),
+    (
+        "-maxSetSize",
+        true,
+        "warpspec has no limit on the sets it enumerates",
+    ),
+    (
+        "-teSpecOutDir",
+        true,
+        "warpspec writes no trace-exploration spec",
+    ),
+    (
+        "-lncheck",
+        true,
+        "warpspec checks liveness once the state graph is complete",
+    ),
+    ("-aril", true, "warpspec derives no seed from it"),
+];
+
+/// TLC options warpspec has no counterpart for, refused because ignoring them would lose what
+/// they ask for, with why
+const UNSUPPORTED: &[(&str, &str)] = &[
+    ("-dump", "warpspec does not write the state graph yet"),
+    (
+        "-dumpTrace",
+        "warpspec does not write the trace in TLC's formats yet",
+    ),
+    (
+        "-generateSpecTE",
+        "warpspec writes no trace-exploration spec",
+    ),
+    (
+        "-userFile",
+        "warpspec writes Print output only to the standard output",
+    ),
+    ("-debugger", "warpspec has no TLA+ debugger"),
+    ("-postcondition", "warpspec checks no POSTCONDITION"),
+];
+
+/// A TLC command line, parsed
+#[derive(Debug, PartialEq)]
+pub struct Invocation {
+    pub spec: PathBuf,
+    pub config: Option<PathBuf>,
+    /// `-deadlock`: do not check for deadlock
+    pub no_deadlock: bool,
+    pub workers: Threads,
+    pub continue_search: bool,
+    pub dfid: Option<NonZeroU32>,
+    pub simulate: Option<runner::Simulate>,
+    /// `-checkpoint MIN`: the minutes between checkpoints, when more than 0
+    pub checkpoint_minutes: Option<u64>,
+    pub recover: Option<PathBuf>,
+    pub metadir: Option<PathBuf>,
+    pub tool: bool,
+    pub no_warning: bool,
+    /// The options accepted with no effect, with why, which a warning names
+    pub ignored: Vec<(String, &'static str)>,
+}
+
+/// Why a command line cannot run
+#[derive(Debug, PartialEq)]
+pub enum ArgError {
+    /// `-h` or `-help`: print the options
+    Help,
+    /// An option TLC does not have
+    Unknown(String),
+    /// A TLC option warpspec has no counterpart for, and why
+    Unsupported {
+        flag: String,
+        why: &'static str,
+    },
+    MissingValue(String),
+    BadValue {
+        flag: String,
+        value: String,
+        why: String,
+    },
+    NoSpec,
+    TwoSpecs(String, String),
+    /// Two options warpspec does not run together
+    Conflict {
+        flag: &'static str,
+        with: &'static str,
+    },
+}
+
+impl fmt::Display for ArgError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Help => f.write_str("-help"),
+            Self::Unknown(flag) => write!(f, "unrecognized option: {flag}"),
+            Self::Unsupported { flag, why } => {
+                write!(f, "the TLC option {flag} is not supported: {why}")
+            }
+            Self::MissingValue(flag) => write!(f, "the option {flag} needs a value"),
+            Self::BadValue { flag, value, why } => {
+                write!(f, "bad value {value:?} for {flag}: {why}")
+            }
+            Self::NoSpec => f.write_str("missing input TLA+ module"),
+            Self::TwoSpecs(a, b) => write!(f, "two input TLA+ modules given: {a} and {b}"),
+            Self::Conflict { flag, with } => {
+                write!(f, "warpspec does not run {flag} together with {with}")
+            }
+        }
+    }
+}
+
+/// The options and spec of `warpspec tlc`, as `java tlc2.TLC` takes them
+pub fn parse(args: &[OsString]) -> Result<Invocation, ArgError> {
+    let mut args = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .peekable();
+    let mut spec: Option<String> = None;
+    let mut inv = Invocation {
+        spec: PathBuf::new(),
+        config: None,
+        no_deadlock: false,
+        workers: Threads::Auto,
+        continue_search: false,
+        dfid: None,
+        simulate: None,
+        checkpoint_minutes: None,
+        recover: None,
+        metadir: None,
+        tool: false,
+        no_warning: false,
+        ignored: Vec::new(),
+    };
+    let (mut simulate, mut traces, mut depth, mut seed) = (false, None, None, None);
+    // the arguments after -simulate that TLC reads as its options, such as `num=10`
+    let mut sim_options: Option<String> = None;
+    while let Some(arg) = args.next() {
+        let mut value = |flag: &str| {
+            args.next()
+                .ok_or_else(|| ArgError::MissingValue(flag.to_string()))
+        };
+        match arg.as_str() {
+            "-h" | "-help" | "--help" => return Err(ArgError::Help),
+            "-config" => inv.config = Some(PathBuf::from(value("-config")?)),
+            "-deadlock" => inv.no_deadlock = true,
+            "-workers" => {
+                let v = value("-workers")?;
+                inv.workers = check::parse_threads(&v).map_err(|why| bad("-workers", &v, why))?;
+            }
+            "-continue" => inv.continue_search = true,
+            "-dfid" => {
+                let v = value("-dfid")?;
+                inv.dfid = Some(check::parse_depth(&v).map_err(|why| bad("-dfid", &v, why))?);
+            }
+            "-simulate" => {
+                simulate = true;
+                // TLC's sub-options follow as one argument, `num=10,file=t`
+                sim_options = args.next_if(|n| n.contains('=') && !n.starts_with('-'));
+            }
+            "-depth" => depth = Some(count("-depth", &value("-depth")?)?),
+            "-seed" => {
+                let v = value("-seed")?;
+                // TLC's seed is a Java long
+                let n: i64 = v
+                    .parse()
+                    .map_err(|_| bad("-seed", &v, "expected an integer".into()))?;
+                seed = Some(n as u64);
+            }
+            "-checkpoint" => {
+                let v = value("-checkpoint")?;
+                let minutes: u64 = v
+                    .parse()
+                    .map_err(|_| bad("-checkpoint", &v, "expected minutes".into()))?;
+                inv.checkpoint_minutes = (minutes > 0).then_some(minutes);
+            }
+            "-recover" => inv.recover = Some(PathBuf::from(value("-recover")?)),
+            "-metadir" => inv.metadir = Some(PathBuf::from(value("-metadir")?)),
+            "-tool" => inv.tool = true,
+            "-nowarning" => inv.no_warning = true,
+            flag if flag.starts_with('-') && flag.len() > 1 => {
+                if let Some(&(name, takes_value, why)) =
+                    IGNORED.iter().find(|(name, ..)| *name == flag)
+                {
+                    if takes_value {
+                        value(name)?;
+                    }
+                    inv.ignored.push((name.to_string(), why));
+                } else if let Some(&(name, why)) =
+                    UNSUPPORTED.iter().find(|(name, _)| *name == flag)
+                {
+                    return Err(ArgError::Unsupported {
+                        flag: name.to_string(),
+                        why,
+                    });
+                } else {
+                    return Err(ArgError::Unknown(flag.to_string()));
+                }
+            }
+            positional => match &spec {
+                Some(first) => return Err(ArgError::TwoSpecs(first.clone(), positional.into())),
+                None => spec = Some(positional.to_string()),
+            },
+        }
+    }
+    let spec = spec.ok_or(ArgError::NoSpec)?;
+    // TLC takes the module's name with or without its extension
+    inv.spec = if spec.ends_with(".tla") {
+        PathBuf::from(spec)
+    } else {
+        PathBuf::from(format!("{spec}.tla"))
+    };
+    if let Some(options) = sim_options {
+        for option in options.split(',') {
+            match option.split_once('=') {
+                Some(("num", n)) => traces = Some(count("-simulate num", n)?),
+                _ => {
+                    return Err(ArgError::Unsupported {
+                        flag: format!("-simulate {option}"),
+                        why: "warpspec's -simulate takes only num=N",
+                    });
+                }
+            }
+        }
+    }
+    if simulate {
+        inv.simulate = Some(runner::Simulate {
+            traces: traces.unwrap_or(runner::Simulate::DEFAULT_TRACES),
+            depth: depth.unwrap_or(runner::Simulate::DEFAULT_DEPTH),
+            seed: seed.unwrap_or_else(check::random_seed),
+        });
+    } else {
+        // TLC reads them only to simulate
+        if depth.is_some() {
+            inv.ignored
+                .push(("-depth".into(), "it applies only to -simulate"));
+        }
+        if seed.is_some() {
+            inv.ignored
+                .push(("-seed".into(), "it applies only to -simulate"));
+        }
+    }
+    conflicts(&inv)?;
+    Ok(inv)
+}
+
+fn bad(flag: &str, value: &str, why: String) -> ArgError {
+    ArgError::BadValue {
+        flag: flag.to_string(),
+        value: value.to_string(),
+        why,
+    }
+}
+
+fn count(flag: &str, v: &str) -> Result<u64, ArgError> {
+    check::parse_count(v).map_err(|why| bad(flag, v, why))
+}
+
+/// The options `warpspec check` refuses together, refused here before any check runs
+fn conflicts(inv: &Invocation) -> Result<(), ArgError> {
+    let checkpointing = inv.checkpoint_minutes.is_some() || inv.recover.is_some();
+    let checkpoint = if inv.recover.is_some() {
+        "-recover"
+    } else {
+        "-checkpoint"
+    };
+    let pairs = [
+        (
+            inv.simulate.is_some(),
+            "-simulate",
+            inv.continue_search,
+            "-continue",
+        ),
+        (
+            inv.simulate.is_some(),
+            "-simulate",
+            inv.dfid.is_some(),
+            "-dfid",
+        ),
+        (
+            inv.simulate.is_some(),
+            "-simulate",
+            checkpointing,
+            checkpoint,
+        ),
+        (
+            inv.dfid.is_some(),
+            "-dfid",
+            inv.continue_search,
+            "-continue",
+        ),
+        (checkpointing, checkpoint, inv.continue_search, "-continue"),
+        (checkpointing, checkpoint, inv.dfid.is_some(), "-dfid"),
+    ];
+    match pairs.into_iter().find(|&(a, _, b, _)| a && b) {
+        Some((_, flag, _, with)) => Err(ArgError::Conflict { flag, with }),
+        None => Ok(()),
+    }
+}
+
+impl Invocation {
+    /// What `warpspec check` runs for this command line, started at `started`
+    pub fn check_options(
+        &self,
+        cpu_backend: CpuBackendChoice,
+        started: SystemTime,
+    ) -> CheckOptions {
+        let checkpoint = (self.checkpoint_minutes.is_some() || self.recover.is_some()).then(|| {
+            runner::Checkpoint {
+                // a recovered search keeps saving into its own directory, as in TLC
+                dir: match (&self.recover, self.checkpoint_minutes) {
+                    (None, Some(_)) => Some(self.metadir.clone().unwrap_or_else(|| {
+                        spec_dir(&self.spec)
+                            .join("states")
+                            .join(timestamp(started, '-'))
+                    })),
+                    _ => self.metadir.clone(),
+                },
+                interval: self.checkpoint_minutes.map(|m| m.saturating_mul(60)),
+                recover: self.recover.clone(),
+            }
+        });
+        CheckOptions {
+            spec: self.spec.clone(),
+            cfg: self.config.as_ref().map(|c| config_path(c, &self.spec)),
+            // the depth-first search runs on the CPU only
+            backend: BackendChoice::from_flags(self.dfid.is_some(), false),
+            cpu_backend,
+            install_zig: false,
+            simulate: self.simulate,
+            threads: self.workers,
+            slots: None,
+            compact: None,
+            frontier: None,
+            spill: None,
+            checkpoint,
+            generator: GenFlags {
+                libs: Vec::new(),
+                int_bits: None,
+                skip_liveness: false,
+            },
+            dfid: self.dfid,
+            no_deadlock: self.no_deadlock,
+            no_trace: false,
+            trace_limit: None,
+            continue_search: self.continue_search,
+            cache_dir: None,
+            no_cache: false,
+            build_only: false,
+            install_nvrtc: false,
+            progress: true,
+        }
+    }
+}
+
+/// The directory holding `spec`
+fn spec_dir(spec: &Path) -> PathBuf {
+    match spec.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// `-config`'s file: relative to the working directory, or else, as TLC also looks, to the
+/// spec's directory
+fn config_path(config: &Path, spec: &Path) -> PathBuf {
+    if config.is_relative() && !config.is_file() {
+        let beside = spec_dir(spec).join(config);
+        if beside.is_file() {
+            return beside;
+        }
+    }
+    config.to_path_buf()
+}
+
+/// `warpspec tlc`: runs the check the TLC command line `args` asks for, prints TLC's messages
+/// and exits with TLC's exit code
+pub fn main(args: &[OsString]) -> ExitCode {
+    let started = SystemTime::now();
+    let inv = match parse(args) {
+        Ok(inv) => inv,
+        Err(ArgError::Help) => {
+            println!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            let tool = args.iter().any(|a| a == "-tool");
+            let msg = Msg::new(CODE_BAD_COMMAND_LINE, Class::Error, format!("{e}\n{USAGE}"));
+            print!("{}", render(&[msg], tool));
+            return ExitCode::from(1);
+        }
+    };
+    let env = std::env::var(cpu_backend::ENV).ok();
+    let report = match CpuBackendChoice::resolve(None, env.as_deref()) {
+        Ok(choice) => check::run(inv.check_options(choice, started)),
+        Err(e) => Report {
+            draft: Draft::new(Some(&inv.spec)),
+            verdict: Stop::new(StopKind::Usage, e).into(),
+        },
+    };
+    let clock = Clock {
+        started,
+        finished: SystemTime::now(),
+    };
+    print!("{}", render(&messages(&report, &inv, &clock), inv.tool));
+    ExitCode::from(report.verdict.exit_code())
+}
+
+/// A TLC message's class, the number after its code in a `-tool` frame
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    Info = 0,
+    Error = 1,
+    Warning = 3,
+    /// One state of a counterexample
+    State = 4,
+}
+
+/// One TLC message
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Msg {
+    pub code: u16,
+    pub class: Class,
+    pub text: String,
+    /// The message without `-tool`, when it is not the text after the class's prefix
+    plain: Option<String>,
+}
+
+impl Msg {
+    fn new(code: u16, class: Class, text: impl Into<String>) -> Self {
+        Self {
+            code,
+            class,
+            text: text.into(),
+            plain: None,
+        }
+    }
+}
+
+/// The messages as TLC prints them: with `tool`, each framed by its code and class, as
+/// `-tool` frames them; otherwise errors start `Error: `, warnings `Warning: ` and states
+/// `State `
+pub fn render(msgs: &[Msg], tool: bool) -> String {
+    let mut out = String::new();
+    for m in msgs {
+        if tool {
+            let (code, class) = (m.code, m.class as u8);
+            out.push_str(&format!(
+                "@!@!@STARTMSG {code}:{class} @!@!@\n{}\n@!@!@ENDMSG {code} @!@!@\n",
+                m.text
+            ));
+            continue;
+        }
+        if let Some(plain) = &m.plain {
+            out.push_str(plain);
+        } else {
+            let prefix = match m.class {
+                Class::Info => "",
+                Class::Error => "Error: ",
+                Class::Warning => "Warning: ",
+                Class::State => "State ",
+            };
+            out.push_str(prefix);
+            out.push_str(&m.text);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// When the check started and finished, for TLC's timestamps
+pub struct Clock {
+    pub started: SystemTime,
+    pub finished: SystemTime,
+}
+
+/// TLC's messages for a finished check, in TLC's order
+pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
+    let draft = &report.draft;
+    let verdict = &report.verdict;
+    let mut out = vec![Msg::new(
+        2262,
+        Class::Info,
+        format!("warpspec {}", env!("CARGO_PKG_VERSION")),
+    )];
+    if let Some(backend) = draft.backend {
+        let workers = draft.threads.unwrap_or(1);
+        let on = match &draft.device {
+            Some(device) => format!("on {device}"),
+            None => format!("on the CPU ({backend})"),
+        };
+        let s = if workers == 1 { "" } else { "s" };
+        // a GPU search has no workers to count
+        let workers = match &draft.device {
+            Some(_) => String::new(),
+            None => format!(" with {workers} worker{s}"),
+        };
+        out.push(match (draft.mode, &inv.simulate) {
+            (Mode::Simulate, Some(sim)) => Msg::new(
+                2188,
+                Class::Info,
+                format!(
+                    "Running Random Simulation with seed {}{workers} {on}.",
+                    sim.seed
+                ),
+            ),
+            (Mode::Dfid, _) => Msg::new(
+                2187,
+                Class::Info,
+                format!("Running depth-first search Model-Checking{workers} {on}."),
+            ),
+            _ => Msg::new(
+                2187,
+                Class::Info,
+                format!("Running breadth-first search Model-Checking{workers} {on}."),
+            ),
+        });
+    }
+    out.push(Msg::new(2220, Class::Info, "Starting SANY..."));
+    if let Verdict::Stopped(s) = verdict
+        && s.kind == StopKind::Spec
+    {
+        out.push(Msg::new(CODE_GENERAL, Class::Error, s.message.clone()));
+        out.push(Msg::new(
+            3002,
+            Class::Error,
+            "Parsing or semantic analysis failed.",
+        ));
+        finish(&mut out, clock);
+        return out;
+    }
+    out.push(Msg::new(2219, Class::Info, "SANY finished."));
+    out.push(Msg::new(
+        2185,
+        Class::Info,
+        format!("Starting... ({})", timestamp(clock.started, ' ')),
+    ));
+    if !inv.no_warning {
+        for (flag, why) in &inv.ignored {
+            out.push(Msg::new(
+                CODE_GENERAL,
+                Class::Warning,
+                format!("{flag} is ignored: {why}."),
+            ));
+        }
+    }
+    let searched = !matches!(verdict, Verdict::Stopped(_) | Verdict::Built);
+    if searched && draft.mode != Mode::Simulate {
+        out.push(Msg::new(2189, Class::Info, "Computing initial states..."));
+        if let Some(s) = verdict.stats() {
+            out.push(Msg::new(
+                2190,
+                Class::Info,
+                format!(
+                    "Finished computing initial states: {} distinct state{} generated at {}.",
+                    s.search.init,
+                    if s.search.init == 1 { "" } else { "s" },
+                    timestamp(clock.finished, ' ')
+                ),
+            ));
+        }
+    }
+    match verdict {
+        Verdict::Passed(s) => {
+            let text = match &s.dfid {
+                Some(b) if !b.complete => format!(
+                    "No error has been found in behaviors of up to {} states; deeper states were not explored.",
+                    b.max_depth
+                ),
+                _ => "Model checking completed. No error has been found.".to_string(),
+            };
+            out.push(Msg::new(2193, Class::Info, text));
+        }
+        Verdict::Simulated => {
+            if let Some(sim) = &draft.simulation {
+                out.push(Msg::new(
+                    CODE_GENERAL,
+                    Class::Info,
+                    format!(
+                        "Simulation completed. No error has been found in {} behaviors of up to {} steps (seed {}).",
+                        sim.plan.traces, sim.plan.depth, sim.plan.seed
+                    ),
+                ));
+            }
+        }
+        Verdict::Violations { found, .. } => {
+            for f in found.all() {
+                failure(&mut out, &f.failure.verdict(), f.trace_text.as_deref());
+                if let Some(e) = &f.trace_error {
+                    out.push(Msg::new(
+                        CODE_GENERAL,
+                        Class::Warning,
+                        format!("No counterexample trace: {e}"),
+                    ));
+                }
+            }
+        }
+        Verdict::Stopped(s) => {
+            let mut text = s.message.clone();
+            if let Some(h) = &s.hint {
+                text.push_str(&format!("\nhint: {h}"));
+            }
+            out.push(Msg::new(CODE_GENERAL, Class::Error, text));
+        }
+        Verdict::Paused { checkpoint, .. } => out.push(Msg::new(
+            CODE_GENERAL,
+            Class::Info,
+            format!(
+                "{} Resume it with: -recover {checkpoint}",
+                report::describe(verdict)
+            ),
+        )),
+        Verdict::Built => out.push(Msg::new(
+            CODE_GENERAL,
+            Class::Info,
+            report::describe(verdict),
+        )),
+        v => failure(&mut out, v, draft.trace_text.as_deref()),
+    }
+    if !inv.no_warning {
+        for a in &draft.unchecked_assumptions {
+            out.push(Msg::new(
+                CODE_GENERAL,
+                Class::Warning,
+                format!(
+                    "{a}. TLC evaluates every ASSUME first, so this result holds only if it is TRUE."
+                ),
+            ));
+        }
+    }
+    if let Some(s) = verdict.stats() {
+        out.push(Msg::new(
+            2199,
+            Class::Info,
+            format!(
+                "{} states generated, {} distinct states found, 0 states left on queue.",
+                s.generated, s.distinct
+            ),
+        ));
+        out.push(Msg::new(
+            2194,
+            Class::Info,
+            format!(
+                "The depth of the complete state graph search is {}.",
+                s.depth
+            ),
+        ));
+    }
+    finish(&mut out, clock);
+    out
+}
+
+/// TLC's closing message
+fn finish(out: &mut Vec<Msg>, clock: &Clock) {
+    let elapsed = clock
+        .finished
+        .duration_since(clock.started)
+        .unwrap_or_default();
+    out.push(Msg::new(
+        2186,
+        Class::Info,
+        format!(
+            "Finished in {} at ({})",
+            duration(elapsed.as_millis()),
+            timestamp(clock.finished, ' ')
+        ),
+    ));
+}
+
+/// TLC's messages for one failure: what failed, then the counterexample in `trace_text`, the
+/// runner's TLC-format trace, when there is one
+fn failure(out: &mut Vec<Msg>, v: &Verdict, trace_text: Option<&str>) {
+    let steps = trace_text.map(steps).unwrap_or_default();
+    let error = |code: u16, text: String| Msg::new(code, Class::Error, text);
+    let behavior = || error(2121, "The behavior up to this point is:".into());
+    match v {
+        // TLC prints a violating initial state inside the message
+        Verdict::Violated { property } => match steps.as_slice() {
+            [Step::State { vars, .. }] => out.push(error(
+                2107,
+                format!("Invariant {property} is violated by the initial state:\n{vars}\n"),
+            )),
+            _ => {
+                out.push(error(2110, format!("Invariant {property} is violated.")));
+                if !steps.is_empty() {
+                    out.push(behavior());
+                }
+            }
+        },
+        Verdict::Deadlock => {
+            out.push(error(2114, "Deadlock reached.".into()));
+            out.push(behavior());
+        }
+        Verdict::PropertyViolated { kind, property, .. } if kind == "initial" => out.push(error(
+            2108,
+            format!("Property {property} is violated by the initial state."),
+        )),
+        Verdict::PropertyViolated { property, .. } => out.push(error(
+            2112,
+            format!("Action property {property} is violated."),
+        )),
+        Verdict::LivenessViolated { property, .. } => {
+            // TLC ends these two with a blank line
+            out.push(error(
+                2116,
+                format!("Temporal property {property} was violated.\n"),
+            ));
+            out.push(error(
+                2264,
+                "The following behavior constitutes a counter-example:\n".into(),
+            ));
+        }
+        Verdict::Error(e) => {
+            let (code, text) = match e {
+                EvalError::Assumption(m) => (2104, format!("{m}.")),
+                EvalError::Invariant(n) => (2111, format!("Evaluating invariant {n} failed.")),
+                EvalError::EncodingOverflow(OverflowSite::Invariant(n)) => (
+                    2111,
+                    format!(
+                        "Evaluating invariant {n} failed: a value fell outside the state encoding."
+                    ),
+                ),
+                EvalError::EncodingOverflow(OverflowSite::Next { .. }) => {
+                    let text = report::describe(v);
+                    let text = text.strip_prefix("Error: ").unwrap_or(&text).to_string();
+                    (CODE_GENERAL, text)
+                }
+            };
+            let mut text = text;
+            if let Some(h) = report::eval_hint(e) {
+                text.push_str(&format!("\nhint: {h}"));
+            }
+            out.push(error(code, text));
+            if !steps.is_empty() {
+                out.push(behavior());
+            }
+        }
+        other => out.push(error(CODE_GENERAL, report::describe(other))),
+    }
+    // the initial state of an invariant violated there is in its message
+    if matches!(v, Verdict::Violated { .. }) && steps.len() == 1 {
+        return;
+    }
+    for step in steps {
+        out.push(match step {
+            Step::State { n, label, vars } => {
+                Msg::new(2217, Class::State, format!("{n}: {label}\n{vars}\n"))
+            }
+            Step::Stuttering { n } => Msg::new(2218, Class::State, format!("{n}: Stuttering")),
+            Step::BackTo { n, label } => Msg {
+                plain: Some(format!("Back to state {n}: {label}\n")),
+                ..Msg::new(2122, Class::State, format!("{n}: Back to state: {label}\n"))
+            },
+        });
+    }
+}
+
+/// One step of a TLC-format trace
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Step {
+    /// `State n: <label>` and its variables, one per line
+    State { n: u64, label: String, vars: String },
+    /// A lasso closing by stuttering after its last state
+    Stuttering { n: u64 },
+    /// A lasso closing back to its state n
+    BackTo { n: u64, label: String },
+}
+
+/// The steps of a TLC-format trace such as the runner prints, skipping its `Error:` lines
+fn steps(text: &str) -> Vec<Step> {
+    let mut out = Vec::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if let Some(rest) = line.strip_prefix("Back to state ")
+            && let Some((n, label)) = rest.split_once(": ")
+            && let Ok(n) = n.parse()
+        {
+            out.push(Step::BackTo {
+                n,
+                label: label.to_string(),
+            });
+            continue;
+        }
+        let Some((n, label)) = line
+            .strip_prefix("State ")
+            .and_then(|rest| rest.split_once(": "))
+        else {
+            continue;
+        };
+        let Ok(n) = n.parse() else { continue };
+        if label == "Stuttering" {
+            out.push(Step::Stuttering { n });
+            continue;
+        }
+        let mut vars = Vec::new();
+        while let Some(l) = lines.next_if(|l| !l.trim().is_empty()) {
+            vars.push(l);
+        }
+        out.push(Step::State {
+            n,
+            label: label.to_string(),
+            vars: vars.join("\n"),
+        });
+    }
+    out
+}
+
+/// A duration as TLC prints it: `205ms`, `07s`, `01min 02s` or `01h 02min 03s`
+fn duration(millis: u128) -> String {
+    if millis < 1000 {
+        return format!("{millis}ms");
+    }
+    let s = millis / 1000;
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    match (h, m) {
+        (0, 0) => format!("{s:02}s"),
+        (0, _) => format!("{m:02}min {s:02}s"),
+        _ => format!("{h:02}h {m:02}min {s:02}s"),
+    }
+}
+
+/// `t` in local time as TLC prints it, `2026-12-03 09:01:23` with `sep` ' '; with '-', a name
+/// for a directory, `26-12-03-09-01-23`, as TLC names a run's states directory
+fn timestamp(t: SystemTime, sep: char) -> String {
+    let (y, mo, d, h, mi, s) = civil(t);
+    if sep == ' ' {
+        format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
+    } else {
+        format!(
+            "{:02}{sep}{mo:02}{sep}{d:02}{sep}{h:02}{sep}{mi:02}{sep}{s:02}",
+            y % 100
+        )
+    }
+}
+
+/// The local date and time of `t`
+#[cfg(unix)]
+fn civil(t: SystemTime) -> (i64, u32, u32, u32, u32, u32) {
+    let secs = t
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs()) as libc::time_t;
+    // SAFETY: localtime_r writes only into `tm`, which outlives the call
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
+        return utc(t);
+    }
+    (
+        i64::from(tm.tm_year) + 1900,
+        (tm.tm_mon + 1) as u32,
+        tm.tm_mday as u32,
+        tm.tm_hour as u32,
+        tm.tm_min as u32,
+        tm.tm_sec as u32,
+    )
+}
+
+/// The date and time of `t` in UTC, where no local time zone is at hand
+#[cfg(not(unix))]
+fn civil(t: SystemTime) -> (i64, u32, u32, u32, u32, u32) {
+    utc(t)
+}
+
+/// The UTC date and time of `t` (Howard Hinnant's `civil_from_days`)
+fn utc(t: SystemTime) -> (i64, u32, u32, u32, u32, u32) {
+    let secs = t
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs()) as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let (h, mi, s) = (rem / 3600, rem / 60 % 60, rem % 60);
+    (y, m, d, h as u32, mi as u32, s as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+    use std::time::Duration;
+
+    use super::*;
+
+    fn args(argv: &[&str]) -> Vec<OsString> {
+        argv.iter().map(OsString::from).collect()
+    }
+
+    fn parsed(argv: &[&str]) -> Result<Invocation, ArgError> {
+        parse(&args(argv))
+    }
+
+    #[test]
+    fn takes_tlcs_options() {
+        let inv = parsed(&[
+            "-config",
+            "M.cfg",
+            "-deadlock",
+            "-workers",
+            "4",
+            "-continue",
+            "-tool",
+            "-nowarning",
+            "-cleanup",
+            "-coverage",
+            "1",
+            "-fpmem",
+            "0.5",
+            "Spec",
+        ])
+        .expect("TLC's options parse");
+        assert_eq!(inv.spec, PathBuf::from("Spec.tla"));
+        assert_eq!(inv.config, Some(PathBuf::from("M.cfg")));
+        assert!(inv.no_deadlock && inv.continue_search && inv.tool && inv.no_warning);
+        assert_eq!(inv.workers, Threads::Fixed(NonZeroUsize::new(4).unwrap()));
+        let ignored: Vec<&str> = inv.ignored.iter().map(|(f, _)| f.as_str()).collect();
+        assert_eq!(ignored, ["-cleanup", "-coverage", "-fpmem"]);
+
+        let sim = parsed(&["-simulate", "num=7", "-depth", "9", "-seed", "-3", "S.tla"])
+            .expect("a simulation parses")
+            .simulate
+            .expect("a simulation");
+        assert_eq!((sim.traces, sim.depth, sim.seed), (7, 9, -3i64 as u64));
+        // -simulate without sub-options leaves the next argument alone
+        let bare = parsed(&["-simulate", "S"]).expect("a bare -simulate parses");
+        assert_eq!(bare.spec, PathBuf::from("S.tla"));
+        assert_eq!(bare.simulate.map(|s| s.traces), Some(10_000));
+
+        let inv = parsed(&["-depth", "5", "-seed", "1", "-dfid", "6", "S"]).expect("parses");
+        assert_eq!(inv.dfid, NonZeroU32::new(6));
+        let ignored: Vec<&str> = inv.ignored.iter().map(|(f, _)| f.as_str()).collect();
+        assert_eq!(ignored, ["-depth", "-seed"]);
+
+        let cp = parsed(&["-checkpoint", "0", "S"]).expect("parses");
+        assert_eq!(cp.checkpoint_minutes, None);
+        let cp = parsed(&["-checkpoint", "5", "-metadir", "m", "S"]).expect("parses");
+        let opts = cp.check_options(CpuBackendChoice::Auto, SystemTime::UNIX_EPOCH);
+        let c = opts.checkpoint.expect("a checkpoint");
+        assert_eq!(
+            (c.dir, c.interval, c.recover),
+            (Some(PathBuf::from("m")), Some(300), None)
+        );
+        let rec = parsed(&["-recover", "d", "S"]).expect("parses");
+        let c = rec
+            .check_options(CpuBackendChoice::Auto, SystemTime::UNIX_EPOCH)
+            .checkpoint
+            .expect("a recovery");
+        assert_eq!((c.dir, c.recover), (None, Some(PathBuf::from("d"))));
+    }
+
+    #[test]
+    fn refuses_what_it_cannot_run_by_name() {
+        let cases: &[(&[&str], ArgError)] = &[
+            (&["-bogus", "S"], ArgError::Unknown("-bogus".into())),
+            (
+                &["-dump", "dot", "g.dot", "S"],
+                ArgError::Unsupported {
+                    flag: "-dump".into(),
+                    why: "warpspec does not write the state graph yet",
+                },
+            ),
+            (
+                &["-simulate", "file=t,num=3", "S"],
+                ArgError::Unsupported {
+                    flag: "-simulate file=t".into(),
+                    why: "warpspec's -simulate takes only num=N",
+                },
+            ),
+            (&["-workers"], ArgError::MissingValue("-workers".into())),
+            (&[], ArgError::NoSpec),
+            (&["A", "B"], ArgError::TwoSpecs("A".into(), "B".into())),
+            (
+                &["-simulate", "-continue", "S"],
+                ArgError::Conflict {
+                    flag: "-simulate",
+                    with: "-continue",
+                },
+            ),
+            (
+                &["-checkpoint", "1", "-dfid", "3", "S"],
+                ArgError::Conflict {
+                    flag: "-checkpoint",
+                    with: "-dfid",
+                },
+            ),
+            (&["-help"], ArgError::Help),
+        ];
+        for (argv, want) in cases {
+            assert_eq!(parsed(argv).as_ref().err(), Some(want), "{argv:?}");
+        }
+        let bad = parsed(&["-workers", "zero", "S"]).expect_err("a bad count");
+        assert!(
+            matches!(&bad, ArgError::BadValue { flag, value, .. } if flag == "-workers" && value == "zero"),
+            "{bad:?}"
+        );
+        assert_eq!(
+            ArgError::Unknown("-bogus".into()).to_string(),
+            "unrecognized option: -bogus"
+        );
+    }
+
+    #[test]
+    fn frames_messages_as_tlc_tool_does() {
+        let msgs = [
+            Msg::new(2110, Class::Error, "Invariant Inv is violated."),
+            Msg::new(2217, Class::State, "1: <Initial predicate>\nx = 0\n"),
+            Msg {
+                plain: Some("Back to state 1: <Next>\n".into()),
+                ..Msg::new(2122, Class::State, "1: Back to state: <Next>\n")
+            },
+        ];
+        assert_eq!(
+            render(&msgs, true),
+            concat!(
+                "@!@!@STARTMSG 2110:1 @!@!@\nInvariant Inv is violated.\n@!@!@ENDMSG 2110 @!@!@\n",
+                "@!@!@STARTMSG 2217:4 @!@!@\n1: <Initial predicate>\nx = 0\n\n@!@!@ENDMSG 2217 @!@!@\n",
+                "@!@!@STARTMSG 2122:4 @!@!@\n1: Back to state: <Next>\n\n@!@!@ENDMSG 2122 @!@!@\n",
+            )
+        );
+        assert_eq!(
+            render(&msgs, false),
+            "Error: Invariant Inv is violated.\nState 1: <Initial predicate>\nx = 0\n\nBack to state 1: <Next>\n\n"
+        );
+    }
+
+    #[test]
+    fn reads_the_runners_trace() {
+        let text = "Error: Temporal property P was violated.\n\nError: The following behavior constitutes a counter-example:\n\nState 1: <Initial predicate>\n/\\ x = 0\n/\\ y = 1\n\nState 2: <Next>\n/\\ x = 1\n/\\ y = 1\n\nBack to state 1: <Reset>\n";
+        assert_eq!(
+            steps(text),
+            [
+                Step::State {
+                    n: 1,
+                    label: "<Initial predicate>".into(),
+                    vars: "/\\ x = 0\n/\\ y = 1".into()
+                },
+                Step::State {
+                    n: 2,
+                    label: "<Next>".into(),
+                    vars: "/\\ x = 1\n/\\ y = 1".into()
+                },
+                Step::BackTo {
+                    n: 1,
+                    label: "<Reset>".into()
+                },
+            ]
+        );
+        assert_eq!(
+            steps("State 1: <Initial predicate>\nx = 0\n\nState 2: Stuttering\n"),
+            [
+                Step::State {
+                    n: 1,
+                    label: "<Initial predicate>".into(),
+                    vars: "x = 0".into()
+                },
+                Step::Stuttering { n: 2 },
+            ]
+        );
+    }
+
+    #[test]
+    fn prints_times_as_tlc() {
+        assert_eq!(duration(205), "205ms");
+        assert_eq!(duration(7_400), "07s");
+        assert_eq!(duration(62_000), "01min 02s");
+        assert_eq!(duration(3_723_000), "01h 02min 03s");
+        // 2026-12-03 15:01:23 UTC
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_310_083);
+        assert_eq!(utc(t), (2026, 12, 3, 15, 1, 23));
+        assert_eq!(utc(SystemTime::UNIX_EPOCH), (1970, 1, 1, 0, 0, 0));
+    }
+}

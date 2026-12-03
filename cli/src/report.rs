@@ -557,7 +557,7 @@ pub fn describe(v: &Verdict) -> String {
     }
 }
 
-fn eval_hint(e: &EvalError) -> Option<&'static str> {
+pub fn eval_hint(e: &EvalError) -> Option<&'static str> {
     match e {
         EvalError::EncodingOverflow(_) => Some(
             "if TLC accepts the spec, an integer outgrew its inferred range: bound it in TypeOK or rerun with a larger --int-bits",
