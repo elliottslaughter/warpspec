@@ -184,17 +184,20 @@ pub fn validate_report(
         }
     };
     let cxs = match parsed {
-        Parsed::NoTrace(why) => {
-            return if matches!(expect, Expect::Any | Expect::Untraced) {
-                row("-".into(), "-".into(), RowVerdict::Skip, why)
+        // a waived trace waives only the trace: warpspec must still report the failure
+        Parsed::UntracedSafety(why) | Parsed::NoTrace(why) if expect == Expect::Any => {
+            return row("-".into(), "-".into(), RowVerdict::Skip, why);
+        }
+        Parsed::UntracedSafety(why) if expect == Expect::Untraced => {
+            return row("-".into(), "-".into(), RowVerdict::Skip, why);
+        }
+        Parsed::UntracedSafety(why) | Parsed::NoTrace(why) => {
+            let detail = if expect == Expect::Untraced {
+                format!("TLC finds a safety failure, but warpspec reported {why}")
             } else {
-                row(
-                    "-".into(),
-                    "-".into(),
-                    RowVerdict::Fail,
-                    format!("TLC finds a counterexample, but warpspec printed none ({why})"),
-                )
+                format!("TLC finds a counterexample, but warpspec printed none ({why})")
             };
+            return row("-".into(), "-".into(), RowVerdict::Fail, detail);
         }
         Parsed::Counterexamples(cxs) => cxs,
     };

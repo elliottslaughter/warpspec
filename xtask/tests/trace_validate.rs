@@ -582,6 +582,20 @@ fn rejects_malformed_and_missing_counterexamples() {
         ),
         "the other kind of counterexample",
     );
+    // the waiver covers the trace, not the verdict: a pass, or a failure of another kind, is
+    // still refuted
+    assert_fail(
+        &c.check_expecting(&json!({"result": "ok"}), Expect::Untraced),
+        "TLC finds a safety failure, but warpspec reported result ok",
+    );
+    let error = json!({"result": "error", "error": {"kind": "encoding_overflow"}});
+    assert_fail(
+        &c.check_expecting(&error, Expect::Untraced),
+        "TLC finds a safety failure, but warpspec reported",
+    );
+    let deadlock = json!({"result": "deadlock"});
+    let waived = c.check_expecting(&deadlock, Expect::Untraced);
+    assert_eq!(waived.verdict, RowVerdict::Skip, "{waived:?}");
     let skipped = c.check(&json!({"result": "ok"}));
     assert_eq!(skipped.verdict, RowVerdict::Skip);
 }
