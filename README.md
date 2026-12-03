@@ -10,9 +10,12 @@ Prebuilt binaries for `warpspec` and `tla-gpu-gen` ship for Linux (`x86_64`, `aa
 curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/install.sh | sh
 ```
 
-Or install with npm (Node 18+; `npx warpspec check Spec.tla` also works without a global install), `cargo-binstall`, or from a checkout:
+Or run with `npx` / install with npm (Node 18+), `cargo-binstall`, or from a checkout:
 
 ```bash
+# npx (no install)
+npx warpspec check Spec.tla
+
 # npm
 npm install -g warpspec
 
