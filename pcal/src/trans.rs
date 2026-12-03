@@ -120,6 +120,9 @@ pub fn perform_translation(spec: &[String], params: &mut Params) -> PcalResult<T
     let report = st.disambiguate_report.clone();
     let xast = translate::explode(&mut ast, &st, &flags)?;
     let translation = tlagen::generate(&xast, &st, report, params, &flags)?;
+    // pcal.trans's generator sorts each assignment in place, and its exploded AST shares the
+    // statements of the AST whose printed form the PlusCal checksum covers
+    tlagen::sort_assignments(&mut ast);
     if flags.has_default_initialization {
         st.check_for_default_init_value()?;
     }
