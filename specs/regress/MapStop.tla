@@ -2,10 +2,11 @@
 \* Where TLC's result turns on something the run cannot follow, the run stops: the order a
 \* constant union's parts are written in, when a part that holds the function comes with
 \* one TLC stops on, and whether an empty function is the tuple <<>>, which TLC stops on
-\* for a string EXCEPT key where it leaves a function built empty as it is. So do the
+\* for a string EXCEPT key where it leaves a function built empty as it is. So does the
 \* order of a record set's fields, which the run keeps sorted, where one field decides
-\* membership and testing another stops TLC, and an untyped model value among keys, which
-\* may end a comparison of domains before keys TLC cannot compare
+\* membership and testing another stops TLC. An untyped model value among keys, which TLC
+\* orders first, ends a comparison of domains before keys it cannot compare, which the run
+\* follows
 EXTENDS Integers
 CONSTANTS m, n
 VARIABLE f

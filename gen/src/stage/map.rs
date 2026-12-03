@@ -18,6 +18,9 @@ pub type DomWords = Vec<(String, u64)>;
 /// A map's domain words and its values, one per key
 pub type MapParts = (DomWords, Vec<V>);
 
+/// A sequence's length and its elements, each with whether it lies within that length
+type SeqItems = (V, Vec<(V, V)>);
+
 /// What a value whose key is never in the domain holds; operations never read it
 fn absent() -> V {
     V::C(CV::Bool(false))
@@ -172,6 +175,21 @@ fn shape(v: &V) -> Option<Shape> {
     }
 }
 
+/// The words of bitset `ws` holding only the members at indices `ix`
+fn select(ws: &[(String, u64)], ix: &[usize]) -> Vec<(String, u64)> {
+    let mut sel = vec![0u64; ws.len()];
+    for &i in ix {
+        sel[i / 64] |= 1 << (i % 64);
+    }
+    ws.iter()
+        .zip(sel)
+        .map(|((p, m), s)| match m & s {
+            0 => ("0x0u64".to_string(), 0),
+            k => (format!("(({p}) & {s:#x}u64)"), k),
+        })
+        .collect()
+}
+
 /// The classes of the keys a domain over `keys` may hold, each with the indices holding it
 fn key_classes(keys: &Univ) -> BTreeMap<Class, Vec<usize>> {
     let mut by: BTreeMap<Class, Vec<usize>> = BTreeMap::new();
@@ -219,9 +237,10 @@ impl<'a> Gen<'a> {
     /// by member in order, stopping at the first pair that differs, and a pair it cannot
     /// compare stops it. Each set TLC builds holds keys of one class, as building one
     /// compares its members, so two sets whose classes clash stop it at their first members.
-    /// An untyped model value, unequal to any key, may end the comparison before such a pair,
-    /// and so may an earlier pair where two functions or sets of one class clash only within,
-    /// unless each set holds that one key
+    /// TLC orders untyped model values before any other value, and one is unequal to any
+    /// other value, so the members after them are compared only where both sets hold the
+    /// same ones. An earlier pair where two functions or sets of one class clash only within
+    /// may also end the comparison, unless each set holds that one key
     pub(super) fn keys_clash(
         &self,
         cx: &mut Cx,
@@ -231,10 +250,9 @@ impl<'a> Gen<'a> {
     ) -> R<(V, V)> {
         /// The most pairs of functions or sets as keys the generator compares
         const MAX_PAIRS: usize = 1 << 16;
-        let by = key_classes(keys);
-        let untyped = by
-            .get(&Class::Model(None))
-            .is_some_and(|ix| ix.iter().any(|&i| may(xa, i) || may(xb, i)));
+        let mut by = key_classes(keys);
+        let untyped = by.remove(&Class::Model(None)).unwrap_or_default();
+        let typed: Vec<usize> = by.values().flatten().copied().collect();
         let mut sure = V::C(CV::Bool(false));
         let mut unsure = V::C(CV::Bool(false));
         for (x, xi) in &by {
@@ -243,11 +261,7 @@ impl<'a> Gen<'a> {
                     let pa = self.holds_any(cx, xa, xi);
                     let pb = self.holds_any(cx, xb, yi);
                     let both = self.and(cx, pa, pb)?;
-                    if untyped {
-                        unsure = self.or(cx, unsure, both)?;
-                    } else {
-                        sure = self.or(cx, sure, both)?;
-                    }
+                    sure = self.or(cx, sure, both)?;
                 } else if x == y && matches!(x, Class::Fun | Class::Set) {
                     if xi.len() * yi.len() > MAX_PAIRS {
                         return Err(format!(
@@ -267,9 +281,12 @@ impl<'a> Gen<'a> {
                         let pa = self.dom_bit(cx, xa, i);
                         let pb = self.holds_any(cx, xb, &js);
                         let both = self.and(cx, pa, pb)?;
-                        // sets of one key compare that pair alone
-                        let one =
-                            V::B(self.t(cx, "bool", format!("{} == 1", Self::count_code(xa))));
+                        // sets of one key past the model values compare that pair alone
+                        let one = V::B(self.t(
+                            cx,
+                            "bool",
+                            format!("{} == 1", Self::count_code(&select(xa, &typed))),
+                        ));
                         let lone = self.and(cx, both.clone(), one.clone())?;
                         sure = self.or(cx, sure, lone)?;
                         let many = self.not(cx, one)?;
@@ -282,11 +299,15 @@ impl<'a> Gen<'a> {
         if matches!(sure, V::C(CV::Bool(false))) && matches!(unsure, V::C(CV::Bool(false))) {
             return Ok((sure, unsure));
         }
-        let same = V::B(self.t(
+        let mut same = V::B(self.t(
             cx,
             "bool",
             format!("{} == {}", Self::count_code(xa), Self::count_code(xb)),
         ));
+        if !untyped.is_empty() {
+            let models = self.masks_eq(cx, &select(xa, &untyped), &select(xb, &untyped))?;
+            same = self.and(cx, same, models)?;
+        }
         let sure = self.and(cx, sure, same.clone())?;
         let unsure = self.and(cx, unsure, same)?;
         Ok((sure, unsure))
@@ -295,13 +316,24 @@ impl<'a> Gen<'a> {
     /// `a = b` where TLC compares them: once `reached` holds, where values it cannot compare
     /// are its error
     fn eq_reached(&self, cx: &mut Cx, reached: &V, a: &V, b: &V) -> R<V> {
-        let clash = self.cmp_clash(cx, a, b)?;
+        self.raise_clash(cx, reached, a, b)?;
+        self.test_reached(cx, reached, |cx| self.eq(cx, a, b))
+    }
+
+    /// Raises TLC's error where comparing `a` with `b` is reached and stops on values it
+    /// cannot compare; looking into them raises nothing where it is not reached
+    fn raise_clash(&self, cx: &mut Cx, reached: &V, a: &V, b: &V) -> R<()> {
+        let clash = match reached {
+            V::C(CV::Bool(false)) => return Ok(()),
+            V::C(CV::Bool(true)) => self.cmp_clash(cx, a, b)?,
+            r => Self::under(cx, &bv(r)?, true, |cx| self.cmp_clash(cx, a, b))?,
+        };
         let stop = self.and(cx, reached.clone(), clash)?;
         if !matches!(stop, V::C(CV::Bool(false))) {
             let ok = self.not(cx, stop)?;
             self.check(cx, bv(&ok)?, Kind::Error);
         }
-        self.test_reached(cx, reached, |cx| self.eq(cx, a, b))
+        Ok(())
     }
 
     /// A map's membership in a set literal `{y1, y2, ...}`, which TLC searches in the order
@@ -345,11 +377,21 @@ impl<'a> Gen<'a> {
     }
 
     /// Where comparing `a` with `b` stops TLC on values it cannot compare, taking each value
-    /// an enum may hold apart. A function's contents are compared where it is compared, so
-    /// only constants are looked into here
+    /// an enum may hold apart. A function of a fixed domain, such as a tuple, a record or a
+    /// sequence, is looked into element by element; a map's contents are compared where it
+    /// is compared
     pub(super) fn cmp_clash(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
         /// The most pairs of enum members the generator compares
         const MAX_PAIRS: usize = 1 << 12;
+        let flat = |v: &V| matches!(v, V::C(_) | V::E(..));
+        if !(flat(a) && flat(b)) {
+            if let (Some(g), Some(h)) = (graph(a), graph(b)) {
+                return self.items_clash(cx, V::C(CV::Bool(true)), &g, &h);
+            }
+            if let Some(c) = self.seq_clash(cx, a, b)? {
+                return Ok(c);
+            }
+        }
         let members = |v: &V| -> Option<(Vec<CV>, Option<String>)> {
             match v {
                 V::C(x) => Some((vec![x.clone()], None)),
@@ -409,6 +451,92 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// Where TLC stops comparing two functions of fixed domains, graphs `g` and `h`, once
+    /// `reached` holds: their domains key by key in order, then their values, each stopping at
+    /// the first pair that differs
+    fn items_clash(&self, cx: &mut Cx, reached: V, g: &[(CV, V)], h: &[(CV, V)]) -> R<V> {
+        let no = V::C(CV::Bool(false));
+        if g.len() != h.len() {
+            return Ok(no);
+        }
+        for ((k, _), (j, _)) in g.iter().zip(h) {
+            match tlc_eq(k, j) {
+                None => return Ok(reached),
+                Some(false) => return Ok(no),
+                Some(true) => {}
+            }
+        }
+        let xs: Vec<(V, V, V)> = g
+            .iter()
+            .zip(h)
+            .map(|((_, x), (_, y))| (V::C(CV::Bool(true)), x.clone(), y.clone()))
+            .collect();
+        self.pairs_clash(cx, reached, &xs)
+    }
+
+    /// Where TLC stops comparing pairs in order, each `(inside, x, y)` compared once `reached`
+    /// holds, `inside` holds and every earlier pair inside is equal
+    fn pairs_clash(&self, cx: &mut Cx, mut reached: V, xs: &[(V, V, V)]) -> R<V> {
+        let mut clash = V::C(CV::Bool(false));
+        for (inside, x, y) in xs {
+            if matches!(reached, V::C(CV::Bool(false))) {
+                break;
+            }
+            let here = self.and(cx, reached.clone(), inside.clone())?;
+            let c = self.cmp_clash(cx, x, y)?;
+            let c = self.and(cx, here.clone(), c)?;
+            clash = self.or(cx, clash, c)?;
+            let same = self.test_reached(cx, &here, |cx| self.eq(cx, x, y))?;
+            let out = self.not(cx, inside.clone())?;
+            let go = self.or(cx, out, same)?;
+            reached = self.and(cx, reached, go)?;
+        }
+        Ok(clash)
+    }
+
+    /// Where TLC stops comparing a sequence with a sequence or a function on 1..n: lengths
+    /// first, then elements in order. None when neither is a runtime sequence
+    fn seq_clash(&self, cx: &mut Cx, a: &V, b: &V) -> R<Option<V>> {
+        let items = |cx: &mut Cx, v: &V| -> R<Option<SeqItems>> {
+            Ok(Some(match v {
+                V::Seq(t, c) => {
+                    let Ty::Seq { cap, .. } = &**t else {
+                        unreachable!()
+                    };
+                    let len = self.seq_len(cx, t, c);
+                    let mut xs = Vec::new();
+                    for k in 1..=cap.unwrap_or(0) as i64 {
+                        let inside = self.arith(cx, "<=", V::C(CV::Int(k)), len.clone())?;
+                        xs.push((inside, self.seq_at(cx, t, c, &V::C(CV::Int(k)))?));
+                    }
+                    (len, xs)
+                }
+                _ => match super::seq_graph(v) {
+                    Some(g) => (
+                        V::C(CV::Int(g.len() as i64)),
+                        g.into_iter()
+                            .map(|(_, x)| (V::C(CV::Bool(true)), x))
+                            .collect(),
+                    ),
+                    None => return Ok(None),
+                },
+            }))
+        };
+        if !matches!(a, V::Seq(..)) && !matches!(b, V::Seq(..)) {
+            return Ok(None);
+        }
+        let (Some((la, xa)), Some((lb, xb))) = (items(cx, a)?, items(cx, b)?) else {
+            return Ok(None);
+        };
+        let same = self.eq(cx, &la, &lb)?;
+        let xs: Vec<(V, V, V)> = xa
+            .into_iter()
+            .zip(xb)
+            .map(|((p, x), (_, y))| (p, x, y))
+            .collect();
+        Ok(Some(self.pairs_clash(cx, same, &xs)?))
+    }
+
     /// Where TLC stops comparing `a` with the constant `b`, as (sure, unsure). Two tuples of
     /// one length compare element by element up to the first that differs, so a clash within
     /// one is reached only where every earlier element is equal; any other runtime function
@@ -435,6 +563,15 @@ impl<'a> Gen<'a> {
             }
             // tuples of two lengths are unequal before any element is compared
             (V::Tup(_), CV::Tup(_)) => Ok((no(), no())),
+            (V::Set(..), CV::Set(_)) => {
+                let c = V::C(b.clone());
+                let Some(w) = self.join_univ(a, &c) else {
+                    return Err(format!("comparing {a:?} with {b}"));
+                };
+                let x = self.to_mask(cx, a, &w)?;
+                let y = self.to_mask(cx, &c, &w)?;
+                self.set_clash(cx, &w, &x, &y)
+            }
             _ => {
                 let Some(k) = v_class(a) else {
                     return Err(format!("comparing {a:?} with {b}"));
@@ -452,9 +589,7 @@ impl<'a> Gen<'a> {
     }
 
     /// Raises TLC's error comparing two sets, bitsets `x` and `y` over `u`, where it compares
-    /// members it cannot: sets of one size compare their members in order, as two maps'
-    /// domains do (`keys_clash`). Nothing is checked unless members of clashing kinds may
-    /// meet, so sets of one scalar kind cost nothing
+    /// members it cannot (`set_clash`)
     pub(super) fn set_eq_clash(
         &self,
         cx: &mut Cx,
@@ -462,6 +597,21 @@ impl<'a> Gen<'a> {
         x: &[(String, u64)],
         y: &[(String, u64)],
     ) -> R<()> {
+        let r = self.set_clash(cx, u, x, y)?;
+        self.raise_sure(cx, r)
+    }
+
+    /// Where TLC stops comparing two sets, bitsets `x` and `y` over `u`, on members it cannot
+    /// compare, as (sure, unsure): sets of one size compare their members in order, as two
+    /// maps' domains do (`keys_clash`). Nothing is looked into unless members of clashing
+    /// kinds may meet, so sets of one scalar kind cost nothing
+    fn set_clash(
+        &self,
+        cx: &mut Cx,
+        u: &Univ,
+        x: &[(String, u64)],
+        y: &[(String, u64)],
+    ) -> R<(V, V)> {
         /// The most pairs of functions or sets looked into for a clash within
         const MAX_PAIRS: usize = 1 << 16;
         let by = key_classes(u);
@@ -489,10 +639,9 @@ impl<'a> Gen<'a> {
             }
         }
         if !meet {
-            return Ok(());
+            return Ok((V::C(CV::Bool(false)), V::C(CV::Bool(false))));
         }
-        let r = self.keys_clash(cx, u, x, y)?;
-        self.raise_sure(cx, r)
+        self.keys_clash(cx, u, x, y)
     }
 
     /// Whether key `i` is in the domain, as a boolean
@@ -528,6 +677,7 @@ impl<'a> Gen<'a> {
                 }
                 all
             }
+            V::Var(_, _, fs) => fs.iter().map(|(n, _)| CV::Str(n.clone())).collect(),
             _ => graph(v)?.into_iter().map(|(k, _)| k).collect(),
         })
     }
@@ -604,7 +754,11 @@ impl<'a> Gen<'a> {
             }
             V::E(u, c) => {
                 // one of several constant functions: each one's map, chosen by which it is; a
-                // member with a key outside `keys` stops the run only where it is the one held
+                // member with a key outside `keys`, or one that is no function, such as a model
+                // value standing for none, stops the run only where it is the one held
+                if u.list.iter().all(|x| x.graph().is_none()) {
+                    return Ok(None);
+                }
                 let mut acc: Option<V> = None;
                 for (i, x) in u.list.iter().enumerate().rev() {
                     let cs = format!("{c} == {i}");
@@ -612,8 +766,8 @@ impl<'a> Gen<'a> {
                     let one =
                         Self::under(cx, &cs, true, |cx| self.as_map(cx, &V::C(x.clone()), keys))?;
                     let Some((d, vs)) = one else {
-                        // a member that is no function is never a function's value
-                        return Ok(None);
+                        self.check(cx, format!("{c} != {i}"), Kind::Overflow);
+                        continue;
                     };
                     let m = V::Map {
                         keys: keys.clone(),
@@ -629,6 +783,33 @@ impl<'a> Gen<'a> {
                     Some(V::Map { dom, vals, .. }) => (dom, vals),
                     _ => return Ok(None),
                 }
+            }
+            V::Var(u, c, fs) => {
+                // a variant record: each field in the domain where its field set has it
+                let shape = V::E(u.clone(), c.clone());
+                let mut bits = vec![V::C(CV::Bool(false)); keys.len()];
+                let mut vs = vec![absent(); keys.len()];
+                for (n, x) in fs {
+                    let has = self.has_field(cx, &shape, n)?;
+                    let k = CV::Str(n.clone());
+                    match keys.idx.get(&k) {
+                        Some(&i) => {
+                            bits[i] = has;
+                            vs[i] = x.clone();
+                        }
+                        None => {
+                            crate::stage::want(keys, &k);
+                            let ok = self.not(cx, has)?;
+                            if !matches!(ok, V::C(CV::Bool(true))) {
+                                self.check(cx, bv(&ok)?, Kind::Overflow);
+                            }
+                        }
+                    }
+                }
+                let V::Set(_, ws) = self.bits_to_set(cx, keys.clone(), bits)? else {
+                    unreachable!()
+                };
+                (ws, vs)
             }
             _ => {
                 let Some(g) = graph(v) else {
@@ -667,8 +848,23 @@ impl<'a> Gen<'a> {
             return Ok(V::C(CV::Bool(false)));
         };
         // TLC compares the domains before any value
-        let clash = self.keys_clash(cx, &keys, &da, &db)?;
-        self.raise_sure(cx, clash)?;
+        let (sure, mut unsure) = self.keys_clash(cx, &keys, &da, &db)?;
+        // a record stops TLC on a function whose domain holds a key that is no string, while
+        // that function compares its domain with the record's, so which side TLC takes it
+        // from decides, which the generator does not follow
+        let record = |v: &V| matches!(v, V::Rec(_) | V::Var(..) | V::C(CV::Rec(_)));
+        if record(a) || record(b) {
+            let ix: Vec<usize> = (0..keys.len())
+                .filter(|&i| !matches!(keys.list[i], CV::Str(_)))
+                .collect();
+            let xa = self.holds_any(cx, &da, &ix);
+            let xb = self.holds_any(cx, &db, &ix);
+            let other = self.or(cx, xa, xb)?;
+            let open = self.not(cx, sure.clone())?;
+            let both = self.and(cx, other, open)?;
+            unsure = self.or(cx, unsure, both)?;
+        }
+        self.raise_sure(cx, (sure, unsure))?;
         let mut acc = self.masks_eq(cx, &da, &db)?;
         for i in 0..keys.len() {
             if matches!(acc, V::C(CV::Bool(false))) {
@@ -866,14 +1062,96 @@ impl<'a> Gen<'a> {
                 V::C(CV::Bool(true)) => self.except(cx, env, old, rest, e)?,
                 _ => {
                     let cs = bv(&hit)?;
-                    let upd = Self::under(cx, &cs, true, |cx| {
+                    match Self::under(cx, &cs, true, |cx| {
                         self.except(cx, env, old.clone(), rest, e)
-                    })?;
-                    self.select(cx, &hit, upd, old)?
+                    }) {
+                        Ok(upd) => self.select(cx, &hit, upd, old)?,
+                        // TLC evaluates the replacement only where the key is in the domain
+                        Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => {
+                            let ok = self.not(cx, hit)?;
+                            self.check(cx, bv(&ok)?, Kind::Error);
+                            old
+                        }
+                        Err(m) => return Err(m),
+                    }
                 }
             };
         }
         Ok(V::Map { keys, dom, vals })
+    }
+
+    /// A map packed as the sequence type `t`, where its domain is 1..n: its length, then its
+    /// values, zero past it so equal sequences pack equal. A domain that is no such range, or
+    /// one longer than the type holds, stops the run
+    pub(super) fn map_to_seq(
+        &self,
+        cx: &mut Cx,
+        t: &Ty,
+        keys: &Rc<Univ>,
+        dom: &[(String, u64)],
+        vals: &[V],
+    ) -> R<String> {
+        let Ty::Seq { elem, .. } = t else {
+            unreachable!()
+        };
+        let (lw, ew, cap) = Self::seq_parts(t);
+        let wd = super::Word::of(t);
+        let at = |k: usize| keys.idx.get(&CV::Int(k as i64)).copied();
+        // every key outside 1..cap is absent, and each in it follows the one before it
+        let mut ok = V::C(CV::Bool(true));
+        let mut graph = Vec::new();
+        for (i, k) in keys.list.iter().enumerate() {
+            if !may(dom, i) {
+                continue;
+            }
+            graph.push((k.clone(), vals[i].clone()));
+            let bit = self.dom_bit(cx, dom, i);
+            let fine = match k {
+                CV::Int(n) if (1..=cap as i64).contains(n) => {
+                    if *n == 1 {
+                        continue;
+                    }
+                    match at(*n as usize - 1) {
+                        Some(j) => {
+                            let prev = self.dom_bit(cx, dom, j);
+                            let out = self.not(cx, bit)?;
+                            self.or(cx, out, prev)?
+                        }
+                        None => self.not(cx, bit)?,
+                    }
+                }
+                _ => self.not(cx, bit)?,
+            };
+            ok = self.and(cx, ok, fine)?;
+        }
+        if !matches!(ok, V::C(CV::Bool(true))) {
+            self.widen_to_map(elem, cap, &graph);
+            self.check(cx, bv(&ok)?, Kind::Overflow);
+        }
+        let mut held = Vec::new();
+        let mut parts = Vec::new();
+        for k in 1..=cap {
+            let Some(i) = at(k).filter(|&i| may(dom, i)) else {
+                continue;
+            };
+            held.push(i);
+            let bit = self.dom_bit(cx, dom, i);
+            let e = match &bit {
+                V::C(CV::Bool(false)) => continue,
+                V::C(_) => wd.up(&self.encode(cx, elem, &vals[i])?),
+                V::B(g) => {
+                    let e = Self::under(cx, g, true, |cx| self.encode(cx, elem, &vals[i]))?;
+                    format!("(if {g} {{ {} }} else {{ {} }})", wd.up(&e), wd.zero())
+                }
+                _ => unreachable!(),
+            };
+            if ew > 0 {
+                parts.push(format!("({e} << {})", lw + ew * (k as u32 - 1)));
+            }
+        }
+        let len = Self::count_code(&select(dom, &held));
+        parts.insert(0, wd.up(&format!("({len} as u64)")));
+        Ok(format!("({})", parts.join(" | ")))
     }
 
     /// `[x \in S |-> e]` over a domain known only at run time: each key S may hold, in it when
@@ -1089,12 +1367,7 @@ impl<'a> Gen<'a> {
             _ => None,
         };
         if let Some(rep) = rep {
-            let clash = self.cmp_clash(cx, x, &V::C(rep))?;
-            let stop = self.and(cx, reached.clone(), clash)?;
-            if !matches!(stop, V::C(CV::Bool(false))) {
-                let ok = self.not(cx, stop)?;
-                self.check(cx, bv(&ok)?, Kind::Error);
-            }
+            self.raise_clash(cx, &reached, x, &V::C(rep))?;
         }
         self.test_reached(cx, &reached, |cx| self.mem(cx, x, s))
     }

@@ -84,12 +84,12 @@ pub enum Ty {
 }
 
 /// A function whose domain is a subset of universe `univ`, decoded as the generated model
-/// decodes it: a sequence when its domain is `1..n`, else a record when every key of `univ`
-/// is a name (`rec`), else `k :> v` pairs
+/// decodes it: a sequence when its domain is `1..n`, else a record when every key in it is
+/// a name (`names`, one per key of `univ`), else `k :> v` pairs
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dom<T> {
     pub univ: usize,
-    pub rec: bool,
+    pub names: Vec<bool>,
     pub val: T,
 }
 
@@ -228,6 +228,18 @@ impl Layout {
         Ok(())
     }
 
+    fn check_dom<T>(&self, d: &Dom<T>) -> Result<(), String> {
+        self.check_univ(d.univ)?;
+        let n = self.univs[d.univ].len();
+        if d.names.len() != n {
+            return Err(format!(
+                "a map over {n} keys with {} name flags",
+                d.names.len()
+            ));
+        }
+        Ok(())
+    }
+
     fn check_lay(&self, lay: &Lay) -> Result<(), String> {
         match lay {
             Lay::Leaf { at, ty } => {
@@ -245,7 +257,7 @@ impl Layout {
             }
             Lay::Map(m) => m.members().try_for_each(|x| self.check_lay(x)),
             Lay::Dom { dom, chunks, vals } => {
-                self.check_univ(dom.univ)?;
+                self.check_dom(dom)?;
                 let n = self.univs[dom.univ].len();
                 if vals.len() != n || chunks.len() != n.div_ceil(64) {
                     return Err(format!(
@@ -310,7 +322,7 @@ impl Layout {
                 m.members().try_for_each(|f| self.check_ty(&f.ty))
             }
             Ty::Dom(d) => {
-                self.check_univ(d.univ)?;
+                self.check_dom(d)?;
                 let n = self.univs[d.univ].len() as u64;
                 fits(
                     "a map",
@@ -424,7 +436,7 @@ impl Layout {
                 let n = self.univs[d.univ].len() as u32;
                 self.dom(
                     d.univ,
-                    d.rec,
+                    &d.names,
                     |i| bits(raw, i as u32, 1) != 0,
                     |i| {
                         let at = d
@@ -445,7 +457,7 @@ impl Layout {
     fn dom(
         &self,
         univ: usize,
-        rec: bool,
+        names: &[bool],
         has: impl Fn(usize) -> bool,
         mut val: impl FnMut(usize) -> Val,
     ) -> Val {
@@ -462,10 +474,11 @@ impl Layout {
         if n <= pre.len() && pre[..n].iter().all(|&i| has(i)) {
             return Val::Seq(pre[..n].iter().map(|&i| val(i)).collect());
         }
-        let present = (0..keys.len()).filter(|&i| has(i));
-        if rec {
+        let present: Vec<usize> = (0..keys.len()).filter(|&i| has(i)).collect();
+        if present.iter().all(|&i| names[i]) {
             Val::Rec(
                 present
+                    .into_iter()
                     .map(|i| {
                         let name = match &keys[i] {
                             Val::Str(n) => n.clone(),
@@ -476,7 +489,12 @@ impl Layout {
                     .collect(),
             )
         } else {
-            Val::Fun(present.map(|i| (keys[i].clone(), val(i))).collect())
+            Val::Fun(
+                present
+                    .into_iter()
+                    .map(|i| (keys[i].clone(), val(i)))
+                    .collect(),
+            )
         }
     }
 
@@ -499,7 +517,7 @@ impl Layout {
             Lay::Map(m) => m.decode(|x| self.lay(s, x)),
             Lay::Dom { dom, chunks, vals } => self.dom(
                 dom.univ,
-                dom.rec,
+                &dom.names,
                 |i| bits(Self::leaf(s, &chunks[i / 64]), (i % 64) as u32, 1) != 0,
                 |i| self.ty(&dom.val, Self::leaf(s, &vals[i])),
             ),
@@ -647,7 +665,7 @@ mod tests {
                     at: pos(0, 0, 9),
                     ty: Ty::Dom(Dom {
                         univ: 0,
-                        rec: false,
+                        names: vec![false; 3],
                         val: Box::new(Field {
                             bits: 2,
                             ty: Ty::Int { lo: 0 },
@@ -660,31 +678,47 @@ mod tests {
                 lay: Lay::Dom {
                     dom: Dom {
                         univ: 1,
-                        rec: true,
+                        names: vec![true; 2],
                         val: Ty::Bool,
                     },
                     chunks: vec![pos(0, 9, 2)],
                     vals: vec![pos(0, 11, 1), pos(0, 12, 1)],
                 },
             },
+            Var {
+                name: "x".into(),
+                lay: Lay::Dom {
+                    dom: Dom {
+                        univ: 2,
+                        names: vec![false, true],
+                        val: Ty::Bool,
+                    },
+                    chunks: vec![pos(0, 13, 2)],
+                    vals: vec![pos(0, 15, 1), pos(0, 16, 1)],
+                },
+            },
         ];
-        let l = Layout::new(1, vars, vec![], vec![keys, names]).unwrap();
-        // m: domain {2, 1} (bits 0 and 2), m[2] = 3, m[1] = 1; r: domain {b}, r.b = TRUE
-        let seq = 0b101 | (3 << 3) | (1 << 7) | (0b10 << 9) | (1 << 12);
+        // a record only where every key in the domain is a name
+        let mixed = vec![Val::Int(0), Val::Str("a".into())];
+        let l = Layout::new(1, vars, vec![], vec![keys, names, mixed]).unwrap();
+        // m: domain {2, 1} (bits 0 and 2), m[2] = 3, m[1] = 1; r: domain {b}, r.b = TRUE;
+        // x: domain {"a"}, x.a = TRUE
+        let seq = 0b101 | (3 << 3) | (1 << 7) | (0b10 << 9) | (1 << 12) | (0b10 << 13) | (1 << 16);
         assert_eq!(
             l.fmt_state(&[seq]),
-            "/\\ m = <<1, 3>>\n/\\ r = [b |-> TRUE]"
+            "/\\ m = <<1, 3>>\n/\\ r = [b |-> TRUE]\n/\\ x = [a |-> TRUE]"
         );
-        // m: domain {2, z}, m[2] = 2, m[z] = 0; r: empty, which prints as a sequence
-        let fun = 0b011 | (2 << 3);
+        // m: domain {2, z}, m[2] = 2, m[z] = 0; r: empty, which prints as a sequence; x:
+        // domain {0, "a"}, x[0] = TRUE
+        let fun = 0b011 | (2 << 3) | (0b11 << 13) | (1 << 15);
         assert_eq!(
             l.fmt_state(&[fun]),
-            "/\\ m = (2 :> 2 @@ z :> 0)\n/\\ r = <<>>"
+            "/\\ m = (2 :> 2 @@ z :> 0)\n/\\ r = <<>>\n/\\ x = (0 :> TRUE @@ \"a\" :> FALSE)"
         );
         // m: domain {2} alone is no 1..n
         assert_eq!(
             l.fmt_state(&[0b001 | (1 << 3)]),
-            "/\\ m = (2 :> 1)\n/\\ r = <<>>"
+            "/\\ m = (2 :> 1)\n/\\ r = <<>>\n/\\ x = <<>>"
         );
     }
 

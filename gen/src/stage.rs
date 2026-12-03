@@ -1622,6 +1622,9 @@ impl<'a> Gen<'a> {
     /// Equality where a side is a variant record: the same field set, and the same value in
     /// each field that set has, so a field the records lack is never compared
     fn var_eq(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
+        if matches!(a, V::Map { .. }) || matches!(b, V::Map { .. }) {
+            return self.map_eq(cx, a, b);
+        }
         let parts = |v: &V| match v {
             V::Var(..) | V::Rec(_) | V::Fun(_) | V::C(_) | V::Tup(_) | V::Seq(..) => {
                 Ok(rec_parts(v))
@@ -2618,7 +2621,7 @@ impl<'a> Gen<'a> {
                         format!("({word} >> ({c} & 63)) & 1 != 0"),
                     )));
                 }
-                if let Map { .. } = x {
+                if holds_map(x) {
                     return self.map_in_bits(cx, x, u, ws);
                 }
                 let mut hits = Vec::new();
@@ -2638,9 +2641,7 @@ impl<'a> Gen<'a> {
             }
             // TLC searches a literal in the order the spec writes it, and comparing a map with
             // a member may raise an error, so the search stops at the first equal member
-            Elems(xs) if matches!(x, Map { .. }) || xs.iter().any(|y| matches!(y, Map { .. })) => {
-                self.map_in_elems(cx, x, xs)
-            }
+            Elems(xs) if holds_map(x) || xs.iter().any(holds_map) => self.map_in_elems(cx, x, xs),
             Elems(xs) => {
                 let mut acc = C(CV::Bool(false));
                 for y in xs {
@@ -3936,21 +3937,14 @@ impl<'a> Gen<'a> {
                 V::Seq(t2, c) if **t2 == *t => c.clone(),
                 V::Seq(t2, c) if Self::seq_kin(t2, t) => self.seq_cast(cx, t2, c, t),
                 V::Seq(t2, c) => self.seq_recast(cx, t2, c, t)?,
+                V::Map { keys, dom, vals } => self.map_to_seq(cx, t, keys, dom, vals)?,
                 _ => {
                     let (lw, ew, _) = Self::seq_parts(t);
                     let wd = Word::of(t);
-                    let g = match v {
-                        V::Map { keys, dom, vals } => {
-                            let some =
-                                (0..keys.len()).filter(|&i| dom[i / 64].1 >> (i % 64) & 1 == 1);
-                            some.map(|i| (keys.list[i].clone(), vals[i].clone()))
-                                .collect()
-                        }
-                        _ => graph(v).ok_or_else(|| format!("expected a sequence, got {v:?}"))?,
-                    };
+                    let g = graph(v).ok_or_else(|| format!("expected a sequence, got {v:?}"))?;
                     // a record or a function on another domain is no sequence, and packing its
                     // values as one would make it equal to one
-                    if matches!(v, V::Map { .. }) || seq_graph(v).is_none() {
+                    if seq_graph(v).is_none() {
                         self.widen_to_map(elem, cap.unwrap_or(0), &g);
                         self.check(cx, "false".into(), Kind::Overflow);
                         return Ok(wd.zero().into());
@@ -7346,14 +7340,24 @@ impl<'a> Gen<'a> {
                         return Ok(v);
                     }
                 }
-                let mark = (cx.stmts.len(), cx.checks.len());
-                let fv = match self.ev(cx, env, f) {
+                // building it is tried on a copy, so a build that fails leaves no code behind
+                let built = match &cons {
+                    Some(_) => {
+                        let mut probe = cx.clone();
+                        let r = self.ev(&mut probe, env, f);
+                        if r.is_ok() {
+                            *cx = probe;
+                        }
+                        r
+                    }
+                    None => self.ev(cx, env, f),
+                };
+                let fv = match built {
                     Ok(v) => v,
                     // a constant function TLC never builds, which fails at a key other than
                     // the one applied: e at each value the key may take, past the usual limit
                     Err(m)
                         if m.starts_with(crate::cv::EVAL_ERROR)
-                            && (cx.stmts.len(), cx.checks.len()) == mark
                             && let Some((a, (fenv, b, body, _))) = &cons =>
                     {
                         let s = self.ev(cx, fenv, &b.set)?;

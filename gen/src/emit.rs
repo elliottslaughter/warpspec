@@ -962,7 +962,7 @@ impl Shape {
             .all(|(i, k)| **k == CV::Int(i as i64 + 1))
         {
             Shape::Seq
-        } else if keys.iter().all(|k| matches!(k, CV::Str(n) if is_name(n))) {
+        } else if keys.iter().all(|k| is_field(k)) {
             Shape::Rec
         } else {
             Shape::Fun
@@ -991,6 +991,11 @@ impl Shape {
             }
         }
     }
+}
+
+/// Whether TLC prints a function whose domain holds `k` as a record, when every key is one
+pub(crate) fn is_field(k: &CV) -> bool {
+    matches!(k, CV::Str(n) if is_name(n))
 }
 
 /// Whether TLC prints a function with string `n` in its domain as a record field
@@ -1179,18 +1184,34 @@ fn map_calls(
         d = d.max(ty_calls(val, &vals[i], l + 1, us, o));
         o.push_str("} ");
     }
-    let shape = match Shape::of(&keys.list.iter().collect::<Vec<_>>()) {
-        Shape::Rec => Shape::Rec,
-        _ => Shape::Fun,
+    o.push_str("v.close(); } else { ");
+    // a record when every key in the domain is a name, as TLC prints a function
+    let (named, odd): (Vec<usize>, Vec<usize>) =
+        (0..keys.len()).partition(|&i| is_field(&keys.list[i]));
+    let all: Vec<usize> = (0..keys.len()).collect();
+    let mut pairs = |shape: Shape, ix: &[usize], o: &mut String| {
+        write!(o, "v.open(Kind::{}); ", shape.kind()).unwrap();
+        for &i in ix {
+            write!(o, "if {} {{ ", bit(i)).unwrap();
+            d = d.max(shape.key(&keys.list[i], o));
+            d = d.max(ty_calls(val, &vals[i], l + 1, us, o));
+            o.push_str("} ");
+        }
+        o.push_str("v.close(); ");
     };
-    write!(o, "v.close(); }} else {{ v.open(Kind::{}); ", shape.kind()).unwrap();
-    for (i, k) in keys.list.iter().enumerate() {
-        write!(o, "if {} {{ ", bit(i)).unwrap();
-        d = d.max(shape.key(k, o));
-        d = d.max(ty_calls(val, &vals[i], l + 1, us, o));
+    if odd.is_empty() {
+        pairs(Shape::Rec, &named, o);
+    } else if named.is_empty() {
+        pairs(Shape::Fun, &all, o);
+    } else {
+        let any: Vec<String> = odd.iter().map(|&i| format!("({})", bit(i))).collect();
+        write!(o, "if !({}) {{ ", any.join(" || ")).unwrap();
+        pairs(Shape::Rec, &named, o);
+        o.push_str("} else { ");
+        pairs(Shape::Fun, &all, o);
         o.push_str("} ");
     }
-    o.push_str("v.close(); } ");
+    o.push_str("} ");
     1 + d
 }
 

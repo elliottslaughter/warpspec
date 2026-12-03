@@ -194,7 +194,7 @@ fn layout() -> Layout {
                 at: pos(4, 0, 9),
                 ty: Ty::Dom(Dom {
                     univ: 2,
-                    rec: false,
+                    names: vec![false; 3],
                     val: Box::new(Field {
                         bits: 2,
                         ty: Ty::Int { lo: 0 },
@@ -207,7 +207,7 @@ fn layout() -> Layout {
             lay: Lay::Dom {
                 dom: Dom {
                     univ: 3,
-                    rec: true,
+                    names: vec![true; 2],
                     val: Ty::Bool,
                 },
                 chunks: vec![pos(4, 9, 2)],
@@ -219,17 +219,37 @@ fn layout() -> Layout {
             lay: Lay::Dom {
                 dom: Dom {
                     univ: 2,
-                    rec: false,
+                    names: vec![false; 3],
                     val: Ty::Enum { univ: 1 },
                 },
                 chunks: vec![pos(4, 13, 3)],
                 vals: vec![pos(4, 16, 1), pos(4, 17, 1), pos(4, 18, 1)],
             },
         },
+        // a record only where the domain holds names alone
+        Var {
+            name: "dx".into(),
+            lay: Lay::Dom {
+                dom: Dom {
+                    univ: 4,
+                    names: vec![false, true],
+                    val: Ty::Bool,
+                },
+                chunks: vec![pos(4, 19, 2)],
+                vals: vec![pos(4, 21, 1), pos(4, 22, 1)],
+            },
+        },
     ];
     let keys = vec![Val::Int(2), Val::Model("z".into()), Val::Int(1)];
     let names = vec![Val::Str("a".into()), Val::Str("b".into())];
-    Layout::new(5, vars, vec!["A".into()], vec![procs, small, keys, names]).expect("a valid layout")
+    let mixed = vec![Val::Int(0), Val::Str("a".into())];
+    Layout::new(
+        5,
+        vars,
+        vec!["A".into()],
+        vec![procs, small, keys, names, mixed],
+    )
+    .expect("a valid layout")
 }
 
 /// The visitor calls for `v`, one per line, strings as hex
@@ -350,7 +370,7 @@ fn c_decoder_matches_the_layout() {
             calls(&v, &mut want);
             i += 1;
         }
-        assert_eq!(i, 13, "every variable decodes");
+        assert_eq!(i, 14, "every variable decodes");
         want.push_str("=\n");
     }
     // a file rather than a pipe, which would fill while the decoder's stdout waits

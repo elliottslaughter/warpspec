@@ -1797,6 +1797,127 @@
           "result": "evaluation error: Inv"
         }
       ]
+    },
+    {
+      "path": "specs/regress/MapNestedClash.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapNestedClashHolds.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 8,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapNestedClashClash.cfg",
+          "result": "evaluation error: Clash"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapLiteralNested.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapLiteralNestedHolds.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapLiteralNestedLate.cfg",
+          "result": "evaluation error: Late"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapExceptAbsent.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapExceptAbsentHolds.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapExceptAbsentPresent.cfg",
+          "result": "evaluation error: Present"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapToSeq.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapToSeq.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 5,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SetEqModels.tla",
+      "models": [
+        {
+          "path": "specs/regress/SetEqModelsHolds.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/SetEqModelsClash.cfg",
+          "result": "evaluation error: Clash"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapLazyRuntime.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapLazyRuntime.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapExceptSetKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapExceptSetKey.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 8,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapVariantEq.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapVariantEq.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 8,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapMixedTrace.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapMixedTrace.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
     }
   ]
 }

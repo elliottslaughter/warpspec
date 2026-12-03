@@ -339,7 +339,7 @@ impl Emitter<'_> {
                 let vals: Vec<String> = (0..n)
                     .map(|i| format!("ws_bits({r}, {}u, {bits})", n + u64::from(bits) * i))
                     .collect();
-                self.dom(d.univ, d.rec, &has, &vals, &d.val.ty, ind + 1);
+                self.dom(d.univ, &d.names, &has, &vals, &d.val.ty, ind + 1);
                 self.line(ind, "}");
             }
         }
@@ -351,7 +351,7 @@ impl Emitter<'_> {
     fn dom(
         &mut self,
         univ: usize,
-        rec: bool,
+        names: &[bool],
         has: &[String],
         vals: &[String],
         ty: &Ty,
@@ -389,25 +389,61 @@ impl Emitter<'_> {
         }
         self.line(ind + 1, "v->close(user);");
         self.line(ind, "} else {");
-        let kind = if rec { "REC" } else { "FUN" };
-        self.line(ind + 1, &format!("v->open(user, WS_KIND_{kind});"));
-        for (i, k) in keys.iter().enumerate() {
-            self.line(ind + 1, &format!("if ({}) {{", has[i]));
-            match (rec, k) {
-                (true, Val::Str(name)) => {
-                    self.line(ind + 2, &format!("v->field(user, {});", c_text(name)))
-                }
-                (true, other) => self.line(
-                    ind + 2,
-                    &format!("v->field(user, {});", c_text(&other.to_string())),
-                ),
-                (false, k) => self.val(k, ind + 2),
-            }
-            self.ty(ty, &vals[i], ind + 2);
+        // a record when every key in the domain is a name
+        let odd: Vec<&str> = (0..keys.len())
+            .filter(|&i| !names[i])
+            .map(|i| has[i].as_str())
+            .collect();
+        let named: Vec<usize> = (0..keys.len()).filter(|&i| names[i]).collect();
+        let all: Vec<usize> = (0..keys.len()).collect();
+        let parts = DomParts {
+            keys: &keys,
+            has,
+            vals,
+            ty,
+        };
+        if odd.is_empty() {
+            self.pairs(&parts, true, &named, ind + 1);
+        } else if named.is_empty() {
+            self.pairs(&parts, false, &all, ind + 1);
+        } else {
+            self.line(ind + 1, &format!("if (!({})) {{", odd.join(" || ")));
+            self.pairs(&parts, true, &named, ind + 2);
+            self.line(ind + 1, "} else {");
+            self.pairs(&parts, false, &all, ind + 2);
             self.line(ind + 1, "}");
         }
-        self.line(ind + 1, "v->close(user);");
         self.line(ind, "}");
+    }
+
+    /// Visits a function whose domain varies, over the keys at indices `ix`, as a record
+    /// (`rec`) or as `k :> v` pairs
+    fn pairs(&mut self, d: &DomParts, rec: bool, ix: &[usize], ind: usize) {
+        let DomParts {
+            keys,
+            has,
+            vals,
+            ty,
+        } = d;
+        let kind = if rec { "REC" } else { "FUN" };
+        self.line(ind, &format!("v->open(user, WS_KIND_{kind});"));
+        for &i in ix {
+            let k = &keys[i];
+            self.line(ind, &format!("if ({}) {{", has[i]));
+            match (rec, k) {
+                (true, Val::Str(name)) => {
+                    self.line(ind + 1, &format!("v->field(user, {});", c_text(name)))
+                }
+                (true, other) => self.line(
+                    ind + 1,
+                    &format!("v->field(user, {});", c_text(&other.to_string())),
+                ),
+                (false, k) => self.val(k, ind + 1),
+            }
+            self.ty(ty, &vals[i], ind + 1);
+            self.line(ind, "}");
+        }
+        self.line(ind, "v->close(user);");
     }
 
     /// Visits the value laid out as `lay` in the state `s`
@@ -438,18 +474,27 @@ impl Emitter<'_> {
             }
             Lay::Map(m) => self.map(m, ind, |e, x: &Lay, _| e.lay(x, ind)),
             Lay::Dom { dom, chunks, vals } => {
-                let Dom { univ, rec, val } = dom;
+                let Dom { univ, names, val } = dom;
                 let n = self.univs[*univ].len();
                 let has: Vec<String> = (0..n)
                     .map(|i| format!("ws_bit({}, {}u)", leaf(&chunks[i / 64]), i % 64))
                     .collect();
                 let vals: Vec<String> = vals.iter().map(leaf).collect();
                 self.line(ind, "{");
-                self.dom(*univ, *rec, &has, &vals, val, ind + 1);
+                self.dom(*univ, names, &has, &vals, val, ind + 1);
                 self.line(ind, "}");
             }
         }
     }
+}
+
+/// A function whose domain varies, as C expressions: per key of its universe, whether the key
+/// is in its domain and the `ws_raw` of its value of type `ty`
+struct DomParts<'b> {
+    keys: &'b [Val],
+    has: &'b [String],
+    vals: &'b [String],
+    ty: &'b Ty,
 }
 
 /// Each member's bit offset in a packed record or function, as `Layout::ty` walks them

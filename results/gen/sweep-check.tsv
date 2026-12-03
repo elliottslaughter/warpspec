@@ -369,3 +369,16 @@ specs/regress/MapLiteralFirstHolds.cfg	s_specs_regress_mapliteralfirstholds	succ
 specs/regress/MapLiteralFirstLate.cfg	s_specs_regress_mapliteralfirstlate	evaluation error: Late	error evaluating invariant Late	PASS
 specs/regress/MapLazyWideHolds.cfg	s_specs_regress_maplazywideholds	success 1/2/1	success 1/2/1	PASS
 specs/regress/MapLazyWideBad.cfg	s_specs_regress_maplazywidebad	evaluation error: Inv	error evaluating invariant Inv	PASS
+specs/regress/MapNestedClashHolds.cfg	s_specs_regress_mapnestedclashholds	success 4/8/1	success 4/8/1	PASS
+specs/regress/MapNestedClashClash.cfg	s_specs_regress_mapnestedclashclash	evaluation error: Clash	error evaluating invariant Clash	PASS
+specs/regress/MapLiteralNestedHolds.cfg	s_specs_regress_mapliteralnestedholds	success 2/4/1	success 2/4/1	PASS
+specs/regress/MapLiteralNestedLate.cfg	s_specs_regress_mapliteralnestedlate	evaluation error: Late	error evaluating invariant Late	PASS
+specs/regress/MapExceptAbsentHolds.cfg	s_specs_regress_mapexceptabsentholds	success 2/4/1	success 2/4/1	PASS
+specs/regress/MapExceptAbsentPresent.cfg	s_specs_regress_mapexceptabsentpresent	evaluation error: Present	error evaluating invariant Present	PASS
+specs/regress/MapToSeq.cfg	s_specs_regress_maptoseq	success 3/5/2	success 3/5/2	PASS
+specs/regress/SetEqModelsHolds.cfg	s_specs_regress_seteqmodelsholds	success 2/4/1	success 2/4/1	PASS
+specs/regress/SetEqModelsClash.cfg	s_specs_regress_seteqmodelsclash	evaluation error: Clash	error evaluating invariant Clash	PASS
+specs/regress/MapLazyRuntime.cfg	s_specs_regress_maplazyruntime	success 2/4/1	success 2/4/1	PASS
+specs/regress/MapExceptSetKey.cfg	s_specs_regress_mapexceptsetkey	success 4/8/1	success 4/8/1	PASS
+specs/regress/MapVariantEq.cfg	s_specs_regress_mapvarianteq	success 4/8/1	success 4/8/1	PASS
+specs/regress/MapMixedTrace.cfg	s_specs_regress_mapmixedtrace	safety failure: Inv	invariant violated: Inv	PASS

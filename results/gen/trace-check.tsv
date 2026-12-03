@@ -29,3 +29,4 @@ specs/regress/ChooseNoneInv.cfg	2	2	same states	PASS
 specs/regress/ChooseNoneTuple.cfg	3	3	same states	PASS
 specs/regress/MapZSeqTrace.cfg	3	3	same states	PASS
 specs/regress/MapBound.cfg	4	4	same states	PASS
+specs/regress/MapMixedTrace.cfg	2	2	same states	PASS

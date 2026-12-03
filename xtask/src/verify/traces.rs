@@ -77,6 +77,10 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
     ),
     ("specs/regress/MapBound.cfg", "regress/map_bound-w1.log"),
     (
+        "specs/regress/MapMixedTrace.cfg",
+        "regress/map_mixed_trace-w1.log",
+    ),
+    (
         "specs/regress/ChooseNoneInv.cfg",
         "regress/choose_none_inv-w1.log",
     ),

@@ -222,15 +222,15 @@ fn errors_whose_order_the_run_cannot_follow_stop_it() {
         "f = <<>>: encoding overflow in ExceptEmpty\nf = (0 :> 4): holds\nf = <<5>>: holds\n"
     );
     // with f = (0 :> 4) the record has fields a and b: TLC tests the set's fields as the
-    // spec writes them, a first, which decides it, while the run keeps them sorted; and
-    // the domains {m, 0} and {n, "a"} compare m with n first, which ends it as unequal
-    // before 0 meets "a", an order the run does not follow with model values among keys
+    // spec writes them, a first, which decides it, while the run keeps them sorted
     assert_eq!(
         init_invariants("MapStop.tla", "MapStopFieldOrder.cfg"),
         "f = <<>>: holds\nf = (0 :> 4): encoding overflow in FieldOrder\nf = <<5>>: holds\n"
     );
+    // TLC orders untyped model values first, so the domains {m, 0} and {n, "a"} compare m
+    // with n, which ends it as unequal before 0 meets "a"; the run follows that order
     assert_eq!(
         init_invariants("MapStop.tla", "MapStopKeyOrder.cfg"),
-        "f = <<>>: holds\nf = (0 :> 4): encoding overflow in KeyOrder\nf = <<5>>: holds\n"
+        "f = <<>>: holds\nf = (0 :> 4): holds\nf = <<5>>: holds\n"
     );
 }
