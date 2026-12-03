@@ -110,6 +110,8 @@ pub struct GpuSetup<'a> {
     pub nvrtc: Consent,
     /// Progress lines on stderr
     pub progress: bool,
+    /// A `--simulate` check, which cuda-oxide's runner has no kernels for
+    pub simulate: bool,
 }
 
 impl Backend {
@@ -174,13 +176,11 @@ pub fn no_gpu_env() -> Option<Blocker> {
         })
 }
 
-/// The GPU toolchain, or what is missing from it; NVRTC, when no install has one, downloaded
-/// into the cache with `setup`'s consent
-pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
-    if let Some(b) = no_gpu_env() {
-        return Err(b);
-    }
-    let oxide = match std::env::var("WARPSPEC_CUDA_BACKEND").ok().as_deref() {
+/// Whether `WARPSPEC_CUDA_BACKEND` (`var`) picks cuda-oxide over NVRTC, or why the CUDA
+/// backend it picks cannot run the check. A simulation is refused cuda-oxide before its
+/// toolchain is looked for, as installing it would not help
+fn oxide_choice(var: Option<&str>, simulate: bool) -> Result<bool, Blocker> {
+    let oxide = match var {
         None | Some("" | "nvrtc") => false,
         Some("oxide") => true,
         Some(other) => {
@@ -191,6 +191,9 @@ pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
             .about(SubjectKind::Env, "WARPSPEC_CUDA_BACKEND"));
         }
     };
+    if oxide && simulate {
+        return Err(crate::gpu_sim::oxide_blocker());
+    }
     // cuda-oxide and its toolchain layout are built and tested on Linux only
     if oxide && cfg!(windows) {
         return Err(missing(
@@ -199,6 +202,19 @@ pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
         )
         .about(SubjectKind::Env, "WARPSPEC_CUDA_BACKEND"));
     }
+    Ok(oxide)
+}
+
+/// The GPU toolchain, or what is missing from it; NVRTC, when no install has one, downloaded
+/// into the cache with `setup`'s consent
+pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
+    if let Some(b) = no_gpu_env() {
+        return Err(b);
+    }
+    let oxide = oxide_choice(
+        std::env::var("WARPSPEC_CUDA_BACKEND").ok().as_deref(),
+        setup.simulate,
+    )?;
 
     // WARPSPEC_ARCH builds for that arch without probing a GPU, so a machine without one can
     // compile a model's kernels (`--build-only`) ahead of the run on the GPU machine
@@ -420,5 +436,27 @@ mod tests {
         assert!(mixed.reason.contains("sm_120, sm_80"), "{mixed}");
         assert!(mixed.hint.contains("WARPSPEC_ARCH"), "{mixed}");
         assert!(gpu_target("").is_err());
+    }
+
+    /// A simulation under WARPSPEC_CUDA_BACKEND=oxide is a mode blocker that points at
+    /// NVRTC, found before any cuda-oxide toolchain is looked for, so it never asks for an
+    /// install that could not run it
+    #[test]
+    fn oxide_refuses_a_simulation_before_its_toolchain() {
+        let b = oxide_choice(Some("oxide"), true).expect_err("cuda-oxide has no simulation");
+        assert_eq!(b.kind, Kind::Mode, "{b}");
+        assert_eq!(
+            b.subject.as_ref().map(|s| s.name.as_str()),
+            Some("WARPSPEC_CUDA_BACKEND")
+        );
+        assert!(b.hint.contains("NVRTC"), "{b}");
+        assert!(!b.hint.contains("cargo-oxide"), "{b}");
+        assert!(matches!(oxide_choice(None, true), Ok(false)));
+        assert!(matches!(oxide_choice(Some("nvrtc"), true), Ok(false)));
+        if !cfg!(windows) {
+            assert!(matches!(oxide_choice(Some("oxide"), false), Ok(true)));
+        }
+        let bad = oxide_choice(Some("clang"), true).expect_err("neither nvrtc nor oxide");
+        assert_eq!(bad.kind, Kind::Device, "{bad}");
     }
 }
