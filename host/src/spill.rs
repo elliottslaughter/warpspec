@@ -24,7 +24,8 @@ use serde_json::{Value, json};
 use self::pio::FileExt;
 use crate::Totals;
 use crate::cset;
-use crate::generated::{Spec, check, first_failure};
+use crate::ERR_INVARIANT;
+use crate::generated::{Spec, check, first_failure, init_pruned_inv};
 
 /// Load past which the hot tier is flushed before a batch goes in; the compact set is designed
 /// for 0.9, so inserts below this rarely find their buckets full
@@ -102,6 +103,16 @@ impl Faults {
     fn add(&mut self, f: Faults) {
         self.err |= f.err;
         self.inv = first_failure(self.inv, f.inv);
+    }
+
+    /// The failed invariants of Init's states CONSTRAINT prunes, which no expansion sees: the
+    /// generated model decides them when it is generated, and as in TLC they still fail the run
+    fn init_pruned<P: Spec>() -> Self {
+        let inv = init_pruned_inv::<P>();
+        Self {
+            err: if inv != 0 { ERR_INVARIANT } else { 0 },
+            inv,
+        }
     }
 }
 

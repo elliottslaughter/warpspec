@@ -90,7 +90,8 @@ impl<P: Spec> Engine<P> for Cpu<P> {
             full |= s.err & ERR_TABLE_FULL != 0;
             c.gen_all += s.gen_all;
             c.gen_in += s.gen_in;
-            c.expand.err |= s.err;
+            // a successor CONSTRAINT pruned failed an invariant TLC still checks on it
+            c.expand.add(Faults { err: s.err, inv: s.inv });
             cands.extend(s.cand.0);
         }
 
@@ -104,6 +105,9 @@ impl<P: Spec> Engine<P> for Cpu<P> {
             return Ok(Expanded::Overflow(Faults { err: c.expand.err & (ERR_DEADLOCK | ERR_ENCODING), inv: 0 }));
         }
 
+        if seed {
+            c.reached.add(Faults::init_pruned::<P>());
+        }
         let hot = &self.hot;
         let fresh = par(&cands, self.threads, Fresh::default, |f, &(s, fp, slot)| {
             level.0[slot].store(0, Ordering::Relaxed);

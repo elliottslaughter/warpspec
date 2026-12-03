@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{Config, Counts, Engine, Expanded, Faults, Misses, decode, fingerprints, search};
 use crate::cset;
-use crate::generated::gpu::{cfg, inv_code};
+use crate::generated::gpu::{PRUNED_CHECKS, cfg, inv_code};
 use crate::generated::{Spec, summary};
 use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_FRONTIER_FULL, ERR_INVARIANT, ERR_SET_FULL, ERR_TABLE_FULL, buf_len, check_err};
 
@@ -98,7 +98,10 @@ impl<P: Spec> Engine<P> for Gpu<P> {
 
         // stats[2] counts the keys the expand added to the level table
         self.fill += st[2];
-        let c = Counts { gen_all: st[0], gen_in: st[1], expand: Faults { err: st[3], inv: inv_code(st[4]) }, reached: Faults::default() };
+        // the kernels check pruned successors only under the opt-in cfg, so Init's pruned states
+        // join them only then
+        let reached = if seed && PRUNED_CHECKS { Faults::init_pruned::<P>() } else { Faults::default() };
+        let c = Counts { gen_all: st[0], gen_in: st[1], expand: Faults { err: st[3], inv: inv_code(st[4]) }, reached };
         if n_cand > 0 {
             self.stream.memset_zeros(&mut self.miss_len)?;
             self.stream.memset_zeros(&mut self.fstats)?;

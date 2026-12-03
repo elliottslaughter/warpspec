@@ -1097,7 +1097,7 @@ pub mod gpu {
     /// prunes, as TLC and the CPU driver do; off unless built with
     /// `--cfg warpspec_gpu_pruned_checks` (with the PTX built the same way), until a GPU run
     /// has verified it
-    const PRUNED_CHECKS: bool = cfg!(warpspec_gpu_pruned_checks);
+    pub(crate) const PRUNED_CHECKS: bool = cfg!(warpspec_gpu_pruned_checks);
 
     /// `check` over a launch's stats, with Init's pruned failures folded in: no kernel sees
     /// a pruned initial state, since the generated model decides those when it is generated
