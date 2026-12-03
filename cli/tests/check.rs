@@ -6559,11 +6559,12 @@ mod runtime_builtins {
             .collect()
     }
 
-    /// An effect runs only where TLC evaluates it: a CONSTRAINT's TLCSet after a false
-    /// conjunct does not, and an action's TLCSet before its FALSE guard does
+    /// An effect runs only where TLC evaluates it: a CONSTRAINT's TLCSet or register read
+    /// after a false conjunct does not, and a TLCSet before a FALSE guard, in Init or an
+    /// action, does
     #[test]
     fn effects_follow_tlcs_short_circuits() {
-        let cases: [Case; 4] = [
+        let cases: [Case; 6] = [
             (
                 "RuntimeConstraintGuard",
                 (3, 5, 3),
@@ -6581,6 +6582,8 @@ mod runtime_builtins {
             ),
             ("RuntimeFalseBranchWrite", (2, 2, 2), &[]),
             ("RuntimeConstraintOrder", (4, 4, 4), &[]),
+            ("RuntimeConstraintRead", (1, 2, 1), &[]),
+            ("RuntimeInitFalseWrite", (3, 4, 3), &[]),
         ];
         for backend in BACKENDS {
             for (spec, want, printed) in cases {
@@ -6622,9 +6625,29 @@ mod runtime_builtins {
                 "{backend}: {v}"
             );
 
+            // a deadlock later in the level the violation stopped is never reached
+            let (out, v) = check("RuntimeViolationFirst", &args);
+            assert_eq!(out.status.code(), Some(12), "{backend}: {v}");
+            assert_eq!(v["violation"]["property"], "Inv", "{backend}: {v}");
+            assert_eq!(prints(&v), ["<<\"next\", 0>>"], "{backend}");
+            assert_eq!(
+                steps(&v),
+                [("Initial predicate", 0), ("Next", 2)],
+                "{backend}: {v}"
+            );
+
             let (out, v) = check("RuntimeErrorPrint", &args);
             assert_eq!(out.status.code(), Some(75), "{backend}: {v}");
             assert_eq!(prints(&v), ["<<\"n\", 0>>", "<<\"n\", 1>>"], "{backend}");
+
+            // naming the failing action reads TLCGet("level") at the failing state's level
+            let (out, v) = check("RuntimeErrorLevel", &args);
+            assert_eq!(out.status.code(), Some(75), "{backend}: {v}");
+            assert_eq!(
+                steps(&v),
+                [("Initial predicate", 0), ("Next", 1)],
+                "{backend}: {v}"
+            );
 
             let (out, v) = check("RuntimeTraceSibling", &args);
             assert_eq!(out.status.code(), Some(12), "{backend}: {v}");
@@ -6652,6 +6675,7 @@ mod runtime_builtins {
             ("RuntimeInitInvRegister", "an invariant reads a register"),
             ("RuntimeInitExists", "an invariant reads a register"),
             ("RuntimeInitConRegister", "Init reads a register"),
+            ("RuntimeInitPruned", "Init reads a register"),
             (
                 "RuntimePrunedInvariant",
                 "may fail on a successor the CONSTRAINT prunes",

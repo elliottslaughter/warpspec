@@ -95,6 +95,17 @@ pub fn mute(m: Mute) -> Mute {
     }
 }
 
+/// Stops the search's effects at its first failure, where TLC stops: nothing after it prints
+/// or writes a register, and the search admits no more states
+pub fn halt() {
+    mute(Mute::All);
+}
+
+/// Whether the search has stopped at a failure, which [`begin`] clears
+pub fn halted() -> bool {
+    muted() == Mute::All
+}
+
 fn muted() -> Mute {
     match MUTED.load(Ordering::Relaxed) {
         0 => Mute::Off,

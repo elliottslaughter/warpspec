@@ -2616,6 +2616,48 @@
       ]
     },
     {
+      "path": "specs/regress/RuntimeErrorLevel.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeErrorLevel.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeViolationFirst.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeViolationFirst.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeConstraintRead.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeConstraintRead.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeInitFalseWrite.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeInitFalseWrite.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 4,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
       "path": "specs/regress/FloorDiv.tla",
       "models": [
         {

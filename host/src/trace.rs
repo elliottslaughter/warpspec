@@ -601,6 +601,11 @@ fn path_through_with<P: Spec>(target: Target, states: Vec<P::St>, end: Option<us
         slots.push(k);
         Ok::<(), color_eyre::Report>(())
     });
+    // the last state is expanded again to name an action that fails from it, under the
+    // registers the search expanded it with
+    if let (Ok(()), Some(last)) = (&named, states.len().checked_sub(1)) {
+        before(last);
+    }
     crate::rt::mute(was);
     named?;
 
@@ -659,6 +664,9 @@ pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Re
             // naming the action expands the last state again, which prints and sets nothing a
             // second time
             let was = crate::rt::mute(crate::rt::Mute::All);
+            // at the last state's level, where the search expanded it
+            crate::rt::set_thread_level(None);
+            crate::rt::set_level(n as u64);
             crate::rt::expand_begin();
             let action = P::overflow_action(last);
             crate::rt::mute(was);

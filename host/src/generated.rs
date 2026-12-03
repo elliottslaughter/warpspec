@@ -1253,20 +1253,16 @@ impl<'a, P: Spec> CpuSink<'a, P> {
     /// Adds `s` to the table and, when it is new, to the next level
     #[inline(always)]
     fn admit(&mut self, s: &P::St) {
+        if halted::<P>() {
+            return;
+        }
         match self.table.insert_within::<P>(P::fingerprint(s), self.probes).0 {
             0 => {}
             1 => {
                 self.added += 1;
-                // TLC stops at the first violation, so a model with runtime operators, whose
-                // search keeps TLC's order, reports that one: what the search evaluates after
-                // it, to the level's end, is neither checked nor prints or sets anything
-                let rt = P::meta().runtime.is_some();
-                let c = if rt && self.err & ERR_INVARIANT != 0 { 0 } else { P::invariants_hold(s) };
+                let c = P::invariants_hold(s);
                 if c != 0 {
-                    if rt {
-                        crate::rt::mute(crate::rt::Mute::All);
-                    }
-                    self.err |= ERR_INVARIANT;
+                    self.fail(ERR_INVARIANT);
                     self.inv = first_failure(self.inv, c);
                 }
 
@@ -1274,6 +1270,19 @@ impl<'a, P: Spec> CpuSink<'a, P> {
             }
             _ => self.full(s),
         }
+    }
+
+    /// Records a failure of the spec. TLC stops at the first, so a model with runtime
+    /// operators, whose search keeps TLC's order, halts there: what the search evaluates after
+    /// it, to the level's end, neither fails, nor prints or sets anything, nor is admitted
+    fn fail(&mut self, bit: u64) {
+        if P::meta().runtime.is_some() {
+            if crate::rt::halted() {
+                return;
+            }
+            crate::rt::halt();
+        }
+        self.err |= bit;
     }
 
     #[cold]
@@ -1297,8 +1306,13 @@ impl<P: Spec> GenSink<P::St> for CpuSink<'_, P> {
     }
 
     fn overflow(&mut self) {
-        self.err |= ERR_ENCODING;
+        self.fail(ERR_ENCODING);
     }
+}
+
+/// Whether a model with runtime operators has stopped its search at a failure
+fn halted<P: Spec>() -> bool {
+    P::meta().runtime.is_some() && crate::rt::halted()
 }
 
 /// What expanding part of a level found
@@ -1717,7 +1731,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             } else {
                 expand_from::<P, _>(&table, keep, level, from, threads, trip, |sink, s| {
                     if P::successors(s, inline, sink) == 0 && deadlock {
-                        sink.err |= ERR_DEADLOCK;
+                        sink.fail(ERR_DEADLOCK);
                     }
                 })
             };

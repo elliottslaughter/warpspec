@@ -1929,6 +1929,13 @@ fn compile_staged(
         if let Some((c, _)) = b.checks.first() {
             bail!("Init raises a check that may fail: {c}");
         }
+        // a branch false after its effects ran is no state, though TLC ran them
+        if b.dead {
+            if !b.err_at.is_empty() {
+                bail!("Init raises a check that may fail before a false conjunct");
+            }
+            continue;
+        }
         let mut ok = true;
         for c in &cfg.constraints {
             match g
@@ -1985,15 +1992,17 @@ fn compile_staged(
     }
 
     // Init is evaluated whole before the checks of its states, where TLC evaluates the
-    // CONSTRAINT on each state before it finds the next
+    // CONSTRAINT on each state before it finds the next, or before a later branch of Init
+    // turns out false
     let several_inits = init_brs.len() > 1;
-    if several_inits && init_reads && g.rt.sets() > sets_before_checks {
+    if init_reads && g.rt.sets() > sets_before_checks {
         bail!(
-            "Init reads a register that the CONSTRAINT or an invariant writes, and Init has \
-             several states: TLC evaluates those checks on each initial state before it \
-             finds the next, which is not supported"
+            "Init reads a register that the CONSTRAINT or an invariant writes: TLC evaluates \
+             those checks on each initial state before it finds the next, which is not \
+             supported"
         );
     }
+    let init_brs: Vec<Cx> = init_brs.into_iter().filter(|b| !b.dead).collect();
     let init_sets = start
         .iter()
         .any(|x| matches!(x.what, rt::StartKind::Set(..)));
@@ -2199,9 +2208,11 @@ fn compile_staged(
             }
             Ok((cx, parts))
         };
-        // conjuncts that run no effects stay staged apart, as they always were
+        // conjuncts that run no effects and read no register stay staged apart, as they
+        // always were; a register read may fail where an earlier conjunct prunes the state
+        let reads = g.rt.reads();
         let (mut cx, parts) = match stage(false)? {
-            (cx, _) if !cx.effects.run().is_empty() => stage(true)?,
+            (cx, _) if !cx.effects.run().is_empty() || g.rt.reads() > reads => stage(true)?,
             r => r,
         };
         notes.push(format!(
