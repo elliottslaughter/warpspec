@@ -2,8 +2,9 @@
 \* Membership in sparse sets of values built at runtime: a bitset and a set literal in a
 \* sparse set of sets, a record and a variant record in a sparse set of variant records,
 \* records with a set field; a constant member decoded from its key; and functions over
-\* runtime domains compared with constant functions and with a sequence; and an empty
-\* filter of one sparse set stored into another over a different universe
+\* runtime domains compared with constant functions and with a sequence; an empty
+\* filter of one sparse set stored into another over a different universe; and a filter
+\* of a sparse set with fewer possible members than slots
 EXTENDS Naturals, Sequences, FiniteSets
 VARIABLES ss, cur, msgs, tags, dom, q, near, far, step
 Msg == [a : 1..3000] \cup [b : 1..3000]
@@ -57,4 +58,5 @@ Inv == /\ \A x \in ss : x \in ss
        /\ ([x \in dom |-> x] = [x \in {1} |-> x]) = (dom = {1})
        /\ ([x \in dom |-> 0] = <<0, 0>>) = (dom = {1, 2})
        /\ ([x \in dom |-> x] = q) = (dom = DOMAIN q)
+       /\ Cardinality({x \in (({y \in near : FALSE} \cup {1}) \cup {1}) : TRUE}) = 1
 ====

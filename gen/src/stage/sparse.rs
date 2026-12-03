@@ -479,12 +479,17 @@ impl Gen<'_> {
     }
 
     /// The members of sparse set `s` whose `keep` entry holds, `keep` having one entry per
-    /// slot that already says the slot is used
-    pub(super) fn sp_keep(&self, cx: &mut Cx, s: &V, keep: Vec<V>) -> R<V> {
+    /// leading slot that already says the slot is used
+    pub(super) fn sp_keep(&self, cx: &mut Cx, s: &V, mut keep: Vec<V>) -> R<V> {
         let V::Sparse(t, _, ks) = s else {
             unreachable!()
         };
         let cap = ks.len();
+        // slots known unused trail the used ones and have no member, so they keep nothing
+        if keep.len() > cap {
+            return Err(format!("{} keep entries for {cap} slots", keep.len()));
+        }
+        keep.resize(cap, V::C(CV::Bool(false)));
         if keep.iter().all(|k| matches!(k, V::C(CV::Bool(false)))) {
             return Ok(V::Sparse(
                 t.clone(),
