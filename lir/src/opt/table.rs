@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
+use crate::analysis::index_in_bounds;
 use crate::ir::{
     Arg, BinOp, Block, Expr, ExprKind, Func, Int, Local, Module, Pass, Place, Stmt, Ty, UnOp,
 };
@@ -181,7 +182,8 @@ impl<'a> FnCx<'a> {
                 ExprKind::Local(l) => {
                     ok &= self.defs.contains_key(&l.0) || self.stable_params.contains(&l.0)
                 }
-                ExprKind::Index(_, i) => ok &= matches!(i.kind, ExprKind::Int(_)),
+                // an index out of range must keep its panic, which no table reproduces
+                ExprKind::Index(a, i) => ok &= index_in_bounds(a, i),
                 ExprKind::Int(_)
                 | ExprKind::Bool(_)
                 | ExprKind::Const(_)

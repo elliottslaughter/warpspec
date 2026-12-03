@@ -72,6 +72,15 @@ pub fn is_const_index(e: &Expr) -> bool {
     matches!(e.kind, ExprKind::Int(_))
 }
 
+/// Whether `a[i]` can never panic: `i` a literal within the length of `a`, an array; a literal
+/// out of range still panics whenever it runs, so it is no more safe to speculate or drop
+pub fn index_in_bounds(a: &Expr, i: &Expr) -> bool {
+    match (&i.kind, a.ty.array()) {
+        (ExprKind::Int(k), Some((_, n))) => (0..i128::from(n)).contains(k),
+        _ => false,
+    }
+}
+
 impl Analysis<'_, '_> {
     fn root(&self, l: Local) -> usize {
         let mut x = l.0 as usize;
@@ -247,7 +256,7 @@ pub fn pure_within(e: &Expr, budget: &mut u32) -> bool {
             xs.iter().all(|x| pure_within(x, budget))
         }
         // an index not known at compile time may be out of bounds
-        ExprKind::Index(a, i) => is_const_index(i) && pure_within(a, budget),
+        ExprKind::Index(a, i) => index_in_bounds(a, i) && pure_within(a, budget),
         ExprKind::Select(c, a, b) => {
             pure_within(c, budget) && pure_within(a, budget) && pure_within(b, budget)
         }

@@ -20,6 +20,7 @@ mod table;
 
 use std::collections::HashMap;
 
+use crate::analysis::index_in_bounds;
 use crate::interp::{self, Value};
 use crate::ir::{
     Arg, BinOp, Block, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Local, Module, Pass, Place,
@@ -442,10 +443,7 @@ fn droppable(e: &Expr) -> bool {
         ExprKind::Intrinsic(Intrinsic::DivEuclid | Intrinsic::RemEuclid, xs) => {
             !matches!(xs.as_slice(), [a, d] if safe_divisor(a, d))
         }
-        ExprKind::Index(a, i) => match (a.ty.array(), &i.kind) {
-            (Some((_, n)), ExprKind::Int(k)) => !(0..i128::from(n)).contains(k),
-            _ => true,
-        },
+        ExprKind::Index(a, i) => !index_in_bounds(a, i),
         _ => false,
     })
 }

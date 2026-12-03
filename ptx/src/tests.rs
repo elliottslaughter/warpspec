@@ -726,9 +726,10 @@ fn assembles(p: &Ptx, tag: &str) {
 }
 
 /// A store nothing reads at an index out of its array's range still traps once the
-/// optimizer has folded the index to a literal; one in range goes
+/// optimizer has folded the index to a literal, and one in range goes; a read out of range
+/// traps where Rust reaches it and nowhere else
 #[test]
-fn dead_stores_out_of_range_still_trap() {
+fn literal_indices_out_of_range_trap_where_reached() {
     let src = format!(
         "{}\n{}",
         case::PRELUDE,
@@ -748,12 +749,28 @@ pub fn dead_in_bounds(x: u64) -> u64 {
     g[0][((x & 0) + 1) as usize] = x;
     7
 }
+pub fn guarded_oob(x: u64) -> u64 {
+    let a = [0u64; 1];
+    let c = x != 0 && a[((x & 0) + 1) as usize] == 0;
+    if c { 1 } else { 0 }
+}
+pub fn tabled_oob(x: u64) -> u64 {
+    let a = [0u64; 1];
+    let c = (a[((x & 0) + 1) as usize] == 0) && false;
+    if c { 1 } else { 0 }
+}
 "#
     );
     let m = warpspec_lir::opt::optimize(&warpspec_lir::lower(&src).expect("lowers"));
     let cx = ModuleCx::new(&m).expect("a context");
     let mut data = DataSet::default();
-    let names = ["dead_oob", "dead_oob_inner", "dead_in_bounds"];
+    let names = [
+        "dead_oob",
+        "dead_oob_inner",
+        "dead_in_bounds",
+        "guarded_oob",
+        "tabled_oob",
+    ];
     let funcs = names
         .iter()
         .map(|&name| {
@@ -776,12 +793,17 @@ pub fn dead_in_bounds(x: u64) -> u64 {
     };
     let mut mc = Machine::new(&p);
     for x in [0, 4, u64::MAX] {
-        for name in ["dead_oob", "dead_oob_inner"] {
+        for name in ["dead_oob", "dead_oob_inner", "tabled_oob"] {
             let r = mc.call(name, &[x]);
             assert!(matches!(r, Err(Stop::Trap)), "{name}({x}): {r:?}");
         }
         assert_eq!(mc.call("dead_in_bounds", &[x]), Ok(Some(7)), "{x}");
+        let r = mc.call("guarded_oob", &[x]);
+        match x {
+            0 => assert_eq!(r, Ok(Some(0)), "guarded_oob(0)"),
+            _ => assert!(matches!(r, Err(Stop::Trap)), "guarded_oob({x}): {r:?}"),
+        }
     }
     drop(mc);
-    assembles(&p, "dead-stores");
+    assembles(&p, "literal-indices");
 }

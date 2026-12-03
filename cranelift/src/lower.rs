@@ -1008,10 +1008,18 @@ impl<'a> Tr<'a, '_> {
         let (stride, _) = size_align(et)?;
         let stride = u64::from(stride);
         if let ExprKind::Int(c) = i.kind {
-            let k = u64::try_from(c)
-                .ok()
-                .filter(|&k| k < n)
-                .ok_or_else(|| format!("index {c} out of bounds of an array of {n}"))?;
+            let k = match u64::try_from(c).ok().filter(|&k| k < n) {
+                Some(k) => k,
+                // Rust panics here whenever this runs, which may be never, so the code traps
+                // (a trap that does not end the block, as an expression may be mid-way) and
+                // goes on, dead, with element 0
+                None if n > 0 => {
+                    let yes = self.b.ins().iconst(types::I8, 1);
+                    self.b.ins().trapnz(yes, TrapCode::HEAP_OUT_OF_BOUNDS);
+                    0
+                }
+                None => return Err(format!("index {c} into an empty array")),
+            };
             return Ok(match s {
                 Src::Loc(Loc::Vars(Vars::Node(ch))) => Src::Loc(Loc::Vars(ch[k as usize].clone())),
                 Src::Loc(Loc::Mem(m)) => Src::Loc(Loc::Mem(m.at(stride * k)?)),

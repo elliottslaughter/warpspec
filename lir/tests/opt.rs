@@ -307,6 +307,20 @@ pub fn dead_in_bounds(x: u64) -> u64 {
     7
 }
 
+// reads at a literal index out of range panic only where Rust reaches them: no guard may
+// compute one early, and no truth table may fold one away
+pub fn guarded_oob(x: u64) -> u64 {
+    let a = [0u64; 1];
+    let c = x != 0 && a[((x & 0) + 1) as usize] == 0;
+    if c { 1 } else { 0 }
+}
+
+pub fn tabled_oob(x: u64) -> u64 {
+    let a = [0u64; 1];
+    let c = (a[((x & 0) + 1) as usize] == 0) && false;
+    if c { 1 } else { 0 }
+}
+
 pub fn negations(x: i16, b: bool) -> i16 {
     let n = -(-x);
     let m = !(!x);
@@ -430,4 +444,21 @@ fn each_rewrite_keeps_the_meaning() {
         b.call("dead_in_bounds", &mut [Value::int(Int::U64, 4)], None),
         Ok(Value::int(Int::U64, 7))
     );
+
+    // a read out of range panics where Rust reaches it, after the truth tables too
+    let tabled = optimize(&m);
+    let t = Interp::new(&tabled).unwrap();
+    for f in ["guarded_oob", "tabled_oob"] {
+        for x in [0, 4, u64::MAX] {
+            let arg = || vec![Value::int(Int::U64, i128::from(x))];
+            let want = a.call(f, &mut arg(), None);
+            let panics = f == "tabled_oob" || x != 0;
+            assert_eq!(
+                matches!(want, Err(interp::Error::Panic(_))),
+                panics,
+                "{f}({x}): {want:?}"
+            );
+            assert_eq!(t.call(f, &mut arg(), None), want, "{f}({x}) optimized");
+        }
+    }
 }
