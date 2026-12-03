@@ -417,6 +417,13 @@ pub struct Gen<'a> {
     /// How many variable reads staging has made, so a named operator's value is memoized
     /// only when evaluating it read no state (current, primed or Init's)
     pub state_reads: Cell<u64>,
+    /// Whether staging evaluates a constant definition as TLC does at startup, where Print
+    /// and PrintT still evaluate what they print and so read the variables it names
+    pub startup: Cell<bool>,
+    /// The cfg-substituted names whose replacement is being evaluated
+    pub resolving: RefCell<HashSet<String>>,
+    /// Whether a cfg substitution's replacement referred back to the name it replaces
+    pub subst_cycle: Cell<bool>,
     /// whether more conjuncts follow the action being enumerated
     pub cont: Cell<bool>,
     /// whether a module writes `\\cdot`, so `act::CDOT` is action composition
@@ -3531,13 +3538,6 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Whether TLC fingerprints the constant `c` without error
-    fn printable(c: &CV) -> bool {
-        match c {
-            CV::Tup(xs) => xs.iter().all(Self::printable),
-            CV::Rec(fs) => fs.iter().all(|(_, x)| Self::printable(x)),
-            CV::Fun(kv) => kv
-                .iter()
     /// Whether the constants `a` and `b` are equal by TLC's comparison, or None where it fails:
     /// TLC compares tuples of one length, and records of one size, element by element and stops
     /// at the first that differs, so {<<0, 1>>, <<1, TRUE>>} compares and {<<1, 1>>, <<1, TRUE>>}
@@ -3567,6 +3567,13 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Whether TLC fingerprints the constant `c` without error
+    fn printable(c: &CV) -> bool {
+        match c {
+            CV::Tup(xs) => xs.iter().all(Self::printable),
+            CV::Rec(fs) => fs.iter().all(|(_, x)| Self::printable(x)),
+            CV::Fun(kv) => kv
+                .iter()
                 .all(|(k, x)| Self::printable(k) && Self::printable(x)),
             CV::Set(xs) => xs.iter().all(Self::printable) && !mixed(xs.iter().map(cv_kind)),
             // a described set TLC lists to fingerprint, as it can when it is finite; one too
@@ -4612,7 +4619,14 @@ impl<'a> Gen<'a> {
         if let Some(r) = self.subst.get(n)
             && r != n
         {
-            return self.ident(cx, &None, r);
+            // a replacement that refers back to the name it replaces would recurse without end
+            if !self.resolving.borrow_mut().insert(n.to_string()) {
+                self.subst_cycle.set(true);
+                return Err(format!("the cfg's substitution for {n} refers back to {n}"));
+            }
+            let v = self.ident(cx, &None, r);
+            self.resolving.borrow_mut().remove(n);
+            return v;
         }
         if let Some(c) = self.consts.get(n) {
             return Ok(V::C(c.clone()));
@@ -5325,9 +5339,20 @@ impl<'a> Gen<'a> {
                 };
                 return Err(crate::bundled::override_error(op));
             }
-            // TLC's output and assertion operators: values only, checks for Assert
-            "PrintT" if args.len() == 1 => return Ok(V::C(CV::Bool(true))),
-            "Print" if args.len() == 2 => return self.ev(cx, env, &args[1]),
+            // TLC's output and assertion operators: values only, checks for Assert. What they
+            // print matters only to a constant's startup evaluation, by the variables it reads
+            "PrintT" if args.len() == 1 => {
+                if self.startup.get() {
+                    self.ev(cx, env, &args[0])?;
+                }
+                return Ok(V::C(CV::Bool(true)));
+            }
+            "Print" if args.len() == 2 => {
+                if self.startup.get() {
+                    self.ev(cx, env, &args[0])?;
+                }
+                return self.ev(cx, env, &args[1]);
+            }
             "Assert" if args.len() == 2 => {
                 let c = self.ev(cx, env, &args[0])?;
                 match c {
