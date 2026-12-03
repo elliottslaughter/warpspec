@@ -1545,6 +1545,22 @@
         {
           "path": "specs/regress/MapClashExceptKey.cfg",
           "result": "evaluation error: ExceptKey"
+        },
+        {
+          "path": "specs/regress/MapClashCmpValues.cfg",
+          "result": "evaluation error: CmpValues"
+        },
+        {
+          "path": "specs/regress/MapClashInValues.cfg",
+          "result": "evaluation error: InValues"
+        },
+        {
+          "path": "specs/regress/MapClashTupleKeys.cfg",
+          "result": "evaluation error: TupleKeys"
+        },
+        {
+          "path": "specs/regress/MapClashSortValues.cfg",
+          "result": "evaluation error: SortValues"
         }
       ]
     },
@@ -1561,6 +1577,18 @@
         {
           "path": "specs/regress/MapReachMixed.cfg",
           "result": "evaluation error: Mixed"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapOrderHolds.cfg",
+          "result": "success",
+          "distinctStates": 6,
+          "totalStates": 12,
+          "stateDepth": 1
         }
       ]
     }

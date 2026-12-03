@@ -7270,6 +7270,9 @@ impl<'a> Gen<'a> {
                 {
                     let s = self.ev(cx, env, &b.set)?;
                     let k = self.ev(cx, env, a)?;
+                    if let Some(v) = self.apply_cons(cx, env, &b.names[0], &s, &k, body)? {
+                        return Ok(v);
+                    }
                     // a runtime key into a constant domain keeps the function's own bounds
                     if !matches!(s, V::C(_)) || matches!(k, V::C(_)) {
                         let inside = self.mem(cx, &k, &s)?;
@@ -7319,6 +7322,65 @@ impl<'a> Gen<'a> {
                 ));
             }
         })
+    }
+
+    /// `[x \in S |-> e][k]` as TLC evaluates it, at k alone, taken apart by each constant a
+    /// runtime k may be: e is evaluated with x that constant under the test that k is it and
+    /// it is in S, so x keeps its own bounds and an error in e is TLC's only there. None when
+    /// k is a constant or may be too many values to take apart
+    fn apply_cons(
+        &self,
+        cx: &mut Cx,
+        env: &Env<'a>,
+        name: &str,
+        s: &V,
+        k: &V,
+        body: &'a Ast,
+    ) -> R<Option<V>> {
+        /// The most values of k the generator evaluates e at
+        const MAX_KEYS: usize = 64;
+        if matches!(k, V::C(_)) {
+            return Ok(None);
+        }
+        let Some(ks) = possible(self, k).filter(|ks| ks.len() <= MAX_KEYS) else {
+            return Ok(None);
+        };
+        let mut inside = V::C(CV::Bool(false));
+        let mut picked = Vec::new();
+        for c in ks {
+            let at = self.eq(cx, k, &V::C(c.clone()))?;
+            if matches!(at, V::C(CV::Bool(false))) {
+                continue;
+            }
+            let held = self.mem(cx, &V::C(c.clone()), s)?;
+            let g = self.and(cx, at, held)?;
+            if matches!(g, V::C(CV::Bool(false))) {
+                continue;
+            }
+            inside = self.or(cx, inside, g.clone())?;
+            let e2 = bind(env, name, Bind::Val(V::C(c)));
+            if let Some(v) = self.ev_reached(cx, &e2, &g, true, body)? {
+                picked.push((g, v));
+            }
+        }
+        let outside = || {
+            crate::cv::eval_error(format!(
+                "applying a function outside its domain {s:?}, or where its value fails"
+            ))
+        };
+        match &inside {
+            V::C(CV::Bool(true)) => {}
+            V::C(_) => return Err(outside()),
+            c => self.check(cx, bv(c)?, Kind::Error),
+        }
+        let mut acc: Option<V> = None;
+        for (g, v) in picked.into_iter().rev() {
+            acc = Some(match acc {
+                None => v,
+                Some(rest) => self.select(cx, &g, v, rest)?,
+            });
+        }
+        acc.map(Some).ok_or_else(outside)
     }
 
     /// ENABLED A in the current state: some branch of A has its guards hold
