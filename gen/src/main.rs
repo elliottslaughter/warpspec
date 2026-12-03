@@ -123,6 +123,9 @@ struct Uses {
     locals: HashMap<String, Locals>,
     /// every constant and variable a loaded module declares, instantiated ones included
     declared: HashSet<String>,
+    /// the definitions of the `STANDARD` modules the spec loads, which are evaluated natively
+    /// rather than lowered, so a cfg substitution for one still names a definition
+    standard_defs: HashSet<String>,
     /// (module, definition) -> how many leading parameters a definition brought by
     /// parameterized instances takes from them, `P(a, b)!X` two
     instance_params: HashMap<(String, String), usize>,
@@ -210,6 +213,10 @@ fn check_spec(args: &Args, uses: &mut Uses) -> Result<Sources> {
     };
     for file in checked.sources() {
         if STANDARD.contains(&&*file.name) {
+            if let Ok(m) = warpspec_syntax::lower::lower(&file.module) {
+                uses.standard_defs
+                    .extend(m.defs.iter().map(|d| d.name.clone()));
+            }
             continue;
         }
         // a module copied out of the root file has the root file's path
@@ -1331,7 +1338,7 @@ fn compile_staged(
         bits: Default::default(),
     };
     let e = |s: String| eyre!(s);
-    check_substitutions(&g, &cfg.substitutions, &modules)?;
+    check_substitutions(&g, &cfg.substitutions, &uses)?;
     let no_behavior = cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none();
     let assume_notes = check_assumes(&g, &modules, no_behavior)?;
     let mut fair_src = Vec::new();
@@ -2516,10 +2523,19 @@ const VIEW_PATH: &str = "(VIEW)";
 
 /// Whether `a` reads a state variable, through the definitions it names, as TLC's level
 /// analysis decides whether a definition is a constant
-/// Refuses the cfg substitutions TLC refuses before it computes a state: a name on both sides
-/// of a `<-`, in any order, which a chain or a cycle needs; a variable as the replacement; and a
-/// replacement above constant level for a declared CONSTANT, which TLC evaluates at startup
-fn check_substitutions(g: &Gen, subs: &[(String, String)], modules: &[Module]) -> Result<()> {
+/// Refuses the cfg substitutions TLC refuses before it computes a state: one for a name the
+/// spec neither declares nor defines; a name on both sides of a `<-`, in any order, which a
+/// chain or a cycle needs; a variable as the replacement; and, for a declared CONSTANT, a
+/// replacement whose evaluation reads a variable, as TLC evaluates it at startup
+fn check_substitutions(g: &Gen, subs: &[(String, String)], uses: &Uses) -> Result<()> {
+    let known = |x: &str| {
+        uses.declared.contains(x) || g.defs.contains_key(x) || uses.standard_defs.contains(x)
+    };
+    if let Some((x, _)) = subs.iter().find(|(x, _)| !known(x)) {
+        bail!(
+            "the cfg substitutes for {x}, which the spec neither declares nor defines, and TLC refuses that (\"the identifier {x} does not appear in the specification\")"
+        );
+    }
     let replaced: HashSet<&str> = subs.iter().map(|(x, _)| x.as_str()).collect();
     if let Some((_, y)) = subs.iter().find(|(_, y)| replaced.contains(y.as_str())) {
         bail!(
@@ -2529,16 +2545,15 @@ fn check_substitutions(g: &Gen, subs: &[(String, String)], modules: &[Module]) -
     if let Some((x, y)) = subs.iter().find(|(_, y)| g.vars.contains(y)) {
         bail!("the cfg substitutes the variable {y} for {x}, which TLC refuses as undefined");
     }
-    let declared: HashSet<&str> = modules
-        .iter()
-        .flat_map(|m| &m.constants)
-        .map(String::as_str)
-        .collect();
-    for (x, y) in subs.iter().filter(|(x, _)| declared.contains(x.as_str())) {
-        if let Some(d) = g.defs.get(y.as_str())
-            && d.params.is_empty()
-            && above_constant(g, &d.body, &mut HashSet::new())
-        {
+    let constant = |x: &str| uses.declared.contains(x) && !g.vars.iter().any(|v| v == x);
+    for (x, y) in subs.iter().filter(|(x, _)| constant(x)) {
+        let Some(d) = g.defs.get(y.as_str()).filter(|d| d.params.is_empty()) else {
+            continue;
+        };
+        // TLC fails only where its evaluation reaches a variable, so `IF TRUE THEN 2 ELSE x`
+        // and `ENABLED TRUE` stand, and an evaluation error of another kind is not this one
+        let before = g.state_reads.get();
+        if g.ev(&mut Cx::default(), &None, &d.body).is_err() && g.state_reads.get() > before {
             bail!(
                 "the cfg substitutes {y}, which is not a constant, for the constant {x}, which TLC refuses (\"substitutes constant {x} with non-constant {y}\")"
             );
@@ -2976,7 +2991,7 @@ mod tests {
     /// replacement, and a replacement above constant level for a declared CONSTANT
     #[test]
     fn substitutions_follow_tlcs_cfg_rules() {
-        let main = "EXTENDS Naturals\nCONSTANT C\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nPass == x\nTwo == 1 + 1\nUses == C >= 0\nA == x\nB == x";
+        let main = "EXTENDS Naturals\nCONSTANT C\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nPass == x\nTwo == 1 + 1\nUses == C >= 0\nA == x\nB == x\nIfTrue == IF TRUE THEN 2 ELSE x\nIfX == IF x = 0 THEN 2 ELSE 3\nEnTrue == ENABLED TRUE";
         let run = |rest: &str| {
             let cfg = format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{rest}");
             compile_model("subst", &[("Main", main)], &cfg).map(|_| ())
@@ -2999,12 +3014,28 @@ mod tests {
             ("CONSTANT C <- x\nINVARIANT Uses\n", "the variable x"),
             ("CONSTANT C <- Pass\nVIEW C\n", "non-constant Pass"),
             ("CONSTANT C <- Pass\nINVARIANT Uses\n", "non-constant Pass"),
+            ("CONSTANT C <- IfX\nINVARIANT Uses\n", "non-constant IfX"),
+            (
+                "CONSTANT C = 1\nCONSTANT Missing <- Pass\nVIEW Missing\n",
+                "the identifier Missing does not appear in the specification",
+            ),
+            (
+                "CONSTANT C = 1\nCONSTANT Missing <- Pass\n",
+                "the identifier Missing does not appear in the specification",
+            ),
         ];
         for (rest, want) in cases {
             let err = run(rest).expect_err(rest);
             assert!(format!("{err:?}").contains(want), "{rest}: {err:?}");
         }
-        run("CONSTANT C <- Two\nINVARIANT Uses\n").unwrap();
+        // TLC evaluates the replacement, so a branch it never takes and ENABLED stand
+        for ok in [
+            "CONSTANT C <- Two\nINVARIANT Uses\n",
+            "CONSTANT C <- IfTrue\nINVARIANT Uses\n",
+            "CONSTANT C <- EnTrue\n",
+        ] {
+            run(ok).unwrap_or_else(|e| panic!("{ok}: {e:?}"));
+        }
     }
 
     #[test]
@@ -3033,6 +3064,8 @@ mod tests {
             ("VIEW EnTrue\n", 1, false, false),
             // TLC fails to normalize it ahead, so it stays a definition and fails per state
             ("VIEW MixedConst\n", 0, true, true),
+            ("VIEW NestConst\n", 0, true, true),
+            ("VIEW RecConst\n", 0, true, true),
             ("VIEW NatPair\n", 0, true, true),
             ("VIEW Mixed\n", 0, true, true),
             // the view is TRUE wherever it holds, so x = 0 stands for x = 1, and x = 2 fails
@@ -3064,8 +3097,6 @@ mod tests {
             );
         }
         // TLC rejects a constant-level view once it evaluates, as a constant, except
-            ("VIEW NestConst\n", 0, true, true),
-            ("VIEW RecConst\n", 0, true, true),
         // a numeral or string literal, which it never evaluates ahead, or a substitute for the
         // view; a substitute with a cfg value is that value
         for v in [
