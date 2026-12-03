@@ -513,15 +513,38 @@ fn traced_successors(types: &mut Types, m: &Module) -> R<String> {
         ),
         None => ("            {\n".to_string(), "", "            }\n".to_string()),
     };
+    // a model that runs TLC's runtime operators builds every slot in order, as its
+    // `successors` does, so a slot's guard reads the registers the slots before it wrote
+    let (take, bits) = if m.meta.runtime {
+        let n = m
+            .consts
+            .iter()
+            .find_map(|c| match (c.name.as_str(), &c.value) {
+                ("SLOTS", ConstVal::Int(v)) => Some(*v),
+                _ => None,
+            })
+            .ok_or("the model has no SLOTS")?;
+        (
+            String::new(),
+            format!(
+                "w * 64u + 64u <= {n}u ? ~0ull : (w * 64u >= {n}u ? 0ull : (1ull << ({n}u - w * 64u)) - 1ull)"
+            ),
+        )
+    } else {
+        (
+            format!("\x20   {mask} m = m_enabled(st);\n"),
+            "m.v[w]".to_string(),
+        )
+    };
     // the walk over each enabled slot's builds, running `on` with `r`, the status, and `t`
     let walk = |head: &str, on: &str, tail: &str| {
         format!(
             "{head} {{\n\
              \x20   const {state} *st = (const {state} *)s;\n\
-             \x20   {mask} m = m_enabled(st);\n\
+             {take}\
              \x20   uint32_t w;\n\
              \x20   for (w = 0; w < {mask_words}u; w++) {{\n\
-             \x20       uint64_t b = m.v[w];\n\
+             \x20       uint64_t b = {bits};\n\
              \x20       while (b != 0) {{\n\
              \x20           uint32_t k = w * 64u + ws_trailing_zeros_u64(b);\n\
              \x20           b &= b - 1;\n\

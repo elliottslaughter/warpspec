@@ -150,6 +150,10 @@ pub struct Runtime {
     /// The registers the ASSUMEs set to a value other than an integer, with its text, which
     /// a read refuses
     opaque: RefCell<BTreeMap<i64, String>>,
+    /// How many register reads and writes have been staged, so a caller can tell whether
+    /// what it staged touched the registers
+    reads: Cell<u64>,
+    sets: Cell<u64>,
 }
 
 impl Runtime {
@@ -220,6 +224,16 @@ impl Runtime {
     /// Whether the model writes a register as it runs
     pub fn writes(&self) -> bool {
         self.writes.get()
+    }
+
+    /// How many register reads have been staged so far
+    pub fn reads(&self) -> u64 {
+        self.reads.get()
+    }
+
+    /// How many register writes have been staged so far
+    pub fn sets(&self) -> u64 {
+        self.sets.get()
     }
 }
 
@@ -381,6 +395,12 @@ impl<'a> Gen<'a> {
     /// `TLCGet(i)` for register `i`
     fn reg_get(&self, cx: &mut Cx, i: i64) -> R<V> {
         self.volatile();
+        if i < 0 {
+            return Err(eval_error(format!(
+                "The argument of TLCGet should be a nonnegative integer, but instead it is:\n{i}"
+            )));
+        }
+        self.rt.reads.set(self.rt.reads.get() + 1);
         if let Some(v) = self.rt.opaque.borrow().get(&i) {
             return Err(format!(
                 "TLCGet({i}) where TLC evaluates it for a state reads {v}, which an ASSUME set; only integer registers are supported as states are explored"
@@ -407,8 +427,15 @@ impl<'a> Gen<'a> {
 
     /// `TLCSet(i, x)`, which is TRUE
     fn reg_set(&self, cx: &mut Cx, env: &Env<'a>, i: i64, x: &'a Ast) -> R<V> {
+        // TLC checks the index before it evaluates the value
+        if i < 0 {
+            return Err(eval_error(format!(
+                "The first argument of TLCSet should be a nonnegative integer, but instead it is:\n{i}"
+            )));
+        }
         let x = self.ev(cx, env, x)?;
         self.volatile();
+        self.rt.sets.set(self.rt.sets.get() + 1);
         // a register Init sets is read as the model runs, by the GPU's kernels too, and a
         // checkpoint does not save it
         self.rt.note("TLCSet");

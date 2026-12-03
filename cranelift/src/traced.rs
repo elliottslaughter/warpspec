@@ -46,6 +46,10 @@ pub struct TracedModel {
     overflow: u32,
     enabled_word: EnabledWordFn,
     build: Build,
+    /// How many slots a model that runs TLC's runtime operators has, as it builds every slot
+    /// in order rather than those `enabled` lists, so a slot's guard reads the registers the
+    /// slots before it wrote
+    every: Option<u64>,
 }
 
 // SAFETY: as CompiledModel's: the code is immutable once finalized
@@ -119,6 +123,14 @@ impl TracedModel {
         let enabled_word =
             unsafe { std::mem::transmute::<*const u8, EnabledWordFn>(jit.ptr(ENABLED_WORD)) };
         check_build(m, family, fam)?;
+        let every = if m.meta.runtime {
+            Some(
+                u64::try_from(int_const(m, "SLOTS")?)
+                    .map_err(|_| Error::new("SLOTS", "not a slot count"))?,
+            )
+        } else {
+            None
+        };
         Ok(TracedModel {
             _code: Code(Some(jit.module)),
             words: m.meta.words as usize,
@@ -127,6 +139,7 @@ impl TracedModel {
             overflow,
             enabled_word,
             build,
+            every,
         })
     }
 
@@ -161,8 +174,12 @@ impl TracedModel {
             Build::Plain(_) => Vec::new(),
         };
         for w in 0..self.mask_words {
-            // SAFETY: `s` holds one state and `w` is below the mask's length
-            let mut b = unsafe { (self.enabled_word)(s.as_ptr(), w) };
+            let mut b = match self.every {
+                Some(n) if n >= (w + 1) * 64 => u64::MAX,
+                Some(n) => (1u64 << n.saturating_sub(w * 64).min(63)) - 1,
+                // SAFETY: `s` holds one state and `w` is below the mask's length
+                None => unsafe { (self.enabled_word)(s.as_ptr(), w) },
+            };
             while b != 0 {
                 let k = (w as u32) * 64 + b.trailing_zeros();
                 b &= b - 1;

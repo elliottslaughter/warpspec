@@ -32,8 +32,8 @@ impl<'a> Gen<'a> {
     fn guard(&self, mut br: Cx, v: V) -> R<Option<Cx>> {
         Ok(match v {
             V::C(CV::Bool(true)) => Some(br),
-            // errors raised before a guard that never holds are still TLC's
-            V::C(CV::Bool(false)) if br.err_at.is_empty() => None,
+            // errors raised and effects run before a guard that never holds are still TLC's
+            V::C(CV::Bool(false)) if br.err_at.is_empty() && br.effects.run().is_empty() => None,
             V::C(CV::Bool(false)) => {
                 br.dead = true;
                 Some(br)

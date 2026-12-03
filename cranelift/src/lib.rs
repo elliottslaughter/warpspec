@@ -439,7 +439,8 @@ impl CompiledModel {
         let succ = jit.ptr("successors");
         let inv = jit.ptr("invariants_hold");
         let fp = jit.ptr("fingerprint");
-        // SAFETY: check_entry_points fixed these signatures, which Jit::new compiled them with
+        // SAFETY: check_entry_points fixed these signatures, rt_start's included, which Jit::new
+        // compiled them with
         let entry = unsafe {
             EntryPoints {
                 successors: std::mem::transmute::<*const u8, SuccessorsFn>(succ),
@@ -567,6 +568,17 @@ fn check_entry_points(m: &Module) -> Result<(), Error> {
                     "not the signature the host calls (fn(&State{}) -> {ret:?})",
                     if sink { ", sink" } else { "" }
                 ),
+            ));
+        }
+    }
+    if m.meta.runtime {
+        let f = m
+            .func("rt_start")
+            .ok_or_else(|| Error::new("rt_start", "the model has no such function"))?;
+        if f.sink || !f.params.is_empty() || f.ret != Ty::Int(Int::U64) {
+            return Err(Error::new(
+                "rt_start",
+                "not the signature the host calls (fn() -> U64)",
             ));
         }
     }

@@ -5927,6 +5927,9 @@ mod runtime_builtins {
 
     const BACKENDS: [&str; 3] = ["rustc", "jit", "c"];
 
+    /// A fixture, its distinct, generated and depth counts, and what it prints
+    type Case = (&'static str, (u64, u64, u64), &'static [&'static str]);
+
     fn check(spec: &str, extra: &[&str]) -> (Output, Value) {
         let path = format!("specs/regress/{spec}.tla");
         let out = run(&[&["check", path.as_str(), "--json"][..], extra].concat());
@@ -6065,7 +6068,6 @@ mod runtime_builtins {
     #[test]
     fn registers_and_levels_read_as_tlcs_do() {
         // the spec, its distinct, generated and depth, and what TLC prints
-        type Case = (&'static str, (u64, u64, u64), &'static [&'static str]);
         let cases: [Case; 3] = [
             (
                 "RuntimeRegisterIf",
@@ -6218,6 +6220,109 @@ mod runtime_builtins {
                 ],
                 "{backend}"
             );
+        }
+    }
+
+    /// The steps of a trace, as (action, x)
+    fn steps(v: &Value) -> Vec<(&str, u64)> {
+        v["trace"]
+            .as_array()
+            .expect("trace")
+            .iter()
+            .map(|t| {
+                let action = t["action"].as_str().expect("action");
+                (action, t["vars"]["x"].as_u64().expect("x"))
+            })
+            .collect()
+    }
+
+    /// An effect runs only where TLC evaluates it: a CONSTRAINT's TLCSet after a false
+    /// conjunct does not, and an action's TLCSet before its FALSE guard does
+    #[test]
+    fn effects_follow_tlcs_short_circuits() {
+        let cases: [Case; 2] = [
+            (
+                "RuntimeConstraintGuard",
+                (3, 5, 3),
+                &[
+                    "<<\"next\", 0, 0>>",
+                    "<<\"next\", 0, 2>>",
+                    "<<\"next\", 2, 2>>",
+                    "<<\"next\", 2, 4>>",
+                ],
+            ),
+            (
+                "RuntimeEffectBeforeFalse",
+                (3, 3, 3),
+                &["<<0, 1>>", "<<1, 1>>"],
+            ),
+        ];
+        for backend in BACKENDS {
+            for (spec, want, printed) in cases {
+                let (_, v) = check(spec, &["--cpu", "--cpu-backend", backend]);
+                assert_eq!(v["result"], "ok", "{spec} {backend}: {v}");
+                assert_eq!(counts(&v), want, "{spec} {backend}: {v}");
+                assert_eq!(prints(&v), printed, "{spec} {backend}");
+            }
+        }
+    }
+
+    /// The search stops at the first violation, as TLC's does, so nothing after it prints;
+    /// an error in Next prints its line once, not again as its action is named; and a trace
+    /// step a sibling's register write enables is named as TLC names it
+    #[test]
+    fn a_failure_prints_and_traces_as_tlcs_does() {
+        for backend in BACKENDS {
+            let args = ["--cpu", "--cpu-backend", backend, "--threads", "1"];
+            let (out, v) = check("RuntimeStopAtViolation", &args);
+            assert_eq!(out.status.code(), Some(12), "{backend}: {v}");
+            assert_eq!(
+                prints(&v),
+                ["<<\"inv\", 0>>", "<<\"inv\", 10>>", "<<\"inv\", 1>>"],
+                "{backend}"
+            );
+            assert_eq!(
+                steps(&v),
+                [("Initial predicate", 0), ("A", 1)],
+                "{backend}: {v}"
+            );
+
+            let (out, v) = check("RuntimeErrorPrint", &args);
+            assert_eq!(out.status.code(), Some(75), "{backend}: {v}");
+            assert_eq!(prints(&v), ["<<\"n\", 0>>", "<<\"n\", 1>>"], "{backend}");
+
+            let (out, v) = check("RuntimeTraceSibling", &args);
+            assert_eq!(out.status.code(), Some(12), "{backend}: {v}");
+            assert_eq!(
+                steps(&v),
+                [("Initial predicate", 0), ("B", 1), ("B", 2), ("B", 3)],
+                "{backend}: {v}"
+            );
+
+            // TLC's error names the state that reaches TLCSet(-1, 0), the initial one
+            let (out, v) = check("RuntimeRegisterNegative", &args);
+            assert_eq!(out.status.code(), Some(75), "{backend}: {v}");
+            assert_eq!(steps(&v), [("Initial predicate", 0)], "{backend}: {v}");
+        }
+    }
+
+    /// TLC checks each initial state before Init finds the next, which the generator, which
+    /// evaluates Init whole, does not follow when registers cross between them: an
+    /// invariant reading what Init's states write, or Init reading what the CONSTRAINT
+    /// writes, refuses the model rather than reading other values
+    #[test]
+    fn registers_across_several_initial_states_are_refused() {
+        for (spec, why) in [
+            ("RuntimeInitInvRegister", "an invariant reads a register"),
+            ("RuntimeInitConRegister", "Init reads a register"),
+        ] {
+            let path = format!("cli/tests/specs/{spec}.tla");
+            let out = run(&["check", path.as_str(), "--cpu", "--json"]);
+            let v = json(&out);
+            assert_eq!(out.status.code(), Some(1), "{spec}: {v}");
+            let msg = v["error"]["message"].as_str().expect("message");
+            assert!(msg.contains(why), "{spec}: {v}");
+            assert!(msg.contains("several states"), "{spec}: {v}");
         }
     }
 

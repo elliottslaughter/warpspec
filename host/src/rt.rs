@@ -108,9 +108,11 @@ fn regs() -> std::sync::MutexGuard<'static, BTreeMap<i64, i64>> {
 }
 
 /// Readies the registers for a search: none set, as in a new TLC run, until the model's
-/// start replays what Init set; `started` then records them for [`replay_from_start`]
+/// start replays what Init set, and effects unmuted; `started` then records them for
+/// [`replay_from_start`]
 pub fn begin() {
     regs().clear();
+    mute(Mute::Off);
 }
 
 /// Records the registers as the search starts, after the model's start ran

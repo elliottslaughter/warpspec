@@ -1259,6 +1259,11 @@ impl<'a, P: Spec> CpuSink<'a, P> {
                 self.added += 1;
                 let c = P::invariants_hold(s);
                 if c != 0 {
+                    // TLC stops at the first violation, so what the search evaluates after it,
+                    // to the level's end, prints and sets nothing
+                    if P::meta().runtime.is_some() {
+                        crate::rt::mute(crate::rt::Mute::All);
+                    }
                     self.err |= ERR_INVARIANT;
                     self.inv = first_failure(self.inv, c);
                 }

@@ -2521,6 +2521,66 @@
           "stateDepth": 3
         }
       ]
+    },
+    {
+      "path": "specs/regress/RuntimeConstraintGuard.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeConstraintGuard.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 5,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeEffectBeforeFalse.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeEffectBeforeFalse.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeStopAtViolation.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeStopAtViolation.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeTraceSibling.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeTraceSibling.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeErrorPrint.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeErrorPrint.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeRegisterNegative.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeRegisterNegative.cfg",
+          "result": "evaluation error"
+        }
+      ]
     }
   ]
 }

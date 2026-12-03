@@ -1408,6 +1408,18 @@ fn trace_module(m: &Model, families: bool) -> String {
     // once per copy, as `successors` emits them, so each copy keeps the slot that built it
     let build = slot_body("BUILT", "for _ in 0..r >> 2 { f(k, &t); }");
     let overflow = slot_body("OVERFLOW", "f(k);");
+    // a model that runs TLC's runtime operators builds every slot in order, as its
+    // `successors` does, so a slot's guard reads the registers the slots before it wrote
+    let (mask, past) = if m.rt.is_some() {
+        (
+            "let m = [0xffff_ffff_ffff_ffffu64; MASK_WORDS];",
+            "if k >= super::SLOTS as u32 {\n                    break;\n                }\n                ",
+        )
+    } else {
+        ("let m = super::enabled(s);", "")
+    };
+    let build = format!("{past}{build}");
+    let overflow = format!("{past}{overflow}");
     // one pass, as the arms and universes quote spec strings that may spell a placeholder
     text::fill(
         TRACE_MODULE,
@@ -1415,6 +1427,7 @@ fn trace_module(m: &Model, families: bool) -> String {
             ("@DEPTH@", &depth.to_string()),
             ("@ARMS@", arms.trim_end()),
             ("@UNIVS@", univs.trim_end()),
+            ("@MASK@", mask),
             ("@BUILD@", &build),
             ("@OVERFLOW@", &overflow),
         ],
@@ -1610,7 +1623,7 @@ pub mod trace {
     /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them and
     /// as many times
     pub fn successors<F: FnMut(u32, &State)>(s: &State, mut f: F) {
-        let m = super::enabled(s);
+        @MASK@
         let mut w = 0;
         while w < MASK_WORDS {
             let mut b = m[w];
@@ -1626,7 +1639,7 @@ pub mod trace {
     /// Every slot whose action, from `s`, gives a value outside the state encoding or raises
     /// an evaluation error, in the order `successors` tries them
     pub fn overflows<F: FnMut(u32)>(s: &State, mut f: F) {
-        let m = super::enabled(s);
+        @MASK@
         let mut w = 0;
         while w < MASK_WORDS {
             let mut b = m[w];

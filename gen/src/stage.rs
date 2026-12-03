@@ -5502,7 +5502,7 @@ impl<'a> Gen<'a> {
     /// CHOOSE over an empty set, and `c` is known only at run time, that is TLC's error where
     /// `c` is `want`, the only place TLC evaluates `x`: it becomes a check, and the value is
     /// None, so the caller goes on as if `x` were never reached
-    fn ev_reached(
+    pub(crate) fn ev_reached(
         &self,
         cx: &mut Cx,
         env: &Env<'a>,

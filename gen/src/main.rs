@@ -1877,6 +1877,7 @@ fn compile_staged(
 
     // Init: constant, enumerated now
     g.rt.restart();
+    let reads_before_init = g.rt.reads();
     let init_brs = g
         .enumerate(
             init_ast,
@@ -1898,6 +1899,8 @@ fn compile_staged(
     // initial state as often as any other
     let mut seen = HashSet::new();
     let lay = g.layout.as_ref().unwrap();
+    let init_reads = g.rt.reads() > reads_before_init;
+    let sets_before_checks = g.rt.sets();
     // TLC checks each initial state's CONSTRAINT and invariants as Init finds it, so they read
     // the registers as Init's effects up to that state and the checks before it left them
     g.rt.restart();
@@ -1977,6 +1980,20 @@ fn compile_staged(
         }
     }
 
+    // Init is evaluated whole before the checks of its states, where TLC evaluates the
+    // CONSTRAINT on each state before it finds the next
+    let several_inits = init_brs.len() > 1;
+    if several_inits && init_reads && g.rt.sets() > sets_before_checks {
+        bail!(
+            "Init reads a register that the CONSTRAINT or an invariant writes, and Init has \
+             several states: TLC evaluates those checks on each initial state before it \
+             finds the next, which is not supported"
+        );
+    }
+    let init_sets = start
+        .iter()
+        .any(|x| matches!(x.what, rt::StartKind::Set(..)));
+
     // Next: one slot per branch
     let mut cx = Cx::on("s");
     cx.when = rt::When::Next;
@@ -2038,6 +2055,19 @@ fn compile_staged(
             });
         }
         if b.dead {
+            // the effects TLC evaluated before the guard that never holds still happen, in a
+            // slot that builds no successor
+            if !b.effects.run().is_empty() {
+                let mut p = b;
+                p.checks.clear();
+                p.mult.clear();
+                p.probe = true;
+                slots.push(Slot {
+                    label: format!("{} (effects before a false guard)", p.label.join(" ")),
+                    cx: p,
+                    writes: Vec::new(),
+                });
+            }
             continue;
         }
         let mut writes = Vec::new();
@@ -2137,17 +2167,39 @@ fn compile_staged(
     let residual = if residual.is_empty() {
         None
     } else {
-        let mut cx = Cx::on("t");
-        cx.when = rt::When::Successor;
-        let mut parts = Vec::new();
-        for (a, env) in &residual {
-            match g.ev(&mut cx, env, a).map_err(e)? {
-                V::C(CV::Bool(true)) => {}
-                V::C(CV::Bool(false)) => parts.push("false".to_string()),
-                V::B(c) => parts.push(c),
-                v => bail!("constraint is not a boolean: {v:?}"),
+        let stage = |short: bool| -> Result<(Cx, Vec<String>)> {
+            let mut cx = Cx::on("t");
+            cx.when = rt::When::Successor;
+            let mut parts = Vec::new();
+            let mut acc = V::C(CV::Bool(true));
+            for (a, env) in &residual {
+                // TLC stops at the first false conjunct, so a later one's effects need the
+                // earlier ones to hold
+                let v = if short {
+                    let v = g.ev_reached(&mut cx, env, &acc, true, a).map_err(e)?;
+                    let v = v.unwrap_or(V::C(CV::Bool(false)));
+                    acc = g.and(&mut cx, acc, v.clone()).map_err(e)?;
+                    v
+                } else {
+                    g.ev(&mut cx, env, a).map_err(e)?
+                };
+                match v {
+                    V::C(CV::Bool(true)) => {}
+                    V::C(CV::Bool(false)) => parts.push("false".to_string()),
+                    V::B(c) => parts.push(c),
+                    v => bail!("constraint is not a boolean: {v:?}"),
+                }
+                if matches!(acc, V::C(CV::Bool(false))) {
+                    break;
+                }
             }
-        }
+            Ok((cx, parts))
+        };
+        // conjuncts that run no effects stay staged apart, as they always were
+        let (mut cx, parts) = match stage(false)? {
+            (cx, _) if !cx.effects.run().is_empty() => stage(true)?,
+            r => r,
+        };
         notes.push(format!(
             "{} CONSTRAINT conjuncts are checked on each successor, not as bounds",
             residual.len()
@@ -2176,6 +2228,7 @@ fn compile_staged(
         .map(|n| (n.clone(), checked(&g, &named, n).unwrap(), None))
         .chain(prop_invs.iter().cloned())
         .collect::<Vec<_>>();
+    let reads_before_invariants = g.rt.reads();
     for (n, body, env) in invs {
         // the checks this invariant raises are its own, so a failed one names it; a value an
         // earlier invariant cached keeps that one's checks, which run first anyway
@@ -2212,6 +2265,15 @@ fn compile_staged(
             errors,
             overflows,
         });
+    }
+    // the run checks the initial states' invariants after it has replayed all of Init's
+    // effects, where TLC checks each state's as Init finds it
+    if several_inits && init_sets && g.rt.reads() > reads_before_invariants {
+        bail!(
+            "an invariant reads a register that Init or the checks of its states write, and \
+             Init has several states: TLC checks each initial state's invariants before it \
+             finds the next, which is not supported"
+        );
     }
     // a check raised while evaluating an invariant stops the run rather than passing silently:
     // a failed Assert as the error TLC reports, a value outside the encoding as an overflow

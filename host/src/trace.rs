@@ -569,7 +569,8 @@ fn path_to<P: Spec>(levels: &[Vec<(P::St, usize)>], regs: &[Vec<BTreeMap<i64, i6
 
     states.reverse();
     at.reverse();
-    path_through_with::<P>(target, states, Some(end), |j| {
+    let writes = crate::generated::writes_registers::<P>();
+    path_through_with::<P>(target, states, Some(end), writes, |j| {
         if let Some(r) = regs.get(j).and_then(|l| l.get(at[j])) {
             crate::rt::restore(r);
         }
@@ -579,14 +580,18 @@ fn path_to<P: Spec>(levels: &[Vec<(P::St, usize)>], regs: &[Vec<BTreeMap<i64, i6
 /// The path through `states`, each a successor of the one before, ending in a state that fails
 /// as `target` says, with the slot of each step and the last state's place `end` in its level
 pub fn path_through<P: Spec>(target: Target, states: Vec<P::St>, end: Option<usize>) -> Result<Path<P::St>> {
-    path_through_with::<P>(target, states, end, |_| {})
+    path_through_with::<P>(target, states, end, false, |_| {})
 }
 
-/// `path_through`, calling `before(j)` before naming the slot that leaves state `j`
-fn path_through_with<P: Spec>(target: Target, states: Vec<P::St>, end: Option<usize>, mut before: impl FnMut(usize)) -> Result<Path<P::St>> {
+/// `path_through`, calling `before(j)` before naming the slot that leaves state `j`; with
+/// `writes`, `before` puts the registers back as the search had them at state `j`, and the
+/// slots write them as they are named
+fn path_through_with<P: Spec>(target: Target, states: Vec<P::St>, end: Option<usize>, writes: bool, mut before: impl FnMut(usize)) -> Result<Path<P::St>> {
     let mut slots = Vec::with_capacity(states.len().saturating_sub(1));
-    // naming a step's slot evaluates Next again, which prints and sets nothing a second time
-    let was = crate::rt::mute(crate::rt::Mute::All);
+    // naming a step's slot evaluates Next again, which prints nothing a second time; with the
+    // registers put back for each step, a slot reads what a sibling before it wrote, as in the
+    // search
+    let was = crate::rt::mute(if writes { crate::rt::Mute::Prints } else { crate::rt::Mute::All });
     crate::rt::set_thread_level(None);
     let named = states.windows(2).enumerate().try_for_each(|(j, w)| {
         crate::rt::set_level(j as u64 + 1);
@@ -651,7 +656,13 @@ pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Re
         (Target::Overflow, _) => {
             let last = path.states.last().ok_or_else(|| eyre!("an empty trace"))?;
             let n = path.states.len();
-            match P::overflow_action(last).ok_or_else(|| eyre!("no action overflows from the trace's last state"))? {
+            // naming the action expands the last state again, which prints and sets nothing a
+            // second time
+            let was = crate::rt::mute(crate::rt::Mute::All);
+            crate::rt::expand_begin();
+            let action = P::overflow_action(last);
+            crate::rt::mute(was);
+            match action.ok_or_else(|| eyre!("no action overflows from the trace's last state"))? {
                 OverflowAction::Slot(k) => {
                     let a = op_name(slot_name::<P>(k));
                     ("encoding overflow", Some(a), format!("Error: Encoding overflow computing a successor of state {n} with action {a}"))
