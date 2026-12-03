@@ -550,8 +550,8 @@ pub fn describe(v: &Verdict) -> String {
         Verdict::Error(EvalError::Assumption(m)) => format!("Error: {m}."),
         Verdict::Error(EvalError::Invariant(n)) => format!("Error: Evaluating invariant {n} failed."),
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Invariant(n))) => format!("Error: Encoding overflow while evaluating invariant {n}."),
-        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: None })) => "Error: Encoding overflow: a successor holds a value outside the state encoding, or evaluating an action failed.".to_string(),
-        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: Some(a) })) => format!("Error: Encoding overflow computing a successor with action {a}: a value fell outside the state encoding, or evaluating the action failed."),
+        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: None })) => "Error: Encoding overflow: a successor holds a value outside the state encoding, or evaluating an action or the cfg's VIEW failed.".to_string(),
+        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: Some(a) })) => format!("Error: Encoding overflow computing a successor with action {a}: a value fell outside the state encoding, or evaluating the action or the cfg's VIEW failed."),
         Verdict::Stopped(s) => format!("{}: {}", serde_json::to_value(s.kind).ok().and_then(|k| k.as_str().map(str::to_string)).unwrap_or_default().replace('_', " "), s.message),
         Verdict::Violations { found, .. } => describe(&found.primary().failure.verdict()),
     }

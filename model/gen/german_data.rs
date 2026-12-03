@@ -128,6 +128,10 @@ pub const INIT: [State; 2] = [
 /// Init's states as TLC counts them generated, before the CONSTRAINT
 pub const INIT_GENERATED: u64 = 2;
 
+/// Whether TLC stops with an error evaluating the VIEW of the initial state after the last of
+/// `INIT`: the run stops as an encoding overflow once `INIT` is checked
+pub const INIT_ERROR: bool = false;
+
 /// Bit k of word k / 64 set when slot k's guards over the current state hold
 #[inline(always)]
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {

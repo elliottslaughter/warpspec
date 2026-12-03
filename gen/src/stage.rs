@@ -3298,6 +3298,74 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// The packed type of every value a VIEW staged as `v` can take, for a layout of the view's
+    /// own: `ty_of`, extended to integers of unknown bounds, bitsets of any width, a runtime set
+    /// literal whose members have such types, and a constant of any kind, which takes no bits
+    pub(crate) fn view_ty(&self, v: &V) -> Option<Ty> {
+        Some(match v {
+            // an integer whose bounds staging lost is still one of TLC's 32-bit integers, as
+            // the arithmetic producing it checks
+            V::I(_) => match self.irange(v) {
+                Some((lo, hi)) => Ty::int_range(lo, hi),
+                None => Ty::int_range(i32::MIN.into(), i32::MAX.into()),
+            },
+            V::C(CV::Int(_) | CV::Bool(_) | CV::Str(_) | CV::Model(_)) => self.ty_of(v)?,
+            V::C(CV::Rec(_) | CV::Fun(_) | CV::Tup(_)) | V::Fun(_) | V::Tup(_) => {
+                let kv: Vec<(CV, Ty)> = graph(v)?
+                    .iter()
+                    .map(|(k, x)| Some((k.clone(), self.view_ty(x)?)))
+                    .collect::<Option<_>>()?;
+                match v {
+                    V::C(CV::Rec(_)) => Ty::Rec(
+                        kv.into_iter()
+                            .map(|(k, t)| match k {
+                                CV::Str(n) => Some((n, t)),
+                                _ => None,
+                            })
+                            .collect::<Option<_>>()?,
+                    ),
+                    _ => Ty::Fun(kv),
+                }
+            }
+            V::C(c) => Ty::Enum(Rc::new(Univ::new(vec![c.clone()]))),
+            V::Set(u, _) => Ty::Set(u.clone()),
+            V::Elems(xs) => {
+                let mut all = Vec::new();
+                for x in xs {
+                    all.extend(Self::values_of(&self.view_ty(x)?)?);
+                }
+                Ty::Set(Rc::new(Univ::new(all)))
+            }
+            V::Rec(fs) => Ty::Rec(
+                fs.iter()
+                    .map(|(n, x)| Some((n.clone(), self.view_ty(x)?)))
+                    .collect::<Option<_>>()?,
+            ),
+            V::Var(u, _, fs) => Ty::Var {
+                shapes: u.clone(),
+                fields: fs
+                    .iter()
+                    .map(|(n, x)| Some((n.clone(), self.view_ty(x)?)))
+                    .collect::<Option<_>>()?,
+            },
+            _ => self.ty_of(v)?,
+        })
+    }
+
+    /// Every value of a scalar type, when there are at most `MAX_RANGE`
+    fn values_of(t: &Ty) -> Option<Vec<CV>> {
+        Some(match t {
+            Ty::Bool => vec![CV::Bool(false), CV::Bool(true)],
+            Ty::Enum(u) => u.list.clone(),
+            Ty::Int {
+                lo: Some(lo),
+                hi: Some(hi),
+                ..
+            } if hi.checked_sub(*lo)? < MAX_RANGE as i64 => (*lo..=*hi).map(CV::Int).collect(),
+            _ => return None,
+        })
+    }
+
     /// `t`, a packed sequence type, with elements wide enough to hold `x` too, when `x` has a
     /// packed type and the result fits a word; else `t`, whose encoding checks `x`
     fn seq_holding(&self, t: &Rc<Ty>, x: &V) -> Rc<Ty> {

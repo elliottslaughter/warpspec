@@ -79,6 +79,10 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
         "specs/regress/ChooseNoneTuple.cfg",
         "regress/choose_none_tuple-w1.log",
     ),
+    (
+        "specs/regress/ViewViolation.cfg",
+        "regress/view_violation-w1.log",
+    ),
 ];
 
 /// Options for `cargo xtask verify traces`

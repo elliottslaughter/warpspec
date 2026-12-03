@@ -886,8 +886,25 @@ pub struct Model {
     pub check_deadlock: bool,
     /// source for `canon`, when the cfg names a SYMMETRY set
     pub canon: Option<String>,
+    /// the cfg's VIEW, which `fingerprint` hashes in place of the state
+    pub view: Option<ViewCode>,
+    /// whether TLC stops evaluating the VIEW of the initial state after the last of `init`
+    pub init_error: bool,
     /// the liveness pass's atoms, fairness and tableaux (empty for a safety-only model)
     pub live: liveness::LiveCode,
+}
+
+/// The cfg's VIEW staged over `s`: the statements, the checks evaluating it raised (joined, or
+/// `true`), and the writes packing its value into words of its own, laid out by `lay`
+pub struct ViewCode {
+    pub stmts: Vec<String>,
+    pub ok: String,
+    pub writes: Vec<(usize, u32, u32, String)>,
+    pub words: usize,
+    /// whether the view packs into one word whose top bit is free, so `fmix` over it is a
+    /// bijection that never gives 0, as for a one-word state
+    pub one_word: bool,
+    pub lay: ty::Lay,
 }
 
 /// The cfg's INVARIANTs, then its `[]P` PROPERTIES, staged over `s`: the shared statements,
@@ -1244,11 +1261,12 @@ fn compile_staged(
     }
     // after the cfg's scoped overrides, which can tell apart two definitions that were alike
     check_one_definition(&modules)?;
-    if cfg.view.is_some() {
-        // TLC keeps the first state it reaches with each view, so which state stands for a
-        // view, and what its successors and invariants give, depends on an exploration order
-        // a parallel search does not reproduce
-        bail!("VIEW is not supported");
+    if let (Some(v), Some(s)) = (&cfg.view, &cfg.symmetry) {
+        // TLC hashes the view of the least state of each orbit in its own value order, while
+        // `canon` takes the least packed image, so the two can collapse different orbits
+        bail!(
+            "VIEW {v} together with SYMMETRY {s} is not supported: TLC fingerprints the view of each orbit's least state in its value order, which the generator's symmetry reduction does not reproduce"
+        );
     }
 
     let mut defs = HashMap::new();
@@ -1539,11 +1557,37 @@ fn compile_staged(
         // bound rather than from past it
         t.widen(args.int_bits, reach, &mut notes);
     }
-    let type_lines: Vec<String> = types
+    let mut type_lines: Vec<String> = types
         .iter()
         .map(|(n, t)| format!("{n}: {}", describe(t)))
         .collect();
     g.layout = Some(Layout::build(&types).map_err(e)?);
+
+    // the cfg's VIEW, staged over `s` once the state's layout is known
+    let view_def = match &cfg.view {
+        None => None,
+        Some(n) => {
+            // a variable is no definition, and TLC refuses it as the view too
+            let d = g.defs.get(n.as_str()).ok_or(eyre!(
+                "VIEW {n}: the view function is not defined in the specification"
+            ))?;
+            if !d.params.is_empty() {
+                bail!("VIEW {n} takes arguments");
+            }
+            Some((n.as_str(), &d.body))
+        }
+    };
+    let view = match view_def {
+        None => None,
+        Some((n, body)) => {
+            let (code, line) = view_code(&g, n, body, args.int_bits, &mut notes)?;
+            type_lines.push(line);
+            notes.push(format!(
+                "VIEW {n}: states are fingerprinted by their view, so the first state found with each view stands for it, as in TLC; where states with one view differ in their successors, invariants or deadlock, which one is kept, and so the counts and verdict, can depend on the exploration order, as with several TLC workers"
+            ));
+            Some(code)
+        }
+    };
 
     let canon = match &cfg.symmetry {
         None => None,
@@ -1577,6 +1621,10 @@ fn compile_staged(
         .map_err(e)?;
     let mut init = Vec::new();
     let lay = g.layout.as_ref().unwrap();
+    // the packed views of the initial states kept so far, and whether TLC stops on the view
+    // of the state after them
+    let mut init_views: HashSet<Vec<u64>> = HashSet::new();
+    let mut init_error = false;
     for b in &init_brs {
         if !b.pre.is_empty() || !b.post.is_empty() {
             bail!("Init has a guard that is not constant");
@@ -1629,6 +1677,35 @@ fn compile_staged(
                 }
             }
             continue;
+        }
+        // TLC fingerprints an initial state the CONSTRAINT keeps, so it evaluates the view
+        // there, and keeps only the first state found with each view
+        if let (Some((n, body)), Some(vc)) = (view_def, &view) {
+            let mut cx = Cx {
+                init: true,
+                assigns: b.assigns.clone(),
+                ..Default::default()
+            };
+            match g.ev(&mut cx, &None, body) {
+                Ok(V::C(v)) if cx.checks.is_empty() => {
+                    let mut vw = vec![0u64; vc.words];
+                    g.pack_const(&vc.lay, &v, &mut vw)
+                        .map_err(|m| eyre!("VIEW {n} of an initial state: {m}"))?;
+                    if !init_views.insert(vw) {
+                        continue;
+                    }
+                }
+                // TLC stops here, once the initial states before this one are checked
+                Err(m) if m.starts_with(cv::EVAL_ERROR) => {
+                    notes.push(format!(
+                        "VIEW {n}: evaluating it on an initial state fails ({m}), so the run stops there, as TLC does"
+                    ));
+                    init_error = true;
+                    break;
+                }
+                Err(m) => bail!("VIEW {n} of an initial state: {m}"),
+                Ok(v) => bail!("VIEW {n} of an initial state is not constant: {v:?}"),
+            }
         }
         for (n, l) in &lay.vars {
             let Some(V::C(v)) = b.assigns.get(n) else {
@@ -1877,6 +1954,13 @@ fn compile_staged(
     let (live, live_notes) = live
         .lower(&g, canon.is_some())
         .map_err(|m| eyre!("{m} (--skip-liveness checks safety only)"))?;
+    // TLC checks them over the views' graph, with the first state found for each view standing
+    // for it, where a cycle need not be one of the behaviors'
+    if let (Some(n), true) = (&cfg.view, live.on()) {
+        bail!(
+            "liveness PROPERTIES under VIEW {n} are not supported: TLC checks them on the graph of views, whose cycles need not be behaviors' (--skip-liveness checks safety only)"
+        );
+    }
     notes.extend(live_notes);
 
     // TLC counts the distinct initial states as generated (ModelChecker.java sets the count
@@ -1901,6 +1985,8 @@ fn compile_staged(
         invariants,
         check_deadlock: cfg.check_deadlock,
         canon,
+        view,
+        init_error,
         live,
     };
     let report = Report {
@@ -2400,6 +2486,63 @@ fn leaf_name((var, path): &(String, Vec<Step>)) -> String {
     out
 }
 
+/// The layout name of the VIEW's value, which no TLA+ variable can take
+const VIEW_PATH: &str = "(VIEW)";
+
+/// The cfg's VIEW `n`, defined as `body`, staged over `s` and packed into words of its own,
+/// with its type's line for the generated file's header. The type is the one `Gen::view_ty`
+/// derives from the staged value, so every view a state can have is encoded and none widens
+fn view_code<'a>(
+    g: &Gen<'a>,
+    n: &str,
+    body: &'a Ast,
+    int_bits: u32,
+    notes: &mut Vec<String>,
+) -> Result<(ViewCode, String)> {
+    let mut cx = Cx::on("s");
+    let v = g
+        .ev(&mut cx, &None, body)
+        .map_err(|m| eyre!("VIEW {n}: {m}"))?;
+    let mut t = g.view_ty(&v).ok_or(eyre!(
+        "VIEW {n}: its value has no packed type to fingerprint"
+    ))?;
+    t.close(int_bits, VIEW_PATH, notes)
+        .map_err(|m| eyre!("VIEW {n}: {m}"))?;
+    let line = format!("VIEW {n}: {}", describe(&t));
+    let mut layout =
+        Layout::build(&[(VIEW_PATH.to_string(), t)]).map_err(|m| eyre!("VIEW {n}: {m}"))?;
+    let (words, one_word) = (layout.words, layout.words == 1 && layout.used_bits(0) < 64);
+    let (_, mut lay) = layout.vars.pop().expect("the view's one layout entry");
+    // leaf ids past the state's, so `write_lay` never takes a view leaf for the state leaf a
+    // value was read from and skips writing it
+    let mut ps = Vec::new();
+    for (_, l) in &g.layout.as_ref().expect("the state's layout").vars {
+        l.positions(&mut ps);
+    }
+    lay.shift_ids(ps.iter().map(|p| p.id + 1).max().unwrap_or(0));
+    let mut writes = Vec::new();
+    g.write_lay(&mut cx, &lay, &v, &mut writes)
+        .map_err(|m| eyre!("VIEW {n}: {m}"))?;
+    // any check failing is an error TLC raises evaluating the view, or a value its encoding
+    // cannot hold; either stops the run
+    let ok: Vec<String> = cx.checks.iter().map(|(c, _)| format!("({c})")).collect();
+    Ok((
+        ViewCode {
+            stmts: cx.stmts,
+            ok: if ok.is_empty() {
+                "true".into()
+            } else {
+                ok.join(" && ")
+            },
+            writes,
+            words,
+            one_word,
+            lay,
+        },
+        line,
+    ))
+}
+
 /// The constant set an invariant conjunct confines `v` to: `v \in S` gives S, `v \subseteq S`
 /// gives SUBSET S, `v = e` gives {e}, and a disjunction of those gives their union
 fn type_set<'a>(g: &Gen<'a>, env: &Env<'a>, v: &str, a: &'a Ast) -> Option<CV> {
@@ -2432,7 +2575,7 @@ fn type_set<'a>(g: &Gen<'a>, env: &Env<'a>, v: &str, a: &'a Ast) -> Option<CV> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, Report, compile, distinct_outputs, generate};
+    use super::{Args, Model, Report, compile, distinct_outputs, emit, generate};
     use crate::ty::{Edge, Past, Reach, Ty};
     use clap::Parser;
     use std::collections::BTreeMap;
@@ -2597,6 +2740,15 @@ mod tests {
 
     /// `compile_main`, keeping the report of what the generator inferred
     fn compile_report(case: &str, files: &[(&str, &str)], cfg: &str) -> color_eyre::Result<Report> {
+        compile_model(case, files, cfg).map(|(_, report)| report)
+    }
+
+    /// `compile_main`, keeping the model and the report
+    fn compile_model(
+        case: &str,
+        files: &[(&str, &str)],
+        cfg: &str,
+    ) -> color_eyre::Result<(Model, Report)> {
         // tests run in parallel and may reuse a case name, so each call gets its own directory
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -2614,13 +2766,111 @@ mod tests {
             dir.join("Main.cfg").to_str().unwrap(),
             dir.join("out.rs").to_str().unwrap(),
         ]);
-        let r = compile(&args, &BTreeMap::new(), &BTreeMap::new()).map(|(_, report)| report);
+        let r = compile(&args, &BTreeMap::new(), &BTreeMap::new());
         std::fs::remove_dir_all(&dir).unwrap();
         r
     }
 
     /// A case name, its modules (name, body), and its cfg
     type CfgCase<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+
+    /// TLC fingerprints a state by its VIEW: the view is hashed in `fingerprint` from words of
+    /// its own, so the state keeps the words it has without a VIEW, Init keeps the first state
+    /// with each view, and an error evaluating the view stops the run where TLC stops
+    #[test]
+    fn view_fingerprints_the_view_without_state_words() {
+        let main = "EXTENDS Naturals, Sequences\nVARIABLES x, tag, hist\nInit == x \\in 0..2 /\\ tag \\in {\"a\", \"b\"} /\\ hist = <<>>\nNext == x < 3 /\\ x' = x + 1 /\\ UNCHANGED tag /\\ hist' = Append(hist, x)\nW == [i \\in 0..2 |-> i * 10]\nPlain == x\nPicky == W[x]\nPair == <<x, {x, 3 - x}, [k |-> tag]>>";
+        let cfg = |view: &str| format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{view}");
+        let (base, _) = compile_model("view-none", &[("Main", main)], &cfg("")).unwrap();
+        for v in ["Plain", "Picky", "Pair"] {
+            let (m, r) =
+                compile_model("view", &[("Main", main)], &cfg(&format!("VIEW {v}\n"))).unwrap();
+            assert_eq!(
+                m.layout.words, base.layout.words,
+                "{v}: the state takes no view words"
+            );
+            let vc = m.view.as_ref().expect("a VIEW model has view code");
+            assert!(!vc.writes.is_empty(), "{v}: the view packs some bits");
+            assert!(
+                r.notes.iter().any(|n| n.contains("exploration order")),
+                "{v}"
+            );
+            // six initial states, three views
+            assert_eq!((base.init.len(), base.init_generated), (6, 6));
+            let kept = if v == "Pair" { 6 } else { 3 };
+            assert_eq!(
+                (m.init.len(), m.init_generated, m.init_error),
+                (kept, 6, false),
+                "{v}"
+            );
+            let src = emit::file(&m, &r);
+            assert!(src.contains("let mut view = [0u64;"), "{v}");
+            // W[x] fails at x = 3, which the build checks before the successor is kept
+            if v == "Picky" {
+                assert!(src.contains("if !view_ok(t)"), "{v}");
+                assert!(vc.ok.contains("<= 2"), "{v}: {}", vc.ok);
+            }
+        }
+        // TLC stops on the first initial state whose view fails, after checking those before
+        let init_fail = main.replace("x \\in 0..2", "x \\in {1, 2, 3, 0}");
+        let (m, _) =
+            compile_model("view-init", &[("Main", &init_fail)], &cfg("VIEW Picky\n")).unwrap();
+        assert!(m.init_error);
+        // the set is enumerated in value order, so x = 0, 1 and 2 come before x = 3
+        assert_eq!(m.init.len(), 3);
+    }
+
+    /// TLC checks liveness over the views' graph, and fingerprints the view of each orbit's
+    /// least state in its own order; both are refused, as is a VIEW that names no definition
+    #[test]
+    fn view_refusals_name_the_reason() {
+        let main = "EXTENDS Naturals, TLC\nCONSTANT P\nVARIABLES x, n\nInit == x = 0 /\\ n = 0\nNext == x' = 1 - x /\\ n' = (n + 1) % 3\nView == x\nViewOf(a) == a\nSpec == Init /\\ [][Next]_<<x, n>> /\\ WF_<<x, n>>(Next)\nLive == []<>(x = 1)\nSym == Permutations(P)";
+        let cases = [
+            (
+                "SPECIFICATION Spec\nCONSTANT P = {p1, p2}\nVIEW View\nPROPERTY Live\n",
+                "liveness PROPERTIES under VIEW View are not supported",
+            ),
+            (
+                "INIT Init\nNEXT Next\nCONSTANT P = {p1, p2}\nVIEW View\nSYMMETRY Sym\n",
+                "VIEW View together with SYMMETRY Sym is not supported",
+            ),
+            (
+                "INIT Init\nNEXT Next\nCONSTANT P = {p1, p2}\nVIEW x\n",
+                "VIEW x: the view function is not defined",
+            ),
+            (
+                "INIT Init\nNEXT Next\nCONSTANT P = {p1, p2}\nVIEW ViewOf\n",
+                "VIEW ViewOf takes arguments",
+            ),
+        ];
+        for (i, (cfg, want)) in cases.into_iter().enumerate() {
+            let err = compile_main(&format!("view{i}"), &[("Main", main)], cfg)
+                .expect_err("must be refused");
+            assert!(format!("{err:?}").contains(want), "{err:?}");
+        }
+        // --skip-liveness leaves the property unchecked, so safety under the VIEW generates
+        let cfg = "SPECIFICATION Spec\nCONSTANT P = {p1, p2}\nVIEW View\nPROPERTY Live\n";
+        let dir =
+            std::env::temp_dir().join(format!("tla-gpu-gen-view-skip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Main.tla"),
+            format!("---- MODULE Main ----\n{main}\n====\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("Main.cfg"), cfg).unwrap();
+        let args = Args::parse_from([
+            "tla-gpu-gen",
+            dir.join("Main.tla").to_str().unwrap(),
+            dir.join("Main.cfg").to_str().unwrap(),
+            dir.join("out.rs").to_str().unwrap(),
+            "--skip-liveness",
+        ]);
+        let r = compile(&args, &BTreeMap::new(), &BTreeMap::new());
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (m, _) = r.expect("safety only under the VIEW generates");
+        assert!(m.view.is_some() && !m.live.on());
+    }
 
     /// A case name, its modules (name, body), its cfg, and what the refusal must mention
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str);

@@ -24,7 +24,7 @@ use std::time::Instant;
 use color_eyre::eyre::{Result, bail};
 use serde_json::{Value, json};
 
-use crate::generated::{GenSink, Spec, check, first_failure, summary};
+use crate::generated::{GenSink, Spec, check, first_failure, init_error, summary};
 use crate::trace::{Lasso, render_lasso};
 use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, Totals};
 
@@ -338,6 +338,7 @@ fn search<P: Spec>(
     let (err, inv, aerr) = admit::<P>(&mut g, 0, threads)?;
     // an invariant's failure comes before an atom's, as TLC checks invariants first
     check::<P>(err, inv)?;
+    init_error::<P>()?;
     atom_error::<P>(0, aerr)?;
     tot.distinct = g.states.len() as u64;
     // TLC checks a property's state-predicate conjuncts on the initial states before it

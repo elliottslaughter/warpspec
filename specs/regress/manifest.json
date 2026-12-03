@@ -1436,6 +1436,80 @@
           "result": "safety failure: Inv2"
         }
       ]
+    },
+    {
+      "path": "specs/regress/ViewHistory.tla",
+      "models": [
+        {
+          "path": "specs/regress/ViewHistory.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 7,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ViewTuple.tla",
+      "models": [
+        {
+          "path": "specs/regress/ViewTuple.cfg",
+          "result": "success",
+          "distinctStates": 12,
+          "totalStates": 25,
+          "stateDepth": 7
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ViewRecord.tla",
+      "models": [
+        {
+          "path": "specs/regress/ViewRecord.cfg",
+          "result": "success",
+          "distinctStates": 27,
+          "totalStates": 106,
+          "stateDepth": 7
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ViewInitCollapse.tla",
+      "models": [
+        {
+          "path": "specs/regress/ViewInitCollapse.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 12,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ViewViolation.tla",
+      "models": [
+        {
+          "path": "specs/regress/ViewViolation.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ViewEvalError.tla",
+      "models": [
+        {
+          "path": "specs/regress/ViewEvalError.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/ViewEvalErrorInit.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/ViewEvalErrorInitInv.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
     }
   ]
 }

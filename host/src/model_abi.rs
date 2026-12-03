@@ -485,6 +485,8 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         code,
         check_deadlock: m.check_deadlock,
         init_generated: m.init_generated,
+        // the generator leaves a VIEW model off the model library, so its Init never fails
+        init_error: false,
         invariant_names,
         inv_eval_error: INV_EVAL_ERROR,
         inv_overflow: INV_OVERFLOW,

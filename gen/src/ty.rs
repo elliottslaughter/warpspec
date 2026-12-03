@@ -895,6 +895,17 @@ pub struct Layout {
 }
 
 impl Lay {
+    /// Raises every leaf id under this node by `by`, for a layout built apart from the state's
+    /// whose ids must not repeat the state's
+    pub fn shift_ids(&mut self, by: usize) {
+        match self {
+            Lay::Leaf(p, _) => p.id += by,
+            Lay::Set(_, ps) => ps.iter_mut().for_each(|p| p.id += by),
+            Lay::Rec(xs) => xs.iter_mut().for_each(|(_, l)| l.shift_ids(by)),
+            Lay::Fun(xs) => xs.iter_mut().for_each(|(_, l)| l.shift_ids(by)),
+        }
+    }
+
     /// Every leaf position under this node
     pub fn positions(&self, out: &mut Vec<Pos>) {
         match self {

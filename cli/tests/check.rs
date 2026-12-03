@@ -479,7 +479,7 @@ fn unsupported_construct_exits_1_with_the_generators_reason() {
     let out = run(&[
         "check",
         "cli/tests/specs/Countdown.tla",
-        "cli/tests/specs/CountdownView.cfg",
+        "cli/tests/specs/CountdownViewLive.cfg",
         "--cpu",
         "--json",
     ]);
@@ -487,7 +487,36 @@ fn unsupported_construct_exits_1_with_the_generators_reason() {
     let v = json(&out);
     assert_eq!(v["result"], "stopped");
     assert_eq!(v["error"]["kind"], "generation");
-    assert_eq!(v["error"]["message"], "VIEW is not supported");
+    let message = v["error"]["message"].as_str().expect("a message");
+    assert!(
+        message.starts_with("liveness PROPERTIES under VIEW Parity are not supported"),
+        "{message}"
+    );
+}
+
+/// TLC keeps the first state found with each view: x = 1 repeats x = 3's parity, so the
+/// countdown stops there with TLC's counts and never deadlocks
+#[test]
+fn view_collapses_states_with_one_view() {
+    let out = run(&[
+        "check",
+        "cli/tests/specs/Countdown.tla",
+        "cli/tests/specs/CountdownView.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let v = json(&out);
+    assert_eq!(v["result"], "ok");
+    let stats = &v["stats"];
+    assert_eq!(
+        (&stats["distinct"], &stats["generated"], &stats["depth"]),
+        (
+            &serde_json::json!(2),
+            &serde_json::json!(3),
+            &serde_json::json!(2)
+        )
+    );
 }
 
 #[test]

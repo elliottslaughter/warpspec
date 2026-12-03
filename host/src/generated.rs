@@ -78,6 +78,9 @@ pub struct SpecMeta {
     pub check_deadlock: bool,
     /// Init's states as TLC counts them generated, before the CONSTRAINT
     pub init_generated: u64,
+    /// Whether TLC stops with an error evaluating the VIEW of the initial state after the last
+    /// of `init()`, once those are checked (`init_error`)
+    pub init_error: bool,
     /// The cfg's invariants, in the order `invariants_hold` checks them
     pub invariant_names: &'static [&'static str],
     /// The flags `invariants_hold` sets for an error or an overflow while evaluating one
@@ -262,6 +265,12 @@ pub(crate) fn mask_deadlock(err: u64, deadlock: bool) -> u64 {
     if deadlock { err } else { err & !ERR_DEADLOCK }
 }
 
+/// Stops the run, once the initial states are checked, where TLC stops evaluating the VIEW of
+/// the initial state after them: as an error in computing a state, TLC's exit 75
+pub(crate) fn init_error<P: Spec>() -> Result<()> {
+    if P::meta().init_error { check_err(ERR_ENCODING) } else { Ok(()) }
+}
+
 /// Whether and how a run that stops on the spec looks for its counterexample
 #[derive(clap::Args, Clone, Copy)]
 pub struct TraceArgs {
@@ -392,6 +401,7 @@ macro_rules! models {
                         code: $crate::generated::ModelCode::Generated(include_bytes!($path)),
                         check_deadlock: $name::CHECK_DEADLOCK,
                         init_generated: $name::INIT_GENERATED,
+                        init_error: $name::INIT_ERROR,
                         invariant_names: $name::INVARIANT_NAMES,
                         inv_eval_error: $name::INV_EVAL_ERROR,
                         inv_overflow: $name::INV_OVERFLOW,
@@ -956,6 +966,7 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
             // a full level table stops the run after the filter, which checks the initial
             // states the table kept, so a failed invariant among them still outranks it
             let cur = filter_insert::<P>(&seed.cand.0, &level, &v, threads, 0, 0, seed.err)?;
+            init_error::<P>()?;
             tot.distinct += cur.iter().map(|c| c.len() as u64).sum::<u64>();
             (tot, cur)
         }
@@ -1576,6 +1587,9 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
 
         // a level's errors stop the run once all of it has run, whichever worker found them
         check::<P>(part.err, part.inv)?;
+        if seed {
+            init_error::<P>()?;
+        }
         // Init's states go through the emit site unexpanded, so the seed level counts none
         tot.gen_all += part.gen_all;
         tot.gen_in += part.gen_in;
@@ -1714,6 +1728,9 @@ pub mod gpu {
             let n_cand = stream.clone_dtoh(&cand_len)?[0];
             let st = stream.clone_dtoh(&stats)?;
             check::<P>(mask_deadlock(st[3], deadlock), inv_code(st[4]))?;
+            if tot.depth == 0 {
+                init_error::<P>()?;
+            }
             if n_cand > cands {
                 bail!("candidate overflow: {n_cand} > {cands}");
             }
@@ -1822,6 +1839,9 @@ pub mod gpu {
             let n_cur = stream.clone_dtoh(&next_len)?[0];
             let st = stream.clone_dtoh(&stats)?;
             check::<P>(mask_deadlock(st[3], deadlock), inv_code(st[4]))?;
+            if tot.depth == 0 {
+                init_error::<P>()?;
+            }
             if n_cur > frontier {
                 bail!("frontier overflow: {n_cur} > {frontier}");
             }

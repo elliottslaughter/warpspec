@@ -226,6 +226,14 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
         )
         .unwrap();
     }
+    // TLC evaluates the VIEW only on a successor the constraints keep, and stops on its error
+    if m.view.as_ref().is_some_and(|v| v.ok != "true") {
+        writeln!(
+            o,
+            "{ind}    if !view_ok(t) {{ break 'b ({kc} << 2) | OVERFLOW; }}"
+        )
+        .unwrap();
+    }
     writeln!(o, "{ind}    ({kc} << 2) | BUILT").unwrap();
     write!(o, "{ind}}}").unwrap();
     o
@@ -438,6 +446,7 @@ const OVERFLOW: u32 = 3;
         .unwrap();
     }
     writeln!(o, "];\n/// Init's states as TLC counts them generated, before the CONSTRAINT\npub const INIT_GENERATED: u64 = {};\n", m.init_generated).unwrap();
+    writeln!(o, "/// Whether TLC stops with an error evaluating the VIEW of the initial state after the last of\n/// `INIT`: the run stops as an encoding overflow once `INIT` is checked\npub const INIT_ERROR: bool = {};\n", m.init_error).unwrap();
 
     // enabled
     writeln!(o, "/// Bit k of word k / 64 set when slot k's guards over the current state hold\n#[inline(always)]\npub fn enabled(s: &State) -> [u64; MASK_WORDS] {{\n    let mut m = [0u64; MASK_WORDS];").unwrap();
@@ -509,6 +518,16 @@ const OVERFLOW: u32 = 3;
             }
             writeln!(o, "    {ovf}\n}}\n").unwrap();
         }
+    }
+
+    if let Some(v) = &m.view
+        && v.ok != "true"
+    {
+        writeln!(o, "/// Whether evaluating the cfg's VIEW on `s` raises no error TLC reports and gives a value its\n/// encoding holds\n#[inline(always)]\nfn view_ok(s: &State) -> bool {{").unwrap();
+        for st in needed(&v.stmts, &[v.ok.as_str()]) {
+            writeln!(o, "    {st}").unwrap();
+        }
+        writeln!(o, "    {}\n}}\n", v.ok).unwrap();
     }
 
     let inv = &m.invariants;
@@ -593,7 +612,34 @@ fn fmix(mut x: u64) -> u64 {
     // with one word whose top bit is free, seeding with a top-bit-set constant makes
     // the preimage of 0 (which is the seed itself, as fmix(0) = 0) an unreachable
     // word, so the fingerprint is a bijection on states that never yields 0
-    if w == 1 && m.layout.used_bits(0) < 64 {
+    if let Some(v) = &m.view {
+        // the view's own words, computed here rather than stored in the state, so W and the
+        // frontier stay as without a VIEW; `view_ok` has held on every state hashed
+        o.push_str(
+            r#"/// 64-bit fingerprint of the cfg's VIEW of `s`, packed into words of its own: states with one
+/// view share it, and it is never 0 (0 marks an empty slot)
+#[inline(always)]
+pub fn fingerprint(s: &State) -> u64 {
+"#,
+        );
+        let roots: Vec<&str> = v.writes.iter().map(|w| w.3.as_str()).collect();
+        for st in needed(&v.stmts, &roots) {
+            writeln!(o, "    {st}").unwrap();
+        }
+        writeln!(o, "    let mut view = [0u64; {}];", v.words).unwrap();
+        for (w, off, _, raw) in &v.writes {
+            writeln!(o, "    view[{w}] |= ({raw}) << {off};").unwrap();
+        }
+        if v.one_word {
+            o.push_str("    fmix(0x9e37_79b9_7f4a_7c15 ^ view[0])\n}\n\n");
+        } else {
+            o.push_str("    let mut h = 0x243f_6a88_85a3_08d3u64;\n");
+            for i in 0..v.words {
+                writeln!(o, "    h = fmix(h ^ view[{i}]);").unwrap();
+            }
+            o.push_str("    if h == 0 { 1 } else { h }\n}\n\n");
+        }
+    } else if w == 1 && m.layout.used_bits(0) < 64 {
         o.push_str(
             r#"/// 64-bit fingerprint of the one packed word: a bijection on states, never 0
 /// (0 marks an empty slot) because the only word mapping to 0 has bit 63 set
