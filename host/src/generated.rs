@@ -139,6 +139,9 @@ pub struct Stopped {
     pub code: u32,
     pub inv: Option<InvFailure>,
     pub trace: Option<trace::Rendered>,
+    /// What the run measured before it stopped, printed with the trace: a simulation's seed
+    /// and counts, which a breadth-first search has no use for once it stops
+    pub summary: Option<Value>,
 }
 
 impl std::fmt::Display for Stopped {
@@ -158,7 +161,7 @@ pub(crate) fn check<P: Spec>(err: u64, inv: u32) -> Result<()> {
     }
 
     let (code, inv) = if err & ERR_INVARIANT != 0 { (inv, Some(InvFailure::parse::<P>(inv)?)) } else { (0, None) };
-    Err(Report::new(Stopped { err, code, inv, trace: None }))
+    Err(Report::new(Stopped { err, code, inv, trace: None, summary: None }))
 }
 
 /// Whether and how a run that stops on the spec looks for its counterexample
@@ -849,6 +852,11 @@ pub fn cpu_dfid(args: &GenArgs, max_depth: u32) -> Result<Value> {
     }
 
     with_model!(args.model.as_str(), P, crate::dfid::run::<P>(args.inline, max_depth, !args.trace.no_trace))
+}
+
+/// Walks random behaviors of the model `args` names, `crate::simulate::run`
+pub fn simulate(args: &GenArgs, threads: usize, sim: &crate::simulate::SimArgs) -> Result<Value> {
+    with_model!(args.model.as_str(), P, crate::simulate::run::<P>(args, threads, sim))
 }
 
 fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, slots: u64, ck: &CheckpointArgs) -> Result<Value> {

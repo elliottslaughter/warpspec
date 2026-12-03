@@ -23,6 +23,7 @@ mod generated;
 mod lamport;
 mod liveness;
 mod memory;
+mod simulate;
 mod spill;
 mod trace;
 
@@ -144,6 +145,16 @@ enum Cmd {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         max_depth: u32,
     },
+    /// Random-walk simulation of a generated model on the CPU, TLC's -simulate: walks random
+    /// behaviors, checking invariants and deadlock, instead of searching every state
+    GenCpuSimulate {
+        #[command(flatten)]
+        model: generated::GenArgs,
+        #[arg(long, default_value_t = 24)]
+        threads: usize,
+        #[command(flatten)]
+        sim: simulate::SimArgs,
+    },
     /// Breadth-first search of a generated model on GPU 0
     GenGpuBfs {
         #[command(flatten)]
@@ -217,6 +228,7 @@ impl Cmd {
                 checkpoint.validate()?;
             }
             Cmd::GenCpuDfid { model, .. } => check_model(model)?,
+            Cmd::GenCpuSimulate { model, .. } => check_gen(model, None, &spill::SpillArgs::default())?,
             Cmd::GenGpuBfs { model, compact, candidates, spill, .. } => {
                 check_gen(model, *compact, spill)?;
                 if candidates.is_some() && compact.is_none() {
@@ -769,12 +781,20 @@ fn main() -> Result<()> {
     let out = match run(cmd) {
         Ok(out) => out,
         Err(e) => {
-            // a counterexample goes to stderr as TLC prints it and to stdout as the run's JSON
-            if let Some(stop) = e.downcast_ref::<generated::Stopped>()
-                && let Some(t) = &stop.trace
-            {
-                eprint!("{}", t.text);
-                println!("{}", t.json);
+            // a counterexample goes to stderr as TLC prints it and to stdout as the run's JSON,
+            // with what the run measured when it reports that on a stop too
+            if let Some(stop) = e.downcast_ref::<generated::Stopped>() {
+                if let Some(t) = &stop.trace {
+                    eprint!("{}", t.text);
+                }
+
+                let mut out = stop.summary.clone().unwrap_or_else(|| json!({}));
+                if let (Some(o), Some(Value::Object(t))) = (out.as_object_mut(), stop.trace.as_ref().map(|t| &t.json)) {
+                    o.extend(t.clone());
+                }
+                if out.as_object().is_some_and(|o| !o.is_empty()) {
+                    println!("{out}");
+                }
             }
 
             return Err(e);
@@ -805,6 +825,7 @@ fn run(cmd: Cmd) -> Result<Value> {
         Cmd::GenCpuBfs { model, threads, slots, continue_search: true, .. } => generated::cpu_continue(&model, threads, slots)?,
         Cmd::GenCpuBfs { model, threads, slots, compact, spill, continue_search: false, checkpoint } => generated::cpu_bfs(&model, threads, slots, compact, &spill, &checkpoint)?,
         Cmd::GenCpuDfid { model, max_depth } => generated::cpu_dfid(&model, max_depth)?,
+        Cmd::GenCpuSimulate { model, threads, sim } => generated::simulate(&model, threads, &sim)?,
         #[cfg(feature = "gpu")]
         Cmd::GenGpuBfs { model, slots, frontier, candidates, levels, compact, spill } => generated::gpu::bfs(&model, slots, frontier, candidates.unwrap_or(frontier), levels, compact, &spill)?,
         #[cfg(feature = "gpu")]

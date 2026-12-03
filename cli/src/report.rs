@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::outcome::{EvalError, Failure, Found, Stats, Verdict};
+use crate::outcome::{EvalError, Failure, Found, SimRun, Stats, Verdict};
+use crate::runner::Simulate;
 
 /// The cache entry a check used
 #[derive(Debug)]
@@ -14,6 +15,48 @@ pub struct CacheInfo {
     pub hit: bool,
     /// `None` under `--no-cache`, whose scratch entry is gone after the run
     pub dir: Option<PathBuf>,
+}
+
+/// Whether a check searches every reachable state, only the behaviors up to a depth (`--dfid`),
+/// or walks random behaviors (`--simulate`)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Exhaustive,
+    Dfid,
+    Simulate,
+}
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Exhaustive => "exhaustive",
+            Self::Dfid => "dfid",
+            Self::Simulate => "simulate",
+        }
+    }
+}
+
+/// A `--simulate` check: what it asked for, and what the runner measured once it ran
+#[derive(Debug)]
+pub struct Simulation {
+    pub plan: Simulate,
+    pub run: Option<SimRun>,
+}
+
+impl Simulation {
+    fn to_json(&self) -> Value {
+        let mut v = json!({
+            "seed": self.plan.seed,
+            "traces": self.plan.traces,
+            "depth": self.plan.depth,
+        });
+        if let (Some(o), Ok(Value::Object(run))) =
+            (v.as_object_mut(), serde_json::to_value(&self.run))
+        {
+            o.extend(run);
+        }
+        v
+    }
 }
 
 /// Wall-clock seconds of each phase
@@ -38,6 +81,9 @@ pub struct Draft {
     pub backend: Option<&'static str>,
     pub threads: Option<usize>,
     pub device: Option<String>,
+    pub mode: Mode,
+    /// Set for a `--simulate` check once its options parsed, from before it runs
+    pub simulation: Option<Simulation>,
     pub notes: Vec<String>,
     /// ASSUMEs the generator left unchecked, which TLC would evaluate
     pub unchecked_assumptions: Vec<String>,
@@ -72,6 +118,8 @@ impl Draft {
             backend: None,
             threads: None,
             device: None,
+            mode: Mode::Exhaustive,
+            simulation: None,
             notes: Vec::new(),
             unchecked_assumptions: Vec::new(),
             model_summary: None,
@@ -96,9 +144,11 @@ impl Report {
         };
         let verdict = primary.as_ref().unwrap_or(&self.verdict);
         let (violation, error) = match verdict {
-            Verdict::Passed(_) | Verdict::Deadlock | Verdict::Built | Verdict::Paused { .. } => {
-                (Value::Null, Value::Null)
-            }
+            Verdict::Passed(_)
+            | Verdict::Simulated
+            | Verdict::Deadlock
+            | Verdict::Built
+            | Verdict::Paused { .. } => (Value::Null, Value::Null),
             Verdict::Violated { property } => (json!({ "property": property }), Value::Null),
             Verdict::PropertyViolated { kind, property, .. } => {
                 (json!({ "kind": kind, "property": property }), Value::Null)
@@ -137,12 +187,14 @@ impl Report {
             "version": env!("CARGO_PKG_VERSION"),
             "result": self.verdict.label(),
             "exit_code": self.verdict.exit_code(),
+            "mode": self.draft.mode.name(),
             "spec": path(&self.draft.spec).or_else(|| path(&self.draft.spec_arg)),
             "cfg": path(&self.draft.cfg),
             "backend": self.draft.backend,
             "threads": self.draft.threads,
             "device": self.draft.device,
             "stats": stats,
+            "simulation": self.draft.simulation.as_ref().map(Simulation::to_json),
             "violation": violation,
             "trace": self.draft.trace,
             "lasso_trace": self.draft.lasso_trace,
@@ -194,8 +246,12 @@ impl Report {
                 (_, Some(t), None) => format!("on the CPU ({t} threads)"),
                 _ => "on the CPU".to_string(),
             };
+            let verb = match self.draft.mode {
+                Mode::Simulate => "simulating",
+                Mode::Exhaustive | Mode::Dfid => "checking",
+            };
             println!(
-                "warpspec {}: checking {spec} with {cfg} {on}",
+                "warpspec {}: {verb} {spec} with {cfg} {on}",
                 env!("CARGO_PKG_VERSION")
             );
         }
@@ -220,6 +276,16 @@ impl Report {
                 );
                 println!("Resume with: --recover {checkpoint}");
             }
+            Verdict::Simulated => {
+                if let Some(sim) = &self.draft.simulation {
+                    print_simulation(sim);
+                }
+                for a in &self.draft.unchecked_assumptions {
+                    println!(
+                        "Warning: {a}. TLC evaluates every ASSUME first, so this result holds only if it is TRUE."
+                    );
+                }
+            }
             Verdict::Stopped(s) => {
                 println!("warpspec: {}", describe(&self.verdict));
                 if let Some(h) = &s.hint {
@@ -227,7 +293,11 @@ impl Report {
                 }
             }
             Verdict::Error(e) => {
-                println!("{}", describe(&self.verdict));
+                // the runner keeps only a trace that leads to this error, under its own heading
+                match &self.draft.trace_text {
+                    Some(t) => println!("{t}"),
+                    None => println!("{}", describe(&self.verdict)),
+                }
                 if let Some(h) = eval_hint(e) {
                     println!("hint: {h}");
                 }
@@ -270,6 +340,10 @@ impl Report {
                 }
             }
             v => println!("{}", describe(v)),
+        }
+
+        if let Some(sim) = &self.draft.simulation {
+            print_seed(sim);
         }
 
         let t = &self.draft.timings;
@@ -389,10 +463,45 @@ fn found_json(f: &Found) -> Value {
     })
 }
 
+fn print_simulation(sim: &Simulation) {
+    let p = &sim.plan;
+    println!(
+        "Simulation completed. No error has been found in {} behaviors of up to {} steps.",
+        p.traces, p.depth
+    );
+    if let Some(r) = &sim.run {
+        println!(
+            "{} states generated; a behavior took {:.1} steps on average, the longest {}.",
+            r.states_generated, r.mean_depth, r.max_depth_reached
+        );
+        println!(
+            "Simulation took {} ({} states/s).",
+            secs(r.seconds),
+            rate(r.states_per_s)
+        );
+    }
+}
+
+/// The seed a simulation ran with and how to repeat it, once the runner walked its behaviors
+fn print_seed(sim: &Simulation) {
+    let seed = sim.plan.seed;
+    let Some(run) = &sim.run else { return };
+    match run.failing_trace {
+        Some(i) => println!(
+            "The simulation with seed {seed} found this in behavior {i} (counting from 0), after {} behaviors passed and {} states were generated; rerun with --seed {seed} to reproduce it.",
+            run.traces_completed, run.states_generated
+        ),
+        None => println!(
+            "Simulation seed: {seed} (rerun with --seed {seed} to repeat these behaviors)."
+        ),
+    }
+}
+
 /// One line naming what happened, in TLC's words where TLC has them
 pub fn describe(v: &Verdict) -> String {
     match v {
         Verdict::Passed(_) => "No error has been found.".to_string(),
+        Verdict::Simulated => "No error has been found in the simulated behaviors.".to_string(),
         Verdict::Built => "Compiled the model; no search ran (--build-only).".to_string(),
         Verdict::Paused { checkpoint, .. } => {
             format!("Paused: the search is saved in the checkpoint at {checkpoint}.")

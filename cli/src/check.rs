@@ -8,8 +8,8 @@ use crate::backend::{Backend, BackendChoice};
 use crate::cache::{self, Cache};
 use crate::generator::{self, GenFlags};
 use crate::outcome::{Failure, Stop, StopKind, Verdict, parse_runner};
-use crate::report::{CacheInfo, Draft, Report};
-use crate::runner::{self, BuildPlan, RunPlan};
+use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
+use crate::runner::{self, BuildPlan, RunPlan, Search, Simulate};
 use crate::runtime;
 
 /// `--threads`
@@ -79,10 +79,23 @@ pub fn parse_bytes(s: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("expected a byte count such as 512M or 64G, not {s:?}"))
 }
 
+/// A seed for a simulation that names none: 53 bits, so a JSON reader that holds numbers as
+/// doubles reads it back exactly
+pub fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::hash::RandomState::new().build_hasher();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    h.write_u128(now.map_or(0, |d| d.as_nanos()));
+    h.finish() & ((1 << 53) - 1)
+}
+
 pub struct CheckOptions {
     pub spec: PathBuf,
     pub cfg: Option<PathBuf>,
     pub backend: BackendChoice,
+    /// `--simulate`: walk random behaviors instead of searching every state; the BFS sizing
+    /// options are `None` alongside it
+    pub simulate: Option<Simulate>,
     pub threads: Threads,
     pub slots: Option<u64>,
     pub compact: Option<u64>,
@@ -151,6 +164,11 @@ impl Inputs {
 pub fn run(opts: CheckOptions) -> Report {
     let start = Instant::now();
     let mut draft = Draft::new(Some(&opts.spec));
+    draft.mode = match (opts.simulate, opts.dfid) {
+        (Some(_), _) => Mode::Simulate,
+        (None, Some(_)) => Mode::Dfid,
+        (None, None) => Mode::Exhaustive,
+    };
     let verdict = run_into(&opts, &mut draft).unwrap_or_else(Verdict::Stopped);
     draft.timings.total_s = start.elapsed().as_secs_f64();
     Report { draft, verdict }
@@ -158,6 +176,7 @@ pub fn run(opts: CheckOptions) -> Report {
 
 fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     let usage = |m: String| Stop::new(StopKind::Usage, m);
+    report.simulation = opts.simulate.map(|plan| Simulation { plan, run: None });
     let inputs = Inputs::resolve(&opts.spec, opts.cfg.as_deref())?;
     report.spec = Some(inputs.spec.clone());
     report.cfg = Some(inputs.cfg.clone());
@@ -170,11 +189,13 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
 
     report.continue_search = opts.continue_search;
     // checkpoints save the CPU search, so the default backend is the CPU's
-    let choice = match (backend_choice(opts)?, &opts.checkpoint) {
-        (BackendChoice::Auto, Some(_)) => BackendChoice::Cpu,
-        (b, _) => b,
+    let (backend, note) = match (opts.simulate, &opts.checkpoint) {
+        (Some(_), _) => simulation_backend(opts.backend)?,
+        (None, Some(_)) if backend_choice(opts)? == BackendChoice::Auto => {
+            Backend::resolve(BackendChoice::Cpu)?
+        }
+        (None, _) => Backend::resolve(backend_choice(opts)?)?,
     };
-    let (backend, note) = Backend::resolve(choice)?;
     if let Some(n) = note {
         note_to(report, opts, n);
     }
@@ -345,6 +366,10 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     if let Some(stats) = parsed.verdict.stats() {
         report.timings.search_s = stats.search.seconds;
     }
+    if let (Some(sim), Some(run)) = (report.simulation.as_mut(), parsed.simulation) {
+        report.timings.search_s = run.seconds;
+        sim.run = Some(run);
+    }
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
     Ok(parsed.verdict)
@@ -397,6 +422,26 @@ fn continued(report: &mut Draft, opts: &CheckOptions, verdict: &mut Verdict) {
     }
 }
 
+/// The backend a simulation runs on: the CPU, as no GPU backend walks random behaviors yet.
+/// The default backend says so in a note, and `--gpu` refuses
+fn simulation_backend(choice: BackendChoice) -> Result<(Backend, Option<String>), Stop> {
+    match choice {
+        BackendChoice::Cpu => Ok((Backend::Cpu, None)),
+        BackendChoice::Auto => Ok((
+            Backend::Cpu,
+            Some(
+                "simulating on the CPU: --simulate has no GPU kernels yet (--cpu skips this note)"
+                    .to_string(),
+            ),
+        )),
+        BackendChoice::Gpu => Err(Stop::new(
+            StopKind::Usage,
+            "--gpu: --simulate has no GPU kernels yet, so a simulation runs on the CPU only",
+        )
+        .with_hint("drop --gpu or pass --cpu to run the simulation on the CPU")),
+    }
+}
+
 pub(crate) fn note_to(report: &mut Draft, opts: &CheckOptions, n: String) {
     if opts.progress {
         eprintln!("warpspec: note: {n}");
@@ -420,19 +465,25 @@ pub(crate) fn describe(report: &mut Draft, opts: &CheckOptions, backend: &Backen
 
 /// How to run the runner for `opts`, on the GPU driver when `gpu`
 pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
+    let search = match (opts.simulate, opts.dfid) {
+        (Some(sim), _) => Search::Simulate(sim),
+        (None, Some(depth)) => Search::Dfid(depth),
+        (None, None) => Search::Bfs(runner::Bfs {
+            slots: opts.slots,
+            compact: opts.compact,
+            frontier: opts.frontier,
+            spill: opts.spill.clone(),
+            checkpoint: opts.checkpoint.clone(),
+            gpu,
+            trace_limit: opts.trace_limit,
+            continue_search: opts.continue_search,
+        }),
+    };
     RunPlan {
         threads: opts.threads.count(),
-        slots: opts.slots,
-        compact: opts.compact,
-        frontier: opts.frontier,
-        spill: opts.spill.clone(),
-        checkpoint: opts.checkpoint.clone(),
-        gpu,
         skip_liveness: opts.generator.skip_liveness,
-        dfid: opts.dfid,
         no_trace: opts.no_trace,
-        trace_limit: opts.trace_limit,
-        continue_search: opts.continue_search,
+        search,
     }
 }
 

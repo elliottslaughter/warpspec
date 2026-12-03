@@ -104,6 +104,7 @@ INVARIANTS TypeOK MutualExclusion
 - Increase one constant at a time; distinct states usually grow geometrically. The JSON gives `stats.seconds` and `stats.distinct_per_s` so you can extrapolate.
 - `--threads N` sets the CPU thread count (default: all cores). `--slots N` (or `2^k`) sizes the fingerprint table: 8 bytes a slot, and the default is 2^27 slots (1 GiB). Keep it at least 1.5× the expected distinct states. `--compact 2^k` stores states in about 6 bytes each instead. For a model that outgrows even that, add `--spill DIR` (on a fast disk): the overflow goes to host memory, then to files, and the counts stay exact; it is slower, so use it only when the table would fill. For a long CPU run, `--checkpoint DIR` saves the search every `--checkpoint-interval` seconds (default 300) and when Ctrl-C or SIGTERM pauses it (exit 3); `--recover DIR` continues it with the same spec, cfg and flags to the same result. A new `--checkpoint DIR` must be new or empty.
 - `--dfid N` checks only behaviors of at most N states, depth first on one CPU thread, as TLC's `-dfid N` does. It finds a shallow bug in a model too large to check in full, with no frontier to hold. `stats.dfid.complete` is `false` when states deeper than N were left unexplored, so a pass covers only that depth, and a deadlock only one state short of it. Its `generated` count includes every state each deepening iteration expanded again.
+- When a model is too large to search, `--simulate` walks random behaviors instead (TLC's `-simulate`) to hunt for deep bugs: `--num-traces N` behaviors (default 10000) of up to `--depth N` steps (default 100). It checks invariants and deadlock on the CPU (pass `--skip-liveness` if the cfg has `PROPERTIES`). A failure exits with the usual code and its behavior as `trace`. The report prints the `--seed` it used (`simulation.seed` in `--json`); rerun with that seed to repeat the same behaviors on any thread count. A pass only means no sampled behavior failed.
 - `--gpu` runs on an NVIDIA GPU, 10–40× faster than the CPU on large models. The first run of each spec compiles kernels with cuda-oxide (installed by `cargo xtask build install-oxide` in a checkout), which takes minutes. If anything is missing, the error is a one-line setup hint. Without `--cpu` or `--gpu`, the checker uses a GPU when one and the toolchain are present, and the CPU otherwise.
 
 ## Useful flags
@@ -114,6 +115,7 @@ warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--threads N|auto] [--slots N] 
               [--checkpoint DIR [--checkpoint-interval SECS]] [--recover DIR]
               [--skip-liveness] [--no-trace]
               [--trace-limit N] [--continue] [--lib DIR]... [--int-bits N]
+              [--simulate [--num-traces N] [--depth N] [--seed N]]
               [--json] [--cache-dir DIR] [--no-cache]
 warpspec gen Spec.tla Spec.cfg Out.rs      # only the generated Rust, to see how a spec was lowered
 ```

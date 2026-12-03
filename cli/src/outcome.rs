@@ -43,6 +43,26 @@ pub struct SearchStats {
     pub generated_per_s: f64,
 }
 
+/// What a simulation's runner measured: its counts over the behaviors it walked before any
+/// that failed
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct SimRun {
+    /// Behaviors that ran to the depth bound, or to a state with no successor the CONSTRAINT
+    /// keeps, without failing
+    pub traces_completed: u64,
+    /// Every state Next generated on every step, and Init's states once
+    pub states_generated: u64,
+    /// Steps of the longest completed behavior
+    pub max_depth_reached: u64,
+    /// Steps of a completed behavior on average
+    pub mean_depth: f64,
+    /// The behavior that failed, numbered from 0, when one did
+    pub failing_trace: Option<u64>,
+    /// Simulation time, without setup or compilation
+    pub seconds: f64,
+    pub states_per_s: f64,
+}
+
 /// Lasso dimensions for a temporal/liveness counterexample
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Lasso {
@@ -55,6 +75,10 @@ pub struct Lasso {
 pub enum Verdict {
     /// Every reachable state satisfies every invariant and property
     Passed(Stats),
+    /// `--simulate` walked every behavior it was asked for and none failed an invariant or
+    /// deadlocked; the report's `simulation` holds the counts. Unlike `Passed`, states the
+    /// walks missed may still fail
+    Simulated,
     /// A reachable state violates the named invariant or `[]P` property
     Violated { property: String },
     /// An initial-state or action `PROPERTY` (`[][A]_v`) was violated
@@ -245,7 +269,7 @@ impl Verdict {
     /// reached one
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Passed(_) | Self::Built => 0,
+            Self::Passed(_) | Self::Simulated | Self::Built => 0,
             Self::Error(EvalError::Assumption(_)) => 10,
             Self::Deadlock => 11,
             Self::Violated { .. } | Self::PropertyViolated { .. } => 12,
@@ -263,7 +287,7 @@ impl Verdict {
     /// The `result` field of the JSON report
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Passed(_) => "ok",
+            Self::Passed(_) | Self::Simulated => "ok",
             Self::Violated { .. }
             | Self::PropertyViolated { .. }
             | Self::LivenessViolated { .. } => "violation",
@@ -428,6 +452,8 @@ pub struct RunnerOutcome {
     pub lasso_trace: Option<Value>,
     pub trace_text: Option<String>,
     pub log: Vec<String>,
+    /// A simulation's counts, which it reports whether or not a behavior failed
+    pub simulation: Option<SimRun>,
 }
 
 /// Parses the host driver's output: one JSON object on stdout on success or property violation,
@@ -439,30 +465,27 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         .rev()
         .find(|l| l.trim_start().starts_with('{'))
         .and_then(|l| serde_json::from_str::<Value>(l).ok());
+    let simulation = raw.as_ref().and_then(simulation_of);
 
     if success {
         let log = strip_ansi(stderr).lines().map(str::to_string).collect();
-        return match raw.as_ref().and_then(stats_of) {
-            Some(stats) => RunnerOutcome {
-                verdict: Verdict::Passed(stats),
-                raw,
-                trace: None,
-                lasso_trace: None,
-                trace_text: None,
-                log,
-            },
-            None => RunnerOutcome {
-                verdict: Stop::new(
-                    StopKind::Runner,
-                    format!("the runner printed no summary: {}", stdout.trim()),
-                )
-                .into(),
-                raw,
-                trace: None,
-                lasso_trace: None,
-                trace_text: None,
-                log,
-            },
+        let verdict = match (&simulation, raw.as_ref().and_then(stats_of)) {
+            (Some(_), _) => Verdict::Simulated,
+            (None, Some(stats)) => Verdict::Passed(stats),
+            (None, None) => Stop::new(
+                StopKind::Runner,
+                format!("the runner printed no summary: {}", stdout.trim()),
+            )
+            .into(),
+        };
+        return RunnerOutcome {
+            verdict,
+            raw,
+            trace: None,
+            lasso_trace: None,
+            trace_text: None,
+            log,
+            simulation,
         };
     }
 
@@ -536,6 +559,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             lasso_trace,
             trace_text,
             log,
+            simulation,
         };
     }
 
@@ -559,13 +583,27 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
                 .with_hint("rerun with --skip-liveness to checkpoint the safety check")
                 .into()
         }
+        // the simulator refuses a model whose PROPERTIES need the liveness pass
+        None if msg.starts_with("--simulate ") && msg.contains("--skip-liveness") => {
+            Stop::new(StopKind::Usage, msg)
+                .with_hint("pass --skip-liveness to simulate the invariants and deadlock only")
+                .into()
+        }
         None if msg.contains("--skip-liveness") => Stop::new(StopKind::Runner, msg)
             .with_hint("rerun with --skip-liveness to check safety only")
             .into(),
         None => Stop::new(StopKind::Runner, msg).into(),
     };
-    let trace = raw.as_ref().and_then(|v| v.get("trace").cloned());
     let (log, trace_text) = split_trace_text(report.before);
+    // a level can fail more than one way while the runner traces only its invariant or
+    // deadlock, so the error it reports can come with a trace that leads to another failure
+    let (trace, trace_text) = match &verdict {
+        Verdict::Error(e) if !traces_error(raw.as_ref(), e) => (None, None),
+        _ => (
+            raw.as_ref().and_then(|v| v.get("trace").cloned()),
+            trace_text,
+        ),
+    };
     RunnerOutcome {
         verdict,
         raw,
@@ -573,6 +611,24 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         lasso_trace: None,
         trace_text,
         log,
+        simulation,
+    }
+}
+
+/// Whether the trace the runner printed with `raw` leads to the evaluation error `e`
+fn traces_error(raw: Option<&Value>, e: &EvalError) -> bool {
+    let violation = raw.and_then(|v| v.get("violation"));
+    let field = |k: &str| violation.and_then(|v| v.get(k)).and_then(Value::as_str);
+    match e {
+        EvalError::Invariant(n) => {
+            field("kind") == Some("invariant evaluation error") && field("name") == Some(n.as_str())
+        }
+        EvalError::EncodingOverflow(Some(n)) => {
+            field("kind") == Some("invariant encoding overflow")
+                && field("name") == Some(n.as_str())
+        }
+        EvalError::EncodingOverflow(None) => field("kind") == Some("encoding overflow"),
+        EvalError::Assumption(_) => false,
     }
 }
 
@@ -590,6 +646,7 @@ fn continued(
         lasso_trace: None,
         trace_text: None,
         log: log.clone(),
+        simulation: None,
     };
     let Some(stats) = stats else {
         return bad("the runner's --continue summary has no totals".to_string());
@@ -612,6 +669,7 @@ fn continued(
         lasso_trace: None,
         trace_text: None,
         log,
+        simulation: None,
     }
 }
 
@@ -641,6 +699,8 @@ fn found_of(v: &Value) -> Option<Found> {
 fn split_trace_text(before: Vec<String>) -> (Vec<String>, Option<String>) {
     let start = before.iter().position(|l| {
         l.starts_with("Error: Invariant ")
+            || l.starts_with("Error: Evaluating invariant ")
+            || l.starts_with("Error: Encoding overflow")
             || l.starts_with("Error: Deadlock reached.")
             || l.starts_with("Error: The behavior up to this point is:")
             || l.starts_with("Error: Temporal property ")
@@ -677,6 +737,22 @@ fn stats_of(v: &Value) -> Option<Stats> {
                 deadlock: d.get("deadlock")?.as_bool()?,
             }),
         },
+    })
+}
+
+/// A simulation's counts from the runner's JSON, which only a simulation writes
+fn simulation_of(v: &Value) -> Option<SimRun> {
+    let s = v.get("simulation")?;
+    let u = |k: &str| s.get(k).and_then(Value::as_u64);
+    let f = |k: &str| s.get(k).and_then(Value::as_f64);
+    Some(SimRun {
+        traces_completed: u("traces_completed")?,
+        states_generated: u("states_generated")?,
+        max_depth_reached: u("max_depth_reached")?,
+        mean_depth: f("mean_depth")?,
+        failing_trace: u("failing_trace"),
+        seconds: v.get("seconds").and_then(Value::as_f64)?,
+        states_per_s: f("states_per_s").unwrap_or(0.0),
     })
 }
 
@@ -952,6 +1028,44 @@ mod tests {
         assert_eq!(ce["cycle"][0]["vars"]["x"], 0);
         assert_eq!(ce["back_to"]["action"], "Reset");
         assert!(lasso.trace.is_none());
+
+        let sim_stderr = "Error: Invariant NotSolved is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n/\\ big = 0\n\nError: \n   0: checker error: invariant violated: NotSolved\n";
+        let sim_stdout = r#"{"mode":"simulate","seconds":0.5,"simulation":{"seed":5,"traces":1000,"depth":20,"traces_completed":239,"states_generated":28765,"max_depth_reached":20,"mean_depth":20.0,"states_per_s":1.0,"failing_trace":239},"violation":{"kind":"invariant","name":"NotSolved"},"trace":[{"state":1,"action":"Initial predicate","vars":{"big":0}}]}"#;
+        let sim = parse_runner(false, sim_stdout, sim_stderr);
+        assert!(
+            matches!(sim.verdict, Verdict::Violated { ref property } if property == "NotSolved")
+        );
+        let run = sim.simulation.expect("the simulation's counts");
+        assert_eq!(
+            (run.traces_completed, run.failing_trace, run.seconds),
+            (239, Some(239), 0.5)
+        );
+        assert_eq!(
+            sim.trace.as_ref().and_then(Value::as_array).map(Vec::len),
+            Some(1)
+        );
+        let passed = parse_runner(
+            true,
+            r#"{"seconds":0.1,"simulation":{"traces_completed":3,"states_generated":9,"max_depth_reached":2,"mean_depth":1.5,"failing_trace":null}}"#,
+            "",
+        );
+        assert!(matches!(passed.verdict, Verdict::Simulated));
+        assert_eq!(passed.verdict.exit_code(), 0);
+        assert_eq!(passed.simulation.map(|s| s.failing_trace), Some(None));
+        let refused = parse_runner(
+            false,
+            "",
+            "Error: \n   0: --simulate checks invariants and deadlock only, and the cfg's PROPERTIES need the liveness pass: pass --skip-liveness to simulate the safety part\n",
+        );
+        let Verdict::Stopped(stop) = refused.verdict else {
+            panic!("a stop")
+        };
+        assert_eq!(stop.kind, StopKind::Usage);
+        assert!(
+            stop.hint
+                .as_deref()
+                .is_some_and(|h| h.contains("--skip-liveness"))
+        );
 
         let act_stdout = r#"{"init":1,"distinct":4,"generated_all":5,"depth":3,"widest_level":1,"seconds":0.01,"distinct_per_s":400.0,"generated_per_s":500.0,"status":"property_violated","kind":"action","property":"OnlyInc"}"#;
         let act = parse_runner(false, act_stdout, "");
