@@ -379,7 +379,8 @@ fn from_u64s(v: &Value) -> Vec<u64> {
 /// search reaches, against the interpreter on the same IR; the lines compared
 fn live_atoms_agree(name: &str) -> Result<usize, String> {
     let src = model(name);
-    let low = lower_model(&src, name, Dialect::C).map_err(|b| format!("{name}: {b}"))?;
+    let low = lower_model_skipping_pruned_checks(&src, name, Dialect::C)
+        .map_err(|b| format!("{name}: {b}"))?;
     let mut module = lower(&src).map_err(|b| format!("{name}: {b}"))?;
     let Liveness::Lowered(live) = std::mem::take(&mut module.live) else {
         return Err(format!("{name}: no lowered liveness atoms"));
