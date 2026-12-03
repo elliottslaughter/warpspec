@@ -15,4 +15,15 @@ specifications/tower_of_hanoi/Hanoi_anim.cfg	8	8	same states	PASS
 specs/regress/TraceDeadlock.cfg	3	3	same states	PASS
 specs/regress/TraceRich.cfg	6	6	same states	PASS
 specs/regress/TraceValues.cfg	2	2	same states	PASS
+specs/regress/ParamStateTrace.cfg	6	6	same states	PASS
+specs/regress/InvBoundLt.cfg	3	3	same states	PASS
+specs/regress/InvBoundLe.cfg	2	2	same states	PASS
+specs/regress/InvBoundIn.cfg	3	3	same states	PASS
+specs/regress/InvBoundNat.cfg	3	3	same states	PASS
+specs/regress/InvBoundInit.cfg	1	1	same states	PASS
+specs/regress/InvBoundCon.cfg	2	2	same states	PASS
+specs/regress/InvBoundConViol.cfg	3	3	same states	PASS
+specs/regress/InvBoundSeen.cfg	2	2	same states	PASS
+specs/regress/VariantMsgsTrace.cfg	4	4	same states	PASS
 specs/regress/MapZSeqTrace.cfg	3	3	same states	PASS
+specs/regress/MapBound.cfg	4	4	same states	PASS

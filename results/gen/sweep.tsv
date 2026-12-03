@@ -42,23 +42,23 @@ specifications/LoopInvariance/MCQuicksort.cfg	timeout	4548	over 120 s
 specifications/Majority/MCMajority.cfg	ok	2733	1 words, 5 slots, 1092 initial states, deadlock check false, 0 liveness checks
 specifications/MisraReachability/MCParReach.cfg	ok	393	1 words, 25 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/MisraReachability/MCReachabilityTestAllGraphs.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true, 0 liveness checks
-specifications/MisraReachability/MCReachabilityTestRandomGraphs.cfg	rejected	0	ASSUME 1: unsupported operator RandomElement on [C(Sym(Subset(Set([Model("n1"), Model("n2"), Model("n3"), Model("n4")]))))]
+specifications/MisraReachability/MCReachabilityTestRandomGraphs.cfg	rejected	0	ASSUME 1: unsupported operator RandomElement on [C(Set([Set([]), Set([Model("n1")]), Set([Model("n2")]), Set([Model("n3")]), Set([Model("n4")]), Set([Model("n1"), Model("n2")]), Set([Model("n1"), Model("n3")]), Set([Model("n1"), Model("n4")]), Set([Model("n2"), Model("n3")]), Set([Model("n2"), Model
 specifications/MisraReachability/MCReachable.cfg	ok		1 words, 10 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	ok		1 words, 1 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/Moving_Cat_Puzzle/CatEvenBoxes.cfg	ok	48	1 words, 4 slots, 48 initial states, deadlock check true, 0 liveness checks
 specifications/Moving_Cat_Puzzle/CatOddBoxes.cfg	ok	30	1 words, 4 slots, 30 initial states, deadlock check true, 0 liveness checks
-specifications/MultiCarElevator/ElevatorLivenessLarge.cfg	ok		1 words, 28 slots, 729 initial states, deadlock check true, 0 liveness checks
-specifications/MultiCarElevator/ElevatorLivenessMedium.cfg	ok	4122	1 words, 24 slots, 64 initial states, deadlock check true, 0 liveness checks
-specifications/MultiCarElevator/ElevatorSafetyLarge.cfg	ok		1 words, 42 slots, 390625 initial states, deadlock check true, 0 liveness checks
-specifications/MultiCarElevator/ElevatorSafetyMedium.cfg	ok		1 words, 39 slots, 19683 initial states, deadlock check true, 0 liveness checks
-specifications/MultiCarElevator/ElevatorSafetySmall.cfg	ok	4122	1 words, 24 slots, 64 initial states, deadlock check true, 0 liveness checks
+specifications/MultiCarElevator/ElevatorLivenessLarge.cfg	ok		1 words, 34 slots, 729 initial states, deadlock check true, 0 liveness checks
+specifications/MultiCarElevator/ElevatorLivenessMedium.cfg	ok	4122	1 words, 28 slots, 64 initial states, deadlock check true, 0 liveness checks
+specifications/MultiCarElevator/ElevatorSafetyLarge.cfg	ok		1 words, 52 slots, 390625 initial states, deadlock check true, 0 liveness checks
+specifications/MultiCarElevator/ElevatorSafetyMedium.cfg	ok		1 words, 45 slots, 19683 initial states, deadlock check true, 0 liveness checks
+specifications/MultiCarElevator/ElevatorSafetySmall.cfg	ok	4122	1 words, 28 slots, 64 initial states, deadlock check true, 0 liveness checks
 specifications/MultiPaxos-SMR/MultiPaxos_MC.cfg	rejected		SelectSeq of a literal sequence with a runtime test
 specifications/MultiPaxos-SMR/MultiPaxos_MC_small.cfg	rejected	343796	inferred types still widening after 64 rounds
 specifications/N-Queens/Queens.toolbox/FourQueens/MC.cfg	ok		6 words, 85 slots, 1 initial states, deadlock check false, 0 liveness checks
 specifications/N-Queens/QueensPluscal.toolbox/FourQueens/MC.cfg	ok		6 words, 87 slots, 1 initial states, deadlock check true, 0 liveness checks
-specifications/NanoBlockchain/MCNanoLarge.cfg	rejected		VIEW is not supported
-specifications/NanoBlockchain/MCNanoMedium.cfg	rejected	530587	VIEW is not supported
-specifications/NanoBlockchain/MCNanoSmall.cfg	rejected	3003	VIEW is not supported
+specifications/NanoBlockchain/MCNanoLarge.cfg	rejected		CONSTANT NoHash = [Nano]: INSTANCE Nano did not load or expand
+specifications/NanoBlockchain/MCNanoMedium.cfg	rejected	530587	CONSTANT NoHash = [Nano]: INSTANCE Nano did not load or expand
+specifications/NanoBlockchain/MCNanoSmall.cfg	rejected	3003	CONSTANT NoHash = [Nano]: INSTANCE Nano did not load or expand
 specifications/Paxos/MCConsensus.cfg	ok	4	1 words, 3 slots, 4 initial states, deadlock check false, 0 liveness checks
 specifications/Paxos/MCPaxos.cfg	ok	25	3 words, 8 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/Paxos/MCVoting.cfg	ok	77	1 words, 18 slots, 1 initial states, deadlock check false, 0 liveness checks
@@ -83,9 +83,9 @@ specifications/SlushProtocol/SlushLarge.cfg	ok		3 words, 107 slots, 1 initial st
 specifications/SlushProtocol/SlushMedium.cfg	ok		2 words, 72 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/SlushProtocol/SlushSmall.cfg	ok	274678	2 words, 69 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/SpanningTree/SpanTree.cfg	ok	1236	1 words, 14 slots, 1 initial states, deadlock check false, 0 liveness checks
-specifications/SpanningTree/SpanTreeRandom.cfg	rejected		unsupported operator RandomElement on [C(Sym(Subset(Set([Model("n2"), Model("n3"), Model("n4"), Model("n5"), Model("n6")]))))]
+specifications/SpanningTree/SpanTreeRandom.cfg	rejected		unsupported operator RandomElement on [C(Set([Set([]), Set([Model("n2")]), Set([Model("n3")]), Set([Model("n4")]), Set([Model("n5")]), Set([Model("n6")]), Set([Model("n2"), Model("n3")]), Set([Model("n2"), Model("n4")]), Set([Model("n2"), Model("n5")]), Set([Model("n2"), Model("n6")]), Set([Model("n
 specifications/SpanningTree/SpanTreeTest4Nodes.cfg	ok	3984	1 words, 12 slots, 64 initial states, deadlock check false, 0 liveness checks
-specifications/SpanningTree/SpanTreeTest5Nodes.cfg	rejected		Edges: no TypeOK type, and Init does not enumerate before a layout: SUBSET of 32 elements is too large to enumerate
+specifications/SpanningTree/SpanTreeTest5Nodes.cfg	ok		1 words, 20 slots, 1024 initial states, deadlock check false, 0 liveness checks
 specifications/SpecificationRefinement/abstract.cfg	ok	4	1 words, 2 slots, 1 initial states, deadlock check false, 0 liveness checks
 specifications/SpecificationRefinement/bad.cfg	ok		1 words, 4 slots, 1 initial states, deadlock check false, 0 liveness checks
 specifications/SpecificationRefinement/good.cfg	ok	9	1 words, 4 slots, 1 initial states, deadlock check false, 0 liveness checks
@@ -165,7 +165,7 @@ specifications/ewd840/SyncTerminationDetection.cfg	ok	129	1 words, 64 slots, 129
 specifications/ewd998/AsyncTerminationDetection.cfg	ok	4097	1 words, 29 slots, 17 initial states, deadlock check true, 0 liveness checks
 specifications/ewd998/EWD998.cfg	ok		1 words, 24 slots, 1024 initial states, deadlock check false, 0 liveness checks
 specifications/ewd998/EWD998Small.cfg	ok		1 words, 15 slots, 192 initial states, deadlock check false, 0 liveness checks
-specifications/ewd998/EWD998Chan.cfg	ok		4 words, 16 slots, 192 initial states, deadlock check false, 0 liveness checks
+specifications/ewd998/EWD998Chan.cfg	ok		4 words, 100 slots, 192 initial states, deadlock check false, 0 liveness checks
 specifications/ewd998/EWD998ChanID.cfg	rejected	14	VIEW is not supported
 specifications/ewd998/EWD998ChanID_export.cfg	rejected		invariant PostInv: unknown name EWD998Chan!EWD998!terminationDetected
 specifications/ewd998/EWD998ChanID_shiviz.cfg	rejected		invariant Inv: unsupported operator TLCGet on [C(Str("level"))]
