@@ -4,7 +4,7 @@ TLC2 Version 2026.11.06.182551 (rev: c058b21)
 Running breadth-first search Model-Checking with fp 97 and seed -7364668132328660644 with 24 workers on 24 cores with 21845MB heap and 24576MB offheap memory [pid: 333607] (Linux 7.0.0-38-generic amd64, Ubuntu 25.0.4.1 64bit, OffHeapDiskFPSet, DiskStateQueue).
 Starting... (2026-11-06 15:58:09)
 WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
-WARNING: sun.misc.Unsafe::allocateMemory has been called by tlc2.tool.fp.LongArray (file:/home/praveen/code/private-workbench/experiments/tla-gpu-model-checker/tools/tla2tools.jar)
+WARNING: sun.misc.Unsafe::allocateMemory has been called by tlc2.tool.fp.LongArray (file:<work>/tla-gpu-model-checker/tools/tla2tools.jar)
 WARNING: Please consider reporting this to the maintainers of class tlc2.tool.fp.LongArray
 WARNING: sun.misc.Unsafe::allocateMemory will be removed in a future release
 Computing initial states...

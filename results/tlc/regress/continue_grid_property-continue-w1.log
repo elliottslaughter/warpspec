@@ -2,8 +2,8 @@ TLC2 Version 2026.11.28.004411 (rev: 40a7882)
 Warning: Please run the Java VM, which executes TLC with a throughput optimized garbage collector, by passing the "-XX:+UseParallelGC" property.
 (Use the -nowarning option to disable this warning.)
 Running breadth-first search Model-Checking with fp 102 and seed -8616581630291477356 with 1 worker on 24 cores with 13040MB heap and 64MB offheap memory [pid: 1725686] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /home/praveen/code/tla-gpu-model-checker/cli/tests/specs/ContinueGrid.tla
-Parsing file /tmp/tlc-2534489745296295733/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file <repo>/cli/tests/specs/ContinueGrid.tla
+Parsing file /tmp/tlc-2534489745296295733/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
 Semantic processing of module Naturals
 Semantic processing of module ContinueGrid
 Linting of module ContinueGrid

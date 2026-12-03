@@ -1,23 +1,23 @@
-# java -XX:+UseParallelGC -Xmx4g -cp /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/tla2tools.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/CommunityModules-deps.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/ewd998/EWD998Chan.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/ewd998_ewd998chan EWD998Chan.tla
+# java -XX:+UseParallelGC -Xmx4g -cp <repo>/tools/tla2tools.jar:<repo>/tools/CommunityModules-deps.jar:<repo>/tools/tlapm-lib tlc2.TLC -workers 1 -config <repo>/corpus/examples/specifications/ewd998/EWD998Chan.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/ewd998_ewd998chan EWD998Chan.tla
 TLC2 Version 2026.11.28.004411 (rev: 40a7882)
 Running breadth-first search Model-Checking with fp 21 and seed -4612945205938746180 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1144311] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/ewd998/EWD998Chan.tla
-Parsing file /tmp/tlc-15546273631722740507/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /tmp/tlc-15546273631722740507/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /tmp/tlc-15546273631722740507/SequencesExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/SequencesExt.tla)
-Parsing file /tmp/tlc-15546273631722740507/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/ewd998/Utils.tla
-Parsing file /tmp/tlc-15546273631722740507/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /tmp/tlc-15546273631722740507/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /tmp/tlc-15546273631722740507/FiniteSetsExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/FiniteSetsExt.tla)
-Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/ewd998/Folds.tla
-Parsing file /tmp/tlc-15546273631722740507/Functions.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/Functions.tla)
-Parsing file /tmp/tlc-15546273631722740507/Bags.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Bags.tla)
-Parsing file /tmp/tlc-15546273631722740507/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/ewd998/EWD998.tla
-Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/tlapm-src/library/TLAPS.tla
-Parsing file /tmp/tlc-15546273631722740507/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/ewd998/AsyncTerminationDetection.tla
+Parsing file <repo>/corpus/examples/specifications/ewd998/EWD998Chan.tla
+Parsing file /tmp/tlc-15546273631722740507/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-15546273631722740507/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-15546273631722740507/SequencesExt.tla (jar:file:<repo>/tools/CommunityModules-deps.jar!/SequencesExt.tla)
+Parsing file /tmp/tlc-15546273631722740507/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file <repo>/corpus/examples/specifications/ewd998/Utils.tla
+Parsing file /tmp/tlc-15546273631722740507/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-15546273631722740507/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-15546273631722740507/FiniteSetsExt.tla (jar:file:<repo>/tools/CommunityModules-deps.jar!/FiniteSetsExt.tla)
+Parsing file <repo>/corpus/examples/specifications/ewd998/Folds.tla
+Parsing file /tmp/tlc-15546273631722740507/Functions.tla (jar:file:<repo>/tools/CommunityModules-deps.jar!/Functions.tla)
+Parsing file /tmp/tlc-15546273631722740507/Bags.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Bags.tla)
+Parsing file /tmp/tlc-15546273631722740507/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file <repo>/corpus/examples/specifications/ewd998/EWD998.tla
+Parsing file <repo>/tools/tlapm-src/library/TLAPS.tla
+Parsing file /tmp/tlc-15546273631722740507/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file <repo>/corpus/examples/specifications/ewd998/AsyncTerminationDetection.tla
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences

@@ -4,4 +4,4 @@
 - Metric: KVS Medium BFS (lower is better), median ctl 0.0136 s, exp 0.0135 s; 0 invalid arms
 - Accuracy: output fingerprint match identical on all 14 arms
 - Env: NVIDIA GeForce RTX 5090, driver 595.99.02, CUDA 13.2; SM 2430-2497 MHz after arms; 42-44 C; no thermal or hardware slowdown; host load <= 18.12
-- Record: /home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-aa-20261110-1250/result.json
+- Record: <work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-aa-20261110-1250/result.json

@@ -1,15 +1,15 @@
-# java -XX:+UseParallelGC -Xmx4g -cp /home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/allocator/AllocatorImplementation.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/allocator_allocatorimplementation AllocatorImplementation.tla
+# java -XX:+UseParallelGC -Xmx4g -cp <repo>/tools/tla2tools.jar:<repo>/tools/CommunityModules-deps.jar:<repo>/tools/tlapm-lib tlc2.TLC -workers 1 -config <repo>/corpus/examples/specifications/allocator/AllocatorImplementation.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/allocator_allocatorimplementation AllocatorImplementation.tla
 TLC2 Version 2026.11.28.004411 (rev: 40a7882)
 Running breadth-first search Model-Checking with fp 14 and seed 4148781508240728602 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1734649] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/allocator/AllocatorImplementation.tla
-Parsing file /tmp/tlc-11517407750502443759/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /tmp/tlc-11517407750502443759/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /tmp/tlc-11517407750502443759/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /tmp/tlc-11517407750502443759/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/allocator/SchedulingAllocator.tla
-Parsing file /tmp/tlc-11517407750502443759/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /tmp/tlc-11517407750502443759/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Parsing file /tmp/tlc-11517407750502443759/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file <repo>/corpus/examples/specifications/allocator/AllocatorImplementation.tla
+Parsing file /tmp/tlc-11517407750502443759/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-11517407750502443759/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-11517407750502443759/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-11517407750502443759/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file <repo>/corpus/examples/specifications/allocator/SchedulingAllocator.tla
+Parsing file /tmp/tlc-11517407750502443759/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-11517407750502443759/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-11517407750502443759/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
 Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets

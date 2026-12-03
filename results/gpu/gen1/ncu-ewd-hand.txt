@@ -1,5 +1,5 @@
 ==WARNING== Note: Running with unmodified GPU clocks. If not controlled otherwise, profiling results may be inconsistent.
-==PROF== Connected to process 1574516 (/home/praveen/.cache/tla-gpu/target-host-gpu/release/tla-gpu-host)
+==PROF== Connected to process 1574516 (~/.cache/tla-gpu/target-host-gpu/release/tla-gpu-host)
 ==PROF== Profiling "ewd998_expand": 0%....50%....100% - 19 passes
 {"cmax":3,"depth":104,"distinct":248006200,"distinct_per_s":122340322.69818713,"extra":{"device":"NVIDIA GeForce RTX 5090","frontier":134217728,"levels":[],"setup_s":0.394337739,"slots":536870912},"generated_all":2696907118,"generated_in_model":2166623221,"generated_per_s":1330371930.6338222,"init":1024,"mode":"gpu","n":4,"pmax":3,"qmax":9,"seconds":2.027182817,"widest_level":12395938}
 ==PROF== Disconnected from process 1574516

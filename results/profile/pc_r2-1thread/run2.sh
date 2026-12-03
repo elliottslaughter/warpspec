@@ -3,7 +3,7 @@
 # valgrind can't run, so the profiled copy builds for x86-64-v3 and is timed once unprofiled
 set -euo pipefail
 here=$HOME/code/tla-gpu-model-checker
-S=$here/_scratch/tla-coverage-push/tlamc-prof
+S=$here/work/tla-coverage-push/tlamc-prof
 lib=$here/third_party/CommunityModules/modules
 ts() { TZ=America/Chicago date '+%F %H:%M:%S %Z'; }
 (cd "$S/crate" && RUSTFLAGS="-C target-cpu=x86-64-v3" CARGO_TARGET_DIR=$HOME/.cache/tla-gpu/target-tlamc-prof CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release --quiet)

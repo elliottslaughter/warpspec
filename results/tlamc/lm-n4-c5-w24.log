@@ -1,6 +1,6 @@
 date=2026-11-06 20:31:16 CST workers=24 cfg=MC_n4_c5.cfg rev=00c2ef655b9ec7707eae058af5eb72381e0f3782
  20:31:16 up 2 days, 14:21,  2 users,  load average: 16.26, 11.60, 15.25
-tla-mc: building a checker for MCLamportMutex (cache: /home/praveen/.cache/tla-mc)
+tla-mc: building a checker for MCLamportMutex (cache: ~/.cache/tla-mc)
 tla-mc: built in 13.7s
 tla-mc: MCLamportMutex (5 variables, 0 symmetry permutations), 24 workers, generated engine; loaded in 0.001s
 progress: depth 21, 142797375 generated, 28069681 distinct (0 fingerprint spills), 6355332 on queue (0 on disk), 13.2s

@@ -1,13 +1,13 @@
 TLC2 Version 2026.11.28.004411 (rev: 40a7882)
 Running depth-first search Model-Checking with fp 41 and seed 1082452380509969602 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1427420] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit).
 Parsing file specs/paxos_commit/TCommit.tla
-Parsing file /tmp/tlc-5802258269877999447/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /tmp/tlc-5802258269877999447/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /tmp/tlc-5802258269877999447/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Parsing file /tmp/tlc-5802258269877999447/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /tmp/tlc-5802258269877999447/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/FiniteSets.tla (file:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib/FiniteSets.tla)
-Parsing file /tmp/tlc-5802258269877999447/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-5802258269877999447/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-5802258269877999447/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-5802258269877999447/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-5802258269877999447/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-5802258269877999447/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file <repo>/tools/tlapm-src/library/FiniteSets.tla (file:<repo>/tools/tlapm-lib/FiniteSets.tla)
+Parsing file /tmp/tlc-5802258269877999447/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
 Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets

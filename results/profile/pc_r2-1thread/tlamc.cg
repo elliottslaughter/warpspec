@@ -2,7 +2,7 @@
 version: 1
 creator: callgrind-3.26.0
 pid: 584450
-cmd:  /home/praveen/.cache/tla-gpu/target-tlamc-prof/release/tlcgen-paxoscommit-221330f040e6f5a2 -workers 1 -lib /home/praveen/code/tla-gpu-model-checker/third_party/CommunityModules/modules -metadir /var/tmp/tlamc-prof -config PaxosCommit.cfg PaxosCommit.tla
+cmd:  ~/.cache/tla-gpu/target-tlamc-prof/release/tlcgen-paxoscommit-221330f040e6f5a2 -workers 1 -lib <repo>/third_party/CommunityModules/modules -metadir /var/tmp/tlamc-prof -config PaxosCommit.cfg PaxosCommit.tla
 part: 1
 
 
@@ -1437,13 +1437,13 @@ fn=(5948) __nptl_deallocate_tsd
 +8 168
 +4 168
 +2 56
-cob=(6) /home/praveen/.cache/tla-gpu/target-tlamc-prof/release/tlcgen-paxoscommit-221330f040e6f5a2
+cob=(6) ~/.cache/tla-gpu/target-tlamc-prof/release/tlcgen-paxoscommit-221330f040e6f5a2
 cfi=(485) /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/std/src/sys/thread_local/guard/key.rs
 cfn=(6000) std::sys::thread_local::guard::key::enable::run
 calls=28 -53 
 * 1967
 cob=(6)
-cfi=(179) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/prim/unix/prim.c
+cfi=(179) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/prim/unix/prim.c
 cfn=(5950) mi_pthread_done
 calls=28 950 
 * 2165230
@@ -4320,7 +4320,7 @@ calls=1 0
 -1 11
 +2 8
 cob=(6)
-cfi=(173) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/prim/prim.c
+cfi=(173) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/prim/prim.c
 cfn=(592) mi_process_attach
 calls=1 41 
 * 145513
@@ -6744,7 +6744,7 @@ fi=(254)
 847 1
 fi=(263) /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/alloc.rs
 175 1
-cfi=(264) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mimalloc-0.1.52/src/lib.rs
+cfi=(264) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mimalloc-0.1.52/src/lib.rs
 cfn=(5374) __rustc::__rust_dealloc
 calls=1 61 
 * 81
@@ -6822,7 +6822,7 @@ fi=(298)
 fe=(480)
 326 11758122
 
-fl=(178) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/options.c
+fl=(178) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/options.c
 fn=(632) _mi_options_init
 191 4
 +2 1
@@ -6880,7 +6880,7 @@ calls=22331 -53
 
 fn=(768) _mi_options_post_init
 210 2
-fi=(176) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/include/mimalloc/atomic.h
+fi=(176) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/include/mimalloc/atomic.h
 459 1
 fe=(178)
 210 2
@@ -6929,7 +6929,7 @@ fn=(612)
 +3 7281765
 +1 21845295
 637 282
-cfi=(175) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/libc.c
+cfi=(175) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/libc.c
 cfn=(614) _mi_strlcpy
 calls=47 42 
 * 5546
@@ -6961,7 +6961,7 @@ calls=7 98
 * 15302
 +1 28
 +57 94
-cfi=(174) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/init.c
+cfi=(174) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/init.c
 cfn=(630) _mi_preloading
 calls=47 987 
 * 141
@@ -6977,7 +6977,7 @@ calls=20716 -17
 * 662912
 +1 62148
 +1 103580
-fi=(189) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/include/mimalloc/internal.h
+fi=(189) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/include/mimalloc/internal.h
 523 82864
 fe=(178)
 296 62148
@@ -7025,18 +7025,18 @@ cfn=(632)
 calls=1 191 
 * 140372
 +1 1
-cfi=(180) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/stats.c
+cfi=(180) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/stats.c
 cfn=(634) _mi_stats_init
 calls=1 421 
 * 136
 +1 1
-cfi=(182) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/os.c
+cfi=(182) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/os.c
 cfn=(646) _mi_os_init
 calls=1 98 
 * 738
 331 2
 1108 1
-cfi=(193) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/page-map.c
+cfi=(193) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/page-map.c
 cfn=(686) _mi_page_map_init
 calls=1 234 
 * 636
@@ -7112,7 +7112,7 @@ calls=28 -28
 
 fn=(5960) _mi_theap_cached_set
 927 140
-fi=(192) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/include/mimalloc/prim.h
+fi=(192) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/include/mimalloc/prim.h
 413 56
 fe=(174)
 929 56
@@ -7210,7 +7210,7 @@ fi=(189)
 +4 56
 fe=(174)
 747 28
-cfi=(198) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/threadlocal.c
+cfi=(198) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/threadlocal.c
 cfn=(5956) _mi_thread_locals_thread_done
 calls=28 140 
 * 224
@@ -7252,7 +7252,7 @@ fe=(174)
 +1 84
 +1 56
 +3 28
-cfi=(478) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/theap.c
+cfi=(478) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/theap.c
 cfn=(5964) _mi_theap_collect_abandon
 calls=28 141 
 * 1861888
@@ -7342,7 +7342,7 @@ calls=1 69
 * 6
 +1 2
 +5 2
-cfi=(199) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/random.c
+cfi=(199) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/random.c
 cfn=(776) _mi_random_reinit_if_weak
 calls=1 206 
 * 212
@@ -7396,7 +7396,7 @@ fe=(174)
 -91 56
 +1 56
 +1 224
-cfi=(477) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/arena-meta.c
+cfi=(477) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/arena-meta.c
 cfn=(5990) _mi_meta_free
 calls=28 150 
 * 3948
@@ -7447,7 +7447,7 @@ cfi=(180)
 cfn=(678) __mi_stat_increase_mt
 calls=1 50 
 * 16
-fi=(191) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/include/mimalloc-stats.h
+fi=(191) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/include/mimalloc-stats.h
 123 1
 fi=(187)
 -94 5
@@ -7618,7 +7618,7 @@ cfn=(746)
 calls=1 451 
 * 20
 * 3
-cfi=(507) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/heap.c
+cfi=(507) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/heap.c
 cfn=(6590) mi_heap_stats_merge_to_subproc
 calls=1 26 
 * 2081
@@ -7921,7 +7921,7 @@ fi=(476)
 471 84
 fe=(259)
 
-fl=(351) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/lexer.rs
+fl=(351) <repo>/third_party/tla-mc/src/lexer.rs
 fn=(1632) tla_mc::lexer::lex
 107 24
 fi=(283)
@@ -8263,7 +8263,7 @@ fi=(282)
 0 521
 fi=(264)
 51 1563
-cfi=(265) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/alloc-aligned.c
+cfi=(265) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/alloc-aligned.c
 cfn=(1028) mi_malloc_aligned
 calls=521 274 
 * 21033
@@ -8543,7 +8543,7 @@ calls=21 73
 0 42
 6 42
 
-fl=(407) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/codegen.rs
+fl=(407) <repo>/third_party/tla-mc/src/codegen.rs
 fn=(4660) tla_mc::codegen::walk_act
 183 26
 +1 18
@@ -9133,7 +9133,7 @@ fi=(362) /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/iter/a
 88 29
 fi=(388) /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/ops/function.rs
 +78 58
-cfi=(392) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/value.rs
+cfi=(392) <repo>/third_party/tla-mc/src/value.rs
 cfn=(4926) <tla_mc::value::Value>::deep_clone
 calls=29 -80 
 * 8312
@@ -9542,7 +9542,7 @@ fi=(258)
 1054 8
 fi=(264)
 61 16
-cfi=(294) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/free.c
+cfi=(294) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/free.c
 cfn=(1268) mi_free
 calls=8 207 
 * 227
@@ -9887,7 +9887,7 @@ fi=(289)
 -1 1
 fi=(283)
 3126 1
-fi=(368) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/compile.rs
+fi=(368) <repo>/third_party/tla-mc/src/compile.rs
 782 1
 +1 3
 cfn=(3695) <tla_mc::compile::Compiler>::structural'2
@@ -11242,7 +11242,7 @@ calls=1 74
 +9 3
 +1 3
 
-fl=(268) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/page.c
+fl=(268) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/page.c
 fn=(4900) _mi_deferred_free
 892 49424
 +1 49424
@@ -11255,7 +11255,7 @@ fn=(1054) mi_find_page
 +4 224648345
 fi=(189)
 803 44929669
-cfi=(266) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/page-queue.c
+cfi=(266) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/page-queue.c
 cfn=(1056) _mi_bin
 calls=44929669 104 
 * 651915937
@@ -11332,7 +11332,7 @@ fi=(189)
 +1 39094
 fe=(268)
 418 58641
-cfi=(269) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/arena.c
+cfi=(269) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/arena.c
 cfn=(1948) _mi_arenas_page_free
 calls=19547 1032 
 * 12191407
@@ -12060,7 +12060,7 @@ calls=44929669 -68
 -40 44929669
 +57 89859338
 +1 269578014
-cfi=(267) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/alloc.c
+cfi=(267) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/alloc.c
 cfn=(1208) _mi_page_malloc_zero
 calls=44929669 119 
 * 548885553
@@ -12281,7 +12281,7 @@ fe=(416)
 753 6
 0 51
 
-fl=(280) /home/praveen/code/tla-gpu-model-checker/_scratch/tla-coverage-push/tlamc-prof/crate/src/main.rs
+fl=(280) <work>/tla-coverage-push/tlamc-prof/crate/src/main.rs
 fn=(5682) tlcgen_paxoscommit_221330f040e6f5a2::next
 27 11895849
 fi=(283)
@@ -12489,7 +12489,7 @@ fi=(274)
 2177 223540
 fe=(280)
 27 1005930
-cfi=(404) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/eval.rs
+cfi=(404) <repo>/third_party/tla-mc/src/eval.rs
 cfn=(4316) tla_mc::eval::binop
 calls=111770 983 
 * 167828085
@@ -12542,7 +12542,7 @@ fe=(280)
 27 223540
 -27 111770
 27 894160
-cfi=(420) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/check.rs
+cfi=(420) <repo>/third_party/tla-mc/src/check.rs
 cfn=(5718) <tla_mc::check::Checker>::expand::{closure#1}
 calls=111770 283 
 * 859537179
@@ -17511,7 +17511,7 @@ fe=(280)
 
 fn=(1228) tlcgen_paxoscommit_221330f040e6f5a2::main
 44 4
-fi=(281) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/cli.rs
+fi=(281) <repo>/third_party/tla-mc/src/cli.rs
 539 1
 cfn=(1230) tla_mc::cli::run
 calls=1 215 
@@ -19288,7 +19288,7 @@ fi=(338)
 fi=(309)
 28 5
 -28 1
-fi=(353) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/parser.rs
+fi=(353) <repo>/third_party/tla-mc/src/parser.rs
 76 9
 cfn=(2363) tla_mc::parser::function_def::rewrite'2
 calls=1 -3 
@@ -19406,7 +19406,7 @@ fi=(309)
 279 6
 fi=(289)
 627 6
-fi=(383) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/instance.rs
+fi=(383) <repo>/third_party/tla-mc/src/instance.rs
 0 6
 130 6
 fi=(286)
@@ -19504,7 +19504,7 @@ fi=(274)
 1230 28
 fi=(404)
 252 280
-fi=(424) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/symkey.rs
+fi=(424) <repo>/third_party/tla-mc/src/symkey.rs
 60 84
 fi=(420)
 582 28
@@ -19629,7 +19629,7 @@ fi=(261)
 4029 140
 fi=(420)
 740 28
-cfi=(425) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/store.rs
+cfi=(425) <repo>/third_party/tla-mc/src/store.rs
 cfn=(5796) <tla_mc::store::LevelWriter>::push
 calls=28 901 
 * 22560013
@@ -20396,7 +20396,7 @@ calls=1 184
 fi=(274)
 0 3
 2177 2
-fi=(354) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/lib.rs
+fi=(354) <repo>/third_party/tla-mc/src/lib.rs
 0 2
 fi=(283)
 1865 1
@@ -20867,7 +20867,7 @@ fi=(275)
 251 60
 fe=(353)
 790 210
-cfi=(366) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/ast.rs
+cfi=(366) <repo>/third_party/tla-mc/src/ast.rs
 cfn=(2154) <tla_mc::ast::Ast as core::clone::Clone>::clone
 calls=30 3 
 * 4011
@@ -30449,7 +30449,7 @@ calls=1 255
 847 2
 fi=(264)
 0 4
-fi=(341) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/topo.rs
+fi=(341) <repo>/third_party/tla-mc/src/topo.rs
 0 1
 fe=(281)
 294 1
@@ -35535,13 +35535,13 @@ fi=(189)
 fe=(477)
 119 112
 -1 221
-fi=(272) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/bitmap.h
+fi=(272) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/bitmap.h
 337 28
 fe=(477)
 121 28
 fi=(272)
 337 84
-cfi=(270) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/bitmap.c
+cfi=(270) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/src/bitmap.c
 cfn=(4874) mi_bbitmap_try_find_and_clearNX
 calls=28 1856 
 * 12001
@@ -55581,7 +55581,7 @@ fn=(1962)
 1244 19966
 +2 79864
 -2 119796
-fi=(536) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/include/mimalloc/types.h
+fi=(536) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/include/mimalloc/types.h
 263 19966
 fe=(269)
 1251 39932
@@ -59578,7 +59578,7 @@ fe=(270)
 +4 500
 82 750
 1778 250
-fi=(273) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/include/mimalloc/bits.h
+fi=(273) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libmimalloc-sys-0.1.49/c_src/mimalloc/v3/include/mimalloc/bits.h
 183 375
 cfi=(271)
 cfn=(1128)
@@ -68156,7 +68156,7 @@ fi=(254)
 1963 1
 fi=(284)
 1100 3
-fi=(421) /home/praveen/code/tla-gpu-model-checker/third_party/tla-mc/src/liveness.rs
+fi=(421) <repo>/third_party/tla-mc/src/liveness.rs
 315 1
 fi=(404)
 -63 4

@@ -1,5 +1,5 @@
 ==WARNING== Note: Running with unmodified GPU clocks. If not controlled otherwise, profiling results may be inconsistent.
-==PROF== Connected to process 1751023 (/home/praveen/.cache/tla-gpu/target-host-gpu/release/tla-gpu-host)
+==PROF== Connected to process 1751023 (~/.cache/tla-gpu/target-host-gpu/release/tla-gpu-host)
 ==PROF== Profiling "lm_n4c4_expand": 0%....50%....100% - 19 passes
 {"depth":51,"distinct":37706250,"distinct_per_s":25531547.262243174,"extra":{"device":"NVIDIA GeForce RTX 5090","frontier":16777216,"inline":false,"levels":[],"levels_s":1.476756037,"setup_s":0.430934663,"slots":134217728},"generated_all":274500203,"generated_in_model":203814232,"generated_model":true,"generated_per_s":185868785.8482306,"init":1,"mode":"gpu","seconds":1.47684939,"spec":"lm_n4c4","state_bytes":48,"widest_level":2493528}
 ==PROF== Disconnected from process 1751023

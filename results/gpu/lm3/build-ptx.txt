@@ -4,7 +4,7 @@ RUSTC-CODEGEN-CUDA BUILD: kernels
 
 Building kernels...
 
-   Compiling tla-gpu-kernels v0.0.0 (/home/praveen/code/private-workbench/experiments/tla-gpu-model-checker/kernels)
+   Compiling tla-gpu-kernels v0.0.0 (<work>/tla-gpu-model-checker/kernels)
     Finished `release` profile [optimized] target(s) in 7.93s
 ptxas info    : 0 bytes gmem
 ptxas info    : Compiling entry function 'lamport_expand' for 'sm_120'

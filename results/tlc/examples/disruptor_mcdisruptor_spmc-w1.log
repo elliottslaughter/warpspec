@@ -1,16 +1,16 @@
-# java -XX:+UseParallelGC -Xmx4g -cp /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/tla2tools.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/CommunityModules-deps.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/Disruptor/MCDisruptor_SPMC.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/disruptor_mcdisruptor_spmc MCDisruptor_SPMC.tla
+# java -XX:+UseParallelGC -Xmx4g -cp <repo>/tools/tla2tools.jar:<repo>/tools/CommunityModules-deps.jar:<repo>/tools/tlapm-lib tlc2.TLC -workers 1 -config <repo>/corpus/examples/specifications/Disruptor/MCDisruptor_SPMC.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/disruptor_mcdisruptor_spmc MCDisruptor_SPMC.tla
 TLC2 Version 2026.11.28.004411 (rev: 40a7882)
 Running breadth-first search Model-Checking with fp 47 and seed 3201179829852962452 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1139364] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/Disruptor/MCDisruptor_SPMC.tla
-Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/Disruptor/Disruptor_SPMC.tla
-Parsing file /tmp/tlc-6582640442804456298/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /tmp/tlc-6582640442804456298/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /tmp/tlc-6582640442804456298/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /tmp/tlc-6582640442804456298/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /tmp/tlc-6582640442804456298/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-liveness-890114f1b8ff7e8f/corpus/examples/specifications/Disruptor/RingBuffer.tla
-Parsing file /tmp/tlc-6582640442804456298/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /tmp/tlc-6582640442804456298/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file <repo>/corpus/examples/specifications/Disruptor/MCDisruptor_SPMC.tla
+Parsing file <repo>/corpus/examples/specifications/Disruptor/Disruptor_SPMC.tla
+Parsing file /tmp/tlc-6582640442804456298/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-6582640442804456298/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-6582640442804456298/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-6582640442804456298/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-6582640442804456298/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file <repo>/corpus/examples/specifications/Disruptor/RingBuffer.tla
+Parsing file /tmp/tlc-6582640442804456298/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-6582640442804456298/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences

@@ -3,7 +3,7 @@
 # states), one thread each: a rough wall time, then callgrind instruction counts
 set -euo pipefail
 here=$HOME/code/tla-gpu-model-checker
-S=$here/_scratch/tla-coverage-push/tlamc-prof
+S=$here/work/tla-coverage-push/tlamc-prof
 lib=$here/third_party/CommunityModules/modules
 host=$HOME/.cache/tla-gpu/target-compact/release/tla-gpu-host
 ts() { TZ=America/Chicago date '+%F %H:%M:%S %Z'; }

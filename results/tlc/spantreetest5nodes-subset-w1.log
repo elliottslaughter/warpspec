@@ -2,15 +2,15 @@
 # cargo xtask tlc run 1 results/tlc/spantreetest5nodes-subset/SpanTreeTest.tla SpanTreeTest5Nodes.cfg
 TLC2 Version 2026.11.28.004411 (rev: 40a7882)
 Running breadth-first search Model-Checking with fp 63 and seed 4877680289371602204 with 1 worker on 24 cores with 7282MB heap and 24576MB offheap memory [pid: 3820130] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file _scratch/cov/st5/SpanTreeTest.tla
-Parsing file /tmp/tlc-12561491210123250175/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/FiniteSets.tla (file:tools/tlapm-lib/FiniteSets.tla)
-Parsing file /tmp/tlc-12561491210123250175/Randomization.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Randomization.tla)
-Parsing file /tmp/tlc-12561491210123250175/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /tmp/tlc-12561491210123250175/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /tmp/tlc-12561491210123250175/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /tmp/tlc-12561491210123250175/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /tmp/tlc-12561491210123250175/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file work/cov/st5/SpanTreeTest.tla
+Parsing file /tmp/tlc-12561491210123250175/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file <repo>/tools/tlapm-src/library/FiniteSets.tla (file:tools/tlapm-lib/FiniteSets.tla)
+Parsing file /tmp/tlc-12561491210123250175/Randomization.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Randomization.tla)
+Parsing file /tmp/tlc-12561491210123250175/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-12561491210123250175/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-12561491210123250175/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-12561491210123250175/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-12561491210123250175/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences

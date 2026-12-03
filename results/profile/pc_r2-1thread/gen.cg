@@ -2,7 +2,7 @@
 version: 1
 creator: callgrind-3.26.0
 pid: 576639
-cmd:  /home/praveen/.cache/tla-gpu/target-compact/release/tla-gpu-host gen-cpu-bfs --model pc_r2 --threads 1 --slots 4194304
+cmd:  ~/.cache/tla-gpu/target-compact/release/tla-gpu-host gen-cpu-bfs --model pc_r2 --threads 1 --slots 4194304
 part: 1
 
 
@@ -6185,7 +6185,7 @@ cfn=(532)
 calls=1 81 
 0 901
 0 3
-cob=(6) /home/praveen/.cache/tla-gpu/target-compact/release/tla-gpu-host
+cob=(6) ~/.cache/tla-gpu/target-compact/release/tla-gpu-host
 cfi=(169) ???
 cfn=(572) (below main)
 calls=1 0 
@@ -7267,7 +7267,7 @@ ob=(6)
 fl=(256) /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/std/src/sys/backtrace.rs
 fn=(3006) std::sys::backtrace::__rust_begin_short_backtrace::<tla_gpu_host::generated::cpu_bfs_of<tla_gpu_host::generated::pc_r2::Params>::{closure#1}::{closure#0}::{closure#0}, tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::Params>>
 162 196
-fi=(291) /home/praveen/code/tla-gpu-model-checker/host/src/generated.rs
+fi=(291) <repo>/host/src/generated.rs
 532 28
 -83 252
 fi=(184) /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/sync/atomic.rs
@@ -7331,7 +7331,7 @@ fn=(880) std::sys::backtrace::__rust_begin_short_backtrace::<fn() -> core::resul
 162 1
 fi=(364) /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/ops/function.rs
 +88 1
-cfi=(257) /home/praveen/code/tla-gpu-model-checker/host/src/main.rs
+cfi=(257) <repo>/host/src/main.rs
 cfn=(882) tla_gpu_host::main
 calls=1 640 
 * 361967
@@ -8103,7 +8103,7 @@ fe=(304)
 0 1
 363 2
 
-fl=(438) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/value/from.rs
+fl=(438) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/value/from.rs
 fn=(3218) <serde_json::value::Value as core::convert::From<f64>>::from
 59 20
 fi=(476) /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/num/f64.rs
@@ -8112,9 +8112,9 @@ fe=(438)
 60 5
 fi=(476)
 749 5
-fi=(443) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/number.rs
+fi=(443) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/number.rs
 184 5
-fi=(439) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/value/mod.rs
+fi=(439) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/value/mod.rs
 -42 20
 fi=(283)
 1231 5
@@ -8606,7 +8606,7 @@ calls=2 243
 fe=(449)
 278 18
 
-fl=(314) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/ext.rs
+fl=(314) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/ext.rs
 fn=(1678) <clap_builder::builder::ext::Extensions>::update
 36 7
 fi=(260)
@@ -8622,7 +8622,7 @@ fl=(291)
 fn=(2648) <tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::Params> as tla_gpu_host::generated::GenSink<[u64; 3]>>::emit
 458 50877477
 +1 16959159
-fi=(420) /home/praveen/code/tla-gpu-model-checker/host/src/../../model/gen/pc_r2.rs
+fi=(420) <repo>/host/src/../../model/gen/pc_r2.rs
 20163 33918318
 -11 50877477
 fe=(291)
@@ -8730,7 +8730,7 @@ cfi=(218)
 cfn=(740)
 calls=2 255 
 * 202
-fi=(272) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/arg_group.rs
+fi=(272) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/arg_group.rs
 -71 6
 +42 18
 fe=(291)
@@ -8750,23 +8750,23 @@ fi=(240)
 1963 24
 fi=(260)
 1038 8
-fi=(271) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/command.rs
+fi=(271) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/command.rs
 470 4
 cob=(2)
 cfi=(218)
 cfn=(740)
 calls=2 255 
 * 202
-fi=(273) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/arg.rs
+fi=(273) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/arg.rs
 59 28
 +73 2
 1279 80
 cfn=(1016) <clap_builder::builder::arg::Arg>::value_names::<clap_builder::builder::str::Str, [clap_builder::builder::str::Str; 1]>
 calls=2 +72 
 * 610
-fi=(275) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/arg_settings.rs
+fi=(275) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/arg_settings.rs
 9 2
-fi=(276) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/value_parser.rs
+fi=(276) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/value_parser.rs
 169 8
 fe=(291)
 -31 2
@@ -8784,11 +8784,11 @@ calls=2 255
 * 178
 fi=(270) /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/convert/mod.rs
 781 8
-cfi=(277) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/styled_str.rs
+cfi=(277) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/styled_str.rs
 cfn=(1038) <clap_builder::builder::styled_str::StyledStr as core::convert::From<&str>>::from
 calls=2 176 
 * 614
-fi=(279) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/resettable.rs
+fi=(279) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/resettable.rs
 42 6
 +1 4
 fi=(240)
@@ -9187,7 +9187,7 @@ cfn=(2642)
 calls=1 388 
 * 89
 0 2
-fi=(445) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/map.rs
+fi=(445) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/map.rs
 52 2
 fi=(261)
 -52 1
@@ -9208,7 +9208,7 @@ fi=(240)
 573 2
 fi=(285)
 1017 3
-fi=(444) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.229/src/ser/impls.rs
+fi=(444) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.229/src/ser/impls.rs
 472 1
 fi=(252)
 1231 7
@@ -9270,7 +9270,7 @@ fi=(240)
 573 2
 fi=(285)
 1017 5
-fi=(440) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/value/ser.rs
+fi=(440) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/value/ser.rs
 157 1
 cfi=(438)
 cfn=(3218)
@@ -10449,13 +10449,13 @@ calls=1 847
 
 fn=(2428) <tla_gpu_host::generated::GenArgs as clap_builder::derive::FromArgMatches>::from_arg_matches_mut
 138 9
-fi=(350) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/parser/matches/arg_matches.rs
+fi=(350) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/parser/matches/arg_matches.rs
 411 5
 cfn=(2430) <clap_builder::parser::matches::arg_matches::ArgMatches>::try_remove_one::<alloc::string::String>
 calls=1 1168 
 * 1221
 * 2
-fi=(354) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/parser/error.rs
+fi=(354) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/parser/error.rs
 26 2
 +1 1
 fi=(283)
@@ -10476,14 +10476,14 @@ fi=(283)
 fe=(291)
 138 13
 
-fl=(265) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/color-spantrace-0.3.0/src/lib.rs
+fl=(265) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/color-spantrace-0.3.0/src/lib.rs
 fn=(932) color_spantrace::set_theme
 187 1
-fi=(268) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell-1.21.4/src/lib.rs
+fi=(268) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell-1.21.4/src/lib.rs
 1091 8
 fi=(184)
 3995 1
-fi=(266) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell-1.21.4/src/imp_std.rs
+fi=(266) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell-1.21.4/src/imp_std.rs
 54 1
 fi=(268)
 1167 1
@@ -10573,7 +10573,7 @@ fi=(289)
 fe=(284)
 +98 35
 
-fl=(453) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zmij-1.0.23/src/lib.rs
+fl=(453) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zmij-1.0.23/src/lib.rs
 fn=(3384) <f64 as zmij::private::Sealed>::write_to_zmij_buffer
 1845 28
 fi=(476)
@@ -10629,7 +10629,7 @@ fe=(453)
 1572 16
 +1 8
 1191 24
-fi=(480) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zmij-1.0.23/src/stdarch_x86.rs
+fi=(480) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zmij-1.0.23/src/stdarch_x86.rs
 10 16
 fi=(481) /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/../../stdarch/crates/core_arch/src/x86/sse2.rs
 358 4
@@ -10772,11 +10772,11 @@ fi=(264)
 fe=(425)
 30 112
 
-fl=(450) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.229/src/ser/mod.rs
+fl=(450) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.229/src/ser/mod.rs
 fn=(3360) <serde_json::ser::Compound<&mut <serde_json::value::Value as core::fmt::Display>::fmt::WriterFormatter, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<alloc::string::String, serde_json::value::Value>
 1855 98
 +5 28
-fi=(447) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/ser.rs
+fi=(447) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/ser.rs
 626 14
 462 14
 1888 14
@@ -11969,7 +11969,7 @@ fi=(283)
 2439 1
 fi=(252)
 0 1
-fi=(441) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/lib.rs
+fi=(441) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/lib.rs
 413 2
 fi=(436)
 2704 4
@@ -12527,7 +12527,7 @@ fi=(283)
 fe=(360)
 390 8
 
-fl=(331) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_lex-1.1.1/src/ext.rs
+fl=(331) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_lex-1.1.1/src/ext.rs
 fn=(1908) <std::ffi::os_str::OsStr as clap_lex::ext::OsStrExt>::split_once
 223 21
 fi=(179)
@@ -12631,7 +12631,7 @@ fi=(299)
 185 2
 fi=(283)
 2138 2
-fi=(330) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/possible_value.rs
+fi=(330) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/possible_value.rs
 73 12
 fi=(283)
 -73 2
@@ -12687,7 +12687,7 @@ fi=(344)
 fe=(305)
 +98 224
 
-fl=(338) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/parser/matches/matched_arg.rs
+fl=(338) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/parser/matches/matched_arg.rs
 fn=(2006) <clap_builder::parser::matches::matched_arg::MatchedArg>::new_val_group
 111 20
 fi=(260)
@@ -12821,7 +12821,7 @@ calls=4 0
 fe=(338)
 92 32
 
-fl=(313) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/mkeymap.rs
+fl=(313) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/mkeymap.rs
 fn=(1692) <clap_builder::mkeymap::MKeyMap>::_build
 137 16
 fi=(260)
@@ -12859,7 +12859,7 @@ fi=(260)
 1038 4
 fi=(283)
 2274 21
-fi=(316) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/str.rs
+fi=(316) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/str.rs
 276 7
 fi=(260)
 1029 7
@@ -12928,7 +12928,7 @@ fi=(260)
 fe=(313)
 96 4
 
-fl=(320) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/parser/parser.rs
+fl=(320) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/parser/parser.rs
 fn=(1976) <clap_builder::parser::parser::Parser>::start_custom_arg
 1533 44
 +1 12
@@ -13007,7 +13007,7 @@ fi=(249)
 0 6
 fe=(320)
 1538 15
-cfi=(319) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/parser/arg_matcher.rs
+cfi=(319) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/parser/arg_matcher.rs
 cfn=(1986) <clap_builder::parser::arg_matcher::ArgMatcher>::start_custom_arg
 calls=3 135 
 * 2568
@@ -13016,7 +13016,7 @@ cfi=(319)
 cfn=(1986)
 calls=1 135 
 * 1613
-fi=(335) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/parser/matches/value_source.rs
+fi=(335) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/parser/matches/value_source.rs
 2 4
 fe=(320)
 1539 4
@@ -13092,7 +13092,7 @@ fi=(253)
 251 2
 0 1
 293 5
-fi=(352) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/util/any_value.rs
+fi=(352) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/util/any_value.rs
 13 7
 fi=(261)
 461 1
@@ -13166,7 +13166,7 @@ cfn=(1956) <clap_builder::parser::parser::Parser>::react
 calls=3 +12 
 * 10274
 * 6
-fi=(333) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/macros.rs
+fi=(333) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/macros.rs
 585 3
 +1 30
 fi=(240)
@@ -13232,7 +13232,7 @@ fi=(283)
 0 4
 fe=(320)
 1199 20
-fi=(336) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/range.rs
+fi=(336) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/range.rs
 108 3
 fe=(320)
 1355 3
@@ -13370,7 +13370,7 @@ cfn=(1732)
 calls=4 -84 
 * 82
 * 4
-fi=(339) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/util/flat_map.rs
+fi=(339) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/util/flat_map.rs
 48 6
 -48 1
 fi=(261)
@@ -13461,7 +13461,7 @@ fi=(260)
 1865 1
 fi=(179)
 2496 1
-fi=(321) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_lex-1.1.1/src/lib.rs
+fi=(321) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_lex-1.1.1/src/lib.rs
 200 2
 fe=(320)
 -94 4
@@ -13488,7 +13488,7 @@ fe=(320)
 484 3
 0 1
 485 3
-fi=(300) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/app_settings.rs
+fi=(300) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/app_settings.rs
 19 2
 fe=(320)
 485 2
@@ -13552,7 +13552,7 @@ calls=1 255
 * 13
 fe=(320)
 125 5
-fi=(323) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/lib.rs
+fi=(323) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/lib.rs
 0 4
 fi=(278)
 478 1
@@ -13687,7 +13687,7 @@ fi=(333)
 fe=(320)
 73 9
 -1 2
-fi=(345) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/parser/validator.rs
+fi=(345) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/parser/validator.rs
 -52 3
 cfi=(271)
 cfn=(1770) <clap_builder::builder::command::Command>::required_graph
@@ -13865,7 +13865,7 @@ fi=(299)
 180 5
 fi=(313)
 57 32
-fi=(332) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/os_str.rs
+fi=(332) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/os_str.rs
 300 12
 fi=(315)
 157 4
@@ -14934,7 +14934,7 @@ fe=(257)
 fn=(882)
 640 7
 +1 1
-cfi=(258) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/color-eyre-0.6.5/src/lib.rs
+cfi=(258) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/color-eyre-0.6.5/src/lib.rs
 cfn=(884) color_eyre::install
 calls=1 458 
 * 2203
@@ -14942,7 +14942,7 @@ calls=1 458
 fi=(252)
 2177 2
 0 1
-fi=(301) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/derive.rs
+fi=(301) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/derive.rs
 32 1
 cfi=(257)
 cfn=(976)
@@ -16005,7 +16005,7 @@ calls=1 255
 * 1
 fe=(257)
 84 2
-cfi=(290) /home/praveen/code/tla-gpu-model-checker/host/src/lamport.rs
+cfi=(290) <repo>/host/src/lamport.rs
 cfn=(1290) <tla_gpu_host::lamport::LmArgs as clap_builder::derive::Args>::augment_args
 calls=1 -67 
 * 7461
@@ -18879,7 +18879,7 @@ calls=29 22
 fe=(378)
 81 116
 
-fl=(324) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/output/usage.rs
+fl=(324) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/output/usage.rs
 fn=(1768) <clap_builder::output::usage::Usage>::get_required_usage_from
 378 15
 +14 5
@@ -18898,7 +18898,7 @@ fi=(299)
 180 1
 fi=(261)
 0 2
-fi=(326) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/util/flat_set.rs
+fi=(326) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/util/flat_set.rs
 71 6
 fi=(246)
 970 9
@@ -20146,7 +20146,7 @@ fi=(283)
 fe=(350)
 984 4
 
-fl=(259) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/color-eyre-0.6.5/src/config.rs
+fl=(259) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/color-eyre-0.6.5/src/config.rs
 fn=(906) <color_eyre::config::HookBuilder>::try_into_hooks
 690 9
 +5 5
@@ -20264,7 +20264,7 @@ cfn=(932)
 calls=1 187 
 * 127
 * 1
-fi=(490) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/eyre-0.6.14/src/context.rs
+fi=(490) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/eyre-0.6.14/src/context.rs
 45 2
 fe=(259)
 -45 3
@@ -20406,7 +20406,7 @@ calls=1 -38
 * 30
 fe=(259)
 1063 3
-cfi=(269) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/eyre-0.6.14/src/lib.rs
+cfi=(269) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/eyre-0.6.14/src/lib.rs
 cfn=(956) eyre::set_hook
 calls=1 583 
 * 135
@@ -21322,7 +21322,7 @@ fe=(422)
 74 364
 +1 224
 
-fl=(452) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/itoa-1.0.18/src/lib.rs
+fl=(452) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/itoa-1.0.18/src/lib.rs
 fn=(3378) <u64 as itoa::Unsigned>::fmt
 263 18
 +9 18
@@ -24066,7 +24066,7 @@ fi=(283)
 fe=(273)
 4579 7
 0 14
-fi=(317) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/action.rs
+fi=(317) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/builder/action.rs
 404 35
 fi=(260)
 3126 1
@@ -25426,7 +25426,7 @@ calls=3 0
 * 212
 fi=(261)
 470 6
-fi=(325) /home/praveen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/util/graph.rs
+fi=(325) ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/clap_builder-4.6.7/src/util/graph.rs
 24 9
 fi=(261)
 611 3

@@ -4,15 +4,15 @@
   "error": null,
   "started": "2026-11-10T13:08:05-06:00",
   "finished": "2026-11-10T13:08:16-06:00",
-  "run_dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250",
+  "run_dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250",
   "plan": {
     "version": 1,
     "created": "2026-11-10T12:50:18-06:00",
     "label": "sym-overhead",
     "mode": "A/B",
-    "adapter_path": "/home/praveen/code/private-workbench/ops/tla-gpu-model-checker/hill-climb/gpu-ab.toml",
+    "adapter_path": "<work>/tla-gpu-model-checker/hill-climb/gpu-ab.toml",
     "adapter_name": "tla-gpu-model-checker",
-    "repo": "/home/praveen/code/tla-gpu-model-checker",
+    "repo": "<repo>",
     "bench_name": "symkvsm",
     "bench": {
       "description": "SYMMETRY overhead: KVS Medium with its TxId symmetry (SYM_MODEL=kvs_medium) against the same cfg without it (kvs_medium_nosym); the two generated models differ only in the canonicalizer",
@@ -46,21 +46,21 @@
     "warmup": 2,
     "pairs": 6,
     "control": {
-      "source": "/home/praveen/.cache/tla-gpu/target-host-gpu/release/tla-gpu-host",
-      "path": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/bin/control",
+      "source": "~/.cache/tla-gpu/target-host-gpu/release/tla-gpu-host",
+      "path": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/bin/control",
       "sha256": "4636a233b7e528851a43c65118c6b1023ed1595022dded29f568e2510425e162",
       "git": {
-        "dir": "/home/praveen/code/tla-gpu-model-checker",
+        "dir": "<repo>",
         "commit": "65924a36568696707f5f4c432984097e0463bd16",
         "dirty": true
       }
     },
     "experiment": {
-      "source": "/home/praveen/.cache/tla-gpu/target-host-gpu/release/tla-gpu-host",
-      "path": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/bin/experiment",
+      "source": "~/.cache/tla-gpu/target-host-gpu/release/tla-gpu-host",
+      "path": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/bin/experiment",
       "sha256": "4636a233b7e528851a43c65118c6b1023ed1595022dded29f568e2510425e162",
       "git": {
-        "dir": "/home/praveen/code/tla-gpu-model-checker",
+        "dir": "<repo>",
         "commit": "65924a36568696707f5f4c432984097e0463bd16",
         "dirty": true
       }
@@ -79,8 +79,8 @@
       "timeout": "1h"
     },
     "runner": {
-      "source": "/home/praveen/.local/bin/gpu-ab",
-      "path": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/bin/gpu-ab",
+      "source": "~/.local/bin/gpu-ab",
+      "path": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/bin/gpu-ab",
       "sha256": "3b93afe320a9cf9c93114c64602b427ac43575fb816821ef771a50f9e867aabb",
       "git": null
     }
@@ -117,7 +117,7 @@
         "pair": null
       },
       "label": "00-w-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/00-w-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/00-w-ctl",
       "metric": 0.030506383,
       "wall_s": 0.665116166,
       "fingerprint": "match",
@@ -172,7 +172,7 @@
         "pair": null
       },
       "label": "01-w-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/01-w-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/01-w-exp",
       "metric": 0.014065618,
       "wall_s": 0.634865981,
       "fingerprint": "match",
@@ -227,7 +227,7 @@
         "pair": 0
       },
       "label": "02-p0-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/02-p0-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/02-p0-ctl",
       "metric": 0.029044174,
       "wall_s": 0.576691244,
       "fingerprint": "match",
@@ -282,7 +282,7 @@
         "pair": 0
       },
       "label": "03-p0-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/03-p0-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/03-p0-exp",
       "metric": 0.01353492,
       "wall_s": 0.54376118,
       "fingerprint": "match",
@@ -337,7 +337,7 @@
         "pair": 1
       },
       "label": "04-p1-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/04-p1-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/04-p1-exp",
       "metric": 0.013650302,
       "wall_s": 0.583362883,
       "fingerprint": "match",
@@ -392,7 +392,7 @@
         "pair": 1
       },
       "label": "05-p1-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/05-p1-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/05-p1-ctl",
       "metric": 0.029419403,
       "wall_s": 0.561784139,
       "fingerprint": "match",
@@ -447,7 +447,7 @@
         "pair": 2
       },
       "label": "06-p2-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/06-p2-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/06-p2-ctl",
       "metric": 0.029604445,
       "wall_s": 0.55335303,
       "fingerprint": "match",
@@ -502,7 +502,7 @@
         "pair": 2
       },
       "label": "07-p2-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/07-p2-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/07-p2-exp",
       "metric": 0.013530278,
       "wall_s": 0.586872512,
       "fingerprint": "match",
@@ -557,7 +557,7 @@
         "pair": 3
       },
       "label": "08-p3-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/08-p3-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/08-p3-exp",
       "metric": 0.013407575,
       "wall_s": 0.54775543,
       "fingerprint": "match",
@@ -612,7 +612,7 @@
         "pair": 3
       },
       "label": "09-p3-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/09-p3-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/09-p3-ctl",
       "metric": 0.029016174,
       "wall_s": 0.561886032,
       "fingerprint": "match",
@@ -667,7 +667,7 @@
         "pair": 4
       },
       "label": "10-p4-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/10-p4-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/10-p4-ctl",
       "metric": 0.029349247,
       "wall_s": 0.545428445,
       "fingerprint": "match",
@@ -722,7 +722,7 @@
         "pair": 4
       },
       "label": "11-p4-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/11-p4-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/11-p4-exp",
       "metric": 0.013519236,
       "wall_s": 0.520488574,
       "fingerprint": "match",
@@ -777,7 +777,7 @@
         "pair": 5
       },
       "label": "12-p5-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/12-p5-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/12-p5-exp",
       "metric": 0.013560041,
       "wall_s": 0.502862605,
       "fingerprint": "match",
@@ -832,7 +832,7 @@
         "pair": 5
       },
       "label": "13-p5-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/13-p5-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-symkvsm-sym-overhead-20261110-1250/arms/13-p5-ctl",
       "metric": 0.028933665,
       "wall_s": 0.571281596,
       "fingerprint": "match",
@@ -943,7 +943,7 @@
   },
   "noise": {
     "sd": 0.008772579907598969,
-    "source": "symkvsm sym-aa _scratch/gpu-ab/tla-gpu-model-checker-symkvsm-sym-aa-20261110-1250/result.json",
+    "source": "symkvsm sym-aa work/gpu-ab/tla-gpu-model-checker-symkvsm-sym-aa-20261110-1250/result.json",
     "bench": [
       "tla-gpu-model-checker",
       "symkvsm"

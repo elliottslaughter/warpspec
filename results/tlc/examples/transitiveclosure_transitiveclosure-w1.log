@@ -1,14 +1,14 @@
-# java -XX:+UseParallelGC -Xmx6g -cp /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/tools/tla2tools.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/tools/CommunityModules-deps.jar:/home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/corpus/examples/specifications/TransitiveClosure/TransitiveClosure.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/transitiveclosure_transitiveclosure TransitiveClosure.tla
+# java -XX:+UseParallelGC -Xmx6g -cp <repo>/tools/tla2tools.jar:<repo>/tools/CommunityModules-deps.jar:<repo>/tools/tlapm-lib tlc2.TLC -workers 1 -config <repo>/corpus/examples/specifications/TransitiveClosure/TransitiveClosure.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/transitiveclosure_transitiveclosure TransitiveClosure.tla
 TLC2 Version 2026.11.28.004411 (rev: 40a7882)
 Running breadth-first search Model-Checking with fp 100 and seed 6883638521269208723 with 1 worker on 24 cores with 5461MB heap and 64MB offheap memory [pid: 78662] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/feature-frontend-parity-d97c4e2dcdb47617/corpus/examples/specifications/TransitiveClosure/TransitiveClosure.tla
-Parsing file /tmp/tlc-4919752118826707404/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /tmp/tlc-4919752118826707404/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /tmp/tlc-4919752118826707404/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /tmp/tlc-4919752118826707404/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /tmp/tlc-4919752118826707404/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /tmp/tlc-4919752118826707404/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /tmp/tlc-4919752118826707404/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file <repo>/corpus/examples/specifications/TransitiveClosure/TransitiveClosure.tla
+Parsing file /tmp/tlc-4919752118826707404/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-4919752118826707404/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-4919752118826707404/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-4919752118826707404/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-4919752118826707404/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-4919752118826707404/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-4919752118826707404/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences

@@ -26,7 +26,7 @@ Building kernels...
    Compiling oxide-tile-export v0.3.0 (https://github.com/praveenperera/cuda-rust.git?rev=4e267d0ee72d940d363c677ae47b039757939065#4e267d0e)
    Compiling cuda-macros v0.3.0 (https://github.com/praveenperera/cuda-rust.git?rev=4e267d0ee72d940d363c677ae47b039757939065#4e267d0e)
    Compiling cuda-device v0.3.0 (https://github.com/praveenperera/cuda-rust.git?rev=4e267d0ee72d940d363c677ae47b039757939065#4e267d0e)
-   Compiling tla-gpu-kernels v0.0.0 (/home/praveen/code/tla-gpu-model-checker/kernels)
+   Compiling tla-gpu-kernels v0.0.0 (<repo>/kernels)
     Finished `release` profile [optimized] target(s) in 3m 37s
 ptxas info    : 1 bytes gmem
 ptxas info    : Compiling entry function 'lm_c7_seed' for 'sm_120'
@@ -250,7 +250,7 @@ ptxas info    : Function properties for ewd998_n4_seed
 ptxas info    : Used 32 registers, used 0 barriers
 ptxas info    : Compile time = 6.230 ms
 .version 8.7
-   Compiling tla-gpu-host v0.0.0 (/home/praveen/code/tla-gpu-model-checker/host)
+   Compiling tla-gpu-host v0.0.0 (<repo>/host)
     Finished `release` profile [optimized + debuginfo] target(s) in 11.36s
 PASS ewd998_n3 mask 1520618/11238019/59 want 1520618/11238019/59
 PASS ewd998_n4 mask 248006200/2696907118/104 want 248006200/2696907118/104

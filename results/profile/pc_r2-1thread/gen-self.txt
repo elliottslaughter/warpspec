@@ -6,7 +6,7 @@ D1 cache:
 LL cache: 
 Timerange: Basic block 0 - 318566745
 Trigger: Program termination
-Profiled target:  /home/praveen/.cache/tla-gpu/target-compact/release/tla-gpu-host gen-cpu-bfs --model pc_r2 --threads 1 --slots 4194304 (PID 576639, part 1)
+Profiled target:  ~/.cache/tla-gpu/target-compact/release/tla-gpu-host gen-cpu-bfs --model pc_r2 --threads 1 --slots 4194304 (PID 576639, part 1)
 Events recorded:  Ir
 Events shown:     Ir
 Event sort order: Ir
@@ -23,17 +23,17 @@ Ir
 --------------------------------------------------------------------------------
 Ir                      file:function
 --------------------------------------------------------------------------------
-3,290,889,164 (68.28%)  /home/praveen/code/tla-gpu-model-checker/host/src/../../model/gen/pc_r2.rs:<tla_gpu_host::generated::pc_r2::Params as tla_gpu_host::generated::Spec>::successors::<tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::Params>>
-  699,290,802 (14.51%)  /home/praveen/code/tla-gpu-model-checker/host/src/../../model/gen/pc_r2.rs:<tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::Params> as tla_gpu_host::generated::GenSink<[u64; 3]>>::emit
-  426,159,173 ( 8.84%)  /home/praveen/code/tla-gpu-model-checker/host/src/generated.rs:<tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::Params> as tla_gpu_host::generated::GenSink<[u64; 3]>>::emit 
-  112,158,352 ( 2.33%)  /home/praveen/code/tla-gpu-model-checker/host/src/generated.rs:<tla_gpu_host::generated::pc_r2::Params as tla_gpu_host::generated::Spec>::successors::<tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::Params>> 
+3,290,889,164 (68.28%)  <repo>/host/src/../../model/gen/pc_r2.rs:<tla_gpu_host::generated::pc_r2::Params as tla_gpu_host::generated::Spec>::successors::<tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::Params>>
+  699,290,802 (14.51%)  <repo>/host/src/../../model/gen/pc_r2.rs:<tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::Params> as tla_gpu_host::generated::GenSink<[u64; 3]>>::emit
+  426,159,173 ( 8.84%)  <repo>/host/src/generated.rs:<tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::Params> as tla_gpu_host::generated::GenSink<[u64; 3]>>::emit 
+  112,158,352 ( 2.33%)  <repo>/host/src/generated.rs:<tla_gpu_host::generated::pc_r2::Params as tla_gpu_host::generated::Spec>::successors::<tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::Params>> 
   111,027,924 ( 2.30%)  /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/num/int_macros.rs:<tla_gpu_host::generated::pc_r2::Params as tla_gpu_host::generated::Spec>::successors::<tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::
   101,754,954 ( 2.11%)  /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/num/uint_macros.rs:<tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::Params> as tla_gpu_host::generated::GenSink<[u64; 3]>>::emit
    24,104,428 ( 0.50%)  /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/sync/atomic.rs:<tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::Params> as tla_gpu_host::generated::GenSink<[u64; 3]>>::emit
    15,242,978 ( 0.32%)  /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/num/uint_macros.rs:<tla_gpu_host::generated::pc_r2::Params as tla_gpu_host::generated::Spec>::successors::<tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2:
 
 --------------------------------------------------------------------------------
--- Auto-annotated source: /home/praveen/code/tla-gpu-model-checker/host/src/generated.rs
+-- Auto-annotated source: <repo>/host/src/generated.rs
 --------------------------------------------------------------------------------
 Ir                  
 
@@ -47,7 +47,7 @@ Ir
          .           
          .                           fn emit(&mut self, s: &$name::State) {
 33,918,316 ( 0.70%)                      self.0.emit(s);
-1,277,651,248 (26.51%)  => /home/praveen/code/tla-gpu-model-checker/host/src/generated.rs:<tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::Params> as tla_gpu_host::generated::GenSink<[u64; 3]>>::emit (16,959,158x)
+1,277,651,248 (26.51%)  => <repo>/host/src/generated.rs:<tla_gpu_host::generated::CpuSink<tla_gpu_host::generated::pc_r2::Params> as tla_gpu_host::generated::GenSink<[u64; 3]>>::emit (16,959,158x)
          .                           }
          .           
          .                           fn overflow(&mut self) {

@@ -24,7 +24,7 @@ Building kernels...
    Compiling oxide-tile-export v0.3.0 (https://github.com/praveenperera/cuda-rust.git?rev=4e267d0ee72d940d363c677ae47b039757939065#4e267d0e)
    Compiling cuda-macros v0.3.0 (https://github.com/praveenperera/cuda-rust.git?rev=4e267d0ee72d940d363c677ae47b039757939065#4e267d0e)
    Compiling cuda-device v0.3.0 (https://github.com/praveenperera/cuda-rust.git?rev=4e267d0ee72d940d363c677ae47b039757939065#4e267d0e)
-   Compiling tla-gpu-kernels v0.0.0 (/home/praveen/code/private-workbench/experiments/tla-gpu-model-checker/kernels)
+   Compiling tla-gpu-kernels v0.0.0 (<work>/tla-gpu-model-checker/kernels)
     Finished `release` profile [optimized] target(s) in 4.27s
 ptxas info    : 0 bytes gmem
 ptxas info    : Compiling entry function 'ewd998_expand' for 'sm_120'

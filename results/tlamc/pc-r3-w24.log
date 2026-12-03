@@ -1,6 +1,6 @@
 date=2026-11-07 02:26:54 CST workers=24 cfg=PaxosCommit_rm3.cfg rev=00c2ef655b9ec7707eae058af5eb72381e0f3782
  02:26:54 up 2 days, 20:16,  1 user,  load average: 1.98, 3.68, 6.61
-tla-mc: building a checker for PaxosCommit (cache: /home/praveen/.cache/tla-mc)
+tla-mc: building a checker for PaxosCommit (cache: ~/.cache/tla-mc)
 tla-mc: built in 13.6s
 tla-mc: PaxosCommit (3 variables, 0 symmetry permutations), 24 workers, generated engine; loaded in 0.002s
 progress: depth 15, 107308757 generated, 12551735 distinct (0 fingerprint spills), 5913954 on queue (0 on disk), 11.8s
