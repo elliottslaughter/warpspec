@@ -1436,6 +1436,42 @@
           "result": "safety failure: Inv2"
         }
       ]
+    },
+    {
+      "path": "specs/regress/NestFwd.tla",
+      "models": [
+        {
+          "path": "specs/regress/NestFwd.cfg",
+          "result": "success",
+          "distinctStates": 13,
+          "totalStates": 30,
+          "stateDepth": 5
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/NestParam.tla",
+      "models": [
+        {
+          "path": "specs/regress/NestParam.cfg",
+          "result": "success",
+          "distinctStates": 35,
+          "totalStates": 59,
+          "stateDepth": 8
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/AssumeOnly.tla",
+      "models": [
+        {
+          "path": "specs/regress/AssumeOnly.cfg",
+          "result": "success",
+          "distinctStates": 0,
+          "totalStates": 0,
+          "stateDepth": 0
+        }
+      ]
     }
   ]
 }

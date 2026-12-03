@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use warpspec_syntax::lower::Expanded;
-use warpspec_syntax::lower::{Ast, Def, Instance, Module};
+use warpspec_syntax::lower::{Ast, Def, Instance, Module, constant_arity, operator_substitute};
 
 /// Every name `a` binds: quantified, CHOOSE, set and function variables, LAMBDA parameters, and
 /// LET definitions with their parameters
@@ -49,9 +49,10 @@ fn applies(a: &Ast, n: &str) -> bool {
 /// Refuses an instance whose expansion (`lower::expand`) would not mean what TLA+ does: a
 /// definition name two of `M`'s modules share (a LOCAL one, which the expansion does not keep
 /// apart), one that clashes with the expansion's `__sub_` helpers, a WITH substitution for an
-/// operator constant other than by the operator of the same name, which the expansion cannot
-/// substitute where it is applied, and, for a named instance, an infix or prefix operator,
-/// which is looked up by its symbol rather than through the instance
+/// operator constant other than by the operator of the same name, a LAMBDA or an operator's
+/// name, which the expansion cannot substitute where it is applied, and, for a named
+/// instance, a prefix or postfix operator, which is looked up by its symbol rather than
+/// through the instance
 pub fn check_group(inst: &Instance, group: &[Module]) -> Result<(), String> {
     let m = &inst.module;
     let mut seen: HashMap<&str, String> = HashMap::new();
@@ -68,19 +69,22 @@ pub fn check_group(inst: &Instance, group: &[Module]) -> Result<(), String> {
         let symbolic = !d
             .name
             .starts_with(|c: char| c.is_alphanumeric() || c == '_');
-        if !inst.name.is_empty() && symbolic {
+        // the expansion calls a named instance's infix operators by their `I!` names; a prefix
+        // or postfix one is still applied by its symbol
+        if !inst.name.is_empty() && symbolic && d.params.len() != 2 {
             return Err(format!(
                 "INSTANCE {m}: the operator {} cannot be scoped to the instance",
                 d.name
             ));
         }
         // `x <- x` leaves an applied x naming the instantiating module's operator, which is
-        // what TLA+ means by it
-        if let Some((x, _)) = inst
-            .subs
-            .iter()
-            .find(|(x, e)| !matches!(e, Ast::Ident(y) if y == x) && applies(&d.body, x))
-        {
+        // what TLA+ means by it, and an operator constant substituted by a LAMBDA or an
+        // operator's name becomes an operator `__sub_x` that its applications call
+        if let Some((x, _)) = inst.subs.iter().find(|(x, e)| {
+            !matches!(e, Ast::Ident(y) if y == x)
+                && operator_substitute(x, constant_arity(group, x), e).is_none()
+                && applies(&d.body, x)
+        }) {
             return Err(format!(
                 "INSTANCE {m}: WITH substitutes {x}, which {} applies as an operator",
                 d.name
@@ -110,6 +114,40 @@ fn param_name(inst: &Instance, p: &str, taken: &HashSet<&str>) -> String {
     name
 }
 
+/// `P(v) == INSTANCE M` for a variable `v` of M substitutes `v` by the parameter, as TLA+'s
+/// implicit substitution does: the parameter is renamed to `v!`, which no TLA+ source can
+/// write, in `ps` and in the WITH expressions, and `v <- v!` joins the substitutions, so `v`
+/// in M reads the instance's argument and `v' = e` assigns the variable it names, as for any
+/// substitution that reads a parameter. Returns `inst` and `ps` unchanged when no parameter
+/// names a variable of M
+pub fn variable_params(
+    inst: &Instance,
+    ps: &[String],
+    group: &[Module],
+) -> Result<(Instance, Vec<String>), String> {
+    let vars: HashSet<&str> = group
+        .iter()
+        .flat_map(|g| g.variables.iter().map(String::as_str))
+        .collect();
+    let mut inst = inst.clone();
+    let mut ps = ps.to_vec();
+    for p in ps.iter_mut().filter(|p| vars.contains(p.as_str())) {
+        if inst.subs.iter().any(|(x, _)| x == p) {
+            return Err(format!(
+                "parameter {p} of INSTANCE {} is also substituted by WITH",
+                inst.module
+            ));
+        }
+        let fresh = format!("{p}!");
+        for (x, e) in &mut inst.subs {
+            *e = crate::rename(e, p, &fresh).map_err(|w| format!("WITH {x}: {w}"))?;
+        }
+        inst.subs.push((p.clone(), Ast::Ident(fresh.clone())));
+        *p = fresh;
+    }
+    Ok((inst, ps))
+}
+
 /// The definitions `P(x)!Op` of the parameterized instance `inst` of the modules `group`, each
 /// taking the instance's parameters `ps` before its own; `M`'s ASSUMEs are dropped, since they
 /// read the parameters and TLC checks only the root module's and those it extends
@@ -124,11 +162,10 @@ pub fn expand(inst: &Instance, ps: &[String], group: &[Module]) -> Result<Expand
         .flat_map(|g| g.variables.iter().map(String::as_str))
         .collect();
     for p in ps {
-        // `P(v) == INSTANCE M` for a variable v of M substitutes v by the parameter, whose
-        // priming under ENABLED TLC treats as a variable of M's own
+        // `variable_params` has made a variable parameter a substitution
         if vars.contains(p.as_str()) {
             return Err(format!(
-                "parameter {p} of INSTANCE {m} is a variable of {m}; substitute it with WITH {p} <- e"
+                "parameter {p} of INSTANCE {m} is a variable of {m}"
             ));
         }
         if inst.subs.iter().any(|(x, _)| x == p) {

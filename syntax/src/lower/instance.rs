@@ -9,13 +9,18 @@
 //! - a constant or variable of M not named in WITH is left as it is: the same name in the
 //!   instantiating module (TLA+'s implicit substitution)
 //! - names M binds (parameters, quantifiers, LET) shadow all of the above
+//! - in a named instance, an application `a ++ b` of an infix operator M defines calls
+//!   `I!++(a, b)`, since the symbol alone names the instantiating module's operator
 //!
 //! A bare `INSTANCE M` does the same with no `I!` prefix, naming its substitutions
 //! `M!__sub_x`. A parameterized instance's parameters are left to the caller. An operator
-//! constant `F(_)` or `_ ++ _` of M that WITH substitutes, other than by `F <- F`, cannot be
-//! expanded where M applies it or passes it on, since `I!__sub_F` takes no arguments; that is
-//! an error. So is an instance brought from a LET whose implicit substitution would take a
-//! name bound around it, which module level cannot see
+//! constant `F(_, _)` of M that WITH substitutes by a LAMBDA or by an operator's name makes
+//! `I!__sub_F` an operator of the same arity ([`operator_substitute`]), which M's
+//! applications of F call and its uses of F as an argument pass. Any other substitution of an
+//! operator constant, and one of an infix or prefix constant `_ ++ _`, which M applies by its
+//! symbol, cannot be expanded where M applies it or passes it on; that is an error. So is an
+//! instance brought from a LET whose implicit substitution would take a name bound around
+//! it, which module level cannot see
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -40,6 +45,9 @@ struct Rewrite {
     subs: HashMap<String, String>,
     /// The operator constants substituted other than by themselves
     operators: HashSet<String>,
+    /// Those of them whose `__sub_` definition is an operator of their arity, which M applies
+    /// and passes on in their place
+    callable: HashSet<String>,
     /// The names substituted by themselves, `F <- F`, whose applications keep naming the
     /// instantiating module's F, as TLA+ means
     identity: HashSet<String>,
@@ -114,14 +122,15 @@ impl Rewrite {
             Ast::Num(_) | Ast::Str(_) | Ast::Bool(_) | Ast::At => a.clone(),
             Ast::Ident(n) => {
                 // an operator constant passed as an argument
-                if self.operators.contains(n) {
+                if self.operators.contains(n) && !self.callable.contains(n) {
                     self.operator_use(n, bound);
                 }
                 Ast::Ident(self.name(n, bound).unwrap_or_else(|| n.clone()))
             }
             Ast::Apply(n, args) => {
-                // `I!__sub_F` takes no arguments, so an applied F cannot become it
-                let renamed = if self.subs.contains_key(n) {
+                // `I!__sub_F` takes no arguments unless it is callable, so an applied F
+                // cannot become it otherwise
+                let renamed = if self.subs.contains_key(n) && !self.callable.contains(n) {
                     self.operator_use(n, bound);
                     None
                 } else {
@@ -139,7 +148,15 @@ impl Rewrite {
                 if self.subs.contains_key(*op) {
                     self.operator_use(op, bound);
                 }
-                Ast::Bin(op, b(self.ast(l, bound)), b(self.ast(r, bound)))
+                let (l, r) = (self.ast(l, bound), self.ast(r, bound));
+                // a named instance's infix operator is `I!op`, which no symbol names, so its
+                // applications call it by that name
+                match self.name(op, bound) {
+                    Some(n) if !self.prefix.is_empty() && !self.subs.contains_key(*op) => {
+                        Ast::Apply(n, vec![l, r])
+                    }
+                    _ => Ast::Bin(op, b(l), b(r)),
+                }
             }
             Ast::Product(v) => Ast::Product(self.all(v, bound)),
             Ast::Prefix(op, x) => Ast::Prefix(op, b(self.ast(x, bound))),
@@ -229,12 +246,44 @@ impl Rewrite {
     }
 }
 
+/// The arity of `x` where a module of `group` declares it a constant: `F(_, _)` takes two,
+/// and any other constant none
+pub fn constant_arity(group: &[Module], x: &str) -> usize {
+    group
+        .iter()
+        .find_map(|m| m.constant_arity.get(x))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// The parameters and body of the definition `I!__sub_F` for the WITH substitution `F <- e` of
+/// an operator constant `F` of `arity` arguments, when M can call it in F's place: a LAMBDA of
+/// that many parameters is its own body, and an operator's name `G` is applied to parameters
+/// named `F!1`, `F!2` and so on, which no TLA+ source can write. None for a constant that takes
+/// no arguments, for an infix or prefix constant, which M applies by its symbol, and for any
+/// other expression
+pub fn operator_substitute(x: &str, arity: usize, e: &Ast) -> Option<(Vec<String>, Ast)> {
+    let symbolic = !x.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    if arity == 0 || symbolic {
+        return None;
+    }
+    match e {
+        Ast::Lambda(ps, body) if ps.len() == arity => Some((ps.clone(), (**body).clone())),
+        Ast::Ident(g) => {
+            let ps: Vec<String> = (1..=arity).map(|i| format!("{x}!{i}")).collect();
+            let args = ps.iter().cloned().map(Ast::Ident).collect();
+            Some((ps, Ast::Apply(g.clone(), args)))
+        }
+        _ => None,
+    }
+}
+
 /// Expands `inst` over `group`: the instantiated module and the modules it extends, each with
 /// its own instances already expanded into its definitions
 ///
 /// Fails when WITH substitutes a name that no module of the group declares as a constant or
 /// variable, when it substitutes an operator constant that the group applies or passes on,
-/// other than by itself (`F <- F`), and when the instance comes from a LET and its implicit
+/// other than by itself (`F <- F`) or as [`operator_substitute`] allows, and when the instance comes from a LET and its implicit
 /// substitutions would take a name bound around it ([`Instance::bound`]). The instance's parameters are not threaded through the definitions; a caller
 /// that supports parameterized instances adds them
 pub fn expand(inst: &Instance, group: &[Module]) -> Result<Expanded, String> {
@@ -265,6 +314,7 @@ pub fn expand(inst: &Instance, group: &[Module]) -> Result<Expanded, String> {
         ));
     }
     let mut subs = HashMap::new();
+    let mut callable = HashSet::new();
     let mut defs = Vec::new();
     for (x, e) in &inst.subs {
         if !declared.contains(x.as_str()) {
@@ -274,11 +324,19 @@ pub fn expand(inst: &Instance, group: &[Module]) -> Result<Expanded, String> {
             ));
         }
         let name = format!("{owner}!__sub_{x}");
+        let arity = constant_arity(group, x);
+        let (params, body) = match operator_substitute(x, arity, e) {
+            Some((params, body)) if !matches!(e, Ast::Ident(y) if y == x) => {
+                callable.insert(x.clone());
+                (params, body)
+            }
+            _ => (vec![], e.clone()),
+        };
         defs.push(Rc::new(Def {
             name: name.clone(),
-            params: vec![],
-            op_arity: vec![],
-            body: e.clone(),
+            op_arity: vec![0; params.len()],
+            params,
+            body,
         }));
         subs.insert(x.clone(), name);
     }
@@ -304,6 +362,7 @@ pub fn expand(inst: &Instance, group: &[Module]) -> Result<Expanded, String> {
             .collect(),
         subs,
         operators,
+        callable,
         identity,
         applied: RefCell::new(None),
         current: RefCell::new(String::new()),
@@ -326,7 +385,7 @@ pub fn expand(inst: &Instance, group: &[Module]) -> Result<Expanded, String> {
     let assumes = group
         .iter()
         .flat_map(|m| m.assumes.iter())
-        .map(|a| rw.ast(a, &mut Vec::new()))
+        .map(|a| rw.ast(&a.expr, &mut Vec::new()))
         .collect();
     if let Some((x, def)) = rw.applied.into_inner() {
         return Err(format!(

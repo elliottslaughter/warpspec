@@ -433,9 +433,9 @@ impl EyreReport {
 pub fn parse_generator_failure(stderr: &str) -> Verdict {
     let report = EyreReport::parse(stderr);
     let msg = report.message();
-    // check_assumes in gen/src/main.rs: `ASSUME n is false` or `ASSUME n: why` when TLC
-    // requires every ASSUME to evaluate
-    if msg.starts_with("ASSUME ") {
+    // check_assumes in gen/src/main.rs: TLC's `Assumption <where> is false`, or
+    // `ASSUME at <where>: why` when TLC requires every ASSUME to evaluate
+    if msg.starts_with("Assumption ") || msg.starts_with("ASSUME ") {
         return Verdict::Error(EvalError::Assumption(msg));
     }
 
@@ -930,9 +930,9 @@ mod tests {
         );
         assert_eq!(out.log, vec!["level 1".to_string()]);
 
-        let stderr_gen = "Error: \n   0: \u{1b}[91mASSUME 1 is false\u{1b}[0m\n\nLocation:\n   gen/src/main.rs:294\n";
+        let stderr_gen = "Error: \n   0: \u{1b}[91mAssumption line 3, col 8 to line 3, col 12 of module M is false\u{1b}[0m\n\nLocation:\n   gen/src/main.rs:294\n";
         assert!(
-            matches!(parse_generator_failure(stderr_gen), Verdict::Error(EvalError::Assumption(ref m)) if m == "ASSUME 1 is false")
+            matches!(parse_generator_failure(stderr_gen), Verdict::Error(EvalError::Assumption(ref m)) if m == "Assumption line 3, col 8 to line 3, col 12 of module M is false")
         );
     }
 

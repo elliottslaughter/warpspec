@@ -471,7 +471,49 @@ fn false_assumption_exits_10() {
     let v = json(&out);
     assert_eq!(v["result"], "error");
     assert_eq!(v["error"]["kind"], "assumption");
-    assert_eq!(v["error"]["message"], "Error: ASSUME 1 is false.");
+    // TLC's words, byte for byte
+    assert_eq!(
+        v["error"]["message"],
+        "Error: Assumption line 8, col 8 to line 8, col 58 of module ParamAssume is false."
+    );
+}
+
+/// Modules after the root in its file, nested instance paths, a nested module instantiated
+/// with its variables as parameters, operator constants substituted by a LAMBDA, and a spec
+/// with only ASSUMEs, each against TLC's counts and exit codes
+#[test]
+fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
+    for (spec, cfg, want) in [
+        ("NestFwd", "NestFwd", (13, 30, 5)),
+        ("NestParam", "NestParam", (35, 59, 8)),
+        ("AssumeOnly", "AssumeOnly", (0, 0, 0)),
+    ] {
+        let out = run(&[
+            "check",
+            &format!("specs/regress/{spec}.tla"),
+            &format!("specs/regress/{cfg}.cfg"),
+            "--cpu",
+            "--json",
+        ]);
+        assert_eq!(out.status.code(), Some(0), "{spec}: {}", stdout(&out));
+        let v = json(&out);
+        assert_eq!(v["result"], "ok", "{spec}");
+        assert_eq!(counts(&v), want, "{spec}");
+    }
+    let out = run(&[
+        "check",
+        "specs/regress/AssumeOnly.tla",
+        "specs/regress/AssumeOnlyFalse.cfg",
+        "--cpu",
+    ]);
+    assert_eq!(out.status.code(), Some(10));
+    assert!(
+        stdout(&out).contains(
+            "Error: Assumption line 7, col 8 to line 7, col 46 of module AssumeOnly is false."
+        ),
+        "{}",
+        stdout(&out)
+    );
 }
 
 #[test]
@@ -1900,13 +1942,15 @@ fn unchecked_assumption_is_reported_on_a_pass() {
     assert_eq!(v["result"], "ok");
     assert_eq!(
         v["unchecked_assumptions"],
-        serde_json::json!(["ASSUME 1 not checked: it raises runtime checks"])
+        serde_json::json!([
+            "ASSUME at line 4, col 8 to line 4, col 38 of module AssertAssume not checked: it raises runtime checks"
+        ])
     );
 
     let human = run(&["check", "cli/tests/specs/AssertAssume.tla", "--cpu"]);
     assert!(
         stdout(&human).contains(
-            "Warning: ASSUME 1 not checked: it raises runtime checks. TLC evaluates every ASSUME first"
+            "Warning: ASSUME at line 4, col 8 to line 4, col 38 of module AssertAssume not checked: it raises runtime checks. TLC evaluates every ASSUME first"
         ),
         "{}",
         stdout(&human)

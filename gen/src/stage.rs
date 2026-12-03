@@ -5162,6 +5162,25 @@ impl<'a> Gen<'a> {
                         .collect(),
                 )))
             }
+            // a function on 1..n, such as `[1..2 -> S]`'s members, is a sequence; packed here
+            // when a bound is known only at run time
+            ("SubSeq", [s, m, k]) if !matches!(s, V::C(_)) && seq_graph(s).is_some() => {
+                let g = seq_graph(s).unwrap_or_default();
+                let mut elem: Option<Ty> = None;
+                for (_, x) in &g {
+                    let t = self.ty_of(x).ok_or_else(|| {
+                        format!("SubSeq of a sequence whose element has no packed type: {x:?}")
+                    })?;
+                    elem = Some(match elem {
+                        None => t,
+                        Some(u) => Self::ty_join(&u, &t).ok_or_else(|| {
+                            format!("SubSeq of a sequence whose elements have no common packed type: {u:?} and {t:?}")
+                        })?,
+                    });
+                }
+                let (t, c) = self.as_packed(cx, s, &elem.unwrap_or(Ty::Bool))?;
+                self.seq_subseq(cx, &t, &c, m, k)
+            }
             ("Cardinality", [s]) => self.card(cx, s),
             ("AreConnectedIn", [m, k, g]) => self.are_connected(cx, m, k, g),
             ("Reduce", [r]) => self.dyadic_reduce(cx, r),
@@ -7093,6 +7112,30 @@ impl<'a> Gen<'a> {
         self.mem_through(cx, env, &x, s)
     }
 
+    /// `a \subseteq s` for `s` that `set_syntax` accepts and that has no value, such as
+    /// `{n \in Nat : n > 0}`: every element of `a` is in `s`, tested through its syntax as TLC
+    /// tests it. None when `s` has a value
+    fn subseteq_syntax(&self, cx: &mut Cx, env: &Env<'a>, a: &'a Ast, s: &'a Ast) -> R<Option<V>> {
+        if !self.set_syntax(env, s) {
+            return Ok(None);
+        }
+        let mut probe = cx.clone();
+        if self.ev(&mut probe, env, s).is_ok() {
+            return Ok(None);
+        }
+        let x = self.ev(cx, env, a)?;
+        let mut acc = V::C(CV::Bool(true));
+        for (e, g) in self.domain_of(cx, &x)? {
+            let Some(inside) = self.mem_through(cx, env, &V::C(e), s)? else {
+                return Ok(None);
+            };
+            let ng = self.not(cx, g)?;
+            let ok = self.or(cx, ng, inside)?;
+            acc = self.and(cx, acc, ok)?;
+        }
+        Ok(Some(acc))
+    }
+
     /// Whether `s` is a set `mem_through` reads through
     fn set_syntax(&self, env: &Env<'a>, s: &'a Ast) -> bool {
         match s {
@@ -7324,6 +7367,11 @@ impl<'a> Gen<'a> {
             && let Some(r) = self.mem_syntax(cx, env, a, b)?
         {
             return if op == "\\in" { Ok(r) } else { self.not(cx, r) };
+        }
+        if op == "\\subseteq"
+            && let Some(r) = self.subseteq_syntax(cx, env, a, b)?
+        {
+            return Ok(r);
         }
         // short-circuit forms first: TLC evaluates `=>` lazily
         if op == "=>" {

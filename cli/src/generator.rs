@@ -28,7 +28,7 @@ pub struct Generated {
     pub digest: String,
     /// The generator's `note:` lines other than unchecked ASSUMEs, such as liveness skipped
     pub notes: Vec<String>,
-    /// ASSUMEs the generator could not evaluate (`ASSUME 1 not checked: why`), which TLC
+    /// ASSUMEs the generator could not evaluate (`ASSUME at <where> not checked: why`), which TLC
     /// checks before the search; a pass holds only if they are TRUE
     pub unchecked_assumptions: Vec<String>,
     /// Words, slots, initial states and whether deadlock is checked
