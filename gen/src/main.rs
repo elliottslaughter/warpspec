@@ -1584,15 +1584,18 @@ fn compile_staged(
             if !d.params.is_empty() {
                 bail!("VIEW {n} takes arguments");
             }
+            // TLC replaces each constant definition by its value before it looks the view up,
+            // and rejects a value, but leaves a numeral or string literal a definition
+            let literal = !g.consts.contains_key(r) && matches!(d.body, Ast::Num(_) | Ast::Str(_));
             // staged by name, so a cfg value or substitution for it applies as anywhere else
             let body: &'static Ast = Box::leak(Box::new(Ast::Ident(n.clone())));
-            Some((n.as_str(), body))
+            Some((n.as_str(), body, literal))
         }
     };
     let view = match view_def {
         None => None,
-        Some((n, body)) => {
-            let (code, line) = view_code(&g, n, body, args.int_bits, &mut notes)?;
+        Some((n, body, literal)) => {
+            let (code, line) = view_code(&g, n, body, literal, args.int_bits, &mut notes)?;
             type_lines.push(line);
             notes.push(format!(
                 "VIEW {n}: states are fingerprinted by their view, so the first state found with each view stands for it, as in TLC; where states with one view differ in their successors, invariants or deadlock, which one is kept, and so the counts and verdict, depends on the exploration order, which can differ from TLC's even with one worker: TLC orders strings by their first appearance in the spec, and several threads or the GPU fix no order"
@@ -1692,7 +1695,7 @@ fn compile_staged(
         }
         // TLC fingerprints an initial state the CONSTRAINT keeps, so it evaluates the view
         // there, and keeps only the first state found with each view
-        if let (Some((n, body)), Some(vc)) = (view_def, &view) {
+        if let (Some((n, body, _)), Some(vc)) = (view_def, &view) {
             let mut cx = Cx {
                 init: true,
                 assigns: b.assigns.clone(),
@@ -2565,11 +2568,14 @@ fn failing_view(n: &str, why: &str, notes: &mut Vec<String>) -> Result<(ViewCode
 
 /// The cfg's VIEW `n`, defined as `body`, staged over `s` and packed into words of its own,
 /// with its type's line for the generated file's header. The type is the one `Gen::view_ty`
-/// derives from the staged value, so every view a state can have is encoded and none widens
+/// derives from the staged value, so every view a state can have is encoded and none widens.
+/// `literal` is whether `n` resolves to a definition whose body is a numeral or string
+/// literal, the one constant view TLC accepts
 fn view_code<'a>(
     g: &Gen<'a>,
     n: &str,
     body: &'a Ast,
+    literal: bool,
     int_bits: u32,
     notes: &mut Vec<String>,
 ) -> Result<(ViewCode, String)> {
@@ -2577,7 +2583,9 @@ fn view_code<'a>(
     let v = match g.ev(&mut cx, &None, body) {
         // TLC evaluates a view that reads no variable once, at startup, and rejects it when
         // that succeeds; one whose evaluation fails stays an expression, failing per state
-        Ok(V::C(_)) if cx.checks.is_empty() && !reads_state(g, body, &mut HashSet::new()) => {
+        Ok(V::C(_))
+            if !literal && cx.checks.is_empty() && !reads_state(g, body, &mut HashSet::new()) =>
+        {
             bail!(
                 "VIEW {n} reads no variable, and TLC rejects such a view (\"The view function {n} cannot be a constant\")"
             );
@@ -2924,7 +2932,7 @@ mod tests {
     /// cannot fingerprint, stops the run at the first state the constraints keep
     #[test]
     fn view_errors_and_substitutions_follow_tlc() {
-        let main = "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nZero == 0\nPass == x\nNatPair == <<x, Nat>>\nMixed == {TRUE, x}\nPicky == Assert(x < 2, \"bad view\")\nDivZero == 1 \\div 0\nLow == x < 5\nNone == x > 5\nSometimes == IF x = 0 THEN {TRUE} ELSE {TRUE, 1}\nTups == IF x = 0 THEN {<<1>>} ELSE {<<1>>, <<TRUE>>}\nTupRec == IF x = 0 THEN {<<1>>} ELSE {<<1>>, [a |-> 1]}\nNatOnly == Nat";
+        let main = "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nZero == 0\nPass == x\nNatPair == <<x, Nat>>\nMixed == {TRUE, x}\nPicky == Assert(x < 2, \"bad view\")\nDivZero == 1 \\div 0\nLow == x < 5\nNone == x > 5\nSometimes == IF x = 0 THEN {TRUE} ELSE {TRUE, 1}\nTups == IF x = 0 THEN {<<1>>} ELSE {<<1>>, <<TRUE>>}\nTupRec == IF x = 0 THEN {<<1>>} ELSE {<<1>>, [a |-> 1]}\nNatOnly == Nat\nSeven == 7\nYes == TRUE\nWord == \"w\"";
         let cfg = |rest: &str| format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{rest}");
         let run = |rest: &str| {
             compile_model("view-err", &[("Main", main)], &cfg(rest))
@@ -2934,6 +2942,10 @@ mod tests {
         // (cfg, initial states kept, init error, the view fails everywhere)
         let cases = [
             ("VIEW Zero\nCONSTANT Zero <- Pass\n", 3, false, false),
+            // TLC keeps a numeral or string literal a definition, so every state has one view
+            ("VIEW Zero\n", 1, false, false),
+            ("VIEW Word\n", 1, false, false),
+            ("VIEW Pass\nCONSTANT Pass <- Zero\n", 1, false, false),
             ("VIEW NatPair\n", 0, true, true),
             ("VIEW Mixed\n", 0, true, true),
             // the view is TRUE wherever it holds, so x = 0 stands for x = 1, and x = 2 fails
@@ -2964,8 +2976,9 @@ mod tests {
                 "{v}: {err:?}"
             );
         }
-        // TLC rejects a view that reads no variable once it evaluates, as a constant
-        for v in ["Zero", "NatOnly"] {
+        // TLC rejects a view that reads no variable once it evaluates, as a constant, except
+        // a numeral or string literal, which it never evaluates ahead
+        for v in ["NatOnly", "Yes", "Seven\nCONSTANT Seven = 7"] {
             let Err(err) =
                 compile_model("view-err", &[("Main", main)], &cfg(&format!("VIEW {v}\n")))
             else {
