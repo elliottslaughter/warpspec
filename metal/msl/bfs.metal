@@ -41,8 +41,9 @@ struct Args {
     uint pad;
 };
 
-/// 0 = the key was present, 1 = this call added it, 2 = the probe window is full
-inline uint ws_insert(device atomic_uint* t, uint k, ulong fp) {
+/// 0 = the key was present, 1 = this call added it, 2 = the probe window is full; `at` is
+/// the key's slot unless the window is full
+inline uint ws_insert_at(device atomic_uint* t, uint k, ulong fp, thread ulong& at) {
     ulong mask = (1ul << k) - 1ul;
     ulong i = fp >> (64u - k);
     uint sh = 32u - k;
@@ -72,11 +73,13 @@ inline uint ws_insert(device atomic_uint* t, uint k, ulong fp) {
             while (cl == 0) {
                 uint e = 0;
                 if (atomic_compare_exchange_weak_explicit(pl, &e, lw, memory_order_relaxed, memory_order_relaxed)) {
+                    at = i;
                     return 1;
                 }
                 cl = e;
             }
             if (cl == lw) {
+                at = i;
                 return 0;
             }
         }
@@ -84,6 +87,12 @@ inline uint ws_insert(device atomic_uint* t, uint k, ulong fp) {
         enc -= step;
     }
     return 2;
+}
+
+/// ws_insert_at for a caller that needs no slot
+inline uint ws_insert(device atomic_uint* t, uint k, ulong fp) {
+    ulong at;
+    return ws_insert_at(t, k, fp, at);
 }
 
 /// A 64-bit counter kept as two uints: an add that wraps the low word carries into the high
@@ -312,7 +321,8 @@ kernel void ws_step(
         ctl[CTL_STOPPED] = STOP_PAUSE;
         grid[0] = 0;
     } else {
-        grid[0] = (n + a.group - 1) / a.group;
+        // in 64 bits, so a count near 2^32 cannot wrap to no threadgroups
+        grid[0] = uint((ulong(n) + ulong(a.group) - 1ul) / ulong(a.group));
     }
 }
 

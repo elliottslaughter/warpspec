@@ -603,6 +603,57 @@ fn generator_names_what_keeps_a_model_off_the_gpu() {
         &["--skip-liveness"],
     );
     assert_eq!(v["blockers"], serde_json::json!([]), "{v}");
+    // Metal runs the liveness pass its lowering translated, so nothing keeps it off
+    let v = generate(
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounter.cfg",
+        &["--emit-msl", msl],
+    );
+    assert_eq!(v["blockers"], serde_json::json!([]), "{v}");
+    let m: Value =
+        serde_json::from_str(&std::fs::read_to_string(&meta).expect("metadata")).expect("JSON");
+    assert_eq!(
+        m["liveness"]["lowered"]["checks"].as_array().map(Vec::len),
+        Some(3),
+        "{m}"
+    );
+
+    // but not under a SYMMETRY, whose classes its pass does not reduce by
+    let spec = dir.path().join("SymOwner.tla");
+    std::fs::write(
+        &spec,
+        "---- MODULE SymOwner ----\nEXTENDS TLC\nCONSTANTS A, B\nVARIABLE owner\n\
+         Init == owner \\in {A, B}\nNext == owner' \\in {A, B}\n\
+         Spec == Init /\\ [][Next]_owner\nPerms == Permutations({A, B})\n\
+         Owned == [][owner' \\in {A, B}]_owner\n====\n",
+    )
+    .expect("write SymOwner.tla");
+    let cfg = dir.path().join("SymOwner.cfg");
+    std::fs::write(
+        &cfg,
+        "CONSTANTS A = A B = B\nSPECIFICATION Spec\nSYMMETRY Perms\nPROPERTY Owned\n",
+    )
+    .expect("write SymOwner.cfg");
+    let v = generate(
+        spec.to_str().expect("utf-8 path"),
+        cfg.to_str().expect("utf-8 path"),
+        &["--emit-msl", msl],
+    );
+    let b = &v["blockers"][0];
+    assert_eq!(v["blockers"].as_array().map(Vec::len), Some(1), "{v}");
+    assert_eq!(
+        (&b["kind"], &b["subject"]["name"]),
+        (&"liveness".into(), &"Owned".into()),
+        "{v}"
+    );
+    assert!(
+        b["reason"].as_str().expect("reason").contains("SYMMETRY"),
+        "{v}"
+    );
+    assert!(
+        b["hint"].as_str().expect("hint").contains("drop SYMMETRY"),
+        "{v}"
+    );
 
     // a PROPERTY that folds to TRUE leaves the liveness pass nothing to check
     let spec = dir.path().join("Toggle.tla");
@@ -1078,35 +1129,196 @@ State 6: <Send(p2,0)>
     }
 
     #[test]
-    fn liveness_goes_to_the_cpu_unless_gpu_is_required() {
-        let auto = run(&[
+    fn liveness_checks_on_metal_with_a_gpu_lasso() {
+        let ok = run(&[
             "check",
             "specs/regress/LiveCounter.tla",
-            "specs/regress/LiveCounterUnfair.cfg",
-            "--json",
-        ]);
-        assert_eq!(auto.status.code(), Some(13), "{}", stdout(&auto));
-        assert_eq!(json(&auto)["backend"], "cpu");
-
-        let gpu = run(&[
-            "check",
-            "specs/regress/LiveCounter.tla",
-            "specs/regress/LiveCounterUnfair.cfg",
+            "specs/regress/LiveCounter.cfg",
             "--gpu",
             "--json",
         ]);
-        assert_eq!(gpu.status.code(), Some(1), "{}", stdout(&gpu));
-        let v = json(&gpu);
-        assert_eq!(v["error"]["kind"], "usage", "{v}");
+        assert_eq!(ok.status.code(), Some(0), "{}", stdout(&ok));
+        let v = json(&ok);
+        assert_eq!(v["backend"], "metal");
+        assert_eq!(counts(&v), (4, 5, 4));
+
+        // with no fairness any state may stutter forever; neither pass looks for the
+        // shortest lasso, so Metal's need not be the CPU runner's, but its trace matches the
+        // lengths it reports and starts at an initial state
+        let fail = run(&[
+            "check",
+            "specs/regress/LiveCounter.tla",
+            "specs/regress/LiveCounterUnfair.cfg",
+            "--json",
+        ]);
+        assert_eq!(fail.status.code(), Some(13), "{}", stdout(&fail));
+        let v = json(&fail);
+        assert_eq!(v["backend"], "metal", "{v}");
+        assert_eq!(v["violation"]["kind"], "temporal");
+        assert_eq!(v["violation"]["property"], "ReachesN");
+        let lasso = &v["lasso_trace"];
+        let len = |k: &str| lasso[k].as_array().map_or(0, Vec::len) as u64;
         assert_eq!(
-            v["error"]["hint"],
-            "rerun with --skip-liveness to check safety on the GPU, leaving the liveness PROPERTIES unchecked, or rerun with --cpu",
+            v["violation"]["lasso"],
+            serde_json::json!({"stem": len("stem"), "cycle": len("cycle")}),
             "{v}"
         );
+        assert_eq!(len("cycle"), 1, "{v}");
+        let first = if len("stem") > 0 {
+            &lasso["stem"][0]
+        } else {
+            &lasso["cycle"][0]
+        };
+        assert_eq!(first["action"], "Initial predicate", "{v}");
+        assert_eq!(first["vars"]["x"], 0, "{v}");
+        assert_eq!(
+            lasso["back_to"],
+            serde_json::json!({"state": len("stem") + 1, "action": "Stuttering"}),
+            "{v}"
+        );
+
+        let stays_low = run(&[
+            "check",
+            "specs/regress/LiveCounter.tla",
+            "specs/regress/LiveCounterStaysLow.cfg",
+            "--gpu",
+        ]);
+        assert_eq!(stays_low.status.code(), Some(13));
+        let text = stdout(&stays_low);
+        assert!(
+            text.contains(concat!(
+                "Error: Temporal property StaysLow was violated.\n\n",
+                "Error: The following behavior constitutes a counter-example:\n\n",
+                "State 1: <Initial predicate>\nx = 0\n\n",
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains("State 4: <Inc>\nx = 3\n\nBack to state 1: <Reset>\n"),
+            "{text}"
+        );
+
+        // an action PROPERTY fails on Metal with no runner at all
+        let action = run(&[
+            "check",
+            "specs/regress/LiveCounter.tla",
+            "specs/regress/LiveCounterAction.cfg",
+            "--gpu",
+            "--json",
+        ]);
+        assert_eq!(action.status.code(), Some(12), "{}", stdout(&action));
+        let v = json(&action);
+        assert_eq!(v["backend"], "metal", "{v}");
+        assert_eq!(v["violation"]["kind"], "action");
+        assert_eq!(v["violation"]["property"], "OnlyInc");
+
+        // the CPU runner refuses --compact with the liveness pass too, so Metal stops
+        let compact = run(&[
+            "check",
+            "specs/regress/LiveCounter.tla",
+            "specs/regress/LiveCounter.cfg",
+            "--compact",
+            "16",
+            "--json",
+        ]);
+        assert_eq!(compact.status.code(), Some(1), "{}", stdout(&compact));
+        let v = json(&compact);
+        assert_eq!(v["error"]["kind"], "usage", "{v}");
+        assert!(
+            v["error"]["hint"]
+                .as_str()
+                .expect("hint")
+                .contains("--skip-liveness"),
+            "{v}"
+        );
+    }
+
+    /// A fixed --slots sizes the liveness recording's table too, though the safety search left
+    /// it over half full
+    #[test]
+    fn a_fixed_slots_sizes_the_liveness_pass() {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/LiveSlots.tla",
+            "cli/tests/specs/LiveSlots.cfg",
+            "--gpu",
+            "--slots",
+            "262144",
+            "--json",
+        ]);
+        assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+        let v = json(&out);
+        assert_eq!(v["backend"], "metal", "{v}");
+        assert_eq!(v["stats"]["distinct"], 160_000, "{v}");
+        assert_eq!(v["runner"]["extra"]["liveness"]["slots"], 262_144, "{v}");
+    }
+
+    /// A safety search that fills a fixed frontier sizes no liveness pass, and the invariant it
+    /// found violated is not the failure TLC reports first, so the CPU checks the model
+    #[test]
+    fn an_unsized_liveness_pass_goes_to_the_cpu() {
+        let args = [
+            "check",
+            "cli/tests/specs/LiveFrontier.tla",
+            "cli/tests/specs/LiveFrontier.cfg",
+            "--frontier",
+            "1",
+            "--no-trace",
+            "--json",
+        ];
+        let auto = run(&args);
+        assert_eq!(auto.status.code(), Some(12), "{}", stdout(&auto));
+        let v = json(&auto);
+        assert_eq!(v["backend"], "cpu", "{v}");
+        assert_eq!(v["violation"]["kind"], "initial", "{v}");
+        assert_eq!(v["violation"]["property"], "P", "{v}");
+        assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
         let b = &v["gpu_ineligible"]["blockers"][0];
-        assert_eq!(b["kind"], "liveness", "{v}");
-        assert_eq!(b["subject"]["name"], "ReachesN", "{v}");
-        assert_eq!(b["location"]["line"], 16, "{v}");
+        assert_eq!(b["kind"], "capacity", "{v}");
+        assert_eq!(b["subject"]["name"], "--frontier", "{v}");
+        assert!(
+            b["reason"]
+                .as_str()
+                .expect("reason")
+                .contains("sizes the Metal liveness pass"),
+            "{v}"
+        );
+
+        let gpu = run(&[&args[..], &["--gpu"]].concat());
+        assert_eq!(gpu.status.code(), Some(1), "{}", stdout(&gpu));
+        let v = json(&gpu);
+        assert_eq!(v["error"]["kind"], "capacity", "{v}");
+        let message = v["error"]["message"].as_str().expect("a message");
+        assert!(
+            message.starts_with("--gpu: the safety search that sizes"),
+            "{v}"
+        );
+        let hint = v["error"]["hint"].as_str().expect("a hint");
+        assert!(hint.contains("raise --frontier"), "{v}");
+        assert!(hint.contains("without --frontier"), "{v}");
+
+        // Init alone overfills the frontier, so the safety search never starts
+        let init = run(&[
+            "check",
+            "cli/tests/specs/LiveFrontier.tla",
+            "cli/tests/specs/LiveFrontierInit.cfg",
+            "--frontier",
+            "1",
+            "--no-trace",
+            "--json",
+        ]);
+        assert_eq!(init.status.code(), Some(12), "{}", stdout(&init));
+        let v = json(&init);
+        assert_eq!(v["backend"], "cpu", "{v}");
+        assert_eq!(v["violation"]["property"], "P", "{v}");
+        let b = &v["gpu_ineligible"]["blockers"][0];
+        assert!(
+            b["hint"]
+                .as_str()
+                .expect("hint")
+                .contains("raise --frontier to 2"),
+            "{v}"
+        );
     }
 
     #[test]

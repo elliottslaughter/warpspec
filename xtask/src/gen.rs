@@ -278,6 +278,13 @@ pub const GEN_MODELS: &[GenModel] = &[
         &[],
     ),
     m(
+        "live_strong",
+        "regress",
+        "LiveStrong.tla",
+        "LiveStrong.cfg",
+        &[],
+    ),
+    m(
         "live_unfair",
         "regress",
         "LiveCounter.tla",

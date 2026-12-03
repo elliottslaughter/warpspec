@@ -6,15 +6,19 @@
 //! msl/prelude.metal and msl/bfs.metal in-process with `newLibraryWithSource`, so a check
 //! needs neither rustc nor the Metal toolchain. When a search stops on a failure,
 //! `trace::Tracer` runs msl/trace.metal over the same model to reconstruct the shortest
-//! counterexample (`warpspec_trace::reconstruct`). The search and the tracer exist only on
-//! macOS; elsewhere this crate is just the platform-independent metadata
+//! counterexample (`warpspec_trace::reconstruct`). A model whose PROPERTIES need the liveness
+//! pass also gets msl/live.metal, which records the state graph and searches it for a fair
+//! accepting cycle (`live::run`). The searches and the tracer exist only on macOS; elsewhere
+//! this crate is just the platform-independent metadata
 
-pub use warpspec_lir::meta::{InvFailure, ModelMeta, Stop};
+pub use warpspec_lir::meta::{Check, Fair, InvFailure, LiveMeta, Liveness, ModelMeta, Node, Stop};
 
 #[cfg(target_os = "macos")]
 pub mod bfs;
 #[cfg(target_os = "macos")]
 pub mod compact;
+#[cfg(target_os = "macos")]
+pub mod live;
 #[cfg(target_os = "macos")]
 pub mod runtime;
 #[cfg(target_os = "macos")]
@@ -51,6 +55,8 @@ pub const KERNELS: &str = include_str!("../msl/bfs.metal");
 pub const TRACE_KERNELS: &str = include_str!("../msl/trace.metal");
 /// The compact visited set's kernels, compiled after `KERNELS` for a `--compact` search only
 pub const COMPACT_KERNELS: &str = include_str!("../msl/compact.metal");
+/// The liveness pass's kernels, compiled after `KERNELS` for the liveness pass only
+pub const LIVE_KERNELS: &str = include_str!("../msl/live.metal");
 /// The hand-ported EWD998 the runtime is checked against, with `EWD_N` defined
 pub const GOLDEN_EWD998: &str = include_str!("../msl/golden_ewd998.metal");
 
@@ -65,6 +71,14 @@ pub struct Model {
 impl Model {
     pub fn init_states(&self) -> usize {
         self.meta.init.len() / self.meta.words.max(1)
+    }
+
+    /// The liveness tables, when the model's PROPERTIES need the pass and its atoms lowered
+    pub fn live_meta(&self) -> Option<&LiveMeta> {
+        match &self.meta.liveness {
+            Some(Liveness::Lowered(m)) => Some(m),
+            _ => None,
+        }
     }
 
     /// The whole MSL program: defines, prelude, model, kernels
@@ -96,6 +110,14 @@ impl Model {
         let mut s = self.source();
         s.push('\n');
         s.push_str(COMPACT_KERNELS);
+        s
+    }
+
+    /// `source`, with the liveness pass's kernels after the BFS kernels
+    pub fn live_source(&self) -> String {
+        let mut s = self.source();
+        s.push('\n');
+        s.push_str(LIVE_KERNELS);
         s
     }
 }

@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use ty::{Edge, Layout, Reach, Step, Ty};
-use warpspec_lir::Dialect;
+use warpspec_lir::{Dialect, LiveOff};
 use warpspec_syntax::lower::{Ast, Def, Module};
 use warpspec_syntax::{Library, check_file};
 
@@ -2067,7 +2067,8 @@ fn main() -> Result<()> {
         .out
         .file_stem()
         .map_or_else(|| "model".into(), |s| s.to_string_lossy());
-    // each lowering's own blockers; liveness keeps the model off every GPU backend
+    // each lowering's own blockers: what it refused or, when it lowered the model, the
+    // PROPERTIES whose liveness pass that backend cannot run
     let mut refused: Vec<(Dialect, Vec<warpspec_lir::gpu::Blocker>)> = Vec::new();
     for (dialect, path) in &lowerings {
         // a model the lowering refuses still checks on the CPU, and the blockers say why
@@ -2081,11 +2082,14 @@ fn main() -> Result<()> {
                 match layout::describe(&model)
                     .and_then(|l| serde_json::to_value(l).map_err(|e| e.to_string()))
                 {
-                    Ok(layout) => meta["layout"] = layout,
+                    Ok(l) => meta["layout"] = l,
                     Err(e) => meta["layout_error"] = e.into(),
                 }
                 std::fs::write(path.with_extension("json"), serde_json::to_string(&meta)?)?;
-                refused.push((*dialect, Vec::new()));
+                let live = low.live_off.as_ref().map_or_else(Vec::new, |off| {
+                    gpu::liveness(&model, spec_src.as_ref(), off)
+                });
+                refused.push((*dialect, live));
             }
             Err(b) => {
                 // a caller that loads the paths must not find an earlier model's code there
@@ -2097,17 +2101,20 @@ fn main() -> Result<()> {
                         _ => {}
                     }
                 }
+                // the liveness PROPERTIES would not lift the refusal, so it stands alone
                 let bs = gpu::lowering(dialect.backend(), b, &model, spec_src.as_ref());
                 refused.push((*dialect, bs));
             }
         }
     }
-    let live = gpu::liveness(&model, spec_src.as_ref());
     match &args.gpu_eligibility {
         Some(path) => {
-            let mut blockers: Vec<&warpspec_lir::gpu::Blocker> =
-                refused.iter().flat_map(|(_, bs)| bs).collect();
-            blockers.extend(&live);
+            let mut blockers: Vec<warpspec_lir::gpu::Blocker> =
+                refused.into_iter().flat_map(|(_, bs)| bs).collect();
+            // with no lowering the backend is cuda-oxide, which has no liveness pass
+            if lowerings.is_empty() {
+                blockers = gpu::liveness(&model, spec_src.as_ref(), &LiveOff::Backend);
+            }
             std::fs::write(
                 path,
                 serde_json::to_string(&serde_json::json!({ "blockers": blockers }))?,
@@ -2115,7 +2122,7 @@ fn main() -> Result<()> {
         }
         None => {
             for (dialect, bs) in &refused {
-                for b in bs.iter().chain(&live) {
+                for b in bs {
                     eprintln!(
                         "note: the {} backend cannot check this model: {b}; {}",
                         dialect.backend(),

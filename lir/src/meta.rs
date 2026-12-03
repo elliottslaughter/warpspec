@@ -1,7 +1,7 @@
 //! What a GPU backend's host needs to know about a lowered model besides its code: words
-//! per state, Init's states, the invariants' names and how a stopped search reads. The
-//! generator writes it as JSON beside the MSL or CUDA C++ it lowers, and the Metal and CUDA
-//! hosts read it back
+//! per state, Init's states, the invariants' names, how a stopped search reads and the
+//! liveness pass the PROPERTIES need. The generator writes it as JSON beside the MSL or CUDA
+//! C++ it lowers, and the Metal and CUDA hosts read it back through [`ModelMeta::parse`]
 
 use serde::{Deserialize, Serialize};
 
@@ -22,10 +22,89 @@ pub struct ModelMeta {
     /// Flags on an invariant code for an evaluation error, or a value outside the encoding
     pub inv_eval_error: u32,
     pub inv_overflow: u32,
-    /// Whether the cfg's PROPERTIES need the liveness pass, which runs only on the CPU
-    pub live: bool,
+    /// The liveness pass the cfg's PROPERTIES need, or None when they need none. Required, so
+    /// metadata that predates it fails to parse unless it goes through [`ModelMeta::parse`]
+    // an explicit deserializer, since serde reads a missing Option field as None
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub liveness: Option<Liveness>,
     /// Whether the cfg has a SYMMETRY, under which Init's states are seeded in order
     pub symmetry: bool,
+}
+
+/// The liveness pass of a model whose PROPERTIES need one
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Liveness {
+    /// The `live` module's atoms are in the code as `live_state` and `live_step`
+    Lowered(LiveMeta),
+    /// The backend cannot run the pass, for the reason given; the CPU checks liveness
+    Unsupported(String),
+}
+
+/// The `live` module's tables (gen/src/emit.rs `live`), as the liveness kernels read them;
+/// [`crate::ir::Live`] serializes as this
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LiveMeta {
+    /// Atoms over one state, then atoms over a step `s -> t`
+    pub state_atoms: u32,
+    pub step_atoms: u32,
+    /// Labels of the state atoms, then the step atoms
+    pub atom_names: Vec<String>,
+    /// The SPECIFICATION's fairness constraints
+    pub fair: Vec<Fair>,
+    /// Property conjuncts checked on the initial states: (property, state atom)
+    pub init: Vec<(String, u32)>,
+    /// `[][A]_v` property conjuncts checked on every step Next generates: (property, step atom)
+    pub action: Vec<(String, u32)>,
+    /// One tableau per liveness check
+    pub checks: Vec<Check>,
+}
+
+/// `WF_v(A)` or `SF_v(A)`: the state atom `ENABLED <<A>>_v` and the step atom `<<A>>_v`
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Fair {
+    pub strong: bool,
+    pub enabled: u32,
+    pub step: u32,
+}
+
+/// One liveness check: the property, its tableau's nodes and acceptance sets (lists of node
+/// indices)
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Check {
+    pub property: String,
+    pub nodes: Vec<Node>,
+    pub accept: Vec<Vec<u32>>,
+}
+
+/// A tableau node: whether a behavior may start in it, its literals
+/// (`atom << 2 | step << 1 | positive`) and its successors
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Node {
+    pub init: bool,
+    pub lits: Vec<u32>,
+    pub succ: Vec<u32>,
+}
+
+impl LiveMeta {
+    /// u64 words of state atom bits per state, one at least
+    pub fn state_words(&self) -> usize {
+        (self.state_atoms as usize).div_ceil(64).max(1)
+    }
+
+    /// u64 words of step atom bits per edge, one at least
+    pub fn step_words(&self) -> usize {
+        (self.step_atoms as usize).div_ceil(64).max(1)
+    }
+
+    /// The label of state atom `code - 1` (`base` 0) or step atom `code - 1` (`base`
+    /// `state_atoms`), from a live function's 1-based error code
+    pub fn atom_name(&self, base: u32, code: u32) -> &str {
+        (base + code)
+            .checked_sub(1)
+            .and_then(|i| self.atom_names.get(i as usize))
+            .map_or("?", String::as_str)
+    }
 }
 
 /// Why a search stopped before exhausting the state space: the kernels' error bits, and the
@@ -55,8 +134,9 @@ impl std::fmt::Display for InvFailure {
 }
 
 impl ModelMeta {
-    /// The metadata of a lowered module, named `name` in reports
-    pub fn new(name: &str, m: &crate::ir::Meta) -> Self {
+    /// The metadata of a lowered module, named `name` in reports, whose PROPERTIES need
+    /// `liveness`
+    pub fn new(name: &str, m: &crate::ir::Meta, liveness: Option<Liveness>) -> Self {
         Self {
             name: name.to_string(),
             words: m.words as usize,
@@ -66,9 +146,33 @@ impl ModelMeta {
             invariant_names: m.invariant_names.clone(),
             inv_eval_error: m.inv_eval_error,
             inv_overflow: m.inv_overflow,
-            live: m.live,
+            liveness,
             symmetry: m.symmetry,
         }
+    }
+
+    /// Parses the generator's metadata. A generator older than the liveness lowering writes
+    /// `"live": true` where this one writes `liveness`; such a model's liveness counts as not
+    /// lowered, so the CPU checks it rather than a GPU passing it unchecked
+    pub fn parse(mut json: serde_json::Value) -> Result<Self, serde_json::Error> {
+        if let Some(o) = json.as_object_mut()
+            && !o.contains_key("liveness")
+            && let Some(live) = o.remove("live")
+        {
+            let liveness = match live.as_bool() {
+                Some(false) => serde_json::Value::Null,
+                _ => serde_json::json!({
+                    "unsupported": "the model was lowered by a generator that predates the GPU liveness pass; update tla-gpu-gen or clear the cache"
+                }),
+            };
+            o.insert("liveness".into(), liveness);
+        }
+        serde_json::from_value(json)
+    }
+
+    /// Whether the cfg's PROPERTIES need the liveness pass
+    pub fn live(&self) -> bool {
+        self.liveness.is_some()
     }
 
     pub fn init_states(&self) -> usize {
@@ -128,9 +232,35 @@ mod tests {
             invariant_names: vec!["TypeOK".into(), "Safe".into()],
             inv_eval_error: 1 << 30,
             inv_overflow: 1 << 29,
-            live: false,
+            liveness: None,
             symmetry: false,
         }
+    }
+
+    /// Metadata from a generator that predates the liveness lowering never reads as a model
+    /// without liveness checks
+    #[test]
+    fn older_metadata_leaves_liveness_to_the_cpu() {
+        let mut json = serde_json::to_value(meta()).expect("serialize");
+        let o = json.as_object_mut().expect("an object");
+        o.remove("liveness");
+        let with = |live: Option<bool>| {
+            let mut j = json.clone();
+            if let Some(l) = live {
+                j["live"] = serde_json::json!(l);
+            }
+            ModelMeta::parse(j)
+        };
+        assert!(matches!(
+            with(Some(true)).expect("parses").liveness,
+            Some(Liveness::Unsupported(_))
+        ));
+        assert_eq!(with(Some(false)).expect("parses").liveness, None);
+        assert!(with(None).is_err());
+        assert_eq!(
+            ModelMeta::parse(serde_json::to_value(meta()).expect("serialize")).expect("parses"),
+            meta()
+        );
     }
 
     #[test]

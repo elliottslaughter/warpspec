@@ -31,19 +31,80 @@ pub use rust::lower;
 pub struct Lowered {
     pub code: String,
     pub meta: ModelMeta,
+    /// Why the backend cannot run the liveness pass the cfg's PROPERTIES need, if it cannot
+    pub live_off: Option<LiveOff>,
+}
+
+/// Why a backend cannot run a model's liveness pass
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveOff {
+    /// The backend has no liveness pass (CUDA)
+    Backend,
+    /// The atoms are outside what the lowering translates, for the reason given
+    Atoms(String),
+    /// The cfg has a SYMMETRY, by which Metal's pass does not reduce its graph
+    Symmetry,
+}
+
+impl LiveOff {
+    /// The reason, as the metadata gives it, for the backend `dialect` targets
+    pub fn why(&self, dialect: Dialect) -> String {
+        match self {
+            LiveOff::Backend => format!("the {} backend has no liveness pass", dialect.backend()),
+            LiveOff::Atoms(why) => why.clone(),
+            LiveOff::Symmetry => {
+                "the Metal liveness pass does not reduce its graph by the cfg's SYMMETRY".into()
+            }
+        }
+    }
 }
 
 /// Lowers the generator's Rust model `src`, named `name` in reports, to `dialect`, or gives
-/// what keeps it off that backend
+/// what keeps it off that backend. Only Metal runs the liveness pass, and atoms it cannot run
+/// leave the safety lowering intact, saying why in [`Lowered::live_off`]
 pub fn lower_model(src: &str, name: &str, dialect: Dialect) -> Result<Lowered, Blocker> {
-    let module = lower(src)?;
-    let mut code = emit(&module, dialect)?;
+    let mut module = lower(src)?;
+    let has_pass = dialect == Dialect::Msl;
+    if !has_pass && module.live != ir::Liveness::Off {
+        module.live = ir::Liveness::Unsupported(LiveOff::Backend.why(dialect));
+    }
+    let mut code = match emit(&module, dialect) {
+        // atoms the dialect cannot hold, such as a 128-bit value, cost the liveness pass only
+        Err(b) if matches!(module.live, ir::Liveness::Lowered(_)) => {
+            module.live = ir::Liveness::Unsupported(b.reason);
+            emit(&module, dialect)?
+        }
+        r => r?,
+    };
     // Metal reconstructs counterexample traces on the GPU, from the slot that built each state
     if dialect == Dialect::Msl {
         code += &msl_trace::traced_successors(&module)?;
     }
+    let unsupported = |off: LiveOff| {
+        let why = off.why(dialect);
+        (Some(off), Some(meta::Liveness::Unsupported(why)))
+    };
+    let (live_off, liveness) = match &module.live {
+        ir::Liveness::Off => (None, None),
+        _ if !has_pass => unsupported(LiveOff::Backend),
+        ir::Liveness::Unsupported(why) => unsupported(LiveOff::Atoms(why.clone())),
+        // the CPU pass checks a SYMMETRY model's initial and `[][A]_v` PROPERTIES (the
+        // generator refuses temporal ones) over the reduced graph; the Metal recording keeps
+        // every state
+        ir::Liveness::Lowered(_) if module.meta.symmetry => unsupported(LiveOff::Symmetry),
+        // the tables serialize as the host reads them
+        ir::Liveness::Lowered(l) => {
+            match serde_json::to_value(l).and_then(serde_json::from_value::<meta::LiveMeta>) {
+                Ok(l) => (None, Some(meta::Liveness::Lowered(l))),
+                Err(e) => unsupported(LiveOff::Atoms(format!(
+                    "the liveness tables do not parse: {e}"
+                ))),
+            }
+        }
+    };
     Ok(Lowered {
         code,
-        meta: ModelMeta::new(name, &module.meta),
+        meta: ModelMeta::new(name, &module.meta, liveness),
+        live_off,
     })
 }

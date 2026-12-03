@@ -106,8 +106,10 @@ fn load(cu: &Path) -> Result<Model, Stop> {
             )
         })
     };
-    let meta: ModelMeta =
-        serde_json::from_str(&read(&cu.with_extension("json"))?).map_err(|e| {
+    // through `parse`, which reads an older generator's metadata too
+    let meta = serde_json::from_str(&read(&cu.with_extension("json"))?)
+        .and_then(ModelMeta::parse)
+        .map_err(|e| {
             Stop::new(
                 StopKind::Generation,
                 format!("the CUDA C++ model's metadata: {e}"),
@@ -148,7 +150,7 @@ pub fn stage(
     // the hook for GPU liveness: a model whose PROPERTIES need the liveness pass never gets
     // here (the generator's eligibility sends it to the CPU), so a GPU liveness pass would
     // lift that blocker for CUDA and run after the safety search below
-    debug_assert!(!model.meta.live || opts.generator.skip_liveness);
+    debug_assert!(!model.meta.live() || opts.generator.skip_liveness);
 
     let cache_dir = (!opts.no_cache).then(|| cache.root.join("cuda"));
     if opts.progress {

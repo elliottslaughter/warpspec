@@ -75,7 +75,7 @@ fn toy() -> Model {
             invariant_names: vec!["Bounded".into()],
             inv_eval_error: 0,
             inv_overflow: 0,
-            live: false,
+            liveness: None,
             symmetry: false,
         },
         cu: TOY.into(),

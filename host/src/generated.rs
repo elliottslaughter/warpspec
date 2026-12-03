@@ -441,6 +441,7 @@ models! {
     trace_twoinv => "../../model/gen/trace_twoinv.rs",
     live_stayslow => "../../model/gen/live_stayslow.rs",
     live_weak => "../../model/gen/live_weak.rs",
+    live_strong => "../../model/gen/live_strong.rs",
     live_unfair => "../../model/gen/live_unfair.rs",
     live_eachdone => "../../model/gen/live_eachdone.rs",
     live_loop => "../../model/gen/live_loop.rs",
