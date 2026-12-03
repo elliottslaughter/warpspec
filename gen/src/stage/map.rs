@@ -193,11 +193,13 @@ impl<'a> Gen<'a> {
     /// the same value at each key in it
     pub(super) fn map_eq(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
         let Some(keys) = self.map_keys(a, b) else {
+            self.not_fn_error(cx, a, b);
             return Ok(V::C(CV::Bool(false)));
         };
         let (Some((da, va)), Some((db, vb))) =
             (self.as_map(cx, a, &keys)?, self.as_map(cx, b, &keys)?)
         else {
+            self.not_fn_error(cx, a, b);
             return Ok(V::C(CV::Bool(false)));
         };
         let mut acc = self.masks_eq(cx, &da, &db)?;
@@ -209,7 +211,17 @@ impl<'a> Gen<'a> {
             if !may(&da, i) || !may(&db, i) {
                 continue;
             }
-            let same = self.eq(cx, &va[i], &vb[i])?;
+            // TLC compares values in key order only once the domains match, stopping at the
+            // first that differs, so an error comparing this pair is raised only then
+            let bit = self.dom_bit(cx, &da, i);
+            let reached = self.and(cx, acc.clone(), bit)?;
+            let same = match &reached {
+                V::C(CV::Bool(true)) => self.eq(cx, &va[i], &vb[i])?,
+                r => {
+                    let cs = bv(r)?;
+                    Self::under(cx, &cs, true, |cx| self.eq(cx, &va[i], &vb[i]))?
+                }
+            };
             if matches!(same, V::C(CV::Bool(true))) {
                 continue;
             }
@@ -219,6 +231,19 @@ impl<'a> Gen<'a> {
             acc = self.and(cx, acc, ok)?;
         }
         Ok(acc)
+    }
+
+    /// TLC's error comparing a function with a value that is no function, such as an integer
+    /// or a set; a model value is only unequal to it
+    fn not_fn_error(&self, cx: &mut Cx, a: &V, b: &V) {
+        let no_fn = |v: &V| match v {
+            V::C(c) => !matches!(c, CV::Model(_) | CV::Tup(_) | CV::Rec(_) | CV::Fun(_)),
+            V::I(_) | V::B(_) | V::Set(..) | V::Elems(_) | V::X(_) => true,
+            _ => false,
+        };
+        if no_fn(a) || no_fn(b) {
+            self.check(cx, "false".into(), Kind::Error);
+        }
     }
 
     /// IF c THEN a ELSE b for function-like values, one of them a map
@@ -461,7 +486,7 @@ impl<'a> Gen<'a> {
         dom: &[(String, u64)],
         vals: &[V],
         d: &V,
-        vals_in: impl Fn(&CV) -> V,
+        vals_in: impl Fn(&CV) -> Option<V>,
     ) -> R<V> {
         let same = self.eq(cx, &V::Set(keys.clone(), dom.to_vec()), d)?;
         let mut acc = same;
@@ -469,10 +494,11 @@ impl<'a> Gen<'a> {
             if matches!(acc, V::C(CV::Bool(false))) {
                 break;
             }
-            if !may(dom, i) {
+            // a key outside the set's domain makes the domains differ, which `same` settles
+            let (true, Some(s)) = (may(dom, i), vals_in(&keys.list[i])) else {
                 continue;
-            }
-            let inside = self.mem(cx, &vals[i], &vals_in(&keys.list[i]))?;
+            };
+            let inside = self.mem(cx, &vals[i], &s)?;
             let bit = self.dom_bit(cx, dom, i);
             let out = self.not(cx, bit)?;
             let ok = self.or(cx, out, inside)?;
@@ -490,20 +516,19 @@ impl<'a> Gen<'a> {
         let set = |c: &CV| V::C(c.clone());
         Ok(match sym {
             Sym::FuncSet(d, c) => {
-                self.map_in_fns(cx, keys, dom, vals, &V::C(d.clone()), |_| set(c))?
+                self.map_in_fns(cx, keys, dom, vals, &V::C(d.clone()), |_| Some(set(c)))?
             }
             Sym::Product(ss) => {
                 let d = CV::set((1..=ss.len() as i64).map(CV::Int).collect());
-                self.map_in_fns(cx, keys, dom, vals, &V::C(d), |k| match k {
-                    CV::Int(i) => set(&ss[*i as usize - 1]),
-                    _ => unreachable!(),
+                self.map_in_fns(cx, keys, dom, vals, &V::C(d), |k| {
+                    product_part(ss, k).map(set)
                 })?
             }
             Sym::RecSet(fs) => {
+                self.record_check(cx, keys, dom)?;
                 let d = CV::set(fs.iter().map(|(n, _)| CV::Str(n.clone())).collect());
-                self.map_in_fns(cx, keys, dom, vals, &V::C(d), |k| match k {
-                    CV::Str(n) => set(&fs.iter().find(|(m, _)| m == n).unwrap().1),
-                    _ => unreachable!(),
+                self.map_in_fns(cx, keys, dom, vals, &V::C(d), |k| {
+                    record_part(fs, k).map(set)
                 })?
             }
             Sym::Seq(e) => {
@@ -515,6 +540,10 @@ impl<'a> Gen<'a> {
                     prefix.push(i);
                     let hit = self.masks_eq(cx, dom, &const_words(keys, prefix.iter().copied()))?;
                     any = self.or(cx, any, hit)?;
+                }
+                // TLC stops on a function that is no sequence rather than finding it outside
+                if !matches!(any, V::C(CV::Bool(true))) {
+                    self.check(cx, bv(&any)?, Kind::Error);
                 }
                 let mut acc = any;
                 for &i in &prefix {
@@ -543,7 +572,11 @@ impl<'a> Gen<'a> {
                 let out = self.not(cx, out)?;
                 self.and(cx, inside, out)?
             }
-            Sym::Nat | Sym::Int | Sym::Str | Sym::Subset(_) => V::C(CV::Bool(false)),
+            // TLC stops on a function tested against a set of numbers, strings or sets
+            Sym::Nat | Sym::Int | Sym::Str | Sym::Subset(_) => {
+                self.check(cx, "false".into(), Kind::Error);
+                V::C(CV::Bool(false))
+            }
         })
     }
 
@@ -554,24 +587,44 @@ impl<'a> Gen<'a> {
             unreachable!()
         };
         Ok(match sx {
-            SetX::FuncSet(d, c) => self.map_in_fns(cx, keys, dom, vals, d, |_| c.clone())?,
+            SetX::FuncSet(d, c) => self.map_in_fns(cx, keys, dom, vals, d, |_| Some(c.clone()))?,
             SetX::Product(ss) => {
                 let d = CV::set((1..=ss.len() as i64).map(CV::Int).collect());
-                self.map_in_fns(cx, keys, dom, vals, &V::C(d), |k| match k {
-                    CV::Int(i) => ss[*i as usize - 1].clone(),
-                    _ => unreachable!(),
+                self.map_in_fns(cx, keys, dom, vals, &V::C(d), |k| {
+                    product_part(ss, k).cloned()
                 })?
             }
             SetX::RecSet(fs) => {
+                self.record_check(cx, keys, dom)?;
                 let d = CV::set(fs.iter().map(|(n, _)| CV::Str(n.clone())).collect());
-                self.map_in_fns(cx, keys, dom, vals, &V::C(d), |k| match k {
-                    CV::Str(n) => fs.iter().find(|(m, _)| m == n).unwrap().1.clone(),
-                    _ => unreachable!(),
+                self.map_in_fns(cx, keys, dom, vals, &V::C(d), |k| {
+                    record_part(fs, k).cloned()
                 })?
             }
-            SetX::Subset(_) => V::C(CV::Bool(false)),
+            SetX::Subset(_) => {
+                self.check(cx, "false".into(), Kind::Error);
+                V::C(CV::Bool(false))
+            }
             SetX::Guarded(_) => return self.mem_guarded(cx, x, sx),
         })
+    }
+
+    /// TLC's error testing a function that is no record against a record set: one whose
+    /// domain holds a key that is no string
+    fn record_check(&self, cx: &mut Cx, keys: &Univ, dom: &[(String, u64)]) -> R<()> {
+        let mut ok = V::C(CV::Bool(true));
+        for (i, k) in keys.list.iter().enumerate() {
+            if matches!(k, CV::Str(_)) || !may(dom, i) {
+                continue;
+            }
+            let bit = self.dom_bit(cx, dom, i);
+            let out = self.not(cx, bit)?;
+            ok = self.and(cx, ok, out)?;
+        }
+        if !matches!(ok, V::C(CV::Bool(true))) {
+            self.check(cx, bv(&ok)?, Kind::Error);
+        }
+        Ok(())
     }
 
     // ---- packing --------------------------------------------------------------------
@@ -695,10 +748,12 @@ impl<'a> Gen<'a> {
                 .ok_or_else(|| format!("initial value {v} has {k} outside its keys"))?;
             let p = dom[i / 64];
             words[p.w] |= 1 << (p.off + (i % 64) as u32);
+            // a zero-bit value still has to be the one value its type holds
+            let bits = self.encode_const(val, &x)?;
             let p = vals[i];
             if p.width > 0 {
                 // each value is one leaf, so it fits a word
-                let bits = u64::try_from(self.encode_const(val, &x)?)
+                let bits = u64::try_from(bits)
                     .map_err(|_| format!("initial value {x} is wider than a word"))?;
                 words[p.w] |= bits << p.off;
             }
@@ -777,9 +832,6 @@ impl<'a> Gen<'a> {
             }
         }
         for (i, (x, p)) in vs.iter().zip(vals).enumerate() {
-            if p.width == 0 {
-                continue;
-            }
             // a value read from this leaf under an unchanged domain is still in place
             if dom_same
                 && let V::I(c) | V::B(c) | V::E(_, c) | V::Seq(_, c) = x
@@ -796,7 +848,11 @@ impl<'a> Gen<'a> {
                     format!("(if {cs} {{ {e} }} else {{ 0u64 }})")
                 }
             };
-            out.push((p.w, p.off, p.width, code));
+            // a zero-bit value is encoded only for the checks that it is the one value
+            // its type holds
+            if p.width > 0 {
+                out.push((p.w, p.off, p.width, code));
+            }
         }
         Ok(())
     }
@@ -889,13 +945,17 @@ impl<'a> Gen<'a> {
     /// The key a function constructor's bounds name in `env`: the bound value, or the tuple of
     /// them for several names
     pub(super) fn bound_key(&self, env: &Env<'a>, bounds: &[tla_mc::ast::Bound]) -> CV {
+        let val = |n: &String| match super::lookup(env, n) {
+            Some(Bind::Val(V::C(x))) => x.clone(),
+            _ => unreachable!(),
+        };
+        // a tuple bound `<<x, y>> \in S` names one component, the tuple it binds
         let mut key = Vec::new();
         for b in bounds {
-            for n in &b.names {
-                match super::lookup(env, n) {
-                    Some(Bind::Val(V::C(x))) => key.push(x.clone()),
-                    _ => unreachable!(),
-                }
+            if b.tuple {
+                key.push(CV::Tup(b.names.iter().map(val).collect()));
+            } else {
+                key.extend(b.names.iter().map(val));
             }
         }
         if key.len() == 1 {
@@ -903,5 +963,21 @@ impl<'a> Gen<'a> {
         } else {
             CV::Tup(key)
         }
+    }
+}
+
+/// The component of a product `ss` at key `k`, if `k` is one of its indices 1..n
+fn product_part<'s, T>(ss: &'s [T], k: &CV) -> Option<&'s T> {
+    match k {
+        CV::Int(i) if *i >= 1 => ss.get(*i as usize - 1),
+        _ => None,
+    }
+}
+
+/// The set of a record set's field `k`, if `k` names one of its fields
+fn record_part<'s, T>(fs: &'s [(String, T)], k: &CV) -> Option<&'s T> {
+    match k {
+        CV::Str(n) => fs.iter().find(|(m, _)| m == n).map(|(_, s)| s),
+        _ => None,
     }
 }

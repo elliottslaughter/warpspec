@@ -101,3 +101,52 @@ Inv == (CHOOSE g \in {[x \in d |-> k] : k \in d} : TRUE) /= <<>>
         "unexpected refusal: {err}"
     );
 }
+
+#[test]
+fn symmetry_over_map_values_stored_differently_is_refused() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("maps_sym_refuse");
+    std::fs::create_dir_all(&dir).unwrap();
+    let spec = dir.join("SymVals.tla");
+    let cfg = dir.join("SymVals.cfg");
+    // f[a]'s values range over 0..64 and f[b]'s over 1..65, so swapping a and b cannot move
+    // a value's bits as they are
+    std::fs::write(
+        &spec,
+        r"---- MODULE SymVals ----
+EXTENDS Integers, TLC
+CONSTANTS a, b
+VARIABLE f
+P(x, y) == [k \in {a, b} |-> IF k = a THEN x ELSE y]
+Init == f \in {P([i \in {0} |-> 1], [i \in {0} |-> 2]), P([i \in {0} |-> 2], [i \in {0} |-> 1]),
+               P([i \in {0, 1} |-> 0], [i \in {0, 1} |-> 65]), P([i \in {1} |-> 64], [i \in {1} |-> 1])}
+Next == UNCHANGED f
+Sym == Permutations({a, b})
+====
+",
+    )
+    .unwrap();
+    std::fs::write(
+        &cfg,
+        "CONSTANTS a = a\n b = b\nINIT Init\nNEXT Next\nSYMMETRY Sym\n",
+    )
+    .unwrap();
+    let g = generate(&spec, &cfg, &dir.join("out.rs"));
+    assert!(
+        !g.status.success(),
+        "a symmetry it cannot apply was generated"
+    );
+    let err = String::from_utf8_lossy(&g.stderr);
+    assert!(
+        err.contains("f[a]: its values' type differs from its symmetric image's"),
+        "unexpected refusal: {err}"
+    );
+}
+
+#[test]
+fn quantifier_errors_over_runtime_members_are_staged_apart() {
+    // which member TLC reaches first is unknown, so an error a deciding member may
+    // pre-empt stops the run as an overflow, and one no member pre-empts is TLC's error
+    let src = generate_and_build("MapQuant.tla", "MapQuantOrder.cfg");
+    assert!(src.contains("pub const INVARIANT_NAMES"));
+    assert!(src.contains("Order"));
+}

@@ -380,6 +380,12 @@ impl Emit<'_> {
                     "{path}: a function over different keys than its symmetric image's, so SYMMETRY does not apply"
                 ));
             }
+            // values copy bit for bit, so both maps must store them the same way
+            (Lay::Map { val: t, .. }, Lay::Map { val: t2, .. }) if encoding(t) != encoding(t2) => {
+                return Err(format!(
+                    "{path}: its values' type differs from its symmetric image's ({t:?} against {t2:?}), so SYMMETRY does not apply"
+                ));
+            }
             (
                 Lay::Map {
                     keys,

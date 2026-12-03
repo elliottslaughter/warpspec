@@ -1420,6 +1420,108 @@
           "result": "safety failure: TypeOK"
         }
       ]
+    },
+    {
+      "path": "specs/regress/MapZeroBit.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapZeroBit.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 5,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapCmpErr.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapCmpErrCmpInt.cfg",
+          "result": "evaluation error: CmpInt"
+        },
+        {
+          "path": "specs/regress/MapCmpErrInNat.cfg",
+          "result": "evaluation error: InNat"
+        },
+        {
+          "path": "specs/regress/MapCmpErrInSeq.cfg",
+          "result": "evaluation error: InSeq"
+        },
+        {
+          "path": "specs/regress/MapCmpErrInRec.cfg",
+          "result": "evaluation error: InRec"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapMember.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapMember.cfg",
+          "result": "success",
+          "distinctStates": 12,
+          "totalStates": 36,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapTupleKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapTupleKey.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapExceptErr.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapExceptErr.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapApplyInv.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapApplyInv.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapQuant.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapQuantSome.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapQuantAll.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapQuantErr.cfg",
+          "result": "evaluation error: Err"
+        },
+        {
+          "path": "specs/regress/MapQuantOrder.cfg",
+          "result": "evaluation error"
+        }
+      ]
     }
   ]
 }

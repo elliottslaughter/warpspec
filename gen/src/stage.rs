@@ -1438,8 +1438,11 @@ impl<'a> Gen<'a> {
                 // compare element by element of the universe
                 let mut acc = C(CV::Bool(false));
                 for (i, x) in u.list.iter().enumerate() {
-                    let hit = B(self.t(cx, "bool", format!("{c} == {i}")));
-                    let same = self.eq(cx, &C(x.clone()), other)?;
+                    let cs = self.t(cx, "bool", format!("{c} == {i}"));
+                    // an error comparing this member, such as a function with an integer, is
+                    // raised only where the enum holds it
+                    let same = Self::under(cx, &cs, true, |cx| self.eq(cx, &C(x.clone()), other))?;
+                    let hit = B(cs);
                     let both = self.and(cx, hit, same)?;
                     acc = self.or(cx, acc, both)?;
                 }
@@ -4316,6 +4319,90 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// `\\A` (`forall`) or `\\E` over runtime members, such as functions whose domain varies,
+    /// whose order TLC visits them in (value order) is not known at generation. Without an
+    /// error the result is the same in any order. With one, TLC raises it when no member
+    /// decides the quantifier, since it then visits every member; when one does, whether TLC
+    /// reaches the error first depends on that order, so the run stops as one it cannot
+    /// reproduce
+    fn quant_unordered(
+        &self,
+        cx: &mut Cx,
+        forall: bool,
+        combos: Vec<(Env<'a>, V)>,
+        body: &'a Ast,
+    ) -> R<V> {
+        use V::*;
+        let mut errs = Vec::new();
+        let mut decides = Vec::new();
+        let mut outs = Vec::new();
+        for (e2, g) in combos {
+            if matches!(g, C(CV::Bool(false))) {
+                continue;
+            }
+            let (v, err) =
+                self.errors_apart(cx, |cx| match self.ev_after(cx, &e2, &g, true, body) {
+                    Ok(v) => Ok(Some(v)),
+                    Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => Ok(None),
+                    Err(m) => Err(m),
+                })?;
+            // a body TLC cannot evaluate on this member is its error wherever it is present
+            let Some(v) = v else {
+                errs.push(g);
+                continue;
+            };
+            let ok = self.not(cx, err.clone())?;
+            let out = if forall { self.not(cx, v)? } else { v };
+            let out = self.and(cx, g, out)?;
+            decides.push(self.and(cx, out.clone(), ok)?);
+            errs.push(err);
+            outs.push(out);
+        }
+        let err = self.any(cx, errs)?;
+        let decided = self.any(cx, decides)?;
+        let undecided = self.not(cx, decided.clone())?;
+        let raised = self.and(cx, err.clone(), undecided)?;
+        let raised = self.not(cx, raised)?;
+        self.check(cx, bv(&raised)?, Kind::Error);
+        let unordered = self.and(cx, err, decided)?;
+        let unordered = self.not(cx, unordered)?;
+        self.check(cx, bv(&unordered)?, Kind::Overflow);
+        let some = self.any(cx, outs)?;
+        if forall { self.not(cx, some) } else { Ok(some) }
+    }
+
+    /// Stages `f` with the TLC evaluation-error checks it raises taken out, returning when
+    /// one of them fails, for the caller to raise as it decides; other checks stay raised
+    fn errors_apart<T>(&self, cx: &mut Cx, f: impl FnOnce(&mut Cx) -> R<T>) -> R<(T, V)> {
+        let n = cx.checks.len();
+        let ne = cx.err_at.len();
+        let raised = cx.raised;
+        let logged: Vec<(usize, usize)> =
+            cx.logs.iter().map(|l| (l.entries.len(), l.count)).collect();
+        let was = std::mem::replace(&mut cx.no_merge, true);
+        let r = f(cx);
+        cx.no_merge = was;
+        let added: Vec<(String, Kind)> = cx.checks.drain(n..).collect();
+        cx.err_at.truncate(ne);
+        cx.check_ix.retain(|_, (i, _, _)| *i < n);
+        cx.raised = raised;
+        for (l, (k, count)) in cx.logs.iter_mut().zip(logged) {
+            l.entries.truncate(k);
+            l.ix.retain(|_, j| *j < k);
+            l.count = count;
+        }
+        let v = r?;
+        let mut fails = Vec::new();
+        for (code, kind) in added {
+            if kind == Kind::Error {
+                fails.push(V::B(self.t(cx, "bool", format!("!({code})"))));
+            } else {
+                self.push_check(cx, code, kind);
+            }
+        }
+        Ok((v, self.any(cx, fails)?))
+    }
+
     /// Stages `f` once per branch under `key`: a later use on this branch, or on a branch
     /// forked from it, reuses the value and raises again the checks staging raised, guarded
     /// by that use's conds
@@ -6463,6 +6550,15 @@ impl<'a> Gen<'a> {
                 }
             }
         };
+        // TLC evaluates the whole path before it looks a key up, so an error in a later index
+        // is raised even where an earlier key is absent and the value stays as it is
+        for el in rest {
+            if let PathEl::Idx(args) = el {
+                for a in args {
+                    self.ev(cx, env, a)?;
+                }
+            }
+        }
         if let V::Seq(t, c) = &v {
             return self.seq_except(cx, env, t, c, &key, rest, e);
         }
@@ -6761,12 +6857,20 @@ impl<'a> Gen<'a> {
                 let mut fails = Vec::new();
                 let mut oks = C(CV::Bool(true));
                 let mut open = C(CV::Bool(true));
+                // TLC visits a set's members in value order, which runtime members such as
+                // functions whose domain varies have no static listing of
+                let mut unordered = false;
                 let combos: Vec<(Env<'a>, V)> = match &bounds[..] {
                     // one name over a set: a set of runtime members binds each member
                     [b] if !b.tuple && b.names.len() == 1 => {
                         let s = self.ev(cx, env, &b.set)?;
                         match &s {
-                            V::X(sx) if let SetX::Guarded(ms) = &**sx => {
+                            // constant members range in value order, as `domain_of` lists them
+                            V::X(sx)
+                                if let SetX::Guarded(ms) = &**sx
+                                    && ms.iter().any(|(m, _)| !is_const(m)) =>
+                            {
+                                unordered = ms.len() > 1;
                                 self.guarded_bindings(env, &b.names[0], ms)
                             }
                             _ => Self::tlc_sorted(self.domain_of(cx, &s)?)
@@ -6781,6 +6885,9 @@ impl<'a> Gen<'a> {
                         .map(|(e2, g, _)| (e2, g))
                         .collect(),
                 };
+                if unordered {
+                    return self.quant_unordered(cx, *forall, combos, body);
+                }
                 for (e2, g) in combos {
                     if matches!(g, C(CV::Bool(false))) {
                         continue;
@@ -7023,20 +7130,7 @@ impl<'a> Gen<'a> {
                     return self.map_cons(cx, picked, body);
                 }
                 for (e2, _, _) in combos {
-                    let mut key = Vec::new();
-                    for b in bounds {
-                        for n in &b.names {
-                            match lookup(&e2, n) {
-                                Some(Bind::Val(V::C(x))) => key.push(x.clone()),
-                                _ => unreachable!(),
-                            }
-                        }
-                    }
-                    let k = if key.len() == 1 {
-                        key.pop().unwrap()
-                    } else {
-                        CV::Tup(key)
-                    };
+                    let k = self.bound_key(&e2, bounds);
                     kv.push((k, self.ev(cx, &e2, body)?));
                 }
                 kv.sort_by(|a, b| a.0.cmp(&b.0));
