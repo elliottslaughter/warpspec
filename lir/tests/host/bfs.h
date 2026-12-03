@@ -1,6 +1,12 @@
 // A BFS over a lowered model with TLC's counts: distinct states (by the model's
 // fingerprint), states generated (Init's plus every successor Next generates) and depth.
 // Stops at the first invariant violation, encoding error or deadlock, in a fixed order
+
+// the MSL shim's address-space qualifiers are names the standard library uses (std::thread),
+// and the model above is the last code that needs them
+#undef thread
+#undef device
+#undef constant
 #include <cstdio>
 #include <unordered_set>
 #include <vector>

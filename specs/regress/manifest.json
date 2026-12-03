@@ -559,6 +559,15 @@
       ]
     },
     {
+      "path": "specs/regress/LiveIdle.tla",
+      "models": [
+        {
+          "path": "specs/regress/LiveIdle.cfg",
+          "result": "liveness failure: ReachesTwo"
+        }
+      ]
+    },
+    {
       "path": "specs/regress/LiveReview.tla",
       "models": [
         {
@@ -1360,6 +1369,71 @@
           "distinctStates": 64,
           "totalStates": 192,
           "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SanyFront.tla",
+      "models": [
+        {
+          "path": "specs/regress/SanyFront.cfg",
+          "result": "success",
+          "distinctStates": 20,
+          "totalStates": 36,
+          "stateDepth": 8
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/TraceOverflow.tla",
+      "models": [
+        {
+          "path": "specs/regress/TraceOverflow.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/DeadBeforeInv.tla",
+      "models": [
+        {
+          "path": "specs/regress/DeadBeforeInv.cfg",
+          "result": "deadlock failure"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/WideThenDead.tla",
+      "models": [
+        {
+          "path": "specs/regress/WideThenDead.cfg",
+          "result": "deadlock failure"
+        },
+        {
+          "path": "specs/regress/WideThenDeadInit.cfg",
+          "result": "safety failure: NonZero"
+        },
+        {
+          "path": "specs/regress/WideThenDeadNext.cfg",
+          "result": "safety failure: Small"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SameLevel.tla",
+      "models": [
+        {
+          "path": "specs/regress/SameLevel.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/TraceInvDepths.tla",
+      "models": [
+        {
+          "path": "specs/regress/TraceInvDepths.cfg",
+          "result": "safety failure: Inv2"
         }
       ]
     },

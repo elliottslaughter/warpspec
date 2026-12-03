@@ -4,7 +4,7 @@ Wherever TLC 1.8.0 (dev rev `c058b21` for headline timings; release `40a7882` in
 
 ## Speed
 
-The machine has one NVIDIA RTX 5090 (32 GB) and an Intel Core Ultra 7 270K Plus (24 cores, 56 GB RAM). The generated CPU checker ran with 24 threads; CPU and GPU times are medians of 2 to 6 runs of search time, without allocation or module load. TLC (`c058b21`) ran with 24 workers and default `MSBDiskFPSet`, and its times are single runs of its reported total. (With `OffHeapDiskFPSet`, TLC runs EWD998 N = 4 in 330.1 s; see `results/tlc/ewd998-n4-w24-offheap.log`.) The RTX 5090 and CPU timings predate the invariant-name change in `0cab135`, which also touches the generated code; on the L40S, PaxosCommit RM = 3 took 4.70 s before it and 4.77 s after.
+The machine has one NVIDIA RTX 5090 (32 GB) and an Intel Core Ultra 7 270K Plus (24 cores, 56 GB RAM). The generated CPU checker ran with 24 threads; CPU and GPU times are medians of 2 to 6 runs of search time, without allocation or module load. TLC (`c058b21`) ran with 24 workers and default `MSBDiskFPSet`, and its times are single runs of its reported total. (With `OffHeapDiskFPSet`, TLC runs EWD998 N = 4 in 330.1 s; see `results/tlc/ewd998-n4-w24-offheap.log`.) The RTX 5090 and CPU timings predate invariant-name reporting, which also touches the generated code; on the L40S, PaxosCommit RM = 3 took 4.70 s before it and 4.77 s after.
 
 | Model | Distinct states | Generated | Depth | TLC | CPU | GPU |
 |---|---:|---:|---:|---:|---:|---:|
@@ -39,7 +39,33 @@ On an Apple M4 Pro Mac mini, the Metal backend searches the same generated model
 
 Metal runs 1.5 to 4.6 times faster than the 14-thread CPU build on the same Mac. PaxosCommit RM = 3 takes 13.86 s (13.43 s of it GPU time), 5.4 times faster than the 24-core CPU build above and 3.8 times the RTX 5090's 3.65 s. Without `--slots`, EWD998 N = 4 finishes in 1.96 s in all, with the table grown from `2^22` to `2^29` slots in place.
 
-All 158 regression fixtures in `specs/regress/` agree between Metal, the CPU and TLC. Of the 148 tlaplus/Examples configurations that the CPU checks against TLC (the table below), Metal under `--gpu` matches 132 on exact counts (72 of them with liveness skipped, since Metal checks safety), stops on the same violated property as the CPU on 12, and refuses 4: 3 with liveness properties that TLC reports violated, and `SlushLarge`, whose MSL Metal's compiler service crashes on, which the default backend then checks on the CPU. None gives a different count or verdict.
+With `--compact` and `--spill`, the two largest models also match TLC exactly when the hot tier holds only half to two thirds of their states. The runs use a chunk of `2^21` states, `2^24` candidates and a level table of `2^26` slots. Each run is timed once.
+
+| Model | Hot tier | `--spill-ram` | Search | Spilled to files | Max RSS |
+|---|---|---:|---:|---:|---:|
+| EWD998, N = 4 | `--compact 2^24` (1 GiB, 157 M states) | 1 GiB | 20.0 s | 1.8 GB written, 2 file runs | 6.7 GB |
+| PaxosCommit, RM = 3, 3 acceptors | `--compact 2^26` (4 GiB, 685 M states) | 4 GiB | 100.0 s | 27.5 GB written, 11 file runs, 89 frontier chunks | 14.4 GB |
+
+Max RSS includes the device buffers, 2.2 GB and 6.5 GB. The spill tier's host memory stays within `--spill-ram` and the fence index of its file runs: PaxosCommit peaked 4.6 MB past its 4 GiB budget, the same accounting as the CPU tier. A drain batch holds up to a quarter of the budget in misses, plus its sort buffers, on top of that. Looking up misses in the runs costs most of the time: PaxosCommit read 314 GB back from its runs, and its GPU time was 25.4 s of the 100 s.
+
+All 158 regression fixtures in `specs/regress/` agree between Metal, the CPU and TLC. Before Metal checked liveness, of the 148 tlaplus/Examples configurations that the CPU checks against TLC (the table below), Metal under `--gpu` matched 132 on exact counts (72 of them with liveness skipped, since Metal checked safety only), stopped on the same violated property as the CPU on 12, and refused 4: 3 with liveness properties that TLC reports violated, and `SlushLarge`, whose MSL Metal's compiler service crashes on, which the default backend then checks on the CPU. None gives a different count or verdict.
+
+#### Liveness on Metal
+
+Metal also checks liveness `PROPERTIES` and fairness (see [Metal liveness](architecture.md#metal-liveness)). The table compares a whole Metal check, including the safety search that sizes the liveness pass, with the CPU runner's search and liveness pass (Tarjan) on the same Mac, both without build or compile time. Times are medians of 2 runs each, alternated; both report the same verdict and counts, which match TLC's.
+
+| Model | Distinct states | Generated | CPU (M4 Pro) | Metal (M4 Pro) | Speedup |
+|---|---:|---:|---:|---:|---:|
+| cf1s_folklore | 2,057,174 | 22,438,432 | 0.578 s | 0.134 s | 4.3x |
+| aba_asyn_byz | 5,843,977 | 85,612,896 | 3.21 s | 1.03 s | 3.1x |
+| bcastFolklore | 501,552 | 9,718,336 | 15.73 s | 8.63 s | 1.8x |
+| AsyncTerminationDetection | 4,097 | 53,271 | 0.051 s | 0.039 s | 1.3x |
+| EWD998, N = 3, `Liveness` | 1,520,618 | 11,238,019 | 0.513 s | 0.647 s | 0.79x |
+| CoffeeCan, 1000 beans | 501,500 | 2,000,002 | 0.308 s | 0.530 s | 0.58x |
+
+Metal gains most on large graphs whose components are few and small; EWD998 and CoffeeCan, whose products are mostly single-cell components in long chains, take more GPU passes than the CPU's one Tarjan walk. EWD998's `TDSpec` property is refused by the generator (an initial-state conjunct under CONSTRAINT), so its row checks `Liveness` alone.
+
+Of 86 tlaplus/Examples configurations with liveness properties, 66 match TLC on both backends: Metal checks 56 itself, and 10 run on the CPU with a note (SYMMETRY, MSL the Metal compiler refuses, or 128-bit sequences). 18 stop at generation on both backends, `c1cs` finishes on neither and has no TLC result, and PrisonerLightUnknown reaches depth 10 on both, which matches its single-worker TLC log. None gives a count or verdict that differs from TLC's or the CPU's.
 
 ## tlaplus/Examples coverage
 
@@ -94,6 +120,19 @@ The CPU results above were also checked on a GPU of a different generation: an N
 ### Code size and compile-time improvements
 
 Call-by-need staging, word-parallel bitset lowering and runtime family loops cut generated Rust size 5×–10× on the larger models and eliminated compile-time blowups: `pc_r2` 1.23 MB → 229 KB (host compile 8.2 s → 1.1 s), `pc_r3` 1.87 MB → 363 KB (20.0 s → 1.5 s), `pc_a4` 3.20 MB → 344 KB (76.7 s → 1.4 s), `FastPaxos` 13.6 MB → 5.03 MB (3,158 s → 16 s), and `bcastByzNoBcast` ~139 MB refused → 140 KB. Full `sm_120` PTX build time dropped from 518 s to 285 s, and `pc_a4_expand` register spills dropped from 152 B to 16 B.
+
+### `warpspec check --cpu` compile time
+
+Building the drivers once as the `tla_gpu_host` library, with incremental release builds and without the `--inline` ablation, cut the compile time of a new or edited spec's CPU runner. The table gives end-to-end `warpspec check --cpu` times, medians of four runs on a 24-core machine under other load, with a warm shared Cargo target directory, comparing the previous release build against this one. An edit is a check with `--no-cache`, so it regenerates the model and rebuilds the runner binary. A cached check starts an existing runner, and now also skips the generator. State counts matched, and search times stayed within the run-to-run variation.
+
+| Spec | Edit (wall / CPU) before | Edit after | Cached before | Cached after |
+| --- | --- | --- | --- | --- |
+| `specs/regress/SelArm.cfg` | 2.04 s / 6.7 s | 0.83 s / 1.1 s | 0.01 s | 0.01 s |
+| `specs/ewd998/EWD998_N3_safety.cfg` | 2.28 s / 7.7 s | 0.92 s / 2.0 s | 0.53 s | 0.41 s |
+| `KeyValueStore/MCKVSSafetySmall.cfg` | 3.28 s / 9.7 s | 1.31 s / 3.6 s | 0.68 s | 0.64 s |
+| `SimplifiedFastPaxos/Paxos.cfg` (33,000 generated lines) | 23.6 s / 28.9 s | 13.1 s / 15.4 s | 1.40 s | 0.76 s |
+
+The very first check, which compiles every dependency into an empty cache, took about the same time (6.4 s before and 8.0 s after, from one run each).
 
 ## Reproducing
 

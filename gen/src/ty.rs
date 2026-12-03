@@ -168,7 +168,7 @@ enum Room {
 }
 
 /// The longest sequence of `ew`-bit elements, length field included, that `bits` hold
-fn seq_fit(ew: u32, bits: u32) -> usize {
+pub fn seq_fit(ew: u32, bits: u32) -> usize {
     (1..=bits as usize)
         .rev()
         .find(|c| clog2(*c as u128 + 1) + *c as u32 * ew <= bits)

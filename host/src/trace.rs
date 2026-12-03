@@ -1,11 +1,17 @@
 //! Shortest counterexample traces for generated models
 //!
 //! The checking runs record nothing a trace needs, so they stay as fast as before. When a
-//! run stops on a failed invariant or a deadlock, `reconstruct` explores the model again on
-//! the CPU, breadth first and only to the depth where it stopped, keeping each level's
-//! states with the index of their parent. The first state that fails the way the run
-//! reported then leads back to an initial state through its parents, which is a shortest
-//! path, and each step's action is the slot `trace::successors` names for it
+//! run stops on a failed invariant, a deadlock or an overflow computing a successor,
+//! `reconstruct` explores the model again on the CPU, breadth first and only to the depth
+//! where it stopped, keeping each level's states with the index of their parent. The first
+//! state that fails the way the run reported then leads back to an initial state through its
+//! parents, which is a shortest path, and each step's action is the slot `trace::successors`
+//! names for it
+//!
+//! The run stops at the first depth where any state fails, so no state fails the same way at
+//! a shallower depth, and the breadth-first search meets the reported failure at that depth
+//! first. Within a depth the path ends at the first failing state in level order, which does
+//! not depend on the thread count
 
 use std::collections::HashSet;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -14,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use color_eyre::eyre::{Result, bail, eyre};
 use serde_json::{Map, Value, json};
 
-use crate::generated::{GenSink, InvFailure, Spec};
+use crate::generated::{GenSink, InvFailure, OverflowAction, Spec};
 
 /// The kind of a compound TLA+ value, as a model's `trace::Kind`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +69,72 @@ impl Val {
                     Some(keys) => Value::Object(keys.into_iter().zip(kv).map(|(k, (_, v))| (k, v.to_json())).collect()),
                     None => Value::Array(kv.iter().map(|(k, v)| json!([k.to_json(), v.to_json()])).collect()),
                 }
+            }
+        }
+    }
+
+    #[cfg(any(feature = "dynamic", test))]
+    /// Appends the value as TLA+ text, the way TLC prints it and a generated model's
+    /// `trace::Text` writes it
+    pub fn write_tla(&self, out: &mut String) {
+        use std::fmt::Write as _;
+        let list = |out: &mut String, open: &str, xs: &[Val], close: &str| {
+            out.push_str(open);
+            for (i, x) in xs.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                x.write_tla(out);
+            }
+            out.push_str(close);
+        };
+        match self {
+            Val::Int(i) => {
+                let _ = write!(out, "{i}");
+            }
+            Val::Bool(b) => out.push_str(if *b { "TRUE" } else { "FALSE" }),
+            Val::Str(s) => {
+                out.push('"');
+                // TLC escapes a string's quotes, backslashes and control characters
+                for c in s.chars() {
+                    match c {
+                        '"' => out.push_str("\\\""),
+                        '\\' => out.push_str("\\\\"),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '\t' => out.push_str("\\t"),
+                        '\x0c' => out.push_str("\\f"),
+                        c => out.push(c),
+                    }
+                }
+                out.push('"');
+            }
+            Val::Model(s) => out.push_str(s),
+            Val::Set(xs) => list(out, "{", xs, "}"),
+            Val::Seq(xs) => list(out, "<<", xs, ">>"),
+            Val::Rec(fs) => {
+                out.push('[');
+                for (i, (n, v)) in fs.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(n);
+                    out.push_str(" |-> ");
+                    v.write_tla(out);
+                }
+                out.push(']');
+            }
+            Val::Fun(kv) => {
+                out.push('(');
+                for (i, (k, v)) in kv.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(" @@ ");
+                    }
+                    k.write_tla(out);
+                    out.push_str(" :> ");
+                    v.write_tla(out);
+                }
+                out.push(')');
             }
         }
     }
@@ -260,7 +332,7 @@ fn expand<P: Spec>(level: &[(P::St, usize)], seen: &FpSet, threads: usize, cap: 
                         let mut out = ChunkOut { kids: Vec::new(), dead: None, over: None };
                         for (i, (s, _)) in level.iter().enumerate().skip(c * CHUNK).take(CHUNK) {
                             sink.clear();
-                            if P::successors(s, false, &mut sink) == 0 && P::CHECK_DEADLOCK && out.dead.is_none() {
+                            if P::successors(s, false, &mut sink) == 0 && P::meta().check_deadlock && out.dead.is_none() {
                                 out.dead = Some(i);
                             }
 
@@ -448,7 +520,7 @@ fn slot_between<P: Spec>(from: &P::St, to: &P::St) -> Option<u32> {
 /// The values of every variable of `s`, by name
 fn vars_json<P: Spec>(s: &P::St) -> Result<(Value, Value)> {
     let (mut vars, mut tla) = (Map::new(), Map::new());
-    for (i, name) in P::VAR_NAMES.iter().enumerate() {
+    for (i, name) in P::meta().var_names.iter().enumerate() {
         vars.insert(name.to_string(), P::decode_var(s, i)?.to_json());
         let mut text = String::new();
         P::fmt_var(s, i, &mut text)?;
@@ -469,16 +541,27 @@ pub struct Rendered {
 fn action<P: Spec>(path: &Path<P::St>, i: usize) -> &'static str {
     match i {
         0 => "Initial predicate",
-        _ => P::SLOT_NAMES.get(path.slots[i - 1] as usize).copied().unwrap_or("Next"),
+        _ => P::meta().slot_names.get(path.slots[i - 1] as usize).copied().unwrap_or("Next"),
     }
 }
 
 /// `path` as TLC prints a counterexample, and as JSON; `inv` is the failure the run reported
-/// for an invariant target
+/// for an invariant target. An overflow's trace names the action that overflowed from its
+/// last state
 pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Rendered> {
     let (kind, name, head) = match (path.target, inv) {
         (Target::Deadlock, _) => ("deadlock", None, "Error: Deadlock reached.".to_string()),
-        (Target::Overflow, _) => ("encoding overflow", None, "Error: Encoding overflow: a successor of the last state holds a value outside the state encoding, or evaluating an action on it failed.".to_string()),
+        (Target::Overflow, _) => {
+            let last = path.states.last().ok_or_else(|| eyre!("an empty trace"))?;
+            let n = path.states.len();
+            match P::overflow_action(last).ok_or_else(|| eyre!("no action overflows from the trace's last state"))? {
+                OverflowAction::Slot(k) => {
+                    let a = slot_name::<P>(k);
+                    ("encoding overflow", Some(a), format!("Error: Encoding overflow computing a successor of state {n} with action {a}"))
+                }
+                OverflowAction::Unnamed => ("encoding overflow", None, format!("Error: Encoding overflow computing a successor of state {n}")),
+            }
+        }
         (Target::Invariant(_), Some(InvFailure::Violated(n))) => ("invariant", Some(n), format!("Error: Invariant {n} is violated")),
         (Target::Invariant(_), Some(InvFailure::EvalError(n))) => ("invariant evaluation error", Some(n), format!("Error: Evaluating invariant {n} failed")),
         (Target::Invariant(_), Some(InvFailure::Overflow(n))) => ("invariant encoding overflow", Some(n), format!("Error: Encoding overflow evaluating invariant {n}")),
@@ -494,7 +577,7 @@ pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Re
             text.push_str(" by the initial state:\n");
         } else {
             if i == 0 {
-                text.push_str(if matches!(path.target, Target::Deadlock | Target::Overflow) { "\n" } else { ".\n" });
+                text.push_str(if matches!(path.target, Target::Deadlock) { "\n" } else { ".\n" });
                 text.push_str("Error: The behavior up to this point is:\n");
             }
 
@@ -566,7 +649,7 @@ fn step_json<P: Spec>(s: &P::St, number: usize, action: &str, slot: Option<u32>)
 
 /// The action TLC names slot `k` by
 fn slot_name<P: Spec>(k: u32) -> &'static str {
-    P::SLOT_NAMES.get(k as usize).copied().unwrap_or("Next")
+    P::meta().slot_names.get(k as usize).copied().unwrap_or("Next")
 }
 
 /// `lasso`, a counterexample to the temporal property `property`, as TLC prints it and as
@@ -614,7 +697,7 @@ pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::generated::{trace_deadlock, trace_diehard, trace_hanoi, trace_mcdieharder, trace_missionaries, trace_rich, trace_twoinv, trace_values};
+    use crate::generated::{trace_deadinv, trace_deadlock, trace_diehard, trace_hanoi, trace_invdepths, trace_mcdieharder, trace_missionaries, trace_overflow, trace_rich, trace_samelevel, trace_twoinv, trace_values};
 
     /// One state of a TLC counterexample: the action into it and each variable's value
     #[derive(Debug)]
@@ -665,7 +748,8 @@ pub(crate) mod tests {
                 continue;
             }
 
-            if line.starts_with(|c: char| c.is_ascii_digit()) || line.starts_with("Finished") {
+            // an error in Next follows its trace with where TLC was evaluating
+            if line.starts_with(|c: char| c.is_ascii_digit()) || line.starts_with("Finished") || line.starts_with("Error:") {
                 break;
             }
 
@@ -800,6 +884,7 @@ pub(crate) mod tests {
     enum Want {
         Invariant(&'static str),
         Deadlock,
+        Overflow,
     }
 
     fn successors_of<P: Spec>(s: &P::St) -> (u32, Vec<P::St>) {
@@ -852,8 +937,9 @@ pub(crate) mod tests {
     /// order and ours can pick, so the states must match too
     fn check<P: Spec>(want: Want, log: &str, same: bool) -> Path<P::St> {
         let target = match want {
-            Want::Invariant(n) => Target::Invariant(1 + P::INVARIANT_NAMES.iter().position(|x| *x == n).unwrap() as u32),
+            Want::Invariant(n) => Target::Invariant(1 + P::meta().invariant_names.iter().position(|x| *x == n).unwrap() as u32),
             Want::Deadlock => Target::Deadlock,
+            Want::Overflow => Target::Overflow,
         };
         let path = reconstruct::<P>(target, 1, 1 << 20).unwrap();
         // the trace does not depend on how many threads search
@@ -888,14 +974,14 @@ pub(crate) mod tests {
         let tlc = tlc_trace(log);
         assert_eq!(tlc.len(), path.states.len(), "TLC's trace length");
         for (i, (s, t)) in path.states.iter().zip(&tlc).enumerate() {
-            let action = if i == 0 { "Initial predicate" } else { P::SLOT_NAMES[path.slots[i - 1] as usize] };
+            let action = if i == 0 { "Initial predicate" } else { P::meta().slot_names[path.slots[i - 1] as usize] };
             assert_eq!(action, t.action, "state {}", i + 1);
-            assert_eq!(t.vars.len(), P::VAR_NAMES.len());
+            assert_eq!(t.vars.len(), P::meta().var_names.len());
             if !same {
                 continue;
             }
 
-            for (j, name) in P::VAR_NAMES.iter().enumerate() {
+            for (j, name) in P::meta().var_names.iter().enumerate() {
                 let mut ours = String::new();
                 P::fmt_var(s, j, &mut ours).unwrap();
                 assert_eq!(canon(&ours), canon(&t.vars[*name]), "state {} variable {name}", i + 1);
@@ -903,8 +989,8 @@ pub(crate) mod tests {
         }
 
         let inv = match want {
-            Want::Invariant(n) => Some(InvFailure::Violated(P::INVARIANT_NAMES.iter().find(|x| **x == n).unwrap())),
-            Want::Deadlock => None,
+            Want::Invariant(n) => Some(InvFailure::Violated(P::meta().invariant_names.iter().find(|x| **x == n).unwrap())),
+            Want::Deadlock | Want::Overflow => None,
         };
         let r = render::<P>(&path, inv).unwrap();
         assert_eq!(r.json["trace"].as_array().unwrap().len(), path.states.len());
@@ -961,7 +1047,7 @@ pub(crate) mod tests {
         const { assert!(trace_rich::W > 1) };
         let p = check::<P>(Want::Invariant("Safe"), "regress/trace_rich-w1.log", true);
         let last = p.states.last().unwrap();
-        let var = |n: &str| P::decode_var(last, P::VAR_NAMES.iter().position(|x| *x == n).unwrap()).unwrap().to_json();
+        let var = |n: &str| P::decode_var(last, P::meta().var_names.iter().position(|x| *x == n).unwrap()).unwrap().to_json();
         assert_eq!(var("msgs"), json!([{"from": "p1", "val": 0}, {"from": "p2", "val": 1}]));
         assert_eq!(var("trail"), json!([{"n": 0, "who": "p1"}, {"n": 0, "who": "p2"}]));
         assert_eq!(var("hist"), json!({"p1": [0, 7], "p2": [1, 7], "p3": []}));
@@ -970,7 +1056,7 @@ pub(crate) mod tests {
         assert_eq!(var("queue"), json!(["p1", "p2", "p3"]));
         assert_eq!(var("seen"), json!([true, false]));
         let mut text = String::new();
-        P::fmt_var(last, P::VAR_NAMES.iter().position(|x| *x == "trail").unwrap(), &mut text).unwrap();
+        P::fmt_var(last, P::meta().var_names.iter().position(|x| *x == "trail").unwrap(), &mut text).unwrap();
         assert_eq!(text, "<<[n |-> 0, who |-> p1], [n |-> 0, who |-> p2]>>");
     }
 
@@ -988,7 +1074,7 @@ pub(crate) mod tests {
         const { assert!(trace_values::W > 1) };
         let p = check::<P>(Want::Invariant("Inv"), "regress/trace_values-w1.log", true);
         let last = p.states.last().unwrap();
-        let ix = |n: &str| P::VAR_NAMES.iter().position(|x| *x == n).unwrap();
+        let ix = |n: &str| P::meta().var_names.iter().position(|x| *x == n).unwrap();
         let text = |n: &str| {
             let mut t = String::new();
             P::fmt_var(last, ix(n), &mut t).unwrap();
@@ -1003,6 +1089,39 @@ pub(crate) mod tests {
         assert_eq!(var("fn"), json!({"node-1": 0, "ok": 0}));
         assert_eq!(var("sub"), json!([[], ["a"]]));
         assert_eq!(var("big"), json!([1, 70]));
+    }
+
+    /// `Val::write_tla` over `decode_var` writes what the model's own `fmt_var` writes, on
+    /// the first few thousand states a breadth-first search of the model reaches
+    fn text_matches_model<P: Spec>() {
+        let mut seen = HashSet::new();
+        let mut level: Vec<P::St> = P::init().to_vec();
+        let mut checked = 0;
+        while !level.is_empty() && checked < 5000 {
+            let mut next = Vec::new();
+            for s in &level {
+                if !seen.insert(P::fingerprint(s)) {
+                    continue;
+                }
+                for i in 0..P::meta().var_names.len() {
+                    let (mut want, mut got) = (String::new(), String::new());
+                    P::fmt_var(s, i, &mut want).unwrap();
+                    P::decode_var(s, i).unwrap().write_tla(&mut got);
+                    assert_eq!(got, want, "{} variable {}", P::meta().name, P::meta().var_names[i]);
+                }
+                checked += 1;
+                next.extend(successors_of::<P>(s).1);
+            }
+            level = next;
+        }
+        assert!(checked > 1, "{}: only {checked} states", P::meta().name);
+    }
+
+    #[test]
+    fn val_text_matches_generated_text() {
+        text_matches_model::<trace_values::Params>();
+        text_matches_model::<trace_rich::Params>();
+        text_matches_model::<trace_hanoi::Params>();
     }
 
     #[test]
@@ -1035,6 +1154,46 @@ pub(crate) mod tests {
         // TraceTwoInv never deadlocks, which leaves the others their paths
         let e = both[2].as_ref().unwrap_err().to_string();
         assert!(e.contains("without reaching the failure"), "{e}");
+    }
+
+    #[test]
+    fn overflow_in_next_traces_to_the_state_and_names_the_action() {
+        // TLC stops on a division by zero computing a successor of x = 2, after Inc twice
+        type P = trace_overflow::Params;
+        let p = check::<P>(Want::Overflow, "regress/trace_overflow-w1.log", true);
+        assert_eq!(p.states.len(), 3);
+        let r = render::<P>(&p, None).unwrap();
+        assert!(r.text.starts_with("Error: Encoding overflow computing a successor of state 3 with action Div.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nx = 0\n"), "{}", r.text);
+        assert!(r.text.ends_with("State 3: <Inc>\nx = 2\n\n"), "{}", r.text);
+        assert_eq!(r.json["violation"], json!({"kind": "encoding overflow", "name": "Div"}));
+        assert_eq!(r.json["trace"][2]["vars"], json!({"x": 2}));
+    }
+
+    #[test]
+    fn deadlock_outranks_a_deeper_invariant() {
+        // x = 1 deadlocks at depth 1 and x = 3 fails Inv at depth 2, both found expanding
+        // depth 1; TLC expands x = 1 first, and the deadlock's trace is the shorter
+        let p = check::<trace_deadinv::Params>(Want::Deadlock, "regress/dead_before_inv-w1.log", true);
+        assert_eq!(p.states.len(), 2);
+    }
+
+    #[test]
+    fn shallower_invariant_failure_ends_the_trace() {
+        // Inv1 (code 1) fails at depth 3 and Inv2 (code 2) at depth 1: the run stops at depth
+        // 1 on Inv2, and the trace for its code ends there
+        type P = trace_invdepths::Params;
+        let p = check::<P>(Want::Invariant("Inv2"), "regress/trace_inv_depths-w1.log", true);
+        assert_eq!(p.states.len(), 2);
+        // a trace for Inv1 alone would run to depth 3, which the run never reaches
+        assert_eq!(reconstruct::<P>(Target::Invariant(1), 2, 64).unwrap().states.len(), 4);
+    }
+
+    #[test]
+    fn same_level_failure_across_workers() {
+        // level 60 spans two of the search's chunks; the invariant's trace goes through
+        // a = 60 whatever the thread count
+        let p = check::<trace_samelevel::Params>(Want::Invariant("Inv"), "regress/same_level-w1.log", true);
+        assert_eq!(p.states.len(), 62);
     }
 
     #[test]

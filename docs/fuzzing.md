@@ -34,7 +34,7 @@ cargo xtask fuzz extract --corpus ~/.cache/tla-gpu/fuzz-corpora/c1 6a93c60e ~/.c
 
 - `checkers = ["tlc", "apalache", "generic"]`.
 - `apalache = false` in the generic table, because warpspec reads neither the `Apalache` nor the `Variants` module. FuzzTLA then generates no folds or variants for any checker.
-- `label` in `[generator] ignore`, unless `--labels` is passed. warpspec's parser rejects labels with parameters (`l(p) :: e`), which FuzzTLA generates inside quantifiers and actions. They were 10 of the 17 refusals in a 20-entry trial run, so leaving them in would mostly measure that one gap.
+- `label` in `[generator] ignore`, unless `--labels` is passed. Labels with parameters (`l(p) :: e`), which FuzzTLA generates inside quantifiers and actions, were 10 of the 17 refusals in a 20-entry trial run, when warpspec's generator still parsed with `tla-mc`. It now parses them as SANY does, so `--labels` puts them back in the comparison.
 - A warpspec limit per check (`--warpspec-timeout`, default 240 s) below FuzzTLA's own limit for the generic stage, and a memory scope of 8 GB per invocation, because each check builds a runner with rustc.
 - `--archive <corpus>-warpspec-checked` for the adapter (see below).
 
@@ -126,7 +126,7 @@ The second campaign reran the first one's seed with the current adapter and repo
 
 The 1,777 agreements rest on the same distinct-state count (606), the same failure class (132), or, for 1,039 counterexamples, the verdict alone, since FuzzTLA keeps no counterexample code. Of the 1,788 entries where both checkers gave a verdict, 99.4% agree. That base leaves out the encoding stops; counting them as answers too gives 1,911 entries, of which 93.0% agree and 5.0% are confirmed bugs.
 
-The 113 bugs fall into six families, each with a minimal regress candidate in `results/fuzz/cpu-2026-12-02-v2/regress-candidates/`. The largest is an integer range tightened from an invariant bound that excludes the violating state (71 entries). In 53 of them that state is the initial one, which the first campaign filed as a refusal. Master's #15 has since fixed that family: on master `f0aa021`, 64 of the 71 entries report the violation TLC reports, and the other 7 are refusals. Master's #19 has since fixed F5 and F7 on their regress candidates. F8's now fails in the same class as TLC: an evaluation error, exit 76 against TLC's 75 (see the campaign README).
+The 113 bugs fall into six families, each with a minimal regress candidate in `results/fuzz/cpu-2026-12-02-v2/regress-candidates/`. The largest was an integer range tightened from an invariant bound that excluded the violating state (71 entries; in 53 of them that state was the initial one, which the first campaign filed as a refusal). That family has since been fixed: 64 of the 71 entries now report the violation TLC reports, and the other 7 are refusals. The empty-`CHOOSE` and empty-`\E`-domain soundness families are also fixed on their regress candidates, and an evaluation error inside `ENABLED` now fails in the same class as TLC (evaluation error, exit 76 against TLC's 75; see the campaign README).
 
 Three of the families are soundness bugs, where warpspec reports a pass or a violation that TLC does not:
 

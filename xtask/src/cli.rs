@@ -13,15 +13,18 @@ use crate::bench::{self, BenchCommand};
 use crate::build::{self, Arch};
 use crate::fuzz::{self, FuzzCommand};
 use crate::generate::{self, ModelsOpts};
-use crate::gpu_run::{self, LmOpts, Phases, SuiteOpts};
+use crate::gpu_run::{self, CudaSanitizers, LmOpts, Phases, SuiteOpts};
 use crate::scan::{self, ScanArgs};
 use crate::submit::{self, SubmitCommand};
 use crate::tlc::{self, TlcCommand};
 use crate::util;
 use crate::verify::bundle::{self, BuildOpts, MaxBytes};
 use crate::verify::compact::{self, CompactOpts, DirectHost, ModelSpec};
+use crate::verify::sanitizers::{self, SanitizerOpts, Sanitizers};
 use crate::verify::sany_parity::{self, ParityOpts};
+use crate::verify::stress::{self, StressOpts, ThreadList};
 use crate::verify::sweep::{self, SweepOpts};
+use crate::verify::trace_validate::{self, ValidateOpts, Warpspec};
 use crate::verify::traces::{self, TraceOpts};
 
 /// Build, generation, verification, TLC, benchmark, scan, fuzzing and submission tasks for
@@ -126,9 +129,13 @@ pub enum VerifyCmd {
     /// Check every corpus model the generator accepts, and the regression fixtures, on the
     /// CPU against TLC; writes results/gen/sweep-check.tsv
     SweepCheck(SweepArgs),
-    /// Compare generated CPU counterexample traces against single-worker TLC logs;
-    /// writes results/gen/trace-check.tsv
+    /// Compare generated CPU counterexample traces, or with --warpspec Metal ones, against
+    /// single-worker TLC logs; writes results/gen/trace-check.tsv
+    /// (trace-check-metal.tsv)
     Traces(TracesArgs),
+    /// Check every counterexample trace and liveness lasso `warpspec check --json` prints
+    /// against TLC as an independent oracle; writes results/gen/trace-validate.tsv
+    ValidateTraces(ValidateTracesArgs),
     /// Compare the warpspec-syntax front end with SANY on every TLA+ module in the repo;
     /// writes results/syntax/sany-parity.tsv
     SanyParity(SanyParityArgs),
@@ -165,9 +172,50 @@ pub enum VerifyCmd {
         /// Where the results go (default results/gpu/modal-l40s)
         #[arg(long)]
         out: Option<PathBuf>,
+        /// compute-sanitizer tools the bundle's regression gates run the host under:
+        /// memcheck,racecheck,synccheck
+        #[arg(long, env = "GPU_SANITIZERS", default_value_t = CudaSanitizers::default())]
+        sanitizers: CudaSanitizers,
     },
     /// One GPU-queue job of benchmark and regression phases
     GpuSuite(SuiteArgs),
+    /// The chaos-sizing and metamorphic suites at full depth on the CPU: larger models,
+    /// every spill budget, a thread list and repeats
+    Stress(StressArgs),
+    /// The host's unit, chaos and spill tests under AddressSanitizer and ThreadSanitizer
+    /// (needs a nightly toolchain with rust-src)
+    Sanitizers(SanitizerArgs),
+}
+
+/// `cargo xtask verify stress`
+#[derive(Debug, Args)]
+pub struct StressArgs {
+    /// Runs of each configuration, so a race that loses one run in a few shows
+    #[arg(long, env = "WARPSPEC_STRESS_REPS", default_value = "3")]
+    pub reps: std::num::NonZeroUsize,
+    /// Comma-separated thread counts each configuration runs at (default: 1, 4 and every
+    /// core, at least 8)
+    #[arg(long, env = "WARPSPEC_STRESS_THREADS")]
+    pub threads: Option<ThreadList>,
+}
+
+/// `cargo xtask verify sanitizers`
+#[derive(Debug, Args)]
+pub struct SanitizerArgs {
+    /// Comma-separated sanitizers: address,thread
+    #[arg(long, default_value_t = Sanitizers::default())]
+    pub sanitizers: Sanitizers,
+    /// The nightly toolchain to build with
+    #[arg(long, env = "SANITIZER_TOOLCHAIN", default_value = "nightly")]
+    pub toolchain: String,
+    /// Where each sanitizer's build goes, as sanitize-<name> under it (default
+    /// $CARGO_TARGET_DIR, else host/target)
+    #[arg(long)]
+    pub target_dir: Option<PathBuf>,
+    /// Comma-separated thread counts the chaos suite runs at; instrumented runs are slow,
+    /// so the default stays small
+    #[arg(long, default_value = "1,4,8")]
+    pub threads: ThreadList,
 }
 
 /// `cargo xtask verify sweep-check`
@@ -214,12 +262,54 @@ pub struct TracesArgs {
     /// Check these comma-separated cfg paths instead of every cfg with a counterexample log
     #[arg(long, env = "TRACE_CFGS", value_delimiter = ',')]
     pub cfgs: Option<Vec<String>>,
-    /// The output file (default results/gen/trace-check.tsv)
+    /// The output file (default results/gen/trace-check.tsv, or trace-check-metal.tsv with
+    /// --warpspec)
     #[arg(long, env = "TRACE_TSV")]
     pub tsv: Option<PathBuf>,
     /// Per-model timeout in seconds
     #[arg(long, default_value_t = 600)]
     pub timeout: u64,
+    /// Trace each cfg with this `warpspec` binary on the Metal backend (`warpspec check
+    /// --gpu --json`), which reconstructs the trace on the GPU, instead of the sweep's CPU
+    /// host binaries
+    #[arg(long, value_name = "WARPSPEC")]
+    pub warpspec: Option<PathBuf>,
+}
+
+/// `cargo xtask verify validate-traces`
+#[derive(Debug, Args)]
+pub struct ValidateTracesArgs {
+    /// Validate these comma-separated cfg paths instead of the regression fixtures TLC
+    /// fails and every fuzz campaign's regression candidates
+    #[arg(long, value_delimiter = ',')]
+    pub cfgs: Option<Vec<String>>,
+    /// Validate these saved `warpspec check --json` reports instead of running warpspec; each
+    /// report's `spec` and `cfg` fields name its model
+    #[arg(long, conflicts_with = "cfgs")]
+    pub report: Vec<PathBuf>,
+    /// The warpspec binary, with tla-gpu-gen beside it (default:
+    /// $CARGO_TARGET_DIR/release/warpspec, else target/release/warpspec)
+    #[arg(long, env = "WARPSPEC_BIN")]
+    pub warpspec: Option<PathBuf>,
+    /// warpspec's cache directory (default: its own)
+    #[arg(long)]
+    pub cache_dir: Option<PathBuf>,
+    /// The directory holding tla2tools.jar (default: tools/, or the main checkout's from a
+    /// linked worktree)
+    #[arg(long, env = "TRACE_VALIDATE_TOOLS")]
+    pub tools: Option<PathBuf>,
+    /// Cases validated at once
+    #[arg(long, default_value_t = 4)]
+    pub jobs: usize,
+    /// One warpspec check's limit in seconds, runner build included
+    #[arg(long, default_value_t = 600)]
+    pub timeout: u64,
+    /// One TLC run's limit in seconds
+    #[arg(long, default_value_t = 300)]
+    pub tlc_timeout: u64,
+    /// The output file (default results/gen/trace-validate.tsv; none with --report)
+    #[arg(long)]
+    pub tsv: Option<PathBuf>,
 }
 
 /// `cargo xtask verify sany-parity`
@@ -294,6 +384,10 @@ pub struct SuiteArgs {
     /// lmncu's ncu --launch-skip
     #[arg(long, env = "LM_NCU_SKIP", default_value_t = LmOpts::default().ncu_skip)]
     pub lm_ncu_skip: u64,
+    /// compute-sanitizer tools each sanitizer gate runs the host under:
+    /// memcheck,racecheck,synccheck
+    #[arg(long, env = "GPU_SANITIZERS", default_value_t = CudaSanitizers::default())]
+    pub sanitizers: CudaSanitizers,
 }
 
 fn code(ok: bool) -> ExitCode {
@@ -426,12 +520,67 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(code(a.no_fail || !rows.iter().any(|r| r.is_failure())));
             }
             VerifyCmd::Traces(a) => {
+                let file = if a.warpspec.is_some() {
+                    "results/gen/trace-check-metal.tsv"
+                } else {
+                    "results/gen/trace-check.tsv"
+                };
                 let opts = TraceOpts {
                     cfgs: a.cfgs.filter(|c| c.iter().any(|s| !s.is_empty())),
-                    tsv: a.tsv.unwrap_or(root.join("results/gen/trace-check.tsv")),
+                    tsv: a.tsv.unwrap_or(root.join(file)),
                     timeout: Duration::from_secs(a.timeout),
+                    metal: a.warpspec,
                 };
                 return Ok(code(traces::trace_check(&root, &opts)?));
+            }
+            VerifyCmd::ValidateTraces(a) => {
+                let tools = trace_validate::tools_dir(&root, a.tools)?;
+                let oracle = trace_validate::oracle::Oracle::in_tools(
+                    &tools,
+                    Duration::from_secs(a.tlc_timeout),
+                )
+                .map_err(|e| color_eyre::eyre::eyre!(e))?
+                .with_modules([util::community_modules(&root)]);
+                let saved = !a.report.is_empty();
+                let cases = if saved {
+                    a.report
+                        .iter()
+                        .map(|p| trace_validate::report_case(p))
+                        .collect::<Result<Vec<_>>>()?
+                } else {
+                    match a.cfgs.filter(|c| c.iter().any(|s| !s.is_empty())) {
+                        Some(cfgs) => trace_validate::named_cases(&root, &cfgs)?,
+                        None => trace_validate::default_cases(&root)?,
+                    }
+                };
+                let warpspec = if saved {
+                    None
+                } else {
+                    Some(Warpspec {
+                        bin: trace_validate::warpspec_bin(&root, a.warpspec)?,
+                        cache_dir: a.cache_dir,
+                        timeout: Duration::from_secs(a.timeout),
+                    })
+                };
+                let tsv = match (a.tsv, saved) {
+                    (Some(t), _) => Some(t),
+                    (None, false) => Some(root.join("results/gen/trace-validate.tsv")),
+                    (None, true) => None,
+                };
+                let opts = ValidateOpts {
+                    cases,
+                    warpspec,
+                    oracle,
+                    jobs: a.jobs,
+                    work: root.join("target/trace-validate"),
+                    tsv,
+                };
+                let rows = trace_validate::validate_traces(&opts)?;
+                return Ok(code(
+                    !rows
+                        .iter()
+                        .any(|r| r.verdict == trace_validate::RowVerdict::Fail),
+                ));
             }
             VerifyCmd::Compact {
                 gpu,
@@ -464,11 +613,16 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                 bundle::gpu_build(&root, &opts)?;
             }
             VerifyCmd::GpuRun { .. } => unreachable!("handled before the root is needed"),
-            VerifyCmd::GpuModal { bundle, out } => {
+            VerifyCmd::GpuModal {
+                bundle,
+                out,
+                sanitizers,
+            } => {
                 return Ok(code(bundle::gpu_modal(
                     &root,
                     bundle.as_deref(),
                     out.as_deref(),
+                    &sanitizers,
                 )?));
             }
             VerifyCmd::GpuSuite(a) => {
@@ -488,12 +642,36 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                         frontier: a.lm_frontier,
                         ncu_skip: a.lm_ncu_skip,
                     },
+                    sanitizers: a.sanitizers,
                 };
                 if opts.tag.is_empty() {
                     bail!("the tag names results/gpu/<tag>; it can't be empty");
                 }
 
                 return Ok(code(gpu_run::suite(&opts)?));
+            }
+            VerifyCmd::Stress(a) => {
+                let opts = StressOpts {
+                    reps: a.reps,
+                    threads: a.threads.unwrap_or_else(ThreadList::spread),
+                };
+                return Ok(code(stress::stress(&root, &opts)?));
+            }
+            VerifyCmd::Sanitizers(a) => {
+                let target_base = match a.target_dir {
+                    Some(t) => t,
+                    None => std::env::var_os("CARGO_TARGET_DIR")
+                        .filter(|t| !t.is_empty())
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| root.join("host/target")),
+                };
+                let opts = SanitizerOpts {
+                    toolchain: a.toolchain,
+                    sanitizers: a.sanitizers,
+                    target_base,
+                    threads: a.threads,
+                };
+                return Ok(code(sanitizers::sanitizers(&root, &opts)?));
             }
         },
     }

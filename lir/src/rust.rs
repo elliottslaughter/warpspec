@@ -7,7 +7,7 @@
 //! function, as Rust's inference would. Any construct outside the subset is an error, so a
 //! model lowers faithfully or not at all
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use syn::{
     BinOp as SynBin, Block as SynBlock, Expr as SynExpr, ExprBlock, ExprIf, ExprMatch, FnArg,
@@ -15,15 +15,21 @@ use syn::{
     UnOp as SynUn,
 };
 
+use crate::gpu::Blocker;
 use crate::ir::{
-    Arg, Arm, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Local,
-    LocalDecl, Meta, Module, Param, Pass, Place, SinkCall, Stmt, Ty, UnOp,
+    Arg, Arm, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Live,
+    Liveness, Local, LocalDecl, Meta, Module, Param, Pass, Place, SinkCall, Stmt, Table, Ty, UnOp,
 };
 
 type R<T> = Result<T, String>;
 
-/// Lowers the generated model `src`, the generator's Rust output
-pub fn lower(src: &str) -> R<Module> {
+/// Lowers the generated model `src`, the generator's Rust output; a construct outside the
+/// subset the IR holds is an [`Kind::UnsupportedConstruct`](crate::gpu::Kind) blocker naming it
+pub fn lower(src: &str) -> Result<Module, Blocker> {
+    lower_text(src).map_err(|why| Blocker::construct("GPU", why))
+}
+
+fn lower_text(src: &str) -> R<Module> {
     let file = syn::parse_file(src).map_err(|e| format!("parse the generated model: {e}"))?;
     let mut m = ModuleCx::default();
     m.collect(&file)?;
@@ -66,17 +72,140 @@ pub fn lower(src: &str) -> R<Module> {
         invariant_names: m.invariant_names.clone(),
         inv_eval_error: u32_of("INV_EVAL_ERROR")?,
         inv_overflow: u32_of("INV_OVERFLOW")?,
-        live: m.live,
         // under SYMMETRY the generator canonicalizes fingerprints with `canon`
         symmetry: file
             .items
             .iter()
             .any(|i| matches!(i, Item::Fn(f) if f.sig.ident == "canon")),
     };
+    // the atoms only the liveness pass reads: outside the subset, they are left out with the
+    // reason, so the safety search still lowers
+    let live = match m.live.as_ref() {
+        None => Liveness::Off,
+        Some(Err(why)) => Liveness::Unsupported(why.clone()),
+        Some(Ok(code)) => match code.lower(&m) {
+            Ok(live) => Liveness::Lowered(live),
+            Err(why) => Liveness::Unsupported(format!("live::{why}")),
+        },
+    };
     Ok(Module {
         consts,
         funcs,
         meta,
+        live,
+    })
+}
+
+/// What the lowering takes from a model's `live` module before lowering its code
+struct LiveCode {
+    state_atoms: u64,
+    step_atoms: u64,
+    /// `state` and `step`, renamed `live_state` and `live_step`, with `out` given its length
+    fns: Vec<(ItemFn, Sig)>,
+    tables: BTreeMap<String, Table>,
+}
+
+impl LiveCode {
+    /// The `live` module's items: its atom functions, with their signatures, and its tables
+    fn collect(m: &ModuleCx, items: &[&Item]) -> R<Self> {
+        let consts: HashMap<String, &SynExpr> = items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Const(c) => Some((c.ident.to_string(), &*c.expr)),
+                _ => None,
+            })
+            .collect();
+        let get = |n: &str| {
+            consts
+                .get(n)
+                .copied()
+                .ok_or_else(|| format!("the live module has no {n}"))
+        };
+        let atoms = |n: &str| -> R<u64> {
+            u64::try_from(m.eval(get(n)?, &T::Int(Int::U64))?)
+                .map_err(|_| format!("{n} is negative"))
+        };
+        let (state_atoms, step_atoms) = (atoms("STATE_ATOMS")?, atoms("STEP_ATOMS")?);
+        let mut tables = BTreeMap::new();
+        for (key, n) in [
+            ("atom_names", "ATOM_NAMES"),
+            ("fair", "FAIR"),
+            ("init", "INIT"),
+            ("action", "ACTION"),
+            ("checks", "CHECKS"),
+        ] {
+            tables.insert(
+                key.to_string(),
+                table(get(n)?).map_err(|e| format!("{n}: {e}"))?,
+            );
+        }
+        let mut fns = Vec::new();
+        let words = |n: u64| n.div_ceil(64).max(1);
+        for (name, words) in [("state", words(state_atoms)), ("step", words(step_atoms))] {
+            let f = items
+                .iter()
+                .find_map(|it| match it {
+                    Item::Fn(f) if f.sig.ident == name => Some(f),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("the live module has no fn {name}"))?;
+            let mut f = (*f).clone();
+            f.sig.ident = syn::Ident::new(&format!("live_{name}"), f.sig.ident.span());
+            // `out: &mut [u64]` holds the atom bits, one fixed-length array in the IR
+            let out = f
+                .sig
+                .inputs
+                .iter_mut()
+                .find_map(|a| match a {
+                    FnArg::Typed(pt) if matches!(&*pt.pat, Pat::Ident(i) if i.ident == "out") => {
+                        Some(pt)
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| format!("live::{name} has no out parameter"))?;
+            *out.ty = syn::parse_str::<Type>(&format!("&mut [u64; {words}]"))
+                .map_err(|e| e.to_string())?;
+            let sig = m.sig(&f)?;
+            fns.push((f, sig));
+        }
+        Ok(Self {
+            state_atoms,
+            step_atoms,
+            fns,
+            tables,
+        })
+    }
+
+    fn lower(&self, m: &ModuleCx) -> R<Live> {
+        Ok(Live {
+            state_atoms: self.state_atoms,
+            step_atoms: self.step_atoms,
+            funcs: self
+                .fns
+                .iter()
+                .map(|(f, sig)| FnCx::lower(m, f, sig))
+                .collect::<R<_>>()?,
+            tables: self.tables.clone(),
+        })
+    }
+}
+
+/// A constant table of the `live` module
+fn table(e: &SynExpr) -> R<Table> {
+    let list = |es: &mut dyn Iterator<Item = &SynExpr>| es.map(table).collect::<R<_>>();
+    Ok(match e {
+        SynExpr::Reference(r) => table(&r.expr)?,
+        SynExpr::Paren(p) => table(&p.expr)?,
+        SynExpr::Group(g) => table(&g.expr)?,
+        SynExpr::Array(a) => Table::List(list(&mut a.elems.iter())?),
+        SynExpr::Tuple(t) => Table::List(list(&mut t.elems.iter())?),
+        SynExpr::Lit(l) => match &l.lit {
+            Lit::Str(s) => Table::Str(s.value()),
+            Lit::Bool(b) => Table::Bool(b.value),
+            Lit::Int(i) => Table::Int(i.base10_parse::<u64>().map_err(|e| e.to_string())?),
+            _ => return Err("unsupported literal".into()),
+        },
+        _ => return Err(format!("unsupported table entry {}", expr_kind(e))),
     })
 }
 
@@ -161,7 +290,9 @@ struct ModuleCx {
     fns: HashMap<String, Sig>,
     init: Vec<u64>,
     invariant_names: Vec<String>,
-    live: bool,
+    /// The `live` module when the PROPERTIES need the liveness pass, or why it is outside the
+    /// subset
+    live: Option<R<LiveCode>>,
 }
 
 /// Whether an item is compiled for the host only: `#[cfg(not(target_arch = "nvptx64"))]`
@@ -256,10 +387,17 @@ impl ModuleCx {
                 _ => return Err("unsupported unary operator in a constant".into()),
             },
             SynExpr::Cast(c) => {
-                // an operand with no type of its own is an i32, as Rust infers it
-                let from = self.const_ty(&c.expr).unwrap_or(T::Int(Int::I32));
+                let to = self.ty(&c.ty)?;
+                // a lone literal takes the cast's type, and any other operand with no type
+                // of its own is an i32, as Rust infers them: `3000000000 as u64` is
+                // 3000000000, `(1 << 8) as u8` is 0
+                let from = if is_lone_lit(&c.expr) {
+                    to.clone()
+                } else {
+                    self.const_ty(&c.expr).unwrap_or(T::Int(Int::I32))
+                };
                 let v = self.eval(&c.expr, &from)?;
-                match (self.ty(&c.ty)?, int) {
+                match (to, int) {
                     (T::Int(i), Some(_)) => i.wrap(v),
                     _ => return Err("unsupported cast in a constant".into()),
                 }
@@ -372,16 +510,21 @@ impl ModuleCx {
 
     /// Reads the constants, signatures and metadata before any code is lowered
     fn collect(&mut self, file: &syn::File) -> R<()> {
+        let mut live_items = None;
         for item in &file.items {
             match item {
                 Item::Mod(md) if md.ident == "live" => {
-                    for it in md.content.iter().flat_map(|(_, items)| items) {
+                    let items: Vec<&Item> =
+                        md.content.iter().flat_map(|(_, items)| items).collect();
+                    let mut on = false;
+                    for it in &items {
                         if let Item::Const(c) = it
                             && c.ident == "ON"
                         {
-                            self.live = self.eval(&c.expr, &T::Bool)? != 0;
+                            on = self.eval(&c.expr, &T::Bool)? != 0;
                         }
                     }
+                    live_items = on.then_some(items);
                 }
                 Item::Const(c) => self.collect_const(c)?,
                 Item::Fn(f)
@@ -397,6 +540,8 @@ impl ModuleCx {
         if self.words == 0 {
             return Err("the model defines no W".into());
         }
+        // after the constants and W, which the atoms' signatures and code read
+        self.live = live_items.map(|items| LiveCode::collect(self, &items));
         Ok(())
     }
 
@@ -799,20 +944,27 @@ impl<'m> FnCx<'m> {
     /// A new local for a binding of `n`: Rust shadows freely, C forbids redeclaring in one
     /// scope and C++ resolves `T& t = t` to the new `t`, so every binding gets its own name
     fn bind(&mut self, n: &str, ty: T) -> Local {
-        let base = safe_ident(n);
-        let c = self.used.entry(base.clone()).or_insert(0);
-        *c += 1;
-        let name = if *c == 1 {
-            base
-        } else {
-            format!("{base}_{}", *c - 1)
-        };
-        let local = Local(self.locals.len() as u32);
-        self.locals.push((name, ty.clone()));
+        let local = self.fresh(n, ty.clone());
         self.scopes
             .last_mut()
             .unwrap()
             .push((n.to_string(), Binding { local, ty }));
+        local
+    }
+
+    /// A new local named after `n` that no source name resolves to, its C name unlike any
+    /// other local's, a source `x_1` beside two `x` included
+    fn fresh(&mut self, n: &str, ty: T) -> Local {
+        let base = safe_ident(n);
+        let mut name = base.clone();
+        while self.used.contains_key(&name) {
+            let c = self.used.get_mut(&base).unwrap();
+            *c += 1;
+            name = format!("{base}_{c}");
+        }
+        self.used.insert(name.clone(), 0);
+        let local = Local(self.locals.len() as u32);
+        self.locals.push((name, ty));
         local
     }
 
@@ -1002,6 +1154,7 @@ impl<'m> FnCx<'m> {
         let it = ct.int().ok_or("match on a non-integer")?;
         let mut arms = Vec::new();
         let mut has_default = false;
+        let mut taken = std::collections::HashSet::new();
         for arm in &mt.arms {
             if arm.guard.is_some() {
                 return Err("match guards are unsupported".into());
@@ -1009,17 +1162,24 @@ impl<'m> FnCx<'m> {
             let mut cases = Vec::new();
             let mut default = false;
             arm_cases(&arm.pat, it, &mut cases, &mut default)?;
+            // Rust takes the first arm that matches, C the arm whose case matches wherever
+            // `default` stands, so a value an earlier arm takes, or any after a wildcard,
+            // keeps no case (C also refuses a case twice)
+            cases.retain(|v| !has_default && taken.insert(*v));
+            let reachable = !has_default && (default || !cases.is_empty());
             has_default |= default;
             let mut body = Block::default();
             self.scopes.push(Vec::new());
             let r = self.tail(&arm.body, ret, &mut body);
             self.scopes.pop();
             r?;
-            arms.push(Arm {
-                cases,
-                default,
-                body,
-            });
+            if reachable {
+                arms.push(Arm {
+                    cases,
+                    default,
+                    body,
+                });
+            }
         }
         if !has_default {
             return Err("match without a wildcard arm".into());
@@ -1191,9 +1351,33 @@ impl<'m> FnCx<'m> {
                 let (l, lt) = self.expr(&b.left, None)?;
                 let op = compound_base(&b.op);
                 let (v, _) = self.binop(&op, l.clone(), &lt, &b.right, Some(lt.deref()))?;
+                let ExprKind::Binary(bop, read, r) = v.kind else {
+                    return Err("a compound assignment that is not a binary operation".into());
+                };
+                // on integers Rust evaluates the right operand before the place, and the
+                // place once though the assignment reads and writes it: when an index calls,
+                // the right operand and every index are bound first, in that order
+                let calls = try_place(&l).is_some_and(|p| p.any(&Expr::has_call));
+                let r = if r.has_call() || (calls && !matches!(r.kind, ExprKind::Int(_))) {
+                    self.temp(*r, out)?
+                } else {
+                    *r
+                };
+                let once = if calls {
+                    self.once(l.clone(), out)?
+                } else {
+                    l.clone()
+                };
+                let read = if once == l {
+                    *read
+                } else if *read == l {
+                    once.clone()
+                } else {
+                    return Err("a compound assignment to a converted place".into());
+                };
                 out.stmts.push(Stmt::Assign {
-                    place: to_place(l)?,
-                    value: v,
+                    place: to_place(once)?,
+                    value: bin(bop, read, r, v.ty),
                 });
                 Ok(())
             }
@@ -1426,8 +1610,14 @@ impl<'m> FnCx<'m> {
                 let T::Int(ti) = to else {
                     return Err("cast to a non-integer".into());
                 };
-                // an operand with no type of its own is an i32, as Rust infers it, and the
-                // cast then converts it: `(1 << 8) as u8` is 0
+                // a lone literal takes the cast's type, as Rust infers it:
+                // `3000000000 as u64` is 3000000000
+                if is_lone_lit(&c.expr) {
+                    let (code, t) = self.expr(&c.expr, Some(&to))?;
+                    return Ok((self.coerce(code, &t, &to)?, to));
+                }
+                // any other operand with no type of its own is an i32, as Rust infers it, and
+                // the cast then converts it: `(1 << 8) as u8` is 0
                 if is_untyped(&c.expr) {
                     let (code, _) = self.expr(&c.expr, Some(&T::Int(DEFAULT_INT)))?;
                     return Ok((cast_i32(code, ti)?, to));
@@ -1599,13 +1789,65 @@ impl<'m> FnCx<'m> {
             .map_err(|e| format!("matches!: {e}"))?;
         let (c, t) = self.expr(&e, None)?;
         let it = t.int().ok_or("matches! on a non-integer")?;
-        let mut alts = Vec::new();
-        pat_tests(&pat, it, &c, &mut alts)?;
-        let test = alts
-            .into_iter()
-            .reduce(|a, b| bin(BinOp::Or, a, b, Ty::Bool))
-            .ok_or("matches! without a pattern")?;
-        Ok((test, T::Bool))
+        let tests = |x: &Expr| -> R<Expr> {
+            let mut alts = Vec::new();
+            pat_tests(&pat, it, x, &mut alts)?;
+            alts.into_iter()
+                .reduce(|a, b| bin(BinOp::Or, a, b, Ty::Bool))
+                .ok_or_else(|| "matches! without a pattern".to_string())
+        };
+        if !c.has_call() {
+            return Ok((tests(&c)?, T::Bool));
+        }
+        // the tests read the scrutinee once each, so one that calls is evaluated first, once
+        self.value_block(None, &T::Bool, |s, b| {
+            let x = s.temp(c, b)?;
+            let test = tests(&x)?;
+            b.stmts.push(s.yield_(Some(test)));
+            Ok(())
+        })
+    }
+
+    /// Binds integer or bool `e` to a new local ahead of the statement being built, so it is
+    /// evaluated once, there
+    fn temp(&mut self, e: Expr, out: &mut Block) -> R<Expr> {
+        let t = match &e.ty {
+            Ty::Int(i) => T::Int(*i),
+            Ty::Bool => T::Bool,
+            t => return Err(format!("a temporary of {t:?}")),
+        };
+        let ty = e.ty.clone();
+        let local = self.fresh("ws_t", t);
+        out.stmts.push(Stmt::Let { local, init: e });
+        Ok(Expr {
+            kind: ExprKind::Local(local),
+            ty,
+        })
+    }
+
+    /// Place expression `l` with each index bound to a temporary first, in the order Rust
+    /// evaluates them, so reading and writing it evaluates each once, and an index that
+    /// calls cannot change what an earlier one reads
+    fn once(&mut self, l: Expr, out: &mut Block) -> R<Expr> {
+        Ok(match l.kind {
+            ExprKind::Index(a, i) => {
+                let a = self.once(*a, out)?;
+                let i = if matches!(i.kind, ExprKind::Int(_)) {
+                    *i
+                } else {
+                    self.temp(*i, out)?
+                };
+                Expr {
+                    kind: ExprKind::Index(Box::new(a), Box::new(i)),
+                    ty: l.ty,
+                }
+            }
+            ExprKind::Field(b, j) => Expr {
+                kind: ExprKind::Field(Box::new(self.once(*b, out)?), j),
+                ty: l.ty,
+            },
+            kind => Expr { kind, ty: l.ty },
+        })
     }
 
     fn path(&mut self, p: &syn::Path) -> R<(Expr, T)> {
@@ -2248,6 +2490,18 @@ fn is_untyped(e: &SynExpr) -> bool {
             !is_shift(&b.op) && is_untyped(&b.left) && is_untyped(&b.right)
                 || is_shift(&b.op) && is_untyped(&b.left)
         }
+        _ => false,
+    }
+}
+
+/// Whether `e` is an unsuffixed integer literal, parenthesized, negated or inverted, which
+/// rustc types from a cast's target where it would type an expression of literals `i32`
+fn is_lone_lit(e: &SynExpr) -> bool {
+    match e {
+        SynExpr::Lit(l) => matches!(&l.lit, Lit::Int(i) if i.suffix().is_empty()),
+        SynExpr::Paren(p) => is_lone_lit(&p.expr),
+        SynExpr::Group(g) => is_lone_lit(&g.expr),
+        SynExpr::Unary(u) => matches!(u.op, SynUn::Neg(_) | SynUn::Not(_)) && is_lone_lit(&u.expr),
         _ => false,
     }
 }

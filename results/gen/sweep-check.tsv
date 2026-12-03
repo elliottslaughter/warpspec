@@ -31,8 +31,6 @@ specifications/KeyValueStore/MCKVSSafetyLarge.cfg	s_keyvaluestore_mckvssafetylar
 specifications/KeyValueStore/MCKVSSafetyMedium.cfg	s_keyvaluestore_mckvssafetymedium	success 17220672/365609473/22 [kvs-safety-medium-w1.log]	success 17220672/365609473/22	PASS
 specifications/KeyValueStore/MCKVSSafetySmall.cfg	s_keyvaluestore_mckvssafetysmall	success 3409605/56349379/23 [kvs-safety-small-w8.log]	success 3409605/56349379/23	PASS
 specifications/LearnProofs/MCFindHighest.cfg	s_learnproofs_mcfindhighest	success 742/1523/5	success 742/1523/5	PASS
-specifications/LeastCircularSubstring/MCLeastCircularSubstringMedium.cfg	s_leastcircularsubstring_mcleastcircularsubstringmedium	success 1007232/1017073/131 [leastcircularsubstring_mcleastcircularsubstringmedium-w1.log]	success 1007232/1017073/131	PASS
-specifications/LeastCircularSubstring/MCLeastCircularSubstringSmall.cfg	s_leastcircularsubstring_mcleastcircularsubstringsmall	success 8554/8681/95 [leastcircularsubstring_mcleastcircularsubstringsmall-w1.log]	success 8554/8681/95	PASS
 specifications/LoopInvariance/MCBinarySearch.cfg	s_loopinvariance_mcbinarysearch	success 27953/34383/6 [loopinvariance_mcbinarysearch-w1.log]	success 27953/34383/6	PASS
 specifications/Majority/MCMajority.cfg	s_majority_mcmajority	success 2733/3459/6	success 2733/3459/6	PASS
 specifications/MisraReachability/MCParReach.cfg	s_misrareachability_mcparreach	success 393/747/18 [misrareachability_mcparreach-w1.log]	success 393/747/18	PASS
@@ -69,7 +67,6 @@ specifications/SlushProtocol/SlushMedium.cfg	s_slushprotocol_slushmedium	success
 specifications/SlushProtocol/SlushSmall.cfg	s_slushprotocol_slushsmall	success 274678/1621541/43	success 274678/1621541/43	PASS
 specifications/SpanningTree/SpanTree.cfg	s_spanningtree_spantree	success 1236/10278/5 [spanningtree_spantree-w1.log]	success 1236/10278/5	PASS
 specifications/SpanningTree/SpanTreeTest4Nodes.cfg	s_spanningtree_spantreetest4nodes	success 3984/21784/4 [spanningtree_spantreetest4nodes-w1.log]	success 3984/21784/4	PASS
-specifications/SpanningTree/SpanTreeTest5Nodes.cfg	s_spanningtree_spantreetest5nodes	success 410112/3150464/5 [spantreetest5nodes-subset-w1.log]	success 410112/3150464/5	PASS
 specifications/SpecificationRefinement/abstract.cfg	s_specificationrefinement_abstract	success 4/5/3	success 4/5/3	PASS
 specifications/SpecificationRefinement/bad.cfg	s_specificationrefinement_bad	action property failure [specificationrefinement_bad-w1.log]	action property violated: Mapping!Spec	PASS (outcome only)
 specifications/SpecificationRefinement/good.cfg	s_specificationrefinement_good	success 9/9/5 [specificationrefinement_good-w1.log]	success 9/9/5	PASS
@@ -106,7 +103,7 @@ specifications/allocator/AllocatorImplementation.cfg	s_allocator_allocatorimplem
 specifications/allocator/AllocatorRefinement.cfg	s_allocator_allocatorrefinement	success 1690/5854/7 [allocator_allocatorrefinement-w1.log]	success 1690/5854/7	PASS
 specifications/allocator/SchedulingAllocator.cfg	s_allocator_schedulingallocator	success 1690/5854/7 [allocator_schedulingallocator-w1.log]	success 1690/5854/7	PASS
 specifications/allocator/SimpleAllocator.cfg	s_allocator_simpleallocator	success 400/1633/6 [allocator_simpleallocator-w1.log]	success 400/1633/6	PASS
-specifications/barriers/Barrier.cfg	s_barriers_barrier	success 64/194/7 [barriers_barrier-w1.log]	success 64/194/7	PASS
+specifications/barriers/Barrier.cfg	s_barriers_barrier	success 64/194/7 [barriers_barrier-w1.log]	success 64/194/7	PASS (safety only)
 specifications/barriers/Barriers.cfg	s_barriers_barriers	success 29279/104515/93 [barriers_barriers-w1.log]	success 29279/104515/93	PASS
 specifications/bcastByz/bcastByz.cfg	s_bcastbyz_bcastbyz	success 14424/227344/7 [bcastbyz_bcastbyz-w1.log]	success 14424/227344/7	PASS
 specifications/bcastByz/bcastByzNoBcast.cfg	s_bcastbyz_bcastbyznobcast	success 45/90/1 [bcastbyz_bcastbyznobcast-w1.log]	success 45/90/1	PASS
@@ -208,6 +205,7 @@ specs/regress/LiveTermEachDone.cfg	s_specs_regress_livetermeachdone	liveness fai
 specs/regress/LiveLoop.cfg	s_specs_regress_liveloop	liveness failure: BackHome	liveness violated: BackHome	PASS
 specs/regress/LiveStrong.cfg	s_specs_regress_livestrong	success 3/4/3	success 3/4/3	PASS
 specs/regress/LiveWeak.cfg	s_specs_regress_liveweak	liveness failure: EventuallyHit	liveness violated: EventuallyHit	PASS
+specs/regress/LiveIdle.cfg	s_specs_regress_liveidle	liveness failure: ReachesTwo	liveness violated: ReachesTwo	PASS
 specs/regress/LiveReviewFairOrder.cfg	s_specs_regress_livereviewfairorder	success 2/3/2	success 2/3/2	PASS
 specs/regress/LiveReviewInitOnly.cfg	s_specs_regress_livereviewinitonly	success 2/5/2	success 2/5/2	PASS
 specs/regress/LiveReviewImpliedStutter.cfg	s_specs_regress_livereviewimpliedstutter	success 2/3/2	success 2/3/2	PASS
@@ -270,9 +268,47 @@ specs/regress/SubsetFilterEqual.cfg	s_specs_regress_subsetfilterequal	success 1/
 specs/regress/SubsetFilterForms.cfg	s_specs_regress_subsetfilterforms	success 1/2/1	success 1/2/1	PASS
 specs/regress/SubsetListedMember.cfg	s_specs_regress_subsetlistedmember	success 3/5/2	success 3/5/2	PASS
 specs/regress/EnumLargeSubset.cfg	s_specs_regress_enumlargesubset	success 3/5/2	success 3/5/2	PASS
-specs/regress/MapZSeq.cfg	s_specs_regress_mapzseq	success 547/667/5	success 547/667/5	PASS
-specs/regress/MapZSeqTrace.cfg	s_specs_regress_mapzseqtrace	safety failure: Bad	invariant violated: Bad	PASS
-specs/regress/MapBag.cfg	s_specs_regress_mapbag	success 85/277/7	success 85/277/7	PASS
-specs/regress/MapApplyErr.cfg	s_specs_regress_mapapplyerr	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
-specs/regress/SymMapBag.cfg	s_specs_regress_symmapbag	success 9/38/6	success 9/38/6	PASS
-specs/regress/MapBound.cfg	s_specs_regress_mapbound	safety failure: TypeOK	invariant violated: TypeOK	PASS
+specs/regress/ChooseNoneGuarded.cfg	s_specs_regress_choosenoneguarded	success 3/3/3	success 3/3/3	PASS
+specs/regress/ChooseNoneInv.cfg	s_specs_regress_choosenoneinv	evaluation error: InvNone	error evaluating invariant InvNone	PASS
+specs/regress/ChooseNoneNext.cfg	s_specs_regress_choosenonenext	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/ChooseNoneRuntime.cfg	s_specs_regress_choosenoneruntime	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/ChooseNoneTuple.cfg	s_specs_regress_choosenonetuple	evaluation error: InvTuple	error evaluating invariant InvTuple	PASS
+specs/regress/EmptyDomainErrInvAll.cfg	s_specs_regress_emptydomainerrinvall	evaluation error	error evaluating invariant InvAll	PASS (outcome only)
+specs/regress/EmptyDomainErrInvChoose.cfg	s_specs_regress_emptydomainerrinvchoose	evaluation error	error evaluating invariant InvChoose	PASS (outcome only)
+specs/regress/EmptyDomainErrInvExists.cfg	s_specs_regress_emptydomainerrinvexists	evaluation error	error evaluating invariant InvExists	PASS (outcome only)
+specs/regress/EmptyDomainErrInvFcn.cfg	s_specs_regress_emptydomainerrinvfcn	evaluation error	error evaluating invariant InvFcn	PASS (outcome only)
+specs/regress/EmptyDomainErrInvFilter.cfg	s_specs_regress_emptydomainerrinvfilter	evaluation error	error evaluating invariant InvFilter	PASS (outcome only)
+specs/regress/EmptyDomainErrInvMap.cfg	s_specs_regress_emptydomainerrinvmap	evaluation error	error evaluating invariant InvMap	PASS (outcome only)
+specs/regress/EmptyDomainErrNextAll.cfg	s_specs_regress_emptydomainerrnextall	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/EmptyDomainErrNextCount.cfg	s_specs_regress_emptydomainerrnextcount	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/EmptyDomainErrNextEnabled.cfg	s_specs_regress_emptydomainerrnextenabled	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/EmptyDomainErrNextExists.cfg	s_specs_regress_emptydomainerrnextexists	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/EmptyDomainErrNextFilter.cfg	s_specs_regress_emptydomainerrnextfilter	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/EmptyDomainErrNextIn.cfg	s_specs_regress_emptydomainerrnextin	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/EnabledErrGuarded.cfg	s_specs_regress_enablederrguarded	success 3/3/3	success 3/3/3	PASS
+specs/regress/EnabledErrInvAssigned.cfg	s_specs_regress_enablederrinvassigned	evaluation error	error evaluating invariant InvAssigned	PASS (outcome only)
+specs/regress/EnabledErrInvBeforeGuard.cfg	s_specs_regress_enablederrinvbeforeguard	evaluation error	error evaluating invariant InvBeforeGuard	PASS (outcome only)
+specs/regress/EnabledErrInvFirst.cfg	s_specs_regress_enablederrinvfirst	evaluation error	error evaluating invariant InvFirst	PASS (outcome only)
+specs/regress/EnabledErrInvIndex.cfg	s_specs_regress_enablederrinvindex	evaluation error	error evaluating invariant InvIndex	PASS (outcome only)
+specs/regress/EnabledErrInvOrder.cfg	s_specs_regress_enablederrinvorder	evaluation error	error evaluating invariant InvOrder	PASS (outcome only)
+specs/regress/EnabledErrNext.cfg	s_specs_regress_enablederrnext	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/NonSetDomainExists.cfg	s_specs_regress_nonsetdomainexists	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/NonSetDomainIn.cfg	s_specs_regress_nonsetdomainin	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/NonSetDomainRange.cfg	s_specs_regress_nonsetdomainrange	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/SearchOrder.cfg	s_specs_regress_searchorder	success 3/3/3	success 3/3/3	PASS
+specs/regress/SearchOrderCaseFails.cfg	s_specs_regress_searchordercasefails	evaluation error	error evaluating invariant InvCaseFails	PASS (outcome only)
+specs/regress/SearchOrderEmptyBound.cfg	s_specs_regress_searchorderemptybound	evaluation error	error evaluating invariant InvEmptyBound	PASS (outcome only)
+specs/regress/SearchOrderForallFails.cfg	s_specs_regress_searchorderforallfails	evaluation error	error evaluating invariant InvForallFails	PASS (outcome only)
+specs/regress/SearchOrderImpliesFails.cfg	s_specs_regress_searchorderimpliesfails	evaluation error	error evaluating invariant InvImpliesFails	PASS (outcome only)
+specs/regress/SearchOrderInitDup.cfg	s_specs_regress_searchorderinitdup	success 3/3/3	success 3/3/3	PASS
+specs/regress/SearchOrderLiveFails.cfg	s_specs_regress_searchorderlivefails	evaluation error	error evaluating liveness atom LiveFails: state predicate 0	PASS (outcome only)
+specs/regress/SearchOrderNextForall.cfg	s_specs_regress_searchordernextforall	success 3/3/3	success 3/3/3	PASS
+specs/regress/SearchOrderSetFails.cfg	s_specs_regress_searchordersetfails	evaluation error	error evaluating invariant InvSetOrderFails	PASS (outcome only)
+specs/regress/SearchOrderUnionFails.cfg	s_specs_regress_searchorderunionfails	evaluation error	error evaluating invariant InvUnionFails	PASS (outcome only)
+specs/regress/TraceOverflow.cfg	s_specs_regress_traceoverflow	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/DeadBeforeInv.cfg	s_specs_regress_deadbeforeinv	deadlock failure	deadlock	PASS (outcome only)
+specs/regress/WideThenDead.cfg	s_specs_regress_widethendead	deadlock failure	deadlock	PASS (outcome only)
+specs/regress/WideThenDeadInit.cfg	s_specs_regress_widethendeadinit	safety failure: NonZero	invariant violated: NonZero	PASS
+specs/regress/WideThenDeadNext.cfg	s_specs_regress_widethendeadnext	safety failure: Small	invariant violated: Small	PASS
+specs/regress/SameLevel.cfg	s_specs_regress_samelevel	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/TraceInvDepths.cfg	s_specs_regress_traceinvdepths	safety failure: Inv2	invariant violated: Inv2	PASS

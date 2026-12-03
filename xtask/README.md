@@ -19,7 +19,7 @@ replaced an environment variable of the old scripts still reads that variable.
 | `scripts/gpu_verify.py build` | `cargo xtask verify gpu-build` |
 | `scripts/gpu_verify.py run` | `./xtask verify gpu-run` inside the unpacked bundle |
 | `modal run scripts/gpu_verify_modal.py` | `cargo xtask verify gpu-modal` (the Modal entrypoint stays in Python) |
-| `scripts/gpu-run.sh TAG [PHASES]` | `cargo xtask verify gpu-suite TAG [PHASES]` |
+| `scripts/gpu-run.sh TAG [PHASES]` | `cargo xtask verify gpu-suite TAG [PHASES] [--sanitizers memcheck,racecheck,synccheck]` |
 | `scripts/tlc.sh` | `cargo xtask tlc run` |
 | `scripts/tlc_bench.sh` | `cargo xtask tlc bench` |
 | `scripts/tlc_profile.sh` | `cargo xtask tlc profile` (runs `scripts/JfrSplit.java`) |
@@ -34,6 +34,74 @@ replaced an environment variable of the old scripts still reads that variable.
 | `scripts/scan_features.py` | `cargo xtask scan-features examples\|industrial` |
 | `scripts/cpu-submit.sh` | `cargo xtask submit cpu` |
 | `scripts/gpu-submit.sh` | `cargo xtask submit gpu` |
+
+## Validating counterexamples against TLC
+
+`cargo xtask verify validate-traces` runs `warpspec check --cpu --json` on the regression
+fixtures TLC fails, the corpus models whose TLC verdict is an invariant, deadlock or
+liveness failure, and every fuzz campaign's regression candidates. It then checks each
+safety trace and liveness lasso the reports carry with TLC, through a generated wrapper
+module and config per case. Every state must give exactly the spec's variables, read with
+`warpspec-syntax`. A safety trace must start in an initial state, take only steps of the
+next-state relation (each the action warpspec names, which must be an operator of the
+spec), keep every invariant, constraint and PROPERTY clause TLC checks at a state or step
+(split as TLC splits it) until its last state, and end in the reported violation,
+evaluation error or deadlock (which `CHECK_DEADLOCK FALSE` rules out). Every trace of a
+`--continue` report is checked, and its top level must repeat the list's first failure. A
+lasso must be a fair behavior of the `SPECIFICATION`, closing step included, that violates
+the property, and with deadlock checking on it may not step to itself from a deadlocked
+state. `docs/architecture.md` describes the encoding.
+
+It needs a release `warpspec` with `tla-gpu-gen` beside it (`--warpspec`, default
+`$CARGO_TARGET_DIR/release/warpspec`, else `target/release/warpspec`) and
+`tools/tla2tools.jar` (`--tools`; from a linked worktree, the main checkout's `tools/`),
+and reads modules a spec extends from `third_party/CommunityModules/modules` as well.
+It writes `results/gen/trace-validate.tsv`, keeps each case's TLC files under
+`target/trace-validate/`, and exits nonzero when any counterexample fails. `--cfgs` checks
+only the given cfgs, `--report out.json` validates saved reports (whose `spec` and `cfg`
+fields name the model) without running warpspec, and `--jobs` (4) sets how many cases run
+at once. `xtask/tests/trace_validate.rs` corrupts traces (a wrong initial state, an
+illegal step, a mislabelled or unknown action, a missing variable, a model value spelled
+like a constant, a last state that does not violate, a violation of an aliased `[]P`
+property or one reached through a call or a `<-` replacement, an earlier action-property
+violation, a deadlock the config does not check, a lasso stuck on a deadlock, a bad trace in
+a `--continue` report or a top level that does not repeat its first failure, a lasso step
+outside the next-state action or the action of a `SPECIFICATION` reached through an
+instance, a constraint that fails to evaluate at the last or initial state, an evaluation
+error credited to the wrong clause, a broken or unfair lasso) and checks that each fails
+with the expected diagnosis, while a constraint TLC skips after one that is FALSE may fail
+to evaluate; it needs `java` and the jar.
+
+## Stress, sanitizers and the GPU sanitizer gates
+
+`cargo xtask verify stress [--reps N] [--threads 1,4,24]` runs the chaos-sizing suite
+(`host/tests/chaos.rs`) and the metamorphic suite (`cli/tests/metamorphic.rs`) in release
+builds at full depth: the same test files `cargo test` runs on a small matrix, with
+`WARPSPEC_STRESS_DEEP=1` adding EWD998 N=3, PaxosCommit and LamportMutex and every spill
+budget and width, `WARPSPEC_STRESS_REPS` (`--reps`, default 3) repeating every run, and
+`WARPSPEC_STRESS_THREADS` (`--threads`, default 1, 4 and every core, at least 8) setting
+the thread counts. The forced-spill suite (`host/tests/spill.rs`) runs once beside them,
+with its own fixed settings. Each run must give the
+same counts, or the same verdict with a counterexample of the same length, whatever its
+threads, table, compact set, spill budget or integer width. It prints a PASS or FAIL line
+per suite and exits 1 if one failed. Set `WARPSPEC_STRESS_*` on a plain `cargo test` to
+run part of the matrix.
+
+`cargo xtask verify sanitizers [--sanitizers address,thread] [--toolchain nightly]` builds
+std and the host with `-Zsanitizer=address` and then `-Zsanitizer=thread` (each in
+`sanitize-<name>` under `--target-dir`, `$CARGO_TARGET_DIR` or `host/target`) and runs the
+host's unit tests and its chaos and forced-spill suites, whose host runs are instrumented
+too; `--threads` (default `1,4,8`) keeps the instrumented chaos matrix small. It needs a
+nightly toolchain with `rust-src` and says how to install whichever is missing.
+
+`cargo xtask verify gpu-suite` runs every sanitizer gate under compute-sanitizer's
+`memcheck`, `racecheck` and `synccheck`, each into `<gate>-<tool>-....txt` (such as
+`gen-racecheck-lm_c6-mask.txt`), echoing `<tool> clean (...)` or `<tool> failed (...)`.
+`--sanitizers memcheck` (`GPU_SANITIZERS`, which `verify gpu-run` reads too) runs a subset.
+The suite's dry pass checks each tool's flags on `/bin/true` before the suite runs anything
+on the GPU, and `verify gpu-run` refuses a bad `GPU_SANITIZERS` before its corpus pass.
+`verify gpu-modal --sanitizers` (or `GPU_SANITIZERS`) passes the list to the Modal
+container's `verify gpu-run`.
 
 ## The sharded GPU verification bundle
 

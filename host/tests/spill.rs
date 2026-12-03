@@ -9,13 +9,28 @@ use std::process::Command;
 
 use serde_json::Value;
 
+/// Whether the run passed, its stdout and its stderr. The host exits 0 on a pass and 1 on a
+/// checker error; any other code, such as a sanitizer's report after the checker's verdict,
+/// fails the test here
 fn host(args: &[&str]) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_tla-gpu-host")).args(args).output().expect("run tla-gpu-host");
-    (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+    match out.status.code() {
+        Some(0) => (true, stdout, stderr),
+        Some(1) => (false, stdout, stderr),
+        other => panic!("tla-gpu-host {args:?} exited {other:?}:\n{stderr}"),
+    }
 }
 
+/// An empty spill directory for `name`: a killed earlier run leaves its own empty directory
+/// inside, which would otherwise fail this run's check that nothing is left behind
 fn spill_dir(name: &str) -> PathBuf {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("spill").join(name);
+    if let Err(e) = std::fs::remove_dir_all(&d)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        panic!("clearing {}: {e}", d.display());
+    }
     std::fs::create_dir_all(&d).unwrap();
     d
 }

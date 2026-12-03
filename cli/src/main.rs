@@ -5,7 +5,8 @@
 //! Exit codes are TLC 1.8.0's: 0 no error, 10 a false assumption, 11 deadlock, 12 invariant or
 //! safety property violated, 13 temporal/liveness property violated, 76 an error evaluating an
 //! invariant, 75 one computing a successor, and 1 for anything that stopped the check itself
-//! (usage, an unsupported construct, a build failure, a full table)
+//! (usage, an unsupported construct, a build failure, a full table). A check paused at a
+//! checkpoint (`--checkpoint`, then Ctrl-C or SIGTERM) exits 3 and resumes with `--recover`
 //!
 //! On macOS the GPU is Metal: the generator also lowers the model to MSL, which the CLI
 //! compiles and searches in-process, so a GPU check needs no rustc (`metal` feature, on by
@@ -13,23 +14,33 @@
 
 mod backend;
 mod cache;
+mod cc_toolchain;
 mod check;
+mod cpu_backend;
+mod cuda;
+mod eligibility;
 mod generator;
 mod gpu_build;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod metal;
+mod nvrtc_install;
 mod outcome;
+mod pause;
+mod proc;
 mod report;
 mod runner;
 mod runtime;
+mod zero_rustc;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 
 use crate::backend::BackendChoice;
 use crate::check::CheckOptions;
+use crate::cpu_backend::CpuBackendChoice;
 use crate::outcome::{Stop, StopKind};
 
 #[derive(Parser)]
@@ -46,9 +57,81 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Check a spec: generate, compile (cached) and run the model checker
-    Check(CheckArgs),
+    Check(Box<CheckArgs>),
     /// Only generate the Rust model for a spec and cfg (what `check` compiles)
     Gen(GenArgs),
+    /// Find the C compiler that builds models compiled to C into shared libraries, and
+    /// download a pinned Zig into the cache when there is none and the download is allowed
+    Toolchain(ToolchainArgs),
+    /// Download NVRTC, CUDA's runtime compiler, from NVIDIA into the cache, so NVIDIA GPU
+    /// checks run without the CUDA toolkit: the pinned release this machine's driver and GPU
+    /// can use, checked against its SHA-256, under NVIDIA's CUDA Toolkit EULA
+    InstallNvrtc(InstallNvrtcArgs),
+    /// Runs the CPU drivers in this process over a model compiled without rustc; `check`
+    /// starts it, with the command line a rustc-built runner takes
+    #[command(name = "__runner", hide = true)]
+    Runner(RunnerArgs),
+}
+
+#[derive(Args)]
+struct InstallNvrtcArgs {
+    /// Print one JSON object on stdout instead of lines of text
+    #[arg(long)]
+    json: bool,
+    /// Where NVRTC goes, under nvrtc/ [default: as for check]
+    #[arg(long, value_name = "DIR")]
+    cache_dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct RunnerArgs {
+    /// The generated model to run, compiled with Cranelift (with --description) or lowered to
+    /// the C model library --library names
+    #[arg(long, value_name = "MODEL_RS", requires = "lowering")]
+    model: Option<PathBuf>,
+    /// The generator's description of the model's C lowering (its metadata and state layout),
+    /// for the Cranelift JIT
+    #[arg(long, value_name = "JSON", group = "lowering", requires = "model")]
+    description: Option<PathBuf>,
+    /// The C model library lowered from the model
+    #[arg(long, value_name = "LIB", group = "lowering", requires = "model")]
+    library: Option<PathBuf>,
+    /// The runner's command line
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<OsString>,
+}
+
+impl RunnerArgs {
+    /// The model to install before the drivers run, which clap's groups make whole
+    fn installed(&self) -> Option<runner::ZeroModel> {
+        let model = self.model.clone()?;
+        match (&self.description, &self.library) {
+            (Some(description), None) => Some(runner::ZeroModel::Jit {
+                model,
+                description: description.clone(),
+            }),
+            (None, Some(library)) => Some(runner::ZeroModel::Library {
+                model,
+                library: library.clone(),
+            }),
+            _ => unreachable!("clap requires exactly one of --description and --library"),
+        }
+    }
+}
+
+#[derive(Args)]
+struct ToolchainArgs {
+    /// Download the pinned Zig release when no C compiler is found, without asking (also
+    /// WARPSPEC_INSTALL_ZIG set to 1, true or yes). Otherwise only an interactive terminal is
+    /// asked, so a non-interactive run downloads only with this flag or that variable
+    #[arg(long)]
+    install_zig: bool,
+    /// Print one JSON object on stdout instead of a line of text
+    #[arg(long)]
+    json: bool,
+    /// Where the downloaded Zig lives, under toolchains/ [default: as for check]
+    #[arg(long, value_name = "DIR")]
+    cache_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -68,6 +151,7 @@ struct GeneratorFlags {
 }
 
 #[derive(Args)]
+#[command(group(ArgGroup::new("checkpointing").args(["checkpoint", "recover"]).multiple(true)))]
 struct CheckArgs {
     /// The spec's root module
     spec: PathBuf,
@@ -76,23 +160,40 @@ struct CheckArgs {
     /// Run on the CPU even when a GPU is available
     #[arg(long, conflicts_with = "gpu")]
     cpu: bool,
+    /// What compiles the model a CPU check runs: `jit` compiles it in-process with
+    /// Cranelift, `c` with a C compiler into a cached model library, `rustc` into a cached
+    /// runner; `auto` takes the JIT and falls back to rustc for a model the JIT cannot run,
+    /// such as one with liveness PROPERTIES [default: $WARPSPEC_CPU_BACKEND, else auto]
+    #[arg(long, value_name = "BACKEND", value_enum, conflicts_with = "gpu")]
+    cpu_backend: Option<CpuBackendChoice>,
+    /// With the C backend: download a pinned Zig into the cache when no C compiler is found,
+    /// without asking (also WARPSPEC_INSTALL_ZIG=1)
+    #[arg(long)]
+    install_zig: bool,
     /// Run on the GPU: Metal on macOS, else NVIDIA GPU 0; fails with a setup hint when no GPU
-    /// (or, for NVIDIA, no cuda-oxide toolchain) is found
+    /// (or, for NVIDIA, no NVRTC) is found
     #[arg(long)]
     gpu: bool,
+    /// NVIDIA GPUs: when no NVRTC (CUDA's runtime compiler) is installed, download NVIDIA's
+    /// into the cache without asking, as `warpspec install-nvrtc` does (also
+    /// WARPSPEC_INSTALL_NVRTC set to 1, true or yes). Otherwise only an interactive terminal is
+    /// asked, so --json and a non-interactive run download only with this flag or that variable
+    #[arg(long, conflicts_with = "cpu")]
+    install_nvrtc: bool,
     /// CPU worker threads, or `auto` for one per core
     #[arg(long, value_name = "N|auto", default_value = "auto", value_parser = check::parse_threads)]
     threads: check::Threads,
     /// Fingerprint-table slots, 8 bytes each (a number or 2^k); with --compact, the
     /// per-level table's
-    #[arg(long, value_name = "N", value_parser = check::parse_count)]
+    #[arg(long, value_name = "N", value_parser = check::parse_slots)]
     slots: Option<u64>,
     /// Keep the visited set in a compact table of this many 64-byte buckets (a number or
     /// 2^k), about 6 bytes a state, instead of 8-byte slots
     #[arg(long, value_name = "BUCKETS", value_parser = check::parse_count)]
     compact: Option<u64>,
     /// GPU runs: capacity of each of the two frontier buffers, in states (a number or 2^k;
-    /// default 2^24); with --compact it also sizes the candidate buffer
+    /// default 2^24); with --compact it also sizes the candidate buffer, and on Metal a
+    /// frontier chunk is an eighth of it
     #[arg(long, value_name = "N", value_parser = check::parse_count, conflicts_with = "cpu")]
     frontier: Option<u64>,
     /// With --compact: once the visited set or the frontier outgrows the compact set (on the
@@ -100,9 +201,23 @@ struct CheckArgs {
     #[arg(long, value_name = "DIR", requires = "compact")]
     spill: Option<PathBuf>,
     /// Host memory --spill may fill before it writes to files, such as 512M or 64G
-    /// [default on Linux: half the memory available when the run starts; required elsewhere]
+    /// [default: half the memory available when the run starts, on Metal once its buffers are
+    /// taken]
     #[arg(long, value_name = "BYTES", requires = "spill", value_parser = check::parse_bytes)]
     spill_ram: Option<u64>,
+    /// Save the CPU search into DIR at level boundaries, every --checkpoint-interval seconds
+    /// and when Ctrl-C or SIGTERM pauses the check (exit 3; a second Ctrl-C stops it at once).
+    /// Resume it with --recover DIR. Runs the CPU's breadth-first search and checks safety
+    /// only, so it takes neither --continue nor --dfid
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["gpu", "continue_search", "dfid"])]
+    checkpoint: Option<PathBuf>,
+    /// Least seconds between checkpoints; 0 saves after every level [default: 300]
+    #[arg(long, value_name = "SECS", requires = "checkpointing")]
+    checkpoint_interval: Option<u64>,
+    /// Resume the check whose checkpoint DIR holds, from the same spec, cfg and generator
+    /// flags; it keeps checkpointing into DIR unless --checkpoint names another directory
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["gpu", "continue_search", "dfid"])]
+    recover: Option<PathBuf>,
     #[command(flatten)]
     generator: GeneratorFlags,
     /// Search depth first with iterative deepening, as TLC's `-dfid MAX_DEPTH` does: check
@@ -117,7 +232,31 @@ struct CheckArgs {
         conflicts_with_all = ["gpu", "compact", "spill", "spill_ram", "frontier", "slots", "trace_limit", "continue_search"]
     )]
     dfid: Option<std::num::NonZeroU32>,
-    /// Do not reconstruct or print a counterexample trace on violation or deadlock
+    /// Walk random behaviors instead of searching every reachable state, as TLC's -simulate
+    /// does, to hunt for deep bugs in models too large to search; a failing behavior is its
+    /// own counterexample. Checks invariants and deadlock, on the CPU
+    #[arg(
+        long,
+        conflicts_with_all = ["slots", "compact", "frontier", "spill", "trace_limit", "continue_search", "dfid", "checkpoint", "recover"]
+    )]
+    simulate: bool,
+    /// With --simulate: behaviors to walk (a number or 2^k) [default: 10000]
+    #[arg(long, value_name = "N", value_parser = check::parse_count, requires = "simulate")]
+    num_traces: Option<u64>,
+    /// With --simulate: the most steps a behavior takes after its initial state (a number or
+    /// 2^k) [default: 100]
+    #[arg(long, value_name = "N", value_parser = check::parse_count, requires = "simulate")]
+    depth: Option<u64>,
+    /// With --simulate: the seed every random choice derives from, so a run repeats exactly
+    /// [default: a random seed, which the report prints]
+    #[arg(long, value_name = "N", requires = "simulate")]
+    seed: Option<u64>,
+    /// Report no deadlock, whatever the cfg's CHECK_DEADLOCK says; the cached runner is
+    /// reused, as this is a runtime flag
+    #[arg(long)]
+    no_deadlock: bool,
+    /// Do not reconstruct or print a counterexample trace on a violation, a deadlock or an
+    /// overflow computing a successor
     #[arg(long)]
     no_trace: bool,
     /// Maximum states the counterexample trace search may keep (a number or 2^k)
@@ -168,9 +307,15 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             // a script that asked for JSON gets its one object even when the flags are wrong
-            if std::env::args_os().skip(1).any(|a| a == "--json") {
+            if flag_given("--json") {
+                let mut draft = report::Draft::new(None);
+                if flag_given("--simulate") {
+                    draft.mode = report::Mode::Simulate;
+                } else if flag_given("--dfid") {
+                    draft.mode = report::Mode::Dfid;
+                }
                 let report = report::Report {
-                    draft: report::Draft::new(None),
+                    draft,
                     verdict: Stop::new(StopKind::Usage, usage_message(&e)).into(),
                 };
                 println!("{}", report.to_json());
@@ -178,12 +323,26 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // `__runner` is the runner a check starts, so a signal reaches it as it reaches a
+    // runner rustc built: a checkpointing search pauses on SIGINT and SIGTERM
+    if !matches!(cli.cmd, Cmd::Runner(_)) {
+        proc::install_signal_handlers();
+    }
 
     match cli.cmd {
         Cmd::Check(args) => {
             let json = args.json;
-            finish(&check::run(check_options(args)), json)
+            let env = std::env::var(cpu_backend::ENV).ok();
+            let report = match CpuBackendChoice::resolve(args.cpu_backend, env.as_deref()) {
+                Ok(choice) => check::run(check_options(*args, choice)),
+                Err(e) => report::Report {
+                    draft: report::Draft::new(Some(&args.spec)),
+                    verdict: Stop::new(StopKind::Usage, e).into(),
+                },
+            };
+            finish(&report, json)
         }
+        Cmd::Runner(args) => zero_rustc::runner_main(args.installed(), args.args),
         Cmd::Gen(args) => {
             let flags = generator::GenFlags {
                 libs: args.generator.libs,
@@ -204,16 +363,152 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Cmd::Toolchain(args) => toolchain(&args),
+        Cmd::InstallNvrtc(args) => install_nvrtc(&args),
     }
 }
 
+/// `warpspec toolchain`: reports the C compiler, or why there is none
+fn toolchain(args: &ToolchainArgs) -> ExitCode {
+    let cache = match cache::Cache::locate(args.cache_dir.as_deref()) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("warpspec: {e:#}");
+            return ExitCode::from(1);
+        }
+    };
+    let env = cc_toolchain::Env::from_process();
+    // a script that asked for JSON reads one object, never a prompt
+    let consent = cc_toolchain::Consent::resolve(
+        args.install_zig,
+        &env,
+        !args.json && cc_toolchain::interactive(),
+    );
+    match cc_toolchain::discover(&cache.root, consent) {
+        Ok(cc) => {
+            let origin = match cc.origin {
+                cc_toolchain::Origin::Override => "override",
+                cc_toolchain::Origin::System => "system",
+                cc_toolchain::Origin::ZigOnPath => "zig-on-path",
+                cc_toolchain::Origin::ZigCached => "zig-cached",
+                cc_toolchain::Origin::ZigInstalled => "zig-installed",
+            };
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::json!({"c_compiler": {"command": cc.display(), "origin": origin}})
+                );
+            } else {
+                println!("C compiler: {} ({origin})", cc.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(none) => {
+            if args.json {
+                let tried: Vec<_> = none
+                    .tried
+                    .iter()
+                    .map(|(what, why)| serde_json::json!({"candidate": what, "reason": why}))
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::json!({"c_compiler": null, "tried": tried, "hint": none.hint})
+                );
+            } else {
+                eprintln!("warpspec: {none}\nhint: {}", none.hint);
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `warpspec install-nvrtc`: installs NVIDIA's NVRTC into the cache and reports the NVRTC
+/// checks use
+fn install_nvrtc(args: &InstallNvrtcArgs) -> ExitCode {
+    let fail = |msg: String| {
+        if args.json {
+            println!("{}", serde_json::json!({"nvrtc": null, "error": msg}));
+        } else {
+            eprintln!("warpspec: {msg}");
+        }
+        ExitCode::from(1)
+    };
+    let cache = match cache::Cache::locate(args.cache_dir.as_deref()) {
+        Ok(c) => c,
+        Err(e) => return fail(format!("{e:#}")),
+    };
+    let arch = backend::gpu_arch();
+    let done = match nvrtc_install::install_command(&cache.root, arch.as_deref()) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    let version = |n: &warpspec_cuda::nvrtc::Nvrtc| format!("{}.{}", n.version.0, n.version.1);
+    if args.json {
+        let selected = done.selected.as_ref().ok().map(|l| {
+            let n = &l.nvrtc;
+            serde_json::json!({
+                "library": n.path, "builtins": n.builtins, "source": n.source.name(),
+                "version": version(n), "compiles_for_gpu": l.fits,
+            })
+        });
+        println!(
+            "{}",
+            serde_json::json!({
+                "nvrtc": {
+                    "version": done.release.version, "cuda": done.release.cuda,
+                    "dir": done.dir, "url": done.release.url, "sha256": done.release.sha256,
+                    "downloaded": done.downloaded, "library": done.nvrtc.path,
+                    "builtins": done.nvrtc.builtins,
+                },
+                "selected": selected,
+                "eula": nvrtc_install::EULA,
+            })
+        );
+    } else {
+        println!(
+            "NVRTC {} {} {} (from {}, SHA-256 {})",
+            done.release.version,
+            if done.downloaded {
+                "installed in"
+            } else {
+                "already installed in"
+            },
+            done.dir.display(),
+            done.release.url,
+            done.release.sha256
+        );
+        match &done.selected {
+            Ok(l) => println!(
+                "checks use NVRTC {} at {} ({}){}",
+                version(&l.nvrtc),
+                l.nvrtc.path,
+                l.nvrtc.source.name(),
+                if l.fits {
+                    ""
+                } else {
+                    ", which does not compile for this GPU"
+                }
+            ),
+            Err(e) => println!("checks find no NVRTC: {e}"),
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 /// The options `warpspec check` runs with, from its arguments
-fn check_options(args: CheckArgs) -> CheckOptions {
+fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions {
     CheckOptions {
         spec: args.spec,
         cfg: args.cfg,
         // the depth-first search runs on the CPU only
         backend: BackendChoice::from_flags(args.cpu || args.dfid.is_some(), args.gpu),
+        cpu_backend,
+        install_zig: args.install_zig,
+        simulate: args.simulate.then(|| runner::Simulate {
+            traces: args.num_traces.unwrap_or(runner::Simulate::DEFAULT_TRACES),
+            depth: args.depth.unwrap_or(runner::Simulate::DEFAULT_DEPTH),
+            seed: args.seed.unwrap_or_else(check::random_seed),
+        }),
         threads: args.threads,
         slots: args.slots,
         compact: args.compact,
@@ -222,18 +517,27 @@ fn check_options(args: CheckArgs) -> CheckOptions {
             dir,
             ram: args.spill_ram,
         }),
+        checkpoint: (args.checkpoint.is_some() || args.recover.is_some()).then_some(
+            runner::Checkpoint {
+                dir: args.checkpoint,
+                interval: args.checkpoint_interval,
+                recover: args.recover,
+            },
+        ),
         generator: generator::GenFlags {
             libs: args.generator.libs,
             int_bits: args.generator.int_bits,
             skip_liveness: args.generator.skip_liveness,
         },
         dfid: args.dfid,
+        no_deadlock: args.no_deadlock,
         no_trace: args.no_trace,
         trace_limit: args.trace_limit,
         continue_search: args.continue_search,
         cache_dir: args.cache_dir,
         no_cache: args.no_cache,
         build_only: args.build_only,
+        install_nvrtc: args.install_nvrtc,
         progress: !args.json,
     }
 }
@@ -249,6 +553,19 @@ fn finish(report: &report::Report, json: bool) -> ExitCode {
     ExitCode::from(report.verdict.exit_code())
 }
 
+/// Whether the command line names `flag`, alone or as `flag=value`, before any `--`, after
+/// which every argument is a positional value such as a spec named `--simulate`
+fn flag_given(flag: &str) -> bool {
+    std::env::args_os()
+        .skip(1)
+        .take_while(|a| a != "--")
+        .filter_map(|a| a.into_string().ok())
+        .any(|a| {
+            a.strip_prefix(flag)
+                .is_some_and(|v| v.is_empty() || v.starts_with('='))
+        })
+}
+
 /// clap's error without its `error: ` prefix and closing `--help` advice
 fn usage_message(e: &clap::Error) -> String {
     let text = e.render().to_string();
@@ -262,9 +579,90 @@ fn usage_message(e: &clap::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+
+    use crate::cc_toolchain::Consent;
 
     use super::*;
+
+    #[test]
+    fn checkpoints_refuse_continue_and_dfid() {
+        // a checkpoint saves the breadth-first search that stops at its first failure
+        for flag in ["--checkpoint", "--recover"] {
+            for other in [&["--continue"][..], &["--dfid", "5"], &["--gpu"]] {
+                let mut argv = vec!["warpspec", "check", "S.tla", flag, "d"];
+                argv.extend_from_slice(other);
+                let err = Cli::try_parse_from(&argv).err().expect("a usage error");
+                assert_eq!(
+                    err.kind(),
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "{argv:?}"
+                );
+            }
+        }
+        let ok = Cli::try_parse_from(["warpspec", "check", "S.tla", "--checkpoint", "d", "--cpu"]);
+        assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn install_nvrtc_is_for_gpu_checks() {
+        let err = Cli::try_parse_from(["warpspec", "check", "S.tla", "--install-nvrtc", "--cpu"])
+            .err()
+            .expect("a usage error");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        let cli = Cli::try_parse_from(["warpspec", "check", "S.tla", "--install-nvrtc"])
+            .expect("the arguments parse");
+        let Cmd::Check(args) = cli.cmd else {
+            panic!("a check")
+        };
+        let opts = check_options(*args, CpuBackendChoice::Auto);
+        assert!(opts.install_nvrtc);
+        assert_eq!(check::nvrtc_consent(&opts, None, false), Consent::Granted);
+
+        // without the flag a terminal asks, but a JSON check at the same terminal never does
+        let opts = |argv: &[&str]| {
+            let Cmd::Check(args) = Cli::try_parse_from(argv).expect("the arguments parse").cmd
+            else {
+                panic!("a check")
+            };
+            check_options(*args, CpuBackendChoice::Auto)
+        };
+        let human = opts(&["warpspec", "check", "S.tla"]);
+        let json = opts(&["warpspec", "check", "S.tla", "--json"]);
+        assert_eq!(check::nvrtc_consent(&human, None, true), Consent::Ask);
+        assert_eq!(check::nvrtc_consent(&human, None, false), Consent::Refused);
+        assert_eq!(check::nvrtc_consent(&json, None, true), Consent::Refused);
+        assert_eq!(
+            check::nvrtc_consent(&json, Some("1"), true),
+            Consent::Granted
+        );
+        let cli = Cli::try_parse_from(["warpspec", "install-nvrtc", "--json", "--cache-dir", "d"])
+            .expect("the arguments parse");
+        let Cmd::InstallNvrtc(args) = cli.cmd else {
+            panic!("install-nvrtc")
+        };
+        assert!(args.json);
+        assert_eq!(args.cache_dir, Some(PathBuf::from("d")));
+    }
+
+    /// Every table indexes at most 2^32 slots, so a larger --slots never reaches a backend,
+    /// where it would wrap Metal's rounding to a power of two or abort the CPU runner
+    #[test]
+    fn slots_stop_at_two_to_the_32() {
+        let slots = |v: &str| {
+            Cli::try_parse_from(["warpspec", "check", "S.tla", "--slots", v]).map(|cli| {
+                let Cmd::Check(args) = cli.cmd else {
+                    panic!("a check")
+                };
+                args.slots
+            })
+        };
+        assert_eq!(slots("2^32").expect("2^32 parses"), Some(1 << 32));
+        assert_eq!(slots("4294967296").expect("2^32 parses"), Some(1 << 32));
+        for v in ["4294967297", "2^61", "2^63", "9223372036854775809"] {
+            let err = slots(v).expect_err(v).to_string();
+            assert!(err.contains("at most 2^32 slots"), "{v}: {err}");
+        }
+    }
 
     #[test]
     fn frontier_reaches_the_gpu_runner() {
@@ -273,8 +671,8 @@ mod tests {
         let Cmd::Check(args) = cli.cmd else {
             panic!("a check")
         };
-        let plan = check::run_plan(&check_options(args), true);
-        let args: Vec<String> = runner::command(Path::new("/r"), &plan)
+        let plan = check::run_plan(&check_options(*args, CpuBackendChoice::Auto), true);
+        let args: Vec<String> = runner::command_for(&runner::Exe::Built("/r".into()), &plan)
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
@@ -282,5 +680,113 @@ mod tests {
             args.windows(2).any(|w| w == ["--frontier", "1048576"]),
             "{args:?}"
         );
+    }
+
+    #[test]
+    fn simulate_defaults_and_refuses_bfs_sizing() {
+        let opts = |extra: &[&str]| {
+            let cli = Cli::try_parse_from([&["warpspec", "check", "S.tla"], extra].concat())?;
+            let Cmd::Check(args) = cli.cmd else {
+                panic!("a check")
+            };
+            Ok::<_, clap::Error>(check_options(*args, CpuBackendChoice::Auto))
+        };
+        let sim = opts(&["--simulate", "--seed", "5"])
+            .expect("the arguments parse")
+            .simulate
+            .expect("a simulation");
+        assert_eq!(
+            sim,
+            runner::Simulate {
+                traces: 10_000,
+                depth: 100,
+                seed: 5
+            }
+        );
+        let random = opts(&["--simulate", "--num-traces", "2^4", "--depth", "7"])
+            .expect("the arguments parse")
+            .simulate
+            .expect("a simulation");
+        assert_eq!((random.traces, random.depth), (16, 7));
+        assert!(random.seed < 1 << 53);
+        for flag in [
+            &["--compact", "64"][..],
+            &["--slots", "64"],
+            &["--spill", "/s"],
+            &["--frontier", "64"],
+            &["--trace-limit", "64"],
+            &["--continue"],
+            &["--dfid", "3"],
+            &["--checkpoint", "/c"],
+            &["--recover", "/c"],
+        ] {
+            assert!(opts(&[&["--simulate"], flag].concat()).is_err(), "{flag:?}");
+        }
+        assert!(opts(&["--seed", "1"]).is_err(), "--seed needs --simulate");
+        assert!(opts(&["--simulate", "--depth", "0"]).is_err());
+    }
+
+    #[test]
+    fn no_deadlock_takes_lowered_gpu_checks_to_the_cpu() {
+        use crate::backend::{Backend, CudaBuild, GpuToolchain, Oxide};
+        use crate::eligibility::{Gpu, Outcome, leaves_gpu, lowered};
+        use crate::report::Draft;
+        use warpspec_lir::gpu::{Kind, SubjectKind};
+
+        let opts = |extra: &[&str]| {
+            let cli = Cli::try_parse_from([&["warpspec", "check", "S.tla"], extra].concat())
+                .expect("the arguments parse");
+            let Cmd::Check(args) = cli.cmd else {
+                panic!("a check")
+            };
+            check_options(*args, CpuBackendChoice::Auto)
+        };
+
+        let mut report = Draft::new(None);
+        assert!(
+            leaves_gpu(&opts(&["--no-deadlock"]), &mut report, Gpu::Cuda)
+                .expect("the auto choice goes on")
+        );
+        let off = report.gpu_ineligible.expect("the blocker is reported");
+        assert_eq!(
+            (off.backend, off.outcome),
+            (Gpu::Cuda, Outcome::CpuFallback)
+        );
+        let b = &off.blockers[0];
+        assert_eq!(b.kind, Kind::Mode);
+        let subject = b.subject.as_ref().expect("the flag is named");
+        assert_eq!(
+            (subject.kind, subject.name.as_str()),
+            (SubjectKind::Flag, "--no-deadlock")
+        );
+        assert_eq!(
+            b.reason,
+            "the CUDA backend does not support --no-deadlock yet"
+        );
+
+        let stop = leaves_gpu(
+            &opts(&["--no-deadlock", "--gpu"]),
+            &mut Draft::new(None),
+            Gpu::Metal,
+        )
+        .expect_err("--gpu refuses it");
+        assert!(stop.message.contains("--no-deadlock"), "{}", stop.message);
+
+        let mut report = Draft::new(None);
+        assert!(!leaves_gpu(&opts(&[]), &mut report, Gpu::Cuda).expect("nothing to refuse"));
+        assert!(report.gpu_ineligible.is_none());
+
+        // the cuda-oxide runner and the CPU read the flag at run time
+        let oxide = Backend::Gpu(GpuToolchain {
+            device: "GPU".into(),
+            arch: "sm_120".into(),
+            build: CudaBuild::Oxide(Oxide {
+                cargo_home: None,
+                llc: PathBuf::new(),
+                cuda_home: PathBuf::new(),
+            }),
+        });
+        assert_eq!(lowered(&oxide), None);
+        assert_eq!(lowered(&Backend::Cpu), None);
     }
 }

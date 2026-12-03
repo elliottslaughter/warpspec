@@ -1,24 +1,30 @@
-//! The C-family emitter: the IR as MSL for Metal or as CUDA C++ for NVRTC
+//! The C-family emitter: the IR as MSL for Metal, as CUDA C++ for NVRTC, or as portable C99
+//! for a host C compiler
 //!
-//! Both dialects are C++ underneath, so they share one emitter and differ only in spellings
-//! ([`Dialect`]): type names, address-space qualifiers, how a constant and a function are
+//! MSL and CUDA are C++ underneath, so they share this emitter and differ only in spellings:
+//! type names, address-space qualifiers, how a constant and a function are
 //! declared, literal suffixes. The output defines `successors`, `invariants_hold`,
 //! `fingerprint` and `CHECK_DEADLOCK` over `State` for the backend's BFS kernels, which also
 //! supply the prelude of `ws_*` helpers: metal/msl/prelude.metal for MSL, the CUDA backend's
-//! prelude for CUDA
+//! prelude for CUDA. A module whose liveness atoms lowered also defines `live_state` and
+//! `live_step`, which set atom bits in arrays of `LIVE_SW` and `LIVE_EW` words
 //!
 //! C++ leaves undefined or spells differently what Rust defines, so: signed `+ - *` and
 //! negation wrap through helpers, a shift by an amount not known to be in range goes through
 //! a helper that masks it, every binary expression is parenthesized (Rust ranks `&` above
 //! `==`, C++ below), and an 8- or 16-bit result is cast back to its type, since C++ promotes
 //! those operands to int. An expression block becomes an immediately invoked lambda whose
-//! `return` is its [`Stmt::Exit`]; a dialect without lambdas would hoist it first
+//! `return` is its [`Stmt::Exit`]. [`Dialect::C`] has no lambdas or references, so it has an
+//! emitter of its own (`c99.rs`) that hoists blocks into statements
 
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
+use crate::gpu::{Blocker, Kind};
 use crate::ir::{
-    Arg, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Module, Pass,
-    Place, SinkCall, Stmt, Ty, UnOp,
+    Arg, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Liveness,
+    Module, Pass, Place, SinkCall, Stmt, Ty, UnOp,
 };
 
 type R<T> = Result<T, String>;
@@ -31,87 +37,121 @@ pub enum Dialect {
     /// CUDA C++ for NVRTC; the same text compiles as host C++ under `WS_HOST`, where the
     /// prelude's `WS_FN` and `WS_CONST` drop the device qualifiers
     Cuda,
+    /// Portable C99 for a host C compiler (clang, gcc, `zig cc`, MinGW), one self-contained
+    /// translation unit with its own prelude and the `ws_successors`, `ws_invariants_hold`,
+    /// `ws_fingerprint` and `ws_traced_successors` entry points over a state's packed words;
+    /// 128-bit integers need a compiler that has `__int128`
+    C,
 }
 
 impl Dialect {
+    /// The GPU backend that compiles this dialect
+    pub fn backend(self) -> &'static str {
+        match self {
+            Dialect::Msl => "Metal",
+            Dialect::Cuda => "CUDA",
+            Dialect::C => "C",
+        }
+    }
+
+    /// The widest integer type the dialect has, in bits
+    pub fn max_int_bits(self) -> u32 {
+        match self {
+            Dialect::Msl => 64,
+            // NVRTC takes __int128 (--device-int128) only where the host compiler has it,
+            // which MSVC does not
+            Dialect::Cuda if cfg!(windows) => 64,
+            Dialect::Cuda | Dialect::C => 128,
+        }
+    }
+}
+
+/// The C++ dialects, which share this emitter
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cxx {
+    Msl,
+    Cuda,
+}
+
+impl Cxx {
     fn int(self, i: Int) -> R<&'static str> {
         Ok(match (self, i) {
-            (Dialect::Msl, Int::I8) => "char",
-            (Dialect::Msl, Int::I16) => "short",
-            (Dialect::Msl, Int::I32) => "int",
-            (Dialect::Msl, Int::I64) => "long",
-            (Dialect::Msl, Int::U8) => "uchar",
-            (Dialect::Msl, Int::U16) => "ushort",
-            (Dialect::Msl, Int::U32) => "uint",
-            (Dialect::Msl, Int::U64) => "ulong",
-            (Dialect::Msl, Int::I128) => return Err("unsupported type i128".into()),
-            (Dialect::Msl, Int::U128) => return Err("unsupported type u128".into()),
-            (Dialect::Cuda, Int::I8) => "ws_i8",
-            (Dialect::Cuda, Int::I16) => "ws_i16",
-            (Dialect::Cuda, Int::I32) => "ws_i32",
-            (Dialect::Cuda, Int::I64) => "ws_i64",
-            (Dialect::Cuda, Int::I128) => "ws_i128",
-            (Dialect::Cuda, Int::U8) => "ws_u8",
-            (Dialect::Cuda, Int::U16) => "ws_u16",
-            (Dialect::Cuda, Int::U32) => "ws_u32",
-            (Dialect::Cuda, Int::U64) => "ws_u64",
-            (Dialect::Cuda, Int::U128) => "ws_u128",
+            (Cxx::Msl, Int::I8) => "char",
+            (Cxx::Msl, Int::I16) => "short",
+            (Cxx::Msl, Int::I32) => "int",
+            (Cxx::Msl, Int::I64) => "long",
+            (Cxx::Msl, Int::U8) => "uchar",
+            (Cxx::Msl, Int::U16) => "ushort",
+            (Cxx::Msl, Int::U32) => "uint",
+            (Cxx::Msl, Int::U64) => "ulong",
+            (Cxx::Msl, Int::I128) => return Err("unsupported type i128".into()),
+            (Cxx::Msl, Int::U128) => return Err("unsupported type u128".into()),
+            (Cxx::Cuda, Int::I8) => "ws_i8",
+            (Cxx::Cuda, Int::I16) => "ws_i16",
+            (Cxx::Cuda, Int::I32) => "ws_i32",
+            (Cxx::Cuda, Int::I64) => "ws_i64",
+            (Cxx::Cuda, Int::I128) => "ws_i128",
+            (Cxx::Cuda, Int::U8) => "ws_u8",
+            (Cxx::Cuda, Int::U16) => "ws_u16",
+            (Cxx::Cuda, Int::U32) => "ws_u32",
+            (Cxx::Cuda, Int::U64) => "ws_u64",
+            (Cxx::Cuda, Int::U128) => "ws_u128",
         })
     }
 
     /// The qualifier of a reference to a function's own memory
     fn thread(self) -> &'static str {
         match self {
-            Dialect::Msl => "thread ",
-            Dialect::Cuda => "",
+            Cxx::Msl => "thread ",
+            Cxx::Cuda => "",
         }
     }
 
     /// How a function is declared
     fn func(self) -> &'static str {
         match self {
-            Dialect::Msl => "inline",
-            Dialect::Cuda => "WS_FN",
+            Cxx::Msl => "inline",
+            Cxx::Cuda => "WS_FN",
         }
     }
 
     /// How a program-scope constant is declared
     fn constant(self) -> &'static str {
         match self {
-            Dialect::Msl => "constant",
-            Dialect::Cuda => "WS_CONST",
+            Cxx::Msl => "constant",
+            Cxx::Cuda => "WS_CONST",
         }
     }
 
     fn array(self, elem: &str, n: u64) -> String {
         match self {
-            Dialect::Msl => format!("array<{elem}, {n}>"),
-            Dialect::Cuda => format!("ws_array<{elem}, {n}>"),
+            Cxx::Msl => format!("array<{elem}, {n}>"),
+            Cxx::Cuda => format!("ws_array<{elem}, {n}>"),
         }
     }
 
     /// An array value from its elements
     fn array_lit(self, ty: &str, parts: &[String]) -> String {
         match self {
-            Dialect::Msl => format!("{ty}{{{}}}", parts.join(", ")),
+            Cxx::Msl => format!("{ty}{{{}}}", parts.join(", ")),
             // ws_array is a struct around a C array
-            Dialect::Cuda => format!("{ty}{{{{{}}}}}", parts.join(", ")),
+            Cxx::Cuda => format!("{ty}{{{{{}}}}}", parts.join(", ")),
         }
     }
 
     fn cast(self, ty: &str, code: &str) -> String {
         match self {
-            Dialect::Msl => format!("{ty}({code})"),
-            Dialect::Cuda => format!("(({ty})({code}))"),
+            Cxx::Msl => format!("{ty}({code})"),
+            Cxx::Cuda => format!("(({ty})({code}))"),
         }
     }
 
     fn min_max(self, max: bool) -> &'static str {
         match (self, max) {
-            (Dialect::Msl, false) => "min",
-            (Dialect::Msl, true) => "max",
-            (Dialect::Cuda, false) => "ws_min",
-            (Dialect::Cuda, true) => "ws_max",
+            (Cxx::Msl, false) => "min",
+            (Cxx::Msl, true) => "max",
+            (Cxx::Cuda, false) => "ws_min",
+            (Cxx::Cuda, true) => "ws_max",
         }
     }
 
@@ -122,8 +162,8 @@ impl Dialect {
             return Err(format!("literal {v} is out of range for {i:?}"));
         }
         let (l, ul) = match self {
-            Dialect::Msl => ("l", "ul"),
-            Dialect::Cuda => ("ll", "ull"),
+            Cxx::Msl => ("l", "ul"),
+            Cxx::Cuda => ("ll", "ull"),
         };
         Ok(match i {
             Int::U64 => format!("{v}{ul}"),
@@ -154,8 +194,35 @@ impl Dialect {
     }
 }
 
-/// Emits `m` in dialect `d`
-pub fn emit(m: &Module, d: Dialect) -> R<String> {
+/// Emits `m` in dialect `d`, or gives the blocker that keeps it from that dialect's backend: a
+/// [`Kind::WideInteger`] wider than the dialect's integers, or the construct it cannot write.
+/// [`Dialect::C`]'s text carries `ws_traced_successors` when the model has the slot functions
+/// it walks; [`crate::lower_model`] requires them
+pub fn emit(m: &Module, d: Dialect) -> Result<String, Blocker> {
+    let widest = m.widest_int();
+    let limit = d.max_int_bits();
+    if widest > limit {
+        return Err(Blocker::new(
+            Kind::WideInteger {
+                bits: widest,
+                limit,
+            },
+            format!(
+                "the model holds {widest}-bit integers, and {}'s integers hold at most {limit} bits",
+                d.backend()
+            ),
+            format!("narrow the state so every value packs into {limit} bits"),
+        ));
+    }
+    let cxx = match d {
+        Dialect::Msl => Cxx::Msl,
+        Dialect::Cuda => Cxx::Cuda,
+        Dialect::C => return crate::c99::emit(m, crate::c99::Trace::IfPresent),
+    };
+    emit_text(m, cxx).map_err(|why| Blocker::construct(d.backend(), why))
+}
+
+fn emit_text(m: &Module, d: Cxx) -> R<String> {
     let mut e = Emitter {
         d,
         tuples: Vec::new(),
@@ -167,10 +234,10 @@ pub fn emit(m: &Module, d: Dialect) -> R<String> {
     }
     let mut protos = String::new();
     let mut fns = String::new();
-    for f in &m.funcs {
+    for f in m.all_funcs() {
         let head = e.head(f).map_err(|err| format!("{}: {err}", f.name))?;
         writeln!(protos, "{head};").unwrap();
-        let body = FnEmitter::new(&mut e, f)
+        let body = FnEmitter::new(&mut e, m, f)
             .run()
             .map_err(|err| format!("{}: {err}", f.name))?;
         write!(fns, "{head} {{\n{body}}}\n\n").unwrap();
@@ -209,11 +276,28 @@ pub fn emit(m: &Module, d: Dialect) -> R<String> {
         "{f} {u64_} fingerprint({t}const State& s) {{ return m_fingerprint(s); }}"
     )
     .unwrap();
+    if let Liveness::Lowered(l) = &m.live {
+        let (sw, ew) = (l.state_words(), l.step_words());
+        let u64_ = d.int(Int::U64)?;
+        let (sa, ea) = (d.array(u64_, sw), d.array(u64_, ew));
+        writeln!(out, "{k} {u32_} LIVE_SW = {sw};").unwrap();
+        writeln!(out, "{k} {u32_} LIVE_EW = {ew};").unwrap();
+        writeln!(
+            out,
+            "{f} {u32_} live_state({t}const State& s, bool init, {t}{sa}& out) {{ return m_live_state(s, init, out); }}"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "{f} {u32_} live_step({t}const State& s, {t}const State& t, bool real, {t}{ea}& out) {{ return m_live_step(s, t, real, out); }}"
+        )
+        .unwrap();
+    }
     Ok(out)
 }
 
 /// Checks that the functions the kernels call have the signatures the wrappers assume
-fn entry_points(m: &Module) -> R<()> {
+pub(crate) fn entry_points(m: &Module) -> R<()> {
     let state = Ty::Array(Box::new(Ty::Int(Int::U64)), m.meta.words);
     for (name, sink, ret) in [
         ("successors", true, Int::U32),
@@ -231,6 +315,42 @@ fn entry_points(m: &Module) -> R<()> {
             return Err(format!("{name}: not the signature the kernels call"));
         }
     }
+    if let Liveness::Lowered(l) = &m.live {
+        let words = |n: u64| Ty::Array(Box::new(Ty::Int(Int::U64)), n);
+        for (name, args) in [
+            (
+                "live_state",
+                vec![
+                    (Pass::Ref, state.clone()),
+                    (Pass::Value, Ty::Bool),
+                    (Pass::RefMut, words(l.state_words())),
+                ],
+            ),
+            (
+                "live_step",
+                vec![
+                    (Pass::Ref, state.clone()),
+                    (Pass::Ref, state.clone()),
+                    (Pass::Value, Ty::Bool),
+                    (Pass::RefMut, words(l.step_words())),
+                ],
+            ),
+        ] {
+            let f = m
+                .func(name)
+                .ok_or_else(|| format!("the model has no {name}"))?;
+            let params: Vec<(Pass, Ty)> = f
+                .params
+                .iter()
+                .map(|p| (p.pass, f.locals[p.local.0 as usize].ty.clone()))
+                .collect();
+            if f.sink || f.ret != Ty::Int(Int::U32) || params != args {
+                return Err(format!(
+                    "{name}: not the signature the liveness kernels call"
+                ));
+            }
+        }
+    }
     if !m
         .consts
         .iter()
@@ -242,7 +362,7 @@ fn entry_points(m: &Module) -> R<()> {
 }
 
 struct Emitter {
-    d: Dialect,
+    d: Cxx,
     /// The tuple types met so far, each one's own fields before it
     tuples: Vec<Vec<Ty>>,
 }
@@ -357,8 +477,11 @@ const SINK: &str = "ws_sink";
 /// Emits one function's body
 struct FnEmitter<'a> {
     e: &'a mut Emitter,
+    m: &'a Module,
     f: &'a Func,
-    d: Dialect,
+    /// Each reference local's root, the local it names through references to references
+    aliases: HashMap<u32, u32>,
+    d: Cxx,
     out: String,
     ind: usize,
     /// The labels of the lambdas the code is inside, innermost last
@@ -366,11 +489,13 @@ struct FnEmitter<'a> {
 }
 
 impl<'a> FnEmitter<'a> {
-    fn new(e: &'a mut Emitter, f: &'a Func) -> Self {
+    fn new(e: &'a mut Emitter, m: &'a Module, f: &'a Func) -> Self {
         let d = e.d;
         FnEmitter {
             e,
+            m,
             f,
+            aliases: aliases(f),
             d,
             out: String::new(),
             ind: 1,
@@ -452,6 +577,11 @@ impl<'a> FnEmitter<'a> {
                 self.line(&format!("{}{q}{t}& {n} = {p};", self.d.thread()));
             }
             Stmt::Assign { place, value } => {
+                if value.has_call() || place.any(&Expr::has_call) {
+                    let mut at = Touch::default();
+                    at.indices(self.m, place);
+                    self.ordered(&[Touch::of(self.m, value), at])?;
+                }
                 let p = self.place(place)?;
                 let v = self.expr(value)?;
                 self.line(&format!("{p} = {v};"));
@@ -541,7 +671,14 @@ impl<'a> FnEmitter<'a> {
     fn place(&mut self, p: &Place) -> R<String> {
         Ok(match p {
             Place::Local(l) => self.name(*l)?.to_string(),
-            Place::Index(b, i) => format!("{}[{}]", self.place(b)?, self.expr(i)?),
+            Place::Index(b, i) => {
+                if i.has_call() || b.any(&Expr::has_call) {
+                    let mut t = Touch::default();
+                    t.indices(self.m, b);
+                    self.ordered(&[t, Touch::of(self.m, i)])?;
+                }
+                format!("{}[{}]", self.place(b)?, self.expr(i)?)
+            }
             Place::Field(b, j) => format!("{}.f{j}", self.place(b)?),
         })
     }
@@ -590,6 +727,10 @@ impl<'a> FnEmitter<'a> {
                 .lit(int.ok_or("an integer literal of no integer type")?, *v)?,
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Local(l) => self.name(*l)?.to_string(),
+            // an array constant is a C array, so a whole one is copied out element by element
+            ExprKind::Const(n) if e.ty.array().is_some() => {
+                self.const_array(&format!("m_{n}"), &e.ty)?
+            }
             ExprKind::Const(n) => format!("m_{n}"),
             ExprKind::Unary(op, x) => {
                 let c = self.expr(x)?;
@@ -601,12 +742,14 @@ impl<'a> FnEmitter<'a> {
                         if !i.signed() {
                             let zero = self.d.lit(i, 0)?;
                             self.narrow(int, format!("({zero} - {c})"))?
-                        } else if self.d == Dialect::Msl && i.bits() < 64 {
+                        } else if self.d == Cxx::Msl && i.bits() < 64 {
                             // MSL's prelude negates longs only
                             let long = self.d.cast("long", &c);
                             self.d.cast(self.d.int(i)?, &format!("ws_wneg({long})"))
                         } else {
-                            format!("ws_wneg({c})")
+                            // an 8- or 16-bit operand promotes to int, whose negation of
+                            // MIN does not wrap back
+                            self.narrow(int, format!("ws_wneg({c})"))?
                         }
                     }
                 }
@@ -622,9 +765,39 @@ impl<'a> FnEmitter<'a> {
                     self.d.cast(&t, &c)
                 }
             }
-            ExprKind::Index(a, i) => format!("{}[{}]", self.expr(a)?, self.expr(i)?),
+            ExprKind::Index(a, i) if e.ty.array().is_some() && const_rooted(a) => {
+                // a row of an array constant is a C array too, copied out element by element,
+                // which reads its indices once per element
+                if a.has_call() || i.has_call() {
+                    return Err("a call in the index of an array constant's row".into());
+                }
+                let c = format!("{}[{}]", self.indexed(a)?, self.expr(i)?);
+                self.const_array(&c, &e.ty)?
+            }
+            ExprKind::Index(a, i) => {
+                self.operands(&[a, i])?;
+                format!("{}[{}]", self.indexed(a)?, self.expr(i)?)
+            }
             ExprKind::Field(b, j) => format!("{}.f{j}", self.expr(b)?),
             ExprKind::Call { func, args, sink } => {
+                let calls = args.iter().any(|a| match a {
+                    Arg::Value(x) => x.has_call(),
+                    Arg::Place(p) => p.any(&Expr::has_call),
+                });
+                if calls {
+                    let ts = args
+                        .iter()
+                        .map(|a| match a {
+                            Arg::Value(x) => Touch::of(self.m, x),
+                            Arg::Place(p) => {
+                                let mut t = Touch::default();
+                                t.place(self.m, p);
+                                t
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    self.ordered(&ts)?;
+                }
                 let mut cs = Vec::new();
                 for a in args {
                     cs.push(match a {
@@ -685,11 +858,82 @@ impl<'a> FnEmitter<'a> {
         })
     }
 
+    /// `a` as the base of an index: an element of an array constant is read from its C array
+    /// in place
+    fn indexed(&mut self, a: &Expr) -> R<String> {
+        match &a.kind {
+            ExprKind::Const(n) => Ok(format!("m_{n}")),
+            ExprKind::Index(b, i) => Ok(format!("{}[{}]", self.indexed(b)?, self.expr(i)?)),
+            _ => self.expr(a),
+        }
+    }
+
+    /// The array value of `c`, an array constant's C array or an element of one, of type `t`
+    /// Refuses operands C++ evaluates in an order it leaves open, unlike Rust's left to
+    /// right, when one writes what another touches
+    fn operands(&self, xs: &[&Expr]) -> R<()> {
+        if xs.iter().any(|x| x.has_call()) {
+            let ts = xs.iter().map(|x| Touch::of(self.m, x)).collect::<Vec<_>>();
+            self.ordered(&ts)?;
+        }
+        Ok(())
+    }
+
+    fn ordered(&self, ts: &[Touch]) -> R<()> {
+        // a reference touches the local it names
+        let root = |l: &u32| {
+            let mut l = *l;
+            while let Some(r) = self.aliases.get(&l) {
+                l = *r;
+            }
+            l
+        };
+        let ts = ts
+            .iter()
+            .map(|t| Touch {
+                reads: t.reads.iter().map(root).collect(),
+                writes: t.writes.iter().map(root).collect(),
+                sink: t.sink,
+            })
+            .collect::<Vec<_>>();
+        for (k, a) in ts.iter().enumerate() {
+            if ts[k + 1..].iter().any(|b| a.clashes(b)) {
+                return Err(
+                    "operands whose order C++ leaves open, one writing what another \
+                     touches: bind one with a let first"
+                        .into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn const_array(&mut self, c: &str, t: &Ty) -> R<String> {
+        let Some((et, n)) = t.array() else {
+            return Ok(c.to_string());
+        };
+        let parts = (0..n)
+            .map(|k| self.const_array(&format!("{c}[{k}]"), et))
+            .collect::<R<Vec<_>>>()?;
+        let ty = self.e.ty(t)?;
+        Ok(self.d.array_lit(&ty, &parts))
+    }
+
     fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr, e: &Expr) -> R<String> {
         let int = e.ty.int();
+        if !matches!(op, BinOp::And | BinOp::Or) {
+            self.operands(&[l, r])?;
+        }
         if matches!(op, BinOp::Shl | BinOp::Shr) {
             let i = int.ok_or("a shift of a non-integer")?;
             return self.shift(op == BinOp::Shr, i, l, r);
+        }
+        if op.is_cmp() {
+            // the preludes compare arrays of scalars, and C++ structs not at all
+            let aggregate = |t: &Ty| matches!(t, Ty::Array(..) | Ty::Tuple(_));
+            if matches!(&l.ty, Ty::Tuple(_)) || l.ty.array().is_some_and(|(e, _)| aggregate(e)) {
+                return Err(format!("unsupported comparison of {:?}", l.ty));
+            }
         }
         let (lc, rc) = (self.expr(l)?, self.expr(r)?);
         if op.is_cmp() && l.ty.array().is_some() {
@@ -761,6 +1005,7 @@ impl<'a> FnEmitter<'a> {
         if args.len() != arity {
             return Err(format!("{k:?} with {} arguments", args.len()));
         }
+        self.operands(&args.iter().collect::<Vec<_>>())?;
         let arg_int = args[0]
             .ty
             .int()
@@ -810,4 +1055,219 @@ impl<'a> FnEmitter<'a> {
             Intrinsic::WrappingShl | Intrinsic::WrappingShr => unreachable!("handled above"),
         }
     }
+}
+
+/// Whether `e` reads a module constant through indices only, which the emitter keeps as a
+/// C array
+fn const_rooted(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Const(_) => true,
+        ExprKind::Index(b, _) => const_rooted(b),
+        _ => false,
+    }
+}
+
+/// What evaluating an expression touches: the locals it reads and writes, a reference's
+/// writes counted against the local it names, and whether it calls the sink
+#[derive(Default)]
+struct Touch {
+    reads: BTreeSet<u32>,
+    writes: BTreeSet<u32>,
+    sink: bool,
+}
+
+impl Touch {
+    fn of(m: &Module, e: &Expr) -> Self {
+        let mut t = Touch::default();
+        t.expr(m, e);
+        t
+    }
+
+    /// Whether one writes what the other touches, or both call the sink, so the order they
+    /// run in decides the result
+    fn clashes(&self, o: &Touch) -> bool {
+        (self.sink && o.sink)
+            || self
+                .writes
+                .iter()
+                .any(|l| o.reads.contains(l) || o.writes.contains(l))
+            || o.writes.iter().any(|l| self.reads.contains(l))
+    }
+
+    fn expr(&mut self, m: &Module, e: &Expr) {
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Const(_) => {}
+            ExprKind::Local(l) => {
+                self.reads.insert(l.0);
+            }
+            ExprKind::Unary(_, x)
+            | ExprKind::Cast(x)
+            | ExprKind::Field(x, _)
+            | ExprKind::Fill(x) => self.expr(m, x),
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
+                self.expr(m, a);
+                self.expr(m, b);
+            }
+            ExprKind::Select(c, a, b) => {
+                self.expr(m, c);
+                self.expr(m, a);
+                self.expr(m, b);
+            }
+            ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
+                xs.iter().for_each(|x| self.expr(m, x))
+            }
+            ExprKind::Call { func, args, sink } => {
+                self.sink |= *sink;
+                let params = m.func(func).map(|f| f.params.as_slice()).unwrap_or(&[]);
+                for (k, a) in args.iter().enumerate() {
+                    match a {
+                        Arg::Value(x) => self.expr(m, x),
+                        Arg::Place(p) => {
+                            self.place(m, p);
+                            // an unknown callee is taken to write
+                            if params.get(k).is_none_or(|q| q.pass == Pass::RefMut) {
+                                self.writes.insert(p.root().0);
+                            }
+                        }
+                    }
+                }
+            }
+            ExprKind::Sink(s) => {
+                self.sink = true;
+                if let SinkCall::Emit(x) = s {
+                    self.expr(m, x);
+                }
+            }
+            ExprKind::Block { body, .. } => self.block(m, body),
+        }
+    }
+
+    /// A place's local, read, and its indices
+    fn place(&mut self, m: &Module, p: &Place) {
+        self.reads.insert(p.root().0);
+        self.indices(m, p);
+    }
+
+    fn indices(&mut self, m: &Module, p: &Place) {
+        match p {
+            Place::Local(_) => {}
+            Place::Index(b, i) => {
+                self.indices(m, b);
+                self.expr(m, i);
+            }
+            Place::Field(b, _) => self.indices(m, b),
+        }
+    }
+
+    fn block(&mut self, m: &Module, b: &Block) {
+        b.stmts.iter().for_each(|s| self.stmt(m, s));
+    }
+
+    fn stmt(&mut self, m: &Module, s: &Stmt) {
+        match s {
+            Stmt::Let { init, .. } => self.expr(m, init),
+            Stmt::LetRef { place, mutable, .. } => {
+                self.place(m, place);
+                if *mutable {
+                    self.writes.insert(place.root().0);
+                }
+            }
+            Stmt::Assign { place, value } => {
+                self.expr(m, value);
+                self.place(m, place);
+                self.writes.insert(place.root().0);
+            }
+            Stmt::Expr(e) | Stmt::Return(Some(e)) | Stmt::Exit { value: Some(e), .. } => {
+                self.expr(m, e)
+            }
+            Stmt::If { cond, then, els } => {
+                self.expr(m, cond);
+                self.block(m, then);
+                if let Some(els) = els {
+                    self.block(m, els);
+                }
+            }
+            Stmt::While { cond, body } => {
+                self.expr(m, cond);
+                self.block(m, body);
+            }
+            Stmt::Loop { body } | Stmt::Labeled { body, .. } | Stmt::Block(body) => {
+                self.block(m, body)
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                self.expr(m, scrutinee);
+                arms.iter().for_each(|a| self.block(m, &a.body));
+            }
+            Stmt::Break | Stmt::Continue | Stmt::Return(None) | Stmt::Exit { value: None, .. } => {}
+        }
+    }
+}
+
+/// Each reference local of `f` and the local its place lies in, from its `let`, in
+/// expression blocks too
+fn aliases(f: &Func) -> HashMap<u32, u32> {
+    fn block(b: &Block, out: &RefCell<HashMap<u32, u32>>) {
+        for s in &b.stmts {
+            match s {
+                Stmt::LetRef { local, place, .. } => {
+                    out.borrow_mut().insert(local.0, place.root().0);
+                    indices(place, out);
+                }
+                Stmt::Let { init: e, .. }
+                | Stmt::Expr(e)
+                | Stmt::Return(Some(e))
+                | Stmt::Exit { value: Some(e), .. } => {
+                    expr(e, out);
+                }
+                Stmt::Assign { place, value } => {
+                    indices(place, out);
+                    expr(value, out);
+                }
+                Stmt::If { cond, then, els } => {
+                    expr(cond, out);
+                    block(then, out);
+                    if let Some(els) = els {
+                        block(els, out);
+                    }
+                }
+                Stmt::While { cond, body } => {
+                    expr(cond, out);
+                    block(body, out);
+                }
+                Stmt::Loop { body } | Stmt::Labeled { body, .. } | Stmt::Block(body) => {
+                    block(body, out)
+                }
+                Stmt::Switch { scrutinee, arms } => {
+                    expr(scrutinee, out);
+                    arms.iter().for_each(|a| block(&a.body, out));
+                }
+                Stmt::Break
+                | Stmt::Continue
+                | Stmt::Return(None)
+                | Stmt::Exit { value: None, .. } => {}
+            }
+        }
+    }
+    fn indices(p: &Place, out: &RefCell<HashMap<u32, u32>>) {
+        match p {
+            Place::Local(_) => {}
+            Place::Index(b, i) => {
+                indices(b, out);
+                expr(i, out);
+            }
+            Place::Field(b, _) => indices(b, out),
+        }
+    }
+    // visits every expression block in `e`; always false, so `any` walks all of it
+    fn expr(e: &Expr, out: &RefCell<HashMap<u32, u32>>) -> bool {
+        e.any(&|x| {
+            if let ExprKind::Block { body, .. } = &x.kind {
+                block(body, out);
+            }
+            false
+        })
+    }
+    let out = RefCell::new(HashMap::new());
+    block(&f.body, &out);
+    out.into_inner()
 }

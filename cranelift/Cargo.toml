@@ -1,0 +1,16 @@
+[package]
+name = "warpspec-cranelift"
+description = "A CPU backend that compiles warpspec-lir modules to native code in-process with Cranelift, no rustc or C compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+warpspec-lir = { path = "../lir" }
+cranelift-codegen = "0.138"
+cranelift-frontend = "0.138"
+cranelift-jit = "0.138"
+cranelift-module = "0.138"
+cranelift-native = "0.138"

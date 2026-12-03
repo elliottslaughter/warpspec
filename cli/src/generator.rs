@@ -4,6 +4,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use warpspec_lir::Dialect;
+use warpspec_lir::gpu::Blocker;
+
+use crate::eligibility;
 use crate::outcome::{Stop, StopKind, Verdict, parse_generator_failure, strip_ansi};
 
 /// The generator flags `check` and `gen` share
@@ -14,10 +20,12 @@ pub struct GenFlags {
     pub skip_liveness: bool,
 }
 
-/// A model the generator wrote
-#[derive(Debug)]
+/// A model the generator wrote, recorded in the cache under its inputs' key so that a check
+/// whose inputs are unchanged skips the generator
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Generated {
-    pub source: String,
+    /// Lowercase hex SHA-256 of the model's source
+    pub digest: String,
     /// The generator's `note:` lines other than unchecked ASSUMEs, such as liveness skipped
     pub notes: Vec<String>,
     /// ASSUMEs the generator could not evaluate (`ASSUME 1 not checked: why`), which TLC
@@ -25,6 +33,18 @@ pub struct Generated {
     pub unchecked_assumptions: Vec<String>,
     /// Words, slots, initial states and whether deadlock is checked
     pub summary: Option<String>,
+    /// What keeps the model off the backend the run lowered it for (a GPU, or the zero-rustc
+    /// CPU backends for `--emit-c`), when the run was asked (`--gpu-eligibility`); a recorded
+    /// generation without it cannot stand in for such a check's
+    #[serde(default)]
+    pub gpu_blockers: Option<Vec<Blocker>>,
+    /// The SHA-256 of the C lowering and its description, when the run lowered the model for
+    /// the zero-rustc CPU backends; the cache stores them under it, since another generator
+    /// may lower the same Rust model differently
+    #[serde(default)]
+    pub lowered: Option<String>,
+    /// Time the generator took; zero for a recorded generation
+    #[serde(skip)]
     pub seconds: f64,
 }
 
@@ -73,22 +93,22 @@ fn find() -> Result<PathBuf, Stop> {
     .with_hint("install both binaries with scripts/install.sh, or set WARPSPEC_GEN"))
 }
 
-/// Generates the model for `spec` and `cfg` into `out`, and with `msl` its MSL lowering
-/// there (metadata beside it as .json). `bundled` is the directory holding the generator's
-/// own modules, searched after the spec's directory and `--lib`
+/// Generates the model for `spec` and `cfg` into `out`; with `gpu` also what keeps it off
+/// the GPU there (`--gpu-eligibility`), and with `lowering` its MSL or CUDA C++ there
+/// (metadata beside it as .json). `bundled` is the directory holding the generator's own modules,
+/// searched after the spec's directory and `--lib`
+#[allow(clippy::too_many_arguments)]
 pub fn generate(
     bin: &Path,
     spec: &Path,
     cfg: &Path,
     out: &Path,
-    msl: Option<&Path>,
+    gpu: Option<&Path>,
+    lowering: Option<(Dialect, &Path)>,
     flags: &GenFlags,
     bundled: &Path,
 ) -> Result<Generated, Verdict> {
-    let dir = spec
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let dir = spec_dir(spec);
     let mut cmd = Command::new(bin);
     cmd.arg(spec)
         .arg(cfg)
@@ -102,22 +122,46 @@ pub fn generate(
     if flags.skip_liveness {
         cmd.arg("--skip-liveness");
     }
-    if let Some(m) = msl {
-        cmd.arg("--emit-msl").arg(m);
+    if let Some(g) = gpu {
+        cmd.arg("--gpu-eligibility").arg(g);
     }
-    // the generator runs in the spec's directory, so a relative --lib is made absolute here
-    for lib in flags.libs.iter().map(PathBuf::as_path).chain([bundled]) {
-        cmd.arg("--lib")
-            .arg(std::path::absolute(lib).unwrap_or_else(|_| lib.to_path_buf()));
+    match lowering {
+        Some((Dialect::Msl, p)) => {
+            cmd.arg("--emit-msl").arg(p);
+        }
+        Some((Dialect::Cuda, p)) => {
+            cmd.arg("--emit-cuda").arg(p);
+        }
+        Some((Dialect::C, p)) => {
+            cmd.arg("--emit-c").arg(p);
+        }
+        None => {}
+    }
+    for lib in lib_dirs(flags, bundled) {
+        cmd.arg("--lib").arg(lib);
     }
 
     let start = Instant::now();
-    let output = cmd
-        .output()
+    let output = crate::proc::output(&mut cmd)
         .map_err(|e| Stop::new(StopKind::Usage, format!("run {}: {e}", bin.display())))?;
     let seconds = start.elapsed().as_secs_f64();
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
+        // a generator older than the zero-rustc CPU backends refuses the flag they need
+        if matches!(lowering, Some((Dialect::C, _))) && stderr.contains("'--emit-c'") {
+            return Err(Verdict::Stopped(
+                Stop::new(
+                    StopKind::Usage,
+                    format!(
+                        "{} predates --emit-c, which the zero-rustc CPU backends need",
+                        bin.display()
+                    ),
+                )
+                .with_hint(
+                    "install the tla-gpu-gen released with this warpspec, or pass --cpu-backend rustc",
+                ),
+            ));
+        }
         return Err(parse_generator_failure(&stderr));
     }
 
@@ -133,19 +177,167 @@ pub fn generate(
         .find(|l| l.contains(" words, ") && l.contains(" slots, "))
         .and_then(|l| l.rsplit_once(": "))
         .map(|(_, s)| s.to_string());
-    let source = std::fs::read_to_string(out).map_err(|e| {
+    let gpu_blockers = gpu.map(eligibility::read).transpose()?;
+    let lowered = match lowering {
+        Some((Dialect::C, c)) if c.is_file() => {
+            let mut h = Sha256::new();
+            for p in [c.to_path_buf(), c.with_extension("json")] {
+                let bytes = std::fs::read(&p).map_err(|e| {
+                    Stop::new(
+                        StopKind::Generation,
+                        format!("read the C lowering {}: {e}", p.display()),
+                    )
+                })?;
+                // each file's length first, so no two pairs hash alike
+                h.update((bytes.len() as u64).to_le_bytes());
+                h.update(&bytes);
+            }
+            Some(hex(&h.finalize()))
+        }
+        _ => None,
+    };
+    let source = std::fs::read(out).map_err(|e| {
         Stop::new(
             StopKind::Generation,
             format!("read the generated model {}: {e}", out.display()),
         )
     })?;
     Ok(Generated {
-        source,
+        digest: hex(&Sha256::digest(&source)),
         notes,
         unchecked_assumptions,
         summary,
+        gpu_blockers,
+        lowered,
         seconds,
     })
+}
+
+/// The spec's directory, where the generator runs and looks for modules first
+fn spec_dir(spec: &Path) -> &Path {
+    spec.parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// The generator's `--lib` directories in the order it searches them, after the spec's
+/// directory: `flags.libs`, then `bundled`. It runs in the spec's directory, so a relative
+/// one is made absolute here
+fn lib_dirs<'a>(flags: &'a GenFlags, bundled: &'a Path) -> impl Iterator<Item = PathBuf> + 'a {
+    flags
+        .libs
+        .iter()
+        .map(PathBuf::as_path)
+        .chain([bundled])
+        .map(|lib| std::path::absolute(lib).unwrap_or_else(|_| lib.to_path_buf()))
+}
+
+/// The cache key for one set of generator inputs, from `input_key`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputKey {
+    /// Files the generation under the inputs' bytes
+    pub key: String,
+    /// Also covers each file's length and modification time, which a save changes even when
+    /// it restores earlier bytes
+    stamp: String,
+}
+
+/// A key over everything the generator reads for `spec` and `cfg`, or `None` when some of it
+/// cannot be read or `bin` is a script that launches the generator. The generator reads the
+/// cfg, `<dir>/<Module>.tla` for each module the spec extends or instances in each directory
+/// it searches (the spec's, then `lib_dirs`), and the modules built into its executable. The
+/// key covers the executable, the flags, the cfg and every `.tla` file directly in those
+/// directories, so editing, adding or removing any module the spec could load changes it
+pub fn input_key(
+    bin: &Path,
+    spec: &Path,
+    cfg: &Path,
+    flags: &GenFlags,
+    bundled: &Path,
+    lowering: Option<Dialect>,
+) -> Option<InputKey> {
+    // a script launcher's bytes say nothing about the generator it runs
+    if bin
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["cmd", "bat", "ps1"].contains(&e.to_ascii_lowercase().as_str()))
+    {
+        return None;
+    }
+    let mut h = Sha256::new();
+    let mut part = |bytes: &[u8]| {
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    };
+    let mut stamps = Sha256::new();
+    let mut read = |path: &Path| -> Option<Vec<u8>> {
+        let meta = std::fs::metadata(path).ok()?;
+        let modified = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        stamps.update(path.as_os_str().as_encoded_bytes());
+        stamps.update(meta.len().to_le_bytes());
+        stamps.update(modified.as_nanos().to_le_bytes());
+        std::fs::read(path).ok()
+    };
+    part(b"warpspec generator inputs v2");
+    let exe = read(bin)?;
+    if exe.starts_with(b"#!") {
+        return None;
+    }
+    part(&Sha256::digest(&exe));
+    part(spec.as_os_str().as_encoded_bytes());
+    part(cfg.as_os_str().as_encoded_bytes());
+    part(&read(cfg)?);
+    part(format!("{:?} {}", flags.int_bits, flags.skip_liveness).as_bytes());
+    // a generation that lowered the model records that lowering's blockers
+    part(format!("lowering {lowering:?}").as_bytes());
+    let dirs = std::iter::once(spec_dir(spec).to_path_buf()).chain(lib_dirs(flags, bundled));
+    for dir in dirs {
+        part(dir.as_os_str().as_encoded_bytes());
+        // a directory that is not there holds no module, and creating it changes the key;
+        // one that cannot be listed may hold modules the generator can still open
+        let mut modules = Vec::new();
+        match std::fs::read_dir(&dir) {
+            Ok(rd) => {
+                for entry in rd {
+                    let path = entry.ok()?.path();
+                    if !path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("tla"))
+                    {
+                        continue;
+                    }
+                    // a module name that is no file (a directory named Naturals.tla) may fail
+                    // the generator's load, which a recorded generation would hide
+                    if !path.is_file() {
+                        return None;
+                    }
+                    modules.push(path);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+        modules.sort();
+        part(&(modules.len() as u64).to_le_bytes());
+        for m in modules {
+            part(m.file_name()?.as_encoded_bytes());
+            part(&read(&m)?);
+        }
+    }
+    let key = hex(&h.finalize());
+    stamps.update(key.as_bytes());
+    Some(InputKey {
+        key,
+        stamp: hex(&stamps.finalize()),
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Splits the generator's notes (its `note: ` lines without the prefix) into the ASSUMEs it

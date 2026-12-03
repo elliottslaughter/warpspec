@@ -6,6 +6,10 @@
 //! A block may stand where a value is wanted ([`ExprKind::Block`]); a backend without
 //! expression blocks hoists it into statements first
 
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
 /// An integer type
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Int {
@@ -379,6 +383,67 @@ pub enum ExprKind {
     },
 }
 
+impl Expr {
+    /// Whether evaluating it may do more than read: it calls a function or the sink, or runs
+    /// a block, whose statements may assign
+    pub fn has_call(&self) -> bool {
+        self.any(&|e| {
+            matches!(
+                e.kind,
+                ExprKind::Call { .. } | ExprKind::Sink(_) | ExprKind::Block { .. }
+            )
+        })
+    }
+
+    /// Whether `f` holds for it or any expression inside it, a block's statements aside
+    pub(crate) fn any(&self, f: &impl Fn(&Expr) -> bool) -> bool {
+        if f(self) {
+            return true;
+        }
+        match &self.kind {
+            ExprKind::Int(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::Block { .. }
+            | ExprKind::Sink(SinkCall::Generated | SinkCall::Overflow) => false,
+            ExprKind::Unary(_, x)
+            | ExprKind::Cast(x)
+            | ExprKind::Field(x, _)
+            | ExprKind::Fill(x)
+            | ExprKind::Sink(SinkCall::Emit(x)) => x.any(f),
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => a.any(f) || b.any(f),
+            ExprKind::Select(c, a, b) => c.any(f) || a.any(f) || b.any(f),
+            ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
+                xs.iter().any(|x| x.any(f))
+            }
+            ExprKind::Call { args, .. } => args.iter().any(|a| match a {
+                Arg::Value(x) => x.any(f),
+                Arg::Place(p) => p.any(f),
+            }),
+        }
+    }
+}
+
+impl Place {
+    /// Whether `f` holds for any of its index expressions
+    pub(crate) fn any(&self, f: &impl Fn(&Expr) -> bool) -> bool {
+        match self {
+            Place::Local(_) => false,
+            Place::Index(b, i) => b.any(f) || i.any(f),
+            Place::Field(b, _) => b.any(f),
+        }
+    }
+
+    /// The local it lies in
+    pub fn root(&self) -> Local {
+        match self {
+            Place::Local(l) => *l,
+            Place::Index(b, _) | Place::Field(b, _) => b.root(),
+        }
+    }
+}
+
 /// A module constant's value
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConstVal {
@@ -409,10 +474,61 @@ pub struct Meta {
     pub invariant_names: Vec<String>,
     pub inv_eval_error: u32,
     pub inv_overflow: u32,
-    /// Whether the cfg's PROPERTIES need the liveness pass
-    pub live: bool,
     /// Whether the cfg has a SYMMETRY
     pub symmetry: bool,
+}
+
+/// The liveness pass a model's PROPERTIES need, as the generator's `live` module gives it
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Liveness {
+    /// The PROPERTIES need no liveness pass
+    #[default]
+    Off,
+    /// The atoms lowered, as the functions `live_state` and `live_step`
+    Lowered(Live),
+    /// The atoms are outside the subset a backend translates, for the reason given; the
+    /// safety search still lowers
+    Unsupported(String),
+}
+
+/// The `live` module of a model whose atoms lowered; it serializes as the metadata the
+/// liveness kernels' host reads ([`crate::meta::LiveMeta`]), its tables flattened in
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Live {
+    /// Atoms over one state, then atoms over a step
+    pub state_atoms: u64,
+    pub step_atoms: u64,
+    /// `live_state(s, init, out)` and `live_step(s, t, real, out)`, which set atom bits in
+    /// `out` and return 0, or the 1-based atom whose evaluation failed
+    #[serde(skip)]
+    pub funcs: Vec<Func>,
+    /// The module's tables (atom names, fairness, property conjuncts and tableaux), by the
+    /// snake_case form of each constant's name
+    #[serde(flatten)]
+    pub tables: BTreeMap<String, Table>,
+}
+
+impl Live {
+    /// u64 words of state atom bits, one at least so every buffer has a word
+    pub fn state_words(&self) -> u64 {
+        self.state_atoms.div_ceil(64).max(1)
+    }
+
+    /// u64 words of step atom bits, one at least
+    pub fn step_words(&self) -> u64 {
+        self.step_atoms.div_ceil(64).max(1)
+    }
+}
+
+/// A constant table of the `live` module: nested slices and tuples of strings, integers and
+/// bools, serialized as JSON arrays
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Table {
+    Int(u64),
+    Bool(bool),
+    Str(String),
+    List(Vec<Table>),
 }
 
 /// A lowered model: its constants and functions, with `successors`, `invariants_hold` and
@@ -422,10 +538,126 @@ pub struct Module {
     pub consts: Vec<Const>,
     pub funcs: Vec<Func>,
     pub meta: Meta,
+    /// The liveness pass's atoms, apart from `funcs` so a backend that cannot write them
+    /// still writes the safety search
+    pub live: Liveness,
 }
 
 impl Module {
     pub fn func(&self, name: &str) -> Option<&Func> {
-        self.funcs.iter().find(|f| f.name == name)
+        self.all_funcs().find(|f| f.name == name)
+    }
+
+    /// The functions, then the liveness atoms' when they lowered
+    pub fn all_funcs(&self) -> impl Iterator<Item = &Func> {
+        let live = match &self.live {
+            Liveness::Lowered(l) => l.funcs.as_slice(),
+            _ => &[],
+        };
+        self.funcs.iter().chain(live)
+    }
+
+    /// The widest integer type anywhere in the module, in bits: in a constant, a local, a
+    /// return type or an intermediate value; 0 when there is none
+    pub fn widest_int(&self) -> u32 {
+        let mut w = Widest(0);
+        for c in &self.consts {
+            w.ty(&c.ty);
+        }
+        for f in self.all_funcs() {
+            w.ty(&f.ret);
+            f.locals.iter().for_each(|l| w.ty(&l.ty));
+            w.block(&f.body);
+        }
+        w.0
+    }
+}
+
+/// The widest integer type seen so far
+struct Widest(u32);
+
+impl Widest {
+    fn ty(&mut self, t: &Ty) {
+        match t {
+            Ty::Int(i) => self.0 = self.0.max(i.bits()),
+            Ty::Array(e, _) => self.ty(e),
+            Ty::Tuple(ts) => ts.iter().for_each(|t| self.ty(t)),
+            Ty::Bool | Ty::Unit => {}
+        }
+    }
+
+    fn block(&mut self, b: &Block) {
+        b.stmts.iter().for_each(|s| self.stmt(s));
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Let { init, .. } => self.expr(init),
+            Stmt::LetRef { place, .. } => self.place(place),
+            Stmt::Assign { place, value } => {
+                self.place(place);
+                self.expr(value);
+            }
+            Stmt::Expr(e) | Stmt::Return(Some(e)) => self.expr(e),
+            Stmt::Exit { value: Some(e), .. } => self.expr(e),
+            Stmt::If { cond, then, els } => {
+                self.expr(cond);
+                self.block(then);
+                els.iter().for_each(|b| self.block(b));
+            }
+            Stmt::While { cond, body } => {
+                self.expr(cond);
+                self.block(body);
+            }
+            Stmt::Loop { body } | Stmt::Labeled { body, .. } | Stmt::Block(body) => {
+                self.block(body)
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                self.expr(scrutinee);
+                arms.iter().for_each(|a| self.block(&a.body));
+            }
+            Stmt::Break | Stmt::Continue | Stmt::Return(None) | Stmt::Exit { value: None, .. } => {}
+        }
+    }
+
+    fn place(&mut self, p: &Place) {
+        match p {
+            Place::Local(_) => {}
+            Place::Index(b, i) => {
+                self.place(b);
+                self.expr(i);
+            }
+            Place::Field(b, _) => self.place(b),
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        self.ty(&e.ty);
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Local(_) | ExprKind::Const(_) => {}
+            ExprKind::Unary(_, x)
+            | ExprKind::Cast(x)
+            | ExprKind::Field(x, _)
+            | ExprKind::Fill(x) => self.expr(x),
+            ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
+                self.expr(l);
+                self.expr(r);
+            }
+            ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
+                xs.iter().for_each(|x| self.expr(x))
+            }
+            ExprKind::Call { args, .. } => args.iter().for_each(|a| match a {
+                Arg::Value(x) => self.expr(x),
+                Arg::Place(p) => self.place(p),
+            }),
+            ExprKind::Sink(SinkCall::Emit(x)) => self.expr(x),
+            ExprKind::Sink(SinkCall::Generated | SinkCall::Overflow) => {}
+            ExprKind::Select(c, a, b) => {
+                self.expr(c);
+                self.expr(a);
+                self.expr(b);
+            }
+            ExprKind::Block { body, .. } => self.block(body),
+        }
     }
 }

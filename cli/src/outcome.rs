@@ -43,6 +43,26 @@ pub struct SearchStats {
     pub generated_per_s: f64,
 }
 
+/// What a simulation's runner measured: its counts over the behaviors it walked before any
+/// that failed
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct SimRun {
+    /// Behaviors that ran to the depth bound, or to a state with no successor the CONSTRAINT
+    /// keeps, without failing
+    pub traces_completed: u64,
+    /// Every state Next generated on every step, and Init's states once
+    pub states_generated: u64,
+    /// Steps of the longest completed behavior
+    pub max_depth_reached: u64,
+    /// Steps of a completed behavior on average
+    pub mean_depth: f64,
+    /// The behavior that failed, numbered from 0, when one did
+    pub failing_trace: Option<u64>,
+    /// Simulation time, without setup or compilation
+    pub seconds: f64,
+    pub states_per_s: f64,
+}
+
 /// Lasso dimensions for a temporal/liveness counterexample
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Lasso {
@@ -55,6 +75,10 @@ pub struct Lasso {
 pub enum Verdict {
     /// Every reachable state satisfies every invariant and property
     Passed(Stats),
+    /// `--simulate` walked every behavior it was asked for and none failed an invariant or
+    /// deadlocked; the report's `simulation` holds the counts. Unlike `Passed`, states the
+    /// walks missed may still fail
+    Simulated,
     /// A reachable state violates the named invariant or `[]P` property
     Violated { property: String },
     /// An initial-state or action `PROPERTY` (`[][A]_v`) was violated
@@ -79,6 +103,9 @@ pub enum Verdict {
     Stopped(Stop),
     /// `--build-only`: the runner is compiled and cached, and no search ran
     Built,
+    /// Ctrl-C, SIGTERM or the checkpoint testing hook paused the search at a level boundary,
+    /// whose checkpoint `--recover` resumes; the stats count the search so far
+    Paused { stats: Stats, checkpoint: String },
 }
 
 #[derive(Clone, Debug)]
@@ -88,8 +115,18 @@ pub enum EvalError {
     /// Evaluating the named invariant raised an error, such as a failed Assert
     Invariant(String),
     /// A value fell outside the state encoding, or an action's evaluation failed before its
-    /// guards were checked; `Some` names the invariant being evaluated
-    EncodingOverflow(Option<String>),
+    /// guards were checked
+    EncodingOverflow(OverflowSite),
+}
+
+/// Where an encoding overflow happened
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OverflowSite {
+    /// Evaluating the named invariant (TLC's exit 76)
+    Invariant(String),
+    /// Computing a successor (TLC's exit 75), with the action that overflowed when the
+    /// counterexample trace names it
+    Next { action: Option<String> },
 }
 
 /// One kind of failure a `--continue` search counts and traces apart
@@ -113,7 +150,10 @@ impl Failure {
                 property: n.clone(),
             },
             Self::Evaluation(n) => Verdict::Error(EvalError::Invariant(n.clone())),
-            Self::EncodingOverflow(n) => Verdict::Error(EvalError::EncodingOverflow(n.clone())),
+            Self::EncodingOverflow(n) => Verdict::Error(EvalError::EncodingOverflow(match n {
+                Some(n) => OverflowSite::Invariant(n.clone()),
+                None => OverflowSite::Next { action: None },
+            })),
             Self::Deadlock => Verdict::Deadlock,
         }
     }
@@ -242,24 +282,27 @@ impl Verdict {
     /// reached one
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Passed(_) | Self::Built => 0,
+            Self::Passed(_) | Self::Simulated | Self::Built => 0,
             Self::Error(EvalError::Assumption(_)) => 10,
             Self::Deadlock => 11,
             Self::Violated { .. } | Self::PropertyViolated { .. } => 12,
             Self::LivenessViolated { .. } => 13,
             // TLC's "Evaluating invariant X failed"
-            Self::Error(EvalError::Invariant(_) | EvalError::EncodingOverflow(Some(_))) => 76,
+            Self::Error(
+                EvalError::Invariant(_) | EvalError::EncodingOverflow(OverflowSite::Invariant(_)),
+            ) => 76,
             // TLC's exit for an error raised while computing a successor
-            Self::Error(EvalError::EncodingOverflow(None)) => 75,
+            Self::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. })) => 75,
             Self::Stopped(_) => 1,
             Self::Violations { found, .. } => found.primary().failure.verdict().exit_code(),
+            Self::Paused { .. } => 3,
         }
     }
 
     /// The `result` field of the JSON report
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Passed(_) => "ok",
+            Self::Passed(_) | Self::Simulated => "ok",
             Self::Violated { .. }
             | Self::PropertyViolated { .. }
             | Self::LivenessViolated { .. } => "violation",
@@ -268,12 +311,15 @@ impl Verdict {
             Self::Stopped(_) => "stopped",
             Self::Built => "built",
             Self::Violations { found, .. } => found.primary().failure.verdict().label(),
+            Self::Paused { .. } => "paused",
         }
     }
 
     pub fn stats(&self) -> Option<&Stats> {
         match self {
-            Self::Passed(s) | Self::Violations { stats: s, .. } => Some(s),
+            Self::Passed(s) | Self::Violations { stats: s, .. } | Self::Paused { stats: s, .. } => {
+                Some(s)
+            }
             Self::PropertyViolated { stats, .. } | Self::LivenessViolated { stats, .. } => {
                 stats.as_ref()
             }
@@ -421,6 +467,8 @@ pub struct RunnerOutcome {
     pub lasso_trace: Option<Value>,
     pub trace_text: Option<String>,
     pub log: Vec<String>,
+    /// A simulation's counts, which it reports whether or not a behavior failed
+    pub simulation: Option<SimRun>,
 }
 
 /// Parses the host driver's output: one JSON object on stdout on success or property violation,
@@ -432,30 +480,27 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         .rev()
         .find(|l| l.trim_start().starts_with('{'))
         .and_then(|l| serde_json::from_str::<Value>(l).ok());
+    let simulation = raw.as_ref().and_then(simulation_of);
 
     if success {
         let log = strip_ansi(stderr).lines().map(str::to_string).collect();
-        return match raw.as_ref().and_then(stats_of) {
-            Some(stats) => RunnerOutcome {
-                verdict: Verdict::Passed(stats),
-                raw,
-                trace: None,
-                lasso_trace: None,
-                trace_text: None,
-                log,
-            },
-            None => RunnerOutcome {
-                verdict: Stop::new(
-                    StopKind::Runner,
-                    format!("the runner printed no summary: {}", stdout.trim()),
-                )
-                .into(),
-                raw,
-                trace: None,
-                lasso_trace: None,
-                trace_text: None,
-                log,
-            },
+        let verdict = match (&simulation, raw.as_ref().and_then(stats_of)) {
+            (Some(_), _) => Verdict::Simulated,
+            (None, Some(stats)) => Verdict::Passed(stats),
+            (None, None) => Stop::new(
+                StopKind::Runner,
+                format!("the runner printed no summary: {}", stdout.trim()),
+            )
+            .into(),
+        };
+        return RunnerOutcome {
+            verdict,
+            raw,
+            trace: None,
+            lasso_trace: None,
+            trace_text: None,
+            log,
+            simulation,
         };
     }
 
@@ -499,6 +544,17 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
                     stats,
                 }
             }
+            "paused" => match (stats, v["checkpoint"]["dir"].as_str()) {
+                (Some(stats), Some(dir)) => Verdict::Paused {
+                    stats,
+                    checkpoint: dir.to_string(),
+                },
+                _ => Stop::new(
+                    StopKind::Runner,
+                    "the runner paused without naming its checkpoint",
+                )
+                .into(),
+            },
             "property_violated" => Verdict::PropertyViolated {
                 kind: v
                     .get("kind")
@@ -518,13 +574,26 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
             lasso_trace,
             trace_text,
             log,
+            simulation,
         };
     }
 
     let report = EyreReport::parse(stderr);
     let msg = report.message();
     let verdict = match msg.split_once("checker error: ") {
-        Some((_, errs)) => checker_errors(errs),
+        Some((_, errs)) => match checker_errors(errs) {
+            // the trace of an overflow in Next names the action that overflowed
+            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action: None })) => {
+                let action = raw
+                    .as_ref()
+                    .map(|v| &v["violation"])
+                    .filter(|v| v["kind"] == "encoding overflow")
+                    .and_then(|v| v["name"].as_str())
+                    .map(str::to_string);
+                Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action }))
+            }
+            v => v,
+        },
         // the GPU driver's own checks on its frontier buffers, outside the kernels' error bits
         None if msg.starts_with("frontier overflow")
             || msg.starts_with("candidate overflow")
@@ -535,13 +604,33 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
                 .with_hint(FRONTIER_HINT)
                 .into()
         }
+        // the flags ask for what the model cannot give, which only the runner can tell
+        None if msg.contains("--checkpoint and --recover need --skip-liveness") => {
+            Stop::new(StopKind::Usage, msg)
+                .with_hint("rerun with --skip-liveness to checkpoint the safety check")
+                .into()
+        }
+        // the simulator refuses a model whose PROPERTIES need the liveness pass
+        None if msg.starts_with("--simulate ") && msg.contains("--skip-liveness") => {
+            Stop::new(StopKind::Usage, msg)
+                .with_hint("pass --skip-liveness to simulate the invariants and deadlock only")
+                .into()
+        }
         None if msg.contains("--skip-liveness") => Stop::new(StopKind::Runner, msg)
             .with_hint("rerun with --skip-liveness to check safety only")
             .into(),
         None => Stop::new(StopKind::Runner, msg).into(),
     };
-    let trace = raw.as_ref().and_then(|v| v.get("trace").cloned());
     let (log, trace_text) = split_trace_text(report.before);
+    // a level can fail more than one way, so the error the runner reports can come with a
+    // trace that leads to another failure
+    let (trace, trace_text) = match &verdict {
+        Verdict::Error(e) if !traces_error(raw.as_ref(), e) => (None, None),
+        _ => (
+            raw.as_ref().and_then(|v| v.get("trace").cloned()),
+            trace_text,
+        ),
+    };
     RunnerOutcome {
         verdict,
         raw,
@@ -549,6 +638,26 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         lasso_trace: None,
         trace_text,
         log,
+        simulation,
+    }
+}
+
+/// Whether the trace the runner printed with `raw` leads to the evaluation error `e`
+fn traces_error(raw: Option<&Value>, e: &EvalError) -> bool {
+    let violation = raw.and_then(|v| v.get("violation"));
+    let field = |k: &str| violation.and_then(|v| v.get(k)).and_then(Value::as_str);
+    match e {
+        EvalError::Invariant(n) => {
+            field("kind") == Some("invariant evaluation error") && field("name") == Some(n.as_str())
+        }
+        EvalError::EncodingOverflow(OverflowSite::Invariant(n)) => {
+            field("kind") == Some("invariant encoding overflow")
+                && field("name") == Some(n.as_str())
+        }
+        EvalError::EncodingOverflow(OverflowSite::Next { .. }) => {
+            field("kind") == Some("encoding overflow")
+        }
+        EvalError::Assumption(_) => false,
     }
 }
 
@@ -566,6 +675,7 @@ fn continued(
         lasso_trace: None,
         trace_text: None,
         log: log.clone(),
+        simulation: None,
     };
     let Some(stats) = stats else {
         return bad("the runner's --continue summary has no totals".to_string());
@@ -588,6 +698,7 @@ fn continued(
         lasso_trace: None,
         trace_text: None,
         log,
+        simulation: None,
     }
 }
 
@@ -617,7 +728,11 @@ fn found_of(v: &Value) -> Option<Found> {
 fn split_trace_text(before: Vec<String>) -> (Vec<String>, Option<String>) {
     let start = before.iter().position(|l| {
         l.starts_with("Error: Invariant ")
+            || l.starts_with("Error: Evaluating invariant ")
+            || l.starts_with("Error: Encoding overflow")
             || l.starts_with("Error: Deadlock reached.")
+            || l.starts_with("Error: Encoding overflow ")
+            || l.starts_with("Error: Evaluating invariant ")
             || l.starts_with("Error: The behavior up to this point is:")
             || l.starts_with("Error: Temporal property ")
     });
@@ -656,6 +771,22 @@ fn stats_of(v: &Value) -> Option<Stats> {
     })
 }
 
+/// A simulation's counts from the runner's JSON, which only a simulation writes
+fn simulation_of(v: &Value) -> Option<SimRun> {
+    let s = v.get("simulation")?;
+    let u = |k: &str| s.get(k).and_then(Value::as_u64);
+    let f = |k: &str| s.get(k).and_then(Value::as_f64);
+    Some(SimRun {
+        traces_completed: u("traces_completed")?,
+        states_generated: u("states_generated")?,
+        max_depth_reached: u("max_depth_reached")?,
+        mean_depth: f("mean_depth")?,
+        failing_trace: u("failing_trace"),
+        seconds: v.get("seconds").and_then(Value::as_f64)?,
+        states_per_s: f("states_per_s").unwrap_or(0.0),
+    })
+}
+
 /// What to do when a GPU level outgrows its frontier buffers, or under --compact its candidate
 /// buffer, which --frontier also sizes
 const FRONTIER_HINT: &str = "a GPU frontier or candidate buffer filled: raise --frontier (states per buffer, default 2^24; under --compact it sizes the candidate buffer too), or rerun on the CPU with --cpu in place of --gpu and without --frontier";
@@ -665,22 +796,14 @@ const FRONTIER_HINT: &str = "a GPU frontier or candidate buffer filled: raise --
 enum CheckerError {
     Violated(String),
     EvalError(String),
-    Overflow(Option<String>),
+    Overflow(OverflowSite),
     Deadlock,
     Capacity(String),
     Other(String),
 }
 
-/// The verdict for the comma-separated errors a level raised. A violation outranks the
-/// other errors of its level, as TLC stops at the first state it checks
-fn checker_errors(errs: &str) -> Verdict {
-    // the compact set's message carries commas of its own and comes alone
-    if errs.starts_with("compact set full") {
-        return Stop::new(StopKind::Capacity, errs.trim())
-            .with_hint("raise --compact")
-            .into();
-    }
-
+/// The errors of a `checker error:` list, in order
+fn parse_errors(errs: &str) -> Vec<CheckerError> {
     let mut parsed: Vec<CheckerError> = Vec::new();
     for part in errs.split(", ") {
         let part = part.trim();
@@ -691,9 +814,9 @@ fn checker_errors(errs: &str) -> Verdict {
         } else if let Some(n) = part.strip_prefix("error evaluating liveness atom ") {
             CheckerError::EvalError(n.to_string())
         } else if let Some(n) = part.strip_prefix("encoding overflow in invariant ") {
-            CheckerError::Overflow(Some(n.to_string()))
+            CheckerError::Overflow(OverflowSite::Invariant(n.to_string()))
         } else if part == "encoding overflow" {
-            CheckerError::Overflow(None)
+            CheckerError::Overflow(OverflowSite::Next { action: None })
         } else if part == "deadlock" {
             CheckerError::Deadlock
         } else if matches!(part, "table full" | "frontier full" | "compact set full") {
@@ -703,8 +826,27 @@ fn checker_errors(errs: &str) -> Verdict {
         };
         parsed.push(e);
     }
+    parsed
+}
+
+/// The verdict for the comma-separated errors a level raised. The runner reports one of the
+/// spec's errors a level found (host/src/generated.rs `Cause`), so this ranks them the same
+/// way for robustness: a deadlock at the level's depth before a failed invariant one deeper,
+/// that before an overflow computing a successor, and all of them before a capacity error
+fn checker_errors(errs: &str) -> Verdict {
+    // the compact set's message carries commas of its own and comes alone
+    if errs.starts_with("compact set full") {
+        return Stop::new(StopKind::Capacity, errs.trim())
+            .with_hint("raise --compact")
+            .into();
+    }
+
+    let parsed = parse_errors(errs);
 
     let find = |f: fn(&CheckerError) -> bool| parsed.iter().find(|e| f(e));
+    if find(|e| matches!(e, CheckerError::Deadlock)).is_some() {
+        return Verdict::Deadlock;
+    }
     if let Some(CheckerError::Violated(n)) = find(|e| matches!(e, CheckerError::Violated(_))) {
         return Verdict::Violated {
             property: n.clone(),
@@ -713,11 +855,11 @@ fn checker_errors(errs: &str) -> Verdict {
     if let Some(CheckerError::EvalError(n)) = find(|e| matches!(e, CheckerError::EvalError(_))) {
         return Verdict::Error(EvalError::Invariant(n.clone()));
     }
-    if let Some(CheckerError::Overflow(n)) = find(|e| matches!(e, CheckerError::Overflow(_))) {
-        return Verdict::Error(EvalError::EncodingOverflow(n.clone()));
-    }
-    if find(|e| matches!(e, CheckerError::Deadlock)).is_some() {
-        return Verdict::Deadlock;
+    // an overflow in an invariant comes from the invariant's check, before one in Next
+    let overflow = find(|e| matches!(e, CheckerError::Overflow(OverflowSite::Invariant(_))))
+        .or_else(|| find(|e| matches!(e, CheckerError::Overflow(_))));
+    if let Some(CheckerError::Overflow(site)) = overflow {
+        return Verdict::Error(EvalError::EncodingOverflow(site.clone()));
     }
     if let Some(CheckerError::Capacity(what)) = find(|e| matches!(e, CheckerError::Capacity(_))) {
         let hint = if what == "frontier full" {
@@ -732,13 +874,56 @@ fn checker_errors(errs: &str) -> Verdict {
     Stop::new(StopKind::Runner, format!("checker error: {errs}")).into()
 }
 
+/// Every failure in the `checker error:` list of a GPU search's `stderr`, each as the verdict
+/// it would be alone. A level that fails more than one way reports them all, while TLC, and so
+/// the CPU runner, stops at whichever its search order meets first
+pub fn level_failures(stderr: &str) -> Vec<Verdict> {
+    let msg = EyreReport::parse(stderr).message();
+    let Some((_, errs)) = msg.split_once("checker error: ") else {
+        return Vec::new();
+    };
+    parse_errors(errs)
+        .into_iter()
+        .filter_map(|e| match e {
+            CheckerError::Violated(property) => Some(Verdict::Violated { property }),
+            CheckerError::EvalError(n) => Some(Verdict::Error(EvalError::Invariant(n))),
+            CheckerError::Overflow(n) => Some(Verdict::Error(EvalError::EncodingOverflow(n))),
+            CheckerError::Deadlock => Some(Verdict::Deadlock),
+            CheckerError::Capacity(_) | CheckerError::Other(_) => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn a_level_lists_each_of_its_failures() {
+        let stderr = "Error: \n   0: \u{1b}[91mchecker error: invariant violated: Inv, encoding overflow, table full, deadlock\u{1b}[0m\n";
+        let got: Vec<String> = level_failures(stderr)
+            .iter()
+            .map(|v| format!("{v:?}"))
+            .collect();
+        let want: Vec<String> = [
+            Verdict::Violated {
+                property: "Inv".into(),
+            },
+            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
+                action: None,
+            })),
+            Verdict::Deadlock,
+        ]
+        .iter()
+        .map(|v| format!("{v:?}"))
+        .collect();
+        assert_eq!(got, want);
+        assert!(level_failures("Error: no GPU\n").is_empty());
+    }
+
+    #[test]
     fn parses_color_eyre_reports() {
-        let stderr = "level 1\nError: \n   0: \u{1b}[91mchecker error: invariant violated: NotSolved, deadlock\u{1b}[0m\n\nLocation:\n   host/src/main.rs:239\n";
+        let stderr = "level 1\nError: \n   0: \u{1b}[91mchecker error: invariant violated: NotSolved, table full\u{1b}[0m\n\nLocation:\n   host/src/main.rs:239\n";
         let out = parse_runner(false, "", stderr);
         assert!(
             matches!(out.verdict, Verdict::Violated { ref property } if property == "NotSolved")
@@ -852,12 +1037,37 @@ mod tests {
     fn ranks_errors_of_one_level() {
         assert!(matches!(
             checker_errors("deadlock, encoding overflow"),
-            Verdict::Error(EvalError::EncodingOverflow(None))
+            Verdict::Deadlock
+        ));
+        assert!(matches!(
+            checker_errors("invariant violated: Inv, deadlock"),
+            Verdict::Deadlock
+        ));
+        assert!(
+            matches!(checker_errors("encoding overflow, invariant violated: Inv"), Verdict::Violated { ref property } if property == "Inv")
+        );
+        assert!(matches!(
+            checker_errors("encoding overflow, table full"),
+            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
+                action: None
+            }))
+        ));
+        assert!(matches!(
+            checker_errors("encoding overflow, encoding overflow in invariant Inv"),
+            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Invariant(ref n))) if n == "Inv"
         ));
         assert!(
             matches!(checker_errors("error evaluating invariant Inv"), Verdict::Error(EvalError::Invariant(ref n)) if n == "Inv")
         );
         assert!(matches!(checker_errors("deadlock"), Verdict::Deadlock));
+        // a spilling level that filled its table and met a deadlock names both
+        assert!(matches!(
+            checker_errors("table full, deadlock"),
+            Verdict::Deadlock
+        ));
+        assert!(
+            matches!(checker_errors("invariant violated: NonZero, table full"), Verdict::Violated { ref property } if property == "NonZero")
+        );
         let full = checker_errors(
             "compact set full at depth 3: 5 states found no entry with 10 of 12 held (load 0.8333, 1 buckets of 12)",
         );
@@ -928,6 +1138,44 @@ mod tests {
         assert_eq!(ce["cycle"][0]["vars"]["x"], 0);
         assert_eq!(ce["back_to"]["action"], "Reset");
         assert!(lasso.trace.is_none());
+
+        let sim_stderr = "Error: Invariant NotSolved is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n/\\ big = 0\n\nError: \n   0: checker error: invariant violated: NotSolved\n";
+        let sim_stdout = r#"{"mode":"simulate","seconds":0.5,"simulation":{"seed":5,"traces":1000,"depth":20,"traces_completed":239,"states_generated":28765,"max_depth_reached":20,"mean_depth":20.0,"states_per_s":1.0,"failing_trace":239},"violation":{"kind":"invariant","name":"NotSolved"},"trace":[{"state":1,"action":"Initial predicate","vars":{"big":0}}]}"#;
+        let sim = parse_runner(false, sim_stdout, sim_stderr);
+        assert!(
+            matches!(sim.verdict, Verdict::Violated { ref property } if property == "NotSolved")
+        );
+        let run = sim.simulation.expect("the simulation's counts");
+        assert_eq!(
+            (run.traces_completed, run.failing_trace, run.seconds),
+            (239, Some(239), 0.5)
+        );
+        assert_eq!(
+            sim.trace.as_ref().and_then(Value::as_array).map(Vec::len),
+            Some(1)
+        );
+        let passed = parse_runner(
+            true,
+            r#"{"seconds":0.1,"simulation":{"traces_completed":3,"states_generated":9,"max_depth_reached":2,"mean_depth":1.5,"failing_trace":null}}"#,
+            "",
+        );
+        assert!(matches!(passed.verdict, Verdict::Simulated));
+        assert_eq!(passed.verdict.exit_code(), 0);
+        assert_eq!(passed.simulation.map(|s| s.failing_trace), Some(None));
+        let refused = parse_runner(
+            false,
+            "",
+            "Error: \n   0: --simulate checks invariants and deadlock only, and the cfg's PROPERTIES need the liveness pass: pass --skip-liveness to simulate the safety part\n",
+        );
+        let Verdict::Stopped(stop) = refused.verdict else {
+            panic!("a stop")
+        };
+        assert_eq!(stop.kind, StopKind::Usage);
+        assert!(
+            stop.hint
+                .as_deref()
+                .is_some_and(|h| h.contains("--skip-liveness"))
+        );
 
         let act_stdout = r#"{"init":1,"distinct":4,"generated_all":5,"depth":3,"widest_level":1,"seconds":0.01,"distinct_per_s":400.0,"generated_per_s":500.0,"status":"property_violated","kind":"action","property":"OnlyInc"}"#;
         let act = parse_runner(false, act_stdout, "");

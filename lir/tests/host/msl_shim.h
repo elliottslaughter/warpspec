@@ -1,6 +1,11 @@
 // Just enough of MSL for a host C++ compiler to build a lowered model with metal/msl/prelude.metal
 #include <cstddef>
 #include <cstring>
+// the drivers' headers, before the address-space macros below: libc++ spells
+// `friend class thread`, which `#define thread` breaks
+#include <cstdio>
+#include <unordered_set>
+#include <vector>
 typedef unsigned char uchar;
 typedef unsigned short ushort;
 typedef unsigned int uint;

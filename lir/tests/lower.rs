@@ -3,6 +3,7 @@
 //! a small MSL shim (tests/host), searches to TLC's counts
 
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 
 use warpspec_lir::{Dialect, emit, lower};
@@ -25,15 +26,17 @@ fn every_model_lowers_to_both_dialects() {
     assert!(names.len() >= 30, "{names:?}");
     let mut failed = Vec::new();
     for name in &names {
-        let res = lower(&model(name)).and_then(|m| {
-            for d in [Dialect::Msl, Dialect::Cuda] {
-                let code = emit(&m, d)?;
-                if !code.contains("fingerprint(") {
-                    return Err(format!("{d:?}: no fingerprint"));
+        let res = lower(&model(name))
+            .map_err(|b| b.to_string())
+            .and_then(|m| {
+                for d in [Dialect::Msl, Dialect::Cuda] {
+                    let code = emit(&m, d).map_err(|b| b.to_string())?;
+                    if !code.contains("fingerprint(") {
+                        return Err(format!("{d:?}: no fingerprint"));
+                    }
                 }
-            }
-            Ok(())
-        });
+                Ok(())
+            });
         if let Err(e) = res {
             failed.push(format!("{name}: {e}"));
         }
@@ -135,7 +138,8 @@ fn msl_searches_to_tlc_counts_on_the_host() {
 /// with rustc's
 macro_rules! probes {
     ($($item:item)*) => {
-        $($item)*
+        // rustc runs them only where the host build runs, on Unix
+        $(#[cfg(unix)] $item)*
         const PROBES: &str = concat!($(stringify!($item), "\n"),*);
     };
 }
@@ -179,7 +183,8 @@ fn constants_and_casts_keep_rust_semantics() {
     );
     let aliasing = format!("{src}\nfn id(x: &mut u64) -> &mut u64 {{ x }}\n");
     let err = lower(&aliasing).expect_err("a reference return");
-    assert!(err.contains("id: returns a reference"), "{err}");
+    assert_eq!(err.kind, warpspec_lir::gpu::Kind::UnsupportedConstruct);
+    assert!(err.reason.contains("id: returns a reference"), "{err}");
 }
 
 #[cfg(unix)]
@@ -207,4 +212,28 @@ fn probes_match_rustc_on_the_host() {
     .map(u64::to_string)
     .collect();
     assert_eq!(got.lines().collect::<Vec<_>>(), want);
+}
+
+#[test]
+fn msl_refuses_wide_integers_with_a_blocker() {
+    let src = format!(
+        "{}\nfn wide(x: u64) -> u64 {{ ((x as u128) << 64 >> 64) as u64 }}\n",
+        model("ewd998_n3")
+    );
+    let m = lower(&src).expect("lowers");
+    assert_eq!(m.widest_int(), 128);
+    let b = emit(&m, Dialect::Msl).expect_err("Metal has no u128");
+    assert_eq!(
+        b.kind,
+        warpspec_lir::gpu::Kind::WideInteger {
+            bits: 128,
+            limit: 64
+        }
+    );
+    assert!(
+        b.reason.contains("Metal's integers hold at most 64 bits"),
+        "{b}"
+    );
+    assert!(emit(&m, Dialect::Cuda).is_ok());
+    assert_eq!(lower(&model("ewd998_n3")).unwrap().widest_int(), 64);
 }

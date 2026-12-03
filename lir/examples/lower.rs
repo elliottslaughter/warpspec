@@ -5,25 +5,6 @@
 use std::path::Path;
 
 use warpspec_lir::Dialect;
-use warpspec_lir::ir::Meta;
-
-/// The metadata as JSON, the keys gen/src/emit_msl.rs writes
-fn meta_json(m: &Meta) -> String {
-    let list = |v: Vec<String>| v.join(",");
-    format!(
-        "{{\"words\":{},\"init\":[{}],\"init_generated\":{},\"check_deadlock\":{},\"invariant_names\":[{}],\"inv_eval_error\":{},\"inv_overflow\":{},\"live\":{},\"symmetry\":{}}}",
-        m.words,
-        list(m.init.iter().map(u64::to_string).collect()),
-        m.init_generated,
-        m.check_deadlock,
-        // Rust's escaping of a plain name is JSON's
-        list(m.invariant_names.iter().map(|n| format!("{n:?}")).collect()),
-        m.inv_eval_error,
-        m.inv_overflow,
-        m.live,
-        m.symmetry,
-    )
-}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -46,16 +27,15 @@ fn main() {
         let path = Path::new(m);
         let stem = path.file_stem().expect("a model file").to_string_lossy();
         let src = std::fs::read_to_string(path).expect("read the model");
-        let lowered = warpspec_lir::lower(&src)
-            .and_then(|module| Ok((warpspec_lir::emit(&module, d)?, meta_json(&module.meta))));
-        match lowered {
-            Ok((code, meta)) => {
-                std::fs::write(out.join(format!("{stem}.{ext}")), code).expect("write");
+        match warpspec_lir::lower_model(&src, &stem, d) {
+            Ok(low) => {
+                std::fs::write(out.join(format!("{stem}.{ext}")), low.code).expect("write");
+                let meta = serde_json::to_string(&low.meta).expect("metadata as JSON");
                 std::fs::write(out.join(format!("{stem}.json")), meta).expect("write");
                 ok += 1;
             }
             Err(e) => {
-                std::fs::write(out.join(format!("{stem}.err")), &e).expect("write");
+                std::fs::write(out.join(format!("{stem}.err")), e.to_string()).expect("write");
                 refused += 1;
             }
         }

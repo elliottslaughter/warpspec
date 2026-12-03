@@ -137,14 +137,25 @@ fn adapter_gives_tlc_verdicts() {
     );
     assert_eq!(assume.exit_code(), 10);
 
-    // TLC passes; warpspec's parser declines the label, which must stay a refusal
+    // TLC (-deadlock): 4 generated, 4 distinct; the generator parses labels as SANY does
     let label = check("specs", "Label");
-    assert!(
-        matches!(&label, Outcome::Refused { reason: Refusal::Unsupported, message } if message.contains("Label.tla: line 9")),
-        "{label:?}"
+    assert_eq!(
+        label,
+        Outcome::Passed {
+            generated: 4,
+            distinct: 4
+        }
     );
-    assert_eq!(label.exit_code(), adapter::EXIT_REFUSED);
-    assert!(!label.render().contains("states found"));
+
+    // TLC passes with 4 distinct states; warpspec's generator declines RandomElement, which
+    // must stay a refusal
+    let refused = check("specs", "Refused");
+    assert!(
+        matches!(&refused, Outcome::Refused { reason: Refusal::Unsupported, message } if message.contains("RandomElement")),
+        "{refused:?}"
+    );
+    assert_eq!(refused.exit_code(), adapter::EXIT_REFUSED);
+    assert!(!refused.render().contains("states found"));
 
     // TLC passes with 2 distinct states; warpspec's encoding stop is no TLC failure
     let encoding = check("specs", "Encoding");
@@ -155,8 +166,7 @@ fn adapter_gives_tlc_verdicts() {
     assert_eq!(encoding.exit_code(), adapter::EXIT_ENCODING);
 
     // TLC finds Inv violated in the initial state; warpspec once tightened x's range to Inv's
-    // bound and stopped on Init's own value (fuzz finding F1), which the adapter files as an
-    // encoding stop
+    // bound and stopped on Init's own value, which the adapter files as an encoding stop
     let init = check("specs", "InitFit");
     assert_eq!(
         init,

@@ -39,6 +39,7 @@ fn xtask_env(args: &[&str], path_prefix: Option<&Path>, envs: &[(&str, &str)]) -
         "TLAGPU_ARGS_ONLY",
         "SWEEP_CFGS",
         "GEN_TARGET",
+        "GPU_SANITIZERS",
     ] {
         cmd.env_remove(var);
     }
@@ -146,6 +147,68 @@ fn command_lines_parse_into_typed_options() {
     assert!(phases.has(Phase::Check) && phases.has(Phase::Genpc) && !phases.has(Phase::Bench));
     // the suite's order, whatever the order given
     assert_eq!(phases.to_string(), "check,genpc");
+
+    // every sanitizer gate runs all three compute-sanitizer tools unless told otherwise
+    let tools = |extra: &[&str]| {
+        let cli =
+            Cli::try_parse_from([&["xtask", "verify", "gpu-suite", "t"], extra].concat()).unwrap();
+        let Cmd::Verify(VerifyCmd::GpuSuite(a)) = cli.cmd else {
+            panic!("not gpu-suite")
+        };
+        a.sanitizers.to_string()
+    };
+    assert_eq!(tools(&[]), "memcheck,racecheck,synccheck");
+    assert_eq!(
+        tools(&["--sanitizers", "synccheck,memcheck"]),
+        "memcheck,synccheck"
+    );
+    assert!(
+        Cli::try_parse_from([
+            "xtask",
+            "verify",
+            "gpu-suite",
+            "t",
+            "--sanitizers",
+            "initcheck"
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from(["xtask", "verify", "gpu-suite", "t", "--sanitizers", ""]).is_err()
+    );
+
+    let cli = Cli::try_parse_from([
+        "xtask",
+        "verify",
+        "stress",
+        "--reps",
+        "2",
+        "--threads",
+        "1,24",
+    ])
+    .unwrap();
+    let Cmd::Verify(VerifyCmd::Stress(a)) = cli.cmd else {
+        panic!("not stress")
+    };
+    assert_eq!(
+        (a.reps.get(), a.threads.map(|t| t.to_string())),
+        (2, Some("1,24".into()))
+    );
+    assert!(Cli::try_parse_from(["xtask", "verify", "stress", "--reps", "0"]).is_err());
+    assert!(Cli::try_parse_from(["xtask", "verify", "stress", "--threads", "0"]).is_err());
+
+    let cli =
+        Cli::try_parse_from(["xtask", "verify", "sanitizers", "--sanitizers", "thread"]).unwrap();
+    let Cmd::Verify(VerifyCmd::Sanitizers(a)) = cli.cmd else {
+        panic!("not sanitizers")
+    };
+    assert_eq!(
+        (a.sanitizers.to_string(), a.threads.to_string()),
+        ("thread".into(), "1,4,8".into())
+    );
+    assert!(
+        Cli::try_parse_from(["xtask", "verify", "sanitizers", "--sanitizers", "memory"]).is_err()
+    );
 }
 
 const FAKE_GEN: &str = r#"#!/bin/sh
@@ -280,6 +343,30 @@ extra="{\"inline\": $inline}"
 printf '{"spec": "%s", "distinct": %s, "generated_all": %s, "generated_in_model": %s, "depth": %s, "widest_level": 1, "seconds": 0.25, "extra": %s}\n' "$model" $d $g $g $dep "$extra"
 "#;
 
+/// A compute-sanitizer that runs the program it wraps, appends its own flags to
+/// `$FAKE_SANITIZER_LOG`, and reports a finding (exit 9) under the `--tool` named by
+/// `$FAKE_SANITIZER_FAIL` once the program is not the dry pass's `/bin/true`
+const FAKE_SANITIZER: &str = r#"#!/bin/sh
+tool=memcheck
+prev=
+for a in "$@"; do
+  case "$a" in */*) break;; esac
+  [ "$prev" = --tool ] && tool=$a
+  prev=$a
+  printf '%s ' "$a" >> "${FAKE_SANITIZER_LOG:-/dev/null}"
+done
+echo >> "${FAKE_SANITIZER_LOG:-/dev/null}"
+while [ $# -gt 0 ] && case "$1" in */*) false;; *) true;; esac; do shift; done
+[ $# -eq 0 ] && exit 0
+"$@"
+rc=$?
+if [ "$tool" = "${FAKE_SANITIZER_FAIL:-}" ] && [ "$1" != /bin/true ]; then
+  echo "========= ERROR SUMMARY: 1 error"
+  exit 9
+fi
+exit $rc
+"#;
+
 /// Fake nvidia-smi and compute-sanitizer (which runs the program it wraps) in `dir`
 fn gpu_tools(dir: &Path) {
     script(
@@ -287,11 +374,7 @@ fn gpu_tools(dir: &Path) {
         "nvidia-smi",
         "#!/bin/sh\necho 'name, driver_version'\necho 'Fake, 1.0'\n",
     );
-    script(
-        dir,
-        "compute-sanitizer",
-        "#!/bin/sh\nwhile [ $# -gt 0 ] && case \"$1\" in */*) false;; *) true;; esac; do shift; done\n[ $# -eq 0 ] && exit 0\n\"$@\"\n",
-    );
+    script(dir, "compute-sanitizer", FAKE_SANITIZER);
 }
 
 #[test]
@@ -315,9 +398,10 @@ fn gpu_suite_runs_the_dry_pass_then_the_gates() {
         Some(tmp.path()),
     );
     let (out, err) = (text(&o.stdout), text(&o.stderr));
-    // gencheck: 2 variants x (12 models + 2 memchecks); kvs: 2 x 2 + oversize + large twice
+    // gencheck: 2 variants x (12 models + 2 models under memcheck, racecheck and
+    // synccheck); kvs: 2 x 2 + oversize + large twice
     assert!(
-        err.contains("gpu-run dry pass: 35 host command lines and 1 GPU tool flag sets accepted"),
+        err.contains("gpu-run dry pass: 43 host command lines and 3 GPU tool flag sets accepted"),
         "{err}"
     );
     assert!(
@@ -328,7 +412,14 @@ fn gpu_suite_runs_the_dry_pass_then_the_gates() {
         out.contains("FAIL ewd998_n3 inline 10/20/3 want 1520618/11238019/59\n"),
         "{out}"
     );
-    assert!(out.contains("memcheck clean (lm_c6 inline)\n"), "{out}");
+    for tool in ["memcheck", "racecheck", "synccheck"] {
+        assert!(
+            out.contains(&format!("{tool} clean (lm_c6 inline)\n")),
+            "{out}"
+        );
+        let file = format!("results/gpu/t1/gen-{tool}-lm_c6-inline.txt");
+        assert!(root.join(&file).is_file(), "no {file}");
+    }
     assert!(
         out.contains("PASS kvs_small inline 3409605/56349379/23 want 3409605/56349379/23\n"),
         "{out}"
@@ -346,6 +437,122 @@ fn gpu_suite_runs_the_dry_pass_then_the_gates() {
             .unwrap()
             .contains("\"distinct\": 724274")
     );
+}
+
+#[test]
+fn gpu_suite_fails_gencheck_on_a_sanitizer_finding() {
+    let tmp = tempfile::tempdir().unwrap();
+    gpu_tools(tmp.path());
+    let host = script(tmp.path(), "fake-host", FAKE_HOST);
+    let root = tmp.path().join("root");
+    fs::create_dir_all(&root).unwrap();
+    let log = tmp.path().join("sanitizer.log");
+    let o = xtask_env(
+        &[
+            "--root",
+            root.to_str().unwrap(),
+            "verify",
+            "gpu-suite",
+            "t1",
+            "gencheck",
+            "--bin",
+            host.to_str().unwrap(),
+        ],
+        Some(tmp.path()),
+        &[
+            ("FAKE_SANITIZER_FAIL", "racecheck"),
+            ("FAKE_SANITIZER_LOG", log.to_str().unwrap()),
+        ],
+    );
+    let out = text(&o.stdout);
+    assert!(out.contains("memcheck clean (lm_c6 mask)\n"), "{out}");
+    assert!(out.contains("racecheck failed (lm_c6 mask)\n"), "{out}");
+    assert!(out.contains("synccheck clean (lm_c6 mask)\n"), "{out}");
+    assert!(out.contains("gencheck phase FAILED\n"), "{out}");
+    // the count gates alone never fail the job, so this exit is the finding's
+    assert_eq!(o.status.code(), Some(1), "{out}");
+
+    // the dry pass checks each tool's flags once, then every gate passes them on
+    let log = fs::read_to_string(&log).unwrap();
+    for tool in ["memcheck", "racecheck", "synccheck"] {
+        let flags = format!("--tool {tool} --error-exitcode 9 \n");
+        // 2 variants x 2 models, and the dry pass's one check of the flags on /bin/true
+        assert_eq!(log.matches(&flags).count(), 4 + 1, "{tool}: {log}");
+        let dry = format!("--require-cuda-init no {flags}");
+        assert_eq!(log.matches(&dry).count(), 1, "{tool}: {log}");
+    }
+
+    // a subset runs only those tools
+    let o = xtask_env(
+        &[
+            "--root",
+            root.to_str().unwrap(),
+            "verify",
+            "gpu-suite",
+            "t2",
+            "gencheck",
+            "--bin",
+            host.to_str().unwrap(),
+        ],
+        Some(tmp.path()),
+        &[
+            ("FAKE_SANITIZER_FAIL", "racecheck"),
+            ("GPU_SANITIZERS", "memcheck"),
+        ],
+    );
+    let out = text(&o.stdout);
+    assert!(out.contains("memcheck clean (lm_c6 mask)\n"), "{out}");
+    assert!(
+        !out.contains("racecheck") && !out.contains("gencheck phase FAILED"),
+        "{out}"
+    );
+    assert_eq!(o.status.code(), Some(0), "{out}");
+}
+
+/// A fake `modal` that writes each argument on its own line to `$FAKE_MODAL_LOG`
+const FAKE_MODAL: &str = "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FAKE_MODAL_LOG\"\n";
+
+#[test]
+fn gpu_modal_forwards_the_sanitizer_list_to_the_container() {
+    let tmp = tempfile::tempdir().unwrap();
+    script(tmp.path(), "modal", FAKE_MODAL);
+    let log = tmp.path().join("modal.log");
+    let run = |envs: &[(&str, &str)]| {
+        let _ = fs::remove_file(&log);
+        let mut all = vec![("FAKE_MODAL_LOG", log.to_str().unwrap())];
+        all.extend_from_slice(envs);
+        let o = xtask_env(
+            &["--root", repo().to_str().unwrap(), "verify", "gpu-modal"],
+            Some(tmp.path()),
+            &all,
+        );
+        (o, fs::read_to_string(&log).unwrap_or_default())
+    };
+    let script_path = repo().join("scripts/gpu_verify_modal.py");
+
+    let (o, args) = run(&[("GPU_SANITIZERS", "synccheck,memcheck")]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert_eq!(
+        args.lines().collect::<Vec<_>>(),
+        [
+            "run",
+            script_path.to_str().unwrap(),
+            "--sanitizers",
+            "memcheck,synccheck"
+        ]
+    );
+
+    let (o, args) = run(&[]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(
+        args.ends_with("--sanitizers\nmemcheck,racecheck,synccheck\n"),
+        "{args}"
+    );
+
+    // a bad list stops before modal starts a container
+    let (o, args) = run(&[("GPU_SANITIZERS", "initcheck")]);
+    assert!(!o.status.success());
+    assert_eq!(args, "");
 }
 
 #[test]

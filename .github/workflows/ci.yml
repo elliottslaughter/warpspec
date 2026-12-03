@@ -1,0 +1,145 @@
+# Fast checks for every pull request to master and every push to it, on Linux only, as
+# three jobs that run side by side:
+#
+#   lint   formatting, clippy with warnings denied, and lockfiles that match the manifests
+#          (the workspace, xtask and the standalone host crate)
+#   test   cargo test for the workspace and for xtask, with the tlaplus/Examples corpus,
+#          CommunityModules and the TLAPS library the syntax tests parse, pinned to the
+#          commits the checked-in results were made with; xtask's TLC-backed
+#          trace-validation suite needs java and tools/tla2tools.jar and stays out
+#   host   the host's unit tests and its chaos-sizing suite: every thread count and
+#          capacity must give the same counts and verdicts
+#
+# The slow passes stay out of pull requests: the forced-spill suite and the full stress
+# matrix (cargo xtask verify stress), the sanitizers (cargo xtask verify sanitizers), the
+# TLC sweeps and anything on a GPU.
+
+name: CI
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    branches:
+      - master
+  push:
+    branches:
+      - master
+
+# a new push to a pull request supersedes its running checks; master keeps every run
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            xtask -> target
+          shared-key: lint
+
+      - name: Lockfiles match the manifests
+        run: |
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo metadata --locked --format-version 1 --manifest-path xtask/Cargo.toml > /dev/null
+          cargo metadata --locked --format-version 1 --manifest-path host/Cargo.toml > /dev/null
+
+      - name: Formatting
+        run: |
+          cargo fmt --all --check
+          cargo fmt --manifest-path xtask/Cargo.toml --check
+
+      - name: Clippy
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            xtask -> target
+          shared-key: test
+
+      - name: Fetch the corpus and libraries the tests parse
+        run: |
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch -q --depth 1 "https://github.com/$2" "$3"
+            git -C "$1" checkout -q FETCH_HEAD
+          }
+          fetch corpus/examples tlaplus/Examples 286420be198d38e1b61c5d55b6d7a912b6386642
+          # specs such as CCF's live in submodules of the corpus
+          git -C corpus/examples submodule update -q --init --depth 1
+          fetch third_party/CommunityModules tlaplus/CommunityModules cbf7a667423a3768aa3c87fe622faf7db1baa2e7
+          fetch tools/tlapm-src tlaplus/tlapm 8759f9cb99d3b52d2ba8b7b904b9fd73438f5de0
+          ln -s tlapm-src/library tools/tlapm-lib
+
+      - name: Workspace tests
+        run: cargo test --locked --workspace
+
+      # every test file but trace_validate.rs, which runs TLC (java and tools/tla2tools.jar,
+      # neither on the runner); a new test file joins this list by itself
+      - name: xtask tests
+        run: |
+          targets=()
+          for f in xtask/tests/*.rs; do
+            name=$(basename "$f" .rs)
+            [ "$name" = trace_validate ] || targets+=(--test "$name")
+          done
+          cargo test --locked --manifest-path xtask/Cargo.toml --lib --bins "${targets[@]}"
+
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: host -> target
+          shared-key: host
+
+      - name: Host unit tests and chaos sizing
+        run: cargo test --locked --release --manifest-path host/Cargo.toml --lib --bins --test chaos

@@ -124,10 +124,10 @@ impl<P: Spec> GenSink<P::St> for Sink<'_, P> {
 fn rank<P: Spec>(f: Failure) -> (u8, u32) {
     match f {
         Failure::Invariant(code) => {
-            let index = code & !(P::INV_EVAL_ERROR | P::INV_OVERFLOW);
-            let class = if code & P::INV_OVERFLOW != 0 {
+            let index = code & !(P::meta().inv_eval_error | P::meta().inv_overflow);
+            let class = if code & P::meta().inv_overflow != 0 {
                 2
-            } else if code & P::INV_EVAL_ERROR != 0 {
+            } else if code & P::meta().inv_eval_error != 0 {
                 1
             } else {
                 0
@@ -141,7 +141,7 @@ fn rank<P: Spec>(f: Failure) -> (u8, u32) {
 
 /// The search: every reachable state, whatever fails in it, and then the failures found
 /// with a trace to the first state of each kind unless `t` asks for none
-pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs) -> Result<Value> {
+pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs, deadlock: bool) -> Result<Value> {
     let t_alloc = Instant::now();
     let table = FpTable::new(slots);
     let alloc_s = t_alloc.elapsed().as_secs_f64();
@@ -157,7 +157,7 @@ pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs) -> R
     }
 
     // Init's states the CONSTRAINT rejects still count as generated, as in TLC
-    tot.gen_all += P::INIT_GENERATED;
+    tot.gen_all += P::meta().init_generated;
     tot.gen_in += seed.gen_in;
     tot.distinct += seed.added;
     let mut found = seed.found;
@@ -173,7 +173,7 @@ pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs) -> R
         let depth = tot.depth;
         let sinks = par_over(&cur, threads, || Sink::<P>::new(&table, depth + 1), |sink, s| {
             sink.overflowed = false;
-            if P::successors(s, inline, sink) == 0 && P::CHECK_DEADLOCK {
+            if P::successors(s, inline, sink) == 0 && deadlock {
                 sink.found.note(Failure::Deadlock, depth);
             }
 
@@ -319,13 +319,13 @@ mod tests {
     fn every_invariant_with_tlc_totals() {
         // TLC -continue on TraceTwoInv: 7 generated, 3 distinct, depth 2, A and B violated once
         // each, at x = 2 and x = 1
-        let v = run::<trace_twoinv::Params>(false, 4, 1 << 10, args(false)).unwrap();
+        let v = run::<trace_twoinv::Params>(false, 4, 1 << 10, args(false), true).unwrap();
         assert_eq!((v["generated_all"].as_u64(), v["distinct"].as_u64(), v["depth"].as_u64()), (Some(7), Some(3), Some(2)));
         assert_eq!(v["status"], "violations");
         assert_eq!(failures(&v, "x"), vec![("invariant".into(), json!("A"), 1, 2, json!(2)), ("invariant".into(), json!("B"), 1, 2, json!(1))]);
         assert!(v["violations"][1]["text"].as_str().unwrap().starts_with("Error: Invariant B is violated.\n"));
 
-        let bare = run::<trace_twoinv::Params>(false, 1, 1 << 10, args(true)).unwrap();
+        let bare = run::<trace_twoinv::Params>(false, 1, 1 << 10, args(true), true).unwrap();
         assert!(bare["violations"].as_array().unwrap().iter().all(|f| f["trace"].is_null() && f["text"].is_null()));
         assert_eq!(bare["violations"][0]["states"], 1);
     }
@@ -334,7 +334,7 @@ mod tests {
     fn deadlocks_are_counted_and_the_search_goes_on() {
         // TLC -continue -deadlock on TraceDeadlock explores 13 distinct states to depth 7; TLC
         // -continue with deadlock checking stops at the first of the two deadlocks
-        let v = run::<trace_deadlock::Params>(false, 3, 1 << 10, args(false)).unwrap();
+        let v = run::<trace_deadlock::Params>(false, 3, 1 << 10, args(false), true).unwrap();
         assert_eq!((v["generated_all"].as_u64(), v["distinct"].as_u64(), v["depth"].as_u64()), (Some(15), Some(13), Some(7)));
         let f = failures(&v, "owner");
         assert_eq!(f.len(), 1);
@@ -345,8 +345,8 @@ mod tests {
     #[test]
     fn ranks_failures_for_the_exit_code() {
         type P = trace_twoinv::Params;
-        let mut fs = vec![Failure::Deadlock, Failure::Overflow, Failure::Invariant(2 | P::INV_EVAL_ERROR), Failure::Invariant(2), Failure::Invariant(1 | P::INV_OVERFLOW), Failure::Invariant(1)];
+        let mut fs = vec![Failure::Deadlock, Failure::Overflow, Failure::Invariant(2 | P::meta().inv_eval_error), Failure::Invariant(2), Failure::Invariant(1 | P::meta().inv_overflow), Failure::Invariant(1)];
         fs.sort_by_key(|f| rank::<P>(*f));
-        assert_eq!(fs, vec![Failure::Invariant(1), Failure::Invariant(2), Failure::Invariant(2 | P::INV_EVAL_ERROR), Failure::Invariant(1 | P::INV_OVERFLOW), Failure::Overflow, Failure::Deadlock]);
+        assert_eq!(fs, vec![Failure::Invariant(1), Failure::Invariant(2), Failure::Invariant(2 | P::meta().inv_eval_error), Failure::Invariant(1 | P::meta().inv_overflow), Failure::Overflow, Failure::Deadlock]);
     }
 }
