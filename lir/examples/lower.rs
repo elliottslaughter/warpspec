@@ -55,7 +55,7 @@ fn main() {
                 ok += 1;
             }
             Err(e) => {
-                std::fs::write(out.join(format!("{stem}.err")), &e).expect("write");
+                std::fs::write(out.join(format!("{stem}.err")), e.to_string()).expect("write");
                 refused += 1;
             }
         }

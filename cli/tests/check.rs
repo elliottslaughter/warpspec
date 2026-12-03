@@ -263,6 +263,11 @@ fn unsupported_construct_exits_1_with_the_generators_reason() {
 
 #[test]
 fn missing_gpu_gives_a_setup_hint() {
+    let gpu = if cfg!(all(target_os = "macos", feature = "metal")) {
+        "metal"
+    } else {
+        "cuda"
+    };
     let out = warpspec(&["check", "cli/tests/specs/Jugs.tla", "--gpu", "--json"])
         .env("WARPSPEC_NO_GPU", "1")
         .output()
@@ -270,16 +275,181 @@ fn missing_gpu_gives_a_setup_hint() {
     assert_eq!(out.status.code(), Some(1));
     let v = json(&out);
     assert_eq!(v["error"]["kind"], "gpu_unavailable");
-    // a Metal build's GPU needs nothing to install, so its hint is the CPU
-    let hint = if cfg!(all(target_os = "macos", feature = "metal")) {
-        "pass --cpu"
-    } else {
-        "cargo xtask build install-oxide"
-    };
-    assert!(
-        v["error"]["hint"].as_str().expect("hint").contains(hint),
+    assert_eq!(
+        v["error"]["hint"],
+        "unset WARPSPEC_NO_GPU (it keeps every check off the GPU), or rerun with --cpu",
         "{v}"
     );
+    let off = &v["gpu_ineligible"];
+    assert_eq!(off["backend"], gpu, "{v}");
+    assert_eq!(off["outcome"], "refused", "{v}");
+    assert_eq!(off["blockers"][0]["kind"], "device", "{v}");
+    assert_eq!(off["blockers"][0]["subject"]["kind"], "env", "{v}");
+    assert_eq!(
+        off["blockers"][0]["subject"]["name"], "WARPSPEC_NO_GPU",
+        "{v}"
+    );
+
+    // the default backend checks on the CPU instead, and says why
+    let out = warpspec(&["check", "cli/tests/specs/Jugs.tla", "--json", "--no-trace"])
+        .env("WARPSPEC_NO_GPU", "1")
+        .output()
+        .expect("run warpspec");
+    assert_eq!(out.status.code(), Some(12));
+    let v = json(&out);
+    assert_eq!(v["backend"], "cpu");
+    assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
+    assert!(
+        v["notes"]
+            .as_array()
+            .expect("notes")
+            .iter()
+            .any(|n| n == "checking on the CPU (--cpu skips this probe): WARPSPEC_NO_GPU is set"),
+        "{v}"
+    );
+}
+
+/// The generator's `--gpu-eligibility`: what keeps a model off the GPU, named and placed in
+/// the spec, with how to make it GPU-eligible
+#[test]
+fn generator_names_what_keeps_a_model_off_the_gpu() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let generate = |spec: &str, cfg: &str, extra: &[&str]| -> Value {
+        let gpu = dir.path().join("gpu.json");
+        let status = Command::new(generator())
+            .arg(repo().join(spec))
+            .arg(repo().join(cfg))
+            .arg(dir.path().join("model.rs"))
+            .arg("--gpu-eligibility")
+            .arg(&gpu)
+            .args(extra)
+            .output()
+            .expect("run tla-gpu-gen");
+        assert!(
+            status.status.success(),
+            "{spec}: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        serde_json::from_str(&std::fs::read_to_string(&gpu).expect("gpu.json")).expect("JSON")
+    };
+    let msl = dir.path().join("model.metal");
+    let meta = msl.with_extension("json");
+    let msl = msl.to_str().expect("utf-8 path");
+
+    // a model Metal holds leaves its MSL, for the next model to replace or remove
+    generate(
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounter.cfg",
+        &["--skip-liveness", "--emit-msl", msl],
+    );
+    assert!(Path::new(msl).exists() && meta.exists());
+
+    // box's 15 records take 124 bits, which Metal's 64-bit integers cannot hold
+    let v = generate(
+        "specs/regress/VariantMsgs.tla",
+        "specs/regress/VariantMsgsTrace.cfg",
+        &["--emit-msl", msl],
+    );
+    let b = &v["blockers"][0];
+    assert_eq!(v["blockers"].as_array().map(Vec::len), Some(1), "{v}");
+    assert_eq!(
+        (&b["kind"], &b["bits"], &b["limit"]),
+        (&"wide_integer".into(), &124.into(), &64.into()),
+        "{v}"
+    );
+    assert_eq!(b["subject"]["kind"], "variable");
+    assert_eq!(b["subject"]["name"], "box");
+    assert_eq!(
+        (&b["location"]["line"], &b["location"]["column"]),
+        (&6.into(), &11.into())
+    );
+    assert!(
+        b["hint"]
+            .as_str()
+            .expect("hint")
+            .contains("`Len(box) <= 7`"),
+        "{v}"
+    );
+    assert!(
+        !Path::new(msl).exists() && !meta.exists(),
+        "no MSL, not even the last model's, for a model Metal cannot hold"
+    );
+
+    // the eligibility file may not take the MSL metadata's place
+    let out = Command::new(generator())
+        .arg(repo().join("specs/regress/LiveCounter.tla"))
+        .arg(repo().join("specs/regress/LiveCounter.cfg"))
+        .arg(dir.path().join("model.rs"))
+        .args(["--emit-msl", msl, "--gpu-eligibility"])
+        .arg(&meta)
+        .output()
+        .expect("run tla-gpu-gen");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("is the same file as --emit-msl's metadata"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // the CUDA lowering holds 128 bits, so without --emit-msl nothing keeps it off the GPU
+    let v = generate(
+        "specs/regress/VariantMsgs.tla",
+        "specs/regress/VariantMsgsTrace.cfg",
+        &[],
+    );
+    assert_eq!(v["blockers"], serde_json::json!([]), "{v}");
+
+    // each liveness PROPERTY, at its definition; --skip-liveness leaves none
+    let v = generate(
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounter.cfg",
+        &[],
+    );
+    let names: Vec<(&str, u64)> = v["blockers"]
+        .as_array()
+        .expect("blockers")
+        .iter()
+        .map(|b| {
+            assert_eq!(b["kind"], "liveness", "{v}");
+            assert_eq!(b["subject"]["kind"], "property", "{v}");
+            (
+                b["subject"]["name"].as_str().expect("name"),
+                b["location"]["line"].as_u64().expect("line"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("ReachesN", 16),
+            ("InfOftenZero", 17),
+            ("ZeroLeadsToN", 18),
+            ("Steps", 19)
+        ]
+    );
+    let v = generate(
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounter.cfg",
+        &["--skip-liveness"],
+    );
+    assert_eq!(v["blockers"], serde_json::json!([]), "{v}");
+
+    // a PROPERTY that folds to TRUE leaves the liveness pass nothing to check
+    let spec = dir.path().join("Toggle.tla");
+    std::fs::write(
+        &spec,
+        "---- MODULE Toggle ----\nVARIABLE b\nInit == b = FALSE\nNext == b' = ~b\n\
+         Spec == Init /\\ [][Next]_b\nTrivial == <>TRUE\n====\n",
+    )
+    .expect("write Toggle.tla");
+    let cfg = dir.path().join("Toggle.cfg");
+    std::fs::write(&cfg, "SPECIFICATION Spec\nPROPERTY Trivial\n").expect("write Toggle.cfg");
+    let v = generate(
+        spec.to_str().expect("utf-8 path"),
+        cfg.to_str().expect("utf-8 path"),
+        &[],
+    );
+    assert_eq!(v["blockers"], serde_json::json!([]), "{v}");
 }
 
 /// The Metal backend: the model lowered to MSL and searched in-process, with no runner build
@@ -386,13 +556,72 @@ mod metal {
         ]);
         assert_eq!(gpu.status.code(), Some(1), "{}", stdout(&gpu));
         let v = json(&gpu);
-        assert!(
-            v["error"]["hint"]
-                .as_str()
-                .expect("hint")
-                .contains("--skip-liveness"),
+        assert_eq!(v["error"]["kind"], "usage", "{v}");
+        assert_eq!(
+            v["error"]["hint"],
+            "rerun with --skip-liveness to check safety on the GPU, leaving the liveness PROPERTIES unchecked, or rerun with --cpu",
             "{v}"
         );
+        let b = &v["gpu_ineligible"]["blockers"][0];
+        assert_eq!(b["kind"], "liveness", "{v}");
+        assert_eq!(b["subject"]["name"], "ReachesN", "{v}");
+        assert_eq!(b["location"]["line"], 16, "{v}");
+    }
+
+    #[test]
+    fn a_wide_sequence_names_its_variable_and_the_bound_that_fits() {
+        let auto = run(&[
+            "check",
+            "specs/regress/VariantMsgs.tla",
+            "specs/regress/VariantMsgsTrace.cfg",
+            "--json",
+            "--no-trace",
+        ]);
+        let v = json(&auto);
+        assert_eq!(v["backend"], "cpu", "{v}");
+        assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
+        assert_eq!(
+            v["gpu_ineligible"]["blockers"][0]["kind"], "wide_integer",
+            "{v}"
+        );
+
+        let gpu = run(&[
+            "check",
+            "specs/regress/VariantMsgs.tla",
+            "specs/regress/VariantMsgsTrace.cfg",
+            "--gpu",
+            "--json",
+        ]);
+        assert_eq!(gpu.status.code(), Some(1), "{}", stdout(&gpu));
+        let v = json(&gpu);
+        assert_eq!(v["error"]["kind"], "generation", "{v}");
+        let hint = v["error"]["hint"].as_str().expect("hint");
+        assert!(
+            hint.contains("`Len(box) <= 7`") && hint.ends_with(", or rerun with --cpu"),
+            "{v}"
+        );
+        assert_eq!(
+            v["gpu_ineligible"]["blockers"][0]["subject"]["name"], "box",
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn compact_names_the_flag_metal_lacks() {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/Jugs.tla",
+            "--gpu",
+            "--compact",
+            "1024",
+            "--json",
+        ]);
+        assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+        let v = json(&out);
+        let b = &v["gpu_ineligible"]["blockers"][0];
+        assert_eq!(b["kind"], "mode", "{v}");
+        assert_eq!(b["subject"]["kind"], "flag", "{v}");
+        assert_eq!(b["subject"]["name"], "--compact", "{v}");
     }
 }
 

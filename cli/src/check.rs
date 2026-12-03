@@ -4,12 +4,15 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
+
 use crate::backend::{Backend, BackendChoice};
 use crate::cache::{self, Cache};
+use crate::eligibility::{self, Gpu};
 use crate::generator::{self, GenFlags};
 use crate::outcome::{Failure, Stop, StopKind, Verdict, parse_runner};
 use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
-use crate::runner::{self, BuildPlan, RunPlan, Search, Simulate};
+use crate::runner::{self, BuildError, BuildPlan, RunPlan, Search, Simulate};
 use crate::runtime;
 
 /// `--threads`
@@ -49,6 +52,21 @@ pub fn parse_count(s: &str) -> Result<u64, String> {
     };
     n.filter(|&n| n > 0)
         .ok_or_else(|| format!("expected a positive number or 2^k, not {s:?}"))
+}
+
+/// The most slots a fingerprint table can index: `slot_of` scales a fingerprint's high 32
+/// bits by the slot count, so slots past 2^32 would never be used (and the product overflows)
+pub const MAX_SLOTS: u64 = 1 << 32;
+
+/// `--slots`: a count as [`parse_count`] reads it, from 1 to 2^32
+pub fn parse_slots(s: &str) -> Result<u64, String> {
+    let n = parse_count(s)?;
+    if n > MAX_SLOTS {
+        return Err(format!(
+            "a fingerprint table holds at most 2^32 slots (32 GiB), not {s}"
+        ));
+    }
+    Ok(n)
 }
 
 /// `--dfid`'s bound: the most states a behavior may have, at least 1. TLC's `-dfid 0` checks
@@ -189,12 +207,22 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
 
     report.continue_search = opts.continue_search;
     // checkpoints save the CPU search, so the default backend is the CPU's
-    let (backend, note) = match (opts.simulate, &opts.checkpoint) {
-        (Some(_), _) => simulation_backend(opts.backend)?,
-        (None, Some(_)) if backend_choice(opts)? == BackendChoice::Auto => {
-            Backend::resolve(BackendChoice::Cpu)?
+    let (backend, note) = match opts.simulate {
+        Some(_) => simulation_backend(opts.backend)?,
+        None => {
+            let choice = match (backend_choice(opts, report)?, &opts.checkpoint) {
+                (BackendChoice::Auto, Some(_)) => BackendChoice::Cpu,
+                (b, _) => b,
+            };
+            let backend = match Backend::resolve(choice) {
+                Ok(b) => b,
+                Err((gpu, missing)) => {
+                    eligibility::off_gpu(opts, report, gpu, vec![missing])?;
+                    Backend::Cpu
+                }
+            };
+            (backend, None)
         }
-        (None, _) => Backend::resolve(backend_choice(opts)?)?,
     };
     if let Some(n) = note {
         note_to(report, opts, n);
@@ -223,11 +251,13 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     let scratch = cache.scratch("gen").map_err(|e| usage(format!("{e:#}")))?;
     let out = scratch.path().join("model.rs");
     let msl = scratch.path().join("model.metal");
+    let eligible = scratch.path().join("gpu.json");
     let generated = generator::generate(
         &gen_bin,
         &inputs.spec,
         &inputs.cfg,
         &out,
+        backend.gpu().is_some().then_some(eligible.as_path()),
         backend.is_metal().then_some(msl.as_path()),
         &opts.generator,
         &tree.modules_dir(),
@@ -251,6 +281,22 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     }
     report.unchecked_assumptions = generated.unchecked_assumptions.clone();
 
+    // what keeps the model off its GPU (liveness PROPERTIES, what the lowering refused) sends
+    // it to the CPU before anything is built for the GPU
+    let backend = match backend.gpu() {
+        Some(gpu) => {
+            let blockers = eligibility::read(&eligible)?;
+            if blockers.is_empty() {
+                backend
+            } else {
+                eligibility::off_gpu(opts, report, gpu, blockers)?;
+                describe(report, opts, &Backend::Cpu);
+                Backend::Cpu
+            }
+        }
+        None => backend,
+    };
+
     // the Metal search needs no runner; the CPU one builds only for what Metal leaves to it,
     // and with Metal's verdict in hand only to reconstruct its trace
     #[cfg(all(feature = "metal", target_os = "macos"))]
@@ -261,68 +307,86 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     #[cfg(not(all(feature = "metal", target_os = "macos")))]
     let metal_verdict: Option<Verdict> = None;
 
-    let arch = match &backend {
-        Backend::Cpu => "cpu".to_string(),
-        Backend::Gpu(tc) => format!("gpu-{}", tc.arch),
-        #[cfg(all(feature = "metal", target_os = "macos"))]
-        Backend::Metal(_) => unreachable!("the Metal stage hands over to the CPU"),
-    };
-    let key = cache::hash_parts([
-        runtime::hash().as_bytes(),
-        arch.as_bytes(),
-        runner::MODEL_NAME.as_bytes(),
-        generated.source.as_bytes(),
-    ])[..20]
-        .to_string();
-    let model_dir = if opts.no_cache {
-        scratch.path().to_path_buf()
-    } else {
-        cache.model_dir(&key)
-    };
-    let stored = model_dir.join("model.rs");
-    if !opts.no_cache {
-        std::fs::create_dir_all(&model_dir).map_err(|e| {
-            Stop::new(
-                StopKind::Build,
-                format!("create {}: {e}", model_dir.display()),
-            )
-        })?;
-        if !stored.is_file() {
-            cache::copy_atomic(&out, &stored)
-                .map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
-        }
-        let _ = std::fs::write(
-            model_dir.join("source.txt"),
-            format!("{}\n{}\n", inputs.spec.display(), inputs.cfg.display()),
-        );
-    }
-
-    let gpu = match &backend {
-        Backend::Gpu(tc) => Some(tc),
-        _ => None,
-    };
-    let built = runner::ensure(&BuildPlan {
-        cache: &cache,
-        tree: &tree,
-        model_dir: &model_dir,
-        gpu,
-        progress: opts.progress,
-    });
-    let built = match (built, &metal_verdict) {
-        (Ok(b), _) => b,
-        // the trace is extra: Metal's verdict stands without it
-        (Err(e), Some(v)) => {
-            note_to(
-                report,
-                opts,
-                format!(
-                    "no counterexample trace: the CPU runner that reconstructs it did not build: {e}"
-                ),
+    // cuda-oxide's refusal of the kernels is the GPU's limit, so the CPU runner builds instead
+    let mut backend = backend;
+    let (built, key, model_dir) = loop {
+        let arch = match &backend {
+            Backend::Cpu => "cpu".to_string(),
+            Backend::Gpu(tc) => format!("gpu-{}", tc.arch),
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Backend::Metal(_) => unreachable!("the Metal stage hands over to the CPU"),
+        };
+        let key = cache::hash_parts([
+            runtime::hash().as_bytes(),
+            arch.as_bytes(),
+            runner::MODEL_NAME.as_bytes(),
+            generated.source.as_bytes(),
+        ])[..20]
+            .to_string();
+        let model_dir = if opts.no_cache {
+            scratch.path().to_path_buf()
+        } else {
+            cache.model_dir(&key)
+        };
+        let stored = model_dir.join("model.rs");
+        if !opts.no_cache {
+            std::fs::create_dir_all(&model_dir).map_err(|e| {
+                Stop::new(
+                    StopKind::Build,
+                    format!("create {}: {e}", model_dir.display()),
+                )
+            })?;
+            if !stored.is_file() {
+                cache::copy_atomic(&out, &stored)
+                    .map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
+            }
+            let _ = std::fs::write(
+                model_dir.join("source.txt"),
+                format!("{}\n{}\n", inputs.spec.display(), inputs.cfg.display()),
             );
-            return Ok(v.clone());
         }
-        (Err(e), None) => return Err(e),
+
+        let gpu = match &backend {
+            Backend::Gpu(tc) => Some(tc),
+            _ => None,
+        };
+        let built = runner::ensure(&BuildPlan {
+            cache: &cache,
+            tree: &tree,
+            model_dir: &model_dir,
+            gpu,
+            progress: opts.progress,
+        });
+        match (built, &metal_verdict) {
+            (Ok(b), _) => break (b, key, model_dir),
+            (Err(BuildError::Kernels(stop)), _) => {
+                let b = Blocker::new(
+                    Kind::KernelCompile,
+                    format!(
+                        "cuda-oxide could not compile the model's kernels: {}",
+                        stop.message
+                    ),
+                    "none in the spec: a spec TLC accepts that stops here is a bug in warpspec's CUDA kernels or toolchain, worth reporting with the spec and this message",
+                );
+                eligibility::off_gpu(opts, report, Gpu::Cuda, vec![b])?;
+                backend = Backend::Cpu;
+                describe(report, opts, &backend);
+            }
+            // the trace is extra: Metal's verdict stands without it
+            (Err(BuildError::Other(e)), Some(v)) => {
+                note_to(
+                    report,
+                    opts,
+                    format!(
+                        "no counterexample trace: the CPU runner that reconstructs it did not build: {e}"
+                    ),
+                );
+                return Ok(v.clone());
+            }
+            (Err(BuildError::Other(e)), None) => return Err(e),
+        }
     };
+    let gpu = matches!(backend, Backend::Gpu(_));
     report.cache = Some(CacheInfo {
         key: key.clone(),
         hit: built.cached,
@@ -334,7 +398,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         return Ok(Verdict::Built);
     }
 
-    let plan = run_plan(opts, gpu.is_some());
+    let plan = run_plan(opts, gpu);
     let output = runner::run(&built.path, &plan)?;
     let mut parsed = parse_runner(output.success, &output.stdout, &output.stderr);
     if opts.continue_search {
@@ -377,16 +441,19 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
 
 /// The backend `opts` may run on: `--continue` searches on the CPU alone, as the GPU
 /// searches stop at the first failure
-fn backend_choice(opts: &CheckOptions) -> Result<BackendChoice, Stop> {
+fn backend_choice(opts: &CheckOptions, report: &mut Draft) -> Result<BackendChoice, Stop> {
     if !opts.continue_search {
         return Ok(opts.backend);
     }
     let usage = |m: &str, hint: &str| Err(Stop::new(StopKind::Usage, m).with_hint(hint));
     if opts.backend == BackendChoice::Gpu {
-        return usage(
-            "--continue searches on the CPU; the GPU search stops at the first violation",
-            "drop --gpu",
-        );
+        let b = Blocker::new(
+            Kind::Mode,
+            "--continue searches on the CPU; the GPU searches stop at the first violation",
+            "drop --continue to stop at the first violation on the GPU",
+        )
+        .about(SubjectKind::Flag, "--continue");
+        return Err(eligibility::refuse(opts, report, Gpu::of_build(), vec![b]));
     }
     if opts.compact.is_some() {
         return usage(
@@ -507,6 +574,7 @@ pub fn gen_only(
         &inputs.spec,
         &inputs.cfg,
         &out,
+        None,
         None,
         flags,
         &tree.modules_dir(),

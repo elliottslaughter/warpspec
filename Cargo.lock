@@ -692,6 +692,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "warpspec-lir",
  "warpspec-metal",
  "windows-sys",
 ]
@@ -705,6 +706,8 @@ name = "warpspec-lir"
 version = "0.1.0"
 dependencies = [
  "quote",
+ "serde",
+ "serde_json",
  "syn 2.0.119",
 ]
 

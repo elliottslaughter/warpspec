@@ -15,6 +15,7 @@
 mod backend;
 mod cache;
 mod check;
+mod eligibility;
 mod generator;
 mod gpu_build;
 #[cfg(all(feature = "metal", target_os = "macos"))]
@@ -88,7 +89,7 @@ struct CheckArgs {
     threads: check::Threads,
     /// Fingerprint-table slots, 8 bytes each (a number or 2^k); with --compact, the
     /// per-level table's
-    #[arg(long, value_name = "N", value_parser = check::parse_count)]
+    #[arg(long, value_name = "N", value_parser = check::parse_slots)]
     slots: Option<u64>,
     /// Keep the visited set in a compact table of this many 64-byte buckets (a number or
     /// 2^k), about 6 bytes a state, instead of 8-byte slots
@@ -349,6 +350,26 @@ mod tests {
         }
         let ok = Cli::try_parse_from(["warpspec", "check", "S.tla", "--checkpoint", "d", "--cpu"]);
         assert!(ok.is_ok());
+    }
+
+    /// Every table indexes at most 2^32 slots, so a larger --slots never reaches a backend,
+    /// where it would wrap Metal's rounding to a power of two or abort the CPU runner
+    #[test]
+    fn slots_stop_at_two_to_the_32() {
+        let slots = |v: &str| {
+            Cli::try_parse_from(["warpspec", "check", "S.tla", "--slots", v]).map(|cli| {
+                let Cmd::Check(args) = cli.cmd else {
+                    panic!("a check")
+                };
+                args.slots
+            })
+        };
+        assert_eq!(slots("2^32").expect("2^32 parses"), Some(1 << 32));
+        assert_eq!(slots("4294967296").expect("2^32 parses"), Some(1 << 32));
+        for v in ["4294967297", "2^61", "2^63", "9223372036854775809"] {
+            let err = slots(v).expect_err(v).to_string();
+            assert!(err.contains("at most 2^32 slots"), "{v}: {err}");
+        }
     }
 
     #[test]

@@ -58,17 +58,20 @@ fn every_model_lowers_and_compiles() {
     let mut failed = Vec::new();
     for name in &names {
         let src = std::fs::read_to_string(dir.join(format!("{name}.rs"))).unwrap();
-        let res = emit_msl::lower(&src, name).and_then(|low| {
-            let meta: ModelMeta = serde_json::from_value(low.meta).map_err(|e| e.to_string())?;
-            let m = Model {
-                meta,
-                msl: low.msl,
-                defines: Vec::new(),
-            };
-            gpu.compile(&m.source())
-                .map(|_| ())
-                .map_err(|e| format!("{e}"))
-        });
+        let res = emit_msl::lower(&src, name)
+            .map_err(|b| b.to_string())
+            .and_then(|low| {
+                let meta: ModelMeta =
+                    serde_json::from_value(low.meta).map_err(|e| e.to_string())?;
+                let m = Model {
+                    meta,
+                    msl: low.msl,
+                    defines: Vec::new(),
+                };
+                gpu.compile(&m.source())
+                    .map(|_| ())
+                    .map_err(|e| format!("{e}"))
+            });
         if let Err(e) = res {
             failed.push(format!("{name}: {e}"));
         }

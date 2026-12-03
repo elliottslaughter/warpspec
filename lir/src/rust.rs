@@ -15,6 +15,7 @@ use syn::{
     UnOp as SynUn,
 };
 
+use crate::gpu::Blocker;
 use crate::ir::{
     Arg, Arm, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Local,
     LocalDecl, Meta, Module, Param, Pass, Place, SinkCall, Stmt, Ty, UnOp,
@@ -22,8 +23,13 @@ use crate::ir::{
 
 type R<T> = Result<T, String>;
 
-/// Lowers the generated model `src`, the generator's Rust output
-pub fn lower(src: &str) -> R<Module> {
+/// Lowers the generated model `src`, the generator's Rust output; a construct outside the
+/// subset the IR holds is an [`Kind::UnsupportedConstruct`](crate::gpu::Kind) blocker naming it
+pub fn lower(src: &str) -> Result<Module, Blocker> {
+    lower_text(src).map_err(|why| Blocker::construct("GPU", why))
+}
+
+fn lower_text(src: &str) -> R<Module> {
     let file = syn::parse_file(src).map_err(|e| format!("parse the generated model: {e}"))?;
     let mut m = ModuleCx::default();
     m.collect(&file)?;

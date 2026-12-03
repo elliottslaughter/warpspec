@@ -16,6 +16,7 @@
 
 use std::fmt::Write as _;
 
+use crate::gpu::{Blocker, Kind};
 use crate::ir::{
     Arg, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Module, Pass,
     Place, SinkCall, Stmt, Ty, UnOp,
@@ -34,6 +35,22 @@ pub enum Dialect {
 }
 
 impl Dialect {
+    /// The GPU backend that compiles this dialect
+    pub fn backend(self) -> &'static str {
+        match self {
+            Dialect::Msl => "Metal",
+            Dialect::Cuda => "CUDA",
+        }
+    }
+
+    /// The widest integer type the dialect has, in bits
+    pub fn max_int_bits(self) -> u32 {
+        match self {
+            Dialect::Msl => 64,
+            Dialect::Cuda => 128,
+        }
+    }
+
     fn int(self, i: Int) -> R<&'static str> {
         Ok(match (self, i) {
             (Dialect::Msl, Int::I8) => "char",
@@ -154,8 +171,28 @@ impl Dialect {
     }
 }
 
-/// Emits `m` in dialect `d`
-pub fn emit(m: &Module, d: Dialect) -> R<String> {
+/// Emits `m` in dialect `d`, or gives the blocker that keeps it from that dialect's backend: a
+/// [`Kind::WideInteger`] wider than the dialect's integers, or the construct it cannot write
+pub fn emit(m: &Module, d: Dialect) -> Result<String, Blocker> {
+    let widest = m.widest_int();
+    let limit = d.max_int_bits();
+    if widest > limit {
+        return Err(Blocker::new(
+            Kind::WideInteger {
+                bits: widest,
+                limit,
+            },
+            format!(
+                "the model holds {widest}-bit integers, and {}'s integers hold at most {limit} bits",
+                d.backend()
+            ),
+            format!("narrow the state so every value packs into {limit} bits"),
+        ));
+    }
+    emit_text(m, d).map_err(|why| Blocker::construct(d.backend(), why))
+}
+
+fn emit_text(m: &Module, d: Dialect) -> R<String> {
     let mut e = Emitter {
         d,
         tuples: Vec::new(),

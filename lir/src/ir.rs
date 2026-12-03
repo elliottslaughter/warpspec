@@ -428,4 +428,108 @@ impl Module {
     pub fn func(&self, name: &str) -> Option<&Func> {
         self.funcs.iter().find(|f| f.name == name)
     }
+
+    /// The widest integer type anywhere in the module, in bits: in a constant, a local, a
+    /// return type or an intermediate value; 0 when there is none
+    pub fn widest_int(&self) -> u32 {
+        let mut w = Widest(0);
+        for c in &self.consts {
+            w.ty(&c.ty);
+        }
+        for f in &self.funcs {
+            w.ty(&f.ret);
+            f.locals.iter().for_each(|l| w.ty(&l.ty));
+            w.block(&f.body);
+        }
+        w.0
+    }
+}
+
+/// The widest integer type seen so far
+struct Widest(u32);
+
+impl Widest {
+    fn ty(&mut self, t: &Ty) {
+        match t {
+            Ty::Int(i) => self.0 = self.0.max(i.bits()),
+            Ty::Array(e, _) => self.ty(e),
+            Ty::Tuple(ts) => ts.iter().for_each(|t| self.ty(t)),
+            Ty::Bool | Ty::Unit => {}
+        }
+    }
+
+    fn block(&mut self, b: &Block) {
+        b.stmts.iter().for_each(|s| self.stmt(s));
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Let { init, .. } => self.expr(init),
+            Stmt::LetRef { place, .. } => self.place(place),
+            Stmt::Assign { place, value } => {
+                self.place(place);
+                self.expr(value);
+            }
+            Stmt::Expr(e) | Stmt::Return(Some(e)) => self.expr(e),
+            Stmt::Exit { value: Some(e), .. } => self.expr(e),
+            Stmt::If { cond, then, els } => {
+                self.expr(cond);
+                self.block(then);
+                els.iter().for_each(|b| self.block(b));
+            }
+            Stmt::While { cond, body } => {
+                self.expr(cond);
+                self.block(body);
+            }
+            Stmt::Loop { body } | Stmt::Labeled { body, .. } | Stmt::Block(body) => {
+                self.block(body)
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                self.expr(scrutinee);
+                arms.iter().for_each(|a| self.block(&a.body));
+            }
+            Stmt::Break | Stmt::Continue | Stmt::Return(None) | Stmt::Exit { value: None, .. } => {}
+        }
+    }
+
+    fn place(&mut self, p: &Place) {
+        match p {
+            Place::Local(_) => {}
+            Place::Index(b, i) => {
+                self.place(b);
+                self.expr(i);
+            }
+            Place::Field(b, _) => self.place(b),
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        self.ty(&e.ty);
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Local(_) | ExprKind::Const(_) => {}
+            ExprKind::Unary(_, x)
+            | ExprKind::Cast(x)
+            | ExprKind::Field(x, _)
+            | ExprKind::Fill(x) => self.expr(x),
+            ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
+                self.expr(l);
+                self.expr(r);
+            }
+            ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
+                xs.iter().for_each(|x| self.expr(x))
+            }
+            ExprKind::Call { args, .. } => args.iter().for_each(|a| match a {
+                Arg::Value(x) => self.expr(x),
+                Arg::Place(p) => self.place(p),
+            }),
+            ExprKind::Sink(SinkCall::Emit(x)) => self.expr(x),
+            ExprKind::Sink(SinkCall::Generated | SinkCall::Overflow) => {}
+            ExprKind::Select(c, a, b) => {
+                self.expr(c);
+                self.expr(a);
+                self.expr(b);
+            }
+            ExprKind::Block { body, .. } => self.block(body),
+        }
+    }
 }

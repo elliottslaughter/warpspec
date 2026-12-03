@@ -34,8 +34,22 @@ pub struct BuildPlan<'a> {
     pub progress: bool,
 }
 
+/// Why a runner did not build
+#[derive(Debug)]
+pub enum BuildError {
+    /// cuda-oxide could not compile the model's kernels, which the CPU runner does without
+    Kernels(Stop),
+    Other(Stop),
+}
+
+impl From<Stop> for BuildError {
+    fn from(s: Stop) -> Self {
+        Self::Other(s)
+    }
+}
+
 /// The runner in `model_dir`, compiled unless it is there already
-pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
+pub fn ensure(plan: &BuildPlan) -> Result<Runner, BuildError> {
     let bin = plan
         .model_dir
         .join(format!("runner{}", std::env::consts::EXE_SUFFIX));

@@ -9,7 +9,7 @@
 //! This file depends only on warpspec-lir and serde_json, so metal/'s tests include it by
 //! path to lower the checked-in models without the TLA+ front end
 
-use warpspec_lir::Dialect;
+use warpspec_lir::{Blocker, Dialect};
 
 /// A model lowered to MSL, and the facts about it the host reads
 pub struct Lowered {
@@ -17,8 +17,9 @@ pub struct Lowered {
     pub meta: serde_json::Value,
 }
 
-/// Lowers the generated model `src` (the generator's Rust output), named `name` in reports
-pub fn lower(src: &str, name: &str) -> Result<Lowered, String> {
+/// Lowers the generated model `src` (the generator's Rust output), named `name` in reports, or
+/// gives what keeps it off Metal
+pub fn lower(src: &str, name: &str) -> Result<Lowered, Blocker> {
     let module = warpspec_lir::lower(src)?;
     let msl = warpspec_lir::emit(&module, Dialect::Msl)?;
     let m = &module.meta;
