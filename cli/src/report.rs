@@ -96,7 +96,9 @@ impl Report {
         };
         let verdict = primary.as_ref().unwrap_or(&self.verdict);
         let (violation, error) = match verdict {
-            Verdict::Passed(_) | Verdict::Deadlock | Verdict::Built => (Value::Null, Value::Null),
+            Verdict::Passed(_) | Verdict::Deadlock | Verdict::Built | Verdict::Paused { .. } => {
+                (Value::Null, Value::Null)
+            }
             Verdict::Violated { property } => (json!({ "property": property }), Value::Null),
             Verdict::PropertyViolated { kind, property, .. } => {
                 (json!({ "kind": kind, "property": property }), Value::Null)
@@ -156,6 +158,7 @@ impl Report {
                 "search_s": self.draft.timings.search_s,
                 "total_s": self.draft.timings.total_s,
             },
+            "checkpoint": self.draft.runner.as_ref().and_then(|r| r.get("checkpoint")).cloned(),
             "runner_log": self.draft.runner_log,
             "runner": self.draft.runner,
         });
@@ -208,6 +211,14 @@ impl Report {
                         "Warning: {a}. TLC evaluates every ASSUME first, so this result holds only if it is TRUE."
                     );
                 }
+            }
+            Verdict::Paused { stats, checkpoint } => {
+                println!("{}", describe(&self.verdict));
+                println!(
+                    "{} states generated, {} distinct states found so far, to depth {}.",
+                    stats.generated, stats.distinct, stats.depth
+                );
+                println!("Resume with: --recover {checkpoint}");
             }
             Verdict::Stopped(s) => {
                 println!("warpspec: {}", describe(&self.verdict));
@@ -383,6 +394,9 @@ pub fn describe(v: &Verdict) -> String {
     match v {
         Verdict::Passed(_) => "No error has been found.".to_string(),
         Verdict::Built => "Compiled the model; no search ran (--build-only).".to_string(),
+        Verdict::Paused { checkpoint, .. } => {
+            format!("Paused: the search is saved in the checkpoint at {checkpoint}.")
+        }
         Verdict::Violated { property } => format!("Error: Invariant {property} is violated."),
         Verdict::PropertyViolated { kind, property, .. } => {
             format!("Error: Property {property} ({kind}) is violated.")

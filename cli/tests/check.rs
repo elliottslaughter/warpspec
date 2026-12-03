@@ -1179,3 +1179,203 @@ mod continue_search {
         }
     }
 }
+
+/// A fresh directory under the target directory
+fn fresh_dir(name: &str) -> PathBuf {
+    let d = target().join(name);
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+#[test]
+fn checkpoint_pauses_and_recover_ends_with_tlc_counts() {
+    let dir = fresh_dir("checkpoint-cli");
+    let spill = target().join("checkpoint-cli-spill");
+    std::fs::create_dir_all(&spill).expect("spill dir");
+    let (d, sp) = (dir.to_str().expect("utf-8"), spill.to_str().expect("utf-8"));
+    let spec = [
+        "check",
+        "specs/ewd998/EWD998.tla",
+        "specs/ewd998/EWD998_N3_safety.cfg",
+        "--threads",
+        "8",
+        "--json",
+    ];
+    // no --cpu: a checkpointing check runs on the CPU; the testing hook pauses it at depth 30
+    // as Ctrl-C would, saving the spill tier's runs to resume without --spill
+    let save = [
+        "--checkpoint",
+        d,
+        "--checkpoint-interval",
+        "0",
+        "--compact",
+        "1024",
+        "--slots",
+        "2^16",
+        "--spill",
+        sp,
+        "--spill-ram",
+        "64K",
+    ];
+    let paused = warpspec(&[&spec[..], &save].concat())
+        .env("TLAGPU_PAUSE_AT_DEPTH", "30")
+        .output()
+        .expect("run warpspec");
+    let v = json(&paused);
+    assert_eq!(paused.status.code(), Some(3), "{v}");
+    assert_eq!(
+        (v["result"].as_str(), v["exit_code"].as_u64()),
+        (Some("paused"), Some(3))
+    );
+    assert_eq!(v["backend"], "cpu");
+    assert_eq!(v["stats"]["depth"], 30, "{v}");
+    assert_eq!(v["checkpoint"]["dir"], d, "{v}");
+    assert!(dir.join("manifest.json").is_file());
+
+    let done = run(&[&spec[..], &["--recover", d]].concat());
+    let v = json(&done);
+    assert_eq!(done.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (1_520_618, 11_238_019, 59));
+    assert_eq!(v["checkpoint"]["recovered_depth"], 30, "{v}");
+
+    // checkpoints save the CPU search
+    let gpu = run(&[
+        "check",
+        "specs/ewd998/EWD998.tla",
+        "--gpu",
+        "--checkpoint",
+        d,
+    ]);
+    assert_eq!(gpu.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&gpu.stderr).contains("--checkpoint"),
+        "{gpu:?}"
+    );
+    let lone = run(&[
+        "check",
+        "specs/ewd998/EWD998.tla",
+        "--checkpoint-interval",
+        "5",
+    ]);
+    assert_eq!(lone.status.code(), Some(1));
+    // a checkpoint of another spec is refused, naming why
+    let other = run(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--json",
+        "--recover",
+        d,
+    ]);
+    let v = json(&other);
+    assert_eq!(other.status.code(), Some(1), "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("the checkpoint is of a different model")),
+        "{v}"
+    );
+    // the liveness pass keeps no checkpoint, so asking for one with it is a usage error
+    let live_dir = fresh_dir("checkpoint-cli-live");
+    let live = run(&[
+        "check",
+        "specs/regress/LiveCounter.tla",
+        "specs/regress/LiveCounterUnfair.cfg",
+        "--json",
+        "--checkpoint",
+        live_dir.to_str().expect("utf-8"),
+    ]);
+    let v = json(&live);
+    assert_eq!(live.status.code(), Some(1), "{v}");
+    assert_eq!(v["error"]["kind"], "usage", "{v}");
+}
+
+#[test]
+fn violation_after_recover_prints_the_trace_from_init() {
+    let dir = fresh_dir("checkpoint-cli-jugs");
+    let d = dir.to_str().expect("utf-8");
+    let paused = warpspec(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--checkpoint",
+        d,
+        "--checkpoint-interval",
+        "0",
+    ])
+    .env("TLAGPU_PAUSE_AT_DEPTH", "2")
+    .output()
+    .expect("run warpspec");
+    let text = stdout(&paused);
+    assert_eq!(paused.status.code(), Some(3), "{text}");
+    assert!(text.contains("Paused: the search is saved"), "{text}");
+    assert!(
+        text.contains(&format!("Resume with: --recover {d}")),
+        "{text}"
+    );
+
+    let human = run(&["check", "cli/tests/specs/Jugs.tla", "--recover", d]);
+    let text = stdout(&human);
+    assert_eq!(human.status.code(), Some(12), "{text}");
+    assert!(
+        text.contains("Error: Invariant NotSolved is violated."),
+        "{text}"
+    );
+    assert!(text.contains("State 1: <Initial predicate>"), "{text}");
+    let out = run(&[
+        "check",
+        "cli/tests/specs/Jugs.tla",
+        "--json",
+        "--recover",
+        d,
+    ]);
+    let v = json(&out);
+    let steps = v["trace"].as_array().expect("trace array");
+    assert_eq!(steps.len(), 7, "{v}");
+    assert_eq!(steps[0]["action"], "Initial predicate", "{v}");
+    assert_eq!(steps[6]["vars"]["big"], 4, "{v}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signal_to_warpspec_pauses_the_check() {
+    // SIGTERM as a supervisor sends it, and SIGINT as `kill -INT` sends it, to warpspec's pid
+    // alone; the runner sits in its own process group, so it hears of either only from warpspec
+    for sig in ["TERM", "INT"] {
+        let dir = fresh_dir(&format!("checkpoint-cli-sig{sig}"));
+        let mut cmd = warpspec(&[
+            "check",
+            "specs/ewd998/EWD998.tla",
+            "specs/ewd998/EWD998_N3_safety.cfg",
+            "--threads",
+            "1",
+            "--json",
+            "--checkpoint",
+            dir.to_str().expect("utf-8"),
+            "--checkpoint-interval",
+            "0",
+        ]);
+        let child = cmd
+            .env_remove("TLAGPU_PAUSE_AT_DEPTH")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run warpspec");
+        let start = Instant::now();
+        while !dir.join("manifest.json").exists() {
+            assert!(start.elapsed().as_secs() < 600, "no checkpoint appeared");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let sent = Command::new("kill")
+            .args([format!("-{sig}"), child.id().to_string()])
+            .status()
+            .expect("run kill");
+        assert!(sent.success());
+        let out = child.wait_with_output().expect("wait for warpspec");
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(3), "SIG{sig}: {v}");
+        assert_eq!(v["result"], "paused", "SIG{sig}: {v}");
+        assert!(
+            v["stats"]["depth"].as_u64().is_some_and(|d| d < 59),
+            "SIG{sig}: {v}"
+        );
+    }
+}

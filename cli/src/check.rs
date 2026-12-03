@@ -90,6 +90,8 @@ pub struct CheckOptions {
     pub frontier: Option<u64>,
     /// `--spill`, which needs `compact`
     pub spill: Option<runner::Spill>,
+    /// `--checkpoint` and `--recover`, which run on the CPU
+    pub checkpoint: Option<runner::Checkpoint>,
     pub generator: GenFlags,
     /// `--dfid`: search depth first to behaviors of at most this many states
     pub dfid: Option<NonZeroU32>,
@@ -167,7 +169,11 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     let tree = runtime::shared(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
 
     report.continue_search = opts.continue_search;
-    let choice = backend_choice(opts)?;
+    // checkpoints save the CPU search, so the default backend is the CPU's
+    let choice = match (backend_choice(opts)?, &opts.checkpoint) {
+        (BackendChoice::Auto, Some(_)) => BackendChoice::Cpu,
+        (b, _) => b,
+    };
     let (backend, note) = Backend::resolve(choice)?;
     if let Some(n) = note {
         note_to(report, opts, n);
@@ -420,6 +426,7 @@ pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
         compact: opts.compact,
         frontier: opts.frontier,
         spill: opts.spill.clone(),
+        checkpoint: opts.checkpoint.clone(),
         gpu,
         skip_liveness: opts.generator.skip_liveness,
         dfid: opts.dfid,

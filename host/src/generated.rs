@@ -12,11 +12,14 @@ use color_eyre::eyre::{Report, Result, bail, eyre};
 use serde_json::{Value, json};
 
 use super::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, ERR_TABLE_FULL, MAX_PROBE, Totals, check_err, cset, err_message};
+use crate::checkpoint::{self, CheckpointArgs, Mode, Session};
 use crate::trace;
 
 /// What the drivers need from one generated model
 pub trait Spec: 'static {
     const NAME: &'static str;
+    /// The generated module's source, which identifies the model a checkpoint belongs to
+    const SOURCE: &'static [u8];
     const W: usize;
     const CHECK_DEADLOCK: bool;
     const INIT_GENERATED: u64;
@@ -253,6 +256,7 @@ macro_rules! models {
 
             impl Spec for $name::Params {
                 const NAME: &'static str = stringify!($name);
+                const SOURCE: &'static [u8] = include_bytes!($path);
                 const W: usize = $name::W;
                 const CHECK_DEADLOCK: bool = $name::CHECK_DEADLOCK;
                 const INIT_GENERATED: u64 = $name::INIT_GENERATED;
@@ -679,27 +683,48 @@ fn filter_insert<P: Spec>(cands: &[Vec<(P::St, u64, usize)>], level: &FpTable, v
     Ok(states)
 }
 
-fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64) -> Result<Value> {
+fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck: &CheckpointArgs) -> Result<Value> {
+    let mut ck = Session::open::<P>(ck, Mode::Compact)?;
     let t_alloc = Instant::now();
     let level = FpTable::new(slots);
     let v = CSet::new(nb)?;
     let alloc_s = t_alloc.elapsed().as_secs_f64();
     let start = Instant::now();
-    let mut tot = Totals::default();
-    let mut seed = LevelSink::<P>::new(&level);
-    for s in P::init() {
-        seed.emit(s);
-    }
+    let (mut tot, mut cur) = match ck.as_mut().and_then(Session::take_resume) {
+        Some(mut l) => {
+            checkpoint::restore_cset(&l, &v, threads)?;
+            (std::mem::take(&mut l.tot), checkpoint::restore_states::<P>(&l)?)
+        }
+        None => {
+            let mut tot = Totals::default();
+            let mut seed = LevelSink::<P>::new(&level);
+            for s in P::init() {
+                seed.emit(s);
+            }
 
-    check_err(seed.err)?;
-    // Init's states the CONSTRAINT rejects still count as generated, as in TLC
-    tot.gen_all += P::INIT_GENERATED;
-    tot.gen_in += seed.gen_in;
-    let mut cur = filter_insert::<P>(&seed.cand.0, &level, &v, threads, 0, 0)?;
-    tot.distinct += cur.iter().map(|c| c.len() as u64).sum::<u64>();
+            check_err(seed.err)?;
+            // Init's states the CONSTRAINT rejects still count as generated, as in TLC
+            tot.gen_all += P::INIT_GENERATED;
+            tot.gen_in += seed.gen_in;
+            let cur = filter_insert::<P>(&seed.cand.0, &level, &v, threads, 0, 0)?;
+            tot.distinct += cur.iter().map(|c| c.len() as u64).sum::<u64>();
+            (tot, cur)
+        }
+    };
+    let mut paused = false;
     loop {
         let width: usize = cur.iter().map(Vec::len).sum();
         if width == 0 {
+            break;
+        }
+
+        if let Some(ck) = &mut ck
+            && ck.boundary(&tot, |st| {
+                checkpoint::put_cset(st, &v)?;
+                checkpoint::put_states::<P>(st, &cur)
+            })?
+        {
+            paused = true;
             break;
         }
 
@@ -726,7 +751,8 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64) ->
 
     let secs = start.elapsed().as_secs_f64();
     let g = v.g;
-    Ok(summary::<P>("cpu", &tot, secs, json!({"threads": threads, "level_slots": slots, "alloc_s": alloc_s, "inline": inline, "compact": {"buckets": g.nb, "entry_bits": g.wbits, "per_bucket": g.per, "bytes": g.bytes(), "bytes_per_state": g.bytes() as f64 / tot.distinct.max(1) as f64, "load": tot.distinct as f64 / (g.nb * g.per as u64) as f64}})))
+    let out = summary::<P>("cpu", &tot, secs, json!({"threads": threads, "level_slots": slots, "alloc_s": alloc_s, "inline": inline, "compact": {"buckets": g.nb, "entry_bits": g.wbits, "per_bucket": g.per, "bytes": g.bytes(), "bytes_per_state": g.bytes() as f64 / tot.distinct.max(1) as f64, "load": tot.distinct as f64 / (g.nb * g.per as u64) as f64}}));
+    Ok(checkpoint::reported(ck, out, paused))
 }
 
 struct CpuSink<'a, P: Spec> {
@@ -784,21 +810,25 @@ pub(crate) fn summary<P: Spec>(mode: &str, t: &Totals, secs: f64, extra: Value) 
     })
 }
 
-pub fn cpu_bfs(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>, spill: &crate::spill::SpillArgs) -> Result<Value> {
+pub fn cpu_bfs(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>, spill: &crate::spill::SpillArgs, ck: &CheckpointArgs) -> Result<Value> {
     let t = args.trace;
     if !args.skip_liveness && with_model!(args.model.as_str(), P, Ok::<bool, Report>(P::LIVE))? {
         if compact.is_some() {
             bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
         }
 
+        if ck.active() {
+            bail!("checkpoints save the safety search, and the liveness pass keeps its own state graph; --checkpoint and --recover need --skip-liveness");
+        }
+
         return with_model!(args.model.as_str(), P, traced::<P>(crate::liveness::run::<P>(args.inline, threads, !t.no_trace), t, threads));
     }
 
     match (compact, spill.config()?) {
-        (Some(nb), Some(cfg)) => with_model!(args.model.as_str(), P, traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, slots, nb, &cfg), t, threads)),
-        (Some(nb), None) => with_model!(args.model.as_str(), P, traced::<P>(cpu_compact_of::<P>(args.inline, threads, slots, nb), t, threads)),
+        (Some(nb), Some(cfg)) => with_model!(args.model.as_str(), P, traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, slots, nb, &cfg, ck), t, threads)),
+        (Some(nb), None) => with_model!(args.model.as_str(), P, traced::<P>(cpu_compact_of::<P>(args.inline, threads, slots, nb, ck), t, threads)),
         (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
-        (None, None) => with_model!(args.model.as_str(), P, traced::<P>(cpu_bfs_of::<P>(args.inline, threads, slots), t, threads)),
+        (None, None) => with_model!(args.model.as_str(), P, traced::<P>(cpu_bfs_of::<P>(args.inline, threads, slots, ck), t, threads)),
     }
 }
 
@@ -821,30 +851,49 @@ pub fn cpu_dfid(args: &GenArgs, max_depth: u32) -> Result<Value> {
     with_model!(args.model.as_str(), P, crate::dfid::run::<P>(args.inline, max_depth, !args.trace.no_trace))
 }
 
-fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, slots: u64) -> Result<Value> {
+fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, slots: u64, ck: &CheckpointArgs) -> Result<Value> {
+    let mut ck = Session::open::<P>(ck, Mode::Plain)?;
     let t_alloc = Instant::now();
     let table = FpTable::new(slots);
     let alloc_s = t_alloc.elapsed().as_secs_f64();
     let start = Instant::now();
-    let mut tot = Totals::default();
-    let mut seed = CpuSink::<P>::new(&table);
-    for s in P::init() {
-        seed.emit(s);
-    }
-
-    check::<P>(seed.err, seed.inv)?;
-    // Init's states the CONSTRAINT rejects still count as generated, as in TLC
-    tot.gen_all += P::INIT_GENERATED;
-    tot.gen_in += seed.gen_in;
-    tot.distinct += seed.added;
-
     // the frontier stays as each thread's own vector, so no level is copied into one
     // buffer; work is handed out in chunks of one segment
-    let mut cur: Vec<Vec<P::St>> = vec![seed.next];
+    let (mut tot, mut cur): (Totals, Vec<Vec<P::St>>) = match ck.as_mut().and_then(Session::take_resume) {
+        Some(mut l) => {
+            checkpoint::restore_table::<P>(&l, &table, threads)?;
+            (std::mem::take(&mut l.tot), checkpoint::restore_states::<P>(&l)?)
+        }
+        None => {
+            let mut tot = Totals::default();
+            let mut seed = CpuSink::<P>::new(&table);
+            for s in P::init() {
+                seed.emit(s);
+            }
+
+            check::<P>(seed.err, seed.inv)?;
+            // Init's states the CONSTRAINT rejects still count as generated, as in TLC
+            tot.gen_all += P::INIT_GENERATED;
+            tot.gen_in += seed.gen_in;
+            tot.distinct += seed.added;
+            (tot, vec![seed.next])
+        }
+    };
     const CHUNK: usize = 1024;
+    let mut paused = false;
     loop {
         let width: usize = cur.iter().map(Vec::len).sum();
         if width == 0 {
+            break;
+        }
+
+        if let Some(ck) = &mut ck
+            && ck.boundary(&tot, |st| {
+                checkpoint::put_table(st, &table)?;
+                checkpoint::put_states::<P>(st, &cur)
+            })?
+        {
+            paused = true;
             break;
         }
 
@@ -890,7 +939,8 @@ fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, slots: u64) -> Result<Value
     }
 
     let secs = start.elapsed().as_secs_f64();
-    Ok(summary::<P>("cpu", &tot, secs, json!({"threads": threads, "slots": slots, "alloc_s": alloc_s, "inline": inline})))
+    let out = summary::<P>("cpu", &tot, secs, json!({"threads": threads, "slots": slots, "alloc_s": alloc_s, "inline": inline}));
+    Ok(checkpoint::reported(ck, out, paused))
 }
 
 #[cfg(feature = "gpu")]

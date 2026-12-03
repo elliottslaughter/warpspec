@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use self::pio::FileExt;
 use crate::Totals;
+use crate::checkpoint::{Kind, Loaded, Session, Stage};
 use crate::cset;
 use crate::generated::{Spec, check, first_failure};
 
@@ -230,12 +231,12 @@ impl Drop for Store {
     }
 }
 
-fn as_bytes(w: &[u64]) -> &[u8] {
+pub(crate) fn as_bytes(w: &[u64]) -> &[u8] {
     // SAFETY: any u64 is 8 initialized bytes, and u8 has alignment 1
     unsafe { std::slice::from_raw_parts(w.as_ptr().cast(), std::mem::size_of_val(w)) }
 }
 
-fn as_bytes_mut(w: &mut [u64]) -> &mut [u8] {
+pub(crate) fn as_bytes_mut(w: &mut [u64]) -> &mut [u8] {
     // SAFETY: as in `as_bytes`, and every byte pattern is a valid u64
     unsafe { std::slice::from_raw_parts_mut(w.as_mut_ptr().cast(), std::mem::size_of_val(w)) }
 }
@@ -326,6 +327,11 @@ impl Store {
         }
 
         let run = self.finish(w)?;
+        self.push_run(run)
+    }
+
+    /// Adds a finished run, then merges as `add_run` describes
+    fn push_run(&mut self, run: Run) -> Result<()> {
         self.runs.push(run);
         while let [.., a, b] = self.runs.as_slice()
             && b.len * 2 >= a.len
@@ -448,6 +454,63 @@ impl Store {
         self.stats.queries += queries.len() as u64;
         self.stats.found_in_runs += found.iter().filter(|&&f| f).count() as u64;
         Ok(found)
+    }
+
+    /// Saves every run as a sorted segment of a checkpoint
+    fn save_runs(&self, st: &mut Stage) -> Result<()> {
+        for r in &self.runs {
+            st.visited(Kind::Sorted, |out| match &r.at {
+                Place::Ram(keys) => out.put(keys),
+                Place::File { file, .. } => {
+                    let mut buf = Vec::new();
+                    let mut at = 0;
+                    while at < r.len {
+                        let n = (r.len - at).min(1 << 20) as usize;
+                        buf.resize(n, 0);
+                        file.read_exact_at(as_bytes_mut(&mut buf), at * 8)?;
+                        out.put(&buf)?;
+                        at += n as u64;
+                    }
+
+                    Ok(())
+                }
+            })?;
+        }
+
+        Ok(())
+    }
+
+    /// Restores a checkpoint's visited set as runs: a sorted segment becomes a run as it is,
+    /// and an unsorted one is sorted in pieces of `piece` keys, as a flush sorts the hot tier
+    fn restore_runs(&mut self, l: &Loaded, piece: u64) -> Result<()> {
+        for seg in l.segments() {
+            if seg.kind == Kind::Sorted {
+                let mut w = self.writer(seg.words())?;
+                l.read(seg, |keys| keys.iter().try_for_each(|&k| w.push(k)))?;
+                let run = self.finish(w)?;
+                self.push_run(run)?;
+                continue;
+            }
+
+            let mut buf = Vec::new();
+            let threads = self.threads;
+            l.read_keys(seg, threads, |keys| {
+                buf.extend_from_slice(keys);
+                if buf.len() as u64 >= piece {
+                    let mut keys = std::mem::take(&mut buf);
+                    par_sort(&mut keys, |&k| k, self.threads);
+                    keys.dedup();
+                    self.add_run(keys)?;
+                }
+
+                Ok(())
+            })?;
+            par_sort(&mut buf, |&k| k, self.threads);
+            buf.dedup();
+            self.add_run(buf)?;
+        }
+
+        Ok(())
     }
 
     fn report(&self) -> Value {
@@ -689,6 +752,25 @@ impl Frontier {
     fn pop(&mut self, st: &mut Store) -> Result<Option<Vec<u64>>> {
         self.sealed.pop_front().map(|c| st.take_chunk(c, &self.file)).transpose()
     }
+
+    /// Saves the level's states, in order, as a checkpoint's frontier
+    fn save(&self, st: &mut Stage) -> Result<()> {
+        st.frontier(self.w, |out| {
+            for c in &self.sealed {
+                match c {
+                    Chunk::Ram(w) => out.put(w)?,
+                    Chunk::File { at, words } => {
+                        let (f, _) = self.file.as_ref().expect("a chunk in a file has its frontier's file");
+                        let mut w = vec![0u64; *words];
+                        f.read_exact_at(as_bytes_mut(&mut w), *at)?;
+                        out.put(&w)?;
+                    }
+                }
+            }
+
+            out.put(&self.open)
+        })
+    }
 }
 
 /// Sorts `v` across `threads`: one pass scatters it into 1,024 buckets by the top bits of
@@ -855,8 +937,9 @@ struct Search<'e, P: Spec, E: Engine<P>> {
     _p: PhantomData<P>,
 }
 
-/// Runs the search on `eng`, spilling through `cfg`; the totals and the tier's report
-pub(crate) fn search<P: Spec, E: Engine<P>>(eng: &mut E, cfg: &Config, threads: usize, levels: bool) -> Result<(Totals, Value)> {
+/// Runs the search on `eng`, spilling through `cfg` and checkpointing through `ck`; the
+/// totals, the tier's report and whether the run paused at a checkpoint
+pub(crate) fn search<P: Spec, E: Engine<P>>(eng: &mut E, cfg: &Config, threads: usize, levels: bool, mut ck: Option<&mut Session>) -> Result<(Totals, Value, bool)> {
     let g = eng.geo();
     let chunk = eng.chunk().max(1);
     let per_miss = (P::W * 8 + 16) as u64;
@@ -875,17 +958,43 @@ pub(crate) fn search<P: Spec, E: Engine<P>>(eng: &mut E, cfg: &Config, threads: 
         _p: PhantomData,
     };
 
-    let mut tot = Totals::default();
-    let init: Vec<u64> = P::init().iter().flat_map(|x| x.as_ref().iter().copied()).collect();
-    let mut cur = Frontier::new(P::W, chunk);
-    cur.push(&mut s.store, &init)?;
-    cur.seal(&mut s.store)?;
-    let (c, mut cur) = s.level(cur, true, 0)?;
-    // Init's states the CONSTRAINT rejects still count as generated, as in TLC
-    tot.gen_all += P::INIT_GENERATED;
-    tot.gen_in += c.gen_in;
-    tot.distinct += cur.states;
+    let (mut tot, mut cur) = match ck.as_deref_mut().and_then(Session::take_resume) {
+        Some(mut l) => {
+            // the hot tier starts empty, with every saved key in runs
+            s.store.restore_runs(&l, s.piece)?;
+            let mut cur = Frontier::new(P::W, chunk);
+            l.read_frontier(P::W, |w| cur.push(&mut s.store, w))?;
+            cur.seal(&mut s.store)?;
+            (std::mem::take(&mut l.tot), cur)
+        }
+        None => {
+            let mut tot = Totals::default();
+            let init: Vec<u64> = P::init().iter().flat_map(|x| x.as_ref().iter().copied()).collect();
+            let mut cur = Frontier::new(P::W, chunk);
+            cur.push(&mut s.store, &init)?;
+            cur.seal(&mut s.store)?;
+            let (c, cur) = s.level(cur, true, 0)?;
+            // Init's states the CONSTRAINT rejects still count as generated, as in TLC
+            tot.gen_all += P::INIT_GENERATED;
+            tot.gen_in += c.gen_in;
+            tot.distinct += cur.states;
+            (tot, cur)
+        }
+    };
+    let mut paused = false;
     while cur.states > 0 {
+        // a checkpoint takes the hot tier's keys as runs, so every saved key is in one
+        if let Some(ck) = ck.as_deref_mut()
+            && ck.boundary(&tot, |st| {
+                s.flush()?;
+                s.store.save_runs(st)?;
+                cur.save(st)
+            })?
+        {
+            paused = true;
+            break;
+        }
+
         tot.depth += 1;
         tot.widest = tot.widest.max(cur.states);
         let (c, next) = s.level(cur, false, tot.depth)?;
@@ -903,7 +1012,7 @@ pub(crate) fn search<P: Spec, E: Engine<P>>(eng: &mut E, cfg: &Config, threads: 
         report["levels"] = json!(l);
     }
 
-    Ok((tot, report))
+    Ok((tot, report, paused))
 }
 
 impl<P: Spec, E: Engine<P>> Search<'_, P, E> {

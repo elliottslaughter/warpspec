@@ -395,7 +395,9 @@ dependencies = [
  "clap",
  "color-eyre",
  "cudarc",
+ "libc",
  "serde_json",
+ "windows-sys",
 ]
 
 [[package]]

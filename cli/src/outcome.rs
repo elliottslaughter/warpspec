@@ -79,6 +79,9 @@ pub enum Verdict {
     Stopped(Stop),
     /// `--build-only`: the runner is compiled and cached, and no search ran
     Built,
+    /// Ctrl-C, SIGTERM or the checkpoint testing hook paused the search at a level boundary,
+    /// whose checkpoint `--recover` resumes; the stats count the search so far
+    Paused { stats: Stats, checkpoint: String },
 }
 
 #[derive(Clone, Debug)]
@@ -253,6 +256,7 @@ impl Verdict {
             Self::Error(EvalError::EncodingOverflow(None)) => 75,
             Self::Stopped(_) => 1,
             Self::Violations { found, .. } => found.primary().failure.verdict().exit_code(),
+            Self::Paused { .. } => 3,
         }
     }
 
@@ -268,12 +272,15 @@ impl Verdict {
             Self::Stopped(_) => "stopped",
             Self::Built => "built",
             Self::Violations { found, .. } => found.primary().failure.verdict().label(),
+            Self::Paused { .. } => "paused",
         }
     }
 
     pub fn stats(&self) -> Option<&Stats> {
         match self {
-            Self::Passed(s) | Self::Violations { stats: s, .. } => Some(s),
+            Self::Passed(s) | Self::Violations { stats: s, .. } | Self::Paused { stats: s, .. } => {
+                Some(s)
+            }
             Self::PropertyViolated { stats, .. } | Self::LivenessViolated { stats, .. } => {
                 stats.as_ref()
             }
@@ -499,6 +506,17 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
                     stats,
                 }
             }
+            "paused" => match (stats, v["checkpoint"]["dir"].as_str()) {
+                (Some(stats), Some(dir)) => Verdict::Paused {
+                    stats,
+                    checkpoint: dir.to_string(),
+                },
+                _ => Stop::new(
+                    StopKind::Runner,
+                    "the runner paused without naming its checkpoint",
+                )
+                .into(),
+            },
             "property_violated" => Verdict::PropertyViolated {
                 kind: v
                     .get("kind")
@@ -533,6 +551,12 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
         {
             Stop::new(StopKind::Capacity, msg)
                 .with_hint(FRONTIER_HINT)
+                .into()
+        }
+        // the flags ask for what the model cannot give, which only the runner can tell
+        None if msg.contains("--checkpoint and --recover need --skip-liveness") => {
+            Stop::new(StopKind::Usage, msg)
+                .with_hint("rerun with --skip-liveness to checkpoint the safety check")
                 .into()
         }
         None if msg.contains("--skip-liveness") => Stop::new(StopKind::Runner, msg)

@@ -198,6 +198,14 @@ pub struct Spill {
     pub ram: Option<u64>,
 }
 
+/// `--checkpoint`, `--checkpoint-interval` and `--recover`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkpoint {
+    pub dir: Option<PathBuf>,
+    pub interval: Option<u64>,
+    pub recover: Option<PathBuf>,
+}
+
 /// How to run a runner
 pub struct RunPlan {
     pub threads: usize,
@@ -206,6 +214,8 @@ pub struct RunPlan {
     /// GPU frontier buffer capacity in states; the CPU driver has no frontier buffers
     pub frontier: Option<u64>,
     pub spill: Option<Spill>,
+    /// Checkpointing, for the CPU driver only
+    pub checkpoint: Option<Checkpoint>,
     pub gpu: bool,
     pub skip_liveness: bool,
     /// Run the depth-first driver to behaviors of this many states instead of the BFS, which
@@ -228,9 +238,24 @@ pub struct RunOutput {
 pub fn run(runner: &Path, plan: &RunPlan) -> Result<RunOutput, Stop> {
     let mut cmd = command(runner, plan);
     let start = Instant::now();
-    let out = cmd
-        .output()
-        .map_err(|e| Stop::new(StopKind::Runner, format!("run {}: {e}", runner.display())))?;
+    let failed =
+        |e: std::io::Error| Stop::new(StopKind::Runner, format!("run {}: {e}", runner.display()));
+    let out = if plan.checkpoint.is_some() {
+        // a checkpointing runner pauses on Ctrl-C or SIGTERM and reports it, so this process
+        // stays to print that report; the handlers go in before the spawn so that no signal
+        // can end this process and leave the runner searching on its own
+        let pause = crate::pause::hold();
+        crate::pause::own_group(&mut cmd);
+        let child = cmd
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(failed)?;
+        pause.forward_to(child.id());
+        child.wait_with_output().map_err(failed)?
+    } else {
+        cmd.output().map_err(failed)?
+    };
     Ok(RunOutput {
         success: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -295,6 +320,17 @@ fn bfs_args(cmd: &mut Command, plan: &RunPlan) {
             cmd.arg("--spill-ram").arg(r.to_string());
         }
     }
+    if let (false, Some(c)) = (plan.gpu, &plan.checkpoint) {
+        if let Some(d) = &c.dir {
+            cmd.arg("--checkpoint").arg(d);
+        }
+        if let Some(s) = c.interval {
+            cmd.arg("--checkpoint-interval").arg(s.to_string());
+        }
+        if let Some(d) = &c.recover {
+            cmd.arg("--recover").arg(d);
+        }
+    }
     if let Some(limit) = plan.trace_limit {
         cmd.arg("--trace-limit").arg(limit.to_string());
     }
@@ -337,6 +373,11 @@ mod tests {
                     dir: "/s".into(),
                     ram: Some(4096),
                 }),
+                checkpoint: Some(Checkpoint {
+                    dir: Some("/c".into()),
+                    interval: Some(0),
+                    recover: Some("/c".into()),
+                }),
                 gpu,
                 skip_liveness: true,
                 dfid: None,
@@ -356,7 +397,7 @@ mod tests {
         );
         assert_eq!(
             args(false),
-            "gen-cpu-bfs --model user_spec --threads 4 --compact 64 --spill /s --spill-ram 4096 --skip-liveness"
+            "gen-cpu-bfs --model user_spec --threads 4 --compact 64 --spill /s --spill-ram 4096 --checkpoint /c --checkpoint-interval 0 --recover /c --skip-liveness"
         );
     }
 
@@ -374,6 +415,7 @@ mod tests {
             no_trace: true,
             trace_limit: Some(100),
             continue_search: false,
+            checkpoint: None,
         };
         let args: Vec<String> = command(Path::new("/r"), &plan)
             .get_args()

@@ -210,7 +210,7 @@ pub(crate) fn run<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, ca
     let setup_s = t_setup.elapsed().as_secs_f64();
 
     let start = Instant::now();
-    let (tot, spill) = search::<P, _>(&mut eng, cfg, threads, levels)?;
+    let (tot, spill, _) = search::<P, _>(&mut eng, cfg, threads, levels, None)?;
     let secs = start.elapsed().as_secs_f64();
     let g = eng.g;
     let dev = ctx.name()?;

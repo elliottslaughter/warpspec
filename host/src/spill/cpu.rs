@@ -9,6 +9,7 @@ use color_eyre::eyre::Result;
 use serde_json::{Value, json};
 
 use super::{Config, Counts, Engine, Expanded, Faults, Misses, decode, search};
+use crate::checkpoint::{CheckpointArgs, Mode, Session};
 use crate::cset;
 use crate::generated::{CSet, FpTable, GenSink, LevelSink, Spec, first_failure, par_over, summary};
 use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, ERR_TABLE_FULL, MAX_PROBE};
@@ -156,13 +157,15 @@ impl<P: Spec> Engine<P> for Cpu<P> {
 
 /// `gen-cpu-bfs --compact <nb> --spill`: the hot tier holds `nb` buckets and the level table
 /// `slots` slots, and a frontier chunk `slots / 8` states
-pub(crate) fn run<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, cfg: &Config) -> Result<Value> {
+pub(crate) fn run<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, cfg: &Config, ck: &CheckpointArgs) -> Result<Value> {
+    let mut ck = Session::open::<P>(ck, Mode::Spill)?;
     let t_alloc = Instant::now();
     let mut eng = Cpu::<P> { level: FpTable::new(slots), hot: CSet::new(nb)?, threads, inline, chunk: (slots / 8).max(1) as usize, _p: PhantomData };
     let alloc_s = t_alloc.elapsed().as_secs_f64();
     let start = Instant::now();
-    let (tot, spill) = search::<P, _>(&mut eng, cfg, threads, false)?;
+    let (tot, spill, paused) = search::<P, _>(&mut eng, cfg, threads, false, ck.as_mut())?;
     let secs = start.elapsed().as_secs_f64();
     let g = eng.hot.g;
-    Ok(summary::<P>("cpu", &tot, secs, json!({"threads": threads, "level_slots": slots, "alloc_s": alloc_s, "inline": inline, "compact": {"buckets": g.nb, "entry_bits": g.wbits, "per_bucket": g.per, "bytes": g.bytes()}, "spill": spill})))
+    let out = summary::<P>("cpu", &tot, secs, json!({"threads": threads, "level_slots": slots, "alloc_s": alloc_s, "inline": inline, "compact": {"buckets": g.nb, "entry_bits": g.wbits, "per_bucket": g.per, "bytes": g.bytes()}, "spill": spill}));
+    Ok(crate::checkpoint::reported(ck, out, paused))
 }

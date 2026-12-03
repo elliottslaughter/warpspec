@@ -734,11 +734,13 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "color-eyre",
+ "libc",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "warpspec-metal",
+ "windows-sys",
 ]
 
 [[package]]
