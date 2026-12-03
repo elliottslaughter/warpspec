@@ -1528,7 +1528,8 @@ impl<'m> Tr<'_, 'm> {
             Intrinsic::Abs
             | Intrinsic::CountOnes
             | Intrinsic::TrailingZeros
-            | Intrinsic::LeadingZeros => 1,
+            | Intrinsic::LeadingZeros
+            | Intrinsic::ReverseBits => 1,
             _ => 2,
         };
         if args.len() != arity {
@@ -1563,6 +1564,17 @@ impl<'m> Tr<'_, 'm> {
                 let r = self.b.selp(t, nx, x, neg);
                 // the absolute value of MIN wraps back to MIN
                 self.normalize(i, r)
+            }
+            Intrinsic::ReverseBits => {
+                let bits = i.bits();
+                let r = self.b.op1(Op1::Brev, It::of(bits == 64, false), x);
+                if bits < 32 {
+                    // a narrow value's own bits end up at the top of its 32-bit register
+                    let low = self.b.op2(Op2::Shr, It::U32, r, u64::from(32 - bits));
+                    self.normalize(i, low)
+                } else {
+                    r
+                }
             }
             Intrinsic::CountOnes | Intrinsic::TrailingZeros | Intrinsic::LeadingZeros => {
                 let bits = i.bits();
