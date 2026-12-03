@@ -272,8 +272,10 @@ fn par_range<S: Send>(
 ) -> Vec<(usize, S)> {
     const CHUNK: usize = 256;
     let next = AtomicUsize::new(lo);
+    // no more workers than chunks, so a small graph spawns few threads
+    let workers = threads.clamp(1, hi.saturating_sub(lo).div_ceil(CHUNK).max(1));
     let mut out: Vec<(usize, S)> = std::thread::scope(|sc| {
-        let handles: Vec<_> = (0..threads)
+        let handles: Vec<_> = (0..workers)
             .map(|_| {
                 sc.spawn(|| {
                     let mut done = Vec::new();

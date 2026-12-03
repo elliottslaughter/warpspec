@@ -226,23 +226,47 @@ fn run_into(
     }
     let gen_bin = generator::locate()?;
     let cache = Cache::locate(opts.cache_dir.as_deref()).map_err(|e| usage(format!("{e:#}")))?;
-    let tree = runtime::shared(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
+    let bundled =
+        runtime::bundled(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
     *alias = crate::alias::configured(&inputs.cfg).map(|name| AliasRun {
         name,
         gen_bin: gen_bin.clone(),
         spec: inputs.spec.clone(),
         cfg: inputs.cfg.clone(),
         flags: opts.generator.clone(),
-        bundled: tree.modules_dir(),
+        bundled: bundled.modules_dir(),
         cache: cache.clone(),
     });
 
     report.continue_search = opts.continue_search;
+    let plan = GenPlan {
+        gen_bin,
+        inputs: inputs.clone(),
+        flags: opts.generator.clone(),
+        modules: bundled.modules_dir(),
+        cache: cache.clone(),
+        no_cache: opts.no_cache,
+    };
+    // the default backend probes for a GPU, and falls back to the CPU on a machine without a
+    // usable one; the CPU's generation runs beside the probe, and is dropped when a GPU is
+    // found
+    let mut speculative = None;
     // checkpoints save the CPU search, so the default backend is the CPU's
     let choice = match (backend_choice(opts, report)?, &opts.checkpoint) {
         (BackendChoice::Auto, Some(_)) => BackendChoice::Cpu,
         (b, _) => b,
     };
+    if choice == BackendChoice::Auto && opts.cpu_backend.wants_lowering() {
+        let plan = plan.clone();
+        let cancel = crate::proc::Cancel::default();
+        let stop = cancel.clone();
+        speculative = Some(Speculative {
+            run: Some(std::thread::spawn(move || {
+                generate_for(&plan, &Backend::Cpu, true, Some(&stop))
+            })),
+            cancel,
+        });
+    }
     let setup = GpuSetup {
         cache_root: &cache.root,
         nvrtc: nvrtc_consent(
@@ -278,80 +302,30 @@ fn run_into(
         );
     }
 
-    // a recorded generation whose model is still cached stands in for the generator when
-    // the inputs are unchanged; otherwise it writes into scratch space and the cache is keyed
-    // on what came out, which covers every module and flag it read
-    let scratch = cache.scratch("gen").map_err(|e| usage(format!("{e:#}")))?;
-    let out = scratch.path().join("model.rs");
-    let msl = scratch.path().join("model.metal");
-    let cu = scratch.path().join("model.cu");
-    let c_lib = zero_rustc::ModelFiles::in_dir(scratch.path());
-    let eligible = scratch.path().join("gpu.json");
     // a CPU check lowers the model for the zero-rustc backends unless rustc is asked for
     let zero = matches!(backend, Backend::Cpu) && opts.cpu_backend.wants_lowering();
-    // a check that lowers the model reads the lowering, which only a generator run writes
-    let lowering = match &backend {
-        _ if backend.is_metal() => Some((Dialect::Msl, msl.as_path())),
-        Backend::Gpu(tc) if tc.oxide().is_none() => Some((Dialect::Cuda, cu.as_path())),
-        Backend::Cpu if zero => Some((Dialect::C, c_lib.c.as_path())),
-        _ => None,
+    // the CPU's generation beside the probe is this check's when the probe fell back to it
+    let ready = speculative
+        .as_mut()
+        .filter(|_| zero)
+        .and_then(|s| s.run.take());
+    // a GPU check stops the CPU's generator now rather than waiting out its run
+    drop(speculative);
+    let generation = match ready {
+        Some(t) => t
+            .join()
+            .unwrap_or_else(|_| generate_for(&plan, &backend, zero, None)),
+        None => generate_for(&plan, &backend, zero, None),
     };
-    let input_key = || {
-        generator::input_key(
-            &gen_bin,
-            &inputs.spec,
-            &inputs.cfg,
-            &opts.generator,
-            &tree.modules_dir(),
-            zero.then_some(Dialect::C),
-        )
+    let Generation {
+        files,
+        generated,
+        model_src,
+        inputs_hit,
+    } = match generation {
+        Ok(g) => g,
+        Err(verdict) => return Ok(verdict),
     };
-    // the GPU lowerings are read from scratch space, so only the CPU's is recorded
-    let before = (!opts.no_cache && (lowering.is_none() || zero))
-        .then(input_key)
-        .flatten();
-    let recorded = before
-        .as_ref()
-        .and_then(|k| cache.recorded(&k.key))
-        .and_then(|g| {
-            let dir = cache.model_dir(&model_key(&recorded_arch(&backend, &g)?, &g.digest));
-            let model = dir.join("model.rs");
-            // a lowering the record says succeeded must be in the model's directory
-            let lowered = |hash: &str| zero_rustc::ModelFiles::cached(&dir, hash).holds(hash);
-            let usable = model.is_file()
-                && (!zero
-                    || g.gpu_blockers.as_ref().is_some_and(|b| {
-                        !b.is_empty() || g.lowered.as_deref().is_some_and(lowered)
-                    }));
-            usable.then_some((g, model))
-        });
-    let inputs_hit = recorded.is_some();
-    // the model the cache stores for each runner it builds: the generator's output, or the
-    // copy a recorded generation found
-    let (generated, model_src) = match recorded {
-        Some((g, model)) => (g, model),
-        None => match generator::generate(
-            &gen_bin,
-            &inputs.spec,
-            &inputs.cfg,
-            &out,
-            (backend.gpu().is_some() || zero).then_some(eligible.as_path()),
-            lowering,
-            &opts.generator,
-            &tree.modules_dir(),
-        ) {
-            Ok(g) => (g, out.clone()),
-            Err(verdict) => return Ok(verdict),
-        },
-    };
-    // the record only saves the next check the generator run, so failing to write it fails
-    // nothing. Inputs that changed while the generator ran may not be what it read, so the
-    // key must still match afterwards
-    if let (Some(k), false) = (&before, inputs_hit)
-        && input_key().as_ref() == Some(k)
-    {
-        let _ = cache.record(&k.key, &generated);
-    }
     report.timings.generate_s = generated.seconds;
     // the summary states the cfg's deadlock check, which --no-deadlock overrides at run time
     report.model_summary = generated.summary.as_ref().map(|s| {
@@ -400,11 +374,12 @@ fn run_into(
     // the CPU one only to reconstruct the trace of a violation it found, with its verdict in
     // hand
     #[cfg(all(feature = "metal", target_os = "macos"))]
-    let backend = match crate::metal::stage(opts, &msl, report, backend)? {
+    let backend = match crate::metal::stage(opts, &files.msl, report, backend)? {
         crate::metal::Stage::Done(v) => return Ok(v),
         crate::metal::Stage::Then(b) => b,
     };
-    let (backend, cuda_found) = match crate::cuda::stage(opts, &cu, report, backend, &cache)? {
+    let (backend, cuda_found) = match crate::cuda::stage(opts, &files.cu, report, backend, &cache)?
+    {
         crate::cuda::Stage::Done(v) => return Ok(v),
         crate::cuda::Stage::Then(b, f) => (b, f),
     };
@@ -425,7 +400,7 @@ fn run_into(
         let arch = runner_arch(&backend).expect("the Metal stage hands over to the CPU");
         let key = model_key(&arch, &generated.digest);
         let model_dir = if opts.no_cache {
-            scratch.path().to_path_buf()
+            files.scratch.path().to_path_buf()
         } else {
             cache.model_dir(&key)
         };
@@ -442,14 +417,14 @@ fn run_into(
             && cuda_found.as_ref().is_none_or(|f| f.replay.is_some())
         {
             let stage = if zero {
-                zero_rustc_stage(opts, report, &cache, &generated, &c_lib, &model_dir)
+                zero_rustc_stage(opts, report, &cache, &generated, &files.c_lib, &model_dir)
             } else {
                 // a GPU check handed the model to the CPU, so its generation lowered it for
                 // the GPU only: lower it for the zero-rustc backends now
-                let dir = scratch.path().join("zero");
-                let files = zero_rustc::ModelFiles::in_dir(&dir);
-                match lower_for_cpu(&gen_bin, &inputs, opts, &tree, &files, &generated.digest) {
-                    Ok(g) => zero_rustc_stage(opts, report, &cache, &g, &files, &model_dir),
+                let dir = files.scratch.path().join("zero");
+                let zfiles = zero_rustc::ModelFiles::in_dir(&dir);
+                match lower_for_cpu(&plan, &zfiles, &generated.digest) {
+                    Ok(g) => zero_rustc_stage(opts, report, &cache, &g, &zfiles, &model_dir),
                     Err(why) => zero_unavailable(opts, report, why),
                 }
             };
@@ -471,7 +446,6 @@ fn run_into(
         };
         let built = runner::ensure(&BuildPlan {
             cache: &cache,
-            tree: &tree,
             model_dir: &model_dir,
             gpu,
             progress: opts.progress,
@@ -583,6 +557,162 @@ fn run_into(
     Ok(parsed.verdict)
 }
 
+/// What generating the model reads, owned so that the CPU's generation can run on a thread
+/// beside the GPU probe
+#[derive(Clone)]
+struct GenPlan {
+    gen_bin: PathBuf,
+    inputs: Inputs,
+    flags: GenFlags,
+    /// The bundled modules, the generator's last `--lib`
+    modules: PathBuf,
+    cache: Cache,
+    no_cache: bool,
+}
+
+/// One generation's scratch space, removed with it, and the files the generator writes there
+struct GenFiles {
+    scratch: cache::Scratch,
+    out: PathBuf,
+    msl: PathBuf,
+    cu: PathBuf,
+    c_lib: zero_rustc::ModelFiles,
+    eligible: PathBuf,
+}
+
+/// A model generated for a backend, by the generator or recorded from an earlier run
+struct Generation {
+    files: GenFiles,
+    generated: Generated,
+    /// The model the cache stores for each runner it builds: the generator's output, or the
+    /// copy a recorded generation found
+    model_src: PathBuf,
+    /// A recorded generation stood in for the generator
+    inputs_hit: bool,
+}
+
+/// The CPU's generation running beside the GPU probe. Dropped unused, it kills the generator
+/// and joins the thread, so its scratch space is gone and no generator outlives the choice
+struct Speculative {
+    run: Option<std::thread::JoinHandle<Result<Generation, Verdict>>>,
+    cancel: crate::proc::Cancel,
+}
+
+impl Drop for Speculative {
+    fn drop(&mut self) {
+        if let Some(t) = self.run.take() {
+            self.cancel.cancel();
+            let _ = t.join();
+        }
+    }
+}
+
+/// The model for `backend`, lowered for the zero-rustc backends when `zero`: a recorded
+/// generation whose model is still cached stands in for the generator when the inputs are
+/// unchanged; otherwise the generator writes into scratch space and the cache is keyed on
+/// what came out, which covers every module and flag it read. A generator failure is the
+/// check's verdict
+fn generate_for(
+    plan: &GenPlan,
+    backend: &Backend,
+    zero: bool,
+    cancel: Option<&crate::proc::Cancel>,
+) -> Result<Generation, Verdict> {
+    let cache = &plan.cache;
+    let scratch = cache
+        .scratch("gen")
+        .map_err(|e| Stop::new(StopKind::Usage, format!("{e:#}")))?;
+    let files = GenFiles {
+        out: scratch.path().join("model.rs"),
+        msl: scratch.path().join("model.metal"),
+        cu: scratch.path().join("model.cu"),
+        c_lib: zero_rustc::ModelFiles::in_dir(scratch.path()),
+        eligible: scratch.path().join("gpu.json"),
+        scratch,
+    };
+    // a check that lowers the model reads the lowering, which only a generator run writes
+    let lowering = match backend {
+        _ if backend.is_metal() => Some((Dialect::Msl, files.msl.as_path())),
+        Backend::Gpu(tc) if tc.oxide().is_none() => Some((Dialect::Cuda, files.cu.as_path())),
+        Backend::Cpu if zero => Some((Dialect::C, files.c_lib.c.as_path())),
+        _ => None,
+    };
+    let input_key = || {
+        generator::input_key(
+            &plan.gen_bin,
+            &plan.inputs.spec,
+            &plan.inputs.cfg,
+            &plan.flags,
+            &plan.modules,
+            zero.then_some(Dialect::C),
+        )
+    };
+    // the GPU lowerings are read from scratch space, so only the CPU's is recorded
+    let before = (!plan.no_cache && (lowering.is_none() || zero))
+        .then(input_key)
+        .flatten();
+    // the generator's digest names the record: remembered (or hashed now where the platform
+    // remembers none), or, the first time this cache meets the generator, hashed on a thread
+    // while the generator runs, since nothing can be recorded under a digest not yet known
+    let known_digest = before
+        .as_ref()
+        .and_then(|_| cache.known_exe_digest(&plan.gen_bin));
+    let digest_task = (before.is_some() && known_digest.is_none()).then(|| {
+        let (cache, bin) = (cache.clone(), plan.gen_bin.clone());
+        std::thread::spawn(move || cache.exe_digest(&bin))
+    });
+    let recorded = before
+        .as_ref()
+        .zip(known_digest.as_deref())
+        .and_then(|(k, d)| cache.recorded(&k.key(d)))
+        .and_then(|g| {
+            let dir = cache.model_dir(&model_key(&recorded_arch(backend, &g)?, &g.digest));
+            let model = dir.join("model.rs");
+            // a lowering the record says succeeded must be in the model's directory
+            let lowered = |hash: &str| zero_rustc::ModelFiles::cached(&dir, hash).holds(hash);
+            let usable = model.is_file()
+                && (!zero
+                    || g.gpu_blockers.as_ref().is_some_and(|b| {
+                        !b.is_empty() || g.lowered.as_deref().is_some_and(lowered)
+                    }));
+            usable.then_some((g, model))
+        });
+    if let Some((generated, model_src)) = recorded {
+        return Ok(Generation {
+            files,
+            generated,
+            model_src,
+            inputs_hit: true,
+        });
+    }
+    let generated = generator::generate(
+        &plan.gen_bin,
+        &plan.inputs.spec,
+        &plan.inputs.cfg,
+        &files.out,
+        (backend.gpu().is_some() || zero).then_some(files.eligible.as_path()),
+        lowering,
+        &plan.flags,
+        &plan.modules,
+        cancel,
+    )?;
+    // the record only saves the next check the generator run, so failing to write it fails
+    // nothing. Inputs that changed while the generator ran may not be what it read, so the
+    // key must still match afterwards
+    if let Some(k) = &before
+        && let Some(digest) = known_digest.or_else(|| digest_task?.join().ok().flatten())
+        && input_key().as_ref() == Some(k)
+    {
+        let _ = cache.record(&k.key(&digest), &generated);
+    }
+    Ok(Generation {
+        model_src: files.out.clone(),
+        files,
+        generated,
+        inputs_hit: false,
+    })
+}
+
 /// What runs the check, and what building it took
 struct Prepared {
     exe: Exe,
@@ -616,24 +746,22 @@ fn no_cargo(why: &str) -> Stop {
 /// The C lowering of a model a GPU check handed to the CPU, from a second generator run into
 /// `files`; the generation, or why there is none
 fn lower_for_cpu(
-    gen_bin: &Path,
-    inputs: &Inputs,
-    opts: &CheckOptions,
-    tree: &runtime::SharedTree,
+    plan: &GenPlan,
     files: &zero_rustc::ModelFiles,
     digest: &str,
 ) -> Result<Generated, String> {
     let dir = files.lowering_dir();
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let g = generator::generate(
-        gen_bin,
-        &inputs.spec,
-        &inputs.cfg,
+        &plan.gen_bin,
+        &plan.inputs.spec,
+        &plan.inputs.cfg,
         &files.rust,
         Some(&dir.join("gpu.json")),
         Some((Dialect::C, &files.c)),
-        &opts.generator,
-        &tree.modules_dir(),
+        &plan.flags,
+        &plan.modules,
+        None,
     )
     .map_err(|v| {
         format!(
@@ -737,6 +865,19 @@ fn zero_rustc_stage(
     if !files.holds(hash) {
         std::fs::create_dir_all(files.lowering_dir())
             .map_err(|e| build(format!("create {}: {e}", files.lowering_dir().display())))?;
+        // the IR, which the lowering's hash covers when the generator wrote one, goes first:
+        // the C and its description in place say the lowering is whole
+        if lowered.lir.is_file() {
+            cache::copy_atomic(&lowered.lir, &files.lir).map_err(|e| build(format!("{e:#}")))?;
+        } else {
+            // a lowering without IR leaves none of an earlier one's for the JIT to read
+            match std::fs::remove_file(&files.lir) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(build(format!("remove {}: {e}", files.lir.display())));
+                }
+                _ => {}
+            }
+        }
         for (from, to) in [
             (&lowered.c, &files.c),
             (&lowered.description, &files.description),
@@ -1011,7 +1152,8 @@ pub fn gen_only(
     let gen_bin = generator::locate()?;
     let cache =
         Cache::locate(cache_dir).map_err(|e| Stop::new(StopKind::Usage, format!("{e:#}")))?;
-    let tree = runtime::shared(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
+    let bundled =
+        runtime::bundled(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
     let out = std::path::absolute(out)
         .map_err(|e| Stop::new(StopKind::Usage, format!("{}: {e}", out.display())))?;
     let g = generator::generate(
@@ -1022,7 +1164,8 @@ pub fn gen_only(
         None,
         None,
         flags,
-        &tree.modules_dir(),
+        &bundled.modules_dir(),
+        None,
     )?;
     eprintln!(
         "{}: {}",
