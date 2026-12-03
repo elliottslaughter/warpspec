@@ -3322,6 +3322,47 @@ fn a_guard_reading_a_cut_short_value_stops_on_the_cut() {
     assert_eq!(v["result"], "ok", "{v}");
 }
 
+// TLC evaluates CONSTRAINTs, then ACTION_CONSTRAINTs, then the invariants of a pruned state,
+// each in the cfg's order and stopping at the first that is false; an error a later one
+// would raise must not stop the run (TLC passes the first two, with 1 distinct state out of
+// 3 and 2 generated, and reports First on the third)
+#[test]
+fn constraints_and_invariants_stop_in_tlc_order() {
+    let check = |spec: &str, cfg: &str| {
+        let out = run(&[
+            "check",
+            &format!("cli/tests/specs/{spec}.tla"),
+            &format!("cli/tests/specs/{cfg}.cfg"),
+            "--cpu",
+            "--json",
+        ]);
+        (out.status.code(), json(&out))
+    };
+    let (code, v) = check("ConstraintsInOrder", "ConstraintsInOrder");
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(
+        (&v["stats"]["distinct"], &v["stats"]["generated"]),
+        (&1.into(), &3.into()),
+        "{v}"
+    );
+    for next in ["Jump", "Step"] {
+        let (code, v) = check(
+            "ActionConstraintsInOrder",
+            &format!("ActionConstraintsInOrder{next}"),
+        );
+        assert_eq!(code, Some(0), "{next}: {v}");
+        assert_eq!(
+            (&v["stats"]["distinct"], &v["stats"]["generated"]),
+            (&1.into(), &2.into()),
+            "{next}: {v}"
+        );
+    }
+    let (code, v) = check("InvariantsInOrder", "InvariantsInOrder");
+    assert_eq!(code, Some(12), "{v}");
+    assert_eq!(v["violation"]["property"], "First", "{v}");
+    assert_eq!(v["trace"].as_array().map(Vec::len), Some(2), "{v}");
+}
+
 // a constant TRUE CONSTRAINT prunes nothing, so it must not block ENABLED
 #[test]
 fn a_vacuous_constraint_keeps_enabled_checkable() {

@@ -1647,6 +1647,10 @@ fn compile_staged(
         }
         let mut ok = true;
         for c in &cfg.constraints {
+            // TLC stops at the first CONSTRAINT that is false, so the ones after it never fail
+            if !ok {
+                break;
+            }
             let d = g.defs[c.as_str()];
             match g.ev(&mut cx, &None, &d.body).map_err(e)? {
                 V::C(CV::Bool(x)) => ok &= x,
@@ -1827,25 +1831,37 @@ fn compile_staged(
             // the ACTION_CONSTRAINT's checks stay apart from Next's, as they run later
             ac_from = Some(b.checks.len());
             b.check_floor = b.checks.len();
+            // TLC evaluates the ACTION_CONSTRAINTs in order and stops at the first that is false
+            // or fails, so each one's checks hold only where the ones before it do
+            let conds = b.conds.len();
             for n in &cfg.action_constraints {
                 let d = g
                     .defs
                     .get(n.as_str())
                     .ok_or(eyre!("no action constraint {n}"))?;
-                let r = g
-                    .ev(&mut b, &None, &d.body)
-                    .map_err(|m| eyre!("ACTION_CONSTRAINT {n}: {m}"))?;
                 // an Assert in the constraint is already a Kind::Error check, which fires before
                 // the pruning; encoding checks stay after it, since TLC has no encoding
-                match r {
-                    V::C(CV::Bool(true)) => {}
-                    V::C(CV::Bool(false)) => {
-                        b.checks.push(("false".into(), stage::Kind::Constrained))
+                match g.ev(&mut b, &None, &d.body) {
+                    Ok(V::C(CV::Bool(true))) => {}
+                    Ok(V::C(CV::Bool(false))) => {
+                        b.checks.push(("false".into(), stage::Kind::Constrained));
+                        break;
                     }
-                    V::B(c) => g.check(&mut b, c, stage::Kind::Constrained),
-                    v => bail!("ACTION_CONSTRAINT {n} is not a boolean: {v:?}"),
+                    Ok(V::B(c)) => {
+                        g.check(&mut b, c.clone(), stage::Kind::Constrained);
+                        b.conds.push(c);
+                    }
+                    Ok(v) => bail!("ACTION_CONSTRAINT {n} is not a boolean: {v:?}"),
+                    // the step's values are known here, so an error TLC raises on them can be
+                    // found while staging; it stops the run where the ones before it hold
+                    Err(m) if m.starts_with(EVAL_ERROR) => {
+                        g.check(&mut b, "false".into(), stage::Kind::Error);
+                        break;
+                    }
+                    Err(m) => bail!("ACTION_CONSTRAINT {n}: {m}"),
                 }
             }
+            b.conds.truncate(conds);
         }
         let prunable = constraint.as_ref().is_some_and(|c| c.holds != "true")
             || b.checks.iter().any(|(_, k)| k.prunes());
@@ -2093,12 +2109,26 @@ fn stage_pruned<'a>(
     for (n, body, env) in invs {
         let first = cx.checks.len();
         cx.check_floor = first;
-        let holds = match g.ev(&mut cx, env, body).map_err(|m| {
-            eyre!("invariant {n} on a successor CONSTRAINT or ACTION_CONSTRAINT prunes, which TLC checks: {m}")
-        })? {
-            V::C(CV::Bool(x)) => x.to_string(),
-            V::B(c) => c,
-            v => bail!("invariant {n} is not a boolean: {v:?}"),
+        let holds = match g.ev(&mut cx, env, body) {
+            Ok(V::C(CV::Bool(x))) => x.to_string(),
+            Ok(V::B(c)) => c,
+            Ok(v) => bail!("invariant {n} is not a boolean: {v:?}"),
+            // the successor's values are known here, so an error TLC raises evaluating this
+            // invariant on them can be found while staging; the invariants before it are
+            // checked first, and TLC evaluates none after it
+            Err(m) if m.starts_with(EVAL_ERROR) => {
+                cx.checks.truncate(first);
+                each.push(Invariant {
+                    name: n.clone(),
+                    holds: "true".into(),
+                    errors: vec!["(false)".into()],
+                    overflows: Vec::new(),
+                });
+                break;
+            }
+            Err(m) => bail!(
+                "invariant {n} on a successor CONSTRAINT or ACTION_CONSTRAINT prunes, which TLC checks: {m}"
+            ),
         };
         let (mut errors, mut overflows) = (Vec::new(), Vec::new());
         for (c, k) in &cx.checks[first..] {
