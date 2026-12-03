@@ -1,5 +1,5 @@
 cfg	outcome	tlc_distinct	detail
-specifications/Bakery-Boulangerie/MCBakery.cfg	ok	655200	1 words, 48 slots, 655200 initial states, deadlock check false, 0 liveness checks
+specifications/Bakery-Boulangerie/MCBakery.cfg	ok	655200	1 words, 48 slots, 659952 initial states, deadlock check false, 0 liveness checks
 specifications/Bakery-Boulangerie/MCBoulanger.cfg	ok		1 words, 90 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_1/MC.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true, 0 liveness checks
 specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_2/MC.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true, 0 liveness checks
@@ -17,9 +17,9 @@ specifications/DieHard/MCDieHardest.cfg	ok		1 words, 18 slots, 1 initial states,
 specifications/DiningPhilosophers/DiningPhilosophers.cfg	ok	58	1 words, 15 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/DiningPhilosophers/DiningPhilosophersPCal.cfg	ok	67	1 words, 55 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/DiningPhilosophers/DiningPhilosophers_anim.cfg	ok	58	INSTANCE IOUtils not expanded: INSTANCE IOUtils: the operator \oplus cannot be scoped to the instance
-specifications/Disruptor/MCDisruptor_MPMC.cfg	ok	112929	5 words, 10 slots, 1 initial states, deadlock check false, 0 liveness checks
-specifications/Disruptor/MCDisruptor_MPMC_liveliness.cfg	ok	14365	3 words, 8 slots, 1 initial states, deadlock check false, 0 liveness checks
-specifications/Disruptor/MCDisruptor_SPMC.cfg	ok	8496	4 words, 8 slots, 1 initial states, deadlock check false, 0 liveness checks
+specifications/Disruptor/MCDisruptor_MPMC.cfg	ok	112929	5 words, 12 slots, 1 initial states, deadlock check false, 0 liveness checks
+specifications/Disruptor/MCDisruptor_MPMC_liveliness.cfg	ok	14365	3 words, 10 slots, 1 initial states, deadlock check false, 0 liveness checks
+specifications/Disruptor/MCDisruptor_SPMC.cfg	ok	8496	4 words, 9 slots, 1 initial states, deadlock check false, 0 liveness checks
 specifications/FiniteMonotonic/MCCRDT.cfg	ok	25000	1 words, 54 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/FiniteMonotonic/MCDistributedReplicatedLog.cfg	rejected		VIEW is not supported
 specifications/FiniteMonotonic/MCReplicatedLog.cfg	ok	1363	1 words, 27 slots, 1 initial states, deadlock check true, 0 liveness checks
@@ -29,7 +29,7 @@ specifications/GameOfLife/GameOfLife.cfg	ok	65536	1 words, 1 slots, 65536 initia
 specifications/GermanProtocol/MCGermanCMPWithMutex.cfg	ok	1107	1 words, 20 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/GermanProtocol/MCGermanControl.cfg	ok	735	1 words, 16 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/GermanProtocol/MCGermanData.cfg	ok	852	1 words, 22 slots, 2 initial states, deadlock check true, 0 liveness checks
-specifications/Huang/Huang.cfg	rejected		Sum is defined in both Bags and Huang (a LOCAL definition), which the generator reads as one
+specifications/Huang/Huang.cfg	ok		11 words, 35 slots, 1 initial states, deadlock check false, 0 liveness checks
 specifications/KeyValueStore/MCKVSSafetyLarge.cfg	ok		1 words, 54 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/KeyValueStore/MCKVSSafetyMedium.cfg	ok		1 words, 48 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/KeyValueStore/MCKVSSafetySmall.cfg	ok		1 words, 39 slots, 1 initial states, deadlock check true, 0 liveness checks
@@ -47,11 +47,11 @@ specifications/MisraReachability/MCReachable.cfg	ok		1 words, 10 slots, 1 initia
 specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	ok		1 words, 1 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/Moving_Cat_Puzzle/CatEvenBoxes.cfg	ok	48	1 words, 4 slots, 48 initial states, deadlock check true, 0 liveness checks
 specifications/Moving_Cat_Puzzle/CatOddBoxes.cfg	ok	30	1 words, 4 slots, 30 initial states, deadlock check true, 0 liveness checks
-specifications/MultiCarElevator/ElevatorLivenessLarge.cfg	ok		1 words, 34 slots, 729 initial states, deadlock check true, 0 liveness checks
-specifications/MultiCarElevator/ElevatorLivenessMedium.cfg	ok	4122	1 words, 28 slots, 64 initial states, deadlock check true, 0 liveness checks
-specifications/MultiCarElevator/ElevatorSafetyLarge.cfg	ok		1 words, 52 slots, 390625 initial states, deadlock check true, 0 liveness checks
-specifications/MultiCarElevator/ElevatorSafetyMedium.cfg	ok		1 words, 45 slots, 19683 initial states, deadlock check true, 0 liveness checks
-specifications/MultiCarElevator/ElevatorSafetySmall.cfg	ok	4122	1 words, 28 slots, 64 initial states, deadlock check true, 0 liveness checks
+specifications/MultiCarElevator/ElevatorLivenessLarge.cfg	ok		1 words, 36 slots, 729 initial states, deadlock check true, 0 liveness checks
+specifications/MultiCarElevator/ElevatorLivenessMedium.cfg	ok	4122	1 words, 30 slots, 64 initial states, deadlock check true, 0 liveness checks
+specifications/MultiCarElevator/ElevatorSafetyLarge.cfg	ok		1 words, 54 slots, 390625 initial states, deadlock check true, 0 liveness checks
+specifications/MultiCarElevator/ElevatorSafetyMedium.cfg	ok		1 words, 48 slots, 19683 initial states, deadlock check true, 0 liveness checks
+specifications/MultiCarElevator/ElevatorSafetySmall.cfg	ok	4122	1 words, 30 slots, 64 initial states, deadlock check true, 0 liveness checks
 specifications/MultiPaxos-SMR/MultiPaxos_MC.cfg	rejected		SelectSeq of a literal sequence with a runtime test
 specifications/MultiPaxos-SMR/MultiPaxos_MC_small.cfg	rejected	343796	inferred types still widening after 64 rounds
 specifications/N-Queens/Queens.toolbox/FourQueens/MC.cfg	ok		6 words, 85 slots, 1 initial states, deadlock check false, 0 liveness checks
@@ -72,10 +72,10 @@ specifications/Prisoners_Single_Switch/PrisonerLightUnknown.cfg	ok	62	1 words, 6
 specifications/Prisoners_Single_Switch/PrisonerSolo.cfg	ok	2	1 words, 2 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/Prisoners_Single_Switch/PrisonerSoloLightUnknown.cfg	ok	4	1 words, 2 slots, 2 initial states, deadlock check true, 0 liveness checks
 specifications/ReadersWriters/MC.cfg	ok	21527	2 words, 22 slots, 1 initial states, deadlock check true, 0 liveness checks
-specifications/SDP_Verification/SDP_Attack_New_Solution_Spec/MC.cfg	rejected	2881	Range of a sequence whose elements have no known range: Rec([("CliIP", I("v835")), ("CliPort", I("v837")), ("ClientID", I("v839")), ("HMAC", I("v841")), ("MsgID", C(Str("SPA_AUTH"))), ("SvrIP", I("v843")), ("SvrPort", I("v845")), ("Tstamp", I("v847")), ("Type", C(Str("User"))), ("dIP", I("v849")), (
-specifications/SDP_Verification/SDP_Attack_Spec/MC.cfg	rejected		Range of a sequence whose elements have no known range: Rec([("ClientID", I("v528")), ("HMAC", I("v530")), ("MsgID", C(Str("SPA_AUTH"))), ("SvrIP", I("v532")), ("SvrPort", I("v534")), ("Tstamp", I("v536")), ("Type", C(Str("User"))), ("dIP", I("v538")), ("dPort", I("v540")), ("sIP", I("v542")), ("sPo
+specifications/SDP_Verification/SDP_Attack_New_Solution_Spec/MC.cfg	rejected	2881	Range of a sequence whose elements have no known range: Rec([("CliIP", I("v1466")), ("CliPort", I("v1468")), ("ClientID", I("v1470")), ("HMAC", I("v1472")), ("MsgID", C(Str("SPA_AUTH"))), ("SvrIP", I("v1474")), ("SvrPort", I("v1476")), ("Tstamp", I("v1478")), ("Type", C(Str("User"))), ("dIP", I("v14
+specifications/SDP_Verification/SDP_Attack_Spec/MC.cfg	rejected		Range of a sequence whose elements have no known range: Rec([("ClientID", I("v856")), ("HMAC", I("v858")), ("MsgID", C(Str("SPA_AUTH"))), ("SvrIP", I("v860")), ("SvrPort", I("v862")), ("Tstamp", I("v864")), ("Type", C(Str("User"))), ("dIP", I("v866")), ("dPort", I("v868")), ("sIP", I("v870")), ("sPo
 specifications/SimplifiedFastPaxos/FastPaxos.cfg	ok	25617	9 words, 374 slots, 1 initial states, deadlock check true, 0 liveness checks
-specifications/SimplifiedFastPaxos/Paxos.cfg	ok	1207	4 words, 190 slots, 1 initial states, deadlock check true, 0 liveness checks
+specifications/SimplifiedFastPaxos/Paxos.cfg	ok	1207	4 words, 226 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/SingleLaneBridge/MC.cfg	ok	3605	2 words, 36 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/SlidingPuzzles/SlidingPuzzles.cfg	rejected		board: a set over a universe of 1048576 values is too wide to pack as a bitset (limit 4096)
 specifications/SlidingPuzzles/SlidingPuzzles_anim.cfg	rejected		board: a set over a universe of 1048576 values is too wide to pack as a bitset (limit 4096)
@@ -90,7 +90,7 @@ specifications/SpecificationRefinement/abstract.cfg	ok	4	1 words, 2 slots, 1 ini
 specifications/SpecificationRefinement/bad.cfg	ok		1 words, 4 slots, 1 initial states, deadlock check false, 0 liveness checks
 specifications/SpecificationRefinement/good.cfg	ok	9	1 words, 4 slots, 1 initial states, deadlock check false, 0 liveness checks
 specifications/SpecifyingSystems/AdvancedExamples/MCInnerSequential.cfg	ok	3528	1 words, 20 slots, 8 initial states, deadlock check true, 0 liveness checks
-specifications/SpecifyingSystems/AdvancedExamples/MCInnerSerial.cfg	rejected		opQ: no TypeOK type, and Init does not enumerate before a layout: temporal formula outside SPECIFICATION: Temporal("WF", [Tuple([Ident("regFile"), Ident("opQ"), Ident("opOrder")]), And([And([Bin("\\in", Ident("oi"), Ident("opId")), Bin("\\in", Ident("oj"), Ident("opId"))]), Ident("Internal"), Or([Bi
+specifications/SpecifyingSystems/AdvancedExamples/MCInnerSerial.cfg	rejected		opQ: no TypeOK type, and Init does not enumerate before a layout: temporal operator inside an action
 specifications/SpecifyingSystems/AsynchronousInterface/AsynchInterface.cfg	ok	12	1 words, 4 slots, 6 initial states, deadlock check true, 0 liveness checks
 specifications/SpecifyingSystems/AsynchronousInterface/Channel.cfg	ok	12	1 words, 4 slots, 6 initial states, deadlock check true, 0 liveness checks
 specifications/SpecifyingSystems/AsynchronousInterface/PrintValues.cfg	ok	0	1 words, 0 slots, 0 initial states, deadlock check true, 0 liveness checks
@@ -134,7 +134,7 @@ specifications/bcastByz/bcastByz.cfg	ok	14424	1 words, 257 slots, 64 initial sta
 specifications/bcastByz/bcastByzNoBcast.cfg	ok	45	3 words, 41 slots, 45 initial states, deadlock check true, 0 liveness checks
 specifications/bcastFolklore/bcastFolklore.cfg	ok		1 words, 252 slots, 16 initial states, deadlock check true, 0 liveness checks
 specifications/bosco/bosco.cfg	ok		1 words, 3156 slots, 8 initial states, deadlock check true, 0 liveness checks
-specifications/braf/BufferedRandomAccessFile.cfg	rejected	3316	module Common not found
+specifications/braf/BufferedRandomAccessFile.cfg	rejected	3316	unsupported operator SubSeq on [Fun([(Int(1), E(Univ { list: [Model("A"), Model("ArbitrarySymbol"), Model("B")], idx: {Model("A"): 0, Model("ArbitrarySymbol"): 1, Model("B"): 2}, tag: None }, "v12")), (Int(2), E(Univ { list: [Model("A"), Model("ArbitrarySymbol"), Model("B")], idx: {Model("A"): 0, Mo
 specifications/btree/MCbtree.cfg	timeout	374727	over 120 s
 specifications/btree/kvstore.cfg	ok	2641	1 words, 28 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/byihive/VoucherCancel.cfg	ok	4199	1 words, 39 slots, 1 initial states, deadlock check false, 0 liveness checks
@@ -153,9 +153,9 @@ specifications/dag-consensus/BlockDagTest.cfg	ok		1 words, 0 slots, 0 initial st
 specifications/dag-consensus/TLCSailfish1.cfg	timeout	109604	over 120 s
 specifications/dag-consensus/TLCSailfish2.cfg	rejected		OrderSet: calls nest past 256; RECURSIVE over a runtime value with too many cases does not unroll at generation time
 specifications/detector_chan96/EnvironmentController.cfg	rejected		inTransit: cannot enumerate the infinite set Int
-specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/MC.cfg	ok		1 words, 66 slots, 3 initial states, deadlock check true, 0 liveness checks
-specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg	ok		1 words, 96 slots, 4 initial states, deadlock check true, 0 liveness checks
-specifications/diskpaxos/MC_HDiskSynod.cfg	rejected		Synod.tla: line 14 col 40: expected `==` (at Ident("Inner"))
+specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/MC.cfg	ok		1 words, 78 slots, 3 initial states, deadlock check true, 0 liveness checks
+specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.cfg	ok		1 words, 116 slots, 4 initial states, deadlock check true, 0 liveness checks
+specifications/diskpaxos/MC_HDiskSynod.cfg	ok		INSTANCE Inner not expanded: parameter chosen of INSTANCE Inner is a variable of Inner; substitute it with WITH chosen <- e
 specifications/echo/MCEcho.cfg	ok	75	1 words, 40 slots, 1 initial states, deadlock check true, 0 liveness checks
 specifications/ewd426/TokenRing.cfg	ok	46656	1 words, 6 slots, 46656 initial states, deadlock check false, 0 liveness checks
 specifications/ewd687a/MCEWD687a.cfg	ok		1 words, 20 slots, 1 initial states, deadlock check false, 0 liveness checks
@@ -165,11 +165,11 @@ specifications/ewd840/SyncTerminationDetection.cfg	ok	129	1 words, 64 slots, 129
 specifications/ewd998/AsyncTerminationDetection.cfg	ok	4097	1 words, 29 slots, 17 initial states, deadlock check true, 0 liveness checks
 specifications/ewd998/EWD998.cfg	ok		1 words, 24 slots, 1024 initial states, deadlock check false, 0 liveness checks
 specifications/ewd998/EWD998Small.cfg	ok		1 words, 15 slots, 192 initial states, deadlock check false, 0 liveness checks
-specifications/ewd998/EWD998Chan.cfg	ok		4 words, 100 slots, 192 initial states, deadlock check false, 0 liveness checks
+specifications/ewd998/EWD998Chan.cfg	ok		7 words, 22 slots, 192 initial states, deadlock check false, 0 liveness checks
 specifications/ewd998/EWD998ChanID.cfg	rejected	14	VIEW is not supported
 specifications/ewd998/EWD998ChanID_export.cfg	rejected		invariant PostInv: unknown name EWD998Chan!EWD998!terminationDetected
 specifications/ewd998/EWD998ChanID_shiviz.cfg	rejected		invariant Inv: unsupported operator TLCGet on [C(Str("level"))]
-specifications/ewd998/EWD998ChanTrace.cfg	rejected		POSTCONDITION is not supported
+specifications/ewd998/EWD998ChanTrace.cfg	rejected		POSTCONDITION TraceAccepted is not supported
 specifications/ewd998/EWD998PCal.cfg	timeout	321370	over 120 s
 specifications/ewd998/SmokeEWD998_SC.cfg	rejected		ASSUME 1: CSV!CSVWrite is implemented by TLC in Java (I/O, randomness, the trace or its own value order), which the generator does not reproduce
 specifications/glowingRaccoon/clean.cfg	ok	63	1 words, 4 slots, 1 initial states, deadlock check true, 0 liveness checks

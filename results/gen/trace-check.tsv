@@ -25,3 +25,7 @@ specs/regress/InvBoundCon.cfg	2	2	same states	PASS
 specs/regress/InvBoundConViol.cfg	3	3	same states	PASS
 specs/regress/InvBoundSeen.cfg	2	2	same states	PASS
 specs/regress/VariantMsgsTrace.cfg	4	4	same states	PASS
+specs/regress/ChooseNoneInv.cfg	2	2	same states	PASS
+specs/regress/ChooseNoneTuple.cfg	3	3	same states	PASS
+specs/regress/MapZSeqTrace.cfg	3	3	same states	PASS
+specs/regress/MapBound.cfg	4	4	same states	PASS
