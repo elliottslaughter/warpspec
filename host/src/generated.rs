@@ -1393,6 +1393,11 @@ impl WithModel for CpuContinue<'_> {
         if !args.skip_liveness && P::meta().live.on {
             bail!("--continue checks safety only; pass --skip-liveness to leave the model's liveness PROPERTIES unchecked");
         }
+        // the search neither stops at `INIT_ERROR` nor tells a view's evaluation error, which TLC
+        // stops at even with -continue, from an encoding overflow it notes and passes
+        if P::meta().view {
+            bail!("--continue under the cfg's VIEW is not supported: it would step past an error evaluating the view, where TLC stops");
+        }
 
         crate::continue_check::run::<P>(args.inline, threads, slots, args.trace, args.deadlock::<P>())
     }
