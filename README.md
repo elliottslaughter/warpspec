@@ -31,8 +31,9 @@ curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/in
 npm i -g warpspec
 npx warpspec check Spec.tla        # or run it without installing
 
-# cargo-binstall: installs both binaries, warpspec and tla-gpu-gen
-cargo binstall --git https://github.com/praveenperera/warpspec warpspec tla-gpu-gen
+# cargo-binstall: install both binaries, warpspec and tla-gpu-gen (one per call)
+cargo binstall --git https://github.com/praveenperera/warpspec warpspec
+cargo binstall --git https://github.com/praveenperera/warpspec tla-gpu-gen
 
 # from source (stable Rust; the Cranelift dependency needs 1.97 or newer)
 cargo install --locked --git https://github.com/praveenperera/warpspec warpspec tla-gpu-gen
@@ -46,8 +47,8 @@ cargo install --locked --git https://github.com/praveenperera/warpspec warpspec 
 |---|---|
 | CPU (the default without a usable GPU) | Nothing else. The model is compiled in-process with the Cranelift JIT, liveness `PROPERTIES` included, with no Rust toolchain or C compiler |
 | Apple silicon GPU | macOS 15 or later. The model is lowered to Metal and compiled in-process, with no Rust toolchain or Xcode |
-| NVIDIA GPU | Only the NVIDIA driver. warpspec writes the kernels as PTX itself for `sm_70` and newer. `--simulate`, older GPUs and the models the PTX emitter refuses compile with NVRTC instead, which `warpspec install-nvrtc` (or `--install-nvrtc`) downloads from NVIDIA when no CUDA toolkit has it |
-| `--cpu-backend rustc`, or a model the JIT cannot run yet | A stable Rust toolchain from [rustup.rs](https://rustup.rs). These are models with a `VIEW`, a `CONSTRAINT` or `ACTION_CONSTRAINT` whose pruned states still have invariants or properties to check (as TLC checks them), a state wider than 64 words, or liveness atoms the lowering cannot translate. Without `cargo` on `PATH`, such a check stops and says why it needs Rust |
+| NVIDIA GPU | Only the NVIDIA driver. warpspec writes the kernels as PTX itself for `sm_70` and newer. `--simulate`, older GPUs and the models the PTX emitter refuses compile with NVRTC instead, which `warpspec install-nvrtc` (or `--install-nvrtc`) downloads from NVIDIA when no CUDA toolkit has it. A counterexample trace after an NVIDIA search is rebuilt by the rustc runner, so it needs a stable Rust toolchain; without one the violation is still reported, without a trace |
+| `--cpu-backend rustc`, or a model the JIT cannot run yet | A stable Rust toolchain from [rustup.rs](https://rustup.rs). These are models with a `VIEW`, a `CONSTRAINT` or `ACTION_CONSTRAINT` whose pruned states still have invariants or properties to check (as TLC checks them), a state wider than 64 words, or liveness atoms the lowering cannot translate. On Windows the rustc runner also needs the Visual Studio C++ build tools. Without `cargo` on `PATH`, such a check stops and says why it needs Rust |
 
 ## Quickstart
 
@@ -114,14 +115,14 @@ warpspec tlc -help
 | 10 | An `ASSUME` that is false, not a Boolean, or raises an error |
 | 11 | Deadlock |
 | 12 | An invariant, or a `[]P` `PROPERTY`, violated |
-| 13 | A temporal `PROPERTY` violated, or a `PROPERTY` that fails in an initial state or on a step (`[][A]_v`, printed with a counterexample trace) |
+| 13 | A temporal `PROPERTY` violated, or a `PROPERTY` that fails in an initial state or on a step (`[][A]_v`, printed with a counterexample trace unless the failing step leads into a state a `CONSTRAINT` prunes) |
 | 75 | An error evaluating an action or computing a successor, including a value outside its inferred type |
 | 76 | An error evaluating an invariant |
 | 150 | A spec SANY rejects, or a missing spec file |
 | 151 | A cfg TLC rejects: malformed, missing, or naming what the spec does not define |
 | 1 | Anything else that stopped the check: a usage error, an unsupported construct, a full table, a build failure |
 
-Three differences from TLC remain: a failed `Assert` in an action exits 75 where TLC exits 14, an error evaluating Init exits 1 where TLC exits 75, and `--continue` exits with its first failure's code where TLC exits 0. See [Exit codes and TLC's command line](docs/architecture.md#exit-codes-and-tlcs-command-line).
+Four differences from TLC remain: a failed `Assert` in an action exits 75 where TLC exits 14, an error evaluating Init exits 1 where TLC exits 75, an error evaluating a `[][A]_v` property exits 76 where TLC exits 14, and `--continue` exits with its highest-ranked failure's code where TLC exits 0. See [Exit codes and TLC's command line](docs/architecture.md#exit-codes-and-tlcs-command-line).
 
 ## Benchmarks
 
@@ -139,7 +140,7 @@ The last two models don't fit the CPU checker's table on this machine, and their
 
 ## tlaplus/Examples
 
-Of the 191 exhaustive-search models in [tlaplus/Examples](https://github.com/tlaplus/Examples), 160 generate. 141 of those match TLC's distinct states, generated states and depth exactly, 14 stop on the same invariant or property TLC reports violated, and 5 have no comparable TLC result. None gives a count or verdict that differs from TLC's. The other 31 are refused at generation, naming the construct. Per-model results are in `results/gen/sweep-check.tsv`, and [docs/benchmarks.md](docs/benchmarks.md#tlaplusexamples-coverage) has the breakdown.
+Of the 191 exhaustive-search models in [tlaplus/Examples](https://github.com/tlaplus/Examples), 160 generate. 141 of those match TLC's distinct states, generated states and depth exactly, 14 stop on the same invariant or property TLC reports violated, and 5 have no comparable TLC result. None gives a count or verdict that differs from TLC's. Of the other 31, 26 are refused at generation, naming the construct, and 5 time out in the generator. Per-model results are in `results/gen/sweep-check.tsv`, and [docs/benchmarks.md](docs/benchmarks.md#tlaplusexamples-coverage) has the breakdown.
 
 ## Limitations
 

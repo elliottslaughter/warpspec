@@ -322,7 +322,8 @@ esac
 # the CPU JIT, Apple silicon Metal and NVIDIA direct PTX need no compiler, so only mention Rust
 if ! command -v cargo > /dev/null 2>&1; then
     say "note: no Rust or C toolchain is needed for CPU (Cranelift JIT), Apple silicon Metal or NVIDIA GPU checks;"
-    say "      stable Rust from https://rustup.rs is optional, for --cpu-backend rustc or the rare spec the JIT cannot compile"
+    say "      stable Rust from https://rustup.rs is optional, for --cpu-backend rustc, NVIDIA counterexample traces,"
+    say "      or the rare spec the JIT cannot compile"
 fi
 
 say "run: $run check Spec.tla"

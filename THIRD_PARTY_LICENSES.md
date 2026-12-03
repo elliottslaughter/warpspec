@@ -158,6 +158,16 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## Rust standard library
+
+Both binaries statically link the Rust standard library (`core`, `alloc`, `std` and their bundled components) of the stable toolchain that built them.
+
+- The standard library: `Apache-2.0 OR MIT`, Copyright The Rust Project Developers (see https://thanks.rust-lang.org). These binaries use it under MIT.
+- Its Unicode data tables (`library/core/src/unicode`): Unicode-3.0, Copyright © 1991-2024 Unicode, Inc. The license text is under [Unicode License v3](#unicode-license-v3).
+- `compiler-builtins`, which includes code derived from LLVM's compiler-rt: `Apache-2.0 WITH LLVM-exception AND (Apache-2.0 OR MIT)`, Copyright 2003-2019 University of Illinois at Urbana-Champaign and The Rust Project Developers.
+
+The toolchain's `share/doc/rust/COPYRIGHT-library.html` lists every component of the standard library with its license and copyright. All of them are covered by the license texts in this file.
+
 ## Rust crates linked into the binaries
 
 `warpspec` and `tla-gpu-gen` statically link the crates.io crates below. The list is the normal (non-dev, non-build) dependency closure of the two packages in the workspace `Cargo.lock`, over the five release targets (Linux x86_64 and arm64, macOS x86_64 and arm64, Windows x86_64), leaving out the repository's own crates and procedural-macro crates, which run only at compile time. The Targets column names the release targets that link a crate. A crate's copyright notice is quoted from its license files, or, where those carry none, its authors are taken from its `Cargo.toml`.
@@ -618,7 +628,7 @@ the following restrictions:
 
 ### Unicode License v3
 
-Applies to `unicode-ident`, together with MIT.
+Applies to `unicode-ident`, together with MIT (Copyright © 1991-2023 Unicode, Inc., as below), and to the Rust standard library's Unicode tables (Copyright © 1991-2024 Unicode, Inc.).
 
 ```
 UNICODE LICENSE V3

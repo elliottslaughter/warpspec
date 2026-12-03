@@ -426,7 +426,7 @@ warpspec departs from TLC's exit codes in three places:
 
 - an `Assert` that fails in an action exits 75, where TLC exits 14. Every backend raises one overflow flag for a failed `Assert`, an out-of-domain read and a value outside the encoding, so the runner cannot tell the `Assert` apart
 - an error evaluating Init is found when the generator computes the initial states, and stops the check with exit 1, where TLC exits 75
-- `-continue` (and `warpspec check --continue`) exits with the code of the first failure it found, where TLC exits 0 after a search that went past violations
+- `-continue` (and `warpspec check --continue`) exits with the code of its highest-ranked failure (false invariants in cfg order, then invariant errors, overflows and deadlocks), where TLC exits 0 after a search that went past violations
 
 ## Errors and refusals
 

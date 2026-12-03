@@ -457,6 +457,8 @@ function smoke(args) {
     const env = { ...process.env, WARPSPEC_NO_GPU: "1" };
     delete env.WARPSPEC_GEN;
     delete env.WARPSPEC_CACHE_DIR;
+    // the JIT assertion below checks the default backend, not one the caller picked
+    delete env.WARPSPEC_CPU_BACKEND;
     const install = ["--ignore-scripts", "--no-audit", "--no-fund", "--no-save"];
 
     const project = path.join(tmp, "project");
