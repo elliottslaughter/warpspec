@@ -499,6 +499,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         pruned_property: 0,
         pruned_truncated: 0,
         init_pruned: &[],
+        pruned_checks: false,
         live,
         labels_each_copy: version >= 3,
     }));

@@ -281,7 +281,7 @@ impl Cmd {
             Cmd::GenCpuSimulate { model, .. } => check_gen::<M>(model, None, &spill::SpillArgs::default())?,
             Cmd::GenGpuBfs { model, compact, candidates, spill, slots, .. } => {
                 check_gen::<M>(model, *compact, spill)?;
-                M::with(model.compiled("gen-gpu-bfs")?, generated::GpuLiveness { args: model, compact: *compact, slots: *slots })??;
+                M::with(model.compiled("gen-gpu-bfs")?, generated::GpuLiveness { args: model, compact: *compact, slots: *slots, checks: trace::PrunedChecks::GPU })??;
                 if candidates.is_some() && compact.is_none() {
                     bail!("--candidates sizes the compact run's candidate buffer; it needs --compact");
                 }

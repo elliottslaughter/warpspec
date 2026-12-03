@@ -22,6 +22,7 @@ use crate::fairstep::{At, Desc, Flags, LiveModel, Need, PrunedCodes, Rec, Sweep,
 use crate::generated::{
     GenSink, LiveCheck, PrunedFail, Spec, check, first_failure, init_pruned_inv, mask_deadlock, summary,
 };
+use crate::trace::PrunedChecks;
 use crate::{ERR_ENCODING, Totals};
 
 /// Where the coloring pass runs its steps
@@ -300,6 +301,9 @@ pub trait Dev {
     fn graph(&mut self) -> Result<GraphView<'_>>;
     /// Steps run so far
     fn launches(&self) -> u64;
+    /// Whether the recording checks the states CONSTRAINT or ACTION_CONSTRAINT prunes, which
+    /// the host's own checks of them follow so the two never disagree
+    fn pruned_checks(&self) -> PrunedChecks;
 }
 
 /// A lasso through the product: cells from an initial cell to the cycle's start, then the
@@ -349,6 +353,7 @@ struct FirstSink<'a, P: Spec> {
     next: &'a mut Vec<P::St>,
     bits: Vec<u64>,
     f: Firsts,
+    checks: PrunedChecks,
 }
 
 impl<P: Spec> FirstSink<'_, P> {
@@ -387,7 +392,10 @@ impl<P: Spec> GenSink<P::St> for FirstSink<'_, P> {
 
     fn pruned(&mut self, code: u32) {
         // TLC checks the [][A]_v conjuncts on the step to a pruned successor too, in the
-        // order it generates them
+        // order it generates them; the replay names what the recording saw
+        if self.checks == PrunedChecks::Unchecked {
+            return;
+        }
         if let PrunedFail::Property { k, error } = PrunedFail::parse::<P>(code)
             && self.f.action.is_none()
         {
@@ -398,8 +406,9 @@ impl<P: Spec> GenSink<P::St> for FirstSink<'_, P> {
 
 /// The first failures of the level reached after `depth` expansions, from an ordered search
 /// on one host thread. The sweeps record in no fixed order, so the pass replays the levels up
-/// to a failing one to report what the Tarjan pass would; this runs only when one fails
-fn firsts<P: Spec>(depth: u64) -> Firsts {
+/// to a failing one to report what the Tarjan pass would; this runs only when one fails.
+/// `checks` is the recording's, so the replay sees the pruned steps it saw
+fn firsts<P: Spec>(depth: u64, checks: PrunedChecks) -> Firsts {
     let mut seen = HashSet::new();
     let mut level: Vec<P::St> = P::init()
         .iter()
@@ -430,6 +439,7 @@ fn firsts<P: Spec>(depth: u64) -> Firsts {
             next: &mut next,
             bits: vec![0u64; words(P::meta().live.step_atoms)],
             f: Firsts::default(),
+            checks,
         };
         for s in &level {
             sink.cur = *s;
@@ -498,6 +508,12 @@ pub fn run<P: Spec, D: Dev>(
     let start = Instant::now();
     let mut tot = Totals::default();
     let init = P::init();
+    // Init's pruned states are the host's to check, as the recording's successors are its own
+    let checks = dev.pruned_checks();
+    let init_pruned = match checks {
+        PrunedChecks::Checked => P::meta().init_pruned,
+        PrunedChecks::Unchecked => &[],
+    };
     dev.seed()?;
     let c = dev.ctl()?;
     check_room(c[ctl::ERR], caps, slots)?;
@@ -505,11 +521,11 @@ pub fn run<P: Spec, D: Dev>(
     tot.gen_all = P::meta().init_generated;
     // an invariant's failure comes before an atom's, as TLC checks invariants first, on the
     // initial states CONSTRAINT prunes too
-    let pruned = init_pruned_inv::<P>();
+    let pruned = if init_pruned.is_empty() { 0 } else { init_pruned_inv::<P>() };
     let err = if pruned != 0 { c[ctl::ERR] | crate::fairstep::ERR_INVARIANT } else { c[ctl::ERR] };
     check::<P>(mask_deadlock(err, deadlock), first_failure(inv_code(c[ctl::INV]), pruned))?;
     if c[ctl::STATE_ERR] != ctl::NONE {
-        atom_error::<P>(0, firsts::<P>(0).state)?;
+        atom_error::<P>(0, firsts::<P>(0, checks).state)?;
     }
     tot.distinct = c[ctl::STATES];
     let report = |tot: &Totals, status: Value, edges: u64, live: Option<(f64, f64, u64, Value)>| {
@@ -544,7 +560,7 @@ pub fn run<P: Spec, D: Dev>(
             return Ok(report(&tot, violation("initial", name), 0, None));
         }
     }
-    for &code in P::meta().init_pruned {
+    for &code in init_pruned {
         if let PrunedFail::Property { k, .. } = PrunedFail::parse::<P>(code) {
             // the generator refuses a conjunct that is not a constant boolean here, so this one is false
             return Ok(report(&tot, violation("initial", P::meta().live.init[k].0), 0, None));
@@ -570,7 +586,7 @@ pub fn run<P: Spec, D: Dev>(
             .iter()
             .any(|&i| c[i] != ctl::NONE)
         {
-            let f = firsts::<P>(tot.depth);
+            let f = firsts::<P>(tot.depth, checks);
             // TLC checks a [][A]_v conjunct on each transition as it generates it, before it
             // evaluates any liveness predicate on the states reached
             match f.action {
@@ -1250,6 +1266,11 @@ impl<P: Spec> Dev for CpuDev<P> {
     fn launches(&self) -> u64 {
         self.launches
     }
+
+    fn pruned_checks(&self) -> PrunedChecks {
+        // the model's Sink on the host always runs the pruned checks
+        PrunedChecks::Checked
+    }
 }
 
 /// `gen-cpu-bfs --liveness-engine coloring`: the GPU pass's steps on CPU threads
@@ -1689,6 +1710,10 @@ pub mod gpu {
         fn launches(&self) -> u64 {
             self.launches
         }
+
+        fn pruned_checks(&self) -> PrunedChecks {
+            PrunedChecks::GPU
+        }
     }
 
     /// `gen-gpu-bfs --liveness-engine coloring`; `generated::gpu_liveness` has refused the
@@ -1794,7 +1819,7 @@ mod tests {
             failed("property_violated", "Second", 3, 3)
         );
         assert_eq!(
-            firsts::<live_action_order::Params>(1),
+            firsts::<live_action_order::Params>(1, PrunedChecks::Checked),
             Firsts {
                 action: Some((1, true)),
                 step: 0,
@@ -1819,6 +1844,47 @@ mod tests {
                 format!("checker error: error evaluating liveness atom {prop}: [A]_v")
             );
         }
+    }
+
+    #[test]
+    fn pruned_steps_replay_as_the_recording_checked_them() {
+        // Prop errs on the step Bound prunes; a replay of a recording that skipped pruned
+        // steps must not name it, or it would report a failure the recording never saw
+        type P = pruned_seq_prop::Params;
+        let (depth, action) = (1..=16)
+            .find_map(|d| firsts::<P>(d, PrunedChecks::Checked).action.map(|a| (d, a)))
+            .expect("the pruned step fails within 16 levels");
+        assert_eq!(action, (0, false));
+        assert_eq!(firsts::<P>(depth, PrunedChecks::Unchecked).action, None);
+    }
+
+    #[test]
+    fn gpu_coloring_refuses_pruned_checks_the_kernels_skip() {
+        use crate::generated::{GenArgs, GpuLiveness, TraceArgs, WithModel};
+        let args = GenArgs {
+            model: None,
+            lib: None,
+            inline: false,
+            skip_liveness: false,
+            no_deadlock: false,
+            installed: false,
+            liveness_engine: LiveEngine::Coloring,
+            live_caps: LiveCaps::DEFAULT,
+            trace: TraceArgs { trace: false, no_trace: false, trace_limit: 1 << 20 },
+        };
+        let gpu = |checks| GpuLiveness { args: &args, compact: None, slots: 1 << 16, checks };
+        let e = gpu(PrunedChecks::Unchecked)
+            .run::<pruned_seq_prop::Params>()
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            "pruned_seq_prop's CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks, which these kernels skip (built without --cfg warpspec_gpu_pruned_checks); run gen-cpu-bfs, or pass --skip-liveness"
+        );
+        assert!(gpu(PrunedChecks::Checked).run::<pruned_seq_prop::Params>().unwrap());
+        // a model with no pruned checks loses nothing to kernels that skip them
+        assert!(!live_counter::Params::meta().pruned_checks);
+        assert!(gpu(PrunedChecks::Unchecked).run::<live_counter::Params>().unwrap());
     }
 
     #[test]

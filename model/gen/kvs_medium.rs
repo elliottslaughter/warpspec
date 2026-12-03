@@ -150,6 +150,10 @@ pub const INIT_GENERATED: u64 = 1;
 /// code each: an `invariants_hold` code, or `PRUNED_PROPERTY` | 1 + an index into `live::INIT`
 pub const INIT_PRUNED: &[u32] = &[];
 
+/// Whether CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks: a slot with a
+/// `pruned` check or an `INIT_PRUNED` state
+pub const HAS_PRUNED_CHECKS: bool = false;
+
 /// Bit k of word k / 64 set when slot k's guards over the current state hold
 #[inline(always)]
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
