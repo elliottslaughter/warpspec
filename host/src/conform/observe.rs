@@ -186,13 +186,15 @@ fn kind_of(v: &Value) -> &'static str {
 /// A value the log gives, which matches TLA+ values as their JSON forms do. The `#set`,
 /// `#tup`, `#map` and `#bigint` objects are the Informal Trace Format's, for a log that must
 /// say which kind of value it means
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Observed {
     Int(i64),
     Bool(bool),
     /// A string: a TLA+ string or a model value of that name
     Text(String),
-    /// An array: a sequence or a function on `1..n` in order, or a set in any order
+    /// An array: a sequence or a function on `1..n` in order, a set in any order, or, when
+    /// every element is a `[key, value]` pair, a function of those pairs, as a trace writes a
+    /// function whose keys an object cannot hold
     List(Vec<Observed>),
     /// `{"#tup": [...]}`: a sequence, or a function on `1..n`, in order
     Tuple(Vec<Observed>),
@@ -201,7 +203,7 @@ pub enum Observed {
     /// An object: a record, or a function whose keys print as the object's keys (integers in
     /// decimal, Booleans as `TRUE` and `FALSE`, strings and model values as themselves)
     Object(Vec<(String, Observed)>),
-    /// `{"#map": [[k, v], ...]}`: a function, record or sequence of these pairs
+    /// `{"#map": [[k, v], ...]}`: a function, record or sequence of these pairs, no key twice
     Map(Vec<(Observed, Observed)>),
 }
 
@@ -215,7 +217,8 @@ impl Observed {
             Value::String(s) => Self::Text(s.clone()),
             Value::Array(xs) => Self::List(xs.iter().map(Self::parse).collect::<Result<_, _>>()?),
             Value::Object(m) => match m.iter().next() {
-                Some((tag, inner)) if m.len() == 1 && tag.starts_with('#') => Self::tagged(tag, inner)?,
+                Some((tag, inner)) if m.len() == 1 && TAGS.contains(&tag.as_str()) => Self::tagged(tag, inner)?,
+                // any other key, `#` or not, is a record field or a function key
                 _ => Self::Object(m.iter().map(|(k, v)| Ok((k.clone(), Self::parse(v)?))).collect::<Result<_, String>>()?),
             },
         })
@@ -227,33 +230,44 @@ impl Observed {
             _ => Err(format!("{what} takes an array")),
         };
         Ok(match tag {
-            "#set" => {
-                let mut xs: Vec<Observed> = Vec::new();
-                for x in items("#set")? {
-                    if !xs.contains(&x) {
-                        xs.push(x);
-                    }
-                }
-                Self::Set(xs)
-            }
+            "#set" => Self::Set(distinct(items("#set")?)),
             "#tup" => Self::Tuple(items("#tup")?),
             "#map" => {
-                let Value::Array(pairs) = inner else { return Err("#map takes an array of [key, value] pairs".to_string()) };
-                let pairs = pairs
-                    .iter()
-                    .map(|p| match p {
-                        Value::Array(kv) if kv.len() == 2 => Ok((Self::parse(&kv[0])?, Self::parse(&kv[1])?)),
-                        _ => Err("#map takes an array of [key, value] pairs".to_string()),
-                    })
-                    .collect::<Result<_, String>>()?;
-                Self::Map(pairs)
+                let malformed = || "#map takes an array of [key, value] pairs".to_string();
+                let Value::Array(pairs) = inner else { return Err(malformed()) };
+                let mut out: Vec<(Observed, Observed)> = Vec::with_capacity(pairs.len());
+                for p in pairs {
+                    let Value::Array(kv) = p else { return Err(malformed()) };
+                    let [k, v] = kv.as_slice() else { return Err(malformed()) };
+                    let k = Self::parse(k)?;
+                    if out.iter().any(|(o, _)| o.same(&k)) {
+                        return Err(format!("#map gives the key {} twice", serde_json::to_string(&kv[0]).unwrap_or_default()));
+                    }
+                    out.push((k, Self::parse(v)?));
+                }
+                Self::Map(out)
             }
             "#bigint" => match inner {
                 Value::String(s) => Self::Int(s.parse().map_err(|_| format!("#bigint {s} is not a 64-bit integer"))?),
                 _ => return Err("#bigint takes a string of digits".to_string()),
             },
-            other => return Err(format!("unknown tag {other}; the tags are #set, #tup, #map and #bigint")),
+            _ => unreachable!("only TAGS reach here"),
         })
+    }
+
+    /// Whether two observed values say the same thing: sets, objects and maps compare in any
+    /// order
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::Text(a), Self::Text(b)) => a == b,
+            (Self::List(a), Self::List(b)) | (Self::Tuple(a), Self::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.same(y)),
+            (Self::Set(a), Self::Set(b)) => paired(a, b, |x, y| x.same(y)),
+            (Self::Object(a), Self::Object(b)) => paired(a, b, |(m, x), (n, y)| m == n && x.same(y)),
+            (Self::Map(a), Self::Map(b)) => paired(a, b, |(j, x), (k, y)| j.same(k) && x.same(y)),
+            _ => false,
+        }
     }
 
     /// Whether the spec's value `v` is this value
@@ -263,38 +277,73 @@ impl Observed {
             (Self::Bool(a), Val::Bool(b)) => a == b,
             (Self::Text(a), Val::Str(b) | Val::Model(b)) => a == b,
             (Self::List(xs) | Self::Tuple(xs), Val::Seq(ys)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| x.matches(y)),
-            (Self::List(xs) | Self::Tuple(xs), Val::Fun(kv)) => on_one_to_n(xs.len(), kv, |i, v| xs[i].matches(v)),
-            (Self::List(xs) | Self::Set(xs), Val::Set(ys)) => same_set(xs, ys),
-            (Self::Object(fs), Val::Rec(gs)) => fs.len() == gs.len() && gs.iter().all(|(n, v)| fs.iter().any(|(m, x)| m == n && x.matches(v))),
-            (Self::Object(fs), Val::Fun(kv)) => fs.len() == kv.len() && kv.iter().all(|(k, v)| key_text(k).is_some_and(|k| fs.iter().any(|(m, x)| *m == k && x.matches(v)))),
-            (Self::Object(fs), Val::Seq(ys)) => fs.len() == ys.len() && ys.iter().enumerate().all(|(i, y)| fs.iter().any(|(m, x)| *m == (i + 1).to_string() && x.matches(y))),
-            (Self::Map(ps), Val::Fun(kv)) => ps.len() == kv.len() && kv.iter().all(|(k, v)| ps.iter().any(|(pk, pv)| pk.matches(k) && pv.matches(v))),
-            (Self::Map(ps), Val::Rec(gs)) => ps.len() == gs.len() && gs.iter().all(|(n, v)| ps.iter().any(|(pk, pv)| matches!(pk, Self::Text(t) if t == n) && pv.matches(v))),
-            (Self::Map(ps), Val::Seq(ys)) => ps.len() == ys.len() && ys.iter().enumerate().all(|(i, y)| ps.iter().any(|(pk, pv)| *pk == Self::Int(i as i64 + 1) && pv.matches(y))),
+            (Self::List(xs), Val::Fun(kv)) => on_one_to_n(xs, kv) || as_pairs(xs).is_some_and(|ps| map_matches(&ps, kv)),
+            (Self::Tuple(xs), Val::Fun(kv)) => on_one_to_n(xs, kv),
+            (Self::List(xs), Val::Set(ys)) => paired(&distinct(xs.clone()), ys, |x, y| x.matches(y)),
+            (Self::Set(xs), Val::Set(ys)) => paired(xs, ys, |x, y| x.matches(y)),
+            (Self::Object(fs), Val::Rec(gs)) => paired(fs, gs, |(m, x), (n, v)| m == n && x.matches(v)),
+            (Self::Object(fs), Val::Fun(kv)) => paired(fs, kv, |(m, x), (k, v)| key_text(k).as_deref() == Some(m) && x.matches(v)),
+            (Self::Object(fs), Val::Seq(ys)) => paired(fs, &indexed(ys), |(m, x), (i, v)| *m == i.to_string() && x.matches(v)),
+            (Self::Map(ps), Val::Fun(kv)) => map_matches(ps, kv),
+            (Self::Map(ps), Val::Rec(gs)) => paired(ps, gs, |(pk, pv), (n, v)| matches!(pk, Self::Text(t) if t == n) && pv.matches(v)),
+            (Self::Map(ps), Val::Seq(ys)) => paired(ps, &indexed(ys), |(pk, pv), (i, v)| matches!(pk, Self::Int(k) if k == i) && pv.matches(v)),
             _ => false,
         }
     }
 }
 
-/// Whether `kv` is a function on exactly `1..n` whose value at `i + 1` satisfies `f(i, _)`
-fn on_one_to_n(n: usize, kv: &[(Val, Val)], f: impl Fn(usize, &Val) -> bool) -> bool {
-    kv.len() == n
+/// The objects that are tags rather than records or functions
+const TAGS: &[&str] = &["#set", "#tup", "#map", "#bigint"];
+
+/// `xs` without repeats, the first of each kept
+fn distinct(xs: Vec<Observed>) -> Vec<Observed> {
+    let mut out: Vec<Observed> = Vec::with_capacity(xs.len());
+    for x in xs {
+        if !out.iter().any(|o| o.same(&x)) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// Whether the observed entries `obs`, no two the same, and the spec's `spec` pair up: as
+/// many of each, every spec entry matching an observed one and every observed one a spec
+/// entry, so one observed entry never stands for two
+fn paired<A, B>(obs: &[A], spec: &[B], m: impl Fn(&A, &B) -> bool) -> bool {
+    obs.len() == spec.len() && spec.iter().all(|b| obs.iter().any(|a| m(a, b))) && obs.iter().all(|a| spec.iter().any(|b| m(a, b)))
+}
+
+/// The elements of a sequence with their positions from 1
+fn indexed(ys: &[Val]) -> Vec<(i64, &Val)> {
+    ys.iter().enumerate().map(|(i, y)| (i as i64 + 1, y)).collect()
+}
+
+/// Whether `kv` is a function on exactly `1..n` whose value at `i + 1` is `xs[i]`
+fn on_one_to_n(xs: &[Observed], kv: &[(Val, Val)]) -> bool {
+    kv.len() == xs.len()
         && kv.iter().all(|(k, v)| match k {
-            Val::Int(i) if (1..=n as i64).contains(i) => f(*i as usize - 1, v),
+            Val::Int(i) if (1..=xs.len() as i64).contains(i) => xs[*i as usize - 1].matches(v),
             _ => false,
         })
 }
 
-/// Whether the observed elements `xs`, which hold no duplicates, are the set `ys`
-fn same_set(xs: &[Observed], ys: &[Val]) -> bool {
-    // a plain array may repeat an element, which a set holds once
-    let mut distinct: Vec<&Observed> = Vec::with_capacity(xs.len());
+/// An array as `[key, value]` pairs, when every element is one and no key repeats
+fn as_pairs(xs: &[Observed]) -> Option<Vec<(Observed, Observed)>> {
+    let mut out: Vec<(Observed, Observed)> = Vec::with_capacity(xs.len());
     for x in xs {
-        if !distinct.contains(&x) {
-            distinct.push(x);
+        let Observed::List(kv) = x else { return None };
+        let [k, v] = kv.as_slice() else { return None };
+        if out.iter().any(|(o, _)| o.same(k)) {
+            return None;
         }
+        out.push((k.clone(), v.clone()));
     }
-    distinct.len() == ys.len() && ys.iter().all(|y| distinct.iter().any(|x| x.matches(y))) && distinct.iter().all(|x| ys.iter().any(|y| x.matches(y)))
+    Some(out)
+}
+
+/// Whether the function `kv` has exactly the pairs `ps`, no key twice
+fn map_matches(ps: &[(Observed, Observed)], kv: &[(Val, Val)]) -> bool {
+    paired(ps, kv, |(pk, pv), (k, v)| pk.matches(k) && pv.matches(v))
 }
 
 /// A function key as an object key prints it, as `Val::to_json` writes one
@@ -354,7 +403,26 @@ mod tests {
         assert!(obs(json!({"#map": [[{"#tup": [1, 2]}, true]]})).matches(&Val::Fun(vec![(seq.clone(), Val::Bool(true))])));
         assert!(obs(json!({"#bigint": "-7"})).matches(&Val::Int(-7)));
         assert!(Observed::parse(&json!(1.5)).is_err());
-        assert!(Observed::parse(&json!({"#nope": 1})).is_err());
+        assert!(Observed::parse(&json!({"#map": [[1, 2], [1, 3]]})).is_err());
+
+        // a function whose keys an object cannot hold is written as an array of pairs, and a
+        // `#` key that is no tag is a key
+        let tuple_keys = Val::Fun(vec![(seq.clone(), Val::Int(3))]);
+        let hash_key = Val::Fun(vec![(Val::Str("#owner"), Val::Int(1))]);
+        for v in [&tuple_keys, &hash_key] {
+            assert!(obs(v.to_json()).matches(v), "{v:?} as {}", v.to_json());
+        }
+
+        // one observed entry never stands for two keys that print alike
+        let twins = Val::Fun(vec![(Val::Model("a"), Val::Int(0)), (Val::Str("a"), Val::Int(0))]);
+        assert!(!obs(json!({"a": 0, "b": 0})).matches(&twins));
+        assert!(!obs(json!({"#map": [["a", 0], ["b", 0]]})).matches(&twins));
+
+        // equal nested sets, objects and maps are one element whatever their order
+        let nested = Val::Set(vec![Val::Set(vec![Val::Int(1), Val::Int(2)])]);
+        assert!(obs(json!({"#set": [{"#set": [1, 2]}, {"#set": [2, 1]}]})).matches(&nested));
+        let recs = Val::Set(vec![Val::Rec(vec![("a", Val::Int(1)), ("b", Val::Int(2))])]);
+        assert!(obs(json!([{"a": 1, "b": 2}, {"b": 2, "a": 1}])).matches(&recs));
     }
 
     #[test]

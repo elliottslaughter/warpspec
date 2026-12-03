@@ -243,16 +243,13 @@ fn run_into(
     report: &mut Draft,
     alias: &mut Option<AliasRun>,
 ) -> Result<Verdict, Stop> {
-    let Ready {
-        exe,
-        model_src,
-        gpu,
-        cuda_found,
-        cache,
-    } = match prepare(opts, report, alias)? {
+    // `ready` keeps the scratch space the runner reads until this function returns
+    let mut ready = match prepare(opts, report, alias)? {
         Prep::Ready(r) => r,
         Prep::Done(v) => return Ok(v),
     };
+    let (exe, gpu, cache) = (&ready.exe, ready.gpu, &ready.cache);
+    let cuda_found = ready.cuda_found.take();
     if opts.build_only {
         return Ok(Verdict::Built);
     }
@@ -260,7 +257,7 @@ fn run_into(
     let mut plan = run_plan(opts, gpu);
     // TLC's registers are shared by every state's expansion, so a model that writes them is
     // searched on one worker, as TLC's -workers 1 does
-    let source = std::fs::read_to_string(&model_src)
+    let source = std::fs::read_to_string(&ready.model_src)
         .map_err(|e| Stop::new(StopKind::Usage, format!("read the generated model: {e}")))?;
     // a tla-gpu-gen older than this warpspec writes no `invariant_failed`, so the zero-rustc
     // backends would report only the first invariant an initial state fails
@@ -294,7 +291,7 @@ fn run_into(
         };
         plan.threads = 1;
     }
-    let output = match runner::run(&exe, &plan) {
+    let output = match runner::run(exe, &plan) {
         Ok(o) => o,
         Err(e) => {
             return without_trace(
@@ -348,11 +345,16 @@ pub(crate) struct Ready {
     /// What a CUDA search found before the CPU runner reconstructs its trace
     pub cuda_found: Option<crate::cuda::Found>,
     pub cache: Cache,
+    /// The generation's scratch space, where a `--no-cache` check keeps the model the runner
+    /// reads, and an earlier generation whose record this one replayed: both live until the
+    /// runner is done
+    _files: GenFiles,
+    _earlier: Option<Generation>,
 }
 
 /// Where preparing a check ends: a runner to run, or a verdict reached before one was needed
 pub(crate) enum Prep {
-    Ready(Ready),
+    Ready(Box<Ready>),
     Done(Verdict),
 }
 
@@ -692,13 +694,15 @@ pub(crate) fn prepare(
         dir: (!opts.no_cache).then(|| model_dir.clone()),
     });
     report.timings.build_s = built.build_seconds;
-    Ok(Prep::Ready(Ready {
+    Ok(Prep::Ready(Box::new(Ready {
         exe: built.exe,
         model_src,
         gpu,
         cuda_found,
         cache,
-    }))
+        _files: files,
+        _earlier: earlier,
+    })))
 }
 
 /// What generating the model reads, owned so that the CPU's generation can run on a thread

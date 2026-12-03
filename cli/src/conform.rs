@@ -260,7 +260,9 @@ fn run_into(opts: &ConformOptions, draft: &mut Draft) -> Result<Box<Run>, Stop> 
 
     let check = check_options(opts);
     let mut alias = None;
-    let Ready { exe, .. } = match check::prepare(&check, draft, &mut alias)? {
+    // the prepared check owns the scratch space a `--no-cache` model lives in, so it stays
+    // until the runner is done
+    let ready: Box<Ready> = match check::prepare(&check, draft, &mut alias)? {
         Prep::Ready(r) => r,
         // a false ASSUME, or anything else the spec stops on before a runner runs
         Prep::Done(v) => {
@@ -281,7 +283,7 @@ fn run_into(opts: &ConformOptions, draft: &mut Draft) -> Result<Box<Run>, Stop> 
             nearest: opts.nearest,
         }),
     };
-    let output = runner::run(&exe, &plan)?;
+    let output = runner::run(&ready.exe, &plan)?;
     draft.timings.run_s = output.seconds;
     parse_output(&output.stdout, &output.stderr)
 }

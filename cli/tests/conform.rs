@@ -25,6 +25,14 @@ const ACT_FIRST: [&str; 2] = [
     "cli/tests/specs/ActFirst.tla",
     "cli/tests/specs/ActFirst.cfg",
 ];
+const MERGE: [&str; 2] = [
+    "cli/tests/specs/ConformChecks.tla",
+    "cli/tests/specs/ConformMerge.cfg",
+];
+const TEMPORAL: [&str; 2] = [
+    "cli/tests/specs/ConformChecks.tla",
+    "cli/tests/specs/ConformTemporal.cfg",
+];
 
 /// `lines` written as a log in `dir`
 fn log(dir: &Path, name: &str, lines: &[&str]) -> PathBuf {
@@ -343,6 +351,60 @@ fn action_property_violation_exits_22() {
     assert_eq!(v["checked"]["properties"], serde_json::json!(["NoStep"]));
     let twos = log(dir.path(), "twos.jsonl", &[r#"{"x": 0}"#, r#"{"x": 2}"#]);
     assert_eq!(conform_json(ACT_FIRST, &twos, &[]).0, Some(0));
+}
+
+#[test]
+fn action_property_holds_on_every_step_into_a_matched_state() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // both initial states step to x = 2, and the step from x = 1, found second, breaks
+    // NotFromOne
+    let either = log(dir.path(), "either.jsonl", &[r#"{}"#, r#"{"x": 2}"#]);
+    let (code, v) = conform_json(MERGE, &either, &[]);
+    assert_eq!(code, Some(22), "{v}");
+    assert_eq!(v["violation"]["name"], "NotFromOne");
+    assert_eq!(v["violation"]["line"], 2);
+    let path: Vec<&Value> = v["violation"]["trace"]
+        .as_array()
+        .expect("a trace")
+        .iter()
+        .map(|s| &s["vars"]["x"])
+        .collect();
+    assert_eq!(path, [1, 2]);
+    let from_zero = log(dir.path(), "zero.jsonl", &[r#"{"x": 0}"#, r#"{"x": 2}"#]);
+    assert_eq!(conform_json(MERGE, &from_zero, &[]).0, Some(0));
+}
+
+#[test]
+fn an_error_in_an_unchecked_temporal_property_is_not_a_violation() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let either = log(dir.path(), "either.jsonl", &[r#"{}"#, r#"{"x": 2}"#]);
+    let (code, v) = conform_json(TEMPORAL, &either, &[]);
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["checked"]["properties"], serde_json::json!(["Small"]));
+    assert_eq!(v["unchecked_properties"], serde_json::json!(["Eventually"]));
+}
+
+#[test]
+fn no_cache_keeps_the_build_until_the_runner_exits() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let twos = log(dir.path(), "twos.jsonl", &[r#"{"x": 0}"#, r#"{"x": 2}"#]);
+    for backend in ["jit", "c"] {
+        let (code, v) = conform_json(ACT_FIRST, &twos, &["--no-cache", "--cpu-backend", backend]);
+        assert_eq!(code, Some(0), "{backend}: {v}");
+    }
+    // check shares the build step, so its scratch space must outlive the run as well
+    let out = warpspec(&[
+        "check",
+        COUNTDOWN[0],
+        COUNTDOWN[1],
+        "--cpu",
+        "--no-cache",
+        "--json",
+    ])
+    .output()
+    .expect("run warpspec check");
+    assert_eq!(out.status.code(), Some(11), "{}", stdout(&out));
+    assert_eq!(json(&out)["result"], "deadlock");
 }
 
 #[test]

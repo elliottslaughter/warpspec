@@ -181,6 +181,7 @@ fn state_json<P: Spec>(s: &P::St) -> Result<Value> {
 
 /// A candidate for an observation no state matched, as the diagnosis ranks it
 struct Candidate<St> {
+    key: Vec<u64>,
     state: St,
     parent: Option<Ref>,
     via: Via,
@@ -205,19 +206,22 @@ impl<St> Candidate<St> {
 struct Nearest<St> {
     k: usize,
     best: Vec<Candidate<St>>,
-    seen: HashSet<Vec<u64>>,
+    /// The best rank each state was offered at, so a state shows once, at its best
+    ranked: HashMap<Vec<u64>, (usize, bool, bool)>,
 }
 
 impl<St> Nearest<St> {
     fn new(k: usize) -> Self {
-        Self { k, best: Vec::new(), seen: HashSet::new() }
+        Self { k, best: Vec::new(), ranked: HashMap::new() }
     }
 
-    fn offer(&mut self, key: Vec<u64>, c: Candidate<St>) {
-        if self.k == 0 || !self.seen.insert(key) {
+    fn offer(&mut self, c: Candidate<St>) {
+        let r = c.rank();
+        if self.k == 0 || self.ranked.get(&c.key).is_some_and(|&seen| seen <= r) {
             return;
         }
-        let r = c.rank();
+        self.ranked.insert(c.key.clone(), r);
+        self.best.retain(|b| b.key != c.key);
         // a later candidate goes after every earlier one ranked the same, so ties keep walk
         // order
         let at = self.best.iter().position(|b| b.rank() > r).unwrap_or(self.best.len());
@@ -245,6 +249,8 @@ struct Engine<'a, P: Spec> {
     /// Successors computed
     explored: u64,
     frontier_max: usize,
+    /// What the run could not check, for the report
+    notes: Vec<String>,
 }
 
 impl<P: Spec> Engine<'_, P> {
@@ -318,33 +324,53 @@ impl<P: Spec> Engine<'_, P> {
         }
     }
 
-    /// The states observation `o` matches from `frontier`, kept as nodes
-    fn advance(&mut self, frontier: &[usize], o: &Observation) -> Result<Vec<usize>> {
+    /// The states observation `o` matches from `frontier`, kept as nodes, and the length the
+    /// nodes go back to once they are checked. Past that length are the other steps into the
+    /// matches, each a node of its own whose path is the one through that step: a property of
+    /// steps must hold on every step the log allows, not only on the path kept to each match
+    fn advance(&mut self, frontier: &[usize], o: &Observation) -> Result<(Vec<usize>, usize)> {
         let max = self.max();
+        // the other steps matter only to the checks of steps, and of the hidden states on them
+        let others = !self.checks.action.is_empty() || (self.checks.invariants && self.c.hidden > 0);
         let mut found: Vec<(P::St, Ref, Via)> = Vec::new();
-        let mut found_keys: HashSet<Vec<u64>> = HashSet::new();
+        let mut found_at: HashMap<Vec<u64>, usize> = HashMap::new();
+        let mut extra: Vec<(usize, Ref, Via)> = Vec::new();
         let tmp = self.walk(frontier, o, &mut |t, r, via| {
-            if allowed(o, via) && wrong::<P>(o, t, false)?.is_empty() && found_keys.insert(key::<P>(t)) {
-                found.push((*t, r, via));
-                if found.len() > max {
-                    bail!("more than --max-frontier {max} spec states match log line {}; observe more variables, or raise --max-frontier", o.line);
+            if !allowed(o, via) || !wrong::<P>(o, t, false)?.is_empty() {
+                return Ok(());
+            }
+            match found_at.get(&key::<P>(t)) {
+                // a stuttering step repeats a state already checked
+                Some(&j) if others && !matches!(via, Via::Stutter) => extra.push((j, r, via)),
+                Some(_) => {}
+                None => {
+                    found_at.insert(key::<P>(t), found.len());
+                    found.push((*t, r, via));
+                    if found.len() > max {
+                        bail!("more than --max-frontier {max} spec states match log line {}; observe more variables, or raise --max-frontier", o.line);
+                    }
                 }
             }
             Ok(())
         })?;
         let mut kept = HashMap::new();
         let mut matched = Vec::with_capacity(found.len());
-        for (state, r, via) in found {
+        for &(state, r, via) in &found {
             let parent = self.keep(r, &tmp, &mut kept);
             self.nodes.push(Node { state, parent: Some(parent), via, line: Some(o.line) });
             matched.push(self.nodes.len() - 1);
         }
-        Ok(matched)
+        let keep_len = self.nodes.len();
+        for (j, r, via) in extra {
+            let parent = self.keep(r, &tmp, &mut kept);
+            self.nodes.push(Node { state: found[j].0, parent: Some(parent), via, line: Some(o.line) });
+        }
+        Ok((matched, keep_len))
     }
 
     /// The first failure among the nodes from `first` on, which hold every state kept since
     /// the frontier: each after its parent, so the earliest failure on a path is found first
-    fn check_from(&self, first: usize) -> Result<Option<Failed>> {
+    fn check_from(&mut self, first: usize) -> Result<Option<Failed>> {
         let live = &P::meta().live;
         let mut state_bits = vec![0u64; live.state_atoms.div_ceil(64).max(1)];
         let mut step_bits = vec![0u64; live.step_atoms.div_ceil(64).max(1)];
@@ -354,18 +380,35 @@ impl<P: Spec> Engine<'_, P> {
             match (n.via, n.parent) {
                 (Via::Init, _) if !self.checks.init.is_empty() => {
                     state_bits.fill(0);
-                    let failed = P::live_state(&n.state, true, &mut state_bits);
-                    if failed != 0 {
-                        return Ok(Some(Failed { node: id, kind: "property evaluation error", name: atom_property(self.checks.init, failed - 1) }));
-                    }
-                    if let Some((p, _)) = self.checks.init.iter().find(|(_, a)| !holds(&state_bits, *a)) {
+                    // the state atoms are evaluated in order up to the first error, which may
+                    // be an unchecked temporal property's: the atoms before it are known
+                    let known = match P::live_state(&n.state, true, &mut state_bits) {
+                        0 => u32::MAX,
+                        f if self.checks.init.iter().any(|(_, a)| *a == f - 1) => {
+                            return Ok(Some(Failed { node: id, kind: "property evaluation error", name: atom_property(self.checks.init, f - 1) }));
+                        }
+                        f => f - 1,
+                    };
+                    if let Some((p, _)) = self.checks.init.iter().find(|(_, a)| *a < known && !holds(&state_bits, *a)) {
                         return Ok(Some(Failed { node: id, kind: "initial-state property", name: p.to_string() }));
+                    }
+                    for (p, _) in self.checks.init.iter().filter(|(_, a)| *a > known) {
+                        let why = format!(
+                            "initial-state property {p} is unchecked on a state matched at line {}: its atom comes after {}, of a temporal property conform does not check, which raised an evaluation error first",
+                            n.line.unwrap_or(0),
+                            P::meta().live.atom_names.get(known as usize).copied().unwrap_or("an atom")
+                        );
+                        if !self.notes.contains(&why) {
+                            self.notes.push(why);
+                        }
                     }
                 }
                 (Via::Slot(_), Some(parent)) if !self.checks.action.is_empty() => {
                     step_bits.fill(0);
-                    let failed = P::live_step(&self.nodes[parent].state, &n.state, true, &mut step_bits);
-                    if failed != 0 {
+                    let failed = P::live_step(&self.nodes[parent].state, &self.nodes[id].state, true, &mut step_bits);
+                    // the `[][A]_v` atoms are evaluated before any other, so an error in another
+                    // (an unchecked temporal property's) leaves them all known
+                    if failed != 0 && self.checks.action.iter().any(|(_, a)| *a == failed - 1) {
                         return Ok(Some(Failed { node: id, kind: "property evaluation error", name: atom_property(self.checks.action, failed - 1) }));
                     }
                     if let Some((p, _)) = self.checks.action.iter().find(|(_, a)| !holds(&step_bits, *a)) {
@@ -419,7 +462,7 @@ impl<P: Spec> Engine<'_, P> {
         let mut near = Nearest::new(self.c.nearest);
         let mut offer = |t: &P::St, parent: Option<Ref>, via: Via| -> Result<()> {
             let diff = wrong::<P>(o, t, true)?;
-            near.offer(key::<P>(t), Candidate { state: *t, parent, via, diff, action_ok: allowed(o, via) });
+            near.offer(Candidate { key: key::<P>(t), state: *t, parent, via, diff, action_ok: allowed(o, via) });
             Ok(())
         };
         let tmp = match frontier {
@@ -500,15 +543,17 @@ impl<P: Spec> Engine<'_, P> {
                     out["trace"] = self.trace(id)?;
                 }
                 // a successor the model could not build never matches, and says why here
-                let mut notes = Vec::new();
-                for &id in f.iter().take(self.c.nearest.max(1)) {
-                    match P::overflow_action(&self.nodes[id].state) {
-                        Some(OverflowAction::Slot(k)) => notes.push(format!("from a state matched at line {}, action {} overflowed the state encoding or raised an evaluation error, so its successors are missing", prev_line.unwrap_or(0), trace::op_name(slot_name::<P>(k)))),
-                        Some(OverflowAction::Unnamed) => notes.push(format!("from a state matched at line {}, an action overflowed the state encoding or raised an evaluation error, so its successors are missing", prev_line.unwrap_or(0))),
-                        None => {}
+                let mut notes: Vec<String> = Vec::new();
+                for &id in f {
+                    let note = match P::overflow_action(&self.nodes[id].state) {
+                        Some(OverflowAction::Slot(k)) => format!("from a state matched at line {}, action {} overflowed the state encoding or raised an evaluation error, so its successors are missing", prev_line.unwrap_or(0), trace::op_name(slot_name::<P>(k))),
+                        Some(OverflowAction::Unnamed) => format!("from a state matched at line {}, an action overflowed the state encoding or raised an evaluation error, so its successors are missing", prev_line.unwrap_or(0)),
+                        None => continue,
+                    };
+                    if !notes.contains(&note) {
+                        notes.push(note);
                     }
                 }
-                notes.dedup();
                 if !notes.is_empty() {
                     out["notes"] = json!(notes);
                 }
@@ -554,7 +599,7 @@ pub fn run<P: Spec>(args: &GenArgs, c: &ConformArgs) -> Result<Value> {
     }
     let unchecked: Vec<&str> = meta.live.checks.iter().map(|(p, _, _)| *p).collect();
     let checked_props: Vec<&str> = checks.init.iter().chain(checks.action).map(|(p, _)| *p).collect();
-    let mut e = Engine::<P> { c, nodes: Vec::new(), checks, explored: 0, frontier_max: 0 };
+    let mut e = Engine::<P> { c, nodes: Vec::new(), checks, explored: 0, frontier_max: 0, notes: Vec::new() };
 
     let first = &log.steps[0];
     let mut initial = Vec::new();
@@ -573,7 +618,7 @@ pub fn run<P: Spec>(args: &GenArgs, c: &ConformArgs) -> Result<Value> {
     let mut frontier: Vec<usize> = Vec::new();
     for (i, o) in log.steps.iter().enumerate() {
         let kept_from = e.nodes.len();
-        let next = if i == 0 { std::mem::take(&mut initial) } else { e.advance(&frontier, o)? };
+        let (next, keep_len) = if i == 0 { (std::mem::take(&mut initial), e.nodes.len()) } else { e.advance(&frontier, o)? };
         if next.is_empty() {
             let (verdict, prev) = if i == 0 { ("init_mismatch", None) } else { ("transition_mismatch", Some(frontier.as_slice())) };
             outcome = json!({"verdict": verdict, "mismatch": e.mismatch(prev, o, &log)?});
@@ -587,7 +632,10 @@ pub fn run<P: Spec>(args: &GenArgs, c: &ConformArgs) -> Result<Value> {
             outcome = json!({"verdict": "violation", "violation": e.violation(&f)?});
             break;
         }
+        // the other steps into the matches are checked, and no later line steps from them
+        e.nodes.truncate(keep_len);
     }
+    notes.append(&mut e.notes);
 
     let conforms = outcome["verdict"] == "conforms";
     let mut report = json!({

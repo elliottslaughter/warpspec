@@ -33,14 +33,14 @@ A value matches the TLA+ values whose JSON forms it has, as `warpspec check --js
 | an integer | that integer |
 | `true`, `false` | that Boolean |
 | a string | the string, or the model value of that name |
-| an array | a sequence, or a function on `1..n`, with these elements in order; or a set of these elements in any order, repeats ignored |
-| an object | a record with exactly these fields, or a function whose domain prints as these keys: integers in decimal, Booleans as `TRUE` and `FALSE`, strings and model values as themselves |
+| an array | a sequence, or a function on `1..n`, with these elements in order; or a set of these elements in any order, repeats ignored; or, when every element is a `[key, value]` pair, a function with exactly these pairs |
+| an object | a record with exactly these fields, a function whose domain prints as these keys (integers in decimal, Booleans as `TRUE` and `FALSE`, strings and model values as themselves), or a sequence whose indices print as these keys |
 | `{"#tup": [...]}` | a sequence or a function on `1..n` only |
 | `{"#set": [...]}` | a set only |
 | `{"#map": [[k, v], ...]}` | a function (or a record or sequence) with exactly these pairs, for keys an object cannot hold |
 | `{"#bigint": "123"}` | that integer |
 
-The `#` forms are the [Informal Trace Format](https://apalache-mc.org/docs/adr/015adr-trace.html)'s. Numbers with a fraction or beyond 64 bits, and `null`, are refused.
+The `#` forms are the [Informal Trace Format](https://apalache-mc.org/docs/adr/015adr-trace.html)'s, and only an object whose one key is `#set`, `#tup`, `#map` or `#bigint` is read as one: any other key starting with `#` is a plain field or key. Sets and records compare in any order, nested ones included. Numbers with a fraction or beyond 64 bits, and `null`, are refused.
 
 ### Action names
 
@@ -55,21 +55,23 @@ The first line is matched against `Init`'s states (those the `CONSTRAINT` keeps)
 - by one step of `Next`, after up to `--hidden N` steps the log did not record (0 by default). A line's action applies to its own step, not to the hidden ones before it
 - by a stuttering step, which repeats the state, unless `--no-stutter`. A line that names an action never matches a stuttering step
 
-Successors the `CONSTRAINT` prunes never match, as they are not states of the model. The states a line matches, deduplicated by their values (not by a `VIEW` or `SYMMETRY`), are where the next line starts. Each keeps the first path found to it, the one with the fewest hidden steps, and that path is the one reported and checked.
+Successors the `CONSTRAINT` prunes never match, as they are not states of the model. The states a line matches, deduplicated by their values (not by a `VIEW` or `SYMMETRY`), are where the next line starts. Each keeps the first path found to it, the one with the fewest hidden steps, which traces and later lines extend.
 
 `--max-frontier N` (default 2^20) bounds the states one line may match and the states one hidden step may reach; past it the command stops with exit code 1, as a log that observes too little, or too many hidden steps, makes the search as large as the model's.
 
 ## Checks along the log
 
-The cfg's invariants are checked on every matched state and on the hidden states on its path. The initial-state `PROPERTIES` are checked on the first line's matches, and the `[][A]_v` `PROPERTIES` on every step of `Next` on those paths. The first failure stops the command with exit code 22, as TLC stops at its first violation, with the behavior that leads to it. A state fails when it is consistent with the log up to its line, even when a later line would rule it out, as in TLC's trace validation, which checks every state of the graph of behaviors that fit the log.
+The cfg's invariants are checked on every matched state and on the hidden states before it. The initial-state `PROPERTIES` are checked on the first line's matches. The `[][A]_v` `PROPERTIES` are checked on every step of `Next` into a matched state: when several matched states of the previous line step to the same state, each of those steps is checked, not only the one on the path kept. Between hidden states, each state is reached once, by the first step found to it, so with `--hidden` above 0 a step into a hidden state the search had already reached another way is not checked.
 
-Temporal `PROPERTIES` (`<>P`, `~>`, fairness) are not checked: no finite log violates them. The report lists them under `unchecked_properties`. `--no-invariants` checks neither the invariants nor the `PROPERTIES`, and `--skip-liveness` drops the `PROPERTIES` from the model, as for `check`.
+The first failure stops the command with exit code 22, as TLC stops at its first violation, with the behavior that leads to it. A state fails when it is consistent with the log up to its line, even when a later line would rule it out, as in TLC's trace validation.
+
+Temporal `PROPERTIES` (`<>P`, `~>`, fairness) are not checked: no finite log violates them. The report lists them under `unchecked_properties`, and an evaluation error in one is not a failure. As the generated model evaluates a state's property atoms in order and stops at the first error, an initial-state property whose atom comes after the erroring one is unchecked on that state, which a note says. A `PROPERTY` of the form `[]P`, with `P` a state predicate, is an invariant to `warpspec`, as it is to TLC, so it is checked as one and stays checked under `--skip-liveness`. `--no-invariants` checks neither the invariants nor the `PROPERTIES`, and `--skip-liveness` drops the other `PROPERTIES` from the model, as for `check`.
 
 ## When the log does not conform
 
 The report names the first line no state matches, what it observed, and the candidates nearest to it: `Init`'s states for the first line, else every state the previous line's matches reach as the matching does (stuttering, and up to `--hidden` + 1 steps). Candidates are ranked by how many observed variables they get wrong, plus one when their action is not the one the line names; on a tie, one with the line's action comes first, then a step of `Next` before a stuttering step, then the order the search met them. For each it gives the actions from the matched state, its state, and each wrong variable with the log's value and the spec's. A transition mismatch also gives the states the previous line matched and the behavior up to the state the nearest candidate steps from. `--nearest N` (default 3) sets how many matched states and candidates are shown.
 
-When a matched state has a successor the model could not compute (a value outside the state encoding, or an error TLC raises too), the report notes the action, as that step can never match.
+When any state the previous line matched has a successor the model could not compute (a value outside the state encoding, or an error TLC raises too), the report notes the action, once per action, as that step can never match.
 
 ## Exit codes
 
