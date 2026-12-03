@@ -2520,10 +2520,18 @@ const VIEW_PATH: &str = "(VIEW)";
 
 /// Whether `a` reads a state variable, through the definitions it names, as TLC's level
 /// analysis decides whether a definition is a constant
-fn reads_state(g: &Gen, a: &Ast, seen: &mut HashSet<usize>) -> bool {
+/// Whether `a` is above SANY's constant level, through the definitions it names: it reads a
+/// variable, or primes, `UNCHANGED`, `[A]_v`, `\cdot`, `ENABLED` or a temporal operator raise
+/// it. TLC evaluates a constant-level definition once at startup and leaves the others be
+fn above_constant(g: &Gen, a: &Ast, seen: &mut HashSet<usize>) -> bool {
+    match a {
+        Ast::Prime(_) | Ast::Unchanged(_) | Ast::BoxAction(..) | Ast::Temporal(..) => return true,
+        Ast::Bin(op, ..) if *op == act::CDOT => return true,
+        _ => {}
+    }
     if warpspec_syntax::lower::children(a)
         .into_iter()
-        .any(|c| reads_state(g, c, seen))
+        .any(|c| above_constant(g, c, seen))
     {
         return true;
     }
@@ -2538,7 +2546,7 @@ fn reads_state(g: &Gen, a: &Ast, seen: &mut HashSet<usize>) -> bool {
         return true;
     }
     match g.defs.get(n) {
-        Some(d) if seen.insert(&d.body as *const Ast as usize) => reads_state(g, &d.body, seen),
+        Some(d) if seen.insert(&d.body as *const Ast as usize) => above_constant(g, &d.body, seen),
         _ => false,
     }
 }
@@ -2573,7 +2581,7 @@ fn failing_view(n: &str, why: &str, notes: &mut Vec<String>) -> Result<(ViewCode
 /// derives from the staged value, so every view a state can have is encoded and none widens.
 /// `kept` is whether TLC keeps the view a definition rather than its constant value: a
 /// numeral or string literal, or a definition the cfg substitutes for `n`, which TLC accepts
-/// even when it reads no variable
+/// even when it is constant-level
 fn view_code<'a>(
     g: &Gen<'a>,
     n: &str,
@@ -2584,13 +2592,17 @@ fn view_code<'a>(
 ) -> Result<(ViewCode, String)> {
     let mut cx = Cx::on("s");
     let v = match g.ev(&mut cx, &None, body) {
-        // TLC evaluates a view that reads no variable once, at startup, and rejects it when
-        // that succeeds; one whose evaluation fails stays an expression, failing per state
-        Ok(V::C(_))
-            if !kept && cx.checks.is_empty() && !reads_state(g, body, &mut HashSet::new()) =>
+        // TLC evaluates a constant-level view once, at startup, and rejects it when that
+        // succeeds; one whose evaluation or normalization fails, such as {TRUE, 1}, stays an
+        // expression, failing per state, and `ENABLED` lifts a view above constant level
+        Ok(V::C(c))
+            if !kept
+                && cx.checks.is_empty()
+                && !Gen::unnormalizable(&c)
+                && !above_constant(g, body, &mut HashSet::new()) =>
         {
             bail!(
-                "VIEW {n} reads no variable, and TLC rejects such a view (\"The view function {n} cannot be a constant\")"
+                "VIEW {n} is a constant, and TLC rejects such a view (\"The view function {n} cannot be a constant\")"
             );
         }
         Ok(v) if Gen::fingerprint_fails(&v) => {
@@ -2935,7 +2947,7 @@ mod tests {
     /// cannot fingerprint, stops the run at the first state the constraints keep
     #[test]
     fn view_errors_and_substitutions_follow_tlc() {
-        let main = "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nZero == 0\nPass == x\nNatPair == <<x, Nat>>\nMixed == {TRUE, x}\nPicky == Assert(x < 2, \"bad view\")\nDivZero == 1 \\div 0\nLow == x < 5\nNone == x > 5\nSometimes == IF x = 0 THEN {TRUE} ELSE {TRUE, 1}\nTups == IF x = 0 THEN {<<1>>} ELSE {<<1>>, <<TRUE>>}\nTupRec == IF x = 0 THEN {<<1>>} ELSE {<<1>>, [a |-> 1]}\nNatOnly == Nat\nSeven == 7\nYes == TRUE\nWord == \"w\"\nSum == 1 + 1\nFn == [i \\in 1..2 |-> i]";
+        let main = "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nZero == 0\nPass == x\nNatPair == <<x, Nat>>\nMixed == {TRUE, x}\nPicky == Assert(x < 2, \"bad view\")\nDivZero == 1 \\div 0\nLow == x < 5\nNone == x > 5\nSometimes == IF x = 0 THEN {TRUE} ELSE {TRUE, 1}\nTups == IF x = 0 THEN {<<1>>} ELSE {<<1>>, <<TRUE>>}\nTupRec == IF x = 0 THEN {<<1>>} ELSE {<<1>>, [a |-> 1]}\nNatOnly == Nat\nSeven == 7\nYes == TRUE\nWord == \"w\"\nSum == 1 + 1\nFn == [i \\in 1..2 |-> i]\nEnTrue == ENABLED TRUE\nMixedConst == {TRUE, 1}";
         let cfg = |rest: &str| format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{rest}");
         let run = |rest: &str| {
             compile_model("view-err", &[("Main", main)], &cfg(rest))
@@ -2955,6 +2967,10 @@ mod tests {
             ("VIEW Pass\nCONSTANT Pass <- Fn\n", 1, false, false),
             ("VIEW Pass\nCONSTANT Pass <- NatOnly\n", 0, true, true),
             ("VIEW Pass\nCONSTANT Pass <- DivZero\n", 0, true, true),
+            // ENABLED lifts it above constant level, so TLC never evaluates it ahead
+            ("VIEW EnTrue\n", 1, false, false),
+            // TLC fails to normalize it ahead, so it stays a definition and fails per state
+            ("VIEW MixedConst\n", 0, true, true),
             ("VIEW NatPair\n", 0, true, true),
             ("VIEW Mixed\n", 0, true, true),
             // the view is TRUE wherever it holds, so x = 0 stands for x = 1, and x = 2 fails
@@ -2985,7 +3001,7 @@ mod tests {
                 "{v}: {err:?}"
             );
         }
-        // TLC rejects a view that reads no variable once it evaluates, as a constant, except
+        // TLC rejects a constant-level view once it evaluates, as a constant, except
         // a numeral or string literal, which it never evaluates ahead, or a substitute for the
         // view; a substitute with a cfg value is that value
         for v in [
