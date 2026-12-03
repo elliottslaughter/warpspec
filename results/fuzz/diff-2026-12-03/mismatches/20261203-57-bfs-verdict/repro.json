@@ -1,0 +1,269 @@
+{
+  "campaign_seed": 20261203,
+  "dfid_depth": 4,
+  "features": [
+    "action_param",
+    "append",
+    "check_deadlock",
+    "concat",
+    "div",
+    "domain",
+    "except",
+    "forall",
+    "function",
+    "function_literal",
+    "head",
+    "local_def",
+    "negative_literal",
+    "negative_range",
+    "selectseq",
+    "sequence",
+    "subseq"
+  ],
+  "index": 57,
+  "minimized": {
+    "budget_exhausted": true,
+    "check": {
+      "result": {
+        "mismatches": [
+          {
+            "check": "bfs",
+            "field": "verdict",
+            "reference": "invariant TypeOK",
+            "reference_kind": "invariant",
+            "warpspec": "pass",
+            "warpspec_kind": "pass"
+          }
+        ],
+        "status": "mismatch"
+      },
+      "runs": {
+        "tlc-folded/bfs": {
+          "detail": "",
+          "outcome": {
+            "kind": "pass"
+          },
+          "stats": {
+            "depth": 3,
+            "distinct": 3,
+            "generated": 3
+          },
+          "trace": null,
+          "violations": null
+        },
+        "tlc/bfs": {
+          "detail": "Error: Invariant TypeOK is violated.",
+          "outcome": {
+            "kind": "invariant",
+            "name": "TypeOK"
+          },
+          "stats": {
+            "depth": 3,
+            "distinct": 3,
+            "generated": 4
+          },
+          "trace": 4,
+          "violations": null
+        },
+        "warpspec/bfs": {
+          "detail": "",
+          "outcome": {
+            "kind": "pass"
+          },
+          "stats": {
+            "depth": 1,
+            "distinct": 1,
+            "generated": 2
+          },
+          "trace": null,
+          "violations": null
+        }
+      }
+    },
+    "size": 23,
+    "steps": 23,
+    "tests": 150
+  },
+  "mismatch": {
+    "check": "bfs",
+    "field": "verdict",
+    "reference": "invariant Inv2",
+    "reference_kind": "invariant",
+    "warpspec": "pass",
+    "warpspec_kind": "pass"
+  },
+  "original": {
+    "runs": {
+      "tlc-folded/bfs": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 4,
+          "distinct": 4,
+          "generated": 11
+        },
+        "trace": null,
+        "violations": null
+      },
+      "tlc-folded/continue": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 4,
+          "distinct": 4,
+          "generated": 11
+        },
+        "trace": null,
+        "violations": {}
+      },
+      "tlc-folded/dfid-4": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": null,
+          "distinct": 4,
+          "generated": 13
+        },
+        "trace": null,
+        "violations": null
+      },
+      "tlc/bfs": {
+        "detail": "Error: Invariant Inv2 is violated.",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv2"
+        },
+        "stats": {
+          "depth": 1,
+          "distinct": 1,
+          "generated": 2
+        },
+        "trace": 2,
+        "violations": null
+      },
+      "tlc/continue": {
+        "detail": "Error: Invariant Inv2 is violated.",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv2"
+        },
+        "stats": {
+          "depth": 4,
+          "distinct": 4,
+          "generated": 13
+        },
+        "trace": 2,
+        "violations": {
+          "Inv2": 2
+        }
+      },
+      "tlc/dfid-4": {
+        "detail": "Error: Invariant Inv2 is violated.",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv2"
+        },
+        "stats": {
+          "depth": null,
+          "distinct": 1,
+          "generated": 2
+        },
+        "trace": 2,
+        "violations": null
+      },
+      "warpspec/bfs": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 2,
+          "distinct": 2,
+          "generated": 7
+        },
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/compact": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 2,
+          "distinct": 2,
+          "generated": 7
+        },
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/continue": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 2,
+          "distinct": 2,
+          "generated": 7
+        },
+        "trace": null,
+        "violations": {}
+      },
+      "warpspec/dfid-4": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 2,
+          "distinct": 2,
+          "generated": 10
+        },
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/threads-4": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 2,
+          "distinct": 2,
+          "generated": 7
+        },
+        "trace": null,
+        "violations": null
+      }
+    },
+    "size": 221
+  },
+  "reproduce": "cargo xtask fuzz diff --seed 20261203 --only 57 --checks bfs --out <dir>",
+  "signature": {
+    "check": "bfs",
+    "field": "verdict",
+    "kinds": [
+      "invariant",
+      "pass"
+    ]
+  },
+  "spec_seed": 17181530501028463962,
+  "warpspec": [
+    "check",
+    "Fuzz.tla",
+    "Fuzz.cfg",
+    "--cpu",
+    "--json",
+    "--threads",
+    "1",
+    "--cache-dir",
+    "~/.cache/tla-gpu/fuzz-diff/diff-2026-12-03/warpspec-cache"
+  ]
+}

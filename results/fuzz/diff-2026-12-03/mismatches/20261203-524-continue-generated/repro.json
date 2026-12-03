@@ -1,0 +1,288 @@
+{
+  "campaign_seed": 20261203,
+  "dfid_depth": 5,
+  "features": [
+    "action_param",
+    "bool_var",
+    "div",
+    "except",
+    "forall",
+    "function",
+    "function_literal",
+    "head",
+    "local_def",
+    "mod",
+    "negative_literal",
+    "negative_range",
+    "nondet_init",
+    "variant_record"
+  ],
+  "index": 524,
+  "minimized": {
+    "budget_exhausted": false,
+    "check": {
+      "result": {
+        "mismatches": [
+          {
+            "check": "continue",
+            "field": "distinct",
+            "reference": "1",
+            "reference_kind": "pass",
+            "warpspec": "2",
+            "warpspec_kind": "pass"
+          },
+          {
+            "check": "continue",
+            "field": "generated",
+            "reference": "2",
+            "reference_kind": "pass",
+            "warpspec": "3",
+            "warpspec_kind": "pass"
+          },
+          {
+            "check": "continue",
+            "field": "depth",
+            "reference": "1",
+            "reference_kind": "pass",
+            "warpspec": "2",
+            "warpspec_kind": "pass"
+          }
+        ],
+        "status": "mismatch"
+      },
+      "runs": {
+        "tlc-folded/continue": {
+          "detail": "",
+          "outcome": {
+            "kind": "pass"
+          },
+          "stats": {
+            "depth": 1,
+            "distinct": 1,
+            "generated": 1
+          },
+          "trace": null,
+          "violations": {}
+        },
+        "tlc/continue": {
+          "detail": "",
+          "outcome": {
+            "kind": "pass"
+          },
+          "stats": {
+            "depth": 1,
+            "distinct": 1,
+            "generated": 2
+          },
+          "trace": null,
+          "violations": {}
+        },
+        "warpspec/bfs": {
+          "detail": "",
+          "outcome": {
+            "kind": "pass"
+          },
+          "stats": {
+            "depth": 2,
+            "distinct": 2,
+            "generated": 3
+          },
+          "trace": null,
+          "violations": null
+        },
+        "warpspec/continue": {
+          "detail": "",
+          "outcome": {
+            "kind": "pass"
+          },
+          "stats": {
+            "depth": 2,
+            "distinct": 2,
+            "generated": 3
+          },
+          "trace": null,
+          "violations": {}
+        }
+      }
+    },
+    "size": 30,
+    "steps": 15,
+    "tests": 85
+  },
+  "mismatch": {
+    "check": "continue",
+    "field": "generated",
+    "reference": "3",
+    "reference_kind": "pass",
+    "warpspec": "4",
+    "warpspec_kind": "pass"
+  },
+  "original": {
+    "runs": {
+      "tlc-folded/bfs": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 1,
+          "distinct": 2,
+          "generated": 2
+        },
+        "trace": null,
+        "violations": null
+      },
+      "tlc-folded/continue": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 1,
+          "distinct": 2,
+          "generated": 2
+        },
+        "trace": null,
+        "violations": {}
+      },
+      "tlc-folded/dfid-5": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": null,
+          "distinct": 2,
+          "generated": 2
+        },
+        "trace": null,
+        "violations": null
+      },
+      "tlc/bfs": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 1,
+          "distinct": 2,
+          "generated": 3
+        },
+        "trace": null,
+        "violations": null
+      },
+      "tlc/continue": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 1,
+          "distinct": 2,
+          "generated": 3
+        },
+        "trace": null,
+        "violations": {}
+      },
+      "tlc/dfid-5": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": null,
+          "distinct": 2,
+          "generated": 3
+        },
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/bfs": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 2,
+          "distinct": 3,
+          "generated": 4
+        },
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/compact": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 2,
+          "distinct": 3,
+          "generated": 4
+        },
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/continue": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 2,
+          "distinct": 3,
+          "generated": 4
+        },
+        "trace": null,
+        "violations": {}
+      },
+      "warpspec/dfid-5": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 2,
+          "distinct": 3,
+          "generated": 5
+        },
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/threads-4": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 2,
+          "distinct": 3,
+          "generated": 4
+        },
+        "trace": null,
+        "violations": null
+      }
+    },
+    "size": 237
+  },
+  "reproduce": "cargo xtask fuzz diff --seed 20261203 --only 524 --checks continue --out <dir>",
+  "signature": {
+    "check": "continue",
+    "field": "generated",
+    "kinds": null
+  },
+  "spec_seed": 13127869517505476259,
+  "warpspec": [
+    "check",
+    "Fuzz.tla",
+    "Fuzz.cfg",
+    "--cpu",
+    "--json",
+    "--threads",
+    "1",
+    "--cache-dir",
+    "~/.cache/tla-gpu/fuzz-diff/diff-2026-12-03/warpspec-cache",
+    "--continue",
+    "--no-deadlock"
+  ]
+}

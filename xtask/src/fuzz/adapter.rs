@@ -352,18 +352,18 @@ struct ReportError {
 
 /// A generation stop's message that is a Rust panic, or none, as after a signal: warpspec
 /// writes "no error message" for a generator that died with nothing on stderr
-fn generator_crashed(message: &str) -> bool {
+pub(crate) fn generator_crashed(message: &str) -> bool {
     message.is_empty() || message == "no error message" || message.contains("panicked at")
 }
 
 /// A generation stop on an initial value outside the range or shape warpspec inferred for its
 /// variable. Init itself produced the value, so the inferred encoding is wrong rather than the
 /// spec unsupported, and treating it as a refusal would hide that
-fn init_outside_encoding(message: &str) -> bool {
+pub(crate) fn init_outside_encoding(message: &str) -> bool {
     message.contains("initial value ") && message.contains(" does not fit ")
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

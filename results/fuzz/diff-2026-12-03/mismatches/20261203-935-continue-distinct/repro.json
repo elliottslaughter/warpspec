@@ -1,0 +1,272 @@
+{
+  "campaign_seed": 20261203,
+  "dfid_depth": 3,
+  "features": [
+    "action_param",
+    "bool_var",
+    "choose",
+    "div",
+    "head",
+    "int_var",
+    "mod",
+    "negative_literal",
+    "negative_range",
+    "nondet_init",
+    "nondet_update"
+  ],
+  "index": 935,
+  "minimized": {
+    "budget_exhausted": false,
+    "check": {
+      "result": {
+        "mismatches": [
+          {
+            "check": "continue",
+            "field": "distinct",
+            "reference": "2",
+            "reference_kind": "pass",
+            "warpspec": "3",
+            "warpspec_kind": "pass"
+          },
+          {
+            "check": "continue",
+            "field": "generated",
+            "reference": "3",
+            "reference_kind": "pass",
+            "warpspec": "4",
+            "warpspec_kind": "pass"
+          },
+          {
+            "check": "continue",
+            "field": "depth",
+            "reference": "2",
+            "reference_kind": "pass",
+            "warpspec": "3",
+            "warpspec_kind": "pass"
+          }
+        ],
+        "status": "mismatch"
+      },
+      "runs": {
+        "tlc/continue": {
+          "detail": "",
+          "outcome": {
+            "kind": "pass"
+          },
+          "stats": {
+            "depth": 2,
+            "distinct": 2,
+            "generated": 3
+          },
+          "trace": null,
+          "violations": {}
+        },
+        "warpspec/bfs": {
+          "detail": "",
+          "outcome": {
+            "kind": "pass"
+          },
+          "stats": {
+            "depth": 3,
+            "distinct": 3,
+            "generated": 4
+          },
+          "trace": null,
+          "violations": null
+        },
+        "warpspec/continue": {
+          "detail": "",
+          "outcome": {
+            "kind": "pass"
+          },
+          "stats": {
+            "depth": 3,
+            "distinct": 3,
+            "generated": 4
+          },
+          "trace": null,
+          "violations": {}
+        }
+      }
+    },
+    "size": 14,
+    "steps": 16,
+    "tests": 78
+  },
+  "mismatch": {
+    "check": "continue",
+    "field": "distinct",
+    "reference": "9",
+    "reference_kind": "pass",
+    "warpspec": "7",
+    "warpspec_kind": "pass"
+  },
+  "original": {
+    "runs": {
+      "tlc-folded/bfs": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 4,
+          "distinct": 9,
+          "generated": 154
+        },
+        "trace": null,
+        "violations": null
+      },
+      "tlc-folded/continue": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 4,
+          "distinct": 9,
+          "generated": 154
+        },
+        "trace": null,
+        "violations": {}
+      },
+      "tlc-folded/dfid-3": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": null,
+          "distinct": 8,
+          "generated": 102
+        },
+        "trace": null,
+        "violations": null
+      },
+      "tlc/bfs": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 4,
+          "distinct": 9,
+          "generated": 154
+        },
+        "trace": null,
+        "violations": null
+      },
+      "tlc/continue": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 4,
+          "distinct": 9,
+          "generated": 154
+        },
+        "trace": null,
+        "violations": {}
+      },
+      "tlc/dfid-3": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": null,
+          "distinct": 8,
+          "generated": 102
+        },
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/bfs": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 3,
+          "distinct": 7,
+          "generated": 122
+        },
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/compact": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 3,
+          "distinct": 7,
+          "generated": 122
+        },
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/continue": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 3,
+          "distinct": 7,
+          "generated": 122
+        },
+        "trace": null,
+        "violations": {}
+      },
+      "warpspec/dfid-3": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 3,
+          "distinct": 7,
+          "generated": 102
+        },
+        "trace": null,
+        "violations": null
+      },
+      "warpspec/threads-4": {
+        "detail": "",
+        "outcome": {
+          "kind": "pass"
+        },
+        "stats": {
+          "depth": 3,
+          "distinct": 7,
+          "generated": 122
+        },
+        "trace": null,
+        "violations": null
+      }
+    },
+    "size": 170
+  },
+  "reproduce": "cargo xtask fuzz diff --seed 20261203 --only 935 --checks continue --out <dir>",
+  "signature": {
+    "check": "continue",
+    "field": "distinct",
+    "kinds": null
+  },
+  "spec_seed": 1382295975628580661,
+  "warpspec": [
+    "check",
+    "Fuzz.tla",
+    "Fuzz.cfg",
+    "--cpu",
+    "--json",
+    "--threads",
+    "1",
+    "--cache-dir",
+    "~/.cache/tla-gpu/fuzz-diff/diff-2026-12-03/warpspec-cache",
+    "--continue",
+    "--no-deadlock"
+  ]
+}
