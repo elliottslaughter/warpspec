@@ -22,16 +22,18 @@
 # npm gets the same binaries once the release is published: warpspec-linux-x64-gnu,
 # warpspec-linux-arm64-gnu, warpspec-darwin-arm64, warpspec-darwin-x64 and
 # warpspec-win32-x64-msvc each hold one archive's warpspec and tla-gpu-gen, and the unscoped
-# warpspec package lists them as optionalDependencies and runs the right one from a Node shim (npm/README.md). npm trusts this workflow and its npm
-# environment through OIDC, so no token is stored; each publish skips versions npm already
-# has, so "Re-run failed jobs" finishes a partial release. Running the workflow by hand with
+# warpspec package lists them as optionalDependencies and runs the right one from a Node
+# shim (npm/README.md). npm trusts this workflow and its npm environment through OIDC, so
+# no token is stored; each publish skips versions npm already has, so "Re-run failed jobs"
+# finishes a partial release. Running the workflow by hand with
 # an existing published tag publishes only npm, from that release's archives.
 #
-# Each archive holds warpspec and the generator it runs, tla-gpu-gen. warpspec compiles
-# every spec with the user's cargo, and its GPU mode loads the CUDA driver at run time, so
-# neither binary links CUDA. Linux ships as glibc: cargo-zigbuild links against glibc 2.28
-# instead of the runner's newer one. Windows links the MSVC runtime statically, so the
-# binaries need no Visual C++ redistributable, and checks on the CPU only.
+# Each archive holds warpspec and the generator it runs, tla-gpu-gen. warpspec checks on the
+# CPU with its built-in Cranelift JIT, so a check needs no cargo or C compiler; the NVIDIA GPU
+# path loads the CUDA driver at run time and the Apple silicon path uses Metal, so neither
+# binary links CUDA. Linux ships as glibc: cargo-zigbuild links against glibc 2.28 instead of
+# the runner's newer one. Windows links the MSVC runtime statically, so the binaries need no
+# Visual C++ redistributable.
 #
 # Pull requests that touch the release files, the npm packages or the CLI build and check the
 # archives, then pack and install the npm packages and run warpspec through them, without
@@ -67,6 +69,13 @@ on:
       - gen/**
       - host/**
       - syntax/**
+      - cranelift/**
+      - cuda/**
+      - intern/**
+      - lir/**
+      - metal/**
+      - ptx/**
+      - trace/**
       - model/*.rs
       - kernels/**
       - Cargo.toml
@@ -301,7 +310,8 @@ jobs:
 
       # the archived binaries check the skill's example and a violating spec from a
       # directory outside the checkout, so a release never ships a warpspec that can't
-      # find its generator or compile a runner from its embedded sources
+      # find its generator, and its default CPU check runs on the Cranelift JIT rather than
+      # falling back to rustc
       - name: Check specs with the archived binaries
         shell: bash
         run: |
@@ -317,7 +327,7 @@ jobs:
           "$bin" --version
           "$bin" check Lock.tla --cpu --json --cache-dir "$RUNNER_TEMP/cache" > lock.json
           cat lock.json
-          jq -e '.result == "ok" and .stats.distinct == 20 and .stats.generated == 49 and .stats.depth == 5' lock.json
+          jq -e '.result == "ok" and .stats.distinct == 20 and .stats.generated == 49 and .stats.depth == 5 and .cpu_backend == "jit"' lock.json
           status=0
           "$bin" check Jugs.tla --cpu --json --cache-dir "$RUNNER_TEMP/cache" > jugs.json || status=$?
           cat jugs.json

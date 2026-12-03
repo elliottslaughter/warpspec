@@ -82,6 +82,48 @@ expand_dest() {
     printf '%s\n' "$dest"
 }
 
+# the glibc version of a Linux host, or nothing on musl (Alpine) and other libcs
+glibc_version() {
+    if command -v getconf > /dev/null 2>&1; then
+        v=$(getconf GNU_LIBC_VERSION 2>/dev/null) || v=""
+        case "$v" in
+            "glibc "*)
+                printf '%s\n' "${v#glibc }"
+                return 0
+                ;;
+        esac
+    fi
+    if command -v ldd > /dev/null 2>&1; then
+        # glibc's ldd prints "ldd (GNU libc) 2.35" first; musl's names musl
+        v=$(ldd --version 2>&1 | head -n 1) || v=""
+        case "$v" in
+            *GNU* | *GLIBC* | *glibc*)
+                printf '%s\n' "${v##* }"
+                return 0
+                ;;
+        esac
+    fi
+    return 1
+}
+
+# the Linux binaries link glibc 2.28 or newer, as the npm package's shim checks
+check_glibc() {
+    from_source="build from source instead: cargo install --locked --git https://github.com/$DEFAULT_GIT warpspec tla-gpu-gen"
+    glibc=$(glibc_version) \
+        || err "no glibc found (musl, as on Alpine, is not supported); $from_source"
+    major=${glibc%%.*}
+    minor=${glibc#*.}
+    minor=${minor%%.*}
+    case "$major$minor" in
+        *[!0-9]* | "")
+            err "could not read the glibc version from '$glibc'; $from_source"
+            ;;
+    esac
+    if [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 28 ]; }; then
+        err "glibc $glibc is older than 2.28, the oldest the binaries run on; $from_source"
+    fi
+}
+
 # warpspec's GPU mode loads the CUDA driver at run time, so Linux ships glibc builds;
 # Windows uses install.ps1
 target_triple() {
@@ -188,6 +230,11 @@ fi
 
 target=$(target_triple) \
     || err "no release binary for $(uname -s)/$(uname -m); the release covers Linux x86_64 and arm64, and macOS (Apple silicon and Intel). Elsewhere, build with: cargo install --locked --git https://github.com/$DEFAULT_GIT warpspec tla-gpu-gen"
+case "$target" in
+    *-linux-gnu)
+        check_glibc
+        ;;
+esac
 
 if [ -z "$dest" ]; then
     dest=$HOME/.local/bin
@@ -272,9 +319,10 @@ case ":$PATH:" in
         ;;
 esac
 
-# every check compiles the spec to native code with cargo
+# the CPU JIT, Apple silicon Metal and NVIDIA direct PTX need no compiler, so only mention Rust
 if ! command -v cargo > /dev/null 2>&1; then
-    say "warning: cargo not found; warpspec compiles each spec with Rust 1.88 or newer, from https://rustup.rs"
+    say "note: no Rust or C toolchain is needed for CPU (Cranelift JIT), Apple silicon Metal or NVIDIA GPU checks;"
+    say "      stable Rust from https://rustup.rs is optional, for --cpu-backend rustc or the rare spec the JIT cannot compile"
 fi
 
 say "run: $run check Spec.tla"
