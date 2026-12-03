@@ -100,6 +100,247 @@ fn spill_to_files_keeps_tlc_counts() {
     );
 }
 
+/// What a `gen-cpu-bfs` of `spec`'s runner, built by `warpspec check --build-only`, gives
+/// with `args`
+fn runner_bfs_output(spec: &str, args: &[&str]) -> Output {
+    let built = run(&[
+        "check",
+        spec,
+        "--cpu",
+        "--cpu-backend",
+        "rustc",
+        "--build-only",
+        "--json",
+    ]);
+    let v = json(&built);
+    assert_eq!(built.status.code(), Some(0), "{v}");
+    let runner = Path::new(v["cache"]["dir"].as_str().expect("a cache dir")).join("runner");
+    Command::new(runner)
+        .args([
+            "gen-cpu-bfs",
+            "--model",
+            "user_spec",
+            "--skip-liveness",
+            "--no-trace",
+        ])
+        .args(args)
+        .output()
+        .expect("run the runner")
+}
+
+/// The JSON summary `runner_bfs_output` prints, and whether it succeeded
+fn runner_bfs(spec: &str, args: &[&str]) -> (bool, Value) {
+    let out = runner_bfs_output(spec, args);
+    let summary = stdout(&out)
+        .lines()
+        .last()
+        .and_then(|l| serde_json::from_str(l).ok())
+        .unwrap_or(Value::Null);
+    (out.status.success(), summary)
+}
+
+fn runner_counts(v: &Value) -> (u64, u64, u64) {
+    (
+        v["distinct"].as_u64().expect("distinct"),
+        v["generated_all"].as_u64().expect("generated"),
+        v["depth"].as_u64().expect("depth"),
+    )
+}
+
+#[test]
+fn symmetry_copies_of_visited_states_pass_unchecked_after_a_spill() {
+    // the wrapped state breaks Inv, but its orbit's representative is Init's state, which a
+    // run already holds once the search has spilled, so TLC never checks it
+    let spec = "cli/tests/specs/SymWrap.tla";
+    let (ok, fixed) = runner_bfs(spec, &["--threads", "4", "--slots", "1024"]);
+    assert!(ok, "{fixed}");
+    assert_eq!(runner_counts(&fixed), (41, 42, 41));
+    let mut spilled = 0;
+    for ram in ["256", "1K", "4K"] {
+        let dir = target().join("symwrap-spill").join(ram);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("spill dir");
+        let (ok, v) = runner_bfs(
+            spec,
+            &[
+                "--threads",
+                "4",
+                "--auto-start",
+                "16",
+                "--auto-ram",
+                ram,
+                "--auto-spill-dir",
+                dir.to_str().expect("utf-8"),
+            ],
+        );
+        assert!(ok, "--auto-ram {ram}: {v}");
+        assert_eq!(runner_counts(&v), (41, 42, 41), "--auto-ram {ram}");
+        spilled += usize::from(v["extra"]["auto"]["spilled"] == true);
+        assert_eq!(
+            std::fs::read_dir(&dir).expect("spill dir").count(),
+            0,
+            "--auto-ram {ram}"
+        );
+    }
+    assert!(spilled > 0, "no budget spilled");
+}
+
+#[test]
+fn symmetry_keeps_inits_first_state_of_an_orbit_on_any_thread_count() {
+    // Init lists x = a first in each orbit, and only x = b has a second successor
+    let spec = "cli/tests/specs/SymInitWide.tla";
+    for threads in ["1", "8"] {
+        for table in [&[][..], &["--slots", "4096"][..]] {
+            let mut args = vec!["--threads", threads];
+            args.extend_from_slice(table);
+            let (ok, v) = runner_bfs(spec, &args);
+            assert!(ok, "{args:?}: {v}");
+            assert_eq!(runner_counts(&v), (600, 1800, 1), "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn a_full_level_table_checks_only_new_successors() {
+    // the level table holds one of the state's two successors, the copy of Init's state
+    // that breaks Inv, and a visited state stands for it, so the run stops on the full
+    // table alone
+    let spec = "cli/tests/specs/SymFan.tla";
+    let dir = target().join("symfan-spill");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("spill dir");
+    let spill = |slots| {
+        let mut args = vec![
+            "--threads",
+            "2",
+            "--compact",
+            "16",
+            "--slots",
+            slots,
+            "--spill",
+        ];
+        args.extend([dir.to_str().expect("utf-8"), "--spill-ram", "0"]);
+        args
+    };
+    let (ok, v) = runner_bfs(spec, &spill("64"));
+    assert!(ok, "{v}");
+    assert_eq!(runner_counts(&v), (7, 9, 7));
+    let out = runner_bfs_output(spec, &spill("1"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("checker error: table full"), "{stderr}");
+    assert!(!stderr.contains("Inv"), "{stderr}");
+    assert_eq!(std::fs::read_dir(&dir).expect("spill dir").count(), 0);
+}
+
+#[test]
+fn a_failing_spill_level_never_checks_a_copy_of_a_state_it_reached() {
+    // depth 1 breaks Second first and then reaches more states than a batch, the last a
+    // SYMMETRY copy of one far back that breaks First; TLC drops the copy and reports Second
+    let dir = target().join("withheldcopy-spill");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("spill dir");
+    let out = run(&[
+        "check",
+        "cli/tests/specs/WithheldCopy.tla",
+        "--cpu",
+        "--threads",
+        "1",
+        "--skip-liveness",
+        "--compact",
+        "16",
+        "--slots",
+        "1024",
+        "--spill",
+        dir.to_str().expect("utf-8"),
+        "--spill-ram",
+        "0",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(v["violation"]["property"], "Second", "{v}");
+    assert_eq!(v["trace"].as_array().map(Vec::len), Some(2), "{v}");
+    assert_eq!(std::fs::read_dir(&dir).expect("spill dir").count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_level_that_already_failed_writes_no_spill_file() {
+    use std::os::unix::process::CommandExt;
+
+    // Init's fifth state breaks Inv in the first chunk, and the table can neither hold the
+    // rest of the level nor grow; a spill now would write its runs to a file larger than
+    // the process may write, and that error would stand in for the violation
+    let spec = "cli/tests/specs/WideInitInv.tla";
+    let built = run(&[
+        "check",
+        spec,
+        "--cpu",
+        "--cpu-backend",
+        "rustc",
+        "--build-only",
+        "--json",
+    ]);
+    let v = json(&built);
+    let runner = Path::new(v["cache"]["dir"].as_str().expect("a cache dir")).join("runner");
+    let dir = target().join("wideinitinv-spill");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("spill dir");
+    let mut cmd = Command::new(runner);
+    cmd.args([
+        "gen-cpu-bfs",
+        "--model",
+        "user_spec",
+        "--skip-liveness",
+        "--no-trace",
+    ])
+    .args([
+        "--threads",
+        "4",
+        "--auto-start",
+        "16",
+        "--auto-ram",
+        "64K",
+        "--auto-spill-dir",
+    ])
+    .arg(&dir);
+    // SAFETY: signal and setrlimit are plain system calls, safe between fork and exec
+    unsafe {
+        cmd.pre_exec(|| {
+            // past the limit a write fails with EFBIG rather than killing the process
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let small = libc::rlimit {
+                rlim_cur: 4096,
+                rlim_max: 4096,
+            };
+            libc::setrlimit(libc::RLIMIT_FSIZE, &small);
+            Ok(())
+        });
+    }
+    let out = cmd.output().expect("run the runner");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("checker error: invariant violated: Inv"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("spilling"), "{stderr}");
+    assert_eq!(std::fs::read_dir(&dir).expect("spill dir").count(), 0);
+}
+
+#[test]
+fn a_level_waiting_on_a_full_table_ends_promptly() {
+    // most of the level waits for room in the table, and the states that wait are checked
+    // in one pass over it, where probing the nearly full table for each took seconds
+    let spec = "cli/tests/specs/FanFill.tla";
+    let (ok, v) = runner_bfs(spec, &["--threads", "4", "--auto-start", "131072"]);
+    assert!(ok, "{v}");
+    assert_eq!(runner_counts(&v), (308_224, 615_424, 2));
+    assert!(v["extra"]["auto"]["grows"].as_u64() >= Some(1), "{v}");
+    let secs = v["seconds"].as_f64().expect("seconds");
+    assert!(secs < 5.0, "{secs} s");
+}
+
 #[test]
 fn lamport_mutex_finds_its_cfg_and_matches_tlc() {
     let out = run(&[
@@ -288,6 +529,73 @@ fn deadlock_exits_11() {
     let human = run(&["check", "cli/tests/specs/Countdown.tla", "--cpu"]);
     assert_eq!(human.status.code(), Some(11));
     assert!(stdout(&human).contains("Error: Deadlock reached."));
+}
+
+/// A runtime tree pruned of its completion marker, as a CI cache's cleanup of `target/`
+/// leaves it, is replaced safely even when concurrent checks race on the same pruned cache
+#[test]
+fn a_pruned_runtime_tree_is_rewritten() {
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let check = |backend: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
+        cmd.args([
+            "check",
+            "cli/tests/specs/Jugs.tla",
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ])
+        .arg("--cache-dir")
+        .arg(cache.path())
+        .env("WARPSPEC_GEN", generator())
+        .current_dir(repo());
+        json(&cmd.output().expect("run warpspec"))
+    };
+
+    let first = check("jit");
+    assert_eq!(first["result"], "violation", "{first}");
+    let trees: Vec<PathBuf> = std::fs::read_dir(cache.path().join("runtime"))
+        .expect("a runtime directory")
+        .map(|e| e.expect("an entry").path())
+        .collect();
+    assert_eq!(trees.len(), 1, "{trees:?}");
+    let tree = &trees[0];
+    std::fs::remove_file(tree.join(".complete")).expect("the marker");
+    std::fs::remove_dir_all(tree.join("host")).expect("the host sources");
+
+    // four concurrent rustc checks race on the pruned tree: each invokes cargo against
+    // runtime/<hash>/host, so a second process moving the first's tree aside would fail cargo
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let barrier = barrier.clone();
+            let cache_dir = cache.path().to_path_buf();
+            std::thread::spawn(move || {
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
+                cmd.args([
+                    "check",
+                    "cli/tests/specs/Jugs.tla",
+                    "--cpu",
+                    "--cpu-backend",
+                    "rustc",
+                    "--json",
+                ])
+                .arg("--cache-dir")
+                .arg(&cache_dir)
+                .env("WARPSPEC_GEN", generator())
+                .current_dir(repo());
+                barrier.wait();
+                json(&cmd.output().expect("run warpspec"))
+            })
+        })
+        .collect();
+    for handle in handles {
+        let v = handle.join().expect("worker panicked");
+        assert_eq!(v["result"], "violation", "{v}");
+    }
+    assert!(tree.join(".complete").is_file());
+    assert!(tree.join("host/Cargo.toml").is_file());
 }
 
 #[test]
@@ -3684,6 +3992,86 @@ impl Drop for KillOnPanic {
                 libc::kill(pid, libc::SIGKILL);
             }
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_checkpointing_spill_killed_by_a_signal_leaves_no_spill_directory() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::Stdio;
+
+    // a checkpointing runner pauses on SIGINT and SIGTERM, but SIGHUP and SIGQUIT kill it,
+    // and warpspec removes the spill directory it leaves before dying of the signal too
+    let log = target().join("checkpoint_spill_signal.log");
+    for sig in [libc::SIGHUP, libc::SIGQUIT] {
+        let spill = fresh_dir(&format!("checkpoint-spill-sig{sig}"));
+        std::fs::create_dir_all(&spill).expect("spill dir");
+        let ck = fresh_dir(&format!("checkpoint-spill-sig{sig}-ck"));
+        let mut cmd = warpspec(&[
+            "check",
+            "cli/tests/specs/Slow.tla",
+            "--cpu",
+            "--threads",
+            "2",
+            "--compact",
+            "1024",
+            "--slots",
+            "2^10",
+            "--spill",
+            spill.to_str().expect("utf-8"),
+            "--spill-ram",
+            "0",
+            "--checkpoint",
+            ck.to_str().expect("utf-8"),
+        ]);
+        // SIGQUIT's default also dumps core, which the test has no use for
+        // SAFETY: setrlimit is a plain system call, safe between fork and exec
+        unsafe {
+            cmd.pre_exec(|| {
+                let none = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                libc::setrlimit(libc::RLIMIT_CORE, &none);
+                Ok(())
+            });
+        }
+        let mut child = cmd
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).expect("create the log"))
+            .spawn()
+            .expect("spawn warpspec");
+        let mut guard = KillOnPanic(Some(child.id() as i32));
+        let start = Instant::now();
+        while !std::fs::read_dir(&spill)
+            .expect("spill dir")
+            .flatten()
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("warpspec-spill-")
+            })
+        {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(900),
+                "no spill directory appeared: {}",
+                std::fs::read_to_string(&log).unwrap_or_default()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        // SAFETY: kill has no memory-safety preconditions
+        assert_eq!(unsafe { libc::kill(child.id() as i32, sig) }, 0);
+        let status = child.wait().expect("wait for warpspec");
+        guard.0 = None;
+        assert_eq!(status.signal(), Some(sig), "warpspec exits by the signal");
+        let left: Vec<_> = std::fs::read_dir(&spill)
+            .expect("spill dir")
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert!(left.is_empty(), "signal {sig} left {left:?}");
     }
 }
 

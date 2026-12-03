@@ -254,6 +254,16 @@ pub struct SweepArgs {
     /// go to files under model/sweep/spill
     #[arg(long, env = "SWEEP_SPILL", value_name = "BUCKETS")]
     pub spill: Option<u64>,
+    /// Force the auto-sized table to spill partway: the memory each run's table and frontier
+    /// may take (`gen-cpu-bfs --auto-ram`, such as 1M), past which it moves to the compact set
+    /// and spills to files under model/sweep/spill
+    #[arg(
+        long,
+        env = "SWEEP_AUTO_RAM",
+        value_name = "BYTES",
+        conflicts_with = "spill"
+    )]
+    pub auto_ram: Option<String>,
 }
 
 /// `cargo xtask verify traces`
@@ -499,11 +509,14 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                     build_timeout: Duration::from_secs(a.build_timeout),
                     tsv: a.tsv.unwrap_or(root.join(if a.spill.is_some() {
                         "results/gen/sweep-check-spill.tsv"
+                    } else if a.auto_ram.is_some() {
+                        "results/gen/sweep-check-autospill.tsv"
                     } else {
                         "results/gen/sweep-check.tsv"
                     })),
                     cfgs: a.cfgs.filter(|c| c.iter().any(|s| !s.is_empty())),
                     spill: a.spill,
+                    auto_ram: a.auto_ram,
                 };
                 sweep::sweep_check(&root, &opts)?;
             }

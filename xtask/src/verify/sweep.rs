@@ -41,6 +41,8 @@ pub struct SweepOpts {
     pub cfgs: Option<Vec<String>>,
     /// Force the spill tier with a compact set of this many buckets (`SWEEP_SPILL`)
     pub spill: Option<u64>,
+    /// Force the auto-sized table to spill past this budget (`SWEEP_AUTO_RAM`)
+    pub auto_ram: Option<String>,
 }
 
 /// The level table a forced-spill run gets: 2^14 slots, so frontier chunks of 2,048 states
@@ -314,14 +316,14 @@ impl Sweep<'_> {
             ));
         }
 
-        // 16M slots first; a model that fills them gets 256M (2 GB) once. The verdict needs
-        // no counterexample, whose states could also read as a diagnostic here. A spilling run
-        // never fills its level table, so it runs once
+        // the auto-sized table, which grows and spills rather than filling, so each model runs
+        // once; a forced spill's level table never fills either. The verdict needs no
+        // counterexample, whose states could also read as a diagnostic here
         let spill_dir = self.out_dir.join("spill");
-        let tries: &[u64] = if self.opts.spill.is_some() {
-            &[SPILL_SLOTS]
+        let tries: &[Option<u64>] = if self.opts.spill.is_some() {
+            &[Some(SPILL_SLOTS)]
         } else {
-            &[1 << 24, 1 << 28]
+            &[None]
         };
         let run = |extra: &[&str]| -> Result<Option<util::Captured>> {
             let mut last = None;
@@ -333,11 +335,17 @@ impl Sweep<'_> {
                     &g.name,
                     "--threads",
                     &self.opts.threads.to_string(),
-                    "--slots",
-                    &slots.to_string(),
                     "--no-trace",
                 ])
                 .args(extra);
+                if let Some(slots) = slots {
+                    cmd.arg("--slots").arg(slots.to_string());
+                }
+                if let Some(ram) = &self.opts.auto_ram {
+                    cmd.args(["--auto-ram", ram])
+                        .arg("--auto-spill-dir")
+                        .arg(&spill_dir);
+                }
                 if let Some(buckets) = self.opts.spill {
                     // the tier checks safety; liveness keeps its own graph in memory
                     cmd.args([

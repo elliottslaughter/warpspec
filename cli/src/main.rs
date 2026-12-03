@@ -183,8 +183,10 @@ struct CheckArgs {
     /// CPU worker threads, or `auto` for one per core
     #[arg(long, value_name = "N|auto", default_value = "auto", value_parser = check::parse_threads)]
     threads: check::Threads,
-    /// Fingerprint-table slots, 8 bytes each (a number or 2^k); with --compact, the
-    /// per-level table's
+    /// Fingerprint-table slots, 8 bytes each (a number or 2^k): a fixed table that stops with
+    /// `table full` once full; with --compact, the per-level table's. Without it, CPU runs
+    /// start with 2^20 slots, double the table as it fills, and past half the memory available
+    /// keep checking with the compact set, spilling to files under the cache directory
     #[arg(long, value_name = "N", value_parser = check::parse_slots)]
     slots: Option<u64>,
     /// Keep the visited set in a compact table of this many 64-byte buckets (a number or
