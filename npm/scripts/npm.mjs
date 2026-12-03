@@ -38,6 +38,7 @@ const TARGETS = {
   "x86_64-unknown-linux-gnu": { dir: "linux-x64-gnu", archive: "tar.gz", exe: "", format: "linux-x86_64" },
   "aarch64-unknown-linux-gnu": { dir: "linux-arm64-gnu", archive: "tar.gz", exe: "", format: "linux-aarch64" },
   "aarch64-apple-darwin": { dir: "darwin-arm64", archive: "tar.gz", exe: "", format: "macos-arm64" },
+  "x86_64-apple-darwin": { dir: "darwin-x64", archive: "tar.gz", exe: "", format: "macos-x86_64" },
   "x86_64-pc-windows-msvc": { dir: "win32-x64-msvc", archive: "zip", exe: ".exe", format: "windows-x86_64" },
 };
 
@@ -251,6 +252,7 @@ function hostTarget() {
     "linux-x64": "x86_64-unknown-linux-gnu",
     "linux-arm64": "aarch64-unknown-linux-gnu",
     "darwin-arm64": "aarch64-apple-darwin",
+    "darwin-x64": "x86_64-apple-darwin",
     "win32-x64": "x86_64-pc-windows-msvc",
   })[key];
 }
@@ -329,9 +331,11 @@ function executableFormat(/** @type {Buffer} */ head) {
   if (head.readUInt32BE(0) === 0x7f454c46) {
     return /** @type {Record<number, string>} */ ({ 62: "linux-x86_64", 183: "linux-aarch64" })[head.readUInt16LE(18)];
   }
-  // Mach-O 64-bit, cputype at 4: arm64
+  // Mach-O 64-bit, cputype at 4: 0x0100000c arm64, 0x01000007 x86_64
   if (head.readUInt32LE(0) === 0xfeedfacf) {
-    return head.readUInt32LE(4) === 0x0100000c ? "macos-arm64" : undefined;
+    return /** @type {Record<number, string>} */ ({ 0x0100000c: "macos-arm64", 0x01000007: "macos-x86_64" })[
+      head.readUInt32LE(4)
+    ];
   }
   // PE: "MZ", the PE header's offset at 0x3c, then "PE\0\0" and the machine, 0x8664 for x64
   if (head.readUInt16LE(0) === 0x5a4d) {

@@ -902,11 +902,17 @@ fn simulation_backend(choice: BackendChoice) -> Result<(Backend, Option<String>)
     }
 }
 
-/// The cache's name for the runner a backend builds; Metal searches without one
+/// The cache's name for the runner a backend builds; Metal searches without one.
+/// Includes the host OS and CPU architecture so a cache shared across architectures
+/// (such as Apple silicon and Intel macOS) never reuses a runner built for another target
 fn runner_arch(backend: &Backend) -> Option<String> {
+    runner_arch_for(backend, std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn runner_arch_for(backend: &Backend, host_os: &str, host_arch: &str) -> Option<String> {
     match backend {
-        Backend::Cpu => Some("cpu".to_string()),
-        Backend::Gpu(tc) => Some(format!("gpu-{}", tc.arch)),
+        Backend::Cpu => Some(format!("cpu-{host_os}-{host_arch}")),
+        Backend::Gpu(tc) => Some(format!("gpu-{host_os}-{host_arch}-{}", tc.arch)),
         #[cfg(all(feature = "metal", target_os = "macos"))]
         Backend::Metal(_) => None,
     }
@@ -1067,18 +1073,31 @@ mod tests {
         });
         let blocker = Blocker::new(Kind::Mode, "a mode the GPU lacks", "drop it");
 
+        let host = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
         assert_eq!(
             recorded_arch(&Backend::Cpu, &recorded(None)).as_deref(),
-            Some("cpu")
+            Some(format!("cpu-{host}").as_str())
         );
         assert_eq!(recorded_arch(&cuda, &recorded(None)), None);
         assert_eq!(
             recorded_arch(&cuda, &recorded(Some(Vec::new()))).as_deref(),
-            Some("gpu-sm_120")
+            Some(format!("gpu-{host}-sm_120").as_str())
         );
         assert_eq!(
             recorded_arch(&cuda, &recorded(Some(vec![blocker]))).as_deref(),
-            Some("cpu")
+            Some(format!("cpu-{host}").as_str())
+        );
+    }
+
+    #[test]
+    fn runner_cache_key_separates_host_architectures() {
+        let arm = runner_arch_for(&Backend::Cpu, "macos", "aarch64").unwrap();
+        let x64 = runner_arch_for(&Backend::Cpu, "macos", "x86_64").unwrap();
+        assert_ne!(arm, x64);
+        let host_dir = Path::new("host");
+        assert_ne!(
+            runner::cache_key(&arm, "digest", host_dir),
+            runner::cache_key(&x64, "digest", host_dir)
         );
     }
 }
