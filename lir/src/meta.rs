@@ -97,6 +97,57 @@ impl LiveMeta {
         (self.step_atoms as usize).div_ceil(64).max(1)
     }
 
+    /// Whether every index in the tables is in range: a name per atom, fairness and property
+    /// atoms of their kind, and literals, successors and acceptance sets within their check.
+    /// The model ABI passes the atom names without a length, so a host reads exactly
+    /// `state_atoms + step_atoms` of them
+    pub fn check(&self) -> Result<(), String> {
+        let (sa, ea) = (self.state_atoms, self.step_atoms);
+        let names = self.atom_names.len();
+        if Some(names) != (sa as usize).checked_add(ea as usize) {
+            return Err(format!(
+                "{names} atom names for {sa} state and {ea} step atoms"
+            ));
+        }
+        let atom = |a: u32, step: bool, what: &str| {
+            let n = if step { ea } else { sa };
+            if a < n {
+                Ok(())
+            } else {
+                let kind = if step { "step" } else { "state" };
+                Err(format!("{what} names {kind} atom {a} of {n}"))
+            }
+        };
+        for f in &self.fair {
+            atom(f.enabled, false, "a fairness constraint")?;
+            atom(f.step, true, "a fairness constraint")?;
+        }
+        for (p, a) in &self.init {
+            atom(*a, false, p)?;
+        }
+        for (p, a) in &self.action {
+            atom(*a, true, p)?;
+        }
+        for c in &self.checks {
+            let n = c.nodes.len();
+            let node = |q: &u32| {
+                if (*q as usize) < n {
+                    Ok(())
+                } else {
+                    Err(format!("{} names node {q} of {n}", c.property))
+                }
+            };
+            for nd in &c.nodes {
+                for l in &nd.lits {
+                    atom(l >> 2, l & 2 != 0, &c.property)?;
+                }
+                nd.succ.iter().try_for_each(node)?;
+            }
+            c.accept.iter().flatten().try_for_each(node)?;
+        }
+        Ok(())
+    }
+
     /// The label of state atom `code - 1` (`base` 0) or step atom `code - 1` (`base`
     /// `state_atoms`), from a live function's 1-based error code
     pub fn atom_name(&self, base: u32, code: u32) -> &str {
@@ -261,6 +312,50 @@ mod tests {
             ModelMeta::parse(serde_json::to_value(meta()).expect("serialize")).expect("parses"),
             meta()
         );
+    }
+
+    /// The model ABI reads `state_atoms + step_atoms` names with no length, and indices
+    /// straight into its tables, so tables that disagree are refused before any host sees them
+    #[test]
+    fn inconsistent_liveness_tables_are_refused() {
+        let good = LiveMeta {
+            state_atoms: 2,
+            step_atoms: 1,
+            atom_names: vec!["p".into(), "q".into(), "<<A>>_v".into()],
+            fair: vec![Fair {
+                strong: false,
+                enabled: 1,
+                step: 0,
+            }],
+            init: vec![("Init".into(), 0)],
+            action: vec![("Act".into(), 0)],
+            checks: vec![Check {
+                property: "Live".into(),
+                nodes: vec![Node {
+                    init: true,
+                    lits: vec![1 << 2 | 1, 2],
+                    succ: vec![0],
+                }],
+                accept: vec![vec![0]],
+            }],
+        };
+        assert_eq!(good.check(), Ok(()));
+        let bad = |edit: fn(&mut LiveMeta)| {
+            let mut l = good.clone();
+            edit(&mut l);
+            l.check().expect_err("refused")
+        };
+        assert_eq!(
+            bad(|l| {
+                l.atom_names.pop();
+            }),
+            "2 atom names for 2 state and 1 step atoms"
+        );
+        assert!(bad(|l| l.fair[0].step = 1).contains("step atom 1 of 1"));
+        assert!(bad(|l| l.init[0].1 = 2).contains("state atom 2 of 2"));
+        assert!(bad(|l| l.checks[0].nodes[0].lits[0] = 1 << 2 | 2).contains("step atom 1"));
+        assert!(bad(|l| l.checks[0].nodes[0].succ[0] = 1).contains("node 1 of 1"));
+        assert!(bad(|l| l.checks[0].accept[0][0] = 3).contains("node 3 of 1"));
     }
 
     #[test]
