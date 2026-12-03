@@ -406,7 +406,8 @@ unsafe impl Sync for Code {}
 impl Drop for Code {
     fn drop(&mut self) {
         if let Some(m) = self.0.take() {
-            // SAFETY: the entry points are reachable only through the CompiledModel this drops
+            // SAFETY: the compiled functions are reachable only through the owner this drops,
+            // or through nothing when a compilation failed part way
             unsafe { m.free_memory() };
         }
     }
@@ -484,7 +485,7 @@ impl CompiledModel {
             }
         };
         Ok(CompiledModel {
-            code: Code(Some(jit.module)),
+            code: jit.code,
             entry,
             meta: m.meta.clone(),
             compile_time: start.elapsed(),
@@ -591,7 +592,7 @@ fn check_entry_points(m: &Module) -> Result<(), Error> {
         let ok = f.sink == sink
             && f.ret == Ty::Int(ret)
             && matches!(f.params.as_slice(), [p] if p.pass == Pass::Ref
-                && f.locals[p.local.0 as usize].ty == state);
+                && f.locals.get(p.local.0 as usize).is_some_and(|d| d.ty == state));
         if !ok {
             return Err(Error::new(
                 name,
@@ -618,7 +619,7 @@ fn check_entry_points(m: &Module) -> Result<(), Error> {
 
 /// A finished JIT module and where its exported functions are
 pub(crate) struct Jit {
-    pub(crate) module: JITModule,
+    pub(crate) code: Code,
     ptrs: HashMap<String, *const u8>,
 }
 
@@ -633,8 +634,13 @@ impl Jit {
     ) -> Result<Self, Error> {
         let isa = host_isa()?;
         let call_conv = isa.default_call_conv();
-        let mut module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
-        let data = define_consts(&mut module, m)?;
+        // owned by a Code from the start, so a failure part way frees what was mapped
+        let mut code = Code(Some(JITModule::new(JITBuilder::with_isa(
+            isa,
+            default_libcall_names(),
+        ))));
+        let module = code.0.as_mut().expect("a module just made");
+        let data = define_consts(module, m)?;
         let cx = lower::ModuleCx::new(m, data, runtime).map_err(|(item, e)| Error::new(item, e))?;
 
         let mut ctx = module.make_context();
@@ -651,7 +657,7 @@ impl Jit {
             ctx.func = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
             {
                 let b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
-                lower::translate(&cx, &mut module, b, f).map_err(|e| Error::new(name, e))?;
+                lower::translate(&cx, module, b, f).map_err(|e| Error::new(name, e))?;
             }
             module
                 .define_function(id, &mut ctx)
@@ -666,7 +672,7 @@ impl Jit {
             .into_iter()
             .map(|(n, id)| (n.to_string(), module.get_finalized_function(id)))
             .collect();
-        Ok(Jit { module, ptrs })
+        Ok(Jit { code, ptrs })
     }
 
     pub(crate) fn ptr(&self, name: &str) -> *const u8 {
@@ -692,7 +698,17 @@ fn host_isa() -> Result<OwnedTargetIsa, Error> {
     let mut flags = settings::builder();
     for (k, v) in [
         ("opt_level", "speed"),
-        ("is_pic", "false"),
+        // as cranelift-jit's own default: x86_64 reaches symbols through a GOT, since the
+        // JIT maps code and data wherever it can, possibly over 2 GiB apart, beyond a
+        // RIP-relative reach
+        (
+            "is_pic",
+            if cfg!(target_arch = "x86_64") {
+                "true"
+            } else {
+                "false"
+            },
+        ),
         (
             "enable_verifier",
             if cfg!(debug_assertions) {
@@ -718,7 +734,11 @@ fn host_isa() -> Result<OwnedTargetIsa, Error> {
 fn signature(f: &Func, call_conv: CallConv) -> Result<Signature, String> {
     let mut sig = Signature::new(call_conv);
     for p in &f.params {
-        let ty = &f.locals[p.local.0 as usize].ty;
+        let ty = &f
+            .locals
+            .get(p.local.0 as usize)
+            .ok_or_else(|| format!("parameter local {} undeclared", p.local.0))?
+            .ty;
         let t = match p.pass {
             Pass::Value => lower::scalar_type(ty)
                 .ok_or_else(|| format!("an exported function's parameter of type {ty:?}"))?,
@@ -804,8 +824,8 @@ fn write_const(v: &ConstVal, t: &Ty, out: &mut [u8], off: u32) -> Result<(), Str
 pub fn compile_functions(m: &Module, exports: &[&str]) -> Result<CompiledFunctions, Error> {
     let jit = Jit::new(&warpspec_lir::opt::optimize(m), exports, None)?;
     Ok(CompiledFunctions {
-        ptrs: jit.ptrs.clone(),
-        _code: Code(Some(jit.module)),
+        ptrs: jit.ptrs,
+        _code: jit.code,
     })
 }
 

@@ -76,8 +76,9 @@ impl LiveModel {
             let got: Vec<(Pass, Ty)> = f
                 .params
                 .iter()
-                .map(|p| (p.pass, f.locals[p.local.0 as usize].ty.clone()))
-                .collect();
+                .map(|p| Some((p.pass, f.locals.get(p.local.0 as usize)?.ty.clone())))
+                .collect::<Option<_>>()
+                .ok_or_else(|| Error::new(name, "a parameter local undeclared"))?;
             if f.sink || f.ret != Ty::Int(Int::U32) || got != want {
                 return Err(Error::new(
                     name,
@@ -101,7 +102,7 @@ impl LiveModel {
             )
         };
         Ok(Some(LiveModel {
-            _code: Code(Some(jit.module)),
+            _code: jit.code,
             words: m.meta.words as usize,
             state_words: sw as usize,
             step_words: ew as usize,
