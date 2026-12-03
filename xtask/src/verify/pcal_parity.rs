@@ -285,11 +285,7 @@ fn compare(
         opts.no_cache,
     )?;
     let rust = rust_translate(&text, existing_cfg.as_deref());
-    let rel = file
-        .strip_prefix(root)
-        .unwrap_or(file)
-        .to_string_lossy()
-        .into_owned();
+    let rel = display_path(root, &opts.extra, file);
     let mut row = Row {
         file: rel,
         oracle,
@@ -344,6 +340,20 @@ fn compare(
         }
     }
     Ok(row)
+}
+
+/// A module's path in the TSV: relative to the repo root, or for an `--extra` directory
+/// outside it, starting at that directory's name, so the TSV holds no machine's paths
+fn display_path(root: &Path, extra: &[PathBuf], file: &Path) -> String {
+    if let Ok(rel) = file.strip_prefix(root) {
+        return rel.to_string_lossy().into_owned();
+    }
+    for dir in extra {
+        if let (Ok(rel), Some(name)) = (file.strip_prefix(dir), dir.file_name()) {
+            return Path::new(name).join(rel).to_string_lossy().into_owned();
+        }
+    }
+    file.to_string_lossy().into_owned()
 }
 
 /// The port's translation, as `warpspec pcal` writes the module and `.cfg`
@@ -519,13 +529,14 @@ fn tlc(
     })
 }
 
-/// The lines of TLC's output that decide whether two runs agree: errors and state counts
+/// The lines of TLC's output that decide whether two runs agree: errors and the final state
+/// counts. Progress reports are left out since they carry wall-clock times and counts
 fn summarize_tlc(out: &str) -> String {
     let keep: Vec<&str> = out
         .lines()
         .filter(|l| {
             l.starts_with("Error:")
-                || l.contains("distinct states found")
+                || (l.contains("distinct states found") && !l.starts_with("Progress("))
                 || l.starts_with("Model checking completed")
                 || l.contains("is violated")
         })
@@ -586,8 +597,26 @@ mod tests {
     }
 
     #[test]
+    fn extra_modules_are_named_from_their_directory() {
+        let root = Path::new("/repo");
+        let extra = [PathBuf::from("/elsewhere/test-model/pcal")];
+        assert_eq!(
+            display_path(root, &extra, Path::new("/repo/specs/a/B.tla")),
+            "specs/a/B.tla"
+        );
+        assert_eq!(
+            display_path(
+                root,
+                &extra,
+                Path::new("/elsewhere/test-model/pcal/sub/C.tla")
+            ),
+            "pcal/sub/C.tla"
+        );
+    }
+
+    #[test]
     fn tlc_summary_keeps_verdict_lines() {
-        let out = "TLC2 Version\nModel checking completed. No error has been found.\n12 states generated, 7 distinct states found, 0 states left on queue.\nFinished in 01s at (2026-12-03 15:00:00)\n";
+        let out = "TLC2 Version\nProgress(3) at 2026-12-03 14:45:06: 9 states generated (9 s/min), 5 distinct states found (5 ds/min), 2 states left on queue.\nModel checking completed. No error has been found.\n12 states generated, 7 distinct states found, 0 states left on queue.\nFinished in 01s at (2026-12-03 15:00:00)\n";
         assert_eq!(
             summarize_tlc(out),
             "Model checking completed. No error has been found. / 12 states generated, 7 distinct states found, 0 states left on queue."

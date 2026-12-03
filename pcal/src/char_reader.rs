@@ -67,7 +67,7 @@ impl PcalCharReader {
         };
         if self.tab_to_spaces {
             self.vcolumn += 1;
-            if self.vcolumn % 8 == 0 {
+            if self.vcolumn.is_multiple_of(8) {
                 self.tab_to_spaces = false;
             }
             return ' ';
@@ -88,7 +88,7 @@ impl PcalCharReader {
         self.column += 1;
         self.vcolumn += 1;
         if c == '\t' {
-            if self.vcolumn % 8 != 0 {
+            if !self.vcolumn.is_multiple_of(8) {
                 self.tab_to_spaces = true;
             }
             return ' ';
