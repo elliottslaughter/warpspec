@@ -1,14 +1,16 @@
 //! Compiling a generated model into a runner, the host driver (host/) built with its
 //! `sweep` feature, which reads the model list from `TLA_SWEEP_MODELS`, and running it
 
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use crate::backend::{GpuToolchain, OXIDE_TOOLCHAIN};
+use crate::backend::GpuToolchain;
 use crate::cache::{self, Cache};
+use crate::gpu_build;
 use crate::outcome::{Stop, StopKind};
-use crate::runtime::{self, Tree};
+use crate::runtime::Tree;
 
 /// The model's name inside the runner: its module, and the prefix of its GPU kernels
 pub const MODEL_NAME: &str = "user_spec";
@@ -122,7 +124,7 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
     let model = plan.model_dir.join("model.rs");
     let (tree, features) = match plan.gpu {
         None => (plan.tree.clone(), "sweep"),
-        Some(tc) => (gpu_tree(plan, tc, &model)?, "gpu,sweep"),
+        Some(tc) => (gpu_build::tree(plan, tc, &model)?, "gpu,sweep"),
     };
 
     let list = plan.model_dir.join("models.rs");
@@ -209,7 +211,7 @@ fn built_executable(messages: &str, name: &str) -> Option<PathBuf> {
 }
 
 /// Runs a build, returning its stdout, or its error lines on failure
-fn run_build(mut cmd: Command, what: &str) -> Result<String, Stop> {
+pub(crate) fn run_build(mut cmd: Command, what: &str) -> Result<String, Stop> {
     let out = cmd
         .stdin(Stdio::null())
         .output()
@@ -242,128 +244,6 @@ fn run_build(mut cmd: Command, what: &str) -> Result<String, Stop> {
     ))
 }
 
-/// A copy of the runtime tree for one GPU model, with kernels/ listing only that model and
-/// its PTX at the path host/ embeds
-fn gpu_tree(plan: &BuildPlan, tc: &GpuToolchain, model: &Path) -> Result<Tree, Stop> {
-    let io =
-        |what: &str, e: color_eyre::Report| Stop::new(StopKind::Build, format!("{what}: {e:#}"));
-    let dir = plan.model_dir.join("gpu-src");
-    let _ = std::fs::remove_dir_all(&dir);
-    let tree = runtime::write_into(&dir).map_err(|e| io("write the GPU sources", e))?;
-    let lib = kernels_lib_for(runtime::kernels_lib(), model)?;
-    std::fs::write(tree.kernels_dir().join("src/lib.rs"), lib)
-        .map_err(|e| io("write kernels/src/lib.rs", e.into()))?;
-
-    if plan.progress {
-        eprintln!(
-            "warpspec: building {} PTX for {} with cuda-oxide (minutes for a large model)",
-            tc.arch, tc.device
-        );
-    }
-    let ptx_tmp = plan.model_dir.join("ptx-out");
-    let _ = std::fs::remove_dir_all(&ptx_tmp);
-    std::fs::create_dir_all(&ptx_tmp).map_err(|e| io("create the PTX directory", e.into()))?;
-    let mut cmd = Command::new("cargo");
-    let mut path = vec![tc.cuda_home.join("bin")];
-    if let Some(home) = &tc.cargo_home {
-        cmd.env("CARGO_HOME", home);
-        path.push(home.join("bin"));
-    }
-    path.extend(
-        std::env::var_os("PATH")
-            .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-            .unwrap_or_default(),
-    );
-    let llvm = |tool: &str| tc.llc.with_file_name(tool);
-    cmd.arg(format!("+{OXIDE_TOOLCHAIN}"))
-        .args(["oxide", "build", "--arch", &tc.arch])
-        .current_dir(tree.kernels_dir())
-        .env(
-            "PATH",
-            std::env::join_paths(path)
-                .map_err(|e| Stop::new(StopKind::Build, format!("PATH: {e}")))?,
-        )
-        .env(
-            "CARGO_TARGET_DIR",
-            plan.cache.root.join("target-oxide").join(&tc.arch),
-        )
-        .env("CUDA_OXIDE_PTX_DIR", &ptx_tmp)
-        .env("CUDA_OXIDE_LLC", &tc.llc)
-        .env("CUDA_OXIDE_OPT", llvm("opt"))
-        .env("CUDA_OXIDE_LLVM_LINK", llvm("llvm-link"))
-        .env(
-            "CUDA_OXIDE_LIBDEVICE",
-            tc.cuda_home.join("nvvm/libdevice/libdevice.10.bc"),
-        )
-        .env("CUDA_HOME", &tc.cuda_home);
-    // CARGO_TARGET_DIR stays set above, so every model's kernels share one build of their
-    // dependencies per arch
-    for var in [
-        "RUSTUP_TOOLCHAIN",
-        "CARGO",
-        "RUSTC",
-        "CARGO_BUILD_BUILD_DIR",
-    ] {
-        cmd.env_remove(var);
-    }
-    if std::env::var_os("LIBCLANG_PATH").is_none() {
-        cmd.env("LIBCLANG_PATH", "/usr/lib/llvm-21/lib");
-    }
-    run_build(cmd, "building the GPU kernels")?;
-
-    let ptx = std::fs::read_dir(&ptx_tmp)
-        .ok()
-        .and_then(|rd| {
-            rd.filter_map(Result::ok)
-                .map(|e| e.path())
-                .find(|p| p.extension().is_some_and(|x| x == "ptx"))
-        })
-        .ok_or_else(|| Stop::new(StopKind::Build, "cargo-oxide wrote no PTX"))?;
-    let text = std::fs::read_to_string(&ptx).map_err(|e| io("read the PTX", e.into()))?;
-    // scripts/build-ptx.sh refuses PTX with a call: the kernels are built to inline everything
-    if text.lines().any(|l| l.trim_start().starts_with("call")) {
-        return Err(Stop::new(
-            StopKind::Build,
-            "the model's PTX contains a call, which the kernels do not support",
-        ));
-    }
-    // host/ embeds kernels/ptx/tla_gpu.sm_120.ptx; PTX for another arch goes in its place
-    let dest = tree.kernels_dir().join("ptx/tla_gpu.sm_120.ptx");
-    std::fs::create_dir_all(dest.parent().expect("ptx/ has a parent"))
-        .map_err(|e| io("create kernels/ptx", e.into()))?;
-    std::fs::write(&dest, text).map_err(|e| io("write the PTX", e.into()))?;
-    let _ = std::fs::remove_dir_all(&ptx_tmp);
-    Ok(tree)
-}
-
-/// kernels/src/lib.rs with its closing `gen_kernels!` list replaced by the one model
-fn kernels_lib_for(lib: &str, model: &Path) -> Result<String, Stop> {
-    let start = lib.rfind("\ngen_kernels! {").ok_or_else(|| {
-        Stop::new(
-            StopKind::Build,
-            "kernels/src/lib.rs has no gen_kernels! list",
-        )
-    })?;
-    let end = lib[start + 1..]
-        .find("\n}")
-        .map(|i| start + 1 + i + 2)
-        .ok_or_else(|| {
-            Stop::new(
-                StopKind::Build,
-                "kernels/src/lib.rs: unterminated gen_kernels! list",
-            )
-        })?;
-    let path = model
-        .to_str()
-        .ok_or_else(|| Stop::new(StopKind::Build, "the model path is not UTF-8"))?;
-    let m = MODEL_NAME;
-    Ok(format!(
-        "{}\ngen_kernels! {{\n    {m} => {path:?}: {m}_seed, {m}_expand, {m}_expand_inline, {m}_filter, {m}_vinsert;\n}}{}",
-        &lib[..start],
-        &lib[end..]
-    ))
-}
-
 /// `--spill DIR [--spill-ram BYTES]`
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spill {
@@ -382,8 +262,13 @@ pub struct RunPlan {
     pub spill: Option<Spill>,
     pub gpu: bool,
     pub skip_liveness: bool,
+    /// Run the depth-first driver to behaviors of this many states instead of the BFS, which
+    /// takes none of the BFS's sizes
+    pub dfid: Option<NonZeroU32>,
     pub no_trace: bool,
     pub trace_limit: Option<u64>,
+    /// `--continue`, which only the CPU driver takes
+    pub continue_search: bool,
 }
 
 /// The runner's exit status, stdout and stderr
@@ -411,6 +296,33 @@ pub fn run(runner: &Path, plan: &RunPlan) -> Result<RunOutput, Stop> {
 /// The runner's command line for `plan`
 pub fn command(runner: &Path, plan: &RunPlan) -> Command {
     let mut cmd = Command::new(runner);
+    match plan.dfid {
+        Some(depth) => {
+            cmd.args([
+                "gen-cpu-dfid",
+                "--model",
+                MODEL_NAME,
+                "--max-depth",
+                &depth.to_string(),
+            ]);
+        }
+        None => bfs_args(&mut cmd, plan),
+    }
+    if plan.skip_liveness {
+        cmd.arg("--skip-liveness");
+    }
+    if plan.no_trace {
+        cmd.arg("--no-trace");
+    }
+    cmd.env("RUST_BACKTRACE", "0")
+        .env_remove("TLAGPU_PTX")
+        .env("RUST_LIB_BACKTRACE", "0")
+        .stdin(Stdio::null());
+    cmd
+}
+
+/// The BFS driver's subcommand and sizes
+fn bfs_args(cmd: &mut Command, plan: &RunPlan) {
     if plan.gpu {
         cmd.args(["gen-gpu-bfs", "--model", MODEL_NAME]);
     } else {
@@ -437,20 +349,12 @@ pub fn command(runner: &Path, plan: &RunPlan) -> Command {
             cmd.arg("--spill-ram").arg(r.to_string());
         }
     }
-    if plan.skip_liveness {
-        cmd.arg("--skip-liveness");
-    }
-    if plan.no_trace {
-        cmd.arg("--no-trace");
-    }
     if let Some(limit) = plan.trace_limit {
         cmd.arg("--trace-limit").arg(limit.to_string());
     }
-    cmd.env("RUST_BACKTRACE", "0")
-        .env_remove("TLAGPU_PTX")
-        .env("RUST_LIB_BACKTRACE", "0")
-        .stdin(Stdio::null());
-    cmd
+    if plan.continue_search {
+        cmd.arg("--continue");
+    }
 }
 
 #[cfg(test)]
@@ -521,8 +425,10 @@ mod tests {
                 }),
                 gpu,
                 skip_liveness: true,
+                dfid: None,
                 no_trace: false,
                 trace_limit: None,
+                continue_search: false,
             };
             command(Path::new("/r"), &plan)
                 .get_args()
@@ -541,19 +447,27 @@ mod tests {
     }
 
     #[test]
-    fn kernels_list_names_only_the_model() {
-        let lib = "use x;\ngen_kernels! {\n    a => \"a.rs\": a_seed, a_expand, a_expand_inline, a_filter, a_vinsert;\n}\n// tail\n";
-        let out =
-            kernels_lib_for(lib, Path::new("/c/models/k/model.rs")).expect("a list to replace");
+    fn dfid_runs_the_depth_first_driver_without_the_bfs_sizes() {
+        let plan = RunPlan {
+            threads: 8,
+            slots: Some(1 << 20),
+            compact: None,
+            frontier: None,
+            spill: None,
+            gpu: false,
+            skip_liveness: true,
+            dfid: NonZeroU32::new(5),
+            no_trace: true,
+            trace_limit: Some(100),
+            continue_search: false,
+        };
+        let args: Vec<String> = command(Path::new("/r"), &plan)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(
-            out,
-            "use x;\ngen_kernels! {\n    user_spec => \"/c/models/k/model.rs\": user_spec_seed, user_spec_expand, user_spec_expand_inline, user_spec_filter, user_spec_vinsert;\n}\n// tail\n"
-        );
-        // the embedded lib.rs has the list the replacement expects
-        assert!(
-            kernels_lib_for(runtime::kernels_lib(), Path::new("/m.rs"))
-                .expect("embedded list")
-                .contains("user_spec_vinsert")
+            args.join(" "),
+            "gen-cpu-dfid --model user_spec --max-depth 5 --skip-liveness --no-trace"
         );
     }
 }

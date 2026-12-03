@@ -1,0 +1,63 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running depth-first search Model-Checking with fp 47 and seed 3874133733887146025 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1428433] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit).
+Parsing file cli/tests/specs/Jugs.tla
+Parsing file /tmp/tlc-5355483104027206324/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-5355483104027206324/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-5355483104027206324/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-5355483104027206324/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-5355483104027206324/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/FiniteSets.tla (file:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib/FiniteSets.tla)
+Parsing file /tmp/tlc-5355483104027206324/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module Jugs
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module Jugs
+Starting... (2026-12-02 22:24:30)
+Finished computing initial states: 1 states generated, with 1 of them distinct.
+Starting level 2: 1 states generated, 1 distinct states found.
+Starting level 3: 7 states generated, 3 distinct states found.
+Starting level 4: 25 states generated, 6 distinct states found.
+Starting level 5: 61 states generated, 8 distinct states found.
+Starting level 6: 109 states generated, 10 distinct states found.
+Starting level 7: 169 states generated, 12 distinct states found.
+Error: Invariant NotSolved is violated.
+Error: The behavior up to this point is:
+State 1: 
+/\ big = 0
+/\ small = 0
+
+State 2: 
+/\ big = 5
+/\ small = 0
+
+State 3: 
+/\ big = 2
+/\ small = 3
+
+State 4: 
+/\ big = 2
+/\ small = 0
+
+State 5: 
+/\ big = 0
+/\ small = 2
+
+State 6: 
+/\ big = 5
+/\ small = 2
+
+State 7: 
+/\ big = 4
+/\ small = 3
+
+241 states generated, 14 distinct states found.
+Finished in 00s at (2026-12-02 22:24:30)
+Trace exploration spec path: (removed)
+exit=12

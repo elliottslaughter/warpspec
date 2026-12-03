@@ -557,7 +557,7 @@ impl FpTable {
     }
 
     /// 0 = present, 1 = added, 2 = full
-    fn insert<P: Spec>(&self, fp: u64) -> u32 {
+    pub(crate) fn insert<P: Spec>(&self, fp: u64) -> u32 {
         self.insert_at::<P>(fp).0
     }
 
@@ -982,6 +982,25 @@ pub fn cpu_bfs(args: &GenArgs, threads: usize, slots: u64, compact: Option<u64>,
         (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
         (None, None) => with_model!(args.model.as_str(), P, traced::<P>(cpu_bfs_of::<P>(args.inline, threads, slots), t, trace::PrunedChecks::Checked, threads)),
     }
+}
+
+/// The CPU search that keeps going past every failure (`--continue`, continue_check.rs)
+pub fn cpu_continue(args: &GenArgs, threads: usize, slots: u64) -> Result<Value> {
+    if !args.skip_liveness && with_model!(args.model.as_str(), P, Ok::<bool, Report>(P::LIVE))? {
+        bail!("--continue checks safety only; pass --skip-liveness to leave the model's liveness PROPERTIES unchecked");
+    }
+
+    with_model!(args.model.as_str(), P, crate::continue_check::run::<P>(args.inline, threads, slots, args.trace))
+}
+
+/// Depth-first iterative deepening over behaviors of at most `max_depth` states, TLC's
+/// `-dfid` (`dfid.rs`): safety only, on one thread, as TLC runs it
+pub fn cpu_dfid(args: &GenArgs, max_depth: u32) -> Result<Value> {
+    if !args.skip_liveness && with_model!(args.model.as_str(), P, Ok::<bool, Report>(P::LIVE))? {
+        bail!("--dfid checks invariants, []P properties and deadlock only; the model has other PROPERTIES, so pass --skip-liveness");
+    }
+
+    with_model!(args.model.as_str(), P, crate::dfid::run::<P>(args.inline, max_depth, !args.trace.no_trace))
 }
 
 fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, slots: u64) -> Result<Value> {

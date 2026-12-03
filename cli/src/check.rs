@@ -1,13 +1,13 @@
 //! `warpspec check`: generate, compile (cached) and run, collecting everything into a report
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::backend::{Backend, BackendChoice};
 use crate::cache::{self, Cache};
 use crate::generator::{self, GenFlags};
-use crate::outcome::{Stop, StopKind, Verdict, parse_runner};
+use crate::outcome::{Failure, Stop, StopKind, Verdict, parse_runner};
 use crate::report::{CacheInfo, Draft, Report};
 use crate::runner::{self, BuildPlan, RunPlan};
 use crate::runtime;
@@ -51,6 +51,13 @@ pub fn parse_count(s: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("expected a positive number or 2^k, not {s:?}"))
 }
 
+/// `--dfid`'s bound: the most states a behavior may have, at least 1. TLC's `-dfid 0` checks
+/// the initial states as `-dfid 1` does, so 0 is refused rather than given a meaning of its own
+pub fn parse_depth(s: &str) -> Result<NonZeroU32, String> {
+    s.parse::<NonZeroU32>()
+        .map_err(|_| format!("expected the most states a behavior may have, 1 or more, not {s:?}"))
+}
+
 /// A byte count such as `0`, `4096`, `512M`, `64G` or `1TiB`
 pub fn parse_bytes(s: &str) -> Result<u64, String> {
     let t = s.trim();
@@ -84,8 +91,12 @@ pub struct CheckOptions {
     /// `--spill`, which needs `compact`
     pub spill: Option<runner::Spill>,
     pub generator: GenFlags,
+    /// `--dfid`: search depth first to behaviors of at most this many states
+    pub dfid: Option<NonZeroU32>,
     pub no_trace: bool,
     pub trace_limit: Option<u64>,
+    /// `--continue`: search on past every failure and report them all
+    pub continue_search: bool,
     pub cache_dir: Option<PathBuf>,
     pub no_cache: bool,
     /// Compile and cache the runner without running it
@@ -155,7 +166,9 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     let cache = Cache::locate(opts.cache_dir.as_deref()).map_err(|e| usage(format!("{e:#}")))?;
     let tree = runtime::shared(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
 
-    let (backend, note) = Backend::resolve(opts.backend)?;
+    report.continue_search = opts.continue_search;
+    let choice = backend_choice(opts)?;
+    let (backend, note) = Backend::resolve(choice)?;
     if let Some(n) = note {
         note_to(report, opts, n);
     }
@@ -170,6 +183,13 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         report.notes.push(n);
     }
     describe(report, opts, &backend);
+    if opts.dfid.is_some() && matches!(opts.threads, Threads::Fixed(n) if n.get() > 1) {
+        note_to(
+            report,
+            opts,
+            "--dfid searches on one thread, as TLC's -dfid does; --threads is ignored".to_string(),
+        );
+    }
 
     // generate into scratch space, then key the cache on what came out: the generator takes
     // milliseconds, and its output covers every module and flag it read
@@ -283,7 +303,10 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
 
     let plan = run_plan(opts, gpu.is_some());
     let output = runner::run(&built.path, &plan)?;
-    let parsed = parse_runner(output.success, &output.stdout, &output.stderr);
+    let mut parsed = parse_runner(output.success, &output.stdout, &output.stderr);
+    if opts.continue_search {
+        continued(report, opts, &mut parsed.verdict);
+    }
     report.trace = parsed.trace;
     report.lasso_trace = parsed.lasso_trace;
     report.trace_text = parsed.trace_text;
@@ -315,6 +338,53 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     Ok(parsed.verdict)
 }
 
+/// The backend `opts` may run on: `--continue` searches on the CPU alone, as the GPU
+/// searches stop at the first failure
+fn backend_choice(opts: &CheckOptions) -> Result<BackendChoice, Stop> {
+    if !opts.continue_search {
+        return Ok(opts.backend);
+    }
+    let usage = |m: &str, hint: &str| Err(Stop::new(StopKind::Usage, m).with_hint(hint));
+    if opts.backend == BackendChoice::Gpu {
+        return usage(
+            "--continue searches on the CPU; the GPU search stops at the first violation",
+            "drop --gpu",
+        );
+    }
+    if opts.compact.is_some() {
+        return usage(
+            "--continue keeps the visited set in the fingerprint table, not the compact set",
+            "drop --compact and size the table with --slots",
+        );
+    }
+    Ok(BackendChoice::Cpu)
+}
+
+/// What a `--continue` verdict adds: the search's own capacity hint, and a note when a
+/// successor it could not build left states unreached
+fn continued(report: &mut Draft, opts: &CheckOptions, verdict: &mut Verdict) {
+    match verdict {
+        Verdict::Stopped(s) if s.kind == StopKind::Capacity => {
+            s.hint = Some(
+                "raise --slots; --continue keeps every state in the fingerprint table".to_string(),
+            );
+        }
+        Verdict::Violations { found, .. }
+            if found
+                .all()
+                .iter()
+                .any(|f| f.failure == Failure::EncodingOverflow(None)) =>
+        {
+            note_to(
+                report,
+                opts,
+                "a successor overflowed the state encoding or failed to evaluate, so the search skipped it and the states only it leads to; the totals and counts cover the states reached".to_string(),
+            );
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn note_to(report: &mut Draft, opts: &CheckOptions, n: String) {
     if opts.progress {
         eprintln!("warpspec: note: {n}");
@@ -328,6 +398,7 @@ pub(crate) fn describe(report: &mut Draft, opts: &CheckOptions, backend: &Backen
     report.threads = None;
     report.device = None;
     match backend {
+        Backend::Cpu if opts.dfid.is_some() => report.threads = Some(1),
         Backend::Cpu => report.threads = Some(opts.threads.count()),
         Backend::Gpu(tc) => report.device = Some(format!("{} ({})", tc.device, tc.arch)),
         #[cfg(all(feature = "metal", target_os = "macos"))]
@@ -345,8 +416,10 @@ pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
         spill: opts.spill.clone(),
         gpu,
         skip_liveness: opts.generator.skip_liveness,
+        dfid: opts.dfid,
         no_trace: opts.no_trace,
         trace_limit: opts.trace_limit,
+        continue_search: opts.continue_search,
     }
 }
 

@@ -1,0 +1,610 @@
+//! Depth-first iterative deepening for generated models, TLC's `-dfid N`
+//!
+//! The search keeps one mark per fingerprint: the depth the state was found at, the last
+//! iteration that expanded it, and whether everything below it is known. Iteration `k`
+//! (`1..N`) walks depth first from each initial state, following a step only into a state
+//! marked one deeper than where it stands, and so only along shortest paths, expanding the
+//! states above depth `k`. Expanding a state checks Next's successors: each new one is
+//! marked one deeper and checked against the invariants, and a state with no successor is a
+//! deadlock. Iteration `k` therefore finds exactly the states at depth `k`, as iteration `k - 1`
+//! found every state above it, and a run to `N` finds the states a breadth-first search finds
+//! within `N - 1` steps of Init. This is TLC's rule: its `FPIntSet` level is the iteration that
+//! found a state, and its worker revisits a state only from a stack position below that level
+//!
+//! A state is expanded at most once an iteration. Once every successor of a state is done when
+//! it is expanded, the state is done too and no later iteration enters it, as TLC's DONE mark
+//! does. TLC takes initial states and successors in a random order, which changes how many
+//! states it generates when some get done (not which states it finds or whether it fails);
+//! this search takes them in the order Init lists them and Next emits them, so its counts and
+//! traces are the same from run to run
+//!
+//! When a successor fails an invariant or a state deadlocks, the stack holds the path from an
+//! initial state, which is a shortest one: that is the counterexample, with no second search
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::time::Instant;
+
+use color_eyre::eyre::{Report, Result};
+use serde_json::{Value, json};
+
+use crate::generated::{GenSink, InvFailure, PrunedFail, Spec, Stopped, summary};
+use crate::trace::{self, Target};
+use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, Totals, check_err};
+
+/// Fingerprints are hashes already, so the map uses them as they are
+#[derive(Default)]
+struct FpHasher(u64);
+
+impl Hasher for FpHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 << 8) ^ u64::from(b);
+        }
+    }
+
+    fn write_u64(&mut self, x: u64) {
+        self.0 = x;
+    }
+}
+
+/// What the search knows of one state
+#[derive(Clone, Copy, Debug)]
+struct Mark {
+    /// Steps from Init on a shortest path, the depth the state was found at
+    depth: u32,
+    /// The last iteration that expanded the state, 0 before any did
+    expanded: u32,
+    /// Every successor was done when the state was expanded, so nothing below it is left
+    done: bool,
+}
+
+type Marks = HashMap<u64, Mark, BuildHasherDefault<FpHasher>>;
+
+/// One state on the stack, with the successors the search may still enter from it
+struct Frame<St> {
+    state: St,
+    fp: u64,
+    /// Successors marked one deeper than this state, as of its expansion
+    kids: Vec<(St, u64)>,
+    next: usize,
+}
+
+/// Collects one expansion's successors and counts
+struct Collect<St> {
+    out: Vec<St>,
+    gen_all: u64,
+    gen_in: u64,
+    overflow: bool,
+    /// The codes of the checks pruned successors fail, each with the number of kept
+    /// successors Next emitted before it, so they keep Next's order
+    pruned: Vec<(usize, u32)>,
+}
+
+impl<St> Collect<St> {
+    fn new() -> Self {
+        Self { out: Vec::new(), gen_all: 0, gen_in: 0, overflow: false, pruned: Vec::new() }
+    }
+
+    fn clear(&mut self) {
+        self.out.clear();
+        (self.gen_all, self.gen_in, self.overflow) = (0, 0, false);
+        self.pruned.clear();
+    }
+}
+
+impl<St: Copy> GenSink<St> for Collect<St> {
+    fn generated(&mut self) {
+        self.gen_all += 1;
+    }
+
+    fn emit(&mut self, s: &St) {
+        self.gen_in += 1;
+        self.out.push(*s);
+    }
+
+    fn overflow(&mut self) {
+        self.overflow = true;
+    }
+
+    fn pruned(&mut self, code: u32) {
+        self.pruned.push((self.out.len(), code));
+    }
+}
+
+/// Why the search stopped early
+enum Failure<St> {
+    /// The last state of the path fails the invariant with this `invariants_hold` code
+    Invariant(u32, Vec<St>),
+    /// A successor CONSTRAINT or ACTION_CONSTRAINT prunes from the last state of the path
+    /// fails the invariant with this code, which TLC checks on it all the same
+    PrunedInvariant(u32, Vec<St>),
+    /// The initial state at this index of `INIT_PRUNED` fails the invariant with this code
+    PrunedInit(u32, usize),
+    /// The last state of the path has no successor
+    Deadlock(Vec<St>),
+    /// Expanding a state left the state encoding
+    Encoding,
+}
+
+struct Search<P: Spec> {
+    inline: bool,
+    marks: Marks,
+    tot: Totals,
+    /// States found at each depth
+    widths: Vec<u64>,
+    stack: Vec<Frame<P::St>>,
+    /// Successor buffers of popped frames, kept for the next frames pushed
+    spare: Vec<Vec<(P::St, u64)>>,
+    sink: Collect<P::St>,
+    /// The current iteration found a state
+    found: bool,
+}
+
+impl<P: Spec> Search<P> {
+    fn new(inline: bool) -> Self {
+        Self {
+            inline,
+            marks: Marks::default(),
+            tot: Totals::default(),
+            widths: Vec::new(),
+            stack: Vec::new(),
+            spare: Vec::new(),
+            sink: Collect::new(),
+            found: false,
+        }
+    }
+
+    /// Marks the state with fingerprint `fp` found at `depth` unless it is marked; its mark,
+    /// and whether it was new
+    fn discover(&mut self, fp: u64, depth: u32) -> (Mark, bool) {
+        match self.marks.entry(fp) {
+            Entry::Occupied(o) => (*o.get(), false),
+            Entry::Vacant(v) => {
+                let m = *v.insert(Mark { depth, expanded: 0, done: false });
+                self.tot.distinct += 1;
+                let d = depth as usize;
+                if self.widths.len() <= d {
+                    self.widths.resize(d + 1, 0);
+                }
+                self.widths[d] += 1;
+                self.found = true;
+                (m, true)
+            }
+        }
+    }
+
+    /// The states on the stack, from the initial state down, then `last`
+    fn path(&self, last: Option<P::St>) -> Vec<P::St> {
+        self.stack.iter().map(|f| f.state).chain(last).collect()
+    }
+
+    /// Pushes `s`, found at the depth the stack reaches, and expands it in iteration `k`
+    fn expand(&mut self, s: P::St, fp: u64, k: u32) -> Result<(), Failure<P::St>> {
+        let depth = self.stack.len() as u32;
+        if let Some(m) = self.marks.get_mut(&fp) {
+            m.expanded = k;
+        }
+
+        let mut kids = self.spare.pop().unwrap_or_default();
+        kids.clear();
+        self.stack.push(Frame { state: s, fp, kids: Vec::new(), next: 0 });
+        self.sink.clear();
+        let n = P::successors(&s, self.inline, &mut self.sink);
+        let pruned = std::mem::take(&mut self.sink.pruned);
+        let mut failed_pruned = None;
+        for &(at, code) in &pruned {
+            match PrunedFail::parse::<P>(code) {
+                PrunedFail::Invariant(c) if failed_pruned.is_none() => failed_pruned = Some((at, c)),
+                PrunedFail::Truncated => self.sink.overflow = true,
+                _ => {}
+            }
+        }
+        self.sink.pruned = pruned;
+        self.tot.gen_all += self.sink.gen_all;
+        self.tot.gen_in += self.sink.gen_in;
+        // an error evaluating Next outranks the deadlock it leaves, as in the breadth-first
+        // search and TLC, and a successor that fails an invariant outranks the error
+        if n == 0 && P::CHECK_DEADLOCK && !self.sink.overflow {
+            return Err(Failure::Deadlock(self.path(None)));
+        }
+
+        // successors at depth k are found in this iteration and expanded in the next
+        let leaf = depth + 1 >= k;
+        let mut all_done = true;
+        let out = std::mem::take(&mut self.sink.out);
+        for (j, t) in out.iter().enumerate() {
+            // a pruned successor Next emitted before this one fails first
+            if let Some((at, code)) = failed_pruned
+                && at <= j
+            {
+                self.sink.out = out;
+                return Err(Failure::PrunedInvariant(code, self.path(None)));
+            }
+
+            let tf = P::fingerprint(t);
+            let (m, new) = self.discover(tf, depth + 1);
+            if new {
+                let code = P::invariants_hold(t);
+                if code != 0 {
+                    return Err(Failure::Invariant(code, self.path(Some(*t))));
+                }
+            }
+
+            all_done &= m.done;
+            if !leaf && !m.done && m.depth == depth + 1 {
+                kids.push((*t, tf));
+            }
+        }
+
+        self.sink.out = out;
+        if let Some((_, code)) = failed_pruned {
+            return Err(Failure::PrunedInvariant(code, self.path(None)));
+        }
+
+        if self.sink.overflow {
+            return Err(Failure::Encoding);
+        }
+
+        if all_done && let Some(m) = self.marks.get_mut(&fp) {
+            m.done = true;
+        }
+
+        self.stack.last_mut().expect("the state was pushed").kids = kids;
+        Ok(())
+    }
+
+    /// Whether iteration `k` still has to enter the state at depth `depth` marked `m`
+    fn open(m: Mark, depth: u32, k: u32) -> bool {
+        !m.done && m.expanded != k && m.depth == depth
+    }
+
+    /// Iteration `k` from the initial state `s`
+    fn descend(&mut self, s: P::St, fp: u64, k: u32) -> Result<(), Failure<P::St>> {
+        self.expand(s, fp, k)?;
+        loop {
+            // the depth of the top frame's successors
+            let depth = self.stack.len() as u32;
+            let Some(top) = self.stack.last_mut() else {
+                break;
+            };
+            let mut pick = None;
+            while let Some(&(t, tf)) = top.kids.get(top.next) {
+                top.next += 1;
+                if Self::open(self.marks[&tf], depth, k) {
+                    pick = Some((t, tf));
+                    break;
+                }
+            }
+
+            match pick {
+                Some((t, tf)) => self.expand(t, tf, k)?,
+                None => {
+                    let f = self.stack.pop().expect("the loop saw a frame");
+                    debug_assert!(self.marks[&f.fp].expanded == k);
+                    self.spare.push(f.kids);
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Checks Init, then runs iterations `1..max_depth`; whether a last iteration found no
+    /// state, so every reachable state was checked, and how many iterations ran
+    fn run(&mut self, max_depth: u32) -> Result<(bool, u32), Failure<P::St>> {
+        // Init's states the CONSTRAINT rejects still count as generated, as in TLC
+        self.tot.gen_all += P::INIT_GENERATED;
+        let mut roots = Vec::new();
+        for s in P::init() {
+            self.tot.gen_in += 1;
+            let fp = P::fingerprint(s);
+            if self.discover(fp, 0).1 {
+                let code = P::invariants_hold(s);
+                if code != 0 {
+                    return Err(Failure::Invariant(code, vec![*s]));
+                }
+
+                roots.push((*s, fp));
+            }
+        }
+
+        // Init's states the CONSTRAINT prunes are checked too, as TLC checks them
+        for (j, &code) in P::INIT_PRUNED.iter().enumerate() {
+            if let PrunedFail::Invariant(c) = PrunedFail::parse::<P>(code) {
+                return Err(Failure::PrunedInit(c, j));
+            }
+        }
+
+        if roots.is_empty() {
+            return Ok((true, 0));
+        }
+
+        for k in 1..max_depth {
+            self.found = false;
+            for &(s, fp) in &roots {
+                if Self::open(self.marks[&fp], 0, k) {
+                    self.descend(s, fp, k)?;
+                }
+            }
+
+            if !self.found {
+                return Ok((true, k));
+            }
+        }
+
+        Ok((false, max_depth.saturating_sub(1)))
+    }
+}
+
+/// Searches `P` by depth-first iterative deepening over behaviors of at most `max_depth`
+/// states (TLC's `-dfid max_depth`) on one thread. A failed invariant or a deadlock stops the
+/// run as `Stopped`, with its counterexample from the stack unless `trace` is off
+pub fn run<P: Spec>(inline: bool, max_depth: u32, trace: bool) -> Result<Value> {
+    let start = Instant::now();
+    let mut search = Search::<P>::new(inline);
+    let (complete, iterations) = match search.run(max_depth) {
+        Ok(r) => r,
+        Err(f) => return Err(stop::<P>(f, trace)),
+    };
+
+    let secs = start.elapsed().as_secs_f64();
+    let mut tot = search.tot;
+    tot.depth = search.widths.len() as u64;
+    tot.widest = search.widths.iter().copied().max().unwrap_or(0);
+    let mut out = summary::<P>("cpu-dfid", &tot, secs, json!({"threads": 1, "inline": inline, "iterations": iterations, "widths": search.widths}));
+    out["dfid"] = json!({"max_depth": max_depth, "complete": complete, "deadlock": P::CHECK_DEADLOCK});
+    Ok(out)
+}
+
+/// The error a failure stops the run with, its counterexample rendered when `trace` is on
+fn stop<P: Spec>(f: Failure<P::St>, trace: bool) -> Report {
+    /// Where the trace ends
+    enum End {
+        /// At the last state of the path
+        Kept,
+        /// At a pruned successor of the last state of the path that fails as the run did
+        PrunedSuccessor,
+        /// At the initial state at this index of `INIT_PRUNED`
+        PrunedInit(usize),
+    }
+
+    let (err, code, states, end) = match f {
+        Failure::Encoding => return check_err(ERR_ENCODING).expect_err("an error bit is set"),
+        Failure::Deadlock(states) => (ERR_DEADLOCK, 0, states, End::Kept),
+        Failure::Invariant(code, states) => (ERR_INVARIANT, code, states, End::Kept),
+        Failure::PrunedInvariant(code, states) => (ERR_INVARIANT, code, states, End::PrunedSuccessor),
+        Failure::PrunedInit(code, j) => (ERR_INVARIANT, code, Vec::new(), End::PrunedInit(j)),
+    };
+    let (inv, target) = match err {
+        ERR_DEADLOCK => (None, Target::Deadlock),
+        _ => match InvFailure::parse::<P>(code) {
+            Ok(inv) => (Some(inv), Target::Invariant(code)),
+            Err(e) => return e,
+        },
+    };
+
+    let mut stop = Stopped { err, code, inv, trace: None };
+    if trace {
+        let path = match end {
+            End::Kept => trace::path_through::<P>(target, states, None),
+            End::PrunedSuccessor => trace::path_through::<P>(target, states, None).and_then(|p| trace::ends_pruned::<P>(p, code)),
+            End::PrunedInit(j) => Ok(trace::pruned_init(target, j)),
+        };
+        match path.and_then(|p| trace::render::<P>(&p, inv)) {
+            Ok(r) => stop.trace = Some(r),
+            Err(e) => eprintln!("no counterexample trace: {e}"),
+        }
+    }
+
+    Report::new(stop)
+}
+
+// the tests run the fixtures model/gen holds, which a sweep build leaves out
+#[cfg(all(test, not(feature = "sweep")))]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::generated::{ewd998_n3, german_control, lm_c6, pc_r2, trace_deadlock, trace_diehard, trace_hanoi, trace_mcdieharder, trace_pruned, trace_pruned_init, trace_twoinv, voting};
+
+    /// Every successor Next emits from `s`
+    fn successors_of<P: Spec>(s: &P::St) -> (u32, Vec<P::St>) {
+        let mut c = Collect::new();
+        let n = P::successors(s, false, &mut c);
+        (n, c.out)
+    }
+
+    /// Each depth's distinct states, and the successors Next generates from them
+    type Levels<St> = Vec<(Vec<St>, u64)>;
+
+    /// A plain breadth-first search's levels, at most `levels` of them; whether no state lies
+    /// deeper
+    fn bfs<P: Spec>(levels: usize) -> (Levels<P::St>, bool) {
+        let mut seen = HashSet::new();
+        let mut level: Vec<P::St> = P::init().iter().copied().filter(|s| seen.insert(P::fingerprint(s))).collect();
+        let mut out = Vec::new();
+        while !level.is_empty() && out.len() < levels {
+            let mut next = Vec::new();
+            let mut generated = 0;
+            for s in &level {
+                let mut c = Collect::new();
+                P::successors(s, false, &mut c);
+                generated += c.gen_all;
+                next.extend(c.out.into_iter().filter(|t| seen.insert(P::fingerprint(t))));
+            }
+
+            out.push((level, generated));
+            level = next;
+        }
+
+        (out, level.is_empty())
+    }
+
+    fn run_to<P: Spec>(max_depth: u32) -> Value {
+        run::<P>(false, max_depth, true).unwrap_or_else(|e| panic!("{} to depth {max_depth}: {e}", P::NAME))
+    }
+
+    /// Runs to every depth up to `cap`, or two past the diameter, and checks each against the
+    /// levels of a breadth-first search: the states within `N - 1` steps of Init, the levels
+    /// they fill, and whether the run knows it has them all
+    fn matches_bfs<P: Spec>(cap: u32) {
+        let (levels, exhausted) = bfs::<P>(cap as usize);
+        let diameter = if exhausted { levels.len() as u32 } else { u32::MAX };
+        for n in 1..=cap.min(diameter.saturating_add(2)) {
+            let v = run_to::<P>(n);
+            let within: u64 = levels.iter().take(n as usize).map(|(l, _)| l.len() as u64).sum();
+            assert_eq!(v["distinct"], within, "{} distinct to depth {n}", P::NAME);
+            assert_eq!(v["depth"], diameter.min(n), "{} depth to depth {n}", P::NAME);
+            assert_eq!(v["dfid"]["complete"], n > diameter, "{} complete to depth {n}", P::NAME);
+        }
+    }
+
+    #[test]
+    fn distinct_counts_are_the_bfs_levels() {
+        // these two run out of states within the bounds, so the last runs know they are complete
+        matches_bfs::<voting::Params>(u32::MAX);
+        matches_bfs::<german_control::Params>(u32::MAX);
+        // Hanoi's goal, which NotSolved fails on, is 31 moves deep
+        matches_bfs::<trace_hanoi::Params>(31);
+        matches_bfs::<lm_c6::Params>(12);
+        matches_bfs::<pc_r2::Params>(8);
+        matches_bfs::<ewd998_n3::Params>(6);
+    }
+
+    #[test]
+    fn generated_counts_reexpand_each_iteration() {
+        // every Hanoi move can be undone, so no state is ever done: iteration k expands each
+        // state above depth k once
+        type P = trace_hanoi::Params;
+        let (levels, _) = bfs::<P>(usize::MAX);
+        for n in [1u32, 2, 3, 6, 10] {
+            let v = run_to::<P>(n);
+            let expected: u64 = P::INIT_GENERATED + (1..n).map(|k| levels.iter().take(k as usize).map(|(_, g)| g).sum::<u64>()).sum::<u64>();
+            assert_eq!(v["generated_all"], expected, "generated to depth {n}");
+            assert_eq!(v["extra"]["iterations"], n.saturating_sub(1));
+        }
+    }
+
+    /// The counterexample a run to `max_depth` stops with
+    fn stopped<P: Spec>(max_depth: u32) -> Stopped {
+        let e = run::<P>(false, max_depth, true).expect_err("the run stops");
+        e.downcast::<Stopped>().expect("a stop on the spec")
+    }
+
+    /// The states of a rendered trace's JSON, decoded into the model's states
+    fn trace_states<P: Spec>(stop: &Stopped) -> Vec<Value> {
+        stop.trace.as_ref().expect("a trace").json["trace"].as_array().expect("trace steps").iter().map(|s| s["vars"].clone()).collect()
+    }
+
+    #[test]
+    fn violation_shows_up_at_its_depth_with_a_shortest_trace() {
+        type P = trace_diehard::Params;
+        // DieHard's first solution takes six steps
+        for n in 1..=6 {
+            let v = run_to::<P>(n);
+            assert_eq!(v["dfid"]["complete"], false);
+        }
+
+        let stop = stopped::<P>(7);
+        assert_eq!(stop.err, ERR_INVARIANT);
+        assert_eq!(stop.inv, Some(InvFailure::Violated("NotSolved")));
+        let states = trace_states::<P>(&stop);
+        assert_eq!(states.len(), 7);
+        assert_eq!(states[0], json!({"big": 0, "small": 0}));
+        assert_eq!(states[6]["big"], 4);
+        // the same counterexample however far past it the bound goes
+        let deeper = stopped::<P>(40);
+        assert_eq!(trace_states::<P>(&deeper), states);
+        let text = &stop.trace.as_ref().expect("a trace").text;
+        assert!(text.starts_with("Error: Invariant NotSolved is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n"), "{text}");
+
+        // as long as the shortest trace the BFS driver reconstructs
+        let bfs = trace::reconstruct::<P>(Target::Invariant(stop.code), trace::PrunedChecks::Checked, 1, 1 << 20).expect("a BFS trace");
+        assert_eq!(bfs.states.len(), states.len());
+    }
+
+    #[test]
+    fn mcdieharder_trace_steps_are_successors() {
+        type P = trace_mcdieharder::Params;
+        let stop = stopped::<P>(64);
+        let path = stop.trace.as_ref().expect("a trace").json["trace"].as_array().expect("steps").len();
+        let bfs = trace::reconstruct::<P>(Target::Invariant(stop.code), trace::PrunedChecks::Checked, 1, 1 << 20).expect("a BFS trace");
+        assert_eq!(path, bfs.states.len());
+    }
+
+    #[test]
+    fn deadlock_needs_the_state_expanded() {
+        type P = trace_deadlock::Params;
+        // the deadlocked state is two steps from Init: found by iteration 2, expanded by 3
+        assert_eq!(run_to::<P>(3)["dfid"]["complete"], false);
+        let stop = stopped::<P>(4);
+        assert_eq!(stop.err, ERR_DEADLOCK);
+        let r = stop.trace.as_ref().expect("a trace");
+        assert!(r.text.starts_with("Error: Deadlock reached.\nError: The behavior up to this point is:\n"), "{}", r.text);
+        assert_eq!(r.json["trace"].as_array().map(Vec::len), Some(3));
+        assert_eq!(r.json["trace"][2]["action"], json!("Acquire(Q)"));
+        let (n, _) = successors_of::<P>(&P::load(&last_words::<P>(&stop)));
+        assert_eq!(n, 0);
+    }
+
+    /// The words of a trace's last state, found again by walking its steps' slots from Init
+    fn last_words<P: Spec>(stop: &Stopped) -> Vec<u64> {
+        let steps = stop.trace.as_ref().expect("a trace").json["trace"].as_array().expect("steps").clone();
+        let want = |s: &P::St, i: usize| P::VAR_NAMES.iter().enumerate().all(|(j, n)| P::decode_var(s, j).expect("decodes").to_json() == steps[i]["vars"][*n]);
+        let mut cur = *P::init().iter().find(|s| want(s, 0)).expect("the trace starts in Init");
+        for (i, step) in steps.iter().enumerate().skip(1) {
+            let slot = step["slot"].as_u64().expect("a slot") as u32;
+            let mut next = None;
+            P::traced_successors(&cur, &mut |k, t| {
+                if next.is_none() && k == slot && want(t, i) {
+                    next = Some(*t);
+                }
+            });
+            cur = next.unwrap_or_else(|| panic!("step {} is no successor through its slot", i + 1));
+        }
+
+        cur.as_ref()[..P::W].to_vec()
+    }
+
+    #[test]
+    fn reports_the_first_failing_invariant_of_the_state() {
+        type P = trace_twoinv::Params;
+        let stop = stopped::<P>(2);
+        let inv = stop.inv.expect("an invariant");
+        // the state that fails is the first successor Next emits, and its first failing
+        // invariant in the cfg's order names it
+        assert_eq!(InvFailure::parse::<P>(P::invariants_hold(&P::load(&last_words::<P>(&stop)))).expect("a code"), inv);
+    }
+
+    #[test]
+    fn pruned_successors_fail_invariants_like_tlc() {
+        // TLC -dfid 10 on TracePruned stops on Inv at x = 4, a CONSTRAINT-pruned successor of
+        // 0 -> 2
+        type P = trace_pruned::Params;
+        let stop = stopped::<P>(10);
+        assert_eq!(stop.err, ERR_INVARIANT);
+        assert_eq!(stop.inv, Some(InvFailure::Violated("Inv")));
+        let xs: Vec<Value> = trace_states::<P>(&stop).iter().map(|s| s["x"].clone()).collect();
+        assert_eq!(xs, vec![json!(0), json!(2), json!(4)]);
+
+        // and on PrunedStartInv at the pruned initial state x = 3
+        type Q = trace_pruned_init::Params;
+        let stop = stopped::<Q>(10);
+        assert_eq!(stop.inv, Some(InvFailure::Violated("Low")));
+        assert_eq!(trace_states::<Q>(&stop), vec![json!({"x": 3})]);
+        let text = &stop.trace.as_ref().expect("a trace").text;
+        assert!(text.starts_with("Error: Invariant Low is violated by the initial state:\n"), "{text}");
+    }
+
+    #[test]
+    fn no_trace_leaves_the_counterexample_out() {
+        let e = run::<trace_diehard::Params>(false, 7, false).expect_err("the run stops");
+        assert!(e.downcast::<Stopped>().expect("a stop").trace.is_none());
+    }
+}

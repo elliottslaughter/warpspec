@@ -42,7 +42,7 @@ Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler (the Visual St
 
 4. On success, `stats.distinct`, `stats.generated` and `stats.depth` match TLC exactly. Use them to check that the model explores what you meant: a tiny `distinct` usually means the guards are too strict. If `unchecked_assumptions` is not empty, the generator could not evaluate those ASSUMEs, which TLC checks before the search; the pass holds only if they are TRUE, so confirm them with TLC or rewrite them as constant expressions.
 
-5. On invariant or deadlock violations, `warpspec` reconstructs a shortest counterexample trace (`trace` in `--json`, TLC-style state dump in human output; pass `--no-trace` to skip or `--trace-limit N` to cap). Liveness violations print a lasso: `lasso_trace.stem` leads from an initial state into `lasso_trace.cycle`, which repeats forever, and `lasso_trace.back_to` names the step that closes the cycle (`action` is `Stuttering` when the last state stays put forever). Each state has the same `vars`/`tla` shape as a `trace` step.
+5. On invariant or deadlock violations, `warpspec` reconstructs a shortest counterexample trace (`trace` in `--json`, TLC-style state dump in human output; pass `--no-trace` to skip or `--trace-limit N` to cap). To see every failing invariant at once, pass `--continue` (CPU only): the search covers the whole state space, and `violations` in `--json` lists each failing invariant, deadlock or encoding overflow with how many states failed that way (`states`), the length of its shortest trace (`depth`) and that `trace`; the exit code is the highest-ranked failure's. Liveness violations print a lasso: `lasso_trace.stem` leads from an initial state into `lasso_trace.cycle`, which repeats forever, and `lasso_trace.back_to` names the step that closes the cycle (`action` is `Stuttering` when the last state stays put forever). Each state has the same `vars`/`tla` shape as a `trace` step.
 
 ## Spec template
 
@@ -102,14 +102,16 @@ INVARIANTS TypeOK MutualExclusion
 
 - Increase one constant at a time; distinct states usually grow geometrically. The JSON gives `stats.seconds` and `stats.distinct_per_s` so you can extrapolate.
 - `--threads N` sets the CPU thread count (default: all cores). `--slots N` (or `2^k`) sizes the fingerprint table: 8 bytes a slot, and the default is 2^27 slots (1 GiB). Keep it at least 1.5× the expected distinct states. `--compact 2^k` stores states in about 6 bytes each instead. For a model that outgrows even that, add `--spill DIR` (on a fast disk): the overflow goes to host memory, then to files, and the counts stay exact; it is slower, so use it only when the table would fill.
+- `--dfid N` checks only behaviors of at most N states, depth first on one CPU thread, as TLC's `-dfid N` does. It finds a shallow bug in a model too large to check in full, with no frontier to hold. `stats.dfid.complete` is `false` when states deeper than N were left unexplored, so a pass covers only that depth, and a deadlock only one state short of it. Its `generated` count includes every state each deepening iteration expanded again.
 - `--gpu` runs on an NVIDIA GPU, 10–40× faster than the CPU on large models. The first run of each spec compiles kernels with cuda-oxide (installed by `cargo xtask build install-oxide` in a checkout), which takes minutes. If anything is missing, the error is a one-line setup hint. Without `--cpu` or `--gpu`, the checker uses a GPU when one and the toolchain are present, and the CPU otherwise.
 
 ## Useful flags
 
 ```
 warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--threads N|auto] [--slots N] [--compact BUCKETS]
-              [--frontier N] [--spill DIR [--spill-ram BYTES]] [--skip-liveness] [--no-trace]
-              [--trace-limit N] [--lib DIR]... [--int-bits N]
+              [--frontier N] [--spill DIR [--spill-ram BYTES]] [--dfid MAX_DEPTH]
+              [--skip-liveness] [--no-trace]
+              [--trace-limit N] [--continue] [--lib DIR]... [--int-bits N]
               [--json] [--cache-dir DIR] [--no-cache]
 warpspec gen Spec.tla Spec.cfg Out.rs      # only the generated Rust, to see how a spec was lowered
 ```

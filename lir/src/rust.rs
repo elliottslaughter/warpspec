@@ -1,0 +1,2334 @@
+//! The bridge from the generator's Rust text to the IR
+//!
+//! The generator writes its model as Rust (gen/src/emit.rs). This module parses that text
+//! with syn and lowers its device subset, every item outside the host-only `trace` and `live`
+//! modules, to the IR, with the facts the host needs ([`Meta`]). An unsuffixed literal takes
+//! the type its context gives it, found for untyped `let`s by a first inference pass over each
+//! function, as Rust's inference would. Any construct outside the subset is an error, so a
+//! model lowers faithfully or not at all
+
+use std::collections::HashMap;
+
+use syn::{
+    BinOp as SynBin, Block as SynBlock, Expr as SynExpr, ExprBlock, ExprIf, ExprMatch, FnArg,
+    GenericParam, Item, ItemConst, ItemFn, Lit, Pat, ReturnType, Stmt as SynStmt, Type,
+    UnOp as SynUn,
+};
+
+use crate::ir::{
+    Arg, Arm, BinOp, Block, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Label, Local,
+    LocalDecl, Meta, Module, Param, Pass, Place, SinkCall, Stmt, Ty, UnOp,
+};
+
+type R<T> = Result<T, String>;
+
+/// Lowers the generated model `src`, the generator's Rust output
+pub fn lower(src: &str) -> R<Module> {
+    let file = syn::parse_file(src).map_err(|e| format!("parse the generated model: {e}"))?;
+    let mut m = ModuleCx::default();
+    m.collect(&file)?;
+    let mut funcs = Vec::new();
+    for item in &file.items {
+        if let Item::Fn(f) = item
+            && let Some(sig) = m.fns.get(&f.sig.ident.to_string()).cloned()
+        {
+            funcs.push(FnCx::lower(&m, f, &sig)?);
+        }
+    }
+    for name in ["successors", "invariants_hold", "fingerprint"] {
+        if !m.fns.contains_key(name) {
+            return Err(format!("the model has no {name}"));
+        }
+    }
+    let mut consts = Vec::new();
+    for item in &file.items {
+        if let Item::Const(c) = item
+            && let Some(k) = m.consts.get(&c.ident.to_string())
+        {
+            let ty = m.lower_ty(&k.ty)?;
+            let value = m.const_val(&c.expr, &ty)?;
+            consts.push(Const {
+                name: c.ident.to_string(),
+                ty,
+                value,
+            });
+        }
+    }
+    let u32_of = |name: &str| -> R<u32> {
+        u32::try_from(m.int_const(name)?).map_err(|_| format!("{name} is not a u32"))
+    };
+    let meta = Meta {
+        words: m.words,
+        init: m.init.clone(),
+        init_generated: u64::try_from(m.int_const("INIT_GENERATED")?)
+            .map_err(|_| "INIT_GENERATED is not a u64")?,
+        check_deadlock: m.int_const("CHECK_DEADLOCK")? != 0,
+        invariant_names: m.invariant_names.clone(),
+        inv_eval_error: u32_of("INV_EVAL_ERROR")?,
+        inv_overflow: u32_of("INV_OVERFLOW")?,
+        live: m.live,
+        // under SYMMETRY the generator canonicalizes fingerprints with `canon`
+        symmetry: file
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Fn(f) if f.sig.ident == "canon")),
+    };
+    Ok(Module {
+        consts,
+        funcs,
+        meta,
+    })
+}
+
+/// A type during lowering: the IR's types plus the forms only inference and the signatures
+/// need
+#[derive(Clone, Debug, PartialEq)]
+enum T {
+    Bool,
+    Int(Int),
+    Array(Box<T>, u64),
+    Tuple(Vec<T>),
+    Unit,
+    /// A reference, mutable or not
+    Ref(Box<T>, bool),
+    /// The generic `S: Sink` parameter of `successors`
+    Sink,
+    /// The empty `Params` struct, whose parameters and arguments are dropped
+    Params,
+    /// An unsuffixed integer literal, typed by its context
+    Lit,
+    /// The integer type of an untyped `let`, found by the inference pass
+    Var(usize),
+}
+
+impl T {
+    fn deref(&self) -> &T {
+        match self {
+            T::Ref(t, _) => t.deref(),
+            t => t,
+        }
+    }
+
+    fn int(&self) -> Option<Int> {
+        match self.deref() {
+            T::Int(i) => Some(*i),
+            _ => None,
+        }
+    }
+}
+
+/// The integer type an untyped literal or `let` has when nothing pins it, as in Rust
+const DEFAULT_INT: Int = Int::I32;
+
+/// A program-scope constant
+#[derive(Clone, Debug)]
+struct ConstCx {
+    ty: T,
+    /// Its value, for integers and bools
+    value: Option<i128>,
+}
+
+/// How one Rust parameter is lowered
+#[derive(Clone, Debug, PartialEq)]
+enum ParamKind {
+    Kept(T),
+    /// `p: &Params`, dropped
+    Params,
+    /// `sink: &mut S`, the function's sink
+    Sink,
+}
+
+/// A function's signature
+#[derive(Clone, Debug)]
+struct Sig {
+    params: Vec<ParamKind>,
+    ret: T,
+}
+
+impl Sig {
+    fn sink(&self) -> bool {
+        self.params.contains(&ParamKind::Sink)
+    }
+}
+
+/// Items the device code doesn't use, or that every backend's kernels provide themselves
+const SKIP_FNS: &[&str] = &["load", "store", "successors_inline", "slot_of"];
+
+/// Whether an item belongs to the checks TLC makes on the states and steps CONSTRAINT or
+/// ACTION_CONSTRAINT prunes. The lowered kernels do not make them, as the default CUDA build
+/// does not (`warpspec_gpu_pruned_checks`), so they are dropped with each
+/// `if S::PRUNED && ..` that calls them, and the model lowers as it did before they existed
+fn pruned_check(name: &str) -> bool {
+    matches!(
+        name,
+        "pruned" | "INIT_PRUNED" | "PRUNED_PROPERTY" | "PRUNED_TRUNCATED"
+    ) || name
+        .strip_prefix("pruned_")
+        .is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `cond` is `S::PRUNED && ..`, which holds only for a sink that asks for the checks
+/// on pruned successors, which the lowered kernels never do
+fn asks_pruned(cond: &SynExpr) -> bool {
+    match cond {
+        SynExpr::Binary(b) if matches!(b.op, SynBin::And(_)) => asks_pruned(&b.left),
+        SynExpr::Path(p) => {
+            let segs: Vec<String> = p
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            segs == ["S", "PRUNED"]
+        }
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct ModuleCx {
+    words: u64,
+    consts: HashMap<String, ConstCx>,
+    fns: HashMap<String, Sig>,
+    init: Vec<u64>,
+    invariant_names: Vec<String>,
+    live: bool,
+}
+
+/// Whether an item is compiled for the host only: `#[cfg(not(target_arch = "nvptx64"))]`
+/// marks the trace and liveness modules, and the device code has no other cfg
+fn host_only(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| a.path().is_ident("cfg"))
+}
+
+fn ident_of(p: &syn::Path) -> Option<String> {
+    p.get_ident().map(|i| i.to_string())
+}
+
+/// An integer literal's value: a u128 above i128::MAX as its two's-complement twin
+fn lit_value(li: &syn::LitInt) -> R<i128> {
+    li.base10_parse::<i128>()
+        .or_else(|_| li.base10_parse::<u128>().map(|v| v as i128))
+        .map_err(|e| e.to_string())
+}
+
+impl ModuleCx {
+    fn int_const(&self, name: &str) -> R<i128> {
+        self.consts
+            .get(name)
+            .and_then(|c| c.value)
+            .ok_or_else(|| format!("the model has no constant {name}"))
+    }
+
+    /// The type a Rust type names
+    fn ty(&self, t: &Type) -> R<T> {
+        Ok(match t {
+            Type::Path(p) => {
+                let name = ident_of(&p.path)
+                    .ok_or_else(|| format!("unsupported type path {}", quote_ty(t)))?;
+                match name.as_str() {
+                    "bool" => T::Bool,
+                    "State" => T::Array(Box::new(T::Int(Int::U64)), self.words),
+                    "Params" => T::Params,
+                    "S" => T::Sink,
+                    n => T::Int(Int::from_rust(n).ok_or_else(|| format!("unsupported type {n}"))?),
+                }
+            }
+            Type::Array(a) => {
+                let n = self.eval(&a.len, &T::Int(Int::U64))?;
+                T::Array(
+                    Box::new(self.ty(&a.elem)?),
+                    u64::try_from(n).map_err(|_| "negative array length")?,
+                )
+            }
+            Type::Tuple(tt) if tt.elems.is_empty() => T::Unit,
+            Type::Tuple(tt) => T::Tuple(tt.elems.iter().map(|e| self.ty(e)).collect::<R<_>>()?),
+            Type::Reference(r) => T::Ref(Box::new(self.ty(&r.elem)?), r.mutability.is_some()),
+            Type::Paren(p) => self.ty(&p.elem)?,
+            other => return Err(format!("unsupported type {}", quote_ty(other))),
+        })
+    }
+
+    /// The IR type of a value of type `t`
+    fn lower_ty(&self, t: &T) -> R<Ty> {
+        Ok(match t {
+            T::Bool => Ty::Bool,
+            T::Int(i) => Ty::Int(*i),
+            T::Array(e, n) => Ty::Array(Box::new(self.lower_ty(e)?), *n),
+            T::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.lower_ty(t)).collect::<R<_>>()?),
+            T::Unit => Ty::Unit,
+            T::Ref(t, _) => self.lower_ty(t)?,
+            T::Lit | T::Var(_) => Ty::Int(DEFAULT_INT),
+            other => return Err(format!("no value type for {other:?}")),
+        })
+    }
+
+    /// The value of the constant expression `e` of type `t`, a bool or an integer type, in
+    /// two's complement wrapped to `t`, so unsigned division and shifts and a bool's `!` keep
+    /// their Rust meaning
+    fn eval(&self, e: &SynExpr, t: &T) -> R<i128> {
+        let int = match t {
+            T::Bool => None,
+            T::Int(i) => Some(*i),
+            _ => return Err(format!("a constant of type {t:?}")),
+        };
+        let v = match e {
+            SynExpr::Lit(l) => match &l.lit {
+                Lit::Int(i) => lit_value(i)?,
+                Lit::Bool(b) => i128::from(b.value),
+                _ => return Err("non-integer literal in a constant".into()),
+            },
+            SynExpr::Paren(p) => self.eval(&p.expr, t)?,
+            SynExpr::Group(g) => self.eval(&g.expr, t)?,
+            SynExpr::Unary(u) => match (u.op, int) {
+                (SynUn::Neg(_), Some(_)) => self.eval(&u.expr, t)?.wrapping_neg(),
+                (SynUn::Not(_), Some(_)) => !self.eval(&u.expr, t)?,
+                (SynUn::Not(_), None) => i128::from(self.eval(&u.expr, t)? == 0),
+                _ => return Err("unsupported unary operator in a constant".into()),
+            },
+            SynExpr::Cast(c) => {
+                // an operand with no type of its own is an i32, as Rust infers it
+                let from = self.const_ty(&c.expr).unwrap_or(T::Int(Int::I32));
+                let v = self.eval(&c.expr, &from)?;
+                match (self.ty(&c.ty)?, int) {
+                    (T::Int(i), Some(_)) => i.wrap(v),
+                    _ => return Err("unsupported cast in a constant".into()),
+                }
+            }
+            SynExpr::Path(p) => {
+                let segs: Vec<String> = p
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect();
+                match segs.as_slice() {
+                    [n] => self
+                        .consts
+                        .get(n)
+                        .and_then(|c| c.value)
+                        .ok_or_else(|| format!("unknown constant {n}"))?,
+                    [t, which] => {
+                        let i = Int::from_rust(t)
+                            .ok_or_else(|| format!("unknown path {t}::{which}"))?;
+                        match which.as_str() {
+                            // u128::MAX is all ones, -1 as its i128 twin
+                            "MAX" => i.max().unwrap_or(-1),
+                            "MIN" => i.min(),
+                            _ => return Err(format!("unknown path {t}::{which}")),
+                        }
+                    }
+                    _ => return Err("unsupported path in a constant".into()),
+                }
+            }
+            SynExpr::Binary(b) => {
+                let l = self.eval(&b.left, t)?;
+                let shift = matches!(b.op, SynBin::Shl(_) | SynBin::Shr(_));
+                let r = if shift {
+                    let by = self.const_ty(&b.right).unwrap_or(T::Int(Int::I32));
+                    self.eval(&b.right, &by)?
+                } else {
+                    self.eval(&b.right, t)?
+                };
+                let Some(i) = int else {
+                    return Ok(match b.op {
+                        SynBin::BitAnd(_) | SynBin::And(_) => l & r,
+                        SynBin::BitOr(_) | SynBin::Or(_) => l | r,
+                        SynBin::BitXor(_) => l ^ r,
+                        _ => return Err("unsupported bool operator in a constant".into()),
+                    });
+                };
+                // an unsigned value is its own bits, u128's above i128::MAX included
+                let (lu, ru) = (l as u128, r as u128);
+                let bits = i128::from(i.bits());
+                match b.op {
+                    SynBin::Add(_) => l.wrapping_add(r),
+                    SynBin::Sub(_) => l.wrapping_sub(r),
+                    SynBin::Mul(_) => l.wrapping_mul(r),
+                    SynBin::Div(_) if r != 0 && i.signed() => l.wrapping_div(r),
+                    SynBin::Rem(_) if r != 0 && i.signed() => l.wrapping_rem(r),
+                    SynBin::Div(_) if r != 0 => (lu / ru) as i128,
+                    SynBin::Rem(_) if r != 0 => (lu % ru) as i128,
+                    SynBin::Shl(_) if (0..bits).contains(&r) => l.wrapping_shl(r as u32),
+                    SynBin::Shr(_) if (0..bits).contains(&r) && i.signed() => l >> r,
+                    SynBin::Shr(_) if (0..bits).contains(&r) => (lu >> r) as i128,
+                    SynBin::BitAnd(_) => l & r,
+                    SynBin::BitOr(_) => l | r,
+                    SynBin::BitXor(_) => l ^ r,
+                    _ => return Err("unsupported operator in a constant".into()),
+                }
+            }
+            _ => return Err("unsupported constant expression".into()),
+        };
+        Ok(match int {
+            Some(i) => i.wrap(v),
+            None if v == 0 || v == 1 => v,
+            None => return Err("a bool constant that is not 0 or 1".into()),
+        })
+    }
+
+    /// The type a constant expression has on its own, from a suffix, a cast or a typed
+    /// constant; `None` for an untyped literal, whose type the context gives
+    fn const_ty(&self, e: &SynExpr) -> Option<T> {
+        match e {
+            SynExpr::Lit(l) => match &l.lit {
+                Lit::Int(i) => Int::from_rust(i.suffix()).map(T::Int),
+                Lit::Bool(_) => Some(T::Bool),
+                _ => None,
+            },
+            SynExpr::Paren(p) => self.const_ty(&p.expr),
+            SynExpr::Group(g) => self.const_ty(&g.expr),
+            SynExpr::Unary(u) => self.const_ty(&u.expr),
+            SynExpr::Cast(c) => self.ty(&c.ty).ok(),
+            SynExpr::Path(p) => {
+                let segs: Vec<String> = p
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect();
+                match segs.as_slice() {
+                    [n] => self.consts.get(n).map(|c| c.ty.clone()),
+                    [t, _] => Int::from_rust(t).map(T::Int),
+                    _ => None,
+                }
+            }
+            SynExpr::Binary(b) if matches!(b.op, SynBin::Shl(_) | SynBin::Shr(_)) => {
+                self.const_ty(&b.left)
+            }
+            SynExpr::Binary(b) => self.const_ty(&b.left).or_else(|| self.const_ty(&b.right)),
+            _ => None,
+        }
+    }
+
+    /// Reads the constants, signatures and metadata before any code is lowered
+    fn collect(&mut self, file: &syn::File) -> R<()> {
+        for item in &file.items {
+            match item {
+                Item::Mod(md) if md.ident == "live" => {
+                    for it in md.content.iter().flat_map(|(_, items)| items) {
+                        if let Item::Const(c) = it
+                            && c.ident == "ON"
+                        {
+                            self.live = self.eval(&c.expr, &T::Bool)? != 0;
+                        }
+                    }
+                }
+                Item::Const(c) if !pruned_check(&c.ident.to_string()) => self.collect_const(c)?,
+                Item::Fn(f)
+                    if !host_only(&f.attrs)
+                        && !SKIP_FNS.contains(&f.sig.ident.to_string().as_str())
+                        && !pruned_check(&f.sig.ident.to_string()) =>
+                {
+                    let sig = self.sig(f)?;
+                    self.fns.insert(f.sig.ident.to_string(), sig);
+                }
+                _ => {}
+            }
+        }
+        if self.words == 0 {
+            return Err("the model defines no W".into());
+        }
+        Ok(())
+    }
+
+    fn collect_const(&mut self, c: &ItemConst) -> R<()> {
+        let name = c.ident.to_string();
+        match name.as_str() {
+            // Init's states and the names live in the metadata, not the code
+            "INIT" => {
+                let SynExpr::Array(states) = &*c.expr else {
+                    return Err("INIT is not an array".into());
+                };
+                for s in &states.elems {
+                    let SynExpr::Array(words) = s else {
+                        return Err("an INIT state is not an array".into());
+                    };
+                    for w in &words.elems {
+                        self.init.push(
+                            u64::try_from(self.eval(w, &T::Int(Int::U64))?)
+                                .map_err(|_| "INIT word out of range")?,
+                        );
+                    }
+                }
+                return Ok(());
+            }
+            "INVARIANT_NAMES" | "VAR_NAMES" | "SLOT_NAMES" => {
+                if name == "INVARIANT_NAMES" {
+                    let SynExpr::Reference(r) = &*c.expr else {
+                        return Err("INVARIANT_NAMES is not a slice".into());
+                    };
+                    let SynExpr::Array(a) = &*r.expr else {
+                        return Err("INVARIANT_NAMES is not a slice".into());
+                    };
+                    for e in &a.elems {
+                        let SynExpr::Lit(syn::ExprLit {
+                            lit: Lit::Str(s), ..
+                        }) = e
+                        else {
+                            return Err("an invariant name is not a string".into());
+                        };
+                        self.invariant_names.push(s.value());
+                    }
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        let ty = self.ty(&c.ty)?;
+        let value = match &ty {
+            T::Int(_) | T::Bool => Some(self.eval(&c.expr, &ty)?),
+            _ => None,
+        };
+        if name == "W" {
+            self.words = value
+                .and_then(|v| u64::try_from(v).ok())
+                .ok_or("W is not a word count")?;
+        }
+        self.consts.insert(name, ConstCx { ty, value });
+        Ok(())
+    }
+
+    /// A constant's value of type `t`
+    fn const_val(&self, e: &SynExpr, t: &Ty) -> R<ConstVal> {
+        match (e, t) {
+            (SynExpr::Array(a), Ty::Array(et, n)) => {
+                if a.elems.len() as u64 != *n {
+                    return Err("constant array length mismatch".into());
+                }
+                Ok(ConstVal::Array(
+                    a.elems
+                        .iter()
+                        .map(|x| self.const_val(x, et))
+                        .collect::<R<_>>()?,
+                ))
+            }
+            (SynExpr::Repeat(r), Ty::Array(et, n)) => {
+                let one = self.const_val(&r.expr, et)?;
+                Ok(ConstVal::Array(vec![one; *n as usize]))
+            }
+            (SynExpr::Tuple(tu), Ty::Tuple(ts)) => Ok(ConstVal::Tuple(
+                tu.elems
+                    .iter()
+                    .zip(ts)
+                    .map(|(x, t)| self.const_val(x, t))
+                    .collect::<R<_>>()?,
+            )),
+            (x, Ty::Int(i)) => Ok(ConstVal::Int(self.eval(x, &T::Int(*i))?)),
+            (x, Ty::Bool) => Ok(ConstVal::Bool(self.eval(x, &T::Bool)? != 0)),
+            _ => Err(format!("unsupported constant initializer for {t:?}")),
+        }
+    }
+
+    fn sig(&self, f: &ItemFn) -> R<Sig> {
+        let generic = f
+            .sig
+            .generics
+            .params
+            .iter()
+            .any(|g| matches!(g, GenericParam::Type(t) if t.ident == "S"));
+        if f.sig.generics.params.len() > usize::from(generic) {
+            return Err(format!("{}: unsupported generics", f.sig.ident));
+        }
+        let mut params = Vec::new();
+        for a in &f.sig.inputs {
+            let FnArg::Typed(pt) = a else {
+                return Err(format!("{}: a method", f.sig.ident));
+            };
+            let t = self.ty(&pt.ty)?;
+            params.push(match t.deref() {
+                T::Params => ParamKind::Params,
+                T::Sink => {
+                    if !matches!(t, T::Ref(_, true)) {
+                        return Err(format!("{}: the sink must be &mut", f.sig.ident));
+                    }
+                    ParamKind::Sink
+                }
+                _ => ParamKind::Kept(t),
+            });
+        }
+        let ret = match &f.sig.output {
+            ReturnType::Default => T::Unit,
+            // a C-family function returns a copy, which would lose the reference's aliasing
+            ReturnType::Type(_, t) => match self.ty(t)? {
+                T::Ref(..) => return Err(format!("{}: returns a reference", f.sig.ident)),
+                t => t,
+            },
+        };
+        if params.contains(&ParamKind::Sink) != generic {
+            return Err(format!("{}: a sink without `S: Sink`", f.sig.ident));
+        }
+        Ok(Sig { params, ret })
+    }
+}
+
+fn quote_ty(t: &Type) -> String {
+    quote::ToTokens::to_token_stream(t).to_string()
+}
+
+fn pat_name(p: &Pat) -> R<String> {
+    match p {
+        Pat::Ident(i) => Ok(i.ident.to_string()),
+        Pat::Type(t) => pat_name(&t.pat),
+        _ => Err("unsupported pattern".into()),
+    }
+}
+
+/// Words that a C-family backend reserves or uses for its own names, which a local may not
+/// keep; the IR's local names are safe in C, C++, CUDA and MSL alike
+const RESERVED: &[&str] = &[
+    "auto",
+    "break",
+    "case",
+    "char",
+    "const",
+    "constant",
+    "continue",
+    "default",
+    "device",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "extern",
+    "float",
+    "for",
+    "goto",
+    "half",
+    "if",
+    "inline",
+    "int",
+    "kernel",
+    "long",
+    "register",
+    "restrict",
+    "return",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "struct",
+    "switch",
+    "template",
+    "thread",
+    "threadgroup",
+    "typedef",
+    "union",
+    "unsigned",
+    "void",
+    "volatile",
+    "while",
+    "bool",
+    "true",
+    "false",
+    "uint",
+    "ulong",
+    "uchar",
+    "ushort",
+    "array",
+    "min",
+    "max",
+    "abs",
+    "select",
+    "all",
+    "any",
+    "clamp",
+    "mix",
+    "step",
+    "sign",
+    "popcount",
+    "ctz",
+    "clz",
+    "as_type",
+    "vec",
+    "fragment",
+    "vertex",
+    "using",
+    "namespace",
+    "this",
+    "new",
+    "delete",
+    "class",
+    "private",
+    "public",
+    "protected",
+    "operator",
+    "friend",
+    "virtual",
+    "explicit",
+    "mutable",
+    "catch",
+    "throw",
+    "try",
+    "typename",
+    "size_t",
+    "ptrdiff_t",
+    "and",
+    "or",
+    "not",
+    "xor",
+    "bitand",
+    "bitor",
+    "compl",
+    "not_eq",
+    "and_eq",
+    "or_eq",
+    "xor_eq",
+    "asm",
+    "export",
+    "nullptr",
+    "decltype",
+    "alignas",
+    "alignof",
+    "constexpr",
+    "static_assert",
+    "noexcept",
+    "thread_local",
+    "metal",
+    "State",
+    "S",
+    "W",
+    "__global__",
+    "__device__",
+    "__host__",
+    "__shared__",
+    "__constant__",
+    "threadIdx",
+    "blockIdx",
+    "blockDim",
+    "gridDim",
+    "warpSize",
+    "_Bool",
+    "inline_",
+    "main",
+];
+
+/// A name for `name` that no backend reserves: helpers start `ws_`, constants `m_`
+fn safe_ident(name: &str) -> String {
+    if RESERVED.contains(&name) || name.starts_with("ws_") || name.starts_with("m_") {
+        format!("{name}_")
+    } else {
+        name.to_string()
+    }
+}
+
+/// What a `break`, `continue` or `return` may cross
+#[derive(Clone, Debug)]
+enum Frame {
+    /// The function body; `return` is a return
+    Fn,
+    /// An expression block or a statement-position labeled block: its own label, the Rust
+    /// label it had, and the type of its value; a `break` to its Rust label exits it
+    Value {
+        label: Label,
+        name: Option<String>,
+        ret: T,
+    },
+    /// A labeled block whose value is the enclosing function's or expression block's: a
+    /// `break` to its label leaves that
+    Tail(String),
+    Loop,
+}
+
+/// One binding of a Rust name
+#[derive(Clone, Debug)]
+struct Binding {
+    local: Local,
+    ty: T,
+}
+
+/// Lowers one function. It runs twice: the first pass only infers the integer types of
+/// untyped `let`s (`vars`), the second builds the IR with them
+struct FnCx<'m> {
+    m: &'m ModuleCx,
+    scopes: Vec<Vec<(String, Binding)>>,
+    used: HashMap<String, u32>,
+    /// Every local's name and type so far; the types of untyped ones are fixed at the end
+    locals: Vec<(String, T)>,
+    labels: u32,
+    frames: Vec<Frame>,
+    vars: Vec<Option<T>>,
+    next_var: usize,
+    infer: bool,
+    /// Whether the function has a sink, which calls of sink functions pass on
+    has_sink: bool,
+}
+
+impl<'m> FnCx<'m> {
+    fn lower(m: &'m ModuleCx, f: &ItemFn, sig: &Sig) -> R<Func> {
+        let name = f.sig.ident.to_string();
+        let ctx = |e: String| format!("{name}: {e}");
+        let mut vars = Vec::new();
+        for infer in [true, false] {
+            let mut cx = FnCx {
+                m,
+                scopes: vec![Vec::new()],
+                used: HashMap::new(),
+                locals: Vec::new(),
+                labels: 0,
+                frames: vec![Frame::Fn],
+                vars: vars.clone(),
+                next_var: 0,
+                infer,
+                has_sink: sig.sink(),
+            };
+            let mut params = Vec::new();
+            for (a, k) in f.sig.inputs.iter().zip(&sig.params) {
+                let FnArg::Typed(pt) = a else { continue };
+                let n = pat_name(&pt.pat).map_err(ctx)?;
+                match k {
+                    ParamKind::Kept(t) => {
+                        let local = cx.bind(&n, t.clone());
+                        let pass = match t {
+                            T::Ref(_, false) => Pass::Ref,
+                            T::Ref(_, true) => Pass::RefMut,
+                            _ => Pass::Value,
+                        };
+                        params.push(Param { local, pass });
+                    }
+                    ParamKind::Params => cx.bind_marker(&n, T::Params),
+                    ParamKind::Sink => cx.bind_marker(&n, T::Ref(Box::new(T::Sink), true)),
+                }
+            }
+            let body = cx.block_tail(&f.block, &sig.ret).map_err(ctx)?;
+            if infer {
+                vars = cx.vars;
+                continue;
+            }
+            let locals = cx
+                .locals
+                .iter()
+                .map(|(n, t)| {
+                    Ok(LocalDecl {
+                        name: n.clone(),
+                        ty: m.lower_ty(&cx.resolve(t.clone()))?,
+                    })
+                })
+                .collect::<R<Vec<_>>>()
+                .map_err(ctx)?;
+            return Ok(Func {
+                name: f.sig.ident.to_string(),
+                params,
+                sink: sig.sink(),
+                ret: m.lower_ty(&sig.ret).map_err(ctx)?,
+                locals,
+                labels: cx.labels,
+                body,
+            });
+        }
+        unreachable!("the second pass returns")
+    }
+
+    fn lookup(&self, n: &str) -> Option<&Binding> {
+        self.scopes
+            .iter()
+            .rev()
+            .flat_map(|s| s.iter().rev())
+            .find(|(k, _)| k == n)
+            .map(|(_, b)| b)
+    }
+
+    /// A new local for a binding of `n`: Rust shadows freely, C forbids redeclaring in one
+    /// scope and C++ resolves `T& t = t` to the new `t`, so every binding gets its own name
+    fn bind(&mut self, n: &str, ty: T) -> Local {
+        let base = safe_ident(n);
+        let c = self.used.entry(base.clone()).or_insert(0);
+        *c += 1;
+        let name = if *c == 1 {
+            base
+        } else {
+            format!("{base}_{}", *c - 1)
+        };
+        let local = Local(self.locals.len() as u32);
+        self.locals.push((name, ty.clone()));
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .push((n.to_string(), Binding { local, ty }));
+        local
+    }
+
+    /// Binds `n` to a parameter that has no local of its own (Params, the sink)
+    fn bind_marker(&mut self, n: &str, ty: T) {
+        self.scopes.last_mut().unwrap().push((
+            n.to_string(),
+            Binding {
+                local: Local(u32::MAX),
+                ty,
+            },
+        ));
+    }
+
+    fn label(&mut self) -> Label {
+        self.labels += 1;
+        Label(self.labels - 1)
+    }
+
+    fn resolve(&self, t: T) -> T {
+        match t {
+            T::Var(id) => self.vars.get(id).cloned().flatten().unwrap_or(T::Var(id)),
+            t => t,
+        }
+    }
+
+    fn ir_ty(&self, t: &T) -> R<Ty> {
+        self.m.lower_ty(&self.resolve(t.clone()))
+    }
+
+    /// Records that inference variable `id` has type `t`
+    fn pin(&mut self, id: usize, t: &T) {
+        if self.infer && matches!(t, T::Int(_)) {
+            if self.vars.len() <= id {
+                self.vars.resize(id + 1, None);
+            }
+            if self.vars[id].is_none() {
+                self.vars[id] = Some(t.clone());
+            }
+        }
+    }
+
+    /// The type two operands share, pinning an inference variable to the other's type
+    fn join(&mut self, a: &T, b: &T) -> R<T> {
+        let (a, b) = (
+            self.resolve(a.deref().clone()),
+            self.resolve(b.deref().clone()),
+        );
+        Ok(match (&a, &b) {
+            _ if a == b => a,
+            (T::Lit, t) | (t, T::Lit) => t.clone(),
+            (T::Var(id), t @ T::Int(_)) | (t @ T::Int(_), T::Var(id)) => {
+                self.pin(*id, t);
+                t.clone()
+            }
+            (T::Var(_), T::Var(_)) => a,
+            _ if self.infer => a,
+            _ => return Err(format!("mismatched operand types {a:?} and {b:?}")),
+        })
+    }
+
+    /// `e` of type `have` as a value of type `want`
+    fn coerce(&mut self, e: Expr, have: &T, want: &T) -> R<Expr> {
+        let (h, w) = (
+            self.resolve(have.deref().clone()),
+            self.resolve(want.deref().clone()),
+        );
+        if h == w {
+            return Ok(e);
+        }
+        match (&h, &w) {
+            (T::Lit, T::Int(i)) => retype(e, *i),
+            (T::Var(id), t @ T::Int(i)) => {
+                self.pin(*id, t);
+                Ok(if self.infer || e.ty == Ty::Int(*i) {
+                    e
+                } else {
+                    cast(e, Ty::Int(*i))
+                })
+            }
+            (T::Int(_), T::Var(id)) => {
+                self.pin(*id, &h);
+                Ok(e)
+            }
+            (T::Lit | T::Var(_), T::Lit | T::Var(_)) => Ok(e),
+            _ if self.infer => Ok(e),
+            _ => Err(format!("{have:?} where {want:?} is expected")),
+        }
+    }
+
+    /// The statement that makes `v` the value of the innermost expression block, or returns
+    /// it from the function
+    fn yield_(&self, v: Option<Expr>) -> Stmt {
+        for f in self.frames.iter().rev() {
+            match f {
+                Frame::Fn => return Stmt::Return(v),
+                Frame::Value { label, .. } => {
+                    return Stmt::Exit {
+                        label: *label,
+                        value: v,
+                    };
+                }
+                Frame::Tail(_) | Frame::Loop => {}
+            }
+        }
+        Stmt::Return(v)
+    }
+
+    /// The type a value-yielding statement here gives back: the innermost expression
+    /// block's, else the function's
+    fn yield_ty(&self, fn_ret: &T) -> T {
+        for f in self.frames.iter().rev() {
+            if let Frame::Value { ret, .. } = f {
+                return ret.clone();
+            }
+        }
+        fn_ret.clone()
+    }
+
+    /// Lowers `b` as a function's or expression block's body whose value has type `ret`
+    fn block_tail(&mut self, b: &SynBlock, ret: &T) -> R<Block> {
+        self.scopes.push(Vec::new());
+        let n = b.stmts.len();
+        let mut out = Block::default();
+        for (i, s) in b.stmts.iter().enumerate() {
+            match s {
+                SynStmt::Expr(e, None) if i + 1 == n && *ret != T::Unit => {
+                    self.tail(e, ret, &mut out)?
+                }
+                s => self.stmt(s, ret, &mut out)?,
+            }
+        }
+        self.scopes.pop();
+        Ok(out)
+    }
+
+    /// Lowers `e`, the value of the enclosing function or expression block, as statements that
+    /// yield it
+    fn tail(&mut self, e: &SynExpr, ret: &T, out: &mut Block) -> R<()> {
+        match e {
+            SynExpr::Paren(p) => self.tail(&p.expr, ret, out),
+            SynExpr::Block(b) => {
+                if let Some(l) = &b.label {
+                    self.frames.push(Frame::Tail(l.name.ident.to_string()));
+                }
+                let body = self.block_tail(&b.block, ret);
+                if b.label.is_some() {
+                    self.frames.pop();
+                }
+                out.stmts.push(Stmt::Block(body?));
+                Ok(())
+            }
+            SynExpr::If(i) if i.else_branch.is_some() => {
+                let cond = self.cond(&i.cond)?;
+                let then = self.block_tail(&i.then_branch, ret)?;
+                let mut els = Block::default();
+                self.tail(&i.else_branch.as_ref().unwrap().1, ret, &mut els)?;
+                out.stmts.push(Stmt::If {
+                    cond,
+                    then,
+                    els: Some(els),
+                });
+                Ok(())
+            }
+            SynExpr::Match(mt) => {
+                let s = self.switch(mt, ret)?;
+                out.stmts.push(s);
+                Ok(())
+            }
+            e => {
+                let (c, t) = self.expr(e, Some(ret))?;
+                let c = self.coerce(c, &t, ret)?;
+                out.stmts.push(self.yield_(Some(c)));
+                Ok(())
+            }
+        }
+    }
+
+    fn cond(&mut self, e: &SynExpr) -> R<Expr> {
+        let (c, ct) = self.expr(e, Some(&T::Bool))?;
+        self.coerce(c, &ct, &T::Bool)
+    }
+
+    /// A `match` on an integer as a switch whose arms yield their values
+    fn switch(&mut self, mt: &ExprMatch, ret: &T) -> R<Stmt> {
+        let (c, ct) = self.expr(&mt.expr, None)?;
+        let it = ct.int().ok_or("match on a non-integer")?;
+        let mut arms = Vec::new();
+        let mut has_default = false;
+        for arm in &mt.arms {
+            if arm.guard.is_some() {
+                return Err("match guards are unsupported".into());
+            }
+            let mut cases = Vec::new();
+            let mut default = false;
+            arm_cases(&arm.pat, it, &mut cases, &mut default)?;
+            has_default |= default;
+            let mut body = Block::default();
+            self.scopes.push(Vec::new());
+            let r = self.tail(&arm.body, ret, &mut body);
+            self.scopes.pop();
+            r?;
+            arms.push(Arm {
+                cases,
+                default,
+                body,
+            });
+        }
+        if !has_default {
+            return Err("match without a wildcard arm".into());
+        }
+        Ok(Stmt::Switch { scrutinee: c, arms })
+    }
+
+    fn stmt(&mut self, s: &SynStmt, fn_ret: &T, out: &mut Block) -> R<()> {
+        match s {
+            SynStmt::Local(l) => self.local(l, out),
+            SynStmt::Expr(e, _) => self.stmt_expr(e, fn_ret, out),
+            SynStmt::Item(_) => Err("items inside a function are unsupported".into()),
+            SynStmt::Macro(_) => Err("macros are unsupported".into()),
+        }
+    }
+
+    fn new_var(&mut self) -> T {
+        let id = self.next_var;
+        self.next_var += 1;
+        self.resolve(T::Var(id))
+    }
+
+    fn local(&mut self, l: &syn::Local, out: &mut Block) -> R<()> {
+        let init = l.init.as_ref().ok_or("a let without a value")?;
+        if init.diverge.is_some() {
+            return Err("let-else is unsupported".into());
+        }
+        let (pat, ann) = match &l.pat {
+            Pat::Type(pt) => (&*pt.pat, Some(self.m.ty(&pt.ty)?)),
+            p => (p, None),
+        };
+        match pat {
+            Pat::Ident(pi) => {
+                let name = pi.ident.to_string();
+                // `let t = &mut place;` binds a reference; `&` of a temporary binds its value,
+                // as does `&` of a path that names a constant rather than a place
+                if let SynExpr::Reference(r) = &*init.expr
+                    && is_place(&r.expr)
+                    && let (c, t) = self.expr(&r.expr, ann.as_ref().map(|a| a.deref()))?
+                    && let Some(place) = try_place(&c)
+                {
+                    let inner = t.deref().clone();
+                    let local = self.bind(&name, T::Ref(Box::new(inner), r.mutability.is_some()));
+                    out.stmts.push(Stmt::LetRef {
+                        local,
+                        place,
+                        mutable: r.mutability.is_some(),
+                    });
+                    return Ok(());
+                }
+                let value = match &*init.expr {
+                    SynExpr::Reference(r) => &*r.expr,
+                    e => e,
+                };
+                let want = ann.as_ref().map(|a| a.deref().clone());
+                let (c, t) = self.expr(value, want.as_ref())?;
+                let ty = match want {
+                    Some(w) => w,
+                    None => match self.resolve(t.deref().clone()) {
+                        T::Lit | T::Var(_) => {
+                            let v = self.new_var();
+                            if let (T::Var(id), T::Var(src)) = (&v, t.deref()) {
+                                // a copy of another untyped binding takes its type
+                                if let Some(Some(st)) = self.vars.get(*src).cloned() {
+                                    self.pin(*id, &st);
+                                }
+                            }
+                            self.resolve(v)
+                        }
+                        t => t,
+                    },
+                };
+                let c = self.coerce(c, &t, &ty)?;
+                let local = self.bind(&name, ty);
+                out.stmts.push(Stmt::Let { local, init: c });
+                Ok(())
+            }
+            Pat::Tuple(pt)
+                if ann.is_none()
+                    && matches!(&*init.expr, SynExpr::Tuple(tu) if tu.elems.len() == pt.elems.len()) =>
+            {
+                // `let (a, b) = (x, y);` binds each name to its own value, all evaluated
+                // before any name is bound
+                let SynExpr::Tuple(tu) = &*init.expr else {
+                    unreachable!("matched above")
+                };
+                let mut vals = Vec::new();
+                for e in &tu.elems {
+                    let (c, t) = self.expr(e, None)?;
+                    let ty = match self.resolve(t.deref().clone()) {
+                        T::Lit | T::Var(_) => self.new_var(),
+                        t => t,
+                    };
+                    let c = self.coerce(c, &t, &ty)?;
+                    vals.push((c, ty));
+                }
+                // every binding gets a fresh name, so no value reads a name bound here
+                for (p, (c, ty)) in pt.elems.iter().zip(vals) {
+                    let n = match p {
+                        Pat::Ident(pi) => pi.ident.to_string(),
+                        Pat::Wild(_) => continue,
+                        _ => return Err("nested tuple patterns are unsupported".into()),
+                    };
+                    let local = self.bind(&n, ty);
+                    out.stmts.push(Stmt::Let { local, init: c });
+                }
+                Ok(())
+            }
+            Pat::Tuple(pt) => {
+                let (c, t) = self.expr(&init.expr, ann.as_ref())?;
+                let T::Tuple(ts) = t.deref().clone() else {
+                    return Err("tuple pattern on a non-tuple".into());
+                };
+                if ts.len() != pt.elems.len() {
+                    return Err("tuple pattern arity".into());
+                }
+                let whole = c.ty.clone();
+                let tmp = self.bind("ws_tup", T::Tuple(ts.clone()));
+                out.stmts.push(Stmt::Let {
+                    local: tmp,
+                    init: c,
+                });
+                for (j, (p, et)) in pt.elems.iter().zip(&ts).enumerate() {
+                    let n = match p {
+                        Pat::Ident(pi) => pi.ident.to_string(),
+                        Pat::Wild(_) => continue,
+                        _ => return Err("nested tuple patterns are unsupported".into()),
+                    };
+                    let ir = self.ir_ty(et)?;
+                    let local = self.bind(&n, et.clone());
+                    out.stmts.push(Stmt::Let {
+                        local,
+                        init: Expr {
+                            kind: ExprKind::Field(
+                                Box::new(Expr {
+                                    kind: ExprKind::Local(tmp),
+                                    ty: whole.clone(),
+                                }),
+                                j as u32,
+                            ),
+                            ty: ir,
+                        },
+                    });
+                }
+                Ok(())
+            }
+            Pat::Wild(_) => {
+                let (c, _) = self.expr(&init.expr, ann.as_ref())?;
+                out.stmts.push(Stmt::Expr(c));
+                Ok(())
+            }
+            _ => Err("unsupported let pattern".into()),
+        }
+    }
+
+    fn stmt_expr(&mut self, e: &SynExpr, fn_ret: &T, out: &mut Block) -> R<()> {
+        match e {
+            SynExpr::Assign(a) => {
+                let (l, lt) = self.expr(&a.left, None)?;
+                let (r, rt) = self.expr(&a.right, Some(lt.deref()))?;
+                let r = self.coerce(r, &rt, &lt)?;
+                out.stmts.push(Stmt::Assign {
+                    place: to_place(l)?,
+                    value: r,
+                });
+                Ok(())
+            }
+            SynExpr::Binary(b) if is_compound(&b.op) => {
+                let (l, lt) = self.expr(&b.left, None)?;
+                let op = compound_base(&b.op);
+                let (v, _) = self.binop(&op, l.clone(), &lt, &b.right, Some(lt.deref()))?;
+                out.stmts.push(Stmt::Assign {
+                    place: to_place(l)?,
+                    value: v,
+                });
+                Ok(())
+            }
+            SynExpr::If(i) if i.else_branch.is_none() && asks_pruned(&i.cond) => Ok(()),
+            SynExpr::If(i) => {
+                let s = self.if_stmt(i, fn_ret)?;
+                out.stmts.push(s);
+                Ok(())
+            }
+            SynExpr::While(w) => {
+                if w.label.is_some() {
+                    return Err("labeled loops are unsupported".into());
+                }
+                let cond = self.cond(&w.cond)?;
+                let body = self.loop_body(&w.body, fn_ret)?;
+                out.stmts.push(Stmt::While { cond, body });
+                Ok(())
+            }
+            SynExpr::Loop(lp) => {
+                if lp.label.is_some() {
+                    return Err("labeled loops are unsupported".into());
+                }
+                let body = self.loop_body(&lp.body, fn_ret)?;
+                out.stmts.push(Stmt::Loop { body });
+                Ok(())
+            }
+            SynExpr::Block(b) if b.label.is_none() => {
+                let body = self.block_unit(&b.block, fn_ret)?;
+                out.stmts.push(Stmt::Block(body));
+                Ok(())
+            }
+            SynExpr::Block(b) => {
+                // a labeled block used as a statement
+                let name = b.label.as_ref().unwrap().name.ident.to_string();
+                let label = self.label();
+                self.frames.push(Frame::Value {
+                    label,
+                    name: Some(name),
+                    ret: T::Unit,
+                });
+                let body = self.block_tail(&b.block, &T::Unit);
+                self.frames.pop();
+                out.stmts.push(Stmt::Labeled { label, body: body? });
+                Ok(())
+            }
+            SynExpr::Break(br) => {
+                if br.expr.is_some() && br.label.is_none() {
+                    return Err("break with a value out of a loop is unsupported".into());
+                }
+                match &br.label {
+                    None => {
+                        self.check_loop("break")?;
+                        out.stmts.push(Stmt::Break);
+                    }
+                    Some(l) => {
+                        let label = l.ident.to_string();
+                        self.label_target(&label)?;
+                        let ret = self.yield_ty(fn_ret);
+                        let v = match &br.expr {
+                            Some(v) => {
+                                let (c, t) = self.expr(v, Some(&ret))?;
+                                Some(self.coerce(c, &t, &ret)?)
+                            }
+                            None => None,
+                        };
+                        out.stmts.push(self.yield_(v));
+                    }
+                }
+                Ok(())
+            }
+            SynExpr::Continue(c) => {
+                if c.label.is_some() {
+                    return Err("labeled continue is unsupported".into());
+                }
+                self.check_loop("continue")?;
+                out.stmts.push(Stmt::Continue);
+                Ok(())
+            }
+            SynExpr::Return(r) => {
+                if self.frames.iter().any(|f| matches!(f, Frame::Value { .. })) {
+                    return Err("return inside a lowered block is unsupported".into());
+                }
+                let v = match &r.expr {
+                    Some(v) => {
+                        let (c, t) = self.expr(v, Some(fn_ret))?;
+                        Some(self.coerce(c, &t, fn_ret)?)
+                    }
+                    None => None,
+                };
+                out.stmts.push(Stmt::Return(v));
+                Ok(())
+            }
+            e => {
+                let (c, _) = self.expr(e, None)?;
+                out.stmts.push(Stmt::Expr(c));
+                Ok(())
+            }
+        }
+    }
+
+    fn loop_body(&mut self, b: &SynBlock, fn_ret: &T) -> R<Block> {
+        self.frames.push(Frame::Loop);
+        let r = self.block_unit(b, fn_ret);
+        self.frames.pop();
+        r
+    }
+
+    fn block_unit(&mut self, b: &SynBlock, fn_ret: &T) -> R<Block> {
+        self.scopes.push(Vec::new());
+        let mut out = Block::default();
+        let r = b
+            .stmts
+            .iter()
+            .try_for_each(|s| self.stmt(s, fn_ret, &mut out));
+        self.scopes.pop();
+        r.map(|_| out)
+    }
+
+    fn if_stmt(&mut self, i: &ExprIf, fn_ret: &T) -> R<Stmt> {
+        let cond = self.cond(&i.cond)?;
+        let then = self.block_unit(&i.then_branch, fn_ret)?;
+        let els = match &i.else_branch {
+            None => None,
+            Some((_, e)) => Some(match &**e {
+                SynExpr::If(ei) => Block {
+                    stmts: vec![self.if_stmt(ei, fn_ret)?],
+                },
+                SynExpr::Block(b) => self.block_unit(&b.block, fn_ret)?,
+                _ => return Err("unsupported else branch".into()),
+            }),
+        };
+        Ok(Stmt::If { cond, then, els })
+    }
+
+    fn check_loop(&self, what: &str) -> R<()> {
+        for f in self.frames.iter().rev() {
+            match f {
+                Frame::Loop => return Ok(()),
+                Frame::Value { .. } | Frame::Fn => break,
+                Frame::Tail(_) => {}
+            }
+        }
+        Err(format!("{what} outside a loop of its own block"))
+    }
+
+    /// Checks that a `break 'label` can reach its block: no function or other expression
+    /// block lies between
+    fn label_target(&self, label: &str) -> R<()> {
+        for f in self.frames.iter().rev() {
+            match f {
+                Frame::Tail(l) if l == label => return Ok(()),
+                Frame::Value { name: Some(l), .. } if l == label => return Ok(()),
+                Frame::Value { .. } | Frame::Fn => break,
+                Frame::Tail(_) | Frame::Loop => {}
+            }
+        }
+        Err(format!(
+            "break to 'label {label} that the lowering cannot reach"
+        ))
+    }
+
+    /// An expression block of type `ret`, its statements built by `body`
+    fn value_block(
+        &mut self,
+        name: Option<String>,
+        ret: &T,
+        body: impl FnOnce(&mut Self, &mut Block) -> R<()>,
+    ) -> R<(Expr, T)> {
+        let label = self.label();
+        self.frames.push(Frame::Value {
+            label,
+            name,
+            ret: ret.clone(),
+        });
+        self.scopes.push(Vec::new());
+        let mut b = Block::default();
+        let r = body(self, &mut b);
+        self.scopes.pop();
+        self.frames.pop();
+        r?;
+        Ok((
+            Expr {
+                kind: ExprKind::Block { label, body: b },
+                ty: self.ir_ty(ret)?,
+            },
+            ret.clone(),
+        ))
+    }
+
+    fn expr(&mut self, e: &SynExpr, want: Option<&T>) -> R<(Expr, T)> {
+        let want = want.map(|w| self.resolve(w.clone()));
+        let want = want.as_ref();
+        match e {
+            SynExpr::Lit(l) => match &l.lit {
+                Lit::Int(i) => {
+                    let v = lit_value(i)?;
+                    match i.suffix() {
+                        "" => match want.and_then(|w| w.int()) {
+                            Some(t) => Ok((int_lit(t, v)?, T::Int(t))),
+                            None => Ok((untyped(v), T::Lit)),
+                        },
+                        s => {
+                            let t =
+                                Int::from_rust(s).ok_or_else(|| format!("literal suffix {s}"))?;
+                            Ok((int_lit(t, v)?, T::Int(t)))
+                        }
+                    }
+                }
+                Lit::Bool(b) => Ok((
+                    Expr {
+                        kind: ExprKind::Bool(b.value),
+                        ty: Ty::Bool,
+                    },
+                    T::Bool,
+                )),
+                _ => Err("unsupported literal".into()),
+            },
+            SynExpr::Paren(p) => self.expr(&p.expr, want),
+            SynExpr::Group(g) => self.expr(&g.expr, want),
+            SynExpr::Path(p) => self.path(&p.path),
+            SynExpr::Unary(u) => self.unary(u, want),
+            SynExpr::Reference(r) => {
+                let (c, t) = self.expr(&r.expr, want.map(|w| w.deref()))?;
+                Ok((
+                    c,
+                    T::Ref(Box::new(t.deref().clone()), r.mutability.is_some()),
+                ))
+            }
+            SynExpr::Cast(c) => {
+                let to = self.m.ty(&c.ty)?;
+                let T::Int(ti) = to else {
+                    return Err("cast to a non-integer".into());
+                };
+                // an operand with no type of its own is an i32, as Rust infers it, and the
+                // cast then converts it: `(1 << 8) as u8` is 0
+                if is_untyped(&c.expr) {
+                    let (code, _) = self.expr(&c.expr, Some(&T::Int(DEFAULT_INT)))?;
+                    return Ok((cast_i32(code, ti)?, to));
+                }
+                let (code, from) = self.expr(&c.expr, None)?;
+                let code = match self.resolve(from.deref().clone()) {
+                    T::Int(_) | T::Bool => cast(code, Ty::Int(ti)),
+                    T::Lit => cast_i32(code, ti)?,
+                    // an untyped let whose type the cast cannot pin: in the infer pass it may
+                    // still be pinned elsewhere
+                    T::Var(_) => cast(code, Ty::Int(ti)),
+                    t => return Err(format!("cast from {t:?}")),
+                };
+                Ok((code, to))
+            }
+            SynExpr::Binary(b) => {
+                if is_compound(&b.op) {
+                    return Err("compound assignment as a value".into());
+                }
+                self.binary(b, want)
+            }
+            SynExpr::Index(ix) => {
+                let (a, at) = self.expr(&ix.expr, None)?;
+                let (i, it) = self.expr(&ix.index, Some(&T::Int(Int::U64)))?;
+                if let T::Var(id) = it.deref() {
+                    self.pin(*id, &T::Int(Int::U64));
+                }
+                let i = match self.resolve(it.deref().clone()) {
+                    T::Lit => retype(i, Int::U64)?,
+                    _ => i,
+                };
+                let elem = match self.resolve(at.deref().clone()) {
+                    T::Array(e, _) => *e,
+                    t if self.infer => t,
+                    t => return Err(format!("index into {t:?}")),
+                };
+                let ty = self.ir_ty(&elem)?;
+                Ok((
+                    Expr {
+                        kind: ExprKind::Index(Box::new(a), Box::new(i)),
+                        ty,
+                    },
+                    elem,
+                ))
+            }
+            SynExpr::Field(f) => {
+                let (b, bt) = self.expr(&f.base, None)?;
+                let syn::Member::Unnamed(ix) = &f.member else {
+                    return Err("named fields are unsupported".into());
+                };
+                let T::Tuple(ts) = bt.deref() else {
+                    return Err("field of a non-tuple".into());
+                };
+                let t = ts
+                    .get(ix.index as usize)
+                    .cloned()
+                    .ok_or("tuple field out of range")?;
+                let ty = self.ir_ty(&t)?;
+                Ok((
+                    Expr {
+                        kind: ExprKind::Field(Box::new(b), ix.index),
+                        ty,
+                    },
+                    t,
+                ))
+            }
+            SynExpr::MethodCall(mc) => self.method(mc, want),
+            SynExpr::Call(c) => self.call(c),
+            SynExpr::If(i) => self.if_value(i, want),
+            SynExpr::Block(b) => self.block_value(b, want),
+            SynExpr::Match(mt) => {
+                let ret = want
+                    .cloned()
+                    .ok_or("a match value whose type the context does not give")?;
+                self.value_block(None, &ret, |cx, b| {
+                    let s = cx.switch(mt, &ret)?;
+                    b.stmts.push(s);
+                    Ok(())
+                })
+            }
+            SynExpr::Array(a) => {
+                let et = match want.map(|w| w.deref()) {
+                    Some(T::Array(e, _)) => Some((**e).clone()),
+                    _ => None,
+                };
+                let mut parts = Vec::new();
+                let mut elem = et.clone();
+                for x in &a.elems {
+                    let (c, t) = self.expr(x, elem.as_ref())?;
+                    let t = match &elem {
+                        Some(e) => {
+                            let c = self.coerce(c, &t, e)?;
+                            parts.push(c);
+                            e.clone()
+                        }
+                        None => {
+                            parts.push(c);
+                            t
+                        }
+                    };
+                    elem = Some(t);
+                }
+                let t = T::Array(Box::new(elem.unwrap_or(T::Lit)), a.elems.len() as u64);
+                let ty = self.ir_ty(&t)?;
+                Ok((
+                    Expr {
+                        kind: ExprKind::Array(parts),
+                        ty,
+                    },
+                    t,
+                ))
+            }
+            SynExpr::Repeat(r) => {
+                let n = u64::try_from(self.m.eval(&r.len, &T::Int(Int::U64))?)
+                    .map_err(|_| "negative repeat length")?;
+                let et = match want.map(|w| w.deref()) {
+                    Some(T::Array(e, _)) => Some((**e).clone()),
+                    _ => None,
+                };
+                let (c, ct) = self.expr(&r.expr, et.as_ref())?;
+                let t = et.unwrap_or_else(|| ct.clone());
+                let c = self.coerce(c, &ct, &t)?;
+                let at = T::Array(Box::new(t), n);
+                let ty = self.ir_ty(&at)?;
+                Ok((
+                    Expr {
+                        kind: ExprKind::Fill(Box::new(c)),
+                        ty,
+                    },
+                    at,
+                ))
+            }
+            SynExpr::Macro(m) if m.mac.path.is_ident("matches") => self.matches(m),
+            SynExpr::Tuple(tu) => {
+                let ts = match want.map(|w| w.deref()) {
+                    Some(T::Tuple(ts)) => ts.clone(),
+                    _ => return Err("a tuple whose type the context does not give".into()),
+                };
+                let mut parts = Vec::new();
+                for (x, t) in tu.elems.iter().zip(&ts) {
+                    let (c, ct) = self.expr(x, Some(t))?;
+                    parts.push(self.coerce(c, &ct, t)?);
+                }
+                let t = T::Tuple(ts);
+                let ty = self.ir_ty(&t)?;
+                Ok((
+                    Expr {
+                        kind: ExprKind::Tuple(parts),
+                        ty,
+                    },
+                    t,
+                ))
+            }
+            _ => Err(format!("unsupported expression {}", expr_kind(e))),
+        }
+    }
+
+    /// `matches!(x, 1 | 2 | 5..=7)` over integer literal patterns
+    fn matches(&mut self, m: &syn::ExprMacro) -> R<(Expr, T)> {
+        use syn::parse::Parser;
+        let parse = |input: syn::parse::ParseStream| -> syn::Result<(SynExpr, Pat)> {
+            let e: SynExpr = input.parse()?;
+            input.parse::<syn::Token![,]>()?;
+            let p = Pat::parse_multi(input)?;
+            Ok((e, p))
+        };
+        let (e, pat) = parse
+            .parse2(m.mac.tokens.clone())
+            .map_err(|e| format!("matches!: {e}"))?;
+        let (c, t) = self.expr(&e, None)?;
+        let it = t.int().ok_or("matches! on a non-integer")?;
+        let mut alts = Vec::new();
+        pat_tests(&pat, it, &c, &mut alts)?;
+        let test = alts
+            .into_iter()
+            .reduce(|a, b| bin(BinOp::Or, a, b, Ty::Bool))
+            .ok_or("matches! without a pattern")?;
+        Ok((test, T::Bool))
+    }
+
+    fn path(&mut self, p: &syn::Path) -> R<(Expr, T)> {
+        let segs: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+        match segs.as_slice() {
+            [n] => {
+                if let Some(b) = self.lookup(n).cloned() {
+                    let t = self.resolve(b.ty.clone());
+                    if matches!(t.deref(), T::Sink | T::Params) {
+                        return Ok((unit(), t));
+                    }
+                    let ty = self.ir_ty(&t)?;
+                    return Ok((
+                        Expr {
+                            kind: ExprKind::Local(b.local),
+                            ty,
+                        },
+                        t,
+                    ));
+                }
+                if let Some(c) = self.m.consts.get(n) {
+                    let ty = self.ir_ty(&c.ty)?;
+                    return Ok((
+                        Expr {
+                            kind: ExprKind::Const(n.clone()),
+                            ty,
+                        },
+                        c.ty.clone(),
+                    ));
+                }
+                Err(format!("unknown name {n}"))
+            }
+            [t, which] => {
+                let i = Int::from_rust(t).ok_or_else(|| format!("unknown path {t}::{which}"))?;
+                let v = match which.as_str() {
+                    "MAX" => i.max().unwrap_or(-1),
+                    "MIN" => i.min(),
+                    _ => return Err(format!("unknown path {t}::{which}")),
+                };
+                Ok((int_lit(i, v)?, T::Int(i)))
+            }
+            _ => Err("unsupported path".into()),
+        }
+    }
+
+    fn unary(&mut self, u: &syn::ExprUnary, want: Option<&T>) -> R<(Expr, T)> {
+        match u.op {
+            SynUn::Deref(_) => {
+                let (c, t) = self.expr(&u.expr, None)?;
+                Ok((c, t.deref().clone()))
+            }
+            SynUn::Not(_) => {
+                let (c, t) = self.expr(&u.expr, want)?;
+                match self.resolve(t.deref().clone()) {
+                    T::Bool => Ok((un(UnOp::Not, c), T::Bool)),
+                    T::Lit => match want.and_then(|w| w.int()) {
+                        Some(i) => Ok((un(UnOp::BitNot, retype(c, i)?), T::Int(i))),
+                        None => Err(
+                            "bitwise not of a literal whose type the context does not give".into(),
+                        ),
+                    },
+                    t @ (T::Int(_) | T::Var(_)) => Ok((un(UnOp::BitNot, c), t)),
+                    t => Err(format!("not of {t:?}")),
+                }
+            }
+            SynUn::Neg(_) => {
+                // a negated literal is one literal, so the most negative value stays exact
+                if let SynExpr::Lit(syn::ExprLit {
+                    lit: Lit::Int(li), ..
+                }) = &*u.expr
+                {
+                    let v = lit_value(li)?.wrapping_neg();
+                    let t = match li.suffix() {
+                        "" => want.and_then(|w| w.int()),
+                        s => Some(Int::from_rust(s).ok_or_else(|| format!("literal suffix {s}"))?),
+                    };
+                    return match t {
+                        Some(t) => Ok((int_lit(t, v)?, T::Int(t))),
+                        None => Ok((untyped(v), T::Lit)),
+                    };
+                }
+                let (c, t) = self.expr(&u.expr, want)?;
+                match self.resolve(t.deref().clone()) {
+                    T::Int(i) if i.signed() => Ok((un(UnOp::Neg, c), T::Int(i))),
+                    t @ (T::Lit | T::Var(_)) => Ok((un(UnOp::Neg, c), t)),
+                    t => Err(format!("negation of {t:?}")),
+                }
+            }
+            _ => Err("unsupported unary operator".into()),
+        }
+    }
+
+    fn binary(&mut self, b: &syn::ExprBinary, want: Option<&T>) -> R<(Expr, T)> {
+        match b.op {
+            SynBin::And(_) | SynBin::Or(_) => {
+                let l = self.cond(&b.left)?;
+                let r = self.cond(&b.right)?;
+                let op = if matches!(b.op, SynBin::And(_)) {
+                    BinOp::And
+                } else {
+                    BinOp::Or
+                };
+                Ok((bin(op, l, r, Ty::Bool), T::Bool))
+            }
+            SynBin::Eq(_)
+            | SynBin::Ne(_)
+            | SynBin::Lt(_)
+            | SynBin::Le(_)
+            | SynBin::Gt(_)
+            | SynBin::Ge(_) => {
+                let (l, r, _) = self.operands(&b.left, &b.right, None)?;
+                let op = match b.op {
+                    SynBin::Eq(_) => BinOp::Eq,
+                    SynBin::Ne(_) => BinOp::Ne,
+                    SynBin::Lt(_) => BinOp::Lt,
+                    SynBin::Le(_) => BinOp::Le,
+                    SynBin::Gt(_) => BinOp::Gt,
+                    _ => BinOp::Ge,
+                };
+                Ok((bin(op, l, r, Ty::Bool), T::Bool))
+            }
+            _ => {
+                if is_untyped(&b.left) && !is_untyped(&b.right) && !is_shift(&b.op) {
+                    // type the literal side from the other
+                    let (r, rt) = self.expr(&b.right, want)?;
+                    let (l, lt) = self.expr(&b.left, Some(rt.deref()))?;
+                    let t = self.join(&lt, &rt)?;
+                    return self.arith(&b.op, l, &lt, r, &rt, &t);
+                }
+                let (l, lt) = self.expr(&b.left, want)?;
+                self.binop(&b.op, l, &lt, &b.right, want)
+            }
+        }
+    }
+
+    /// Lowers both operands of a comparison to one type
+    fn operands(&mut self, l: &SynExpr, r: &SynExpr, want: Option<&T>) -> R<(Expr, Expr, T)> {
+        let (lc, lt, rc, rt) = if is_untyped(l) && !is_untyped(r) {
+            let (rc, rt) = self.expr(r, want)?;
+            let (lc, lt) = self.expr(l, Some(rt.deref()))?;
+            (lc, lt, rc, rt)
+        } else {
+            let (lc, lt) = self.expr(l, want)?;
+            let (rc, rt) = self.expr(r, Some(lt.deref()))?;
+            (lc, lt, rc, rt)
+        };
+        let t = self.join(&lt, &rt)?;
+        let rc = self.coerce(rc, &rt, &t)?;
+        let lc = self.coerce(lc, &lt, &t)?;
+        Ok((lc, rc, t))
+    }
+
+    /// `l op r` where `l` is already lowered
+    fn binop(
+        &mut self,
+        op: &SynBin,
+        l: Expr,
+        lt: &T,
+        r: &SynExpr,
+        want: Option<&T>,
+    ) -> R<(Expr, T)> {
+        if is_shift(op) {
+            let (rc, rt) = self.expr(r, None)?;
+            // the amount keeps its own type; an untyped one is a u32, as Rust's Shl<u32>
+            let rc = match self.resolve(rt.deref().clone()) {
+                T::Lit => retype(rc, Int::U32)?,
+                _ => rc,
+            };
+            let t = match self.resolve(lt.deref().clone()) {
+                T::Lit => want.cloned().unwrap_or(T::Lit),
+                t => t,
+            };
+            let lc = self.coerce(l, lt, &t)?;
+            let ty = lc.ty.clone();
+            let bop = if matches!(op, SynBin::Shr(_)) {
+                BinOp::Shr
+            } else {
+                BinOp::Shl
+            };
+            return Ok((bin(bop, lc, rc, ty), t));
+        }
+        let want_r = match self.resolve(lt.deref().clone()) {
+            T::Lit => want.cloned(),
+            t => Some(t),
+        };
+        let (rc, rt) = self.expr(r, want_r.as_ref())?;
+        let t = self.join(lt, &rt)?;
+        self.arith(op, l, lt, rc, &rt, &t)
+    }
+
+    fn arith(&mut self, op: &SynBin, l: Expr, lt: &T, r: Expr, rt: &T, t: &T) -> R<(Expr, T)> {
+        let t = self.resolve(t.deref().clone());
+        let l = self.coerce(l, lt, &t)?;
+        let r = self.coerce(r, rt, &t)?;
+        let bop = match op {
+            SynBin::Add(_) => BinOp::Add,
+            SynBin::Sub(_) => BinOp::Sub,
+            SynBin::Mul(_) => BinOp::Mul,
+            SynBin::Div(_) => BinOp::Div,
+            SynBin::Rem(_) => BinOp::Rem,
+            SynBin::BitAnd(_) => BinOp::BitAnd,
+            SynBin::BitOr(_) => BinOp::BitOr,
+            SynBin::BitXor(_) => BinOp::BitXor,
+            _ => return Err("unsupported binary operator".into()),
+        };
+        let ty = match &t {
+            T::Bool => Ty::Bool,
+            t => self.ir_ty(t)?,
+        };
+        Ok((bin(bop, l, r, ty), t))
+    }
+
+    fn method(&mut self, mc: &syn::ExprMethodCall, want: Option<&T>) -> R<(Expr, T)> {
+        let name = mc.method.to_string();
+        if let SynExpr::Path(p) = &*mc.receiver
+            && let Some(b) = ident_of(&p.path).and_then(|n| self.lookup(&n).cloned())
+            && *b.ty.deref() == T::Sink
+        {
+            let call = match (name.as_str(), mc.args.len()) {
+                ("generated", 0) => SinkCall::Generated,
+                ("overflow", 0) => SinkCall::Overflow,
+                ("emit", 1) => SinkCall::Emit(Box::new(self.expr(&mc.args[0], None)?.0)),
+                _ => return Err(format!("unknown sink call {name}")),
+            };
+            return Ok((
+                Expr {
+                    kind: ExprKind::Sink(call),
+                    ty: Ty::Unit,
+                },
+                T::Unit,
+            ));
+        }
+        let (rc, rt) = if is_untyped(&mc.receiver) && mc.args.len() == 1 {
+            // `5.rem_euclid(x)`: the literal takes the argument's type
+            let (_, at) = self.expr(&mc.args[0], None)?;
+            self.expr(&mc.receiver, Some(at.deref()))?
+        } else {
+            self.expr(&mc.receiver, want)?
+        };
+        let t = self.resolve(rt.deref().clone());
+        let rc = match (&t, want.and_then(|w| w.int())) {
+            (T::Lit, Some(i)) => retype(rc, i)?,
+            (T::Lit, None) => retype(rc, DEFAULT_INT)?,
+            _ => rc,
+        };
+        let t = match t {
+            T::Lit => T::Int(rc.ty.int().unwrap_or(DEFAULT_INT)),
+            t => t,
+        };
+        let ty = rc.ty.clone();
+        let arg = |cx: &mut Self, i: usize| -> R<Expr> {
+            let (c, at) = cx.expr(&mc.args[i], Some(&t))?;
+            cx.coerce(c, &at, &t)
+        };
+        let call = |k: Intrinsic, args: Vec<Expr>, ty: Ty| Expr {
+            kind: ExprKind::Intrinsic(k, args),
+            ty,
+        };
+        let u32_res =
+            |k: Intrinsic, rc: Expr| (call(k, vec![rc], Ty::Int(Int::U32)), T::Int(Int::U32));
+        Ok(match (name.as_str(), mc.args.len()) {
+            ("wrapping_add", 1) => (bin(BinOp::Add, rc, arg(self, 0)?, ty), t),
+            ("wrapping_sub", 1) => (bin(BinOp::Sub, rc, arg(self, 0)?, ty), t),
+            ("wrapping_mul", 1) => (bin(BinOp::Mul, rc, arg(self, 0)?, ty), t),
+            ("wrapping_neg", 0) => (un(UnOp::Neg, rc), t),
+            ("wrapping_shl" | "wrapping_shr", 1) => {
+                let (c, ct) = self.expr(&mc.args[0], Some(&T::Int(Int::U32)))?;
+                let c = self.coerce(c, &ct, &T::Int(Int::U32))?;
+                let k = if name == "wrapping_shl" {
+                    Intrinsic::WrappingShl
+                } else {
+                    Intrinsic::WrappingShr
+                };
+                (call(k, vec![rc, c], ty), t)
+            }
+            // wraps at the most negative value, as Rust's release builds do
+            ("abs", 0) => (call(Intrinsic::Abs, vec![rc], ty), t),
+            ("div_euclid", 1) => {
+                let a = arg(self, 0)?;
+                (call(Intrinsic::DivEuclid, vec![rc, a], ty), t)
+            }
+            ("rem_euclid", 1) => {
+                let a = arg(self, 0)?;
+                (call(Intrinsic::RemEuclid, vec![rc, a], ty), t)
+            }
+            ("min", 1) => {
+                let a = arg(self, 0)?;
+                (call(Intrinsic::Min, vec![rc, a], ty), t)
+            }
+            ("max", 1) => {
+                let a = arg(self, 0)?;
+                (call(Intrinsic::Max, vec![rc, a], ty), t)
+            }
+            ("count_ones", 0) => u32_res(Intrinsic::CountOnes, rc),
+            ("trailing_zeros", 0) => u32_res(Intrinsic::TrailingZeros, rc),
+            ("leading_zeros", 0) => u32_res(Intrinsic::LeadingZeros, rc),
+            ("len", 0) => match t {
+                T::Array(_, n) => (int_lit(Int::U64, i128::from(n))?, T::Int(Int::U64)),
+                _ if self.infer => (int_lit(Int::U64, 0)?, T::Int(Int::U64)),
+                _ => return Err("len of a non-array".into()),
+            },
+            _ => return Err(format!("unsupported method {name}")),
+        })
+    }
+
+    fn call(&mut self, c: &syn::ExprCall) -> R<(Expr, T)> {
+        let SynExpr::Path(p) = &*c.func else {
+            return Err("call of a non-path".into());
+        };
+        let name = ident_of(&p.path).ok_or("call of a qualified path")?;
+        let sig = self
+            .m
+            .fns
+            .get(&name)
+            .cloned()
+            .ok_or_else(|| format!("call of unknown function {name}"))?;
+        if sig.params.len() != c.args.len() {
+            return Err(format!("{name}: argument count"));
+        }
+        if sig.sink() && !self.has_sink {
+            return Err(format!("{name}: a sink call from a function without one"));
+        }
+        let mut args = Vec::new();
+        for (a, k) in c.args.iter().zip(&sig.params) {
+            let ParamKind::Kept(pt) = k else { continue };
+            let (code, at) = self.expr(a, Some(pt.deref()))?;
+            let code = self.coerce(code, &at, pt.deref())?;
+            args.push(match pt {
+                T::Ref(_, true) => Arg::Place(to_place(code)?),
+                T::Ref(_, false) => match try_place(&code) {
+                    Some(p) => Arg::Place(p),
+                    None => Arg::Value(code),
+                },
+                _ => Arg::Value(code),
+            });
+        }
+        let ty = self.ir_ty(&sig.ret)?;
+        Ok((
+            Expr {
+                kind: ExprKind::Call {
+                    func: name,
+                    args,
+                    sink: sig.sink(),
+                },
+                ty,
+            },
+            sig.ret,
+        ))
+    }
+
+    fn if_value(&mut self, i: &ExprIf, want: Option<&T>) -> R<(Expr, T)> {
+        let Some((_, els)) = &i.else_branch else {
+            return Err("if without else as a value".into());
+        };
+        // a branch that is one expression becomes a conditional expression
+        if let (Some(a), Some(b)) = (sole_expr(&i.then_branch), sole_else(els)) {
+            let c = self.cond(&i.cond)?;
+            let (x, y, t) = self.operands(a, b, want)?;
+            let ty = x.ty.clone();
+            return Ok((
+                Expr {
+                    kind: ExprKind::Select(Box::new(c), Box::new(x), Box::new(y)),
+                    ty,
+                },
+                t,
+            ));
+        }
+        let ret = want
+            .cloned()
+            .ok_or("an if value whose type the context does not give")?;
+        let block = SynBlock {
+            brace_token: Default::default(),
+            stmts: vec![SynStmt::Expr(SynExpr::If(i.clone()), None)],
+        };
+        self.value_block(None, &ret, |cx, b| {
+            let inner = cx.block_tail(&block, &ret)?;
+            b.stmts.extend(inner.stmts);
+            Ok(())
+        })
+    }
+
+    fn block_value(&mut self, b: &ExprBlock, want: Option<&T>) -> R<(Expr, T)> {
+        if b.label.is_none()
+            && let Some(e) = sole_expr(&b.block)
+        {
+            return self.expr(e, want);
+        }
+        let ret = want
+            .cloned()
+            .ok_or("a block value whose type the context does not give")?;
+        let name = b.label.as_ref().map(|l| l.name.ident.to_string());
+        self.value_block(name, &ret, |cx, out| {
+            let inner = cx.block_tail(&b.block, &ret)?;
+            out.stmts.extend(inner.stmts);
+            Ok(())
+        })
+    }
+}
+
+fn unit() -> Expr {
+    Expr {
+        kind: ExprKind::Tuple(Vec::new()),
+        ty: Ty::Unit,
+    }
+}
+
+fn un(op: UnOp, e: Expr) -> Expr {
+    let ty = e.ty.clone();
+    Expr {
+        kind: ExprKind::Unary(op, Box::new(e)),
+        ty,
+    }
+}
+
+fn bin(op: BinOp, l: Expr, r: Expr, ty: Ty) -> Expr {
+    Expr {
+        kind: ExprKind::Binary(op, Box::new(l), Box::new(r)),
+        ty,
+    }
+}
+
+fn cast(e: Expr, to: Ty) -> Expr {
+    if e.ty == to {
+        return e;
+    }
+    Expr {
+        kind: ExprKind::Cast(Box::new(e)),
+        ty: to,
+    }
+}
+
+/// `e`, an expression with no type of its own, as the i32 Rust infers it, converted to `to`;
+/// a literal converts here
+fn cast_i32(e: Expr, to: Int) -> R<Expr> {
+    let e = retype(e, DEFAULT_INT)?;
+    match e.kind {
+        ExprKind::Int(v) => int_lit(to, to.wrap(v)),
+        _ => Ok(cast(e, Ty::Int(to))),
+    }
+}
+
+/// A literal of type `t`
+fn int_lit(t: Int, v: i128) -> R<Expr> {
+    if !t.holds(v) && !(t == Int::U128 && v < 0) {
+        return Err(format!("literal {v} is out of range for {t:?}"));
+    }
+    Ok(Expr {
+        kind: ExprKind::Int(v),
+        ty: Ty::Int(t),
+    })
+}
+
+/// An unsuffixed literal before its context types it
+fn untyped(v: i128) -> Expr {
+    Expr {
+        kind: ExprKind::Int(v),
+        ty: Ty::Int(DEFAULT_INT),
+    }
+}
+
+/// An untyped expression (a literal, or arithmetic of literals) given the integer type `t`
+/// its context pins, as Rust's inference types every literal in it
+fn retype(e: Expr, t: Int) -> R<Expr> {
+    let ty = Ty::Int(t);
+    Ok(match e.kind {
+        ExprKind::Int(v) => int_lit(t, v)?,
+        ExprKind::Unary(op, x) => Expr {
+            kind: ExprKind::Unary(op, Box::new(retype(*x, t)?)),
+            ty,
+        },
+        // a shift's amount keeps its own type
+        ExprKind::Binary(op @ (BinOp::Shl | BinOp::Shr), l, r) => Expr {
+            kind: ExprKind::Binary(op, Box::new(retype(*l, t)?), r),
+            ty,
+        },
+        ExprKind::Binary(op, l, r) if !op.is_cmp() && !matches!(op, BinOp::And | BinOp::Or) => {
+            Expr {
+                kind: ExprKind::Binary(op, Box::new(retype(*l, t)?), Box::new(retype(*r, t)?)),
+                ty,
+            }
+        }
+        kind => cast(Expr { kind, ty: e.ty }, ty),
+    })
+}
+
+/// The place an expression names, or an error when it names none
+fn to_place(e: Expr) -> R<Place> {
+    try_place(&e).ok_or_else(|| "assignment to a non-place".to_string())
+}
+
+fn try_place(e: &Expr) -> Option<Place> {
+    Some(match &e.kind {
+        ExprKind::Local(l) => Place::Local(*l),
+        ExprKind::Index(a, i) => Place::Index(Box::new(try_place(a)?), i.clone()),
+        ExprKind::Field(b, j) => Place::Field(Box::new(try_place(b)?), *j),
+        _ => return None,
+    })
+}
+
+/// The integer value of a pattern bound
+fn pat_lit(e: &SynExpr) -> R<i128> {
+    match e {
+        SynExpr::Lit(syn::ExprLit {
+            lit: Lit::Int(li), ..
+        }) => lit_value(li),
+        SynExpr::Unary(syn::ExprUnary {
+            op: SynUn::Neg(_),
+            expr,
+            ..
+        }) => match &**expr {
+            SynExpr::Lit(syn::ExprLit {
+                lit: Lit::Int(li), ..
+            }) => Ok(lit_value(li)?.wrapping_neg()),
+            _ => Err("unsupported pattern bound".into()),
+        },
+        _ => Err("unsupported pattern bound".into()),
+    }
+}
+
+/// The tests `x` (of type `it`) passes for each alternative of `p`
+fn pat_tests(p: &Pat, it: Int, x: &Expr, out: &mut Vec<Expr>) -> R<()> {
+    let lit = |e: &SynExpr| -> R<Expr> { int_lit(it, pat_lit(e)?) };
+    let truth = || Expr {
+        kind: ExprKind::Bool(true),
+        ty: Ty::Bool,
+    };
+    match p {
+        Pat::Wild(_) => out.push(truth()),
+        Pat::Lit(l) => out.push(bin(
+            BinOp::Eq,
+            x.clone(),
+            lit(&SynExpr::Lit(l.clone()))?,
+            Ty::Bool,
+        )),
+        Pat::Range(r) => {
+            let mut t = Vec::new();
+            if let Some(lo) = r.start.as_deref() {
+                t.push(bin(BinOp::Ge, x.clone(), lit(lo)?, Ty::Bool));
+            }
+            if let Some(hi) = r.end.as_deref() {
+                let op = if matches!(r.limits, syn::RangeLimits::Closed(_)) {
+                    BinOp::Le
+                } else {
+                    BinOp::Lt
+                };
+                t.push(bin(op, x.clone(), lit(hi)?, Ty::Bool));
+            }
+            out.push(
+                t.into_iter()
+                    .reduce(|a, b| bin(BinOp::And, a, b, Ty::Bool))
+                    .unwrap_or_else(truth),
+            );
+        }
+        Pat::Or(o) => {
+            for c in &o.cases {
+                pat_tests(c, it, x, out)?;
+            }
+        }
+        _ => return Err("unsupported matches! pattern".into()),
+    }
+    Ok(())
+}
+
+fn arm_cases(p: &Pat, it: Int, out: &mut Vec<i128>, default: &mut bool) -> R<()> {
+    match p {
+        Pat::Wild(_) => *default = true,
+        Pat::Lit(l) => {
+            let Lit::Int(li) = &l.lit else {
+                return Err("non-integer match pattern".into());
+            };
+            let v = lit_value(li)?;
+            int_lit(it, v)?;
+            out.push(v);
+        }
+        Pat::Or(o) => {
+            for c in &o.cases {
+                arm_cases(c, it, out, default)?;
+            }
+        }
+        _ => return Err("unsupported match pattern".into()),
+    }
+    Ok(())
+}
+
+fn is_place(e: &SynExpr) -> bool {
+    match e {
+        SynExpr::Path(_) => true,
+        SynExpr::Index(i) => is_place(&i.expr),
+        SynExpr::Field(f) => is_place(&f.base),
+        SynExpr::Paren(p) => is_place(&p.expr),
+        SynExpr::Unary(u) => matches!(u.op, SynUn::Deref(_)) && is_place(&u.expr),
+        _ => false,
+    }
+}
+
+fn is_shift(op: &SynBin) -> bool {
+    matches!(op, SynBin::Shl(_) | SynBin::Shr(_))
+}
+
+fn is_compound(op: &SynBin) -> bool {
+    matches!(
+        op,
+        SynBin::AddAssign(_)
+            | SynBin::SubAssign(_)
+            | SynBin::MulAssign(_)
+            | SynBin::DivAssign(_)
+            | SynBin::RemAssign(_)
+            | SynBin::BitAndAssign(_)
+            | SynBin::BitOrAssign(_)
+            | SynBin::BitXorAssign(_)
+            | SynBin::ShlAssign(_)
+            | SynBin::ShrAssign(_)
+    )
+}
+
+/// The plain operator a compound assignment applies
+fn compound_base(op: &SynBin) -> SynBin {
+    match op {
+        SynBin::AddAssign(_) => SynBin::Add(Default::default()),
+        SynBin::SubAssign(_) => SynBin::Sub(Default::default()),
+        SynBin::MulAssign(_) => SynBin::Mul(Default::default()),
+        SynBin::DivAssign(_) => SynBin::Div(Default::default()),
+        SynBin::RemAssign(_) => SynBin::Rem(Default::default()),
+        SynBin::BitAndAssign(_) => SynBin::BitAnd(Default::default()),
+        SynBin::BitOrAssign(_) => SynBin::BitOr(Default::default()),
+        SynBin::BitXorAssign(_) => SynBin::BitXor(Default::default()),
+        SynBin::ShlAssign(_) => SynBin::Shl(Default::default()),
+        _ => SynBin::Shr(Default::default()),
+    }
+}
+
+/// Whether `e`'s type comes only from its context: an unsuffixed literal, or arithmetic of them
+fn is_untyped(e: &SynExpr) -> bool {
+    match e {
+        SynExpr::Lit(l) => matches!(&l.lit, Lit::Int(i) if i.suffix().is_empty()),
+        SynExpr::Paren(p) => is_untyped(&p.expr),
+        SynExpr::Group(g) => is_untyped(&g.expr),
+        SynExpr::Unary(u) => !matches!(u.op, SynUn::Deref(_)) && is_untyped(&u.expr),
+        SynExpr::Binary(b) => {
+            !is_shift(&b.op) && is_untyped(&b.left) && is_untyped(&b.right)
+                || is_shift(&b.op) && is_untyped(&b.left)
+        }
+        _ => false,
+    }
+}
+
+fn sole_expr(b: &SynBlock) -> Option<&SynExpr> {
+    match b.stmts.as_slice() {
+        [SynStmt::Expr(e, None)]
+            if !matches!(
+                e,
+                SynExpr::Block(_)
+                    | SynExpr::If(_)
+                    | SynExpr::Match(_)
+                    | SynExpr::While(_)
+                    | SynExpr::Loop(_)
+            ) || matches!(e, SynExpr::If(i) if i.else_branch.is_some() && sole_expr(&i.then_branch).is_some() && i.else_branch.as_ref().is_some_and(|(_, x)| sole_else(x).is_some())) =>
+        {
+            Some(e)
+        }
+        _ => None,
+    }
+}
+
+fn sole_else(e: &SynExpr) -> Option<&SynExpr> {
+    match e {
+        SynExpr::Block(b) if b.label.is_none() => sole_expr(&b.block),
+        SynExpr::If(i)
+            if i.else_branch.is_some()
+                && sole_expr(&i.then_branch).is_some()
+                && i.else_branch
+                    .as_ref()
+                    .is_some_and(|(_, x)| sole_else(x).is_some()) =>
+        {
+            Some(e)
+        }
+        _ => None,
+    }
+}
+
+fn expr_kind(e: &SynExpr) -> &'static str {
+    match e {
+        SynExpr::Closure(_) => "closure",
+        SynExpr::Macro(_) => "macro",
+        SynExpr::ForLoop(_) => "for loop",
+        SynExpr::Struct(_) => "struct literal",
+        SynExpr::Range(_) => "range",
+        SynExpr::Let(_) => "let condition",
+        SynExpr::Try(_) => "?",
+        SynExpr::Unsafe(_) => "unsafe block",
+        _ => "of this kind",
+    }
+}

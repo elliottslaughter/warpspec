@@ -645,10 +645,9 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "color-eyre",
- "quote",
  "serde_json",
- "syn 2.0.119",
  "tla-mc",
+ "warpspec-lir",
 ]
 
 [[package]]
@@ -743,6 +742,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "warpspec-lir"
+version = "0.1.0"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "warpspec-metal"
 version = "0.1.0"
 dependencies = [
@@ -750,10 +757,9 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "objc2-metal",
- "quote",
  "serde",
  "serde_json",
- "syn 2.0.119",
+ "warpspec-lir",
 ]
 
 [[package]]

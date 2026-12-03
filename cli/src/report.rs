@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::outcome::{EvalError, Stats, Verdict};
+use crate::outcome::{EvalError, Failure, Found, Stats, Verdict};
 
 /// The cache entry a check used
 #[derive(Debug)]
@@ -52,6 +52,8 @@ pub struct Draft {
     pub lasso_trace: Option<Value>,
     /// TLC-formatted counterexample trace text for human output
     pub trace_text: Option<String>,
+    /// The check ran with `--continue`, so the JSON report lists every failure
+    pub continue_search: bool,
 }
 
 /// A finished check
@@ -80,13 +82,20 @@ impl Draft {
             trace: None,
             lasso_trace: None,
             trace_text: None,
+            continue_search: false,
         }
     }
 }
 
 impl Report {
     pub fn to_json(&self) -> Value {
-        let (violation, error) = match &self.verdict {
+        // a --continue run reports its first failure as the default run reports its only one
+        let primary = match &self.verdict {
+            Verdict::Violations { found, .. } => Some(found.primary().failure.verdict()),
+            _ => None,
+        };
+        let verdict = primary.as_ref().unwrap_or(&self.verdict);
+        let (violation, error) = match verdict {
             Verdict::Passed(_) | Verdict::Deadlock | Verdict::Built => (Value::Null, Value::Null),
             Verdict::Violated { property } => (json!({ "property": property }), Value::Null),
             Verdict::PropertyViolated { kind, property, .. } => {
@@ -106,13 +115,14 @@ impl Report {
                 };
                 (
                     Value::Null,
-                    json!({ "kind": kind, "invariant": invariant, "message": describe(&self.verdict), "hint": eval_hint(e) }),
+                    json!({ "kind": kind, "invariant": invariant, "message": describe(verdict), "hint": eval_hint(e) }),
                 )
             }
             Verdict::Stopped(s) => (
                 Value::Null,
                 json!({ "kind": s.kind, "message": s.message, "hint": s.hint }),
             ),
+            Verdict::Violations { .. } => unreachable!("replaced by its primary failure"),
         };
         let stats = self
             .verdict
@@ -120,7 +130,7 @@ impl Report {
             .and_then(|s| serde_json::to_value(s).ok())
             .unwrap_or(Value::Null);
         let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string());
-        json!({
+        let mut out = json!({
             "tool": "warpspec",
             "version": env!("CARGO_PKG_VERSION"),
             "result": self.verdict.label(),
@@ -148,7 +158,20 @@ impl Report {
             },
             "runner_log": self.draft.runner_log,
             "runner": self.draft.runner,
-        })
+        });
+        if self.draft.continue_search {
+            out["violations"] = match &self.verdict {
+                Verdict::Violations { found, .. } => found
+                    .all()
+                    .iter()
+                    .map(found_json)
+                    .collect::<Vec<_>>()
+                    .into(),
+                Verdict::Passed(_) => json!([]),
+                _ => Value::Null,
+            };
+        }
+        out
     }
 
     pub fn print_human(&self) {
@@ -164,6 +187,7 @@ impl Report {
         ) {
             let on = match (backend, self.draft.threads, &self.draft.device) {
                 (_, _, Some(dev)) => format!("on {dev}"),
+                (_, Some(1), None) => "on the CPU (1 thread)".to_string(),
                 (_, Some(t), None) => format!("on the CPU ({t} threads)"),
                 _ => "on the CPU".to_string(),
             };
@@ -197,6 +221,36 @@ impl Report {
                     println!("hint: {h}");
                 }
             }
+            Verdict::Violations { found, stats } => {
+                for f in found.all() {
+                    match &f.trace_text {
+                        Some(t) => println!("{t}\n"),
+                        None => println!("{}", describe(&f.failure.verdict())),
+                    }
+                    if let Some(e) = &f.trace_error {
+                        println!("No counterexample trace: {e}");
+                    }
+                }
+                // a state can fail in more than one way, so the kinds' states are not summed
+                println!(
+                    "Model checking completed. Found {} kind{} of error:",
+                    found.all().len(),
+                    plural(found.all().len() as u64)
+                );
+                for f in found.all() {
+                    println!("  {}", found_line(f));
+                }
+                if found
+                    .all()
+                    .iter()
+                    .any(|f| f.failure == Failure::EncodingOverflow(None))
+                {
+                    println!(
+                        "The search skipped the successors it could not build, so these totals cover only the states it reached."
+                    );
+                }
+                print_totals(stats);
+            }
             Verdict::Violated { .. } | Verdict::Deadlock | Verdict::LivenessViolated { .. } => {
                 if let Some(t) = &self.draft.trace_text {
                     println!("{t}");
@@ -225,7 +279,45 @@ impl Report {
 }
 
 fn print_stats(s: &Stats) {
-    println!("Model checking completed. No error has been found.");
+    match &s.dfid {
+        None => {
+            println!("Model checking completed. No error has been found.");
+            print_totals(s);
+        }
+        // TLC's -dfid summary has no queue; a search the bound cut short says so
+        Some(b) if b.complete => {
+            println!("Model checking completed. No error has been found.");
+            println!(
+                "{} states generated, {} distinct states found.",
+                s.generated, s.distinct
+            );
+            println!(
+                "The depth of the complete state graph search is {}.",
+                s.depth
+            );
+            print_search_time(s);
+        }
+        Some(b) => {
+            // a state at the bound is found but not expanded, so its deadlock goes unseen
+            let deadlock = match b.deadlock {
+                true => format!(" (a deadlock only in their first {})", b.max_depth - 1),
+                false => String::new(),
+            };
+            println!(
+                "No error has been found in behaviors of up to {} states{deadlock}; deeper states were not explored.",
+                b.max_depth
+            );
+            println!(
+                "{} states generated, {} distinct states found.",
+                s.generated, s.distinct
+            );
+            print_search_time(s);
+        }
+    }
+}
+
+/// TLC's closing totals for a search that ran to the end
+fn print_totals(s: &Stats) {
     println!(
         "{} states generated, {} distinct states found, 0 states left on queue.",
         s.generated, s.distinct
@@ -234,12 +326,56 @@ fn print_stats(s: &Stats) {
         "The depth of the complete state graph search is {}.",
         s.depth
     );
+    print_search_time(s);
+}
+
+/// How long the search took and how fast it went
+fn print_search_time(s: &Stats) {
     println!(
         "Search took {} ({} states/s, {} distinct states/s).",
         secs(s.search.seconds),
         rate(s.search.generated_per_s),
         rate(s.search.distinct_per_s)
     );
+}
+
+fn plural(n: u64) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+/// One failure of a `--continue` search, how often and how deep it first occurred
+fn found_line(f: &Found) -> String {
+    let n = f.states;
+    let what = match &f.failure {
+        Failure::Invariant(name) => format!("Invariant {name} is violated in"),
+        Failure::Evaluation(name) => format!("Evaluating invariant {name} failed in"),
+        Failure::EncodingOverflow(Some(name)) => {
+            format!("Encoding overflow while evaluating invariant {name} in")
+        }
+        Failure::EncodingOverflow(None) => {
+            "A successor overflows the state encoding, or an action fails to evaluate, in"
+                .to_string()
+        }
+        Failure::Deadlock => "Deadlock reached in".to_string(),
+    };
+    format!(
+        "{what} {n} state{}; the shortest trace has {} state{}.",
+        plural(n),
+        f.depth,
+        plural(f.depth)
+    )
+}
+
+/// One failure of a `--continue` search in the JSON report
+fn found_json(f: &Found) -> Value {
+    json!({
+        "kind": f.failure.kind(),
+        "name": f.failure.name(),
+        "states": f.states,
+        "depth": f.depth,
+        "trace": f.trace,
+        "trace_error": f.trace_error,
+    })
 }
 
 /// One line naming what happened, in TLC's words where TLC has them
@@ -266,6 +402,7 @@ pub fn describe(v: &Verdict) -> String {
         Verdict::Error(EvalError::EncodingOverflow(Some(n))) => format!("Error: Encoding overflow while evaluating invariant {n}."),
         Verdict::Error(EvalError::EncodingOverflow(None)) => "Error: Encoding overflow: a successor holds a value outside the state encoding, or evaluating an action failed.".to_string(),
         Verdict::Stopped(s) => format!("{}: {}", serde_json::to_value(s.kind).ok().and_then(|k| k.as_str().map(str::to_string)).unwrap_or_default().replace('_', " "), s.message),
+        Verdict::Violations { found, .. } => describe(&found.primary().failure.verdict()),
     }
 }
 

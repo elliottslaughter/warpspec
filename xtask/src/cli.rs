@@ -11,6 +11,7 @@ use color_eyre::eyre::{Result, bail};
 use crate::bench::host::RepoRoot;
 use crate::bench::{self, BenchCommand};
 use crate::build::{self, Arch};
+use crate::fuzz::{self, FuzzCommand};
 use crate::generate::{self, ModelsOpts};
 use crate::gpu_run::{self, LmOpts, Phases, SuiteOpts};
 use crate::scan::{self, ScanArgs};
@@ -23,7 +24,8 @@ use crate::verify::sany_parity::{self, ParityOpts};
 use crate::verify::sweep::{self, SweepOpts};
 use crate::verify::traces::{self, TraceOpts};
 
-/// Build, generation, verification, TLC, benchmark, scan and submission tasks for warpspec
+/// Build, generation, verification, TLC, benchmark, scan, fuzzing and submission tasks for
+/// warpspec
 #[derive(Debug, Parser)]
 #[command(name = "cargo xtask", version)]
 pub struct Cli {
@@ -57,6 +59,9 @@ pub enum Cmd {
     /// Submit CPU tasks and GPU queue jobs through homebased
     #[command(subcommand)]
     Submit(SubmitCommand),
+    /// Differential testing against TLC and Apalache with FuzzTLA
+    #[command(subcommand)]
+    Fuzz(FuzzCommand),
 }
 
 /// `cargo xtask build`
@@ -321,10 +326,19 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
 
     // a non-empty root override wins; an empty XTASK_REPO_ROOT means the default checkout
     let root_arg = cli.root.filter(|p| !p.as_os_str().is_empty());
+
+    // FuzzTLA runs the adapter from a copy inside its corpus, with no checkout around it
+    if let Cmd::Fuzz(command) = cli.cmd {
+        let root = match command {
+            FuzzCommand::Adapter(_) | FuzzCommand::Setup(_) => None,
+            _ => Some(util::repo_root(root_arg.as_deref())?),
+        };
+        return fuzz::run(root.as_deref(), command);
+    }
     let root = util::repo_root(root_arg.as_deref())?;
     let cache = util::cache_dir()?;
     match cli.cmd {
-        Cmd::ScanFeatures(_) => unreachable!("handled before the root is needed"),
+        Cmd::ScanFeatures(_) | Cmd::Fuzz(_) => unreachable!("handled before the root is needed"),
         Cmd::Tlc(command) => {
             let repo = RepoRoot::resolve(Some(root))?;
             tlc::run(&repo, command)?;
