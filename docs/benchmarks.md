@@ -94,6 +94,19 @@ The CPU results above were also checked on a GPU of a different generation: an N
 
 Call-by-need staging, word-parallel bitset lowering and runtime family loops cut generated Rust size 5×–10× on the larger models and eliminated compile-time blowups: `pc_r2` 1.23 MB → 229 KB (host compile 8.2 s → 1.1 s), `pc_r3` 1.87 MB → 363 KB (20.0 s → 1.5 s), `pc_a4` 3.20 MB → 344 KB (76.7 s → 1.4 s), `FastPaxos` 13.6 MB → 5.03 MB (3,158 s → 16 s), and `bcastByzNoBcast` ~139 MB refused → 140 KB. Full `sm_120` PTX build time dropped from 518 s to 285 s, and `pc_a4_expand` register spills dropped from 152 B to 16 B.
 
+### `warpspec check --cpu` compile time
+
+Building the drivers once as the `tla_gpu_host` library, with incremental release builds and without the `--inline` ablation, cut the compile time of a new or edited spec's CPU runner. The table gives end-to-end `warpspec check --cpu` times, medians of four runs on a 24-core machine under other load, with a warm shared Cargo target directory, comparing the previous release build against this one. An edit is a check with `--no-cache`, so it regenerates the model and rebuilds the runner binary. A cached check starts an existing runner, and now also skips the generator. State counts matched, and search times stayed within the run-to-run variation.
+
+| Spec | Edit (wall / CPU) before | Edit after | Cached before | Cached after |
+| --- | --- | --- | --- | --- |
+| `specs/regress/SelArm.cfg` | 2.04 s / 6.7 s | 0.83 s / 1.1 s | 0.01 s | 0.01 s |
+| `specs/ewd998/EWD998_N3_safety.cfg` | 2.28 s / 7.7 s | 0.92 s / 2.0 s | 0.53 s | 0.41 s |
+| `KeyValueStore/MCKVSSafetySmall.cfg` | 3.28 s / 9.7 s | 1.31 s / 3.6 s | 0.68 s | 0.64 s |
+| `SimplifiedFastPaxos/Paxos.cfg` (33,000 generated lines) | 23.6 s / 28.9 s | 13.1 s / 15.4 s | 1.40 s | 0.76 s |
+
+The very first check, which compiles every dependency into an empty cache, took about the same time (6.4 s before and 8.0 s after, from one run each).
+
 ## Reproducing
 
 Benchmark models on the CPU, and their regeneration:

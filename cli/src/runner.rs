@@ -10,7 +10,7 @@ use crate::backend::GpuToolchain;
 use crate::cache::{self, Cache};
 use crate::gpu_build;
 use crate::outcome::{Stop, StopKind};
-use crate::runtime::Tree;
+use crate::runtime::SharedTree;
 
 /// The model's name inside the runner: its module, and the prefix of its GPU kernels
 pub const MODEL_NAME: &str = "user_spec";
@@ -27,7 +27,7 @@ pub struct Runner {
 /// What a runner build needs
 pub struct BuildPlan<'a> {
     pub cache: &'a Cache,
-    pub tree: &'a Tree,
+    pub tree: &'a SharedTree,
     /// Where model.rs sits and the runner goes
     pub model_dir: &'a Path,
     pub gpu: Option<&'a GpuToolchain>,
@@ -82,9 +82,9 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, BuildError> {
 
     let start = Instant::now();
     let model = plan.model_dir.join("model.rs");
-    let (tree, features) = match plan.gpu {
-        None => (plan.tree.clone(), "sweep"),
-        Some(tc) => (gpu_build::tree(plan, tc, &model)?, "gpu,sweep"),
+    let (host_dir, features) = match plan.gpu {
+        None => (plan.tree.host_dir(), "sweep,lean"),
+        Some(tc) => (gpu_build::tree(plan, tc, &model)?.host_dir(), "gpu,sweep"),
     };
 
     let list = plan.model_dir.join("models.rs");
@@ -120,7 +120,7 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, BuildError> {
         "--message-format",
         "json-render-diagnostics",
     ])
-    .current_dir(tree.host_dir())
+    .current_dir(host_dir)
     .env("CARGO_TARGET_DIR", &target)
     // keep intermediate artifacts in the cache too, whatever build-dir cargo's config names
     .env("CARGO_BUILD_BUILD_DIR", &target)
@@ -128,6 +128,11 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, BuildError> {
     // deeply nested generated successor code overflows rustc's default stack
     .env("RUST_MIN_STACK", (256u64 << 20).to_string())
     .env("TLA_SWEEP_MODELS", &list);
+    if plan.gpu.is_none() {
+        // every CPU runner is the same host library and binary with another model, so
+        // incremental compilation reuses what the last one compiled outside the model
+        cmd.env("CARGO_PROFILE_RELEASE_INCREMENTAL", "true");
+    }
     let stdout = run_build(cmd, "compiling the runner")?;
 
     // a cargo config's build.target moves the binary under target/<triple>/, so the path

@@ -367,7 +367,8 @@ fn stopped<P: Spec>(f: Failure<P::St>, traced: bool, summary: Value) -> Report {
     Report::new(Stopped { err: f.err, code: f.code, inv, trace, summary: Some(summary) })
 }
 
-#[cfg(test)]
+// the tests run compiled-in generated models, which a sweep build leaves out
+#[cfg(all(test, not(feature = "sweep")))]
 mod tests {
     use super::*;
 
@@ -393,7 +394,7 @@ mod tests {
     /// and summary
     fn simulate(model: &str, threads: usize, sim: SimArgs) -> std::result::Result<Value, (u64, Option<Value>, Value)> {
         let args = GenArgs { model: Some(model.into()), lib: None, inline: false, skip_liveness: true, trace: crate::generated::TraceArgs { trace: false, no_trace: false, trace_limit: 1 << 20 } };
-        crate::generated::simulate(&args, threads, &sim).map_err(|e| {
+        crate::generated::with_spec::<crate::generated::Models, _>(&args, crate::generated::Simulate { args: &args, threads, sim: &sim }).and_then(|r| r).map_err(|e| {
             let s = e.downcast::<Stopped>().expect("a stopped run");
             (s.err, s.trace.map(|t| t.json), s.summary.expect("a summary"))
         })

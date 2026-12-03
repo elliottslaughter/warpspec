@@ -4,21 +4,26 @@ warpspec compiles a TLA+ spec and its TLC config into a `no_std` Rust model, the
 
 ## Checking your own spec
 
-`warpspec check Spec.tla [Spec.cfg]` (the `cli/` crate) does the whole pipeline. It runs `tla-gpu-gen` into scratch space and keys a cache entry on the SHA-256 of the generated Rust, the backend and the embedded driver sources. Unless the cache holds that entry already, it compiles a runner: `host/` built with its `sweep` feature, whose model list (`TLA_SWEEP_MODELS`) names only this model. The runner runs `gen-cpu-bfs`, `gen-gpu-bfs` or, under `--simulate`, `gen-cpu-simulate` ([Simulation](#simulation)), and the CLI reads the runner's JSON or `checker error:` line into a verdict and a TLC exit code. The CLI embeds `host/`, `model/*.rs`, `kernels/` and `gen/modules/` at build time (`cli/build.rs`) and writes them under the cache, so an installed binary needs no checkout. Generation takes milliseconds and always reruns, so a changed module the spec extends can never reuse a stale runner.
+`warpspec check Spec.tla [Spec.cfg]` (the `cli/` crate) does the whole pipeline. It runs `tla-gpu-gen` into scratch space and keys a cache entry on the SHA-256 of the generated Rust, the backend and the embedded driver sources. Unless the cache holds that entry already, it compiles a runner: `host/` built with its `sweep` feature, whose model list (`TLA_SWEEP_MODELS`) names only this model. The runner runs `gen-cpu-bfs`, `gen-gpu-bfs` or, under `--simulate`, `gen-cpu-simulate` ([Simulation](#simulation)), and the CLI reads the runner's JSON or `checker error:` line into a verdict and a TLC exit code. The CLI embeds `host/`, `model/*.rs`, `kernels/` and `gen/modules/` at build time (`cli/build.rs`) and writes them under the cache, so an installed binary needs no checkout.
+
+`host/` is a library, `tla_gpu_host`, holding the drivers, and a small binary (`host/src/main.rs`) that lists its models with `models!` and calls `tla_gpu_host::main`. The drivers are generic over the model, so a runner's binary compiles only the model and the drivers' instances for it, while the library compiles once per cache. CPU runners build with the host's `lean` feature, which leaves out the `--inline` ablation (a second copy of every action that only benchmarks run), and with release incremental compilation, which reuses the parts of the last runner that do not depend on its model. A small or medium spec's edit then recompiles in about a second with a warm target directory, against 2 to 3 s when every runner compiled the whole driver crate, and search times stay within run-to-run variation. CPU checks never run cuda-oxide or write kernel sources.
+
+A cached check also skips the generator when nothing it reads has changed. `inputs/<key>.json` records the digest, notes and summary of what the generator wrote (and for a CUDA check, the GPU eligibility blockers it found), keyed on the generator executable (which holds the built-in modules), the flags, the cfg, and every `.tla` file directly in each directory the generator searches for modules: the spec's directory, each `--lib`, and the bundled modules. Editing, adding or removing any module the spec could extend or instance, or the cfg, changes the key, and the generator runs unless an earlier check recorded those exact inputs. A check writes the record only when the key and every input file's length and modification time are the same after the generator finishes, so a file saved while it ran, even back to its earlier bytes, cannot pair a model with inputs it never read. The shortcut trusts the generator executable to be the generator: a script set as `WARPSPEC_GEN` (a `#!` file, or `.cmd`, `.bat` or `.ps1` on Windows) hides the generator it launches, so it turns the shortcut off. Metal checks always generate, since only a generator run writes the MSL lowering, and `--no-cache` always generates.
 
 The cache (`~/.cache/warpspec`, `%LOCALAPPDATA%\warpspec` on Windows, or `--cache-dir`, `WARPSPEC_CACHE_DIR` or `$XDG_CACHE_HOME/warpspec`) holds:
 
 | Path | Contents |
 |---|---|
-| `runtime/<hash>/` | The embedded driver sources, one tree per CLI build |
+| `runtime/<hash>/` | The embedded driver sources, one tree per CLI build, without the kernel sources that only GPU builds read |
 | `models/<key>/` | `model.rs`, its `models.rs` list and the compiled `runner` (`runner.exe` on Windows); GPU entries also hold `gpu-src/` with the model's PTX |
-| `target/` | The cargo target directory every runner shares, so a new model recompiles only the host crate |
+| `inputs/<key>.json` | What the generator wrote for one set of inputs, so an unchanged check skips it |
+| `target/` | The cargo target directory every runner shares, where the host library compiles once and a new model recompiles only the runner binary |
 | `target-oxide/<arch>/` | cuda-oxide's target directory for kernel builds |
 | `build.lock` | Serializes runner builds, which share `target/release/tla-gpu-host` |
 
 For `--gpu`, the CLI writes the one model's `gen_kernels!` entry to `kernels/src/models.rs` (which `kernels/src/lib.rs` includes) and builds the PTX with `cargo +1.99.1 oxide build --arch <sm_XX>`. It builds without the kernels crate's `builtin-models` feature, which `cargo xtask build ptx` turns on for `host/`'s own runs, so the PTX holds only the model's seed, expand, filter and insert kernels: none of the hand-written EWD998/LamportMutex or benchmark kernels, none of `model/gen`, and no `expand_inline` ablation kernel. The build clears any rustc wrapper (an `sccache` in a cargo config would answer a rebuild of the same model from its cache and write no PTX) and keeps cargo's build dir in `target-oxide/<arch>/`, so a config's per-workspace `build-dir` cannot rebuild cuda-oxide's device crates for each model. It writes the PTX where `host/` embeds it and builds the host with `gpu,sweep`. A `--cpu` check never builds PTX. The arch comes from `nvidia-smi`, or from `WARPSPEC_ARCH` when building ahead with `--build-only`.
 
-To add a model to the committed regression set instead, generate it into `model/gen/` and list it in `host/src/generated.rs` (`models!`) and in the `builtin-models` `gen_kernels!` list of `kernels/src/lib.rs`:
+To add a model to the committed regression set instead, generate it into `model/gen/` and list it in the `models!` list in `host/src/generated.rs` and in the `builtin-models` `gen_kernels!` list of `kernels/src/lib.rs`:
 
 ```bash
 cargo run --release -p tla-gpu-gen -- Spec.tla Spec.cfg model/gen/my_spec.rs
@@ -400,7 +405,7 @@ cargo xtask build ptx sm_120   # or sm_89 for an L40S; older-arch PTX JITs forwa
 | `model/ewd998.rs`, `model/lamport.rs` | Hand-written models the generator was measured against |
 | `model/cset.rs` | The compact visited set |
 | `cli/` | `warpspec`, the one-command CLI: generate, compile into a cached runner, run and report |
-| `host/` | The CPU and GPU (`--features gpu`) BFS drivers, the CPU depth-first iterative deepening driver, and the model ABI that runs a model library on the CPU drivers (`--features dynamic`); prints one JSON object per run |
+| `host/` | The CPU and GPU (`--features gpu`) BFS drivers, the CPU depth-first iterative deepening driver, and the model ABI that runs a model library on the CPU drivers (`--features dynamic`), as the `tla_gpu_host` library, and the binary that lists its models and runs one; prints one JSON object per run |
 | `kernels/` | The cuda-oxide kernel crate and the committed PTX |
 | `metal/` | `warpspec-metal`, the Metal driver: an objc2-metal runtime, the MSL prelude, BFS and trace kernels, and a hand-ported golden EWD998 |
 | `trace/` | `warpspec-trace`, the counterexample search and the layout descriptor that decodes and prints a backend's packed states without the compiled model |

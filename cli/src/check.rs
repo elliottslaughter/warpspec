@@ -9,7 +9,7 @@ use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 use crate::backend::{Backend, BackendChoice};
 use crate::cache::{self, Cache};
 use crate::eligibility::{self, Gpu};
-use crate::generator::{self, GenFlags};
+use crate::generator::{self, GenFlags, Generated};
 use crate::outcome::{Failure, Stop, StopKind, Verdict, parse_runner};
 use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
 use crate::runner::{self, BuildError, BuildPlan, RunPlan, Search, Simulate};
@@ -246,26 +246,62 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         );
     }
 
-    // generate into scratch space, then key the cache on what came out: the generator takes
-    // milliseconds, and its output covers every module and flag it read
+    // a recorded generation whose model is still cached stands in for the generator when
+    // the inputs are unchanged; otherwise it writes into scratch space and the cache is keyed
+    // on what came out, which covers every module and flag it read. Metal reads the MSL
+    // lowering, which only a generator run writes, so a Metal check always generates
     let scratch = cache.scratch("gen").map_err(|e| usage(format!("{e:#}")))?;
     let out = scratch.path().join("model.rs");
     let msl = scratch.path().join("model.metal");
     let eligible = scratch.path().join("gpu.json");
-    let generated = generator::generate(
-        &gen_bin,
-        &inputs.spec,
-        &inputs.cfg,
-        &out,
-        backend.gpu().is_some().then_some(eligible.as_path()),
-        backend.is_metal().then_some(msl.as_path()),
-        &opts.generator,
-        &tree.modules_dir(),
-    );
-    let generated = match generated {
-        Ok(g) => g,
-        Err(verdict) => return Ok(verdict),
+    let input_key = || {
+        generator::input_key(
+            &gen_bin,
+            &inputs.spec,
+            &inputs.cfg,
+            &opts.generator,
+            &tree.modules_dir(),
+        )
     };
+    let before = (!opts.no_cache && !backend.is_metal())
+        .then(input_key)
+        .flatten();
+    let recorded = before
+        .as_ref()
+        .and_then(|k| cache.recorded(&k.key))
+        .and_then(|g| {
+            let model = cache
+                .model_dir(&model_key(&recorded_arch(&backend, &g)?, &g.digest))
+                .join("model.rs");
+            model.is_file().then_some((g, model))
+        });
+    let inputs_hit = recorded.is_some();
+    // the model the cache stores for each runner it builds: the generator's output, or the
+    // copy a recorded generation found
+    let (generated, model_src) = match recorded {
+        Some((g, model)) => (g, model),
+        None => match generator::generate(
+            &gen_bin,
+            &inputs.spec,
+            &inputs.cfg,
+            &out,
+            backend.gpu().is_some().then_some(eligible.as_path()),
+            backend.is_metal().then_some(msl.as_path()),
+            &opts.generator,
+            &tree.modules_dir(),
+        ) {
+            Ok(g) => (g, out.clone()),
+            Err(verdict) => return Ok(verdict),
+        },
+    };
+    // the record only saves the next check the generator run, so failing to write it fails
+    // nothing. Inputs that changed while the generator ran may not be what it read, so the
+    // key must still match afterwards
+    if let (Some(k), false) = (&before, inputs_hit)
+        && input_key().as_ref() == Some(k)
+    {
+        let _ = cache.record(&k.key, &generated);
+    }
     report.timings.generate_s = generated.seconds;
     report.model_summary = generated.summary.clone();
     for n in &generated.notes {
@@ -285,7 +321,10 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     // it to the CPU before anything is built for the GPU
     let backend = match backend.gpu() {
         Some(gpu) => {
-            let blockers = eligibility::read(&eligible)?;
+            let blockers = generated
+                .gpu_blockers
+                .clone()
+                .expect("a GPU check's generation, run or recorded, holds its blockers");
             if blockers.is_empty() {
                 backend
             } else {
@@ -308,19 +347,8 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     // cuda-oxide's refusal of the kernels is the GPU's limit, so the CPU runner builds instead
     let mut backend = backend;
     let (built, key, model_dir) = loop {
-        let arch = match &backend {
-            Backend::Cpu => "cpu".to_string(),
-            Backend::Gpu(tc) => format!("gpu-{}", tc.arch),
-            #[cfg(all(feature = "metal", target_os = "macos"))]
-            Backend::Metal(_) => unreachable!("the Metal stage hands over to the CPU"),
-        };
-        let key = cache::hash_parts([
-            runtime::hash().as_bytes(),
-            arch.as_bytes(),
-            runner::MODEL_NAME.as_bytes(),
-            generated.source.as_bytes(),
-        ])[..20]
-            .to_string();
+        let arch = runner_arch(&backend).expect("the Metal stage hands over to the CPU");
+        let key = model_key(&arch, &generated.digest);
         let model_dir = if opts.no_cache {
             scratch.path().to_path_buf()
         } else {
@@ -335,7 +363,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
                 )
             })?;
             if !stored.is_file() {
-                cache::copy_atomic(&out, &stored)
+                cache::copy_atomic(&model_src, &stored)
                     .map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
             }
             let _ = std::fs::write(
@@ -376,6 +404,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     let gpu = matches!(backend, Backend::Gpu(_));
     report.cache = Some(CacheInfo {
         key: key.clone(),
+        inputs_hit,
         hit: built.cached,
         dir: (!opts.no_cache).then(|| model_dir.clone()),
     });
@@ -477,6 +506,41 @@ fn simulation_backend(choice: BackendChoice) -> Result<(Backend, Option<String>)
     }
 }
 
+/// The cache's name for the runner a backend builds; Metal searches without one
+fn runner_arch(backend: &Backend) -> Option<String> {
+    match backend {
+        Backend::Cpu => Some("cpu".to_string()),
+        Backend::Gpu(tc) => Some(format!("gpu-{}", tc.arch)),
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        Backend::Metal(_) => None,
+    }
+}
+
+/// The runner a recorded generation's model is cached for: the backend's, or the CPU's when
+/// the recorded blockers keep the model off the GPU. None when the record cannot stand in for
+/// this check's generator run: Metal reads the MSL lowering, and a GPU check its blockers
+fn recorded_arch(backend: &Backend, g: &Generated) -> Option<String> {
+    if backend.gpu().is_none() {
+        return runner_arch(backend);
+    }
+    match &g.gpu_blockers {
+        None => None,
+        Some(b) if b.is_empty() => runner_arch(backend),
+        Some(_) => runner_arch(&Backend::Cpu),
+    }
+}
+
+/// The cache entry for a model's runner on `arch`, keyed on the model's digest
+fn model_key(arch: &str, digest: &str) -> String {
+    cache::hash_parts([
+        runtime::hash().as_bytes(),
+        arch.as_bytes(),
+        runner::MODEL_NAME.as_bytes(),
+        digest.as_bytes(),
+    ])[..20]
+        .to_string()
+}
+
 pub(crate) fn note_to(report: &mut Draft, opts: &CheckOptions, n: String) {
     if opts.progress {
         eprintln!("warpspec: note: {n}");
@@ -556,4 +620,48 @@ pub fn gen_only(
         eprintln!("note: {n}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recorded(gpu_blockers: Option<Vec<Blocker>>) -> Generated {
+        Generated {
+            digest: "d".into(),
+            notes: Vec::new(),
+            unchecked_assumptions: Vec::new(),
+            summary: None,
+            gpu_blockers,
+            seconds: 0.0,
+        }
+    }
+
+    /// A recorded generation stands in for a CUDA check's generator run only when that run
+    /// wrote the GPU blockers, and its model is cached where the check will look for it
+    #[test]
+    fn a_recorded_generation_serves_a_gpu_check_only_with_its_blockers() {
+        let cuda = Backend::Gpu(crate::backend::GpuToolchain {
+            device: "test".into(),
+            arch: "sm_120".into(),
+            cargo_home: None,
+            llc: PathBuf::new(),
+            cuda_home: PathBuf::new(),
+        });
+        let blocker = Blocker::new(Kind::Mode, "a mode the GPU lacks", "drop it");
+
+        assert_eq!(
+            recorded_arch(&Backend::Cpu, &recorded(None)).as_deref(),
+            Some("cpu")
+        );
+        assert_eq!(recorded_arch(&cuda, &recorded(None)), None);
+        assert_eq!(
+            recorded_arch(&cuda, &recorded(Some(Vec::new()))).as_deref(),
+            Some("gpu-sm_120")
+        );
+        assert_eq!(
+            recorded_arch(&cuda, &recorded(Some(vec![blocker]))).as_deref(),
+            Some("cpu")
+        );
+    }
 }
