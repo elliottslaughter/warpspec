@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
+    <img alt="warpspec" src="assets/logo-light.svg" width="377">
+  </picture>
+</p>
+
 # warpspec
 
 An explicit-state model checker for TLA+ that compiles a spec and its TLC config to Rust, then runs breadth-first search on an NVIDIA GPU or across every CPU core. It matches TLC 1.8.0 on distinct states, generated states, and search depth. Early alpha (`v0.1.0`) — the CLI, generated code, and supported TLA+ subset are still changing.
