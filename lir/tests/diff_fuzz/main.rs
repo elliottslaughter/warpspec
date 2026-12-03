@@ -1,9 +1,10 @@
 //! Cross-backend differential tests for warpspec-lir: every curated and randomly generated
 //! device function, on every argument row, must give the same bits under rustc (release
-//! semantics, the ground truth), the reference interpreter, and the MSL, CUDA C++ and C99 the
-//! emitter writes, all built for the host with UBSan and ASan so any C or C++ undefined
-//! behavior fails the run. MSL skips functions that need 128-bit integers, which it lacks. The
-//! checked-in models' searches also run under the sanitizers in every dialect.
+//! semantics, the ground truth), the reference interpreter (on the module as lowered and as
+//! `warpspec_lir::opt::optimize` rewrites it), and the MSL, CUDA C++ and C99 the emitter
+//! writes, all built for the host with UBSan and ASan so any C or C++ undefined behavior fails
+//! the run. MSL skips functions that need 128-bit integers, which it lacks. The checked-in
+//! models' searches also run under the sanitizers in every dialect.
 //!
 //! The random cases come from a seeded generator: `WARPSPEC_LIR_FUZZ_SEED` picks the seed
 //! (a fixed one by default) and `WARPSPEC_LIR_FUZZ_CASES` how many (a few hundred by default,
@@ -94,7 +95,7 @@ enum Dialects {
     COnly,
 }
 
-/// Runs one batch on all five backends and gives every disagreement with rustc
+/// Runs one batch on all six backends and gives every disagreement with rustc
 fn differ(cases: &[Case], tag: &str) -> Vec<String> {
     differ_on(cases, tag, Dialects::All)
 }
@@ -125,14 +126,16 @@ fn differ_on(cases: &[Case], tag: &str, dialects: Dialects) -> Vec<String> {
         });
         let c = s.spawn(|| c_family(Dialect::C, &m, cases, &dir));
         let it = interp(&m, cases);
+        let opt = interp(&warpspec_lir::opt::optimize(&m), cases);
         (
             want.join().unwrap(),
             cuda.join().unwrap(),
             msl.join().unwrap(),
             c.join().unwrap(),
-            it,
+            (it, opt),
         )
     });
+    let (it, opt) = it;
     let want = want.unwrap_or_else(|e| panic!("{tag}: {e}"));
     let cuda = cuda.unwrap_or_else(|e| panic!("{tag}: CUDA: {e}"));
     let msl = msl.unwrap_or_else(|e| panic!("{tag}: MSL: {e}"));
@@ -150,6 +153,7 @@ fn differ_on(cases: &[Case], tag: &str, dialects: Dialects) -> Vec<String> {
             let w = want.get(&(ci, k)).cloned();
             let got = [
                 ("interp", it.get(&(ci, k)).cloned()),
+                ("interp of the optimized IR", opt.get(&(ci, k)).cloned()),
                 ("c", c99.get(&(ci, k)).cloned()),
                 (
                     "cuda",

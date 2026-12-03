@@ -12,9 +12,10 @@
 //!   the first that fails
 //! - `fingerprint(s: *const u64) -> u64` is the state's fingerprint
 //!
-//! Before translation, `opt.rs` replaces each boolean the model computes from a few small
-//! bit-fields with a lookup in its truth table, the factoring LLVM's known-bits reasoning does
-//! for rustc and Cranelift's optimizer does not
+//! Before translation, warpspec-lir's optimizer (`warpspec_lir::opt`) folds and forwards
+//! what it can and replaces each boolean the model computes from a few small bit-fields with
+//! a lookup in its truth table, the factoring LLVM's known-bits reasoning does for rustc and
+//! Cranelift's optimizer does not
 //!
 //! [`TracedModel`] compiles `traced_successors` apart, for counterexample traces only.
 //!
@@ -36,7 +37,6 @@ use warpspec_lir::ir::{ConstVal, Func, Int, Meta, Module, Pass, Ty};
 
 pub mod bfs;
 mod lower;
-mod opt;
 mod traced;
 
 pub use traced::TracedModel;
@@ -274,7 +274,7 @@ impl CompiledModel {
     pub fn compile(m: &Module) -> Result<Self, Error> {
         let start = Instant::now();
         check_entry_points(m)?;
-        let optimized = opt::optimize(m);
+        let optimized = warpspec_lir::opt::optimize(m);
         let m = &optimized;
         let jit = Jit::new(m, &["successors", "invariants_hold", "fingerprint"])?;
         let succ = jit.ptr("successors");
@@ -592,7 +592,7 @@ fn write_const(v: &ConstVal, t: &Ty, out: &mut [u8], off: u32) -> Result<(), Str
 /// Compiles `exports` of `m` as standalone functions and gives their addresses, for tests that
 /// compare single functions with rustc
 pub fn compile_functions(m: &Module, exports: &[&str]) -> Result<CompiledFunctions, Error> {
-    let jit = Jit::new(&opt::optimize(m), exports)?;
+    let jit = Jit::new(&warpspec_lir::opt::optimize(m), exports)?;
     Ok(CompiledFunctions {
         ptrs: jit.ptrs.clone(),
         _code: Code(Some(jit.module)),

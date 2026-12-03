@@ -14,6 +14,7 @@ use crate::build::{self, Arch};
 use crate::fuzz::{self, FuzzCommand};
 use crate::generate::{self, ModelsOpts};
 use crate::gpu_run::{self, CudaSanitizers, LmOpts, Phases, SuiteOpts};
+use crate::ptx_sweep::{self, PtxSweepOpts};
 use crate::scan::{self, ScanArgs};
 use crate::submit::{self, SubmitCommand};
 use crate::tlc::{self, TlcCommand};
@@ -115,6 +116,29 @@ pub enum GenCmd {
         #[arg(long, env = "SWEEP_GEN")]
         gen_bin: Option<PathBuf>,
         /// The output file (default results/gen/sweep.tsv)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// A generator run's limit in seconds
+        #[arg(long, default_value_t = 120)]
+        timeout: u64,
+    },
+    /// Emit every exhaustive corpus model and regression fixture the CUDA lowering takes as
+    /// direct PTX (warpspec-ptx) and assemble it with ptxas; writes results/gen/ptx-sweep.tsv
+    PtxSweep {
+        /// The generator binary
+        #[arg(long, env = "SWEEP_GEN")]
+        gen_bin: Option<PathBuf>,
+        /// ptxas
+        #[arg(
+            long,
+            env = "WARPSPEC_PTXAS",
+            default_value = "/usr/local/cuda/bin/ptxas"
+        )]
+        ptxas: PathBuf,
+        /// The archs to assemble for
+        #[arg(long, value_delimiter = ',', default_value = "sm_75,sm_80,sm_89")]
+        archs: Vec<String>,
+        /// The output file (default results/gen/ptx-sweep.tsv)
         #[arg(long)]
         out: Option<PathBuf>,
         /// A generator run's limit in seconds
@@ -482,6 +506,26 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                     &out.unwrap_or(root.join("results/gen/sweep.tsv")),
                     Duration::from_secs(timeout),
                 )?;
+            }
+            GenCmd::PtxSweep {
+                gen_bin,
+                ptxas,
+                archs,
+                out,
+                timeout,
+            } => {
+                let opts = PtxSweepOpts {
+                    gen_bin: util::absolute(&match gen_bin {
+                        Some(g) => g,
+                        None => util::default_gen_bin()?,
+                    })?,
+                    ptxas,
+                    archs,
+                    timeout: Duration::from_secs(timeout),
+                    tsv: out.unwrap_or(root.join("results/gen/ptx-sweep.tsv")),
+                    work: cache.join("ptx-sweep"),
+                };
+                return Ok(code(ptx_sweep::ptx_sweep(&root, &opts)?));
             }
         },
         Cmd::Verify(v) => match v {

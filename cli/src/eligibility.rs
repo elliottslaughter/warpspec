@@ -104,13 +104,15 @@ pub fn unless_unsupported(
 }
 
 /// The GPU backend `backend` searches with kernels lowered from the model, which bake in the
-/// cfg's CHECK_DEADLOCK: Metal, or CUDA through NVRTC. The per-spec runners, cuda-oxide's
-/// among them, read `--no-deadlock` at run time
+/// cfg's CHECK_DEADLOCK: Metal, or CUDA through NVRTC or the direct PTX emitter. The per-spec
+/// runners, cuda-oxide's among them, read `--no-deadlock` at run time
 pub fn lowered(backend: &Backend) -> Option<Gpu> {
     match backend {
         #[cfg(all(feature = "metal", target_os = "macos"))]
         Backend::Metal(_) => Some(Gpu::Metal),
-        Backend::Gpu(tc) if matches!(tc.build, CudaBuild::Nvrtc(_)) => Some(Gpu::Cuda),
+        Backend::Gpu(tc) if matches!(tc.build, CudaBuild::Nvrtc(_) | CudaBuild::Ptx(_)) => {
+            Some(Gpu::Cuda)
+        }
         _ => None,
     }
 }

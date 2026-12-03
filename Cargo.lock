@@ -1064,6 +1064,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "warpspec-lir",
+ "warpspec-ptx",
 ]
 
 [[package]]
@@ -1092,6 +1093,13 @@ dependencies = [
  "serde_json",
  "warpspec-lir",
  "warpspec-trace",
+]
+
+[[package]]
+name = "warpspec-ptx"
+version = "0.1.0"
+dependencies = [
+ "warpspec-lir",
 ]
 
 [[package]]

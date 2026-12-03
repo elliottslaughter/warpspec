@@ -1,6 +1,9 @@
 //! Choosing between the CPU and GPU drivers, and finding what a GPU run needs: on macOS a
 //! Metal device, which needs nothing more; elsewhere an NVIDIA GPU and NVRTC, CUDA's runtime
-//! compiler, which compiles the model's CUDA C++ in this process. `WARPSPEC_CUDA_BACKEND=oxide`
+//! compiler, which compiles the model's CUDA C++ in this process. Where the driver is
+//! present but NVRTC is not (and none is installed), warpspec-ptx writes the kernels as PTX
+//! itself, which the driver compiles: slower kernels, but no download.
+//! `WARPSPEC_CUDA_BACKEND=ptx` picks that path outright, and `WARPSPEC_CUDA_BACKEND=oxide`
 //! builds the model's Rust kernels with cuda-oxide at the pinned revision instead, the older
 //! path kept to compare against
 
@@ -63,8 +66,32 @@ pub struct GpuToolchain {
 pub enum CudaBuild {
     /// The model lowered to CUDA C++ and compiled in this process by the NVRTC found
     Nvrtc(Arc<Nvrtc>),
+    /// The model's kernels written as PTX by warpspec-ptx, which the driver compiles
+    Ptx(DirectPtx),
     /// The model's Rust kernels built by cuda-oxide into a per-spec runner
     Oxide(Oxide),
+}
+
+/// Why a CUDA check writes its kernels as PTX itself
+#[derive(Clone, Debug)]
+pub enum DirectPtx {
+    /// `WARPSPEC_CUDA_BACKEND=ptx`
+    Chosen,
+    /// No NVRTC was found or installed, for the reason given, and the driver is here (or
+    /// `WARPSPEC_ARCH` names the target, for a build ahead of the run)
+    Fallback(Blocker),
+}
+
+/// The note a check that fell back on the direct PTX emitter carries
+pub const PTX_FALLBACK_NOTE: &str = "compiled with the built-in direct PTX fallback (slower than NVRTC); run 'warpspec install-nvrtc' for full GPU speed";
+
+/// How `WARPSPEC_CUDA_BACKEND` asks CUDA kernels to be compiled
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Compiler {
+    /// NVRTC, else the direct PTX fallback
+    Nvrtc,
+    Ptx,
+    Oxide,
 }
 
 /// The cuda-oxide toolchain `WARPSPEC_CUDA_BACKEND=oxide` builds with
@@ -83,7 +110,7 @@ impl GpuToolchain {
     pub fn oxide(&self) -> Option<&Oxide> {
         match &self.build {
             CudaBuild::Oxide(o) => Some(o),
-            CudaBuild::Nvrtc(_) => None,
+            CudaBuild::Nvrtc(_) | CudaBuild::Ptx(_) => None,
         }
     }
 }
@@ -180,19 +207,20 @@ pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
     if let Some(b) = no_gpu_env() {
         return Err(b);
     }
-    let oxide = match std::env::var("WARPSPEC_CUDA_BACKEND").ok().as_deref() {
-        None | Some("" | "nvrtc") => false,
-        Some("oxide") => true,
+    let compiler = match std::env::var("WARPSPEC_CUDA_BACKEND").ok().as_deref() {
+        None | Some("" | "nvrtc") => Compiler::Nvrtc,
+        Some("ptx") => Compiler::Ptx,
+        Some("oxide") => Compiler::Oxide,
         Some(other) => {
             return Err(missing(
-                format!("WARPSPEC_CUDA_BACKEND={other} is neither nvrtc nor oxide"),
-                "unset WARPSPEC_CUDA_BACKEND to compile with NVRTC, or set it to oxide to build with cuda-oxide",
+                format!("WARPSPEC_CUDA_BACKEND={other} is none of nvrtc, ptx and oxide"),
+                "unset WARPSPEC_CUDA_BACKEND to compile with NVRTC, set it to ptx to write the kernels as PTX without NVRTC, or to oxide to build with cuda-oxide",
             )
             .about(SubjectKind::Env, "WARPSPEC_CUDA_BACKEND"));
         }
     };
     // cuda-oxide and its toolchain layout are built and tested on Linux only
-    if oxide && cfg!(windows) {
+    if compiler == Compiler::Oxide && cfg!(windows) {
         return Err(missing(
             "cuda-oxide builds run on Linux only",
             "unset WARPSPEC_CUDA_BACKEND to compile the model with NVRTC, which Windows has",
@@ -202,6 +230,7 @@ pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
 
     // WARPSPEC_ARCH builds for that arch without probing a GPU, so a machine without one can
     // compile a model's kernels (`--build-only`) ahead of the run on the GPU machine
+    let pinned_arch = std::env::var("WARPSPEC_ARCH").is_ok_and(|v| !v.is_empty());
     let (device, arch) = match std::env::var("WARPSPEC_ARCH")
         .ok()
         .filter(|v| !v.is_empty())
@@ -222,32 +251,59 @@ pub fn detect_gpu(setup: GpuSetup) -> Result<GpuToolchain, Blocker> {
         None => probe_gpu()?,
     };
 
-    let build = if oxide {
-        CudaBuild::Oxide(detect_oxide()?)
-    } else {
-        let found = crate::nvrtc_install::find_or_install(
-            setup.cache_root,
-            &arch,
-            setup.nvrtc,
-            setup.progress,
-        )?;
-        if let Some(dir) = &found.installed
-            && setup.progress
-        {
-            eprintln!(
-                "warpspec: installed NVRTC {}.{} into {}",
-                found.nvrtc.version.0,
-                found.nvrtc.version.1,
-                dir.display()
+    let build = match compiler {
+        Compiler::Oxide => CudaBuild::Oxide(detect_oxide()?),
+        Compiler::Ptx => CudaBuild::Ptx(DirectPtx::Chosen),
+        Compiler::Nvrtc => {
+            let found = crate::nvrtc_install::find_or_install(
+                setup.cache_root,
+                &arch,
+                setup.nvrtc,
+                setup.progress,
             );
+            if let Ok(found) = &found
+                && let Some(dir) = &found.installed
+                && setup.progress
+            {
+                eprintln!(
+                    "warpspec: installed NVRTC {}.{} into {}",
+                    found.nvrtc.version.0,
+                    found.nvrtc.version.1,
+                    dir.display()
+                );
+            }
+            // the driver is only worth loading once NVRTC is missing
+            nvrtc_or_ptx(found.map(|f| f.nvrtc), || {
+                pinned_arch || warpspec_cuda::driver::Driver::load().is_ok()
+            })?
         }
-        CudaBuild::Nvrtc(Arc::new(found.nvrtc))
     };
     Ok(GpuToolchain {
         device,
         arch,
         build,
     })
+}
+
+/// NVRTC when one was found, else the direct PTX fallback when `can_load` says the driver can
+/// load its PTX (or a pinned arch builds ahead of the run); a `WARPSPEC_NVRTC` that does not
+/// load stays an error, since it names the NVRTC the user wants
+fn nvrtc_or_ptx(
+    found: Result<Nvrtc, Blocker>,
+    can_load: impl FnOnce() -> bool,
+) -> Result<CudaBuild, Blocker> {
+    match found {
+        Ok(n) => Ok(CudaBuild::Nvrtc(Arc::new(n))),
+        Err(b)
+            if b.subject
+                .as_ref()
+                .is_some_and(|s| s.kind == SubjectKind::Env && s.name == "WARPSPEC_NVRTC") =>
+        {
+            Err(b)
+        }
+        Err(b) if can_load() => Ok(CudaBuild::Ptx(DirectPtx::Fallback(b))),
+        Err(b) => Err(b),
+    }
 }
 
 /// The pinned cuda-oxide toolchain, or what is missing from it
@@ -420,5 +476,28 @@ mod tests {
         assert!(mixed.reason.contains("sm_120, sm_80"), "{mixed}");
         assert!(mixed.hint.contains("WARPSPEC_ARCH"), "{mixed}");
         assert!(gpu_target("").is_err());
+    }
+
+    /// Without NVRTC the check falls back on direct PTX only where the driver can load it,
+    /// keeping why NVRTC is missing; a broken WARPSPEC_NVRTC is never covered up
+    #[test]
+    fn missing_nvrtc_falls_back_on_direct_ptx_where_the_driver_loads() {
+        let absent = || missing("no NVRTC found", "run `warpspec install-nvrtc`");
+        match nvrtc_or_ptx(Err(absent()), || true) {
+            Ok(CudaBuild::Ptx(DirectPtx::Fallback(b))) => {
+                assert_eq!(b.reason, "no NVRTC found")
+            }
+            other => panic!("{other:?}"),
+        }
+        let b = nvrtc_or_ptx(Err(absent()), || false).expect_err("no driver");
+        assert_eq!(b.reason, "no NVRTC found");
+        let broken = missing(
+            "WARPSPEC_NVRTC=/x does not load",
+            "fix or unset WARPSPEC_NVRTC",
+        )
+        .about(SubjectKind::Env, "WARPSPEC_NVRTC");
+        let b = nvrtc_or_ptx(Err(broken), || panic!("the driver is not consulted"))
+            .expect_err("an override that does not load");
+        assert_eq!(b.subject.expect("a subject").name, "WARPSPEC_NVRTC");
     }
 }

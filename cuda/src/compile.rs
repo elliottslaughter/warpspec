@@ -2,12 +2,19 @@
 //! NVRTC made on disk, so a second check of the same model loads its kernels without
 //! compiling. The cache key covers everything that changes the output: the source, the
 //! target, the options and NVRTC's own version
+//!
+//! Without NVRTC, [`compile_direct`] writes the same kernels as PTX with warpspec-ptx, which
+//! the driver compiles when it loads them
 
 use std::fmt;
 use std::path::Path;
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
+
+use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
+use warpspec_lir::ir::Module;
+use warpspec_ptx::Target;
 
 use crate::Model;
 use crate::nvrtc::{Nvrtc, NvrtcError};
@@ -24,7 +31,25 @@ pub struct Kernels {
     key: String,
     cached: bool,
     compile_s: f64,
-    nvrtc: String,
+    compiler: Compiler,
+}
+
+/// What made a model's kernels
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Compiler {
+    /// NVRTC, of this version as `major.minor`
+    Nvrtc(String),
+    /// warpspec-ptx's direct PTX emitter, the fallback when there is no NVRTC
+    DirectPtx,
+}
+
+impl fmt::Display for Compiler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Nvrtc(v) => write!(f, "NVRTC {v}"),
+            Self::DirectPtx => f.write_str("the built-in direct PTX emitter"),
+        }
+    }
 }
 
 impl Kernels {
@@ -63,9 +88,9 @@ impl Kernels {
         self.compile_s
     }
 
-    /// NVRTC's version, as `major.minor`
-    pub fn nvrtc(&self) -> &str {
-        &self.nvrtc
+    /// What compiled them
+    pub fn compiler(&self) -> &Compiler {
+        &self.compiler
     }
 }
 
@@ -84,6 +109,8 @@ pub enum CompileError {
     Compile { log: String },
     /// No NVRTC, or an NVRTC call failed outside compilation
     Nvrtc(NvrtcError),
+    /// The direct PTX emitter does not translate the model, or targets no such arch
+    Direct(Blocker),
 }
 
 impl fmt::Display for CompileError {
@@ -102,6 +129,7 @@ impl fmt::Display for CompileError {
             }
             Self::Compile { log } => write!(f, "NVRTC could not compile the model:\n{log}"),
             Self::Nvrtc(e) => write!(f, "{e}"),
+            Self::Direct(b) => write!(f, "{b}"),
         }
     }
 }
@@ -158,7 +186,7 @@ pub fn compile(
             key,
             cached: true,
             compile_s: start.elapsed().as_secs_f64(),
-            nvrtc: version,
+            compiler: Compiler::Nvrtc(version.clone()),
         });
     }
 
@@ -192,7 +220,74 @@ pub fn compile(
         key,
         cached: false,
         compile_s: start.elapsed().as_secs_f64(),
-        nvrtc: version,
+        compiler: Compiler::Nvrtc(version),
+    })
+}
+
+/// The kernels of `model` for `arch` written as PTX by warpspec-ptx from `lir`, the model's
+/// IR (`warpspec_lir::lower` of the generator's Rust), with no NVRTC; the driver compiles the
+/// PTX when the search loads it. The PTX goes into `cache`, a directory, under a hash of
+/// itself, so an entry never goes stale and a hit says only that this exact PTX was made
+/// before
+pub fn compile_direct(
+    model: &Model,
+    lir: &Module,
+    arch: &str,
+    cache: Option<&Path>,
+) -> Result<Kernels, CompileError> {
+    let start = Instant::now();
+    if lir.meta.words != model.meta.words as u64 {
+        return Err(CompileError::Direct(Blocker::construct(
+            warpspec_ptx::BACKEND,
+            format!(
+                "the IR has {} words per state and the metadata {}",
+                lir.meta.words, model.meta.words
+            ),
+        )));
+    }
+    let target = Target::parse(arch).ok_or_else(|| {
+        CompileError::Direct(
+            Blocker::new(
+                Kind::Device,
+                format!(
+                    "the {} backend targets sm_{} and newer, not {arch}",
+                    warpspec_ptx::BACKEND,
+                    warpspec_ptx::MIN_SM
+                ),
+                "install NVRTC (`warpspec install-nvrtc`), or set WARPSPEC_ARCH if the GPU is not this arch",
+            )
+            .about(SubjectKind::Env, "WARPSPEC_ARCH"),
+        )
+    })?;
+    let ptx = warpspec_ptx::emit(lir, target).map_err(CompileError::Direct)?;
+    let key = {
+        let mut h = Sha256::new();
+        for part in ["warpspec-ptx", arch, &ptx] {
+            h.update((part.len() as u64).to_le_bytes());
+            h.update(part.as_bytes());
+        }
+        let d = h.finalize();
+        d.iter()
+            .take(10)
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let cached = cache.is_some_and(|dir| dir.join(format!("{key}.ptx")).is_file());
+    if let Some(dir) = cache
+        && !cached
+    {
+        // a cache that cannot be written costs nothing: the PTX is in hand
+        let _ = write_cached(dir, &key, None, Some(&ptx));
+    }
+    Ok(Kernels {
+        model: model.clone(),
+        arch: arch.to_string(),
+        cubin: None,
+        ptx: Some(ptx),
+        key,
+        cached,
+        compile_s: start.elapsed().as_secs_f64(),
+        compiler: Compiler::DirectPtx,
     })
 }
 
