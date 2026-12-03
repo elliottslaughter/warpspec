@@ -46,6 +46,20 @@ pub trait Spec: 'static {
     fn fmt_state(s: &Self::St, out: &mut String) -> Result<()>;
     /// Calls `f` with each successor of `s` and the slot that built it
     fn traced_successors(s: &Self::St, f: &mut dyn FnMut(u32, &Self::St));
+    /// The action that, from `s`, overflows the state encoding or raises an evaluation error,
+    /// or `None` when none does
+    fn overflow_action(s: &Self::St) -> Option<OverflowAction>;
+}
+
+/// The action of Next that overflowed from a state, as far as the model can name it
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverflowAction {
+    /// The first slot, in the order `successors` tries them, whose action overflowed
+    Slot(u32),
+    /// An action overflowed, but the model does not say which: a model library's overflow
+    /// event names no slot
+    #[cfg_attr(not(feature = "dynamic"), allow(dead_code, reason = "only the dynamic feature loads model libraries"))]
+    Unnamed,
 }
 
 /// A model's names and counts. A model compiled into the runner holds it in a static, and one
@@ -144,16 +158,67 @@ impl std::fmt::Display for InvFailure {
     }
 }
 
-/// A run the spec stopped: a state failed an invariant or Next generated nothing from one,
-/// maybe with other errors in the same level. Its trace, when one was asked for, leads to
-/// the failure
+/// What the spec stopped a run on. Expanding the states at depth `d` finds all three at once:
+/// a deadlock and an error computing a successor at depth `d`, and a failed invariant on a new
+/// state at depth `d + 1`. A level reports one of them, in this order:
+///
+/// - a deadlock, the shortest counterexample. TLC reports whichever of a deadlock and a
+///   failed invariant its queue reaches first, and its queue is in no order this search
+///   shares, so neither choice matches TLC on every spec; the shallower failure is the one a
+///   shortest trace leads to
+/// - a failed invariant, before an overflow, because an overflow may be the state encoding's
+///   own limit (a value past its inferred type), where TLC carries on and finds the invariant
+/// - an overflow or an evaluation error computing a successor (TLC's exit 75)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// A state Next generates no successor from, while the run checks deadlock
+    Deadlock,
+    /// A state failed an invariant: the lowest `invariants_hold` code of the level, parsed
+    Invariant { code: u32, failure: InvFailure },
+    /// Computing a successor gave a value outside the state encoding or raised an error
+    Overflow,
+}
+
+impl Cause {
+    /// The cause a level's error bits `err` stop the run with, `inv` naming the lowest failed
+    /// invariant code; None when none of the spec's errors is set
+    pub(crate) fn of<P: Spec>(err: u64, inv: u32) -> Result<Option<Self>> {
+        Ok(if err & ERR_DEADLOCK != 0 {
+            Some(Self::Deadlock)
+        } else if err & ERR_INVARIANT != 0 {
+            Some(Self::Invariant { code: inv, failure: InvFailure::parse::<P>(inv)? })
+        } else if err & ERR_ENCODING != 0 {
+            Some(Self::Overflow)
+        } else {
+            None
+        })
+    }
+
+    fn bit(self) -> u64 {
+        match self {
+            Self::Deadlock => ERR_DEADLOCK,
+            Self::Invariant { .. } => ERR_INVARIANT,
+            Self::Overflow => ERR_ENCODING,
+        }
+    }
+
+    /// The failure a trace leads to
+    fn target(self) -> trace::Target {
+        match self {
+            Self::Deadlock => trace::Target::Deadlock,
+            Self::Invariant { code, .. } => trace::Target::Invariant(code),
+            Self::Overflow => trace::Target::Overflow,
+        }
+    }
+}
+
+/// A run the spec stopped, maybe with capacity errors in the same level. Its trace, when one
+/// was asked for, leads to the failure
 #[derive(Debug)]
 pub struct Stopped {
-    /// The run's error bits
-    pub err: u64,
-    /// The `invariants_hold` code of the first invariant that failed, or 0
-    pub code: u32,
-    pub inv: Option<InvFailure>,
+    pub cause: Cause,
+    /// The level's error bits that are not the spec's, such as a full table
+    pub other: u64,
     pub trace: Option<trace::Rendered>,
     /// What the run measured before it stopped, printed with the trace: a simulation's seed
     /// and counts, which a breadth-first search has no use for once it stops
@@ -162,29 +227,41 @@ pub struct Stopped {
 
 impl std::fmt::Display for Stopped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let inv = self.inv.map_or_else(|| "invariant violated".into(), |i| i.to_string());
-        f.write_str(&err_message(self.err, &inv).unwrap_or_default())
+        let inv = match self.cause {
+            Cause::Invariant { failure, .. } => failure.to_string(),
+            _ => String::new(),
+        };
+        f.write_str(&err_message(self.cause.bit() | self.other, &inv).unwrap_or_default())
     }
 }
 
 impl std::error::Error for Stopped {}
 
-/// `check_err` for a generated model, naming the invariant `inv` codes when one failed; a
-/// failed invariant or a deadlock stops the run as `Stopped`
-pub(crate) fn check<P: Spec>(err: u64, inv: u32) -> Result<()> {
-    if err & (ERR_INVARIANT | ERR_DEADLOCK) == 0 {
-        return check_err(err);
-    }
+/// The spec's errors a level can raise
+pub(crate) const SPEC_ERRORS: u64 = ERR_DEADLOCK | ERR_INVARIANT | ERR_ENCODING;
 
-    let (code, inv) = if err & ERR_INVARIANT != 0 { (inv, Some(InvFailure::parse::<P>(inv)?)) } else { (0, None) };
-    Err(Report::new(Stopped { err, code, inv, trace: None, summary: None }))
+/// `check_err` for a generated model, naming the invariant `inv` codes when one failed. Every
+/// error bit a level raised must be in `err`, as it picks the one `Cause` the level reports
+/// and drops the spec's other errors, and a spec error stops the run as `Stopped`
+pub(crate) fn check<P: Spec>(err: u64, inv: u32) -> Result<()> {
+    match Cause::of::<P>(err, inv)? {
+        Some(cause) => Err(Report::new(Stopped { cause, other: err & !SPEC_ERRORS, trace: None, summary: None })),
+        None => check_err(err),
+    }
+}
+
+/// `err` with its deadlock bit cleared unless the run checks deadlock: the kernels and the
+/// spilling search find deadlocks as the cfg says, and `--no-deadlock` drops them here
+pub(crate) fn mask_deadlock(err: u64, deadlock: bool) -> u64 {
+    if deadlock { err } else { err & !ERR_DEADLOCK }
 }
 
 /// Whether and how a run that stops on the spec looks for its counterexample
 #[derive(clap::Args, Clone, Copy)]
 pub struct TraceArgs {
-    /// Print the shortest counterexample trace when an invariant fails or a state deadlocks
-    /// (the default): the model is explored again on the CPU, up to the failing depth
+    /// Print the shortest counterexample trace when an invariant fails, a state deadlocks or
+    /// computing a successor overflows (the default): the model is explored again on the CPU,
+    /// up to the failing depth
     #[arg(long, overrides_with = "no_trace")]
     pub trace: bool,
     /// Print no counterexample trace
@@ -202,9 +279,11 @@ pub(crate) fn traced<P: Spec>(res: Result<Value>, t: TraceArgs, threads: usize) 
         other => return other,
     };
     let mut stop = e.downcast::<Stopped>()?;
-    // the run reports a failed invariant before a deadlock in the same level
-    let target = if stop.err & ERR_INVARIANT != 0 { trace::Target::Invariant(stop.code) } else { trace::Target::Deadlock };
-    match trace::reconstruct::<P>(target, threads, t.trace_limit).and_then(|p| trace::render::<P>(&p, stop.inv)) {
+    let inv = match stop.cause {
+        Cause::Invariant { failure, .. } => Some(failure),
+        _ => None,
+    };
+    match trace::reconstruct::<P>(stop.cause.target(), threads, t.trace_limit).and_then(|p| trace::render::<P>(&p, inv)) {
         Ok(r) => stop.trace = Some(r),
         Err(e) => eprintln!("no counterexample trace: {e}"),
     }
@@ -375,6 +454,14 @@ macro_rules! models {
                     $name::trace::successors(s, f)
                 }
 
+                fn overflow_action(s: &Self::St) -> Option<$crate::generated::OverflowAction> {
+                    let mut first = None;
+                    $name::trace::overflows(s, |k| {
+                        first.get_or_insert(k);
+                    });
+                    first.map($crate::generated::OverflowAction::Slot)
+                }
+
                 fn slot_of(fp: u64, cap: u64) -> u64 {
                     $name::slot_of(fp, cap)
                 }
@@ -439,9 +526,17 @@ models! {
     trace_rich => "../../model/gen/trace_rich.rs",
     trace_values => "../../model/gen/trace_values.rs",
     trace_twoinv => "../../model/gen/trace_twoinv.rs",
+    trace_overflow => "../../model/gen/trace_overflow.rs",
+    trace_deadinv => "../../model/gen/trace_deadinv.rs",
+    trace_widedead => "../../model/gen/trace_widedead.rs",
+    trace_initinv => "../../model/gen/trace_initinv.rs",
+    trace_widenext => "../../model/gen/trace_widenext.rs",
+    trace_samelevel => "../../model/gen/trace_samelevel.rs",
+    trace_invdepths => "../../model/gen/trace_invdepths.rs",
     live_stayslow => "../../model/gen/live_stayslow.rs",
     live_weak => "../../model/gen/live_weak.rs",
     live_strong => "../../model/gen/live_strong.rs",
+    live_idle => "../../model/gen/live_idle.rs",
     live_unfair => "../../model/gen/live_unfair.rs",
     live_eachdone => "../../model/gen/live_eachdone.rs",
     live_loop => "../../model/gen/live_loop.rs",
@@ -466,6 +561,9 @@ pub struct GenArgs {
     /// PROPERTIES unchecked
     #[arg(long)]
     pub skip_liveness: bool,
+    /// Report no deadlock, whatever the cfg's CHECK_DEADLOCK says
+    #[arg(long)]
+    pub no_deadlock: bool,
     #[command(flatten)]
     pub trace: TraceArgs,
 }
@@ -494,6 +592,11 @@ impl GenArgs {
             Source::Compiled(m) => Ok(m),
             Source::Library(_) => bail!("{driver} runs only models compiled into the runner; a model library (--lib) runs on the CPU"),
         }
+    }
+
+    /// Whether the run reports a state with no successor as a deadlock
+    pub fn deadlock<P: Spec>(&self) -> bool {
+        P::meta().check_deadlock && !self.no_deadlock
     }
 }
 
@@ -751,8 +854,10 @@ struct Fresh<St> {
 /// Filters one level's candidates against `v` and adds the new ones to it; clears the
 /// level table's slots as it goes, so the next level starts from an empty one
 ///
-/// `before` states are in `v` already and the candidates come from level `depth`
-fn filter_insert<P: Spec>(cands: &[Vec<(P::St, u64, usize)>], level: &FpTable, v: &CSet, threads: usize, before: u64, depth: u64) -> Result<Vec<Vec<P::St>>> {
+/// `before` states are in `v` already and the candidates come from level `depth`, whose
+/// expansion raised the error bits `expand_err`, reported with the filter's
+#[allow(clippy::too_many_arguments)]
+fn filter_insert<P: Spec>(cands: &[Vec<(P::St, u64, usize)>], level: &FpTable, v: &CSet, threads: usize, before: u64, depth: u64, expand_err: u64) -> Result<Vec<Vec<P::St>>> {
     let fresh = par_over(cands, threads, || Fresh::<P::St> { states: Chunks::new(), fps: Chunks::new(), err: 0, inv: 0 }, |f, &(s, fp, slot)| {
         level.0[slot].store(0, Ordering::Relaxed);
         if !v.has(fp) {
@@ -767,9 +872,7 @@ fn filter_insert<P: Spec>(cands: &[Vec<(P::St, u64, usize)>], level: &FpTable, v
         }
     });
     let inv = fresh.iter().fold(0, |a, f| first_failure(a, f.inv));
-    for f in &fresh {
-        check::<P>(f.err, inv)?;
-    }
+    check::<P>(fresh.iter().fold(expand_err, |a, f| a | f.err), inv)?;
 
     // the filter phase has ended, so these inserts race only with each other, and every key is
     // distinct: the level table let one copy of each through
@@ -788,8 +891,8 @@ fn filter_insert<P: Spec>(cands: &[Vec<(P::St, u64, usize)>], level: &FpTable, v
     Ok(states)
 }
 
-fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck: &CheckpointArgs) -> Result<Value> {
-    let mut ck = Session::open::<P>(ck, Mode::Compact)?;
+fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck: &CheckpointArgs, deadlock: bool) -> Result<Value> {
+    let mut ck = Session::open::<P>(ck, Mode::Compact, deadlock)?;
     let t_alloc = Instant::now();
     let level = FpTable::new(slots);
     let v = CSet::new(nb)?;
@@ -807,11 +910,12 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
                 seed.emit(s);
             }
 
-            check_err(seed.err)?;
             // Init's states the CONSTRAINT rejects still count as generated, as in TLC
             tot.gen_all += P::meta().init_generated;
             tot.gen_in += seed.gen_in;
-            let cur = filter_insert::<P>(&seed.cand.0, &level, &v, threads, 0, 0)?;
+            // a full level table stops the run after the filter, which checks the initial
+            // states the table kept, so a failed invariant among them still outranks it
+            let cur = filter_insert::<P>(&seed.cand.0, &level, &v, threads, 0, 0, seed.err)?;
             tot.distinct += cur.iter().map(|c| c.len() as u64).sum::<u64>();
             (tot, cur)
         }
@@ -836,21 +940,27 @@ fn cpu_compact_of<P: Spec>(inline: bool, threads: usize, slots: u64, nb: u64, ck
         tot.depth += 1;
         tot.widest = tot.widest.max(width as u64);
         let sinks = par_over(&cur, threads, || LevelSink::<P>::new(&level), |sink, s| {
-            if P::successors(s, inline, sink) == 0 && P::meta().check_deadlock {
+            if P::successors(s, inline, sink) == 0 && deadlock {
                 sink.err |= ERR_DEADLOCK;
             }
         });
         let mut cands = Vec::with_capacity(sinks.len());
+        let mut err = 0;
         for s in sinks {
-            check::<P>(s.err, 0)?;
+            err |= s.err;
             tot.gen_all += s.gen_all;
             tot.gen_in += s.gen_in;
             cands.extend(s.cand.0);
         }
 
+        // a deadlock outranks whatever the filter could find in the level
+        if err & ERR_DEADLOCK != 0 {
+            check::<P>(err, 0)?;
+        }
+
         // this level's states are expanded; free them before the filter allocates the next
         drop(std::mem::take(&mut cur));
-        cur = filter_insert::<P>(&cands, &level, &v, threads, tot.distinct, tot.depth)?;
+        cur = filter_insert::<P>(&cands, &level, &v, threads, tot.distinct, tot.depth, err)?;
         tot.distinct += cur.iter().map(|c| c.len() as u64).sum::<u64>();
     }
 
@@ -941,14 +1051,14 @@ impl WithModel for CpuBfs<'_> {
                 bail!("checkpoints save the safety search, and the liveness pass keeps its own state graph; --checkpoint and --recover need --skip-liveness");
             }
 
-            return traced::<P>(crate::liveness::run::<P>(args.inline, threads, !t.no_trace), t, threads);
+            return traced::<P>(crate::liveness::run::<P>(args.inline, threads, !t.no_trace, args.deadlock::<P>()), t, threads);
         }
 
         match (compact, spill.config()?) {
-            (Some(nb), Some(cfg)) => traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, slots, nb, &cfg, ck), t, threads),
-            (Some(nb), None) => traced::<P>(cpu_compact_of::<P>(args.inline, threads, slots, nb, ck), t, threads),
+            (Some(nb), Some(cfg)) => traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, slots, nb, &cfg, ck, args.deadlock::<P>()), t, threads),
+            (Some(nb), None) => traced::<P>(cpu_compact_of::<P>(args.inline, threads, slots, nb, ck, args.deadlock::<P>()), t, threads),
             (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
-            (None, None) => traced::<P>(cpu_bfs_of::<P>(args.inline, threads, slots, ck), t, threads),
+            (None, None) => traced::<P>(cpu_bfs_of::<P>(args.inline, threads, slots, ck, args.deadlock::<P>()), t, threads),
         }
     }
 }
@@ -975,7 +1085,7 @@ impl WithModel for CpuContinue<'_> {
             bail!("--continue checks safety only; pass --skip-liveness to leave the model's liveness PROPERTIES unchecked");
         }
 
-        crate::continue_check::run::<P>(args.inline, threads, slots, args.trace)
+        crate::continue_check::run::<P>(args.inline, threads, slots, args.trace, args.deadlock::<P>())
     }
 }
 
@@ -995,7 +1105,7 @@ impl WithModel for CpuDfid<'_> {
             bail!("--dfid checks invariants, []P properties and deadlock only; the model has other PROPERTIES, so pass --skip-liveness");
         }
 
-        crate::dfid::run::<P>(args.inline, max_depth, !args.trace.no_trace)
+        crate::dfid::run::<P>(args.inline, max_depth, !args.trace.no_trace, args.deadlock::<P>())
     }
 }
 
@@ -1014,8 +1124,8 @@ impl WithModel for Simulate<'_> {
     }
 }
 
-pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, slots: u64, ck: &CheckpointArgs) -> Result<Value> {
-    let mut ck = Session::open::<P>(ck, Mode::Plain)?;
+pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, slots: u64, ck: &CheckpointArgs, deadlock: bool) -> Result<Value> {
+    let mut ck = Session::open::<P>(ck, Mode::Plain, deadlock)?;
     let t_alloc = Instant::now();
     let table = FpTable::new(slots);
     let alloc_s = t_alloc.elapsed().as_secs_f64();
@@ -1074,7 +1184,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, slots: u64, ck: 
                             let Some(&(g, a)) = chunks.get(k) else { break };
                             let seg = &cur[g];
                             for s in &seg[a..(a + CHUNK).min(seg.len())] {
-                                if P::successors(s, inline, &mut sink) == 0 && P::meta().check_deadlock {
+                                if P::successors(s, inline, &mut sink) == 0 && deadlock {
                                     sink.err |= ERR_DEADLOCK;
                                 }
                             }
@@ -1089,9 +1199,10 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, slots: u64, ck: 
         });
 
         let mut next = Vec::with_capacity(sinks.len());
+        // every worker's errors first: the level reports one, whichever thread found it
         let inv = sinks.iter().fold(0, |a, s| first_failure(a, s.inv));
+        check::<P>(sinks.iter().fold(0, |a, s| a | s.err), inv)?;
         for s in sinks {
-            check::<P>(s.err, inv)?;
             tot.gen_all += s.gen_all;
             tot.gen_in += s.gen_in;
             tot.distinct += s.added;
@@ -1167,18 +1278,20 @@ pub mod gpu {
 
             // the trace search runs on the host, so the kernels stay as they are
             let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
+            // the kernels flag deadlocks as the cfg says; --no-deadlock masks them out on the host
             match (compact, spill.config()?) {
-                (Some(nb), Some(cfg)) => ptx_for::<P>().and_then(|ptx| traced::<P>(crate::spill::gpu::run::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, &cfg), t, threads)),
-                (Some(nb), None) => ptx_for::<P>().and_then(|ptx| traced::<P>(compact_of::<P>(ptx, args.inline, slots, frontier, cands, levels, nb), t, threads)),
+                (Some(nb), Some(cfg)) => ptx_for::<P>().and_then(|ptx| traced::<P>(crate::spill::gpu::run::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, &cfg, args.deadlock::<P>()), t, threads)),
+                (Some(nb), None) => ptx_for::<P>().and_then(|ptx| traced::<P>(compact_of::<P>(ptx, args.inline, slots, frontier, cands, levels, nb, args.deadlock::<P>()), t, threads)),
                 (None, Some(_)) => bail!("--spill keeps the hot tier of the visited set in the compact set; it needs --compact"),
-                (None, None) => ptx_for::<P>().and_then(|ptx| traced::<P>(bfs_of::<P>(ptx, args.inline, slots, frontier, levels), t, threads)),
+                (None, None) => ptx_for::<P>().and_then(|ptx| traced::<P>(bfs_of::<P>(ptx, args.inline, slots, frontier, levels, args.deadlock::<P>()), t, threads)),
             }
         }
     }
 
     /// The three-phase BFS over the compact set: per level, expand `cur` into `cand` through
     /// the level table, filter `cand` into `next` against the set, and add `next` to it
-    fn compact_of<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, cands: u64, levels: bool, nb: u64) -> Result<Value> {
+    #[allow(clippy::too_many_arguments)]
+    fn compact_of<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, cands: u64, levels: bool, nb: u64, deadlock: bool) -> Result<Value> {
         let w = P::W;
         // main's validate has checked nb against cset::MIN_NB..=2^32
         let g = cset::Geo::new(nb);
@@ -1228,7 +1341,7 @@ pub mod gpu {
             let t_level = Instant::now();
             let n_cand = stream.clone_dtoh(&cand_len)?[0];
             let st = stream.clone_dtoh(&stats)?;
-            check::<P>(st[3], inv_code(st[4]))?;
+            check::<P>(mask_deadlock(st[3], deadlock), inv_code(st[4]))?;
             if n_cand > cands {
                 bail!("candidate overflow: {n_cand} > {cands}");
             }
@@ -1296,7 +1409,7 @@ pub mod gpu {
         Ok(summary::<P>("gpu", &tot, secs, json!({"device": dev, "inline": inline, "level_slots": slots, "frontier": frontier, "candidates": cands, "setup_s": setup_s, "levels_s": levels_s, "levels": per_level, "compact": {"buckets": g.nb, "entry_bits": g.wbits, "per_bucket": g.per, "bytes": g.bytes(), "bytes_per_state": g.bytes() as f64 / tot.distinct.max(1) as f64, "load": tot.distinct as f64 / (g.nb * g.per as u64) as f64}})))
     }
 
-    fn bfs_of<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, levels: bool) -> Result<Value> {
+    fn bfs_of<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, levels: bool, deadlock: bool) -> Result<Value> {
         let w = P::W;
         let t_setup = Instant::now();
         let ctx = CudaContext::new(0)?;
@@ -1336,7 +1449,7 @@ pub mod gpu {
         loop {
             let n_cur = stream.clone_dtoh(&next_len)?[0];
             let st = stream.clone_dtoh(&stats)?;
-            check::<P>(st[3], inv_code(st[4]))?;
+            check::<P>(mask_deadlock(st[3], deadlock), inv_code(st[4]))?;
             if n_cur > frontier {
                 bail!("frontier overflow: {n_cur} > {frontier}");
             }

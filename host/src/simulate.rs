@@ -18,7 +18,8 @@ use color_eyre::eyre::{Report, Result, bail};
 use serde_json::{Value, json};
 
 use super::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT};
-use crate::generated::{GenArgs, GenSink, InvFailure, Spec, Stopped, first_failure};
+use crate::check_err;
+use crate::generated::{Cause, GenArgs, GenSink, SPEC_ERRORS, Spec, Stopped, first_failure};
 use crate::trace::{self, Target};
 
 /// How many behaviors to walk, how far, and from which seed
@@ -143,6 +144,8 @@ impl Tally {
 #[derive(Clone, Copy)]
 struct Plan {
     inline: bool,
+    /// Whether a state with no successor kept fails the behavior
+    deadlock: bool,
     seed: u64,
     traces: u64,
     depth: u64,
@@ -187,7 +190,7 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
         // TLC's simulator reports a deadlock at a state whose successors the CONSTRAINT all
         // prunes too, where its search reports none; a successor that failed to evaluate leaves
         // the expansion unknown, so no successor kept is no deadlock then
-        if (n == 0 || ex.kept.is_empty()) && !ex.overflow && P::meta().check_deadlock {
+        if (n == 0 || ex.kept.is_empty()) && !ex.overflow && plan.deadlock {
             err |= ERR_DEADLOCK;
         }
         if err != 0 {
@@ -290,7 +293,7 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
         bail!("--simulate checks invariants and deadlock only, and the cfg's PROPERTIES need the liveness pass: pass --skip-liveness to simulate the safety part");
     }
 
-    let plan = Plan { inline: args.inline, seed: sim.seed.unwrap_or_else(random_seed), traces: sim.num_traces, depth: sim.depth };
+    let plan = Plan { inline: args.inline, deadlock: args.deadlock::<P>(), seed: sim.seed.unwrap_or_else(random_seed), traces: sim.num_traces, depth: sim.depth };
     let start = Instant::now();
     let summary = |t: &Tally, failing: Option<u64>| {
         let secs = start.elapsed().as_secs_f64();
@@ -336,22 +339,21 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
     }
 }
 
-/// The error a failed behavior stops the run with: its counterexample when `traced`, which
-/// an invariant or a deadlock has and an encoding overflow alone has not, and the run's summary
+/// The error a failed behavior stops the run with: its counterexample when `traced`, the
+/// behavior up to the state it failed at, and the run's summary. An overflow's ends at the
+/// state whose successor overflowed
 fn stopped<P: Spec>(f: Failure<P::St>, traced: bool, summary: Value) -> Report {
-    let inv = match f.code {
-        0 => None,
-        c => match InvFailure::parse::<P>(c) {
-            Ok(i) => Some(i),
-            Err(e) => return e,
-        },
+    // a behavior fails one way at its last step: a deadlock, or an invariant before an
+    // overflow, as a level ranks them
+    let cause = match Cause::of::<P>(f.err, f.code) {
+        Ok(Some(c)) => c,
+        Ok(None) => return check_err(f.err).expect_err("a failed behavior has an error bit"),
+        Err(e) => return e,
     };
-    let target = if f.err & ERR_INVARIANT != 0 {
-        Some(Target::Invariant(f.code))
-    } else if f.err & ERR_DEADLOCK != 0 {
-        Some(Target::Deadlock)
-    } else {
-        None
+    let (inv, target) = match cause {
+        Cause::Invariant { code, failure } => (Some(failure), Some(Target::Invariant(code))),
+        Cause::Deadlock => (None, Some(Target::Deadlock)),
+        Cause::Overflow => (None, Some(Target::Overflow)),
     };
     let trace = match target.filter(|_| traced) {
         Some(t) => match trace::path_through::<P>(t, f.states, None).and_then(|p| trace::render::<P>(&p, inv)) {
@@ -364,7 +366,7 @@ fn stopped<P: Spec>(f: Failure<P::St>, traced: bool, summary: Value) -> Report {
         None => None,
     };
 
-    Report::new(Stopped { err: f.err, code: f.code, inv, trace, summary: Some(summary) })
+    Report::new(Stopped { cause, other: f.err & !SPEC_ERRORS, trace, summary: Some(summary) })
 }
 
 // the tests run compiled-in generated models, which a sweep build leaves out
@@ -390,13 +392,18 @@ mod tests {
         assert!(random_seed() < 1 << 53);
     }
 
-    /// The simulation of a fixture model: its summary, or the stopped run's error bits, trace
-    /// and summary
-    fn simulate(model: &str, threads: usize, sim: SimArgs) -> std::result::Result<Value, (u64, Option<Value>, Value)> {
-        let args = GenArgs { model: Some(model.into()), lib: None, inline: false, skip_liveness: true, trace: crate::generated::TraceArgs { trace: false, no_trace: false, trace_limit: 1 << 20 } };
+    /// The simulation of a fixture model: its summary, or the stopped run's cause, trace and
+    /// summary
+    fn simulate(model: &str, threads: usize, sim: SimArgs) -> std::result::Result<Value, (Cause, Option<Value>, Value)> {
+        simulate_with(model, threads, sim, false)
+    }
+
+    /// `simulate`, under `--no-deadlock` when `no_deadlock`
+    fn simulate_with(model: &str, threads: usize, sim: SimArgs, no_deadlock: bool) -> std::result::Result<Value, (Cause, Option<Value>, Value)> {
+        let args = GenArgs { model: Some(model.into()), lib: None, inline: false, skip_liveness: true, no_deadlock, trace: crate::generated::TraceArgs { trace: false, no_trace: false, trace_limit: 1 << 20 } };
         crate::generated::with_spec::<crate::generated::Models, _>(&args, crate::generated::Simulate { args: &args, threads, sim: &sim }).and_then(|r| r).map_err(|e| {
             let s = e.downcast::<Stopped>().expect("a stopped run");
-            (s.err, s.trace.map(|t| t.json), s.summary.expect("a summary"))
+            (s.cause, s.trace.map(|t| t.json), s.summary.expect("a summary"))
         })
     }
 
@@ -412,7 +419,7 @@ mod tests {
         let sim = SimArgs { num_traces: 2000, depth: 30, seed: Some(7) };
         let one = simulate("trace_diehard", 1, sim).expect_err("the jugs reach 4 gallons");
         let many = simulate("trace_diehard", 6, sim).expect_err("the jugs reach 4 gallons");
-        assert_eq!(one.0, ERR_INVARIANT);
+        assert!(matches!(one.0, Cause::Invariant { .. }), "{:?}", one.0);
         let trace = one.1.as_ref().expect("a trace");
         assert_eq!(trace["violation"]["kind"], "invariant");
         let steps = trace["trace"].as_array().expect("trace states");
@@ -427,10 +434,27 @@ mod tests {
     #[test]
     fn deadlock_stops_with_its_path() {
         let (err, trace, summary) = simulate("trace_deadlock", 3, SimArgs { num_traces: 50, depth: 100, seed: Some(1) }).expect_err("a deadlock");
-        assert_eq!(err, ERR_DEADLOCK);
+        assert_eq!(err, Cause::Deadlock);
         let trace = trace.expect("a trace");
         assert_eq!(trace["violation"]["kind"], "deadlock");
         assert!(summary["simulation"]["failing_trace"].is_u64(), "{summary}");
+
+        // without the deadlock check every behavior ends at the deadlocked state
+        let v = simulate_with("trace_deadlock", 3, SimArgs { num_traces: 50, depth: 100, seed: Some(1) }, true).expect("no deadlock reported");
+        assert_eq!(v["simulation"]["traces_completed"], 50, "{v}");
+    }
+
+    #[test]
+    fn overflow_stops_with_its_path_and_action() {
+        let (cause, trace, _) = simulate("trace_overflow", 2, SimArgs { num_traces: 50, depth: 100, seed: Some(3) }).expect_err("Div divides by zero at x = 2");
+        assert_eq!(cause, Cause::Overflow);
+        let trace = trace.expect("a trace");
+        assert_eq!(trace["violation"], json!({"kind": "encoding overflow", "name": "Div"}));
+        // the walk may stutter through Div before x = 2, but it never goes down
+        let xs: Vec<i64> = trace["trace"].as_array().expect("trace states").iter().map(|s| s["vars"]["x"].as_i64().expect("x")).collect();
+        assert_eq!(xs.first(), Some(&0), "{trace}");
+        assert_eq!(xs.last(), Some(&2), "{trace}");
+        assert!(xs.windows(2).all(|w| w[1] == w[0] || w[1] == w[0] + 1), "{trace}");
     }
 
     #[test]

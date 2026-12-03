@@ -25,6 +25,7 @@ mod metal;
 mod nvrtc_install;
 mod outcome;
 mod pause;
+mod proc;
 mod report;
 mod runner;
 mod runtime;
@@ -196,7 +197,12 @@ struct CheckArgs {
     /// [default: a random seed, which the report prints]
     #[arg(long, value_name = "N", requires = "simulate")]
     seed: Option<u64>,
-    /// Do not reconstruct or print a counterexample trace on violation or deadlock
+    /// Report no deadlock, whatever the cfg's CHECK_DEADLOCK says; the cached runner is
+    /// reused, as this is a runtime flag
+    #[arg(long)]
+    no_deadlock: bool,
+    /// Do not reconstruct or print a counterexample trace on a violation, a deadlock or an
+    /// overflow computing a successor
     #[arg(long)]
     no_trace: bool,
     /// Maximum states the counterexample trace search may keep (a number or 2^k)
@@ -237,6 +243,7 @@ struct GenArgs {
 }
 
 fn main() -> ExitCode {
+    proc::install_signal_handlers();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
@@ -450,6 +457,7 @@ fn check_options(args: CheckArgs) -> CheckOptions {
             skip_liveness: args.generator.skip_liveness,
         },
         dfid: args.dfid,
+        no_deadlock: args.no_deadlock,
         no_trace: args.no_trace,
         trace_limit: args.trace_limit,
         continue_search: args.continue_search,
@@ -644,5 +652,69 @@ mod tests {
         }
         assert!(opts(&["--seed", "1"]).is_err(), "--seed needs --simulate");
         assert!(opts(&["--simulate", "--depth", "0"]).is_err());
+    }
+
+    #[test]
+    fn no_deadlock_takes_lowered_gpu_checks_to_the_cpu() {
+        use crate::backend::{Backend, CudaBuild, GpuToolchain, Oxide};
+        use crate::eligibility::{Gpu, Outcome, leaves_gpu, lowered};
+        use crate::report::Draft;
+        use warpspec_lir::gpu::{Kind, SubjectKind};
+
+        let opts = |extra: &[&str]| {
+            let cli = Cli::try_parse_from([&["warpspec", "check", "S.tla"], extra].concat())
+                .expect("the arguments parse");
+            let Cmd::Check(args) = cli.cmd else {
+                panic!("a check")
+            };
+            check_options(*args)
+        };
+
+        let mut report = Draft::new(None);
+        assert!(
+            leaves_gpu(&opts(&["--no-deadlock"]), &mut report, Gpu::Cuda)
+                .expect("the auto choice goes on")
+        );
+        let off = report.gpu_ineligible.expect("the blocker is reported");
+        assert_eq!(
+            (off.backend, off.outcome),
+            (Gpu::Cuda, Outcome::CpuFallback)
+        );
+        let b = &off.blockers[0];
+        assert_eq!(b.kind, Kind::Mode);
+        let subject = b.subject.as_ref().expect("the flag is named");
+        assert_eq!(
+            (subject.kind, subject.name.as_str()),
+            (SubjectKind::Flag, "--no-deadlock")
+        );
+        assert_eq!(
+            b.reason,
+            "the CUDA backend does not support --no-deadlock yet"
+        );
+
+        let stop = leaves_gpu(
+            &opts(&["--no-deadlock", "--gpu"]),
+            &mut Draft::new(None),
+            Gpu::Metal,
+        )
+        .expect_err("--gpu refuses it");
+        assert!(stop.message.contains("--no-deadlock"), "{}", stop.message);
+
+        let mut report = Draft::new(None);
+        assert!(!leaves_gpu(&opts(&[]), &mut report, Gpu::Cuda).expect("nothing to refuse"));
+        assert!(report.gpu_ineligible.is_none());
+
+        // the cuda-oxide runner and the CPU read the flag at run time
+        let oxide = Backend::Gpu(GpuToolchain {
+            device: "GPU".into(),
+            arch: "sm_120".into(),
+            build: CudaBuild::Oxide(Oxide {
+                cargo_home: None,
+                llc: PathBuf::new(),
+                cuda_home: PathBuf::new(),
+            }),
+        });
+        assert_eq!(lowered(&oxide), None);
+        assert_eq!(lowered(&Backend::Cpu), None);
     }
 }

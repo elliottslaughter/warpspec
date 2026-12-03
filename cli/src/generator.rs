@@ -133,8 +133,7 @@ pub fn generate(
     }
 
     let start = Instant::now();
-    let output = cmd
-        .output()
+    let output = crate::proc::output(&mut cmd)
         .map_err(|e| Stop::new(StopKind::Usage, format!("run {}: {e}", bin.display())))?;
     let seconds = start.elapsed().as_secs_f64();
     let stderr = String::from_utf8_lossy(&output.stderr);

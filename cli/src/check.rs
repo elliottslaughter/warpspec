@@ -129,6 +129,8 @@ pub struct CheckOptions {
     pub generator: GenFlags,
     /// `--dfid`: search depth first to behaviors of at most this many states
     pub dfid: Option<NonZeroU32>,
+    /// Report no deadlock whatever the cfg says, a runner flag that keeps the cache key
+    pub no_deadlock: bool,
     pub no_trace: bool,
     pub trace_limit: Option<u64>,
     /// `--continue`: search on past every failure and report them all
@@ -241,6 +243,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     if let Some(n) = note {
         note_to(report, opts, n);
     }
+    let backend = eligibility::unless_unsupported(opts, report, backend)?;
     if matches!(backend, Backend::Cpu) && opts.frontier.is_some() {
         // only the auto choice gets here: clap refuses --frontier with --cpu
         let n = "--frontier sizes the GPU frontier; the CPU run ignores it".to_string();
@@ -321,7 +324,17 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         let _ = cache.record(&k.key, &generated);
     }
     report.timings.generate_s = generated.seconds;
-    report.model_summary = generated.summary.clone();
+    // the summary states the cfg's deadlock check, which --no-deadlock overrides at run time
+    report.model_summary = generated.summary.as_ref().map(|s| {
+        if opts.no_deadlock {
+            s.replace(
+                "deadlock check true",
+                "deadlock check false (--no-deadlock)",
+            )
+        } else {
+            s.clone()
+        }
+    });
     for n in &generated.notes {
         if opts.progress {
             eprintln!("warpspec: note: {n}");
@@ -449,7 +462,22 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     }
 
     let plan = run_plan(opts, gpu);
-    let output = runner::run(&built.path, &plan)?;
+    let output = match (runner::run(&built.path, &plan), &cuda_found) {
+        (Ok(o), _) => o,
+        // the trace is extra: the GPU's verdict stands without it
+        (Err(e), Some(found)) => {
+            note_to(
+                report,
+                opts,
+                format!(
+                    "no counterexample trace: the CPU runner that reconstructs it did not run: {}",
+                    e.message
+                ),
+            );
+            return Ok(found.verdict.clone());
+        }
+        (Err(e), None) => return Err(e),
+    };
     let mut parsed = parse_runner(output.success, &output.stdout, &output.stderr);
     if opts.continue_search {
         continued(report, opts, &mut parsed.verdict);
@@ -623,6 +651,7 @@ pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
     RunPlan {
         threads: opts.threads.count(),
         skip_liveness: opts.generator.skip_liveness,
+        no_deadlock: opts.no_deadlock,
         no_trace: opts.no_trace,
         search,
     }

@@ -262,6 +262,55 @@ pub const GEN_MODELS: &[GenModel] = &[
         "TraceTwoInv.cfg",
         &[],
     ),
+    m(
+        "trace_overflow",
+        "regress",
+        "TraceOverflow.tla",
+        "TraceOverflow.cfg",
+        &[],
+    ),
+    m(
+        "trace_widedead",
+        "regress",
+        "WideThenDead.tla",
+        "WideThenDead.cfg",
+        &[],
+    ),
+    m(
+        "trace_initinv",
+        "regress",
+        "WideThenDead.tla",
+        "WideThenDeadInit.cfg",
+        &[],
+    ),
+    m(
+        "trace_widenext",
+        "regress",
+        "WideThenDead.tla",
+        "WideThenDeadNext.cfg",
+        &[],
+    ),
+    m(
+        "trace_deadinv",
+        "regress",
+        "DeadBeforeInv.tla",
+        "DeadBeforeInv.cfg",
+        &[],
+    ),
+    m(
+        "trace_samelevel",
+        "regress",
+        "SameLevel.tla",
+        "SameLevel.cfg",
+        &[],
+    ),
+    m(
+        "trace_invdepths",
+        "regress",
+        "TraceInvDepths.tla",
+        "TraceInvDepths.cfg",
+        &[],
+    ),
     // liveness counterexample fixtures (host/src/liveness.rs tests)
     m(
         "live_stayslow",
@@ -277,6 +326,7 @@ pub const GEN_MODELS: &[GenModel] = &[
         "LiveWeak.cfg",
         &[],
     ),
+    m("live_idle", "regress", "LiveIdle.tla", "LiveIdle.cfg", &[]),
     m(
         "live_strong",
         "regress",

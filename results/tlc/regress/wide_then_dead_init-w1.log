@@ -1,0 +1,29 @@
+host=code date=2026-12-02 22:07:59 CST workers=1 cfg=WideThenDeadInit.cfg
+ 22:07:59 up  1:01,  2 users,  load average: 42.33, 31.69, 22.63
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 111 and seed 8012120253501442381 with 1 worker on 24 cores with 21845MB heap and 24576MB offheap memory [pid: 1015261] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-cli-ergonomics-968a187b453f2752/specs/regress/WideThenDead.tla
+Parsing file /tmp/tlc-6762608975600368330/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-6762608975600368330/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-6762608975600368330/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-6762608975600368330/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-6762608975600368330/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/FiniteSets.tla (file:/home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-cli-ergonomics-968a187b453f2752/tools/tlapm-lib/FiniteSets.tla)
+Parsing file /tmp/tlc-6762608975600368330/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module WideThenDead
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module WideThenDead
+Starting... (2026-12-02 22:08:00)
+Computing initial states...
+Error: Invariant NonZero is violated by the initial state:
+x = 0
+
+Finished in 01s at (2026-12-02 22:08:00)

@@ -1,7 +1,8 @@
 //! The on-disk cache: `runtime/<hash>/` holds the embedded host sources, `models/<key>/`
 //! one generated model and its compiled runner, `inputs/<key>.json` what the generator wrote
-//! for one set of inputs, and `target/` the cargo build directory every runner shares, where
-//! the host library compiles once and a new model recompiles only the runner binary
+//! for one set of inputs, and `targets/<hash>/` the cargo build directory every runner built from
+//! runtime `<hash>` shares, where the host library compiles once and a new model recompiles
+//! only the runner binary
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -69,9 +70,10 @@ impl Cache {
         self.root.join("inputs").join(format!("{key}.json"))
     }
 
-    /// The cargo target directory every runner build shares
-    pub fn target_dir(&self) -> PathBuf {
-        self.root.join("target")
+    /// The cargo target directory the runners built from runtime `hash` share. Another
+    /// warpspec's runtime gets its own, so it never builds over this one's host library
+    pub fn target_dir(&self, hash: &str) -> PathBuf {
+        self.root.join("targets").join(hash)
     }
 
     /// A fresh directory under `tmp/` for one invocation's scratch files, removed when the
@@ -91,7 +93,7 @@ impl Cache {
         Ok(Scratch(dir))
     }
 
-    /// Holds the build lock until dropped. Runner builds share `target/`, and each copies
+    /// Holds the build lock until dropped. Runner builds share `targets/<hash>/`, and each copies
     /// the binary cargo writes at one fixed path out of it, so they take turns
     pub fn build_lock(&self, on_wait: impl FnOnce()) -> Result<File> {
         let path = self.root.join("build.lock");
@@ -170,4 +172,20 @@ pub fn copy_atomic(from: &Path, to: &Path) -> Result<()> {
         .wrap_err_with(|| format!("copy {} to {}", from.display(), tmp.display()))?;
     std::fs::rename(&tmp, to)
         .wrap_err_with(|| format!("rename {} to {}", tmp.display(), to.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::Cache;
+
+    #[test]
+    fn each_runtime_builds_in_its_own_target_dir() {
+        let cache = Cache {
+            root: PathBuf::from("/cache"),
+        };
+        assert_eq!(cache.target_dir("0a1b"), Path::new("/cache/targets/0a1b"));
+        assert_ne!(cache.target_dir("0a1b"), cache.target_dir("2c3d"));
+    }
 }

@@ -174,7 +174,7 @@ impl<P: Spec> Engine for Gpu<P> {
 
 /// `gen-gpu-bfs --compact <nb> --spill`
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, cands: u64, levels: bool, nb: u64, cfg: &Config) -> Result<Value> {
+pub(crate) fn run<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, cands: u64, levels: bool, nb: u64, cfg: &Config, deadlock: bool) -> Result<Value> {
     let w = P::W;
     let t_setup = Instant::now();
     let ctx = CudaContext::new(0)?;
@@ -210,7 +210,7 @@ pub(crate) fn run<P: Spec>(ptx: Ptx, inline: bool, slots: u64, frontier: u64, ca
     let setup_s = t_setup.elapsed().as_secs_f64();
 
     let start = Instant::now();
-    let (tot, spill, _) = search::<P, _>(&mut eng, cfg, threads, levels, None)?;
+    let (tot, spill, _) = search::<P, _>(&mut eng, cfg, threads, levels, None, deadlock)?;
     let secs = start.elapsed().as_secs_f64();
     let g = eng.g;
     let dev = ctx.name()?;

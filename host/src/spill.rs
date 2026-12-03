@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::Totals;
 use crate::checkpoint::{Kind, Loaded, Out, Session, Stage};
-use crate::generated::{Spec, check};
+use crate::generated::{Spec, check, mask_deadlock};
 use tier::{Checkpoints, Put, Resume, Save, Shape};
 pub(crate) use tier::{Config, Counts, Engine, Expanded, Faults, Misses, SpillTotals, as_bytes, as_bytes_mut, decode, first_failure};
 
@@ -76,10 +76,12 @@ pub(crate) fn fingerprints<P: Spec>(words: &[u64], threads: usize) -> Vec<u64> {
     pieces.concat()
 }
 
-/// Runs the shared level loop on `eng` for the model `P`, as `tier::search` describes
-pub(crate) fn search<P: Spec, E: Engine>(eng: &mut E, cfg: &Config, threads: usize, levels: bool, ck: Option<&mut Session>) -> Result<(Totals, Value, bool)> {
+/// Runs the shared level loop on `eng` for the model `P`, as `tier::search` describes,
+/// reporting deadlocks when `deadlock`; the engines find them as the cfg says
+pub(crate) fn search<P: Spec, E: Engine>(eng: &mut E, cfg: &Config, threads: usize, levels: bool, ck: Option<&mut Session>, deadlock: bool) -> Result<(Totals, Value, bool)> {
     let init: Vec<u64> = P::init().iter().flat_map(|x| x.as_ref().iter().copied()).collect();
-    let shape = Shape { w: P::W, init: &init, init_generated: P::meta().init_generated, check: &check::<P> };
+    let check = |err: u64, inv: u32| check::<P>(mask_deadlock(err, deadlock), inv);
+    let shape = Shape { w: P::W, init: &init, init_generated: P::meta().init_generated, check: &check, table_full: crate::ERR_TABLE_FULL };
     let (t, report, paused) = tier::search(eng, &shape, cfg, threads, levels, ck.map(|c| c as &mut dyn Checkpoints))?;
     Ok((totals(&t), report, paused))
 }

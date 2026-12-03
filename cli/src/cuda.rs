@@ -19,7 +19,7 @@ use crate::cache::Cache;
 use crate::check::{CheckOptions, describe, note_to};
 use crate::eligibility::{Gpu, off_gpu};
 use crate::outcome::{
-    EvalError, RunnerOutcome, Stop, StopKind, Verdict, level_failures, parse_runner,
+    EvalError, OverflowSite, RunnerOutcome, Stop, StopKind, Verdict, level_failures, parse_runner,
 };
 use crate::report::{CacheInfo, Draft};
 
@@ -53,10 +53,22 @@ impl Found {
     /// way, on whichever of them TLC's order meets first; anything else is a disagreement
     pub fn settle(self, cpu: &RunnerOutcome) -> Result<(Verdict, Vec<String>), Stop> {
         let gpu = Gpu::Cuda.name();
-        let same = |v: &Verdict| format!("{:?}", cpu.verdict) == format!("{v:?}");
-        let (verdict, found) = if same(&self.verdict) {
-            (
+        // the trace is extra: a rerun that stopped before a verdict of the model, out of memory
+        // or on a limit of its own, leaves the GPU's verdict standing
+        if let Verdict::Stopped(stop) = &cpu.verdict {
+            return Ok((
                 self.verdict,
+                vec![format!(
+                    "the {gpu} search found the violation; no counterexample trace: the CPU runner, rerun for it, stopped first: {}",
+                    stop.message
+                )],
+            ));
+        }
+        let same = |v: &Verdict| same_failure(v, &cpu.verdict);
+        let (verdict, found) = if same(&self.verdict) {
+            // the CPU's, which names the action of an overflow in Next
+            (
+                cpu.verdict.clone(),
                 format!("the {gpu} search found the violation"),
             )
         } else if self.level.iter().any(same) {
@@ -93,6 +105,18 @@ impl Found {
         }
         Ok((verdict, notes))
     }
+}
+
+/// Whether the CPU runner's verdict `cpu` is the failure `gpu` the search reported: the same,
+/// but for the action of an overflow in Next, which only the CPU runner's trace names
+fn same_failure(gpu: &Verdict, cpu: &Verdict) -> bool {
+    let next = |v: &Verdict| {
+        matches!(
+            v,
+            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. }))
+        )
+    };
+    (next(gpu) && next(cpu)) || format!("{gpu:?}") == format!("{cpu:?}")
 }
 
 /// The lowered model the generator wrote to `cu`, with its metadata beside it as .json; the
@@ -267,7 +291,7 @@ pub fn stage(
         parsed.verdict,
         Verdict::Violated { .. }
             | Verdict::Deadlock
-            | Verdict::Error(EvalError::Invariant(_) | EvalError::EncodingOverflow(Some(_)))
+            | Verdict::Error(EvalError::Invariant(_) | EvalError::EncodingOverflow(_))
     );
     Ok(if violation && !opts.no_trace {
         Stage::Then(
@@ -425,5 +449,69 @@ mod tests {
 
         let err = found().settle(&cpu).expect_err("the level had no deadlock");
         assert!(err.message.contains("disagree"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_rerun_that_stops_first_keeps_the_gpu_verdict() {
+        let overflow = Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
+            action: None,
+        }));
+        let gpu = Found {
+            level: vec![overflow.clone()],
+            verdict: overflow,
+        };
+        // the CPU runner, out of memory, dies before it reaches the failure
+        let cpu = parse_runner(false, "", "memory allocation of 68719476736 bytes failed\n");
+        assert!(
+            matches!(cpu.verdict, Verdict::Stopped(_)),
+            "{:?}",
+            cpu.verdict
+        );
+        let (v, notes) = gpu.settle(&cpu).expect("the GPU's verdict stands");
+        assert!(
+            matches!(
+                v,
+                Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
+                    action: None
+                }))
+            ),
+            "{v:?}"
+        );
+        assert_eq!(v.exit_code(), 75);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0]
+                .contains("no counterexample trace: the CPU runner, rerun for it, stopped first: ")
+                && notes[0].contains("memory allocation"),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn an_overflow_in_next_takes_the_action_the_cpu_trace_names() {
+        let overflow = |action: Option<&str>| {
+            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next {
+                action: action.map(String::from),
+            }))
+        };
+        let gpu = Found {
+            level: level_failures("Error: \n   0: checker error: encoding overflow\n"),
+            verdict: overflow(None),
+        };
+        assert_eq!(
+            format!("{:?}", gpu.level),
+            format!("{:?}", [overflow(None)])
+        );
+        let cpu = parse_runner(
+            false,
+            r#"{"violation":{"kind":"encoding overflow","name":"Div"},"trace":[{"state":1,"action":"Initial predicate","vars":{"x":0}}]}"#,
+            "Error: \n   0: checker error: encoding overflow\n",
+        );
+        let (v, notes) = gpu.settle(&cpu).expect("the searches agree");
+        assert_eq!(format!("{v:?}"), format!("{:?}", overflow(Some("Div"))));
+        assert_eq!(
+            notes,
+            ["the CUDA search found the violation; the CPU runner reconstructed its trace"]
+        );
     }
 }

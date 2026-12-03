@@ -35,7 +35,7 @@ use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 use crate::backend::{Backend, no_gpu_env};
 use crate::check::{CheckOptions, describe, note_to};
 use crate::eligibility::{Gpu, off_gpu};
-use crate::outcome::{EvalError, Stop, StopKind, Verdict, parse_runner};
+use crate::outcome::{EvalError, OverflowSite, Stop, StopKind, Verdict, parse_runner};
 use crate::report::Draft;
 use crate::runner::Spill;
 
@@ -930,7 +930,9 @@ pub enum Stage {
 fn failure(meta: &ModelMeta, verdict: &Verdict, stop: &warpspec_metal::Stop) -> Option<Failure> {
     match verdict {
         Verdict::Violated { .. }
-        | Verdict::Error(EvalError::Invariant(_) | EvalError::EncodingOverflow(Some(_))) => {
+        | Verdict::Error(
+            EvalError::Invariant(_) | EvalError::EncodingOverflow(OverflowSite::Invariant(_)),
+        ) => {
             let (kind, name) = match meta.inv_failure(stop.inv)? {
                 InvFailure::Violated(n) => (InvKind::Violated, n),
                 InvFailure::EvalError(n) => (InvKind::EvalError, n),
@@ -1168,6 +1170,20 @@ pub fn stage(
             Err(note) => note_to(report, opts, note),
         }
         report.timings.run_s += start.elapsed().as_secs_f64();
+    } else if !opts.no_trace
+        && matches!(
+            parsed.verdict,
+            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. }))
+        )
+    {
+        // the GPU trace search has no target for a successor that overflowed
+        note_to(
+            report,
+            opts,
+            "no counterexample trace: the GPU trace does not cover a successor that overflowed \
+             the encoding yet; rerun with --cpu for the CPU runner's trace, which names the action"
+                .to_string(),
+        );
     }
     if let (Some(lasso), Verdict::LivenessViolated { property, .. }) = (&ran.lasso, &parsed.verdict)
         && !opts.no_trace

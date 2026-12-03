@@ -258,37 +258,40 @@ fn detect_oxide() -> Result<Oxide, Blocker> {
         return Err(missing("cargo-oxide is not installed", install_oxide()));
     }
 
-    let sysroot = Command::new("rustc")
-        .arg(format!("+{OXIDE_TOOLCHAIN}"))
-        .args(["--print", "sysroot"])
-        .env_remove("RUSTUP_TOOLCHAIN")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
-        .ok_or_else(|| {
-            missing(
-                format!("Rust {OXIDE_TOOLCHAIN} is not installed"),
-                install_oxide(),
-            )
-        })?;
-    let host = Command::new("rustc")
-        .arg(format!("+{OXIDE_TOOLCHAIN}"))
-        .arg("-vV")
-        .env_remove("RUSTUP_TOOLCHAIN")
-        .output()
-        .ok()
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
-        })
-        .ok_or_else(|| {
-            missing(
-                format!("rustc +{OXIDE_TOOLCHAIN} reports no host triple"),
-                format!("reinstall the toolchain: rustup toolchain install {OXIDE_TOOLCHAIN}"),
-            )
-        })?;
+    // the probes run as process groups too, so a killed warpspec takes them with it
+    let sysroot = crate::proc::output(
+        Command::new("rustc")
+            .arg(format!("+{OXIDE_TOOLCHAIN}"))
+            .args(["--print", "sysroot"])
+            .env_remove("RUSTUP_TOOLCHAIN"),
+    )
+    .ok()
+    .filter(|o| o.status.success())
+    .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+    .ok_or_else(|| {
+        missing(
+            format!("Rust {OXIDE_TOOLCHAIN} is not installed"),
+            install_oxide(),
+        )
+    })?;
+    let host = crate::proc::output(
+        Command::new("rustc")
+            .arg(format!("+{OXIDE_TOOLCHAIN}"))
+            .arg("-vV")
+            .env_remove("RUSTUP_TOOLCHAIN"),
+    )
+    .ok()
+    .and_then(|o| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
+    })
+    .ok_or_else(|| {
+        missing(
+            format!("rustc +{OXIDE_TOOLCHAIN} reports no host triple"),
+            format!("reinstall the toolchain: rustup toolchain install {OXIDE_TOOLCHAIN}"),
+        )
+    })?;
     let llc = sysroot.join("lib/rustlib").join(host).join("bin/llc");
     if !llc.is_file() {
         return Err(missing(
@@ -326,9 +329,9 @@ pub fn gpu_arch() -> Option<String> {
 
 /// The GPU's name and PTX target, from nvidia-smi
 fn probe_gpu() -> Result<(String, String), Blocker> {
-    let smi = Command::new("nvidia-smi")
-        .args(["--query-gpu=name,compute_cap", "--format=csv,noheader"])
-        .output();
+    let smi = crate::proc::output(
+        Command::new("nvidia-smi").args(["--query-gpu=name,compute_cap", "--format=csv,noheader"]),
+    );
     match smi {
         Ok(o) if o.status.success() => gpu_target(&String::from_utf8_lossy(&o.stdout)),
         Ok(_) => Err(missing(

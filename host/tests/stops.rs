@@ -1,0 +1,186 @@
+//! What a run stops on, the same in every CPU search: the plain one on one thread and on
+//! several, the compact set, and the compact set with every spill path forced. A level's
+//! deadlock outranks a failed invariant one deeper, which outranks an error computing a
+//! successor; `--no-deadlock` drops deadlocks without a rebuild; and an error in Next
+//! prints its trace. A full level table in the spilling search ranks below them all
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use serde_json::Value;
+
+/// The host's exit, stdout and stderr for `args`
+fn host(args: &[&str]) -> (bool, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_tla-gpu-host")).args(args).output().expect("run tla-gpu-host");
+    (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+fn spill_dir(name: &str) -> PathBuf {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("stops").join(name);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// The CPU searches' extra arguments, by name
+fn modes(model: &str) -> Vec<(&'static str, Vec<String>)> {
+    let dir = spill_dir(model).to_string_lossy().into_owned();
+    let s = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    vec![
+        ("plain, 1 thread", s(&["--threads", "1"])),
+        ("plain, 4 threads", s(&["--threads", "4"])),
+        ("compact", s(&["--threads", "4", "--compact", "65536"])),
+        ("spill", [s(&["--threads", "4", "--compact", "16", "--slots", "64", "--spill"]), vec![dir], s(&["--spill-ram", "0"])].concat()),
+    ]
+}
+
+/// `gen-cpu-bfs --model model` in `mode` with `extra`
+fn run(model: &str, mode: &[String], extra: &[&str]) -> (bool, String, String) {
+    let mut args = vec!["gen-cpu-bfs", "--model", model, "--skip-liveness"];
+    args.extend(mode.iter().map(String::as_str));
+    args.extend(extra);
+    host(&args)
+}
+
+/// The `checker error:` line of a stopped run
+fn error(stderr: &str) -> Option<String> {
+    stderr.lines().find_map(|l| l.split_once("checker error: ")).map(|(_, e)| e.trim_end_matches("\u{1b}[0m").to_string())
+}
+
+/// The trace JSON a stopped run prints on stdout
+fn trace(stdout: &str) -> Value {
+    stdout.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()).unwrap_or(Value::Null)
+}
+
+#[test]
+fn deadlock_outranks_a_deeper_invariant_in_every_search() {
+    for (name, mode) in modes("trace_deadinv") {
+        let (ok, stdout, stderr) = run("trace_deadinv", &mode, &[]);
+        assert!(!ok, "{name}");
+        assert_eq!(error(&stderr).as_deref(), Some("deadlock"), "{name}: {stderr}");
+        let t = trace(&stdout);
+        assert_eq!(t["violation"]["kind"], "deadlock", "{name}: {t}");
+        assert_eq!(t["trace"].as_array().map(Vec::len), Some(2), "{name}: {t}");
+
+        // without the deadlock the invariant one level deeper stops the run
+        let (ok, stdout, stderr) = run("trace_deadinv", &mode, &["--no-deadlock"]);
+        assert!(!ok, "{name}");
+        assert_eq!(error(&stderr).as_deref(), Some("invariant violated: Inv"), "{name}: {stderr}");
+        assert_eq!(trace(&stdout)["trace"].as_array().map(Vec::len), Some(3), "{name}");
+    }
+}
+
+#[test]
+fn invariant_outranks_an_error_in_next_whichever_worker_found_them() {
+    // level 60 holds 1891 states, so several workers share it; repeat to vary which one
+    // meets the error in Next first
+    for (name, mode) in modes("trace_samelevel") {
+        for _ in 0..4 {
+            let (ok, stdout, stderr) = run("trace_samelevel", &mode, &[]);
+            assert!(!ok, "{name}");
+            assert_eq!(error(&stderr).as_deref(), Some("invariant violated: Inv"), "{name}: {stderr}");
+            let t = trace(&stdout);
+            assert_eq!(t["violation"], serde_json::json!({"kind": "invariant", "name": "Inv"}), "{name}");
+            assert_eq!(t["trace"].as_array().map(Vec::len), Some(62), "{name}");
+        }
+    }
+}
+
+#[test]
+fn error_in_next_prints_its_trace() {
+    for (name, mode) in modes("trace_overflow") {
+        let (ok, stdout, stderr) = run("trace_overflow", &mode, &[]);
+        assert!(!ok, "{name}");
+        assert_eq!(error(&stderr).as_deref(), Some("encoding overflow"), "{name}: {stderr}");
+        assert!(stderr.contains("Error: Encoding overflow computing a successor of state 3 with action Div.\nError: The behavior up to this point is:\n"), "{name}: {stderr}");
+        let t = trace(&stdout);
+        assert_eq!(t["violation"], serde_json::json!({"kind": "encoding overflow", "name": "Div"}), "{name}");
+        let xs: Vec<i64> = t["trace"].as_array().unwrap().iter().map(|s| s["vars"]["x"].as_i64().unwrap()).collect();
+        assert_eq!(xs, [0, 1, 2], "{name}");
+
+        let (ok, stdout, _) = run("trace_overflow", &mode, &["--no-trace"]);
+        assert!(!ok, "{name}");
+        assert!(trace(&stdout).is_null(), "{name}: {stdout}");
+    }
+}
+
+#[test]
+fn no_deadlock_runs_on_in_every_search() {
+    // TraceDeadlock's processes deadlock after two steps; without the check the search ends
+    // with TLC's counts for CHECK_DEADLOCK FALSE
+    let mut counts = Vec::new();
+    for (name, mode) in modes("trace_deadlock") {
+        let (ok, _, stderr) = run("trace_deadlock", &mode, &[]);
+        assert!(!ok && error(&stderr).as_deref() == Some("deadlock"), "{name}: {stderr}");
+        let (ok, stdout, stderr) = run("trace_deadlock", &mode, &["--no-deadlock"]);
+        assert!(ok, "{name}: {stderr}");
+        let v: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+        counts.push((name, v["distinct"].as_u64().unwrap(), v["generated_all"].as_u64().unwrap(), v["depth"].as_u64().unwrap()));
+    }
+
+    // TLC v1.8.0 with CHECK_DEADLOCK FALSE: 15 states generated, 13 distinct, depth 7
+    assert!(counts.iter().all(|c| (c.1, c.2, c.3) == (13, 15, 7)), "{counts:?}");
+
+    // the depth-first search too; its distinct count matches TLC's -dfid
+    let dfid = |extra: &[&str]| host(&[&["gen-cpu-dfid", "--model", "trace_deadlock", "--max-depth", "10", "--skip-liveness"], extra].concat());
+    let (ok, _, stderr) = dfid(&[]);
+    assert!(!ok && error(&stderr).as_deref() == Some("deadlock"), "{stderr}");
+    let (ok, stdout, stderr) = dfid(&["--no-deadlock"]);
+    assert!(ok, "{stderr}");
+    let v: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+    assert_eq!((v["distinct"].as_u64(), v["dfid"]["complete"].as_bool(), v["dfid"]["deadlock"].as_bool()), (Some(13), Some(true), Some(false)), "{v}");
+}
+
+#[test]
+fn deadlock_outranks_a_full_table_in_the_same_level() {
+    // x = 0 has five successors, more than four slots hold; x = 1, after it in the same
+    // level, deadlocks. The spilling search fills its table first and finishes the level
+    let dir = spill_dir("trace_widedead").to_string_lossy().into_owned();
+    let mode = ["--threads", "1", "--compact", "16", "--slots", "4", "--spill", &dir, "--spill-ram", "0"].map(String::from);
+    let (ok, stdout, stderr) = run("trace_widedead", &mode, &[]);
+    assert!(!ok);
+    // the full table is named too, and warpspec ranks the deadlock above it
+    assert_eq!(error(&stderr).as_deref(), Some("table full, deadlock"), "{stderr}");
+    let t = trace(&stdout);
+    assert_eq!(t["violation"]["kind"], "deadlock", "{t}");
+    assert_eq!(t["trace"].as_array().map(Vec::len), Some(1), "{t}");
+    assert_eq!(t["trace"][0]["vars"]["x"], 1, "{t}");
+
+    // without the deadlock the full table stops the run
+    let (ok, _, stderr) = run("trace_widedead", &mode, &["--no-deadlock"]);
+    assert!(!ok);
+    assert_eq!(error(&stderr).as_deref(), Some("table full"), "{stderr}");
+    assert!(stderr.contains("overflow the level table (--slots)"), "{stderr}");
+}
+
+#[test]
+fn failed_initial_invariant_outranks_a_full_table() {
+    // a level table of one slot keeps x = 0, the first initial state, which fails NonZero;
+    // the compact search checks it before reporting the table that x = 1 overflowed
+    let (ok, stdout, stderr) = run("trace_initinv", &["--threads", "1", "--compact", "16", "--slots", "1"].map(String::from), &[]);
+    assert!(!ok);
+    assert_eq!(error(&stderr).as_deref(), Some("invariant violated: NonZero, table full"), "{stderr}");
+    let t = trace(&stdout);
+    assert_eq!(t["violation"], serde_json::json!({"kind": "invariant", "name": "NonZero"}), "{t}");
+    assert_eq!(t["trace"][0]["vars"]["x"], 0, "{t}");
+}
+
+#[test]
+fn failed_invariant_in_a_full_table_outranks_it() {
+    // x = 0 has five successors, all failing Small, and a table of four slots keeps four of
+    // them. Both searches check the ones they kept before reporting the full table
+    let dir = spill_dir("trace_widenext").to_string_lossy().into_owned();
+    let compact = ["--threads", "1", "--compact", "16", "--slots", "4"];
+    let spill = [&compact[..], &["--spill", &dir, "--spill-ram", "0"]].concat();
+    for (name, mode) in [("compact", &compact[..]), ("spill", &spill[..])] {
+        let (ok, stdout, stderr) = run("trace_widenext", &mode.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &[]);
+        assert!(!ok, "{name}");
+        assert_eq!(error(&stderr).as_deref(), Some("invariant violated: Small, table full"), "{name}: {stderr}");
+        let t = trace(&stdout);
+        assert_eq!(t["violation"], serde_json::json!({"kind": "invariant", "name": "Small"}), "{name}: {t}");
+        // TLC v1.8.0: x = 0, then a successor
+        let xs: Vec<_> = t["trace"].as_array().unwrap().iter().map(|s| s["vars"]["x"].as_i64().unwrap()).collect();
+        assert_eq!(xs.len(), 2, "{name}: {t}");
+        assert_eq!(xs[0], 0, "{name}: {t}");
+        assert!((2..=6).contains(&xs[1]), "{name}: {t}");
+    }
+}

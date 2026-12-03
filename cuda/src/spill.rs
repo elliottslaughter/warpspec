@@ -271,6 +271,7 @@ pub(crate) fn run(
         init: &m.init,
         init_generated: m.init_generated,
         check: &check,
+        table_full: ERR_TABLE_FULL,
     };
     let config = Config {
         dir: cfg.dir.clone(),

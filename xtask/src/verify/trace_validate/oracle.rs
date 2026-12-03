@@ -824,11 +824,14 @@ pub fn validate_safety(
                 "the trace ends in a deadlock, but the config sets CHECK_DEADLOCK FALSE".into(),
             );
         }
-        Witness::Deadlock => None,
+        Witness::Deadlock | Witness::Overflow { .. } => None,
         Witness::Invariant(name) | Witness::InvariantError(name) => {
             Some(target(model, &state_checks, name)?)
         }
     };
+    // TLC checks the last state of a failure it shares, and only reaches the last state of an
+    // overflow, which may be an error TLC raises expanding it; a deadlock it expands
+    let reach_last = target.is_some() || matches!(trace.witness, Witness::Overflow { .. });
     let mut values = Values::default();
     let states: Vec<Rendered> = trace
         .steps
@@ -849,7 +852,7 @@ pub fn validate_safety(
     }
     let vars = var_tuple(&trace.steps[0].state, false);
     // TLC expands every state but a violating last one, which it only checks
-    let explored = if target.is_none() { n } else { n - 1 };
+    let explored = if reach_last { n - 1 } else { n };
     // a --continue search expands a state that fails a check, so only the last state's
     // failure is the trace's
     let first_failure = trace.search == Search::FirstFailure;
@@ -887,7 +890,7 @@ pub fn validate_safety(
     // the state's invariants: it evaluates the CONSTRAINTs in order up to the first that is
     // FALSE, then, only if none is, the ACTION_CONSTRAINTs the same way. So at a violating
     // last state the ones it reaches must evaluate, whatever their value
-    if target.is_some() {
+    if reach_last {
         for (j, c) in model.cfg.constraints.iter().enumerate() {
             let name = checks.add(
                 format!("{MODULE}_ConEval{j}"),
@@ -905,7 +908,7 @@ pub fn validate_safety(
             invariants.push(name);
         }
     }
-    let last_step = target.is_some() && n > 1;
+    let last_step = reach_last && n > 1;
     if first_failure {
         for (j, c) in state_checks.iter().enumerate() {
             let name = checks.add(
@@ -982,7 +985,7 @@ pub fn validate_safety(
         let _ = writeln!(module, "{name} == [][{}]_{vars}", conj(&parts));
         properties.push(name);
     }
-    if target.is_some() {
+    if reach_last {
         // listed last, so TLC checks every other property of the last step first
         let name = checks.add(format!("{MODULE}_Reach"), Check::Reach);
         if n == 1 {
@@ -1014,7 +1017,7 @@ pub fn validate_safety(
         TlcError::Invariant(name) | TlcError::ActionProperty(name) => {
             checks.get(name) == Some(&Check::Reach)
         }
-        TlcError::None => target.is_none() && run.distinct == Some(n as u64),
+        TlcError::None => !reach_last && run.distinct == Some(n as u64),
         _ => false,
     };
     if !reached {
@@ -1056,6 +1059,19 @@ pub fn validate_safety(
         action_names(labels.len(), unchecked, n - 1)
     );
 
+    if let Witness::Overflow { .. } = &trace.witness {
+        return Ok(format!(
+            "TLC replays {} up to the {} in state {n}, which TLC, sharing no state encoding, does not check; {}",
+            if n == 1 {
+                "the 1 state".to_string()
+            } else {
+                format!("all {n} states")
+            },
+            trace.witness,
+            action_names(labels.len(), unchecked, n - 1)
+        ));
+    }
+
     // run 2: the witness at state N
     let mut module = base;
     let mut cfg = cfg_header(model, &values, false);
@@ -1076,7 +1092,9 @@ pub fn validate_safety(
     };
     let name = match &trace.witness {
         Witness::Invariant(name) | Witness::InvariantError(name) => name.as_str(),
-        Witness::Deadlock => unreachable!("a deadlock has no target"),
+        Witness::Deadlock | Witness::Overflow { .. } => {
+            unreachable!("a deadlock or an overflow has no target")
+        }
     };
     let what = if at < model.cfg.invariants.len() {
         "invariant"

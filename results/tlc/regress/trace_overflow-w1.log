@@ -1,0 +1,46 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 71 and seed -6862236786775576380 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 4071846] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-cli-ergonomics-968a187b453f2752/specs/regress/TraceOverflow.tla
+Parsing file /tmp/tlc-14248670636524202080/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-14248670636524202080/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-14248670636524202080/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-14248670636524202080/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-14248670636524202080/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-14248670636524202080/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-14248670636524202080/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module TraceOverflow
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module TraceOverflow
+Starting... (2026-12-02 20:11:48)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 20:11:50.
+Error: The second argument of \div is 0.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Inc line 7, col 8 to line 7, col 26 of module TraceOverflow>
+x = 1
+
+State 3: <Inc line 7, col 8 to line 7, col 26 of module TraceOverflow>
+x = 2
+
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 8, column 8 to line 8, column 36 in TraceOverflow
+1. Line 8, column 8 to line 8, column 26 in TraceOverflow
+2. Line 8, column 8 to line 8, column 22 in TraceOverflow
+
+
+6 states generated, 4 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 4.
+Finished in 02s at (2026-12-02 20:11:50)
+Trace exploration spec path: ./TraceOverflow_TTrace_1796263907.tla

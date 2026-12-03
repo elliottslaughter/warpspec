@@ -108,7 +108,7 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, BuildError> {
             if plan.gpu.is_some() { "GPU" } else { "CPU" }
         );
     }
-    let target = plan.cache.target_dir();
+    let target = plan.cache.target_dir(crate::runtime::hash());
     let mut cmd = cargo();
     cmd.args([
         "build",
@@ -177,9 +177,7 @@ pub(crate) fn built_executable(messages: &str, name: &str) -> Option<PathBuf> {
 
 /// Runs a build, returning its stdout, or its error lines on failure
 pub(crate) fn run_build(mut cmd: Command, what: &str) -> Result<String, Stop> {
-    let out = cmd
-        .stdin(Stdio::null())
-        .output()
+    let out = crate::proc::output(cmd.stdin(Stdio::null()))
         .map_err(|e| Stop::new(StopKind::Build, format!("{what}: run cargo: {e}")))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
@@ -229,6 +227,8 @@ pub struct Checkpoint {
 pub struct RunPlan {
     pub threads: usize,
     pub skip_liveness: bool,
+    /// Report no deadlock whatever the cfg says, a runner flag that keeps the cache key
+    pub no_deadlock: bool,
     pub no_trace: bool,
     pub search: Search,
 }
@@ -305,9 +305,12 @@ pub fn run(runner: &Path, plan: &RunPlan) -> Result<RunOutput, Stop> {
             .spawn()
             .map_err(failed)?;
         pause.forward_to(child.id());
+        // SIGHUP and SIGQUIT, which the runner does not pause on, kill its group as they
+        // kill every other child's, and Ctrl-Z stops it with this process
+        let _registered = crate::proc::Registered::new(child.id());
         child.wait_with_output().map_err(failed)?
     } else {
-        cmd.output().map_err(failed)?
+        crate::proc::output(&mut cmd).map_err(failed)?
     };
     Ok(RunOutput {
         success: out.status.success(),
@@ -386,6 +389,9 @@ pub fn command(runner: &Path, plan: &RunPlan) -> Command {
     if plan.skip_liveness {
         cmd.arg("--skip-liveness");
     }
+    if plan.no_deadlock {
+        cmd.arg("--no-deadlock");
+    }
     if plan.no_trace {
         cmd.arg("--no-trace");
     }
@@ -424,6 +430,7 @@ mod tests {
             let plan = RunPlan {
                 threads: 4,
                 skip_liveness: true,
+                no_deadlock: true,
                 no_trace: false,
                 search: Search::Bfs(Bfs {
                     slots: None,
@@ -451,11 +458,11 @@ mod tests {
         };
         assert_eq!(
             args(true),
-            "gen-gpu-bfs --model user_spec --compact 64 --frontier 1048576 --spill /s --spill-ram 4096 --skip-liveness"
+            "gen-gpu-bfs --model user_spec --compact 64 --frontier 1048576 --spill /s --spill-ram 4096 --skip-liveness --no-deadlock"
         );
         assert_eq!(
             args(false),
-            "gen-cpu-bfs --model user_spec --threads 4 --compact 64 --spill /s --spill-ram 4096 --checkpoint /c --checkpoint-interval 0 --recover /c --skip-liveness"
+            "gen-cpu-bfs --model user_spec --threads 4 --compact 64 --spill /s --spill-ram 4096 --checkpoint /c --checkpoint-interval 0 --recover /c --skip-liveness --no-deadlock"
         );
     }
 
@@ -464,6 +471,7 @@ mod tests {
         let plan = RunPlan {
             threads: 8,
             skip_liveness: true,
+            no_deadlock: true,
             no_trace: true,
             search: Search::Dfid(NonZeroU32::new(5).expect("5 is not 0")),
         };
@@ -473,7 +481,7 @@ mod tests {
             .collect();
         assert_eq!(
             args.join(" "),
-            "gen-cpu-dfid --model user_spec --max-depth 5 --skip-liveness --no-trace"
+            "gen-cpu-dfid --model user_spec --max-depth 5 --skip-liveness --no-deadlock --no-trace"
         );
     }
 
@@ -482,6 +490,7 @@ mod tests {
         let plan = RunPlan {
             threads: 3,
             skip_liveness: false,
+            no_deadlock: false,
             no_trace: true,
             search: Search::Simulate(Simulate {
                 traces: 500,
