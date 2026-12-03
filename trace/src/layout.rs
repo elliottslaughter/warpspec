@@ -78,6 +78,19 @@ pub enum Ty {
     },
     /// A record or function with a fixed domain, its members packed in order from bit 0
     Map(Map<Field>),
+    /// A function whose domain varies, such as a bag: a bitset over universe `univ` (its
+    /// domain), then each key's value in `val.bits` bits, in universe order
+    Dom(Dom<Box<Field>>),
+}
+
+/// A function whose domain is a subset of universe `univ`, decoded as the generated model
+/// decodes it: a sequence when its domain is `1..n`, else a record when every key in it is
+/// a name (`names`, one per key of `univ`), else `k :> v` pairs
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dom<T> {
+    pub univ: usize,
+    pub names: Vec<bool>,
+    pub val: T,
 }
 
 /// A member of a packed record or function
@@ -108,6 +121,13 @@ pub enum Lay {
     Set { univ: usize, chunks: Vec<Pos> },
     /// A record or function whose members are placed apart
     Map(Map<Lay>),
+    /// A function whose domain varies: its domain as bitset chunks over the universe, chunk
+    /// `c` holding keys from `64 * c`, then one leaf of type `val` per key in universe order
+    Dom {
+        dom: Dom<Ty>,
+        chunks: Vec<Pos>,
+        vals: Vec<Pos>,
+    },
 }
 
 /// A state variable and where it sits
@@ -208,6 +228,18 @@ impl Layout {
         Ok(())
     }
 
+    fn check_dom<T>(&self, d: &Dom<T>) -> Result<(), String> {
+        self.check_univ(d.univ)?;
+        let n = self.univs[d.univ].len();
+        if d.names.len() != n {
+            return Err(format!(
+                "a map over {n} keys with {} name flags",
+                d.names.len()
+            ));
+        }
+        Ok(())
+    }
+
     fn check_lay(&self, lay: &Lay) -> Result<(), String> {
         match lay {
             Lay::Leaf { at, ty } => {
@@ -224,6 +256,20 @@ impl Layout {
                 chunks.iter().try_for_each(|p| self.check_pos(p))
             }
             Lay::Map(m) => m.members().try_for_each(|x| self.check_lay(x)),
+            Lay::Dom { dom, chunks, vals } => {
+                self.check_dom(dom)?;
+                let n = self.univs[dom.univ].len();
+                if vals.len() != n || chunks.len() != n.div_ceil(64) {
+                    return Err(format!(
+                        "a map over {n} keys with {} values in {} chunks",
+                        vals.len(),
+                        chunks.len()
+                    ));
+                }
+                chunks.iter().try_for_each(|p| self.check_pos(p))?;
+                vals.iter().try_for_each(|p| self.check_pos(p))?;
+                self.check_ty(&dom.val)
+            }
         }
     }
 
@@ -274,6 +320,16 @@ impl Layout {
                     .try_fold(0u64, |t, f| t.checked_add(u64::from(f.bits)));
                 fits("a record or function", total)?;
                 m.members().try_for_each(|f| self.check_ty(&f.ty))
+            }
+            Ty::Dom(d) => {
+                self.check_dom(d)?;
+                let n = self.univs[d.univ].len() as u64;
+                fits(
+                    "a map",
+                    n.checked_mul(u64::from(d.val.bits))
+                        .and_then(|b| b.checked_add(n)),
+                )?;
+                self.check_ty(&d.val.ty)
             }
         }
     }
@@ -376,6 +432,69 @@ impl Layout {
                     v
                 })
             }
+            Ty::Dom(d) => {
+                let n = self.univs[d.univ].len() as u32;
+                self.dom(
+                    d.univ,
+                    &d.names,
+                    |i| bits(raw, i as u32, 1) != 0,
+                    |i| {
+                        let at = d
+                            .val
+                            .bits
+                            .checked_mul(i as u32)
+                            .and_then(|o| o.checked_add(n))
+                            .unwrap_or(u32::MAX);
+                        self.ty(&d.val.ty, bits(raw, at, d.val.bits))
+                    },
+                )
+            }
+        }
+    }
+
+    /// The function with domain `{k \in univ : has(k)}` and values `val(k)`, keyed as the
+    /// generated decoder keys it (`gen/src/emit.rs`, `map_calls`)
+    fn dom(
+        &self,
+        univ: usize,
+        names: &[bool],
+        has: impl Fn(usize) -> bool,
+        mut val: impl FnMut(usize) -> Val,
+    ) -> Val {
+        let keys = &self.univs[univ];
+        // the universe positions of keys 1, 2, ..., as far as it holds them
+        let mut pre = Vec::new();
+        while let Some(i) = keys
+            .iter()
+            .position(|k| *k == Val::Int(pre.len() as i64 + 1))
+        {
+            pre.push(i);
+        }
+        let n = (0..keys.len()).filter(|&i| has(i)).count();
+        if n <= pre.len() && pre[..n].iter().all(|&i| has(i)) {
+            return Val::Seq(pre[..n].iter().map(|&i| val(i)).collect());
+        }
+        let present: Vec<usize> = (0..keys.len()).filter(|&i| has(i)).collect();
+        if present.iter().all(|&i| names[i]) {
+            Val::Rec(
+                present
+                    .into_iter()
+                    .map(|i| {
+                        let name = match &keys[i] {
+                            Val::Str(n) => n.clone(),
+                            other => other.to_string(),
+                        };
+                        (name, val(i))
+                    })
+                    .collect(),
+            )
+        } else {
+            Val::Fun(
+                present
+                    .into_iter()
+                    .map(|i| (keys[i].clone(), val(i)))
+                    .collect(),
+            )
         }
     }
 
@@ -396,6 +515,12 @@ impl Layout {
                 Val::Set(out)
             }
             Lay::Map(m) => m.decode(|x| self.lay(s, x)),
+            Lay::Dom { dom, chunks, vals } => self.dom(
+                dom.univ,
+                &dom.names,
+                |i| bits(Self::leaf(s, &chunks[i / 64]), (i % 64) as u32, 1) != 0,
+                |i| self.ty(&dom.val, Self::leaf(s, &vals[i])),
+            ),
         }
     }
 
@@ -526,6 +651,75 @@ mod tests {
         );
         assert_eq!(l.slot_name(0), "Step");
         assert_eq!(l.slot_name(7), "Next");
+    }
+
+    #[test]
+    fn maps_decode_as_their_domain_prints() {
+        // keys 2, z, 1: a domain of 1..n prints as a sequence, any other as pairs
+        let keys = vec![Val::Int(2), Val::Model("z".into()), Val::Int(1)];
+        let names = vec![Val::Str("a".into()), Val::Str("b".into())];
+        let vars = vec![
+            Var {
+                name: "m".into(),
+                lay: Lay::Leaf {
+                    at: pos(0, 0, 9),
+                    ty: Ty::Dom(Dom {
+                        univ: 0,
+                        names: vec![false; 3],
+                        val: Box::new(Field {
+                            bits: 2,
+                            ty: Ty::Int { lo: 0 },
+                        }),
+                    }),
+                },
+            },
+            Var {
+                name: "r".into(),
+                lay: Lay::Dom {
+                    dom: Dom {
+                        univ: 1,
+                        names: vec![true; 2],
+                        val: Ty::Bool,
+                    },
+                    chunks: vec![pos(0, 9, 2)],
+                    vals: vec![pos(0, 11, 1), pos(0, 12, 1)],
+                },
+            },
+            Var {
+                name: "x".into(),
+                lay: Lay::Dom {
+                    dom: Dom {
+                        univ: 2,
+                        names: vec![false, true],
+                        val: Ty::Bool,
+                    },
+                    chunks: vec![pos(0, 13, 2)],
+                    vals: vec![pos(0, 15, 1), pos(0, 16, 1)],
+                },
+            },
+        ];
+        // a record only where every key in the domain is a name
+        let mixed = vec![Val::Int(0), Val::Str("a".into())];
+        let l = Layout::new(1, vars, vec![], vec![keys, names, mixed]).unwrap();
+        // m: domain {2, 1} (bits 0 and 2), m[2] = 3, m[1] = 1; r: domain {b}, r.b = TRUE;
+        // x: domain {"a"}, x.a = TRUE
+        let seq = 0b101 | (3 << 3) | (1 << 7) | (0b10 << 9) | (1 << 12) | (0b10 << 13) | (1 << 16);
+        assert_eq!(
+            l.fmt_state(&[seq]),
+            "/\\ m = <<1, 3>>\n/\\ r = [b |-> TRUE]\n/\\ x = [a |-> TRUE]"
+        );
+        // m: domain {2, z}, m[2] = 2, m[z] = 0; r: empty, which prints as a sequence; x:
+        // domain {0, "a"}, x[0] = TRUE
+        let fun = 0b011 | (2 << 3) | (0b11 << 13) | (1 << 15);
+        assert_eq!(
+            l.fmt_state(&[fun]),
+            "/\\ m = (2 :> 2 @@ z :> 0)\n/\\ r = <<>>\n/\\ x = (0 :> TRUE @@ \"a\" :> FALSE)"
+        );
+        // m: domain {2} alone is no 1..n
+        assert_eq!(
+            l.fmt_state(&[0b001 | (1 << 3)]),
+            "/\\ m = (2 :> 1)\n/\\ r = <<>>\n/\\ x = <<>>"
+        );
     }
 
     #[test]

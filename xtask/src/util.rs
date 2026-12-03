@@ -118,6 +118,22 @@ pub enum Waited<T> {
     TimedOut,
 }
 
+/// Starts `cmd`, retrying while its executable is busy: a binary this process just copied
+/// stays open for writing in any child another thread forked during the copy, until that
+/// child execs, so starting it at once can fail with ETXTBSY
+fn spawn(cmd: &mut Command) -> Result<Child> {
+    let mut tries = 0;
+    loop {
+        match cmd.spawn() {
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && tries < 100 => {
+                tries += 1;
+                thread::sleep(Duration::from_millis(20));
+            }
+            r => return r.wrap_err_with(|| format!("starting {cmd:?}")),
+        }
+    }
+}
+
 /// Runs `cmd` with stdout and stderr captured apart, killing it (and, with a limit, every
 /// process it started) after `limit`
 pub fn capture(cmd: &mut Command, limit: Option<Duration>) -> Result<Waited<Captured>> {
@@ -129,7 +145,7 @@ pub fn capture(cmd: &mut Command, limit: Option<Duration>) -> Result<Waited<Capt
         cmd.process_group(0);
     }
 
-    let mut child = cmd.spawn().wrap_err_with(|| format!("starting {cmd:?}"))?;
+    let mut child = spawn(cmd)?;
     let (done, finished) = mpsc::channel();
     let out = reader(child.stdout.take(), &done);
     let err = reader(child.stderr.take(), &done);
@@ -164,7 +180,7 @@ pub fn capture_merged(
         cmd.process_group(0);
     }
 
-    let child = cmd.spawn().wrap_err_with(|| format!("starting {cmd:?}"))?;
+    let child = spawn(cmd)?;
     // the parent's copies of the write end must close, or the reader never sees EOF
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
     let (done, finished) = mpsc::channel();

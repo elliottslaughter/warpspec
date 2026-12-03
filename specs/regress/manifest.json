@@ -2369,6 +2369,640 @@
       ]
     },
     {
+      "path": "specs/regress/MapZSeq.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapZSeq.cfg",
+          "result": "success",
+          "distinctStates": 547,
+          "totalStates": 667,
+          "stateDepth": 5
+        },
+        {
+          "path": "specs/regress/MapZSeqTrace.cfg",
+          "result": "safety failure: Bad"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapBag.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapBag.cfg",
+          "result": "success",
+          "distinctStates": 85,
+          "totalStates": 277,
+          "stateDepth": 7
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapApplyErr.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapApplyErr.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SymMapBag.tla",
+      "models": [
+        {
+          "path": "specs/regress/SymMapBag.cfg",
+          "result": "success",
+          "distinctStates": 9,
+          "totalStates": 38,
+          "stateDepth": 6
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapBound.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapBound.cfg",
+          "result": "safety failure: TypeOK"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapZeroBit.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapZeroBit.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 5,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapCmpErr.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapCmpErrCmpInt.cfg",
+          "result": "evaluation error: CmpInt"
+        },
+        {
+          "path": "specs/regress/MapCmpErrInNat.cfg",
+          "result": "evaluation error: InNat"
+        },
+        {
+          "path": "specs/regress/MapCmpErrInSeq.cfg",
+          "result": "evaluation error: InSeq"
+        },
+        {
+          "path": "specs/regress/MapCmpErrInRec.cfg",
+          "result": "evaluation error: InRec"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapMember.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapMember.cfg",
+          "result": "success",
+          "distinctStates": 12,
+          "totalStates": 36,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapTupleKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapTupleKey.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapExceptErr.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapExceptErr.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapApplyInv.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapApplyInv.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapQuant.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapQuantSome.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapQuantAll.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapQuantErr.cfg",
+          "result": "evaluation error: Err"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapClash.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapClashCmpBool.cfg",
+          "result": "evaluation error: CmpBool"
+        },
+        {
+          "path": "specs/regress/MapClashCmpModel.cfg",
+          "result": "evaluation error: CmpModel"
+        },
+        {
+          "path": "specs/regress/MapClashInInt.cfg",
+          "result": "evaluation error: InInt"
+        },
+        {
+          "path": "specs/regress/MapClashCmpKeys.cfg",
+          "result": "evaluation error: CmpKeys"
+        },
+        {
+          "path": "specs/regress/MapClashInKeys.cfg",
+          "result": "evaluation error: InKeys"
+        },
+        {
+          "path": "specs/regress/MapClashExceptKey.cfg",
+          "result": "evaluation error: ExceptKey"
+        },
+        {
+          "path": "specs/regress/MapClashCmpValues.cfg",
+          "result": "evaluation error: CmpValues"
+        },
+        {
+          "path": "specs/regress/MapClashInValues.cfg",
+          "result": "evaluation error: InValues"
+        },
+        {
+          "path": "specs/regress/MapClashTupleKeys.cfg",
+          "result": "evaluation error: TupleKeys"
+        },
+        {
+          "path": "specs/regress/MapClashSortValues.cfg",
+          "result": "evaluation error: SortValues"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapReach.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapReachReached.cfg",
+          "result": "success",
+          "distinctStates": 9,
+          "totalStates": 18,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapReachMixed.cfg",
+          "result": "evaluation error: Mixed"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapOrderHolds.cfg",
+          "result": "success",
+          "distinctStates": 6,
+          "totalStates": 12,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapLazy.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapLazyHolds.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 8,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapLazyBad.cfg",
+          "result": "safety failure: Bad"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapEmptyBag.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapEmptyBag.cfg",
+          "result": "success",
+          "distinctStates": 16,
+          "totalStates": 41,
+          "stateDepth": 7
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapSmallTypeOK.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapSmallTypeOK.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 12,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapSearch.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapSearchHolds.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 8,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapSearchLiteralLate.cfg",
+          "result": "evaluation error: LiteralLate"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapExceptKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapExceptKeyHolds.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapExceptKeyInner.cfg",
+          "result": "evaluation error: Inner"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapDomainEq.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapDomainEqHolds.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapDomainEqClash.cfg",
+          "result": "evaluation error: Clash"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapEnumStore.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapEnumStore.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapLiteralFirst.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapLiteralFirstHolds.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapLiteralFirstLate.cfg",
+          "result": "evaluation error: Late"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapLazyWide.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapLazyWideHolds.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapLazyWideBad.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapNestedClash.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapNestedClashHolds.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 8,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapNestedClashClash.cfg",
+          "result": "evaluation error: Clash"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapLiteralNested.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapLiteralNestedHolds.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapLiteralNestedLate.cfg",
+          "result": "evaluation error: Late"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapExceptAbsent.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapExceptAbsentHolds.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapExceptAbsentPresent.cfg",
+          "result": "evaluation error: Present"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapToSeq.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapToSeq.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 5,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SetEqModels.tla",
+      "models": [
+        {
+          "path": "specs/regress/SetEqModelsHolds.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/SetEqModelsClash.cfg",
+          "result": "evaluation error: Clash"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapLazyRuntime.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapLazyRuntime.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapExceptSetKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapExceptSetKey.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 8,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapVariantEq.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapVariantEq.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 8,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapMixedTrace.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapMixedTrace.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapStoreMixed.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapStoreMixedBad.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/MapStoreMixedHolds.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 6,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapTypedKeys.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapTypedKeysSame.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapTupleModel.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapTupleModelTuple.cfg",
+          "result": "evaluation error: Tuple"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapProductKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapProductKeyStr.cfg",
+          "result": "evaluation error: OnStr"
+        },
+        {
+          "path": "specs/regress/MapProductKeyInt.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 8,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SetClashWide.tla",
+      "models": [
+        {
+          "path": "specs/regress/SetClashWide.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapLazyChecks.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapLazyChecks.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapSeqConstraint.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapSeqConstraint.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 5,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapSortShapes.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapSortShapesTuple.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 6,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapLazyOverflow.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapLazyOverflow.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapTypedSure.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapTypedSure.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapTupleSource.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapTupleSourceInterval.cfg",
+          "result": "evaluation error: Interval"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapPairSingle.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapPairSingle.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 6,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapSortInterval.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapSortIntervalInt.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 5,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
       "path": "specs/regress/FloorDiv.tla",
       "models": [
         {

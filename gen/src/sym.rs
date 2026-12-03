@@ -145,6 +145,10 @@ fn encoding(t: &Ty) -> Ty {
             cap: *cap,
             cap_c: false,
         },
+        Ty::Map { keys, val } => Ty::Map {
+            keys: keys.clone(),
+            val: Box::new(encoding(val)),
+        },
         Ty::Bool | Ty::Enum(_) | Ty::Set(_) => t.clone(),
     }
 }
@@ -268,6 +272,7 @@ impl Emit<'_> {
                 }
                 all
             }
+            Ty::Map { keys, val } => is_id(&remap(keys, self.p, path)?) && self.fixed(val, path)?,
             // a sequence bounded to length 0 is only `<<>>`, so its element type holds nothing
             Ty::Seq { cap: Some(0), .. } => true,
             Ty::Seq { elem, .. } => self.fixed(elem, path)?,
@@ -299,6 +304,8 @@ impl Emit<'_> {
                 any
             }
             Ty::Seq { elem, .. } => self.reads_conds(elem, path)?,
+            // `leaf` refuses a map it would have to remap
+            Ty::Map { .. } => false,
         })
     }
 
@@ -390,6 +397,11 @@ impl Emit<'_> {
                 }
             }
             Ty::Seq { .. } => return Err(format!("{path}: a sequence without a length bound")),
+            Ty::Map { .. } => {
+                return Err(format!(
+                    "{path}: SYMMETRY over a function whose domain varies, held in another value, is not supported"
+                ));
+            }
             Ty::Var { shapes, fields } => {
                 let sw = crate::ty::clog2(shapes.len() as u128);
                 self.copy(&sub(a, 0, sw), &sub(b, 0, sw));
@@ -477,6 +489,79 @@ impl Emit<'_> {
                     let a = sub(&ps[i / 64], (i % 64) as u32, 1);
                     let b = sub(&qs[j / 64], (j % 64) as u32, 1);
                     self.copy(&a, &b);
+                }
+            }
+            (Lay::Map { keys: u, .. }, Lay::Map { keys: u2, .. }) if u != u2 => {
+                return Err(format!(
+                    "{path}: a function over different keys than its symmetric image's, so SYMMETRY does not apply"
+                ));
+            }
+            // values copy bit for bit, so both maps must store them the same way
+            (Lay::Map { val: t, .. }, Lay::Map { val: t2, .. }) if encoding(t) != encoding(t2) => {
+                return Err(format!(
+                    "{path}: its values' type differs from its symmetric image's ({t:?} against {t2:?}), so SYMMETRY does not apply"
+                ));
+            }
+            (
+                Lay::Map {
+                    keys,
+                    dom,
+                    vals,
+                    val,
+                },
+                Lay::Map {
+                    dom: dom2,
+                    vals: vals2,
+                    ..
+                },
+            ) => {
+                // a key's domain bit and value move to its image's; a value is remapped only
+                // where its key is present, so an absent key's zero bits stay zero
+                let m = remap(keys, self.p, path)?;
+                let fixed = val.width()? == 0 || self.fixed(val, path)?;
+                let tab = match (fixed, val) {
+                    (true, _) => None,
+                    (false, Ty::Enum(u)) => {
+                        let r = remap(u, self.p, path)?;
+                        Some(self.table(&r, val.width()?))
+                    }
+                    (false, t) => {
+                        return Err(format!(
+                            "{path}: SYMMETRY over function values of {t:?} is not supported"
+                        ));
+                    }
+                };
+                let bit = |ps: &[Pos], i: usize| Pos {
+                    id: ps[i / 64].id,
+                    w: ps[i / 64].w,
+                    off: ps[i / 64].off + (i % 64) as u32,
+                    width: 1,
+                };
+                for (i, j) in m.iter().enumerate() {
+                    let (a, b) = (bit(dom, i), bit(dom2, *j));
+                    self.copy(&a, &b);
+                    let Some((tab, zero)) = tab else {
+                        self.copy(&vals[i], &vals2[*j]);
+                        continue;
+                    };
+                    // the value is looked up only where its key's domain bit is 1, unless the
+                    // table keeps an absent value's 0
+                    let conds = if zero {
+                        Vec::new()
+                    } else {
+                        vec![Cond {
+                            w: a.w,
+                            off: a.off,
+                            width: 1,
+                            mask: 1 << 1,
+                        }]
+                    };
+                    self.looks.push(Look {
+                        src: vals[i],
+                        dst: vals2[*j],
+                        tab,
+                        conds,
+                    });
                 }
             }
             (Lay::Rec(fs), Lay::Rec(gs)) => {

@@ -10,7 +10,7 @@ use warpspec_trace::layout::{self as desc, Field, Map, VarField};
 
 use crate::Model;
 use crate::cv::{CV, Univ};
-use crate::emit::{Shape, cv_tla, keys_of, listed};
+use crate::emit::{Shape, cv_tla, is_field, keys_of, listed};
 use crate::ty::{Lay, Pos, Ty, clog2};
 
 /// The universes enums and sets index into, each listed once
@@ -141,6 +141,14 @@ fn ty(t: &Ty, us: &mut Univs) -> desc::Ty {
                 })
                 .collect(),
         },
+        Ty::Map { keys, val } => desc::Ty::Dom(desc::Dom {
+            univ: us.ix(keys),
+            names: names(keys),
+            val: Box::new(Field {
+                bits: width(val),
+                ty: ty(val, us),
+            }),
+        }),
         Ty::Rec(_) | Ty::Fun(_) => desc::Ty::Map(keyed(
             keys_of(t)
                 .into_iter()
@@ -190,5 +198,25 @@ fn lay(l: &Lay, us: &mut Univs) -> desc::Lay {
         Lay::Fun(kv) => desc::Lay::Map(keyed(
             kv.iter().map(|(k, x)| (k.clone(), lay(x, us))).collect(),
         )),
+        Lay::Map {
+            keys,
+            dom,
+            vals,
+            val,
+        } => desc::Lay::Dom {
+            dom: desc::Dom {
+                univ: us.ix(keys),
+                names: names(keys),
+                val: ty(val, us),
+            },
+            chunks: dom.iter().map(pos).collect(),
+            vals: vals.iter().map(pos).collect(),
+        },
     }
+}
+
+/// Which keys of a map over `keys` print as record fields, as the generated decoder decides
+/// (`emit.rs`, `map_calls`)
+fn names(keys: &Univ) -> Vec<bool> {
+    keys.list.iter().map(is_field).collect()
 }

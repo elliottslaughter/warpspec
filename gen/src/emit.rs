@@ -969,7 +969,7 @@ impl Shape {
             .all(|(i, k)| **k == CV::Int(i as i64 + 1))
         {
             Shape::Seq
-        } else if keys.iter().all(|k| matches!(k, CV::Str(n) if is_name(n))) {
+        } else if keys.iter().all(|k| is_field(k)) {
             Shape::Rec
         } else {
             Shape::Fun
@@ -998,6 +998,11 @@ impl Shape {
             }
         }
     }
+}
+
+/// Whether TLC prints a function whose domain holds `k` as a record, when every key is one
+pub(crate) fn is_field(k: &CV) -> bool {
+    matches!(k, CV::Str(n) if is_name(n))
 }
 
 /// Whether TLC prints a function with string `n` in its domain as a record field
@@ -1099,6 +1104,28 @@ fn ty_calls(t: &Ty, raw: &str, l: usize, us: &mut Univs, o: &mut String) -> usiz
             o.push_str("v.close(); } ");
             1 + d
         }
+        Ty::Map { keys, val } => {
+            let n = keys.len() as u32;
+            let vw = val.width().unwrap_or(0);
+            write!(
+                o,
+                "{{ let r{l}: u64 = {raw}; let d{l}: [u64; 1] = [r{l} & {:#x}]; ",
+                mask(n)
+            )
+            .unwrap();
+            let vals: Vec<String> = (0..n)
+                .map(|i| {
+                    if vw == 0 {
+                        "0u64".to_string()
+                    } else {
+                        format!("((r{l} >> {}) & {:#x})", n + vw * i, mask(vw))
+                    }
+                })
+                .collect();
+            let d = map_calls(keys, val, &vals, l, us, o);
+            o.push_str("} ");
+            d
+        }
         Ty::Rec(_) | Ty::Fun(_) => {
             let kids = keys_of(t);
             let shape = Shape::of(&kids.iter().map(|k| &k.0).collect::<Vec<_>>());
@@ -1127,6 +1154,74 @@ fn ty_calls(t: &Ty, raw: &str, l: usize, us: &mut Univs, o: &mut String) -> usiz
     }
 }
 
+/// Decodes a map whose domain words are in local `d{l}` and whose values `vals` gives, per key:
+/// as a sequence when the domain is 1..n, as TLC prints such a function, else as a record or
+/// `k :> v` pairs by its keys. Returns how deep its `open` calls nest
+fn map_calls(
+    keys: &crate::cv::Univ,
+    val: &Ty,
+    vals: &[String],
+    l: usize,
+    us: &mut Univs,
+    o: &mut String,
+) -> usize {
+    // the universe positions of keys 1, 2, ..., as far as it holds them
+    let mut pre = Vec::new();
+    while let Some(&i) = keys.idx.get(&CV::Int(pre.len() as i64 + 1)) {
+        pre.push(i);
+    }
+    let bit = |i: usize| format!("(d{l}[{}] >> {}) & 1 != 0", i / 64, i % 64);
+    let list = |xs: &[usize]| {
+        xs.iter()
+            .map(|i| format!("{i}usize"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    write!(
+        o,
+        "let n{l}: usize = d{l}.iter().map(|w| w.count_ones() as usize).sum(); let pre{l}: [usize; {}] = [{}]; let mut q{l} = n{l} <= {}; let mut i{l} = 0usize; while q{l} && i{l} < n{l} {{ let p{l} = pre{l}[i{l}]; q{l} = (d{l}[p{l} / 64] >> (p{l} % 64)) & 1 != 0; i{l} += 1; }} if q{l} {{ v.open(Kind::Seq); ",
+        pre.len(),
+        list(&pre),
+        pre.len()
+    )
+    .unwrap();
+    let mut d = 0;
+    for &i in &pre {
+        write!(o, "if {} {{ ", bit(i)).unwrap();
+        d = d.max(ty_calls(val, &vals[i], l + 1, us, o));
+        o.push_str("} ");
+    }
+    o.push_str("v.close(); } else { ");
+    // a record when every key in the domain is a name, as TLC prints a function
+    let (named, odd): (Vec<usize>, Vec<usize>) =
+        (0..keys.len()).partition(|&i| is_field(&keys.list[i]));
+    let all: Vec<usize> = (0..keys.len()).collect();
+    let mut pairs = |shape: Shape, ix: &[usize], o: &mut String| {
+        write!(o, "v.open(Kind::{}); ", shape.kind()).unwrap();
+        for &i in ix {
+            write!(o, "if {} {{ ", bit(i)).unwrap();
+            d = d.max(shape.key(&keys.list[i], o));
+            d = d.max(ty_calls(val, &vals[i], l + 1, us, o));
+            o.push_str("} ");
+        }
+        o.push_str("v.close(); ");
+    };
+    if odd.is_empty() {
+        pairs(Shape::Rec, &named, o);
+    } else if named.is_empty() {
+        pairs(Shape::Fun, &all, o);
+    } else {
+        let any: Vec<String> = odd.iter().map(|&i| format!("({})", bit(i))).collect();
+        write!(o, "if !({}) {{ ", any.join(" || ")).unwrap();
+        pairs(Shape::Rec, &named, o);
+        o.push_str("} else { ");
+        pairs(Shape::Fun, &all, o);
+        o.push_str("} ");
+    }
+    o.push_str("} ");
+    1 + d
+}
+
 /// Decodes the part of the state `lay` places; returns how deep its `open` calls nest
 fn lay_calls(lay: &Lay, l: usize, us: &mut Univs, o: &mut String) -> usize {
     let mask = |w: u32| crate::stage::mask(w);
@@ -1152,6 +1247,25 @@ fn lay_calls(lay: &Lay, l: usize, us: &mut Univs, o: &mut String) -> usize {
             us,
             o,
         ),
+        Lay::Map {
+            keys,
+            dom,
+            vals,
+            val,
+        } => {
+            let words: Vec<String> = dom.iter().map(leaf).collect();
+            write!(
+                o,
+                "{{ let d{l}: [u64; {}] = [{}]; ",
+                words.len(),
+                words.join(", ")
+            )
+            .unwrap();
+            let vals: Vec<String> = vals.iter().map(leaf).collect();
+            let d = map_calls(keys, val, &vals, l, us, o);
+            o.push_str("} ");
+            d
+        }
         Lay::Set(u, ps) => {
             let k = us.ix(u);
             o.push_str("v.open(Kind::Set); ");

@@ -9,13 +9,13 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use warpspec_trace::Val;
-use warpspec_trace::layout::{Field, Lay, Layout, Map, Pos, Ty, Var, VarField};
+use warpspec_trace::layout::{Dom, Field, Lay, Layout, Map, Pos, Ty, Var, VarField};
 
 fn pos(word: usize, off: u32, width: u32) -> Pos {
     Pos { word, off, width }
 }
 
-/// A layout of 4 words over two universes, with every `Ty` and `Lay` variant
+/// A layout of 5 words over four universes, with every `Ty` and `Lay` variant
 fn layout() -> Layout {
     let procs = vec![
         Val::Model("p1".into()),
@@ -187,8 +187,69 @@ fn layout() -> Layout {
                 ),
             ])),
         },
+        // maps whose domains vary: keys 1 and 2 decode as a sequence when they are the domain
+        Var {
+            name: "dm".into(),
+            lay: Lay::Leaf {
+                at: pos(4, 0, 9),
+                ty: Ty::Dom(Dom {
+                    univ: 2,
+                    names: vec![false; 3],
+                    val: Box::new(Field {
+                        bits: 2,
+                        ty: Ty::Int { lo: 0 },
+                    }),
+                }),
+            },
+        },
+        Var {
+            name: "dr".into(),
+            lay: Lay::Dom {
+                dom: Dom {
+                    univ: 3,
+                    names: vec![true; 2],
+                    val: Ty::Bool,
+                },
+                chunks: vec![pos(4, 9, 2)],
+                vals: vec![pos(4, 11, 1), pos(4, 12, 1)],
+            },
+        },
+        Var {
+            name: "dl".into(),
+            lay: Lay::Dom {
+                dom: Dom {
+                    univ: 2,
+                    names: vec![false; 3],
+                    val: Ty::Enum { univ: 1 },
+                },
+                chunks: vec![pos(4, 13, 3)],
+                vals: vec![pos(4, 16, 1), pos(4, 17, 1), pos(4, 18, 1)],
+            },
+        },
+        // a record only where the domain holds names alone
+        Var {
+            name: "dx".into(),
+            lay: Lay::Dom {
+                dom: Dom {
+                    univ: 4,
+                    names: vec![false, true],
+                    val: Ty::Bool,
+                },
+                chunks: vec![pos(4, 19, 2)],
+                vals: vec![pos(4, 21, 1), pos(4, 22, 1)],
+            },
+        },
     ];
-    Layout::new(4, vars, vec!["A".into()], vec![procs, small]).expect("a valid layout")
+    let keys = vec![Val::Int(2), Val::Model("z".into()), Val::Int(1)];
+    let names = vec![Val::Str("a".into()), Val::Str("b".into())];
+    let mixed = vec![Val::Int(0), Val::Str("a".into())];
+    Layout::new(
+        5,
+        vars,
+        vec!["A".into()],
+        vec![procs, small, keys, names, mixed],
+    )
+    .expect("a valid layout")
 }
 
 /// The visitor calls for `v`, one per line, strings as hex
@@ -241,8 +302,8 @@ static void v_close(void *u) { (void)u; printf("C\n"); }
 
 int main(void) {
     ws_value_visitor v = { v_int, v_bool, v_str, v_model, v_open, v_field, v_close };
-    uint64_t s[4];
-    while (scanf("%" SCNx64 " %" SCNx64 " %" SCNx64 " %" SCNx64, &s[0], &s[1], &s[2], &s[3]) == 4) {
+    uint64_t s[5];
+    while (scanf("%" SCNx64 " %" SCNx64 " %" SCNx64 " %" SCNx64 " %" SCNx64, &s[0], &s[1], &s[2], &s[3], &s[4]) == 5) {
         for (size_t var = 0;; var++) {
             if (ws_decode_var(s, var, &v, NULL) != 0) break;
         }
@@ -293,18 +354,23 @@ fn c_decoder_matches_the_layout() {
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     };
-    let mut states: Vec<[u64; 4]> = vec![[0; 4], [u64::MAX; 4]];
-    states.extend((0..3000).map(|_| [next(), next(), next(), next()]));
+    let mut states: Vec<[u64; 5]> = vec![[0; 5], [u64::MAX; 5]];
+    states.extend((0..3000).map(|_| [next(), next(), next(), next(), next()]));
     let mut input = String::new();
     let mut want = String::new();
     for s in &states {
-        writeln!(input, "{:x} {:x} {:x} {:x}", s[0], s[1], s[2], s[3]).unwrap();
+        writeln!(
+            input,
+            "{:x} {:x} {:x} {:x} {:x}",
+            s[0], s[1], s[2], s[3], s[4]
+        )
+        .unwrap();
         let mut i = 0;
         while let Some(v) = l.decode_var(s, i) {
             calls(&v, &mut want);
             i += 1;
         }
-        assert_eq!(i, 10, "every variable decodes");
+        assert_eq!(i, 14, "every variable decodes");
         want.push_str("=\n");
     }
     // a file rather than a pipe, which would fill while the decoder's stdout waits
