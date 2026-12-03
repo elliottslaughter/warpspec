@@ -17,6 +17,7 @@ mod curated;
 mod random;
 
 use std::collections::HashSet;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 
 use warpspec_lir::gpu::Kind;
@@ -857,4 +858,113 @@ fn c_orders_and_compares_what_cxx_refuses() {
         })
         .collect();
     check_on(&cases, "c-only", Dialects::COnly);
+}
+
+/// C has no empty array, so the C dialect stands one element in for none: empty arrays from a
+/// constant, a literal, a fill and a function's result copy, compare and nest as Rust's do,
+/// and the emitted C compiles as strict C99
+#[test]
+fn c_has_empty_arrays() {
+    let items = "const NONE: [u64; 0] = [];\nfn none() -> [u64; 0] {\n    []\n}";
+    let bodies = [
+        "let e: [u64; 0] = []; let f = NONE; ((e == f) as u32) | ((e < f) as u32) << 1 | ((e <= none()) as u32) << 2 ^ a",
+        "let g = [NONE; 3]; let h: [[u64; 0]; 3] = [none(), [], NONE]; ((g == h) as u32) | ((g > h) as u32) << 1 ^ a.wrapping_mul(3)",
+        "let t: ([u64; 0], u32) = (none(), a); let u: ([u64; 0], u32) = (NONE, a ^ 1); (t < u) as u32 | ((t == t) as u32) << 1 | (t.1 << 2)",
+    ];
+    let cases: Vec<Case> = bodies
+        .iter()
+        .enumerate()
+        .map(|(k, body)| {
+            probe(
+                &format!("c_empty{k}"),
+                if k == 0 { items } else { "" },
+                &[I::U32],
+                case::Ret::Int(I::U32),
+                body,
+            )
+        })
+        .collect();
+    check_on(&cases, "c-empty", Dialects::COnly);
+
+    let m = lower(&device_source(&cases)).expect("the cases lower");
+    let code = emit(&m, Dialect::C).expect("C takes empty arrays");
+    let dir = scratch("c-empty-strict");
+    let src = dir.join("empty.c");
+    std::fs::write(&src, &code).unwrap();
+    let out = std::process::Command::new(backends::cc())
+        .args([
+            "-std=c99",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic-errors",
+            // the cases' model has no actions, so its successors ignore the sink
+            "-Wno-unused-parameter",
+            "-fsyntax-only",
+        ])
+        .arg(&src)
+        .output()
+        .expect("run the C compiler");
+    assert!(
+        out.status.success(),
+        "strict C99 refused the empty arrays:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Rust panics at an index into an empty array, and Cranelift traps; the C dialect stops the
+/// process too, on a read or a write, rather than reading or writing its stand-in element
+#[test]
+fn c_stops_at_an_index_into_an_empty_array() {
+    let items = "const NONE: [u32; 0] = [];";
+    let cases = [
+        probe(
+            "empty_read",
+            items,
+            &[I::U32],
+            case::Ret::Int(I::U32),
+            "NONE[(a % 4) as usize]",
+        ),
+        probe(
+            "empty_write",
+            "",
+            &[I::U32],
+            case::Ret::Int(I::U32),
+            "let mut e: [u32; 0] = []; e[(a % 4) as usize] = 1; a",
+        ),
+    ];
+    let m = lower(&device_source(&cases)).expect("the cases lower");
+    let code = emit(&m, Dialect::C).expect("C takes empty arrays");
+    let dir = scratch("c-empty-index");
+    for name in ["empty_read", "empty_write"] {
+        let src = dir.join(format!("{name}.c"));
+        let exe = dir.join(name);
+        std::fs::write(
+            &src,
+            format!("{code}\nint main(int argc, char **argv) {{\n    (void)argv;\n    return (int)m_{name}((ws_u32)argc);\n}}\n"),
+        )
+        .unwrap();
+        let built = std::process::Command::new(backends::cc())
+            .args(["-std=c99", "-O2", "-w", "-o"])
+            .arg(&exe)
+            .arg(&src)
+            .output()
+            .expect("run the C compiler");
+        assert!(
+            built.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let ran = std::process::Command::new(&exe)
+            .output()
+            .expect("run the program");
+        assert_eq!(
+            ran.status.signal(),
+            Some(6),
+            "{name} stops with SIGABRT: {:?}",
+            ran.status
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

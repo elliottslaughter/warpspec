@@ -14,9 +14,10 @@ use crate::ty::{Lay, Ty, seq_fit};
 pub enum NoPass<'a> {
     /// A GPU backend, for the reason given
     Gpu(&'a LiveOff),
-    /// A model library (the C lowering), which the CPU runs without rustc: only the rustc
-    /// runner has the liveness pass
-    Library,
+    /// A model library (the C lowering), which the CPU runs without rustc, whose lowering
+    /// cannot translate the liveness atoms, for the reason given: only the rustc runner, which
+    /// runs the generated Rust atoms, can check them
+    Library(&'a str),
 }
 
 /// One blocker for each PROPERTY whose liveness checks survived simplification, which the
@@ -37,8 +38,10 @@ pub fn liveness(model: &Model, src: Option<&Source>, off: NoPass) -> Vec<Blocker
     names.sort_by_key(|n| at(n).map(|l| (l.line, l.column)));
     let skip = "rerun with --skip-liveness to check safety on the GPU, leaving the liveness PROPERTIES unchecked";
     let (why, hint) = match off {
-        NoPass::Library => (
-            "which only the rustc runner has".to_string(),
+        NoPass::Library(w) => (
+            format!(
+                "and the zero-rustc CPU backends cannot translate its atoms ({w}), so only the rustc runner checks it"
+            ),
             "rerun with --skip-liveness to check safety without rustc, leaving the liveness \
              PROPERTIES unchecked"
                 .to_string(),

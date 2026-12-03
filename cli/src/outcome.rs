@@ -227,6 +227,10 @@ impl Violations {
     pub fn all(&self) -> &[Found] {
         &self.0
     }
+
+    pub fn all_mut(&mut self) -> &mut [Found] {
+        &mut self.0
+    }
 }
 
 /// Why a check stopped without a verdict

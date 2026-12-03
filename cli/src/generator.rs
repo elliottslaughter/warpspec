@@ -179,21 +179,10 @@ pub fn generate(
         .map(|(_, s)| s.to_string());
     let gpu_blockers = gpu.map(eligibility::read).transpose()?;
     let lowered = match lowering {
-        Some((Dialect::C, c)) if c.is_file() => {
-            let mut h = Sha256::new();
-            for p in [c.to_path_buf(), c.with_extension("json")] {
-                let bytes = std::fs::read(&p).map_err(|e| {
-                    Stop::new(
-                        StopKind::Generation,
-                        format!("read the C lowering {}: {e}", p.display()),
-                    )
-                })?;
-                // each file's length first, so no two pairs hash alike
-                h.update((bytes.len() as u64).to_le_bytes());
-                h.update(&bytes);
-            }
-            Some(hex(&h.finalize()))
-        }
+        Some((Dialect::C, c)) if c.is_file() => Some(
+            lowering_hash(c, &c.with_extension("json"))
+                .map_err(|e| Stop::new(StopKind::Generation, e))?,
+        ),
         _ => None,
     };
     let source = std::fs::read(out).map_err(|e| {
@@ -211,6 +200,42 @@ pub fn generate(
         lowered,
         seconds,
     })
+}
+
+/// Prints the trace states in `input` through the cfg's ALIAS into `out`
+/// (`tla-gpu-gen --eval-alias`), or says why it could not
+pub fn eval_alias(
+    bin: &Path,
+    spec: &Path,
+    cfg: &Path,
+    flags: &GenFlags,
+    bundled: &Path,
+    input: &Path,
+    out: &Path,
+) -> Result<(), String> {
+    let mut cmd = Command::new(bin);
+    cmd.arg(spec)
+        .arg(cfg)
+        .arg(out)
+        .arg("--eval-alias")
+        .arg(input)
+        .current_dir(spec_dir(spec))
+        .env("RUST_BACKTRACE", "0")
+        .env("RUST_LIB_BACKTRACE", "0");
+    for lib in lib_dirs(flags, bundled) {
+        cmd.arg("--lib").arg(lib);
+    }
+    let output =
+        crate::proc::output(&mut cmd).map_err(|e| format!("run {}: {e}", bin.display()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(
+        match parse_generator_failure(&String::from_utf8_lossy(&output.stderr)) {
+            Verdict::Stopped(s) => s.message,
+            v => format!("{v:?}"),
+        },
+    )
 }
 
 /// The spec's directory, where the generator runs and looks for modules first
@@ -346,4 +371,18 @@ fn sort_notes(notes: impl IntoIterator<Item = String>) -> (Vec<String>, Vec<Stri
     notes
         .into_iter()
         .partition(|n| n.starts_with("ASSUME ") && n.contains(" not checked"))
+}
+
+/// The SHA-256 a C lowering `c` and its description `desc` are cached under
+/// ([`Generated::lowered`])
+pub fn lowering_hash(c: &Path, desc: &Path) -> Result<String, String> {
+    let mut h = Sha256::new();
+    for p in [c, desc] {
+        let bytes =
+            std::fs::read(p).map_err(|e| format!("read the C lowering {}: {e}", p.display()))?;
+        // each file's length first, so no two pairs hash alike
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
+    }
+    Ok(hex(&h.finalize()))
 }

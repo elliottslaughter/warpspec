@@ -5034,7 +5034,7 @@ impl<'a> Gen<'a> {
         self.select(cx, &v, V::C(CV::Int(1)), V::C(CV::Int(0)))
     }
 
-    fn is_recursive_name(&self, env: &Env<'a>, n: &str) -> bool {
+    pub(crate) fn is_recursive_name(&self, env: &Env<'a>, n: &str) -> bool {
         match self.op_named(env, n) {
             Some(Bind::Op(_, _, body, _)) => self.is_recursive(n, body),
             _ => false,
@@ -6180,7 +6180,7 @@ impl<'a> Gen<'a> {
                 .iter()
                 .find(|(n, _)| n == f)
                 .map(|(_, v)| v.clone())
-                .ok_or(format!("no field {f}")),
+                .ok_or(crate::cv::eval_error(format!("no field {f} in the record"))),
             V::C(c) => Ok(V::C(c.field(f)?)),
             V::E(..) => self.apply(cx, r, &V::C(CV::Str(f.to_string()))),
             V::Var(u, c, fs) => {
@@ -7327,12 +7327,18 @@ impl<'a> Gen<'a> {
         if cx.init {
             return Err("ENABLED in Init".into());
         }
-        if cx.over.is_some() {
-            return Err("ENABLED in the second action of \\cdot".into());
-        }
+        // a state known only at run time in the second action of `A \\cdot B` is not
+        // searched; one held as constants, as an ALIAS's is, is searched from those values
+        let over = match &cx.over {
+            Some(o) if o.values().all(is_const) => Some(o.clone()),
+            Some(_) => return Err("ENABLED in the second action of \\cdot".into()),
+            None => None,
+        };
+        let known_state = over.is_some();
         let base = Cx {
             stmts: Vec::new(),
             src: cx.src,
+            over,
             cache: cx.cache.clone(),
             // a value that read a primed variable read the outer action's successor
             memo: cx
@@ -7368,6 +7374,14 @@ impl<'a> Gen<'a> {
             }
             let open = self.not(cx, acc.clone())?;
             let open = self.and(cx, reach.clone(), open)?;
+            // over a state held as constants, a branch that fails wherever the search reaches
+            // it is TLC's error here, which no check at run time is left to raise
+            if known_state
+                && let Some(m) = &b.failed
+                && matches!(self.and(cx, g.clone(), open.clone())?, V::C(CV::Bool(true)))
+            {
+                return Err(crate::cv::eval_error(m.clone()));
+            }
             for (c, k) in self.witness_checks(cx, &b, &g, &open)? {
                 self.push_check(cx, c, k);
             }
