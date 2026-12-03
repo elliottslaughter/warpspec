@@ -4,21 +4,21 @@ An explicit-state model checker for TLA+ that compiles a spec and its TLC config
 
 ## Benchmarks
 
-One RTX 5090 against TLC 1.8.0 (24 workers) and the same generated code on 24 CPU threads. CPU and GPU numbers are search time; TLC's are total wall time.
+One RTX 5090 against TLC 1.8.0 (24 workers), [tla-mc](https://github.com/ddalton/tla-mc) 0.2.2 (compiled, 24 workers), and the same generated code on 24 CPU threads. tla-mc, CPU, and GPU numbers are search time; TLC's are total wall time.
 
-| Model | Distinct states | TLC | CPU | GPU |
-|---|---:|---:|---:|---:|
-| EWD998, N = 4 | 248,006,200 | 401.5 s | 5.93 s | 0.121 s |
-| LamportMutex, N = 4, maxClock = 5 | 561,679,480 | 1,824 s | 16.55 s | 0.473 s |
-| PaxosCommit, RM = 3 | 1,357,590,081 | 4 h 40 min | 74.9 s | 3.65 s |
-| KeyValueStore `MCKVSSafetyLarge` | 594,616,815 | — | — | 3.93 s |
-| EWD998, N = 4, pending ≤ 5 | 2,127,805,446 | — | — | 3.91 s |
+| Model | Distinct states | TLC | tla-mc | CPU | GPU |
+|---|---:|---:|---:|---:|---:|
+| EWD998, N = 4 | 248,006,200 | 401.5 s | 76.7 s | 5.93 s | 0.121 s |
+| LamportMutex, N = 4, maxClock = 5 | 561,679,480 | 1,824 s | 402.9 s | 16.55 s | 0.473 s |
+| PaxosCommit, RM = 3 | 1,357,590,081 | 4 h 40 min | 1 h 31 min | 74.9 s | 3.65 s |
+| KeyValueStore `MCKVSSafetyLarge` | 594,616,815 | — | — | — | 3.93 s |
+| EWD998, N = 4, pending ≤ 5 | 2,127,805,446 | — | — | — | 3.91 s |
 
-Every TLC row matches on distinct states, generated states, and search depth. See [docs/benchmarks.md](docs/benchmarks.md) for full counts, methodology, and GPU verification.
+`warpspec` matches every TLC row on distinct states, generated states, and search depth; tla-mc matches on distinct states and depth, and on generated states only for LamportMutex. [IronTLA](https://github.com/miolini/irontla) (`141bc2e`) runs none of these models: it can't parse EWD998 and runs out of memory with 24 workers on the rest. See [docs/benchmarks.md](docs/benchmarks.md) for full counts, methodology, and GPU verification.
 
 ## tlaplus/Examples
 
-`warpspec` compiles 152 of the 191 exhaustive-search models in [tlaplus/Examples](https://github.com/tlaplus/Examples). On the CPU, 149 agree with TLC 1.8.0 (135 on exact state counts and depth, 14 on the same violated invariant or action property), and 3 have no CPU reference (`MCKVSSafetyLarge` runs on GPU in 3.93 s; 2 have no TLC oracle). None gives a wrong count or verdict. All 17 counterexample traces match TLC, and 104 models plus the benchmark suite are cross-checked on an NVIDIA L40S. See [docs/benchmarks.md](docs/benchmarks.md) for the full breakdown.
+`warpspec` compiles 152 of the 191 exhaustive-search models in [tlaplus/Examples](https://github.com/tlaplus/Examples). On the CPU, 149 agree with TLC 1.8.0 (135 on exact state counts and depth, 14 on the same violated invariant or action property), and 3 have no CPU reference (`MCKVSSafetyLarge` runs on GPU in 3.93 s; 2 have no TLC oracle). None gives a wrong count or verdict. All 17 counterexample traces match TLC, and 104 models plus the benchmark suite are cross-checked on an NVIDIA L40S. On the same 191, tla-mc 0.4.0 (interpreted, one worker, 120 s per model) matches TLC's distinct states or violated property on 119, 100 of them also on generated states and depth, and IronTLA (one worker, 60 s per model) on 56, 53 of them also on generated states and depth. Per-model results are in `results/compare/`. See [docs/benchmarks.md](docs/benchmarks.md) for the full breakdown.
 
 ## Quickstart
 
