@@ -229,7 +229,7 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     if !(v44) {
         return 1;
     }
-    if !(((false) || (v45 < 12))) {
+    if !((!(true) || (v45 < 12))) {
         return INV_OVERFLOW | 2;
     }
     0

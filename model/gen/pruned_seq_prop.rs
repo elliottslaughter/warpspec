@@ -128,7 +128,7 @@ fn pruned_0(s: &State, it: &[u64]) -> u32 {
     let _ = it;
     let v38: u64 = (s[0] >> 0) & 0xffffffffffffffff;
     let v39: u64 = v38 & 0xf;
-    if !(!(true) || (v39 < 12)) {
+    if !((!(true) || (v39 < 12))) {
         return PRUNED_PROPERTY | INV_EVAL_ERROR | 1;
     }
     0
@@ -539,7 +539,7 @@ pub mod live {
         if real {
             let v81: u64 = (s[0] >> 0) & 0xffffffffffffffff;
             let v82: u64 = v81 & 0xf;
-            if !(!(true) || (v82 < 12)) {
+            if !((!(true) || (v82 < 12))) {
                 return 1;
             }
             if true {
