@@ -22,6 +22,8 @@ pub const OXIDE_REV: &str = "8d825486993f806903d8968232214ddafa8ed7da";
 pub const TOOLCHAIN: &str = "1.99.1";
 /// The kernels crate's package name
 pub const KERNELS_PACKAGE: &str = "tla-gpu-kernels";
+/// The kernels crate feature that compiles the hand-written kernels and model/gen
+pub const KERNELS_BUILTIN_FEATURE: &str = "builtin-models";
 
 /// A CUDA compute capability such as `sm_89`
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -329,6 +331,9 @@ pub struct PtxJob {
     pub ptxas_stats: PathBuf,
     /// Where the tool versions go, if anywhere
     pub tools: Option<PathBuf>,
+    /// Compile the kernels crate's `builtin-models` (the hand-written kernels and model/gen),
+    /// which host/'s own runs load; a shard compiles only the models its `src/models.rs` lists
+    pub builtin_models: bool,
 }
 
 impl PtxJob {
@@ -344,6 +349,7 @@ impl PtxJob {
             ptx: out.join(format!("tla_gpu.{arch}.ptx")),
             ptxas_stats: out.join(format!("ptxas.{arch}.txt")),
             tools: Some(out.join("tools.txt")),
+            builtin_models: true,
         }
     }
 
@@ -405,12 +411,24 @@ impl PtxJob {
         }
 
         fs::create_dir_all(&tmp)?;
+        // a rustc wrapper like sccache in ~/.cargo/config.toml skips the cuda-oxide backend on a
+        // cache hit and emits no PTX; empty env vars override the config entry
         let mut build = ox.cargo()?;
         build
             .args(["oxide", "build", "--arch", &self.arch.to_string()])
+            .args(
+                self.builtin_models
+                    .then_some(["--features", KERNELS_BUILTIN_FEATURE])
+                    .into_iter()
+                    .flatten(),
+            )
             .current_dir(&self.crate_dir)
             .env("CARGO_TARGET_DIR", &self.target_dir)
-            .env("CUDA_OXIDE_PTX_DIR", &tmp);
+            .env("CUDA_OXIDE_PTX_DIR", &tmp)
+            .env("RUSTC_WRAPPER", "")
+            .env("CARGO_BUILD_RUSTC_WRAPPER", "")
+            .env("RUSTC_WORKSPACE_WRAPPER", "")
+            .env("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "");
         with_llvm(&mut build);
         let (status, text) = merged_now(&mut build)?;
         report.push_str(&tail_lines(&text, 30));

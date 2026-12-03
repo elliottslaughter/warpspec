@@ -84,9 +84,50 @@ impl Geo {
     /// The second bucket, `h1` plus an offset in 1..nb set by the remainder alone
     #[inline(always)]
     pub fn alt(&self, h1: u64, rem: u64) -> u64 {
-        let m = mix(rem);
-        let off = 1 + (((m >> 32) * (self.nb - 1)) >> 32);
-        self.step(h1, off)
+        self.step(h1, self.offset(rem))
+    }
+
+    /// How far past its first bucket a key with remainder `rem` has its second, in 1..nb
+    #[inline(always)]
+    fn offset(&self, rem: u64) -> u64 {
+        1 + (((mix(rem) >> 32) * (self.nb - 1)) >> 32)
+    }
+
+    /// Bucket `d` before `h`, d < nb
+    #[inline(always)]
+    fn back(&self, h: u64, d: u64) -> u64 {
+        if h >= d { h - d } else { h + self.nb - d }
+    }
+
+    /// The key stored as entry `e` in bucket `j`, the inverse of `add`. The bucket and the
+    /// entry's placement bits give the key's first bucket `h1`, which confines its top 32 bits
+    /// to the values whose multiply-shift lands on `h1`: a run of keys at most 2^(64-k) long
+    /// starting at `lo`, of which the remainder's `rbits >= 64 - k` low bits pick one
+    pub fn key(&self, j: u64, e: u64) -> u64 {
+        let (rem, c, d) = (e >> 4, (e >> 3) & 1, e & MAX_D);
+        let h = self.back(j, d);
+        let h1 = if c == 0 { h } else { self.back(h, self.offset(rem)) };
+        // the least top half t with (t * nb) >> 32 == h1; h1 < nb <= 2^32 keeps h1 << 32 in
+        // range and t < 2^32
+        let t = (h1 << 32).div_ceil(self.nb);
+        let lo = t << 32;
+        lo.wrapping_add(rem.wrapping_sub(lo) & mask(self.rbits))
+    }
+
+    /// Calls `f` with every key bucket `j`, whose words are `w`, holds
+    pub fn keys(&self, j: u64, w: &[u64; WORDS], mut f: impl FnMut(u64)) {
+        let n = count(w[7]).min(self.per);
+        let m = mask(self.wbits);
+        for i in 0..n {
+            let p = i * self.wbits;
+            let (lo, sh) = ((p / 64) as usize, p % 64);
+            let mut v = w[lo] >> sh;
+            if sh + self.wbits > 64 {
+                v |= w[lo + 1] << (64 - sh);
+            }
+
+            f(self.key(j, v & m));
+        }
     }
 
     /// Bucket `d` past `h`, d < nb
@@ -247,4 +288,79 @@ fn mix(mut x: u64) -> u64 {
     x ^= x >> 33;
     x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
     x ^ (x >> 33)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A splitmix64 stream, so the tests need no RNG crate
+    fn keys(n: usize, mut x: u64) -> Vec<u64> {
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                mix(x)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn key_inverts_every_placement_of_every_layout() {
+        // small exact layouts, a non-power of two, and the wide 40-bit layout at and past 2^28
+        // buckets, which needs no table to check: `key` reads only the geometry
+        for nb in [MIN_NB, 17, 1000, 1 << 20, (1 << 20) + 12345, WIDE_NB, WIDE_NB + 99, 3 << 29, 1 << 32] {
+            let g = Geo::new(nb);
+            for fp in keys(20_000, nb).into_iter().chain([0, 1, u64::MAX, u64::MAX - 1, 1 << 32, (1 << 32) - 1]) {
+                let rem = g.rem(fp);
+                let h1 = g.home(fp);
+                let h2 = g.alt(h1, rem);
+                for c in 0..2 {
+                    for d in 0..=MAX_D {
+                        let j = g.step(if c == 0 { h1 } else { h2 }, d);
+                        assert_eq!(g.key(j, Geo::entry(rem, c, d)), fp, "nb {nb} fp {fp:#x} c {c} d {d}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keys_lists_exactly_what_add_stored() {
+        use std::collections::BTreeSet;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let nb = 64;
+        let g = Geo::new(nb);
+        let w: Vec<AtomicU64> = (0..nb as usize * WORDS).map(|_| AtomicU64::new(0)).collect();
+        let word = |j: u64, k: usize| &w[j as usize * WORDS + k];
+        let mut added = BTreeSet::new();
+        for fp in keys(nb as usize * g.per as usize, 7) {
+            let ok = g.add(
+                |j| count(word(j, 7).load(Ordering::Relaxed)),
+                |j| {
+                    let n = count(word(j, 7).load(Ordering::Relaxed));
+                    (n < g.per).then(|| {
+                        word(j, 7).fetch_add(1 << COUNT_SHIFT, Ordering::Relaxed);
+                        n
+                    })
+                },
+                |j, k, bits| {
+                    word(j, k).fetch_or(bits, Ordering::Relaxed);
+                },
+                fp,
+            );
+            if ok {
+                added.insert(fp);
+            }
+        }
+
+        let mut listed = BTreeSet::new();
+        for j in 0..nb {
+            let b: [u64; WORDS] = std::array::from_fn(|k| word(j, k).load(Ordering::Relaxed));
+            g.keys(j, &b, |k| assert!(listed.insert(k), "key {k:#x} listed twice"));
+        }
+
+        assert!(added.len() > nb as usize * g.per as usize * 3 / 4, "only {} added", added.len());
+        assert_eq!(listed, added);
+    }
 }

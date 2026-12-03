@@ -1,0 +1,4 @@
+file	sany	rust	structure	detail	reason
+third_party/CommunityModules/tests/AllTests.tla	accept	accept	oracle-error	contains the character U+000C	SANY accepts it, but its XMLExporter cannot write a string holding U+000C in XML 1.0, so there is no structure to compare
+third_party/CommunityModules/tests/AllTestsUnix.tla	accept	accept	oracle-error	contains the character U+000C	SANY accepts it, but its XMLExporter cannot write a string holding U+000C in XML 1.0, so there is no structure to compare
+third_party/CommunityModules/tests/SequencesExtTests.tla	accept	accept	oracle-error	contains the character U+000C	SANY accepts it, but its XMLExporter cannot write a string holding U+000C in XML 1.0, so there is no structure to compare

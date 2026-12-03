@@ -1,0 +1,402 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 42 and seed 2984879600041323855 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 4119513] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-cli-ergonomics-968a187b453f2752/specs/regress/SameLevel.tla
+Parsing file /tmp/tlc-14774478119218258508/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-14774478119218258508/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-14774478119218258508/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-14774478119218258508/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-14774478119218258508/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-14774478119218258508/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-14774478119218258508/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module SameLevel
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module SameLevel
+Starting... (2026-12-02 20:13:51)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 20:13:52.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 2: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 3: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 2
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 4: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 3
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 5: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 4
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 6: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 5
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 7: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 6
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 8: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 7
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 9: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 8
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 10: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 9
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 11: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 10
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 12: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 11
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 13: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 12
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 14: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 13
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 15: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 14
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 16: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 15
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 17: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 16
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 18: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 17
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 19: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 18
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 20: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 19
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 21: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 20
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 22: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 21
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 23: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 22
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 24: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 23
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 25: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 24
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 26: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 25
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 27: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 26
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 28: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 27
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 29: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 28
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 30: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 29
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 31: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 30
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 32: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 31
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 33: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 32
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 34: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 33
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 35: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 34
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 36: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 35
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 37: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 36
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 38: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 37
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 39: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 38
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 40: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 39
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 41: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 40
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 42: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 41
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 43: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 42
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 44: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 43
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 45: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 44
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 46: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 45
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 47: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 46
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 48: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 47
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 49: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 48
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 50: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 49
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 51: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 50
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 52: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 51
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 53: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 52
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 54: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 53
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 55: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 54
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 56: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 55
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 57: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 56
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 58: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 57
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 59: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 58
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 60: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 59
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 61: <Step line 10, col 9 to line 13, col 49 of module SameLevel>
+/\ a = 60
+/\ b = 0
+/\ c = 0
+/\ x = 0
+
+State 62: <Bad line 14, col 8 to line 14, col 57 of module SameLevel>
+/\ a = 60
+/\ b = 0
+/\ c = 0
+/\ x = 1
+
+113462 states generated, 39712 distinct states found, 1890 states left on queue.
+The depth of the complete state graph search is 62.
+Finished in 01s at (2026-12-02 20:13:52)
+Trace exploration spec path: specs/regress/SameLevel_TTrace_1796264031.tla

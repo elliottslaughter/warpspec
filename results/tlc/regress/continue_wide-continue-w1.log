@@ -1,0 +1,2201 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 113 and seed -4398378616841886451 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 1747642] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/code/tla-gpu-model-checker/cli/tests/specs/ContinueWide.tla
+Parsing file /tmp/tlc-10011954680668600608/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Semantic processing of module Naturals
+Semantic processing of module ContinueWide
+Linting of module ContinueWide
+Starting... (2026-12-02 22:36:44)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 22:36:47.
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 2
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 1
+/\ d = 0
+/\ e = 0
+
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 1
+/\ e = 0
+
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 1
+
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 2
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 1
+/\ c = 1
+/\ d = 0
+/\ e = 0
+
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 1
+/\ c = 0
+/\ d = 1
+/\ e = 0
+
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ e = 1
+
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 0
+/\ c = 1
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 0
+/\ c = 2
+/\ d = 0
+/\ e = 0
+
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 0
+/\ c = 1
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 0
+/\ c = 1
+/\ d = 1
+/\ e = 0
+
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 0
+/\ c = 1
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 0
+/\ c = 1
+/\ d = 0
+/\ e = 1
+
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 1
+/\ e = 0
+
+State 3: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 2
+/\ e = 0
+
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 1
+/\ e = 0
+
+State 3: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 1
+/\ e = 1
+
+Error: Invariant SumNotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 1
+
+State 3: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 2
+
+Progress(13) at 2026-12-02 22:36:50: 16,802 states generated (16,802 s/min), 4,788 distinct states found (4,788 ds/min), 1,380 states left on queue.
+Error: Invariant NotCorner is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 2
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 4: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 3
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 5: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 4
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 6: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 5
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 7: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 6
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 8: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 9: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 10: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 2
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 11: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 3
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 12: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 4
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 13: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 5
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 14: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 6
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 15: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 16: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 1
+/\ d = 0
+/\ e = 0
+
+State 17: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 2
+/\ d = 0
+/\ e = 0
+
+State 18: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 3
+/\ d = 0
+/\ e = 0
+
+State 19: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 4
+/\ d = 0
+/\ e = 0
+
+State 20: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 5
+/\ d = 0
+/\ e = 0
+
+State 21: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 6
+/\ d = 0
+/\ e = 0
+
+State 22: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 0
+/\ e = 0
+
+State 23: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 1
+/\ e = 0
+
+State 24: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 2
+/\ e = 0
+
+State 25: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 3
+/\ e = 0
+
+State 26: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 4
+/\ e = 0
+
+State 27: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 5
+/\ e = 0
+
+State 28: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 6
+/\ e = 0
+
+State 29: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 0
+
+Error: Invariant NotCorner is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 2
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 4: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 3
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 5: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 4
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 6: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 5
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 7: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 6
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 8: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 9: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 10: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 2
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 11: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 3
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 12: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 4
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 13: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 5
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 14: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 6
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 15: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 16: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 1
+/\ d = 0
+/\ e = 0
+
+State 17: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 2
+/\ d = 0
+/\ e = 0
+
+State 18: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 3
+/\ d = 0
+/\ e = 0
+
+State 19: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 4
+/\ d = 0
+/\ e = 0
+
+State 20: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 5
+/\ d = 0
+/\ e = 0
+
+State 21: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 6
+/\ d = 0
+/\ e = 0
+
+State 22: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 0
+/\ e = 0
+
+State 23: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 1
+/\ e = 0
+
+State 24: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 2
+/\ e = 0
+
+State 25: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 3
+/\ e = 0
+
+State 26: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 4
+/\ e = 0
+
+State 27: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 5
+/\ e = 0
+
+State 28: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 6
+/\ e = 0
+
+State 29: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 0
+
+State 30: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 1
+
+Error: Invariant NotCorner is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 2
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 4: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 3
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 5: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 4
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 6: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 5
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 7: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 6
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 8: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 9: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 10: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 2
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 11: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 3
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 12: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 4
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 13: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 5
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 14: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 6
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 15: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 16: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 1
+/\ d = 0
+/\ e = 0
+
+State 17: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 2
+/\ d = 0
+/\ e = 0
+
+State 18: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 3
+/\ d = 0
+/\ e = 0
+
+State 19: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 4
+/\ d = 0
+/\ e = 0
+
+State 20: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 5
+/\ d = 0
+/\ e = 0
+
+State 21: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 6
+/\ d = 0
+/\ e = 0
+
+State 22: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 0
+/\ e = 0
+
+State 23: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 1
+/\ e = 0
+
+State 24: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 2
+/\ e = 0
+
+State 25: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 3
+/\ e = 0
+
+State 26: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 4
+/\ e = 0
+
+State 27: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 5
+/\ e = 0
+
+State 28: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 6
+/\ e = 0
+
+State 29: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 0
+
+State 30: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 1
+
+State 31: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 2
+
+Error: Invariant NotCorner is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 2
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 4: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 3
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 5: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 4
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 6: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 5
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 7: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 6
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 8: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 9: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 10: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 2
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 11: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 3
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 12: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 4
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 13: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 5
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 14: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 6
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 15: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 16: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 1
+/\ d = 0
+/\ e = 0
+
+State 17: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 2
+/\ d = 0
+/\ e = 0
+
+State 18: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 3
+/\ d = 0
+/\ e = 0
+
+State 19: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 4
+/\ d = 0
+/\ e = 0
+
+State 20: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 5
+/\ d = 0
+/\ e = 0
+
+State 21: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 6
+/\ d = 0
+/\ e = 0
+
+State 22: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 0
+/\ e = 0
+
+State 23: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 1
+/\ e = 0
+
+State 24: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 2
+/\ e = 0
+
+State 25: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 3
+/\ e = 0
+
+State 26: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 4
+/\ e = 0
+
+State 27: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 5
+/\ e = 0
+
+State 28: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 6
+/\ e = 0
+
+State 29: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 0
+
+State 30: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 1
+
+State 31: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 2
+
+State 32: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 3
+
+Error: Invariant NotCorner is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 2
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 4: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 3
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 5: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 4
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 6: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 5
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 7: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 6
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 8: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 9: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 10: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 2
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 11: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 3
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 12: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 4
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 13: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 5
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 14: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 6
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 15: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 16: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 1
+/\ d = 0
+/\ e = 0
+
+State 17: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 2
+/\ d = 0
+/\ e = 0
+
+State 18: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 3
+/\ d = 0
+/\ e = 0
+
+State 19: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 4
+/\ d = 0
+/\ e = 0
+
+State 20: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 5
+/\ d = 0
+/\ e = 0
+
+State 21: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 6
+/\ d = 0
+/\ e = 0
+
+State 22: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 0
+/\ e = 0
+
+State 23: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 1
+/\ e = 0
+
+State 24: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 2
+/\ e = 0
+
+State 25: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 3
+/\ e = 0
+
+State 26: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 4
+/\ e = 0
+
+State 27: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 5
+/\ e = 0
+
+State 28: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 6
+/\ e = 0
+
+State 29: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 0
+
+State 30: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 1
+
+State 31: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 2
+
+State 32: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 3
+
+State 33: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 4
+
+Error: Invariant NotCorner is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 2
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 4: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 3
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 5: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 4
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 6: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 5
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 7: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 6
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 8: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 9: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 10: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 2
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 11: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 3
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 12: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 4
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 13: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 5
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 14: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 6
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 15: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 16: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 1
+/\ d = 0
+/\ e = 0
+
+State 17: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 2
+/\ d = 0
+/\ e = 0
+
+State 18: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 3
+/\ d = 0
+/\ e = 0
+
+State 19: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 4
+/\ d = 0
+/\ e = 0
+
+State 20: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 5
+/\ d = 0
+/\ e = 0
+
+State 21: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 6
+/\ d = 0
+/\ e = 0
+
+State 22: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 0
+/\ e = 0
+
+State 23: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 1
+/\ e = 0
+
+State 24: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 2
+/\ e = 0
+
+State 25: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 3
+/\ e = 0
+
+State 26: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 4
+/\ e = 0
+
+State 27: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 5
+/\ e = 0
+
+State 28: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 6
+/\ e = 0
+
+State 29: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 0
+
+State 30: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 1
+
+State 31: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 2
+
+State 32: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 3
+
+State 33: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 4
+
+State 34: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 5
+
+Error: Invariant NotCorner is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 2
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 4: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 3
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 5: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 4
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 6: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 5
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 7: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 6
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 8: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 9: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 10: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 2
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 11: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 3
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 12: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 4
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 13: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 5
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 14: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 6
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 15: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 16: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 1
+/\ d = 0
+/\ e = 0
+
+State 17: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 2
+/\ d = 0
+/\ e = 0
+
+State 18: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 3
+/\ d = 0
+/\ e = 0
+
+State 19: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 4
+/\ d = 0
+/\ e = 0
+
+State 20: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 5
+/\ d = 0
+/\ e = 0
+
+State 21: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 6
+/\ d = 0
+/\ e = 0
+
+State 22: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 0
+/\ e = 0
+
+State 23: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 1
+/\ e = 0
+
+State 24: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 2
+/\ e = 0
+
+State 25: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 3
+/\ e = 0
+
+State 26: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 4
+/\ e = 0
+
+State 27: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 5
+/\ e = 0
+
+State 28: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 6
+/\ e = 0
+
+State 29: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 0
+
+State 30: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 1
+
+State 31: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 2
+
+State 32: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 3
+
+State 33: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 4
+
+State 34: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 5
+
+State 35: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 6
+
+Error: Invariant NotCorner is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 2: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 3: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 2
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 4: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 3
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 5: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 4
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 6: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 5
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 7: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 6
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 8: <Next line 12, col 12 to line 12, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 9: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 10: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 2
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 11: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 3
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 12: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 4
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 13: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 5
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 14: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 6
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 15: <Next line 13, col 12 to line 13, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 0
+/\ d = 0
+/\ e = 0
+
+State 16: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 1
+/\ d = 0
+/\ e = 0
+
+State 17: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 2
+/\ d = 0
+/\ e = 0
+
+State 18: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 3
+/\ d = 0
+/\ e = 0
+
+State 19: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 4
+/\ d = 0
+/\ e = 0
+
+State 20: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 5
+/\ d = 0
+/\ e = 0
+
+State 21: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 6
+/\ d = 0
+/\ e = 0
+
+State 22: <Next line 14, col 12 to line 14, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 0
+/\ e = 0
+
+State 23: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 1
+/\ e = 0
+
+State 24: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 2
+/\ e = 0
+
+State 25: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 3
+/\ e = 0
+
+State 26: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 4
+/\ e = 0
+
+State 27: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 5
+/\ e = 0
+
+State 28: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 6
+/\ e = 0
+
+State 29: <Next line 15, col 12 to line 15, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 0
+
+State 30: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 1
+
+State 31: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 2
+
+State 32: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 3
+
+State 33: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 4
+
+State 34: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 5
+
+State 35: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 6
+
+State 36: <Next line 16, col 12 to line 16, col 58 of module ContinueWide>
+/\ a = 7
+/\ b = 7
+/\ c = 7
+/\ d = 7
+/\ e = 7
+
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 2.0E-10
+  based on the actual fingerprints:  val = 2.2E-14
+143361 states generated, 32768 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 36.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 5 and the 95th percentile is 2).
+Finished in 10s at (2026-12-02 22:36:52)

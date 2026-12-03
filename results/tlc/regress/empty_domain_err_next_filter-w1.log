@@ -1,0 +1,47 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 29 and seed -4718837994200286267 with 1 worker on 24 cores with 1820MB heap and 64MB offheap memory [pid: 970872] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fuzz-soundness-c798e0f716ce6480/specs/regress/EmptyDomainErr.tla
+Parsing file /tmp/tlc-6116110676220996326/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-6116110676220996326/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-6116110676220996326/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-6116110676220996326/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-6116110676220996326/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-6116110676220996326/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-6116110676220996326/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module EmptyDomainErr
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module EmptyDomainErr
+Starting... (2026-12-02 14:56:33)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 14:56:33.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to evaluate a CASE with no conditions true.
+line 8, col 8 to line 8, col 24 of module EmptyDomainErr
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 15, column 15 to line 15, column 63 in EmptyDomainErr
+1. Line 15, column 15 to line 15, column 19 in EmptyDomainErr
+2. Line 15, column 24 to line 15, column 63 in EmptyDomainErr
+3. Line 15, column 33 to line 15, column 50 in EmptyDomainErr
+4. Line 15, column 40 to line 15, column 42 in EmptyDomainErr
+5. Line 8, column 8 to line 8, column 24 in EmptyDomainErr
+
+
+1 states generated, 1 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 1.
+Finished in 00s at (2026-12-02 14:56:33)

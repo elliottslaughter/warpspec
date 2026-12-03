@@ -1,0 +1,537 @@
+//! The intern arena: canonical construction, resolution and content hashes
+
+use crate::error::{Rt, RtError};
+use crate::table::{Full, Table};
+use crate::value::{ArenaVal, DynVal, Handle, Key, ModelId, StrId};
+
+/// How an arena's value table is sharded
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArenaConfig {
+    /// `2^shard_bits` shards, at most 16 bits. More shards mean less contention between
+    /// threads interning at once and fewer values a shard may hold: a shard holds at most
+    /// `2^(32 - shard_bits) - 1` values
+    pub shard_bits: u32,
+    /// A lower limit on the values one shard holds, mainly to test running out of room
+    pub shard_capacity: u32,
+}
+
+impl Default for ArenaConfig {
+    /// 64 shards, each holding up to `2^26 - 1` values
+    fn default() -> Self {
+        ArenaConfig {
+            shard_bits: 6,
+            shard_capacity: u32::MAX,
+        }
+    }
+}
+
+/// The strings table's shards
+pub(crate) const STR_SHARD_BITS: u32 = 4;
+
+/// A stored value with what is known about it without walking it
+pub(crate) struct Node {
+    pub(crate) val: ArenaVal,
+    /// Whether a model value occurs anywhere inside, so a symmetry permutation can skip
+    /// values without one
+    pub(crate) has_model: bool,
+}
+
+/// Handles of values every arena holds from the start
+#[derive(Clone, Copy)]
+pub(crate) struct Consts {
+    pub(crate) fls: Handle,
+    pub(crate) tru: Handle,
+    pub(crate) empty_seq: Handle,
+    pub(crate) empty_set: Handle,
+}
+
+/// A concurrent arena of canonical, hash-consed TLA+ values
+///
+/// Values are immutable and never freed while the arena lives, so a [`Handle`] stays valid
+/// and canonical for the whole run: states built from handles compare and fingerprint
+/// exactly. Every method takes `&self` and may be called from any number of threads
+pub struct InternArena {
+    pub(crate) vals: Table<Node>,
+    pub(crate) strs: Table<Box<str>>,
+    pub(crate) models: Table<Box<str>>,
+    pub(crate) consts: Consts,
+}
+
+const K: u64 = 0x517c_c1b7_2722_0a95;
+
+/// MurmurHash3's 64-bit finalizer
+pub(crate) fn fmix64(mut k: u64) -> u64 {
+    k ^= k >> 33;
+    k = k.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    k ^= k >> 33;
+    k = k.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    k ^ (k >> 33)
+}
+
+/// A stable hasher, the same on every run and platform, so content hashes and the shard a
+/// value lands in do not depend on the process
+pub(crate) struct Hasher(u64);
+
+impl Hasher {
+    pub(crate) fn new(tag: u64) -> Self {
+        Hasher(fmix64(tag ^ 0x7761_7270_7370_6563))
+    }
+
+    pub(crate) fn add(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(K);
+    }
+
+    pub(crate) fn finish(self) -> u64 {
+        fmix64(self.0)
+    }
+}
+
+pub(crate) fn hash_str(s: &str) -> u64 {
+    hash_bytes(0x5354_5200, s.as_bytes())
+}
+
+/// A stable hash of `bytes`, kept apart from other uses by `tag`
+pub(crate) fn hash_bytes(tag: u64, bytes: &[u8]) -> u64 {
+    let mut h = Hasher::new(tag);
+    h.add(bytes.len() as u64);
+    for c in bytes.chunks(8) {
+        let mut w = [0u8; 8];
+        w[..c.len()].copy_from_slice(c);
+        h.add(u64::from_le_bytes(w));
+    }
+    h.finish()
+}
+
+/// Tags that keep the content hashes of different kinds apart
+pub(crate) mod tag {
+    pub(crate) const BOOL: u64 = 1;
+    pub(crate) const INT: u64 = 2;
+    pub(crate) const STR: u64 = 3;
+    pub(crate) const MODEL: u64 = 4;
+    pub(crate) const SET: u64 = 5;
+    pub(crate) const SEQ: u64 = 6;
+    pub(crate) const RECORD: u64 = 7;
+    pub(crate) const FUNC: u64 = 8;
+}
+
+/// The most members a set may have for `SUBSET` of it to be built
+pub const MAX_SUBSET_BASE: usize = 20;
+
+fn full(table: &'static str) -> impl Fn(Full) -> RtError {
+    move |_| RtError::Capacity { table }
+}
+
+impl Default for InternArena {
+    fn default() -> Self {
+        InternArena::new()
+    }
+}
+
+impl InternArena {
+    /// An arena of 64 shards
+    pub fn new() -> Self {
+        InternArena::with_config(ArenaConfig::default())
+    }
+
+    /// # Panics
+    ///
+    /// When `config.shard_bits` is over 16, or the capacity leaves no room for the four
+    /// values every arena holds
+    pub fn with_config(config: ArenaConfig) -> Self {
+        let mut a = InternArena::empty(config);
+        a.consts = Consts {
+            fls: a.intern_key(Key::Bool(false)).expect("room for FALSE"),
+            tru: a.intern_key(Key::Bool(true)).expect("room for TRUE"),
+            empty_seq: a.intern_key(Key::Seq(&[])).expect("room for <<>>"),
+            empty_set: a.intern_key(Key::Set(&[])).expect("room for {}"),
+        };
+        a
+    }
+
+    /// An arena holding nothing, whose constants are filled in by the caller
+    pub(crate) fn empty(config: ArenaConfig) -> Self {
+        InternArena {
+            vals: Table::new(config.shard_bits, config.shard_capacity),
+            strs: Table::new(STR_SHARD_BITS, u32::MAX),
+            models: Table::new(0, u32::MAX),
+            consts: Consts {
+                fls: Handle(0),
+                tru: Handle(0),
+                empty_seq: Handle(0),
+                empty_set: Handle(0),
+            },
+        }
+    }
+
+    /// The configuration the arena was built with
+    pub fn config(&self) -> ArenaConfig {
+        ArenaConfig {
+            shard_bits: self.vals.shard_bits(),
+            shard_capacity: self.vals_cap(),
+        }
+    }
+
+    fn vals_cap(&self) -> u32 {
+        self.vals.cap()
+    }
+
+    /// How many distinct values the arena holds
+    pub fn len(&self) -> usize {
+        self.vals.len()
+    }
+
+    /// Whether the arena holds no values; never, as every arena holds `FALSE`, `TRUE`,
+    /// `<<>>` and `{}`
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// How many distinct strings the arena holds
+    pub fn str_count(&self) -> usize {
+        self.strs.len()
+    }
+
+    /// How many model values the arena has numbered
+    pub fn model_count(&self) -> usize {
+        self.models.len()
+    }
+
+    /// The value a handle names
+    ///
+    /// # Panics
+    ///
+    /// When the handle is not one of this arena's
+    pub fn get(&self, h: Handle) -> &ArenaVal {
+        &self.vals.get(h.0).value.val
+    }
+
+    /// The value a handle names, or none when the arena never handed it out
+    pub fn try_get(&self, h: Handle) -> Option<&ArenaVal> {
+        self.vals.try_get(h.0).map(|e| &e.value.val)
+    }
+
+    pub(crate) fn node(&self, h: Handle) -> &Node {
+        &self.vals.get(h.0).value
+    }
+
+    /// A 64-bit hash of the value's content, the same in every run and on every platform
+    /// whatever the handle ids are: a content address for checkpoints or fingerprints
+    /// that must agree across runs. Unlike handles it is not collision-free
+    pub fn content_hash(&self, h: Handle) -> u64 {
+        self.vals.get(h.0).hash
+    }
+
+    /// The string an id names
+    pub fn str(&self, s: StrId) -> &str {
+        &self.strs.get(s.0).value
+    }
+
+    /// The id of a string, interning it
+    pub fn str_id(&self, s: &str) -> Rt<StrId> {
+        let (id, _) = self
+            .strs
+            .intern(hash_str(s), s, |a, b| &**a == b, || s.into())
+            .map_err(full("string"))?;
+        Ok(StrId(id))
+    }
+
+    /// The name of a model value
+    pub fn model_name(&self, m: ModelId) -> &str {
+        &self.models.get(m.0).value
+    }
+
+    /// The id of the model value named `name`, numbering it when it is new. Numbering a
+    /// cfg's model values up front, in one order, keeps their ids the same across runs
+    pub fn model_id(&self, name: &str) -> Rt<ModelId> {
+        let (id, _) = self
+            .models
+            .intern(hash_str(name), name, |a, b| &**a == b, || name.into())
+            .map_err(full("model value"))?;
+        Ok(ModelId(id))
+    }
+
+    /// The model value with id `m`, or none when it was never numbered
+    pub fn try_model(&self, m: ModelId) -> Option<&str> {
+        self.models.try_get(m.0).map(|e| &*e.value)
+    }
+
+    pub(crate) fn intern_key(&self, key: Key<'_>) -> Rt<Handle> {
+        let (hash, has_model) = self.hash_key(key);
+        let (id, _) = self
+            .vals
+            .intern(
+                hash,
+                &key,
+                |n, k| n.val.key() == *k,
+                || Node {
+                    val: key.to_val(),
+                    has_model,
+                },
+            )
+            .map_err(full("value"))?;
+        Ok(Handle(id))
+    }
+
+    /// A value's content hash, from its children's, and whether it holds a model value
+    pub(crate) fn hash_key(&self, key: Key<'_>) -> (u64, bool) {
+        self.hash_parts(key, &mut |h: Handle| {
+            let e = self.vals.get(h.0);
+            (e.hash, e.value.has_model)
+        })
+    }
+
+    /// A value's content hash and whether it holds a model value, given each child's
+    pub(crate) fn hash_parts(
+        &self,
+        key: Key<'_>,
+        child: &mut dyn FnMut(Handle) -> (u64, bool),
+    ) -> (u64, bool) {
+        let mut model = false;
+        let hash = match key {
+            Key::Bool(b) => {
+                let mut h = Hasher::new(tag::BOOL);
+                h.add(u64::from(b));
+                h.finish()
+            }
+            Key::Int(i) => {
+                let mut h = Hasher::new(tag::INT);
+                h.add(u64::from(i as u32));
+                h.finish()
+            }
+            Key::Str(s) => {
+                let mut h = Hasher::new(tag::STR);
+                h.add(self.strs.get(s.0).hash);
+                h.finish()
+            }
+            Key::Model(m) => {
+                model = true;
+                let mut h = Hasher::new(tag::MODEL);
+                h.add(self.models.get(m.0).hash);
+                h.finish()
+            }
+            Key::Set(xs) | Key::Seq(xs) => {
+                let mut h = Hasher::new(if matches!(key, Key::Set(_)) {
+                    tag::SET
+                } else {
+                    tag::SEQ
+                });
+                h.add(xs.len() as u64);
+                for &x in xs {
+                    let (c, m) = child(x);
+                    h.add(c);
+                    model |= m;
+                }
+                h.finish()
+            }
+            Key::Record(fs) => {
+                let mut h = Hasher::new(tag::RECORD);
+                h.add(fs.len() as u64);
+                for &(n, x) in fs {
+                    h.add(self.strs.get(n.0).hash);
+                    let (c, m) = child(x);
+                    h.add(c);
+                    model |= m;
+                }
+                h.finish()
+            }
+            Key::Func(kv) => {
+                let mut h = Hasher::new(tag::FUNC);
+                h.add(kv.len() as u64);
+                for &(k, x) in kv {
+                    let (ck, mk) = child(k);
+                    let (cx, mx) = child(x);
+                    h.add(ck);
+                    h.add(cx);
+                    model |= mk | mx;
+                }
+                h.finish()
+            }
+        };
+        (hash, model)
+    }
+
+    /// `TRUE` or `FALSE`
+    pub fn intern_bool(&self, b: bool) -> Handle {
+        if b { self.consts.tru } else { self.consts.fls }
+    }
+
+    /// An integer, refused outside TLC's 32-bit range
+    pub fn intern_int(&self, i: i64) -> Rt<Handle> {
+        let i = i32::try_from(i).map_err(|_| RtError::IntOverflow {
+            expr: i.to_string(),
+        })?;
+        self.intern_key(Key::Int(i))
+    }
+
+    /// A string value
+    pub fn intern_str(&self, s: &str) -> Rt<Handle> {
+        let id = self.str_id(s)?;
+        self.intern_key(Key::Str(id))
+    }
+
+    /// The string value of an interned string
+    pub fn intern_str_id(&self, s: StrId) -> Rt<Handle> {
+        self.intern_key(Key::Str(s))
+    }
+
+    /// A model value
+    pub fn intern_model(&self, m: ModelId) -> Rt<Handle> {
+        self.intern_key(Key::Model(m))
+    }
+
+    /// The model value named `name`, numbering it when it is new
+    pub fn intern_model_named(&self, name: &str) -> Rt<Handle> {
+        let m = self.model_id(name)?;
+        self.intern_model(m)
+    }
+
+    /// `<<>>`
+    pub fn empty_seq(&self) -> Handle {
+        self.consts.empty_seq
+    }
+
+    /// `{}`
+    pub fn empty_set(&self) -> Handle {
+        self.consts.empty_set
+    }
+
+    /// The set of `xs`, sorted in TLC's order and deduplicated; fails as TLC does when two
+    /// members cannot be compared
+    pub fn intern_set(&self, mut xs: Vec<Handle>) -> Rt<Handle> {
+        self.sort_set(&mut xs)?;
+        self.intern_key(Key::Set(&xs))
+    }
+
+    /// The set of `xs`, which must already be sorted in TLC's order without duplicates
+    pub(crate) fn intern_sorted_set(&self, xs: &[Handle]) -> Rt<Handle> {
+        debug_assert!(self.in_stored_order(xs.iter().copied()));
+        self.intern_key(Key::Set(xs))
+    }
+
+    /// The sequence (or tuple) `<<xs[0], xs[1], ...>>`
+    pub fn intern_seq(&self, xs: &[Handle]) -> Rt<Handle> {
+        self.intern_key(Key::Seq(xs))
+    }
+
+    /// The record with these fields, sorted by name; `[]` with no fields is the function on
+    /// the empty set, `<<>>`
+    pub fn intern_record(&self, mut fs: Vec<(StrId, Handle)>) -> Rt<Handle> {
+        fs.sort_by(|a, b| self.str(a.0).cmp(self.str(b.0)));
+        if let Some(w) = fs.windows(2).find(|w| w[0].0 == w[1].0) {
+            return Err(RtError::DuplicateKey {
+                key: format!("field {}", self.str(w[0].0)),
+            });
+        }
+        if fs.is_empty() {
+            return Ok(self.consts.empty_seq);
+        }
+        self.intern_key(Key::Record(&fs))
+    }
+
+    /// The record with these named fields
+    pub fn intern_record_named(&self, fs: &[(&str, Handle)]) -> Rt<Handle> {
+        let fs = fs
+            .iter()
+            .map(|&(n, h)| Ok((self.str_id(n)?, h)))
+            .collect::<Rt<Vec<_>>>()?;
+        self.intern_record(fs)
+    }
+
+    /// The function with this graph, in canonical form: on `1..n` or the empty set a
+    /// sequence, on a nonempty set of strings a record, otherwise sorted by key in TLC's
+    /// order. A key given twice with one value counts once; with two it is refused
+    pub fn intern_func(&self, mut kv: Vec<(Handle, Handle)>) -> Rt<Handle> {
+        self.sort_by_key(&mut kv)?;
+        let mut out: Vec<(Handle, Handle)> = Vec::with_capacity(kv.len());
+        for (k, v) in kv {
+            match out.last() {
+                Some(&(pk, pv)) if pk == k => {
+                    if pv != v {
+                        return Err(RtError::DuplicateKey {
+                            key: format!("function key {}", self.rt_fmt_tlc(k)),
+                        });
+                    }
+                }
+                _ => out.push((k, v)),
+            }
+        }
+        self.intern_sorted_graph(&out)
+    }
+
+    /// The function with this graph, sorted by key without duplicates, in canonical form
+    pub(crate) fn intern_sorted_graph(&self, kv: &[(Handle, Handle)]) -> Rt<Handle> {
+        let is_seq = kv.iter().enumerate().all(
+            |(i, &(k, _))| matches!(self.get(k), ArenaVal::Int(n) if i64::from(*n) == i as i64 + 1),
+        );
+        if is_seq {
+            let xs: Vec<Handle> = kv.iter().map(|&(_, v)| v).collect();
+            return self.intern_seq(&xs);
+        }
+        let names: Option<Vec<(StrId, Handle)>> = kv
+            .iter()
+            .map(|&(k, v)| match self.get(k) {
+                ArenaVal::Str(s) => Some((*s, v)),
+                _ => None,
+            })
+            .collect();
+        if let Some(fs) = names {
+            // strings sort in TLC's order by content, as record fields do
+            return self.intern_key(Key::Record(&fs));
+        }
+        self.intern_key(Key::Func(kv))
+    }
+
+    /// Interns an owned value and everything inside it
+    pub fn intern(&self, v: &DynVal) -> Rt<Handle> {
+        match v {
+            DynVal::Bool(b) => Ok(self.intern_bool(*b)),
+            DynVal::Int(i) => self.intern_key(Key::Int(*i)),
+            DynVal::Str(s) => self.intern_str(s),
+            DynVal::Model(m) => self.intern_model_named(m),
+            DynVal::Set(xs) => {
+                let xs = xs.iter().map(|x| self.intern(x)).collect::<Rt<Vec<_>>>()?;
+                self.intern_set(xs)
+            }
+            DynVal::Seq(xs) => {
+                let xs = xs.iter().map(|x| self.intern(x)).collect::<Rt<Vec<_>>>()?;
+                self.intern_seq(&xs)
+            }
+            DynVal::Record(fs) => {
+                let fs = fs
+                    .iter()
+                    .map(|(n, x)| Ok((self.str_id(n)?, self.intern(x)?)))
+                    .collect::<Rt<Vec<_>>>()?;
+                self.intern_record(fs)
+            }
+            DynVal::Func(kv) => {
+                let kv = kv
+                    .iter()
+                    .map(|(k, x)| Ok((self.intern(k)?, self.intern(x)?)))
+                    .collect::<Rt<Vec<_>>>()?;
+                self.intern_func(kv)
+            }
+        }
+    }
+
+    /// The canonical owned form of an interned value
+    pub fn decode(&self, h: Handle) -> DynVal {
+        match self.get(h) {
+            ArenaVal::Bool(b) => DynVal::Bool(*b),
+            ArenaVal::Int(i) => DynVal::Int(*i),
+            ArenaVal::Str(s) => DynVal::Str(self.str(*s).into()),
+            ArenaVal::Model(m) => DynVal::Model(self.model_name(*m).into()),
+            ArenaVal::Set(xs) => DynVal::Set(xs.iter().map(|&x| self.decode(x)).collect()),
+            ArenaVal::Seq(xs) => DynVal::Seq(xs.iter().map(|&x| self.decode(x)).collect()),
+            ArenaVal::Record(fs) => DynVal::Record(
+                fs.iter()
+                    .map(|&(n, x)| (self.str(n).into(), self.decode(x)))
+                    .collect(),
+            ),
+            ArenaVal::Func(kv) => DynVal::Func(
+                kv.iter()
+                    .map(|&(k, x)| (self.decode(k), self.decode(x)))
+                    .collect(),
+            ),
+        }
+    }
+}

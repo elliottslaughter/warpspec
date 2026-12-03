@@ -89,9 +89,12 @@ pub const SLOTS: usize = 45;
 pub const MASK_WORDS: usize = 1;
 /// The cfg's CHECK_DEADLOCK
 pub const CHECK_DEADLOCK: bool = true;
+/// Whether `fingerprint` reduces by the cfg's SYMMETRY
+pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["clock", "req", "ack", "network", "crit"];
-/// The TLC action each slot belongs to, the name a counterexample trace gives its step
+/// The TLC action each slot belongs to: the call with its constant arguments where TLC
+/// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Request(1)", "Enter(1)", "Exit(1)", "Request(2)", "Enter(2)", "Exit(2)", "Request(3)", "Enter(3)", "Exit(3)", "ReceiveRequest(1,2)", "ReceiveRequest(1,2)", "ReceiveAck(1,2)", "ReceiveAck(1,2)", "ReceiveRelease(1,2)", "ReceiveRelease(1,2)", "ReceiveRequest(1,3)", "ReceiveRequest(1,3)", "ReceiveAck(1,3)", "ReceiveAck(1,3)", "ReceiveRelease(1,3)", "ReceiveRelease(1,3)", "ReceiveRequest(2,1)", "ReceiveRequest(2,1)", "ReceiveAck(2,1)", "ReceiveAck(2,1)", "ReceiveRelease(2,1)", "ReceiveRelease(2,1)", "ReceiveRequest(2,3)", "ReceiveRequest(2,3)", "ReceiveAck(2,3)", "ReceiveAck(2,3)", "ReceiveRelease(2,3)", "ReceiveRelease(2,3)", "ReceiveRequest(3,1)", "ReceiveRequest(3,1)", "ReceiveAck(3,1)", "ReceiveAck(3,1)", "ReceiveRelease(3,1)", "ReceiveRelease(3,1)", "ReceiveRequest(3,2)", "ReceiveRequest(3,2)", "ReceiveAck(3,2)", "ReceiveAck(3,2)", "ReceiveRelease(3,2)", "ReceiveRelease(3,2)"];
 
 pub type State = [u64; W];
@@ -4202,16 +4205,16 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v2741: bool = v2734 & v2735;
     let v2742: bool = v2735 & v2733;
     let v2743: bool = v2735 & v2734;
-    let v2745: bool = !v2737;
-    let v2747: bool = !v2738;
+    let v2745: bool = !v2739;
+    let v2747: bool = !v2742;
     let v2748: bool = v2745 & v2747;
-    let v2750: bool = !v2739;
+    let v2750: bool = !v2737;
     let v2751: bool = v2748 & v2750;
-    let v2754: bool = !v2741;
+    let v2754: bool = !v2743;
     let v2755: bool = v2751 & v2754;
-    let v2757: bool = !v2742;
+    let v2757: bool = !v2738;
     let v2758: bool = v2755 & v2757;
-    let v2760: bool = !v2743;
+    let v2760: bool = !v2741;
     let v2761: bool = v2758 & v2760;
     if !(v2731) {
         return 1;
@@ -4448,7 +4451,8 @@ pub mod trace {
     }
 
     /// Every successor of `s` that Next builds and the CONSTRAINT keeps, each with the slot
-    /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them
+    /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them and
+    /// as many times
     pub fn successors<F: FnMut(u32, &State)>(s: &State, mut f: F) {
         let m = super::enabled(s);
         let mut w = 0;
@@ -4460,7 +4464,27 @@ pub mod trace {
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
                 if r & 3 == super::BUILT && r >> 2 > 0 {
-                    f(k, &t);
+                    for _ in 0..r >> 2 { f(k, &t); }
+                }
+            }
+            w += 1;
+        }
+    }
+
+    /// Every slot whose action, from `s`, gives a value outside the state encoding or raises
+    /// an evaluation error, in the order `successors` tries them
+    pub fn overflows<F: FnMut(u32)>(s: &State, mut f: F) {
+        let m = super::enabled(s);
+        let mut w = 0;
+        while w < MASK_WORDS {
+            let mut b = m[w];
+            while b != 0 {
+                let k = (w as u32) * 64 + b.trailing_zeros();
+                b &= b - 1;
+                let mut t = *s;
+                let r = super::build(s, &mut t, k);
+                if r & 3 == super::OVERFLOW && r >> 2 > 0 {
+                    f(k);
                 }
             }
             w += 1;

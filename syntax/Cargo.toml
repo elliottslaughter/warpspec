@@ -1,0 +1,12 @@
+[package]
+name = "warpspec-syntax"
+description = "A TLA+ front end in Rust: lexer, parser, module resolution and SANY's semantic and level checks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+
+[dev-dependencies]

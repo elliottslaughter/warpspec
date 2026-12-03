@@ -1,13 +1,24 @@
 //! Constant TLA+ values, known when the model is generated
 //!
-//! Sets are kept sorted and deduplicated, records sorted by field name, and a function
-//! whose domain is 1..n is stored as a tuple, so derived equality is TLA+ equality.
+//! Sets are kept sorted and deduplicated, records sorted by field name, a function whose
+//! domain is 1..n is stored as a tuple, and one whose domain is a nonempty set of strings
+//! as a record, so derived equality is TLA+ equality as TLC decides it.
 //! Infinite or large sets that are only ever tested for membership stay symbolic
+//!
+//! Values are ordered as TLC orders them, which decides `CHOOSE` and the order sets are
+//! listed and ranged over: tuples, records, functions and sets by size first, then
+//! element by element (a record's names before its values, a function's domain before
+//! its values), and tuples, records and functions against each other as functions. An
+//! untyped model value comes before any other value. Strings, record names and model
+//! values stay in lexicographic order where TLC uses the order it first saw them in, and
+//! values of other different kinds, which TLC stops on comparing, keep a fixed order
 
+use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CV {
     Bool(bool),
     Int(i64),
@@ -39,9 +50,22 @@ pub enum Sym {
     /// `a \ b` with `a` infinite and `b` listed, such as `Nat \ {0}`, which is only ever
     /// tested for membership, as TLC tests it: in `a` and not in `b`
     Diff(CV, CV),
+    /// `Permutations(b)` of a listed set too large to list its bijections, which is only
+    /// tested for membership and counted
+    Perms(CV),
 }
 
 pub type R<T> = Result<T, String>;
+
+/// The most elements a set may have for its SUBSET to be listed
+pub const MAX_SUBSET_BASE: usize = 20;
+
+/// The most elements a set may have for its SUBSET to be held listed rather than as `SUBSET b`:
+/// each powerset then has one form, so equal sets compare, dedup and test membership as equal
+pub const LISTED_SUBSET_BASE: usize = 12;
+
+/// The most members a described finite set may have for a SUBSET of it to list it as its base
+const MAX_LISTED_BASE: u128 = 1 << 16;
 
 /// The start of a message for an error TLC's evaluation reports too, such as applying a
 /// function outside its domain, as opposed to something the generator cannot lower
@@ -51,11 +75,123 @@ pub fn eval_error(m: String) -> String {
     format!("{EVAL_ERROR}{m}")
 }
 
+/// The type of a typed model value: TLC types a model value whose name is longer than two
+/// characters with `_` second, such as `a_1`, by its first character, and stops when it
+/// compares one with a value of another type
+pub fn model_type(m: &str) -> Option<char> {
+    let mut cs = m.chars();
+    match (cs.next(), cs.next(), cs.next()) {
+        (Some(c), Some('_'), Some(_)) => Some(c),
+        _ => None,
+    }
+}
+
 impl CV {
-    pub fn set(mut xs: Vec<CV>) -> CV {
+    /// The rank of a value's kind, which orders values of different kinds: an untyped model
+    /// value first, as TLC orders it before any other value, tuples, records and functions
+    /// as one kind, since TLC compares them as functions, and listed and described finite
+    /// sets as one kind, since TLC compares them by their members
+    pub(crate) fn kind(&self) -> u8 {
+        match self {
+            CV::Model(_) => 0,
+            CV::Bool(_) => 1,
+            CV::Int(_) => 2,
+            CV::Str(_) => 3,
+            CV::Tup(_) | CV::Rec(_) | CV::Fun(_) => 4,
+            CV::Set(_) => 5,
+            CV::Sym(_) if self.count().is_some() => 5,
+            CV::Sym(_) => 6,
+        }
+    }
+
+    /// How many members a finite set has, counted from its description without listing it;
+    /// none for an infinite set or a count past `u128`
+    pub fn count(&self) -> Option<u128> {
+        fn product<'a>(mut xs: impl Iterator<Item = &'a CV>) -> Option<u128> {
+            xs.try_fold(1u128, |acc, x| acc.checked_mul(x.count()?))
+        }
+        match self {
+            CV::Set(xs) => Some(xs.len() as u128),
+            CV::Sym(s) => match &**s {
+                // the one function on an empty domain, whatever the codomain
+                Sym::FuncSet(d, c) => match d.count()? {
+                    0 => Some(1),
+                    n => c.count()?.checked_pow(u32::try_from(n).ok()?),
+                },
+                Sym::RecSet(fs) => product(fs.iter().map(|(_, s)| s)),
+                Sym::Product(ss) => product(ss.iter()),
+                Sym::Subset(b) => 1u128.checked_shl(u32::try_from(b.count()?).ok()?),
+                Sym::Perms(b) => (1..=b.count()?).try_fold(1u128, |acc, k| acc.checked_mul(k)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Which representation of a function a value is, to break a tie between two of them
+    fn fun_form(&self) -> u8 {
+        match self {
+            CV::Tup(_) => 0,
+            CV::Rec(_) => 1,
+            _ => 2,
+        }
+    }
+
+    /// The set of `xs`; a powerset of more than `LISTED_SUBSET_BASE` elements takes its
+    /// `SUBSET b` form, the one `CV::powerset` gives it
+    pub fn set(xs: Vec<CV>) -> CV {
+        let s = CV::listed(xs);
+        match s.powerset_base() {
+            Some(b) if b.len() > LISTED_SUBSET_BASE => CV::Sym(Box::new(Sym::Subset(CV::Set(b)))),
+            _ => s,
+        }
+    }
+
+    /// The set of `xs`, listed whatever it is
+    pub fn listed(mut xs: Vec<CV>) -> CV {
         xs.sort();
         xs.dedup();
         CV::Set(xs)
+    }
+
+    /// `SUBSET b`, listed when `b` is listed with at most `LISTED_SUBSET_BASE` elements and
+    /// held as `SUBSET b` otherwise, so the two forms never hold the same value
+    pub fn powerset(b: CV) -> CV {
+        // a finite base held as a description, such as [a : {1}], is listed first, so equal
+        // powersets share one base
+        let b = match b {
+            CV::Sym(_) if b.count().is_some_and(|n| n <= MAX_LISTED_BASE) => {
+                b.elems().map(CV::Set).unwrap_or(b)
+            }
+            b => b,
+        };
+        let small = matches!(&b, CV::Set(xs) if xs.len() <= LISTED_SUBSET_BASE);
+        let sub = CV::Sym(Box::new(Sym::Subset(b)));
+        if !small {
+            return sub;
+        }
+        match sub.elems() {
+            Ok(xs) => CV::Set(xs),
+            Err(_) => sub,
+        }
+    }
+
+    /// The members of `b` when this listed set is `SUBSET b`: its members are sets, and there
+    /// are 2^n of them for the n values they hold between them
+    pub fn powerset_base(&self) -> Option<Vec<CV>> {
+        let CV::Set(xs) = self else { return None };
+        if !xs.len().is_power_of_two() {
+            return None;
+        }
+        let mut all = Vec::new();
+        for x in xs {
+            let CV::Set(ys) = x else { return None };
+            all.extend(ys.iter().cloned());
+        }
+        let CV::Set(b) = CV::listed(all) else {
+            unreachable!()
+        };
+        (b.len() < usize::BITS as usize && xs.len() == 1 << b.len()).then_some(b)
     }
 
     /// The union of two constant sets, kept described when either is infinite
@@ -88,7 +224,8 @@ impl CV {
         CV::Rec(fs)
     }
 
-    /// A function from its graph; domain 1..n (or empty) becomes a tuple
+    /// A function from its graph; domain 1..n (or empty) becomes a tuple, and a nonempty
+    /// domain of strings a record, as TLC makes them equal
     pub fn fun(mut kv: Vec<(CV, CV)>) -> CV {
         kv.sort_by(|a, b| a.0.cmp(&b.0));
         kv.dedup_by(|a, b| a.0 == b.0);
@@ -97,10 +234,19 @@ impl CV {
             .enumerate()
             .all(|(i, (k, _))| *k == CV::Int(i as i64 + 1));
         if is_seq {
-            CV::Tup(kv.into_iter().map(|(_, v)| v).collect())
-        } else {
-            CV::Fun(kv)
+            return CV::Tup(kv.into_iter().map(|(_, v)| v).collect());
         }
+        if kv.iter().all(|(k, _)| matches!(k, CV::Str(_))) {
+            return CV::Rec(
+                kv.into_iter()
+                    .map(|(k, v)| match k {
+                        CV::Str(n) => (n, v),
+                        _ => unreachable!(),
+                    })
+                    .collect(),
+            );
+        }
+        CV::Fun(kv)
     }
 
     pub fn as_int(&self) -> R<i64> {
@@ -161,8 +307,9 @@ impl CV {
                 .iter()
                 .find(|(n, _)| n == f)
                 .map(|(_, v)| v.clone())
-                .ok_or(format!("no field {f} in {self}")),
-            _ => Err(format!("field {f} of a non-record {self}")),
+                .ok_or(eval_error(format!("no field {f} in {self}"))),
+            // TLC's error, as selecting a field is applying the record to its name
+            _ => Err(eval_error(format!("field {f} of a non-record {self}"))),
         }
     }
 
@@ -173,6 +320,9 @@ impl CV {
             CV::Sym(s) => match &**s {
                 Sym::FuncSet(d, c) => {
                     let d = d.elems()?;
+                    if d.is_empty() {
+                        return Ok(vec![CV::fun(vec![])]);
+                    }
                     let c = c.elems()?;
                     let mut out = vec![vec![]];
                     for k in &d {
@@ -215,7 +365,7 @@ impl CV {
                 }
                 Sym::Subset(s) => {
                     let base = s.elems()?;
-                    if base.len() > 20 {
+                    if base.len() > MAX_SUBSET_BASE {
                         return Err(format!(
                             "SUBSET of {} elements is too large to enumerate",
                             base.len()
@@ -231,7 +381,7 @@ impl CV {
                                 .collect(),
                         ));
                     }
-                    let CV::Set(xs) = CV::set(out) else {
+                    let CV::Set(xs) = CV::listed(out) else {
                         unreachable!()
                     };
                     Ok(xs)
@@ -255,6 +405,10 @@ impl CV {
                     };
                     Ok(xs)
                 }
+                Sym::Perms(b) => Err(format!(
+                    "Permutations of {} elements is too large to list",
+                    b.elems()?.len()
+                )),
                 Sym::Nat | Sym::Int | Sym::Str | Sym::Seq(_) | Sym::Cup(_) | Sym::Diff(..) => {
                     Err(format!("cannot enumerate the infinite set {self}"))
                 }
@@ -305,6 +459,7 @@ impl CV {
                 }
                 // an infinite set less finitely many elements
                 Sym::Diff(..) => false,
+                Sym::Perms(_) => true,
             },
             _ => return Err(eval_error(format!("IsFiniteSet of a non-set {self}"))),
         })
@@ -360,6 +515,16 @@ impl CV {
                         }
                         Ok(true)
                     }
+                    // a described set, such as SUBSET (1..13), by its members, refused when it
+                    // has too many to list
+                    CV::Sym(_) => {
+                        for x in self.elems()? {
+                            if !x.member(b)? {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    }
                     _ => Ok(false),
                 },
                 Sym::RecSet(fs) => match self {
@@ -387,6 +552,15 @@ impl CV {
                     Ok(false)
                 }
                 Sym::Diff(a, b) => Ok(self.member(a)? && !self.member(b)?),
+                // a bijection on b: its domain is b and its values are b, each once
+                Sym::Perms(b) => {
+                    let Some(g) = self.graph() else {
+                        return Ok(false);
+                    };
+                    let dom = CV::set(g.iter().map(|(k, _)| k.clone()).collect());
+                    let range = CV::set(g.iter().map(|(_, v)| v.clone()).collect());
+                    Ok(set_eq(&dom, b)? && set_eq(&range, b)?)
+                }
                 Sym::Product(ss) => match self {
                     CV::Tup(xs) if xs.len() == ss.len() => {
                         for (x, s) in xs.iter().zip(ss) {
@@ -401,6 +575,149 @@ impl CV {
             },
             _ => Err(format!("membership in a non-set {s}")),
         }
+    }
+}
+
+/// Compares two functions as TLC does: by domain size, then the domains element by
+/// element, then the values; `key` and `val` compare the `i`th key and value
+fn cmp_fun(
+    n: usize,
+    m: usize,
+    key: impl Fn(usize) -> Ordering,
+    val: impl Fn(usize) -> Ordering,
+) -> Ordering {
+    n.cmp(&m)
+        .then_with(|| {
+            (0..n)
+                .map(&key)
+                .find(|o| o.is_ne())
+                .unwrap_or(Ordering::Equal)
+        })
+        .then_with(|| {
+            (0..n)
+                .map(&val)
+                .find(|o| o.is_ne())
+                .unwrap_or(Ordering::Equal)
+        })
+}
+
+impl Ord for CV {
+    fn cmp(&self, o: &Self) -> Ordering {
+        match (self, o) {
+            (CV::Bool(a), CV::Bool(b)) => a.cmp(b),
+            (CV::Int(a), CV::Int(b)) => a.cmp(b),
+            (CV::Str(a), CV::Str(b)) | (CV::Model(a), CV::Model(b)) => a.cmp(b),
+            (CV::Tup(a), CV::Tup(b)) | (CV::Set(a), CV::Set(b)) => {
+                a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+            }
+            (CV::Rec(a), CV::Rec(b)) => cmp_fun(
+                a.len(),
+                b.len(),
+                |i| a[i].0.cmp(&b[i].0),
+                |i| a[i].1.cmp(&b[i].1),
+            ),
+            (CV::Fun(a), CV::Fun(b)) => cmp_fun(
+                a.len(),
+                b.len(),
+                |i| a[i].0.cmp(&b[i].0),
+                |i| a[i].1.cmp(&b[i].1),
+            ),
+            // a tuple, record and function compare as functions, by their graphs; two
+            // representations never hold one graph, as a function on 1..n is a tuple and one
+            // on strings a record, but the tie still breaks one way so the order stays total
+            (CV::Tup(_) | CV::Rec(_) | CV::Fun(_), CV::Tup(_) | CV::Rec(_) | CV::Fun(_)) => {
+                let (a, b) = (self.graph().unwrap(), o.graph().unwrap());
+                cmp_fun(
+                    a.len(),
+                    b.len(),
+                    |i| a[i].0.cmp(&b[i].0),
+                    |i| a[i].1.cmp(&b[i].1),
+                )
+                .then_with(|| self.fun_form().cmp(&o.fun_form()))
+            }
+            // values of different kinds order by kind before any form compares them, so two
+            // descriptions, one finite and one not, cannot order apart from their kinds
+            _ if self.kind() != o.kind() => self.kind().cmp(&o.kind()),
+            _ if self.kind() == 5 => cmp_sets(self, o),
+            (CV::Sym(a), CV::Sym(b)) => a.cmp(b),
+            _ => self.kind().cmp(&o.kind()),
+        }
+    }
+}
+
+/// The most members two finite sets of one size may have for their order to list them
+const MAX_ORDER_LIST: u128 = 1 << 16;
+
+thread_local! {
+    /// The first pair of sets compared whose order TLC decides but this order cannot
+    /// follow: two of one size too large to list, or one set held in two forms. The
+    /// generator refuses a model once this is set
+    pub static UNDECIDED_ORDER: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Records that `a` and `b` were ordered without TLC's order, keeping the first pair
+fn undecided(a: &CV, b: &CV) {
+    UNDECIDED_ORDER.with(|u| {
+        let mut u = u.borrow_mut();
+        if u.is_none() {
+            let short = |v: &CV| {
+                let s = v.to_string();
+                match s.char_indices().nth(120) {
+                    Some((i, _)) => format!("{}...", &s[..i]),
+                    None => s,
+                }
+            };
+            *u = Some(format!("{} and {}", short(a), short(b)));
+        }
+    });
+}
+
+/// The members of a finite set of `n` members in order, when few enough to list
+fn listing(s: &CV, n: u128) -> Option<Vec<CV>> {
+    match s {
+        CV::Set(xs) => Some(xs.clone()),
+        _ if n <= MAX_ORDER_LIST => s.elems().ok(),
+        _ => None,
+    }
+}
+
+/// Two finite sets, either listed or described, in TLC's order: by size, then member by
+/// member in order. The order is total on the key (size, listed before unlisted, members,
+/// form), so sorting stays consistent; where that key departs from TLC, between sets of
+/// one size that cannot both be listed or one set held in two forms, the pair is recorded
+/// in `UNDECIDED_ORDER`
+fn cmp_sets(a: &CV, b: &CV) -> Ordering {
+    let (x, y) = (a.count().unwrap(), b.count().unwrap());
+    x.cmp(&y).then_with(|| {
+        if a == b {
+            return Ordering::Equal;
+        }
+        let form = || match (a, b) {
+            (CV::Set(p), CV::Set(q)) => p.cmp(q),
+            (CV::Sym(p), CV::Sym(q)) => p.cmp(q),
+            (CV::Set(_), _) => Ordering::Less,
+            _ => Ordering::Greater,
+        };
+        // decided when both list and their members differ, as equal members are one set
+        let (o, decided) = match (listing(a, x), listing(b, y)) {
+            (Some(p), Some(q)) => {
+                let o = p.cmp(&q);
+                (o, o.is_ne())
+            }
+            (Some(_), None) => (Ordering::Less, false),
+            (None, Some(_)) => (Ordering::Greater, false),
+            (None, None) => (Ordering::Equal, false),
+        };
+        if !decided {
+            undecided(a, b);
+        }
+        o.then_with(form)
+    })
+}
+
+impl PartialOrd for CV {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
     }
 }
 
@@ -459,6 +776,8 @@ impl fmt::Display for CV {
 /// A finite universe of constants with an index, for enums and bitsets
 #[derive(Debug)]
 pub struct Univ {
+    /// The members in value order, so that ranging over a bitset's members, and `CHOOSE`
+    /// taking the first that fits, follow TLC's order
     pub list: Vec<CV>,
     pub idx: BTreeMap<CV, usize>,
     /// For a universe inferred from Init rather than declared by TypeOK, the name that
@@ -467,7 +786,10 @@ pub struct Univ {
 }
 
 impl Univ {
-    pub fn new(list: Vec<CV>) -> Self {
+    /// A universe of `list`'s members, sorted and deduplicated
+    pub fn new(mut list: Vec<CV>) -> Self {
+        list.sort();
+        list.dedup();
         let idx = list
             .iter()
             .enumerate()

@@ -1,0 +1,29 @@
+host=code date=2026-12-02 12:09:28 CST workers=1 cfg=LiveLoop.cfg
+ 12:09:28 up 1 day, 22:13,  2 users,  load average: 112.44, 122.09, 118.69
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 75 and seed -9193641625171558657 with 1 worker on 24 cores with 1820MB heap and 24576MB offheap memory [pid: 3444092] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Starting... (2026-12-02 12:09:32)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 12:09:37.
+Checking temporal properties for the complete state space with 3 total distinct states at (2026-12-02 12:09:37)
+Error: Temporal property BackHome was violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Step line 7, col 9 to line 7, col 39 of module LiveLoop>
+x = 1
+
+State 3: <Step line 7, col 9 to line 7, col 39 of module LiveLoop>
+x = 2
+
+Back to state 2: <Step line 7, col 9 to line 7, col 39 of module LiveLoop>
+
+Finished checking temporal properties in 00s at 2026-12-02 12:09:38
+4 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 07s at (2026-12-02 12:09:38)
+Trace exploration spec path: ./LiveLoop_TTrace_1796234970.tla

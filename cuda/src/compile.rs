@@ -1,0 +1,372 @@
+//! Compiling a model's whole program (prelude, model, kernels) with NVRTC, and caching what
+//! NVRTC made on disk, so a second check of the same model loads its kernels without
+//! compiling. The cache key covers everything that changes the output: the source, the
+//! target, the options and NVRTC's own version
+//!
+//! Without NVRTC, [`compile_direct`] writes the same kernels as PTX with warpspec-ptx, which
+//! the driver compiles when it loads them
+
+use std::fmt;
+use std::path::Path;
+use std::time::Instant;
+
+use sha2::{Digest, Sha256};
+
+use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
+use warpspec_lir::ir::Module;
+use warpspec_ptx::Target;
+
+use crate::nvrtc::{Nvrtc, NvrtcError};
+use crate::{Model, Program};
+
+/// A model's kernels, compiled or read from the cache, with the model they were compiled
+/// from. Only [`compile`] makes one, so the state layout the search sizes its buffers by is
+/// always the one the kernels were built for
+#[derive(Clone, Debug)]
+pub struct Kernels {
+    model: Model,
+    program: Program,
+    arch: String,
+    cubin: Option<Vec<u8>>,
+    ptx: Option<String>,
+    key: String,
+    cached: bool,
+    compile_s: f64,
+    compiler: Compiler,
+}
+
+/// What made a model's kernels
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Compiler {
+    /// NVRTC, of this version as `major.minor`
+    Nvrtc(String),
+    /// warpspec-ptx's direct PTX emitter, the fallback when there is no NVRTC
+    DirectPtx,
+}
+
+impl fmt::Display for Compiler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Nvrtc(v) => write!(f, "NVRTC {v}"),
+            Self::DirectPtx => f.write_str("the built-in direct PTX emitter"),
+        }
+    }
+}
+
+impl Kernels {
+    /// The model they were compiled from
+    pub fn model(&self) -> &Model {
+        &self.model
+    }
+
+    /// Which kernels they are
+    pub fn program(&self) -> Program {
+        self.program
+    }
+
+    /// The target they were compiled for, such as `sm_120`
+    pub fn arch(&self) -> &str {
+        &self.arch
+    }
+
+    /// The machine code for the arch, which the driver loads without compiling again
+    pub fn cubin(&self) -> Option<&[u8]> {
+        self.cubin.as_deref()
+    }
+
+    /// The PTX, which the driver compiles for the GPU it runs on
+    pub fn ptx(&self) -> Option<&str> {
+        self.ptx.as_deref()
+    }
+
+    /// The cache key: a hash of everything that went into the compile
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Whether they came from the cache
+    pub fn cached(&self) -> bool {
+        self.cached
+    }
+
+    /// Seconds spent compiling, or reading the cache
+    pub fn compile_s(&self) -> f64 {
+        self.compile_s
+    }
+
+    /// What compiled them
+    pub fn compiler(&self) -> &Compiler {
+        &self.compiler
+    }
+}
+
+/// Why a model's kernels could not be had
+#[derive(Debug)]
+pub enum CompileError {
+    /// This NVRTC does not compile for the target, as a toolkit newer than an old GPU does not
+    UnsupportedArch {
+        arch: String,
+        /// NVRTC's version, as `major.minor`
+        nvrtc: String,
+        /// The compute capabilities it does compile for, such as 120 for sm_120, in order
+        supported: Vec<u32>,
+    },
+    /// The program did not compile; NVRTC's log says why
+    Compile { log: String },
+    /// No NVRTC, or an NVRTC call failed outside compilation
+    Nvrtc(NvrtcError),
+    /// The direct PTX emitter does not translate the model, or targets no such arch
+    Direct(Blocker),
+}
+
+impl fmt::Display for CompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedArch {
+                arch,
+                nvrtc,
+                supported,
+            } => {
+                write!(f, "NVRTC {nvrtc} does not compile for {arch}")?;
+                match (supported.first(), supported.last()) {
+                    (Some(lo), Some(hi)) => write!(f, "; it supports sm_{lo} to sm_{hi}"),
+                    _ => Ok(()),
+                }
+            }
+            Self::Compile { log } => write!(f, "NVRTC could not compile the model:\n{log}"),
+            Self::Nvrtc(e) => write!(f, "{e}"),
+            Self::Direct(b) => write!(f, "{b}"),
+        }
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+/// NVRTC's options for `arch`
+pub fn options(arch: &str) -> Vec<String> {
+    let mut o = vec![
+        format!("--gpu-architecture={arch}"),
+        "-std=c++17".to_string(),
+    ];
+    // the lowering uses __int128 for values wider than 64 bits; NVRTC accepts it only when
+    // asked, and only where the host's C++ has it
+    if !cfg!(windows) {
+        o.push("--device-int128".to_string());
+    }
+    o
+}
+
+/// The search kernels of `model` for `arch` (such as `sm_120`): from `cache`, a directory,
+/// when it holds them, else compiled with `nvrtc` and stored there
+pub fn compile(
+    nvrtc: &Nvrtc,
+    model: &Model,
+    arch: &str,
+    cache: Option<&Path>,
+) -> Result<Kernels, CompileError> {
+    compile_program(nvrtc, model, Program::Search, arch, cache)
+}
+
+/// `compile`, for the kernels `program` names
+pub fn compile_program(
+    nvrtc: &Nvrtc,
+    model: &Model,
+    program: Program,
+    arch: &str,
+    cache: Option<&Path>,
+) -> Result<Kernels, CompileError> {
+    let start = Instant::now();
+    let version = format!("{}.{}", nvrtc.version.0, nvrtc.version.1);
+    let src = model.program_source(program);
+    let opts = options(arch);
+    let key = {
+        let mut h = Sha256::new();
+        for part in [version.as_str(), arch, &opts.join(" "), &src] {
+            h.update((part.len() as u64).to_le_bytes());
+            h.update(part.as_bytes());
+        }
+        let d = h.finalize();
+        d.iter()
+            .take(10)
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+
+    if let Some(dir) = cache
+        && let Some((cubin, ptx)) = read_cached(dir, &key)
+    {
+        return Ok(Kernels {
+            model: model.clone(),
+            program,
+            arch: arch.to_string(),
+            cubin,
+            ptx,
+            key,
+            cached: true,
+            compile_s: start.elapsed().as_secs_f64(),
+            compiler: Compiler::Nvrtc(version.clone()),
+        });
+    }
+
+    // a target this NVRTC dropped fails here with what it does support, rather than as a
+    // compile error that reads like a fault in the model; an NVRTC that cannot list its
+    // targets leaves the check to the compile
+    if let (Some(cap), Ok(supported)) = (capability(arch), nvrtc.supported_archs())
+        && !supported.contains(&cap)
+    {
+        return Err(CompileError::UnsupportedArch {
+            arch: arch.to_string(),
+            nvrtc: version,
+            supported,
+        });
+    }
+    let out = nvrtc
+        .compile(&src, &format!("{}.cu", model.meta.name), &opts)
+        .map_err(|e| match e {
+            NvrtcError::Compile { log } => CompileError::Compile { log },
+            e => CompileError::Nvrtc(e),
+        })?;
+    if let Some(dir) = cache {
+        // a cache that cannot be written costs the next check a compile, nothing more
+        let _ = write_cached(dir, &key, out.cubin.as_deref(), out.ptx.as_deref());
+    }
+    Ok(Kernels {
+        model: model.clone(),
+        program,
+        arch: arch.to_string(),
+        cubin: out.cubin,
+        ptx: out.ptx,
+        key,
+        cached: false,
+        compile_s: start.elapsed().as_secs_f64(),
+        compiler: Compiler::Nvrtc(version),
+    })
+}
+
+/// The kernels of `model` for `arch` written as PTX by warpspec-ptx from `lir`, the model's
+/// IR (`warpspec_lir::lower` of the generator's Rust), with no NVRTC; the driver compiles the
+/// PTX when the search loads it. The PTX goes into `cache`, a directory, under a hash of
+/// itself, so an entry never goes stale and a hit says only that this exact PTX was made
+/// before
+pub fn compile_direct(
+    model: &Model,
+    lir: &Module,
+    arch: &str,
+    cache: Option<&Path>,
+) -> Result<Kernels, CompileError> {
+    let start = Instant::now();
+    if lir.meta.words != model.meta.words as u64 {
+        return Err(CompileError::Direct(Blocker::construct(
+            warpspec_ptx::BACKEND,
+            format!(
+                "the IR has {} words per state and the metadata {}",
+                lir.meta.words, model.meta.words
+            ),
+        )));
+    }
+    let target = Target::parse(arch).ok_or_else(|| {
+        CompileError::Direct(
+            Blocker::new(
+                Kind::Device,
+                format!(
+                    "the {} backend targets sm_{} and newer, not {arch}",
+                    warpspec_ptx::BACKEND,
+                    warpspec_ptx::MIN_SM
+                ),
+                "install NVRTC (`warpspec install-nvrtc`), or set WARPSPEC_ARCH if the GPU is not this arch",
+            )
+            .about(SubjectKind::Env, "WARPSPEC_ARCH"),
+        )
+    })?;
+    let ptx = warpspec_ptx::emit(lir, target).map_err(CompileError::Direct)?;
+    let key = {
+        let mut h = Sha256::new();
+        for part in ["warpspec-ptx", arch, &ptx] {
+            h.update((part.len() as u64).to_le_bytes());
+            h.update(part.as_bytes());
+        }
+        let d = h.finalize();
+        d.iter()
+            .take(10)
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let cached = cache.is_some_and(|dir| dir.join(format!("{key}.ptx")).is_file());
+    if let Some(dir) = cache
+        && !cached
+    {
+        // a cache that cannot be written costs nothing: the PTX is in hand
+        let _ = write_cached(dir, &key, None, Some(&ptx));
+    }
+    Ok(Kernels {
+        model: model.clone(),
+        // the emitter writes only the search's kernels, bfs.cuh's
+        program: Program::Search,
+        arch: arch.to_string(),
+        cubin: None,
+        ptx: Some(ptx),
+        key,
+        cached,
+        compile_s: start.elapsed().as_secs_f64(),
+        compiler: Compiler::DirectPtx,
+    })
+}
+
+/// The compute capability a target names, such as 120 for `sm_120`, `compute_120` or
+/// `sm_120a`
+fn capability(arch: &str) -> Option<u32> {
+    let rest = arch
+        .strip_prefix("sm_")
+        .or_else(|| arch.strip_prefix("compute_"))?;
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..digits].parse().ok()
+}
+
+type Cached = (Option<Vec<u8>>, Option<String>);
+
+/// The cached CUBIN and PTX under `key`, when there is at least one
+fn read_cached(dir: &Path, key: &str) -> Option<Cached> {
+    let cubin = std::fs::read(dir.join(format!("{key}.cubin"))).ok();
+    let ptx = std::fs::read_to_string(dir.join(format!("{key}.ptx"))).ok();
+    (cubin.is_some() || ptx.is_some()).then_some((cubin, ptx))
+}
+
+/// Stores what NVRTC made under `key`; each file goes in under a temporary name and is
+/// renamed into place, so a concurrent check never reads half a file
+fn write_cached(
+    dir: &Path,
+    key: &str,
+    cubin: Option<&[u8]>,
+    ptx: Option<&str>,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let put = |ext: &str, bytes: &[u8]| -> std::io::Result<()> {
+        let tmp = dir.join(format!("{key}.{ext}.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, dir.join(format!("{key}.{ext}")))
+    };
+    if let Some(c) = cubin {
+        put("cubin", c)?;
+    }
+    if let Some(p) = ptx {
+        put("ptx", p.as_bytes())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets_name_their_compute_capability() {
+        assert_eq!(capability("sm_120"), Some(120));
+        assert_eq!(capability("compute_75"), Some(75));
+        assert_eq!(capability("sm_90a"), Some(90));
+        assert_eq!(capability("sm_100f"), Some(100));
+        assert_eq!(capability("gfx90a"), None);
+        assert_eq!(capability("sm_"), None);
+    }
+}

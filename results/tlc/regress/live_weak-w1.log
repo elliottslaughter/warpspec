@@ -1,0 +1,28 @@
+host=code date=2026-12-02 10:05:56 CST workers=1 cfg=LiveWeak.cfg
+ 10:05:56 up 1 day, 20:10,  1 user,  load average: 43.28, 18.49, 8.69
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 8 and seed -2515117504300242533 with 1 worker on 24 cores with 1820MB heap and 24576MB offheap memory [pid: 3539663] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Starting... (2026-12-02 10:05:56)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 10:05:56.
+Checking temporal properties for the complete state space with 3 total distinct states at (2026-12-02 10:05:56)
+Error: Temporal property EventuallyHit was violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+/\ x = 0
+/\ hit = FALSE
+
+State 2: <Toggle line 8, col 11 to line 8, col 45 of module LiveStrong>
+/\ x = 1
+/\ hit = FALSE
+
+Back to state 1: <Toggle line 8, col 11 to line 8, col 45 of module LiveStrong>
+
+Finished checking temporal properties in 00s at 2026-12-02 10:05:56
+4 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 00s at (2026-12-02 10:05:56)
+Trace exploration spec path: ./LiveStrong_TTrace_1796227556.tla

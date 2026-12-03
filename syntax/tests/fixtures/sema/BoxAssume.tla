@@ -1,0 +1,3 @@
+---- MODULE BoxAssume ----
+THEOREM []ASSUME TRUE PROVE TRUE
+====

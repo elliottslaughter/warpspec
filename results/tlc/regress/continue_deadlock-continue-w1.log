@@ -1,0 +1,32 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 115 and seed 8021341946128889483 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 1268048] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/code/tla-gpu-model-checker/cli/tests/specs/ContinueDeadlock.tla
+Parsing file /tmp/tlc-4694114903885792525/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Semantic processing of module Naturals
+Semantic processing of module ContinueDeadlock
+Linting of module ContinueDeadlock
+Starting... (2026-12-02 22:14:50)
+Computing initial states...
+Finished computing initial states: 2 distinct states generated at 2026-12-02 22:14:50.
+Error: Invariant NotTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Next line 10, col 12 to line 10, col 26 of module ContinueDeadlock>
+x = 1
+
+State 3: <Next line 9, col 12 to line 9, col 35 of module ContinueDeadlock>
+x = 2
+
+Error: Deadlock reached.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 10
+
+State 2: <Next line 11, col 12 to line 11, col 28 of module ContinueDeadlock>
+x = 11
+
+5 states generated, 5 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 00s at (2026-12-02 22:14:50)

@@ -1,0 +1,23 @@
+{
+  "name": "warpspec-win32-x64-msvc",
+  "version": "0.1.0",
+  "description": "The Windows x64 binaries for warpspec: warpspec.exe and its generator, tla-gpu-gen.exe",
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "warpspec.exe",
+    "tla-gpu-gen.exe",
+    "LICENSE",
+    "THIRD_PARTY_LICENSES.md"
+  ],
+  "license": "Apache-2.0",
+  "preferUnplugged": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/praveenperera/warpspec.git"
+  }
+}

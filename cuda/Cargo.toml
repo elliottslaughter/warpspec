@@ -1,0 +1,21 @@
+[package]
+name = "warpspec-cuda"
+description = "CUDA C++ BFS backend for warpspec: models compiled in-process with NVRTC, no per-spec rustc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# NVRTC and the CUDA driver are loaded at run time, so the crate builds on every platform
+# and links nothing of CUDA
+[dependencies]
+eyre = "0.6"
+libloading = "0.9"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+warpspec-lir = { path = "../lir" }
+warpspec-ptx = { path = "../ptx" }
+
+[dev-dependencies]
+tempfile = "3"

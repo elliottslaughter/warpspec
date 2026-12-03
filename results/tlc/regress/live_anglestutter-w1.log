@@ -1,0 +1,22 @@
+host=code date=2026-12-02 12:09:42 CST workers=1 cfg=LiveReviewAngleStutter.cfg
+ 12:09:42 up 1 day, 22:14,  2 users,  load average: 113.50, 121.83, 118.66
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 85 and seed 5203960455518901739 with 1 worker on 24 cores with 1820MB heap and 24576MB offheap memory [pid: 3446384] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Starting... (2026-12-02 12:09:51)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 12:09:55.
+Checking temporal properties for the complete state space with 1 total distinct states at (2026-12-02 12:09:55)
+Error: Temporal property RepeatedAngle was violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+x = 0
+
+State 2: Stuttering
+Finished checking temporal properties in 00s at 2026-12-02 12:09:55
+2 states generated, 1 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 1.
+Finished in 11s at (2026-12-02 12:09:55)
+Trace exploration spec path: ./LiveReview_TTrace_1796234984.tla

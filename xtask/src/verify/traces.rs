@@ -1,6 +1,7 @@
 //! `cargo xtask verify traces`: compares the counterexample traces of the generated CPU
 //! checker with TLC's for each cfg whose single-worker TLC log prints a counterexample,
-//! using the host binaries `verify sweep-check` built into `model/sweep/`
+//! using the host binaries `verify sweep-check` built into `model/sweep/`, or with
+//! `--warpspec` those `warpspec check --gpu` reconstructs on the Metal backend
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,6 +15,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::util::{self, Catalog, Waited, capture, py_splitlines, py_strip, say, strip_ansi};
+use crate::verify::trace_validate::oracle::bare_identifiers;
 
 /// The header of `results/gen/trace-check.tsv`
 pub const TRACE_HEADER: &str = "cfg\ttlc states\tour states\tnote\tverdict";
@@ -26,8 +28,72 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
     ),
     ("specs/regress/TraceRich.cfg", "regress/trace_rich-w1.log"),
     (
+        "specs/regress/TraceActionNames.cfg",
+        "regress/trace_action_names-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundLt.cfg",
+        "regress/inv_bound_lt-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundLe.cfg",
+        "regress/inv_bound_le-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundIn.cfg",
+        "regress/inv_bound_in-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundNat.cfg",
+        "regress/inv_bound_nat-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundInit.cfg",
+        "regress/inv_bound_init-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundCon.cfg",
+        "regress/inv_bound_con-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundConViol.cfg",
+        "regress/inv_bound_con_viol-w1.log",
+    ),
+    (
+        "specs/regress/InvBoundSeen.cfg",
+        "regress/inv_bound_seen-w1.log",
+    ),
+    (
         "specs/regress/TraceValues.cfg",
         "regress/trace_values-w1.log",
+    ),
+    (
+        "specs/regress/ParamStateTrace.cfg",
+        "regress/param_state_trace-w1.log",
+    ),
+    (
+        "specs/regress/VariantMsgsTrace.cfg",
+        "regress/variant_msgs_trace-w1.log",
+    ),
+    (
+        "specs/regress/ChooseNoneInv.cfg",
+        "regress/choose_none_inv-w1.log",
+    ),
+    (
+        "specs/regress/ChooseNoneTuple.cfg",
+        "regress/choose_none_tuple-w1.log",
+    ),
+    (
+        "specs/regress/IntBelowInitInv.cfg",
+        "regress/int_below_init_inv-w1.log",
+    ),
+    (
+        "specs/regress/MixedEnumBoolEq.cfg",
+        "regress/mixed_enum_bool_eq-w1.log",
+    ),
+    (
+        "specs/regress/GuardedEnumCounter.cfg",
+        "regress/guarded_enum_counter-w1.log",
     ),
 ];
 
@@ -40,6 +106,8 @@ pub struct TraceOpts {
     pub tsv: PathBuf,
     /// Per-model timeout
     pub timeout: Duration,
+    /// Trace with this `warpspec` binary's Metal backend instead of the sweep's host binaries
+    pub metal: Option<PathBuf>,
 }
 
 /// One state in a parsed TLC counterexample trace
@@ -58,13 +126,18 @@ fn log_of(root: &Path, cfg: &str) -> PathBuf {
 }
 
 static SAFETY_TRACE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"Error: (?:Invariant (\S+) is violated|Deadlock reached)").expect("static regex")
+    Regex::new(
+        r"Error: (?:Invariant (\S+) is violated|Evaluating invariant (\S+) failed|Deadlock reached)",
+    )
+    .expect("static regex")
 });
 
 /// The safety failure a counterexample ends at
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Violation {
     Invariant(String),
+    /// Evaluating the invariant raised an error
+    EvalError(String),
     Deadlock,
 }
 
@@ -72,6 +145,7 @@ impl std::fmt::Display for Violation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invariant(name) => write!(f, "invariant {name}"),
+            Self::EvalError(name) => write!(f, "error evaluating invariant {name}"),
             Self::Deadlock => f.write_str("deadlock"),
         }
     }
@@ -79,20 +153,99 @@ impl std::fmt::Display for Violation {
 
 fn parse_tlc_violation(text: &str) -> Option<Violation> {
     let caps = SAFETY_TRACE.captures(text)?;
-    match caps.get(1) {
-        Some(name) => Some(Violation::Invariant(name.as_str().to_string())),
-        None => Some(Violation::Deadlock),
+    if let Some(name) = caps.get(1) {
+        return Some(Violation::Invariant(name.as_str().to_string()));
     }
+    if let Some(name) = caps.get(2) {
+        // TLC ends the sentence with a period the name does not include
+        return Some(Violation::EvalError(
+            name.as_str().trim_end_matches('.').to_string(),
+        ));
+    }
+    Some(Violation::Deadlock)
 }
 
 fn parse_our_violation(ours: &Value) -> Option<Violation> {
     let v = ours.get("violation")?;
+    let name = || Some(v.get("name").and_then(Value::as_str)?.to_string());
     match v.get("kind").and_then(Value::as_str)? {
-        "invariant" => Some(Violation::Invariant(
-            v.get("name").and_then(Value::as_str)?.to_string(),
-        )),
+        "invariant" => Some(Violation::Invariant(name()?)),
+        "invariant evaluation error" => Some(Violation::EvalError(name()?)),
         "deadlock" => Some(Violation::Deadlock),
         _ => None,
+    }
+}
+
+/// A `warpspec check --json` report in the runner's trace shape: `{"violation": {"kind",
+/// "name"}, "trace"}`
+fn report_as_trace(report: &Value) -> Value {
+    let str_at = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    let violation = match report.get("result").and_then(Value::as_str) {
+        Some("deadlock") => serde_json::json!({"kind": "deadlock", "name": null}),
+        Some("violation") => serde_json::json!({
+            "kind": "invariant",
+            "name": report.get("violation").and_then(|v| str_at(v, "property")),
+        }),
+        Some("error") => {
+            let e = report.get("error").unwrap_or(&Value::Null);
+            let kind = match str_at(e, "kind").as_deref() {
+                Some("evaluation") => "invariant evaluation error",
+                _ => "invariant encoding overflow",
+            };
+            serde_json::json!({"kind": kind, "name": str_at(e, "invariant")})
+        }
+        _ => Value::Null,
+    };
+    serde_json::json!({"violation": violation, "trace": report.get("trace").cloned().unwrap_or(Value::Null)})
+}
+
+/// Traces `cfg` with `warpspec check --gpu --skip-liveness --json`, which must run on the
+/// Metal backend
+fn run_metal(
+    catalog: &Catalog,
+    warpspec: &Path,
+    cfg: &str,
+    timeout: Duration,
+) -> Result<Result<Value, String>> {
+    let (spec, cfg_file) = match catalog.get(cfg) {
+        Ok(m) => (m.spec.clone(), m.cfg.clone()),
+        Err(e) => return Ok(Err(e.to_string())),
+    };
+    let mut cmd = Command::new(warpspec);
+    // TLC's counterexamples here are safety ones, which a cfg's liveness PROPERTIES leave as
+    // they are, and Metal checks safety only
+    cmd.arg("check")
+        .arg(&spec)
+        .arg(&cfg_file)
+        .args(["--gpu", "--skip-liveness", "--json"]);
+    let c = match capture(&mut cmd, Some(timeout))? {
+        Waited::Done(c) => c,
+        Waited::TimedOut => return Ok(Err(format!("over {} s", timeout.as_secs()))),
+    };
+    let report: Value = match serde_json::from_str(c.stdout.trim()) {
+        Ok(v) => v,
+        Err(e) => return Ok(Err(format!("no JSON report ({e})"))),
+    };
+    if report.get("backend").and_then(Value::as_str) != Some("metal") {
+        let why = report
+            .pointer("/error/message")
+            .or_else(|| report.get("notes"))
+            .map(Value::to_string)
+            .unwrap_or_default();
+        return Ok(Err(format!("not checked on Metal: {why}")));
+    }
+    match report.get("result").and_then(Value::as_str) {
+        Some("ok") => Ok(Err("no failure".into())),
+        _ if report.get("trace").is_none_or(Value::is_null) => {
+            let why = report
+                .pointer("/error/message")
+                .filter(|m| !m.is_null())
+                .or_else(|| report.get("notes"))
+                .map(Value::to_string)
+                .unwrap_or_default();
+            Ok(Err(format!("no trace: {why}")))
+        }
+        _ => Ok(Ok(report_as_trace(&report))),
     }
 }
 
@@ -105,6 +258,15 @@ fn has_safety_trace(root: &Path, cfg: &str) -> bool {
     parse_tlc_violation(&text).is_some()
 }
 
+/// The operator an action header names: TLC 1.8 and later print a split action with its
+/// constant arguments (`Send(p1,0)`), TLC 1.7 and warpspec the bare operator (`Send`)
+fn bare_action(header: &str) -> String {
+    header
+        .split_once('(')
+        .map_or(header, |(op, _)| op)
+        .to_string()
+}
+
 /// Parses the states of the counterexample a TLC log prints
 pub fn parse_tlc_trace(text: &str) -> Vec<TlcState> {
     let mut states: Vec<TlcState> = Vec::new();
@@ -113,6 +275,17 @@ pub fn parse_tlc_trace(text: &str) -> Vec<TlcState> {
     for line in text.lines() {
         if line.starts_with("Error: The behavior up to this point is:") {
             on = true;
+            continue;
+        }
+        // an initial state that violates an invariant is printed alone, with no State header
+        if line.starts_with("Error: Invariant ")
+            && line.ends_with(" is violated by the initial state:")
+        {
+            on = true;
+            states.push(TlcState {
+                action: "Initial predicate".into(),
+                vars: BTreeMap::new(),
+            });
             continue;
         }
         if !on {
@@ -124,7 +297,7 @@ pub fn parse_tlc_trace(text: &str) -> Vec<TlcState> {
         if line.starts_with("State ") {
             if let Some((_, after)) = line.split_once('<') {
                 let inner = after.trim_end_matches('>');
-                let action = inner.split(" line ").next().unwrap_or(inner).to_string();
+                let action = bare_action(inner.split(" line ").next().unwrap_or(inner));
                 states.push(TlcState {
                     action,
                     vars: BTreeMap::new(),
@@ -281,15 +454,7 @@ fn run_host(hosts: &[PathBuf], cfg: &str, timeout: Duration) -> Result<Result<Va
     let name = format!("s_{}", util::slug(cfg));
     for host in hosts {
         let mut cmd = Command::new(host);
-        cmd.args([
-            "gen-cpu-bfs",
-            "--model",
-            &name,
-            "--threads",
-            "4",
-            "--slots",
-            &(1u64 << 24).to_string(),
-        ]);
+        cmd.args(["gen-cpu-bfs", "--model", &name, "--threads", "4"]);
         let c = match capture(&mut cmd, Some(timeout))? {
             Waited::Done(c) => c,
             Waited::TimedOut => return Ok(Err(format!("over {} s", timeout.as_secs()))),
@@ -314,7 +479,8 @@ fn run_host(hosts: &[PathBuf], cfg: &str, timeout: Duration) -> Result<Result<Va
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StateMatch {
-    /// TLC printed an ALIAS whose fields do not overlap the model's state variables
+    /// TLC printed an ALIAS whose fields do not overlap the trace's, as a sweep runner's
+    /// unaliased trace does (`warpspec check` prints the ALIAS's fields as TLC does)
     Alias,
     /// Every shared variable matches canonically on every step
     Exact,
@@ -347,42 +513,25 @@ fn compare_states(steps: &[Value], tlc: &[TlcState]) -> StateMatch {
     }
 }
 
+/// A step's variables as TLA+ text: under an ALIAS, `tla` holds the ALIAS's fields and
+/// `unaliased` the state's own
+fn state_tla(step: &Value) -> Option<&serde_json::Map<String, Value>> {
+    step.get("unaliased")
+        .and_then(|u| u.get("tla"))
+        .or_else(|| step.get("tla"))
+        .and_then(Value::as_object)
+}
+
 /// Extracts bare TLA+ identifiers from printed state values that are model values (excluding
 /// string literals, booleans and record field names before `|->`)
 fn model_values_in(steps: &[Value]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for step in steps {
-        let Some(tla) = step.get("tla").and_then(Value::as_object) else {
+        let Some(tla) = state_tla(step) else {
             continue;
         };
         for val in tla.values().filter_map(Value::as_str) {
-            let b = val.as_bytes();
-            let mut i = 0;
-            while i < b.len() {
-                if b[i] == b'"' {
-                    i += 1;
-                    while i < b.len() && b[i] != b'"' {
-                        i += if b[i] == b'\\' { 2 } else { 1 };
-                    }
-                    i = (i + 1).min(b.len());
-                } else if b[i].is_ascii_alphabetic() || b[i] == b'_' {
-                    let start = i;
-                    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-                        i += 1;
-                    }
-                    let ident = &val[start..i];
-                    let mut j = i;
-                    while j < b.len() && b[j].is_ascii_whitespace() {
-                        j += 1;
-                    }
-                    let is_record_field = val[j..].starts_with("|->");
-                    if !is_record_field && ident != "TRUE" && ident != "FALSE" {
-                        out.insert(ident.to_string());
-                    }
-                } else {
-                    i += 1;
-                }
-            }
+            bare_identifiers(val, &mut out);
         }
     }
     out
@@ -434,7 +583,7 @@ fn verify_alternate_with_tlc(
         tla_src.push_str(&format!("CONSTANTS {}\n", mvs.join(", ")));
     }
     for (idx, step) in steps.iter().enumerate() {
-        let Some(tla) = step.get("tla").and_then(Value::as_object) else {
+        let Some(tla) = state_tla(step) else {
             return Err(format!("state {} missing tla map", idx + 1));
         };
         if tla.is_empty() {
@@ -546,13 +695,25 @@ fn verify_alternate_with_tlc(
     res
 }
 
-fn check_one(root: &Path, hosts: &[PathBuf], cfg: &str, timeout: Duration) -> Result<String> {
+/// Where traces come from: the sweep's host binaries, or a `warpspec` binary on Metal with
+/// the catalog that finds each cfg's spec
+enum Tracer {
+    Hosts(Vec<PathBuf>),
+    Metal(PathBuf, Box<Catalog>),
+}
+
+fn check_one(root: &Path, tracer: &Tracer, cfg: &str, opts: &TraceOpts) -> Result<String> {
+    let timeout = opts.timeout;
     let log = log_of(root, cfg);
     let raw = fs::read(&log).wrap_err_with(|| format!("reading TLC log {}", log.display()))?;
     let log_text = String::from_utf8_lossy(&raw);
     let tlc_viol = parse_tlc_violation(&log_text);
     let tlc = parse_tlc_trace(&log_text);
-    let ours = match run_host(hosts, cfg, timeout)? {
+    let ran = match tracer {
+        Tracer::Metal(w, catalog) => run_metal(catalog, w, cfg, timeout)?,
+        Tracer::Hosts(hosts) => run_host(hosts, cfg, timeout)?,
+    };
+    let ours = match ran {
         Ok(v) => v,
         Err(why) => return Ok(format!("{cfg}\t{}\t-\t{why}\tFAIL", tlc.len())),
     };
@@ -646,11 +807,14 @@ pub fn trace_check(root: &Path, opts: &TraceOpts) -> Result<bool> {
         }
     };
 
-    let host_bins = hosts(&root.join("model/sweep"))?;
+    let tracer = match &opts.metal {
+        Some(w) => Tracer::Metal(w.clone(), Box::new(Catalog::load(root)?)),
+        None => Tracer::Hosts(hosts(&root.join("model/sweep"))?),
+    };
     let mut lines = vec![TRACE_HEADER.to_string()];
     let mut passed = 0usize;
     for cfg in &cfgs {
-        let line = check_one(root, &host_bins, cfg, opts.timeout)?;
+        let line = check_one(root, &tracer, cfg, opts)?;
         if line.ends_with("\tPASS") {
             passed += 1;
         }
@@ -667,6 +831,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_tlc_initial_state_violation() {
+        let log = "\
+Computing initial states...
+Error: Invariant Inv is violated by the initial state:
+x = 5
+
+Finished in 00s at (2026-12-02 11:39:48)
+";
+        let trace = parse_tlc_trace(log);
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0].action, "Initial predicate");
+        assert_eq!(trace[0].vars["x"], "5");
+        assert_eq!(
+            parse_tlc_violation(log),
+            Some(Violation::Invariant("Inv".into()))
+        );
+    }
+
+    #[test]
     fn parses_tlc_trace_with_multiline_values() {
         let log = "\
 Error: Invariant Safe is violated.
@@ -680,13 +863,18 @@ State 2: <Step line 10, col 1 to line 12, col 5 of module M>
 /\\ x = {2, 1}
 /\\ r = [b |-> 2, a |-> 1]
 
+State 3: <Send(p1,\"a\") line 14, col 1 to line 15, col 5 of module M>
+/\\ x = {2, 1}
+/\\ r = [b |-> 2, a |-> 1]
+
 4 states generated, 3 distinct states found
 ";
         let trace = parse_tlc_trace(log);
-        assert_eq!(trace.len(), 2);
+        assert_eq!(trace.len(), 3);
         assert_eq!(trace[0].action, "Initial predicate");
         assert_eq!(trace[0].vars["r"], "[a |-> 1, b |-> 2]");
         assert_eq!(trace[1].action, "Step");
+        assert_eq!(trace[2].action, "Send");
         assert_eq!(
             canon_tla(&trace[0].vars["x"]),
             canon_tla(&trace[1].vars["x"])

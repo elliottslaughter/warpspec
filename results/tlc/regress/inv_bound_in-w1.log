@@ -1,0 +1,39 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 55 and seed 1038198633061154394 with 1 worker on 24 cores with 1820MB heap and 24576MB offheap memory [pid: 3149375] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-cov-inv-bounds-caf3d1569bcad86a/specs/regress/InvBoundIn.tla
+Parsing file /tmp/tlc-4210625191354171795/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-4210625191354171795/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-4210625191354171795/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-4210625191354171795/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-4210625191354171795/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/FiniteSets.tla (file:/home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-cov-inv-bounds-caf3d1569bcad86a/tools/tlapm-lib/FiniteSets.tla)
+Parsing file /tmp/tlc-4210625191354171795/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module InvBoundIn
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module InvBoundIn
+Starting... (2026-12-02 11:39:30)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 11:39:31.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Next line 7, col 9 to line 7, col 27 of module InvBoundIn>
+x = 1
+
+State 3: <Next line 7, col 9 to line 7, col 27 of module InvBoundIn>
+x = 2
+
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 09s at (2026-12-02 11:39:31)
+Trace exploration spec path: ./InvBoundIn_TTrace_1796233162.tla

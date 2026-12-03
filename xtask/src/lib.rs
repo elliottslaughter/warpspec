@@ -4,10 +4,12 @@
 pub mod bench;
 pub mod build;
 pub mod cli;
+pub mod fuzz;
 // `gen` is a reserved word in edition 2024
 #[path = "gen.rs"]
 pub mod generate;
 pub mod gpu_run;
+pub mod ptx_sweep;
 pub mod scan;
 pub mod submit;
 pub mod tlc;

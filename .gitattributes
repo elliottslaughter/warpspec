@@ -1,0 +1,4 @@
+# check every file out byte for byte on every platform, so a Windows build embeds the same
+# host sources and bundled modules as a Linux one, and the bundled modules that upstream
+# writes with CRLF keep it
+* -text

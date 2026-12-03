@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
-use tla_mc::ast::{Ast, Def, Module};
+use warpspec_syntax::lower::{Ast, Def, Module};
 
 /// The name a refused operator's body is rewritten to call; it is not an identifier, so no
 /// module can define or write it
@@ -20,10 +20,18 @@ macro_rules! bundle {
 }
 
 /// (module name, source): CommunityModules at `cbf7a66`, TLC's `TLCExt` and `Randomization`
-/// from tla2tools.jar v1.8.0 (`40a7882`), and TLC's `Bags` with `EXTENDS TLC`, as tla-mc
-/// vendors it; theorem modules are left out, since no model evaluates them
+/// from tla2tools.jar v1.8.0 (`40a7882`), TLC's `Bags` with `EXTENDS TLC`, as tla-mc vendored
+/// it, and the TLAPS proof modules from tlapm (`8759f9c`); the proof modules are loaded only so
+/// a spec that extends one checks, since no model evaluates them
 const SOURCES: &[(&str, &str)] = bundle![
     "" / "Bags",
+    "tlapm/" / "TLAPS",
+    "tlapm/" / "NaturalsInduction",
+    "tlapm/" / "WellFoundedInduction",
+    "tlapm/" / "FiniteSetTheorems",
+    "tlapm/" / "SequenceTheorems",
+    "CommunityModules/" / "SequencesExtTheorems",
+    "CommunityModules/" / "FunctionTheorems",
     "tla2tools/" / "TLCExt",
     "tla2tools/" / "Randomization",
     "CommunityModules/" / "BagsExt",
@@ -51,15 +59,22 @@ const SOURCES: &[(&str, &str)] = bundle![
     "CommunityModules/" / "VectorClocks",
 ];
 
+/// Every built-in module, as (name, source)
+pub fn all() -> impl Iterator<Item = (&'static str, &'static str)> {
+    SOURCES.iter().copied()
+}
+
 /// The built-in source of module `name`
 pub fn source(name: &str) -> Option<&'static str> {
     SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
 }
 
-/// Operators whose result the generator cannot reproduce, as TLC replaces them with Java:
-/// their TLA+ definitions are placeholders (`TRUE`, `CHOOSE v : TRUE`) for I/O, randomness,
-/// the current trace or TLC's registers, TLCCache reuses a value TLC computed earlier, or
-/// they format or order values the way TLC's Java does rather than as the definition says.
+/// Operators TLC replaces with Java whose TLA+ definitions do not say what the Java does:
+/// they are placeholders (`TRUE`, `CHOOSE v : TRUE`) for I/O, randomness, the current trace
+/// or TLC's registers, TLCCache reuses a value TLC computed earlier, or they format or order
+/// values the way TLC's Java does rather than as the definition says. The definition is never
+/// staged: on constant arguments, `const_eval::Builtins::java` computes what the Java does
+/// for SetToSeq, IOEnv, atoi, the Json operators and CSVWrite, and every other call is refused.
 /// TestRandomSetOfSubsets is not overridden itself, but calls RandomSetOfSubsets. TLC binds an override by module and operator
 /// name, wherever the module's source comes from, so these are refused for a module of
 /// that name read from disk as well
@@ -156,7 +171,7 @@ enum Binding {
 
 /// Operators TLC overrides in Java that the evaluator implements itself as TLC does, by module:
 /// Graphs' AreConnectedIn (directed reachability; the definition ranges over the infinite
-/// Seq(G.node)), Bitwise's `^^`, `&` and `|` (read as `\ominus`; the machine operations
+/// Seq(G.node)), Bitwise's `^^`, `&` and `|` (the machine operations
 /// of the helpers Xor, And and Or, where the definitions recurse on the bits), Bitwise's
 /// shiftR and Not (32-bit logical shift and complement, which differ from the definitions
 /// for a negative argument), SequencesExt's LongestCommonPrefix, and DyadicRationals'
@@ -165,16 +180,17 @@ const NATIVE: &[(&str, &str, Binding)] = &[
     ("Graphs", "AreConnectedIn", Binding::Operator),
     ("Bitwise", "^^", Binding::Helper),
     ("Bitwise", "&", Binding::Helper),
-    ("Bitwise", "\\ominus", Binding::Helper),
+    ("Bitwise", "|", Binding::Helper),
     ("Bitwise", "shiftR", Binding::Operator),
     ("Bitwise", "Not", Binding::Operator),
     ("SequencesExt", "LongestCommonPrefix", Binding::Operator),
     ("DyadicRationals", "Reduce", Binding::Operator),
 ];
 
-/// Whether `src`, the source of module `name`, is the built-in text
+/// Whether `src`, the source of module `name`, is the built-in text. Line endings are not
+/// compared, so a copy checked out with CRLF line endings, as git does on Windows, still is
 pub fn is_builtin_text(name: &str, src: &str) -> bool {
-    source(name) == Some(src)
+    source(name).is_some_and(|b| b.lines().eq(src.lines()))
 }
 
 /// The operators of `NATIVE` whose definition in scope is their module's own: the last
@@ -204,6 +220,12 @@ pub fn natives(
         .collect()
 }
 
+/// Whether the generator computes operator `op` of module `module` natively, as TLC's Java
+/// override does, when it is in scope
+pub fn has_native(module: &str, op: &str) -> bool {
+    NATIVE.iter().any(|(m, o, _)| *m == module && *o == op)
+}
+
 /// Whether TLC overrides operator `op` of module `module` in a way the generator refuses
 pub fn refused(module: &str, op: &str) -> bool {
     REFUSED
@@ -223,19 +245,23 @@ pub fn is_override_error(e: &str) -> bool {
     e.contains(OVERRIDE_ERROR)
 }
 
-/// Rewrites the body of each refused operator of `m` to fail staging with its name, so a
-/// model that evaluates one is refused and one that never does still generates
+/// Rewrites the body of each refused operator of `m` to call `JAVA_OVERRIDE` with its name
+/// and its value parameters, so the generator computes the Java's result on constant
+/// arguments where `const_eval` can, and otherwise refuses a model that evaluates it; one
+/// that never does still generates
 pub fn refuse_overrides(m: &mut Module) {
     for d in &mut m.defs {
         if refused(&m.name, &d.name) {
+            let mut args = vec![Ast::Str(format!("{}!{}", m.name, d.name))];
+            // an operator parameter is no value, so the call stays refused
+            if d.op_arity.iter().all(|&k| k == 0) {
+                args.extend(d.params.iter().map(|p| Ast::Ident(p.clone())));
+            }
             *d = Rc::new(Def {
                 name: d.name.clone(),
                 params: d.params.clone(),
                 op_arity: d.op_arity.clone(),
-                body: Ast::Apply(
-                    JAVA_OVERRIDE.into(),
-                    vec![Ast::Str(format!("{}!{}", m.name, d.name))],
-                ),
+                body: Ast::Apply(JAVA_OVERRIDE.into(), args),
             });
         }
     }
@@ -260,6 +286,19 @@ mod tests {
                 });
             assert_eq!(named, Some(*name));
         }
+    }
+
+    #[test]
+    fn builtin_text_ignores_line_endings() {
+        let lf = source("Folds").expect("Folds is bundled");
+        let crlf = lf.replace("\r\n", "\n").replace('\n', "\r\n");
+        assert!(is_builtin_text("Folds", lf));
+        assert!(is_builtin_text("Folds", &crlf));
+        assert!(!is_builtin_text(
+            "Folds",
+            &lf.replacen("MapThenFoldSet", "MapThenFold", 1)
+        ));
+        assert!(!is_builtin_text("Folds", ""));
     }
 
     #[test]

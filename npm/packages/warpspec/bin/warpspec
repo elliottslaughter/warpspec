@@ -11,11 +11,16 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const INSTALL_SH =
-  "curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/install.sh | sh";
+const WINDOWS = process.platform === "win32";
+const INSTALL = WINDOWS
+  ? 'powershell -ExecutionPolicy Bypass -c "irm https://github.com/praveenperera/warpspec/releases/latest/download/install.ps1 | iex"'
+  : "curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/install.sh | sh";
 const FROM_SOURCE =
   "cargo install --locked --git https://github.com/praveenperera/warpspec warpspec tla-gpu-gen";
-const SUPPORTED = "Linux x64 and arm64 with glibc 2.28 or newer, and macOS on Apple silicon";
+const SUPPORTED =
+  "Linux x64 and arm64 with glibc 2.28 or newer, macOS on Apple silicon and Intel, and Windows x64";
+// the binaries' file names in the platform package
+const EXE = WINDOWS ? ".exe" : "";
 
 /** @param {string[]} lines */
 function fail(lines) {
@@ -57,11 +62,7 @@ function packageName() {
   const { platform, arch } = process;
   if (platform === "darwin") {
     if (arch === "arm64") return "warpspec-darwin-arm64";
-    if (arch === "x64") {
-      unsupported(
-        "Intel Macs have no release binary; on Apple silicon, run an arm64 Node rather than one under Rosetta."
-      );
-    }
+    if (arch === "x64") return "warpspec-darwin-x64";
   }
   if (platform === "linux" && (arch === "x64" || arch === "arm64")) {
     const glibc = glibcVersion();
@@ -73,6 +74,7 @@ function packageName() {
     }
     return `warpspec-linux-${arch}-gnu`;
   }
+  if (platform === "win32" && arch === "x64") return "warpspec-win32-x64-msvc";
   return unsupported(`no binary for ${platform} ${arch}.`);
 }
 
@@ -86,12 +88,12 @@ function binaryPath() {
       `the ${name} package is not installed.`,
       "It is an optional dependency, so --omit=optional, --no-optional or a lockfile made",
       "on another platform leaves it out. Reinstall without those, or install with:",
-      `  ${INSTALL_SH}`,
+      `  ${INSTALL}`,
     ]);
   }
 
-  const bin = path.join(dir, "warpspec");
-  for (const file of [bin, path.join(dir, "tla-gpu-gen")]) {
+  const bin = path.join(dir, `warpspec${EXE}`);
+  for (const file of [bin, path.join(dir, `tla-gpu-gen${EXE}`)]) {
     if (!fs.existsSync(file)) {
       fail([`${name} has no ${path.basename(file)} at ${file}; reinstall warpspec.`]);
     }
@@ -112,11 +114,14 @@ function binaryPath() {
 const child = spawn(binaryPath(), process.argv.slice(2), { stdio: "inherit" });
 
 // a terminal's Ctrl-C reaches the child through the process group; a signal sent to this
-// process alone is passed on, and the child's exit decides how this one exits
+// process alone is passed on, and the child's exit decides how this one exits. On Windows the
+// console sends Ctrl-C to the child itself, and child.kill would terminate it outright, so the
+// shim only waits for it to exit
 /** @type {NodeJS.Signals[]} */
 const forwarded = ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
 const handlers = forwarded.map((signal) => {
   const handler = () => {
+    if (WINDOWS) return;
     try {
       child.kill(signal);
     } catch {

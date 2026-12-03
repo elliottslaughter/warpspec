@@ -19,7 +19,7 @@ use color_eyre::eyre::{Result, bail, eyre};
 use serde_json::{Value, json};
 
 use crate::fairstep::{At, Desc, Flags, LiveModel, Need, Rec, Sweep, Tally, ctl};
-use crate::generated::{GenSink, LiveCheck, Spec, check, summary};
+use crate::generated::{GenSink, LiveCheck, Spec, check, mask_deadlock, summary};
 use crate::{ERR_ENCODING, Totals};
 
 /// Where the coloring pass runs its steps
@@ -39,11 +39,25 @@ pub enum LiveEngine {
 #[derive(clap::Args, Clone, Copy, Debug)]
 pub struct LiveCaps {
     /// Most states the coloring pass records, up to 2^32 - 1 since state ids are 32 bits
-    #[arg(long, default_value_t = 1 << 24, value_parser = clap::value_parser!(u64).range(1..=u32::MAX as u64))]
+    #[arg(long, default_value_t = LiveCaps::DEFAULT.live_states, value_parser = clap::value_parser!(u64).range(1..=u32::MAX as u64))]
     pub live_states: u64,
     /// Most edges the coloring pass records, stuttering steps included
-    #[arg(long, default_value_t = 1 << 27, value_parser = clap::value_parser!(u64).range(1..))]
+    #[arg(long, default_value_t = LiveCaps::DEFAULT.live_edges, value_parser = clap::value_parser!(u64).range(1..))]
     pub live_edges: u64,
+}
+
+impl LiveCaps {
+    /// The flags' defaults
+    pub const DEFAULT: LiveCaps = LiveCaps {
+        live_states: 1 << 24,
+        live_edges: 1 << 27,
+    };
+}
+
+impl Default for LiveCaps {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 /// Length in elements of a buffer of `n` entries of `words` elements of `T`, refusing one
@@ -125,10 +139,12 @@ pub struct HostModel<P>(PhantomData<P>);
 
 impl<P: Spec> LiveModel for HostModel<P> {
     type St = P::St;
-    const N_ACTION: usize = P::LIVE_ACTION.len();
+    fn n_action() -> usize {
+        P::meta().live.action.len()
+    }
 
     fn action_atom(k: usize) -> u32 {
-        P::LIVE_ACTION[k].1
+        P::meta().live.action[k].1
     }
 
     fn fingerprint(s: &P::St) -> u64 {
@@ -152,14 +168,14 @@ impl<P: Spec> LiveModel for HostModel<P> {
     unsafe fn live_state(s: &P::St, init: bool, out: *mut u64) -> u32 {
         // SAFETY: the caller's out holds words(STATE_ATOMS) words
         P::live_state(s, init, unsafe {
-            std::slice::from_raw_parts_mut(out, words(P::LIVE_STATE_ATOMS))
+            std::slice::from_raw_parts_mut(out, words(P::meta().live.state_atoms))
         })
     }
 
     unsafe fn live_step(s: &P::St, t: &P::St, real: bool, out: *mut u64) -> u32 {
         // SAFETY: as above, for the step atoms
         P::live_step(s, t, real, unsafe {
-            std::slice::from_raw_parts_mut(out, words(P::LIVE_STEP_ATOMS))
+            std::slice::from_raw_parts_mut(out, words(P::meta().live.step_atoms))
         })
     }
 }
@@ -294,7 +310,7 @@ impl Lasso {
 
 fn atom_error<P: Spec>(base: usize, code: u64) -> Result<()> {
     if code != ctl::NONE && code != 0 {
-        let name = P::LIVE_ATOM_NAMES
+        let name = P::meta().live.atom_names
             .get(base + code as usize - 1)
             .copied()
             .unwrap_or("?");
@@ -333,7 +349,7 @@ impl<P: Spec> FirstSink<'_, P> {
         }
         if real && self.f.action.is_none() {
             // the model evaluates the conjuncts in order and stops at an error
-            self.f.action = P::LIVE_ACTION.iter().enumerate().find_map(|(k, &(_, a))| {
+            self.f.action = P::meta().live.action.iter().enumerate().find_map(|(k, &(_, a))| {
                 if e == a + 1 {
                     Some((k, false))
                 } else if self.bits[a as usize / 64] >> (a % 64) & 1 == 0 {
@@ -369,7 +385,7 @@ fn firsts<P: Spec>(depth: u64) -> Firsts {
         .filter(|s| seen.insert(P::fingerprint(s)))
         .copied()
         .collect();
-    let mut bits = vec![0u64; words(P::LIVE_STATE_ATOMS)];
+    let mut bits = vec![0u64; words(P::meta().live.state_atoms)];
     let first_state = |states: &[P::St], init: bool, bits: &mut Vec<u64>| {
         states.iter().find_map(|s| {
             bits.fill(0);
@@ -391,7 +407,7 @@ fn firsts<P: Spec>(depth: u64) -> Firsts {
             cur: level[0],
             seen: &mut seen,
             next: &mut next,
-            bits: vec![0u64; words(P::LIVE_STEP_ATOMS)],
+            bits: vec![0u64; words(P::meta().live.step_atoms)],
             f: Firsts::default(),
         };
         for s in &level {
@@ -455,6 +471,7 @@ pub fn run<P: Spec, D: Dev>(
     mode: &str,
     caps: &LiveCaps,
     slots: u64,
+    deadlock: bool,
     device: Value,
 ) -> Result<Value> {
     let start = Instant::now();
@@ -464,15 +481,15 @@ pub fn run<P: Spec, D: Dev>(
     let c = dev.ctl()?;
     check_room(c[ctl::ERR], caps, slots)?;
     tot.gen_in = init.len() as u64;
-    tot.gen_all = P::INIT_GENERATED;
+    tot.gen_all = P::meta().init_generated;
     // an invariant's failure comes before an atom's, as TLC checks invariants first
-    check::<P>(c[ctl::ERR], inv_code(c[ctl::INV]))?;
+    check::<P>(mask_deadlock(c[ctl::ERR], deadlock), inv_code(c[ctl::INV]))?;
     if c[ctl::STATE_ERR] != ctl::NONE {
         atom_error::<P>(0, firsts::<P>(0).state)?;
     }
     tot.distinct = c[ctl::STATES];
     let report = |tot: &Totals, status: Value, edges: u64, live: Option<(f64, f64, u64, Value)>| {
-        let mut extra = json!({"device": device, "liveness": {"engine": "coloring", "states": tot.distinct, "edges": edges, "checks": P::LIVE_CHECKS.len(), "fairness": P::LIVE_FAIR.len()}});
+        let mut extra = json!({"device": device, "liveness": {"engine": "coloring", "states": tot.distinct, "edges": edges, "checks": P::meta().live.checks.len(), "fairness": P::meta().live.fair.len()}});
         if let Some((search_s, check_s, nodes, steps)) = live {
             extra["liveness"]["search_s"] = json!(search_s);
             extra["liveness"]["check_s"] = json!(check_s);
@@ -489,14 +506,14 @@ pub fn run<P: Spec, D: Dev>(
     // TLC checks a property's state-predicate conjuncts on the initial states, in their
     // order, before it explores any; the host has them, so it checks them here
     let mut seen = HashSet::new();
-    let mut bits = vec![0u64; words(P::LIVE_STATE_ATOMS)];
+    let mut bits = vec![0u64; words(P::meta().live.state_atoms)];
     for s in init {
         if !seen.insert(P::fingerprint(s)) {
             continue;
         }
         bits.fill(0);
         P::live_state(s, true, &mut bits);
-        if let Some(&(name, _)) = P::LIVE_INIT
+        if let Some(&(name, _)) = P::meta().live.init
             .iter()
             .find(|&&(_, a)| bits[a as usize / 64] >> (a % 64) & 1 == 0)
         {
@@ -513,9 +530,9 @@ pub fn run<P: Spec, D: Dev>(
         dev.expand(lo, hi)?;
         c = dev.ctl()?;
         check_room(c[ctl::ERR], caps, slots)?;
-        tot.gen_all = P::INIT_GENERATED + c[ctl::GEN_ALL];
+        tot.gen_all = P::meta().init_generated + c[ctl::GEN_ALL];
         tot.gen_in = init.len() as u64 + c[ctl::GEN_IN];
-        check::<P>(c[ctl::ERR], inv_code(c[ctl::INV]))?;
+        check::<P>(mask_deadlock(c[ctl::ERR], deadlock), inv_code(c[ctl::INV]))?;
         tot.distinct = c[ctl::STATES];
         // the sweeps tell whether the level has an action failure or an atom error, but not
         // which one a one-worker search meets first, which the Tarjan pass reports
@@ -530,17 +547,17 @@ pub fn run<P: Spec, D: Dev>(
                 Some((k, true)) => {
                     return Ok(report(
                         &tot,
-                        violation("action", P::LIVE_ACTION[k].0),
+                        violation("action", P::meta().live.action[k].0),
                         c[ctl::EDGES],
                         None,
                     ));
                 }
                 Some((k, false)) => {
-                    atom_error::<P>(P::LIVE_STATE_ATOMS, u64::from(P::LIVE_ACTION[k].1) + 1)?;
+                    atom_error::<P>(P::meta().live.state_atoms, u64::from(P::meta().live.action[k].1) + 1)?;
                 }
                 None => {}
             }
-            atom_error::<P>(P::LIVE_STATE_ATOMS, f.step)?;
+            atom_error::<P>(P::meta().live.state_atoms, f.step)?;
             atom_error::<P>(0, f.state)?;
             bail!(
                 "checker error: the liveness sweeps found a failure at depth {} that the ordered search did not",
@@ -556,15 +573,15 @@ pub fn run<P: Spec, D: Dev>(
     dev.resolve(n, m, ni)?;
     let mut nodes = 0u64;
     let mut steps = Vec::new();
-    for (k, chk) in P::LIVE_CHECKS.iter().enumerate() {
+    for (k, chk) in P::meta().live.checks.iter().enumerate() {
         let t = Tableau::of(chk);
         let before = dev.launches();
-        let (lasso, cells) = check_one(dev, &t, P::LIVE_FAIR, n, m, ni)?;
+        let (lasso, cells) = check_one(dev, &t, P::meta().live.fair, n, m, ni)?;
         steps.push(dev.launches() - before);
         nodes = nodes.max(cells);
         if let Some(lasso) = lasso {
             let check_s = t_live.elapsed().as_secs_f64();
-            validate(&dev.graph()?, &t, P::LIVE_FAIR, &lasso).map_err(|e| {
+            validate(&dev.graph()?, &t, P::meta().live.fair, &lasso).map_err(|e| {
                 eyre!(
                     "checker error: the coloring pass found an invalid lasso for {}: {e}",
                     chk.0
@@ -965,8 +982,8 @@ pub struct CpuDev<P: Spec> {
 impl<P: Spec> CpuDev<P> {
     pub fn new(threads: usize, inline: bool, slots: u64, caps: &LiveCaps) -> Result<Self> {
         let (sw, ew) = (
-            words(P::LIVE_STATE_ATOMS) as u64,
-            words(P::LIVE_STEP_ATOMS) as u64,
+            words(P::meta().live.state_atoms) as u64,
+            words(P::meta().live.step_atoms) as u64,
         );
         check_slots(slots)?;
         let mut ctl = vec![0u64; ctl::LEN];
@@ -987,7 +1004,7 @@ impl<P: Spec> CpuDev<P> {
             init: zeroed(P::init().len() as u64, 1, "Init")?,
             ctl,
             tab: None,
-            fair: P::LIVE_FAIR
+            fair: P::meta().live.fair
                 .iter()
                 .flat_map(|&(s, e, a)| [s as u32, e, a])
                 .collect(),
@@ -1004,7 +1021,7 @@ impl<P: Spec> CpuDev<P> {
             sw,
             ew,
             cap_edges: caps.live_edges,
-            n_fair: P::LIVE_FAIR.len() as u64,
+            n_fair: P::meta().live.fair.len() as u64,
             ..Desc::default()
         };
         dev.point();
@@ -1096,11 +1113,14 @@ impl<P: Spec> Dev for CpuDev<P> {
         let tallies = par(hi - lo, self.threads, Tally::default, |t, i| {
             let id = lo + i;
             // SAFETY: id < STATES, whose words an earlier level wrote
-            let s = unsafe { P::load((d.states as *const u64).add((id * d.w) as usize)) };
+            let w = unsafe {
+                std::slice::from_raw_parts((d.states as *const u64).add((id * d.w) as usize), d.w as usize)
+            };
+            let s = P::load(w);
             let mut sink = SimSink::<P>(Rec::new(&d, id, s));
             // SAFETY: as above
             unsafe { sink.0.stutter() };
-            if P::successors(&s, inline, &mut sink) == 0 && P::CHECK_DEADLOCK {
+            if P::successors(&s, inline, &mut sink) == 0 && P::meta().check_deadlock {
                 sink.0.t.err |= crate::fairstep::ERR_DEADLOCK;
             }
             t.merge(&sink.0.t);
@@ -1124,7 +1144,7 @@ impl<P: Spec> Dev for CpuDev<P> {
         for c in &mut self.cells {
             *c = zeroed(cells, 1, "product")?;
         }
-        let fw = Flags::words(t.n_acc, P::LIVE_FAIR.len() as u64);
+        let fw = Flags::words(t.n_acc, P::meta().live.fair.len() as u64);
         self.flags = zeroed(cells, fw, "product flags")?;
         self.tab = Some(Tableau {
             k: t.k,
@@ -1199,17 +1219,37 @@ impl<P: Spec> Dev for CpuDev<P> {
 }
 
 /// `gen-cpu-bfs --liveness-engine coloring`: the GPU pass's steps on CPU threads
-pub fn cpu<P: Spec>(inline: bool, threads: usize, slots: u64, caps: &LiveCaps) -> Result<Value> {
+pub fn cpu<P: Spec>(
+    inline: bool,
+    threads: usize,
+    slots: u64,
+    caps: &LiveCaps,
+    deadlock: bool,
+) -> Result<Value> {
     let mut dev = CpuDev::<P>::new(threads, inline, slots, caps)?;
-    run::<P, _>(&mut dev, "cpu-coloring-liveness", caps, slots, json!("cpu"))
+    run::<P, _>(
+        &mut dev,
+        "cpu-coloring-liveness",
+        caps,
+        slots,
+        deadlock,
+        json!("cpu"),
+    )
 }
 
 /// `gen-cpu-bfs --liveness-engine cross`: the CPU pass and the coloring pass, which must agree
 /// on how the run ends, the property, the check and the counts; prints the CPU pass's result
 /// with the coloring pass's beside it
-pub fn cross<P: Spec>(inline: bool, threads: usize, slots: u64, caps: &LiveCaps) -> Result<Value> {
-    let a = crate::liveness::run::<P>(inline, threads);
-    let b = cpu::<P>(inline, threads, slots, caps);
+pub fn cross<P: Spec>(
+    inline: bool,
+    threads: usize,
+    slots: u64,
+    caps: &LiveCaps,
+    decode: bool,
+    deadlock: bool,
+) -> Result<Value> {
+    let a = crate::liveness::run::<P>(inline, threads, decode, deadlock);
+    let b = cpu::<P>(inline, threads, slots, caps, deadlock);
     const SAME: [&str; 8] = [
         "status",
         "kind",
@@ -1328,11 +1368,11 @@ pub mod gpu {
             for s in STEPS {
                 kernels.insert(s.kernel(), module.load_function(s.kernel())?);
             }
-            let lseed = module.load_function(&format!("{}_lseed", P::NAME))?;
-            let lexpand = module.load_function(&format!("{}_lexpand", P::NAME))?;
+            let lseed = module.load_function(&format!("{}_lseed", P::meta().name))?;
+            let lexpand = module.load_function(&format!("{}_lexpand", P::meta().name))?;
             let (sw, ew) = (
-                words(P::LIVE_STATE_ATOMS) as u64,
-                words(P::LIVE_STEP_ATOMS) as u64,
+                words(P::meta().live.state_atoms) as u64,
+                words(P::meta().live.step_atoms) as u64,
             );
             let init = P::init();
             let init_words: Vec<u64> = init
@@ -1347,7 +1387,7 @@ pub mod gpu {
             for i in ctl::MINS {
                 ctl[i] = ctl::NONE;
             }
-            let fair: Vec<u32> = P::LIVE_FAIR
+            let fair: Vec<u32> = P::meta().live.fair
                 .iter()
                 .flat_map(|&(s, e, a)| [s as u32, e, a])
                 .collect();
@@ -1392,7 +1432,7 @@ pub mod gpu {
                     sw,
                     ew,
                     cap_edges: caps.live_edges,
-                    n_fair: P::LIVE_FAIR.len() as u64,
+                    n_fair: P::meta().live.fair.len() as u64,
                     ..Desc::default()
                 },
                 host: None,
@@ -1517,7 +1557,7 @@ pub mod gpu {
 
         fn product(&mut self, t: &Tableau) -> Result<()> {
             let cells = self.d.n_states * t.k;
-            let fw = Flags::words(t.n_acc, P::LIVE_FAIR.len() as u64);
+            let fw = Flags::words(t.n_acc, P::meta().live.fair.len() as u64);
             // the last check's arrays go before this one's are made
             self.cells.clear();
             self.flags = None;
@@ -1619,7 +1659,7 @@ pub mod gpu {
 
     /// `gen-gpu-bfs --liveness-engine coloring`; `generated::gpu_liveness` has refused the
     /// arguments it cannot run
-    pub fn run<P: Spec>(ptx: Ptx, slots: u64, caps: &LiveCaps) -> Result<Value> {
+    pub fn run<P: Spec>(ptx: Ptx, slots: u64, caps: &LiveCaps, deadlock: bool) -> Result<Value> {
         let t_setup = Instant::now();
         let ctx = CudaContext::new(0)?;
         let mut dev = GpuDev::<P>::new(&ctx, ptx, slots, caps)?;
@@ -1630,6 +1670,7 @@ pub mod gpu {
             "gpu-coloring-liveness",
             caps,
             slots,
+            deadlock,
             json!(ctx.name()?),
         )?;
         out["extra"]["setup_s"] = json!(setup_s);
@@ -1637,13 +1678,13 @@ pub mod gpu {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "sweep")))]
 mod tests {
     use super::*;
     use crate::generated::{
         live_action_order, live_counter, live_counter_action, live_counter_init,
-        live_counter_unfair, live_ewd998_atd, live_review_enabled, live_review_mixed, live_strong,
-        live_strong_only, live_term, live_term_each_done, live_weak,
+        live_unfair, live_ewd998_atd, live_review_enabled, live_review_mixed, live_strong,
+        live_strong_only, live_term, live_eachdone, live_weak,
     };
 
     const CAPS: LiveCaps = LiveCaps {
@@ -1653,7 +1694,7 @@ mod tests {
 
     /// Runs both passes through `cross` and returns the agreed status, property and counts
     fn agree<P: Spec>(threads: usize) -> (String, Option<String>, u64, u64) {
-        let v = cross::<P>(false, threads, 1 << 16, &CAPS).unwrap();
+        let v = cross::<P>(false, threads, 1 << 16, &CAPS, false, P::meta().check_deadlock).unwrap();
         assert_eq!(v["cross"]["agree"], json!(true));
         let s = |k: &str| v[k].as_str().map(str::to_string);
         (
@@ -1681,7 +1722,7 @@ mod tests {
     fn passes_agree_on_fixtures() {
         assert_eq!(agree::<live_counter::Params>(1), ok(4, 5));
         assert_eq!(
-            agree::<live_counter_unfair::Params>(1),
+            agree::<live_unfair::Params>(1),
             failed("liveness_violated", "ReachesN", 4, 5)
         );
         assert_eq!(
@@ -1700,7 +1741,7 @@ mod tests {
         );
         assert_eq!(agree::<live_term::Params>(1), ok(7, 10));
         assert_eq!(
-            agree::<live_term_each_done::Params>(1),
+            agree::<live_eachdone::Params>(1),
             failed("liveness_violated", "EachDone", 7, 10)
         );
         assert_eq!(agree::<live_review_enabled::Params>(1), ok(2, 3));
@@ -1733,7 +1774,7 @@ mod tests {
         // states that enable Hit must leave x = 0's stuttering loop to be found
         type P = live_strong_only::Params;
         let (mut dev, t, l) = lasso_of::<P>();
-        validate(&dev.graph().unwrap(), &t, P::LIVE_FAIR, &l).unwrap();
+        validate(&dev.graph().unwrap(), &t, P::meta().live.fair, &l).unwrap();
         let (stem, cycle) = l.states();
         assert_eq!(stem, vec![0]);
         assert!(
@@ -1792,11 +1833,11 @@ mod tests {
     /// that holds the graph
     fn lasso_of<P: Spec>() -> (CpuDev<P>, Tableau, Lasso) {
         let mut dev = CpuDev::<P>::new(1, false, 1 << 16, &CAPS).unwrap();
-        let v = run::<P, _>(&mut dev, "test", &CAPS, 1 << 16, json!("cpu")).unwrap();
+        let v = run::<P, _>(&mut dev, "test", &CAPS, 1 << 16, true, json!("cpu")).unwrap();
         assert_eq!(v["status"], json!("liveness_violated"));
-        let t = Tableau::of(&P::LIVE_CHECKS[0]);
+        let t = Tableau::of(&P::meta().live.checks[0]);
         let (n, m, ni) = (dev.d.n_states, dev.d.n_edges, dev.d.n_init);
-        let (l, _) = check_one(&mut dev, &t, P::LIVE_FAIR, n, m, ni).unwrap();
+        let (l, _) = check_one(&mut dev, &t, P::meta().live.fair, n, m, ni).unwrap();
         (dev, t, l.unwrap())
     }
 
@@ -1805,10 +1846,10 @@ mod tests {
         type P = live_weak::Params;
         let (mut dev, t, l) = lasso_of::<P>();
         let g = dev.graph().unwrap();
-        validate(&g, &t, P::LIVE_FAIR, &l).unwrap();
+        validate(&g, &t, P::meta().live.fair, &l).unwrap();
         // x toggles under weak fairness of Hit, which x = 0 disables; the same cycle starves
         // Hit under strong fairness
-        assert_eq!(P::LIVE_FAIR, &[(false, 1, 0), (false, 2, 1)]);
+        assert_eq!(P::meta().live.fair, &[(false, 1, 0), (false, 2, 1)]);
         let strong = [(false, 1, 0), (true, 2, 1)];
         let e = validate(&g, &t, &strong, &l).unwrap_err().to_string();
         assert!(e.contains("unfair to constraint 1 (SF)"), "{e}");
@@ -1817,7 +1858,7 @@ mod tests {
         let mut skip = l.clone();
         let far = (dev_states(&g) as u64 + 5) * t.k;
         skip.cycle.insert(1, far);
-        let e = validate(&g, &t, P::LIVE_FAIR, &skip)
+        let e = validate(&g, &t, P::meta().live.fair, &skip)
             .unwrap_err()
             .to_string();
         assert!(e.contains("past the 3 recorded"), "{e}");
@@ -1827,14 +1868,14 @@ mod tests {
         let init_cell = l.stem[0];
         skip.cycle.insert(1, init_cell);
         skip.cycle.insert(1, init_cell + 2 * t.k);
-        let e = validate(&g, &t, P::LIVE_FAIR, &skip)
+        let e = validate(&g, &t, P::meta().live.fair, &skip)
             .unwrap_err()
             .to_string();
         assert!(e.contains("no product edge"), "{e}");
 
         let mut open = l.clone();
         open.cycle.pop();
-        assert!(validate(&g, &t, P::LIVE_FAIR, &open).is_err());
+        assert!(validate(&g, &t, P::meta().live.fair, &open).is_err());
     }
 
     fn dev_states(g: &GraphView) -> usize {

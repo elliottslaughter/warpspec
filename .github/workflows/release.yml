@@ -9,17 +9,20 @@
 # version X.Y.Z sets them all) and have a CHANGELOG.md entry, or the release fails before
 # anything is built.
 #
-# Asset names match scripts/install.sh and the [package.metadata.binstall] sections of
-# cli/Cargo.toml and gen/Cargo.toml, each archive with a .sha256 beside it:
+# Asset names match scripts/install.sh, scripts/install.ps1 and the [package.metadata.binstall]
+# sections of cli/Cargo.toml and gen/Cargo.toml, each archive with a .sha256 beside it:
 #   warpspec-<tag>-x86_64-unknown-linux-gnu.tar.gz
 #   warpspec-<tag>-aarch64-unknown-linux-gnu.tar.gz
 #   warpspec-<tag>-aarch64-apple-darwin.tar.gz
+#   warpspec-<tag>-x86_64-apple-darwin.tar.gz
+#   warpspec-<tag>-x86_64-pc-windows-msvc.zip
 #   install.sh
+#   install.ps1
 #
 # npm gets the same binaries once the release is published: warpspec-linux-x64-gnu,
-# warpspec-linux-arm64-gnu and warpspec-darwin-arm64 each hold one archive's warpspec and
-# tla-gpu-gen, and the unscoped warpspec package lists them as optionalDependencies and runs
-# the right one from a Node shim (npm/README.md). npm trusts this workflow and its npm
+# warpspec-linux-arm64-gnu, warpspec-darwin-arm64, warpspec-darwin-x64 and
+# warpspec-win32-x64-msvc each hold one archive's warpspec and tla-gpu-gen, and the unscoped
+# warpspec package lists them as optionalDependencies and runs the right one from a Node shim (npm/README.md). npm trusts this workflow and its npm
 # environment through OIDC, so no token is stored; each publish skips versions npm already
 # has, so "Re-run failed jobs" finishes a partial release. Running the workflow by hand with
 # an existing published tag publishes only npm, from that release's archives.
@@ -27,8 +30,8 @@
 # Each archive holds warpspec and the generator it runs, tla-gpu-gen. warpspec compiles
 # every spec with the user's cargo, and its GPU mode loads the CUDA driver at run time, so
 # neither binary links CUDA. Linux ships as glibc: cargo-zigbuild links against glibc 2.28
-# instead of the runner's newer one. Intel Macs and Windows aren't tested, so neither
-# ships.
+# instead of the runner's newer one. Windows links the MSVC runtime statically, so the
+# binaries need no Visual C++ redistributable, and checks on the CPU only.
 #
 # Pull requests that touch the release files, the npm packages or the CLI build and check the
 # archives, then pack and install the npm packages and run warpspec through them, without
@@ -54,13 +57,16 @@ on:
       - master
     paths:
       - .github/workflows/release.yml
+      - .gitattributes
       - scripts/install.sh
+      - scripts/install.ps1
       - npm/**
       - cli/**
       # the sources warpspec embeds or runs, so a pull request that breaks a check of the
       # skill's example fails here rather than on the tag
       - gen/**
       - host/**
+      - syntax/**
       - model/*.rs
       - kernels/**
       - Cargo.toml
@@ -168,6 +174,16 @@ jobs:
             target: aarch64-apple-darwin
             build-target: aarch64-apple-darwin
             build-tool: cargo
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            build-target: x86_64-apple-darwin
+            build-tool: cargo
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            build-target: x86_64-pc-windows-msvc
+            build-tool: cargo
+            # only the release build: the runners warpspec compiles keep the default runtime
+            rustflags: -C target-feature=+crt-static
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
@@ -197,6 +213,8 @@ jobs:
 
       - id: upload
         uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1.30.2
+        env:
+          RUSTFLAGS: -D warnings ${{ matrix.rustflags }}
         with:
           bin: warpspec,tla-gpu-gen
           target: ${{ matrix.build-target }}
@@ -204,6 +222,7 @@ jobs:
           archive: warpspec-$tag-$target
           include: LICENSE,THIRD_PARTY_LICENSES.md
           tar: unix
+          zip: windows
           checksum: sha256
           locked: true
           dry-run: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -245,10 +264,37 @@ jobs:
           mkdir -p "$RUNNER_TEMP/archive"
           tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP/archive"
           for bin in "$RUNNER_TEMP/archive/warpspec" "$RUNNER_TEMP/archive/tla-gpu-gen"; do
-            codesign --verify --strict "$bin"
+            if [ "${{ matrix.target }}" = aarch64-apple-darwin ]; then
+              codesign --verify --strict "$bin"
+            fi
             otool -L "$bin"
             if otool -L "$bin" | tail -n +2 | grep -Ev '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
               echo "$bin links a library outside the system" >&2
+              exit 1
+            fi
+          done
+
+      - name: Extract the archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ARCHIVE: ${{ steps.upload.outputs.zip }}
+        run: Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath "$env:RUNNER_TEMP/archive"
+
+      # the MSVC runtime is linked in, so each binary may import only DLLs Windows ships
+      - name: Check libraries
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          dumpbin="$("$vswhere" -latest -products '*' -find 'VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe' | head -n 1 | tr -d '\r')"
+          dumpbin="$(cygpath -u "$dumpbin")"
+          for bin in "$RUNNER_TEMP/archive/warpspec.exe" "$RUNNER_TEMP/archive/tla-gpu-gen.exe"; do
+            deps="$("$dumpbin" -nologo -dependents "$bin" | tr -d '\r')"
+            echo "$deps"
+            if grep -iE '^[[:space:]]+(vcruntime|msvcp|ucrtbase|api-ms-win-crt-)' <<< "$deps"; then
+              echo "$bin links the MSVC runtime dynamically" >&2
               exit 1
             fi
           done
@@ -260,7 +306,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bin="$RUNNER_TEMP/archive/warpspec"
+          exe=""
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          bin="$RUNNER_TEMP/archive/warpspec$exe"
           work="$RUNNER_TEMP/specs"
           mkdir -p "$work"
           cp skills/warpspec/examples/Lock.tla skills/warpspec/examples/Lock.cfg \
@@ -290,6 +338,35 @@ jobs:
           node npm/scripts/npm.mjs stage "${{ matrix.target }}" "$RUNNER_TEMP/archive"
           node npm/scripts/npm.mjs smoke --cache-dir "$RUNNER_TEMP/cache"
 
+      # install.ps1 installs this run's archive from a local copy of the release, under
+      # PowerShell 7 and under Windows PowerShell 5.1
+      - name: Check install.ps1
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.upload.outputs.zip }}
+          SUMS: ${{ steps.upload.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          tag="${ARCHIVE#warpspec-}"
+          tag="${tag%-x86_64-pc-windows-msvc.zip}"
+          mkdir -p "$RUNNER_TEMP/releases/$tag"
+          cp "$ARCHIVE" "$SUMS" "$RUNNER_TEMP/releases/$tag/"
+          python -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/releases" &
+          server=$!
+          trap 'kill "$server"' EXIT
+          for _ in $(seq 30); do
+            curl -fsS -o /dev/null "http://127.0.0.1:8765/$tag/$SUMS" && break
+            sleep 1
+          done
+          for ps in pwsh powershell; do
+            dest="$RUNNER_TEMP/install-$ps"
+            "$ps" -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 \
+              -Tag "$tag" -ReleaseUrl http://127.0.0.1:8765 -To "$dest"
+            "$dest/warpspec.exe" --version
+            test -f "$dest/tla-gpu-gen.exe"
+          done
+
   upload-install-script:
     needs: create-release
     runs-on: ubuntu-24.04
@@ -300,10 +377,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Upload install.sh
+      - name: Upload install.sh and install.ps1
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$GITHUB_REF_NAME" scripts/install.sh --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$GITHUB_REF_NAME" scripts/install.sh scripts/install.ps1 --clobber --repo "$GITHUB_REPOSITORY"
 
   publish-release:
     needs: [upload-assets, upload-install-script]
@@ -324,7 +401,7 @@ jobs:
   # downloads each archive from the published release, checks its sha256 and the binary's
   # version, and publishes the platform packages before the warpspec package. The first
   # publish needs the npm environment in this repository's settings and a trusted publisher
-  # for this workflow on each of the four packages at npmjs.com; a package that doesn't exist
+  # for this workflow on each of the six packages at npmjs.com; a package that doesn't exist
   # yet can't have one, so its first version goes up by hand (npm/README.md)
   npm-publish:
     name: Publish to npm

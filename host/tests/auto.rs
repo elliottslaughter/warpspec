@@ -1,0 +1,179 @@
+//! The plain CPU search's auto-sized table (`gen-cpu-bfs` without `--slots` or `--compact`):
+//! a small model keeps the first table, a bigger one doubles it many times from a tiny start,
+//! and a run whose table outgrows a tiny `--auto-ram` moves to the compact set and the spill
+//! tier partway through the search. Counts, verdicts and traces must match TLC's and the
+//! fixed-table search's, and the spill directory must be empty once the run ends
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use serde_json::Value;
+
+/// A run's exit status, its JSON summary (null when it printed none) and its stdout and stderr
+struct Run {
+    ok: bool,
+    json: Value,
+    stdout: String,
+    stderr: String,
+}
+
+fn host(args: &[&str]) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_tla-gpu-host")).args(args).output().expect("run tla-gpu-host");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let json = stdout.lines().last().and_then(|l| serde_json::from_str(l).ok()).unwrap_or(Value::Null);
+    Run { ok: out.status.success(), json, stdout, stderr: String::from_utf8_lossy(&out.stderr).into_owned() }
+}
+
+fn gen_cpu(model: &str, extra: &[&str]) -> Run {
+    let mut args = vec!["gen-cpu-bfs", "--model", model, "--threads", "4", "--skip-liveness"];
+    args.extend_from_slice(extra);
+    host(&args)
+}
+
+fn spill_dir(name: &str) -> PathBuf {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("auto-spill").join(name);
+    // a run that failed before may have left its directory
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn counts(v: &Value) -> (u64, u64, u64) {
+    (v["distinct"].as_u64().unwrap(), v["generated_all"].as_u64().unwrap(), v["depth"].as_u64().unwrap())
+}
+
+fn grows(stderr: &str) -> usize {
+    stderr.lines().filter(|l| l.starts_with("fingerprint table grown to ")).count()
+}
+
+/// TLC v1.8.0: results/tlc/ewd998big-n2-w8.log, lm-c6-w24.log and kvs-safety-small-w8.log
+const EWD: (u64, u64, u64) = (16_354, 83_308, 35);
+const LM: (u64, u64, u64) = (724_274, 2_729_079, 61);
+const KVS: (u64, u64, u64) = (3_409_605, 56_349_379, 23);
+
+#[test]
+fn small_models_keep_the_first_table() {
+    let r = gen_cpu("ewd998big_n2", &[]);
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(counts(&r.json), EWD);
+    let x = &r.json["extra"];
+    assert_eq!(x["slots"].as_u64(), Some(1 << 20), "{x}");
+    assert_eq!(x["auto"]["grows"].as_u64(), Some(0), "{x}");
+    assert_eq!(x["auto"]["spilled"].as_bool(), Some(false), "{x}");
+    assert_eq!(grows(&r.stderr), 0, "{}", r.stderr);
+    // an 8 MiB table, not the 1 GiB a fixed default would touch a page of per state
+    // peak RSS comes from /proc, so other systems report none
+    if cfg!(target_os = "linux") {
+        let rss = x["peak_rss"].as_u64().expect("peak_rss on Linux");
+        assert!(rss < 64 << 20, "peak RSS {rss}");
+    }
+}
+
+#[test]
+fn the_table_doubles_from_a_tiny_start_and_keeps_tlc_counts() {
+    // KeyValueStore's states have about 16 successors, so a chunk of 1,024 of them can add
+    // more states than a small table has room for, and some wait for the next table
+    for (model, want, min_grows) in [("lm_c6", LM, 10), ("kvs_small", KVS, 15)] {
+        let r = gen_cpu(model, &["--auto-start", "16"]);
+        assert!(r.ok, "{model}: {}", r.stderr);
+        assert_eq!(counts(&r.json), want, "{model}");
+        let x = &r.json["extra"];
+        let n = x["auto"]["grows"].as_u64().unwrap();
+        assert!(n >= min_grows, "{model}: {x}");
+        assert_eq!(grows(&r.stderr) as u64, n, "{model}: {}", r.stderr);
+        assert_eq!(x["slots"].as_u64(), Some(16 << n), "{model}: {x}");
+        // grown at half load, so at least a quarter full
+        assert!(want.0 * 4 >= 16 << n, "{model}: {x}");
+        assert_eq!(x["auto"]["spilled"].as_bool(), Some(false), "{model}: {x}");
+    }
+}
+
+#[test]
+fn past_the_budget_the_search_spills_and_keeps_tlc_counts() {
+    // budgets that leave the table a few doublings, so the search spills partway through
+    for (model, ram, want) in [("ewd998big_n2", "64K", EWD), ("lm_c6", "2M", LM), ("lm_c6", "4M", LM), ("kvs_small", "8M", KVS)] {
+        let dir = spill_dir(&format!("{model}-{ram}"));
+        let r = gen_cpu(model, &["--auto-start", "1024", "--auto-ram", ram, "--auto-spill-dir", dir.to_str().unwrap()]);
+        assert!(r.ok, "{model} {ram}: {}", r.stderr);
+        assert_eq!(counts(&r.json), want, "{model} {ram}");
+        let x = &r.json["extra"];
+        assert_eq!(x["auto"]["spilled"].as_bool(), Some(true), "{model} {ram}: {x}");
+        assert!(x["auto"]["spill_depth"].as_u64().unwrap() > 0, "{model} {ram}: {x}");
+        assert!(x["auto"]["spill_states"].as_u64().unwrap() < want.0, "{model} {ram}: {x}");
+        assert!(r.stderr.contains("moving to the compact set and spilling to"), "{model} {ram}: {}", r.stderr);
+        let s = &x["spill"];
+        assert!(s["flushes"].as_u64().unwrap() > 0, "{model} {ram}: {s}");
+        assert!(s["found_in_runs"].as_u64().unwrap() > 0, "{model} {ram}: {s}");
+        // the run's directory goes when it ends
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{model} {ram}: files left in {}", dir.display());
+    }
+}
+
+#[test]
+fn violations_past_the_spill_point_match_the_fixed_table() {
+    // budgets from none at all (the search spills before Init) up to a few tables, so the
+    // spill comes before, at or after the failing level
+    for model in ["trace_diehard", "trace_deadlock", "trace_twoinv", "trace_hanoi"] {
+        let fixed = gen_cpu(model, &["--slots", "1048576"]);
+        assert!(!fixed.ok, "{model} should stop");
+        let line = |s: &str| s.lines().find(|l| l.contains("checker error:")).map(str::to_string);
+        assert!(line(&fixed.stderr).is_some(), "{model}: {}", fixed.stderr);
+        let mut spilled = 0;
+        for ram in ["0", "256", "1K", "4K"] {
+            let dir = spill_dir(&format!("{model}-{ram}"));
+            let r = gen_cpu(model, &["--auto-start", "16", "--auto-ram", ram, "--auto-spill-dir", dir.to_str().unwrap()]);
+            assert!(!r.ok, "{model} {ram} should stop");
+            assert_eq!(line(&r.stderr), line(&fixed.stderr), "{model} {ram}");
+            // the counterexample's JSON is all stdout holds, and it is the fixed table's
+            assert_eq!(r.stdout, fixed.stdout, "{model} {ram}");
+            assert!(r.stdout.contains("\"trace\"") || r.stdout.contains("\"steps\""), "{model} {ram}: {}", r.stdout);
+            spilled += usize::from(r.stderr.contains("moving to the compact set"));
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{model} {ram}: files left in {}", dir.display());
+        }
+        assert!(spilled > 0, "{model} never spilled");
+    }
+}
+
+#[test]
+fn an_explicit_table_still_stops_when_full() {
+    let r = gen_cpu("lm_c6", &["--slots", "65536", "--no-trace"]);
+    assert!(!r.ok);
+    assert!(r.stderr.contains("checker error: table full"), "{}", r.stderr);
+    assert_eq!(grows(&r.stderr), 0, "{}", r.stderr);
+}
+
+#[test]
+fn auto_flags_need_an_auto_sized_table() {
+    for extra in [&["--slots", "1024", "--auto-ram", "1M"][..], &["--compact", "1024", "--auto-start", "64"][..]] {
+        let r = gen_cpu("lm_c6", extra);
+        assert!(!r.ok, "{extra:?}");
+        assert!(r.stderr.contains("cannot be used with"), "{extra:?}: {}", r.stderr);
+    }
+}
+
+#[test]
+fn a_checkpointed_run_keeps_a_fixed_table() {
+    // a checkpoint restores its visited set into a table of the size the run starts with
+    let dir = spill_dir("checkpoint").join("ck");
+    let r = gen_cpu("lm_c6", &["--checkpoint", dir.to_str().unwrap()]);
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(counts(&r.json), LM);
+    let x = &r.json["extra"];
+    assert_eq!(x["slots"].as_u64(), Some(1 << 27), "{x}");
+    assert!(x["auto"].is_null(), "{x}");
+    assert_eq!(grows(&r.stderr), 0, "{}", r.stderr);
+
+    let bad = gen_cpu("lm_c6", &["--checkpoint", dir.to_str().unwrap(), "--auto-ram", "1M"]);
+    assert!(!bad.ok);
+    assert!(bad.stderr.contains("keep a fixed table"), "{}", bad.stderr);
+}
+
+#[test]
+fn zero_threads_run_one_and_keep_every_key_through_the_doublings() {
+    // the doublings rehash on as many workers as the run has, and none would drop every key
+    let r = host(&["gen-cpu-bfs", "--model", "ewd998big_n2", "--threads", "0", "--skip-liveness", "--auto-start", "16"]);
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(counts(&r.json), EWD);
+    assert!(grows(&r.stderr) >= 10, "{}", r.stderr);
+    assert_eq!(r.json["extra"]["threads"], 1, "{}", r.stdout);
+}

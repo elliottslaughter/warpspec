@@ -1,0 +1,678 @@
+//! The IR itself: a typed, structured model of one generated model's device code
+//!
+//! Every expression carries its type, every integer operation has Rust's release semantics
+//! (wrapping arithmetic, shifts that mask their amount), and control flow stays structured:
+//! `if`, `while`, `loop`, `switch` on an integer, and labeled blocks left by [`Stmt::Exit`].
+//! A block may stand where a value is wanted ([`ExprKind::Block`]); a backend without
+//! expression blocks hoists it into statements first
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// An integer type
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Int {
+    I8,
+    I16,
+    I32,
+    I64,
+    I128,
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
+}
+
+impl Int {
+    /// The type a Rust integer type names; `isize` and `usize` are 64-bit, as on every target
+    /// the generated models run on
+    pub fn from_rust(s: &str) -> Option<Self> {
+        Some(match s {
+            "i8" => Self::I8,
+            "i16" => Self::I16,
+            "i32" => Self::I32,
+            "i64" | "isize" => Self::I64,
+            "i128" => Self::I128,
+            "u8" => Self::U8,
+            "u16" => Self::U16,
+            "u32" => Self::U32,
+            "u64" | "usize" => Self::U64,
+            "u128" => Self::U128,
+            _ => return None,
+        })
+    }
+
+    pub fn signed(self) -> bool {
+        matches!(
+            self,
+            Self::I8 | Self::I16 | Self::I32 | Self::I64 | Self::I128
+        )
+    }
+
+    pub fn bits(self) -> u32 {
+        match self {
+            Self::I8 | Self::U8 => 8,
+            Self::I16 | Self::U16 => 16,
+            Self::I32 | Self::U32 => 32,
+            Self::I64 | Self::U64 => 64,
+            Self::I128 | Self::U128 => 128,
+        }
+    }
+
+    pub fn min(self) -> i128 {
+        if self.signed() {
+            if self.bits() == 128 {
+                i128::MIN
+            } else {
+                -(1i128 << (self.bits() - 1))
+            }
+        } else {
+            0
+        }
+    }
+
+    /// The largest value, or `None` for u128, whose maximum `i128` cannot hold
+    pub fn max(self) -> Option<i128> {
+        match (self.signed(), self.bits()) {
+            (true, 128) => Some(i128::MAX),
+            (true, b) => Some((1i128 << (b - 1)) - 1),
+            (false, 128) => None,
+            (false, b) => Some((1i128 << b) - 1),
+        }
+    }
+
+    /// `v`, two's-complement bits, wrapped to this type as `as` leaves it; u128 values above
+    /// i128::MAX are held as their negative two's-complement twin
+    pub fn wrap(self, v: i128) -> i128 {
+        if self.bits() == 128 {
+            return v;
+        }
+        let m = (1i128 << self.bits()) - 1;
+        let u = v & m;
+        if self.signed() && u > self.max().unwrap_or(i128::MAX) {
+            u - (1i128 << self.bits())
+        } else {
+            u
+        }
+    }
+
+    /// Whether `v` is a value of this type (u128 values above i128::MAX excepted, see `wrap`)
+    pub fn holds(self, v: i128) -> bool {
+        match (self.signed(), self.bits()) {
+            (false, 128) => v >= 0,
+            _ => v >= self.min() && v <= self.max().unwrap_or(i128::MAX),
+        }
+    }
+}
+
+/// A value's type
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Ty {
+    Bool,
+    Int(Int),
+    Array(Box<Ty>, u64),
+    Tuple(Vec<Ty>),
+    Unit,
+}
+
+impl Ty {
+    pub fn int(&self) -> Option<Int> {
+        match self {
+            Ty::Int(i) => Some(*i),
+            _ => None,
+        }
+    }
+
+    /// The element type and length of an array
+    pub fn array(&self) -> Option<(&Ty, u64)> {
+        match self {
+            Ty::Array(e, n) => Some((e, *n)),
+            _ => None,
+        }
+    }
+}
+
+/// A local variable, an index into its function's [`Func::locals`]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Local(pub u32);
+
+/// A labeled block, an index into its function's [`Func::labels`]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Label(pub u32);
+
+/// A local's declaration: the name it had in the model (unique within its function) and its
+/// type; a reference binding has the type it refers to
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LocalDecl {
+    pub name: String,
+    pub ty: Ty,
+}
+
+/// How a parameter is passed
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pass {
+    Value,
+    /// A shared reference, read only
+    Ref,
+    /// A mutable reference
+    RefMut,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Param {
+    pub local: Local,
+    pub pass: Pass,
+}
+
+/// One function of the model
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Func {
+    pub name: String,
+    pub params: Vec<Param>,
+    /// Whether it takes the sink, `successors` and what it calls with it; the sink comes after
+    /// the other parameters
+    pub sink: bool,
+    pub ret: Ty,
+    pub locals: Vec<LocalDecl>,
+    pub labels: u32,
+    pub body: Block,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+}
+
+/// A place a value can be stored to
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Place {
+    Local(Local),
+    Index(Box<Place>, Box<Expr>),
+    Field(Box<Place>, u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Stmt {
+    /// A new local holding `init`
+    Let {
+        local: Local,
+        init: Expr,
+    },
+    /// A new local naming `place`, which it reads and, when `mutable`, writes
+    LetRef {
+        local: Local,
+        place: Place,
+        mutable: bool,
+    },
+    Assign {
+        place: Place,
+        value: Expr,
+    },
+    /// An expression evaluated for its effect: a call or a sink call, or a value discarded
+    Expr(Expr),
+    If {
+        cond: Expr,
+        then: Block,
+        els: Option<Block>,
+    },
+    While {
+        cond: Expr,
+        body: Block,
+    },
+    Loop {
+        body: Block,
+    },
+    /// Leaves the innermost loop
+    Break,
+    Continue,
+    /// Returns from the function
+    Return(Option<Expr>),
+    /// A labeled block of statements, left at its end or by an [`Stmt::Exit`] to `label`
+    Labeled {
+        label: Label,
+        body: Block,
+    },
+    /// Leaves the labeled block `label`: a statement block, or an expression block, whose value
+    /// `value` then is; it may leave loops inside that block, never a function or another
+    /// expression block
+    Exit {
+        label: Label,
+        value: Option<Expr>,
+    },
+    Block(Block),
+    /// A switch on an integer whose arms each end by returning, exiting or diverging, so none
+    /// falls through
+    Switch {
+        scrutinee: Expr,
+        arms: Vec<Arm>,
+    },
+}
+
+/// A switch arm: the values it takes, `default` for the rest
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Arm {
+    pub cases: Vec<i128>,
+    pub default: bool,
+    pub body: Block,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UnOp {
+    /// Logical not of a bool
+    Not,
+    /// Bitwise not of an integer
+    BitNot,
+    /// Wrapping negation of a signed integer
+    Neg,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BinOp {
+    /// Wrapping arithmetic
+    Add,
+    Sub,
+    Mul,
+    /// Truncating division and remainder, divisor nonzero
+    Div,
+    Rem,
+    /// Bitwise on integers, non-short-circuit on bools
+    BitAnd,
+    BitOr,
+    BitXor,
+    /// Shifts by an amount masked to the width; the right operand has any integer type
+    Shl,
+    Shr,
+    /// Comparisons; on arrays lexicographic
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    /// Short-circuit
+    And,
+    Or,
+}
+
+impl BinOp {
+    pub fn is_cmp(self) -> bool {
+        matches!(
+            self,
+            Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge
+        )
+    }
+}
+
+/// The integer methods the models call
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Intrinsic {
+    /// `wrapping_shl`/`wrapping_shr`: as Shl/Shr, the amount a u32
+    WrappingShl,
+    WrappingShr,
+    DivEuclid,
+    RemEuclid,
+    Min,
+    Max,
+    /// Wrapping absolute value
+    Abs,
+    /// Results are u32
+    CountOnes,
+    TrailingZeros,
+    LeadingZeros,
+}
+
+/// A call of the sink
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SinkCall {
+    /// One successor produced by Next, before the state constraint
+    Generated,
+    /// A value left the range its encoding holds
+    Overflow,
+    /// A successor that satisfies the CONSTRAINT
+    Emit(Box<Expr>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub ty: Ty,
+}
+
+/// An argument of a call: by reference only where the parameter is
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Arg {
+    Value(Expr),
+    Place(Place),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ExprKind {
+    /// An integer of the expression's type (u128 above i128::MAX as its two's-complement twin)
+    Int(i128),
+    Bool(bool),
+    Local(Local),
+    /// A module constant
+    Const(String),
+    Unary(UnOp, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    Intrinsic(Intrinsic, Vec<Expr>),
+    /// A conversion to the expression's type, as `as` converts: integers truncate or extend,
+    /// a bool becomes 0 or 1
+    Cast(Box<Expr>),
+    Index(Box<Expr>, Box<Expr>),
+    Field(Box<Expr>, u32),
+    Call {
+        func: String,
+        args: Vec<Arg>,
+        sink: bool,
+    },
+    Sink(SinkCall),
+    /// `cond ? a : b`
+    Select(Box<Expr>, Box<Expr>, Box<Expr>),
+    Array(Vec<Expr>),
+    /// `[v; n]`, n from the type
+    Fill(Box<Expr>),
+    Tuple(Vec<Expr>),
+    /// A block whose value is the expression's: it ends with an [`Stmt::Exit`] to `label`
+    /// on every path that does not diverge
+    Block {
+        label: Label,
+        body: Block,
+    },
+}
+
+impl Expr {
+    /// Whether evaluating it may do more than read: it calls a function or the sink, or runs
+    /// a block, whose statements may assign
+    pub fn has_call(&self) -> bool {
+        self.any(&|e| {
+            matches!(
+                e.kind,
+                ExprKind::Call { .. } | ExprKind::Sink(_) | ExprKind::Block { .. }
+            )
+        })
+    }
+
+    /// Whether `f` holds for it or any expression inside it, a block's statements aside
+    pub(crate) fn any(&self, f: &impl Fn(&Expr) -> bool) -> bool {
+        if f(self) {
+            return true;
+        }
+        match &self.kind {
+            ExprKind::Int(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::Block { .. }
+            | ExprKind::Sink(SinkCall::Generated | SinkCall::Overflow) => false,
+            ExprKind::Unary(_, x)
+            | ExprKind::Cast(x)
+            | ExprKind::Field(x, _)
+            | ExprKind::Fill(x)
+            | ExprKind::Sink(SinkCall::Emit(x)) => x.any(f),
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => a.any(f) || b.any(f),
+            ExprKind::Select(c, a, b) => c.any(f) || a.any(f) || b.any(f),
+            ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
+                xs.iter().any(|x| x.any(f))
+            }
+            ExprKind::Call { args, .. } => args.iter().any(|a| match a {
+                Arg::Value(x) => x.any(f),
+                Arg::Place(p) => p.any(f),
+            }),
+        }
+    }
+}
+
+impl Place {
+    /// Whether `f` holds for any of its index expressions
+    pub(crate) fn any(&self, f: &impl Fn(&Expr) -> bool) -> bool {
+        match self {
+            Place::Local(_) => false,
+            Place::Index(b, i) => b.any(f) || i.any(f),
+            Place::Field(b, _) => b.any(f),
+        }
+    }
+
+    /// The local it lies in
+    pub fn root(&self) -> Local {
+        match self {
+            Place::Local(l) => *l,
+            Place::Index(b, _) | Place::Field(b, _) => b.root(),
+        }
+    }
+}
+
+/// A module constant's value
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ConstVal {
+    Int(i128),
+    Bool(bool),
+    Array(Vec<ConstVal>),
+    Tuple(Vec<ConstVal>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Const {
+    pub name: String,
+    pub ty: Ty,
+    pub value: ConstVal,
+}
+
+/// What the host needs besides the code
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Meta {
+    /// u64 words per state
+    pub words: u64,
+    /// Init's states that satisfy the CONSTRAINT, `words` words each
+    pub init: Vec<u64>,
+    /// Init's states as TLC counts them generated
+    pub init_generated: u64,
+    pub check_deadlock: bool,
+    /// The cfg's invariants, numbered from 1 by `invariants_hold`
+    pub invariant_names: Vec<String>,
+    pub inv_eval_error: u32,
+    pub inv_overflow: u32,
+    /// Whether the cfg has a SYMMETRY
+    pub symmetry: bool,
+}
+
+/// The liveness pass a model's PROPERTIES need, as the generator's `live` module gives it
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Liveness {
+    /// The PROPERTIES need no liveness pass
+    #[default]
+    Off,
+    /// The atoms lowered, as the functions `live_state` and `live_step`
+    Lowered(Live),
+    /// The atoms are outside the subset a backend translates, for the reason given; the
+    /// safety search still lowers
+    Unsupported(String),
+}
+
+/// The `live` module of a model whose atoms lowered; it serializes as the metadata the
+/// liveness kernels' host reads ([`crate::meta::LiveMeta`]), its tables flattened in
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Live {
+    /// Atoms over one state, then atoms over a step
+    pub state_atoms: u64,
+    pub step_atoms: u64,
+    /// `live_state(s, init, out)` and `live_step(s, t, real, out)`, which set atom bits in
+    /// `out` and return 0, or the 1-based atom whose evaluation failed
+    #[serde(skip)]
+    pub funcs: Vec<Func>,
+    /// The module's tables (atom names, fairness, property conjuncts and tableaux), by the
+    /// snake_case form of each constant's name
+    #[serde(flatten)]
+    pub tables: BTreeMap<String, Table>,
+}
+
+impl Live {
+    /// The tables as the liveness pass's hosts read them, every index in range
+    pub fn meta(&self) -> Result<crate::meta::LiveMeta, String> {
+        let m = serde_json::to_value(self)
+            .and_then(serde_json::from_value::<crate::meta::LiveMeta>)
+            .map_err(|e| format!("the liveness tables do not parse: {e}"))?;
+        if (u64::from(m.state_atoms), u64::from(m.step_atoms))
+            != (self.state_atoms, self.step_atoms)
+        {
+            return Err("the liveness tables' atom counts are not the module's".into());
+        }
+        m.check()
+            .map_err(|e| format!("the liveness tables are inconsistent: {e}"))?;
+        Ok(m)
+    }
+
+    /// u64 words of state atom bits, one at least so every buffer has a word
+    pub fn state_words(&self) -> u64 {
+        self.state_atoms.div_ceil(64).max(1)
+    }
+
+    /// u64 words of step atom bits, one at least
+    pub fn step_words(&self) -> u64 {
+        self.step_atoms.div_ceil(64).max(1)
+    }
+}
+
+/// A constant table of the `live` module: nested slices and tuples of strings, integers and
+/// bools, serialized as JSON arrays
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Table {
+    Int(u64),
+    Bool(bool),
+    Str(String),
+    List(Vec<Table>),
+}
+
+/// A lowered model: its constants and functions, with `successors`, `invariants_hold` and
+/// `fingerprint` among them
+#[derive(Clone, Debug, PartialEq)]
+pub struct Module {
+    pub consts: Vec<Const>,
+    pub funcs: Vec<Func>,
+    pub meta: Meta,
+    /// The liveness pass's atoms, apart from `funcs` so a backend that cannot write them
+    /// still writes the safety search
+    pub live: Liveness,
+}
+
+impl Module {
+    pub fn func(&self, name: &str) -> Option<&Func> {
+        self.all_funcs().find(|f| f.name == name)
+    }
+
+    /// The functions, then the liveness atoms' when they lowered
+    pub fn all_funcs(&self) -> impl Iterator<Item = &Func> {
+        let live = match &self.live {
+            Liveness::Lowered(l) => l.funcs.as_slice(),
+            _ => &[],
+        };
+        self.funcs.iter().chain(live)
+    }
+
+    /// The widest integer type anywhere in the module, in bits: in a constant, a local, a
+    /// return type or an intermediate value; 0 when there is none
+    pub fn widest_int(&self) -> u32 {
+        let mut w = Widest(0);
+        for c in &self.consts {
+            w.ty(&c.ty);
+        }
+        for f in self.all_funcs() {
+            w.ty(&f.ret);
+            f.locals.iter().for_each(|l| w.ty(&l.ty));
+            w.block(&f.body);
+        }
+        w.0
+    }
+}
+
+/// The widest integer type seen so far
+struct Widest(u32);
+
+impl Widest {
+    fn ty(&mut self, t: &Ty) {
+        match t {
+            Ty::Int(i) => self.0 = self.0.max(i.bits()),
+            Ty::Array(e, _) => self.ty(e),
+            Ty::Tuple(ts) => ts.iter().for_each(|t| self.ty(t)),
+            Ty::Bool | Ty::Unit => {}
+        }
+    }
+
+    fn block(&mut self, b: &Block) {
+        b.stmts.iter().for_each(|s| self.stmt(s));
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Let { init, .. } => self.expr(init),
+            Stmt::LetRef { place, .. } => self.place(place),
+            Stmt::Assign { place, value } => {
+                self.place(place);
+                self.expr(value);
+            }
+            Stmt::Expr(e) | Stmt::Return(Some(e)) => self.expr(e),
+            Stmt::Exit { value: Some(e), .. } => self.expr(e),
+            Stmt::If { cond, then, els } => {
+                self.expr(cond);
+                self.block(then);
+                els.iter().for_each(|b| self.block(b));
+            }
+            Stmt::While { cond, body } => {
+                self.expr(cond);
+                self.block(body);
+            }
+            Stmt::Loop { body } | Stmt::Labeled { body, .. } | Stmt::Block(body) => {
+                self.block(body)
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                self.expr(scrutinee);
+                arms.iter().for_each(|a| self.block(&a.body));
+            }
+            Stmt::Break | Stmt::Continue | Stmt::Return(None) | Stmt::Exit { value: None, .. } => {}
+        }
+    }
+
+    fn place(&mut self, p: &Place) {
+        match p {
+            Place::Local(_) => {}
+            Place::Index(b, i) => {
+                self.place(b);
+                self.expr(i);
+            }
+            Place::Field(b, _) => self.place(b),
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        self.ty(&e.ty);
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Local(_) | ExprKind::Const(_) => {}
+            ExprKind::Unary(_, x)
+            | ExprKind::Cast(x)
+            | ExprKind::Field(x, _)
+            | ExprKind::Fill(x) => self.expr(x),
+            ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
+                self.expr(l);
+                self.expr(r);
+            }
+            ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
+                xs.iter().for_each(|x| self.expr(x))
+            }
+            ExprKind::Call { args, .. } => args.iter().for_each(|a| match a {
+                Arg::Value(x) => self.expr(x),
+                Arg::Place(p) => self.place(p),
+            }),
+            ExprKind::Sink(SinkCall::Emit(x)) => self.expr(x),
+            ExprKind::Sink(SinkCall::Generated | SinkCall::Overflow) => {}
+            ExprKind::Select(c, a, b) => {
+                self.expr(c);
+                self.expr(a);
+                self.expr(b);
+            }
+            ExprKind::Block { body, .. } => self.block(body),
+        }
+    }
+}

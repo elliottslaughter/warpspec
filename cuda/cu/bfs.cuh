@@ -1,0 +1,411 @@
+// The BFS kernels, compiled after the prelude and the model. The model provides
+//
+//   CHECK_DEADLOCK                                       a bool constant
+//   template <typename S> ws_u32 successors(const State& s, S& sink);
+//   ws_u32 invariants_hold(const State& s);   // 0, or the code of the first that fails
+//   ws_u64 fingerprint(const State& s);       // never 0
+//
+// and `successors` calls sink.generated(), sink.emit(t) and sink.overflow(), the Sink of the
+// Rust models. One thread expands one frontier state. These are the kernels of
+// kernels/src/lib.rs (`gen_kernels!`) in CUDA C++, with the same parameters, counters and
+// error bits, so the host drives either the same way
+//
+// stats words: [generated, generated in model, added, error bits, u32::MAX - lowest failed
+// invariant code], all only ever touched atomically
+
+#define WS_KERNEL extern "C" __global__ void
+
+// a probe sequence this long means the table is effectively full
+#define WS_MAX_PROBE (1u << 16)
+
+#define WS_ERR_INVARIANT 1ull
+#define WS_ERR_FRONTIER_FULL 2ull
+#define WS_ERR_ENCODING 4ull
+#define WS_ERR_TABLE_FULL 8ull
+#define WS_ERR_DEADLOCK 16ull
+#define WS_ERR_SET_FULL 32ull
+
+// a relaxed atomic read of a word other threads change with atomicCAS while this runs: a
+// plain or volatile read of it would race under CUDA C++'s memory model. Before Volta, PTX has
+// no relaxed loads, so the read is an atomicCAS that never changes the word
+WS_FN ws_u64 ws_load_relaxed(const ws_u64* p) {
+#if __CUDA_ARCH__ >= 700
+    ws_u64 v;
+    asm volatile("ld.relaxed.gpu.u64 %0, [%1];" : "=l"(v) : "l"(p) : "memory");
+    return v;
+#else
+    return atomicCAS(const_cast<ws_u64*>(p), 0ull, 0ull);
+#endif
+}
+
+// the start slot of `fp` in a table of `cap` slots, cap <= 2^32, as the generated slot_of
+WS_FN ws_u64 ws_slot_of(ws_u64 fp, ws_u64 cap) { return ((fp >> 32) * cap) >> 32; }
+
+/// 0 = the key was present, 1 = this call added it, 2 = the probe window is full
+WS_FN ws_u32 ws_insert(ws_u64* table, ws_u64 cap, ws_u64 fp) {
+    ws_u64 i = ws_slot_of(fp, cap);
+    for (ws_u32 probes = 0; probes < WS_MAX_PROBE; probes++) {
+        ws_u64 cur = ws_load_relaxed(table + i);
+        if (cur == fp) {
+            return 0;
+        }
+        if (cur == 0) {
+            ws_u64 seen = atomicCAS(table + i, 0ull, fp);
+            if (seen == 0) {
+                return 1;
+            }
+            if (seen == fp) {
+                return 0;
+            }
+        }
+        i += 1;
+        if (i == cap) {
+            i = 0;
+        }
+    }
+    return 2;
+}
+
+/// Warp-reduces the four counters and adds them into stats[0..4] from lane 0; every lane of
+/// the warp must reach this, so callers guard work with `if`, not `return`
+WS_FN void ws_flush(ws_u64* stats, ws_u64 a, ws_u64 b, ws_u64 c, ws_u64 e) {
+    for (int o = 16; o > 0; o >>= 1) {
+        a += __shfl_xor_sync(0xffffffffu, a, o);
+        b += __shfl_xor_sync(0xffffffffu, b, o);
+        c += __shfl_xor_sync(0xffffffffu, c, o);
+        e |= __shfl_xor_sync(0xffffffffu, e, o);
+    }
+    if ((threadIdx.x & 31u) == 0) {
+        atomicAdd(stats, a);
+        atomicAdd(stats + 1, b);
+        atomicAdd(stats + 2, c);
+        atomicOr(stats + 3, e);
+    }
+}
+
+/// Adds a thread's lowest failed-invariant code to stats[4] as `u32::MAX - inv`, so the most
+/// of them is the lowest code and zero means none
+WS_FN void ws_flush_inv(ws_u64* stats, ws_u32 inv) {
+    if (inv != 0) {
+        atomicMax(stats + 4, (ws_u64)(0xffffffffu - inv));
+    }
+}
+
+/// The single emit site: insert the fingerprint, and on a new state check the invariants and
+/// append it to the next frontier
+struct DevSink {
+    ws_u64* table;
+    ws_u64 cap;
+    ws_u64* next;
+    ws_u64* next_len;
+    ws_u64 next_cap;
+    ws_u64 gen_all;
+    ws_u64 gen_in;
+    ws_u64 added;
+    ws_u64 err;
+    // the lowest nonzero invariant code this thread saw
+    ws_u32 inv;
+
+    WS_FN void generated() { gen_all += 1; }
+
+    WS_FN void overflow() { err |= WS_ERR_ENCODING; }
+
+    WS_FN void emit(const State& s) {
+        gen_in += 1;
+        // the hook for GPU liveness: every edge of the state graph passes here, its source
+        // being the state the thread expands, so a liveness pass would record the edge (the
+        // two fingerprints, and the action for fairness) before the duplicate check below
+        // drops it
+        ws_u32 r = ws_insert(table, cap, fingerprint(s));
+        if (r == 2) {
+            err |= WS_ERR_TABLE_FULL;
+            return;
+        }
+        if (r == 0) {
+            return;
+        }
+        added += 1;
+        ws_u32 c = invariants_hold(s);
+        if (c != 0) {
+            err |= WS_ERR_INVARIANT;
+            inv = inv == 0 ? c : ws_min(inv, c);
+        }
+        ws_u64 k = atomicAdd(next_len, 1ull);
+        if (k < next_cap) {
+            ws_store(next + k * WS_W, s);
+        } else {
+            err |= WS_ERR_FRONTIER_FULL;
+        }
+    }
+};
+
+WS_FN DevSink ws_sink(ws_u64* table, ws_u64 cap, ws_u64* next, ws_u64* next_len, ws_u64 next_cap) {
+    DevSink s;
+    s.table = table;
+    s.cap = cap;
+    s.next = next;
+    s.next_len = next_len;
+    s.next_cap = next_cap;
+    s.gen_all = 0;
+    s.gen_in = 0;
+    s.added = 0;
+    s.err = 0;
+    s.inv = 0;
+    return s;
+}
+
+WS_FN ws_u64 ws_tid() { return (ws_u64)blockIdx.x * blockDim.x + threadIdx.x; }
+
+// a model compiles one seed kernel, named ws_seed either way: each inlines the whole emit
+// path, invariants included, so a second one would double the seed's compile time for nothing
+#if WS_ORDERED_SEED
+/// Inserts the initial states in `cur` on one thread, in Init's order, and appends the new
+/// ones to `next`. Under SYMMETRY the state a search keeps for an orbit is the one it
+/// expands, and its successors, and so the generated count, can differ from another
+/// member's; TLC keeps the first Init lists, which parallel threads would race for
+WS_KERNEL ws_seed(const ws_u64* cur, ws_u64 n_cur, ws_u64* next, ws_u64* next_len, ws_u64 next_cap,
+                  ws_u64* table, ws_u64 cap, ws_u64* stats) {
+    DevSink sink = ws_sink(table, cap, next, next_len, next_cap);
+    if (ws_tid() == 0) {
+        for (ws_u64 i = 0; i < n_cur; i++) {
+            State s = ws_load(cur + i * WS_W);
+            sink.emit(s);
+        }
+    }
+    ws_flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err);
+    ws_flush_inv(stats, sink.inv);
+}
+#else
+/// Inserts the initial states in `cur` and appends the new ones to `next`
+WS_KERNEL ws_seed(const ws_u64* cur, ws_u64 n_cur, ws_u64* next, ws_u64* next_len, ws_u64 next_cap,
+                  ws_u64* table, ws_u64 cap, ws_u64* stats) {
+    DevSink sink = ws_sink(table, cap, next, next_len, next_cap);
+    ws_u64 tid = ws_tid();
+    if (tid < n_cur) {
+        State s = ws_load(cur + tid * WS_W);
+        sink.emit(s);
+    }
+    ws_flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err);
+    ws_flush_inv(stats, sink.inv);
+}
+#endif
+
+/// Expands every state of `cur` (one BFS level) into `next`
+WS_KERNEL ws_expand(const ws_u64* cur, ws_u64 n_cur, ws_u64* next, ws_u64* next_len, ws_u64 next_cap,
+                    ws_u64* table, ws_u64 cap, ws_u64* stats) {
+    DevSink sink = ws_sink(table, cap, next, next_len, next_cap);
+    ws_u64 tid = ws_tid();
+    if (tid < n_cur) {
+        State s = ws_load(cur + tid * WS_W);
+        if (successors(s, sink) == 0 && CHECK_DEADLOCK) {
+            sink.err |= WS_ERR_DEADLOCK;
+        }
+    }
+    ws_flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err);
+    ws_flush_inv(stats, sink.inv);
+}
+
+/// Each state's fingerprint, for a host that keeps the visited set itself (--spill)
+WS_KERNEL ws_fingerprints(const ws_u64* states, ws_u64 n, ws_u64* out) {
+    ws_u64 tid = ws_tid();
+    if (tid < n) {
+        out[tid] = fingerprint(ws_load(states + tid * WS_W));
+    }
+}
+
+// ---- the compact visited set (--compact), model/cset.rs on the device ----
+
+#define WS_CSET_WORDS 8u
+#define WS_CSET_MAX_D 7ull
+#define WS_CSET_COUNT_SHIFT 56u
+#define WS_CSET_WIDE_BITS 40u
+#define WS_CSET_WIDE_NB (1ull << 28)
+#define WS_CSET_ENTRY_BITS (7u * 64u + WS_CSET_COUNT_SHIFT)
+// most entries that start in one word: every layout's entries are at least WIDE_BITS wide
+#define WS_CSET_PER_WORD 2u
+
+struct WsGeo {
+    ws_u64 nb;
+    ws_u32 rbits;
+    ws_u32 wbits;
+    ws_u32 per;
+};
+
+WS_FN ws_u64 ws_mask(ws_u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1ull; }
+
+WS_FN ws_u64 ws_cset_mix(ws_u64 x) {
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdull;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ull;
+    return x ^ (x >> 33);
+}
+
+/// The geometry for `nb` buckets, MIN_NB <= nb <= 2^32, as cset::Geo::new
+WS_FN WsGeo ws_geo(ws_u64 nb) {
+    ws_u32 k = 63u - ws_clz64(nb);
+    WsGeo g;
+    g.nb = nb;
+    g.rbits = nb >= WS_CSET_WIDE_NB ? WS_CSET_WIDE_BITS - 4u : 64u - k;
+    g.wbits = g.rbits + 4u;
+    g.per = WS_CSET_ENTRY_BITS / g.wbits;
+    return g;
+}
+
+WS_FN ws_u32 ws_cset_count(ws_u64 w7) { return (ws_u32)(w7 >> WS_CSET_COUNT_SHIFT); }
+WS_FN ws_u64 ws_cset_home(const WsGeo& g, ws_u64 fp) { return ((fp >> 32) * g.nb) >> 32; }
+WS_FN ws_u64 ws_cset_step(const WsGeo& g, ws_u64 h, ws_u64 d) {
+    ws_u64 j = h + d;
+    return j >= g.nb ? j - g.nb : j;
+}
+WS_FN ws_u64 ws_cset_alt(const WsGeo& g, ws_u64 h1, ws_u64 rem) {
+    return ws_cset_step(g, h1, 1ull + (((ws_cset_mix(rem) >> 32) * (g.nb - 1ull)) >> 32));
+}
+WS_FN ws_u64 ws_cset_entry(ws_u64 rem, ws_u64 c, ws_u64 d) { return (rem << 4) | (c << 3) | d; }
+
+/// Whether `want` is among the first `n` entries of `wbits` bits in bucket `w`; walking the
+/// words in a fixed order keeps every index constant once unrolled, so `w` stays in registers
+template <ws_u32 FIXED> WS_FN bool ws_cset_scan(const ws_u64 (&w)[WS_CSET_WORDS], ws_u32 wbits_rt, ws_u32 n, ws_u64 want) {
+    const ws_u32 wbits = FIXED != 0 ? FIXED : wbits_rt;
+    ws_u64 m = ws_mask(wbits);
+    ws_u32 i = 0, p = 0;
+#pragma unroll
+    for (ws_u32 k = 0; k < WS_CSET_WORDS; k++) {
+        ws_u64 lo = w[k];
+        ws_u64 hi = k + 1 < WS_CSET_WORDS ? w[k + 1] : 0ull;
+        ws_u32 end = (k + 1) * 64u;
+#pragma unroll
+        for (ws_u32 t = 0; t < WS_CSET_PER_WORD; t++) {
+            if (i < n && p < end) {
+                ws_u32 sh = p - k * 64u;
+                ws_u64 v = lo >> sh;
+                // sh > 0 here, since an entry is at most 64 bits
+                if (sh + wbits > 64u) {
+                    v |= hi << (64u - sh);
+                }
+                if ((v & m) == want) {
+                    return true;
+                }
+                i += 1;
+                p += wbits;
+            }
+        }
+    }
+    return false;
+}
+
+/// Whether the compact set at `v` holds `fp`; no insert may run concurrently
+WS_FN bool ws_cset_has(const ws_u64* v, const WsGeo& g, ws_u64 fp) {
+    ws_u64 rem = fp & ws_mask(g.rbits);
+    ws_u64 h1 = ws_cset_home(g, fp);
+    ws_u64 h2 = ws_cset_alt(g, h1, rem);
+    for (ws_u64 c = 0; c < 2; c++) {
+        ws_u64 h = c == 0 ? h1 : h2;
+        for (ws_u64 d = 0; d <= WS_CSET_MAX_D; d++) {
+            const ws_u64* b = v + ws_cset_step(g, h, d) * WS_CSET_WORDS;
+            ws_u64 w[WS_CSET_WORDS];
+#pragma unroll
+            for (ws_u32 k = 0; k < WS_CSET_WORDS; k++) {
+                w[k] = b[k];
+            }
+            ws_u32 n = ws_cset_count(w[7]);
+            ws_u32 upto = n < g.per ? n : g.per;
+            ws_u64 want = ws_cset_entry(rem, c, d);
+            bool hit = g.wbits == WS_CSET_WIDE_BITS ? ws_cset_scan<WS_CSET_WIDE_BITS>(w, 0, upto, want)
+                                                    : ws_cset_scan<0>(w, g.wbits, upto, want);
+            if (hit) {
+                return true;
+            }
+            // nothing of this chain lies past a bucket that is not full
+            if (n < g.per) {
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+/// Takes bucket `j`'s next free entry, or returns -1 when it is full
+WS_FN int ws_cset_claim(ws_u64* v, const WsGeo& g, ws_u64 j) {
+    ws_u64* a = v + j * WS_CSET_WORDS + 7;
+    ws_u64 cur = ws_load_relaxed(a);
+    while (true) {
+        ws_u32 n = ws_cset_count(cur);
+        if (n >= g.per) {
+            return -1;
+        }
+        ws_u64 seen = atomicCAS(a, cur, cur + (1ull << WS_CSET_COUNT_SHIFT));
+        if (seen == cur) {
+            return (int)n;
+        }
+        cur = seen;
+    }
+}
+
+/// Adds `fp`, absent from the set at `v` and distinct from every concurrent insert; false
+/// when the set is full along its chains
+WS_FN bool ws_cset_add(ws_u64* v, const WsGeo& g, ws_u64 fp) {
+    ws_u64 rem = fp & ws_mask(g.rbits);
+    ws_u64 h1 = ws_cset_home(g, fp);
+    ws_u64 h2 = ws_cset_alt(g, h1, rem);
+    ws_u32 c1 = ws_cset_count(ws_load_relaxed(v + h1 * WS_CSET_WORDS + 7));
+    ws_u32 c2 = ws_cset_count(ws_load_relaxed(v + h2 * WS_CSET_WORDS + 7));
+    // the lighter of the two buckets first, which keeps chains short at high load
+    ws_u64 first = c2 < c1 ? 1 : 0;
+    for (ws_u64 d = 0; d <= WS_CSET_MAX_D; d++) {
+        for (ws_u64 k = 0; k < 2; k++) {
+            ws_u64 c = first ^ k;
+            ws_u64 j = ws_cset_step(g, c == 0 ? h1 : h2, d);
+            int i = ws_cset_claim(v, g, j);
+            if (i >= 0) {
+                ws_u64 e = ws_cset_entry(rem, c, d);
+                ws_u32 p = (ws_u32)i * g.wbits;
+                ws_u32 lo = p / 64u, sh = p % 64u;
+                atomicOr(v + j * WS_CSET_WORDS + lo, e << sh);
+                if (sh + g.wbits > 64u) {
+                    ws_u64 hi = e >> (64u - sh);
+                    if (hi != 0) {
+                        atomicOr(v + j * WS_CSET_WORDS + lo + 1, hi);
+                    }
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// Appends each candidate the compact set lacks to `next`
+WS_KERNEL ws_filter(const ws_u64* cand, ws_u64 n_cand, ws_u64* next, ws_u64* next_len, ws_u64 next_cap,
+                    const ws_u64* v, ws_u64 nb, ws_u64* stats) {
+    ws_u64 tid = ws_tid();
+    ws_u64 added = 0, err = 0;
+    if (tid < n_cand) {
+        WsGeo g = ws_geo(nb);
+        State s = ws_load(cand + tid * WS_W);
+        if (!ws_cset_has(v, g, fingerprint(s))) {
+            added = 1;
+            ws_u64 k = atomicAdd(next_len, 1ull);
+            if (k < next_cap) {
+                ws_store(next + k * WS_W, s);
+            } else {
+                err = WS_ERR_FRONTIER_FULL;
+            }
+        }
+    }
+    ws_flush(stats, 0, 0, added, err);
+}
+
+/// Adds every state of `cur`, each new and distinct, to the compact set
+WS_KERNEL ws_vinsert(const ws_u64* cur, ws_u64 n, ws_u64* v, ws_u64 nb, ws_u64* stats) {
+    ws_u64 tid = ws_tid();
+    ws_u64 lost = 0, err = 0;
+    if (tid < n) {
+        WsGeo g = ws_geo(nb);
+        if (!ws_cset_add(v, g, fingerprint(ws_load(cur + tid * WS_W)))) {
+            lost = 1;
+            err = WS_ERR_SET_FULL;
+        }
+    }
+    ws_flush(stats, lost, 0, 0, err);
+}

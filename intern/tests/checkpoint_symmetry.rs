@@ -1,0 +1,273 @@
+//! Symmetry permutations, checkpoints that keep every handle, content hashes that agree
+//! across arenas, and the capacity guard
+
+#[allow(dead_code)]
+#[path = "support/values.rs"]
+mod values;
+
+use std::sync::Barrier;
+use std::thread;
+
+use values::*;
+use warpspec_intern::{
+    ArenaConfig, ArenaVal, DynVal, Handle, InternArena, Perm, Permuter, RtError, Snapshot,
+};
+
+/// `v` with model values renamed by `f`
+fn rename(v: &DynVal, f: &impl Fn(&str) -> String) -> DynVal {
+    match v {
+        DynVal::Model(n) => DynVal::Model(f(n)),
+        DynVal::Set(xs) => DynVal::Set(xs.iter().map(|x| rename(x, f)).collect()),
+        DynVal::Seq(xs) => DynVal::Seq(xs.iter().map(|x| rename(x, f)).collect()),
+        DynVal::Record(fs) => {
+            DynVal::Record(fs.iter().map(|(n, x)| (n.clone(), rename(x, f))).collect())
+        }
+        DynVal::Func(kv) => DynVal::Func(
+            kv.iter()
+                .map(|(k, x)| (rename(k, f), rename(x, f)))
+                .collect(),
+        ),
+        v => v.clone(),
+    }
+}
+
+#[test]
+fn permutations_round_trip_over_nested_values() {
+    let a = InternArena::new();
+    let [n1, n2, n3] = ["n1", "n2", "n3"].map(|n| a.model_id(n).unwrap());
+    // n1 -> n2 -> n3 -> n1
+    let rot = Perm::new(&[(n1, n2), (n2, n3), (n3, n1)]).unwrap();
+    let back = rot.inverse();
+    let name = |n: &str| match n {
+        "n1" => "n2".to_string(),
+        "n2" => "n3".to_string(),
+        "n3" => "n1".to_string(),
+        n => n.to_string(),
+    };
+    let mut moved = 0;
+    for seed in 0..500 {
+        let v = nested(seed, 4);
+        let h = a.intern(&v).unwrap();
+        let img = a.rt_permute_handle(h, &rot).unwrap();
+        // the image is the value with its model values renamed, canonical
+        assert_eq!(img, a.intern(&rename(&v, &name)).unwrap());
+        assert_eq!(a.rt_permute_handle(img, &back), Ok(h));
+        moved += usize::from(img != h);
+    }
+    assert!(moved > 100, "{moved}");
+
+    // a set and a function keyed by model values re-sort under the permutation
+    let s = a.intern(&set(vec![m("n1"), m("n3")])).unwrap();
+    let img = a.rt_permute_handle(s, &rot).unwrap();
+    assert_eq!(a.rt_fmt_tlc(img), "{n1, n2}");
+    let f = a
+        .intern(&func(vec![(m("n1"), int(1)), (m("n3"), int(3))]))
+        .unwrap();
+    assert_eq!(
+        a.rt_fmt_tlc(a.rt_permute_handle(f, &rot).unwrap()),
+        "(n1 :> 3 @@ n2 :> 1)"
+    );
+    // a value symmetric under a swap is its own image; one without model values is
+    // returned as is
+    let swap = Perm::new(&[(n1, n2), (n2, n1)]).unwrap();
+    let both = a.intern(&set(vec![m("n1"), m("n2")])).unwrap();
+    assert_eq!(a.rt_permute_handle(both, &swap), Ok(both));
+    let plain = a.intern(&seq(vec![set(ints(&[1, 2])), s_rec()])).unwrap();
+    assert_eq!(a.rt_permute_handle(plain, &swap), Ok(plain));
+
+    // one permuter shares its work across values
+    let mut p = Permuter::new(&a, &swap);
+    let x = a.intern(&seq(vec![m("n1"), m("n3")])).unwrap();
+    let y = a.intern(&set(vec![seq(vec![m("n1"), m("n3")])])).unwrap();
+    assert_eq!(a.rt_fmt_tlc(p.permute(x).unwrap()), "<<n2, n3>>");
+    assert_eq!(a.rt_fmt_tlc(p.permute(y).unwrap()), "{<<n2, n3>>}");
+
+    // only bijections are permutations
+    assert!(Perm::new(&[(n1, n2)]).is_err());
+    assert!(Perm::new(&[(n1, n2), (n1, n3), (n2, n1), (n3, n3)]).is_err());
+}
+
+fn s_rec() -> DynVal {
+    rec(vec![("a", s("x"))])
+}
+
+#[test]
+fn snapshots_keep_every_handle() {
+    let a = InternArena::new();
+    // interned from several threads, so ids follow no single order
+    let values: Vec<DynVal> = (0..800).map(|i| nested(i, 4)).collect();
+    let start = Barrier::new(8);
+    thread::scope(|sc| {
+        for t in 0..8u64 {
+            let (a, values, start) = (&a, &values, &start);
+            sc.spawn(move || {
+                let mut order: Vec<usize> = (0..values.len()).collect();
+                Lcg(t + 7).shuffle(&mut order);
+                start.wait();
+                for i in order {
+                    a.intern(&values[i]).unwrap();
+                }
+            });
+        }
+    });
+    let handles: Vec<Handle> = values.iter().map(|v| a.intern(v).unwrap()).collect();
+    let snap = a.export_arena();
+    let bytes = snap.to_bytes();
+    let read = Snapshot::from_bytes(&bytes).unwrap();
+    assert_eq!(read, snap);
+    let b = InternArena::import_arena(&read).unwrap();
+    assert_eq!(b.len(), a.len());
+    assert_eq!(b.str_count(), a.str_count());
+    assert_eq!(b.model_count(), a.model_count());
+    for (v, &h) in values.iter().zip(&handles) {
+        assert_eq!(b.decode(h), a.decode(h));
+        assert_eq!(b.rt_fmt_tlc(h), a.rt_fmt_tlc(h));
+        assert_eq!(b.content_hash(h), a.content_hash(h));
+        // interning again in the imported arena finds the same handle
+        assert_eq!(b.intern(v), Ok(h));
+    }
+    assert_eq!(b.len(), a.len());
+    assert_eq!(b.empty_seq(), a.empty_seq());
+    assert_eq!(b.intern_bool(true), a.intern_bool(true));
+    // an exported import is the same snapshot
+    assert_eq!(b.export_arena(), snap);
+
+    // damaged snapshots are refused
+    assert!(Snapshot::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+    assert!(Snapshot::from_bytes(b"not a snapshot").is_err());
+    let mut extra = bytes.clone();
+    extra.push(0);
+    assert!(Snapshot::from_bytes(&extra).is_err());
+    let mut swapped = snap.clone();
+    swapped.vals.swap(0, 1);
+    assert!(InternArena::import_arena(&swapped).is_err());
+    let mut dup = snap.clone();
+    let first = dup.strs.iter().find(|s| !s.is_empty()).unwrap()[0].clone();
+    dup.strs
+        .iter_mut()
+        .find(|s| !s.is_empty())
+        .unwrap()
+        .push(first);
+    assert!(InternArena::import_arena(&dup).is_err());
+}
+
+#[test]
+fn damaged_snapshots_that_stay_well_formed_are_refused() {
+    // one shard, so a changed value always hashes to the shard it was in
+    let a = InternArena::with_config(ArenaConfig {
+        shard_bits: 0,
+        ..ArenaConfig::default()
+    });
+    let zero = a.intern_int(0).unwrap();
+    let pair = a.intern(&set(ints(&[0, 53]))).unwrap();
+    let f = a
+        .intern(&func(vec![(int(0), b(true)), (int(5), b(false))]))
+        .unwrap();
+    let snap = a.export_arena();
+    let find = |want: &ArenaVal| snap.vals[0].iter().position(|v| v == want).unwrap();
+    let (at_pair, at_f) = (find(a.get(pair)), find(a.get(f)));
+
+    // {0, 53} read back as {0, 0} would hold 0 twice and miss 53
+    let mut dup = snap.clone();
+    dup.vals[0][at_pair] = ArenaVal::Set(vec![zero, zero].into());
+    let Err(err) = InternArena::import_arena(&dup) else {
+        panic!("a set holding one member twice was imported");
+    };
+    assert!(err.0.contains("canonical form"), "{err}");
+    // members out of order
+    let mut unsorted = snap.clone();
+    let ArenaVal::Set(xs) = a.get(pair) else {
+        unreachable!()
+    };
+    unsorted.vals[0][at_pair] = ArenaVal::Set(xs.iter().rev().copied().collect());
+    assert!(InternArena::import_arena(&unsorted).is_err());
+    // a function on 1..n is a sequence, and one on strings a record
+    let one = a.intern_int(1).unwrap();
+    let str_a = a.intern_str("a").unwrap();
+    let t = a.intern_bool(true);
+    let snap = a.export_arena();
+    for kv in [vec![(one, t)], vec![(str_a, t)], vec![]] {
+        let mut bad = snap.clone();
+        bad.vals[0][at_f] = ArenaVal::Func(kv.into());
+        assert!(InternArena::import_arena(&bad).is_err());
+    }
+    assert!(InternArena::import_arena(&snap).is_ok());
+
+    // a flipped bit anywhere in the bytes fails the checksum, even where it would still
+    // read as a canonical snapshot
+    let bytes = snap.to_bytes();
+    for i in (8..bytes.len()).step_by(7) {
+        let mut flipped = bytes.clone();
+        flipped[i] ^= 1;
+        assert!(Snapshot::from_bytes(&flipped).is_err(), "byte {i}");
+    }
+    assert_eq!(Snapshot::from_bytes(&bytes), Ok(snap));
+}
+
+#[test]
+fn sets_whose_neighbours_do_not_compare_survive_a_checkpoint() {
+    let a = InternArena::new();
+    let all = a.intern(&set(vec![m("a_1"), m("z"), int(1)])).unwrap();
+    let z = a.intern(&set(vec![m("z")])).unwrap();
+    // a_1 and 1 do not compare, but nothing the runtime makes is refused on import
+    let apart = a.rt_diff(all, z).unwrap();
+    assert_eq!(a.rt_fmt_tlc(apart), "{a_1, 1}");
+    let f = a
+        .rt_func_merge(
+            a.intern(&func(vec![(m("a_1"), int(0))])).unwrap(),
+            a.intern(&func(vec![(m("z"), int(0))])).unwrap(),
+        )
+        .unwrap();
+    let snap = a.export_arena();
+    let b = InternArena::import_arena(&Snapshot::from_bytes(&snap.to_bytes()).unwrap())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(b.rt_fmt_tlc(apart), "{a_1, 1}");
+    assert_eq!(b.decode(f), a.decode(f));
+    assert_eq!(b.rt_mem(b.intern_int(1).unwrap(), apart), Ok(true));
+    // a member repeated past a neighbour it does not compare with is still refused
+    let one = a.intern_int(1).unwrap();
+    let a_1 = a.intern_model_named("a_1").unwrap();
+    let mut bad = a.export_arena();
+    let shard = bad
+        .vals
+        .iter_mut()
+        .find(|s| s.iter().any(|v| v == a.get(apart)))
+        .unwrap();
+    let at = shard.iter().position(|v| v == a.get(apart)).unwrap();
+    shard[at] = ArenaVal::Set(vec![one, a_1, one].into());
+    assert!(InternArena::import_arena(&bad).is_err());
+}
+
+#[test]
+fn content_hashes_agree_across_arenas_and_orders() {
+    let values: Vec<DynVal> = (0..300).map(|i| nested(i, 4)).collect();
+    let a = InternArena::new();
+    let b = InternArena::with_config(ArenaConfig {
+        shard_bits: 3,
+        ..ArenaConfig::default()
+    });
+    let ha: Vec<Handle> = values.iter().map(|v| a.intern(v).unwrap()).collect();
+    let hb: Vec<Handle> = values.iter().rev().map(|v| b.intern(v).unwrap()).collect();
+    for (x, y) in ha.iter().zip(hb.iter().rev()) {
+        assert_eq!(a.content_hash(*x), b.content_hash(*y));
+        assert_eq!(a.rt_fmt_tlc(*x), b.rt_fmt_tlc(*y));
+    }
+}
+
+#[test]
+fn a_full_arena_reports_capacity() {
+    let a = InternArena::with_config(ArenaConfig {
+        shard_bits: 0,
+        shard_capacity: 10,
+    });
+    // FALSE, TRUE, <<>> and {} take four
+    for i in 0..6 {
+        a.intern_int(i).unwrap();
+    }
+    assert_eq!(a.len(), 10);
+    assert_eq!(a.intern_int(99), Err(RtError::Capacity { table: "value" }));
+    // values already held still intern
+    assert!(a.intern_int(5).is_ok());
+    // the default arena's handles fit 32 bits with room for 2^26 - 1 values a shard
+    assert_eq!(InternArena::new().config().shard_capacity, (1 << 26) - 1);
+}

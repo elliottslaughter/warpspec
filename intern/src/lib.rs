@@ -1,0 +1,41 @@
+//! A concurrent, hash-consed arena of TLA+ values with TLC's semantics
+//!
+//! Values whose shape is not fixed when a model is generated, such as `Seq(Seq(Node))`, a
+//! set of sequences or a function whose domain changes, are interned in an
+//! [`InternArena`] as canonical [`ArenaVal`]s and named by a 32-bit [`Handle`]. Two equal
+//! TLA+ values always get the same handle: sets are sorted in TLC's order and
+//! deduplicated, a function on `1..n` is a sequence (so tuples and sequences are one
+//! value), and a function on a nonempty set of strings is a record. A state can then hold
+//! handles in fixed-width `u64` words, and comparing or fingerprinting the words compares
+//! the values exactly
+//!
+//! The arena is sharded by content hash; resolving a handle reads without locking, and
+//! interning locks only the shard the value hashes to. Handles are never freed while the
+//! arena lives. A handle's shard depends only on the value, and its index on the order
+//! values reached that shard, so ids may differ between runs with several threads while
+//! the values they name, and the distinct, generated and depth counts of a search over
+//! them, do not. [`InternArena::content_hash`] gives an id that agrees across runs,
+//! [`InternArena::rt_fmt_tlc`] prints a value as TLC does, and
+//! [`InternArena::export_arena`] and [`InternArena::import_arena`] checkpoint an arena
+//! under the same handles
+//!
+//! The operators (`rt_*`) follow TLC's evaluation, errors included ([`RtError`]), and have
+//! C counterparts in [`ffi`] for models compiled to C or by Cranelift
+
+mod arena;
+mod error;
+pub mod ffi;
+mod fmt;
+mod ops;
+mod order;
+mod snapshot;
+mod symmetry;
+mod table;
+mod value;
+
+pub use arena::{ArenaConfig, InternArena, MAX_SUBSET_BASE};
+pub use error::{Rt, RtError, RtStatus};
+pub use fmt::{is_name, str_lit, write_str_lit};
+pub use snapshot::{Snapshot, SnapshotError};
+pub use symmetry::{Perm, Permuter};
+pub use value::{ArenaVal, DynVal, Handle, ModelId, StrId};

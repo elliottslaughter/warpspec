@@ -1,13 +1,14 @@
 #!/bin/sh
 # Install the warpspec command and its generator, tla-gpu-gen, from GitHub Releases.
 #
-# One-liner (Linux x86_64 or arm64, or Apple silicon on macOS):
+# One-liner (Linux x86_64 or arm64, or macOS on Apple silicon or Intel):
 #   curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/install.sh | sh
 #
 # Asset names match .github/workflows/release.yml:
 #   warpspec-<tag>-x86_64-unknown-linux-gnu.tar.gz
 #   warpspec-<tag>-aarch64-unknown-linux-gnu.tar.gz
 #   warpspec-<tag>-aarch64-apple-darwin.tar.gz
+#   warpspec-<tag>-x86_64-apple-darwin.tar.gz
 #
 # npm ships the same binaries: npx warpspec check Spec.tla, or npm install -g warpspec.
 #
@@ -82,7 +83,7 @@ expand_dest() {
 }
 
 # warpspec's GPU mode loads the CUDA driver at run time, so Linux ships glibc builds;
-# Intel Macs and Windows have no release binary
+# Windows uses install.ps1
 target_triple() {
     case "$(uname -s)/$(uname -m)" in
         Linux/x86_64 | Linux/amd64)
@@ -99,7 +100,7 @@ target_triple() {
             if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
                 printf 'aarch64-apple-darwin\n'
             else
-                return 1
+                printf 'x86_64-apple-darwin\n'
             fi
             ;;
         *)
@@ -186,7 +187,7 @@ if [ -z "${HOME:-}" ]; then
 fi
 
 target=$(target_triple) \
-    || err "no release binary for $(uname -s)/$(uname -m); the release covers Linux x86_64 and arm64, and Apple silicon. Elsewhere, build with: cargo install --locked --git https://github.com/$DEFAULT_GIT warpspec tla-gpu-gen"
+    || err "no release binary for $(uname -s)/$(uname -m); the release covers Linux x86_64 and arm64, and macOS (Apple silicon and Intel). Elsewhere, build with: cargo install --locked --git https://github.com/$DEFAULT_GIT warpspec tla-gpu-gen"
 
 if [ -z "$dest" ]; then
     dest=$HOME/.local/bin

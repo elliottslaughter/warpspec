@@ -1,0 +1,874 @@
+file	sany	rust	verdict	structure	detail
+corpus/examples/specifications/Bakery-Boulangerie/Bakery.tla	accept	accept	agree	same	
+corpus/examples/specifications/Bakery-Boulangerie/Boulanger.tla	accept	accept	agree	same	
+corpus/examples/specifications/Bakery-Boulangerie/MCBakery.tla	accept	accept	agree	same	
+corpus/examples/specifications/Bakery-Boulangerie/MCBoulanger.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/BlockingQueue.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/BlockingQueueAnim.tla	reject	reject	agree	-	sany: line 156, col 19 to line 156, col 24 of module BlockingQueueAnim | Unknown operator: `thread'. || rust: semantic error in module BlockingQueueAnim at line 156, col 19 to line 156, col 24: Unknown operator: `thread'.
+corpus/examples/specifications/BlockingQueue/BlockingQueueDebug.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/BlockingQueueFair.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/BlockingQueueFair_proofs.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/BlockingQueueMC.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/BlockingQueuePoisonApple.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/BlockingQueuePoisonApple_proofs.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/BlockingQueuePoisonApple_stats.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/BlockingQueuePoisonApple_statsSC.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/BlockingQueuePoisonPill.tla	reject	reject	agree	-	sany: Precedence conflict between ops SUBSET in block line 28, col 15 to line 28, col 20 of module BlockingQueuePoisonPill and \. | Residual stack trace follows: || rust: parse error in module BlockingQueuePoisonPill at line 28, col 15 to line 28, col 20: precedence conflict between ops SUBSET and \
+corpus/examples/specifications/BlockingQueue/BlockingQueueSplit.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/BlockingQueueSplitTrace.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/BlockingQueueSplit_proofs.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/BlockingQueueTrace.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/BlockingQueue_proofs.tla	accept	accept	agree	same	
+corpus/examples/specifications/BlockingQueue/SimBlockingQueue.tla	reject	reject	agree	-	sany: line 23, col 18 to line 23, col 26 of module SimBlockingQueue | Unknown operator: `producers'. || rust: semantic error in module SimBlockingQueue at line 23, col 18 to line 23, col 26: Unknown operator: `producers'.
+corpus/examples/specifications/BlockingQueue/SpecTE.tla	reject	reject	agree	-	sany: line 156, col 19 to line 156, col 24 of module BlockingQueueAnim | Unknown operator: `thread'. || rust: semantic error in module BlockingQueueAnim at line 156, col 19 to line 156, col 24: Unknown operator: `thread'.
+corpus/examples/specifications/CCF/tla/consensus/MCAliases.tla	reject	reject	agree	-	sany: Precedence conflict between ops SUBSET in block line 859, col 29 to line 859, col 34 of module ccfraft and \. | Residual stack trace follows: || rust: parse error in module ccfraft at line 859, col 29 to line 859, col 34: precedence conflict between ops SUBSET and \
+corpus/examples/specifications/CCF/tla/consensus/MCabs.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consensus/MCccfraft.tla	reject	reject	agree	-	sany: Precedence conflict between ops SUBSET in block line 859, col 29 to line 859, col 34 of module ccfraft and \. | Residual stack trace follows: || rust: parse error in module ccfraft at line 859, col 29 to line 859, col 34: precedence conflict between ops SUBSET and \
+corpus/examples/specifications/CCF/tla/consensus/Network.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consensus/SIMCoverageccfraft.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consensus/SIMccfraft.tla	reject	reject	agree	-	sany: Precedence conflict between ops SUBSET in block line 85, col 33 to line 85, col 38 of module SIMccfraft and \. | Residual stack trace follows: || rust: parse error in module SIMccfraft at line 85, col 33 to line 85, col 38: precedence conflict between ops SUBSET and \
+corpus/examples/specifications/CCF/tla/consensus/Traceccfraft.tla	reject	reject	agree	-	sany: Precedence conflict between ops SUBSET in block line 859, col 29 to line 859, col 34 of module ccfraft and \. | Residual stack trace follows: || rust: parse error in module ccfraft at line 859, col 29 to line 859, col 34: precedence conflict between ops SUBSET and \
+corpus/examples/specifications/CCF/tla/consensus/abs.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consensus/ccfraft.tla	reject	reject	agree	-	sany: Precedence conflict between ops SUBSET in block line 859, col 29 to line 859, col 34 of module ccfraft and \. | Residual stack trace follows: || rust: parse error in module ccfraft at line 859, col 29 to line 859, col 34: precedence conflict between ops SUBSET and \
+corpus/examples/specifications/CCF/tla/consistency/Consistency.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consistency/ExternalHistory.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consistency/ExternalHistoryInvars.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consistency/MCMultiNode.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consistency/MCMultiNodeReads.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consistency/MCMultiNodeReadsAlt.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consistency/MCSingleNode.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consistency/MCSingleNodeReads.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consistency/MultiNode.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consistency/MultiNodeReads.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consistency/SingleNode.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consistency/SingleNodeReads.tla	accept	accept	agree	same	
+corpus/examples/specifications/CCF/tla/consistency/TraceMultiNodeReads.tla	accept	accept	agree	same	
+corpus/examples/specifications/CarTalkPuzzle/CarTalkPuzzle.tla	accept	accept	agree	same	
+corpus/examples/specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_1/CarTalkPuzzle.tla	accept	accept	agree	same	
+corpus/examples/specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_1/MC.tla	accept	accept	agree	same	
+corpus/examples/specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_2/CarTalkPuzzle.tla	accept	accept	agree	same	
+corpus/examples/specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_2/MC.tla	accept	accept	agree	same	
+corpus/examples/specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_3/CarTalkPuzzle.tla	accept	accept	agree	same	
+corpus/examples/specifications/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_3/MC.tla	accept	accept	agree	same	
+corpus/examples/specifications/Chameneos/APChameneos.tla	accept	accept	agree	same	
+corpus/examples/specifications/Chameneos/Chameneos.tla	accept	accept	agree	same	
+corpus/examples/specifications/CheckpointCoordination/CheckpointCoordination.tla	accept	accept	agree	same	
+corpus/examples/specifications/CheckpointCoordination/MCCheckpointCoordination.tla	accept	accept	agree	same	
+corpus/examples/specifications/CigaretteSmokers/APCigaretteSmokers.tla	accept	accept	agree	same	
+corpus/examples/specifications/CigaretteSmokers/CigaretteSmokers.tla	accept	accept	agree	same	
+corpus/examples/specifications/CigaretteSmokers/CigaretteSmokers_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/CoffeeCan/APCoffeeCan.tla	accept	accept	agree	same	
+corpus/examples/specifications/CoffeeCan/CoffeeCan.tla	accept	accept	agree	same	
+corpus/examples/specifications/CoffeeCan/CoffeeCan_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/DieHard/APADieHardest.tla	accept	accept	agree	same	
+corpus/examples/specifications/DieHard/APDieHarder.tla	accept	accept	agree	same	
+corpus/examples/specifications/DieHard/DieHard.tla	accept	accept	agree	same	
+corpus/examples/specifications/DieHard/DieHard_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/DieHard/DieHarder.tla	accept	accept	agree	same	
+corpus/examples/specifications/DieHard/DieHardest.tla	accept	accept	agree	same	
+corpus/examples/specifications/DieHard/MCDieHarder.tla	accept	accept	agree	same	
+corpus/examples/specifications/DieHard/MCDieHardest.tla	accept	accept	agree	same	
+corpus/examples/specifications/DiningPhilosophers/APDiningPhilosophersPCal.tla	accept	accept	agree	same	
+corpus/examples/specifications/DiningPhilosophers/DiningPhilosophers.tla	accept	accept	agree	same	
+corpus/examples/specifications/DiningPhilosophers/DiningPhilosophersPCal.tla	accept	accept	agree	same	
+corpus/examples/specifications/DiningPhilosophers/DiningPhilosophers_anim.tla	accept	accept	agree	same	
+corpus/examples/specifications/DiningPhilosophers/DiningPhilosophers_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/DiningPhilosophers/DiningPhilosophers_stats.tla	accept	accept	agree	same	
+corpus/examples/specifications/Disruptor/APDisruptor_MPMC.tla	accept	accept	agree	same	
+corpus/examples/specifications/Disruptor/APDisruptor_SPMC.tla	accept	accept	agree	same	
+corpus/examples/specifications/Disruptor/APRingBuffer.tla	accept	accept	agree	same	
+corpus/examples/specifications/Disruptor/Disruptor_MPMC.tla	accept	accept	agree	same	
+corpus/examples/specifications/Disruptor/Disruptor_SPMC.tla	accept	accept	agree	same	
+corpus/examples/specifications/Disruptor/MCDisruptor_MPMC.tla	accept	accept	agree	same	
+corpus/examples/specifications/Disruptor/MCDisruptor_SPMC.tla	accept	accept	agree	same	
+corpus/examples/specifications/Disruptor/RingBuffer.tla	accept	accept	agree	same	
+corpus/examples/specifications/EinsteinRiddle/Einstein.tla	reject	reject	agree	-	sany: In module Einstein | Cannot find source file for module Apalache imported in module Einstein. || rust: load error in module Einstein: cannot find source file for module Apalache imported in module Einstein
+corpus/examples/specifications/FiniteMonotonic/APCRDT.tla	accept	accept	agree	same	
+corpus/examples/specifications/FiniteMonotonic/APDistributedReplicatedLog.tla	accept	accept	agree	same	
+corpus/examples/specifications/FiniteMonotonic/APReplicatedLog.tla	accept	accept	agree	same	
+corpus/examples/specifications/FiniteMonotonic/CRDT.tla	accept	accept	agree	same	
+corpus/examples/specifications/FiniteMonotonic/CRDT_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/FiniteMonotonic/DistributedReplicatedLog.tla	accept	accept	agree	same	
+corpus/examples/specifications/FiniteMonotonic/MCCRDT.tla	accept	accept	agree	same	
+corpus/examples/specifications/FiniteMonotonic/MCDistributedReplicatedLog.tla	accept	accept	agree	same	
+corpus/examples/specifications/FiniteMonotonic/MCReplicatedLog.tla	accept	accept	agree	same	
+corpus/examples/specifications/FiniteMonotonic/ReplicatedLog.tla	accept	accept	agree	same	
+corpus/examples/specifications/FlashProtocol/APFlashWithMutex.tla	accept	accept	agree	same	
+corpus/examples/specifications/FlashProtocol/FlashWithMutex.tla	accept	accept	agree	same	
+corpus/examples/specifications/FlashProtocol/FlashWithMutexCMP.tla	accept	accept	agree	same	
+corpus/examples/specifications/FlashProtocol/MCFlashWithMutex.tla	accept	accept	agree	same	
+corpus/examples/specifications/FlashProtocol/MCFlashWithMutexLive.tla	accept	accept	agree	same	
+corpus/examples/specifications/GameOfLife/GameOfLife.tla	accept	accept	agree	same	
+corpus/examples/specifications/GermanProtocol/APGermanCMPWithMutex.tla	accept	accept	agree	same	
+corpus/examples/specifications/GermanProtocol/APGermanControl.tla	accept	accept	agree	same	
+corpus/examples/specifications/GermanProtocol/APGermanData.tla	accept	accept	agree	same	
+corpus/examples/specifications/GermanProtocol/GermanCMPWithMutex.tla	accept	accept	agree	same	
+corpus/examples/specifications/GermanProtocol/GermanControl.tla	accept	accept	agree	same	
+corpus/examples/specifications/GermanProtocol/GermanData.tla	accept	accept	agree	same	
+corpus/examples/specifications/GermanProtocol/MCGermanCMPWithMutex.tla	accept	accept	agree	same	
+corpus/examples/specifications/GermanProtocol/MCGermanControl.tla	accept	accept	agree	same	
+corpus/examples/specifications/GermanProtocol/MCGermanData.tla	accept	accept	agree	same	
+corpus/examples/specifications/Huang/Huang.tla	accept	accept	agree	same	
+corpus/examples/specifications/KeyValueStore/APKeyValueStore.tla	accept	accept	agree	same	
+corpus/examples/specifications/KeyValueStore/ClientCentric.tla	accept	accept	agree	same	
+corpus/examples/specifications/KeyValueStore/KVsnap.tla	accept	accept	agree	same	
+corpus/examples/specifications/KeyValueStore/KeyValueStore.tla	accept	accept	agree	same	
+corpus/examples/specifications/KeyValueStore/KeyValueStore_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/KeyValueStore/MCKVS.tla	accept	accept	agree	same	
+corpus/examples/specifications/KeyValueStore/MCKVsnap.tla	accept	accept	agree	same	
+corpus/examples/specifications/KeyValueStore/Util.tla	accept	accept	agree	same	
+corpus/examples/specifications/KnuthYao/KnuthYao.tla	accept	accept	agree	same	
+corpus/examples/specifications/KnuthYao/Prob.tla	accept	accept	agree	same	
+corpus/examples/specifications/KnuthYao/SimKnuthYao.tla	accept	accept	agree	same	
+corpus/examples/specifications/LearnProofs/AddTwo.tla	accept	accept	agree	same	
+corpus/examples/specifications/LearnProofs/FindHighest.tla	accept	accept	agree	same	
+corpus/examples/specifications/LearnProofs/MCFindHighest.tla	accept	accept	agree	same	
+corpus/examples/specifications/LeastCircularSubstring/LeastCircularSubstring.tla	accept	accept	agree	same	
+corpus/examples/specifications/LeastCircularSubstring/MCLeastCircularSubstring.tla	accept	accept	agree	same	
+corpus/examples/specifications/LeastCircularSubstring/ZSequences.tla	accept	accept	agree	same	
+corpus/examples/specifications/LevelChecking/LevelSpec.tla	accept	accept	agree	same	
+corpus/examples/specifications/LoopInvariance/BinarySearch.tla	accept	accept	agree	same	
+corpus/examples/specifications/LoopInvariance/MCBinarySearch.tla	accept	accept	agree	same	
+corpus/examples/specifications/LoopInvariance/MCQuicksort.tla	accept	accept	agree	same	
+corpus/examples/specifications/LoopInvariance/Quicksort.tla	accept	accept	agree	same	
+corpus/examples/specifications/LoopInvariance/SumSequence.tla	accept	accept	agree	same	
+corpus/examples/specifications/Majority/APMajority.tla	accept	accept	agree	same	
+corpus/examples/specifications/Majority/MCMajority.tla	accept	accept	agree	same	
+corpus/examples/specifications/Majority/Majority.tla	accept	accept	agree	same	
+corpus/examples/specifications/Majority/MajorityProof.tla	accept	accept	agree	same	
+corpus/examples/specifications/MisraReachability/APParReach.tla	accept	accept	agree	same	
+corpus/examples/specifications/MisraReachability/APReachable.tla	accept	accept	agree	same	
+corpus/examples/specifications/MisraReachability/MCParReach.tla	accept	accept	agree	same	
+corpus/examples/specifications/MisraReachability/MCReachabilityTest.tla	accept	accept	agree	same	
+corpus/examples/specifications/MisraReachability/MCReachable.tla	accept	accept	agree	same	
+corpus/examples/specifications/MisraReachability/ParReach.tla	accept	accept	agree	same	
+corpus/examples/specifications/MisraReachability/ParReachProofs.tla	accept	accept	agree	same	
+corpus/examples/specifications/MisraReachability/Reachability.tla	accept	accept	agree	same	
+corpus/examples/specifications/MisraReachability/ReachabilityProofs.tla	accept	accept	agree	same	
+corpus/examples/specifications/MisraReachability/ReachabilityTest.tla	accept	accept	agree	same	
+corpus/examples/specifications/MisraReachability/Reachable.tla	accept	accept	agree	same	
+corpus/examples/specifications/MisraReachability/ReachableProofs.tla	accept	accept	agree	same	
+corpus/examples/specifications/MissionariesAndCannibals/APMissionariesAndCannibals.tla	accept	accept	agree	same	
+corpus/examples/specifications/MissionariesAndCannibals/MissionariesAndCannibals.tla	accept	accept	agree	same	
+corpus/examples/specifications/MissionariesAndCannibals/MissionariesAndCannibals_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/Moving_Cat_Puzzle/APCat.tla	accept	accept	agree	same	
+corpus/examples/specifications/Moving_Cat_Puzzle/Cat.tla	accept	accept	agree	same	
+corpus/examples/specifications/MultiCarElevator/Elevator.tla	accept	accept	agree	same	
+corpus/examples/specifications/MultiCarElevator/Elevator_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/MultiPaxos-SMR/MultiPaxos.tla	accept	accept	agree	same	
+corpus/examples/specifications/MultiPaxos-SMR/MultiPaxos_MC.tla	accept	accept	agree	same	
+corpus/examples/specifications/N-Queens/Queens.tla	accept	accept	agree	same	
+corpus/examples/specifications/N-Queens/Queens.toolbox/FourQueens/MC.tla	accept	accept	agree	same	
+corpus/examples/specifications/N-Queens/Queens.toolbox/FourQueens/Queens.tla	accept	accept	agree	same	
+corpus/examples/specifications/N-Queens/QueensPluscal.tla	accept	accept	agree	same	
+corpus/examples/specifications/N-Queens/QueensPluscal.toolbox/FourQueens/MC.tla	accept	accept	agree	same	
+corpus/examples/specifications/N-Queens/QueensPluscal.toolbox/FourQueens/QueensPluscal.tla	accept	accept	agree	same	
+corpus/examples/specifications/NanoBlockchain/MCNano.tla	accept	accept	agree	same	
+corpus/examples/specifications/NanoBlockchain/Nano.tla	accept	accept	agree	same	
+corpus/examples/specifications/Paxos/Consensus.tla	accept	accept	agree	same	
+corpus/examples/specifications/Paxos/MCConsensus.tla	accept	accept	agree	same	
+corpus/examples/specifications/Paxos/MCPaxos.tla	accept	accept	agree	same	
+corpus/examples/specifications/Paxos/MCVoting.tla	accept	accept	agree	same	
+corpus/examples/specifications/Paxos/Paxos.tla	accept	accept	agree	same	
+corpus/examples/specifications/Paxos/Voting.tla	accept	accept	agree	same	
+corpus/examples/specifications/PaxosHowToWinATuringAward/Consensus.tla	accept	accept	agree	same	
+corpus/examples/specifications/PaxosHowToWinATuringAward/MCConsensus.tla	accept	accept	agree	same	
+corpus/examples/specifications/PaxosHowToWinATuringAward/MCPaxos.tla	accept	accept	agree	same	
+corpus/examples/specifications/PaxosHowToWinATuringAward/MCVoting.tla	accept	accept	agree	same	
+corpus/examples/specifications/PaxosHowToWinATuringAward/Paxos.tla	accept	accept	agree	same	
+corpus/examples/specifications/PaxosHowToWinATuringAward/Voting.tla	accept	accept	agree	same	
+corpus/examples/specifications/PaxosHowToWinATuringAward/Voting_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/Prisoners/APPrisoners.tla	accept	accept	agree	same	
+corpus/examples/specifications/Prisoners/MCPrisoners.tla	accept	accept	agree	same	
+corpus/examples/specifications/Prisoners/Prisoners.tla	accept	accept	agree	same	
+corpus/examples/specifications/Prisoners_Single_Switch/APPrisoner.tla	accept	accept	agree	same	
+corpus/examples/specifications/Prisoners_Single_Switch/Prisoner.tla	accept	accept	agree	same	
+corpus/examples/specifications/ReadersWriters/APReadersWriters.tla	accept	accept	agree	same	
+corpus/examples/specifications/ReadersWriters/MC.tla	accept	accept	agree	same	
+corpus/examples/specifications/ReadersWriters/ReadersWriters.tla	accept	accept	agree	same	
+corpus/examples/specifications/ReadersWriters/ReadersWriters_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SDP_Verification/SDP_Attack_New_Solution_Spec/MC.tla	accept	accept	agree	same	
+corpus/examples/specifications/SDP_Verification/SDP_Attack_New_Solution_Spec/SPA_Attack_New.tla	accept	accept	agree	same	
+corpus/examples/specifications/SDP_Verification/SDP_Attack_Spec/MC.tla	accept	accept	agree	same	
+corpus/examples/specifications/SDP_Verification/SDP_Attack_Spec/SPA_Attack.tla	accept	accept	agree	same	
+corpus/examples/specifications/SimplifiedFastPaxos/FastPaxos.tla	accept	accept	agree	same	
+corpus/examples/specifications/SimplifiedFastPaxos/Paxos.tla	accept	accept	agree	same	
+corpus/examples/specifications/SingleLaneBridge/APSingleLaneBridge.tla	accept	accept	agree	same	
+corpus/examples/specifications/SingleLaneBridge/MC.tla	accept	accept	agree	same	
+corpus/examples/specifications/SingleLaneBridge/SingleLaneBridge.tla	accept	accept	agree	same	
+corpus/examples/specifications/SlidingPuzzles/SlidingPuzzles.tla	accept	accept	agree	same	
+corpus/examples/specifications/SlidingPuzzles/SlidingPuzzles_anim.tla	accept	accept	agree	same	
+corpus/examples/specifications/SlushProtocol/Slush.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpanningTree/APSpanTree.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpanningTree/SpanTree.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpanningTree/SpanTreeRandom.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpanningTree/SpanTreeTest.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpanningTree/SpanTree_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecificationRefinement/abstract.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecificationRefinement/bad.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecificationRefinement/good.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecificationRefinement/good_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AdvancedExamples/BNFGrammars.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AdvancedExamples/DifferentialEquations.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AdvancedExamples/Graphs.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AdvancedExamples/InnerSequential.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AdvancedExamples/InnerSerial.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AdvancedExamples/MCInnerSequential.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AdvancedExamples/MCInnerSerial.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AdvancedExamples/RegisterInterface.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AdvancedExamples/SerialMemory.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AsynchronousInterface/APAsynchInterface.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AsynchronousInterface/APChannel.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AsynchronousInterface/AsynchInterface.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AsynchronousInterface/AsynchInterface_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AsynchronousInterface/Channel.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AsynchronousInterface/Channel_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/AsynchronousInterface/PrintValues.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/CachingMemory/InternalMemory.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/CachingMemory/InternalMemory_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/CachingMemory/MCInternalMemory.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/CachingMemory/MCWriteThroughCache.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/CachingMemory/Memory.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/CachingMemory/MemoryInterface.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/CachingMemory/WriteThroughCache.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/CachingMemory/WriteThroughCacheInstanced.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Composing/APChannel.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Composing/APHourClock.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Composing/BinaryHourClock.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Composing/Channel.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Composing/ChannelRefinement.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Composing/Channel_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Composing/CompositeFIFO.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Composing/HourClock.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Composing/HourClock_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Composing/InternalMemory.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Composing/InternalMemory_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Composing/JointActionMemory.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Composing/MemoryInterface.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/FIFO/APChannel.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/FIFO/APInnerFIFO.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/FIFO/APInnerFIFOInstanced.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/FIFO/APMCInnerFIFO.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/FIFO/Channel.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/FIFO/Channel_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/FIFO/FIFO.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/FIFO/InnerFIFO.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/FIFO/InnerFIFOInstanced.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/FIFO/InnerFIFO_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/FIFO/MCInnerFIFO.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/HourClock/APHourClock.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/HourClock/APHourClock2.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/HourClock/HourClock.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/HourClock/HourClock2.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/HourClock/HourClock_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/APHourClock.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/APLiveHourClock.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/HourClock.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/HourClock_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/InternalMemory.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/InternalMemory_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/LiveHourClock.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/LiveInternalMemory.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/LiveWriteThroughCache.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/MCInternalMemory.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/MCLiveInternalMemory.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/MCLiveWriteThroughCache.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/Memory.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/MemoryInterface.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Liveness/WriteThroughCacheInstanced.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/RealTime/HourClock.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/RealTime/HourClock_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/RealTime/InternalMemory.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/RealTime/InternalMemory_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/RealTime/MCRealTime.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/RealTime/MCRealTimeHourClock.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/RealTime/Memory.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/RealTime/MemoryInterface.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/RealTime/RTMemory.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/RealTime/RTWriteThroughCache.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/RealTime/RealTimeHourClock.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/RealTime/RealTime_SS.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/RealTime/WriteThroughCache.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/SimpleMath/SimpleMath.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Standard/Bags.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Standard/FiniteSets.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Standard/Integers.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Standard/Naturals.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Standard/Peano.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Standard/ProtoReals.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Standard/Reals.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Standard/Sequences.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Syntax/BNFGrammars.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/Syntax/TLAPlusGrammar.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/TLC/ABCorrectness.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/TLC/AlternatingBit.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/TLC/AlternatingBit_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/TLC/BNFGrammars.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/TLC/ConfigFileGrammar.tla	accept	accept	agree	same	
+corpus/examples/specifications/SpecifyingSystems/TLC/MCAlternatingBit.tla	accept	accept	agree	same	
+corpus/examples/specifications/StaleViewShrink/StaleShrink.tla	accept	accept	agree	same	
+corpus/examples/specifications/Stones/Stones.tla	accept	accept	agree	same	
+corpus/examples/specifications/TLC/MCReachability.tla	accept	accept	agree	same	
+corpus/examples/specifications/TLC/StateGraphs.tla	accept	accept	agree	same	
+corpus/examples/specifications/TLC/TLCMC.tla	accept	accept	agree	same	
+corpus/examples/specifications/TLC/TestGraphs.tla	accept	accept	agree	same	
+corpus/examples/specifications/TLC/TestMCReachability.tla	accept	accept	agree	same	
+corpus/examples/specifications/TeachingConcurrency/Simple.tla	accept	accept	agree	same	
+corpus/examples/specifications/TeachingConcurrency/SimpleRegular.tla	accept	accept	agree	same	
+corpus/examples/specifications/TeachingConcurrency/SimpleRegular_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/TeachingConcurrency/Simple_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/TransitiveClosure/TransitiveClosure.tla	accept	accept	agree	same	
+corpus/examples/specifications/TwoPhase/Alternate.tla	accept	accept	agree	same	
+corpus/examples/specifications/TwoPhase/MCTwoPhase.tla	accept	accept	agree	same	
+corpus/examples/specifications/TwoPhase/TwoPhase.tla	accept	accept	agree	same	
+corpus/examples/specifications/TwoPhase/TwoPhase_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/YoYo/MCYoYoNoPruning.tla	accept	accept	agree	same	
+corpus/examples/specifications/YoYo/MCYoYoPruning.tla	accept	accept	agree	same	
+corpus/examples/specifications/YoYo/YoYoAllGraphs.tla	accept	accept	agree	same	
+corpus/examples/specifications/YoYo/YoYoNoPruning.tla	accept	accept	agree	same	
+corpus/examples/specifications/YoYo/YoYoPruning.tla	accept	accept	agree	same	
+corpus/examples/specifications/aba-asyn-byz/aba_asyn_byz.tla	accept	accept	agree	same	
+corpus/examples/specifications/acp/ACP_NB.tla	accept	accept	agree	same	
+corpus/examples/specifications/acp/ACP_NB_TLC.tla	accept	accept	agree	same	
+corpus/examples/specifications/acp/ACP_NB_WRONG_TLC.tla	accept	accept	agree	same	
+corpus/examples/specifications/acp/ACP_SB.tla	accept	accept	agree	same	
+corpus/examples/specifications/acp/ACP_SB_TLC.tla	accept	accept	agree	same	
+corpus/examples/specifications/acp/APACP_SB.tla	accept	accept	agree	same	
+corpus/examples/specifications/allocator/AllocatorImplementation.tla	accept	accept	agree	same	
+corpus/examples/specifications/allocator/AllocatorImplementation_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/allocator/AllocatorRefinement.tla	accept	accept	agree	same	
+corpus/examples/specifications/allocator/SchedulingAllocator.tla	accept	accept	agree	same	
+corpus/examples/specifications/allocator/SchedulingAllocator_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/allocator/SimpleAllocator.tla	accept	accept	agree	same	
+corpus/examples/specifications/allocator/SimpleAllocator_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/.github/MCcosmos_client.tla	reject	reject	agree	-	sany: In module MCcosmos_client | Cannot find source file for module cosmos_client imported in module MCcosmos_client. || rust: load error in module MCcosmos_client: cannot find source file for module cosmos_client imported in module MCcosmos_client
+corpus/examples/specifications/azure-cosmos-tla/.github/MCswscop.tla	reject	reject	agree	-	sany: In module MCswscop | Cannot find source file for module swscop imported in module MCswscop. || rust: load error in module MCswscop: cannot find source file for module swscop imported in module MCswscop
+corpus/examples/specifications/azure-cosmos-tla/.github/MCswscrw.tla	reject	reject	agree	-	sany: In module MCswscrw | Cannot find source file for module swscrw imported in module MCswscrw. || rust: load error in module MCswscrw: cannot find source file for module swscrw imported in module MCswscrw
+corpus/examples/specifications/azure-cosmos-tla/.github/Regressions.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/general-model/cosmos_client.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/scenario1/swscop.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/scenario2/swscrw.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/AnomaliesCosmosDB.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/BoundedStalenessRefinesSessionConsistency.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/ConsistentPrefixRefinesEventualConsistency.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/CosmosDB.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/CosmosDBClient.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/CosmosDBLinearizability.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/CosmosDBProps.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/CosmosDBWithAllReads.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/CosmosDBWithReads.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/MCCosmosDBClient.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/MCCosmosDBProps.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/MCCosmosDBWithAllReads.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/RefineGeneralModel.tla	reject	reject	agree	-	sany: In module RefineGeneralModel | Cannot find source file for module cosmos_client imported in module RefineGeneralModel. || rust: load error in module RefineGeneralModel: cannot find source file for module cosmos_client imported in module RefineGeneralModel
+corpus/examples/specifications/azure-cosmos-tla/simple-model/SessionConsistencyRefinesConsistentPrefix.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/SimCosmosDBProps.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/StrongConsistencyRefinesBoundedStaleness.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/show521677.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/show521677PCal.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/show521677simple.tla	accept	accept	agree	same	
+corpus/examples/specifications/azure-cosmos-tla/simple-model/show521677simplePCal.tla	accept	accept	agree	same	
+corpus/examples/specifications/barriers/APBarrier.tla	accept	accept	agree	same	
+corpus/examples/specifications/barriers/Barrier.tla	accept	accept	agree	same	
+corpus/examples/specifications/barriers/Barriers.tla	accept	accept	agree	same	
+corpus/examples/specifications/bcastByz/bcastByz.tla	accept	accept	agree	same	
+corpus/examples/specifications/bcastFolklore/APbcastFolklore.tla	accept	accept	agree	same	
+corpus/examples/specifications/bcastFolklore/bcastFolklore.tla	accept	accept	agree	same	
+corpus/examples/specifications/bosco/APbosco.tla	accept	accept	agree	same	
+corpus/examples/specifications/bosco/bosco.tla	accept	accept	agree	same	
+corpus/examples/specifications/braf/BufferedRandomAccessFile.tla	accept	accept	agree	same	
+corpus/examples/specifications/btree/MCbtree.tla	accept	accept	agree	same	
+corpus/examples/specifications/btree/btree.tla	accept	accept	agree	same	
+corpus/examples/specifications/btree/kvstore.tla	accept	accept	agree	same	
+corpus/examples/specifications/byihive/VoucherCancel.tla	accept	accept	agree	same	
+corpus/examples/specifications/byihive/VoucherIssue.tla	accept	accept	agree	same	
+corpus/examples/specifications/byihive/VoucherLifeCycle.tla	accept	accept	agree	same	
+corpus/examples/specifications/byihive/VoucherLifeCycle_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/byihive/VoucherRedeem.tla	accept	accept	agree	same	
+corpus/examples/specifications/byihive/VoucherTransfer.tla	accept	accept	agree	same	
+corpus/examples/specifications/byzpaxos/BPConProof.tla	accept	accept	agree	same	
+corpus/examples/specifications/byzpaxos/Consensus.tla	accept	accept	agree	same	
+corpus/examples/specifications/byzpaxos/PConProof.tla	accept	accept	agree	same	
+corpus/examples/specifications/byzpaxos/VoteProof.tla	accept	accept	agree	same	
+corpus/examples/specifications/c1cs/APc1cs.tla	accept	accept	agree	same	
+corpus/examples/specifications/c1cs/c1cs.tla	accept	accept	agree	same	
+corpus/examples/specifications/cbc_max/cbc_max.tla	accept	accept	agree	same	
+corpus/examples/specifications/cf1s-folklore/APcf1s_folklore.tla	accept	accept	agree	same	
+corpus/examples/specifications/cf1s-folklore/cf1s_folklore.tla	accept	accept	agree	same	
+corpus/examples/specifications/chang_roberts/APChangRoberts.tla	accept	accept	agree	same	
+corpus/examples/specifications/chang_roberts/ChangRoberts.tla	accept	accept	agree	same	
+corpus/examples/specifications/chang_roberts/MCChangRoberts.tla	accept	accept	agree	same	
+corpus/examples/specifications/dag-consensus/BlockDag.tla	accept	accept	agree	same	
+corpus/examples/specifications/dag-consensus/BlockDagTest.tla	accept	accept	agree	same	
+corpus/examples/specifications/dag-consensus/Digraph.tla	accept	accept	agree	same	
+corpus/examples/specifications/dag-consensus/Sailfish.tla	accept	accept	agree	same	
+corpus/examples/specifications/dag-consensus/TLCSailfish1.tla	accept	accept	agree	same	
+corpus/examples/specifications/dag-consensus/TLCSailfish2.tla	accept	accept	agree	same	
+corpus/examples/specifications/dag-consensus/Utils.tla	accept	accept	agree	same	
+corpus/examples/specifications/detector_chan96/Age_Channel.tla	accept	accept	agree	same	
+corpus/examples/specifications/detector_chan96/EPFailureDetector.tla	accept	accept	agree	same	
+corpus/examples/specifications/detector_chan96/EnvironmentController.tla	accept	accept	agree	same	
+corpus/examples/specifications/dijkstra-mutex/DijkstraMutex.tla	accept	accept	agree	same	
+corpus/examples/specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/DijkstraMutex.tla	accept	accept	agree	same	
+corpus/examples/specifications/dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/MC.tla	accept	accept	agree	same	
+corpus/examples/specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/DijkstraMutex.tla	accept	accept	agree	same	
+corpus/examples/specifications/dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC.tla	accept	accept	agree	same	
+corpus/examples/specifications/diskpaxos/DiskSynod.tla	accept	accept	agree	same	
+corpus/examples/specifications/diskpaxos/HDiskSynod.tla	accept	accept	agree	same	
+corpus/examples/specifications/diskpaxos/MC_HDiskSynod.tla	accept	accept	agree	same	
+corpus/examples/specifications/diskpaxos/Synod.tla	accept	accept	agree	same	
+corpus/examples/specifications/echo/Echo.tla	accept	accept	agree	same	
+corpus/examples/specifications/echo/MCEcho.tla	accept	accept	agree	same	
+corpus/examples/specifications/echo/Relation.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd426/APTokenRing.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd426/SimTokenRing.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd426/TokenRing.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd687a/EWD687a.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd687a/EWD687aPlusCal.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd687a/EWD687a_anim.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd687a/EWD687a_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd687a/MCEWD687a.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd840/APEWD840.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd840/APSyncTerminationDetection.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd840/EWD840.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd840/EWD840_anim.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd840/EWD840_json.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd840/EWD840_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd840/SyncTerminationDetection.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd840/SyncTerminationDetection_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/AsyncTerminationDetection.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/AsyncTerminationDetection_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/EWD998.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/EWD998Chan.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/EWD998ChanID.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/EWD998ChanID_export.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/EWD998ChanID_shiviz.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/EWD998ChanTrace.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/EWD998Chan_opts.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/EWD998PCal.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/EWD998PCal_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/EWD998_anim.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/EWD998_opts.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/EWD998_optsSC.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/EWD998_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/Folds.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/SmokeEWD998.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/SmokeEWD998_SC.tla	accept	accept	agree	same	
+corpus/examples/specifications/ewd998/Utils.tla	accept	accept	agree	same	
+corpus/examples/specifications/glowingRaccoon/APclean.tla	accept	accept	agree	same	
+corpus/examples/specifications/glowingRaccoon/APstages.tla	accept	accept	agree	same	
+corpus/examples/specifications/glowingRaccoon/clean.tla	accept	accept	agree	same	
+corpus/examples/specifications/glowingRaccoon/clean_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/glowingRaccoon/product.tla	accept	accept	agree	same	
+corpus/examples/specifications/glowingRaccoon/stages.tla	accept	accept	agree	same	
+corpus/examples/specifications/glowingRaccoon/stages_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/lamport_mutex/APLamportMutex.tla	accept	accept	agree	same	
+corpus/examples/specifications/lamport_mutex/LamportMutex.tla	accept	accept	agree	same	
+corpus/examples/specifications/lamport_mutex/LamportMutex_proofs.tla	accept	accept	agree	same	
+corpus/examples/specifications/lamport_mutex/MCLamportMutex.tla	accept	accept	agree	same	
+corpus/examples/specifications/locks_auxiliary_vars/Lock.tla	accept	accept	agree	same	
+corpus/examples/specifications/locks_auxiliary_vars/LockHS.tla	accept	accept	agree	same	
+corpus/examples/specifications/locks_auxiliary_vars/Peterson.tla	accept	accept	agree	same	
+corpus/examples/specifications/locks_auxiliary_vars/Stuttering.tla	accept	accept	agree	same	
+corpus/examples/specifications/microwave/Microwave.tla	accept	accept	agree	same	
+corpus/examples/specifications/nbacc_ray97/nbacc_ray97.tla	accept	accept	agree	same	
+corpus/examples/specifications/nbacg_guer01/APnbacg_guer01.tla	accept	accept	agree	same	
+corpus/examples/specifications/nbacg_guer01/nbacg_guer01.tla	accept	accept	agree	same	
+corpus/examples/specifications/spanning/APspanning.tla	accept	accept	agree	same	
+corpus/examples/specifications/spanning/MC_spanning.tla	accept	accept	agree	same	
+corpus/examples/specifications/spanning/spanning.tla	accept	accept	agree	same	
+corpus/examples/specifications/spanning/spanning_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/sums_even/MC_sums_even.tla	accept	accept	agree	same	
+corpus/examples/specifications/sums_even/sums_even.tla	accept	accept	agree	same	
+corpus/examples/specifications/tcp/APtcp.tla	accept	accept	agree	same	
+corpus/examples/specifications/tcp/IndInv_apa.tla	reject	reject	agree	-	sany: In module IndInv_apa | Cannot find source file for module Apalache imported in module IndInv_apa. || rust: load error in module IndInv_apa: cannot find source file for module Apalache imported in module IndInv_apa
+corpus/examples/specifications/tcp/MCtcp.tla	accept	accept	agree	same	
+corpus/examples/specifications/tcp/tcp.tla	accept	accept	agree	same	
+corpus/examples/specifications/tcp/tcp_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/tower_of_hanoi/Bits.tla	accept	accept	agree	same	
+corpus/examples/specifications/tower_of_hanoi/Hanoi.tla	accept	accept	agree	same	
+corpus/examples/specifications/tower_of_hanoi/Hanoi.toolbox/Model_1/Bits.tla	accept	accept	agree	same	
+corpus/examples/specifications/tower_of_hanoi/Hanoi.toolbox/Model_1/Hanoi.tla	accept	accept	agree	same	
+corpus/examples/specifications/tower_of_hanoi/Hanoi.toolbox/Model_1/MC.tla	accept	accept	agree	same	
+corpus/examples/specifications/tower_of_hanoi/HanoiSeq.tla	accept	accept	agree	same	
+corpus/examples/specifications/tower_of_hanoi/Hanoi_anim.tla	accept	accept	agree	same	
+corpus/examples/specifications/transaction_commit/2PCwithBTM.tla	accept	accept	agree	same	
+corpus/examples/specifications/transaction_commit/APTCommit.tla	accept	accept	agree	same	
+corpus/examples/specifications/transaction_commit/PaxosCommit.tla	accept	accept	agree	same	
+corpus/examples/specifications/transaction_commit/PaxosCommit_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/transaction_commit/TCommit.tla	accept	accept	agree	same	
+corpus/examples/specifications/transaction_commit/TCommit_proof.tla	accept	accept	agree	same	
+corpus/examples/specifications/transaction_commit/TwoPhase.tla	accept	accept	agree	same	
+corpus/examples/specifications/transaction_commit/TwoPhase_proof.tla	accept	accept	agree	same	
+specs/ewd998/AsyncTerminationDetection.tla	accept	accept	agree	same	
+specs/ewd998/EWD998.tla	accept	accept	agree	same	
+specs/ewd998/MC_EWD998_big.tla	accept	accept	agree	same	
+specs/ewd998-tlamc/AsyncTerminationDetection.tla	accept	accept	agree	same	
+specs/ewd998-tlamc/EWD998.tla	accept	accept	agree	same	
+specs/kvs/KeyValueStore.tla	accept	accept	agree	same	
+specs/kvs/MCKVS.tla	accept	accept	agree	same	
+specs/lamport_mutex/LamportMutex.tla	accept	accept	agree	same	
+specs/lamport_mutex/MCLamportMutex.tla	accept	accept	agree	same	
+specs/paxos_commit/PaxosCommit.tla	accept	accept	agree	same	
+specs/paxos_commit/TCommit.tla	accept	accept	agree	same	
+specs/regress/AcCdot.tla	accept	accept	agree	same	
+specs/regress/AcCdotMemo.tla	accept	accept	agree	same	
+specs/regress/BitsFit.tla	accept	accept	agree	same	
+specs/regress/BranchError.tla	accept	accept	agree	same	
+specs/regress/BundledExt.tla	accept	accept	agree	same	
+specs/regress/ChooseOrder.tla	accept	accept	agree	same	
+specs/regress/ChooseOrderMixed.tla	accept	accept	agree	same	
+specs/regress/ChooseOrderSets.tla	accept	accept	agree	same	
+specs/regress/ChooseOrderVar.tla	accept	accept	agree	same	
+specs/regress/Compose.tla	accept	accept	agree	same	
+specs/regress/ComposeGhost.tla	accept	accept	agree	same	
+specs/regress/ConstraintBoundHidesField.tla	accept	accept	agree	same	
+specs/regress/ConstraintErrorOrder.tla	accept	accept	agree	same	
+specs/regress/DeadErr.tla	accept	accept	agree	same	
+specs/regress/DyadicMsgs.tla	accept	accept	agree	same	
+specs/regress/EmptyDomainOrderCycle.tla	accept	accept	agree	same	
+specs/regress/EnabledScope.tla	accept	accept	agree	same	
+specs/regress/EnabledScopeC.tla	accept	accept	agree	same	
+specs/regress/EnabledScopeK.tla	accept	accept	agree	same	
+specs/regress/EnabledScopeLevel.tla	accept	accept	agree	same	
+specs/regress/EnabledScopeM.tla	accept	accept	agree	same	
+specs/regress/EnabledScopeW.tla	accept	accept	agree	same	
+specs/regress/EnumLargeSubset.tla	accept	accept	agree	same	
+specs/regress/FairScope.tla	accept	accept	agree	same	
+specs/regress/FairScopeC.tla	accept	accept	agree	same	
+specs/regress/FamilyLoops.tla	accept	accept	agree	same	
+specs/regress/FamilySeqErr.tla	accept	accept	agree	same	
+specs/regress/FoldPad.tla	accept	accept	agree	same	
+specs/regress/FuncSetDomain.tla	accept	accept	agree	same	
+specs/regress/GuardErr.tla	accept	accept	agree	same	
+specs/regress/GuardedCase.tla	accept	accept	agree	same	
+specs/regress/GuardedCount.tla	accept	accept	agree	same	
+specs/regress/GuardedOps.tla	accept	accept	agree	same	
+specs/regress/HostileText.tla	accept	accept	agree	same	
+specs/regress/IdentityInst.tla	accept	accept	agree	same	
+specs/regress/IntOverflow.tla	accept	accept	agree	same	
+specs/regress/InvBoundCon.tla	accept	accept	agree	same	
+specs/regress/InvBoundConPred.tla	accept	accept	agree	same	
+specs/regress/InvBoundConViol.tla	accept	accept	agree	same	
+specs/regress/InvBoundIn.tla	accept	accept	agree	same	
+specs/regress/InvBoundInit.tla	accept	accept	agree	same	
+specs/regress/InvBoundKept.tla	accept	accept	agree	same	
+specs/regress/InvBoundLe.tla	accept	accept	agree	same	
+specs/regress/InvBoundLt.tla	accept	accept	agree	same	
+specs/regress/InvBoundNat.tla	accept	accept	agree	same	
+specs/regress/InvBoundSeen.tla	accept	accept	agree	same	
+specs/regress/JavaBits.tla	accept	accept	agree	same	
+specs/regress/LcpSeq.tla	accept	accept	agree	same	
+specs/regress/LiveCounter.tla	accept	accept	agree	same	
+specs/regress/LiveLoop.tla	accept	accept	agree	same	
+specs/regress/LiveReview.tla	accept	accept	agree	same	
+specs/regress/LiveStrong.tla	accept	accept	agree	same	
+specs/regress/LiveTerm.tla	accept	accept	agree	same	
+specs/regress/LoopCounts.tla	accept	accept	agree	same	
+specs/regress/MemFilter.tla	accept	accept	agree	same	
+specs/regress/MemoChecks.tla	accept	accept	agree	same	
+specs/regress/NatDiff.tla	accept	accept	agree	same	
+specs/regress/OpConst.tla	accept	accept	agree	same	
+specs/regress/ParamAssume.tla	accept	accept	agree	same	
+specs/regress/ParamChan.tla	accept	accept	agree	same	
+specs/regress/ParamCounter.tla	accept	accept	agree	same	
+specs/regress/ParamGraph.tla	accept	accept	agree	same	
+specs/regress/ParamInst.tla	accept	accept	agree	same	
+specs/regress/ParamNest.tla	accept	accept	agree	same	
+specs/regress/ParamNestInner.tla	accept	accept	agree	same	
+specs/regress/ParamNestLevel.tla	accept	accept	agree	same	
+specs/regress/ParamNestMid.tla	accept	accept	agree	same	
+specs/regress/ParamNestMidP.tla	accept	accept	agree	same	
+specs/regress/ParamOps.tla	accept	accept	agree	same	
+specs/regress/ParamStateInst.tla	accept	accept	agree	same	
+specs/regress/ParamStateLive.tla	accept	accept	agree	same	
+specs/regress/PrunedInit.tla	accept	accept	agree	same	
+specs/regress/QuantErr.tla	accept	accept	agree	same	
+specs/regress/RecordInFunctionSubset.tla	accept	accept	agree	same	
+specs/regress/ScopedBoth.tla	accept	accept	agree	same	
+specs/regress/ScopedBothLib.tla	accept	accept	agree	same	
+specs/regress/ScopedNone.tla	accept	accept	agree	same	
+specs/regress/ScopedValue.tla	accept	accept	agree	same	
+specs/regress/SelArm.tla	accept	accept	agree	same	
+specs/regress/SeqCons.tla	accept	accept	agree	same	
+specs/regress/SeqInfer.tla	accept	accept	agree	same	
+specs/regress/SeqMember.tla	accept	accept	agree	same	
+specs/regress/SeqSelect.tla	accept	accept	agree	same	
+specs/regress/SeqSubset.tla	accept	accept	agree	same	
+specs/regress/SeqTailWord.tla	accept	accept	agree	same	
+specs/regress/SetJoin.tla	accept	accept	agree	same	
+specs/regress/SpecAlias.tla	accept	accept	agree	same	
+specs/regress/StageMemo.tla	accept	accept	agree	same	
+specs/regress/SubsetFilter.tla	accept	accept	agree	same	
+specs/regress/SubsetFilterEqual.tla	accept	accept	agree	same	
+specs/regress/SubsetFilterForms.tla	accept	accept	agree	same	
+specs/regress/SubsetListedMember.tla	accept	accept	agree	same	
+specs/regress/SubstCounter.tla	accept	accept	agree	same	
+specs/regress/SubstScope.tla	accept	accept	agree	same	
+specs/regress/SymBounds.tla	accept	accept	agree	same	
+specs/regress/SymConstraint.tla	accept	accept	agree	same	
+specs/regress/SymRecOrder.tla	accept	accept	agree	same	
+specs/regress/SymSubset.tla	accept	accept	agree	same	
+specs/regress/TheoremTuple.tla	accept	accept	agree	same	
+specs/regress/TraceDeadlock.tla	accept	accept	agree	same	
+specs/regress/TraceRich.tla	accept	accept	agree	same	
+specs/regress/TraceTwoInv.tla	accept	accept	agree	same	
+specs/regress/TraceValues.tla	accept	accept	agree	same	
+specs/regress/UserLcp.tla	accept	accept	agree	same	
+specs/regress/VariantConstraintLocal.tla	accept	accept	agree	same	
+specs/regress/VariantConstraintOrder.tla	accept	accept	agree	same	
+specs/regress/VariantField.tla	accept	accept	agree	same	
+specs/regress/VariantMsgs.tla	accept	accept	agree	same	
+specs/sym/GermanProtocol/APGermanCMPWithMutex.tla	accept	accept	agree	same	
+specs/sym/GermanProtocol/APGermanControl.tla	accept	accept	agree	same	
+specs/sym/GermanProtocol/APGermanData.tla	accept	accept	agree	same	
+specs/sym/GermanProtocol/GermanCMPWithMutex.tla	accept	accept	agree	same	
+specs/sym/GermanProtocol/GermanControl.tla	accept	accept	agree	same	
+specs/sym/GermanProtocol/GermanData.tla	accept	accept	agree	same	
+specs/sym/GermanProtocol/MCGermanCMPWithMutex.tla	accept	accept	agree	same	
+specs/sym/GermanProtocol/MCGermanControl.tla	accept	accept	agree	same	
+specs/sym/GermanProtocol/MCGermanData.tla	accept	accept	agree	same	
+specs/sym/Paxos/Consensus.tla	accept	accept	agree	same	
+specs/sym/Paxos/MCConsensus.tla	accept	accept	agree	same	
+specs/sym/Paxos/MCPaxos.tla	accept	accept	agree	same	
+specs/sym/Paxos/MCVoting.tla	accept	accept	agree	same	
+specs/sym/Paxos/Paxos.tla	accept	accept	agree	same	
+specs/sym/Paxos/Voting.tla	accept	accept	agree	same	
+specs/sym/SimplifiedFastPaxos/FastPaxos.tla	accept	accept	agree	same	
+specs/sym/SimplifiedFastPaxos/Paxos.tla	accept	accept	agree	same	
+syntax/stdlib/Bags.tla	accept	accept	agree	same	
+syntax/stdlib/FiniteSets.tla	accept	accept	agree	same	
+syntax/stdlib/Integers.tla	accept	accept	agree	same	
+syntax/stdlib/Json.tla	accept	accept	agree	same	
+syntax/stdlib/Naturals.tla	accept	accept	agree	same	
+syntax/stdlib/Randomization.tla	accept	accept	agree	same	
+syntax/stdlib/RealTime.tla	accept	accept	agree	same	
+syntax/stdlib/Reals.tla	accept	accept	agree	same	
+syntax/stdlib/Sequences.tla	accept	accept	agree	same	
+syntax/stdlib/TLC.tla	accept	accept	agree	same	
+syntax/stdlib/TLCExt.tla	accept	accept	agree	same	
+syntax/stdlib/Toolbox.tla	accept	accept	agree	same	
+syntax/stdlib/_CBORTrace.tla	accept	accept	agree	same	
+syntax/stdlib/_DotTrace.tla	accept	accept	agree	same	
+syntax/stdlib/_JsonTrace.tla	accept	accept	agree	same	
+syntax/stdlib/_Possible.tla	accept	accept	agree	same	
+syntax/stdlib/_TLAPlusCounterExample.tla	accept	accept	agree	same	
+syntax/stdlib/_TLCActionTrace.tla	accept	accept	agree	same	
+syntax/stdlib/_TLCTESpec.tla	accept	accept	agree	same	
+syntax/stdlib/_TLCTrace.tla	accept	accept	agree	same	
+syntax/stdlib/_TLCTracePlain.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/ArrowSetOfFcns.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/AssumeNamed.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/AssumeProve.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/BoxAction.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/BulletInsideParens.tla	reject	reject	agree	-	sany: Encountered "/\" at line 3, column 4 and token "1" | Residual stack trace follows: || rust: parse error in module BulletInsideParens at line 3, col 4 to line 3, col 5: was expecting ), encountered "/\"
+syntax/tests/fixtures/parse/CaseOther.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/ChooseTuple.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/DecimalNum.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/ExceptAt.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/FairnessAlone.tla	reject	reject	agree	-	sany: Ill-structured fairness expression at line 3, column 6 | Residual stack trace follows: || rust: parse error in module FairnessAlone at line 3, col 6 to line 3, col 8: ill-structured fairness expression
+syntax/tests/fixtures/parse/FairnessOk.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/IfInsideConj.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/InfixUserDef.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/InstanceSubst.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/JunctionElseLeft.tla	reject	reject	agree	-	sany: Item at line 4, col 4 to line 4, col 7 of module JunctionElseLeft is not properly indented inside conjunction or  disjunction list item at line 2, col 6 to line 4, col 9 of module JunctionElseLeft | Residual stack trace follows: || rust: parse error in module JunctionElseLeft at line 2, col 6 to line 2, col 7: item is not properly indented inside conjunction or disjunction list item
+syntax/tests/fixtures/parse/JunctionInlineAnd.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/JunctionMisaligned.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/JunctionOk.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/LabelNoName.tla	reject	reject	agree	-	sany: `::' at line 2, col 8 to line 2, col 9 of module LabelNoName does not follow a label. | Residual stack trace follows: || rust: parse error in module LabelNoName at line 2, col 8 to line 2, col 9: `::` does not follow a label
+syntax/tests/fixtures/parse/LabelOk.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/LambdaArg.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/LetMany.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/MinusPrefixDecl.tla	reject	reject	agree	-	sany: Was expecting "==== or more Module body" | Encountered "1" at line 4, column 9 and token "-." || rust: parse error in module MinusPrefixDecl at line 4, col 9 to line 4, col 9: was expecting ==== or more module body, encountered "1"
+syntax/tests/fixtures/parse/MissingEnd.tla	reject	reject	agree	-	sany: Was expecting "==== or more Module body" | Encountered "<EOF>" at line 2, column 7 and token "1" || rust: parse error in module MissingEnd at line 3, col 1 to line 3, col 1: was expecting ==== or more module body, encountered end of file
+syntax/tests/fixtures/parse/NestedModule.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/NotFollowedByMinus.tla	reject	reject	agree	-	sany: line 3, col 8 to line 3, col 8 of module NotFollowedByMinus | Could not find declaration or definition of symbol '-.'. || rust: semantic error in module NotFollowedByMinus at line 3, col 8 to line 3, col 8: Could not find declaration or definition of symbol '-.'.
+syntax/tests/fixtures/parse/OpArgBare.tla	reject	reject	agree	-	sany: Encountered "====" at line 5, column 1 and token "(+)" | Residual stack trace follows: || rust: parse error in module OpArgBare at line 5, col 1 to line 5, col 4: was expecting an expression, encountered "===="
+syntax/tests/fixtures/parse/PostfixUserDef.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/PrecAndOr.tla	reject	reject	agree	-	sany: Precedence conflict between ops \land in block line 2, col 11 to line 2, col 12 of module PrecAndOr and \lor. | Residual stack trace follows: || rust: parse error in module PrecAndOr at line 2, col 11 to line 2, col 12: precedence conflict between ops \land and \lor
+syntax/tests/fixtures/parse/PrecArith.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/PrecCdot.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/PrecDomainApp.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/PrecEqChain.tla	reject	reject	agree	-	sany: Precedence conflict between ops = in block line 2, col 8 to line 2, col 8 of module PrecEqChain and =. | Residual stack trace follows: || rust: parse error in module PrecEqChain at line 2, col 8 to line 2, col 8: precedence conflict between ops = and =
+syntax/tests/fixtures/parse/PrecImplies.tla	reject	reject	agree	-	sany: Precedence conflict between ops => in block line 2, col 11 to line 2, col 12 of module PrecImplies and =>. | Residual stack trace follows: || rust: parse error in module PrecImplies at line 2, col 11 to line 2, col 12: precedence conflict between ops => and =>
+syntax/tests/fixtures/parse/PrecInIn.tla	reject	reject	agree	-	sany: Precedence conflict between ops \in in block line 2, col 8 to line 2, col 10 of module PrecInIn and \in. | Residual stack trace follows: || rust: parse error in module PrecInIn at line 2, col 8 to line 2, col 10: precedence conflict between ops \in and \in
+syntax/tests/fixtures/parse/PrecNegNeg.tla	reject	reject	agree	-	sany: line 3, col 6 to line 3, col 6 of module PrecNegNeg | Could not find declaration or definition of symbol '-.'. || rust: semantic error in module PrecNegNeg at line 3, col 6 to line 3, col 6: Could not find declaration or definition of symbol '-.'.
+syntax/tests/fixtures/parse/PrecNotNot.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/PrecPrefixAfterExpr.tla	reject	reject	agree	-	sany: Was expecting "==== or more Module body" | Encountered "~" at line 2, column 8 and token "1" || rust: parse error in module PrecPrefixAfterExpr at line 2, col 8 to line 2, col 8: was expecting ==== or more module body, encountered "~"
+syntax/tests/fixtures/parse/PrecPrimePrime.tla	reject	reject	agree	-	sany: line 3, col 6 to line 3, col 8 of module PrecPrimePrime | Level error in applying operator ': || rust: level error in module PrecPrimePrime at line 3, col 6 to line 3, col 8: Level error in applying operator ': The level of argument 1 exceeds the maximum level allowed by the operator.
+syntax/tests/fixtures/parse/PrecSubsetBackslash.tla	reject	reject	agree	-	sany: Precedence conflict between ops SUBSET in block line 3, col 6 to line 3, col 11 of module PrecSubsetBackslash and \. | Residual stack trace follows: || rust: parse error in module PrecSubsetBackslash at line 3, col 6 to line 3, col 11: precedence conflict between ops SUBSET and \
+syntax/tests/fixtures/parse/PrecTimes.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/PrecTimesNeg.tla	reject	reject	agree	-	sany: Precedence conflict between ops * in block line 3, col 8 to line 3, col 8 of module PrecTimesNeg and -.. | Residual stack trace follows: || rust: parse error in module PrecTimesNeg at line 3, col 8 to line 3, col 8: precedence conflict between ops * and -.
+syntax/tests/fixtures/parse/PrecUnionMinus.tla	reject	reject	agree	-	sany: Precedence conflict between ops \union in block line 3, col 10 to line 3, col 13 of module PrecUnionMinus and \. | Residual stack trace follows: || rust: parse error in module PrecUnionMinus at line 3, col 10 to line 3, col 13: precedence conflict between ops \union and \
+syntax/tests/fixtures/parse/PrimeAfterParen.tla	reject	reject	agree	-	sany: line 3, col 9 to line 3, col 9 of module PrimeAfterParen | Could not find declaration or definition of symbol '+'. || rust: semantic error in module PrimeAfterParen at line 3, col 9 to line 3, col 9: Could not find declaration or definition of symbol '+'.
+syntax/tests/fixtures/parse/ProofBadLevel.tla	reject	reject	agree	-	sany: Was expecting "Step number" | Encountered "====" at line 5, column 1 and token "QED" || rust: parse error in module ProofBadLevel at line 5, col 1 to line 5, col 4: was expecting a proof step, encountered "===="
+syntax/tests/fixtures/parse/ProofSteps.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/QuantMixed.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/RecordKeywordFields.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/RecursiveDecl.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/SelectChains.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/SetEnumIn.tla	reject	reject	agree	-	sany: line 2, col 7 to line 2, col 7 of module SetEnumIn | Unknown operator: `x'. || rust: semantic error in module SetEnumIn at line 2, col 7 to line 2, col 7: Unknown operator: `x'.
+syntax/tests/fixtures/parse/SetFilterBadForm.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/SetFilterOk.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/SetMapOk.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/StepOutsideProof.tla	reject	reject	agree	-	sany: line 2, col 6 to line 2, col 9 of module StepOutsideProof: Step number used outside proof. | Residual stack trace follows: || rust: parse error in module StepOutsideProof at line 2, col 6 to line 2, col 9: step number used outside proof
+syntax/tests/fixtures/parse/StringBadEscape.tla	reject	reject	agree	-	sany: Lexical error at line 2, column 9.  Encountered: "q" (113), after : "\"a\\" | Fatal errors while parsing TLA+ spec in file StringBadEscape.tla || rust: parse error in module StringBadEscape at line 2, col 9 to line 2, col 9: malformed or unterminated string
+syntax/tests/fixtures/parse/TabsColumns.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/TimesAsArg.tla	reject	reject	agree	-	sany: Encountered "====" at line 4, column 1 and token "(\\X)" | Residual stack trace follows: || rust: parse error in module TimesAsArg at line 4, col 1 to line 4, col 4: was expecting an expression, encountered "===="
+syntax/tests/fixtures/parse/TrailingOp.tla	reject	reject	agree	-	sany: Encountered "====" at line 3, column 1 and token "+" | Residual stack trace follows: || rust: parse error in module TrailingOp at line 3, col 1 to line 3, col 4: was expecting an expression, encountered "===="
+syntax/tests/fixtures/parse/TupleEmpty.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/TwoExprs.tla	reject	reject	agree	-	sany: Was expecting "==== or more Module body" | Encountered "2" at line 2, column 8 and token "1" || rust: parse error in module TwoExprs at line 2, col 8 to line 2, col 8: was expecting ==== or more module body, encountered "2"
+syntax/tests/fixtures/parse/UnicodeOps.tla	accept	accept	agree	same	
+syntax/tests/fixtures/parse/UnterminatedComment.tla	reject	reject	agree	-	sany: In module UnterminatedComment | Could not parse module UnterminatedComment from file UnterminatedComment.tla || rust: parse error in module UnterminatedComment at line 2, col 8 to line 2, col 8: EOF reached, possibly open comment
+syntax/tests/fixtures/sema/AssumeProveAsExpr.tla	reject	reject	agree	-	sany: line 3, col 6 to line 3, col 6 of module AssumeProveAsExpr | ASSUME/PROVE used where an expression is required. || rust: semantic error in module AssumeProveAsExpr at line 3, col 6 to line 3, col 6: ASSUME/PROVE used where an expression is required.
+syntax/tests/fixtures/sema/AtOutside.tla	reject	reject	agree	-	sany: line 2, col 6 to line 2, col 6 of module AtOutside | @ used where its meaning is not defined. || rust: semantic error in module AtOutside at line 2, col 6 to line 2, col 6: @ used where its meaning is not defined.
+syntax/tests/fixtures/sema/BoxAssume.tla	reject	reject	agree	-	sany: line 2, col 9 to line 2, col 16 of module BoxAssume | []ASSUME matched by PROVE instead of []PROVE || rust: semantic error in module BoxAssume at line 2, col 9 to line 2, col 16: []ASSUME matched by PROVE instead of []PROVE
+syntax/tests/fixtures/sema/ConstantArity.tla	reject	reject	agree	-	sany: line 3, col 6 to line 3, col 6 of module ConstantArity | The operator C requires 1 arguments. || rust: semantic error in module ConstantArity at line 3, col 6 to line 3, col 6: The operator C requires 1 arguments.
+syntax/tests/fixtures/sema/DefNotOperator.tla	reject	reject	agree	-	sany: line 3, col 9 to line 3, col 9 of module DefNotOperator | DEF clause entry should describe a defined operator. || rust: semantic error in module DefNotOperator at line 3, col 9 to line 3, col 9: DEF clause entry should describe a defined operator.
+syntax/tests/fixtures/sema/ExprForOperator.tla	reject	reject	agree	-	sany: line 3, col 8 to line 3, col 8 of module ExprForOperator | An expression appears as argument number 1 (counting from 1) to operator 'F', in a position an operator is required. || rust: semantic error in module ExprForOperator at line 3, col 8 to line 3, col 8: An expression appears as argument number 1 (counting from 1) to operator 'F', in a position an operator is required.
+syntax/tests/fixtures/sema/FunctionArgs.tla	reject	reject	agree	-	sany: line 3, col 6 to line 3, col 15 of module FunctionArgs | Function 'f' is defined with 2 parameters, but is applied to 3 arguments. || rust: semantic error in module FunctionArgs at line 3, col 6 to line 3, col 15: Function 'f' is defined with 2 parameters, but is applied to 3 arguments.
+syntax/tests/fixtures/sema/FunctionRedefined.tla	reject	reject	agree	-	sany: line 3, col 1 to line 3, col 17 of module FunctionRedefined | Function name `G' already defined or declared. || rust: semantic error in module FunctionRedefined at line 3, col 1 to line 3, col 17: Function name `G' already defined or declared.
+syntax/tests/fixtures/sema/HideExpression.tla	reject	reject	agree	-	sany: line 2, col 6 to line 2, col 10 of module HideExpression | The only expression allowed as a fact in a HIDE is || rust: semantic error in module HideExpression at line 2, col 6 to line 2, col 10: The only expression allowed as a fact in a HIDE is  the name of a theorem, assumption, or step.
+syntax/tests/fixtures/sema/HigherOrder.tla	accept	accept	agree	same	
+syntax/tests/fixtures/sema/HigherOrderArity.tla	reject	reject	agree	-	sany: line 4, col 8 to line 4, col 8 of module HigherOrderArity | Expected arity 1 but found operator of arity 2. || rust: semantic error in module HigherOrderArity at line 4, col 8 to line 4, col 8: Expected arity 1 but found operator of arity 2.
+syntax/tests/fixtures/sema/InstanceBadTarget.tla	reject	reject	agree	-	sany: line 5, col 26 to line 5, col 28 of module InstanceBadTarget | Identifier 'Foo' is not a legal target of a substitution. || rust: semantic error in module InstanceBadTarget at line 5, col 26 to line 5, col 28: Identifier 'Foo' is not a legal target of a substitution.  A legal target must be a declared CONSTANT or VARIABLE in the module being instantiated.  (Also, check for warnings about multiple declarations of this same identifier.)
+syntax/tests/fixtures/sema/InstanceIncomplete.tla	reject	reject	agree	-	sany: line 6, col 6 to line 6, col 6 of module InstanceIncomplete | Operator name I is incomplete. || rust: semantic error in module InstanceIncomplete at line 6, col 6 to line 6, col 6: Operator name I is incomplete.
+syntax/tests/fixtures/sema/InstanceMissing.tla	reject	reject	agree	-	sany: line 6, col 1 to line 6, col 19 of module InstanceMissing | Substitution missing for symbol N declared at line 3, col 10 to line 3, col 10 of module InstanceMissing || rust: semantic error in module InstanceMissing at line 6, col 1 to line 6, col 19: Substitution missing for symbol N declared at line 3, col 10 to line 3, col 10 of module InstanceMissing  and instantiated in module InstanceMissing.
+syntax/tests/fixtures/sema/InstanceOpArity.tla	reject	reject	agree	-	sany: line 6, col 32 to line 6, col 32 of module InstanceOpArity | Arity 1 operator (not an expression) is expected || rust: semantic error in module InstanceOpArity at line 6, col 32 to line 6, col 32: Arity 1 operator (not an expression) is expected  to substitute for CONSTANT 'Op'.
+syntax/tests/fixtures/sema/InstanceTwice.tla	reject	reject	agree	-	sany: line 6, col 39 to line 6, col 39 of module InstanceTwice | Multiple substitutions for symbol 'N' in substitution. || rust: semantic error in module InstanceTwice at line 6, col 39 to line 6, col 39: Multiple substitutions for symbol 'N' in substitution.
+syntax/tests/fixtures/sema/Instances.tla	accept	accept	agree	same	
+syntax/tests/fixtures/sema/LabelDuplicate.tla	reject	reject	agree	-	sany: line 3, col 9 to line 3, col 19 of module LabelDuplicate | Duplicate label `l1'. || rust: semantic error in module LabelDuplicate at line 3, col 9 to line 3, col 19: Duplicate label `l1'.
+syntax/tests/fixtures/sema/LabelInExcept.tla	reject	reject	agree	-	sany: line 2, col 30 to line 2, col 35 of module LabelInExcept | Labels inside EXCEPT clauses are not yet implemented. || rust: semantic error in module LabelInExcept at line 2, col 30 to line 2, col 35: Labels inside EXCEPT clauses are not yet implemented.
+syntax/tests/fixtures/sema/LabelOutside.tla	reject	reject	agree	-	sany: line 2, col 8 to line 2, col 18 of module LabelOutside | Label not in definition or proof step. || rust: semantic error in module LabelOutside at line 2, col 8 to line 2, col 18: Label not in definition or proof step.
+syntax/tests/fixtures/sema/LabelParamMissing.tla	reject	reject	agree	-	sany: line 2, col 21 to line 2, col 30 of module LabelParamMissing | Label l must contain formal parameter `x'. || rust: semantic error in module LabelParamMissing at line 2, col 21 to line 2, col 30: Label l must contain formal parameter `x'.
+syntax/tests/fixtures/sema/LambdaArity.tla	reject	reject	agree	-	sany: line 3, col 6 to line 3, col 6 of module LambdaArity | Lambda expression with arity 2 used as argument 1 of operator `F', || rust: semantic error in module LambdaArity at line 3, col 6 to line 3, col 6: Lambda expression with arity 2 used as argument 1 of operator `F',  but an operator of arity 1 is required.
+syntax/tests/fixtures/sema/LambdaAsExpr.tla	reject	reject	agree	-	sany: line 3, col 8 to line 3, col 19 of module LambdaAsExpr | LAMBDA expression used where an expression is required. || rust: semantic error in module LambdaAsExpr at line 3, col 8 to line 3, col 19: LAMBDA expression used where an expression is required.
+syntax/tests/fixtures/sema/LetInstanceOrder.tla	accept	accept	agree	same	
+syntax/tests/fixtures/sema/LocalInstance.tla	accept	accept	agree	same	
+syntax/tests/fixtures/sema/ModuleNotExtended.tla	reject	reject	agree	-	sany: line 2, col 12 to line 2, col 14 of module ModuleNotExtended | Module `Foo' used without being extended or instantiated. || rust: semantic error in module ModuleNotExtended at line 2, col 12 to line 2, col 14: Module `Foo' used without being extended or instantiated.
+syntax/tests/fixtures/sema/ModuleRedefined.tla	reject	reject	agree	-	sany: line 4, col 1 to line 5, col 4 of module ModuleRedefined | Multiply-defined module 'A': this definition or declaration conflicts || rust: semantic error in module ModuleRedefined at line 4, col 1 to line 5, col 4: Multiply-defined module 'A': this definition or declaration conflicts  with the one at line 2, col 1 to line 3, col 4 of module ModuleRedefined.
+syntax/tests/fixtures/sema/Monolith.tla	accept	accept	agree	same	
+syntax/tests/fixtures/sema/MonolithHeader.tla	reject	reject	agree	-	sany: In module MonolithHeader | Cannot find source file for module Hidden imported in module MonolithHeader. || rust: load error in module MonolithHeader: cannot find source file for module Hidden imported in module MonolithHeader
+syntax/tests/fixtures/sema/NamedImplicitStep.tla	reject	reject	agree	-	sany: line 3, col 1 to line 3, col 5 of module NamedImplicitStep | <*> and <+> cannot be used for a named step. || rust: semantic error in module NamedImplicitStep at line 3, col 1 to line 3, col 5: <*> and <+> cannot be used for a named step.
+syntax/tests/fixtures/sema/OpArgToBuiltin.tla	accept	accept	agree	same	
+syntax/tests/fixtures/sema/ParamRedefined.tla	reject	reject	agree	-	sany: line 2, col 6 to line 2, col 6 of module ParamRedefined | Multiply-defined symbol 'x': this definition or declaration conflicts || rust: semantic error in module ParamRedefined at line 2, col 6 to line 2, col 6: Multiply-defined symbol 'x': this definition or declaration conflicts  with the one at line 2, col 3 to line 2, col 3 of module ParamRedefined.
+syntax/tests/fixtures/sema/Proofs.tla	accept	accept	agree	same	
+syntax/tests/fixtures/sema/RecordFields.tla	reject	reject	agree	-	sany: line 2, col 16 to line 2, col 16 of module RecordFields | Non-unique fields in constructor. || rust: semantic error in module RecordFields at line 2, col 16 to line 2, col 16: Non-unique fields in constructor.
+syntax/tests/fixtures/sema/RecursiveArity.tla	reject	reject	agree	-	sany: line 3, col 1 to line 3, col 12 of module RecursiveArity | Definition of F has different arity than its RECURSIVE declaration. || rust: semantic error in module RecursiveArity at line 3, col 1 to line 3, col 12: Definition of F has different arity than its RECURSIVE declaration.
+syntax/tests/fixtures/sema/RecursiveOps.tla	accept	accept	agree	same	
+syntax/tests/fixtures/sema/RecursiveSectionVariable.tla	reject	reject	agree	-	sany: line 3, col 1 to line 3, col 10 of module RecursiveSectionVariable | A VARIABLE declaration may not appear within a recursive definition section. || rust: semantic error in module RecursiveSectionVariable at line 3, col 1 to line 3, col 10: A VARIABLE declaration may not appear within a recursive definition section.
+syntax/tests/fixtures/sema/RecursiveUndefined.tla	reject	reject	agree	-	sany: line 2, col 11 to line 2, col 14 of module RecursiveUndefined | Symbol F declared in RECURSIVE statement but not defined. || rust: semantic error in module RecursiveUndefined at line 2, col 11 to line 2, col 14: Symbol F declared in RECURSIVE statement but not defined.
+syntax/tests/fixtures/sema/RecursiveWrongLevel.tla	reject	reject	agree	-	sany: line 3, col 10 to line 3, col 18 of module RecursiveWrongLevel | Recursive operator F defined at wrong LET/IN level. || rust: semantic error in module RecursiveWrongLevel at line 3, col 10 to line 3, col 18: Recursive operator F defined at wrong LET/IN level.
+syntax/tests/fixtures/sema/Redefined.tla	reject	reject	agree	-	sany: line 3, col 1 to line 3, col 6 of module Redefined | Operator F already defined or declared. || rust: semantic error in module Redefined at line 3, col 1 to line 3, col 6: Operator F already defined or declared.
+syntax/tests/fixtures/sema/SameNames.tla	accept	accept	agree	same	
+syntax/tests/fixtures/sema/SelectorLabel.tla	reject	reject	agree	-	sany: line 3, col 8 to line 3, col 14 of module SelectorLabel | Cannot find label `nolabel'. || rust: semantic error in module SelectorLabel at line 3, col 8 to line 3, col 14: Cannot find label `nolabel'.
+syntax/tests/fixtures/sema/SelectorOperand.tla	reject	reject	agree	-	sany: line 3, col 8 to line 3, col 8 of module SelectorOperand | Nonexistent operand specified by `argument selector 3'. || rust: semantic error in module SelectorOperand at line 3, col 8 to line 3, col 8: Nonexistent operand specified by `argument selector 3'.
+syntax/tests/fixtures/sema/Selectors.tla	accept	accept	agree	same	
+syntax/tests/fixtures/sema/StepAsExpression.tla	reject	reject	agree	-	sany: line 4, col 7 to line 4, col 10 of module StepAsExpression | Step number of non-expression step used as an expression. || rust: semantic error in module StepAsExpression at line 4, col 7 to line 4, col 10: Step number of non-expression step used as an expression.
+syntax/tests/fixtures/sema/UnknownSymbol.tla	reject	reject	agree	-	sany: line 2, col 7 to line 2, col 7 of module UnknownSymbol | Unknown operator: `y'. || rust: semantic error in module UnknownSymbol at line 2, col 7 to line 2, col 7: Unknown operator: `y'.
+syntax/tests/fixtures/sema/WrongArity.tla	reject	reject	agree	-	sany: line 3, col 7 to line 3, col 12 of module WrongArity | The operator F requires 1 arguments. || rust: semantic error in module WrongArity at line 3, col 7 to line 3, col 12: The operator F requires 1 arguments.
+syntax/tests/fixtures/sema/load/BadByte/M.tla	reject	reject	agree	-	sany: Lexical error at line 2, column 6.  Encountered: "\ufffd" (65533), after : "" | Fatal errors while parsing TLA+ spec in file M.tla || rust: parse error in module Naturals at line 2, col 6 to line 2, col 6: lexical error: unexpected character '�'
+syntax/tests/fixtures/sema/load/BadByte/Naturals.tla	reject	reject	agree	-	sany: Lexical error at line 2, column 6.  Encountered: "\ufffd" (65533), after : "" | Fatal errors while parsing TLA+ spec in file Naturals.tla || rust: parse error in module Naturals at line 2, col 6 to line 2, col 6: lexical error: unexpected character '�'
+syntax/tests/fixtures/sema/load/BracketAfterError/M.tla	reject	reject	agree	-	sany: line 2, col 6 to line 2, col 14 of module M | Unknown operator: `Undefined'. || rust: semantic error in module M at line 2, col 6 to line 2, col 14: Unknown operator: `Undefined'.
+syntax/tests/fixtures/sema/load/EveryModule/BadOne.tla	reject	reject	agree	-	sany: line 2, col 6 to line 2, col 7 of module BadOne | Unknown operator: `U1'. || rust: semantic error in module BadOne at line 2, col 6 to line 2, col 7: Unknown operator: `U1'.
+syntax/tests/fixtures/sema/load/EveryModule/BadTwo.tla	reject	reject	agree	-	sany: line 2, col 6 to line 2, col 7 of module BadTwo | Unknown operator: `U2'. || rust: semantic error in module BadTwo at line 2, col 6 to line 2, col 7: Unknown operator: `U2'.
+syntax/tests/fixtures/sema/load/EveryModule/M.tla	reject	reject	agree	-	sany: line 2, col 6 to line 2, col 7 of module BadOne | Unknown operator: `U1'. || rust: semantic error in module BadOne at line 2, col 6 to line 2, col 7: Unknown operator: `U1'.
+syntax/tests/fixtures/sema/load/InheritedInner/M.tla	accept	accept	agree	same	
+syntax/tests/fixtures/sema/load/InheritedInner/Outer.tla	accept	accept	agree	same	
+syntax/tests/fixtures/sema/load/MissingBeforeBracket/M.tla	reject	reject	agree	-	sany: In module M | Cannot find source file for module NoSuchModule imported in module M. || rust: load error in module M: cannot find source file for module NoSuchModule imported in module M
+syntax/tests/fixtures/sema/load/OtherParams/M.tla	accept	accept	agree	same	
+syntax/tests/fixtures/sema/load/OtherParams/Other.tla	accept	accept	agree	same	
+third_party/CommunityModules/.smoke/SmokeBagsExt.tla	reject	reject	agree	-	sany: In module SmokeBagsExt | Cannot find source file for module BagsExtTests imported in module SmokeBagsExt. || rust: load error in module SmokeBagsExt: cannot find source file for module BagsExtTests imported in module SmokeBagsExt
+third_party/CommunityModules/.smoke/SmokeBagsExtTests.tla	reject	reject	agree	-	sany: In module SmokeBagsExtTests | Cannot find source file for module BagsExtTests imported in module SmokeBagsExtTests. || rust: load error in module SmokeBagsExtTests: cannot find source file for module BagsExtTests imported in module SmokeBagsExtTests
+third_party/CommunityModules/.smoke/SmokeBitwise.tla	reject	reject	agree	-	sany: In module SmokeBitwise | Cannot find source file for module BitwiseTests imported in module SmokeBitwise. || rust: load error in module SmokeBitwise: cannot find source file for module BitwiseTests imported in module SmokeBitwise
+third_party/CommunityModules/.smoke/SmokeBitwiseTests.tla	reject	reject	agree	-	sany: In module SmokeBitwiseTests | Cannot find source file for module BitwiseTests imported in module SmokeBitwiseTests. || rust: load error in module SmokeBitwiseTests: cannot find source file for module BitwiseTests imported in module SmokeBitwiseTests
+third_party/CommunityModules/.smoke/SmokeCSV.tla	reject	reject	agree	-	sany: In module SmokeCSV | Cannot find source file for module CSVTests imported in module SmokeCSV. || rust: load error in module SmokeCSV: cannot find source file for module CSVTests imported in module SmokeCSV
+third_party/CommunityModules/.smoke/SmokeCSVTests.tla	reject	reject	agree	-	sany: In module SmokeCSVTests | Cannot find source file for module CSVTests imported in module SmokeCSVTests. || rust: load error in module SmokeCSVTests: cannot find source file for module CSVTests imported in module SmokeCSVTests
+third_party/CommunityModules/.smoke/SmokeCombinatorics.tla	reject	reject	agree	-	sany: In module SmokeCombinatorics | Cannot find source file for module CombinatoricsTests imported in module SmokeCombinatorics. || rust: load error in module SmokeCombinatorics: cannot find source file for module CombinatoricsTests imported in module SmokeCombinatorics
+third_party/CommunityModules/.smoke/SmokeCombinatoricsTests.tla	reject	reject	agree	-	sany: In module SmokeCombinatoricsTests | Cannot find source file for module CombinatoricsTests imported in module SmokeCombinatoricsTests. || rust: load error in module SmokeCombinatoricsTests: cannot find source file for module CombinatoricsTests imported in module SmokeCombinatoricsTests
+third_party/CommunityModules/.smoke/SmokeFiniteSetsExt.tla	reject	reject	agree	-	sany: In module SmokeFiniteSetsExt | Cannot find source file for module FiniteSetsExtTests imported in module SmokeFiniteSetsExt. || rust: load error in module SmokeFiniteSetsExt: cannot find source file for module FiniteSetsExtTests imported in module SmokeFiniteSetsExt
+third_party/CommunityModules/.smoke/SmokeFiniteSetsExtTests.tla	reject	reject	agree	-	sany: In module SmokeFiniteSetsExtTests | Cannot find source file for module FiniteSetsExtTests imported in module SmokeFiniteSetsExtTests. || rust: load error in module SmokeFiniteSetsExtTests: cannot find source file for module FiniteSetsExtTests imported in module SmokeFiniteSetsExtTests
+third_party/CommunityModules/.smoke/SmokeFolds.tla	reject	reject	agree	-	sany: In module SmokeFolds | Cannot find source file for module FoldsTests imported in module SmokeFolds. || rust: load error in module SmokeFolds: cannot find source file for module FoldsTests imported in module SmokeFolds
+third_party/CommunityModules/.smoke/SmokeFoldsTests.tla	reject	reject	agree	-	sany: In module SmokeFoldsTests | Cannot find source file for module FoldsTests imported in module SmokeFoldsTests. || rust: load error in module SmokeFoldsTests: cannot find source file for module FoldsTests imported in module SmokeFoldsTests
+third_party/CommunityModules/.smoke/SmokeFunctions.tla	reject	reject	agree	-	sany: In module SmokeFunctions | Cannot find source file for module FunctionsTests imported in module SmokeFunctions. || rust: load error in module SmokeFunctions: cannot find source file for module FunctionsTests imported in module SmokeFunctions
+third_party/CommunityModules/.smoke/SmokeFunctionsTests.tla	reject	reject	agree	-	sany: In module SmokeFunctionsTests | Cannot find source file for module FunctionsTests imported in module SmokeFunctionsTests. || rust: load error in module SmokeFunctionsTests: cannot find source file for module FunctionsTests imported in module SmokeFunctionsTests
+third_party/CommunityModules/.smoke/SmokeGraphs.tla	reject	reject	agree	-	sany: In module SmokeGraphs | Cannot find source file for module GraphsTests imported in module SmokeGraphs. || rust: load error in module SmokeGraphs: cannot find source file for module GraphsTests imported in module SmokeGraphs
+third_party/CommunityModules/.smoke/SmokeGraphsTests.tla	reject	reject	agree	-	sany: In module SmokeGraphsTests | Cannot find source file for module GraphsTests imported in module SmokeGraphsTests. || rust: load error in module SmokeGraphsTests: cannot find source file for module GraphsTests imported in module SmokeGraphsTests
+third_party/CommunityModules/.smoke/SmokeSequencesExt.tla	reject	reject	agree	-	sany: In module SmokeSequencesExt | Cannot find source file for module SequencesExtTests imported in module SmokeSequencesExt. || rust: load error in module SmokeSequencesExt: cannot find source file for module SequencesExtTests imported in module SmokeSequencesExt
+third_party/CommunityModules/.smoke/SmokeSequencesExtTests.tla	reject	reject	agree	-	sany: In module SmokeSequencesExtTests | Cannot find source file for module SequencesExtTests imported in module SmokeSequencesExtTests. || rust: load error in module SmokeSequencesExtTests: cannot find source file for module SequencesExtTests imported in module SmokeSequencesExtTests
+third_party/CommunityModules/modules/BagsExt.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/Bitwise.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/CBOR.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/CSV.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/Combinatorics.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/DifferentialEquations.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/DyadicRationals.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/FiniteSetsExt.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/FiniteSetsExtTheorems.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/FiniteSetsExtTheorems_proofs.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/Folds.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/FoldsTheorems.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/FoldsTheorems_proofs.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/FunctionTheorems.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/FunctionTheorems_proofs.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/Functions.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/GraphTheorems.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/GraphTheorems_proofs.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/GraphViz.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/Graphs.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/HTML.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/IOUtils.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/Json.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/Quorum.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/QuorumTheorems.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/QuorumTheorems_proofs.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/Relation.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/SVG.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/SequencesExt.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/SequencesExtTheorems.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/SequencesExtTheorems_proofs.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/ShiViz.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/Statistics.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/UndirectedGraphs.tla	accept	accept	agree	same	
+third_party/CommunityModules/modules/VectorClocks.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/AllTests.tla	accept	accept	known	oracle-error	ERROR: The spec contains the character U+000C in the StringValue element. XML 1.0 cannot represent that character in character data, not even as a numeric character reference, so the spec cannot be exported until the character is removed from it.
+third_party/CommunityModules/tests/AllTestsUnix.tla	accept	accept	known	oracle-error	ERROR: The spec contains the character U+000C in the StringValue element. XML 1.0 cannot represent that character in character data, not even as a numeric character reference, so the spec cannot be exported until the character is removed from it.
+third_party/CommunityModules/tests/BagsExtTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/BitwiseTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/CBORTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/CSVTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/CombinatoricsTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/DyadicRationalsTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/FiniteSetsExtTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/FoldsTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/FunctionsTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/GH037/ShiVizTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/GraphVizTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/GraphsTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/IOUtilsTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/IOUtilsUnixTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/IncompleteStates.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/JsonTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/RelationTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/SVGTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/SequencesExtProofs.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/SequencesExtTests.tla	accept	accept	known	oracle-error	ERROR: The spec contains the character U+000C in the StringValue element. XML 1.0 cannot represent that character in character data, not even as a numeric character reference, so the spec cannot be exported until the character is removed from it.
+third_party/CommunityModules/tests/StatisticsTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/UndirectedGraphsTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/VectorClocksTests.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/nested/Counter.tla	accept	accept	agree	same	
+third_party/CommunityModules/tests/nested/CounterCM.tla	accept	accept	agree	same	
+tools/tlapm-lib/Bags.tla	accept	accept	agree	same	
+tools/tlapm-lib/BagsTheorems.tla	reject	reject	agree	-	sany: line 34, col 26 to line 34, col 30 of module BagsTheorems | Unknown operator: `Range'. || rust: semantic error in module BagsTheorems at line 34, col 26 to line 34, col 30: Unknown operator: `Range'.
+tools/tlapm-lib/BagsTheorems_proofs.tla	reject	reject	agree	-	sany: line 326, col 29 to line 326, col 31 of module BagsTheorems_proofs | Unknown operator: `Seq'. || rust: semantic error in module BagsTheorems_proofs at line 326, col 29 to line 326, col 31: Unknown operator: `Seq'.
+tools/tlapm-lib/FiniteSetTheorems.tla	accept	accept	agree	same	
+tools/tlapm-lib/FiniteSetTheorems_proofs.tla	accept	accept	agree	same	
+tools/tlapm-lib/FiniteSets.tla	accept	accept	agree	same	
+tools/tlapm-lib/NaturalsInduction.tla	accept	accept	agree	same	
+tools/tlapm-lib/NaturalsInduction_proofs.tla	accept	accept	agree	same	
+tools/tlapm-lib/RealTime.tla	accept	accept	agree	same	
+tools/tlapm-lib/SequenceTheorems.tla	accept	accept	agree	same	
+tools/tlapm-lib/SequenceTheorems_proofs.tla	accept	accept	agree	same	
+tools/tlapm-lib/TLAPS.tla	accept	accept	agree	same	
+tools/tlapm-lib/WellFoundedInduction.tla	accept	accept	agree	same	
+tools/tlapm-lib/WellFoundedInduction_proofs.tla	accept	accept	agree	same	

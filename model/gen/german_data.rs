@@ -74,9 +74,12 @@ pub const SLOTS: usize = 22;
 pub const MASK_WORDS: usize = 1;
 /// The cfg's CHECK_DEADLOCK
 pub const CHECK_DEADLOCK: bool = true;
+/// Whether `fingerprint` reduces by the cfg's SYMMETRY
+pub const SYMMETRY: bool = true;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["cache", "chan1", "chan2", "chan3", "invSet", "shrSet", "exGntd", "curCmd", "curPtr", "memData", "auxData"];
-/// The TLC action each slot belongs to, the name a counterexample trace gives its step
+/// The TLC action each slot belongs to: the call with its constant arguments where TLC
+/// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Store(n1,d1)", "Store(n1,d2)", "Store(n2,d1)", "Store(n2,d2)", "SendReq(n1)", "SendReq(n1)", "RecvReq(n1)", "SendInv(n1)", "SendInvAck(n1)", "RecvInvAck(n1)", "RecvInvAck(n1)", "SendGnt(n1)", "RecvGnt(n1)", "SendReq(n2)", "SendReq(n2)", "RecvReq(n2)", "SendInv(n2)", "SendInvAck(n2)", "RecvInvAck(n2)", "RecvInvAck(n2)", "SendGnt(n2)", "RecvGnt(n2)"];
 
 pub type State = [u64; W];
@@ -1351,29 +1354,29 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v656: u64 = (s[0] >> 40) & 0x1;
     let v657: bool = (0x3u64 >> v656) & 1 != 0;
     let v658: bool = v655 & v657;
-    let v659: bool = v593 == 0;
+    let v659: bool = v595 == 0;
     let v660: bool = !v659;
-    let v661: bool = v595 == 1;
+    let v661: bool = v593 == 1;
     let v662: bool = v660 | v661;
-    let v663: bool = v593 == 2;
+    let v663: bool = v595 == 2;
     let v664: bool = !v663;
-    let v665: bool = (0x6u64 >> v595) & 1 != 0;
+    let v665: bool = (0x6u64 >> v593) & 1 != 0;
     let v666: bool = v664 | v665;
     let v667: bool = v662 & v666;
-    let v668: bool = v595 == 0;
+    let v668: bool = v593 == 0;
     let v669: bool = !v668;
-    let v670: bool = v593 == 1;
+    let v670: bool = v595 == 1;
     let v671: bool = v669 | v670;
-    let v672: bool = v595 == 2;
+    let v672: bool = v593 == 2;
     let v673: bool = !v672;
-    let v674: bool = (0x6u64 >> v593) & 1 != 0;
+    let v674: bool = (0x6u64 >> v595) & 1 != 0;
     let v675: bool = v673 | v674;
     let v676: bool = v671 & v675;
     let v677: bool = v667 & v676;
     let v678: bool = !v643;
     let v679: bool = v653 == v656;
     let v680: bool = v678 | v679;
-    let v681: bool = !v670;
+    let v681: bool = !v661;
     let v682: bool = !v681;
     let v683: bool = v592 == 0;
     let v684: bool = v656 == 0;
@@ -1383,7 +1386,7 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v688: bool = v686 & v687;
     let v689: bool = v685 | v688;
     let v691: bool = v682 | v689;
-    let v692: bool = !v661;
+    let v692: bool = !v670;
     let v693: bool = !v692;
     let v694: bool = v594 == 0;
     let v695: bool = v694 & v684;
@@ -1407,20 +1410,20 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v714: bool = v709 & v713;
     let v715: bool = (0x6u64 >> v617) & 1 != 0;
     let v716: bool = !v715;
-    let v717: bool = v661 & v716;
+    let v717: bool = v670 & v716;
     let v718: bool = v629 == 1;
     let v719: bool = !v718;
     let v720: bool = v717 & v719;
     let v721: bool = v644 & v720;
-    let v722: bool = v660 | v721;
+    let v722: bool = v669 | v721;
     let v723: bool = (0x6u64 >> v615) & 1 != 0;
     let v724: bool = !v723;
-    let v725: bool = v670 & v724;
+    let v725: bool = v661 & v724;
     let v726: bool = v627 == 1;
     let v727: bool = !v726;
     let v728: bool = v725 & v727;
     let v729: bool = v644 & v728;
-    let v730: bool = v669 | v729;
+    let v730: bool = v660 | v729;
     let v731: bool = v722 & v730;
     let v732: bool = !v703;
     let v733: bool = v726 & v732;
@@ -1433,7 +1436,7 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v740: bool = v737 | v739;
     let v742: bool = v617 == 1;
     let v743: bool = !v742;
-    let v744: bool = v669 & v743;
+    let v744: bool = v660 & v743;
     let v745: bool = v744 & v719;
     let v746: bool = v740 & v745;
     let v747: bool = v735 | v746;
@@ -1447,7 +1450,7 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v755: bool = v752 | v754;
     let v757: bool = v615 == 1;
     let v758: bool = !v757;
-    let v759: bool = v660 & v758;
+    let v759: bool = v669 & v758;
     let v760: bool = v759 & v727;
     let v761: bool = v755 & v760;
     let v762: bool = v750 | v761;
@@ -1486,13 +1489,19 @@ fn fmix(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// SYMMETRY: per group element, the bits that stay in place
-const SYM_KEEP: [[u64; W]; 3] = [[0x7ff03333cc], [0x1c300000000], [0x4300000000]];
-/// Where each group element's moves start in SYM_MOVES
-const SYM_START: [u32; 4] = [0, 10, 31, 54];
-/// (src word, src bit, width, dst word, dst bit, table offset or u32::MAX, length word, bit, width, threshold)
-const SYM_MOVES: [(u32, u32, u32, u32, u32, u32, u32, u32, u32, i64); 54] = [(0, 0, 2, 0, 0, 0, 0, 0, 0, -1), (0, 4, 2, 0, 4, 0, 0, 0, 0, -1), (0, 10, 2, 0, 10, 0, 0, 0, 0, -1), (0, 14, 2, 0, 14, 0, 0, 0, 0, -1), (0, 18, 2, 0, 18, 0, 0, 0, 0, -1), (0, 22, 2, 0, 22, 0, 0, 0, 0, -1), (0, 24, 2, 0, 24, 0, 0, 0, 0, -1), (0, 26, 2, 0, 26, 0, 0, 0, 0, -1), (0, 39, 1, 0, 39, 4, 0, 0, 0, -1), (0, 40, 1, 0, 40, 4, 0, 0, 0, -1), (0, 0, 2, 0, 4, 4294967295, 0, 0, 0, -1), (0, 2, 2, 0, 6, 4294967295, 0, 0, 0, -1), (0, 4, 2, 0, 0, 4294967295, 0, 0, 0, -1), (0, 6, 2, 0, 2, 4294967295, 0, 0, 0, -1), (0, 8, 2, 0, 12, 4294967295, 0, 0, 0, -1), (0, 10, 2, 0, 14, 4294967295, 0, 0, 0, -1), (0, 12, 2, 0, 8, 4294967295, 0, 0, 0, -1), (0, 14, 2, 0, 10, 4294967295, 0, 0, 0, -1), (0, 16, 2, 0, 20, 4294967295, 0, 0, 0, -1), (0, 18, 2, 0, 22, 4294967295, 0, 0, 0, -1), (0, 20, 2, 0, 16, 4294967295, 0, 0, 0, -1), (0, 22, 2, 0, 18, 4294967295, 0, 0, 0, -1), (0, 36, 1, 0, 37, 4294967295, 0, 0, 0, -1), (0, 24, 2, 0, 26, 4294967295, 0, 0, 0, -1), (0, 37, 1, 0, 36, 4294967295, 0, 0, 0, -1), (0, 26, 2, 0, 24, 4294967295, 0, 0, 0, -1), (0, 28, 1, 0, 29, 4294967295, 0, 0, 0, -1), (0, 29, 1, 0, 28, 4294967295, 0, 0, 0, -1), (0, 30, 1, 0, 31, 4294967295, 0, 0, 0, -1), (0, 31, 1, 0, 30, 4294967295, 0, 0, 0, -1), (0, 34, 2, 0, 34, 0, 0, 0, 0, -1), (0, 0, 2, 0, 4, 0, 0, 0, 0, -1), (0, 2, 2, 0, 6, 4294967295, 0, 0, 0, -1), (0, 4, 2, 0, 0, 0, 0, 0, 0, -1), (0, 6, 2, 0, 2, 4294967295, 0, 0, 0, -1), (0, 8, 2, 0, 12, 4294967295, 0, 0, 0, -1), (0, 10, 2, 0, 14, 0, 0, 0, 0, -1), (0, 12, 2, 0, 8, 4294967295, 0, 0, 0, -1), (0, 14, 2, 0, 10, 0, 0, 0, 0, -1), (0, 16, 2, 0, 20, 4294967295, 0, 0, 0, -1), (0, 18, 2, 0, 22, 0, 0, 0, 0, -1), (0, 20, 2, 0, 16, 4294967295, 0, 0, 0, -1), (0, 22, 2, 0, 18, 0, 0, 0, 0, -1), (0, 36, 1, 0, 37, 4294967295, 0, 0, 0, -1), (0, 24, 2, 0, 26, 0, 0, 0, 0, -1), (0, 37, 1, 0, 36, 4294967295, 0, 0, 0, -1), (0, 26, 2, 0, 24, 0, 0, 0, 0, -1), (0, 28, 1, 0, 29, 4294967295, 0, 0, 0, -1), (0, 29, 1, 0, 28, 4294967295, 0, 0, 0, -1), (0, 30, 1, 0, 31, 4294967295, 0, 0, 0, -1), (0, 31, 1, 0, 30, 4294967295, 0, 0, 0, -1), (0, 34, 2, 0, 34, 0, 0, 0, 0, -1), (0, 39, 1, 0, 39, 4, 0, 0, 0, -1), (0, 40, 1, 0, 40, 4, 0, 0, 0, -1)];
-/// Enum remap tables, flat
+/// SYMMETRY: the group's elements other than the identity
+const SYM_N: usize = 3;
+/// Where the masked shifts building word w of element k's image start: entry k * W + w
+const SYM_SHIFT_AT: [u32; 4] = [0, 1, 8, 13];
+/// (source word, left shift, right shift, source mask)
+const SYM_SHIFT: [(u32, u32, u32, u64); 13] = [(0, 0, 0, 0x7ff03333cc), (0, 0, 4, 0xf0f0f0), (0, 0, 2, 0xc000000), (0, 0, 1, 0x20a0000000), (0, 0, 0, 0x1c300000000), (0, 1, 0, 0x1050000000), (0, 2, 0, 0x3000000), (0, 4, 0, 0xf0f0f), (0, 0, 4, 0x3030c0), (0, 0, 1, 0x20a0000000), (0, 0, 0, 0x4300000000), (0, 1, 0, 0x1050000000), (0, 4, 0, 0x3030c)];
+/// Where the table lookups building word w of element k's image start
+const SYM_LOOK_AT: [u32; 4] = [0, 10, 11, 22];
+/// (source word, source bit, width, destination bit, table offset, first condition, end)
+const SYM_LOOK: [(u32, u32, u32, u32, u32, u32, u32); 22] = [(0, 0, 2, 0, 0, 0, 0), (0, 4, 2, 4, 0, 0, 0), (0, 10, 2, 10, 0, 0, 0), (0, 14, 2, 14, 0, 0, 0), (0, 18, 2, 18, 0, 0, 0), (0, 22, 2, 22, 0, 0, 0), (0, 24, 2, 24, 0, 0, 0), (0, 26, 2, 26, 0, 0, 0), (0, 39, 1, 39, 4, 0, 0), (0, 40, 1, 40, 4, 0, 0), (0, 34, 2, 34, 0, 0, 0), (0, 0, 2, 4, 0, 0, 0), (0, 4, 2, 0, 0, 0, 0), (0, 10, 2, 14, 0, 0, 0), (0, 14, 2, 10, 0, 0, 0), (0, 18, 2, 22, 0, 0, 0), (0, 22, 2, 18, 0, 0, 0), (0, 24, 2, 26, 0, 0, 0), (0, 26, 2, 24, 0, 0, 0), (0, 34, 2, 34, 0, 0, 0), (0, 39, 1, 39, 4, 0, 0), (0, 40, 1, 40, 4, 0, 0)];
+/// (word, bit, width, codes): a lookup applies only when each of its fields holds one of the codes
+const SYM_COND: [(u32, u32, u32, u64); 1] = [(0, 0, 0, 0)];
+/// Remap tables, flat
 const SYM_TAB: [u64; 6] = [0x1, 0x0, 0x2, 0x3, 0x1, 0x0];
 
 #[inline(always)]
@@ -1502,32 +1511,53 @@ fn sym_field(s: &State, w: u32, off: u32, width: u32) -> u64 {
 }
 
 /// The least of `s` and its images under the other elements of the SYMMETRY group, which
-/// TLC fingerprints. Inlined because the GPU build allows no calls in the PTX; the body is
+/// TLC fingerprints. An image is built a word at a time and dropped at the first word above
+/// the least so far. Inlined because the GPU build allows no calls in the PTX; the body is
 /// a walk over the tables, so each copy stays small whatever the group's size
 #[inline(always)]
 pub fn canon(s: &State) -> State {
     let mut m = *s;
     let mut k = 0;
-    while k < SYM_KEEP.len() {
+    while k < SYM_N {
         let mut t = [0u64; W];
+        // whether the image's words so far equal the least's
+        let mut tie = true;
         let mut w = 0;
         while w < W {
-            t[w] = s[w] & SYM_KEEP[k][w];
+            let g = k * W + w;
+            let mut x = 0u64;
+            let mut i = SYM_SHIFT_AT[g] as usize;
+            while i < SYM_SHIFT_AT[g + 1] as usize {
+                let (sw, l, r, mask) = SYM_SHIFT[i];
+                x |= ((s[sw as usize] & mask) << l) >> r;
+                i += 1;
+            }
+            let mut i = SYM_LOOK_AT[g] as usize;
+            while i < SYM_LOOK_AT[g + 1] as usize {
+                let (sw, so, width, dof, tab, c0, c1) = SYM_LOOK[i];
+                let mut on = true;
+                let mut c = c0 as usize;
+                while c < c1 as usize {
+                    let (cw, co, cwidth, codes) = SYM_COND[c];
+                    on &= (codes >> sym_field(s, cw, co, cwidth)) & 1 != 0;
+                    c += 1;
+                }
+                if on {
+                    x |= SYM_TAB[tab as usize + sym_field(s, sw, so, width) as usize] << dof;
+                }
+                i += 1;
+            }
+            t[w] = x;
+            if tie {
+                if x > m[w] {
+                    break;
+                }
+                tie = x == m[w];
+            }
             w += 1;
         }
-        let mut i = SYM_START[k] as usize;
-        while i < SYM_START[k + 1] as usize {
-            let (sw, so, width, dw, dof, tab, cw, co, cwidth, cmin) = SYM_MOVES[i];
-            if sym_field(s, cw, co, cwidth) as i64 > cmin {
-                let mut x = sym_field(s, sw, so, width);
-                if tab != u32::MAX {
-                    x = SYM_TAB[tab as usize + x as usize];
-                }
-                t[dw as usize] |= x << dof;
-            }
-            i += 1;
-        }
-        if t < m {
+        // an image that stopped early is above the least; one equal to it changes nothing
+        if !tie {
             m = t;
         }
         k += 1;
@@ -1806,7 +1836,8 @@ pub mod trace {
     }
 
     /// Every successor of `s` that Next builds and the CONSTRAINT keeps, each with the slot
-    /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them
+    /// that built it (an index into `SLOT_NAMES`), in the order `successors` emits them and
+    /// as many times
     pub fn successors<F: FnMut(u32, &State)>(s: &State, mut f: F) {
         let m = super::enabled(s);
         let mut w = 0;
@@ -1818,7 +1849,27 @@ pub mod trace {
                 let mut t = *s;
                 let r = super::build(s, &mut t, k);
                 if r & 3 == super::BUILT && r >> 2 > 0 {
-                    f(k, &t);
+                    for _ in 0..r >> 2 { f(k, &t); }
+                }
+            }
+            w += 1;
+        }
+    }
+
+    /// Every slot whose action, from `s`, gives a value outside the state encoding or raises
+    /// an evaluation error, in the order `successors` tries them
+    pub fn overflows<F: FnMut(u32)>(s: &State, mut f: F) {
+        let m = super::enabled(s);
+        let mut w = 0;
+        while w < MASK_WORDS {
+            let mut b = m[w];
+            while b != 0 {
+                let k = (w as u32) * 64 + b.trailing_zeros();
+                b &= b - 1;
+                let mut t = *s;
+                let r = super::build(s, &mut t, k);
+                if r & 3 == super::OVERFLOW && r >> 2 > 0 {
+                    f(k);
                 }
             }
             w += 1;

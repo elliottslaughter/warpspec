@@ -1,14 +1,15 @@
 //! Compiling a generated model into a runner, the host driver (host/) built with its
 //! `sweep` feature, which reads the model list from `TLA_SWEEP_MODELS`, and running it
 
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use crate::backend::{GpuToolchain, OXIDE_TOOLCHAIN};
+use crate::backend::GpuToolchain;
 use crate::cache::{self, Cache};
+use crate::gpu_build;
 use crate::outcome::{Stop, StopKind};
-use crate::runtime::{self, Tree};
 
 /// The model's name inside the runner: its module, and the prefix of its GPU kernels
 pub const MODEL_NAME: &str = "user_spec";
@@ -25,15 +26,30 @@ pub struct Runner {
 /// What a runner build needs
 pub struct BuildPlan<'a> {
     pub cache: &'a Cache,
-    pub tree: &'a Tree,
     /// Where model.rs sits and the runner goes
     pub model_dir: &'a Path,
     pub gpu: Option<&'a GpuToolchain>,
     pub progress: bool,
 }
 
+/// Why a runner did not build
+#[derive(Debug)]
+pub enum BuildError {
+    /// cuda-oxide could not compile the model's kernels, which the CPU runner does without
+    Kernels(Stop),
+    /// No `cargo` on PATH to compile the runner with
+    NoCargo,
+    Other(Stop),
+}
+
+impl From<Stop> for BuildError {
+    fn from(s: Stop) -> Self {
+        Self::Other(s)
+    }
+}
+
 /// The runner in `model_dir`, compiled unless it is there already
-pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
+pub fn ensure(plan: &BuildPlan) -> Result<Runner, BuildError> {
     let bin = plan
         .model_dir
         .join(format!("runner{}", std::env::consts::EXE_SUFFIX));
@@ -64,11 +80,23 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
         });
     }
 
+    if crate::cc_toolchain::Env::from_process()
+        .which("cargo")
+        .is_none()
+    {
+        return Err(BuildError::NoCargo);
+    }
     let start = Instant::now();
     let model = plan.model_dir.join("model.rs");
-    let (tree, features) = match plan.gpu {
-        None => (plan.tree.clone(), "sweep"),
-        Some(tc) => (gpu_tree(plan, tc, &model)?, "gpu,sweep"),
+    let (host_dir, features) = match plan.gpu {
+        // the shared tree is written the first time a runner is built from it
+        None => (
+            crate::runtime::shared(plan.cache)
+                .map_err(|e| io("write the runtime sources", e))?
+                .host_dir(),
+            "sweep,lean",
+        ),
+        Some(tc) => (gpu_build::tree(plan, tc, &model)?.host_dir(), "gpu,sweep"),
     };
 
     let list = plan.model_dir.join("models.rs");
@@ -92,7 +120,7 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
             if plan.gpu.is_some() { "GPU" } else { "CPU" }
         );
     }
-    let target = plan.cache.target_dir();
+    let target = plan.cache.target_dir(crate::runtime::hash());
     let mut cmd = cargo();
     cmd.args([
         "build",
@@ -104,7 +132,7 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
         "--message-format",
         "json-render-diagnostics",
     ])
-    .current_dir(tree.host_dir())
+    .current_dir(host_dir)
     .env("CARGO_TARGET_DIR", &target)
     // keep intermediate artifacts in the cache too, whatever build-dir cargo's config names
     .env("CARGO_BUILD_BUILD_DIR", &target)
@@ -112,6 +140,11 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
     // deeply nested generated successor code overflows rustc's default stack
     .env("RUST_MIN_STACK", (256u64 << 20).to_string())
     .env("TLA_SWEEP_MODELS", &list);
+    if plan.gpu.is_none() {
+        // every CPU runner is the same host library and binary with another model, so
+        // incremental compilation reuses what the last one compiled outside the model
+        cmd.env("CARGO_PROFILE_RELEASE_INCREMENTAL", "true");
+    }
     let stdout = run_build(cmd, "compiling the runner")?;
 
     // a cargo config's build.target moves the binary under target/<triple>/, so the path
@@ -132,7 +165,7 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
 
 /// `cargo` without the variables that would move the nested build's output away from
 /// `target/release`, such as an enclosing `cargo run`'s target directory
-fn cargo() -> Command {
+pub(crate) fn cargo() -> Command {
     let mut cmd = Command::new("cargo");
     for var in [
         "CARGO_TARGET_DIR",
@@ -145,7 +178,7 @@ fn cargo() -> Command {
 }
 
 /// The executable cargo's JSON messages report for the binary target `name`
-fn built_executable(messages: &str, name: &str) -> Option<PathBuf> {
+pub(crate) fn built_executable(messages: &str, name: &str) -> Option<PathBuf> {
     messages
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
@@ -155,10 +188,8 @@ fn built_executable(messages: &str, name: &str) -> Option<PathBuf> {
 }
 
 /// Runs a build, returning its stdout, or its error lines on failure
-fn run_build(mut cmd: Command, what: &str) -> Result<String, Stop> {
-    let out = cmd
-        .stdin(Stdio::null())
-        .output()
+pub(crate) fn run_build(mut cmd: Command, what: &str) -> Result<String, Stop> {
+    let out = crate::proc::output(cmd.stdin(Stdio::null()))
         .map_err(|e| Stop::new(StopKind::Build, format!("{what}: run cargo: {e}")))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
@@ -188,160 +219,96 @@ fn run_build(mut cmd: Command, what: &str) -> Result<String, Stop> {
     ))
 }
 
-/// A copy of the runtime tree for one GPU model, with kernels/ listing only that model and
-/// its PTX at the path host/ embeds
-fn gpu_tree(plan: &BuildPlan, tc: &GpuToolchain, model: &Path) -> Result<Tree, Stop> {
-    let io =
-        |what: &str, e: color_eyre::Report| Stop::new(StopKind::Build, format!("{what}: {e:#}"));
-    let dir = plan.model_dir.join("gpu-src");
-    let _ = std::fs::remove_dir_all(&dir);
-    let tree = runtime::write_into(&dir).map_err(|e| io("write the GPU sources", e))?;
-    let lib = kernels_lib_for(runtime::kernels_lib(), model)?;
-    std::fs::write(tree.kernels_dir().join("src/lib.rs"), lib)
-        .map_err(|e| io("write kernels/src/lib.rs", e.into()))?;
-
-    if plan.progress {
-        eprintln!(
-            "warpspec: building {} PTX for {} with cuda-oxide (minutes for a large model)",
-            tc.arch, tc.device
-        );
-    }
-    let ptx_tmp = plan.model_dir.join("ptx-out");
-    let _ = std::fs::remove_dir_all(&ptx_tmp);
-    std::fs::create_dir_all(&ptx_tmp).map_err(|e| io("create the PTX directory", e.into()))?;
-    let mut cmd = Command::new("cargo");
-    let mut path = vec![tc.cuda_home.join("bin")];
-    if let Some(home) = &tc.cargo_home {
-        cmd.env("CARGO_HOME", home);
-        path.push(home.join("bin"));
-    }
-    path.extend(
-        std::env::var_os("PATH")
-            .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-            .unwrap_or_default(),
-    );
-    let llvm = |tool: &str| tc.llc.with_file_name(tool);
-    cmd.arg(format!("+{OXIDE_TOOLCHAIN}"))
-        .args(["oxide", "build", "--arch", &tc.arch])
-        .current_dir(tree.kernels_dir())
-        .env(
-            "PATH",
-            std::env::join_paths(path)
-                .map_err(|e| Stop::new(StopKind::Build, format!("PATH: {e}")))?,
-        )
-        .env(
-            "CARGO_TARGET_DIR",
-            plan.cache.root.join("target-oxide").join(&tc.arch),
-        )
-        .env("CUDA_OXIDE_PTX_DIR", &ptx_tmp)
-        .env("CUDA_OXIDE_LLC", &tc.llc)
-        .env("CUDA_OXIDE_OPT", llvm("opt"))
-        .env("CUDA_OXIDE_LLVM_LINK", llvm("llvm-link"))
-        .env(
-            "CUDA_OXIDE_LIBDEVICE",
-            tc.cuda_home.join("nvvm/libdevice/libdevice.10.bc"),
-        )
-        .env("CUDA_HOME", &tc.cuda_home);
-    // CARGO_TARGET_DIR stays set above, so every model's kernels share one build of their
-    // dependencies per arch
-    for var in [
-        "RUSTUP_TOOLCHAIN",
-        "CARGO",
-        "RUSTC",
-        "CARGO_BUILD_BUILD_DIR",
-    ] {
-        cmd.env_remove(var);
-    }
-    if std::env::var_os("LIBCLANG_PATH").is_none() {
-        cmd.env("LIBCLANG_PATH", "/usr/lib/llvm-21/lib");
-    }
-    run_build(cmd, "building the GPU kernels")?;
-
-    let ptx = std::fs::read_dir(&ptx_tmp)
-        .ok()
-        .and_then(|rd| {
-            rd.filter_map(Result::ok)
-                .map(|e| e.path())
-                .find(|p| p.extension().is_some_and(|x| x == "ptx"))
-        })
-        .ok_or_else(|| Stop::new(StopKind::Build, "cargo-oxide wrote no PTX"))?;
-    let text = std::fs::read_to_string(&ptx).map_err(|e| io("read the PTX", e.into()))?;
-    // scripts/build-ptx.sh refuses PTX with a call: the kernels are built to inline everything
-    if text.lines().any(|l| l.trim_start().starts_with("call")) {
-        return Err(Stop::new(
-            StopKind::Build,
-            "the model's PTX contains a call, which the kernels do not support",
-        ));
-    }
-    // host/ embeds kernels/ptx/tla_gpu.sm_120.ptx; PTX for another arch goes in its place
-    let dest = tree.kernels_dir().join("ptx/tla_gpu.sm_120.ptx");
-    std::fs::create_dir_all(dest.parent().expect("ptx/ has a parent"))
-        .map_err(|e| io("create kernels/ptx", e.into()))?;
-    std::fs::write(&dest, text).map_err(|e| io("write the PTX", e.into()))?;
-    let _ = std::fs::remove_dir_all(&ptx_tmp);
-    Ok(tree)
+/// `--spill DIR [--spill-ram BYTES]`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spill {
+    pub dir: PathBuf,
+    /// Host memory it may fill before writing files; the runner's default without one
+    pub ram: Option<u64>,
 }
 
-/// kernels/src/lib.rs with its `gen_kernels!` list replaced by the one model and its
-/// `gen_live_kernels!` list dropped, since that list names built-in models by module and the
-/// runner's crate has only the user's
-fn kernels_lib_for(lib: &str, model: &Path) -> Result<String, Stop> {
-    let lib = &without_list(lib, "\ngen_live_kernels! {")?;
-    let start = lib.rfind("\ngen_kernels! {").ok_or_else(|| {
-        Stop::new(
-            StopKind::Build,
-            "kernels/src/lib.rs has no gen_kernels! list",
-        )
-    })?;
-    let end = lib[start + 1..]
-        .find("\n}")
-        .map(|i| start + 1 + i + 2)
-        .ok_or_else(|| {
-            Stop::new(
-                StopKind::Build,
-                "kernels/src/lib.rs: unterminated gen_kernels! list",
-            )
-        })?;
-    let path = model
-        .to_str()
-        .ok_or_else(|| Stop::new(StopKind::Build, "the model path is not UTF-8"))?;
-    let m = MODEL_NAME;
-    Ok(format!(
-        "{}\ngen_kernels! {{\n    {m} => {path:?}: {m}_seed, {m}_expand, {m}_expand_inline, {m}_filter, {m}_vinsert;\n}}{}",
-        &lib[..start],
-        &lib[end..]
-    ))
+/// `--checkpoint`, `--checkpoint-interval` and `--recover`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkpoint {
+    pub dir: Option<PathBuf>,
+    pub interval: Option<u64>,
+    pub recover: Option<PathBuf>,
 }
 
-/// `lib` without the macro invocation list that starts with `head`, if it has one
-fn without_list(lib: &str, head: &str) -> Result<String, Stop> {
-    let Some(start) = lib.find(head) else {
-        return Ok(lib.to_owned());
-    };
-    let end = lib[start + 1..]
-        .find("\n}")
-        .map(|i| start + 1 + i + 2)
-        .ok_or_else(|| {
-            Stop::new(
-                StopKind::Build,
-                format!(
-                    "kernels/src/lib.rs: unterminated {} list",
-                    head.trim().trim_end_matches(" {")
-                ),
-            )
-        })?;
-    Ok(format!("{}{}", &lib[..start], &lib[end..]))
+/// `--dump-dot PATH` and `--coverage`, which the CPU driver alone reports
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Diagnostics {
+    /// Where to write the state graph, absolute so it does not depend on the runner's
+    /// directory
+    pub dump_dot: Option<PathBuf>,
+    pub coverage: bool,
+}
+
+impl Diagnostics {
+    pub fn any(&self) -> bool {
+        self.dump_dot.is_some() || self.coverage
+    }
 }
 
 /// How to run a runner
 pub struct RunPlan {
     pub threads: usize,
+    pub skip_liveness: bool,
+    /// Report no deadlock whatever the cfg says, a runner flag that keeps the cache key
+    pub no_deadlock: bool,
+    pub no_trace: bool,
+    pub search: Search,
+}
+
+/// What the runner does: search every reachable state breadth first, search behaviors up to
+/// a number of states depth first, or walk random behaviors
+pub enum Search {
+    /// Boxed, as it holds every sizing and diagnostic the other searches lack
+    Bfs(Box<Bfs>),
+    /// `--dfid`: behaviors of at most this many states, on one thread with none of the BFS's
+    /// sizes
+    Dfid(NonZeroU32),
+    Simulate(Simulate),
+    /// One behavior of a simulation alone, as the whole run walks it: the counterexample of
+    /// the behavior a GPU simulation found failing
+    Replay {
+        sim: Simulate,
+        behavior: u64,
+    },
+}
+
+/// A breadth-first search's sizing, on the CPU or the GPU driver
+pub struct Bfs {
     pub slots: Option<u64>,
     pub compact: Option<u64>,
+    /// GPU frontier buffer capacity in states; the CPU driver has no frontier buffers
+    pub frontier: Option<u64>,
+    pub spill: Option<Spill>,
+    /// Where a CPU run without `--slots` or `--compact` spills once its table outgrows half
+    /// the memory available; the runner's temp directory without one
+    pub auto_spill_dir: Option<PathBuf>,
+    /// Checkpointing, for the CPU driver only
+    pub checkpoint: Option<Checkpoint>,
     pub gpu: bool,
-    pub skip_liveness: bool,
-    pub no_trace: bool,
     pub trace_limit: Option<u64>,
+    /// `--continue`, which only the CPU driver takes
+    pub continue_search: bool,
+    pub diagnostics: Diagnostics,
+}
+
+/// `--simulate`: how many random behaviors to walk, how far, and the seed they derive from
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Simulate {
+    pub traces: u64,
+    /// The most steps a behavior takes after its initial state
+    pub depth: u64,
+    pub seed: u64,
+}
+
+impl Simulate {
+    pub const DEFAULT_TRACES: u64 = 10_000;
+    /// TLC's default `-depth`
+    pub const DEFAULT_DEPTH: u64 = 100;
 }
 
 /// The runner's exit status, stdout and stderr
@@ -352,48 +319,243 @@ pub struct RunOutput {
     pub seconds: f64,
 }
 
-pub fn run(runner: &Path, plan: &RunPlan) -> Result<RunOutput, Stop> {
-    let mut cmd = Command::new(runner);
-    if plan.gpu {
-        cmd.args(["gen-gpu-bfs", "--model", MODEL_NAME]);
-    } else {
-        cmd.args([
-            "gen-cpu-bfs",
-            "--model",
-            MODEL_NAME,
-            "--threads",
-            &plan.threads.to_string(),
-        ]);
-    }
-    if let Some(s) = plan.slots {
-        cmd.arg("--slots").arg(s.to_string());
-    }
-    if let Some(c) = plan.compact {
-        cmd.arg("--compact").arg(c.to_string());
-    }
-    if plan.skip_liveness {
-        cmd.arg("--skip-liveness");
-    }
-    if plan.no_trace {
-        cmd.arg("--no-trace");
-    }
-    if let Some(limit) = plan.trace_limit {
-        cmd.arg("--trace-limit").arg(limit.to_string());
-    }
-    cmd.env("RUST_BACKTRACE", "0")
-        .env_remove("TLAGPU_PTX")
-        .env("RUST_LIB_BACKTRACE", "0")
-        .stdin(Stdio::null());
+pub fn run(exe: &Exe, plan: &RunPlan) -> Result<RunOutput, Stop> {
+    let mut cmd = command_for(exe, plan);
+    let runner = exe.parts().0;
     let start = Instant::now();
-    let out = cmd
-        .output()
-        .map_err(|e| Stop::new(StopKind::Runner, format!("run {}: {e}", runner.display())))?;
+    let failed =
+        |e: std::io::Error| Stop::new(StopKind::Runner, format!("run {}: {e}", runner.display()));
+    let checkpointing = matches!(&plan.search, Search::Bfs(b) if b.checkpoint.is_some());
+    let spills = match &plan.search {
+        Search::Bfs(bfs) => spill_dirs(bfs),
+        _ => Vec::new(),
+    };
+    let out = if checkpointing {
+        // a checkpointing runner pauses on Ctrl-C or SIGTERM and reports it, so this process
+        // stays to print that report; the handlers go in before the spawn so that no signal
+        // can end this process and leave the runner searching on its own
+        let pause = crate::pause::hold();
+        // SIGHUP and SIGQUIT, which the runner does not pause on, kill its group as they kill
+        // every other child's, and this process dies of them only once it has removed the
+        // spill directory the runner could not; the hold starts before the spawn, so one that
+        // comes while the runner starts kills it once it is registered
+        let deferred = crate::proc::Deferred::start();
+        crate::pause::own_group(&mut cmd);
+        let child = cmd
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(failed)?;
+        pause.forward_to(child.id());
+        // Ctrl-Z stops the runner with this process
+        let registered = crate::proc::Registered::new(child.id());
+        let pid = child.id();
+        let out = child.wait_with_output().map_err(failed)?;
+        drop(registered);
+        remove_spill_dirs(&spills, pid);
+        drop(deferred);
+        out
+    } else if !spills.is_empty() {
+        // a signal kills the runner, which then cannot remove its spill directory as it does
+        // when it ends, so this process removes it before it dies of the signal too
+        let deferred = crate::proc::Deferred::start();
+        let (pid, out) = crate::proc::output_with_id(&mut cmd).map_err(failed)?;
+        remove_spill_dirs(&spills, pid);
+        drop(deferred);
+        out
+    } else {
+        crate::proc::output(&mut cmd).map_err(failed)?
+    };
     Ok(RunOutput {
         success: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         seconds: start.elapsed().as_secs_f64(),
     })
+}
+
+/// The directory an auto-sized CPU table spills to, when `bfs` runs one
+fn auto_spill_dir(bfs: &Bfs) -> Option<&Path> {
+    // --continue and checkpoints keep a fixed table, and the dump and coverage's labeled search
+    // a visited set of its own, so only an auto-sized table spills there
+    let checkpointed = bfs
+        .checkpoint
+        .as_ref()
+        .is_some_and(|c| c.dir.is_some() || c.recover.is_some());
+    match (
+        bfs.gpu,
+        bfs.slots,
+        bfs.compact,
+        bfs.continue_search,
+        checkpointed || bfs.diagnostics.any(),
+    ) {
+        (false, None, None, false, false) => bfs.auto_spill_dir.as_deref(),
+        _ => None,
+    }
+}
+
+/// The directories the runner may spill to, each holding a directory of the runner's own
+fn spill_dirs(bfs: &Bfs) -> Vec<&Path> {
+    let explicit = bfs.spill.as_ref().map(|s| s.dir.as_path());
+    auto_spill_dir(bfs).into_iter().chain(explicit).collect()
+}
+
+/// Removes what the runner `pid` left in `dirs`: the spill tier names its directory
+/// `warpspec-spill-<pid>-<nanos>`, and the files in it are unlinked once written
+fn remove_spill_dirs(dirs: &[&Path], pid: u32) {
+    let prefix = format!("warpspec-spill-{pid}-");
+    for d in dirs {
+        let Ok(entries) = std::fs::read_dir(d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            if e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(&prefix))
+            {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+}
+
+/// What runs a check: a runner rustc built with the model compiled in, or `warpspec` itself
+/// running the host drivers over a model compiled without rustc (`zero_rustc`)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exe {
+    Built(PathBuf),
+    Zero { warpspec: PathBuf, model: ZeroModel },
+}
+
+/// A model `warpspec __runner` runs
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ZeroModel {
+    /// Compiled by Cranelift in the runner process from the generated model, described by
+    /// the generator's description of its C lowering
+    Jit {
+        model: PathBuf,
+        description: PathBuf,
+    },
+    /// A model library a C compiler built from the generated model, which a checkpoint names
+    /// as the JIT and a runner rustc built do
+    Library { model: PathBuf, library: PathBuf },
+}
+
+impl Exe {
+    /// The program, the arguments before the driver's command, and the driver's flags that
+    /// name the model
+    fn parts(&self) -> (&Path, Vec<std::ffi::OsString>, Vec<std::ffi::OsString>) {
+        match self {
+            Exe::Built(p) => (p, Vec::new(), vec!["--model".into(), MODEL_NAME.into()]),
+            Exe::Zero { warpspec, model } => {
+                let (rs, flag, lowering) = match model {
+                    ZeroModel::Jit { model, description } => (model, "--description", description),
+                    ZeroModel::Library { model, library } => (model, "--library", library),
+                };
+                let lead = vec![
+                    "__runner".into(),
+                    "--model".into(),
+                    rs.clone().into_os_string(),
+                    flag.into(),
+                    lowering.clone().into_os_string(),
+                    "--".into(),
+                ];
+                (warpspec, lead, vec!["--installed".into()])
+            }
+        }
+    }
+}
+
+/// The command line that runs `plan` on `exe`
+pub fn command_for(exe: &Exe, plan: &RunPlan) -> Command {
+    let (program, lead, model) = exe.parts();
+    let mut cmd = Command::new(program);
+    cmd.args(lead);
+    let threads = plan.threads.to_string();
+    match &plan.search {
+        Search::Simulate(sim) | Search::Replay { sim, .. } => {
+            cmd.arg("gen-cpu-simulate")
+                .args(&model)
+                .args(["--threads", &threads]);
+            cmd.arg("--num-traces").arg(sim.traces.to_string());
+            cmd.arg("--depth").arg(sim.depth.to_string());
+            cmd.arg("--seed").arg(sim.seed.to_string());
+            if let Search::Replay { behavior, .. } = &plan.search {
+                cmd.arg("--replay").arg(behavior.to_string());
+            }
+        }
+        Search::Dfid(depth) => {
+            cmd.arg("gen-cpu-dfid")
+                .args(&model)
+                .args(["--max-depth", &depth.to_string()]);
+        }
+        Search::Bfs(bfs) => {
+            if bfs.gpu {
+                cmd.arg("gen-gpu-bfs").args(&model);
+            } else {
+                cmd.arg("gen-cpu-bfs")
+                    .args(&model)
+                    .args(["--threads", &threads]);
+            }
+            if let Some(s) = bfs.slots {
+                cmd.arg("--slots").arg(s.to_string());
+            }
+            if let Some(c) = bfs.compact {
+                cmd.arg("--compact").arg(c.to_string());
+            }
+            if let (true, Some(f)) = (bfs.gpu, bfs.frontier) {
+                cmd.arg("--frontier").arg(f.to_string());
+            }
+            if let Some(s) = &bfs.spill {
+                cmd.arg("--spill").arg(&s.dir);
+                if let Some(r) = s.ram {
+                    cmd.arg("--spill-ram").arg(r.to_string());
+                }
+            }
+            if let Some(d) = auto_spill_dir(bfs) {
+                cmd.arg("--auto-spill-dir").arg(d);
+            }
+            if let (false, Some(c)) = (bfs.gpu, &bfs.checkpoint) {
+                if let Some(d) = &c.dir {
+                    cmd.arg("--checkpoint").arg(d);
+                }
+                if let Some(s) = c.interval {
+                    cmd.arg("--checkpoint-interval").arg(s.to_string());
+                }
+                if let Some(d) = &c.recover {
+                    cmd.arg("--recover").arg(d);
+                }
+            }
+            if let Some(limit) = bfs.trace_limit {
+                cmd.arg("--trace-limit").arg(limit.to_string());
+            }
+            if bfs.continue_search {
+                cmd.arg("--continue");
+            }
+            if !bfs.gpu {
+                if let Some(p) = &bfs.diagnostics.dump_dot {
+                    cmd.arg("--dump-dot").arg(p);
+                }
+                if bfs.diagnostics.coverage {
+                    cmd.arg("--coverage");
+                }
+            }
+        }
+    }
+    if plan.skip_liveness {
+        cmd.arg("--skip-liveness");
+    }
+    if plan.no_deadlock {
+        cmd.arg("--no-deadlock");
+    }
+    if plan.no_trace {
+        cmd.arg("--no-trace");
+    }
+    cmd.env("RUST_BACKTRACE", "0")
+        .env_remove("TLAGPU_PTX")
+        .env("RUST_LIB_BACKTRACE", "0")
+        .stdin(Stdio::null());
+    cmd
 }
 
 #[cfg(test)]
@@ -419,31 +581,207 @@ mod tests {
     }
 
     #[test]
-    fn kernels_list_names_only_the_model() {
-        let lib = "use x;\ngen_kernels! {\n    a => \"a.rs\": a_seed, a_expand, a_expand_inline, a_filter, a_vinsert;\n}\n// tail\n";
-        let out =
-            kernels_lib_for(lib, Path::new("/c/models/k/model.rs")).expect("a list to replace");
+    fn frontier_reaches_only_the_gpu_driver_diagnostics_only_the_cpu_and_spill_both() {
+        let args = |gpu| {
+            let plan = RunPlan {
+                threads: 4,
+                skip_liveness: true,
+                no_deadlock: true,
+                no_trace: false,
+                search: Search::Bfs(Box::new(Bfs {
+                    slots: None,
+                    compact: Some(64),
+                    frontier: Some(1 << 20),
+                    spill: Some(Spill {
+                        dir: "/s".into(),
+                        ram: Some(4096),
+                    }),
+                    auto_spill_dir: Some("/c/spill".into()),
+                    checkpoint: Some(Checkpoint {
+                        dir: Some("/c".into()),
+                        interval: Some(0),
+                        recover: Some("/c".into()),
+                    }),
+                    gpu,
+                    trace_limit: None,
+                    continue_search: false,
+                    diagnostics: Diagnostics {
+                        dump_dot: Some("/d.dot".into()),
+                        coverage: true,
+                    },
+                })),
+            };
+            command_for(&Exe::Built("/r".into()), &plan)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         assert_eq!(
-            out,
-            "use x;\ngen_kernels! {\n    user_spec => \"/c/models/k/model.rs\": user_spec_seed, user_spec_expand, user_spec_expand_inline, user_spec_filter, user_spec_vinsert;\n}\n// tail\n"
+            args(true),
+            "gen-gpu-bfs --model user_spec --compact 64 --frontier 1048576 --spill /s --spill-ram 4096 --skip-liveness --no-deadlock"
         );
-        // the embedded lib.rs has the list the replacement expects, and the runner's crate
-        // names no built-in model, whose file it does not carry
-        let embedded =
-            kernels_lib_for(runtime::kernels_lib(), Path::new("/m.rs")).expect("embedded list");
-        assert!(embedded.contains("user_spec_vinsert"));
-        assert!(!embedded.contains("model/gen/"), "a built-in model is left");
-        assert!(!embedded.contains("\ngen_live_kernels! {"));
-        assert!(embedded.contains("macro_rules! gen_live_kernels"));
+        assert_eq!(
+            args(false),
+            "gen-cpu-bfs --model user_spec --threads 4 --compact 64 --spill /s --spill-ram 4096 --checkpoint /c --checkpoint-interval 0 --recover /c --dump-dot /d.dot --coverage --skip-liveness --no-deadlock"
+        );
     }
 
     #[test]
-    fn kernels_list_drops_the_liveness_list() {
-        let lib = "use x;\ngen_live_kernels! {\n    a: a_lseed, a_lexpand;\n}\n\ngen_kernels! {\n    a => \"a.rs\": a_seed, a_expand, a_expand_inline, a_filter, a_vinsert;\n}\n";
-        let out = kernels_lib_for(lib, Path::new("/m.rs")).expect("lists to rewrite");
+    fn a_runners_leftover_spill_directory_goes_and_others_stay() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let ours = tmp.path().join("warpspec-spill-4242-17");
+        let other = tmp.path().join("warpspec-spill-42420-17");
+        let user = tmp.path().join("keep");
+        for d in [&ours, &other, &user] {
+            std::fs::create_dir(d).expect("create dir");
+        }
+        remove_spill_dirs(&[tmp.path()], 4242);
+        assert!(!ours.exists());
+        assert!(other.exists());
+        assert!(user.exists());
+    }
+
+    #[test]
+    fn auto_spill_dir_reaches_only_an_auto_sized_cpu_run() {
+        let with = |gpu, slots, continue_search, checkpoint: Option<Checkpoint>, diagnostics| {
+            let plan = RunPlan {
+                threads: 4,
+                skip_liveness: false,
+                no_trace: false,
+                no_deadlock: false,
+                search: Search::Bfs(Box::new(Bfs {
+                    slots,
+                    compact: None,
+                    frontier: None,
+                    spill: None,
+                    auto_spill_dir: Some("/c/spill".into()),
+                    checkpoint,
+                    gpu,
+                    trace_limit: None,
+                    continue_search,
+                    diagnostics,
+                })),
+            };
+            command_for(&Exe::Built("/r".into()), &plan)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let args = |gpu, slots, continue_search, checkpoint| {
+            with(
+                gpu,
+                slots,
+                continue_search,
+                checkpoint,
+                Diagnostics::default(),
+            )
+        };
+        // the dump and coverage's labeled search keeps a visited set of its own
         assert_eq!(
-            out,
-            "use x;\n\ngen_kernels! {\n    user_spec => \"/m.rs\": user_spec_seed, user_spec_expand, user_spec_expand_inline, user_spec_filter, user_spec_vinsert;\n}\n"
+            with(
+                false,
+                None,
+                false,
+                None,
+                Diagnostics {
+                    dump_dot: None,
+                    coverage: true,
+                }
+            ),
+            "gen-cpu-bfs --model user_spec --threads 4 --coverage"
+        );
+        assert_eq!(
+            args(false, None, false, None),
+            "gen-cpu-bfs --model user_spec --threads 4 --auto-spill-dir /c/spill"
+        );
+        assert_eq!(
+            args(false, Some(1024), false, None),
+            "gen-cpu-bfs --model user_spec --threads 4 --slots 1024"
+        );
+        assert_eq!(
+            args(false, None, true, None),
+            "gen-cpu-bfs --model user_spec --threads 4 --continue"
+        );
+        assert_eq!(
+            args(true, None, false, None),
+            "gen-gpu-bfs --model user_spec"
+        );
+        let ck = Checkpoint {
+            dir: Some("/k".into()),
+            interval: None,
+            recover: None,
+        };
+        assert_eq!(
+            args(false, None, false, Some(ck)),
+            "gen-cpu-bfs --model user_spec --threads 4 --checkpoint /k"
+        );
+    }
+
+    #[test]
+    fn dfid_runs_the_depth_first_driver_without_the_bfs_sizes() {
+        let plan = RunPlan {
+            threads: 8,
+            skip_liveness: true,
+            no_deadlock: true,
+            no_trace: true,
+            search: Search::Dfid(NonZeroU32::new(5).expect("5 is not 0")),
+        };
+        let args: Vec<String> = command_for(&Exe::Built("/r".into()), &plan)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args.join(" "),
+            "gen-cpu-dfid --model user_spec --max-depth 5 --skip-liveness --no-deadlock --no-trace"
+        );
+    }
+
+    #[test]
+    fn simulation_runs_the_cpu_simulator_with_its_seed() {
+        let plan = RunPlan {
+            threads: 3,
+            skip_liveness: false,
+            no_deadlock: false,
+            no_trace: true,
+            search: Search::Simulate(Simulate {
+                traces: 500,
+                depth: 40,
+                seed: 9,
+            }),
+        };
+        let args: Vec<String> = command_for(&Exe::Built("/r".into()), &plan)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args.join(" "),
+            "gen-cpu-simulate --model user_spec --threads 3 --num-traces 500 --depth 40 --seed 9 --no-trace"
+        );
+
+        // the replay of one behavior keeps the run's plan, so it draws what the run drew
+        let replay = RunPlan {
+            threads: 1,
+            skip_liveness: true,
+            no_deadlock: true,
+            no_trace: false,
+            search: Search::Replay {
+                sim: Simulate {
+                    traces: 500,
+                    depth: 40,
+                    seed: 9,
+                },
+                behavior: 141,
+            },
+        };
+        let args: Vec<String> = command_for(&Exe::Built("/r".into()), &replay)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args.join(" "),
+            "gen-cpu-simulate --model user_spec --threads 1 --num-traces 500 --depth 40 --seed 9 --replay 141 --skip-liveness --no-deadlock"
         );
     }
 }

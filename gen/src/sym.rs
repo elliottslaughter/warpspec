@@ -1,12 +1,12 @@
 //! SYMMETRY: the cfg's permutations of model values, closed into the group they generate
-//! as TLC does (`tlc2/value/impl/MVPerms.java`, `permutationSubgroup`), and lowered to one
-//! word-to-word map per group element over the packed layout. `fingerprint` hashes the
-//! least of a state and its images, which is constant on each orbit, so the distinct
-//! states found are the orbits TLC's least-value representative finds, whatever order
-//! either side compares in
+//! as TLC does (`tlc2/value/impl/MVPerms.java`, `permutationSubgroup`), and lowered per
+//! group element to masked shifts and table lookups over the packed layout. `fingerprint`
+//! hashes the least of a state and its images, which is constant on each orbit, so the
+//! distinct states found are the orbits TLC's least-value representative finds, whatever
+//! order either side compares in
 
 use crate::cv::{CV, R, Sym, Univ};
-use crate::ty::{Lay, Layout, Pos, Ty};
+use crate::ty::{Edge, Lay, Layout, Pos, Ty};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
@@ -117,21 +117,28 @@ fn apply_sym(s: &Sym, p: &Perm) -> Sym {
         Sym::Product(xs) => Sym::Product(xs.iter().map(|x| apply(x, p)).collect()),
         Sym::Cup(xs) => Sym::Cup(xs.iter().map(|x| apply(x, p)).collect()),
         Sym::Diff(a, b) => Sym::Diff(apply(a, p), apply(b, p)),
+        Sym::Perms(b) => Sym::Perms(apply(b, p)),
     }
 }
 
-/// `t` without the flags that say a bound came from a CONSTRAINT: they change what crossing
-/// the bound means, not how a value is stored, so two leaves that differ only in them can
-/// trade bits
+/// `t` without where its bounds came from: that changes what crossing a bound means, not how
+/// a value is stored, so two leaves that differ only in it can trade bits
 fn encoding(t: &Ty) -> Ty {
     match t {
         Ty::Int { lo, hi, .. } => Ty::Int {
             lo: *lo,
             hi: *hi,
-            lo_c: false,
-            hi_c: false,
+            lo_e: Edge::Encoding,
+            hi_e: Edge::Encoding,
         },
         Ty::Rec(fs) => Ty::Rec(fs.iter().map(|(n, t)| (n.clone(), encoding(t))).collect()),
+        Ty::Var { shapes, fields } => Ty::Var {
+            shapes: shapes.clone(),
+            fields: fields
+                .iter()
+                .map(|(n, t)| (n.clone(), encoding(t)))
+                .collect(),
+        },
         Ty::Fun(kv) => Ty::Fun(kv.iter().map(|(k, t)| (k.clone(), encoding(t))).collect()),
         Ty::Seq { elem, cap, .. } => Ty::Seq {
             elem: Box::new(encoding(elem)),
@@ -162,88 +169,268 @@ fn is_id(m: &[usize]) -> bool {
     m.iter().enumerate().all(|(i, j)| i == *j)
 }
 
-/// One field copied from `s` into the permuted state, optionally through a remap table,
-/// and only when a length field exceeds `cmin` (a sequence position past its length stays 0)
-#[derive(Clone, Copy)]
-struct Move {
-    src: Pos,
-    dst: Pos,
-    /// offset into the flat table, or u32::MAX for none
-    tab: u32,
-    /// (word, bit, width) of the length field the move depends on, and its threshold
-    cond: (usize, u32, u32, i64),
+/// A test on the source state that a remapped field is present: the code at (word, bit,
+/// width) is one of the bits of `mask`. A sequence position past the length and a field
+/// a variant record's shape lacks are packed as zero bits, which must stay zero in the
+/// image rather than be remapped as if they held the code 0
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Cond {
+    w: usize,
+    off: u32,
+    width: u32,
+    mask: u64,
 }
 
-const NO_COND: (usize, u32, u32, i64) = (0, 0, 0, -1);
+/// A field read from the source state, remapped through a table, and written to the image,
+/// when every one of `conds` holds
+struct Look {
+    src: Pos,
+    dst: Pos,
+    tab: u32,
+    conds: Vec<Cond>,
+}
 
-/// The moves for one group element: bits kept in place, and the rest
+/// The image of one group element over the packed layout: bit runs copied by a shift, which
+/// merge into one masked shift per (source word, destination word, distance), and fields
+/// remapped through tables
 struct Emit<'a> {
     p: &'a Perm,
-    keep: Vec<u64>,
-    moves: Vec<Move>,
-    /// remap tables, flat, shared across leaves and permutations by contents
+    /// (destination word, source word, distance) -> the source bits moved that far
+    shifts: BTreeMap<(usize, usize, i32), u64>,
+    looks: Vec<Look>,
+    /// remap tables, flat, shared across fields and elements by contents
     tables: &'a mut HashMap<Vec<u64>, u32>,
     flat: &'a mut Vec<u64>,
 }
 
-fn bits(p: &Pos) -> u64 {
-    crate::stage::mask(p.width) << p.off
+/// The `width` bits at `off` within the field at `p`
+fn sub(p: &Pos, off: u32, width: u32) -> Pos {
+    Pos {
+        id: p.id,
+        w: p.w,
+        off: p.off + off,
+        width,
+    }
 }
 
 impl Emit<'_> {
-    fn copy(&mut self, a: &Pos, b: &Pos, tab: u32, cond: (usize, u32, u32, i64)) {
+    fn copy(&mut self, a: &Pos, b: &Pos) {
         if a.width == 0 {
             return;
         }
-        if tab == u32::MAX && cond == NO_COND && a.w == b.w && a.off == b.off {
-            self.keep[a.w] |= bits(a);
-        } else {
-            self.moves.push(Move {
-                src: *a,
-                dst: *b,
-                tab,
-                cond,
-            });
-        }
+        let d = b.off as i32 - a.off as i32;
+        *self.shifts.entry((b.w, a.w, d)).or_default() |= crate::stage::mask(a.width) << a.off;
     }
 
-    fn table(&mut self, m: &[usize], width: u32) -> u32 {
-        // padded to every code the leaf can hold, so a lookup never goes out of bounds
+    /// Offset of the table mapping each code of a `width`-bit field through `m`, and whether
+    /// it maps 0 to itself
+    fn table(&mut self, m: &[usize], width: u32) -> (u32, bool) {
+        // padded to every code the field can hold, so a lookup never goes out of bounds
         let mut v: Vec<u64> = (0..1u64 << width).collect();
         for (i, j) in m.iter().enumerate() {
             v[i] = *j as u64;
         }
+        let zero = v[0] == 0;
         if let Some(o) = self.tables.get(&v) {
-            return *o;
+            return (*o, zero);
         }
         let o = self.flat.len() as u32;
         self.flat.extend(&v);
         self.tables.insert(v, o);
-        o
+        (o, zero)
     }
 
-    /// Whether `p` leaves every value of `t` unchanged
+    /// Whether `p` leaves every value of `t` unchanged; an error when it takes some value of
+    /// `t` outside `t`. Every part is checked, a zero-width one included, since a part `p`
+    /// fixes can still be one whose image is missing
     fn fixed(&self, t: &Ty, path: &str) -> R<bool> {
         Ok(match t {
             Ty::Int { .. } | Ty::Bool => true,
             Ty::Enum(u) | Ty::Set(u) => is_id(&remap(u, self.p, path)?),
-            Ty::Rec(fs) => fs
-                .iter()
-                .map(|(_, t)| self.fixed(t, path))
-                .collect::<R<Vec<_>>>()?
-                .into_iter()
-                .all(|x| x),
-            Ty::Fun(kv) => {
-                kv.iter().all(|(k, _)| apply(k, self.p) == *k)
-                    && kv
-                        .iter()
-                        .map(|(_, t)| self.fixed(t, path))
-                        .collect::<R<Vec<_>>>()?
-                        .into_iter()
-                        .all(|x| x)
+            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => {
+                let mut all = true;
+                for (n, t) in fs {
+                    all &= self.fixed(t, &format!("{path}.{n}"))?;
+                }
+                all
             }
+            Ty::Fun(kv) => {
+                let mut all = true;
+                for (k, t) in kv {
+                    let k2 = apply(k, self.p);
+                    if !kv.iter().any(|(k, _)| *k == k2) {
+                        return Err(format!(
+                            "{path}: domain holds {k} but not its symmetric image {k2}"
+                        ));
+                    }
+                    all &= k2 == *k;
+                    all &= self.fixed(t, &format!("{path}[{k}]"))?;
+                }
+                all
+            }
+            // a sequence bounded to length 0 is only `<<>>`, so its element type holds nothing
+            Ty::Seq { cap: Some(0), .. } => true,
             Ty::Seq { elem, .. } => self.fixed(elem, path)?,
         })
+    }
+
+    /// Whether the image of a value of type `t` reads the conditions `leaf` is given: whether
+    /// a lookup in it could turn the zero bits of an absent value into nonzero ones. Shifts,
+    /// and a set's moved bits, keep zero bits zero, and so does a table that maps 0 to itself
+    fn reads_conds(&self, t: &Ty, path: &str) -> R<bool> {
+        if t.width()? == 0 || self.fixed(t, path)? {
+            return Ok(false);
+        }
+        Ok(match t {
+            Ty::Int { .. } | Ty::Bool | Ty::Set(_) => false,
+            Ty::Enum(u) => remap(u, self.p, path)?.first().is_some_and(|&j| j != 0),
+            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => {
+                let mut any = false;
+                for (n, t) in fs {
+                    any |= self.reads_conds(t, &format!("{path}.{n}"))?;
+                }
+                any
+            }
+            Ty::Fun(kv) => {
+                let mut any = false;
+                for (k, t) in kv {
+                    any |= self.reads_conds(t, &format!("{path}[{k}]"))?;
+                }
+                any
+            }
+            Ty::Seq { elem, .. } => self.reads_conds(elem, path)?,
+        })
+    }
+
+    /// Moves the image of the value of type `t` packed at `a` into `b`, inside one leaf;
+    /// `conds` say when the value is present at all
+    fn leaf(&mut self, t: &Ty, a: &Pos, b: &Pos, conds: &[Cond], path: &str) -> R<()> {
+        // a zero-width value has no bits to move, but its type must still hold its image
+        if self.fixed(t, path)? || a.width == 0 {
+            self.copy(a, b);
+            return Ok(());
+        }
+        match t {
+            Ty::Int { .. } | Ty::Bool => self.copy(a, b),
+            Ty::Enum(u) => {
+                let m = remap(u, self.p, path)?;
+                let (tab, zero) = self.table(&m, a.width);
+                // absent bits are zero, and a table that keeps 0 keeps them so
+                let conds = if zero { Vec::new() } else { conds.to_vec() };
+                self.looks.push(Look {
+                    src: *a,
+                    dst: *b,
+                    tab,
+                    conds,
+                });
+            }
+            Ty::Set(u) => {
+                for (i, j) in remap(u, self.p, path)?.into_iter().enumerate() {
+                    self.copy(&sub(a, i as u32, 1), &sub(b, j as u32, 1));
+                }
+            }
+            Ty::Rec(fs) => {
+                let mut off = 0;
+                for (n, ft) in fs {
+                    let fw = ft.width()?;
+                    let (x, y) = (sub(a, off, fw), sub(b, off, fw));
+                    self.leaf(ft, &x, &y, conds, &format!("{path}.{n}"))?;
+                    off += fw;
+                }
+            }
+            Ty::Fun(kv) => {
+                let mut offs = Vec::with_capacity(kv.len());
+                let mut off = 0;
+                for (_, ft) in kv {
+                    offs.push(off);
+                    off += ft.width()?;
+                }
+                for (i, (k, ft)) in kv.iter().enumerate() {
+                    let k2 = apply(k, self.p);
+                    let j = kv.iter().position(|(k, _)| *k == k2).ok_or(format!(
+                        "{path}: domain holds {k} but not its symmetric image {k2}"
+                    ))?;
+                    if encoding(ft) != encoding(&kv[j].1) {
+                        return Err(format!(
+                            "{path}[{k}]: its type differs from its symmetric image's ({ft:?} against {:?}), so SYMMETRY does not apply",
+                            kv[j].1
+                        ));
+                    }
+                    let fw = ft.width()?;
+                    let (x, y) = (sub(a, offs[i], fw), sub(b, offs[j], fw));
+                    self.leaf(ft, &x, &y, conds, &format!("{path}[{k}]"))?;
+                }
+            }
+            Ty::Seq {
+                elem,
+                cap: Some(cap),
+                ..
+            } => {
+                let lw = crate::ty::clog2(*cap as u128 + 1);
+                let ew = elem.width()?;
+                self.copy(&sub(a, 0, lw), &sub(b, 0, lw));
+                if ew == 0 {
+                    // only the length is stored, and `fixed` has checked the elements' images
+                    return Ok(());
+                }
+                for i in 0..*cap as u32 {
+                    // a sequence of nonzero-width elements fits one word, so its length is
+                    // below 64 and every length code has a bit in the mask
+                    let longer = (i as u64 + 1..=*cap as u64).fold(0u64, |m, n| m | 1 << n);
+                    let mut c = conds.to_vec();
+                    c.push(Cond {
+                        w: a.w,
+                        off: a.off,
+                        width: lw,
+                        mask: longer,
+                    });
+                    let off = lw + ew * i;
+                    let (x, y) = (sub(a, off, ew), sub(b, off, ew));
+                    self.leaf(elem, &x, &y, &c, &format!("{path}[{}]", i + 1))?;
+                }
+            }
+            Ty::Seq { .. } => return Err(format!("{path}: a sequence without a length bound")),
+            Ty::Var { shapes, fields } => {
+                let sw = crate::ty::clog2(shapes.len() as u128);
+                self.copy(&sub(a, 0, sw), &sub(b, 0, sw));
+                let mut off = sw;
+                for (n, ft) in fields {
+                    let fw = ft.width()?;
+                    let has: Vec<bool> = shapes
+                        .list
+                        .iter()
+                        .map(|s| s.elems().is_ok_and(|xs| xs.contains(&CV::Str(n.clone()))))
+                        .collect();
+                    let mut c = conds.to_vec();
+                    let path_n = format!("{path}.{n}");
+                    // an absent field's zero bits stay zero under a shift or a table that
+                    // keeps 0, so only a field remapped through another table needs the test
+                    // that it is present
+                    if has.iter().any(|h| !h) && self.reads_conds(ft, &path_n)? {
+                        if shapes.len() > 64 {
+                            return Err(format!(
+                                "{path}: SYMMETRY permutes field {n} of a record with over 64 shapes, which is not supported"
+                            ));
+                        }
+                        let mask = has
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, h)| **h)
+                            .fold(0u64, |m, (i, _)| m | 1 << i);
+                        c.push(Cond {
+                            w: a.w,
+                            off: a.off,
+                            width: sw,
+                            mask,
+                        });
+                    }
+                    let (x, y) = (sub(a, off, fw), sub(b, off, fw));
+                    self.leaf(ft, &x, &y, &c, &path_n)?;
+                    off += fw;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Moves the image of the value at `src` into `dst`, which has the same type
@@ -269,73 +456,27 @@ impl Emit<'_> {
                     "{path}: record fields differ from its symmetric image's, so SYMMETRY does not apply"
                 ));
             }
-            (Lay::Leaf(a, t), Lay::Leaf(b, _)) => {
-                if a.width == 0 || self.fixed(t, path)? {
-                    self.copy(a, b, u32::MAX, NO_COND);
-                    return Ok(());
+            (Lay::Leaf(a, t), Lay::Leaf(b, _)) => self.leaf(t, a, b, &[], path)?,
+            (Lay::Wide(a0, a1, t), Lay::Wide(b0, b1, t2)) => {
+                if encoding(t) != encoding(t2) {
+                    return Err(format!(
+                        "{path}: its type differs from its symmetric image's ({t:?} against {t2:?}), so SYMMETRY does not apply"
+                    ));
                 }
-                match t {
-                    Ty::Enum(u) => {
-                        let m = remap(u, self.p, path)?;
-                        let tab = self.table(&m, a.width);
-                        self.copy(a, b, tab, NO_COND);
-                    }
-                    Ty::Seq {
-                        elem,
-                        cap: Some(cap),
-                        ..
-                    } => {
-                        let Ty::Enum(u) = &**elem else {
-                            return Err(format!(
-                                "{path}: SYMMETRY over a sequence of {elem:?} is not supported"
-                            ));
-                        };
-                        let m = remap(u, self.p, path)?;
-                        let ew = elem.width()?;
-                        let tab = self.table(&m, ew);
-                        let lw = crate::ty::clog2(*cap as u128 + 1);
-                        let at = |p: &Pos, off: u32, width: u32| Pos {
-                            id: p.id,
-                            w: p.w,
-                            off: p.off + off,
-                            width,
-                        };
-                        self.copy(&at(a, 0, lw), &at(b, 0, lw), u32::MAX, NO_COND);
-                        // only positions below the length are remapped; padding stays 0
-                        for i in 0..*cap {
-                            let off = lw + ew * i as u32;
-                            self.copy(
-                                &at(a, off, ew),
-                                &at(b, off, ew),
-                                tab,
-                                (a.w, a.off, lw, i as i64),
-                            );
-                        }
-                    }
-                    t => {
-                        return Err(format!(
-                            "{path}: SYMMETRY over a leaf of {t:?} is not supported"
-                        ));
-                    }
+                if !self.fixed(t, path)? {
+                    return Err(format!(
+                        "{path}: SYMMETRY over a sequence wider than a word whose elements it permutes is not supported"
+                    ));
                 }
+                self.copy(a0, b0);
+                self.copy(a1, b1);
             }
             (Lay::Set(u, ps), Lay::Set(_, qs)) => {
                 let m = remap(u, self.p, path)?;
                 for (i, j) in m.iter().enumerate() {
-                    let (pa, pb) = (&ps[i / 64], &qs[j / 64]);
-                    let a = Pos {
-                        id: pa.id,
-                        w: pa.w,
-                        off: pa.off + (i % 64) as u32,
-                        width: 1,
-                    };
-                    let b = Pos {
-                        id: pb.id,
-                        w: pb.w,
-                        off: pb.off + (j % 64) as u32,
-                        width: 1,
-                    };
-                    self.copy(&a, &b, u32::MAX, NO_COND);
+                    let a = sub(&ps[i / 64], (i % 64) as u32, 1);
+                    let b = sub(&qs[j / 64], (j % 64) as u32, 1);
+                    self.copy(&a, &b);
                 }
             }
             (Lay::Rec(fs), Lay::Rec(gs)) => {
@@ -362,93 +503,180 @@ impl Emit<'_> {
     }
 }
 
-/// Rust source for `canon`, the least of a state and its images under `group`. The images
-/// come from tables rather than unrolled code: per element, a mask of bits that stay put
-/// and a list of field moves, so code size does not grow with the group
+/// The tables `canon` walks, grouped by (group element, destination word)
+#[derive(Default)]
+struct Tables {
+    /// where each group's masked shifts start; one more entry than there are groups
+    shift_at: Vec<usize>,
+    /// (source word, left shift, right shift, source mask)
+    shifts: Vec<(usize, u32, u32, u64)>,
+    look_at: Vec<usize>,
+    /// (source word, source bit, width, destination bit, table, first condition, end)
+    looks: Vec<(usize, u32, u32, u32, u32, usize, usize)>,
+    conds: Vec<Cond>,
+    cond_ix: HashMap<Vec<Cond>, usize>,
+}
+
+impl Tables {
+    /// The range of `cs` in the flat condition list, shared by every look with the same list
+    fn conds(&mut self, cs: &[Cond]) -> (usize, usize) {
+        if cs.is_empty() {
+            return (0, 0);
+        }
+        let at = match self.cond_ix.get(cs) {
+            Some(&at) => at,
+            None => {
+                let at = self.conds.len();
+                self.conds.extend_from_slice(cs);
+                self.cond_ix.insert(cs.to_vec(), at);
+                at
+            }
+        };
+        (at, at + cs.len())
+    }
+
+    fn push(&mut self, e: Emit, words: usize) {
+        for w in 0..words {
+            self.shift_at.push(self.shifts.len());
+            self.look_at.push(self.looks.len());
+            for (&(_, sw, d), &mask) in e.shifts.range((w, 0, i32::MIN)..=(w, usize::MAX, i32::MAX))
+            {
+                let (l, r) = if d >= 0 {
+                    (d as u32, 0)
+                } else {
+                    (0, d.unsigned_abs())
+                };
+                self.shifts.push((sw, l, r, mask));
+            }
+            for l in e.looks.iter().filter(|l| l.dst.w == w) {
+                let (c0, c1) = self.conds(&l.conds);
+                self.looks
+                    .push((l.src.w, l.src.off, l.src.width, l.dst.off, l.tab, c0, c1));
+            }
+        }
+    }
+}
+
+fn row<T: std::fmt::Debug>(xs: impl IntoIterator<Item = T>) -> String {
+    xs.into_iter()
+        .map(|x| format!("{x:?}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A `const` array of `items`, or of the single `zero` when there are none: the `_AT` bounds
+/// never reach that entry, and the C lowering has no type for an empty array
+fn table_const(name: &str, ty: &str, items: Vec<String>, zero: &str) -> String {
+    let items = if items.is_empty() {
+        vec![zero.to_string()]
+    } else {
+        items
+    };
+    format!(
+        "const {name}: [{ty}; {}] = [{}];\n",
+        items.len(),
+        items.join(", ")
+    )
+}
+
+/// Rust source for `canon`, the least of a state and its images under `group`. Each image
+/// is a few masked shifts and table lookups per word, read from tables rather than unrolled,
+/// so code size does not grow with the group. Images are built a word at a time and
+/// compared with the least so far as they go, so most stop after their first word
 pub fn canon_src(layout: &Layout, group: &[Perm]) -> R<String> {
     let mut tables = HashMap::new();
     let mut flat = Vec::new();
-    let mut keeps = Vec::new();
-    let mut moves = Vec::new();
-    let mut start = vec![0usize];
+    let mut t = Tables::default();
     for p in group {
         let mut e = Emit {
             p,
-            keep: vec![0; layout.words],
-            moves: Vec::new(),
+            shifts: BTreeMap::new(),
+            looks: Vec::new(),
             tables: &mut tables,
             flat: &mut flat,
         };
         for (n, l) in &layout.vars {
             e.mv(l, l, n)?;
         }
-        keeps.push(e.keep);
-        moves.extend(e.moves);
-        start.push(moves.len());
+        t.push(e, layout.words);
     }
+    t.shift_at.push(t.shifts.len());
+    t.look_at.push(t.looks.len());
+
     let mut o = String::new();
-    let row = |xs: &[u64]| {
-        xs.iter()
-            .map(|x| format!("{x:#x}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let hex = |m: u64| format!("{m:#x}");
     writeln!(
         o,
-        "/// SYMMETRY: per group element, the bits that stay in place"
+        "/// SYMMETRY: the group's elements other than the identity"
+    )
+    .unwrap();
+    writeln!(o, "const SYM_N: usize = {};", group.len()).unwrap();
+    writeln!(
+        o,
+        "/// Where the masked shifts building word w of element k's image start: entry k * W + w"
     )
     .unwrap();
     writeln!(
         o,
-        "const SYM_KEEP: [[u64; W]; {}] = [{}];",
-        group.len(),
-        keeps
+        "const SYM_SHIFT_AT: [u32; {}] = [{}];",
+        t.shift_at.len(),
+        row(&t.shift_at)
+    )
+    .unwrap();
+    writeln!(o, "/// (source word, left shift, right shift, source mask)").unwrap();
+    o.push_str(&table_const(
+        "SYM_SHIFT",
+        "(u32, u32, u32, u64)",
+        t.shifts
             .iter()
-            .map(|k| format!("[{}]", row(k)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
-    .unwrap();
-    writeln!(o, "/// Where each group element's moves start in SYM_MOVES").unwrap();
-    writeln!(o, "const SYM_START: [u32; {}] = {:?};", start.len(), start).unwrap();
-    writeln!(o, "/// (src word, src bit, width, dst word, dst bit, table offset or u32::MAX, length word, bit, width, threshold)").unwrap();
-    let mv: Vec<String> = moves
-        .iter()
-        .map(|m| {
-            format!(
-                "({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
-                m.src.w,
-                m.src.off,
-                m.src.width,
-                m.dst.w,
-                m.dst.off,
-                m.tab,
-                m.cond.0,
-                m.cond.1,
-                m.cond.2,
-                m.cond.3
-            )
-        })
-        .collect();
+            .map(|(w, l, r, m)| format!("({w}, {l}, {r}, {})", hex(*m)))
+            .collect(),
+        "(0, 0, 0, 0)",
+    ));
     writeln!(
         o,
-        "const SYM_MOVES: [(u32, u32, u32, u32, u32, u32, u32, u32, u32, i64); {}] = [{}];",
-        mv.len(),
-        mv.join(", ")
+        "/// Where the table lookups building word w of element k's image start"
     )
     .unwrap();
-    writeln!(o, "/// Enum remap tables, flat").unwrap();
     writeln!(
         o,
-        "const SYM_TAB: [u64; {}] = [{}];",
-        flat.len().max(1),
-        if flat.is_empty() {
-            "0".into()
-        } else {
-            row(&flat)
-        }
+        "const SYM_LOOK_AT: [u32; {}] = [{}];",
+        t.look_at.len(),
+        row(&t.look_at)
     )
     .unwrap();
+    writeln!(
+        o,
+        "/// (source word, source bit, width, destination bit, table offset, first condition, end)"
+    )
+    .unwrap();
+    o.push_str(&table_const(
+        "SYM_LOOK",
+        "(u32, u32, u32, u32, u32, u32, u32)",
+        t.looks.iter().map(|x| format!("{x:?}")).collect(),
+        "(0, 0, 0, 0, 0, 0, 0)",
+    ));
+    writeln!(
+        o,
+        "/// (word, bit, width, codes): a lookup applies only when each of its fields holds one of the codes"
+    )
+    .unwrap();
+    o.push_str(&table_const(
+        "SYM_COND",
+        "(u32, u32, u32, u64)",
+        t.conds
+            .iter()
+            .map(|c| format!("({}, {}, {}, {})", c.w, c.off, c.width, hex(c.mask)))
+            .collect(),
+        "(0, 0, 0, 0)",
+    ));
+    writeln!(o, "/// Remap tables, flat").unwrap();
+    o.push_str(&table_const(
+        "SYM_TAB",
+        "u64",
+        flat.iter().map(|x| hex(*x)).collect(),
+        "0",
+    ));
     o.push_str(
         r#"
 #[inline(always)]
@@ -458,32 +686,53 @@ fn sym_field(s: &State, w: u32, off: u32, width: u32) -> u64 {
 }
 
 /// The least of `s` and its images under the other elements of the SYMMETRY group, which
-/// TLC fingerprints. Inlined because the GPU build allows no calls in the PTX; the body is
+/// TLC fingerprints. An image is built a word at a time and dropped at the first word above
+/// the least so far. Inlined because the GPU build allows no calls in the PTX; the body is
 /// a walk over the tables, so each copy stays small whatever the group's size
 #[inline(always)]
 pub fn canon(s: &State) -> State {
     let mut m = *s;
     let mut k = 0;
-    while k < SYM_KEEP.len() {
+    while k < SYM_N {
         let mut t = [0u64; W];
+        // whether the image's words so far equal the least's
+        let mut tie = true;
         let mut w = 0;
         while w < W {
-            t[w] = s[w] & SYM_KEEP[k][w];
+            let g = k * W + w;
+            let mut x = 0u64;
+            let mut i = SYM_SHIFT_AT[g] as usize;
+            while i < SYM_SHIFT_AT[g + 1] as usize {
+                let (sw, l, r, mask) = SYM_SHIFT[i];
+                x |= ((s[sw as usize] & mask) << l) >> r;
+                i += 1;
+            }
+            let mut i = SYM_LOOK_AT[g] as usize;
+            while i < SYM_LOOK_AT[g + 1] as usize {
+                let (sw, so, width, dof, tab, c0, c1) = SYM_LOOK[i];
+                let mut on = true;
+                let mut c = c0 as usize;
+                while c < c1 as usize {
+                    let (cw, co, cwidth, codes) = SYM_COND[c];
+                    on &= (codes >> sym_field(s, cw, co, cwidth)) & 1 != 0;
+                    c += 1;
+                }
+                if on {
+                    x |= SYM_TAB[tab as usize + sym_field(s, sw, so, width) as usize] << dof;
+                }
+                i += 1;
+            }
+            t[w] = x;
+            if tie {
+                if x > m[w] {
+                    break;
+                }
+                tie = x == m[w];
+            }
             w += 1;
         }
-        let mut i = SYM_START[k] as usize;
-        while i < SYM_START[k + 1] as usize {
-            let (sw, so, width, dw, dof, tab, cw, co, cwidth, cmin) = SYM_MOVES[i];
-            if sym_field(s, cw, co, cwidth) as i64 > cmin {
-                let mut x = sym_field(s, sw, so, width);
-                if tab != u32::MAX {
-                    x = SYM_TAB[tab as usize + x as usize];
-                }
-                t[dw as usize] |= x << dof;
-            }
-            i += 1;
-        }
-        if t < m {
+        // an image that stopped early is above the least; one equal to it changes nothing
+        if !tie {
             m = t;
         }
         k += 1;

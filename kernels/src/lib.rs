@@ -1,6 +1,11 @@
 //! GPU breadth-first exploration of hand-compiled EWD998 and LamportMutex and of the
 //! models tla-gpu-gen wrote (model/gen), plus a fingerprint-set insert benchmark
 //!
+//! The `builtin-models` feature compiles those (`cargo xtask build ptx`, for host/'s own
+//! runs); without it the crate compiles only the shared device code and the models
+//! `src/models.rs` lists, so a build for one spec (`warpspec check --gpu`) or one GPU
+//! verification shard spends no compile time on the rest
+//!
 //! One thread expands one frontier state. Successors that satisfy the state constraint
 //! go into an open-addressing set of u64 keys (linear probing, 64-bit CAS); a thread
 //! that adds a key checks the invariants on it and appends it to the next frontier
@@ -10,12 +15,16 @@
 //! already holds, and an insert kernel adds the rest to it
 #![no_std]
 
-use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32, DeviceAtomicU64};
+#[cfg(feature = "builtin-models")]
+use cuda_device::atomic::DeviceAtomicU32;
+use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU64};
 use cuda_device::{kernel, thread, warp};
 
+#[cfg(feature = "builtin-models")]
 #[path = "../../model/ewd998.rs"]
 mod ewd998;
 
+#[cfg(feature = "builtin-models")]
 #[path = "../../model/lamport.rs"]
 mod lamport;
 
@@ -30,11 +39,14 @@ macro_rules! unroll_full {
 #[path = "../../model/cset.rs"]
 mod cset;
 
+#[cfg(feature = "builtin-models")]
 #[path = "../../model/fair.rs"]
 mod fair;
 
+#[cfg(feature = "builtin-models")]
 use ewd998::{Params, Sink};
 
+#[cfg(feature = "builtin-models")]
 // a zeroed table is empty, and tagged keys are never zero
 const TAG: u64 = 1 << 63;
 // a probe sequence this long means the table is effectively full
@@ -45,6 +57,7 @@ const ERR_FRONTIER_FULL: u64 = 2;
 const ERR_ENCODING: u64 = 4;
 const ERR_TABLE_FULL: u64 = 8;
 
+#[cfg(feature = "builtin-models")]
 /// 0 = key was present, 1 = this call added it, 2 = table full
 #[inline(always)]
 unsafe fn insert(table: *mut u64, cap: u64, raw: u64) -> u32 {
@@ -81,6 +94,7 @@ unsafe fn insert(table: *mut u64, cap: u64, raw: u64) -> u32 {
     2
 }
 
+#[cfg(feature = "builtin-models")]
 struct GpuSink {
     table: *mut u64,
     cap: u64,
@@ -94,6 +108,7 @@ struct GpuSink {
     err: u64,
 }
 
+#[cfg(feature = "builtin-models")]
 impl Sink for GpuSink {
     #[inline(always)]
     fn generated(&mut self) {
@@ -159,6 +174,7 @@ unsafe fn flush(stats: *mut u64, mut a: u64, mut b: u64, mut c: u64, mut e: u64)
     }
 }
 
+#[cfg(feature = "builtin-models")]
 /// Inserts the initial states (Init) and writes the new ones to `next`
 ///
 /// stats: [generated, generated in model, added, error bits]
@@ -187,6 +203,7 @@ pub unsafe fn ewd998_seed(
     unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
 }
 
+#[cfg(feature = "builtin-models")]
 /// Expands every state of `cur` (one BFS level) into `next`
 #[kernel]
 pub unsafe fn ewd998_expand(
@@ -215,6 +232,7 @@ pub unsafe fn ewd998_expand(
     unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
 }
 
+#[cfg(feature = "builtin-models")]
 /// Inserts `count` pseudo-random 62-bit keys numbered from `base` (fingerprint stand-ins)
 ///
 /// stats: [attempted, -, added, error bits]; re-running a range measures duplicate hits
@@ -241,6 +259,7 @@ pub unsafe fn fp_insert_random(table: *mut u64, cap: u64, base: u64, count: u64,
     unsafe { flush(stats, tried, 0, added, err) };
 }
 
+#[cfg(feature = "builtin-models")]
 /// 0 = fingerprint was present, 1 = this call added it, 2 = table full
 ///
 /// Same probe as `insert`, but the key is a nonzero 64-bit fingerprint, not a tagged state
@@ -278,6 +297,7 @@ unsafe fn insert_fp(table: *mut u64, cap: u64, fp: u64) -> u32 {
     2
 }
 
+#[cfg(feature = "builtin-models")]
 struct LmSink {
     table: *mut u64,
     cap: u64,
@@ -291,6 +311,7 @@ struct LmSink {
     err: u64,
 }
 
+#[cfg(feature = "builtin-models")]
 impl lamport::Sink for LmSink {
     #[inline(always)]
     fn generated(&mut self) {
@@ -341,6 +362,7 @@ impl lamport::Sink for LmSink {
     }
 }
 
+#[cfg(feature = "builtin-models")]
 /// Expands every LamportMutex state of `cur` (one BFS level, W words per state) into `next`
 ///
 /// stats: [generated, generated in model, added, error bits]
@@ -371,6 +393,7 @@ pub unsafe fn lamport_expand(
     unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
 }
 
+#[cfg(feature = "builtin-models")]
 /// `lamport_expand` with the emit code inlined at every action (`successors_inline`), the
 /// divergence ablation
 #[kernel]
@@ -400,8 +423,7 @@ pub unsafe fn lamport_expand_inline(
     unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
 }
 
-// models tla-gpu-gen wrote from the specs and cfgs (cargo xtask gen models); each gets a
-// seed, an expand and an expand_inline kernel from `gen_kernels!`
+// models tla-gpu-gen wrote; each gets its kernels from `gen_kernels!`
 const ERR_DEADLOCK: u64 = 16;
 /// The compact visited set had no free entry for a new state; the level table's own
 /// exhaustion stays ERR_TABLE_FULL
@@ -571,161 +593,179 @@ unsafe fn cset_add(v: *mut u64, g: &cset::Geo, fp: u64) -> bool {
     )
 }
 
+/// One kernel set per generated model: `name => "path": seed, expand, filter, vinsert;`
+/// names the seed, expand, compact-set filter and compact-set insert kernels, and
+/// `name => "path": seed, expand, expand_inline, filter, vinsert;` adds the
+/// `successors_inline` ablation kernel, which only the `cargo xtask build ptx` benchmarks run
+/// and which doubles the model's device code
 macro_rules! gen_kernels {
-    ($($m:ident => $path:literal: $seed:ident, $expand:ident, $inline:ident, $filter:ident, $vinsert:ident;)*) => {
-        $(
-            #[path = $path]
-            mod $m;
+    // each entry expands on its own, not by recursing down the list, so a GPU verification
+    // shard of hundreds of models stays far inside the macro recursion limit
+    ($($m:ident => $path:literal: $($k:ident),+;)*) => {
+        $(gen_kernels!(@entry $m, $path, $($k),+);)*
+    };
+    (@entry $m:ident, $path:literal, $seed:ident, $expand:ident, $inline:ident, $filter:ident, $vinsert:ident) => {
+        gen_kernels!(@model $m, $path, $seed, $expand, $filter, $vinsert);
+        gen_kernels!(@inline $m, $inline);
+    };
+    (@entry $m:ident, $path:literal, $seed:ident, $expand:ident, $filter:ident, $vinsert:ident) => {
+        gen_kernels!(@model $m, $path, $seed, $expand, $filter, $vinsert);
+    };
+    (@model $m:ident, $path:literal, $seed:ident, $expand:ident, $filter:ident, $vinsert:ident) => {
+        #[path = $path]
+        mod $m;
 
-            impl Spec for $m::Params {
-                type St = $m::State;
-                const W: usize = $m::W;
+        impl Spec for $m::Params {
+            type St = $m::State;
+            const W: usize = $m::W;
 
-                #[inline(always)]
-                fn fingerprint(s: &Self::St) -> u64 {
-                    $m::fingerprint(s)
-                }
+            #[inline(always)]
+            fn fingerprint(s: &Self::St) -> u64 {
+                $m::fingerprint(s)
+            }
 
-                #[inline(always)]
-                fn slot_of(fp: u64, cap: u64) -> u64 {
-                    $m::slot_of(fp, cap)
-                }
+            #[inline(always)]
+            fn slot_of(fp: u64, cap: u64) -> u64 {
+                $m::slot_of(fp, cap)
+            }
 
-                #[inline(always)]
-                fn invariants_hold(s: &Self::St) -> u32 {
-                    $m::invariants_hold(s, &$m::Params)
-                }
+            #[inline(always)]
+            fn invariants_hold(s: &Self::St) -> u32 {
+                $m::invariants_hold(s, &$m::Params)
+            }
 
-                #[inline(always)]
-                unsafe fn store(p: *mut u64, s: &Self::St) {
-                    unsafe { $m::store(p, s) }
+            #[inline(always)]
+            unsafe fn store(p: *mut u64, s: &Self::St) {
+                unsafe { $m::store(p, s) }
+            }
+        }
+
+        impl $m::Sink for DevSink<$m::Params> {
+            #[inline(always)]
+            fn generated(&mut self) {
+                self.gen_all += 1;
+            }
+
+            #[inline(always)]
+            fn emit(&mut self, s: &$m::State) {
+                self.emit_state(s);
+            }
+
+            #[inline(always)]
+            fn overflow(&mut self) {
+                self.err |= ERR_ENCODING;
+            }
+        }
+
+        /// Inserts the initial states in `cur` and writes the new ones to `next`
+        ///
+        /// stats: [generated, generated in model, added, error bits, failed invariant]
+        #[kernel]
+        pub unsafe fn $seed(cur: *const u64, n_cur: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, table: *mut u64, cap: u64, stats: *mut u64) {
+            let tid = thread::index_1d().get() as u64;
+            let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap);
+            if tid < n_cur {
+                // SAFETY: tid < n_cur, the number of states the host wrote to cur
+                let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };
+                sink.emit_state(&s);
+            }
+
+            unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
+            unsafe { flush_inv(stats, sink.inv) };
+        }
+
+        /// Expands every state of `cur` (one BFS level, W words per state) into `next`
+        ///
+        /// stats: [generated, generated in model, added, error bits, failed invariant]
+        #[kernel]
+        pub unsafe fn $expand(cur: *const u64, n_cur: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, table: *mut u64, cap: u64, stats: *mut u64) {
+            let tid = thread::index_1d().get() as u64;
+            let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap);
+            if tid < n_cur {
+                // SAFETY: tid < n_cur, the number of states the host wrote to cur
+                let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };
+                if $m::successors(&s, &$m::Params, &mut sink) == 0 && $m::CHECK_DEADLOCK {
+                    sink.err |= ERR_DEADLOCK;
                 }
             }
 
-            impl $m::Sink for DevSink<$m::Params> {
-                #[inline(always)]
-                fn generated(&mut self) {
-                    self.gen_all += 1;
-                }
+            unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
+            unsafe { flush_inv(stats, sink.inv) };
+        }
 
-                #[inline(always)]
-                fn emit(&mut self, s: &$m::State) {
-                    self.emit_state(s);
-                }
-
-                #[inline(always)]
-                fn overflow(&mut self) {
-                    self.err |= ERR_ENCODING;
-                }
-            }
-
-            /// Inserts the initial states in `cur` and writes the new ones to `next`
-            ///
-            /// stats: [generated, generated in model, added, error bits, failed invariant]
-            #[kernel]
-            pub unsafe fn $seed(cur: *const u64, n_cur: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, table: *mut u64, cap: u64, stats: *mut u64) {
-                let tid = thread::index_1d().get() as u64;
-                let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap);
-                if tid < n_cur {
-                    // SAFETY: tid < n_cur, the number of states the host wrote to cur
-                    let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };
-                    sink.emit_state(&s);
-                }
-
-                unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
-                unsafe { flush_inv(stats, sink.inv) };
-            }
-
-            /// Expands every state of `cur` (one BFS level, W words per state) into `next`
-            ///
-            /// stats: [generated, generated in model, added, error bits, failed invariant]
-            #[kernel]
-            pub unsafe fn $expand(cur: *const u64, n_cur: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, table: *mut u64, cap: u64, stats: *mut u64) {
-                let tid = thread::index_1d().get() as u64;
-                let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap);
-                if tid < n_cur {
-                    // SAFETY: tid < n_cur, the number of states the host wrote to cur
-                    let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };
-                    if $m::successors(&s, &$m::Params, &mut sink) == 0 && $m::CHECK_DEADLOCK {
-                        sink.err |= ERR_DEADLOCK;
+        /// Appends to `next` the states of `cand` (one level's deduplicated candidates)
+        /// that the compact set `v` of `nb` buckets lacks
+        ///
+        /// stats: [0, 0, added, error bits]
+        #[kernel]
+        pub unsafe fn $filter(cand: *const u64, n_cand: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, v: *const u64, nb: u64, stats: *mut u64) {
+            let tid = thread::index_1d().get() as u64;
+            let g = cset::Geo::new(nb);
+            let mut added = 0;
+            let mut err = 0;
+            if tid < n_cand {
+                // SAFETY: tid < n_cand, the number of states the expand kernel wrote
+                let s = unsafe { $m::load(cand.add(tid as usize * $m::W)) };
+                if !unsafe { cset_has(v, &g, $m::fingerprint(&s)) } {
+                    added = 1;
+                    // SAFETY: next_len is one u64 the host zeroes before the filter
+                    let k = unsafe { DeviceAtomicU64::from_ptr(next_len) }.fetch_add(1, AtomicOrdering::Relaxed);
+                    if k < next_cap {
+                        // SAFETY: k < next_cap, and next holds next_cap states of W words
+                        unsafe { $m::store(next.add(k as usize * $m::W), &s) };
+                    } else {
+                        err = ERR_FRONTIER_FULL;
                     }
                 }
-
-                unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
-                unsafe { flush_inv(stats, sink.inv) };
             }
 
-            /// The expand kernel with the emit code at every slot (`successors_inline`), the ablation
-            #[kernel]
-            pub unsafe fn $inline(cur: *const u64, n_cur: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, table: *mut u64, cap: u64, stats: *mut u64) {
-                let tid = thread::index_1d().get() as u64;
-                let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap);
-                if tid < n_cur {
-                    // SAFETY: tid < n_cur, the number of states the host wrote to cur
-                    let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };
-                    if $m::successors_inline(&s, &$m::Params, &mut sink) == 0 && $m::CHECK_DEADLOCK {
-                        sink.err |= ERR_DEADLOCK;
-                    }
+            unsafe { flush(stats, 0, 0, added, err) };
+        }
+
+        /// Adds the `n` new states of `cur` to the compact set `v` of `nb` buckets
+        ///
+        /// stats: [states that found no free entry, 0, 0, error bits]
+        #[kernel]
+        pub unsafe fn $vinsert(cur: *const u64, n: u64, v: *mut u64, nb: u64, stats: *mut u64) {
+            let tid = thread::index_1d().get() as u64;
+            let g = cset::Geo::new(nb);
+            let (mut lost, mut err) = (0, 0);
+            if tid < n {
+                // SAFETY: tid < n, the number of states the filter kernel wrote
+                let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };
+                if !unsafe { cset_add(v, &g, $m::fingerprint(&s)) } {
+                    (lost, err) = (1, ERR_SET_FULL);
                 }
-
-                unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
-                unsafe { flush_inv(stats, sink.inv) };
             }
 
-            /// Appends to `next` the states of `cand` (one level's deduplicated candidates)
-            /// that the compact set `v` of `nb` buckets lacks
-            ///
-            /// stats: [0, 0, added, error bits]
-            #[kernel]
-            pub unsafe fn $filter(cand: *const u64, n_cand: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, v: *const u64, nb: u64, stats: *mut u64) {
-                let tid = thread::index_1d().get() as u64;
-                let g = cset::Geo::new(nb);
-                let mut added = 0;
-                let mut err = 0;
-                if tid < n_cand {
-                    // SAFETY: tid < n_cand, the number of states the expand kernel wrote
-                    let s = unsafe { $m::load(cand.add(tid as usize * $m::W)) };
-                    if !unsafe { cset_has(v, &g, $m::fingerprint(&s)) } {
-                        added = 1;
-                        // SAFETY: next_len is one u64 the host zeroes before the filter
-                        let k = unsafe { DeviceAtomicU64::from_ptr(next_len) }.fetch_add(1, AtomicOrdering::Relaxed);
-                        if k < next_cap {
-                            // SAFETY: k < next_cap, and next holds next_cap states of W words
-                            unsafe { $m::store(next.add(k as usize * $m::W), &s) };
-                        } else {
-                            err = ERR_FRONTIER_FULL;
-                        }
-                    }
+            unsafe { flush(stats, lost, 0, 0, err) };
+        }
+    };
+    (@inline $m:ident, $inline:ident) => {
+        /// The expand kernel with the emit code at every slot (`successors_inline`), the ablation
+        #[kernel]
+        pub unsafe fn $inline(cur: *const u64, n_cur: u64, next: *mut u64, next_len: *mut u64, next_cap: u64, table: *mut u64, cap: u64, stats: *mut u64) {
+            let tid = thread::index_1d().get() as u64;
+            let mut sink = DevSink::<$m::Params>::new(table, cap, next, next_len, next_cap);
+            if tid < n_cur {
+                // SAFETY: tid < n_cur, the number of states the host wrote to cur
+                let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };
+                if $m::successors_inline(&s, &$m::Params, &mut sink) == 0 && $m::CHECK_DEADLOCK {
+                    sink.err |= ERR_DEADLOCK;
                 }
-
-                unsafe { flush(stats, 0, 0, added, err) };
             }
 
-            /// Adds the `n` new states of `cur` to the compact set `v` of `nb` buckets
-            ///
-            /// stats: [states that found no free entry, 0, 0, error bits]
-            #[kernel]
-            pub unsafe fn $vinsert(cur: *const u64, n: u64, v: *mut u64, nb: u64, stats: *mut u64) {
-                let tid = thread::index_1d().get() as u64;
-                let g = cset::Geo::new(nb);
-                let (mut lost, mut err) = (0, 0);
-                if tid < n {
-                    // SAFETY: tid < n, the number of states the filter kernel wrote
-                    let s = unsafe { $m::load(cur.add(tid as usize * $m::W)) };
-                    if !unsafe { cset_add(v, &g, $m::fingerprint(&s)) } {
-                        (lost, err) = (1, ERR_SET_FULL);
-                    }
-                }
-
-                unsafe { flush(stats, lost, 0, 0, err) };
-            }
-        )*
+            unsafe { flush(stats, sink.gen_all, sink.gen_in, sink.added, sink.err) };
+            unsafe { flush_inv(stats, sink.inv) };
+        }
     };
 }
 
 /// The device's atomics for the liveness pass's steps (model/fair.rs)
+#[cfg(feature = "builtin-models")]
 struct Dv;
 
+#[cfg(feature = "builtin-models")]
 impl fair::At for Dv {
     #[inline(always)]
     unsafe fn ld32(p: *mut u32) -> u32 {
@@ -782,6 +822,7 @@ impl fair::At for Dv {
 
 // the liveness pass's model-independent steps, one kernel each, all with the signature
 // (descriptor, threads, a, b) the host's GPU driver launches (host/src/fair.rs)
+#[cfg(feature = "builtin-models")]
 macro_rules! lv_steps {
     ($($k:ident => $f:ident;)*) => {
         $(
@@ -801,6 +842,7 @@ macro_rules! lv_steps {
     };
 }
 
+#[cfg(feature = "builtin-models")]
 lv_steps! {
     lv_resolve => resolve;
     lv_reach_init => reach_init;
@@ -825,6 +867,7 @@ lv_steps! {
 /// as `flush` does, the first failures by atomic minimum
 ///
 /// Every lane of the warp must reach this
+#[cfg(feature = "builtin-models")]
 #[inline(always)]
 unsafe fn flush_tally(d: &fair::Desc, t: &fair::Tally) {
     let ctl = d.ctl as *mut u64;
@@ -837,12 +880,16 @@ unsafe fn flush_tally(d: &fair::Desc, t: &fair::Tally) {
 // a liveness model's recording kernels: the search of gen_kernels!, recording the graph. The
 // model's module comes from its gen_kernels! entry, which also gives it the safety kernels
 // `--skip-liveness` runs
+#[cfg(feature = "builtin-models")]
 macro_rules! gen_live_kernels {
     ($($m:ident: $lseed:ident, $lexpand:ident;)*) => {
         $(
             impl fair::LiveModel for $m::Params {
                 type St = $m::State;
-                const N_ACTION: usize = $m::live::ACTION_ATOMS.len();
+                #[inline(always)]
+                fn n_action() -> usize {
+                    $m::live::ACTION_ATOMS.len()
+                }
 
                 #[inline(always)]
                 fn action_atom(k: usize) -> u32 {
@@ -947,6 +994,9 @@ macro_rules! gen_live_kernels {
     };
 }
 
+// the models tla-gpu-gen wrote from the specs and cfgs (cargo xtask gen models), which host/'s
+// non-sweep build runs beside the hand-written ones
+#[cfg(feature = "builtin-models")]
 gen_kernels! {
     ewd998_n3 => "../../model/gen/ewd998_n3.rs": ewd998_n3_seed, ewd998_n3_expand, ewd998_n3_expand_inline, ewd998_n3_filter, ewd998_n3_vinsert;
     ewd998_n4 => "../../model/gen/ewd998_n4.rs": ewd998_n4_seed, ewd998_n4_expand, ewd998_n4_expand_inline, ewd998_n4_filter, ewd998_n4_vinsert;
@@ -973,13 +1023,13 @@ gen_kernels! {
     german_cmp => "../../model/gen/german_cmp.rs": german_cmp_seed, german_cmp_expand, german_cmp_expand_inline, german_cmp_filter, german_cmp_vinsert;
     kvs_medium_nosym => "../../model/gen/kvs_medium_nosym.rs": kvs_medium_nosym_seed, kvs_medium_nosym_expand, kvs_medium_nosym_expand_inline, kvs_medium_nosym_filter, kvs_medium_nosym_vinsert;
     live_counter => "../../model/gen/live_counter.rs": live_counter_seed, live_counter_expand, live_counter_expand_inline, live_counter_filter, live_counter_vinsert;
-    live_counter_unfair => "../../model/gen/live_counter_unfair.rs": live_counter_unfair_seed, live_counter_unfair_expand, live_counter_unfair_expand_inline, live_counter_unfair_filter, live_counter_unfair_vinsert;
+    live_unfair => "../../model/gen/live_unfair.rs": live_unfair_seed, live_unfair_expand, live_unfair_expand_inline, live_unfair_filter, live_unfair_vinsert;
     live_counter_action => "../../model/gen/live_counter_action.rs": live_counter_action_seed, live_counter_action_expand, live_counter_action_expand_inline, live_counter_action_filter, live_counter_action_vinsert;
     live_counter_init => "../../model/gen/live_counter_init.rs": live_counter_init_seed, live_counter_init_expand, live_counter_init_expand_inline, live_counter_init_filter, live_counter_init_vinsert;
     live_strong => "../../model/gen/live_strong.rs": live_strong_seed, live_strong_expand, live_strong_expand_inline, live_strong_filter, live_strong_vinsert;
     live_weak => "../../model/gen/live_weak.rs": live_weak_seed, live_weak_expand, live_weak_expand_inline, live_weak_filter, live_weak_vinsert;
     live_term => "../../model/gen/live_term.rs": live_term_seed, live_term_expand, live_term_expand_inline, live_term_filter, live_term_vinsert;
-    live_term_each_done => "../../model/gen/live_term_each_done.rs": live_term_each_done_seed, live_term_each_done_expand, live_term_each_done_expand_inline, live_term_each_done_filter, live_term_each_done_vinsert;
+    live_eachdone => "../../model/gen/live_eachdone.rs": live_eachdone_seed, live_eachdone_expand, live_eachdone_expand_inline, live_eachdone_filter, live_eachdone_vinsert;
     live_review_enabled => "../../model/gen/live_review_enabled.rs": live_review_enabled_seed, live_review_enabled_expand, live_review_enabled_expand_inline, live_review_enabled_filter, live_review_enabled_vinsert;
     live_review_mixed => "../../model/gen/live_review_mixed.rs": live_review_mixed_seed, live_review_mixed_expand, live_review_mixed_expand_inline, live_review_mixed_filter, live_review_mixed_vinsert;
     live_strong_only => "../../model/gen/live_strong_only.rs": live_strong_only_seed, live_strong_only_expand, live_strong_only_expand_inline, live_strong_only_filter, live_strong_only_vinsert;
@@ -988,18 +1038,18 @@ gen_kernels! {
     live_aba_asyn_byz => "../../model/gen/live_aba_asyn_byz.rs": live_aba_asyn_byz_seed, live_aba_asyn_byz_expand, live_aba_asyn_byz_expand_inline, live_aba_asyn_byz_filter, live_aba_asyn_byz_vinsert;
 }
 
-// below gen_kernels!, whose entries declare these models' modules: the safety-only kernels
-// crates of cargo xtask verify gpu-build keep only the code above gen_kernels!, and
-// warpspec check --gpu drops this list
+// the recording kernels of the built-in live_* models, whose modules their gen_kernels! entries
+// declare
+#[cfg(feature = "builtin-models")]
 gen_live_kernels! {
     live_counter: live_counter_lseed, live_counter_lexpand;
-    live_counter_unfair: live_counter_unfair_lseed, live_counter_unfair_lexpand;
+    live_unfair: live_unfair_lseed, live_unfair_lexpand;
     live_counter_action: live_counter_action_lseed, live_counter_action_lexpand;
     live_counter_init: live_counter_init_lseed, live_counter_init_lexpand;
     live_strong: live_strong_lseed, live_strong_lexpand;
     live_weak: live_weak_lseed, live_weak_lexpand;
     live_term: live_term_lseed, live_term_lexpand;
-    live_term_each_done: live_term_each_done_lseed, live_term_each_done_lexpand;
+    live_eachdone: live_eachdone_lseed, live_eachdone_lexpand;
     live_review_enabled: live_review_enabled_lseed, live_review_enabled_lexpand;
     live_review_mixed: live_review_mixed_lseed, live_review_mixed_lexpand;
     live_strong_only: live_strong_only_lseed, live_strong_only_lexpand;
@@ -1007,3 +1057,7 @@ gen_live_kernels! {
     live_ewd998_atd: live_ewd998_atd_lseed, live_ewd998_atd_lexpand;
     live_aba_asyn_byz: live_aba_asyn_byz_lseed, live_aba_asyn_byz_lexpand;
 }
+
+// the models a build adds: none here, the one spec `warpspec check --gpu` compiles, or a GPU
+// verification shard's (`cargo xtask verify gpu-build`), each written over this file
+include!("models.rs");

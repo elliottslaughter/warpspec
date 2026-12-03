@@ -38,13 +38,18 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### TLA+ modules built into the generator (MIT)
+### TLA+ modules built into the generator (MIT, BSD-2-Clause)
 
-The generator compiles these module sources into its binary (`gen/src/bundled.rs`), so specs that extend them need no `--lib`. Their licenses and copyright notices are in [`gen/modules/NOTICE.md`](gen/modules/NOTICE.md) and [`gen/modules/CommunityModules/LICENSE`](gen/modules/CommunityModules/LICENSE).
+The generator compiles these module sources into its binary (`gen/src/bundled.rs`), so specs that extend them need no `--lib`. Their licenses and copyright notices are in [`gen/modules/NOTICE.md`](gen/modules/NOTICE.md) [`gen/modules/CommunityModules/LICENSE`](gen/modules/CommunityModules/LICENSE) and [`gen/modules/tlapm/LICENSE`](gen/modules/tlapm/LICENSE).
 
 - `gen/modules/Bags.tla` is the standard module from the [TLA+ tools](https://github.com/tlaplus/tlaplus), with `EXTENDS TLC` added, as vendored by tla-mc 0.2.2.
 - `gen/modules/tla2tools/{TLCExt,Randomization}.tla` are unmodified copies of the standard modules in `tla2tools.jar` v1.8.0 (rev `40a7882`) from the TLA+ tools.
-- `gen/modules/CommunityModules/*.tla` are unmodified copies of the non-theorem modules of [CommunityModules](https://github.com/tlaplus/CommunityModules) at commit `cbf7a66`, MIT licensed, Copyright (c) 2019 TLA+.
+- `gen/modules/CommunityModules/*.tla` are unmodified copies of the non-theorem modules of [CommunityModules](https://github.com/tlaplus/CommunityModules), and of its theorem modules `SequencesExtTheorems` and `FunctionTheorems`, at commit `cbf7a66`, MIT licensed, Copyright (c) 2019 TLA+.
+- `gen/modules/tlapm/*.tla` are unmodified copies of the proof modules `TLAPS`, `NaturalsInduction`, `WellFoundedInduction`, `FiniteSetTheorems` and `SequenceTheorems` from the `library/` directory of [tlapm](https://github.com/tlaplus/tlapm) at commit `8759f9c`, BSD-2-Clause licensed, Copyright (c) 2008 INRIA and Microsoft Corporation, Copyright (c) 2023 Linux Foundation.
+
+### The SANY port and its standard modules (MIT)
+
+`syntax/` ports SANY's grammar and operator tables from the [TLA+ tools](https://github.com/tlaplus/tlaplus) (rev `40a7882`) to Rust, and `syntax/stdlib/*.tla` are unmodified copies of the standard modules in `tla2tools.jar` v1.8.0 (rev `40a7882`). The license and copyright notices are in [`syntax/NOTICE.md`](syntax/NOTICE.md).
 
 ### Committed PTX (Apache-2.0)
 
@@ -52,7 +57,6 @@ The generator compiles these module sources into its binary (`gen/src/bundled.rs
 
 ## Dependencies fetched at build time (not included)
 
-- [tla-mc](https://github.com/ddalton/tla-mc) 0.2.2 (MIT, Copyright (c) 2026 ddalton). `gen/` uses its lexer, parser and AST through crates.io.
 - [NVIDIA/cuda-rust](https://github.com/NVIDIA/cuda-rust) (Apache-2.0), a git dependency of `kernels/`.
 - Other crates.io dependencies, such as `clap`, `color-eyre`, `serde_json` and `cudarc`, are under permissive licenses (MIT, Apache-2.0, ISC, Unlicense, Zlib, 0BSD and Unicode-3.0, most of them dual MIT/Apache-2.0). Run `cargo metadata` in a crate directory to list them.
 

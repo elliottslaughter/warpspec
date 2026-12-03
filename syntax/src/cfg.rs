@@ -1,0 +1,810 @@
+//! TLC's model configuration files (`.cfg`)
+//!
+//! A config is a sequence of sections, each a keyword followed by its entries:
+//!
+//! | Keyword | Entries |
+//! |---|---|
+//! | `CONSTANT`, `CONSTANTS` | `X = v`, `X = [M] v`, `X <- Y`, `X <- [M] Y`, `F(a, b) = v`, `F(a, b) = [M] v` |
+//! | `INIT`, `NEXT`, `SPECIFICATION`, `SYMMETRY`, `VIEW`, `ALIAS`, `_PERIODIC` | one name |
+//! | `INVARIANT(S)`, `PROPERTY`/`PROPERTIES`, `CONSTRAINT(S)`, `ACTION_CONSTRAINT(S)`, `POSTCONDITION(S)` | names |
+//! | `CHECK_DEADLOCK` | `TRUE` or `FALSE` |
+//!
+//! A value `v` is a natural number up to 2147483647, a string without escape sequences,
+//! `TRUE`, `FALSE`, a model value (any other name), or a set `{...}` of values separated by
+//! commas; as in TLC, there are no negative numbers and no tuples. A name may be an operator
+//! symbol, such as `++` or `\\oplus`, and the constant or definition an entry names may be
+//! qualified, `I!D`. Comments are TLA+'s `\*` and nested `(* *)`. A
+//! section keyword starts a section only where an entry could start, so `S = {NEXT}` is the set
+//! of the model value `NEXT`. A list section given twice adds to the first; a single-name
+//! section may be given once, as TLC requires. `TYPE` and `TYPE_CONSTRAINT`, which TLC still
+//! reads but no longer uses, are refused
+
+use std::fmt;
+use std::path::Path;
+
+use crate::diag::{Diagnostic, Phase, Range};
+
+/// A parsed config
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Config {
+    /// `SPECIFICATION`: the temporal formula to check
+    pub specification: Option<Name>,
+    /// `INIT`: the initial predicate
+    pub init: Option<Name>,
+    /// `NEXT`: the next-state action
+    pub next: Option<Name>,
+    /// The `CONSTANT` entries, in order
+    pub constants: Vec<Constant>,
+    /// `INVARIANT(S)`, in order
+    pub invariants: Vec<Name>,
+    /// `PROPERTY`/`PROPERTIES`, in order
+    pub properties: Vec<Name>,
+    /// `CONSTRAINT(S)`: state constraints, in order
+    pub constraints: Vec<Name>,
+    /// `ACTION_CONSTRAINT(S)`, in order
+    pub action_constraints: Vec<Name>,
+    /// `SYMMETRY`: the symmetry set
+    pub symmetry: Option<Name>,
+    /// `VIEW`: the state view
+    pub view: Option<Name>,
+    /// `ALIAS`: the operator TLC writes a trace's states through
+    pub alias: Option<Name>,
+    /// `POSTCONDITION(S)`: properties of the finished search, in order
+    pub postconditions: Vec<Name>,
+    /// `_PERIODIC`: the operator TLC evaluates periodically during the search
+    pub periodic: Option<Name>,
+    /// `CHECK_DEADLOCK`, when given; see [`Config::check_deadlock`]
+    pub deadlock: Option<bool>,
+}
+
+impl Config {
+    /// Whether TLC checks for deadlock: `CHECK_DEADLOCK`'s value, `true` when not given
+    pub fn check_deadlock(&self) -> bool {
+        self.deadlock.unwrap_or(true)
+    }
+
+    /// The values `X = v` with no module scope, in order
+    pub fn values(&self) -> impl Iterator<Item = (&Name, &Value)> {
+        self.constants.iter().filter_map(|c| match c {
+            Constant::Value {
+                name,
+                module: None,
+                value,
+            } => Some((name, value)),
+            _ => None,
+        })
+    }
+
+    /// The replacements `X <- Y` with no module scope, as (X, Y), in order
+    pub fn replacements(&self) -> impl Iterator<Item = (&Name, &Name)> {
+        self.constants.iter().filter_map(|c| match c {
+            Constant::Replace {
+                name,
+                module: None,
+                by,
+            } => Some((name, by)),
+            _ => None,
+        })
+    }
+
+    /// The values `X = [M] v`, as (M, X, v), in order
+    pub fn scoped_values(&self) -> impl Iterator<Item = (&Name, &Name, &Value)> {
+        self.constants.iter().filter_map(|c| match c {
+            Constant::Value {
+                name,
+                module: Some(module),
+                value,
+            } => Some((module, name, value)),
+            _ => None,
+        })
+    }
+
+    /// The replacements `X <- [M] Y`, as (M, X, Y), in order
+    pub fn scoped_replacements(&self) -> impl Iterator<Item = (&Name, &Name, &Name)> {
+        self.constants.iter().filter_map(|c| match c {
+            Constant::Replace {
+                name,
+                module: Some(module),
+                by,
+            } => Some((module, name, by)),
+            _ => None,
+        })
+    }
+}
+
+/// A name in a config, with where it is
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Name {
+    /// The name as written; a qualified name `I!D` has its parts joined by `!`, without the
+    /// spaces the config may have around them
+    pub name: String,
+    /// Where it is
+    pub range: Range,
+}
+
+impl Name {
+    /// The name as written
+    pub fn as_str(&self) -> &str {
+        &self.name
+    }
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+impl PartialEq<str> for Name {
+    fn eq(&self, other: &str) -> bool {
+        self.name == other
+    }
+}
+
+impl PartialEq<&str> for Name {
+    fn eq(&self, other: &&str) -> bool {
+        self.name == *other
+    }
+}
+
+/// One entry of a `CONSTANT` section
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Constant {
+    /// `X = v`, or `X = [M] v`: the value v for the constant X, or with a module scope, for
+    /// module M's definition X wherever M is extended or instantiated
+    Value {
+        /// X
+        name: Name,
+        /// M, when scoped
+        module: Option<Name>,
+        /// v
+        value: Value,
+    },
+    /// `X <- Y`, or `X <- [M] Y`: the constant or definition X replaced by the definition Y,
+    /// with a module scope, only module M's X
+    Replace {
+        /// X
+        name: Name,
+        /// M, when scoped
+        module: Option<Name>,
+        /// Y
+        by: Name,
+    },
+    /// `F(a, b) = v`, or `F(a, b) = [M] v`: the value v of the operator constant F at the
+    /// arguments a, b, which TLC looks up in a table of every such entry for F, or with a
+    /// module scope, of module M's definition F
+    Point {
+        /// F
+        name: Name,
+        /// The arguments, at least one
+        args: Vec<Value>,
+        /// M, when scoped
+        module: Option<Name>,
+        /// v
+        value: Value,
+    },
+}
+
+impl Constant {
+    /// The constant or definition the entry gives a value or replacement for
+    pub fn name(&self) -> &Name {
+        match self {
+            Constant::Value { name, .. }
+            | Constant::Replace { name, .. }
+            | Constant::Point { name, .. } => name,
+        }
+    }
+}
+
+/// A value in a config
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Value {
+    /// A natural number, at most TLC's largest integer
+    Int(u32),
+    /// A string
+    Str(String),
+    /// `TRUE` or `FALSE`
+    Bool(bool),
+    /// A model value: a name that equals only itself
+    Model(String),
+    /// `{a, b}`, members in the order written
+    Set(Vec<Value>),
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::Int(n) => write!(f, "{n}"),
+            Value::Str(s) => write!(f, "{s:?}"),
+            Value::Bool(b) => f.write_str(if *b { "TRUE" } else { "FALSE" }),
+            Value::Model(m) => f.write_str(m),
+            Value::Set(items) => {
+                f.write_str("{")?;
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{item}")?;
+                }
+                f.write_str("}")
+            }
+        }
+    }
+}
+
+/// Parses the config text `src`; `file` names it in errors
+pub fn parse(file: &str, src: &str) -> Result<Config, Diagnostic> {
+    let tokens = lex(src).map_err(|(range, message)| error(file, range, message))?;
+    Parser {
+        tokens,
+        pos: 0,
+        config: Config::default(),
+    }
+    .config()
+    .map_err(|(range, message)| error(file, range, message))
+}
+
+/// Reads and parses the config in `path`, named in errors by its file name
+pub fn parse_file(path: &Path) -> Result<Config, Diagnostic> {
+    let file = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let src = std::fs::read_to_string(path).map_err(|err| {
+        Diagnostic::new(
+            Phase::Config,
+            file.clone(),
+            None,
+            format!("cannot read {}: {err}", path.display()),
+        )
+    })?;
+    parse(&file, &src)
+}
+
+fn error(file: &str, range: Range, message: String) -> Diagnostic {
+    Diagnostic::new(Phase::Config, file.to_owned(), Some(range), message)
+}
+
+/// A token's kind
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Tok {
+    Ident(String),
+    Num(String),
+    Str(String),
+    /// `=`, `<-`, `[`, `]`, `{`, `}`, `(`, `)`, `,`, `!`, and `<<`, `>>` and `-`, which TLC's
+    /// values do not take but are lexed to say so
+    Sym(&'static str),
+    Eof,
+}
+
+impl fmt::Display for Tok {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Tok::Ident(s) | Tok::Num(s) => f.write_str(s),
+            Tok::Str(s) => write!(f, "{s:?}"),
+            Tok::Sym(s) => f.write_str(s),
+            Tok::Eof => f.write_str("the end of the file"),
+        }
+    }
+}
+
+struct Token {
+    tok: Tok,
+    range: Range,
+}
+
+const SYMBOLS: &[&str] = &[
+    "<<", ">>", "<-", "=", "[", "]", "{", "}", "(", ")", ",", "!", "-",
+];
+
+type Error = (Range, String);
+
+fn lex(src: &str) -> Result<Vec<Token>, Error> {
+    let chars: Vec<char> = src.chars().collect();
+    let mut out = Vec::new();
+    let (mut i, mut line, mut col) = (0usize, 1u32, 1u32);
+    let at = |line: u32, col: u32, end: u32| Range {
+        begin_line: line,
+        begin_col: col,
+        end_line: line,
+        end_col: end,
+    };
+    // advances over chars[i..j], tracking the line and column
+    let advance = |i: &mut usize, j: usize, line: &mut u32, col: &mut u32| {
+        while *i < j {
+            if chars[*i] == '\n' {
+                *line += 1;
+                *col = 1;
+            } else {
+                *col += 1;
+            }
+            *i += 1;
+        }
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        // TLC's lexer skips ASCII whitespace only, so a nonbreaking space is an error there
+        if c.is_ascii_whitespace() {
+            let j = i + 1;
+            advance(&mut i, j, &mut line, &mut col);
+        } else if c == '\\' && next == Some('*') {
+            let end = chars[i..]
+                .iter()
+                .position(|&c| c == '\n')
+                .map_or(chars.len(), |n| i + n);
+            advance(&mut i, end, &mut line, &mut col);
+        } else if c == '(' && next == Some('*') {
+            let (start_line, start_col) = (line, col);
+            let mut depth = 0usize;
+            let mut j = i;
+            loop {
+                match (chars.get(j), chars.get(j + 1)) {
+                    (Some('('), Some('*')) => {
+                        depth += 1;
+                        j += 2;
+                    }
+                    (Some('*'), Some(')')) => {
+                        depth -= 1;
+                        j += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    (Some(_), _) => j += 1,
+                    (None, _) => {
+                        return Err((
+                            at(start_line, start_col, start_col + 1),
+                            "unterminated comment".to_owned(),
+                        ));
+                    }
+                }
+            }
+            advance(&mut i, j, &mut line, &mut col);
+        } else if c.is_ascii_alphanumeric() || c == '_' {
+            let mut j = i;
+            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
+                j += 1;
+            }
+            let text: String = chars[i..j].iter().collect();
+            let tok = if text.bytes().all(|b| b.is_ascii_digit()) {
+                Tok::Num(text)
+            } else {
+                Tok::Ident(text)
+            };
+            let width = (j - i) as u32;
+            out.push(Token {
+                tok,
+                range: at(line, col, col + width - 1),
+            });
+            advance(&mut i, j, &mut line, &mut col);
+        } else if c == '"' {
+            let (start_line, start_col) = (line, col);
+            let mut j = i + 1;
+            let mut s = String::new();
+            loop {
+                match chars.get(j) {
+                    Some('"') => break,
+                    Some('\\') => {
+                        // the string is on one line, so its characters are columns
+                        let at_col = start_col + (j - i) as u32;
+                        return Err((
+                            at(start_line, at_col, at_col),
+                            "escape sequences are not supported in strings".to_owned(),
+                        ));
+                    }
+                    Some('\n') | None => {
+                        return Err((
+                            at(start_line, start_col, start_col),
+                            "unterminated string".to_owned(),
+                        ));
+                    }
+                    Some(&other) => {
+                        s.push(other);
+                        j += 1;
+                    }
+                }
+            }
+            let width = (j + 1 - i) as u32;
+            out.push(Token {
+                tok: Tok::Str(s),
+                range: at(line, col, col + width - 1),
+            });
+            let end = j + 1;
+            advance(&mut i, end, &mut line, &mut col);
+        } else if let Some(op) = operator_at(&chars, i) {
+            let width = op.chars().count() as u32;
+            out.push(Token {
+                tok: Tok::Ident(op.to_owned()),
+                range: at(line, col, col + width - 1),
+            });
+            let j = i + op.chars().count();
+            advance(&mut i, j, &mut line, &mut col);
+        } else if let Some(sym) = SYMBOLS.iter().find(|s| starts_with(&chars, i, s)) {
+            let width = sym.len() as u32;
+            out.push(Token {
+                tok: Tok::Sym(sym),
+                range: at(line, col, col + width - 1),
+            });
+            let j = i + sym.len();
+            advance(&mut i, j, &mut line, &mut col);
+        } else {
+            return Err((at(line, col, col), format!("unexpected character {c:?}")));
+        }
+    }
+    out.push(Token {
+        tok: Tok::Eof,
+        range: at(line, col, col),
+    });
+    Ok(out)
+}
+
+fn starts_with(chars: &[char], i: usize, s: &str) -> bool {
+    s.chars()
+        .enumerate()
+        .all(|(k, ch)| chars.get(i + k) == Some(&ch))
+}
+
+/// The operator symbol at `i`, such as `++` or `\oplus`, which TLC reads as a name: the
+/// longest spelling of an operator there, when it is longer than any of the config's own
+/// symbols there
+fn operator_at(chars: &[char], i: usize) -> Option<&'static str> {
+    let symbol = SYMBOLS
+        .iter()
+        .filter(|s| starts_with(chars, i, s))
+        .map(|s| s.len())
+        .max()
+        .unwrap_or(0);
+    crate::ops::spellings()
+        .filter(|op| !op.starts_with(|c: char| c.is_alphanumeric() || c == '$'))
+        .filter(|op| starts_with(chars, i, op))
+        // a backslash operator ends where its word does, so `\opluss` is not `\oplus`
+        .filter(|op| {
+            !(op.starts_with('\\') && op[1..].starts_with(char::is_alphabetic))
+                || !chars
+                    .get(i + op.chars().count())
+                    .is_some_and(|c| c.is_ascii_alphanumeric())
+        })
+        .max_by_key(|op| op.chars().count())
+        .filter(|op| op.chars().count() > symbol)
+}
+
+/// The sections a keyword opens
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Section {
+    Constants,
+    Init,
+    Next,
+    Specification,
+    Invariants,
+    Properties,
+    Constraints,
+    ActionConstraints,
+    Symmetry,
+    View,
+    Alias,
+    Postcondition,
+    Periodic,
+    CheckDeadlock,
+}
+
+impl Section {
+    /// Whether the section holds one name and may be given once
+    fn takes_one(self) -> bool {
+        matches!(
+            self,
+            Section::Init
+                | Section::Next
+                | Section::Specification
+                | Section::Symmetry
+                | Section::View
+                | Section::Alias
+                | Section::Periodic
+                | Section::CheckDeadlock
+        )
+    }
+}
+
+fn section(keyword: &str) -> Option<Section> {
+    Some(match keyword {
+        "CONSTANT" | "CONSTANTS" => Section::Constants,
+        "INIT" => Section::Init,
+        "NEXT" => Section::Next,
+        "SPECIFICATION" => Section::Specification,
+        "INVARIANT" | "INVARIANTS" => Section::Invariants,
+        "PROPERTY" | "PROPERTIES" => Section::Properties,
+        "CONSTRAINT" | "CONSTRAINTS" => Section::Constraints,
+        "ACTION_CONSTRAINT" | "ACTION_CONSTRAINTS" => Section::ActionConstraints,
+        "SYMMETRY" => Section::Symmetry,
+        "VIEW" => Section::View,
+        "ALIAS" => Section::Alias,
+        "POSTCONDITION" | "POSTCONDITIONS" => Section::Postcondition,
+        "_PERIODIC" => Section::Periodic,
+        "CHECK_DEADLOCK" => Section::CheckDeadlock,
+        _ => return None,
+    })
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    pos: usize,
+    config: Config,
+}
+
+impl Parser {
+    fn peek(&self) -> &Token {
+        &self.tokens[self.pos]
+    }
+
+    fn peek_at(&self, k: usize) -> &Tok {
+        &self.tokens[(self.pos + k).min(self.tokens.len() - 1)].tok
+    }
+
+    fn bump(&mut self) -> &Token {
+        let t = &self.tokens[self.pos];
+        if self.pos + 1 < self.tokens.len() {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn unexpected<T>(&self, wanted: &str) -> Result<T, Error> {
+        let t = self.peek();
+        Err((t.range, format!("expected {wanted}, found {}", t.tok)))
+    }
+
+    fn is(&self, sym: &str) -> bool {
+        matches!(self.peek().tok, Tok::Sym(s) if s == sym)
+    }
+
+    fn expect(&mut self, sym: &str) -> Result<(), Error> {
+        if self.is(sym) {
+            self.bump();
+            Ok(())
+        } else {
+            self.unexpected(&format!("`{sym}`"))
+        }
+    }
+
+    fn name(&mut self) -> Result<Name, Error> {
+        match &self.peek().tok {
+            Tok::Ident(s) => {
+                let name = Name {
+                    name: s.clone(),
+                    range: self.peek().range,
+                };
+                self.bump();
+                Ok(name)
+            }
+            _ => self.unexpected("a name"),
+        }
+    }
+
+    fn config(mut self) -> Result<Config, Error> {
+        let mut current: Option<Section> = None;
+        let mut given: Vec<Section> = Vec::new();
+        // the single-name section just read, after which only a keyword may follow
+        let mut closed: Option<String> = None;
+        loop {
+            let token = self.peek();
+            let range = token.range;
+            match &token.tok {
+                Tok::Eof => return Ok(self.config),
+                Tok::Ident(word) if section(word).is_some() => {
+                    let opened = section(word).expect("checked above");
+                    let keyword = word.clone();
+                    self.bump();
+                    if opened.takes_one() {
+                        if given.contains(&opened) {
+                            return Err((range, format!("the section {keyword} is given twice")));
+                        }
+                        given.push(opened);
+                        self.single(opened, &keyword)?;
+                        current = None;
+                        closed = Some(keyword);
+                    } else {
+                        current = Some(opened);
+                        closed = None;
+                    }
+                }
+                Tok::Ident(word) if word == "TYPE" || word == "TYPE_CONSTRAINT" => {
+                    return Err((range, format!("the {word} section is not supported")));
+                }
+                Tok::Ident(_) => match current {
+                    None => {
+                        return match &closed {
+                            Some(k) if k == "CHECK_DEADLOCK" => {
+                                self.unexpected("a section keyword after CHECK_DEADLOCK's value")
+                            }
+                            Some(k) => {
+                                self.unexpected(&format!("a section keyword after {k}'s name"))
+                            }
+                            None => self.unexpected("a section keyword such as INIT or CONSTANTS"),
+                        };
+                    }
+                    Some(Section::Constants) => {
+                        let entry = self.constant()?;
+                        self.config.constants.push(entry);
+                    }
+                    Some(s) => {
+                        let name = self.name()?;
+                        let config = &mut self.config;
+                        match s {
+                            Section::Invariants => config.invariants.push(name),
+                            Section::Properties => config.properties.push(name),
+                            Section::Constraints => config.constraints.push(name),
+                            Section::ActionConstraints => config.action_constraints.push(name),
+                            Section::Postcondition => config.postconditions.push(name),
+                            _ => unreachable!("a single-name section is read whole"),
+                        }
+                    }
+                },
+                _ => return self.unexpected("a name or a section keyword"),
+            }
+        }
+    }
+
+    /// The one entry of a single-name section, after its keyword
+    fn single(&mut self, section: Section, keyword: &str) -> Result<(), Error> {
+        // TLC takes the next name even when it is a keyword, as in `INIT NEXT`
+        let name = match &self.peek().tok {
+            Tok::Ident(_) => self.name()?,
+            _ => return self.unexpected(&format!("a name after {keyword}")),
+        };
+        let config = &mut self.config;
+        match section {
+            Section::Init => config.init = Some(name),
+            Section::Next => config.next = Some(name),
+            Section::Specification => config.specification = Some(name),
+            Section::Symmetry => config.symmetry = Some(name),
+            Section::View => config.view = Some(name),
+            Section::Alias => config.alias = Some(name),
+            Section::Periodic => config.periodic = Some(name),
+            Section::CheckDeadlock => {
+                config.deadlock = Some(match name.as_str() {
+                    "TRUE" => true,
+                    "FALSE" => false,
+                    _ => {
+                        return Err((
+                            name.range,
+                            format!("CHECK_DEADLOCK takes TRUE or FALSE, not {}", name.name),
+                        ));
+                    }
+                });
+            }
+            _ => unreachable!("only single-name sections are read here"),
+        }
+        Ok(())
+    }
+
+    /// `[M]` before a value or a replacement's name
+    fn scope(&mut self) -> Result<Option<Name>, Error> {
+        let scoped = self.is("[")
+            && matches!(self.peek_at(1), Tok::Ident(_))
+            && matches!(self.peek_at(2), Tok::Sym("]"));
+        if !scoped {
+            return Ok(None);
+        }
+        self.bump();
+        let module = self.name()?;
+        self.bump();
+        Ok(Some(module))
+    }
+
+    /// A name that may be qualified, `I!D`, as an entry's left side
+    fn qualified(&mut self) -> Result<Name, Error> {
+        let mut name = self.name()?;
+        while self.is("!") {
+            self.bump();
+            let part = self.name()?;
+            name.name.push('!');
+            name.name.push_str(&part.name);
+            name.range.end_line = part.range.end_line;
+            name.range.end_col = part.range.end_col;
+        }
+        Ok(name)
+    }
+
+    fn constant(&mut self) -> Result<Constant, Error> {
+        let name = self.qualified()?;
+        if self.is("(") {
+            self.bump();
+            let mut args = vec![self.value()?];
+            while self.is(",") {
+                self.bump();
+                args.push(self.value()?);
+            }
+            self.expect(")")?;
+            self.expect("=")?;
+            let module = self.scope()?;
+            let value = self.value()?;
+            return Ok(Constant::Point {
+                name,
+                args,
+                module,
+                value,
+            });
+        }
+        if self.is("<-") {
+            self.bump();
+            let module = self.scope()?;
+            // TLC reads a number here as a name, which then names no definition
+            let by = match &self.peek().tok {
+                Tok::Num(digits) => {
+                    let by = Name {
+                        name: digits.clone(),
+                        range: self.peek().range,
+                    };
+                    self.bump();
+                    by
+                }
+                _ => self.name()?,
+            };
+            return Ok(Constant::Replace { name, module, by });
+        }
+        self.expect("=")?;
+        let module = self.scope()?;
+        let value = self.value()?;
+        Ok(Constant::Value {
+            name,
+            module,
+            value,
+        })
+    }
+
+    fn value(&mut self) -> Result<Value, Error> {
+        let range = self.peek().range;
+        match self.peek().tok.clone() {
+            Tok::Num(digits) => {
+                self.bump();
+                digits
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&n| n <= i32::MAX as u32)
+                    .map(Value::Int)
+                    .ok_or_else(|| {
+                        (
+                            range,
+                            format!(
+                                "the number {digits} is larger than TLC's largest integer, {}",
+                                i32::MAX
+                            ),
+                        )
+                    })
+            }
+            Tok::Sym("-") => Err((range, "a config value cannot be negative".to_owned())),
+            Tok::Sym("<<") => Err((range, "a config value cannot be a tuple".to_owned())),
+            Tok::Str(s) => {
+                self.bump();
+                Ok(Value::Str(s))
+            }
+            Tok::Ident(s) => {
+                self.bump();
+                Ok(match s.as_str() {
+                    "TRUE" => Value::Bool(true),
+                    "FALSE" => Value::Bool(false),
+                    _ => Value::Model(s),
+                })
+            }
+            Tok::Sym("{") => {
+                self.bump();
+                let mut items = Vec::new();
+                if !self.is("}") {
+                    loop {
+                        items.push(self.value()?);
+                        if self.is(",") {
+                            self.bump();
+                        } else if self.is("}") {
+                            break;
+                        } else {
+                            return self.unexpected("`,` or `}` in a value");
+                        }
+                    }
+                }
+                self.bump();
+                Ok(Value::Set(items))
+            }
+            _ => self.unexpected("a value"),
+        }
+    }
+}

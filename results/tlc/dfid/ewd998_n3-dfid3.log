@@ -1,0 +1,40 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running depth-first search Model-Checking with fp 119 and seed -7789014560285964114 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1427911] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit).
+Parsing file specs/ewd998/EWD998.tla
+Parsing file /tmp/tlc-9581899234066145111/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/FiniteSets.tla (file:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib/FiniteSets.tla)
+Parsing file /tmp/tlc-9581899234066145111/Functions.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/Functions.tla)
+Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/TLAPS.tla (file:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib/TLAPS.tla)
+Parsing file /tmp/tlc-9581899234066145111/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-9581899234066145111/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-9581899234066145111/Folds.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/Folds.tla)
+Parsing file specs/ewd998/AsyncTerminationDetection.tla
+Parsing file /tmp/tlc-9581899234066145111/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-9581899234066145111/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-9581899234066145111/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module Folds
+Semantic processing of module Functions
+Semantic processing of module TLAPS
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module AsyncTerminationDetection
+Semantic processing of module EWD998
+Linting of module Folds
+Linting of module Functions
+Linting of module TLAPS
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module AsyncTerminationDetection
+Linting of module EWD998
+Starting... (2026-12-02 22:24:28)
+Finished computing initial states: 192 states generated, with 192 of them distinct.
+Starting level 2: 192 states generated, 192 distinct states found.
+Starting level 3: 1216 states generated, 800 distinct states found.
+6912 states generated, 3064 distinct states found.
+Finished in 00s at (2026-12-02 22:24:28)
+exit=0

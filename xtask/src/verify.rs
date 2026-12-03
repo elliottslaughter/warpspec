@@ -3,14 +3,19 @@
 
 pub mod bundle;
 pub mod compact;
+pub mod sanitizers;
+pub mod sany_parity;
+pub mod sany_xml;
+pub mod stress;
 pub mod sweep;
+pub mod trace_validate;
 pub mod traces;
 
 use std::fmt;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use color_eyre::eyre::{Context, Result, eyre};
+use color_eyre::eyre::{Context, Result, bail, eyre};
 use regex::Regex;
 use serde_json::Value;
 
@@ -214,17 +219,21 @@ static CHECKER_ERROR: LazyLock<Regex> =
 /// The counts in a host run's JSON summary
 pub fn summary_counts(json: &str) -> Result<(Counts, Value)> {
     let v: Value = serde_json::from_str(json).wrap_err("the host's summary is not JSON")?;
+    Ok((counts_of(&v)?, v))
+}
+
+/// The counts in a host's parsed JSON summary
+pub fn counts_of(v: &Value) -> Result<Counts> {
     let field = |k: &str| {
         v.get(k)
             .and_then(Value::as_u64)
             .ok_or_else(|| eyre!("the host's summary has no count {k}"))
     };
-    let c = Counts {
+    Ok(Counts {
         distinct: field("distinct")?,
         generated: field("generated_all")?,
         depth: field("depth")?,
-    };
-    Ok((c, v))
+    })
 }
 
 /// Parses a host run (`gen-cpu-bfs` or `gen-gpu-bfs`): its JSON summary (including liveness
@@ -381,6 +390,13 @@ pub const LOCAL_ORACLES: &[(&str, &str)] = &[
     // specs/ewd998/EWD998_N4_safety.cfg is this cfg without its PROPERTIES, which the sweep
     // skips as liveness; the spec is the same file
     ("specifications/ewd998/EWD998.cfg", "ewd998-n4-w1"),
+    // TLC cannot list Init's SUBSET (SUBSET Nodes) of 2^32 sets, so this log is of the same
+    // spec with that filter written as the equal SUBSET of the edges, the set the generator
+    // computes (spantreetest5nodes-subset/)
+    (
+        "specifications/SpanningTree/SpanTreeTest5Nodes.cfg",
+        "spantreetest5nodes-subset-w1",
+    ),
 ];
 
 /// Where an oracle came from
@@ -404,13 +420,23 @@ pub struct Oracle {
 impl Oracle {
     /// The oracle for `cfg`, in order: a single-worker TLC log in `results/tlc/examples/`,
     /// a log named in [`LOCAL_ORACLES`], then the manifest's `result` and counts; a log
-    /// without TLC's verdict is passed over
+    /// without TLC's verdict is passed over. A manifest `result` that is not a TLC verdict
+    /// is an error even when a log decides
     pub fn find(
         root: &Path,
         cfg: &str,
         result: Option<&str>,
         counts: Option<Counts>,
     ) -> Result<Self> {
+        let outcome = Outcome::from_result(result.unwrap_or(""), counts);
+        // a misspelled or empty verdict would otherwise read as "no oracle" and skip the
+        // model; only a missing result or `unknown` says TLC never finished
+        if let (Some(r), Outcome::Other(_)) = (result, &outcome)
+            && r != "unknown"
+        {
+            bail!("{cfg}: the manifest's result {r:?} is not a TLC verdict");
+        }
+
         let mut logs = vec![root.join(format!(
             "results/tlc/examples/{}-w1.log",
             crate::util::slug(cfg)
@@ -434,7 +460,7 @@ impl Oracle {
         }
 
         Ok(Self {
-            outcome: Outcome::from_result(result.unwrap_or(""), counts),
+            outcome,
             source: Source::Manifest,
         })
     }
@@ -445,5 +471,47 @@ impl Oracle {
             Source::Manifest => String::new(),
             Source::Log(name) => format!(" [{name}]"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::{Oracle, Outcome};
+
+    #[test]
+    fn manifest_result_must_be_a_verdict() {
+        // no TLC logs under the root, so the manifest's result is the oracle
+        let root = tempdir().unwrap();
+        let cfg = "specs/regress/X.cfg";
+
+        let dead = Oracle::find(root.path(), cfg, Some("deadlock failure"), None).unwrap();
+        assert_eq!(dead.outcome, Outcome::Deadlock);
+
+        let unknown = Oracle::find(root.path(), cfg, Some("unknown"), None).unwrap();
+        assert!(!unknown.outcome.comparable());
+
+        let err = Oracle::find(root.path(), cfg, Some("deadlock"), None).unwrap_err();
+        assert!(err.to_string().contains("\"deadlock\""), "{err}");
+
+        // an empty result is malformed, while a missing one means TLC never finished
+        assert!(Oracle::find(root.path(), cfg, Some(""), None).is_err());
+        let missing = Oracle::find(root.path(), cfg, None, None).unwrap();
+        assert!(!missing.outcome.comparable());
+
+        // a TLC log decides the oracle, but a misspelled result beside it is still caught
+        let corpus = "specifications/X/X.cfg";
+        let logs = root.path().join("results/tlc/examples");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(
+            logs.join(format!("{}-w1.log", crate::util::slug(corpus))),
+            "Error: Deadlock reached in the model.\n",
+        )
+        .unwrap();
+        let logged = Oracle::find(root.path(), corpus, Some("deadlock failure"), None).unwrap();
+        assert_eq!(logged.outcome, Outcome::Deadlock);
+        assert!(matches!(logged.source, super::Source::Log(_)), "{logged:?}");
+        assert!(Oracle::find(root.path(), corpus, Some("sucess"), None).is_err());
     }
 }

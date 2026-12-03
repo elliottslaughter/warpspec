@@ -1,0 +1,39 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 25 and seed 5882502062465497134 with 1 worker on 24 cores with 1820MB heap and 64MB offheap memory [pid: 901420] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-gen-quickfixes-cc5f2c1e7bc24df8/specs/regress/CrossTypeEnumErr.tla
+Parsing file /tmp/tlc-12005109587835289603/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-12005109587835289603/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-12005109587835289603/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-12005109587835289603/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-12005109587835289603/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-12005109587835289603/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-12005109587835289603/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module CrossTypeEnumErr
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module CrossTypeEnumErr
+Starting... (2026-12-02 22:05:47)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 22:05:47.
+Error: Evaluating invariant Inv failed.
+Attempted to check equality of integer 0 with non-integer:
+"on"
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+f = <<0, 0>>
+
+State 2: <Next line 7, col 9 to line 7, col 35 of module CrossTypeEnumErr>
+f = <<0, "on">>
+
+2 states generated, 2 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.
+The average outdegree of the complete state graph is 1 (minimum is 1, the maximum 1 and the 95th percentile is 1).
+Finished in 00s at (2026-12-02 22:05:47)
+Trace exploration spec path: ./CrossTypeEnumErr_TTrace_1796270746.tla

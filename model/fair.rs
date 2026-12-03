@@ -365,7 +365,7 @@ unsafe fn flag<A: At>(f: *mut u64, b: u32) -> bool {
 pub trait LiveModel {
     type St: Copy;
     /// The number of a PROPERTY's `[][A]_v` conjuncts, and the step atom of conjunct k
-    const N_ACTION: usize;
+    fn n_action() -> usize;
     fn action_atom(k: usize) -> u32;
     fn fingerprint(s: &Self::St) -> u64;
     fn slot_of(fp: u64, cap: u64) -> u64;
@@ -452,8 +452,8 @@ impl Tally {
 /// order that errs (`2k + 1`) or is false (`2k`)
 #[inline(always)]
 pub fn action_key<M: LiveModel>(code: u32, bits: *const u64) -> u64 {
-    let mut k = 0;
-    while k < M::N_ACTION {
+    let (mut k, n) = (0, M::n_action());
+    while k < n {
         let a = M::action_atom(k);
         if code == a + 1 {
             return 2 * k as u64 + 1;

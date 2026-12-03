@@ -1,0 +1,228 @@
+//! NVRTC compiles the BFS program, prelude.cuh and bfs.cuh around a small model, to PTX and
+//! to a CUBIN; skipped with a note where no NVRTC is installed. Nothing here calls the CUDA
+//! driver
+
+use warpspec_cuda::compile::{CompileError, compile, options};
+use warpspec_cuda::driver::Image;
+use warpspec_cuda::nvrtc::{Nvrtc, NvrtcError};
+use warpspec_cuda::{Model, ModelMeta};
+
+/// Two counters that each step up to 3, the shape of the generator's CUDA output
+const TOY: &str = r#"
+WS_CONST bool CHECK_DEADLOCK = true;
+
+template <typename S> WS_FN ws_u32 successors(const State& s, S& sink) {
+    ws_u32 n = 0;
+    for (ws_u32 i = 0; i < 2; i++) {
+        sink.generated();
+        if (s[i] < 3) {
+            State t = s;
+            t[i] = ws_wadd(t[i], (ws_u64)1);
+            sink.emit(t);
+            n++;
+        }
+    }
+    return n;
+}
+
+WS_FN ws_u32 invariants_hold(const State& s) { return s[0] + s[1] <= 6 ? 0u : 1u; }
+
+WS_FN ws_u64 fingerprint(const State& s) {
+    ws_u64 h = 0x9e3779b97f4a7c15ull;
+    for (ws_u32 i = 0; i < WS_W; i++) {
+        h = (h ^ s[i]) * 0xff51afd7ed558ccdull;
+        h ^= h >> 33;
+    }
+    return h == 0 ? 1 : h;
+}
+"#;
+
+const KERNELS: [&str; 5] = [
+    "ws_seed",
+    "ws_expand",
+    "ws_fingerprints",
+    "ws_filter",
+    "ws_vinsert",
+];
+
+fn nvrtc() -> Option<Nvrtc> {
+    match Nvrtc::load() {
+        Ok(n) => Some(n),
+        Err(e @ NvrtcError::Missing { .. }) => {
+            eprintln!("skipped: {e}");
+            None
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// The newest real and virtual targets this NVRTC compiles for, such as `sm_120` and
+/// `compute_120`, so the tests run with whichever toolkit is installed
+fn targets(nvrtc: &Nvrtc) -> (String, String) {
+    let archs = nvrtc.supported_archs().expect("NVRTC lists its targets");
+    let cap = archs.last().expect("NVRTC supports at least one target");
+    (format!("sm_{cap}"), format!("compute_{cap}"))
+}
+
+fn toy() -> Model {
+    Model {
+        meta: ModelMeta {
+            name: "toy".into(),
+            words: 2,
+            init: vec![0, 0],
+            init_generated: 1,
+            check_deadlock: true,
+            invariant_names: vec!["Bounded".into()],
+            inv_eval_error: 0,
+            inv_overflow: 0,
+            liveness: None,
+            symmetry: false,
+        },
+        cu: TOY.into(),
+    }
+}
+
+fn assert_no_calls(ptx: &str) {
+    let calls: Vec<&str> = ptx
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("call"))
+        .collect();
+    assert!(
+        calls.is_empty(),
+        "the PTX calls out instead of inlining: {calls:?}"
+    );
+}
+
+#[test]
+fn compiles_a_bare_kernel_to_ptx_and_cubin() {
+    let Some(nvrtc) = nvrtc() else { return };
+    let (real, virt) = targets(&nvrtc);
+    let src = r#"extern "C" __global__ void bump(unsigned long long* p) { p[threadIdx.x] += 1; }"#;
+
+    let virt = nvrtc.compile(src, "bump.cu", &options(&virt)).unwrap();
+    assert!(virt.ptx.as_deref().unwrap().contains(".entry bump("));
+    assert!(
+        virt.cubin.is_none(),
+        "a virtual architecture yields no CUBIN"
+    );
+
+    let real = nvrtc.compile(src, "bump.cu", &options(&real)).unwrap();
+    assert!(real.cubin.as_deref().unwrap().starts_with(b"\x7fELF"));
+}
+
+#[test]
+fn compiles_the_bfs_program_around_a_model() {
+    let Some(nvrtc) = nvrtc() else { return };
+    let (real, virt) = targets(&nvrtc);
+    let src = toy().source();
+
+    let compiled = nvrtc
+        .compile(&src, "toy.cu", &options(&virt))
+        .unwrap_or_else(|e| panic!("NVRTC {:?} at {}: {e}", nvrtc.version, nvrtc.path));
+    let ptx = compiled.ptx.expect("a virtual architecture yields PTX");
+    for k in KERNELS {
+        assert!(
+            ptx.contains(&format!(".entry {k}(")),
+            "no kernel {k} in the PTX"
+        );
+    }
+    assert_no_calls(&ptx);
+
+    let compiled = nvrtc.compile(&src, "toy.cu", &options(&real)).unwrap();
+    let cubin = compiled.cubin.expect("a real architecture yields a CUBIN");
+    assert!(cubin.starts_with(b"\x7fELF"));
+    // the driver's image check accepts what NVRTC makes, without calling the driver
+    Image::cubin(&cubin).unwrap();
+    for k in KERNELS {
+        // the ELF's string table names each kernel
+        assert!(
+            cubin
+                .windows(k.len() + 1)
+                .any(|w| w[..k.len()] == *k.as_bytes() && w[k.len()] == 0)
+        );
+    }
+}
+
+#[test]
+fn reports_the_log_when_the_model_does_not_compile() {
+    let Some(nvrtc) = nvrtc() else { return };
+    let (_, virt) = targets(&nvrtc);
+    let mut model = toy();
+    model.cu = model.cu.replace("return n;", "return m;");
+    match nvrtc.compile(&model.source(), "broken.cu", &options(&virt)) {
+        Err(NvrtcError::Compile { log }) => assert!(log.contains("\"m\""), "{log}"),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("a model using an undefined name compiled"),
+    }
+}
+
+#[test]
+fn compiles_a_64_bit_model_without_128_bit_integers() {
+    let Some(nvrtc) = nvrtc() else { return };
+    let (real, _) = targets(&nvrtc);
+    // the options on Windows, where NVRTC refuses --device-int128 for want of MSVC support
+    let opts: Vec<String> = options(&real)
+        .into_iter()
+        .filter(|o| o != "--device-int128")
+        .collect();
+    let compiled = nvrtc
+        .compile(&toy().source(), "toy.cu", &opts)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ptx = compiled.ptx.expect("PTX");
+    for k in KERNELS {
+        assert!(ptx.contains(&format!(".entry {k}(")), "no kernel {k}");
+    }
+}
+
+/// The prelude's 128-bit bit counts and 16-bit products, which tests/prelude.rs checks on the
+/// host, compile under NVRTC too
+#[test]
+#[cfg(not(windows))]
+fn compiles_the_wide_and_narrow_integer_helpers() {
+    let Some(nvrtc) = nvrtc() else { return };
+    let (real, _) = targets(&nvrtc);
+    let mut model = toy();
+    model.cu = model.cu.replace(
+        "WS_FN ws_u32 invariants_hold(const State& s) { return s[0] + s[1] <= 6 ? 0u : 1u; }",
+        "WS_FN ws_u32 invariants_hold(const State& s) {
+    ws_u128 x = ((ws_u128)s[0] << 64) | s[1];
+    ws_u32 bits = ws_count_ones(x) + ws_trailing_zeros(x) + ws_leading_zeros((ws_i128)x);
+    ws_i16 p = ws_wmul((ws_i16)s[0], (ws_i16)s[1]);
+    return bits + (ws_u32)(ws_u16)p <= 1000 ? 0u : 1u;
+}",
+    );
+    assert!(model.cu.contains("ws_u128 x"), "the toy's invariant moved");
+    let compiled = nvrtc
+        .compile(&model.source(), "wide.cu", &options(&real))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(compiled.cubin.is_some());
+}
+
+/// A target the installed NVRTC dropped (or never had) is refused before compiling, with the
+/// targets it does have
+#[test]
+fn refuses_a_target_nvrtc_does_not_support() {
+    let Some(nvrtc) = nvrtc() else { return };
+    let archs = nvrtc.supported_archs().expect("NVRTC lists its targets");
+    match compile(&nvrtc, &toy(), "sm_10", None) {
+        Err(e @ CompileError::UnsupportedArch { .. }) => {
+            let CompileError::UnsupportedArch {
+                arch, supported, ..
+            } = &e
+            else {
+                unreachable!()
+            };
+            assert_eq!(arch, "sm_10");
+            assert_eq!(supported, &archs);
+            let msg = e.to_string();
+            assert!(msg.contains("does not compile for sm_10"), "{msg}");
+            assert!(
+                msg.contains(&format!("sm_{}", archs.last().unwrap())),
+                "{msg}"
+            );
+        }
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("NVRTC compiled for sm_10"),
+    }
+}

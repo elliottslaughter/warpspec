@@ -12,6 +12,7 @@ description: Model-check a protocol, state machine or concurrent algorithm by wr
 ```bash
 # --skill-dir also installs this skill, as DIR/warpspec
 curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/install.sh | sh -s -- --skill-dir ~/.claude/skills
+# on Windows x64 (PowerShell):     & ([scriptblock]::Create((irm https://github.com/praveenperera/warpspec/releases/latest/download/install.ps1)))
 # or with npm (Node 18 or newer):  npm install -g warpspec
 # or without installing:           npx warpspec check Spec.tla --json
 # or with cargo-binstall, one crate at a time:
@@ -20,7 +21,7 @@ curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/in
 # or from a checkout:      cargo install --path cli && cargo install --path gen  # Rust 1.89 or newer
 ```
 
-Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler, because the checker compiles every spec to native code. Only the first run builds dependencies; after that a new spec compiles in a second or two, and an unchanged one starts immediately.
+A CPU check needs nothing else: the checker compiles each spec to native code in-process, liveness `PROPERTIES` included. A check run with `--cpu-backend rustc`, or a rare spec the in-process compiler cannot lower (such as one whose state is wider than 64 words), also needs `cargo` (Rust 1.88 or newer) and a C compiler (the Visual Studio C++ build tools on Windows); the first such run builds dependencies, after which a new spec compiles in a second or two. Without cargo, such a check stops and says why it needed it.
 
 ## Workflow
 
@@ -32,16 +33,17 @@ Each run also needs `cargo` (Rust 1.88 or newer) and a C compiler, because the c
 |---:|---|---|---|
 | 0 | `ok` | Every reachable state satisfies every invariant and property | Increase the bounds, or add invariants / liveness properties |
 | 12 | `violation` | `violation.property` (an invariant, initial property or action property) failed; on invariant violations, `trace` holds a shortest counterexample | Inspect `trace` to see the exact failing interleaving and fix the design (or the invariant) |
-| 13 | `violation` | `violation.kind` is `temporal`: temporal `violation.property` failed (`lasso` gives `stem` and `cycle`) | Check fairness (`WF`/`SF`) or fix the liveness bug |
-| 11 | `deadlock` | A reachable state has no successor; `trace` holds a shortest path to it | Inspect `trace`, add the missing action, or `CHECK_DEADLOCK FALSE` if stopping is intended |
+| 13 | `violation` | `violation.kind` is `temporal`: temporal `violation.property` failed (`violation.lasso` gives the `stem` and `cycle` lengths, `lasso_trace` their states) | Inspect `lasso_trace`, then check fairness (`WF`/`SF`) or fix the liveness bug |
+| 11 | `deadlock` | A reachable state has no successor; `trace` holds a shortest path to it | Inspect `trace`, add the missing action, or `CHECK_DEADLOCK FALSE` (or `--no-deadlock`, which keeps the cached runner) if stopping is intended |
 | 10 | `error` | `error.kind` is `assumption`: an ASSUME is false | Fix the constants in the cfg, or the ASSUME |
 | 76 | `error` | `error.kind`: `evaluation` (an invariant raised an error, such as a failed Assert) or `encoding_overflow` with `error.invariant` set | See `error.hint` |
-| 75 | `error` | `error.kind` is `encoding_overflow`: computing a successor failed, or a value outgrew its inferred type | See `error.hint` |
-| 1 | `stopped` | `error.kind`: `generation` (unsupported construct; message names it), `capacity` (table full), `build`, `gpu_unavailable` or `usage` | Rewrite the construct, raise `--slots` / use `--compact`, or pass `--cpu` |
+| 75 | `error` | `error.kind` is `encoding_overflow`: computing a successor failed, or a value outgrew its inferred type; `error.action` names the action and `trace` leads to the state it failed from | See `error.hint` |
+| 3 | `paused` | Ctrl-C or SIGTERM paused a `--checkpoint` run; `stats` count the search so far and `checkpoint.dir` holds it | Rerun the same command with `--recover DIR` in place of `--checkpoint DIR` to finish it |
+| 1 | `stopped` | `error.kind`: `generation` (unsupported construct; message names it), `capacity` (table or GPU frontier full), `build`, `gpu_unavailable` or `usage` | Rewrite the construct, raise `--slots` / use `--compact` (or `--frontier` for a full frontier), or pass `--cpu` |
 
 4. On success, `stats.distinct`, `stats.generated` and `stats.depth` match TLC exactly. Use them to check that the model explores what you meant: a tiny `distinct` usually means the guards are too strict. If `unchecked_assumptions` is not empty, the generator could not evaluate those ASSUMEs, which TLC checks before the search; the pass holds only if they are TRUE, so confirm them with TLC or rewrite them as constant expressions.
 
-5. On invariant or deadlock violations, `warpspec` reconstructs a shortest counterexample trace (`trace` in `--json`, TLC-style state dump in human output; pass `--no-trace` to skip or `--trace-limit N` to cap). Liveness violations report the property name and `lasso` (`stem`, `cycle`) rather than decoded states.
+5. On invariant or deadlock violations, or an error computing a successor (exit 75), `warpspec` reconstructs a shortest counterexample trace (`trace` in `--json`, TLC-style state dump in human output; pass `--no-trace` to skip or `--trace-limit N` to cap). To see every failing invariant at once, pass `--continue` (CPU only): the search covers the whole state space, and `violations` in `--json` lists each failing invariant, deadlock or encoding overflow with how many states failed that way (`states`), the length of its shortest trace (`depth`) and that `trace`; the exit code is the highest-ranked failure's. Liveness violations print a lasso: `lasso_trace.stem` leads from an initial state into `lasso_trace.cycle`, which repeats forever, and `lasso_trace.back_to` names the step that closes the cycle (`action` is `Stuttering` when the last state stays put forever). Each state has the same `vars`/`tla` shape as a `trace` step. When the cfg names an `ALIAS`, each step's `vars`/`tla` hold the ALIAS record's fields as TLC prints them, `unaliased` holds the state's own variables, `alias.warnings` names states TLC prints unaliased (an evaluation error or a non-record), and `alias.error` names states warpspec could not alias and why.
 
 ## Spec template
 
@@ -93,23 +95,32 @@ INVARIANTS TypeOK MutualExclusion
 - Give every variable a type in a `TypeOK`-style invariant (`x \in S`, `f \in [D -> R]`, `s \in Seq(S)` together with a length bound such as `Len(s) <= 3`, `m \in SUBSET Msgs`). Otherwise the generator infers types from Init and Next.
 - Keep the state finite. Bound counters with a `CONSTRAINT` (`StateConstraint == clock[p] <= MaxClock`) or in `TypeOK`. An unbounded integer gets 5 bits (`--int-bits N` widens it), and a value outside its type is reported as `encoding_overflow`.
 - Use model values (`p1`, `p2`) for process ids, and `SYMMETRY` in the cfg to cut the state space when the processes are interchangeable.
-- Liveness properties, `WF`/`SF` fairness, and initial/action `PROPERTY` checks run on the CPU (`--cpu`, or pass `--skip-liveness` for safety only / GPU runs). Liveness under `SYMMETRY` and `VIEW` are refused.
+- Liveness properties, `WF`/`SF` fairness, and initial/action `PROPERTY` checks run on the CPU (`--cpu`, or pass `--skip-liveness` for safety only / GPU runs). Under `SYMMETRY`, temporal properties are checked over every state, so their verdict and counterexample can differ from TLC's (TLC checks the reduced graph, which can miss or invent violations); counts still match TLC's reduced search. `VIEW` is refused.
 - `CommunityModules`, `TLCExt` and `Randomization` are built in; use `--lib DIR` only for local or custom extra modules.
 - A `generation` error names the construct the generator couldn't lower. Rewrite that expression in plainer TLA+ (an explicit set, a bounded quantifier, no unbounded `Seq(S)` membership without a length bound) and rerun.
 
 ## Scaling up
 
 - Increase one constant at a time; distinct states usually grow geometrically. The JSON gives `stats.seconds` and `stats.distinct_per_s` so you can extrapolate.
-- `--threads N` sets the CPU thread count (default: all cores). `--slots N` (or `2^k`) sizes the fingerprint table: 8 bytes a slot, and the default is 2^27 slots (1 GiB). Keep it at least 1.5× the expected distinct states. `--compact 2^k` stores states in about 6 bytes each instead.
+- `--threads N` sets the CPU thread count (default: all cores). On the CPU the fingerprint table sizes itself: it starts at 8 MiB, doubles as the search fills it, and past half the available memory the run moves to the compact set and spills to files in the cache directory, with exact counts, so leave the sizing flags out. `--slots N` (or `2^k`) fixes the table at N slots of 8 bytes instead, and the run stops with a capacity error once it fills (on the GPU the table is fixed, 2^27 slots by default). `--compact 2^k` stores states in about 6 bytes each, and `--compact 2^k --spill DIR` (on a fast disk) lets such a run outgrow it into host memory and then files; spilling is slower. For a long CPU run, `--checkpoint DIR` saves the search every `--checkpoint-interval` seconds (default 300) and when Ctrl-C or SIGTERM pauses it (exit 3); `--recover DIR` continues it with the same spec, cfg and flags to the same result. A new `--checkpoint DIR` must be new or empty. A checkpointed run keeps a fixed table (2^27 slots unless `--slots` sets it), so it does not grow or spill on its own.
+- `--dfid N` checks only behaviors of at most N states, depth first on one CPU thread, as TLC's `-dfid N` does. It finds a shallow bug in a model too large to check in full, with no frontier to hold. `stats.dfid.complete` is `false` when states deeper than N were left unexplored, so a pass covers only that depth, and a deadlock only one state short of it. Its `generated` count includes every state each deepening iteration expanded again.
+- When a model is too large to search, `--simulate` walks random behaviors instead (TLC's `-simulate`) to hunt for deep bugs: `--num-traces N` behaviors (default 10000) of up to `--depth N` steps (default 100). It checks invariants and deadlock on the CPU (pass `--skip-liveness` if the cfg has `PROPERTIES`). A failure exits with the usual code and its behavior as `trace`. The report prints the `--seed` it used (`simulation.seed` in `--json`); rerun with that seed to repeat the same behaviors on any thread count. A pass only means no sampled behavior failed.
+- `--coverage` lists, per action, the states it generated and how many were new (`coverage` in `--json`); an action at 0 generated never fired (or, when the run reports successors the CONSTRAINT pruned, fired only into pruned states), which usually means a guard is too strict or a constant too small. `--dump-dot PATH` writes the state graph as Graphviz DOT for small models. Both run on the CPU.
 - `--gpu` runs on an NVIDIA GPU, 10–40× faster than the CPU on large models. The first run of each spec compiles kernels with cuda-oxide (installed by `cargo xtask build install-oxide` in a checkout), which takes minutes. If anything is missing, the error is a one-line setup hint. Without `--cpu` or `--gpu`, the checker uses a GPU when one and the toolchain are present, and the CPU otherwise.
 
 ## Useful flags
 
 ```
-warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--threads N|auto] [--slots N] [--compact BUCKETS]
-              [--skip-liveness] [--no-trace] [--trace-limit N] [--lib DIR]... [--int-bits N]
+warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--cpu-backend auto|jit|c|rustc]
+              [--threads N|auto] [--slots N] [--compact BUCKETS]
+              [--frontier N] [--spill DIR [--spill-ram BYTES]] [--dfid MAX_DEPTH]
+              [--checkpoint DIR [--checkpoint-interval SECS]] [--recover DIR]
+              [--skip-liveness] [--no-deadlock] [--no-trace]
+              [--trace-limit N] [--continue] [--lib DIR]... [--int-bits N]
+              [--simulate [--num-traces N] [--depth N] [--seed N]]
+              [--coverage] [--dump-dot PATH]
               [--json] [--cache-dir DIR] [--no-cache]
 warpspec gen Spec.tla Spec.cfg Out.rs      # only the generated Rust, to see how a spec was lowered
 ```
 
-Compiled models are cached in `~/.cache/warpspec` (override with `--cache-dir` or `WARPSPEC_CACHE_DIR`). Delete that directory to reclaim space.
+Compiled models are cached in `~/.cache/warpspec`, or `%LOCALAPPDATA%\warpspec` on Windows (override with `--cache-dir` or `WARPSPEC_CACHE_DIR`). Delete that directory to reclaim space.

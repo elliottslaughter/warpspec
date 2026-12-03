@@ -1,0 +1,23 @@
+{
+  "name": "warpspec-darwin-x64",
+  "version": "0.1.0",
+  "description": "The macOS on Intel binaries for warpspec: warpspec and its generator, tla-gpu-gen",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "warpspec",
+    "tla-gpu-gen",
+    "LICENSE",
+    "THIRD_PARTY_LICENSES.md"
+  ],
+  "license": "Apache-2.0",
+  "preferUnplugged": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/praveenperera/warpspec.git"
+  }
+}

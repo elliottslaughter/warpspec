@@ -1,0 +1,32 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running depth-first search Model-Checking with fp 67 and seed 4088689503869044204 with 1 worker on 24 cores with 3641MB heap and 64MB offheap memory [pid: 1426765] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit).
+Parsing file specs/paxos_commit/TCommit.tla
+Parsing file /tmp/tlc-13492229889221625073/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-13492229889221625073/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-13492229889221625073/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-13492229889221625073/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-13492229889221625073/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/FiniteSets.tla (file:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib/FiniteSets.tla)
+Parsing file /tmp/tlc-13492229889221625073/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module TCommit
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module TCommit
+Starting... (2026-12-02 22:24:27)
+Finished computing initial states: 1 states generated, with 1 of them distinct.
+Starting level 2: 1 states generated, 1 distinct states found.
+Starting level 3: 7 states generated, 7 distinct states found.
+Starting level 4: 40 states generated, 19 distinct states found.
+Starting level 5: 109 states generated, 27 distinct states found.
+Starting level 6: 193 states generated, 30 distinct states found.
+Starting level 7: 280 states generated, 33 distinct states found.
+359 states generated, 34 distinct states found.
+Finished in 00s at (2026-12-02 22:24:27)
+exit=0

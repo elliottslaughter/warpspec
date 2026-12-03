@@ -1,0 +1,36 @@
+[package]
+name = "warpspec-metal"
+description = "Metal BFS backend for warpspec on Apple silicon: MSL kernels compiled in-process, no per-spec rustc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+warpspec-lir = { path = "../lir" }
+
+# the backend itself exists only on macOS; elsewhere the crate is its platform-independent
+# model metadata, so Linux builds and tests never see objc2
+[target.'cfg(target_os = "macos")'.dependencies]
+eyre = "0.6"
+warpspec-trace = { path = "../trace" }
+serde_json = { version = "1", features = ["preserve_order"] }
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSError", "NSProcessInfo"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "MTLAllocation",
+    "MTLArgument",
+    "MTLBuffer",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLComputeCommandEncoder",
+    "MTLComputePipeline",
+    "MTLDevice",
+    "MTLLibrary",
+    "MTLResource",
+    "MTLTypes",
+] }

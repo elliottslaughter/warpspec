@@ -1,0 +1,973 @@
+//! Lowering to the generator's expression tree: each rule on a small module, the instance
+//! expansion, the tree walkers, and every module of every spec SANY accepts in the repo
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use warpspec_syntax::lower::{
+    self, Ast, Bound, DECIMAL, Decl, Def, Instance, Module, PathEl, UNBOUNDED, children,
+    map_children, parse_module, spelling,
+};
+use warpspec_syntax::{Library, Phase, check_file};
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crate is in the repository")
+        .to_path_buf()
+}
+
+fn lower_src(src: &str) -> Module {
+    parse_module("Test", src).unwrap_or_else(|err| panic!("{err}"))
+}
+
+fn def<'a>(m: &'a Module, name: &str) -> &'a Def {
+    m.defs
+        .iter()
+        .find(|d| d.name == name)
+        .unwrap_or_else(|| panic!("no definition {name} in {:?}", names(m)))
+}
+
+fn body<'a>(m: &'a Module, name: &str) -> &'a Ast {
+    &def(m, name).body
+}
+
+fn names(m: &Module) -> Vec<&str> {
+    m.defs.iter().map(|d| d.name.as_str()).collect()
+}
+
+fn id(n: &str) -> Ast {
+    Ast::Ident(n.to_owned())
+}
+
+fn num(n: i64) -> Ast {
+    Ast::Num(n)
+}
+
+fn apply(n: &str, args: Vec<Ast>) -> Ast {
+    Ast::Apply(n.to_owned(), args)
+}
+
+fn bin(op: &'static str, l: Ast, r: Ast) -> Ast {
+    Ast::Bin(op, Box::new(l), Box::new(r))
+}
+
+fn bound(n: &str, set: Ast) -> Bound {
+    Bound {
+        names: vec![n.to_owned()],
+        tuple: false,
+        set,
+    }
+}
+
+fn plain(name: &str, body: Ast) -> Rc<Def> {
+    Rc::new(Def {
+        name: name.to_owned(),
+        params: vec![],
+        op_arity: vec![],
+        body,
+    })
+}
+
+#[test]
+fn operators_take_one_spelling() {
+    let m = lower_src(
+        r#"---- MODULE Test ----
+Ne == 1 /= 2 /\ 1 # 2 /\ 1 ≠ 2
+Le == 1 =< 2 /\ 1 <= 2 /\ 1 \leq 2 /\ 1 >= 2 /\ 1 \geq 2
+Eq == (TRUE <=> FALSE) /\ (TRUE \equiv FALSE)
+Sets == ({1} \cup {2}) \union {3} = (({1} \cap {2}) \intersect {}) \ {3}
+Neg == ~TRUE /\ \lnot TRUE /\ \neg FALSE /\ -1 = 0
+Misc == (1 :> 2) @@ (3 :> 4) /\ <<1>> \o <<2>> /\ 7 \div 2 /\ 7 % 2 /\ 2 ^ 3
+Bits == 5 | 3
+Cdot == A \cdot B
+===="#,
+    );
+    let ne = bin("#", num(1), num(2));
+    assert_eq!(*body(&m, "Ne"), Ast::And(vec![ne.clone(), ne.clone(), ne]));
+    assert_eq!(
+        *body(&m, "Le"),
+        Ast::And(vec![
+            bin("<=", num(1), num(2)),
+            bin("<=", num(1), num(2)),
+            bin("<=", num(1), num(2)),
+            bin(">=", num(1), num(2)),
+            bin(">=", num(1), num(2)),
+        ])
+    );
+    let iff = bin("<=>", Ast::Bool(true), Ast::Bool(false));
+    assert_eq!(*body(&m, "Eq"), Ast::And(vec![iff.clone(), iff]));
+    let set = |n| Ast::SetEnum(vec![num(n)]);
+    assert_eq!(
+        *body(&m, "Sets"),
+        bin(
+            "=",
+            bin("\\cup", bin("\\cup", set(1), set(2)), set(3)),
+            bin(
+                "\\",
+                bin("\\cap", bin("\\cap", set(1), set(2)), Ast::SetEnum(vec![])),
+                set(3)
+            )
+        )
+    );
+    let t = || Ast::Bool(true);
+    assert_eq!(
+        *body(&m, "Neg"),
+        Ast::And(vec![
+            Ast::Not(Box::new(t())),
+            Ast::Not(Box::new(t())),
+            Ast::Not(Box::new(Ast::Bool(false))),
+            bin("=", Ast::Neg(Box::new(num(1))), num(0)),
+        ])
+    );
+    let Ast::And(misc) = body(&m, "Misc") else {
+        panic!("{:?}", body(&m, "Misc"))
+    };
+    let ops: Vec<&str> = misc
+        .iter()
+        .map(|x| match x {
+            Ast::Bin(op, ..) => *op,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(ops, ["@@", "\\o", "\\div", "%", "^"]);
+    // operators tla-mc could not lex keep SANY's canonical spelling
+    assert_eq!(*body(&m, "Bits"), bin("|", num(5), num(3)));
+    assert_eq!(*body(&m, "Cdot"), bin("\\cdot", id("A"), id("B")));
+    assert_eq!(spelling("\\union"), Some("\\cup"));
+    assert_eq!(spelling("∪"), Some("\\cup"));
+    assert_eq!(spelling("\\times"), Some("\\X"));
+    assert_eq!(spelling("(+)"), Some("\\oplus"));
+    assert_eq!(spelling("Foo"), None);
+}
+
+#[test]
+fn junctions_bounds_and_binders() {
+    let m = lower_src(
+        r#"---- MODULE Test ----
+VARIABLES x, y
+Bullets == /\ x = 1
+           /\ \/ y = 2
+              \/ y = 3
+Infix == x = 1 /\ y = 2 /\ x = y
+Grouped == (x = 1 /\ y = 2) /\ x = y
+Q == \A a, b \in {1, 2}, <<c, d>> \in {<<1, 2>>} : a = c
+U == \E z : z = x
+Ch == CHOOSE v : v = 1
+ChIn == CHOOSE <<v, w>> \in {<<1, 2>>} : v = w
+Filter == {<<a, b>> \in {<<1, 2>>} : a < b}
+Map == {a + b : a, b \in {1}}
+Fn == [a, b \in {1} |-> a + b]
+Prod == {1} \X {2} \X {3}
+Nested == ({1} \X {2}) \X {3}
+TQ == \EE t : t = x
+===="#,
+    );
+    let x1 = bin("=", id("x"), num(1));
+    let y2 = bin("=", id("y"), num(2));
+    assert_eq!(
+        *body(&m, "Bullets"),
+        Ast::And(vec![
+            x1.clone(),
+            Ast::Or(vec![y2.clone(), bin("=", id("y"), num(3))])
+        ])
+    );
+    let xy = bin("=", id("x"), id("y"));
+    let flat = Ast::And(vec![x1.clone(), y2.clone(), xy.clone()]);
+    assert_eq!(*body(&m, "Infix"), flat);
+    // an infix conjunction extends a list on its left, parenthesized or not, as in tla-mc
+    assert_eq!(*body(&m, "Grouped"), flat);
+    let pair = Ast::SetEnum(vec![num(1), num(2)]);
+    assert_eq!(
+        *body(&m, "Q"),
+        Ast::Quant(
+            true,
+            vec![
+                bound("a", pair.clone()),
+                bound("b", pair),
+                Bound {
+                    names: vec!["c".into(), "d".into()],
+                    tuple: true,
+                    set: Ast::SetEnum(vec![Ast::Tuple(vec![num(1), num(2)])]),
+                },
+            ],
+            Box::new(bin("=", id("a"), id("c"))),
+        )
+    );
+    assert_eq!(
+        *body(&m, "U"),
+        Ast::Quant(
+            false,
+            vec![bound("z", id(UNBOUNDED))],
+            Box::new(bin("=", id("z"), id("x")))
+        )
+    );
+    assert_eq!(
+        *body(&m, "Ch"),
+        Ast::Choose(
+            Box::new(bound("v", id(UNBOUNDED))),
+            Box::new(bin("=", id("v"), num(1)))
+        )
+    );
+    let pairs = Ast::SetEnum(vec![Ast::Tuple(vec![num(1), num(2)])]);
+    let vw = Bound {
+        names: vec!["v".into(), "w".into()],
+        tuple: true,
+        set: pairs.clone(),
+    };
+    assert_eq!(
+        *body(&m, "ChIn"),
+        Ast::Choose(Box::new(vw), Box::new(bin("=", id("v"), id("w"))))
+    );
+    let ab = Bound {
+        names: vec!["a".into(), "b".into()],
+        tuple: true,
+        set: pairs,
+    };
+    assert_eq!(
+        *body(&m, "Filter"),
+        Ast::SetFilter(Box::new(ab), Box::new(bin("<", id("a"), id("b"))))
+    );
+    let one = Ast::SetEnum(vec![num(1)]);
+    let sum = bin("+", id("a"), id("b"));
+    assert_eq!(
+        *body(&m, "Map"),
+        Ast::SetMap(
+            Box::new(sum.clone()),
+            vec![bound("a", one.clone()), bound("b", one.clone())]
+        )
+    );
+    assert_eq!(
+        *body(&m, "Fn"),
+        Ast::FuncCons(
+            vec![bound("a", one.clone()), bound("b", one)],
+            Box::new(sum)
+        )
+    );
+    let s = |n| Ast::SetEnum(vec![num(n)]);
+    assert_eq!(*body(&m, "Prod"), Ast::Product(vec![s(1), s(2), s(3)]));
+    // unlike tla-mc, a parenthesized product stays a pair, as TLA+ means it
+    assert_eq!(
+        *body(&m, "Nested"),
+        Ast::Product(vec![Ast::Product(vec![s(1), s(2)]), s(3)])
+    );
+    assert_eq!(
+        *body(&m, "TQ"),
+        Ast::Temporal(
+            "\\EE",
+            vec![Ast::Lambda(
+                vec!["t".into()],
+                Box::new(bin("=", id("t"), id("x")))
+            )]
+        )
+    );
+}
+
+#[test]
+fn actions_temporal_forms_and_records() {
+    let m = lower_src(
+        r#"---- MODULE Test ----
+VARIABLES x, r
+vars == <<x, r>>
+A == x' = x + 1 /\ UNCHANGED r
+Sq == [A]_vars
+Ang == <<A>>_x
+Fair == WF_vars(A) /\ SF_<<x>>(A)
+Live == []<>(x = 1) /\ (x = 0 ~> x = 1) /\ ENABLED A
+Rec == [r EXCEPT !.f[1] = @ + 1, ![2].g = 0]
+Lit == [f |-> 1, g |-> "é"] /\ r \in [f : {1}] /\ r \in [{1} -> {2}] /\ r.f = 1
+Set == SUBSET {1} /\ UNION {{1}} /\ DOMAIN r
+If == IF x = 0 THEN 1 ELSE CASE x = 1 -> 2 [] OTHER -> 3
+Nums == \b101 + \o17 + \h1F + 1.5
+Lab == lab :: x = 1
+===="#,
+    );
+    assert_eq!(
+        *body(&m, "A"),
+        Ast::And(vec![
+            bin(
+                "=",
+                Ast::Prime(Box::new(id("x"))),
+                bin("+", id("x"), num(1))
+            ),
+            Ast::Unchanged(Box::new(id("r"))),
+        ])
+    );
+    assert_eq!(
+        *body(&m, "Sq"),
+        Ast::BoxAction(Box::new(id("A")), Box::new(id("vars")))
+    );
+    assert_eq!(
+        *body(&m, "Ang"),
+        Ast::Temporal("<<>>_", vec![id("A"), id("x")])
+    );
+    assert_eq!(
+        *body(&m, "Fair"),
+        Ast::And(vec![
+            Ast::Temporal("WF", vec![id("vars"), id("A")]),
+            Ast::Temporal("SF", vec![Ast::Tuple(vec![id("x")]), id("A")]),
+        ])
+    );
+    let x_is = |n| bin("=", id("x"), num(n));
+    assert_eq!(
+        *body(&m, "Live"),
+        Ast::And(vec![
+            Ast::Temporal("[]", vec![Ast::Temporal("<>", vec![x_is(1)])]),
+            Ast::Temporal("~>", vec![x_is(0), x_is(1)]),
+            Ast::Temporal("ENABLED", vec![id("A")]),
+        ])
+    );
+    assert_eq!(
+        *body(&m, "Rec"),
+        Ast::Except(
+            Box::new(id("r")),
+            vec![
+                (
+                    vec![PathEl::Field("f".into()), PathEl::Idx(vec![num(1)])],
+                    bin("+", Ast::At, num(1))
+                ),
+                (
+                    vec![PathEl::Idx(vec![num(2)]), PathEl::Field("g".into())],
+                    num(0)
+                ),
+            ]
+        )
+    );
+    let Ast::And(lit) = body(&m, "Lit") else {
+        panic!()
+    };
+    // a string keeps its Unicode characters
+    assert_eq!(
+        lit[0],
+        Ast::Record(vec![
+            ("f".into(), num(1)),
+            ("g".into(), Ast::Str("é".into()))
+        ])
+    );
+    assert_eq!(
+        lit[1],
+        bin(
+            "\\in",
+            id("r"),
+            Ast::RecordSet(vec![("f".into(), Ast::SetEnum(vec![num(1)]))])
+        )
+    );
+    assert!(matches!(&lit[2], Ast::Bin("\\in", _, f) if matches!(**f, Ast::FuncSet(..))));
+    assert_eq!(
+        lit[3],
+        bin("=", Ast::Field(Box::new(id("r")), "f".into()), num(1))
+    );
+    let Ast::And(set) = body(&m, "Set") else {
+        panic!()
+    };
+    let kinds: Vec<&str> = set
+        .iter()
+        .map(|x| match x {
+            Ast::Prefix(k, _) => *k,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(kinds, ["SUBSET", "UNION", "DOMAIN"]);
+    assert_eq!(
+        *body(&m, "If"),
+        Ast::If(
+            Box::new(x_is(0)),
+            Box::new(num(1)),
+            Box::new(Ast::Case(vec![(x_is(1), num(2))], Some(Box::new(num(3)))))
+        )
+    );
+    let decimal = apply(DECIMAL, vec![Ast::Str("1.5".into())]);
+    // SANY's `+` is left-associative
+    assert_eq!(
+        *body(&m, "Nums"),
+        bin("+", bin("+", bin("+", num(5), num(15)), num(31)), decimal)
+    );
+    assert_eq!(*body(&m, "Lab"), x_is(1));
+}
+
+#[test]
+fn names_arguments_and_operator_arguments() {
+    let m = lower_src(
+        r#"---- MODULE Test ----
+F(op(_, _), a) == op(a, a)
+G(f) == f[1, 2]
+Apply == F(+, 1) /\ F(LAMBDA p, q : p * q, 2) /\ F(\cup, {1})
+Qualified == I!Op /\ I!J!Op(1) /\ P(1)!Op(2) /\ D!2 /\ T!:
+===="#,
+    );
+    let f = def(&m, "F");
+    assert_eq!(f.params, ["op", "a"]);
+    assert_eq!(f.op_arity, [2, 0]);
+    assert_eq!(f.body, apply("op", vec![id("a"), id("a")]));
+    assert_eq!(
+        *body(&m, "G"),
+        Ast::App(Box::new(id("f")), vec![num(1), num(2)])
+    );
+    let lam = |op: &'static str| {
+        Ast::Lambda(
+            vec!["$l".into(), "$r".into()],
+            Box::new(bin(op, id("$l"), id("$r"))),
+        )
+    };
+    assert_eq!(
+        *body(&m, "Apply"),
+        Ast::And(vec![
+            apply("F", vec![lam("+"), num(1)]),
+            apply(
+                "F",
+                vec![
+                    Ast::Lambda(
+                        vec!["p".into(), "q".into()],
+                        Box::new(bin("*", id("p"), id("q")))
+                    ),
+                    num(2)
+                ]
+            ),
+            apply("F", vec![lam("\\cup"), Ast::SetEnum(vec![num(1)])]),
+        ])
+    );
+    assert_eq!(
+        *body(&m, "Qualified"),
+        Ast::And(vec![
+            id("I!Op"),
+            apply("I!J!Op", vec![num(1)]),
+            apply("P!Op", vec![num(1), num(2)]),
+            id("D!2"),
+            id("T!:"),
+        ])
+    );
+}
+
+#[test]
+fn function_definitions_become_app_operators() {
+    let m = lower_src(
+        r#"---- MODULE Test ----
+EXTENDS Naturals
+fact[n \in Nat] == IF n = 0 THEN 1 ELSE n * fact[n - 1]
+sq[n \in Nat] == n * n
+pair[a, b \in Nat] == a + b
+===="#,
+    );
+    assert_eq!(
+        names(&m),
+        ["fact!app", "fact", "sq!app", "sq", "pair!app", "pair"]
+    );
+    let nat = id("Nat");
+    let arg = id("$arg");
+    // the recursive call goes through `fact!app`, and the function is built from it
+    assert_eq!(
+        *body(&m, "fact"),
+        Ast::FuncCons(
+            vec![bound("n", nat.clone())],
+            Box::new(apply("fact!app", vec![id("n")]))
+        )
+    );
+    let app = def(&m, "fact!app");
+    assert_eq!(app.params, ["$arg"]);
+    assert_eq!(app.op_arity, [0]);
+    assert_eq!(
+        app.body,
+        Ast::Case(
+            vec![(
+                Ast::And(vec![bin("\\in", arg.clone(), nat.clone())]),
+                Ast::Let(
+                    vec![plain("n", arg.clone())],
+                    Box::new(Ast::If(
+                        Box::new(bin("=", id("n"), num(0))),
+                        Box::new(num(1)),
+                        Box::new(bin(
+                            "*",
+                            id("n"),
+                            apply("fact!app", vec![bin("-", id("n"), num(1))])
+                        )),
+                    ))
+                )
+            )],
+            None
+        )
+    );
+    // a function that does not mention itself still gets the operator, with its body as is
+    let Ast::Case(arms, None) = body(&m, "sq!app") else {
+        panic!()
+    };
+    assert_eq!(
+        arms[0].1,
+        Ast::Let(
+            vec![plain("n", arg.clone())],
+            Box::new(bin("*", id("n"), id("n")))
+        )
+    );
+    // two bounds take the argument apart as a pair
+    let nth = |i| Ast::App(Box::new(arg.clone()), vec![num(i)]);
+    assert_eq!(
+        *body(&m, "pair"),
+        Ast::FuncCons(
+            vec![bound("a", nat.clone()), bound("b", nat.clone())],
+            Box::new(apply("pair!app", vec![Ast::Tuple(vec![id("a"), id("b")])]))
+        )
+    );
+    let Ast::Case(arms, None) = body(&m, "pair!app") else {
+        panic!()
+    };
+    assert_eq!(
+        arms[0].0,
+        Ast::And(vec![
+            bin("\\in", nth(1), nat.clone()),
+            bin("\\in", nth(2), nat)
+        ])
+    );
+}
+
+#[test]
+fn module_structure() {
+    let m = lower_src(
+        r#"---- MODULE Test ----
+EXTENDS Naturals, Sequences
+CONSTANTS N, F(_, _), _ ** _
+VARIABLE x
+RECURSIVE R(_)
+R(n) == IF n = 0 THEN 0 ELSE R(n - 1)
+LOCAL Hidden == 1
+a \prec b == a < b
+ASSUME N > 0
+ASSUME Pos == N >= 1
+I == INSTANCE Inner WITH v <- x
+LOCAL INSTANCE Other
+P(k) == INSTANCE Inner WITH v <- k
+THEOREM Thm == N > 0
+PROOF OBVIOUS
+THEOREM ASSUME NEW c PROVE c = c
+Uses == LET J == INSTANCE Inner IN J!Op
+---- MODULE Nested ----
+Z == 0
+====
+===="#,
+    );
+    assert_eq!(m.name, "Test");
+    assert_eq!(m.extends, ["Naturals", "Sequences"]);
+    assert_eq!(m.constants, ["N", "F", "**"]);
+    assert_eq!(m.variables, ["x"]);
+    assert_eq!(names(&m), ["R", "Hidden", "\\prec", "Pos", "Thm!:", "Uses"]);
+    assert_eq!(def(&m, "\\prec").params, ["a", "b"]);
+    assert_eq!(def(&m, "\\prec").op_arity, [0, 0]);
+    assert_eq!(*body(&m, "Thm!:"), bin(">", id("N"), num(0)));
+    let pos = bin(">=", id("N"), num(1));
+    assert_eq!(*body(&m, "Pos"), pos);
+    assert_eq!(m.assumes, [bin(">", id("N"), num(0)), pos]);
+    assert_eq!(*body(&m, "Uses"), Ast::Let(vec![], Box::new(id("J!Op"))));
+    let inst =
+        |name: &str, params: &[&str], module: &str, subs: Vec<(&str, Ast)>, local| Instance {
+            name: name.to_owned(),
+            params: params.iter().map(|p| (*p).to_owned()).collect(),
+            module: module.to_owned(),
+            subs: subs.into_iter().map(|(x, e)| (x.to_owned(), e)).collect(),
+            local,
+            bound: vec![],
+        };
+    // the LET's instance comes last, brought to module level
+    assert_eq!(
+        m.instances,
+        [
+            inst("I", &[], "Inner", vec![("v", id("x"))], false),
+            inst("", &[], "Other", vec![], true),
+            inst("P", &["k"], "Inner", vec![("v", id("k"))], false),
+            inst("J", &[], "Inner", vec![], false),
+        ]
+    );
+    let sym = |name: &str, local, var| Decl::Sym {
+        name: name.to_owned(),
+        local,
+        var,
+    };
+    let instance = |name: &str, module: &str, local| Decl::Instance {
+        name: name.to_owned(),
+        module: module.to_owned(),
+        local,
+    };
+    assert_eq!(
+        m.decls,
+        [
+            sym("N", false, false),
+            sym("F", false, false),
+            sym("**", false, false),
+            sym("x", false, true),
+            sym("R", false, false),
+            sym("R", false, false),
+            sym("Hidden", true, false),
+            sym("\\prec", false, false),
+            sym("Pos", false, false),
+            instance("I", "Inner", false),
+            instance("", "Other", true),
+            instance("P", "Inner", false),
+            sym("Uses", false, false),
+        ]
+    );
+    assert_eq!(m.inner.len(), 1);
+    assert_eq!(m.inner[0].name, "Nested");
+    assert_eq!(names(&m.inner[0]), ["Z"]);
+}
+
+#[test]
+fn lowering_errors() {
+    let err = parse_module(
+        "Test",
+        "---- MODULE Test ----\nBig == 99999999999999999999\n====",
+    )
+    .unwrap_err();
+    assert_eq!(err.phase, Phase::Lower);
+    assert_eq!(err.module, "Test");
+    assert_eq!(
+        err.message,
+        "the number 99999999999999999999 does not fit in 64 bits"
+    );
+    assert_eq!(err.range.map(|r| (r.begin_line, r.begin_col)), Some((2, 8)));
+    let err = parse_module(
+        "Test",
+        "---- MODULE Test ----\nVARIABLE x\nU == LET J == INSTANCE M WITH v <- x IN J!Op\n====",
+    )
+    .unwrap_err();
+    assert_eq!(err.phase, Phase::Lower);
+    assert_eq!(
+        err.message,
+        "an INSTANCE with WITH or parameters inside a LET is not supported"
+    );
+    // two LET instances of one name share their `I!D` names at module level, so they must
+    // instantiate the same module
+    let lets = |second: &str| {
+        format!(
+            "---- MODULE Test ----\nA1 == LET I == INSTANCE A IN I!F\nB1 == LET I == INSTANCE {second} IN I!F\n===="
+        )
+    };
+    let m = lower_src(&lets("A"));
+    assert_eq!(
+        m.instances
+            .iter()
+            .map(|i| (&*i.name, &*i.module))
+            .collect::<Vec<_>>(),
+        [("I", "A")]
+    );
+    // the one kept carries the names bound around either
+    let m = lower_src(
+        "---- MODULE Test ----\nA1(x) == LET I == INSTANCE A IN I!F\nB1 == \\E y \\in {1} : LET I == INSTANCE A IN I!F\n====",
+    );
+    assert_eq!(m.instances[0].bound, ["x", "y"]);
+    let err = parse_module("Test", &lets("B")).unwrap_err();
+    assert_eq!(
+        err.message,
+        "the INSTANCE I of B in a LET has the name of the INSTANCE of A, which module level cannot tell apart"
+    );
+    assert_eq!(
+        err.range.map(|r| (r.begin_line, r.begin_col)),
+        Some((3, 11))
+    );
+    // a syntax error is the parser's
+    let err = parse_module("Test", "---- MODULE Test ----\nX == \n====").unwrap_err();
+    assert_eq!(err.phase, Phase::Parse);
+}
+
+#[test]
+fn walkers_visit_children_in_order() {
+    let m = lower_src(
+        r#"---- MODULE Test ----
+E == {a + b : a \in S, b \in T}
+L == LET f(y) == y + 1 IN f(2)
+X == [r EXCEPT ![k] = @ + v]
+===="#,
+    );
+    let leaves = |a: &Ast| -> Vec<String> {
+        fn walk(a: &Ast, out: &mut Vec<String>) {
+            match a {
+                Ast::Ident(n) => out.push(n.clone()),
+                Ast::Num(n) => out.push(n.to_string()),
+                Ast::At => out.push("@".into()),
+                _ => children(a).into_iter().for_each(|c| walk(c, out)),
+            }
+        }
+        let mut out = Vec::new();
+        walk(a, &mut out);
+        out
+    };
+    // a binder's sets come before its body
+    assert_eq!(leaves(body(&m, "E")), ["S", "T", "a", "b"]);
+    assert_eq!(leaves(body(&m, "L")), ["y", "1", "2"]);
+    assert_eq!(leaves(body(&m, "X")), ["r", "k", "@", "v"]);
+    // map_children rebuilds the node around the mapped children, keeping bound names
+    let renamed = map_children(body(&m, "E"), &mut |c| match c {
+        Ast::Ident(n) if n == "S" => id("S2"),
+        other => other.clone(),
+    });
+    let Ast::SetMap(e, bounds) = &renamed else {
+        panic!()
+    };
+    assert_eq!(**e, bin("+", id("a"), id("b")));
+    assert_eq!(bounds[0], bound("a", id("S2")));
+    assert_eq!(bounds[1], bound("b", id("T")));
+    // the order map_children visits children in, as tla-mc's does: a set map's body first
+    let mut seen = Vec::new();
+    map_children(body(&m, "E"), &mut |c| {
+        seen.push(format!("{c:?}"));
+        c.clone()
+    });
+    assert_eq!(
+        seen,
+        [
+            format!("{:?}", bin("+", id("a"), id("b"))),
+            format!("{:?}", id("S")),
+            format!("{:?}", id("T")),
+        ]
+    );
+}
+
+#[test]
+fn instance_expansion_renames_into_the_instance() {
+    let inner = lower_src(
+        r#"---- MODULE Inner ----
+CONSTANT Max
+VARIABLE ctr
+Init == ctr = 0
+Next == ctr < Max /\ ctr' = ctr + 1 /\ \E ctr2 \in {1} : Help(ctr2)
+Help(Max2) == Max2 = Max
+ASSUME Max > 0
+===="#,
+    );
+    let outer = lower_src(
+        r#"---- MODULE Outer ----
+VARIABLE c
+C == INSTANCE Inner WITH ctr <- c, Max <- 2
+===="#,
+    );
+    let inst = &outer.instances[0];
+    let x = lower::expand(inst, std::slice::from_ref(&inner)).unwrap();
+    let got: Vec<&str> = x.defs.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(
+        got,
+        ["C!__sub_ctr", "C!__sub_Max", "C!Init", "C!Next", "C!Help"]
+    );
+    assert_eq!(x.defs[0].body, id("c"));
+    assert_eq!(x.defs[1].body, num(2));
+    assert_eq!(x.defs[2].body, bin("=", id("C!__sub_ctr"), num(0)));
+    assert_eq!(
+        x.defs[3].body,
+        Ast::And(vec![
+            bin("<", id("C!__sub_ctr"), id("C!__sub_Max")),
+            bin(
+                "=",
+                Ast::Prime(Box::new(id("C!__sub_ctr"))),
+                bin("+", id("C!__sub_ctr"), num(1))
+            ),
+            Ast::Quant(
+                false,
+                vec![bound("ctr2", Ast::SetEnum(vec![num(1)]))],
+                Box::new(apply("C!Help", vec![id("ctr2")]))
+            ),
+        ])
+    );
+    // a parameter shadows what the instance renames
+    assert_eq!(x.defs[4].body, bin("=", id("Max2"), id("C!__sub_Max")));
+    assert_eq!(x.assumes, [bin(">", id("C!__sub_Max"), num(0))]);
+    assert_eq!(
+        x.origins[0],
+        ("C!Init".to_owned(), ("Inner".to_owned(), "Init".to_owned()))
+    );
+    // a bare INSTANCE adds no prefix and names its substitutions after the module
+    let bare = Instance {
+        name: String::new(),
+        params: vec![],
+        module: "Inner".into(),
+        subs: vec![("ctr".into(), id("c"))],
+        local: false,
+        bound: vec![],
+    };
+    let x = lower::expand(&bare, std::slice::from_ref(&inner)).unwrap();
+    assert_eq!(x.defs[0].name, "Inner!__sub_ctr");
+    assert_eq!(x.defs[1].name, "Init");
+    assert_eq!(x.defs[1].body, bin("=", id("Inner!__sub_ctr"), num(0)));
+    // substituting a name the module does not declare is an error
+    let wrong = Instance {
+        subs: vec![("nope".into(), num(1))],
+        ..bare
+    };
+    assert_eq!(
+        lower::expand(&wrong, std::slice::from_ref(&inner)).unwrap_err(),
+        "INSTANCE Inner: nope is not a constant or variable of Inner"
+    );
+    // an operator constant M applies cannot become the argument-less `I!__sub_F`
+    let ops = lower_src(
+        r#"---- MODULE Ops ----
+CONSTANT F(_)
+Read == F(1)
+Shadow(F) == F
+===="#,
+    );
+    let with = |e: Ast| Instance {
+        name: "I".into(),
+        params: vec![],
+        module: "Ops".into(),
+        subs: vec![("F".into(), e)],
+        local: false,
+        bound: vec![],
+    };
+    assert_eq!(
+        lower::expand(&with(id("G")), std::slice::from_ref(&ops)).unwrap_err(),
+        "INSTANCE Ops: WITH substitutes F, which Read uses as an operator"
+    );
+    assert_eq!(ops.constant_arity.get("F"), Some(&1));
+    // F <- F keeps naming the instantiating module's F
+    let x = lower::expand(&with(id("F")), std::slice::from_ref(&ops)).unwrap();
+    assert_eq!(x.defs[1].name, "I!Read");
+    assert_eq!(x.defs[1].body, apply("F", vec![num(1)]));
+    // so for an infix operator constant, and for one passed to another operator
+    let infix = lower_src(
+        r#"---- MODULE Infix ----
+CONSTANT _ ++ _
+Read == 1 ++ 2
+===="#,
+    );
+    let sub = |module: &str, x: &str| Instance {
+        name: "I".into(),
+        params: vec![],
+        module: module.into(),
+        subs: vec![(x.into(), id("G"))],
+        local: false,
+        bound: vec![],
+    };
+    assert_eq!(
+        lower::expand(&sub("Infix", "++"), std::slice::from_ref(&infix)).unwrap_err(),
+        "INSTANCE Infix: WITH substitutes ++, which Read uses as an operator"
+    );
+    let passed = lower_src(
+        r#"---- MODULE Passed ----
+CONSTANT F(_)
+Run(Op(_)) == Op(1)
+Read == Run(F)
+===="#,
+    );
+    assert_eq!(
+        lower::expand(&sub("Passed", "F"), std::slice::from_ref(&passed)).unwrap_err(),
+        "INSTANCE Passed: WITH substitutes F, which Read uses as an operator"
+    );
+    // a LET instance whose implicit substitution would take a name bound around it
+    let consts = lower_src("---- MODULE M ----\nCONSTANT C\nD == C\n====");
+    let outer = lower_src(
+        "---- MODULE Test ----\nA == LET C == 1 I == INSTANCE M IN I!D\nB == LET J == INSTANCE M IN J!D\n====",
+    );
+    assert_eq!(outer.instances[0].bound, ["C"]);
+    assert_eq!(
+        lower::expand(&outer.instances[0], std::slice::from_ref(&consts)).unwrap_err(),
+        "INSTANCE M in a LET: C would be substituted by the C bound around it, which module level cannot see"
+    );
+    // with nothing named C around it, C is the instantiating module's
+    let x = lower::expand(&outer.instances[1], std::slice::from_ref(&consts)).unwrap();
+    assert_eq!(x.defs[0].body, id("C"));
+}
+
+/// The modules SANY accepts in `results/syntax/sany-parity.tsv`, the parity harness's last run
+fn sany_accepted(root: &Path) -> Vec<PathBuf> {
+    let tsv = root.join("results/syntax/sany-parity.tsv");
+    let text = fs::read_to_string(&tsv)
+        .unwrap_or_else(|err| panic!("cannot read {}: {err}", tsv.display()));
+    text.lines()
+        .skip(1)
+        .filter_map(|line| {
+            let mut cols = line.split('\t');
+            let file = cols.next()?;
+            (cols.next()? == "accept").then(|| root.join(file))
+        })
+        .collect()
+}
+
+/// Every module SANY accepts is accepted, and it and every module it loads lower, keeping
+/// each top-level declaration, definition and inner module
+#[test]
+fn every_accepted_spec_lowers() {
+    let root = repo();
+    let library = Library::new(vec![
+        root.join("third_party/CommunityModules/modules"),
+        root.join("tools/tlapm-lib"),
+    ]);
+    let files = sany_accepted(&root);
+    assert!(
+        files.len() >= 700,
+        "expected SANY's verdicts, found {} accepted modules",
+        files.len()
+    );
+    let (mut sources, mut failures) = (0, Vec::new());
+    for file in &files {
+        let checked = check_file(file, &library);
+        if !checked.accepted() {
+            failures.push(format!(
+                "{}: rejected: {:?}",
+                file.display(),
+                checked.errors()
+            ));
+            continue;
+        }
+        for source in checked.sources() {
+            sources += 1;
+            match lower::lower(&source.module) {
+                Ok(m) => {
+                    if let Err(missing) = keeps_units(&source.module, &m) {
+                        failures.push(format!("{}: {} lost {missing}", file.display(), m.name));
+                    }
+                }
+                Err(err) => failures.push(format!("{}: {err}", file.display())),
+            }
+        }
+    }
+    assert_eq!(failures, Vec::<String>::new());
+    assert!(
+        sources >= 3500,
+        "expected the corpus, found {sources} files (is corpus/examples checked out?)"
+    );
+}
+
+/// Whether `lowered` keeps every constant, variable, definition, named instance and inner
+/// module of `parsed`, or the first one it lost
+fn keeps_units(parsed: &warpspec_syntax::ast::Module, lowered: &Module) -> Result<(), String> {
+    use warpspec_syntax::ast::Unit;
+    let spelled = |n: &str| spelling(n).unwrap_or(n).to_owned();
+    let (mut constants, mut variables, mut defs, mut inner) = (vec![], vec![], vec![], vec![]);
+    for unit in &parsed.units {
+        match unit {
+            Unit::Constants { decls, .. } => {
+                constants.extend(decls.iter().map(|d| spelled(&d.name.name)))
+            }
+            Unit::Variables { names, .. } => {
+                variables.extend(names.iter().map(|n| n.name.to_string()))
+            }
+            Unit::Def(d) => defs.push(spelled(&d.name.name)),
+            Unit::Module(m) => inner.push(&**m),
+            _ => {}
+        }
+    }
+    if lowered.constants != constants {
+        return Err(format!(
+            "constants {constants:?}, kept {:?}",
+            lowered.constants
+        ));
+    }
+    if lowered.variables != variables {
+        return Err(format!(
+            "variables {variables:?}, kept {:?}",
+            lowered.variables
+        ));
+    }
+    if let Some(d) = defs.iter().find(|d| {
+        !lowered.defs.iter().any(|x| x.name == **d)
+            && !lowered.instances.iter().any(|i| i.name == **d)
+    }) {
+        return Err(format!("the definition {d}"));
+    }
+    if lowered.inner.len() != inner.len() {
+        return Err(format!(
+            "{} inner modules, kept {}",
+            inner.len(),
+            lowered.inner.len()
+        ));
+    }
+    for (parsed, lowered) in inner.into_iter().zip(&lowered.inner) {
+        keeps_units(parsed, lowered).map_err(|e| format!("{} {e}", lowered.name))?;
+    }
+    Ok(())
+}

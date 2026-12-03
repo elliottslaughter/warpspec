@@ -10,10 +10,11 @@
 
 use crate::cv::{CV, EVAL_ERROR, R};
 use crate::stage::{
-    Bind, Cx, Env, FAMILY_LEVELS, FAMILY_MIN, FAMILY_SPAN, Gen, Kind, Level, SetX, V, bind, lookup,
+    Bind, Cx, Env, FAMILY_LEVELS, FAMILY_MIN, FAMILY_SPAN, Fresh, Gen, Kind, Level, SetX, V, bind,
+    is_fresh, lookup,
 };
 use std::rc::Rc;
-use tla_mc::ast::{Ast, Bound, Def};
+use warpspec_syntax::lower::{Ast, Bound, Def};
 
 /// The code of an integer value
 fn int_code(v: &V) -> String {
@@ -24,8 +25,8 @@ fn int_code(v: &V) -> String {
     }
 }
 
-/// The operator `\\cdot` is read as, since tla-mc does not parse it
-pub const CDOT: &str = "\\oslash";
+/// Action composition
+pub const CDOT: &str = "\\cdot";
 
 impl<'a> Gen<'a> {
     fn guard(&self, mut br: Cx, v: V) -> R<Option<Cx>> {
@@ -85,20 +86,28 @@ impl<'a> Gen<'a> {
 
     /// Evaluates `e` in branch `br`, or ends the branch at a TLA+ evaluation error, which TLC
     /// raises only when the branch's guards so far hold. A branch with no guard would raise it
-    /// in every state, more likely a gap in the staging than in the spec, so it stays fatal
+    /// in every state, more likely a gap in the staging than in the spec, so it stays fatal,
+    /// unless a search for a witness may stop at an earlier branch first
     fn ev_branch(&self, br: &mut Cx, env: &Env<'a>, e: &'a Ast) -> R<Option<V>> {
-        let (n, ne) = (br.checks.len(), br.err_at.len());
+        let mark = (br.checks.len(), br.err_at.len());
         match self.ev(br, env, e) {
             Ok(v) => Ok(Some(v)),
-            Err(m) if m.starts_with(EVAL_ERROR) && !(br.pre.is_empty() && br.post.is_empty()) => {
-                br.checks.truncate(n);
-                br.err_at.truncate(ne);
-                br.checks.push(("false".into(), Kind::Error));
-                br.failed = Some(m[EVAL_ERROR.len()..].to_string());
-                Ok(None)
-            }
-            Err(m) => Err(m),
+            Err(m) => self.fail_branch(br, mark, m).map(|()| None),
         }
+    }
+
+    /// Ends branch `br` at error `m`, raised by staging that began when the branch had the
+    /// checks and errors `mark` counts, as `ev_branch` does; any other error stays fatal
+    fn fail_branch(&self, br: &mut Cx, mark: (usize, usize), m: String) -> R<()> {
+        let guarded = br.witness || !(br.pre.is_empty() && br.post.is_empty());
+        if !(m.starts_with(EVAL_ERROR) && guarded) {
+            return Err(m);
+        }
+        br.checks.truncate(mark.0);
+        br.err_at.truncate(mark.1);
+        br.checks.push(("false".into(), Kind::Error));
+        br.failed = Some(m[EVAL_ERROR.len()..].to_string());
+        Ok(())
     }
 
     fn is_var(&self, n: &str) -> bool {
@@ -106,38 +115,54 @@ impl<'a> Gen<'a> {
     }
 
     /// The variable an assignment target names: `x'` in Next, `x` in Init, also through an
-    /// operator parameter that was passed one
-    fn target(&self, br: &Cx, env: &Env<'a>, lhs: &Ast) -> Option<String> {
+    /// operator parameter that was passed one, and through the substitution of a variable of a
+    /// parameterized instance
+    fn target(&self, br: &Cx, env: &Env<'a>, lhs: &'a Ast) -> Option<String> {
+        self.target_at(br.init, &br.fresh, env, lhs, false)
+    }
+
+    /// `target` for `lhs`, which sits under a prime when `primed`, with the fresh variables
+    /// `fresh` (`Cx::fresh`)
+    fn target_at(
+        &self,
+        init: bool,
+        fresh: &Fresh,
+        env: &Env<'a>,
+        lhs: &'a Ast,
+        primed: bool,
+    ) -> Option<String> {
         match lhs {
-            Ast::Prime(x) if !br.init => match &**x {
-                Ast::Ident(v) if self.is_var(v) && lookup(env, v).is_none() => Some(v.clone()),
-                Ast::Ident(v)
-                    if br.fresh && self.abstract_vars.contains(v) && lookup(env, v).is_none() =>
-                {
-                    Some(v.clone())
-                }
-                // q' for a parameter q passed a variable
-                Ast::Ident(n) => match lookup(env, n) {
-                    Some(Bind::Lazy(a @ Ast::Ident(_), e2)) => {
-                        let e2 = e2.clone();
-                        self.target(br, &e2, &Ast::Prime(Box::new((*a).clone())))
-                    }
-                    Some(_) => None,
-                    None => self
-                        .alias(n)
-                        .and_then(|a| self.target(br, &None, &Ast::Prime(Box::new(a.clone())))),
-                },
-                _ => None,
-            },
+            Ast::Prime(x) if !init && !primed => self.target_at(init, fresh, env, x, true),
+            Ast::Ident(v) if primed && self.is_var(v) && lookup(env, v).is_none() => {
+                Some(v.clone())
+            }
+            Ast::Ident(v) if primed && is_fresh(fresh, v) && lookup(env, v).is_none() => {
+                Some(v.clone())
+            }
             Ast::Ident(n) => match lookup(env, n) {
-                Some(Bind::Lazy(a, e2)) => {
+                // q' for a parameter q passed a variable
+                Some(Bind::Lazy(a, e2))
+                    if !primed || matches!(a, Ast::Ident(_) | Ast::Apply(..)) =>
+                {
                     let e2 = e2.clone();
-                    self.target(br, &e2, a)
+                    self.target_at(init, &self.narrowed(fresh, a), &e2, a, primed)
                 }
                 Some(_) => None,
-                None if br.init && self.is_var(n) => Some(n.clone()),
-                None => self.alias(n).and_then(|a| self.target(br, &None, a)),
+                None if !primed && init && self.is_var(n) => Some(n.clone()),
+                None => self
+                    .alias(n)
+                    .and_then(|a| self.target_at(init, fresh, &None, a, primed)),
             },
+            // `P!__sub_v(k)` for `P(k) == INSTANCE M WITH v <- e`: the variable e names with the
+            // instance's arguments; under ENABLED such a v is refused when primed (`Cx::fresh`)
+            Ast::Apply(n, args)
+                if !is_fresh(fresh, n)
+                    && self.abstract_vars.contains(n)
+                    && lookup(env, n).is_none() =>
+            {
+                let (body, e) = self.user_call(env, n, args).ok()??;
+                self.target_at(init, fresh, &e, body, primed)
+            }
             _ => None,
         }
     }
@@ -276,6 +301,21 @@ impl<'a> Gen<'a> {
         let e2 = bind(env, name, Bind::Val(value));
         Ok(Some((b0, e2)))
     }
+    /// `enumerate` for `e`, code a call or an argument enters, with the branch's fresh
+    /// variables narrowed to those that still enclose it (`Gen::narrowed`)
+    fn enumerate_in(&self, e: &'a Ast, env: &Env<'a>, mut br: Cx) -> R<Vec<Cx>> {
+        if br.fresh.is_none() {
+            return self.enumerate(e, env, br);
+        }
+        let was = br.fresh.clone();
+        br.fresh = self.narrowed(&was, e);
+        let mut out = self.enumerate(e, env, br)?;
+        for b in &mut out {
+            b.fresh = was.clone();
+        }
+        Ok(out)
+    }
+
     pub fn enumerate(&self, e: &'a Ast, env: &Env<'a>, br: Cx) -> R<Vec<Cx>> {
         // in Init an unprimed `x \in S` assigns, so only Next folds primeless forks
         if !br.init
@@ -283,7 +323,18 @@ impl<'a> Gen<'a> {
                 || self.is_let_fn_app(env, e))
             && self.is_primeless(e, env)
         {
-            return Ok(self.count_guard(br, env, e)?.into_iter().collect());
+            let folded = self.count_guard(br.clone(), env, e);
+            // a search for a witness stops at the first disjunct or instance that holds, so
+            // one that can fail is walked in order as a fork instead
+            let fails = match &folded {
+                // an error can also merge into one raised before, changing its guard
+                Ok(Some(b)) => b.failed.is_some() || b.dead || b.err_at != br.err_at,
+                Ok(None) => false,
+                Err(m) => m.starts_with(EVAL_ERROR),
+            };
+            if !(br.witness && fails) {
+                return Ok(folded?.into_iter().collect());
+            }
         }
         match e {
             Ast::And(xs) => {
@@ -360,14 +411,35 @@ impl<'a> Gen<'a> {
             Ast::Quant(false, bounds, body) => {
                 // a body the loop cannot stage, or whose forks it would undercount, or that
                 // hits a fatal evaluation error on one iteration, unrolls
-                if let Some((b, e2)) = self.family(&br, env, bounds)?
+                let fam = match self.family(&br, env, bounds) {
+                    // a domain TLC fails to evaluate fails the branch below
+                    Err(m) if m.starts_with(EVAL_ERROR) => None,
+                    r => r?,
+                };
+                if let Some((b, e2)) = fam
                     && let Ok(out) = self.enumerate(body, &e2, b)
                     && !out.iter().any(|b| b.collapsed || b.failed.is_some())
                 {
                     return Ok(out);
                 }
                 let mut b0 = br;
-                let combos = self.bindings(&mut b0, env, bounds)?;
+                let mark = (b0.checks.len(), b0.err_at.len());
+                let found = if b0.witness {
+                    self.search_bindings(&mut b0, env, bounds)
+                } else {
+                    self.bindings(&mut b0, env, bounds)
+                };
+                let combos = match found {
+                    Ok(c) => c,
+                    Err(m) => {
+                        self.fail_branch(&mut b0, mark, m)?;
+                        return Ok(vec![b0]);
+                    }
+                };
+                // an empty domain makes the \E false, after any error computing it was raised
+                if combos.is_empty() {
+                    return Ok(self.guard(b0, V::C(CV::Bool(false)))?.into_iter().collect());
+                }
                 let mut out = Vec::new();
                 for (e2, g, lab) in combos {
                     let constant = matches!(g, V::C(CV::Bool(true)));
@@ -391,39 +463,31 @@ impl<'a> Gen<'a> {
             Ast::Quant(true, bounds, body) => {
                 let mut b0 = br;
                 b0.act.fixed = true;
-                let combos = self.bindings(&mut b0, env, bounds)?;
+                let mark = (b0.checks.len(), b0.err_at.len());
+                let found = if b0.witness {
+                    self.search_bindings(&mut b0, env, bounds)
+                } else {
+                    self.bindings(&mut b0, env, bounds)
+                };
+                let mut combos = match found {
+                    Ok(c) => c,
+                    Err(m) => {
+                        self.fail_branch(&mut b0, mark, m)?;
+                        return Ok(vec![b0]);
+                    }
+                };
+                // an element never in the domain has no instance
+                combos.retain(|(_, g, _)| !matches!(g, V::C(CV::Bool(false))));
                 // the instances are conjoined, so each one may have others after it
                 let outer = self.cont.replace(true);
-                let r = self.enumerate_all(body, combos, b0);
+                let r = self.enumerate_forall(env, body, combos, b0);
                 self.cont.set(outer);
                 r
             }
-            Ast::If(c, a, b) => {
-                let mut b0 = br;
-                b0.act.fixed = true;
-                b0.used_prime = false;
-                let Some(cv) = self.ev_branch(&mut b0, env, c)? else {
-                    return Ok(vec![b0]);
-                };
-                match cv {
-                    V::C(CV::Bool(true)) => self.enumerate(a, env, b0),
-                    V::C(CV::Bool(false)) => self.enumerate(b, env, b0),
-                    _ => {
-                        let mut out = Vec::new();
-                        if let Some(x) = self.guard(b0.clone(), cv.clone())? {
-                            out.extend(self.enumerate(a, env, x)?);
-                        }
-                        let used = b0.used_prime;
-                        let mut b1 = b0;
-                        let ncv = self.not(&mut b1, cv)?;
-                        b1.used_prime = used;
-                        if let Some(y) = self.guard(b1, ncv)? {
-                            out.extend(self.enumerate(b, env, y)?);
-                        }
-                        Ok(out)
-                    }
-                }
-            }
+            Ast::If(c, a, b) => self.enumerate_if(br, env, c, a, Some(b)),
+            // TLC walks Q as an action where P holds, so a fork in Q is searched with the
+            // conjuncts after it (Tool.java getNextStates and enabled, OPCODE_implies)
+            Ast::Bin("=>", p, q) => self.enumerate_if(br, env, p, q, None),
             Ast::Case(arms, other) => {
                 // TLC takes the first arm whose guard holds
                 let mut out = Vec::new();
@@ -477,8 +541,9 @@ impl<'a> Gen<'a> {
                         }
                     }
                     // TLC splits Next into a call only when its arguments are constants, and
-                    // names the step `Op(a,b)` with their values; a call with any other
-                    // argument is one action named for the operator
+                    // the slot is named `Op(a,b)` with their values, which a trace prints as
+                    // the bare operator, as TLC 1.7 does, and reports as the step's call; a
+                    // call with any other argument is one action named for the operator
                     if argl.iter().any(|a| a == "_") {
                         b.act.enter(n);
                         b.act.fixed = true;
@@ -488,14 +553,15 @@ impl<'a> Gen<'a> {
                         b.act.enter(&format!("{n}({})", argl.join(",")));
                     }
                     b.label.push(format!("{n}({})", argl.join(", ")));
-                    self.enumerate(body, &e2, b)
+                    // a recursive operator's actions unroll only as deep as staging would
+                    self.nested(n, || self.enumerate_in(body, &e2, b))
                 }
                 None => self.guard_expr(br, env, e).map(|b| b.into_iter().collect()),
             },
             Ast::Ident(n) => {
                 if let Some(Bind::Lazy(a, e2)) = lookup(env, n) {
                     let e2 = e2.clone();
-                    return self.enumerate(a, &e2, br);
+                    return self.enumerate_in(a, &e2, br);
                 }
                 if lookup(env, n).is_none() && !self.is_var(n) && !self.consts.contains_key(n) {
                     let n2 = self.subst.get(n).map(|s| s.as_str()).unwrap_or(n);
@@ -505,7 +571,7 @@ impl<'a> Gen<'a> {
                         let mut b = br;
                         b.label.push(n.clone());
                         b.act.enter(n);
-                        return self.enumerate(&d.body, &None, b);
+                        return self.nested(n, || self.enumerate(&d.body, &None, b));
                     }
                 }
                 self.guard_expr(br, env, e).map(|b| b.into_iter().collect())
@@ -531,7 +597,30 @@ impl<'a> Gen<'a> {
                     let Some(s) = self.ev_branch(&mut b0, env, rhs)? else {
                         return Ok(vec![b0]);
                     };
-                    let dom = self.domain_of(&mut b0, &s)?;
+                    let mark = (b0.checks.len(), b0.err_at.len());
+                    let mut dom = match self.domain_of(&mut b0, &s) {
+                        Ok(d) => d,
+                        Err(m) => {
+                            self.fail_branch(&mut b0, mark, m)?;
+                            return Ok(vec![b0]);
+                        }
+                    };
+                    // a search for a witness takes the set in TLC's order: sorted for a set
+                    // TLC builds as a value, while a lazy union, such as one with a set of
+                    // tuples, lists its left operand first
+                    if b0.witness {
+                        if self.normalized_set(env, rhs) {
+                            dom = Self::tlc_sorted(dom);
+                        } else if let Some(order) = self.lazy_order(&b0, env, rhs) {
+                            dom.sort_by_key(|(x, _)| {
+                                order.iter().position(|y| y == x).unwrap_or(usize::MAX)
+                            });
+                        }
+                    }
+                    // as for an \E, an empty set keeps the errors raised computing it
+                    if dom.is_empty() {
+                        return Ok(self.guard(b0, V::C(CV::Bool(false)))?.into_iter().collect());
+                    }
                     let mut out = Vec::new();
                     for (x, g) in dom {
                         let Some(mut b) = self.guard(b0.clone(), g)? else {
@@ -549,7 +638,7 @@ impl<'a> Gen<'a> {
                 let mut b = br;
                 let mut guards = Vec::new();
                 let (mut vars, mut exprs) = (Vec::new(), Vec::new());
-                self.unchanged_parts(env, x, b.fresh, &mut vars, &mut exprs);
+                self.unchanged_parts(env, x, &b.fresh, &mut vars, &mut exprs);
                 for v in vars {
                     let old = self.read_old(&mut b, &v)?;
                     match b.assigns.get(&v).cloned() {
@@ -573,10 +662,284 @@ impl<'a> Gen<'a> {
             }
             Ast::Bool(true) => Ok(vec![br]),
             Ast::Bool(false) => Ok(self.guard(br, V::C(CV::Bool(false)))?.into_iter().collect()),
+            // ENABLED is a state predicate, so in an action it is a guard
+            Ast::Temporal("ENABLED", _) => {
+                self.guard_expr(br, env, e).map(|b| b.into_iter().collect())
+            }
             Ast::Temporal(..) | Ast::BoxAction(..) => {
                 Err("temporal operator inside an action".into())
             }
             _ => self.guard_expr(br, env, e).map(|b| b.into_iter().collect()),
+        }
+    }
+
+    /// IF `c` THEN `a` ELSE `b` as an action, where a missing `b` holds without assigning
+    fn enumerate_if(
+        &self,
+        br: Cx,
+        env: &Env<'a>,
+        c: &'a Ast,
+        a: &'a Ast,
+        b: Option<&'a Ast>,
+    ) -> R<Vec<Cx>> {
+        let mut b0 = br;
+        b0.act.fixed = true;
+        b0.used_prime = false;
+        let Some(cv) = self.ev_branch(&mut b0, env, c)? else {
+            return Ok(vec![b0]);
+        };
+        let other = |b1: Cx| match b {
+            Some(b) => self.enumerate(b, env, b1),
+            None => Ok(vec![b1]),
+        };
+        match cv {
+            V::C(CV::Bool(true)) => self.enumerate(a, env, b0),
+            V::C(CV::Bool(false)) => other(b0),
+            _ => {
+                let mut out = Vec::new();
+                if let Some(x) = self.guard(b0.clone(), cv.clone())? {
+                    out.extend(self.enumerate(a, env, x)?);
+                }
+                let used = b0.used_prime;
+                let mut b1 = b0;
+                let ncv = self.not(&mut b1, cv)?;
+                b1.used_prime = used;
+                if let Some(y) = self.guard(b1, ncv)? {
+                    out.extend(other(y)?);
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    /// An action-level \\A over the instances `combos`. TLC walks the first instance, then
+    /// pushes the rest onto its list of conjuncts to come, which takes them last first
+    /// (Tool.java getNextStates and enabled, OPCODE_bf), which decides which instance's
+    /// error TLC reaches. Where the domain is known only at run time, so is its first
+    /// member: a search for a witness forks on it, or, when the instances are plain tests,
+    /// tests them in that order without forking. Where no instance raises an error the order
+    /// cannot matter, and successor enumeration keeps value order there, as a fork per first
+    /// member would multiply its slots
+    fn enumerate_forall(
+        &self,
+        env: &Env<'a>,
+        body: &'a Ast,
+        mut combos: Vec<(Env<'a>, V, Vec<String>)>,
+        b0: Cx,
+    ) -> R<Vec<Cx>> {
+        let runtime = combos.iter().any(|(_, g, _)| !matches!(g, V::C(_)));
+        if combos.len() < 2 || (runtime && !b0.witness) {
+            return self.enumerate_all(body, combos, b0);
+        }
+        if !runtime {
+            combos[1..].reverse();
+            return self.enumerate_all(body, combos, b0);
+        }
+        if self.is_primeless(body, env) && !self.action_forks(body, env) {
+            return Ok(self.forall_tests(body, &combos, b0)?.into_iter().collect());
+        }
+        // whether an instance raises an error, as far as its own guards tell
+        let raises = combos.iter().any(|(e2, _, _)| {
+            self.enumerate(body, e2, b0.clone()).map_or(true, |brs| {
+                brs.iter()
+                    .any(|b| b.failed.is_some() || b.err_at != b0.err_at)
+            })
+        });
+        if !raises {
+            return self.enumerate_all(body, combos, b0);
+        }
+        let mut out = Vec::new();
+        let mut b0 = b0;
+        let mut none_before = V::C(CV::Bool(true));
+        for f in 0..combos.len() {
+            let g = combos[f].1.clone();
+            let first = self.and(&mut b0, none_before.clone(), g.clone())?;
+            let ng = self.not(&mut b0, g)?;
+            none_before = self.and(&mut b0, none_before, ng)?;
+            let Some(b) = self.guard(b0.clone(), first)? else {
+                continue;
+            };
+            if b.dead {
+                out.push(b);
+                continue;
+            }
+            let mut order = vec![(
+                combos[f].0.clone(),
+                V::C(CV::Bool(true)),
+                combos[f].2.clone(),
+            )];
+            order.extend(combos[f + 1..].iter().rev().cloned());
+            out.extend(self.enumerate_all(body, order, b)?);
+        }
+        // an empty domain makes the \\A true
+        out.extend(self.guard(b0, none_before)?);
+        Ok(out)
+    }
+
+    /// A search's \\A over the instances `combos`, of a domain known only at run time, whose
+    /// body neither primes nor forks: the instances are tests TLC evaluates in turn, the
+    /// first member's, then the others last first, and each one's errors are raised where
+    /// the instances before it held. Each instance is staged twice, as the first or not, so
+    /// the size stays linear where a fork per member present or absent would double it
+    fn forall_tests(
+        &self,
+        body: &'a Ast,
+        combos: &[(Env<'a>, V, Vec<String>)],
+        b0: Cx,
+    ) -> R<Option<Cx>> {
+        let mut b = b0;
+        b.used_prime = false;
+        let mark = (b.checks.len(), b.err_at.len());
+        let tru = || V::C(CV::Bool(true));
+        let mut none_before = tru();
+        let mut firsts = Vec::new();
+        let mut first_held = tru();
+        let mut rest_held = tru();
+        let r = (|| -> R<()> {
+            for (e2, g, _) in combos {
+                let first = self.and(&mut b, none_before.clone(), g.clone())?;
+                let ng = self.not(&mut b, g.clone())?;
+                none_before = self.and(&mut b, none_before.clone(), ng)?;
+                firsts.push(first.clone());
+                if matches!(first, V::C(CV::Bool(false))) {
+                    continue;
+                }
+                // an instance whose error is raised has no value that matters
+                if let Some(v) = self.member_ev(&mut b, e2, &first, body)? {
+                    let nf = self.not(&mut b, first)?;
+                    let ok = self.or(&mut b, nf, v)?;
+                    first_held = self.and(&mut b, first_held.clone(), ok)?;
+                }
+            }
+            for ((e2, g, _), first) in combos.iter().zip(&firsts).rev() {
+                let nf = self.not(&mut b, first.clone())?;
+                let rest = self.and(&mut b, g.clone(), nf)?;
+                let held = self.and(&mut b, first_held.clone(), rest_held.clone())?;
+                let reach = self.and(&mut b, rest.clone(), held)?;
+                if matches!(reach, V::C(CV::Bool(false))) {
+                    continue;
+                }
+                if let Some(v) = self.member_ev(&mut b, e2, &reach, body)? {
+                    let nr = self.not(&mut b, rest)?;
+                    let ok = self.or(&mut b, nr, v)?;
+                    rest_held = self.and(&mut b, rest_held.clone(), ok)?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(m) = r {
+            self.fail_branch(&mut b, mark, m)?;
+            return Ok(Some(b));
+        }
+        let all = self.and(&mut b, first_held, rest_held)?;
+        self.guard(b, all)
+    }
+
+    /// Whether walking `e` as an action may fork, at a disjunction or a quantifier, so
+    /// which part of it TLC reaches depends on what follows it
+    fn action_forks(&self, e: &'a Ast, env: &Env<'a>) -> bool {
+        fn walk<'a>(g: &Gen<'a>, a: &'a Ast, env: &Env<'a>, seen: &mut Vec<usize>) -> bool {
+            match a {
+                Ast::Or(_) | Ast::Quant(..) => true,
+                Ast::And(xs) => xs.iter().any(|x| walk(g, x, env, seen)),
+                Ast::If(_, x, y) => walk(g, x, env, seen) || walk(g, y, env, seen),
+                Ast::Case(arms, other) => {
+                    arms.iter().any(|(_, x)| walk(g, x, env, seen))
+                        || other.as_ref().is_some_and(|o| walk(g, o, env, seen))
+                }
+                Ast::Bin("=>", _, q) => walk(g, q, env, seen),
+                Ast::Let(defs, body) => {
+                    let env2 = g.bind_let(env, defs);
+                    walk(g, body, &env2, seen)
+                }
+                Ast::Ident(n) | Ast::Apply(n, _) => {
+                    // an argument may be walked as an action inside the operator
+                    if let Ast::Apply(_, args) = a
+                        && args.iter().any(|x| walk(g, x, env, seen))
+                    {
+                        return true;
+                    }
+                    let (body, e2): (&'a Ast, Env<'a>) = match lookup(env, n) {
+                        Some(Bind::Lazy(b, e2)) | Some(Bind::Op(_, _, b, e2)) => (*b, e2.clone()),
+                        Some(Bind::Val(_)) => return false,
+                        None => {
+                            let n2 = g.subst.get(n.as_str()).map_or(n.as_str(), String::as_str);
+                            match g.defs.get(n2) {
+                                Some(d) => (&d.body, None),
+                                // a variable, a constant or a built-in operator
+                                None => return false,
+                            }
+                        }
+                    };
+                    let k = body as *const Ast as usize;
+                    if seen.contains(&k) {
+                        return false;
+                    }
+                    seen.push(k);
+                    walk(g, body, &e2, seen)
+                }
+                _ => false,
+            }
+        }
+        walk(self, e, env, &mut Vec::new())
+    }
+
+    /// The order TLC enumerates the lazy union `s` in: its left operand's elements, then the
+    /// right's not among them (SetCupValue's enumerator). Each operand is listed in value
+    /// order unless it is itself a lazy union; none where `s` is no lazy union or an operand
+    /// cannot be listed
+    fn lazy_order(&self, br: &Cx, env: &Env<'a>, s: &'a Ast) -> Option<Vec<CV>> {
+        match s {
+            Ast::Ident(n) => match lookup(env, n) {
+                Some(Bind::Lazy(a, e2)) => self.lazy_order(br, &e2.clone(), a),
+                Some(_) => None,
+                None => self
+                    .spec_def(n)
+                    .and_then(|d| self.lazy_order(br, &None, &d.body)),
+            },
+            Ast::Bin("\\cup", a, b) if !self.normalized_set(env, s) => {
+                let mut xs = self.listed(br, env, a)?;
+                for x in self.listed(br, env, b)? {
+                    if !xs.contains(&x) {
+                        xs.push(x);
+                    }
+                }
+                Some(xs)
+            }
+            _ => None,
+        }
+    }
+
+    /// The elements of the set `s` in the order TLC enumerates it, as `lazy_order` lists an
+    /// operand; staged on a copy of `br`, as the whole set already raised their checks
+    fn listed(&self, br: &Cx, env: &Env<'a>, s: &'a Ast) -> Option<Vec<CV>> {
+        if let Some(xs) = self.lazy_order(br, env, s) {
+            return Some(xs);
+        }
+        let mut probe = br.clone();
+        let v = self.ev(&mut probe, env, s).ok()?;
+        let dom = self.domain_of(&mut probe, &v).ok()?;
+        Some(dom.into_iter().map(|(x, _)| x).collect())
+    }
+
+    /// Whether TLC enumerates the set `s` in sorted order, as it does a set it builds as a
+    /// value: one written out or mapped, a range, and their union, intersection or
+    /// difference (Tool.java eval, OPCODE_cup, OPCODE_cap and OPCODE_setdiff, which reduce
+    /// a SetEnumValue or IntervalValue; SetEnumValue's enumerator normalizes it)
+    fn normalized_set(&self, env: &Env<'a>, s: &'a Ast) -> bool {
+        match s {
+            Ast::SetEnum(_) | Ast::SetMap(..) | Ast::Bin("..", ..) => true,
+            Ast::Bin("\\cup", a, b) => self.normalized_set(env, a) && self.normalized_set(env, b),
+            Ast::Bin("\\cap", a, b) => self.normalized_set(env, a) || self.normalized_set(env, b),
+            Ast::Bin("\\", a, _) => self.normalized_set(env, a),
+            Ast::Ident(n) => match lookup(env, n) {
+                Some(Bind::Lazy(a, e2)) => self.normalized_set(&e2.clone(), a),
+                Some(_) => false,
+                None => self
+                    .spec_def(n)
+                    .is_some_and(|d| self.normalized_set(&None, &d.body)),
+            },
+            _ => false,
         }
     }
 
@@ -742,7 +1105,9 @@ impl<'a> Gen<'a> {
                 if lookup(env, n).is_none() && !self.is_var(n) && !self.consts.contains_key(n) =>
             {
                 match self.defs.get(n.as_str()) {
-                    Some(d) if d.params.is_empty() => self.conjuncts(&d.body, &None, out),
+                    Some(d) if d.params.is_empty() => {
+                        self.nested(n, || self.conjuncts(&d.body, &None, out))
+                    }
                     _ => {
                         out.push((e, env.clone()));
                         Ok(())
@@ -750,7 +1115,8 @@ impl<'a> Gen<'a> {
                 }
             }
             Ast::Apply(n, args) => match self.user_call(env, n, args)? {
-                Some((body, e2)) => self.conjuncts(body, &e2, out),
+                // a recursive operator's conjuncts unroll only as deep as staging would
+                Some((body, e2)) => self.nested(n, || self.conjuncts(body, &e2, out)),
                 None => {
                     out.push((e, env.clone()));
                     Ok(())

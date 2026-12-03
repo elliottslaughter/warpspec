@@ -1,0 +1,50 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 14 and seed 7449874662499124371 with 1 worker on 24 cores with 21845MB heap and 24576MB offheap memory [pid: 2418593] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-coverage-87b9bd620613e94b/specs/regress/VariantMsgs.tla
+Parsing file /tmp/tlc-12050644087115653957/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-12050644087115653957/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-12050644087115653957/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-12050644087115653957/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-12050644087115653957/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-12050644087115653957/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /home/praveen/code/tla-gpu-model-checker/tools/tlapm-src/library/FiniteSets.tla (file:/home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-coverage-87b9bd620613e94b/tools/tlapm-lib/FiniteSets.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module VariantMsgs
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module VariantMsgs
+Starting... (2026-12-02 10:58:17)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 10:58:19.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ sent = 0
+/\ box = <<[type |-> "tok", q |-> 0, color |-> "white"]>>
+
+State 2: <Send line 13, col 9 to line 17, col 27 of module VariantMsgs>
+/\ sent = 1
+/\ box = <<[type |-> "tok", q |-> 0, color |-> "white"], [type |-> "pl"]>>
+
+State 3: <Send line 13, col 9 to line 17, col 27 of module VariantMsgs>
+/\ sent = 2
+/\ box = << [type |-> "tok", q |-> 0, color |-> "white"],
+   [type |-> "pl"],
+   [type |-> "tok", q |-> 1, color |-> "black"] >>
+
+State 4: <Recv line 19, col 9 to line 24, col 25 of module VariantMsgs>
+/\ sent = 2
+/\ box = << [type |-> "pl"],
+   [type |-> "tok", q |-> 1, color |-> "black"],
+   [type |-> "tok", q |-> -1, color |-> "white"] >>
+
+9 states generated, 9 distinct states found, 4 states left on queue.
+The depth of the complete state graph search is 4.
+Finished in 06s at (2026-12-02 10:58:20)
+Trace exploration spec path: ./VariantMsgs_TTrace_1796230693.tla

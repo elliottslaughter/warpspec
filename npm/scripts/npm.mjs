@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // @ts-check
 // Versions, stages, checks and publishes the warpspec npm packages, with no dependencies
-// beyond Node 18 or newer, npm, cargo and tar
+// beyond Node 18 or newer, npm, cargo, tar and (for prepare's Windows archive) unzip
 //
 //   node npm/scripts/npm.mjs version X.Y.Z          set the crates' and every package's version
 //   node npm/scripts/npm.mjs check-versions [vX.Y.Z] the packages agree with the crates (and tag)
-//   node npm/scripts/npm.mjs stage TARGET DIR       copy DIR's warpspec and tla-gpu-gen into
+//   node npm/scripts/npm.mjs stage TARGET DIR       copy DIR's warpspec and tla-gpu-gen (.exe on
+//                                                    Windows) into
 //                                                    TARGET's package, plus the license files
 //   node npm/scripts/npm.mjs prepare vX.Y.Z         stage every target from that GitHub release
 //   node npm/scripts/npm.mjs smoke [--cache-dir D]  pack, install and run the host's packages
@@ -27,12 +28,28 @@ const BINARIES = ["warpspec", "tla-gpu-gen"];
 const LICENSES = ["LICENSE", "THIRD_PARTY_LICENSES.md"];
 const PREPARED = path.join(PACKAGES, ".prepared.json");
 
-/** Release targets and the package directory each one fills, matching release.yml */
+/**
+ * Release targets, matching release.yml: the package directory each one fills, its archive's
+ * extension, its executables' suffix and the executable format `checkFormat` expects
+ * @typedef {{ dir: string, archive: "tar.gz" | "zip", exe: string, format: string }} Target
+ * @type {Record<string, Target>}
+ */
 const TARGETS = {
-  "x86_64-unknown-linux-gnu": "linux-x64-gnu",
-  "aarch64-unknown-linux-gnu": "linux-arm64-gnu",
-  "aarch64-apple-darwin": "darwin-arm64",
+  "x86_64-unknown-linux-gnu": { dir: "linux-x64-gnu", archive: "tar.gz", exe: "", format: "linux-x86_64" },
+  "aarch64-unknown-linux-gnu": { dir: "linux-arm64-gnu", archive: "tar.gz", exe: "", format: "linux-aarch64" },
+  "aarch64-apple-darwin": { dir: "darwin-arm64", archive: "tar.gz", exe: "", format: "macos-arm64" },
+  "x86_64-apple-darwin": { dir: "darwin-x64", archive: "tar.gz", exe: "", format: "macos-x86_64" },
+  "x86_64-pc-windows-msvc": { dir: "win32-x64-msvc", archive: "zip", exe: ".exe", format: "windows-x86_64" },
 };
+
+/** `target`'s settings, failing on a target the release doesn't build */
+function target(/** @type {string | undefined} */ name) {
+  const t = name && Object.hasOwn(TARGETS, name) ? TARGETS[name] : undefined;
+  if (!t) die(`expected a target, one of ${Object.keys(TARGETS).join(", ")}, not ${name || "nothing"}`);
+  return t;
+}
+
+const WINDOWS = process.platform === "win32";
 
 /** @param {string} msg @returns {never} */
 function die(msg) {
@@ -41,11 +58,30 @@ function die(msg) {
 }
 
 /**
+ * spawnSync, except that on Windows npm, npx and other .cmd scripts, which only a shell runs,
+ * go through cmd.exe with every argument quoted
+ * @template {import("node:child_process").SpawnSyncOptions} O
+ * @param {string} cmd @param {string[]} args @param {O} opts
+ */
+function spawn(cmd, args, opts) {
+  if (!WINDOWS || !/^(npm|npx)$|\.cmd$/i.test(cmd)) return spawnSync(cmd, args, opts);
+  const quote = (/** @type {string} */ a) => {
+    // cmd.exe expands % and ends a quoted argument at ", even inside quotes
+    if (/["%]/.test(a)) die(`cannot pass ${a} through cmd.exe`);
+    return `"${a}"`;
+  };
+  // a quoted "npm" makes npm.cmd's %~dp0 the current directory, so a bare name stays bare; a
+  // quoted path with its .cmd extension resolves as it should
+  const command = /^[\w-]+$/.test(cmd) ? cmd : quote(cmd);
+  return spawnSync([command, ...args.map(quote)].join(" "), [], { ...opts, shell: true });
+}
+
+/**
  * Runs a command, failing on a non-zero exit
  * @param {string} cmd @param {string[]} args @param {import("node:child_process").SpawnSyncOptions} [opts]
  */
 function run(cmd, args, opts = {}) {
-  const res = spawnSync(cmd, args, { stdio: "inherit", ...opts });
+  const res = spawn(cmd, args, { stdio: "inherit", ...opts });
   if (res.error) die(`${cmd}: ${res.error.message}`);
   if (res.status !== 0) die(`${cmd} ${args.join(" ")} exited ${res.status ?? res.signal}`);
   return res;
@@ -76,7 +112,7 @@ function manifestPath(dir) {
   return path.join(PACKAGES, dir, "package.json");
 }
 
-const platformDirs = () => Object.values(TARGETS);
+const platformDirs = () => Object.values(TARGETS).map((t) => t.dir);
 
 /** `vX.Y.Z` or `X.Y.Z` as `X.Y.Z` */
 function parseVersion(/** @type {string | undefined} */ v) {
@@ -188,17 +224,16 @@ function stageLicenses(/** @type {string} */ dir) {
   for (const f of LICENSES) fs.copyFileSync(path.join(ROOT, f), path.join(PACKAGES, dir, f));
 }
 
-/** Copies `from`'s binaries into `target`'s package, returning their checksums */
-function stage(/** @type {string | undefined} */ target, /** @type {string | undefined} */ from) {
-  const dir = target && TARGETS[/** @type {keyof typeof TARGETS} */ (target)];
-  if (!dir) die(`stage needs a target, one of ${Object.keys(TARGETS).join(", ")}`);
+/** Copies `from`'s binaries into `name`'s package, returning their checksums by binary */
+function stage(/** @type {string | undefined} */ name, /** @type {string | undefined} */ from) {
+  const { dir, exe } = target(name);
   if (!from) die("stage needs the directory holding warpspec and tla-gpu-gen");
   /** @type {Record<string, string>} */
   const sums = {};
   for (const bin of BINARIES) {
-    const src = path.join(from, bin);
-    if (!fs.statSync(src, { throwIfNoEntry: false })?.isFile()) die(`no ${bin} in ${from}`);
-    const dest = path.join(PACKAGES, dir, bin);
+    const src = path.join(from, bin + exe);
+    if (!fs.statSync(src, { throwIfNoEntry: false })?.isFile()) die(`no ${bin + exe} in ${from}`);
+    const dest = path.join(PACKAGES, dir, bin + exe);
     fs.rmSync(dest, { force: true });
     fs.copyFileSync(src, dest);
     fs.chmodSync(dest, 0o755);
@@ -206,17 +241,19 @@ function stage(/** @type {string | undefined} */ target, /** @type {string | und
   }
   stageLicenses(dir);
   stageLicenses(MAIN);
-  console.log(`staged ${target} into npm/packages/${dir}`);
+  console.log(`staged ${name} into npm/packages/${dir}`);
   return sums;
 }
 
 /** The release target this machine runs, if any */
 function hostTarget() {
   const key = `${process.platform}-${process.arch}`;
-  return /** @type {Record<string, keyof typeof TARGETS>} */ ({
+  return /** @type {Record<string, string>} */ ({
     "linux-x64": "x86_64-unknown-linux-gnu",
     "linux-arm64": "aarch64-unknown-linux-gnu",
     "darwin-arm64": "aarch64-apple-darwin",
+    "darwin-x64": "x86_64-apple-darwin",
+    "win32-x64": "x86_64-pc-windows-msvc",
   })[key];
 }
 
@@ -234,35 +271,37 @@ async function prepare(/** @type {string | undefined} */ tag) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "warpspec-npm-"));
   try {
     const packages = [];
-    for (const [target, dir] of Object.entries(TARGETS)) {
-      const base = `warpspec-${tag}-${target}`;
+    for (const [name, { dir, archive: ext, exe }] of Object.entries(TARGETS)) {
+      const base = `warpspec-${tag}-${name}`;
+      const file = `${base}.${ext}`;
       // WARPSPEC_NPM_RELEASES points prepare at a local copy of the releases, for testing
       const releases = process.env.WARPSPEC_NPM_RELEASES || `https://github.com/${REPO}/releases/download`;
       const url = `${releases}/${tag}`;
-      console.log(`downloading ${base}.tar.gz`);
-      const archive = await download(`${url}/${base}.tar.gz`);
+      console.log(`downloading ${file}`);
+      const archive = await download(`${url}/${file}`);
       const sums = (await download(`${url}/${base}.sha256`)).toString("utf8");
       const expected = sums
         .split("\n")
         .map((l) => l.trim().split(/\s+/))
-        .find(([, f]) => f === `${base}.tar.gz` || f === `*${base}.tar.gz`)?.[0];
+        .find(([, f]) => f === file || f === `*${file}`)?.[0];
       const actual = createHash("sha256").update(archive).digest("hex");
       if (!expected || expected !== actual) {
-        die(`checksum mismatch for ${base}.tar.gz: expected ${expected || "nothing"}, got ${actual}`);
+        die(`checksum mismatch for ${file}: expected ${expected || "nothing"}, got ${actual}`);
       }
-      const out = path.join(tmp, target);
+      const out = path.join(tmp, name);
       fs.mkdirSync(out);
-      fs.writeFileSync(path.join(out, "archive.tar.gz"), archive);
-      run("tar", ["-xzf", "archive.tar.gz"], { cwd: out });
-      for (const bin of BINARIES) checkFormat(path.join(out, bin), target);
-      const files = stage(target, out);
-      packages.push({ target, dir, archive_sha256: actual, files });
+      fs.writeFileSync(path.join(out, `archive.${ext}`), archive);
+      if (ext === "zip") run("unzip", ["-q", "archive.zip"], { cwd: out });
+      else run("tar", ["-xzf", "archive.tar.gz"], { cwd: out });
+      for (const bin of BINARIES) checkFormat(path.join(out, bin + exe), name);
+      const files = stage(name, out);
+      packages.push({ target: name, dir, archive_sha256: actual, files });
     }
 
     // the host's binary must be the release it claims to be
     const host = hostTarget();
     if (host) {
-      const bin = path.join(PACKAGES, TARGETS[host], "warpspec");
+      const bin = path.join(PACKAGES, target(host).dir, `warpspec${target(host).exe}`);
       const reported = output(bin, ["--version"]).trim();
       if (reported !== `warpspec ${version}`) die(`${bin} reports "${reported}", not warpspec ${version}`);
     }
@@ -274,30 +313,37 @@ async function prepare(/** @type {string | undefined} */ tag) {
 }
 
 /**
- * Fails unless `file` is an executable for `target`: a manual run publishes without building,
+ * Fails unless `file` is an executable for `name`: a manual run publishes without building,
  * so a mislabelled archive would otherwise reach users who can't run it
- * @param {string} file @param {string} target
+ * @param {string} file @param {string} name
  */
-function checkFormat(file, target) {
-  if (!fs.existsSync(file)) die(`the ${target} archive has no ${path.basename(file)}`);
-  const head = Buffer.alloc(20);
-  const fd = fs.openSync(file, "r");
-  fs.readSync(fd, head, 0, 20, 0);
-  fs.closeSync(fd);
-  const elf = head.readUInt32BE(0) === 0x7f454c46;
-  const machO = head.readUInt32LE(0) === 0xfeedfacf;
-  // ELF e_machine at 18 (little-endian): 62 x86-64, 183 aarch64; Mach-O cputype at 4: arm64
-  const kind = elf
-    ? { 62: "linux-x86_64", 183: "linux-aarch64" }[head.readUInt16LE(18)]
-    : machO && head.readUInt32LE(4) === 0x0100000c
-      ? "macos-arm64"
-      : undefined;
-  const want = {
-    "x86_64-unknown-linux-gnu": "linux-x86_64",
-    "aarch64-unknown-linux-gnu": "linux-aarch64",
-    "aarch64-apple-darwin": "macos-arm64",
-  }[target];
-  if (kind !== want) die(`${file} is ${kind || "not a known executable"}, not ${want} for ${target}`);
+function checkFormat(file, name) {
+  if (!fs.existsSync(file)) die(`the ${name} archive has no ${path.basename(file)}`);
+  const want = target(name).format;
+  const kind = executableFormat(fs.readFileSync(file));
+  if (kind !== want) die(`${file} is ${kind || "not a known executable"}, not ${want} for ${name}`);
+}
+
+/** The OS and architecture an executable's header names, if it is one this release ships */
+function executableFormat(/** @type {Buffer} */ head) {
+  if (head.length < 64) return undefined;
+  // ELF e_machine at 18 (little-endian): 62 x86-64, 183 aarch64
+  if (head.readUInt32BE(0) === 0x7f454c46) {
+    return /** @type {Record<number, string>} */ ({ 62: "linux-x86_64", 183: "linux-aarch64" })[head.readUInt16LE(18)];
+  }
+  // Mach-O 64-bit, cputype at 4: 0x0100000c arm64, 0x01000007 x86_64
+  if (head.readUInt32LE(0) === 0xfeedfacf) {
+    return /** @type {Record<number, string>} */ ({ 0x0100000c: "macos-arm64", 0x01000007: "macos-x86_64" })[
+      head.readUInt32LE(4)
+    ];
+  }
+  // PE: "MZ", the PE header's offset at 0x3c, then "PE\0\0" and the machine, 0x8664 for x64
+  if (head.readUInt16LE(0) === 0x5a4d) {
+    const pe = head.readUInt32LE(0x3c);
+    if (pe + 6 > head.length || head.readUInt32LE(pe) !== 0x00004550) return undefined;
+    return head.readUInt16LE(pe + 4) === 0x8664 ? "windows-x86_64" : undefined;
+  }
+  return undefined;
 }
 
 /** The staged files still match what prepare downloaded for this version */
@@ -305,11 +351,11 @@ function verifyPrepared(/** @type {string} */ version) {
   if (!fs.existsSync(PREPARED)) die("nothing is prepared; run prepare with the release tag first");
   const prepared = readJson(PREPARED);
   if (prepared.version !== version) die(`prepared ${prepared.version}, but the packages are ${version}`);
-  for (const dir of platformDirs()) {
+  for (const { dir, exe } of Object.values(TARGETS)) {
     const entry = prepared.packages.find((/** @type {{dir: string}} */ p) => p.dir === dir);
     if (!entry) die(`${dir} was not prepared`);
     for (const bin of BINARIES) {
-      const file = path.join(PACKAGES, dir, bin);
+      const file = path.join(PACKAGES, dir, bin + exe);
       if (!fs.existsSync(file) || sha256(file) !== entry.files[bin]) {
         die(`${file} is not the binary prepare staged; run prepare again`);
       }
@@ -324,7 +370,7 @@ function verifyPrepared(/** @type {string} */ version) {
 
 /** Whether npm already has `name@version` */
 function published(/** @type {string} */ name, /** @type {string} */ version) {
-  const res = spawnSync("npm", ["view", `${name}@${version}`, "version"], { encoding: "utf8" });
+  const res = spawn("npm", ["view", `${name}@${version}`, "version"], { encoding: "utf8" });
   // a package without that version prints nothing; one never published is E404
   if (res.status === 0) return res.stdout.trim() !== "";
   if (/E404/.test(res.stderr)) return false;
@@ -363,10 +409,10 @@ function publish(/** @type {boolean} */ dryRun) {
 function smoke(args) {
   const host = hostTarget();
   if (!host) die(`no release target for ${process.platform} ${process.arch}`);
-  const platformDir = TARGETS[host];
+  const { dir: platformDir, exe } = target(host);
   for (const f of BINARIES) {
-    if (!fs.existsSync(path.join(PACKAGES, platformDir, f))) {
-      die(`npm/packages/${platformDir} has no ${f}; stage it first`);
+    if (!fs.existsSync(path.join(PACKAGES, platformDir, f + exe))) {
+      die(`npm/packages/${platformDir} has no ${f + exe}; stage it first`);
     }
   }
   const cacheAt = args.indexOf("--cache-dir");
@@ -390,7 +436,7 @@ function smoke(args) {
     const main = pack(MAIN);
     const platform = pack(platformDir);
     for (const bin of BINARIES) {
-      if (!platform.files.includes(bin)) die(`the ${platformDir} tarball has no ${bin}`);
+      if (!platform.files.includes(bin + exe)) die(`the ${platformDir} tarball has no ${bin + exe}`);
     }
 
     // no WARPSPEC_GEN, so warpspec must find the tla-gpu-gen beside it
@@ -409,7 +455,8 @@ function smoke(args) {
 
     const global = path.join(tmp, "global");
     run("npm", ["install", "--global", "--prefix", global, ...install, main.file, platform.file], { env });
-    const globalBin = path.join(global, "bin", "warpspec");
+    // npm puts a global command's .cmd shim in the prefix itself on Windows
+    const globalBin = WINDOWS ? path.join(global, "warpspec.cmd") : path.join(global, "bin", "warpspec");
 
     /** @type {[string, string[]][]} */
     const launchers = [
@@ -420,7 +467,7 @@ function smoke(args) {
     for (const [how, [cmd, ...pre]] of launchers) {
       /** @param {string[]} a */
       const ws = (a) =>
-        spawnSync(cmd, [...pre, ...a, "--cache-dir", cache], { cwd: project, env, encoding: "utf8" });
+        spawn(cmd, [...pre, ...a, "--cache-dir", cache], { cwd: project, env, encoding: "utf8" });
 
       const lock = ws(["check", "Lock.tla", "--cpu", "--json"]);
       const lockJson = parseReport(how, lock);
