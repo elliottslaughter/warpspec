@@ -170,9 +170,9 @@ struct CheckArgs {
     cpu: bool,
     /// What compiles the model a CPU check runs: `jit` compiles it in-process with
     /// Cranelift, `c` with a C compiler into a cached model library, `rustc` into a cached
-    /// runner; `auto` takes the JIT and falls back to rustc for a model the JIT cannot run,
-    /// such as one whose state is wider than 64 words [default: $WARPSPEC_CPU_BACKEND, else
-    /// auto]
+    /// runner; `auto` tries the JIT, then `c` when a C compiler is found, then `rustc`, for a
+    /// model the JIT cannot run, such as one whose state is wider than 64 words [default:
+    /// $WARPSPEC_CPU_BACKEND, else auto]
     #[arg(long, value_name = "BACKEND", value_enum, conflicts_with = "gpu")]
     cpu_backend: Option<CpuBackendChoice>,
     /// Run on the GPU: Metal on Apple silicon Macs, else NVIDIA GPU 0; fails with a setup hint

@@ -52,7 +52,7 @@ function unsupported(/** @type {string} */ why) {
     why,
     `npm packages cover ${SUPPORTED}.`,
     "",
-    "Build from source instead (needs Rust 1.89 or newer):",
+    "Build from source instead (needs Rust 1.97 or newer):",
     `  ${FROM_SOURCE}`,
   ]);
 }

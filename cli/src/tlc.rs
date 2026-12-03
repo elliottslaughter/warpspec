@@ -1011,7 +1011,9 @@ fn failure(out: &mut Lines, v: &Verdict, trace_text: Option<&str>, dfid: bool) {
         },
         Verdict::Deadlock => {
             out.push(error(2114, "Deadlock reached.".into()));
-            out.push(behavior());
+            if !steps.is_empty() {
+                out.push(behavior());
+            }
         }
         Verdict::PropertyViolated { kind, property, .. } if kind == "initial" => out.push(error(
             2108,
