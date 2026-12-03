@@ -1,0 +1,173 @@
+//! `cargo xtask gen ptx-sweep`: every exhaustive corpus model and every regression fixture
+//! through the direct PTX emitter (warpspec-ptx) and ptxas, with no GPU. The generator writes
+//! each model's Rust and, when the CUDA lowering takes it, its CUDA C++; each model the CUDA
+//! backend could run must emit PTX that ptxas assembles for every arch asked for, or be kept
+//! off by a 128-bit integer, the one blocker the PTX backend adds. Writes
+//! `results/gen/ptx-sweep.tsv`
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use color_eyre::eyre::{Result, eyre};
+use rayon::prelude::*;
+
+use crate::util::{self, Waited, capture, say};
+
+/// What the sweep does
+#[derive(Debug)]
+pub struct PtxSweepOpts {
+    pub gen_bin: PathBuf,
+    pub ptxas: PathBuf,
+    /// The archs to assemble for, such as `sm_89`
+    pub archs: Vec<String>,
+    /// A generator run's limit
+    pub timeout: Duration,
+    pub tsv: PathBuf,
+    /// Where the generated models and their PTX go
+    pub work: PathBuf,
+}
+
+/// How one model fared
+#[derive(Debug)]
+enum Outcome {
+    /// The generator refused it or timed out: no model for any backend
+    NoModel(String),
+    /// The CUDA lowering refused it, so neither CUDA backend runs it
+    NotLowerable,
+    /// The PTX emitter refused it with a 128-bit integer, an explicit blocker
+    Wide(String),
+    /// Assembled for every arch
+    Ok { ptx_bytes: usize },
+    /// The emitter refused a model the CUDA lowering took, or ptxas refused the PTX
+    Failed(String),
+}
+
+impl Outcome {
+    fn columns(&self) -> (&'static str, String) {
+        match self {
+            Outcome::NoModel(why) => ("no-model", why.clone()),
+            Outcome::NotLowerable => ("not-lowerable", String::new()),
+            Outcome::Wide(why) => ("wide-integer", why.clone()),
+            Outcome::Ok { ptx_bytes } => ("ok", format!("{ptx_bytes} bytes")),
+            Outcome::Failed(why) => ("FAILED", why.clone()),
+        }
+    }
+}
+
+fn one_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|l| l.contains("error"))
+        .or_else(|| text.lines().find(|l| !l.trim().is_empty()))
+        .unwrap_or("");
+    util::first_chars(line.trim(), 300).replace('\t', " ")
+}
+
+fn sweep_one(opts: &PtxSweepOpts, model: &util::ManifestModel, k: usize) -> Result<Outcome> {
+    let dir = opts.work.join(format!("{k:04}"));
+    fs::create_dir_all(&dir)?;
+    let (rs, cu) = (dir.join("model.rs"), dir.join("model.cu"));
+    let spec_dir = model
+        .spec
+        .parent()
+        .ok_or_else(|| eyre!("{}: spec path has no directory", model.cfg_path))?;
+    let spec_name = model
+        .spec
+        .file_name()
+        .ok_or_else(|| eyre!("{}: spec path has no file name", model.cfg_path))?;
+    let mut cmd = Command::new(&opts.gen_bin);
+    cmd.arg(spec_name)
+        .arg(&model.cfg)
+        .arg(&rs)
+        .arg("--skip-liveness")
+        .arg("--emit-cuda")
+        .arg(&cu)
+        .current_dir(spec_dir);
+    match capture(&mut cmd, Some(opts.timeout))? {
+        Waited::TimedOut => {
+            return Ok(Outcome::NoModel(format!(
+                "timed out after {}s",
+                opts.timeout.as_secs()
+            )));
+        }
+        Waited::Done(c) if !c.status.success() => return Ok(Outcome::NoModel(one_line(&c.both()))),
+        Waited::Done(_) => {}
+    }
+    if !cu.is_file() {
+        return Ok(Outcome::NotLowerable);
+    }
+    let src = fs::read_to_string(&rs)?;
+    let mut bytes = 0;
+    for arch in &opts.archs {
+        let target = warpspec_ptx::Target::parse(arch)
+            .ok_or_else(|| eyre!("{arch}: not an arch the PTX emitter targets"))?;
+        let ptx = match warpspec_ptx::emit_model(&src, target) {
+            Ok(p) => p,
+            Err(b) if b.kind_name() == "wide_integer" => return Ok(Outcome::Wide(b.reason)),
+            Err(b) => return Ok(Outcome::Failed(format!("{arch}: {b}"))),
+        };
+        bytes = ptx.len();
+        let path = dir.join(format!("model.{arch}.ptx"));
+        fs::write(&path, &ptx)?;
+        let out = Command::new(&opts.ptxas)
+            .args(["--gpu-name", arch, "-o"])
+            .arg(dir.join(format!("model.{arch}.cubin")))
+            .arg(&path)
+            .output()?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Ok(Outcome::Failed(format!("{arch}: {}", one_line(&err))));
+        }
+    }
+    Ok(Outcome::Ok { ptx_bytes: bytes })
+}
+
+/// Runs the sweep; false when any model failed
+pub fn ptx_sweep(root: &Path, opts: &PtxSweepOpts) -> Result<bool> {
+    let ex = root.join("corpus/examples");
+    let mut models = Vec::new();
+    for man in util::corpus_manifests(root)? {
+        models.extend(
+            util::load_manifest(&ex, &man)?
+                .into_iter()
+                .filter(|m| m.exhaustive),
+        );
+    }
+    models.extend(util::load_manifest(root, &util::regress_manifest(root))?);
+    let _ = fs::remove_dir_all(&opts.work);
+    fs::create_dir_all(&opts.work)?;
+    // lowering a large model recurses past a pool thread's default stack
+    let pool = rayon::ThreadPoolBuilder::new()
+        .stack_size(256 << 20)
+        .build()?;
+    let outcomes: Vec<Result<Outcome>> = pool.install(|| {
+        models
+            .par_iter()
+            .enumerate()
+            .map(|(k, m)| sweep_one(opts, m, k))
+            .collect()
+    });
+    let mut lines = vec!["cfg\toutcome\tdetail".to_string()];
+    let (mut ok, mut wide, mut failed) = (0, 0, 0);
+    for (m, o) in models.iter().zip(outcomes) {
+        let o = o?;
+        match o {
+            Outcome::Ok { .. } => ok += 1,
+            Outcome::Wide(_) => wide += 1,
+            Outcome::Failed(_) => failed += 1,
+            _ => {}
+        }
+        let (what, detail) = o.columns();
+        lines.push(format!("{}\t{what}\t{detail}", m.cfg_path));
+    }
+    util::write_lines(&opts.tsv, &lines)?;
+    say(&format!(
+        "{ok} assembled for {}, {wide} kept off by 128-bit integers, {failed} failed, of {} models; {}",
+        opts.archs.join(", "),
+        models.len(),
+        opts.tsv.display()
+    ));
+    Ok(failed == 0)
+}

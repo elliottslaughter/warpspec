@@ -748,8 +748,8 @@ fn long_seq_spec(dir: &Path) -> PathBuf {
     dir.join("LongSeq.tla")
 }
 
-/// WARPSPEC_CUDA_BACKEND picks how CUDA kernels compile, and a value that names neither way
-/// stops `--gpu` with the variable named
+/// WARPSPEC_CUDA_BACKEND picks how CUDA kernels compile, and a value that names no way stops
+/// `--gpu` with the variable named
 #[test]
 #[cfg(not(all(target_os = "macos", feature = "metal")))]
 fn cuda_backend_names_a_compiler() {
@@ -767,7 +767,7 @@ fn cuda_backend_names_a_compiler() {
     assert_eq!(b["kind"], "device", "{v}");
     assert_eq!(b["subject"]["name"], "WARPSPEC_CUDA_BACKEND", "{v}");
     assert_eq!(
-        b["reason"], "WARPSPEC_CUDA_BACKEND=clang is neither nvrtc nor oxide",
+        b["reason"], "WARPSPEC_CUDA_BACKEND=clang is none of nvrtc, ptx and oxide",
         "{v}"
     );
 }
@@ -776,8 +776,16 @@ fn cuda_backend_names_a_compiler() {
 /// test allows it, and a fresh cache
 #[cfg(not(all(target_os = "macos", feature = "metal")))]
 fn nvrtc_check(cache: &Path, extra: &[&str]) -> Command {
+    nvrtc_check_of(&["cli/tests/specs/Jugs.tla"], cache, extra)
+}
+
+/// [`nvrtc_check`] of the spec (and cfg) `spec`
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+fn nvrtc_check_of(spec: &[&str], cache: &Path, extra: &[&str]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
-    cmd.args(["check", "cli/tests/specs/Jugs.tla", "--gpu", "--build-only"])
+    cmd.arg("check")
+        .args(spec)
+        .args(["--gpu", "--build-only"])
         .args(extra)
         .arg("--cache-dir")
         .arg(cache)
@@ -818,11 +826,12 @@ fn a_broken_nvrtc_override_is_never_replaced_by_a_download() {
 }
 
 /// On a machine with no NVRTC anywhere discovery looks, `--json` (or any run without a
-/// terminal) neither asks nor downloads: `--gpu` stops with a hint naming the download and
-/// the other ways to get NVRTC. Skipped where an NVRTC is installed
+/// terminal) neither asks nor downloads: the kernels are written as PTX by the built-in
+/// fallback instead, and the check says so and names `warpspec install-nvrtc`. Skipped where
+/// an NVRTC is installed
 #[test]
 #[cfg(not(all(target_os = "macos", feature = "metal")))]
-fn without_nvrtc_a_json_check_names_the_download_and_fetches_nothing() {
+fn without_nvrtc_a_json_check_falls_back_on_direct_ptx_and_fetches_nothing() {
     if let Ok(n) = warpspec_cuda::nvrtc::Nvrtc::load() {
         eprintln!(
             "skipped: this machine has NVRTC at {} ({})",
@@ -836,21 +845,237 @@ fn without_nvrtc_a_json_check_names_the_download_and_fetches_nothing() {
         .env_remove("WARPSPEC_NVRTC")
         .output()
         .expect("run warpspec");
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let v = json(&out);
-    assert_eq!(v["error"]["kind"], "gpu_unavailable", "{v}");
-    let b = &v["gpu_ineligible"]["blockers"][0];
-    assert_eq!(b["subject"]["name"], "--install-nvrtc", "{v}");
-    let hint = b["hint"].as_str().expect("a hint");
-    for want in [
-        "warpspec install-nvrtc",
-        "--install-nvrtc",
-        "CUDA toolkit",
-        "WARPSPEC_NVRTC",
-    ] {
-        assert!(hint.contains(want), "{want}: {v}");
-    }
+    assert_eq!(v["result"], "built", "{v}");
+    let notes: Vec<&str> = v["notes"]
+        .as_array()
+        .expect("notes")
+        .iter()
+        .filter_map(|n| n.as_str())
+        .collect();
+    assert!(
+        notes.contains(
+            &"compiled with the built-in direct PTX fallback (slower than NVRTC); run 'warpspec install-nvrtc' for full GPU speed"
+        ),
+        "{v}"
+    );
+    assert!(
+        cache.path().join("ptx").is_dir() && !cache.path().join("cuda").exists(),
+        "{v}"
+    );
     assert!(!cache.path().join("nvrtc").exists());
+
+    // what the fallback refuses, NVRTC would compile, so the refusal names both; on Windows,
+    // where NVRTC's integers are 64 bits too, the CUDA lowering refuses it for either
+    // compiler, so the missing NVRTC is no reason
+    let out = nvrtc_check_of(&WIDE, cache.path(), &["--json"])
+        .env_remove("WARPSPEC_NVRTC")
+        .output()
+        .expect("run warpspec");
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(1), "{v}");
+    let kinds: Vec<_> = v["gpu_ineligible"]["blockers"]
+        .as_array()
+        .expect("blockers")
+        .iter()
+        .map(|b| b["kind"].as_str().expect("a kind"))
+        .collect();
+    let want: &[&str] = if cfg!(windows) {
+        &["wide_integer"]
+    } else {
+        &["device", "wide_integer"]
+    };
+    assert_eq!(kinds, want, "{v}");
+    assert!(!cache.path().join("nvrtc").exists());
+}
+
+/// A download `--install-nvrtc` asks for that fails (here a `curl` that cannot connect) leaves
+/// the direct PTX fallback, which says why there is no NVRTC, in `--json`'s notes and on
+/// stderr. Linux only, where warpspec pins a download and the fake `curl` runs. Skipped where
+/// an NVRTC is installed
+#[test]
+#[cfg(target_os = "linux")]
+fn a_failed_nvrtc_download_is_named_by_the_direct_ptx_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if let Ok(n) = warpspec_cuda::nvrtc::Nvrtc::load() {
+        eprintln!(
+            "skipped: this machine has NVRTC at {} ({})",
+            n.path,
+            n.source.name()
+        );
+        return;
+    }
+    let bin = tempfile::tempdir().expect("a temporary directory");
+    let curl = bin.path().join("curl");
+    std::fs::write(
+        &curl,
+        "#!/bin/sh\necho 'curl: (7) Failed to connect' >&2\nexit 7\n",
+    )
+    .expect("write the fake curl");
+    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755))
+        .expect("make the fake curl executable");
+    let path = std::env::join_paths(std::iter::once(bin.path().to_path_buf()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .expect("a PATH");
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let failed = |n: &str| {
+        n.starts_with("no NVRTC: could not install NVRTC")
+            && n.contains("curl")
+            && n.contains("Failed to connect")
+    };
+    let out = nvrtc_check(cache.path(), &["--json", "--install-nvrtc"])
+        .env_remove("WARPSPEC_NVRTC")
+        .env("PATH", &path)
+        .output()
+        .expect("run warpspec");
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["result"], "built", "{v}");
+    let notes: Vec<&str> = v["notes"]
+        .as_array()
+        .expect("notes")
+        .iter()
+        .filter_map(|n| n.as_str())
+        .collect();
+    assert!(
+        notes.iter().any(|n| n.contains("direct PTX fallback")),
+        "{v}"
+    );
+    assert!(notes.iter().any(|n| failed(n)), "{v}");
+
+    let out = nvrtc_check(cache.path(), &["--install-nvrtc"])
+        .env_remove("WARPSPEC_NVRTC")
+        .env("PATH", &path)
+        .output()
+        .expect("run warpspec");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr
+            .lines()
+            .any(|l| l.strip_prefix("warpspec: note: ").is_some_and(failed)),
+        "{stderr}"
+    );
+}
+
+/// A model whose state packs into a 124-bit integer, which NVRTC compiles and the direct PTX
+/// emitter refuses
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+const WIDE: [&str; 2] = [
+    "specs/regress/VariantMsgs.tla",
+    "specs/regress/VariantMsgsTrace.cfg",
+];
+
+/// The direct PTX emitter's integers are 64 bits, so `WARPSPEC_CUDA_BACKEND=ptx` refuses a
+/// model with a 124-bit state variable with a `wide_integer` blocker under `--gpu`, before
+/// writing any PTX: the emitter's, for its 128-bit integers, or on Windows, where CUDA's
+/// integers are 64 bits under either compiler, the CUDA lowering's, for the variable
+#[test]
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+fn direct_ptx_refuses_a_128_bit_model() {
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let out = nvrtc_check_of(&WIDE, cache.path(), &["--json"])
+        .env("WARPSPEC_CUDA_BACKEND", "ptx")
+        .env("WARPSPEC_ARCH", "sm_89")
+        .output()
+        .expect("run warpspec");
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(1), "{v}");
+    assert_eq!(v["gpu_ineligible"]["outcome"], "refused", "{v}");
+    let b = &v["gpu_ineligible"]["blockers"];
+    assert_eq!(b.as_array().map(Vec::len), Some(1), "{v}");
+    let bits = if cfg!(windows) { 124 } else { 128 };
+    assert_eq!(
+        (&b[0]["kind"], &b[0]["bits"], &b[0]["limit"]),
+        (&"wide_integer".into(), &bits.into(), &64.into()),
+        "{v}"
+    );
+    let ptx = cache.path().join("ptx");
+    assert!(
+        !ptx.exists() || std::fs::read_dir(&ptx).expect("ptx/").next().is_none(),
+        "{v}"
+    );
+}
+
+/// `WARPSPEC_CUDA_BACKEND=ptx` writes the kernels as PTX even where NVRTC is installed, with
+/// no fallback note, and caches them under `ptx/`, apart from NVRTC's `cuda/`: an NVRTC
+/// build of the same model (where there is one) keys and stores its own, and a second PTX
+/// check finds its PTX
+#[test]
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+fn direct_ptx_kernels_cache_apart_from_nvrtc() {
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let ptx = || {
+        let out = nvrtc_check(cache.path(), &["--json"])
+            .env("WARPSPEC_CUDA_BACKEND", "ptx")
+            .env("WARPSPEC_ARCH", "sm_89")
+            .output()
+            .expect("run warpspec");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        json(&out)
+    };
+    let cold = ptx();
+    assert_eq!(cold["result"], "built", "{cold}");
+    assert_eq!(cold["cache"]["hit"], false, "{cold}");
+    let dir = cache.path().join("ptx");
+    assert_eq!(
+        Path::new(cold["cache"]["dir"].as_str().expect("a dir")),
+        dir,
+        "{cold}"
+    );
+    let key = cold["cache"]["key"].as_str().expect("a key").to_string();
+    let text = std::fs::read_to_string(dir.join(format!("{key}.ptx"))).expect("the PTX");
+    assert!(text.contains(".target sm_89"), "{text:.200}");
+    for k in [
+        "ws_seed",
+        "ws_expand",
+        "ws_filter",
+        "ws_vinsert",
+        "ws_fingerprints",
+    ] {
+        assert!(text.contains(&format!(".entry {k}(")), "{k}");
+    }
+    let notes = cold["notes"].to_string();
+    assert!(!notes.contains("fallback"), "{cold}");
+    assert!(
+        notes.contains("with the built-in direct PTX emitter"),
+        "{cold}"
+    );
+    assert!(!cache.path().join("cuda").exists());
+    let warm = ptx();
+    assert_eq!(warm["cache"]["hit"], true, "{warm}");
+    assert_eq!(warm["cache"]["key"], key.as_str(), "{warm}");
+
+    if warpspec_cuda::nvrtc::Nvrtc::load().is_err() {
+        eprintln!("no NVRTC here: the NVRTC half is skipped");
+        return;
+    }
+    let out = nvrtc_check(cache.path(), &["--json"])
+        .env("WARPSPEC_ARCH", "sm_89")
+        .output()
+        .expect("run warpspec");
+    let v = json(&out);
+    assert_eq!(v["result"], "built", "{v}");
+    assert_eq!(v["cache"]["hit"], false, "{v}");
+    assert_ne!(v["cache"]["key"], key.as_str(), "{v}");
+    assert_eq!(
+        Path::new(v["cache"]["dir"].as_str().expect("a dir")),
+        cache.path().join("cuda"),
+        "{v}"
+    );
 }
 
 /// `warpspec install-nvrtc` against NVIDIA's server: the pinned archive downloads, matches its
@@ -5094,6 +5319,104 @@ fn cpu_backends_agree_with_each_other_and_tlc() {
         v["trace"].as_array().is_some_and(|t| t.len() > 1),
         "a trace with its states: {v}"
     );
+}
+
+/// Integer arithmetic the generator got wrong and initial states it could not encode, found by
+/// differential fuzzing against TLC: `\div` floors for a negative divisor, `(-1) + (IF ...)`
+/// keeps its negation on the constant, and an initial state past an invariant's bound is that
+/// invariant's violation. Each verdict, failing invariant and pass's counts are TLC's, from
+/// specs/regress/manifest.json
+#[test]
+fn negative_arithmetic_and_initial_states_past_bounds_match_tlc() {
+    struct Case {
+        module: &'static str,
+        cfg: &'static str,
+        result: &'static str,
+        code: i32,
+        /// The failing invariant, which the initial state violates
+        property: Option<&'static str>,
+        /// A pass's distinct, generated and depth
+        counts: Option<(u64, u64, u64)>,
+    }
+    let case = |module, cfg, result, code, property, counts| Case {
+        module,
+        cfg,
+        result,
+        code,
+        property,
+        counts,
+    };
+    let cases = [
+        case("FloorDiv", "FloorDiv", "ok", 0, None, Some((90, 180, 1))),
+        // TLC's % stops on a divisor that is not positive
+        case("FloorDiv", "FloorDivModErr", "error", 76, None, None),
+        case(
+            "NegLiteral",
+            "NegLiteral",
+            "violation",
+            12,
+            Some("Inv"),
+            None,
+        ),
+        case(
+            "NegLiteral",
+            "NegLiteralExact",
+            "ok",
+            0,
+            None,
+            Some((3, 6, 1)),
+        ),
+        case(
+            "InitPastBound",
+            "InitPastBound",
+            "violation",
+            12,
+            Some("IntInv"),
+            None,
+        ),
+        case(
+            "InitPastBound",
+            "InitPastBoundSeq",
+            "violation",
+            12,
+            Some("SeqInv"),
+            None,
+        ),
+    ];
+    // each check spends most of its time starting up, so they run side by side
+    std::thread::scope(|scope| {
+        for c in &cases {
+            for backend in ["jit", "c"] {
+                scope.spawn(move || {
+                    let spec = format!("specs/regress/{}.tla", c.module);
+                    let cfg = format!("specs/regress/{}.cfg", c.cfg);
+                    let out = run(&[
+                        "check",
+                        &spec,
+                        &cfg,
+                        "--cpu",
+                        "--cpu-backend",
+                        backend,
+                        "--json",
+                    ]);
+                    let v = json(&out);
+                    let at = format!("{} {backend}: {v}", c.cfg);
+                    assert_eq!(v["result"], c.result, "{at}");
+                    assert_eq!(out.status.code(), Some(c.code), "{at}");
+                    if c.result == "error" {
+                        assert_eq!(v["error"]["kind"], "evaluation", "{at}");
+                    }
+                    if let Some(p) = c.property {
+                        assert_eq!(v["violation"]["property"], p, "{at}");
+                        assert_eq!(v["trace"].as_array().map(Vec::len), Some(1), "{at}");
+                    }
+                    if let Some(want) = c.counts {
+                        assert_eq!(counts(&v), want, "{at}");
+                    }
+                });
+            }
+        }
+    });
 }
 
 /// Several successors of one state failing at once (two actions, one of them once per value

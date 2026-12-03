@@ -771,11 +771,11 @@ impl Ty {
         }
     }
 
-    /// Before `close`: an invariant bound is moved out to the values Init gives that leaf, as
-    /// an initial state past it violates the invariant, which TLC reports. An integer bound
-    /// the type leaves open, which `close` would place a fixed span from the other bound or
-    /// from zero, is moved past the extreme value Init gives that leaf when that value would
-    /// not fit, keeping the same span beyond it
+    /// Before `close`: an invariant bound, or a sequence length bound no CONSTRAINT gave, is
+    /// moved out to the values Init gives that leaf, as an initial state past it violates the
+    /// invariant, which TLC reports. An integer bound the type leaves open, which `close`
+    /// would place a fixed span from the other bound or from zero, is moved past the extreme
+    /// value Init gives that leaf when that value would not fit, keeping the same span beyond it
     pub fn fit_init(&mut self, slack: u32, path: &str, vals: &[CV], notes: &mut Vec<String>) {
         if vals.is_empty() {
             return;
@@ -840,13 +840,17 @@ impl Ty {
                     t.fit_init(slack, &format!("{path}[{k}]"), &sub, notes);
                 }
             }
-            Ty::Seq { elem, .. } => {
-                let sub: Vec<CV> = vals
-                    .iter()
-                    .filter_map(|v| v.graph())
-                    .flatten()
-                    .map(|(_, x)| x)
-                    .collect();
+            Ty::Seq { elem, cap, cap_c } => {
+                let graphs: Vec<Vec<(CV, CV)>> = vals.iter().filter_map(|v| v.graph()).collect();
+                // a length bound no CONSTRAINT gave is an invariant's or TypeOK's, so a longer
+                // initial sequence violates it
+                if let (Some(c), Some(n), false) = (*cap, graphs.iter().map(Vec::len).max(), *cap_c)
+                    && n > c
+                {
+                    notes.push(format!("{path}: an initial sequence of length {n} is past the invariant's length bound {c}; encoded up to it so the violation is checked"));
+                    *cap = Some(n);
+                }
+                let sub: Vec<CV> = graphs.into_iter().flatten().map(|(_, x)| x).collect();
                 elem.fit_init(slack, &format!("{path}[_]"), &sub, notes);
             }
             Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
