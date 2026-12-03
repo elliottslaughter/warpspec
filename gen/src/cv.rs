@@ -88,7 +88,7 @@ impl CV {
     /// value first, as TLC orders it before any other value, tuples, records and functions
     /// as one kind, since TLC compares them as functions, and listed and described finite
     /// sets as one kind, since TLC compares them by their members
-    fn kind(&self) -> u8 {
+    pub(crate) fn kind(&self) -> u8 {
         match self {
             CV::Model(_) => 0,
             CV::Bool(_) => 1,

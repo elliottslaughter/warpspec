@@ -1,8 +1,10 @@
-//! The on-disk cache: `runtime/<hash>/` holds the embedded host sources, `models/<key>/`
+//! The on-disk cache: `runtime/<hash>/` holds the embedded host sources, written when a runner
+//! is first built with rustc, `bundled/<hash>/` the generator's bundled modules, `models/<key>/`
 //! one generated model and its compiled runner, `inputs/<key>.json` what the generator wrote
-//! for one set of inputs, and `targets/<hash>/` the cargo build directory every runner built from
-//! runtime `<hash>` shares, where the host library compiles once and a new model recompiles
-//! only the runner binary
+//! for one set of inputs, `digests/` the SHA-256 of the generator executable the input keys
+//! cover, and `targets/<hash>/` the cargo build directory every runner built from runtime
+//! `<hash>` shares, where the host library compiles once and a new model recompiles only the
+//! runner binary
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -44,6 +46,10 @@ impl Cache {
         self.root.join("runtime").join(hash)
     }
 
+    pub fn bundled_dir(&self, hash: &str) -> PathBuf {
+        self.root.join("bundled").join(hash)
+    }
+
     pub fn model_dir(&self, key: &str) -> PathBuf {
         self.root.join("models").join(key)
     }
@@ -68,6 +74,57 @@ impl Cache {
 
     fn inputs_file(&self, key: &str) -> PathBuf {
         self.root.join("inputs").join(format!("{key}.json"))
+    }
+
+    /// Lowercase hex SHA-256 of the executable at `path` before the program runs: remembered
+    /// by an earlier `exe_digest` of the file as it is now, which takes no reading of the file,
+    /// or, where this platform remembers none (`MEMO`), hashed now, so a lookup keyed on it
+    /// still finds what earlier checks recorded
+    pub fn known_exe_digest(&self, path: &Path) -> Option<String> {
+        self.known_digest(path, MEMO)
+    }
+
+    fn known_digest(&self, path: &Path, memo: bool) -> Option<String> {
+        if !memo {
+            return self.digest(path, false);
+        }
+        let id = file_identity(path)?;
+        let text = std::fs::read_to_string(self.digest_memo(&id)).ok()?;
+        let (who, digest) = text.split_once('\n')?;
+        (who == id && digest.len() == 64).then(|| digest.to_string())
+    }
+
+    /// Lowercase hex SHA-256 of the executable at `path`, or `None` when it cannot be read or
+    /// is a script (`#!`), whose bytes say nothing about the program it runs. Hashing a
+    /// generator of several megabytes took longer than the rest of a warm check, so the digest
+    /// is remembered under `digests/` by the file's identity (`file_identity`), which any write
+    /// to the file changes
+    pub fn exe_digest(&self, path: &Path) -> Option<String> {
+        self.digest(path, MEMO)
+    }
+
+    fn digest(&self, path: &Path, memo: bool) -> Option<String> {
+        if memo && let Some(d) = self.known_digest(path, true) {
+            return Some(d);
+        }
+        let id = memo.then(|| file_identity(path)).flatten();
+        let bytes = std::fs::read(path).ok()?;
+        if bytes.starts_with(b"#!") {
+            return None;
+        }
+        let digest = hash_bytes(&bytes);
+        // the file may have changed while it was read, so the memo is kept only when its
+        // identity is still the one read before
+        if let Some(id) = id
+            && file_identity(path).as_deref() == Some(id.as_str())
+        {
+            let _ = write_atomic(&self.digest_memo(&id), format!("{id}\n{digest}").as_bytes());
+        }
+        Some(digest)
+    }
+
+    fn digest_memo(&self, id: &str) -> PathBuf {
+        self.root.join("digests").join(&id[..32])
     }
 
     /// The cargo target directory the runners built from runtime `hash` share. Another
@@ -171,6 +228,14 @@ impl Drop for Scratch {
     }
 }
 
+/// Lowercase hex SHA-256 of `bytes`
+fn hash_bytes(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// Lowercase hex SHA-256 over `parts`, each length-prefixed so that no two part lists
 /// hash the same
 pub fn hash_parts<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
@@ -180,6 +245,53 @@ pub fn hash_parts<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
         h.update(p);
     }
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether digests are remembered, which takes `file_identity`'s inode and change time.
+/// Windows exposes neither on stable Rust, and a file replaced there with its old size and
+/// modification time would keep the old digest, so it hashes every time
+const MEMO: bool = cfg!(unix);
+
+/// What identifies the file at `path` without reading it: its path, size and modification
+/// time, and on Unix its device, inode and change time, which no tool sets back, so a file
+/// rewritten in place with its old size and modification time still gets another
+pub fn file_identity(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    #[cfg(unix)]
+    let extra = {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "{} {} {}.{}",
+            meta.dev(),
+            meta.ino(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        )
+    };
+    #[cfg(not(unix))]
+    let extra = String::new();
+    Some(hash_parts([
+        path.as_os_str().as_encoded_bytes(),
+        &meta.len().to_le_bytes(),
+        &modified.to_le_bytes(),
+        extra.as_bytes(),
+    ]))
+}
+
+/// Writes `bytes` to `to` through a temporary file and a rename, so no reader sees part of it
+fn write_atomic(to: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = to.parent().expect("a cache file has a parent");
+    std::fs::create_dir_all(dir).wrap_err_with(|| format!("create {}", dir.display()))?;
+    let tmp = to.with_extension(format!("partial-{}", std::process::id()));
+    std::fs::write(&tmp, bytes).wrap_err_with(|| format!("write {}", tmp.display()))?;
+    std::fs::rename(&tmp, to)
+        .wrap_err_with(|| format!("rename {} to {}", tmp.display(), to.display()))
 }
 
 /// Copies `from` to `to` through a temporary file and a rename, keeping the permissions
@@ -196,6 +308,51 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::Cache;
+
+    /// The digest is remembered for the file as it is, and a rewrite of the file is hashed
+    /// again; a script has none
+    #[test]
+    fn an_executable_s_digest_is_remembered_until_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache {
+            root: dir.path().join("cache"),
+        };
+        let exe = dir.path().join("tla-gpu-gen");
+        std::fs::write(&exe, b"generator one").unwrap();
+        assert_eq!(cache.known_digest(&exe, true), None);
+        let one = cache.digest(&exe, true).unwrap();
+        assert_eq!(
+            one,
+            "a738335ecd000a6b220df198f739ba0da3a23e8124749c2384fd3d1ac6fcff31"
+        );
+        assert_eq!(
+            cache.known_digest(&exe, true).as_deref(),
+            Some(one.as_str())
+        );
+
+        // the same length, so only the file's identity tells the two apart: its inode and
+        // change time on Unix, while elsewhere only the modification time could, which a
+        // coarse clock may leave unchanged
+        std::fs::write(&exe, b"generator two").unwrap();
+        #[cfg(unix)]
+        assert_eq!(cache.known_digest(&exe, true), None);
+        let two = "8b955764476ffd9487a715966495f11c70277882af5f7e61df78aca27bf7fd0d";
+        #[cfg(unix)]
+        assert_eq!(cache.digest(&exe, true).as_deref(), Some(two));
+
+        // with no memo, as on Windows, the digest is hashed up front, so a lookup keyed on it
+        // still hits, and nothing is remembered
+        let bare = Cache {
+            root: dir.path().join("bare"),
+        };
+        assert_eq!(bare.known_digest(&exe, false).as_deref(), Some(two));
+        assert_eq!(bare.digest(&exe, false).as_deref(), Some(two));
+        assert!(!bare.root.join("digests").exists());
+
+        let script = dir.path().join("launcher");
+        std::fs::write(&script, b"#!/bin/sh\nexec tla-gpu-gen \"$@\"\n").unwrap();
+        assert_eq!(cache.exe_digest(&script), None);
+    }
 
     #[test]
     fn each_runtime_builds_in_its_own_target_dir() {

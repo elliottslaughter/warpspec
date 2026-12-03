@@ -316,6 +316,30 @@ impl<'a> Gen<'a> {
         Ok(out)
     }
 
+    /// `v' \in s` where `s` is a sparse set, whose members are known only at run time: one
+    /// branch per slot, in value order, each taken where its slot holds a member; None for any
+    /// other set. Kept out of `enumerate`, whose frame every nested call of an action stacks
+    #[inline(never)]
+    fn pick_sparse(&self, b0: &mut Cx, v: &str, s: &V) -> R<Option<Vec<Cx>>> {
+        let Some(members) = self.sparse_members(b0, s)? else {
+            return Ok(None);
+        };
+        b0.act.fixed = true;
+        let mut out = Vec::new();
+        for (i, (x, g)) in members.into_iter().enumerate() {
+            let Some(mut b) = self.guard(b0.clone(), g)? else {
+                continue;
+            };
+            b.label.push(format!("{v}'=<member {i}>"));
+            b.assigns.insert(v.to_string(), x);
+            out.push(b);
+        }
+        if out.is_empty() {
+            out.extend(self.guard(b0.clone(), V::C(CV::Bool(false)))?);
+        }
+        Ok(Some(out))
+    }
+
     pub fn enumerate(&self, e: &'a Ast, env: &Env<'a>, br: Cx) -> R<Vec<Cx>> {
         // in Init an unprimed `x \in S` assigns, so only Next folds primeless forks
         if !br.init
@@ -541,8 +565,9 @@ impl<'a> Gen<'a> {
                         }
                     }
                     // TLC splits Next into a call only when its arguments are constants, and
-                    // names the step `Op(a,b)` with their values; a call with any other
-                    // argument is one action named for the operator
+                    // the slot is named `Op(a,b)` with their values, which a trace prints as
+                    // the bare operator, as TLC 1.7 does, and reports as the step's call; a
+                    // call with any other argument is one action named for the operator
                     if argl.iter().any(|a| a == "_") {
                         b.act.enter(n);
                         b.act.fixed = true;
@@ -552,7 +577,8 @@ impl<'a> Gen<'a> {
                         b.act.enter(&format!("{n}({})", argl.join(",")));
                     }
                     b.label.push(format!("{n}({})", argl.join(", ")));
-                    self.enumerate_in(body, &e2, b)
+                    // a recursive operator's actions unroll only as deep as staging would
+                    self.nested(n, || self.enumerate_in(body, &e2, b))
                 }
                 None => self.guard_expr(br, env, e).map(|b| b.into_iter().collect()),
             },
@@ -569,7 +595,7 @@ impl<'a> Gen<'a> {
                         let mut b = br;
                         b.label.push(n.clone());
                         b.act.enter(n);
-                        return self.enumerate(&d.body, &None, b);
+                        return self.nested(n, || self.enumerate(&d.body, &None, b));
                     }
                 }
                 self.guard_expr(br, env, e).map(|b| b.into_iter().collect())
@@ -596,25 +622,7 @@ impl<'a> Gen<'a> {
                         return Ok(vec![b0]);
                     };
                     let mark = (b0.checks.len(), b0.err_at.len());
-                    // a sparse set's members are known only at run time: one branch per slot,
-                    // in value order, each taken where its slot holds a member
-                    if let Some(members) = self.sparse_members(&mut b0, &s)? {
-                        b0.act.fixed = true;
-                        let mut out = Vec::new();
-                        for (i, (x, g)) in members.into_iter().enumerate() {
-                            let Some(mut b) = self.guard(b0.clone(), g)? else {
-                                continue;
-                            };
-                            b.label.push(format!("{v}'=<member {i}>"));
-                            b.assigns.insert(v.clone(), x);
-                            out.push(b);
-                        }
-                        if out.is_empty() {
-                            return Ok(self
-                                .guard(b0, V::C(CV::Bool(false)))?
-                                .into_iter()
-                                .collect());
-                        }
+                    if let Some(out) = self.pick_sparse(&mut b0, &v, &s)? {
                         return Ok(out);
                     }
                     let mut dom = match self.domain_of(&mut b0, &s) {
@@ -1124,7 +1132,9 @@ impl<'a> Gen<'a> {
                 if lookup(env, n).is_none() && !self.is_var(n) && !self.consts.contains_key(n) =>
             {
                 match self.defs.get(n.as_str()) {
-                    Some(d) if d.params.is_empty() => self.conjuncts(&d.body, &None, out),
+                    Some(d) if d.params.is_empty() => {
+                        self.nested(n, || self.conjuncts(&d.body, &None, out))
+                    }
                     _ => {
                         out.push((e, env.clone()));
                         Ok(())
@@ -1132,7 +1142,8 @@ impl<'a> Gen<'a> {
                 }
             }
             Ast::Apply(n, args) => match self.user_call(env, n, args)? {
-                Some((body, e2)) => self.conjuncts(body, &e2, out),
+                // a recursive operator's conjuncts unroll only as deep as staging would
+                Some((body, e2)) => self.nested(n, || self.conjuncts(body, &e2, out)),
                 None => {
                     out.push((e, env.clone()));
                     Ok(())

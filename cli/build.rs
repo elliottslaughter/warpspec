@@ -6,6 +6,8 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 fn main() {
     let manifest = PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
@@ -37,10 +39,19 @@ fn main() {
     let mut out = String::from(
         "/// Files under the repository root, as `(relative path, contents)`\npub const FILES: &[(&str, &str)] = &[\n",
     );
+    // the runtime's hash, over each path and its contents length-prefixed as
+    // `cache::hash_parts` hashes, so a check need not hash half a megabyte of sources to name it
+    let mut hash = Sha256::new();
     for rel in &files {
         let abs = root.join(rel);
         assert!(abs.is_file(), "missing runtime source {}", abs.display());
         println!("cargo:rerun-if-changed={}", abs.display());
+        let rel_str = rel.to_str().expect("utf-8 path").replace('\\', "/");
+        let contents = std::fs::read(&abs).expect("read a runtime source");
+        for part in [rel_str.as_bytes(), contents.as_slice()] {
+            hash.update((part.len() as u64).to_le_bytes());
+            hash.update(part);
+        }
         writeln!(
             out,
             "    ({:?}, include_str!({:?})),",
@@ -50,6 +61,13 @@ fn main() {
         .expect("write to a String");
     }
     out.push_str("];\n");
+    let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    writeln!(
+        out,
+        "/// The first 16 hex digits of the SHA-256 over every file's path and contents\npub const HASH: &str = {:?};",
+        &digest[..16]
+    )
+    .expect("write to a String");
     for dir in ["model", "host/src", "kernels/src", "gen/modules"] {
         println!("cargo:rerun-if-changed={}", root.join(dir).display());
     }

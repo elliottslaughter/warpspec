@@ -1,0 +1,47 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 85 and seed -4909190900986348029 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 3919088] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-gen-quickfixes-cc5f2c1e7bc24df8/specs/regress/SetSortTupleRecord.tla
+Parsing file /tmp/tlc-18224775391534929599/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-18224775391534929599/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-18224775391534929599/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-18224775391534929599/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-18224775391534929599/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-18224775391534929599/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-18224775391534929599/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module SetSortTupleRecord
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module SetSortTupleRecord
+Starting... (2026-12-03 10:49:40)
+Computing initial states...
+Error: Attempted to compare record:
+[a |-> 1]
+with non-record
+<<0>>
+While working on the initial state:
+x = 0
+
+Error: TLC was unable to fingerprint.
+
+Fingerprint Stack Trace:
+0. Line 5, column 9 to line 5, column 13 in SetSortTupleRecord
+1. Line 7, column 8 to line 7, column 30 in SetSortTupleRecord
+2. Line 7, column 8 to line 7, column 25 in SetSortTupleRecord
+3. Line 7, column 16 to line 7, column 24 in SetSortTupleRecord
+
+
+Reason:
+Attempted to compare record:
+[a |-> 1]
+with non-record
+<<0>>
+1 states generated, 1 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 1.
+Finished in 00s at (2026-12-03 10:49:40)

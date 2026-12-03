@@ -10,7 +10,6 @@ use crate::backend::GpuToolchain;
 use crate::cache::{self, Cache};
 use crate::gpu_build;
 use crate::outcome::{Stop, StopKind};
-use crate::runtime::SharedTree;
 
 /// The model's name inside the runner: its module, and the prefix of its GPU kernels
 pub const MODEL_NAME: &str = "user_spec";
@@ -27,7 +26,6 @@ pub struct Runner {
 /// What a runner build needs
 pub struct BuildPlan<'a> {
     pub cache: &'a Cache,
-    pub tree: &'a SharedTree,
     /// Where model.rs sits and the runner goes
     pub model_dir: &'a Path,
     pub gpu: Option<&'a GpuToolchain>,
@@ -91,7 +89,13 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, BuildError> {
     let start = Instant::now();
     let model = plan.model_dir.join("model.rs");
     let (host_dir, features) = match plan.gpu {
-        None => (plan.tree.host_dir(), "sweep,lean"),
+        // the shared tree is written the first time a runner is built from it
+        None => (
+            crate::runtime::shared(plan.cache)
+                .map_err(|e| io("write the runtime sources", e))?
+                .host_dir(),
+            "sweep,lean",
+        ),
         Some(tc) => (gpu_build::tree(plan, tc, &model)?.host_dir(), "gpu,sweep"),
     };
 

@@ -8,10 +8,10 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// An integer type
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Int {
     I8,
     I16,
@@ -108,7 +108,7 @@ impl Int {
 }
 
 /// A value's type
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Ty {
     Bool,
     Int(Int),
@@ -135,23 +135,23 @@ impl Ty {
 }
 
 /// A local variable, an index into its function's [`Func::locals`]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Local(pub u32);
 
 /// A labeled block, an index into its function's [`Func::labels`]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Label(pub u32);
 
 /// A local's declaration: the name it had in the model (unique within its function) and its
 /// type; a reference binding has the type it refers to
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalDecl {
     pub name: String,
     pub ty: Ty,
 }
 
 /// How a parameter is passed
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Pass {
     Value,
     /// A shared reference, read only
@@ -160,14 +160,14 @@ pub enum Pass {
     RefMut,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Param {
     pub local: Local,
     pub pass: Pass,
 }
 
 /// One function of the model
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Func {
     pub name: String,
     pub params: Vec<Param>,
@@ -180,20 +180,20 @@ pub struct Func {
     pub body: Block,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
 }
 
 /// A place a value can be stored to
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Place {
     Local(Local),
     Index(Box<Place>, Box<Expr>),
     Field(Box<Place>, u32),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Stmt {
     /// A new local holding `init`
     Let {
@@ -251,14 +251,14 @@ pub enum Stmt {
 }
 
 /// A switch arm: the values it takes, `default` for the rest
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Arm {
     pub cases: Vec<i128>,
     pub default: bool,
     pub body: Block,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnOp {
     /// Logical not of a bool
     Not,
@@ -268,7 +268,7 @@ pub enum UnOp {
     Neg,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BinOp {
     /// Wrapping arithmetic
     Add,
@@ -306,7 +306,7 @@ impl BinOp {
 }
 
 /// The integer methods the models call
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Intrinsic {
     /// `wrapping_shl`/`wrapping_shr`: as Shl/Shr, the amount a u32
     WrappingShl,
@@ -326,7 +326,7 @@ pub enum Intrinsic {
 }
 
 /// A call of the sink
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SinkCall {
     /// One successor produced by Next, before the state constraint
     Generated,
@@ -336,20 +336,20 @@ pub enum SinkCall {
     Emit(Box<Expr>),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Expr {
     pub kind: ExprKind,
     pub ty: Ty,
 }
 
 /// An argument of a call: by reference only where the parameter is
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Arg {
     Value(Expr),
     Place(Place),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ExprKind {
     /// An integer of the expression's type (u128 above i128::MAX as its two's-complement twin)
     Int(i128),
@@ -447,7 +447,7 @@ impl Place {
 }
 
 /// A module constant's value
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ConstVal {
     Int(i128),
     Bool(bool),
@@ -455,7 +455,7 @@ pub enum ConstVal {
     Tuple(Vec<ConstVal>),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Const {
     pub name: String,
     pub ty: Ty,
@@ -463,7 +463,7 @@ pub struct Const {
 }
 
 /// What the host needs besides the code
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Meta {
     /// u64 words per state
     pub words: u64,
