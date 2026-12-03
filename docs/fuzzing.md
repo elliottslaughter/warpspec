@@ -17,7 +17,7 @@ CARGO_TARGET_DIR=~/.cache/tla-gpu/target-fuzz cargo build --release -p warpspec 
 # a pbt corpus that runs TLC, Apalache and warpspec on every entry
 cargo xtask fuzz init --corpus ~/.cache/tla-gpu/fuzz-corpora/c1 --max-entries 6000 --seed 1
 
-# hours of CPU time: submit it with `homebased task run` rather than running it in a shell
+# hours of CPU time: run it as a background job rather than in an interactive shell
 cargo xtask fuzz run --corpus ~/.cache/tla-gpu/fuzz-corpora/c1 --max-cpus 6
 
 # classify every entry and write results/fuzz/c1/
