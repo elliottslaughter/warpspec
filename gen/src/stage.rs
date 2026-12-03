@@ -426,8 +426,6 @@ pub struct Gen<'a> {
     pub bits: RefCell<HashMap<String, (String, u32)>>,
 }
 
-/// The refusal of a function constructor over a domain known only at run time
-const RUNTIME_DOMAIN: &str = "function over a runtime domain";
 /// Staging unrolls every call, so recursion must bottom out on generation-time values;
 /// this many nested calls means it recurses on a runtime value and never will
 const MAX_CALL_DEPTH: u32 = 256;
@@ -4142,33 +4140,6 @@ impl<'a> Gen<'a> {
                     Lay::Fun(kv) => kv.iter().map(|(k, l)| (k.clone(), l)).collect(),
                     _ => unreachable!(),
                 };
-                // a packed sequence written where the layout holds a function on 1..n, as
-                // braf's `[elems: [1..len -> T]]` arrays take values of runtime length: a
-                // length other than n is a value the layout cannot hold
-                let unpacked;
-                let v = match v {
-                    V::Seq(t, c)
-                        if kl
-                            .iter()
-                            .enumerate()
-                            .all(|(i, (k, _))| *k == CV::Int(i as i64 + 1)) =>
-                    {
-                        let len = self.seq_len(cx, t, c);
-                        let fits = self.eq(cx, &len, &V::C(CV::Int(kl.len() as i64)))?;
-                        let fits = bv(&fits)?;
-                        self.check(cx, fits.clone(), Kind::Overflow);
-                        let mut xs = Vec::new();
-                        for k in 1..=kl.len() {
-                            let at = V::C(CV::Int(k as i64));
-                            xs.push(Self::under(cx, &fits, true, |cx| {
-                                self.seq_at(cx, t, c, &at)
-                            })?);
-                        }
-                        unpacked = norm(V::Tup(xs));
-                        &unpacked
-                    }
-                    _ => v,
-                };
                 let Some(g) = graph(v) else {
                     return Err(format!("expected an aggregate, got {v:?}"));
                 };
@@ -5192,8 +5163,8 @@ impl<'a> Gen<'a> {
                 )))
             }
             // a function on 1..n, such as `[1..2 -> S]`'s members, is a sequence; packed here
-            // when it or a bound is known only at run time
-            ("SubSeq", [s, m, k]) if seq_graph(s).is_some() => {
+            // when a bound is known only at run time
+            ("SubSeq", [s, m, k]) if !matches!(s, V::C(_)) && seq_graph(s).is_some() => {
                 let g = seq_graph(s).unwrap_or_default();
                 let mut elem: Option<Ty> = None;
                 for (_, x) in &g {
@@ -6015,36 +5986,10 @@ impl<'a> Gen<'a> {
                 });
             }
         }
-        let (mut ta, mut ca) = self.as_packed(cx, a, &elem)?;
-        let (mut tb, mut cb) = self.as_packed(cx, b, &elem)?;
-        // element types that join, such as enums over different values, are repacked as the
-        // join, as braf appends ArbitrarySymbols to a file of any symbol
+        let (ta, ca) = self.as_packed(cx, a, &elem)?;
+        let (tb, cb) = self.as_packed(cx, b, &elem)?;
         if !Self::seq_kin(&ta, &tb) {
-            let (Ty::Seq { elem: ea, .. }, Ty::Seq { elem: eb, .. }) = (&*ta, &*tb) else {
-                unreachable!()
-            };
-            let joined =
-                Self::ty_join(ea, eb).ok_or("\\o of sequences with different element types")?;
-            let recast = |cx: &mut Cx, t: &Rc<Ty>, c: String| -> R<(Rc<Ty>, String)> {
-                let Ty::Seq { elem, cap, cap_c } = &**t else {
-                    unreachable!()
-                };
-                if **elem == joined {
-                    return Ok((t.clone(), c));
-                }
-                let to = Ty::Seq {
-                    elem: Box::new(joined.clone()),
-                    cap: *cap,
-                    cap_c: *cap_c,
-                };
-                if to.width()? > 64 {
-                    return Err("\\o of sequences whose joined elements do not fit a word".into());
-                }
-                let c = self.seq_recast(cx, t, &c, &to)?;
-                Ok((Rc::new(to), c))
-            };
-            (ta, ca) = recast(cx, &ta, ca)?;
-            (tb, cb) = recast(cx, &tb, cb)?;
+            return Err("\\o of sequences with different element types".into());
         }
         let (_, ew, capa) = Self::seq_parts(&ta);
         let (_, _, capb) = Self::seq_parts(&tb);
@@ -6921,7 +6866,7 @@ impl<'a> Gen<'a> {
                 let mut kv = Vec::new();
                 for (e2, g, _) in self.bindings(cx, env, bounds)? {
                     if !matches!(g, C(CV::Bool(true))) {
-                        return Err(RUNTIME_DOMAIN.into());
+                        return Err("function over a runtime domain".into());
                     }
                     let mut key = Vec::new();
                     for b in bounds {
@@ -7018,9 +6963,6 @@ impl<'a> Gen<'a> {
                         return self.call_rec(cx, &op, &app, vec![k]);
                     }
                 }
-                if let Some(v) = self.apply_lazy_cons(cx, env, f, args)? {
-                    return Ok(v);
-                }
                 let fv = self.ev(cx, env, f)?;
                 let mut ks = Vec::new();
                 for a in args {
@@ -7053,50 +6995,6 @@ impl<'a> Gen<'a> {
                 ));
             }
         })
-    }
-
-    /// `f[a]` for `f` bound, as an operator's argument or a LET definition, to a function
-    /// constructor `[x \in S |-> e]` whose domain is known only at run time, such as braf's
-    /// `[i \in 0..(length-1) |-> ...]` passed to `MkArray`: `e` with `x` bound to `a`, its
-    /// checks guarded by `a \in S`, and `a` outside S TLC's error, as applying the function
-    /// TLC would build. A constructor that builds is applied as any function is; None for
-    /// any other application
-    fn apply_lazy_cons(
-        &self,
-        cx: &mut Cx,
-        env: &Env<'a>,
-        f: &'a Ast,
-        args: &'a [Ast],
-    ) -> R<Option<V>> {
-        let (Ast::Ident(fname), [arg]) = (f, args) else {
-            return Ok(None);
-        };
-        let Some(Bind::Lazy(Ast::FuncCons(bs, body), e2)) = lookup(env, fname) else {
-            return Ok(None);
-        };
-        let ([b], e2) = (bs.as_slice(), e2.clone()) else {
-            return Ok(None);
-        };
-        let ([x], false) = (b.names.as_slice(), b.tuple) else {
-            return Ok(None);
-        };
-        // a constructor that builds is applied as before, staged once
-        let mut probe = cx.clone();
-        match self.ev(&mut probe, env, f) {
-            Err(m) if m == RUNTIME_DOMAIN => {}
-            built => {
-                *cx = probe;
-                let fv = built?;
-                let k = self.ev(cx, env, arg)?;
-                return Ok(Some(self.apply(cx, &fv, &k)?));
-            }
-        }
-        let k = self.ev(cx, env, arg)?;
-        let s = self.ev(cx, &e2, &b.set)?;
-        let inside = self.mem(cx, &k, &s)?;
-        self.check(cx, bv(&inside)?, Kind::Error);
-        let e3 = bind(&e2, x, Bind::Val(k));
-        Ok(Some(self.ev_after(cx, &e3, &inside, true, body)?))
     }
 
     /// ENABLED A in the current state: some branch of A has its guards hold

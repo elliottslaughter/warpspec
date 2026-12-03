@@ -1474,14 +1474,14 @@
       ]
     },
     {
-      "path": "specs/regress/ArrayRuntime.tla",
+      "path": "specs/regress/SubSeqFun.tla",
       "models": [
         {
-          "path": "specs/regress/ArrayRuntime.cfg",
+          "path": "specs/regress/SubSeqFun.cfg",
           "result": "success",
-          "distinctStates": 37,
-          "totalStates": 59,
-          "stateDepth": 6
+          "distinctStates": 64,
+          "totalStates": 96,
+          "stateDepth": 2
         }
       ]
     }
