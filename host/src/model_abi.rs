@@ -1411,6 +1411,26 @@ mod tests {
         });
     }
 
+    /// A library that fingerprints a VIEW gets the refusals a generated VIEW model does:
+    /// TLC checks liveness on the graph of views, whose cycles need not be behaviors'
+    #[test]
+    fn view_library_refuses_liveness() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        type P = generated::live_unfair::Params;
+        let spill = SpillArgs { spill: None, spill_ram: None };
+        let run = |args: &GenArgs| outcome(generated::cpu_run::<generated::Models>(args, 2, 1 << 16, None, &spill, &CheckpointArgs::default()));
+        let want_live = run(&args(Some(P::meta().name), false));
+        let want_safety = run(&GenArgs { skip_liveness: true, ..args(Some(P::meta().name), false) });
+        // without the VIEW the same model runs the liveness pass
+        assert!(!want_live.starts_with("error"), "{want_live}");
+        let vt = Bridge::<P>::vtable(true).cast_mut();
+        unsafe { (*(*vt).meta.cast_mut()).has_view = true };
+        unsafe { install(vt, None, P::meta().code) }.unwrap();
+        let got = run(&args(None, true));
+        assert!(got.contains("liveness PROPERTIES under the cfg's VIEW are not supported"), "{got}");
+        assert_eq!(run(&GenArgs { skip_liveness: true, ..args(None, true) }), want_safety);
+    }
+
     /// An `overflow_slot` a version 1 table cannot have; reading it would fail the run
     unsafe extern "C" fn bad_overflow_slot(_: *mut c_void, _: *const u64) -> u32 {
         u32::MAX

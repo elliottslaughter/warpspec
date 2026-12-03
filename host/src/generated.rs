@@ -1345,6 +1345,11 @@ impl WithModel for CpuBfs<'_> {
                 bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
             }
 
+            // the generator refuses these, and a model library's `has_view` is checked here
+            if P::meta().view {
+                bail!("liveness PROPERTIES under the cfg's VIEW are not supported: TLC checks them on the graph of views, whose cycles need not be behaviors' (--skip-liveness checks safety only)");
+            }
+
             if ck.active() {
                 bail!("checkpoints save the safety search, and the liveness pass keeps its own state graph; --checkpoint and --recover need --skip-liveness");
             }
