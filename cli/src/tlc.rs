@@ -27,6 +27,10 @@ use crate::runner;
 const CODE_BAD_COMMAND_LINE: u16 = 1102;
 /// TLC's code for a message with no code of its own (`EC.GENERAL`)
 const CODE_GENERAL: u16 = 1000;
+/// TLC's code for a cfg it cannot read (`EC.CFG_ERROR_READING_FILE`)
+const CODE_CFG_UNREADABLE: u16 = 5001;
+/// TLC's code for a cfg it cannot parse (`EC.CFG_GENERAL`)
+const CODE_CFG_GENERAL: u16 = 5002;
 
 const USAGE: &str = "Usage: warpspec tlc [-option] SPEC[.tla]";
 
@@ -59,7 +63,8 @@ Options:
   -noGenerateSpecTE, -teSpecOutDir DIR, -lncheck WHEN, -aril N, -difftrace, -view
                       accepted and ignored with a warning: they tune TLC itself
   -dump, -dumpTrace, -generateSpecTE, -userFile, -debugger, -postcondition
-                      refused: warpspec has no counterpart yet
+                      refused: warpspec has no counterpart yet; `warpspec check --dump-dot`
+                      writes the state graph and `warpspec check --coverage` the coverage
 
 The backend is chosen as `warpspec check` chooses it: the GPU when there is one, else the CPU.
 `warpspec check --help` lists warpspec's own options.";
@@ -114,7 +119,7 @@ const IGNORED: &[(&str, Takes, &str)] = &[
             min: 0,
             max: i32::MAX as i64,
         },
-        "warpspec reports no coverage yet",
+        "`warpspec check --coverage` reports each action's coverage",
     ),
     (
         "-fp",
@@ -163,7 +168,10 @@ const IGNORED: &[(&str, Takes, &str)] = &[
 /// TLC options warpspec has no counterpart for, refused because ignoring them would lose what
 /// they ask for, with why
 const UNSUPPORTED: &[(&str, &str)] = &[
-    ("-dump", "warpspec does not write the state graph yet"),
+    (
+        "-dump",
+        "`warpspec check --dump-dot FILE` writes the state graph as DOT",
+    ),
     (
         "-dumpTrace",
         "warpspec does not write the trace in TLC's formats yet",
@@ -515,7 +523,8 @@ impl Invocation {
             no_cache: false,
             build_only: false,
             install_nvrtc: false,
-            progress: true,
+            // -tool output is TLC's frames alone, so no notes on stderr and no NVRTC prompt
+            progress: !self.tool,
             diagnostics: Default::default(),
         }
     }
@@ -555,8 +564,8 @@ pub fn main(args: &[OsString]) -> ExitCode {
             let tool = args.iter().any(|a| a == "-tool");
             // TLC names its version before it reads the command line
             let msgs = [
-                version(),
-                Msg::new(CODE_BAD_COMMAND_LINE, Class::Error, format!("{e}\n{USAGE}")),
+                version().into(),
+                Msg::new(CODE_BAD_COMMAND_LINE, Class::Error, format!("{e}\n{USAGE}")).into(),
             ];
             print!("{}", render(&msgs, tool));
             return ExitCode::from(1);
@@ -609,12 +618,43 @@ impl Msg {
     }
 }
 
-/// The messages as TLC prints them: with `tool`, each framed by its code and class, as
+/// One line of TLC's output: a message, or a line the spec's Print or PrintT printed
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Line {
+    Msg(Msg),
+    /// What Print or PrintT printed, which TLC prints as it is, unframed even under `-tool`
+    Output(String),
+}
+
+impl From<Msg> for Line {
+    fn from(m: Msg) -> Self {
+        Self::Msg(m)
+    }
+}
+
+/// The lines `messages` builds, in order
+struct Lines(Vec<Line>);
+
+impl Lines {
+    fn push(&mut self, line: impl Into<Line>) {
+        self.0.push(line.into());
+    }
+}
+
+/// The lines as TLC prints them: with `tool`, each message framed by its code and class, as
 /// `-tool` frames them; otherwise errors start `Error: `, warnings `Warning: ` and states
 /// `State `
-pub fn render(msgs: &[Msg], tool: bool) -> String {
+pub fn render(lines: &[Line], tool: bool) -> String {
     let mut out = String::new();
-    for m in msgs {
+    for line in lines {
+        let m = match line {
+            Line::Msg(m) => m,
+            Line::Output(text) => {
+                out.push_str(text);
+                out.push('\n');
+                continue;
+            }
+        };
         if tool {
             let (code, class) = (m.code, m.class as u8);
             out.push_str(&format!(
@@ -647,15 +687,20 @@ pub struct Clock {
 }
 
 /// TLC's messages for a finished check, in TLC's order
-pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
+pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Line> {
+    let mut out = Lines(vec![version().into()]);
+    lines(&mut out, report, inv, clock);
+    out.0
+}
+
+fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock) {
     let draft = &report.draft;
     let verdict = &report.verdict;
-    let mut out = vec![version()];
-    if let Some(backend) = draft.backend {
+    if draft.backend.is_some() {
         let workers = draft.threads.unwrap_or(1);
         let on = match &draft.device {
             Some(device) => format!("on {device}"),
-            None => format!("on the CPU ({backend})"),
+            None => "on the CPU".to_string(),
         };
         let s = if workers == 1 { "" } else { "s" };
         // a GPU search has no workers to count
@@ -684,6 +729,28 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
             ),
         });
     }
+    // TLC reads the cfg before SANY parses the spec, so a cfg it cannot read stops it first
+    if let Verdict::Stopped(s) = verdict
+        && s.kind == StopKind::Config
+        && let Some(unread) = unread_cfg(inv)
+    {
+        match unread {
+            // TLC exits at once, without its closing message
+            UnreadCfg::Missing(cfg) => out.push(Msg::new(
+                CODE_CFG_UNREADABLE,
+                Class::Error,
+                format!(
+                    "Cannot read the configuration file {}:\nFile not found.",
+                    cfg.display()
+                ),
+            )),
+            UnreadCfg::Malformed => {
+                out.push(Msg::new(CODE_CFG_GENERAL, Class::Error, s.message.clone()));
+                finish(out, clock);
+            }
+        }
+        return;
+    }
     out.push(Msg::new(2220, Class::Info, "Starting SANY..."));
     if let Verdict::Stopped(s) = verdict
         && s.kind == StopKind::Spec
@@ -694,8 +761,8 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
             Class::Error,
             "Parsing or semantic analysis failed.",
         ));
-        finish(&mut out, clock);
-        return out;
+        finish(out, clock);
+        return;
     }
     out.push(Msg::new(2219, Class::Info, "SANY finished."));
     out.push(Msg::new(
@@ -711,6 +778,11 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
                 format!("{flag} is ignored: {why}."),
             ));
         }
+    }
+    // TLC prints the ASSUMEs' lines here, though the Init and Next lines it prints later, as
+    // it computes the states, which the draft does not tell apart
+    for line in &draft.prints {
+        out.push(Line::Output(line.clone()));
     }
     // TLC checks the ASSUMEs before it computes any state
     let searched = !matches!(
@@ -749,6 +821,16 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
                     timestamp(clock.finished, ' ')
                 ),
             ));
+        }
+    }
+    // the states of a trace the ALIAS could not rewrite print as they are; a condition on
+    // the trace, not a TLC warning, so -nowarning keeps them
+    if let Some(alias) = &draft.alias {
+        if let Some(e) = &alias.error {
+            out.push(Msg::new(CODE_GENERAL, Class::Error, format!("{e}.")));
+        }
+        for w in &alias.warnings {
+            out.push(Msg::new(CODE_GENERAL, Class::Warning, format!("{w}.")));
         }
     }
     match verdict {
@@ -792,7 +874,7 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
         }
         Verdict::Violations { found, .. } => {
             for f in found.all() {
-                failure(&mut out, &f.failure.verdict(), f.trace_text.as_deref(), dfid);
+                failure(out, &f.failure.verdict(), f.trace_text.as_deref(), dfid);
                 if let Some(e) = &f.trace_error {
                     out.push(Msg::new(
                         CODE_GENERAL,
@@ -822,7 +904,7 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
             Class::Info,
             report::describe(verdict),
         )),
-        v => failure(&mut out, v, draft.trace_text.as_deref(), dfid),
+        v => failure(out, v, draft.trace_text.as_deref(), dfid),
     }
     // not a TLC warning but a condition on the verdict, so -nowarning keeps it
     {
@@ -865,8 +947,32 @@ pub fn messages(report: &Report, inv: &Invocation, clock: &Clock) -> Vec<Msg> {
             ),
         ));
     }
-    finish(&mut out, clock);
-    out
+    finish(out, clock);
+}
+
+/// A cfg TLC cannot read, which it reports before SANY parses the spec
+enum UnreadCfg {
+    /// No file at the path, as `-config` or the spec name it
+    Missing(PathBuf),
+    /// A file that does not parse
+    Malformed,
+}
+
+/// Why the cfg `inv` checks cannot be read, when it cannot
+fn unread_cfg(inv: &Invocation) -> Option<UnreadCfg> {
+    let (named, path) = match &inv.config {
+        Some(c) => (c.clone(), config_path(c, &inv.spec)),
+        None => {
+            let c = inv.spec.with_extension("cfg");
+            (c.clone(), c)
+        }
+    };
+    if !path.is_file() {
+        return Some(UnreadCfg::Missing(named));
+    }
+    warpspec_syntax::cfg::parse_file(&path)
+        .is_err()
+        .then_some(UnreadCfg::Malformed)
 }
 
 /// TLC's first message, its version
@@ -879,7 +985,7 @@ fn version() -> Msg {
 }
 
 /// TLC's closing message
-fn finish(out: &mut Vec<Msg>, clock: &Clock) {
+fn finish(out: &mut Lines, clock: &Clock) {
     let elapsed = clock
         .finished
         .duration_since(clock.started)
@@ -897,7 +1003,7 @@ fn finish(out: &mut Vec<Msg>, clock: &Clock) {
 
 /// TLC's messages for one failure: what failed, then the counterexample in `trace_text`, the
 /// runner's TLC-format trace, when there is one
-fn failure(out: &mut Vec<Msg>, v: &Verdict, trace_text: Option<&str>, dfid: bool) {
+fn failure(out: &mut Lines, v: &Verdict, trace_text: Option<&str>, dfid: bool) {
     let steps = trace_text.map(steps).unwrap_or_default();
     let error = |code: u16, text: String| Msg::new(code, Class::Error, text);
     let behavior = || error(2121, "The behavior up to this point is:".into());
@@ -1200,7 +1306,7 @@ mod tests {
                 &["-dump", "dot", "g.dot", "S"],
                 ArgError::Unsupported {
                     flag: "-dump".into(),
-                    why: "warpspec does not write the state graph yet",
+                    why: "`warpspec check --dump-dot FILE` writes the state graph as DOT",
                 },
             ),
             (
@@ -1287,17 +1393,21 @@ mod tests {
 
     #[test]
     fn frames_messages_as_tlc_tool_does() {
-        let msgs = [
-            Msg::new(2110, Class::Error, "Invariant Inv is violated."),
-            Msg::new(2217, Class::State, "1: <Initial predicate>\nx = 0\n"),
+        let msgs: [Line; 4] = [
+            Line::Output("<<1, \"a\">>  TRUE".into()),
+            Msg::new(2110, Class::Error, "Invariant Inv is violated.").into(),
+            Msg::new(2217, Class::State, "1: <Initial predicate>\nx = 0\n").into(),
             Msg {
                 plain: Some("Back to state 1: <Next>\n".into()),
                 ..Msg::new(2122, Class::State, "1: Back to state: <Next>\n")
-            },
+            }
+            .into(),
         ];
+        // Print's lines stay unframed under -tool, as TLC prints them
         assert_eq!(
             render(&msgs, true),
             concat!(
+                "<<1, \"a\">>  TRUE\n",
                 "@!@!@STARTMSG 2110:1 @!@!@\nInvariant Inv is violated.\n@!@!@ENDMSG 2110 @!@!@\n",
                 "@!@!@STARTMSG 2217:4 @!@!@\n1: <Initial predicate>\nx = 0\n\n@!@!@ENDMSG 2217 @!@!@\n",
                 "@!@!@STARTMSG 2122:4 @!@!@\n1: Back to state: <Next>\n\n@!@!@ENDMSG 2122 @!@!@\n",
@@ -1305,7 +1415,7 @@ mod tests {
         );
         assert_eq!(
             render(&msgs, false),
-            "Error: Invariant Inv is violated.\nState 1: <Initial predicate>\nx = 0\n\nBack to state 1: <Next>\n\n"
+            "<<1, \"a\">>  TRUE\nError: Invariant Inv is violated.\nState 1: <Initial predicate>\nx = 0\n\nBack to state 1: <Next>\n\n"
         );
     }
 

@@ -713,7 +713,8 @@ fn plain_output_reads_as_tlcs() {
     let text = stdout(&ok);
     assert_eq!(ok.status.code(), Some(0), "{text}");
     for line in [
-        "Running breadth-first search Model-Checking with 2 workers on the CPU",
+        // the backend's name is warpspec's, not TLC's
+        "Running breadth-first search Model-Checking with 2 workers on the CPU.\n",
         "Finished computing initial states: 1 distinct state generated at ",
         "Model checking completed. No error has been found.",
         "4 states generated, 3 distinct states found, 0 states left on queue.",
@@ -736,6 +737,13 @@ fn ignores_tlc_tuning_and_refuses_what_it_cannot_honour() {
     let text = stdout(&tuned);
     assert_eq!(tuned.status.code(), Some(0), "{text}");
     assert!(text.contains("Warning: -fpmem is ignored: "), "{text}");
+    // the warning names warpspec's own coverage, not a coverage it lacks
+    assert!(
+        text.contains(
+            "Warning: -coverage is ignored: `warpspec check --coverage` reports each action's coverage.\n"
+        ),
+        "{text}"
+    );
     let quiet = tlc(&["-nowarning", "-cleanup", "cli/tests/specs/tlc/Counter"]);
     assert!(!stdout(&quiet).contains("Warning:"), "{}", stdout(&quiet));
 
@@ -755,7 +763,7 @@ fn ignores_tlc_tuning_and_refuses_what_it_cannot_honour() {
     assert_eq!((*code, *class), (1102, 1));
     assert!(
         text.starts_with(
-            "the TLC option -dump is not supported: warpspec does not write the state graph yet"
+            "the TLC option -dump is not supported: `warpspec check --dump-dot FILE` writes the state graph as DOT"
         ),
         "{text}"
     );
@@ -822,4 +830,125 @@ fn cfg_values_beyond_tlcs() {
         "cli/tests/specs/tlc/Table",
     ]));
     assert_eq!(replaced["stats"]["distinct"], 1, "{replaced}");
+}
+
+#[test]
+fn prints_what_print_and_printt_print_unframed_as_tlc_does() {
+    // TLC prints the ASSUMEs' lines as they are, between its frames, even under -tool
+    let tool = tlc(&["-tool", "-nowarning", "cli/tests/specs/tlc/Prints"]);
+    let text = stdout(&tool);
+    assert_eq!(tool.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains(concat!(
+            "@!@!@ENDMSG 2185 @!@!@\n",
+            "\"hello\"\n",
+            "<<1, \"a\">>  TRUE\n",
+            "@!@!@STARTMSG 2189:0 @!@!@\n",
+        )),
+        "{text}"
+    );
+    let framed = text
+        .replace("\"hello\"\n", "")
+        .replace("<<1, \"a\">>  TRUE\n", "");
+    assert_eq!(
+        codes(&frames(&framed)),
+        [
+            2262, 2187, 2220, 2219, 2185, 2189, 2190, 2193, 2199, 2194, 2186
+        ]
+    );
+
+    let plain = tlc(&["cli/tests/specs/tlc/Prints"]);
+    let text = stdout(&plain);
+    assert_eq!(plain.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("\n\"hello\"\n<<1, \"a\">>  TRUE\nComputing initial states...\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn tool_writes_nothing_outside_its_frames() {
+    // the check's notes, such as the GPU probe's and the inferred types, stay off stderr
+    let out = tlc(&["-tool", "cli/tests/specs/tlc/Counter"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    frames(&stdout(&out));
+    // without -tool they still go to stderr
+    let plain = tlc(&["cli/tests/specs/tlc/Counter"]);
+    assert!(
+        String::from_utf8_lossy(&plain.stderr).contains("warpspec: note: "),
+        "{}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+}
+
+#[test]
+fn a_cfg_tlc_cannot_read_stops_it_before_sany() {
+    // TLC reads the cfg first, so a missing spec with no cfg beside it is TLC's unreadable
+    // cfg, reported before SANY and without warpspec check's hint about its arguments
+    let missing = tlc(&["cli/tests/specs/tlc/Missing"]);
+    let text = stdout(&missing);
+    assert_eq!(missing.status.code(), Some(151), "{text}");
+    assert_eq!(
+        text.lines().skip(1).collect::<Vec<_>>(),
+        [
+            "Error: Cannot read the configuration file cli/tests/specs/tlc/Missing.cfg:",
+            "File not found."
+        ],
+        "{text}"
+    );
+    let tool = tlc(&[
+        "-tool",
+        "-config",
+        "Nowhere.cfg",
+        "cli/tests/specs/tlc/Counter",
+    ]);
+    assert_eq!(tool.status.code(), Some(151));
+    let f = frames(&stdout(&tool));
+    // TLC exits at once, without its closing message
+    assert_eq!(codes(&f), [2262, 5001], "{f:#?}");
+    assert_eq!(
+        f[1].2,
+        "Cannot read the configuration file Nowhere.cfg:\nFile not found."
+    );
+
+    // a malformed cfg stops TLC before SANY too, but with its closing message
+    let malformed = tlc(&[
+        "-tool",
+        "-config",
+        "CounterMalformed.cfg",
+        "cli/tests/specs/tlc/Missing",
+    ]);
+    assert_eq!(malformed.status.code(), Some(151));
+    let f = frames(&stdout(&malformed));
+    let c = codes(&f);
+    assert!(!c.contains(&2220), "{f:#?}");
+    assert_eq!(c[c.len() - 2..], [5002, 2186], "{f:#?}");
+
+    // a missing spec with its cfg found is SANY's, as in TLC
+    let spec = tlc(&[
+        "-tool",
+        "-config",
+        "Counter.cfg",
+        "cli/tests/specs/tlc/Missing",
+    ]);
+    assert_eq!(spec.status.code(), Some(150));
+    let c = codes(&frames(&stdout(&spec)));
+    assert!(c.contains(&2220) && c.contains(&3002), "{c:?}");
+}
+
+#[test]
+fn tool_frames_the_aliass_warnings() {
+    let out = tlc(&[
+        "-tool",
+        "-config",
+        "cli/tests/specs/AliasTraceNotRecord.cfg",
+        "cli/tests/specs/AliasTrace",
+    ]);
+    let f = frames(&stdout(&out));
+    assert!(
+        f.iter().any(|(c, class, t)| (*c, *class) == (1000, 3)
+            && t == "ALIAS NotRecord is no record on states 1, 2, 3, 4; as TLC does, those states print their variables."),
+        "{f:#?}"
+    );
 }
