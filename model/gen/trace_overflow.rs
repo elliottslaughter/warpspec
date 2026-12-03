@@ -99,7 +99,7 @@ pub fn enabled(s: &State) -> [u64; MASK_WORDS] {
         let v4: u64 = (s[0] >> 0) & 0x1f;
         let v5: i64 = (v4 as i64) + 0;
         let v6: i64 = 2i64.wrapping_sub(v5);
-        let v7: i64 = if v6 == 0 { 0 } else { 10i64.div_euclid(v6) };
+        let v7: i64 = if v6 == 0 { 0 } else { 10i64.div_euclid(v6) - ((v6 < 0 && 10i64.rem_euclid(v6) != 0) as i64) };
         let v8: bool = 0i64 < v7;
         m[0] |= (((v8)) as u64) << 2;
     }

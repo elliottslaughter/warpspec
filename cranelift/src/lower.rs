@@ -25,6 +25,7 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, Switch, Variable};
 use cranelift_jit::JITModule;
 use cranelift_module::{DataId, Module as _};
+use warpspec_lir::analysis::{in_memory, leaf_count, pure_within};
 use warpspec_lir::ir::{
     Arg, BinOp, Block as LBlock, Const, ConstVal, Expr, ExprKind, Func, HostFn, Int, Intrinsic,
     Local, Module, Pass, Place, SinkCall, Stmt, Ty, UnOp,
@@ -104,16 +105,6 @@ pub(crate) fn field_offset(ts: &[Ty], j: usize) -> R<u32> {
     Err(format!("field {j} of a {}-tuple", ts.len()))
 }
 
-/// Scalar leaves in a value of type `t`
-fn leaf_count(t: &Ty) -> u64 {
-    match t {
-        Ty::Bool | Ty::Int(_) => 1,
-        Ty::Unit => 0,
-        Ty::Array(e, n) => leaf_count(e).saturating_mul(*n),
-        Ty::Tuple(ts) => ts.iter().map(leaf_count).sum(),
-    }
-}
-
 /// Each scalar leaf's integer type, in memory order; `None` for a bool
 fn leaf_ints(t: &Ty, out: &mut Vec<Option<Int>>) {
     match t {
@@ -162,7 +153,7 @@ impl<'m> ModuleCx<'m> {
                 }
             }
         }
-        let mem = analyze(m, &funcs);
+        let mem = in_memory(m, PICK_LIMIT);
         Ok(ModuleCx {
             funcs,
             consts,
@@ -172,206 +163,6 @@ impl<'m> ModuleCx<'m> {
                 .map_err(|_| ("module".to_string(), "too many words per state".to_string()))?,
             runtime,
         })
-    }
-}
-
-/// Finds the locals that must live in memory, through calls to a fixed point: a local is in
-/// memory when a place rooted at it has an index not known at compile time, or an expression
-/// reads it through one over an array too large to pick from with selects, or it is passed by
-/// reference to a parameter that is in memory
-fn analyze<'m>(m: &'m Module, funcs: &HashMap<&'m str, &'m Func>) -> HashMap<&'m str, Vec<bool>> {
-    let mut mem: HashMap<&str, Vec<bool>> = m
-        .funcs
-        .iter()
-        .map(|f| (f.name.as_str(), vec![false; f.locals.len()]))
-        .collect();
-    loop {
-        let mut changed = false;
-        for f in &m.funcs {
-            let cur = mem[f.name.as_str()].clone();
-            let mut a = Analysis {
-                all: &mem,
-                funcs,
-                f,
-                alias: (0..f.locals.len()).collect(),
-                cur,
-            };
-            a.block(&f.body);
-            if a.cur != mem[f.name.as_str()] {
-                let cur = a.cur;
-                mem.insert(f.name.as_str(), cur);
-                changed = true;
-            }
-        }
-        if !changed {
-            return mem;
-        }
-    }
-}
-
-struct Analysis<'a, 'm> {
-    all: &'a HashMap<&'m str, Vec<bool>>,
-    funcs: &'a HashMap<&'m str, &'m Func>,
-    f: &'m Func,
-    /// The local each reference local names, itself for the rest
-    alias: Vec<usize>,
-    cur: Vec<bool>,
-}
-
-fn is_const_index(e: &Expr) -> bool {
-    matches!(e.kind, ExprKind::Int(_))
-}
-
-impl Analysis<'_, '_> {
-    fn root(&self, l: Local) -> usize {
-        let mut x = l.0 as usize;
-        while let Some(&a) = self.alias.get(x) {
-            if a == x {
-                break;
-            }
-            x = a;
-        }
-        x
-    }
-
-    fn mark(&mut self, l: Local) {
-        let r = self.root(l);
-        if let Some(c) = self.cur.get_mut(r) {
-            *c = true;
-        }
-    }
-
-    /// The place's root local, marked when an index on the way is not a constant
-    fn place(&mut self, p: &Place) -> Local {
-        let (root, dynamic) = self.place_root(p);
-        if dynamic {
-            self.mark(root);
-        }
-        root
-    }
-
-    fn place_root(&mut self, p: &Place) -> (Local, bool) {
-        match p {
-            Place::Local(l) => (*l, false),
-            Place::Index(b, i) => {
-                self.expr(i);
-                let (r, d) = self.place_root(b);
-                (r, d || !is_const_index(i))
-            }
-            Place::Field(b, _) => self.place_root(b),
-        }
-    }
-
-    /// The root local of a place-like expression, and whether it reads through an unknown
-    /// index over a large array
-    fn expr_root(e: &Expr) -> Option<(Local, bool)> {
-        match &e.kind {
-            ExprKind::Local(l) => Some((*l, false)),
-            ExprKind::Index(a, i) => {
-                let (r, d) = Self::expr_root(a)?;
-                let big = !is_const_index(i) && leaf_count(&a.ty) > PICK_LIMIT;
-                Some((r, d || big))
-            }
-            ExprKind::Field(b, _) => Self::expr_root(b),
-            _ => None,
-        }
-    }
-
-    fn block(&mut self, b: &LBlock) {
-        b.stmts.iter().for_each(|s| self.stmt(s));
-    }
-
-    fn stmt(&mut self, s: &Stmt) {
-        match s {
-            Stmt::Let { init, .. } => self.expr(init),
-            Stmt::LetRef { local, place, .. } => {
-                let r = self.place(place);
-                let root = self.root(r);
-                if let Some(a) = self.alias.get_mut(local.0 as usize) {
-                    *a = root;
-                }
-            }
-            Stmt::Assign { place, value } => {
-                self.expr(value);
-                self.place(place);
-            }
-            Stmt::Expr(e) => self.expr(e),
-            Stmt::If { cond, then, els } => {
-                self.expr(cond);
-                self.block(then);
-                if let Some(e) = els {
-                    self.block(e);
-                }
-            }
-            Stmt::While { cond, body } => {
-                self.expr(cond);
-                self.block(body);
-            }
-            Stmt::Loop { body } | Stmt::Labeled { body, .. } | Stmt::Block(body) => {
-                self.block(body)
-            }
-            Stmt::Break | Stmt::Continue => {}
-            Stmt::Return(v) | Stmt::Exit { value: v, .. } => {
-                if let Some(v) = v {
-                    self.expr(v);
-                }
-            }
-            Stmt::Switch { scrutinee, arms } => {
-                self.expr(scrutinee);
-                arms.iter().for_each(|a| self.block(&a.body));
-            }
-        }
-    }
-
-    fn expr(&mut self, e: &Expr) {
-        match &e.kind {
-            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Local(_) | ExprKind::Const(_) => {}
-            ExprKind::Index(a, i) => {
-                if let Some((r, true)) = Self::expr_root(e) {
-                    self.mark(r);
-                }
-                self.expr(a);
-                self.expr(i);
-            }
-            ExprKind::Field(b, _) => self.expr(b),
-            ExprKind::Unary(_, x) | ExprKind::Cast(x) | ExprKind::Fill(x) => self.expr(x),
-            ExprKind::Binary(_, l, r) => {
-                self.expr(l);
-                self.expr(r);
-            }
-            ExprKind::Intrinsic(_, xs)
-            | ExprKind::Array(xs)
-            | ExprKind::Tuple(xs)
-            | ExprKind::Host(_, xs) => xs.iter().for_each(|x| self.expr(x)),
-            ExprKind::Select(c, a, b) => {
-                self.expr(c);
-                self.expr(a);
-                self.expr(b);
-            }
-            ExprKind::Sink(SinkCall::Emit(x)) => self.expr(x),
-            ExprKind::Sink(_) => {}
-            ExprKind::Block { body, .. } => self.block(body),
-            ExprKind::Call { func, args, .. } => {
-                let callee = self.funcs.get(func.as_str()).copied();
-                for (k, a) in args.iter().enumerate() {
-                    match a {
-                        Arg::Value(x) => self.expr(x),
-                        Arg::Place(p) => {
-                            let r = self.place(p);
-                            let param_mem = callee.and_then(|c| {
-                                let p = c.params.get(k)?;
-                                let m = self.all.get(c.name.as_str())?;
-                                Some(p.pass != Pass::Value && m[p.local.0 as usize])
-                            });
-                            if param_mem == Some(true) {
-                                self.mark(r);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let _ = self.f;
     }
 }
 
@@ -1221,10 +1012,18 @@ impl<'a> Tr<'a, '_> {
         let (stride, _) = size_align(et)?;
         let stride = u64::from(stride);
         if let ExprKind::Int(c) = i.kind {
-            let k = u64::try_from(c)
-                .ok()
-                .filter(|&k| k < n)
-                .ok_or_else(|| format!("index {c} out of bounds of an array of {n}"))?;
+            let k = match u64::try_from(c).ok().filter(|&k| k < n) {
+                Some(k) => k,
+                // Rust panics here whenever this runs, which may be never, so the code traps
+                // (a trap that does not end the block, as an expression may be mid-way) and
+                // goes on, dead, with element 0
+                None if n > 0 => {
+                    let yes = self.b.ins().iconst(types::I8, 1);
+                    self.b.ins().trapnz(yes, TrapCode::HEAP_OUT_OF_BOUNDS);
+                    0
+                }
+                None => return Err(format!("index {c} into an empty array")),
+            };
             return Ok(match s {
                 Src::Loc(Loc::Vars(Vars::Node(ch))) => Src::Loc(Loc::Vars(ch[k as usize].clone())),
                 Src::Loc(Loc::Mem(m)) => Src::Loc(Loc::Mem(m.at(stride * k)?)),
@@ -2040,44 +1839,7 @@ const SAFE_BUDGET: u32 = 48;
 /// Whether `e` can be computed whether or not Rust would have: it cannot trap or act and is
 /// small, so `&&`, `||` and `if` over it need no branch
 fn safe(e: &Expr) -> bool {
-    let mut budget = SAFE_BUDGET;
-    safe_in(e, &mut budget)
-}
-
-fn safe_divisor(d: &Expr, i: Option<Int>) -> bool {
-    match (d.kind.clone(), i) {
-        (ExprKind::Int(v), Some(i)) => v != 0 && !(i.signed() && v == -1),
-        _ => false,
-    }
-}
-
-fn safe_in(e: &Expr, budget: &mut u32) -> bool {
-    if *budget == 0 {
-        return false;
-    }
-    *budget -= 1;
-    match &e.kind {
-        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Local(_) | ExprKind::Const(_) => true,
-        ExprKind::Unary(_, x) | ExprKind::Cast(x) | ExprKind::Fill(x) | ExprKind::Field(x, _) => {
-            safe_in(x, budget)
-        }
-        ExprKind::Binary(BinOp::Div | BinOp::Rem, l, r) => {
-            safe_divisor(r, l.ty.int()) && safe_in(l, budget)
-        }
-        ExprKind::Binary(_, l, r) => safe_in(l, budget) && safe_in(r, budget),
-        ExprKind::Intrinsic(Intrinsic::DivEuclid | Intrinsic::RemEuclid, xs) => {
-            xs.len() == 2 && safe_divisor(&xs[1], xs[0].ty.int()) && safe_in(&xs[0], budget)
-        }
-        ExprKind::Intrinsic(_, xs) | ExprKind::Array(xs) | ExprKind::Tuple(xs) => {
-            xs.iter().all(|x| safe_in(x, budget))
-        }
-        // an index not known at compile time may be out of bounds
-        ExprKind::Index(a, i) => is_const_index(i) && safe_in(a, budget),
-        ExprKind::Select(c, a, b) => safe_in(c, budget) && safe_in(a, budget) && safe_in(b, budget),
-        ExprKind::Call { .. } | ExprKind::Host(..) | ExprKind::Sink(_) | ExprKind::Block { .. } => {
-            false
-        }
-    }
+    pure_within(e, &mut { SAFE_BUDGET })
 }
 
 const I128_SDIV: u32 = 0;

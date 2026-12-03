@@ -12,9 +12,10 @@
 //!   the first that fails
 //! - `fingerprint(s: *const u64) -> u64` is the state's fingerprint
 //!
-//! Before translation, `opt.rs` replaces each boolean the model computes from a few small
-//! bit-fields with a lookup in its truth table, the factoring LLVM's known-bits reasoning does
-//! for rustc and Cranelift's optimizer does not
+//! Before translation, warpspec-lir's optimizer (`warpspec_lir::opt`) folds and forwards
+//! what it can and replaces each boolean the model computes from a few small bit-fields with
+//! a lookup in its truth table, the factoring LLVM's known-bits reasoning does for rustc and
+//! Cranelift's optimizer does not
 //!
 //! [`TracedModel`] compiles `traced_successors` apart, for counterexample traces only, and
 //! [`LiveModel`] the liveness pass's atoms `live_state` and `live_step`, for a model whose
@@ -44,7 +45,6 @@ use warpspec_lir::ir::{ConstVal, Func, HostFn, Int, Meta, Module, Pass, Ty};
 pub mod bfs;
 mod live;
 mod lower;
-mod opt;
 mod traced;
 
 pub use live::{LiveModel, LiveStateFn, LiveStepFn};
@@ -429,7 +429,7 @@ impl CompiledModel {
     pub fn compile_with(m: &Module, runtime: Option<Runtime>) -> Result<Self, Error> {
         let start = Instant::now();
         check_entry_points(m)?;
-        let optimized = opt::optimize(m);
+        let optimized = warpspec_lir::opt::optimize(m);
         let m = &optimized;
         let mut exports = vec!["successors", "invariants_hold", "fingerprint"];
         if m.meta.runtime {
@@ -771,7 +771,7 @@ fn write_const(v: &ConstVal, t: &Ty, out: &mut [u8], off: u32) -> Result<(), Str
 /// Compiles `exports` of `m` as standalone functions and gives their addresses, for tests that
 /// compare single functions with rustc
 pub fn compile_functions(m: &Module, exports: &[&str]) -> Result<CompiledFunctions, Error> {
-    let jit = Jit::new(&opt::optimize(m), exports, None)?;
+    let jit = Jit::new(&warpspec_lir::opt::optimize(m), exports, None)?;
     Ok(CompiledFunctions {
         ptrs: jit.ptrs.clone(),
         _code: Code(Some(jit.module)),

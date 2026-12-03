@@ -117,6 +117,17 @@ pub fn oxide_blocker() -> Blocker {
     .about(SubjectKind::Env, "WARPSPEC_CUDA_BACKEND")
 }
 
+/// Why `--simulate` cannot run under WARPSPEC_CUDA_BACKEND=ptx: the direct PTX emitter
+/// writes only the search's kernels
+pub fn ptx_blocker() -> Blocker {
+    Blocker::new(
+        Kind::Mode,
+        "--simulate walks behaviors with the kernels NVRTC compiles; the direct PTX emitter writes only the search's",
+        "unset WARPSPEC_CUDA_BACKEND to simulate with NVRTC (`warpspec install-nvrtc` installs it)",
+    )
+    .about(SubjectKind::Env, "WARPSPEC_CUDA_BACKEND")
+}
+
 /// Init's first state with the lowest nonzero invariant code, which fails the run before any
 /// walk, as TLC checks every initial state first
 pub fn init_failure(codes: &[u32]) -> Option<Ended> {

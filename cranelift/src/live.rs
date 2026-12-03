@@ -6,8 +6,9 @@
 //! model's `live` module keeps them apart from its search
 
 use warpspec_lir::ir::{Int, Liveness, Module, Pass, Ty};
+use warpspec_lir::opt;
 
-use crate::{Code, Error, Jit, opt};
+use crate::{Code, Error, Jit};
 
 /// `live_state(s, init, out)`: sets bit k of `out` when state atom k holds in `s`, an initial
 /// state when `init` is set; returns 0, or 1 + the index of an atom whose evaluation failed

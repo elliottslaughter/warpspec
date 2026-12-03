@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use warpspec_lir::ir::Int;
 
-use crate::case::{
+use super::case::{
     Case, INTS, NARROW_INTS, Ret, boundary, max, rust_lit, rust_name, shift_amounts,
 };
 

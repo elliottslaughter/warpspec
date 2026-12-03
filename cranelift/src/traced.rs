@@ -12,8 +12,9 @@ use warpspec_lir::ir::{
     Arg, Block, ConstVal, Expr, ExprKind, Func, Int, Local, LocalDecl, Module, Param, Pass, Place,
     Stmt, Ty,
 };
+use warpspec_lir::opt;
 
-use crate::{Code, Error, Jit, opt};
+use crate::{Code, Error, Jit};
 
 /// `ws_enabled_word(s, w)`: word `w` of `enabled(s)`, which returns an array the native
 /// signature cannot carry
