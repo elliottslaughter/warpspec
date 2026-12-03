@@ -42,8 +42,9 @@ impl std::fmt::Display for Error {
 
 /// The library for the C source `src` in `dir`, compiled unless `dir` holds it already
 ///
-/// The library is named by the source's hash: the model directory is keyed by the Rust
-/// model, and a newer `warpspec` may lower that same model to different C
+/// The library is named by the target architecture and the source's hash: the model
+/// directory is keyed by the Rust model, a newer `warpspec` may lower that same model to
+/// different C, and native/Rosetta macOS builds share the same cache directory
 pub fn ensure(
     cache: &Cache,
     dir: &Path,
@@ -52,10 +53,7 @@ pub fn ensure(
     progress: bool,
 ) -> Result<Library, Error> {
     let hash = cc_toolchain::sha256_file(src)?;
-    let lib = dir.join(cc_toolchain::shared_library_name(&format!(
-        "model-{}",
-        &hash[..16]
-    )));
+    let lib = dir.join(cached_library_name(std::env::consts::ARCH, &hash));
     if lib.is_file() {
         return Ok(Library {
             path: lib,
@@ -84,4 +82,23 @@ pub fn ensure(
         cached: false,
         seconds: start.elapsed().as_secs_f64(),
     })
+}
+
+fn cached_library_name(arch: &str, hash: &str) -> String {
+    cc_toolchain::shared_library_name(&format!("model-{arch}-{}", &hash[..16]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cached_library_name;
+
+    #[test]
+    fn library_cache_name_separates_architectures() {
+        let hash = "0123456789abcdef0123456789abcdef";
+        let arm = cached_library_name("aarch64", hash);
+        let x64 = cached_library_name("x86_64", hash);
+        assert_ne!(arm, x64);
+        assert!(arm.contains("aarch64-0123456789abcdef"), "{arm}");
+        assert!(x64.contains("x86_64-0123456789abcdef"), "{x64}");
+    }
 }

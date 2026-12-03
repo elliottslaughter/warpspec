@@ -18,7 +18,7 @@ const INSTALL = WINDOWS
 const FROM_SOURCE =
   "cargo install --locked --git https://github.com/praveenperera/warpspec warpspec tla-gpu-gen";
 const SUPPORTED =
-  "Linux x64 and arm64 with glibc 2.28 or newer, macOS on Apple silicon, and Windows x64";
+  "Linux x64 and arm64 with glibc 2.28 or newer, macOS on Apple silicon and Intel, and Windows x64";
 // the binaries' file names in the platform package
 const EXE = WINDOWS ? ".exe" : "";
 
@@ -62,11 +62,7 @@ function packageName() {
   const { platform, arch } = process;
   if (platform === "darwin") {
     if (arch === "arm64") return "warpspec-darwin-arm64";
-    if (arch === "x64") {
-      unsupported(
-        "Intel Macs have no release binary; on Apple silicon, run an arm64 Node rather than one under Rosetta."
-      );
-    }
+    if (arch === "x64") return "warpspec-darwin-x64";
   }
   if (platform === "linux" && (arch === "x64" || arch === "arm64")) {
     const glibc = glibcVersion();
