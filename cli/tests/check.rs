@@ -517,6 +517,32 @@ fn view_collapses_states_with_one_view() {
             &serde_json::json!(2)
         )
     );
+    // the C lowering leaves the VIEW to the rustc runner, and says so
+    assert_eq!(v["cpu_backend"], "rustc", "{v}");
+    assert!(v["notes"].to_string().contains("VIEW"), "{v}");
+    for backend in ["jit", "c"] {
+        let out = run(&[
+            "check",
+            "cli/tests/specs/Countdown.tla",
+            "cli/tests/specs/CountdownView.cfg",
+            "--cpu",
+            "--json",
+            "--cpu-backend",
+            backend,
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(1), "{backend}: {v}");
+        assert!(
+            v["error"]["message"].to_string().contains("VIEW"),
+            "{backend}: {v}"
+        );
+        assert!(
+            v["error"]["hint"]
+                .to_string()
+                .contains("--cpu-backend rustc"),
+            "{backend}: {v}"
+        );
+    }
 
     // a compact run checks invariants before it drops views it has seen, so it is refused
     let out = run(&[

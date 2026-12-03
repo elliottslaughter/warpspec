@@ -897,6 +897,8 @@ pub struct Model {
 /// The cfg's VIEW staged over `s`: the statements, the checks evaluating it raised (joined, or
 /// `true`), and the writes packing its value into words of its own, laid out by `lay`
 pub struct ViewCode {
+    /// The definition the cfg's VIEW names, after substitution
+    pub name: String,
     pub stmts: Vec<String>,
     pub ok: String,
     pub writes: Vec<(usize, u32, u32, String)>,
@@ -2185,7 +2187,10 @@ fn main() -> Result<()> {
     let described = (!lowerings.is_empty()).then(|| layout::describe(&model));
     for (dialect, path) in &lowerings {
         let described = described.as_ref().expect("described for every lowering");
+        // only the Rust model stops at `INIT_ERROR` and refuses the modes a VIEW breaks
+        let view = gpu::view(&model, spec_src.as_ref(), *dialect);
         let lowered = match dialect {
+            _ if let Some(b) = view => Err(Some(b)),
             // the model ABI's liveness callbacks are the Rust model's alone, so each PROPERTY
             // that needs them keeps the model off the library, said once per PROPERTY
             Dialect::C if model.live.on() => Err(None),
@@ -2546,6 +2551,7 @@ fn failing_view(n: &str, why: &str, notes: &mut Vec<String>) -> Result<(ViewCode
     let (_, lay) = layout.vars.pop().expect("the view's one layout entry");
     Ok((
         ViewCode {
+            name: n.to_string(),
             stmts: Vec::new(),
             ok: "false".into(),
             writes: Vec::new(),
@@ -2614,6 +2620,7 @@ fn view_code<'a>(
     let ok: Vec<String> = cx.checks.iter().map(|(c, _)| format!("({c})")).collect();
     Ok((
         ViewCode {
+            name: n.to_string(),
             stmts: cx.stmts,
             ok: if ok.is_empty() {
                 "true".into()
@@ -2667,6 +2674,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use warpspec_lir::Dialect;
 
     /// f[a] and f[b] get different integer encodings from the invariant, so permuting a and
     /// b can't copy bits between them; TLC counts 3/7/1 here, and copying gave 4/8/1
@@ -2868,6 +2876,7 @@ mod tests {
         let main = "EXTENDS Naturals, Sequences\nVARIABLES x, tag, hist\nInit == x \\in 0..2 /\\ tag \\in {\"a\", \"b\"} /\\ hist = <<>>\nNext == x < 3 /\\ x' = x + 1 /\\ UNCHANGED tag /\\ hist' = Append(hist, x)\nW == [i \\in 0..2 |-> i * 10]\nPlain == x\nPicky == W[x]\nPair == <<x, {x, 3 - x}, [k |-> tag]>>";
         let cfg = |view: &str| format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{view}");
         let (base, _) = compile_model("view-none", &[("Main", main)], &cfg("")).unwrap();
+        assert!(crate::gpu::view(&base, None, Dialect::C).is_none());
         for v in ["Plain", "Picky", "Pair"] {
             let (m, r) =
                 compile_model("view", &[("Main", main)], &cfg(&format!("VIEW {v}\n"))).unwrap();
@@ -2877,6 +2886,11 @@ mod tests {
             );
             let vc = m.view.as_ref().expect("a VIEW model has view code");
             assert!(!vc.writes.is_empty(), "{v}: the view packs some bits");
+            // every lowering leaves the VIEW to the Rust model, naming it
+            for d in [Dialect::Msl, Dialect::Cuda, Dialect::C] {
+                let b = crate::gpu::view(&m, None, d).expect("a lowering refuses a VIEW model");
+                assert_eq!(b.subject.map(|s| s.name), Some(v.to_string()));
+            }
             assert!(
                 r.notes.iter().any(|n| n.contains("exploration order")),
                 "{v}"
