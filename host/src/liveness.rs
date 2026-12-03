@@ -1054,7 +1054,7 @@ mod tests {
     use super::*;
     use crate::generated::{
         live_anglestutter, live_eachdone, live_loop, live_stayslow, live_unfair, live_weak,
-        pruned_seq_prop,
+        pruned_seq_guard_elem, pruned_seq_guard_fold, pruned_seq_guard_fork, pruned_seq_prop,
     };
     use crate::trace::tests::{TlcLoop, canon, tlc_lasso};
 
@@ -1241,5 +1241,33 @@ mod tests {
             e,
             "checker error: error evaluating liveness atom Prop: [A]_v"
         );
+    }
+
+    #[test]
+    fn guard_over_a_cut_short_append_stops_the_run() {
+        // TLC finds each Prop violated on the step Bound prunes, where an ENABLED guard reads
+        // Append(s, 1) past the sequence cap: Len is 13 and element 13 is 1. The checker cannot
+        // hold that value, so a guard the cap folds to false, one inside a disjunction and one
+        // reading the lost element must each stop the run rather than pass
+        let runs = [
+            (
+                "PropFold",
+                search::<pruned_seq_guard_fold::Params>(false, 1, None),
+            ),
+            (
+                "PropFork",
+                search::<pruned_seq_guard_fork::Params>(false, 1, None),
+            ),
+            (
+                "PropElem",
+                search::<pruned_seq_guard_elem::Params>(false, 1, None),
+            ),
+        ];
+        for (prop, r) in runs {
+            assert_eq!(
+                r.unwrap_err().to_string(),
+                format!("checker error: error evaluating liveness atom {prop}: [A]_v")
+            );
+        }
     }
 }

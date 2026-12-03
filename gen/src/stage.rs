@@ -162,8 +162,10 @@ pub struct Cx {
     pub act: Act,
     /// each Error check raised, with how many guards over the current state, over primed
     /// variables, and how many family levels preceded it: TLC raises it before evaluating
-    /// the guards and domains after it
-    pub err_at: Vec<(String, usize, usize, usize)>,
+    /// the guards and domains after it. Where no successor is built (`builds_nothing`) a
+    /// Truncated check is kept here too, with its kind, since the guards after it may read
+    /// the value it cut short
+    pub err_at: Vec<(String, usize, usize, usize, Kind)>,
     /// the branch ends at a guard that is false wherever it is evaluated, after raising errors
     /// that hold under the guards before them, so it yields only those errors
     pub dead: bool,
@@ -221,6 +223,13 @@ impl Cx {
             ..Default::default()
         }
     }
+
+    /// Whether this branch evaluates an action without building its successor, as a search
+    /// for a witness (`ENABLED`) and a liveness atom on a step do: an Append past a
+    /// CONSTRAINT cap prunes nothing there, and the guards after it read the value it cut
+    pub fn builds_nothing(&self) -> bool {
+        self.witness || self.live
+    }
 }
 
 /// Booleans split by `Gen::by_word`
@@ -245,8 +254,8 @@ pub struct Level {
     pub next: String,
 }
 
-/// A check's slot in `Cx::checks`, its guard temp (None: unguarded), and for `Kind::Error`
-/// its slot in `Cx::err_at`
+/// A check's slot in `Cx::checks`, its guard temp (None: unguarded), and for a check kept
+/// in `Cx::err_at` its slot there
 pub type CheckIx = (usize, Option<String>, Option<usize>);
 
 /// A check raised while staging a memoized value: the conds pushed inside that staging when
@@ -1012,9 +1021,12 @@ impl<'a> Gen<'a> {
             return;
         }
         let code = render(&guard);
-        let err_ix = if kind == Kind::Error {
+        // where no successor is built, an Append past a CONSTRAINT cap prunes nothing, and the
+        // guards after it would read the value it cut short: it stops the run wherever the
+        // guards before it hold, as an error does
+        let err_ix = if kind == Kind::Error || (kind == Kind::Truncated && cx.builds_nothing()) {
             let ei = cx.err_at.len();
-            cx.err_at.push((code.clone(), pos.0, pos.1, pos.2));
+            cx.err_at.push((code.clone(), pos.0, pos.1, pos.2, kind));
             Some(ei)
         } else {
             None
@@ -7067,10 +7079,11 @@ impl<'a> Gen<'a> {
     /// earlier branch witnessed the action, since TLC's search stops at the first. An error
     /// is raised where the guards evaluated before it hold, so a later false guard cannot
     /// hide it, and a branch that fails or cannot be encoded fails where all its guards hold.
-    /// The successor is never built, so CONSTRAINT checks do not apply
+    /// The successor is never built, so CONSTRAINT checks do not apply, and an Append cut
+    /// short at a CONSTRAINT cap stops the run as an overflow where the guards before it hold
     pub fn witness_checks(&self, out: &mut Cx, b: &Cx, gd: &V, open: &V) -> R<Vec<(String, Kind)>> {
         let mut oks = Vec::new();
-        for (ok, np, nq, _) in &b.err_at {
+        for (ok, np, nq, _, k) in &b.err_at {
             if ok == "true" {
                 continue;
             }
@@ -7079,16 +7092,20 @@ impl<'a> Gen<'a> {
                 pg = self.and(out, pg, V::B(c.clone()))?;
             }
             let reached = bv(&self.and(out, pg, open.clone())?)?;
-            oks.push((format!("!({reached}) || ({ok})"), Kind::Error));
+            // a cut-short value is no error TLC raises, only one the encoding cannot hold
+            let kind = if *k == Kind::Truncated {
+                Kind::Overflow
+            } else {
+                Kind::Error
+            };
+            oks.push((format!("!({reached}) || ({ok})"), kind));
         }
         let all = bv(&self.and(out, gd.clone(), open.clone())?)?;
         if b.failed.is_some() {
             oks.push((format!("!({all}) || (false)"), Kind::Error));
         }
-        // an Append past a CONSTRAINT cap (Kind::Truncated) drops its element, so a property
-        // reading it would see the wrong value: the run stops instead, as on an overflow
         for (ok, k) in &b.checks {
-            if matches!(k, Kind::Overflow | Kind::Truncated) && ok != "true" {
+            if *k == Kind::Overflow && ok != "true" {
                 oks.push((format!("!({all}) || ({ok})"), Kind::Overflow));
             }
         }

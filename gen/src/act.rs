@@ -82,8 +82,9 @@ impl<'a> Gen<'a> {
         match self.ev_branch(&mut br, env, e)? {
             // the cap that cut the Append short also bounds its length, so a guard such as
             // `Len(Append(s, x)) > N` folds to false whatever TLC finds, and dropping the
-            // branch would drop the check that catches the cut
-            Some(V::C(CV::Bool(false))) if br.truncs > truncs => Err(
+            // branch would drop the check that catches the cut; where no successor is built the
+            // check is kept where the guards before it hold, so the branch stays to raise it
+            Some(V::C(CV::Bool(false))) if br.truncs > truncs && !br.builds_nothing() => Err(
                 "a guard that appends past the sequence capacity a CONSTRAINT bounds, and is false by that bound alone, is not supported"
                     .into(),
             ),

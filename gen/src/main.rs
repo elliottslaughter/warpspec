@@ -1814,7 +1814,7 @@ fn compile_staged(
         // some of the branch's guards gets a slot of its own under only the guards before it
         let full = (b.pre.len(), b.post.len(), b.family.len());
         let mut at: BTreeMap<(usize, usize, usize), Vec<String>> = BTreeMap::new();
-        for (ok, np, nq, nf) in &b.err_at {
+        for (ok, np, nq, nf, _) in &b.err_at {
             if b.dead || (*np, *nq, *nf) != full {
                 at.entry((*np, *nq, *nf)).or_default().push(ok.clone());
             }
@@ -3412,18 +3412,19 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
         );
     }
 
-    /// A guard over an Append past a CONSTRAINT cap reads a cut-short value, so one that the
-    /// cap alone makes false is refused rather than dropped with the check that catches it
+    /// A guard of Next over an Append past a CONSTRAINT cap reads a cut-short value, so one
+    /// that the cap alone makes false is refused rather than dropped with the successor TLC
+    /// builds; inside ENABLED the cut stops the run instead (`PrunedSeqGuard*.cfg`)
     #[test]
     fn guard_false_only_by_a_cut_short_append_is_refused() {
-        // TLC: ENABLED holds on the pruned step, where Len(Append(s, 1)) = 13, so Prop fails
+        // TLC: Len(Append(s, 1)) = 13, so Next steps to x = 1, which Bound prunes
         let err = compile_main(
             "cutshortguard",
             &[(
                 "Main",
-                "EXTENDS Integers, Sequences\nVARIABLES s, x\nInit == s = <<0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>> /\\ x = 0\nNext == UNCHANGED s /\\ x' = 1\nBound == Len(s) <= 12 /\\ x <= 0\nTypeOK == s \\in Seq(Int)\nFits == ~(ENABLED (Len(Append(s, 1)) > 12 /\\ x' = 1))\nProp == [][Fits]_x",
+                "EXTENDS Integers, Sequences\nVARIABLES s, x\nInit == s = <<0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>> /\\ x = 0\nNext == Len(Append(s, 1)) > 12 /\\ UNCHANGED s /\\ x' = 1\nBound == Len(s) <= 12 /\\ x <= 0\nTypeOK == s \\in Seq(Int)",
             )],
-            "INIT Init\nNEXT Next\nCONSTRAINT Bound\nINVARIANT TypeOK\nPROPERTY Prop\n",
+            "INIT Init\nNEXT Next\nCONSTRAINT Bound\nINVARIANT TypeOK\n",
         )
         .expect_err("a guard false only by the cap must be refused");
         let msg = format!("{err:?}");

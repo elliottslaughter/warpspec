@@ -341,6 +341,27 @@ pub const GEN_MODELS: &[GenModel] = &[
         "SeqCapEnabled.cfg",
         &[],
     ),
+    m(
+        "pruned_seq_guard_fold",
+        "regress",
+        "PrunedSeqGuard.tla",
+        "PrunedSeqGuardFold.cfg",
+        &[],
+    ),
+    m(
+        "pruned_seq_guard_fork",
+        "regress",
+        "PrunedSeqGuard.tla",
+        "PrunedSeqGuardFork.cfg",
+        &[],
+    ),
+    m(
+        "pruned_seq_guard_elem",
+        "regress",
+        "PrunedSeqGuard.tla",
+        "PrunedSeqGuardElem.cfg",
+        &[],
+    ),
 ];
 
 /// Builds tla-gpu-gen from `root/gen` into `target` and returns the binary
