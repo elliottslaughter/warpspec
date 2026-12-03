@@ -450,6 +450,11 @@ impl Emit<'_> {
                     "{path}: its type differs from its symmetric image's ({t:?} against {t2:?}), so SYMMETRY does not apply"
                 ));
             }
+            (Lay::Sparse(t, ..), Lay::Sparse(t2, ..)) if encoding(t) != encoding(t2) => {
+                return Err(format!(
+                    "{path}: its type differs from its symmetric image's ({t:?} against {t2:?}), so SYMMETRY does not apply"
+                ));
+            }
             (Lay::Set(u, _), Lay::Set(u2, _)) if u != u2 => {
                 return Err(format!(
                     "{path}: a set over a different universe than its symmetric image's, so SYMMETRY does not apply"
@@ -762,4 +767,54 @@ pub fn canon(s: &State) -> State {
 "#,
     );
     Ok(o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{canon_src, generators};
+    use crate::cv::CV;
+    use crate::ty::{Lay, Layout, Pos, Ty};
+    use std::rc::Rc;
+
+    /// f[a] and f[b] are sparse sets of integers with different bounds, so their slot keys
+    /// encode a member differently; copying keys between them would give symmetric states
+    /// different images, so the permutation must be refused
+    #[test]
+    fn symmetry_refuses_sparse_sets_with_different_encodings() {
+        let sparse = |lo, hi| {
+            Rc::new(Ty::Sparse {
+                elem: Box::new(Ty::int_range(lo, hi)),
+                cap: Some(1),
+            })
+        };
+        let at = |w| Pos {
+            id: w,
+            w,
+            off: 0,
+            width: 14,
+        };
+        let key = |name: &str, t, w| {
+            (
+                CV::Model(name.into()),
+                Lay::Sparse(t, at(w), vec![at(w + 1)]),
+            )
+        };
+        let layout = |tb| Layout {
+            vars: vec![(
+                "f".into(),
+                Lay::Fun(vec![key("a", sparse(0, 9999), 0), key("b", tb, 2)]),
+            )],
+            words: 4,
+            table: Vec::new(),
+        };
+        let group = generators(&[CV::Model("a".into()), CV::Model("b".into())]).unwrap();
+        let err = canon_src(&layout(sparse(1, 10000)), &group)
+            .expect_err("sparse sets of different encodings must be refused");
+        assert!(
+            err.contains("f[a]: its type differs from its symmetric image's"),
+            "{err}"
+        );
+        // the same encoding at both keys copies slot by slot
+        assert!(canon_src(&layout(sparse(0, 9999)), &group).is_ok());
+    }
 }

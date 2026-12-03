@@ -953,15 +953,24 @@ impl Gen<'_> {
             let x = V::C(x.clone());
             if clashes(t, &x) {
                 let c = self.tlc_clash(cx, t, &x, m)?;
-                err = self.and(cx, reached, c)?;
-                break;
+                let hit = self.and(cx, reached.clone(), c)?;
+                err = self.or(cx, err, hit)?;
+                // a member that equals none of the type's ends the comparison unequal
+                if surely_clashes(t, &x) {
+                    reached = V::C(CV::Bool(false));
+                    break;
+                }
             }
             let same = self.eq(cx, &x, m)?;
             reached = self.and(cx, reached, same)?;
+            if matches!(reached, V::C(CV::Bool(false))) {
+                break;
+            }
         }
         let ok = self.not(cx, err)?;
         self.check(cx, bv(&ok)?, Kind::Error);
-        Ok(V::C(CV::Bool(false)))
+        // equal where every pair was, as for a set whose members only may clash
+        Ok(reached)
     }
 
     /// `IF c THEN a ELSE b` where an arm is a sparse set
@@ -1200,7 +1209,7 @@ impl Gen<'_> {
                 let none2 = self.eq(cx, &b, &V::C(CV::Int(0)))?;
                 self.and(cx, none, none2)?
             } else {
-                self.eq(cx, xv, mv)?
+                self.eq_lit(cx, xv, mv)?
             };
             reached = self.and(cx, reached, same)?;
             if matches!(reached, V::C(CV::Bool(false))) {
@@ -1218,6 +1227,20 @@ impl Gen<'_> {
         let (xs, other) = match (x, m) {
             (V::C(c), _) => (c.elems()?, m),
             (_, V::C(c)) => (c.elems()?, x),
+            // a runtime set literal clashes as the constant set it holds, of the few it may
+            (V::Elems(_), _) if let Some(cs) = consts_of(x) => {
+                let mut err = V::C(CV::Bool(false));
+                for c in cs {
+                    let is = self.lit_is(cx, x, &c)?;
+                    if matches!(is, V::C(CV::Bool(false))) {
+                        continue;
+                    }
+                    let hit = self.set_walk_clash(cx, &V::C(c), m)?;
+                    let hit = self.and(cx, is, hit)?;
+                    err = self.or(cx, err, hit)?;
+                }
+                return Ok(err);
+            }
             _ => {
                 return Err(format!(
                     "comparing the runtime sets {x:?} and {m:?}, whose members' parts TLC may refuse to compare"
@@ -1255,6 +1278,63 @@ impl Gen<'_> {
             at = next;
         }
         self.and(cx, sized, err)
+    }
+
+    /// Whether `x` is the constant `c`, for a value `consts_of` lists: a set literal is `c`
+    /// when each element is a member of `c` and each member of `c` is an element, which needs
+    /// no universe its runtime elements range over
+    fn lit_is(&self, cx: &mut Cx, x: &V, c: &CV) -> R<V> {
+        let V::Elems(ys) = x else {
+            return self.eq(cx, x, &V::C(c.clone()));
+        };
+        let Ok(cs) = c.elems() else {
+            return Ok(V::C(CV::Bool(false)));
+        };
+        let mut hits = vec![vec![V::C(CV::Bool(false)); cs.len()]; ys.len()];
+        for (i, y) in ys.iter().enumerate() {
+            for (j, e) in cs.iter().enumerate() {
+                hits[i][j] = self.lit_is(cx, y, e)?;
+            }
+        }
+        let mut all = V::C(CV::Bool(true));
+        for row in &hits {
+            let mut any = V::C(CV::Bool(false));
+            for h in row {
+                any = self.or(cx, any, h.clone())?;
+            }
+            all = self.and(cx, all, any)?;
+        }
+        for j in 0..cs.len() {
+            let mut any = V::C(CV::Bool(false));
+            for row in &hits {
+                any = self.or(cx, any, row[j].clone())?;
+            }
+            all = self.and(cx, all, any)?;
+        }
+        Ok(all)
+    }
+
+    /// `x = y`, where `x` may be a set literal of runtime values with no universe to range
+    /// over: then it equals `y` as the constant it holds, of the few it may
+    fn eq_lit(&self, cx: &mut Cx, x: &V, y: &V) -> R<V> {
+        let cs = match x {
+            V::Elems(_) if !matches!(y, V::Elems(_)) => consts_of(x),
+            _ => None,
+        };
+        let Some(cs) = cs else {
+            return self.eq(cx, x, y);
+        };
+        let mut out = V::C(CV::Bool(false));
+        for c in cs {
+            let is = self.lit_is(cx, x, &c)?;
+            if matches!(is, V::C(CV::Bool(false))) {
+                continue;
+            }
+            let same = self.eq(cx, &V::C(c), y)?;
+            let hit = self.and(cx, is, same)?;
+            out = self.or(cx, out, hit)?;
+        }
+        Ok(out)
     }
 
     /// Whether `x` and a value of type `t` are of classes TLC refuses to compare
@@ -1318,9 +1398,53 @@ fn nested_clash(t: &Ty, x: &V) -> bool {
             Err(_) => return false,
         },
         V::Set(w, _) => w.list.clone(),
+        V::Elems(_) => match consts_of(x) {
+            Some(cs) => cs
+                .iter()
+                .flat_map(|c| c.elems().unwrap_or_default())
+                .collect(),
+            None => return false,
+        },
         _ => return false,
     };
     xs.iter().any(|a| u.list.iter().any(|b| cv_clash(a, b)))
+}
+
+/// Most constant values a runtime set literal may be: more than that many are not listed
+const MAX_LITERAL_VALUES: usize = 256;
+
+/// The constant values `x` may be, when they are few enough to list: a constant, a Boolean,
+/// an enum's values, and set literals of such values
+fn consts_of(x: &V) -> Option<Vec<CV>> {
+    Some(match x {
+        V::C(c) => vec![c.clone()],
+        V::B(_) => vec![CV::Bool(false), CV::Bool(true)],
+        V::E(u, _) => u.list.clone(),
+        V::Elems(ys) => {
+            let mut combos: Vec<Vec<CV>> = vec![Vec::new()];
+            for y in ys {
+                let cs = consts_of(y)?;
+                if combos.len() * cs.len() > MAX_LITERAL_VALUES {
+                    return None;
+                }
+                combos = combos
+                    .into_iter()
+                    .flat_map(|p| {
+                        cs.iter().map(move |c| {
+                            let mut q = p.clone();
+                            q.push(c.clone());
+                            q
+                        })
+                    })
+                    .collect();
+            }
+            let CV::Set(all) = CV::set(combos.into_iter().map(CV::set).collect()) else {
+                unreachable!()
+            };
+            all
+        }
+        _ => return None,
+    })
 }
 
 /// Whether TLC comparing the constants `a` and `b` for equality stops with an error: values
@@ -1344,17 +1468,15 @@ fn cv_clash(a: &CV, b: &CV) -> bool {
             (Ok(xs), Ok(ys)) if xs.len() == ys.len() => parts(xs.into_iter().zip(ys).collect()),
             _ => false,
         },
+        // TLC compares functions of one size key by key and value by value, the keys as
+        // values in their own right, so keys TLC refuses to compare stop it too
         (Some(Class::Fn), Some(_)) => match (a.graph(), b.graph()) {
-            (Some(xs), Some(ys))
-                if xs.len() == ys.len() && xs.iter().zip(&ys).all(|((j, _), (k, _))| j == k) =>
-            {
-                parts(
-                    xs.into_iter()
-                        .zip(ys)
-                        .map(|((_, x), (_, y))| (x, y))
-                        .collect(),
-                )
-            }
+            (Some(xs), Some(ys)) if xs.len() == ys.len() => parts(
+                xs.into_iter()
+                    .zip(ys)
+                    .flat_map(|((j, x), (k, y))| [(j, k), (x, y)])
+                    .collect(),
+            ),
             _ => false,
         },
         _ => false,
