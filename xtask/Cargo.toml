@@ -19,13 +19,7 @@ roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 warpspec-syntax = { path = "../syntax" }
-# the `jit` check of `fuzz diff`
-warpspec-cranelift = { path = "../cranelift", optional = true }
 sha2 = "0.10"
-
-[features]
-# `cargo xtask fuzz diff --checks jit`: the generated model through warpspec-lir and Cranelift
-jit = ["dep:warpspec-cranelift"]
 
 [dev-dependencies]
 tempfile = "3"

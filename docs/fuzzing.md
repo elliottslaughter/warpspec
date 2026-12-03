@@ -120,8 +120,8 @@ TLA2TOOLS_JAR=~/tools/tla2tools.jar cargo xtask fuzz diff --count 500 --seed 7 -
 # one spec of that campaign again, with its working directory kept
 cargo xtask fuzz diff --seed 7 --only 123 --keep-work --out /tmp/diff-7-123
 
-# also cross-check the Cranelift JIT
-cargo run --release --manifest-path xtask/Cargo.toml --features jit -- fuzz diff --count 500 --out /tmp/diff-jit
+# only the zero-rustc CPU backends against the rustc runner
+cargo xtask fuzz diff --count 500 --checks jit,c --out /tmp/diff-backends
 ```
 
 `--warpspec` defaults to `~/.cache/tla-gpu/target-fuzz/release/warpspec`, and `--tla2tools` (or `TLA2TOOLS_JAR`) to `tools/tla2tools.jar` or the main checkout's. The seed names the campaign, and spec `i` is generated from the seed and `i` alone, so `--only i` reproduces it on any machine.
@@ -145,14 +145,15 @@ The generator steers clear of evaluation errors, since TLC reports those as fail
 
 | Check | Reference | warpspec | Compared |
 |---|---|---|---|
-| `bfs` | TLC, `-workers 1` | `--cpu --threads 1` | verdict; on a pass, distinct and generated states and depth; on a violation, the trace length and the invariant |
+| `bfs` | TLC, `-workers 1` | `--cpu --threads 1 --cpu-backend rustc` | verdict; on a pass, distinct and generated states and depth; on a violation, the trace length and the invariant |
 | `threads` | warpspec `bfs` | `--threads 4` | verdict; on a pass, the counts |
 | `compact` | warpspec `bfs` | `--compact 2^14` | verdict, counts, trace length, invariant |
 | `continue` | TLC `-continue -deadlock` | `--continue --no-deadlock` | the counts, and every violated invariant with its shortest trace |
 | `dfid` | TLC `-dfid D`, D from 2 to 5 | `--dfid D` | verdict; on a pass, distinct and generated states |
-| `jit` | warpspec `bfs` | the same `model.rs`, lowered through `warpspec-lir` and compiled by `warpspec-cranelift` (xtask's `jit` feature) | verdict, counts, invariant |
+| `jit` | warpspec `bfs` | `--cpu-backend jit`: the model compiled by Cranelift, driving the host's search | verdict, counts, trace length, invariant |
+| `c` | warpspec `bfs` | `--cpu-backend c`: the model as a C compiler's library, driving the same search | verdict, counts, trace length, invariant |
 
-Every mode of one spec reuses the runner its first check built, and the runner is deleted once the spec is done. The `jit` check runs in a child process (`xtask fuzz jit-check`), so a JIT crash such as a stack overflow, which aborts the process that hits it, faults that one spec and the campaign goes on.
+Every run except `jit`'s and `c`'s passes `--cpu-backend rustc`. A report that names another backend than the one asked for is a fault, so no backend is ever checked against itself. Every mode of one spec reuses the model its first check built. A model the campaign created is deleted once the spec is done; one the `--cache-dir` already held is left alone. Ctrl-C (SIGINT, SIGTERM or SIGHUP) stops the TLC and warpspec processes running at the time along with the campaign.
 
 Each check comes out in one of four ways:
 
@@ -160,8 +161,8 @@ Each check comes out in one of four ways:
 |---|---|
 | `agree` | Everything compared matched |
 | `mismatch` | A candidate bug. Every warpspec fault (a crash, a build failure, a report its exit status contradicts) is a mismatch. So is a stop on an initial value outside the encoding warpspec inferred where TLC gave a verdict, because Init produced that value and the inference is wrong |
-| `deviation` | A difference [architecture.md](architecture.md#errors-and-refusals) documents, shown to be that one. `constraint_order`: warpspec prunes by CONSTRAINT and ACTION_CONSTRAINT before checking a successor's invariants, where TLC checks first, and TLC agrees once the constraints are folded into `Init` and `Next`. `deadlock_first`: warpspec reports a deadlock at depth d over a failed invariant at depth d + 1 found in the same level |
-| unanswered | A side had no answer: a refusal, an encoding stop on a successor, a timeout, a spec TLC rejects, or a model the JIT cannot lower. Not compared |
+| `deviation` | A difference [architecture.md](architecture.md#errors-and-refusals) documents, shown to be that one. `constraint_order`: warpspec prunes by CONSTRAINT and ACTION_CONSTRAINT before checking a successor's invariants, where TLC checks first, and TLC agrees once the constraints are folded into `Init` and `Next`. Folding changes what TLC counts as generated, so a generated count that differs from the unfolded run's stays a mismatch. `deadlock_first`: warpspec reports a deadlock at depth d over a failed invariant at depth d + 1 found in the same level. It stands only when TLC, run without the INVARIANTs, finds a deadlock at depth d too, which also shows that the cfg checks for deadlock |
+| unanswered | A side had no answer: a refusal, an encoding stop on a successor, a timeout, a spec TLC rejects, or a model a zero-rustc backend cannot lower. Not compared |
 
 When TLC and warpspec name different invariants violated at the same depth, the name stands if TLC's `-continue` run finds warpspec's invariant violated at that depth too, as [architecture.md](architecture.md#errors-and-refusals) allows. TLC prints depth 1 for a search with no distinct state where warpspec prints 0, so the depth is not compared there.
 
@@ -180,19 +181,21 @@ Every mismatch is shrunk before it is written out (`xtask/src/fuzz/minimize.rs`)
 
 It stops when no shrink keeps the failure, or after `--minimize-budget` predicate runs (150 by default), each under `--minimize-timeout` (30 s), since a shrink that drops a bound can leave a search with no end.
 
-Each reproducer goes to `<out>/mismatches/<seed>-<index>-<check>-<field>/`. It holds the minimized `Fuzz.tla` and `Fuzz.cfg`, the generated spec under `original/`, and `repro.json`. That file records the mismatch, its signature, every run's outcome and counts for the original and the minimized spec, the minimizer's tests and steps, and the commands that reproduce it. The campaign writes `summary.json` (totals by class, results per check, how many specs used each feature, the commonest reasons `bfs` went unanswered, and every mismatch) and `specs.tsv` (one row per spec).
+A reproducer is published only after a replay under the full time limit still shows its signature. When the minimized spec does not, the original is published in its place. When neither does, the case goes to `<out>/unreproduced/` instead.
 
-`cargo xtask fuzz minimize MODULE.tla [CFG] --check bfs --out DIR` does the same for any module and cfg, such as a FuzzTLA candidate from `fuzz extract`. Lacking a syntax tree, it shrinks the text: it drops runs of module lines (from half the body down to one line) and cfg lines, and halves integer literals.
+Each reproducer goes to `<out>/mismatches/<seed>-<index>-<check>-<field>/`. It holds the published `Fuzz.tla` and `Fuzz.cfg` (the minimized spec unless `published` says otherwise), the generated spec under `original/`, and `repro.json`. That file records the mismatch, its signature, every run's outcome and counts for the original and the minimized spec, the minimizer's tests and steps, and the commands that reproduce it. The campaign writes `summary.json` (totals by class, results per check, how many specs used each feature, the commonest reasons `bfs` went unanswered, and every mismatch) and `specs.tsv` (one row per spec).
+
+`cargo xtask fuzz minimize MODULE.tla [CFG] --check bfs --out DIR` does the same for any module and cfg, such as a FuzzTLA candidate from `fuzz extract`. Lacking a syntax tree, it shrinks the text: it drops runs of module lines (from half the body down to one line) and cfg lines, and halves integer literals. The other `.tla` modules beside the module go along into every candidate and into the output, so a module that EXTENDS or INSTANCEs one still parses.
 
 ### Nightly
 
 `.github/workflows/fuzztla-nightly.yml` runs at 2:17 AM CT, and on `workflow_dispatch` with the spec count, seed, parallelism and minimizer budget as inputs. It never runs on pull requests. It does the following:
 
-1. Fetches TLC from tlaplus's v1.8.0 release and checks the jar's SHA-256 against the workflow's pin. tlaplus re-uploads that pre-release, so a new upload fails the job until the pin is updated.
+1. Builds TLC from source at a fixed tlaplus commit (`TLAPLUS_REV`, rev `faafd17`, the TLC of the first campaign), with an Apache Ant checked against its SHA-512. The v1.8.0 release jar is a rolling pre-release whose bytes change under the same URL, and a fetch by full commit SHA is checked by git.
 2. Builds warpspec in release mode.
 3. Runs xtask's TLC-backed tests (`xtask/tests/fuzz_diff.rs`).
-4. Runs a campaign of 300 specs with every check, the JIT included, seeded from the run ID unless a seed is given.
-5. Uploads `summary.json`, `specs.tsv` and the reproducers as an artifact kept for 30 days.
+4. Runs a campaign of 300 specs with every check, seeded from the run ID unless a seed is given.
+5. Uploads `summary.json`, `specs.tsv`, the reproducers and any unreproduced cases as an artifact kept for 30 days.
 
 The job fails when any check finds a mismatch.
 

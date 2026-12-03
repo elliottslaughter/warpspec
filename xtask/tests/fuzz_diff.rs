@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use xtask::fuzz::diff::{self, Check, CheckResult, Deviation, Oracles, Session};
 use xtask::fuzz::minimize;
-use xtask::fuzz::oracle::{Outcome, Stats, TlcMode, WsMode};
+use xtask::fuzz::oracle::{CpuBackend, Outcome, Stats, TlcMode, WsMode};
 use xtask::fuzz::spec::{Action, Cmp, Expr, Init, Kind, Spec, Update, Var};
 
 fn root() -> PathBuf {
@@ -62,11 +62,6 @@ fn oracles(cache: &Path) -> Oracles {
         cache.to_path_buf(),
         300,
     )
-    .map(|o| Oracles {
-        // the test binary is no xtask; Cargo builds this one with the same features
-        xtask: PathBuf::from(env!("CARGO_BIN_EXE_xtask")),
-        ..o
-    })
     .unwrap_or_else(|e| panic!("{e}; set TLA2TOOLS_JAR to a tla2tools.jar"))
 }
 
@@ -100,6 +95,44 @@ fn every_mode_agrees_with_tlc_on_the_feature_spec() {
             "{}",
             check.label()
         );
+    }
+    // the reference runs on the rustc runner and each zero-rustc check on its own backend,
+    // so no backend is compared with itself
+    assert_eq!(
+        session.ws(WsMode::Bfs).unwrap().backend.as_deref(),
+        Some("rustc")
+    );
+    for b in [CpuBackend::Jit, CpuBackend::C] {
+        assert_eq!(
+            session.ws(WsMode::Backend(b)).unwrap().backend.as_deref(),
+            Some(b.name())
+        );
+    }
+}
+
+#[test]
+fn deadlock_first_stands_only_on_tlcs_own_deadlock() {
+    // x = 10 deadlocks at depth 1, and x = 0 steps to x = 1, which fails Inv at depth 2. TLC
+    // expands x = 0 first and reports Inv; warpspec reports the deadlock
+    let scratch = tempfile::tempdir().unwrap();
+    let tla = "---- MODULE Dl ----\nEXTENDS Naturals\nVARIABLE x\nInit == x \\in {0, 10}\nNext == x = 0 /\\ x' = 1\nInv == x # 1\n====\n";
+    std::fs::write(scratch.path().join("Dl.tla"), tla).unwrap();
+    std::fs::write(
+        scratch.path().join("Dl.cfg"),
+        "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK TRUE\n",
+    )
+    .unwrap();
+    let oracles = oracles(&scratch.path().join("cache"));
+    let mut session = Session::new(&oracles, scratch.path(), "Dl", 3);
+    let tlc = session.tlc(TlcMode::Bfs).unwrap();
+    assert_eq!(tlc.outcome, Outcome::Invariant("Inv".into()), "{tlc:?}");
+    assert_eq!(tlc.trace, Some(2));
+    let ws = session.ws(WsMode::Bfs).unwrap();
+    assert_eq!(ws.outcome, Outcome::Deadlock, "{ws:?}");
+    assert_eq!(ws.trace, Some(1));
+    match session.check(Check::Bfs).unwrap() {
+        CheckResult::Deviation { kind, .. } => assert_eq!(kind, Deviation::DeadlockFirst),
+        other => panic!("{other:?}"),
     }
 }
 

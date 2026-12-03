@@ -8,8 +8,8 @@ use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::LazyLock;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{LazyLock, Once, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -227,9 +227,60 @@ fn join_reader(handle: ReadHandle) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The process groups of the limited children running now, 0 for a free slot. A child in
+/// its own group misses the terminal's Ctrl-C, so the signal handler kills these groups
+static GROUPS: [AtomicI32; 256] = [const { AtomicI32::new(0) }; 256];
+
+/// A child's process group, registered for the signal handler until dropped
+struct Group(Option<usize>);
+
+impl Group {
+    fn register(pgid: libc::pid_t) -> Self {
+        static HANDLERS: Once = Once::new();
+        HANDLERS.call_once(|| {
+            for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                // SAFETY: on_signal only loads atomics and calls kill(2), signal(2) and
+                // raise(3), which are async-signal-safe
+                unsafe { libc::signal(sig, on_signal as *const () as libc::sighandler_t) };
+            }
+        });
+        // with every slot taken the group goes unregistered, as before the handler
+        Self(GROUPS.iter().position(|g| {
+            g.compare_exchange(0, pgid, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        }))
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(i) = self.0 {
+            GROUPS[i].store(0, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Kills every registered child group, then lets the signal end this process as it would
+/// have without the handler
+extern "C" fn on_signal(sig: libc::c_int) {
+    for g in &GROUPS {
+        let pgid = g.load(Ordering::SeqCst);
+        if pgid > 0 {
+            // SAFETY: kill(2) on a group process_group(0) made for a child still waited on
+            unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        }
+    }
+    // SAFETY: restoring the default action and raising again is async-signal-safe
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
+}
+
 /// Waits for `child` and its `events - 1` pipe readers; with a limit, the whole wait has
 /// to finish in it, since something the child started can hold its pipes open after it
-/// exits, so past the limit the child's process group is killed
+/// exits, so past the limit the child's process group is killed. While it waits, a
+/// SIGINT, SIGTERM or SIGHUP to this process kills that group too
 fn wait(
     mut child: Child,
     limit: Option<Duration>,
@@ -242,6 +293,7 @@ fn wait(
     };
     let deadline = Instant::now() + limit;
     let pid = child.id() as libc::pid_t;
+    let _group = Group::register(pid);
     let waiter = thread::spawn(move || {
         let status = child.wait();
         let _ = done.send(());

@@ -17,7 +17,7 @@ use super::adapter::{WarpspecBin, generator_crashed, init_outside_encoding, one_
 use crate::util::{self, Waited};
 
 /// How a check ended
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "name", rename_all = "snake_case")]
 pub enum Outcome {
     /// Every reachable state was searched, with no violation
@@ -36,7 +36,7 @@ pub enum Outcome {
 }
 
 /// Why a check gave no answer to compare
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Unanswered {
     /// warpspec's encoding overflow, which also stands for an action that failed to evaluate
@@ -50,8 +50,9 @@ pub enum Unanswered {
     Timeout,
     /// TLC rejected the spec or crashed
     Tlc,
-    /// The JIT could not lower or compile the model
-    Jit,
+    /// The asked-for zero-rustc CPU backend cannot lower the model, or the machine has no C
+    /// compiler for it
+    Backend,
 }
 
 impl Outcome {
@@ -70,7 +71,7 @@ impl Outcome {
                 Unanswered::Refused => "refused",
                 Unanswered::Timeout => "timeout",
                 Unanswered::Tlc => "tlc_unanswered",
-                Unanswered::Jit => "jit_unanswered",
+                Unanswered::Backend => "backend_unanswered",
             },
         }
     }
@@ -90,7 +91,7 @@ impl fmt::Display for Outcome {
 }
 
 /// TLC's counts for a search
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Stats {
     pub distinct: u64,
     pub generated: u64,
@@ -99,7 +100,7 @@ pub struct Stats {
 }
 
 /// One check's result
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Run {
     pub outcome: Outcome,
     /// The counts, meaningful for a search that went to its end
@@ -110,7 +111,10 @@ pub struct Run {
     pub violations: Option<BTreeMap<String, u64>>,
     /// The message behind the outcome, on one line
     pub detail: String,
-    /// warpspec's cached model directory, which holds the generated `model.rs`
+    /// The CPU backend warpspec's report names
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// warpspec's cached model directory when this run created it, for the session to remove
     #[serde(skip)]
     pub model_dir: Option<PathBuf>,
 }
@@ -123,6 +127,7 @@ impl Run {
             trace: None,
             violations: None,
             detail: detail.into(),
+            backend: None,
             model_dir: None,
         }
     }
@@ -139,6 +144,29 @@ pub enum TlcMode {
     Dfid(u32),
 }
 
+/// What compiles the model a warpspec check runs (`--cpu-backend`)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuBackend {
+    /// The rustc runner: every reference run, so no zero-rustc backend checks itself
+    Rustc,
+    /// Cranelift in-process, driving the host's search through the model ABI
+    Jit,
+    /// A C compiler's model library, driving the same search
+    C,
+}
+
+impl CpuBackend {
+    /// The name `--cpu-backend` takes and the JSON report gives
+    pub fn name(self) -> &'static str {
+        match self {
+            CpuBackend::Rustc => "rustc",
+            CpuBackend::Jit => "jit",
+            CpuBackend::C => "c",
+        }
+    }
+}
+
 /// How warpspec searches
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub enum WsMode {
@@ -152,6 +180,18 @@ pub enum WsMode {
     Continue,
     /// `--dfid N`
     Dfid(u32),
+    /// The breadth-first search on one thread under a zero-rustc backend
+    Backend(CpuBackend),
+}
+
+impl WsMode {
+    /// The backend the mode runs on: rustc unless the mode names another
+    pub fn backend(self) -> CpuBackend {
+        match self {
+            WsMode::Backend(b) => b,
+            _ => CpuBackend::Rustc,
+        }
+    }
 }
 
 /// TLC, run from a tla2tools jar
@@ -293,13 +333,16 @@ impl Warpspec {
                 WsMode::Threads(n) => n.to_string(),
                 _ => "1".into(),
             })
+            .arg("--cpu-backend")
+            .arg(mode.backend().name())
             .arg("--cache-dir")
             .arg(&self.cache_dir)
             .current_dir(dir)
             .env("WARPSPEC_GEN", self.bin.generator())
-            .env_remove("WARPSPEC_CACHE_DIR");
+            .env_remove("WARPSPEC_CACHE_DIR")
+            .env_remove("WARPSPEC_CPU_BACKEND");
         match mode {
-            WsMode::Bfs | WsMode::Threads(_) => {}
+            WsMode::Bfs | WsMode::Threads(_) | WsMode::Backend(_) => {}
             WsMode::Compact => {
                 cmd.args(["--compact", "2^14"]);
             }
@@ -321,7 +364,7 @@ impl Warpspec {
                 "warpspec timed out",
             ),
             Waited::Done(c) => {
-                let mut run = parse_warpspec(&c.stdout, c.status.code());
+                let mut run = parse_warpspec(&c.stdout, c.status.code(), mode.backend());
                 if run.outcome == Outcome::Fault && run.detail.is_empty() {
                     run.detail = one_line(&util::tail_lines(&c.stderr, 5));
                 }
@@ -342,6 +385,7 @@ struct Report {
     error: Option<ReportError>,
     violations: Option<Vec<Found>>,
     cache: Option<ReportCache>,
+    cpu_backend: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -374,11 +418,14 @@ struct Found {
 #[derive(Deserialize)]
 struct ReportCache {
     dir: Option<PathBuf>,
+    /// Whether the model was cached before this run, so the run did not create it
+    #[serde(default)]
+    hit: bool,
 }
 
 /// Parses warpspec's `--json` report, trusted only when warpspec exited with the code it
-/// names
-pub fn parse_warpspec(json: &str, code: Option<i32>) -> Run {
+/// names and searched on the `backend` it was asked for
+pub fn parse_warpspec(json: &str, code: Option<i32>, backend: CpuBackend) -> Run {
     let report: Report = match serde_json::from_str(json.trim()) {
         Ok(r) => r,
         Err(e) => return Run::new(Outcome::Fault, format!("no JSON report: {e}")),
@@ -412,6 +459,10 @@ pub fn parse_warpspec(json: &str, code: Option<i32>) -> Run {
             "encoding_overflow" => Outcome::Unanswered(Unanswered::Encoding),
             _ => Outcome::EvalError,
         },
+        // the zero-rustc backends name themselves in a refusal of a model they cannot lower
+        "stopped" if error.kind == "usage" && message.starts_with("--cpu-backend") => {
+            Outcome::Unanswered(Unanswered::Backend)
+        }
         "stopped" => match error.kind.as_str() {
             "generation" if generator_crashed(&message) => Outcome::Fault,
             "generation" if init_outside_encoding(&message) => {
@@ -422,7 +473,20 @@ pub fn parse_warpspec(json: &str, code: Option<i32>) -> Run {
         },
         _ => Outcome::Fault,
     };
+    // a search reports its backend; any other than the one asked for compares a backend with
+    // itself or with nothing
+    if report.result != "stopped" && report.cpu_backend.as_deref() != Some(backend.name()) {
+        return Run::new(
+            Outcome::Fault,
+            format!(
+                "asked for --cpu-backend {}, the report names {:?}",
+                backend.name(),
+                report.cpu_backend
+            ),
+        );
+    }
     let mut run = Run::new(outcome, message);
+    run.backend = report.cpu_backend;
     run.stats = report.stats.map(|s| Stats {
         distinct: s.distinct,
         generated: s.generated,
@@ -432,7 +496,8 @@ pub fn parse_warpspec(json: &str, code: Option<i32>) -> Run {
         .trace
         .filter(|t| !t.is_empty())
         .map(|t| t.len() as u64);
-    run.model_dir = report.cache.and_then(|c| c.dir);
+    // only a model this run created is the session's to delete
+    run.model_dir = report.cache.filter(|c| !c.hit).and_then(|c| c.dir);
     if let Some(found) = report.violations {
         let mut map = BTreeMap::new();
         for f in found {
@@ -511,8 +576,9 @@ mod tests {
 
     #[test]
     fn warpspec_reports() {
-        let pass = r#"{"result":"ok","exit_code":0,"stats":{"distinct":7,"generated":12,"depth":3},"cache":{"dir":"/c/models/k"}}"#;
-        let run = parse_warpspec(pass, Some(0));
+        let rustc = CpuBackend::Rustc;
+        let pass = r#"{"result":"ok","exit_code":0,"stats":{"distinct":7,"generated":12,"depth":3},"cpu_backend":"rustc","cache":{"dir":"/c/models/k","hit":false}}"#;
+        let run = parse_warpspec(pass, Some(0), rustc);
         assert_eq!(run.outcome, Outcome::Pass);
         assert_eq!(
             run.stats,
@@ -523,11 +589,25 @@ mod tests {
             })
         );
         assert_eq!(run.model_dir, Some(PathBuf::from("/c/models/k")));
+        assert_eq!(run.backend.as_deref(), Some("rustc"));
         // a report the exit status contradicts is warpspec's fault
-        assert_eq!(parse_warpspec(pass, Some(1)).outcome, Outcome::Fault);
+        assert_eq!(parse_warpspec(pass, Some(1), rustc).outcome, Outcome::Fault);
+        // so is a search on another backend than the one asked for, which would compare a
+        // backend with itself
+        let jit = parse_warpspec(pass, Some(0), CpuBackend::Jit);
+        assert_eq!(jit.outcome, Outcome::Fault);
+        assert!(jit.detail.contains("--cpu-backend jit"), "{}", jit.detail);
+        let unnamed = pass.replace(r#""cpu_backend":"rustc","#, "");
+        assert_eq!(
+            parse_warpspec(&unnamed, Some(0), rustc).outcome,
+            Outcome::Fault
+        );
+        // a model that was cached before the run is not the run's to remove
+        let hit = pass.replace(r#""hit":false"#, r#""hit":true"#);
+        assert_eq!(parse_warpspec(&hit, Some(0), rustc).model_dir, None);
 
-        let cont = r#"{"result":"violation","exit_code":12,"stats":{"distinct":136,"generated":338,"depth":6},"violation":{"property":"Inv2"},"trace":[{},{},{},{}],"violations":[{"kind":"invariant","name":"Inv2","states":10,"depth":4},{"kind":"invariant","name":"Inv1","states":3,"depth":1}]}"#;
-        let run = parse_warpspec(cont, Some(12));
+        let cont = r#"{"result":"violation","exit_code":12,"stats":{"distinct":136,"generated":338,"depth":6},"cpu_backend":"rustc","violation":{"property":"Inv2"},"trace":[{},{},{},{}],"violations":[{"kind":"invariant","name":"Inv2","states":10,"depth":4},{"kind":"invariant","name":"Inv1","states":3,"depth":1}]}"#;
+        let run = parse_warpspec(cont, Some(12), rustc);
         assert_eq!(run.outcome, Outcome::Invariant("Inv2".into()));
         assert_eq!(run.trace, Some(4));
         assert_eq!(
@@ -535,18 +615,26 @@ mod tests {
             Some(BTreeMap::from([("Inv1".into(), 1), ("Inv2".into(), 4)]))
         );
 
-        let encoding = r#"{"result":"violation","exit_code":12,"violation":{"property":"Inv2"},"violations":[{"kind":"invariant","name":"Inv2","states":10,"depth":4},{"kind":"encoding_overflow","name":null,"states":6,"depth":1}]}"#;
+        let encoding = r#"{"result":"violation","exit_code":12,"cpu_backend":"rustc","violation":{"property":"Inv2"},"violations":[{"kind":"invariant","name":"Inv2","states":10,"depth":4},{"kind":"encoding_overflow","name":null,"states":6,"depth":1}]}"#;
         assert_eq!(
-            parse_warpspec(encoding, Some(12)).outcome,
+            parse_warpspec(encoding, Some(12), rustc).outcome,
             Outcome::Unanswered(Unanswered::Encoding)
         );
 
         let refused = r#"{"result":"stopped","exit_code":1,"error":{"kind":"generation","message":"unsupported: RandomElement"}}"#;
         assert_eq!(
-            parse_warpspec(refused, Some(1)).outcome,
+            parse_warpspec(refused, Some(1), rustc).outcome,
             Outcome::Unanswered(Unanswered::Refused)
         );
         let panicked = r#"{"result":"stopped","exit_code":1,"error":{"kind":"generation","message":"thread 'main' panicked at gen/src/ty.rs"}}"#;
-        assert_eq!(parse_warpspec(panicked, Some(1)).outcome, Outcome::Fault);
+        assert_eq!(
+            parse_warpspec(panicked, Some(1), rustc).outcome,
+            Outcome::Fault
+        );
+        let lowering = r#"{"result":"stopped","exit_code":2,"error":{"kind":"usage","message":"--cpu-backend jit: the zero-rustc CPU backends cannot lower this model: SUBSET"}}"#;
+        assert_eq!(
+            parse_warpspec(lowering, Some(2), CpuBackend::Jit).outcome,
+            Outcome::Unanswered(Unanswered::Backend)
+        );
     }
 }

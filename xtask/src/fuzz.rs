@@ -9,8 +9,6 @@
 pub mod adapter;
 pub mod corpus;
 pub mod diff;
-#[cfg(feature = "jit")]
-pub mod jit;
 pub mod minimize;
 pub mod oracle;
 pub mod setup;
@@ -48,20 +46,12 @@ pub enum FuzzCommand {
     /// with TLC's status
     Adapter(AdapterArgs),
     /// Generate specs with records, sequences, functions, CHOOSE, LOCAL definitions and
-    /// constraints, compare TLC with warpspec's BFS, --threads, --compact, --continue, --dfid
-    /// (and, built with --features jit, the Cranelift JIT), and minimize every mismatch into a
-    /// reproducer; exits 1 when any mismatch was found
+    /// constraints, compare TLC with warpspec's BFS, --threads, --compact, --continue and
+    /// --dfid, and its Cranelift and C CPU backends with its rustc runner, and minimize every
+    /// mismatch into a reproducer; exits 1 when any mismatch was found
     Diff(diff::DiffArgs),
     /// Shrink a module and cfg on which a `fuzz diff` check fails, keeping that failure
     Minimize(diff::MinimizeArgs),
-    /// Search a generated `model.rs` with the Cranelift JIT and print the result as JSON:
-    /// `fuzz diff` runs its jit check here, out of process
-    #[cfg(feature = "jit")]
-    #[command(hide = true)]
-    JitCheck {
-        /// warpspec's model directory, holding `model.rs`
-        model_dir: PathBuf,
-    },
 }
 
 /// Where the downloaded tools live
@@ -300,10 +290,6 @@ pub fn run(root: Option<&Path>, command: FuzzCommand) -> Result<std::process::Ex
             if !diff::diff(root, &a)? {
                 return Ok(std::process::ExitCode::FAILURE);
             }
-        }
-        #[cfg(feature = "jit")]
-        FuzzCommand::JitCheck { model_dir } => {
-            println!("{}", serde_json::to_string(&jit::search(&model_dir))?);
         }
         FuzzCommand::Minimize(a) => {
             let root = root.ok_or_else(|| eyre!("fuzz minimize needs the checkout"))?;

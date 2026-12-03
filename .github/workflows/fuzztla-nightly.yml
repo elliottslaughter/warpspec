@@ -1,14 +1,15 @@
 # Nightly differential fuzzing against TLC, kept out of pull requests and pushes so PR CI
 # (ci.yml) never waits on it. One Linux job:
 #
-#   1. TLC from the tla2tools.jar of tlaplus v1.8.0, checked against its SHA-256, run with the
-#      runner's preinstalled Temurin 21
+#   1. TLC built from a fixed tlaplus commit with a pinned Apache Ant, run with the runner's
+#      preinstalled Temurin 21
 #   2. a release build of warpspec and tla-gpu-gen
 #   3. xtask's TLC-backed fuzz_diff tests
 #   4. cargo xtask fuzz diff: generated specs (records, variant records, sequences, functions
 #      and EXCEPT, CHOOSE, LOCAL definitions, quantifiers, div and % on negative values,
 #      CONSTRAINT and ACTION_CONSTRAINT), each checked by TLC and by warpspec's breadth-first
-#      search, --threads 4, --compact, --continue, --dfid and the Cranelift JIT. Every
+#      search, --threads 4, --compact, --continue and --dfid, and by its Cranelift JIT and C
+#      CPU backends against its rustc runner. Every
 #      mismatch is minimized into a reproducer (module, cfg and repro.json)
 #
 # The summary, the per-spec table and every reproducer are uploaded as an artifact, and the
@@ -50,11 +51,13 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
-  # tlaplus publishes v1.8.0's jar as a rolling pre-release; this is the build of
-  # 2026-12-01 (rev faafd17) that FuzzTLA's campaigns ran. A new upload fails the check
-  # below until the digest here is updated
-  TLA2TOOLS_URL: https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
-  TLA2TOOLS_SHA256: 71c10e61d3ffe3b55549a9915142f5e2da106449d83119ee5418524ac719aae7
+  # tlaplus publishes v1.8.0's jar as a rolling pre-release whose bytes change under the same
+  # URL, so TLC is built from source instead: the commit of the jar the campaign in
+  # results/fuzz/diff-2026-12-03 ran (rev faafd17). Git checks a fetch by full SHA against
+  # the commit's content, and the jar embeds its build time, so the commit is the pin
+  TLAPLUS_REV: faafd1753ce53f89ea378419a697cfd2c905f3b7
+  ANT_URL: https://archive.apache.org/dist/ant/binaries/apache-ant-1.10.15-bin.tar.gz
+  ANT_SHA512: d78427aff207592c024ff1552dc04f7b57065a195c42d398fcffe7a0145e8d00cd46786f5aa52e77ab0fdf81334f065eb8011eecd2b48f7228e97ff4cb20d16c
 
 jobs:
   diff:
@@ -77,13 +80,24 @@ jobs:
             xtask -> target
           shared-key: fuzztla-nightly
 
-      - name: Fetch TLC
+      - name: Build TLC
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/tla2tools.jar" "$TLA2TOOLS_URL"
-          echo "$TLA2TOOLS_SHA256  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
-          echo "TLA2TOOLS_JAR=$RUNNER_TEMP/tla2tools.jar" >> "$GITHUB_ENV"
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ant.tar.gz" "$ANT_URL"
+          echo "$ANT_SHA512  $RUNNER_TEMP/ant.tar.gz" | sha512sum -c -
+          tar -xzf "$RUNNER_TEMP/ant.tar.gz" -C "$RUNNER_TEMP"
+          src="$RUNNER_TEMP/tlaplus"
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/tlaplus/tlaplus.git "$TLAPLUS_REV"
+          git -C "$src" checkout -q FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$TLAPLUS_REV"
+          tools="$src/tlatools/org.lamport.tlatools"
+          # dist packages classes compile-test writes
+          "$RUNNER_TEMP/apache-ant-1.10.15/bin/ant" -q -f "$tools/customBuild.xml" \
+            compile compile-test dist
+          echo "TLA2TOOLS_JAR=$tools/dist/tla2tools.jar" >> "$GITHUB_ENV"
           echo "JAVA=$JAVA_HOME_21_X64/bin/java" >> "$GITHUB_ENV"
-          "$JAVA_HOME_21_X64/bin/java" -cp "$RUNNER_TEMP/tla2tools.jar" tlc2.TLC -h | head -n 2
+          "$JAVA_HOME_21_X64/bin/java" -cp "$tools/dist/tla2tools.jar" tlc2.TLC -h | head -n 2
 
       - name: Build warpspec
         run: |
@@ -94,7 +108,7 @@ jobs:
       - name: TLC-backed fuzz tests
         run: |
           export PATH="$JAVA_HOME_21_X64/bin:$PATH"
-          cargo test --locked --manifest-path xtask/Cargo.toml --features jit --test fuzz_diff
+          cargo test --locked --manifest-path xtask/Cargo.toml --test fuzz_diff
 
       - name: Differential campaign
         env:
@@ -106,7 +120,7 @@ jobs:
         run: |
           seed="${SEED:-$RUN_ID}"
           echo "campaign seed $seed"
-          cargo run --locked --release --manifest-path xtask/Cargo.toml --features jit -- \
+          cargo run --locked --release --manifest-path xtask/Cargo.toml -- \
             fuzz diff --count "$COUNT" --seed "$seed" --jobs "$JOBS" \
             --minimize-budget "$BUDGET" --out fuzz-diff
 
@@ -119,5 +133,6 @@ jobs:
             fuzz-diff/summary.json
             fuzz-diff/specs.tsv
             fuzz-diff/mismatches/
+            fuzz-diff/unreproduced/
           if-no-files-found: ignore
           retention-days: 30

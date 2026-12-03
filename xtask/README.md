@@ -79,8 +79,8 @@ to evaluate; it needs `java` and the jar.
 FuzzTLA: it generates its own specs (records, variant records, sequences, functions with
 `EXCEPT`, `CHOOSE`, `LOCAL` definitions, quantifiers, `\div` and `%` on negative values,
 CONSTRAINT and ACTION_CONSTRAINT) and checks each with TLC and with warpspec's BFS,
-`--threads`, `--compact`, `--continue` and `--dfid`, and, built with `--features jit`, the
-Cranelift JIT. Every mismatch is minimized into a module, cfg and `repro.json` under
+`--threads`, `--compact`, `--continue` and `--dfid`, and checks its Cranelift JIT and C CPU
+backends against its rustc runner. Every mismatch is minimized into a module, cfg and `repro.json` under
 `<out>/mismatches/`, and the command exits 1 when there is any. `cargo xtask fuzz minimize`
 shrinks any module and cfg on which a check fails. It needs `java`, `tla2tools.jar`
 (`--tla2tools` or `TLA2TOOLS_JAR`) and a release `warpspec` (`--warpspec` or

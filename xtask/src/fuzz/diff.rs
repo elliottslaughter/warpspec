@@ -5,15 +5,18 @@
 //!
 //! | Check | Reference | warpspec | Compared |
 //! |---|---|---|---|
-//! | `bfs` | TLC, one worker | `--cpu --threads 1` | verdict; on a pass the distinct and generated states and the depth; on a violation the trace length and the invariant |
+//! | `bfs` | TLC, one worker | `--cpu --threads 1 --cpu-backend rustc` | verdict; on a pass the distinct and generated states and the depth; on a violation the trace length and the invariant |
 //! | `threads` | warpspec `bfs` | `--threads 4` | verdict; on a pass the counts |
 //! | `compact` | warpspec `bfs` | `--compact 2^14` | verdict, counts, trace length, invariant |
 //! | `continue` | TLC `-continue -deadlock` | `--continue --no-deadlock` | the counts and every violated invariant with its shortest trace |
 //! | `dfid` | TLC `-dfid D` | `--dfid D` | verdict; on a pass the distinct and generated states |
-//! | `jit` | warpspec `bfs` | the same `model.rs` through warpspec-lir and Cranelift | verdict, counts, invariant |
+//! | `jit` | warpspec `bfs` | `--cpu-backend jit`: Cranelift, driving the host's search | verdict, counts, trace length, invariant |
+//! | `c` | warpspec `bfs` | `--cpu-backend c`: a C compiler's model library, the same way | verdict, counts, trace length, invariant |
 //!
-//! A run with no answer (an encoding stop, a refusal, a timeout, a spec TLC rejects, a model
-//! the JIT cannot lower) leaves its check uncompared. A warpspec fault is always a mismatch,
+//! Every run but `jit`'s and `c`'s is on the rustc runner, and a report that names another
+//! backend is a fault, so no backend is ever its own reference. A run with no answer (an
+//! encoding stop, a refusal, a timeout, a spec TLC rejects, a model a zero-rustc backend
+//! cannot lower) leaves its check uncompared. A warpspec fault is always a mismatch,
 //! and so is a stop on an initial value outside the encoding warpspec inferred where TLC gave
 //! a verdict: Init produced that value, so the inference is wrong.
 //! Every mismatch is minimized under "this check still fails on this field", and the
@@ -34,7 +37,7 @@ use serde_json::json;
 
 use super::adapter::WarpspecBin;
 use super::minimize::{self, Shrink, TextCase};
-use super::oracle::{Outcome, Run, Tlc, TlcMode, Unanswered, Warpspec, WsMode};
+use super::oracle::{CpuBackend, Outcome, Run, Tlc, TlcMode, Unanswered, Warpspec, WsMode};
 use super::spec::{self, MODULE, Spec};
 use crate::util;
 
@@ -48,21 +51,20 @@ pub enum Check {
     Continue,
     Dfid,
     Jit,
+    C,
 }
 
 impl Check {
     pub fn all() -> Vec<Check> {
-        let mut v = vec![
+        vec![
             Check::Bfs,
             Check::Threads,
             Check::Compact,
             Check::Continue,
             Check::Dfid,
-        ];
-        if cfg!(feature = "jit") {
-            v.push(Check::Jit);
-        }
-        v
+            Check::Jit,
+            Check::C,
+        ]
     }
 
     pub fn label(self) -> &'static str {
@@ -73,6 +75,7 @@ impl Check {
             Check::Continue => "continue",
             Check::Dfid => "dfid",
             Check::Jit => "jit",
+            Check::C => "c",
         }
     }
 }
@@ -188,8 +191,6 @@ impl Deviation {
 pub struct Oracles {
     pub tlc: Tlc,
     pub warpspec: Warpspec,
-    /// The xtask binary that answers `fuzz jit-check`, which runs the JIT out of process
-    pub xtask: PathBuf,
 }
 
 impl Oracles {
@@ -212,6 +213,8 @@ pub struct Session<'a> {
     folded: Option<(String, String)>,
     tlc: BTreeMap<TlcModeKey, Run>,
     tlc_folded: BTreeMap<TlcModeKey, Run>,
+    /// TLC without the INVARIANTs, which confirms a deadlock warpspec reports first
+    tlc_alone: Option<Run>,
     ws: BTreeMap<WsModeKey, Run>,
 }
 
@@ -233,6 +236,7 @@ fn ws_key(m: WsMode) -> WsModeKey {
         WsMode::Compact => (2, 0),
         WsMode::Continue => (3, 0),
         WsMode::Dfid(d) => (4, d),
+        WsMode::Backend(b) => (5, b as u32),
     }
 }
 
@@ -247,6 +251,7 @@ impl<'a> Session<'a> {
             folded: None,
             tlc: BTreeMap::new(),
             tlc_folded: BTreeMap::new(),
+            tlc_alone: None,
             ws: BTreeMap::new(),
         }
     }
@@ -270,6 +275,7 @@ impl<'a> Session<'a> {
         let dir = self.dir.join("folded");
         let cfg = super::adapter::without_deadlock(cfg);
         write_case(&dir, &self.module, tla, &cfg)?;
+        write_siblings(&dir, &sibling_modules(&self.dir, &self.module)?)?;
         let r = self.oracles.tlc.check(&dir, &self.module, mode)?;
         self.tlc_folded.insert(tlc_key(mode), r.clone());
         Ok(Some(r))
@@ -330,7 +336,8 @@ impl<'a> Session<'a> {
                 let d = self.dfid;
                 (self.tlc(TlcMode::Dfid(d))?, self.ws(WsMode::Dfid(d))?)
             }
-            Check::Jit => (ws_bfs.clone(), self.jit(&ws_bfs)?),
+            Check::Jit => (ws_bfs, self.ws(WsMode::Backend(CpuBackend::Jit))?),
+            Check::C => (ws_bfs, self.ws(WsMode::Backend(CpuBackend::C))?),
         };
         let mut result = compare(check, &rules, &reference, &ws);
         // TLC and warpspec may meet different invariants violated at the same depth first;
@@ -350,12 +357,36 @@ impl<'a> Session<'a> {
                 result = CheckResult::Agree;
             }
         }
+        // of a deadlock at depth d and a failed invariant at d + 1, warpspec reports the
+        // deadlock; that stands only where TLC, without the invariants, finds the same
+        // deadlock, which also shows the cfg checks for one
+        if let CheckResult::Mismatch { mismatches } = &result
+            && check == Check::Bfs
+            && matches!(reference.outcome, Outcome::Invariant(_))
+            && ws.outcome == Outcome::Deadlock
+            && let (Some(r), Some(w)) = (reference.trace, ws.trace)
+            && w + 1 == r
+        {
+            let alone = self.tlc_without_invariants()?;
+            if alone.outcome == Outcome::Deadlock && alone.trace == Some(w) {
+                result = CheckResult::Deviation {
+                    kind: Deviation::DeadlockFirst,
+                    mismatches: mismatches.clone(),
+                };
+            }
+        }
+        // folding the constraints into Init and Next changes what TLC counts as generated,
+        // so the folded run cannot vouch for that count: warpspec's must match the unfolded
+        // run's, and a generated mismatch against it stays a mismatch
         if let CheckResult::Mismatch { mismatches } = &result
             && matches!(check, Check::Bfs | Check::Continue | Check::Dfid)
             && ws.outcome != Outcome::Deadlock
-            && !mismatches
-                .iter()
-                .any(|m| matches!(m.field, Field::Fault | Field::InitEncoding))
+            && !mismatches.iter().any(|m| {
+                matches!(
+                    m.field,
+                    Field::Fault | Field::InitEncoding | Field::Generated
+                )
+            })
         {
             let mode = match check {
                 Check::Bfs => TlcMode::Bfs,
@@ -379,34 +410,34 @@ impl<'a> Session<'a> {
         Ok(result)
     }
 
-    #[cfg(feature = "jit")]
-    fn jit(&mut self, ws_bfs: &Run) -> Result<Run> {
-        match &ws_bfs.model_dir {
-            Some(dir) => super::jit::check(&self.oracles.xtask, dir, self.oracles.warpspec.timeout),
-            None => Ok(unreachable_jit("warpspec reported no model directory")),
+    /// TLC's breadth-first run of the case with its INVARIANTs dropped, made once: the
+    /// deadlock it finds, if any, is independent of warpspec's
+    fn tlc_without_invariants(&mut self) -> Result<Run> {
+        if let Some(r) = &self.tlc_alone {
+            return Ok(r.clone());
         }
-    }
-
-    #[cfg(not(feature = "jit"))]
-    fn jit(&mut self, _ws_bfs: &Run) -> Result<Run> {
-        Ok(unreachable_jit("xtask was built without the jit feature"))
-    }
-}
-
-fn unreachable_jit(why: &str) -> Run {
-    Run {
-        outcome: Outcome::Unanswered(Unanswered::Jit),
-        stats: None,
-        trace: None,
-        violations: None,
-        detail: why.into(),
-        model_dir: None,
+        let cfg = fs::read_to_string(self.dir.join(format!("{}.cfg", self.module)))
+            .wrap_err("read the case's cfg")?;
+        let tla = fs::read_to_string(self.dir.join(format!("{}.tla", self.module)))
+            .wrap_err("read the case's module")?;
+        let cfg: String = cfg
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("INVARIANT"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let dir = self.dir.join("no-invariants");
+        write_case(&dir, &self.module, &tla, &cfg)?;
+        write_siblings(&dir, &sibling_modules(&self.dir, &self.module)?)?;
+        let r = self.oracles.tlc.check(&dir, &self.module, TlcMode::Bfs)?;
+        self.tlc_alone = Some(r.clone());
+        Ok(r)
     }
 }
 
 impl Drop for Session<'_> {
     fn drop(&mut self) {
-        // each spec's runner is used by this session alone; the shared build stays
+        // a run reports its model directory only when it created it, so a model the
+        // --cache-dir held before the session stays
         for r in self.ws.values() {
             if let Some(dir) = &r.model_dir {
                 let _ = fs::remove_dir_all(dir);
@@ -423,7 +454,12 @@ fn mode_name(kind: u8, n: u32, tlc: bool) -> String {
         (false, 1) => format!("threads-{n}"),
         (false, 2) => "compact".into(),
         (false, 3) => "continue".into(),
-        (false, _) => format!("dfid-{n}"),
+        (false, 4) => format!("dfid-{n}"),
+        (false, _) => match n {
+            0 => "backend-rustc".into(),
+            1 => "backend-jit".into(),
+            _ => "backend-c".into(),
+        },
     }
 }
 
@@ -469,10 +505,11 @@ impl Rules {
                 invariant: false,
                 violations: false,
             },
-            Check::Jit => Self {
+            // the zero-rustc backends drive the same host search as the rustc runner
+            Check::Jit | Check::C => Self {
                 pass_depth: true,
                 pass_generated: true,
-                trace: false,
+                trace: true,
                 invariant: true,
                 violations: false,
             },
@@ -526,21 +563,6 @@ fn compare(check: Check, rules: &Rules, reference: &Run, ws: &Run) -> CheckResul
     }
     let mut out = Vec::new();
     let opt = |v: Option<u64>| v.map_or("none".into(), |v| v.to_string());
-    if check == Check::Bfs
-        && matches!(reference.outcome, Outcome::Invariant(_))
-        && ws.outcome == Outcome::Deadlock
-        && let (Some(r), Some(w)) = (reference.trace, ws.trace)
-        && w + 1 == r
-    {
-        return CheckResult::Deviation {
-            kind: Deviation::DeadlockFirst,
-            mismatches: vec![mismatch(
-                Field::Verdict,
-                reference.outcome.to_string(),
-                ws.outcome.to_string(),
-            )],
-        };
-    }
     if reference.outcome.label() != ws.outcome.label() {
         out.push(mismatch(
             Field::Verdict,
@@ -620,7 +642,7 @@ pub struct DiffArgs {
     /// Check only these spec indexes (repeatable), to reproduce
     #[arg(long)]
     pub only: Vec<u64>,
-    /// The checks to run (default: every one this build has)
+    /// The checks to run (default: every one)
     #[arg(long, value_delimiter = ',')]
     pub checks: Vec<Check>,
     /// Specs checked at once
@@ -737,7 +759,6 @@ pub fn oracles(
             cache_dir: util::absolute(&cache_dir)?,
             timeout,
         },
-        xtask: std::env::current_exe().wrap_err("find the xtask binary")?,
     })
 }
 
@@ -798,6 +819,32 @@ fn write_case(dir: &Path, module: &str, tla: &str, cfg: &str) -> Result<()> {
     fs::create_dir_all(dir).wrap_err_with(|| format!("create {}", dir.display()))?;
     fs::write(dir.join(format!("{module}.tla")), tla)?;
     fs::write(dir.join(format!("{module}.cfg")), cfg)?;
+    Ok(())
+}
+
+/// The other `.tla` modules beside `module` in `dir`, which it may EXTEND or INSTANCE, by
+/// file name
+fn sibling_modules(dir: &Path, module: &str) -> Result<Vec<(String, String)>> {
+    let own = format!("{module}.tla");
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).wrap_err_with(|| format!("list {}", dir.display()))? {
+        let path = e?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if path.is_file() && name.ends_with(".tla") && name != own {
+            out.push((name.to_string(), super::read(&path)?));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Writes `siblings` into `dir` beside a case
+fn write_siblings(dir: &Path, siblings: &[(String, String)]) -> Result<()> {
+    for (name, text) in siblings {
+        fs::write(dir.join(name), text).wrap_err_with(|| format!("write {name}"))?;
+    }
     Ok(())
 }
 
@@ -862,7 +909,6 @@ pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
                     .unwrap_or("field")
                     .replace('_', "-")
             );
-            let target = out.join("mismatches").join(&name);
             let minimized = shrink_spec(
                 &oracles.with_timeout(minimize_timeout),
                 &spec,
@@ -871,14 +917,30 @@ pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
                 &dir,
                 budget,
             )?;
-            write_spec(&target.join("original"), &spec)?;
-            write_spec(&target, &minimized.value)?;
-            let min_runs = {
-                let mut s = Session::for_spec(oracles, &target, &minimized.value, dfid);
-                let r = s.check(m.check)?;
-                json!({ "result": r, "runs": s.runs() })
+            // a reproducer is published only once a replay under the full limit still shows
+            // the signature: the minimized spec's, else the original's
+            let staging = work.join(format!("{name}-replay"));
+            let (min_kept, min_replay) =
+                replay(oracles, &staging.join("min"), &minimized.value, dfid, &sig)?;
+            let (published, reproduces) = if min_kept {
+                (&minimized.value, true)
+            } else {
+                let (kept, _) = replay(oracles, &staging.join("orig"), &spec, dfid, &sig)?;
+                (&spec, kept)
             };
+            let _ = fs::remove_dir_all(&staging);
+            let target = out
+                .join(if reproduces {
+                    "mismatches"
+                } else {
+                    "unreproduced"
+                })
+                .join(&name);
+            write_spec(&target.join("original"), &spec)?;
+            write_spec(&target, published)?;
             let repro = json!({
+                "reproduces": reproduces,
+                "published": if min_kept { "minimized" } else { "original" },
                 "campaign_seed": seed,
                 "index": index,
                 "spec_seed": spec_seed,
@@ -892,7 +954,8 @@ pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
                     "tests": minimized.tests,
                     "steps": minimized.steps,
                     "budget_exhausted": minimized.exhausted,
-                    "check": min_runs,
+                    "kept_signature": min_kept,
+                    "check": min_replay,
                 },
                 "reproduce": format!(
                     "cargo xtask fuzz diff --seed {seed} --only {index} --checks {} --out <dir>",
@@ -905,7 +968,11 @@ pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
                 target.join("repro.json"),
                 serde_json::to_string_pretty(&repro)? + "\n",
             )?;
-            reproducers.push(format!("mismatches/{name}"));
+            if reproduces {
+                reproducers.push(format!("mismatches/{name}"));
+            } else {
+                eprintln!("spec {index}: {name} did not fail again on replay; see unreproduced/");
+            }
         }
     }
     Ok(SpecResult {
@@ -917,14 +984,33 @@ pub fn run_spec(c: &Campaign, index: u64) -> Result<SpecResult> {
     })
 }
 
+/// Checks `spec` in a fresh `dir` and says whether `sig` still fails, with the replay's result
+/// and runs
+fn replay(
+    oracles: &Oracles,
+    dir: &Path,
+    spec: &Spec,
+    dfid: u32,
+    sig: &Signature,
+) -> Result<(bool, serde_json::Value)> {
+    write_spec(dir, spec)?;
+    let mut s = Session::for_spec(oracles, dir, spec, dfid);
+    let r = s.check(sig.check)?;
+    let kept = matches!(&r, CheckResult::Mismatch { mismatches }
+        if mismatches.iter().any(|m| m.signature() == *sig));
+    Ok((kept, json!({ "result": r, "runs": s.runs() })))
+}
+
 /// The warpspec mode a check runs
 fn ws_mode(check: Check, dfid: u32) -> WsMode {
     match check {
-        Check::Bfs | Check::Jit => WsMode::Bfs,
+        Check::Bfs => WsMode::Bfs,
         Check::Threads => WsMode::Threads(4),
         Check::Compact => WsMode::Compact,
         Check::Continue => WsMode::Continue,
         Check::Dfid => WsMode::Dfid(dfid),
+        Check::Jit => WsMode::Backend(CpuBackend::Jit),
+        Check::C => WsMode::Backend(CpuBackend::C),
     }
 }
 
@@ -994,9 +1080,6 @@ pub fn diff(root: &Path, a: &DiffArgs) -> Result<bool> {
     } else {
         a.checks.clone()
     };
-    if checks.contains(&Check::Jit) && !cfg!(feature = "jit") {
-        bail!("the jit check needs xtask built with --features jit");
-    }
     let indexes: Vec<u64> = if a.only.is_empty() {
         (a.first..a.first + a.count).collect()
     } else {
@@ -1169,6 +1252,13 @@ pub fn minimize_files(root: &Path, a: &MinimizeArgs) -> Result<()> {
     };
     let tla = super::read(&module_path)?;
     let cfg = super::read(&cfg_path)?;
+    // the modules it may EXTEND or INSTANCE go beside every candidate and the reproducer
+    let siblings = sibling_modules(
+        module_path
+            .parent()
+            .ok_or_else(|| eyre!("{} has no directory", module_path.display()))?,
+        &module,
+    )?;
     let out = util::absolute(&a.out)?;
     let oracles = oracles(
         root,
@@ -1180,6 +1270,7 @@ pub fn minimize_files(root: &Path, a: &MinimizeArgs) -> Result<()> {
     )?;
     let work = out.join("work");
     write_case(&work, &module, &tla, &cfg)?;
+    write_siblings(&work, &siblings)?;
     let first = Session::new(&oracles, &work, &module, a.dfid).check(a.check)?;
     let CheckResult::Mismatch { mismatches } = first else {
         bail!(
@@ -1198,16 +1289,36 @@ pub fn minimize_files(root: &Path, a: &MinimizeArgs) -> Result<()> {
         n += 1;
         let d = work.join(format!("min-{n}"));
         write_case(&d, &module, &c.module_text(), &c.cfg_text())?;
+        write_siblings(&d, &siblings)?;
         let keeps = still_fails(&shrinking, &d, &module, None, a.dfid, &sig);
         let _ = fs::remove_dir_all(&d);
         keeps
     })?;
-    write_case(&out, &module, &m.value.module_text(), &m.value.cfg_text())?;
+    // publish the minimized case only once a replay under the full limit still fails
+    let replay = work.join("replay");
+    write_case(
+        &replay,
+        &module,
+        &m.value.module_text(),
+        &m.value.cfg_text(),
+    )?;
+    write_siblings(&replay, &siblings)?;
+    let kept = still_fails(&oracles, &replay, &module, None, a.dfid, &sig)?;
+    let (tla_out, cfg_out) = if kept {
+        (m.value.module_text(), m.value.cfg_text())
+    } else {
+        util::say("the minimized case did not fail again on replay; writing the original");
+        (tla.clone(), cfg.clone())
+    };
+    write_case(&out, &module, &tla_out, &cfg_out)?;
+    write_siblings(&out, &siblings)?;
     let repro = json!({
         "source": { "module": module_path, "cfg": cfg_path, "size": original_size },
         "signature": sig,
         "mismatch": mismatches[0],
-        "minimized": { "size": m.value.size(), "tests": m.tests, "steps": m.steps, "budget_exhausted": m.exhausted },
+        "published": if kept { "minimized" } else { "original" },
+        "siblings": siblings.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+        "minimized": { "size": m.value.size(), "tests": m.tests, "steps": m.steps, "budget_exhausted": m.exhausted, "kept_signature": kept },
     });
     fs::write(
         out.join("repro.json"),
@@ -1242,6 +1353,7 @@ mod tests {
             trace,
             violations: None,
             detail: String::new(),
+            backend: None,
             model_dir: None,
         }
     }
