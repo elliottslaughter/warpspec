@@ -1714,6 +1714,10 @@ fn compile_staged(
         )
         .map_err(e)?;
     let mut init = Vec::new();
+    // Init's branches can repeat a state, and Init is a set of states: kept once, in the
+    // order first reached, so the search finds the same levels and a simulation picks each
+    // initial state as often as any other
+    let mut seen = HashSet::new();
     let lay = g.layout.as_ref().unwrap();
     // the packed views of the initial states kept so far, and whether TLC stops on the view
     // of the state after them
@@ -1816,7 +1820,9 @@ fn compile_staged(
             };
             g.pack_const(l, v, &mut words).map_err(e)?;
         }
-        init.push(words);
+        if seen.insert(words.clone()) {
+            init.push(words);
+        }
     }
 
     // Next: one slot per branch
@@ -2975,6 +2981,40 @@ mod tests {
         assert!(model.slots.is_empty());
     }
 
+    /// Init's overlapping disjuncts give each initial state once, in the order first reached,
+    /// so a simulation picks each as often as any other
+    #[test]
+    fn init_keeps_each_state_once() {
+        let dir = std::env::temp_dir().join(format!("tla-gpu-gen-initdup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("InitDup.tla"),
+            "---- MODULE InitDup ----\nEXTENDS Naturals\nVARIABLE x\nInit == (x \\in 0..1) \\/ (x \\in 1..2)\nNext == x' = x\n====\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("InitDup.cfg"), "INIT Init\nNEXT Next\n").unwrap();
+        let args = Args::parse_from([
+            "tla-gpu-gen",
+            dir.join("InitDup.tla").to_str().unwrap(),
+            dir.join("InitDup.cfg").to_str().unwrap(),
+            dir.join("out.rs").to_str().unwrap(),
+        ]);
+        let (model, _) =
+            compile(&args, &BTreeMap::new(), &BTreeMap::new()).expect("InitDup generates");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((model.init.len(), model.init_generated), (3, 3));
+        assert_eq!(
+            model
+                .init
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            3,
+            "{:?}",
+            model.init
+        );
+    }
+
     /// Specs SANY accepts that the tla-mc front end refused now generate: SanyFront has a proof
     /// after a named theorem, Bitwise's infix `|`, non-ASCII strings and a nested module, and a
     /// module may write `\\cdot` and define its own `\\oslash`, which `\\cdot` used to be read as
@@ -3973,8 +4013,8 @@ mod tests {
         );
     }
 
-    /// A variant record compared with or tested against what TLC stops on, or permuted by a
-    /// SYMMETRY in a field, is refused rather than given a value TLC never computes
+    /// A variant record compared with or tested against what TLC stops on is refused rather
+    /// than given a value TLC never computes
     #[test]
     fn variant_records_refuse_what_tlc_stops_on() {
         let main = |extra: &str, inv: &str| {
@@ -4004,12 +4044,6 @@ mod tests {
                 main("", "m \\in [d -> Nat] \\/ m.who \\in P"),
                 cfg.to_string(),
                 "membership of a record whose fields vary",
-            ),
-            (
-                "varsymmetry",
-                main("Perms == Permutations(P)", "TRUE"),
-                format!("{cfg}SYMMETRY Perms\n"),
-                "SYMMETRY permutes field who",
             ),
             // TLC: comparing a record with a Boolean is an error, which the arm for Booleans
             // must not take as unequal

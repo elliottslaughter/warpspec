@@ -154,8 +154,57 @@ enum ActionFail {
     Error(usize),
 }
 
+/// What a node of the recorded graph stands for
+#[derive(Clone, Copy)]
+enum Nodes {
+    /// One of the model's fingerprints: under SYMMETRY a whole orbit, as in TLC's graph
+    Fingerprints,
+    /// One state, told apart from the others of its orbit
+    States,
+}
+
+impl Nodes {
+    fn fp<P: Spec>(self, s: &P::St) -> u64 {
+        match self {
+            Nodes::Fingerprints => P::fingerprint(s),
+            Nodes::States => state_fp(s.as_ref()),
+        }
+    }
+}
+
+/// Which checks a search makes
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Checks {
+    /// The invariants, deadlock, the initial and `[][A]_v` properties and the temporal ones
+    All,
+    /// All but the temporal properties
+    Safety,
+    /// Only the temporal properties, once a search by orbits has found the rest hold. A
+    /// search by states meets states the one by orbits does not, as TLC's does not, so an
+    /// invariant or property that is not symmetric would fail there where TLC finds it holds
+    Temporal,
+}
+
+/// A hash of a state's own words, which differs between the states of one orbit
+fn state_fp(words: &[u64]) -> u64 {
+    // splitmix64's finalizer
+    let fmix = |mut x: u64| {
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    };
+    words
+        .iter()
+        .fold(0x243f_6a88_85a3_08d3, |h, &w| fmix(h ^ w))
+}
+
 /// The sink one expansion worker hands the model: it records each successor of `cur`
 struct EdgeSink<'a, P: Spec> {
+    nodes: Nodes,
+    /// Whether the step atoms only `[][A]_v` conjuncts read are evaluated
+    safety: bool,
     cur: P::St,
     known: &'a FpMap,
     out: &'a mut Expansion<P::St>,
@@ -166,7 +215,7 @@ impl<P: Spec> EdgeSink<'_, P> {
     /// Records the step to `t`; `real` for a transition Next generated, not the stuttering
     /// step every behavior may take
     fn push(&mut self, t: &P::St, real: bool) {
-        let fp = P::fingerprint(t);
+        let fp = self.nodes.fp::<P>(t);
         self.out.fps.push(fp);
         if self.known.contains_key(&fp) {
             self.out.fresh_ix.push(u32::MAX);
@@ -176,7 +225,7 @@ impl<P: Spec> EdgeSink<'_, P> {
         }
         let at = self.out.ebits.len();
         self.out.ebits.resize(at + self.ew, 0);
-        let e = P::live_step(&self.cur, t, real, &mut self.out.ebits[at..]);
+        let e = P::live_step(&self.cur, t, real && self.safety, &mut self.out.ebits[at..]);
         if e != 0 && self.out.atom_err == 0 {
             self.out.atom_err = e;
         }
@@ -306,6 +355,42 @@ fn search<P: Spec>(
     text: Option<&mut Option<String>>,
     deadlock: bool,
 ) -> Result<Value> {
+    let m = P::meta();
+    if !(m.symmetry && !m.live.checks.is_empty()) {
+        return explore::<P>(Nodes::Fingerprints, Checks::All, inline, threads, text, deadlock);
+    }
+
+    // under SYMMETRY a cycle of orbits need not be one of any behavior, and a fairness
+    // condition can hold somewhere on it though no behavior through it meets it, so the
+    // temporal properties are checked over every state. The counts, the safety checks and
+    // the initial and `[][A]_v` properties are the reduced search's, as TLC's are
+    let reduced = explore::<P>(Nodes::Fingerprints, Checks::Safety, inline, threads, None, deadlock)?;
+    if reduced["status"] != "ok" {
+        return Ok(reduced);
+    }
+
+    let mut full = explore::<P>(Nodes::States, Checks::Temporal, inline, threads, text, deadlock)?;
+    for k in ["distinct", "generated_all", "generated_in_model", "depth", "widest_level"] {
+        full[k] = reduced[k].clone();
+    }
+    let secs = reduced["seconds"].as_f64().unwrap_or(0.0) + full["seconds"].as_f64().unwrap_or(0.0);
+    full["seconds"] = json!(secs);
+    for (rate, k) in [("distinct_per_s", "distinct"), ("generated_per_s", "generated_all")] {
+        full[rate] = json!(full[k].as_f64().unwrap_or(0.0) / secs);
+    }
+    full["extra"]["liveness"]["reduced_states"] = reduced["extra"]["liveness"]["states"].clone();
+    Ok(full)
+}
+
+/// The search with the graph recorded, its nodes standing for `nodes`, making `checks`
+fn explore<P: Spec>(
+    nodes: Nodes,
+    checks: Checks,
+    inline: bool,
+    threads: usize,
+    text: Option<&mut Option<String>>,
+    deadlock: bool,
+) -> Result<Value> {
     let start = Instant::now();
     let sw = P::meta().live.state_atoms.div_ceil(64).max(1);
     let ew = P::meta().live.step_atoms.div_ceil(64).max(1);
@@ -326,7 +411,7 @@ fn search<P: Spec>(
     // Init, through the same steps as the safety driver's seed
     for s in P::init() {
         tot.gen_in += 1;
-        let fp = P::fingerprint(s);
+        let fp = nodes.fp::<P>(s);
         if let std::collections::hash_map::Entry::Vacant(v) = index.entry(fp) {
             v.insert(g.states.len() as u32);
             g.init.push(g.states.len() as u32);
@@ -335,15 +420,18 @@ fn search<P: Spec>(
     }
 
     tot.gen_all += P::meta().init_generated;
-    let (err, inv, aerr) = admit::<P>(&mut g, 0, threads)?;
+    let safety = checks != Checks::Temporal;
+    let (err, inv, aerr) = admit::<P>(&mut g, 0, threads, safety)?;
     // an invariant's failure comes before an atom's, as TLC checks invariants first
-    check::<P>(err, inv)?;
+    if safety {
+        check::<P>(err, inv)?;
+    }
     init_error::<P>()?;
     atom_error::<P>(0, aerr)?;
     tot.distinct = g.states.len() as u64;
     // TLC checks a property's state-predicate conjuncts on the initial states before it
     // explores any
-    for &s in &g.init {
+    for &s in g.init.iter().filter(|_| safety) {
         if let Some(&(name, _)) = P::meta().live.init.iter().find(|&&(_, a)| !g.state_bit(s, a)) {
             let v = Violation {
                 status: "property_violated",
@@ -383,6 +471,8 @@ fn search<P: Spec>(
                     let s = states[i];
                     let first = out.fps.len();
                     let mut sink = EdgeSink::<P> {
+                        nodes,
+                        safety,
                         cur: s,
                         known,
                         out,
@@ -450,12 +540,18 @@ fn search<P: Spec>(
             }
         }
 
-        let (ierr, inv, aerr) = admit::<P>(&mut g, hi, threads)?;
-        check::<P>(err | ierr, inv)?;
+        let (ierr, inv, aerr) = admit::<P>(&mut g, hi, threads, safety)?;
+        if safety {
+            check::<P>(err | ierr, inv)?;
+        } else {
+            // an error generating a successor (an overflow, say) leaves the graph without a
+            // step; the invariants' verdicts and deadlock are the search by orbits'
+            check::<P>(err & !ERR_DEADLOCK, 0)?;
+        }
         tot.distinct = g.states.len() as u64;
         // TLC checks a [][A]_v conjunct on each transition as it generates it, before it
         // evaluates any liveness predicate on the states reached
-        match action {
+        match action.filter(|_| safety) {
             Some(ActionFail::Violated(k)) => {
                 let v = Violation {
                     status: "property_violated",
@@ -481,7 +577,8 @@ fn search<P: Spec>(
     let search_s = start.elapsed().as_secs_f64();
     let t_live = Instant::now();
     let mut product_nodes = 0u64;
-    for (k, c) in P::meta().live.checks.iter().enumerate() {
+    let temporal = if checks == Checks::Safety { &[] } else { P::meta().live.checks };
+    for (k, c) in temporal.iter().enumerate() {
         let r = check_one::<P>(&g, c)?;
         product_nodes = product_nodes.max(r.nodes as u64);
         if let Some((stem, cycle)) = r.lasso {
@@ -525,10 +622,11 @@ fn search<P: Spec>(
     ))
 }
 
-/// Checks the invariants of states `from..` and records their state atoms; returns the error
-/// bits and the first failed invariant's code, as the safety driver's sink would, and the
-/// first state atom whose evaluation failed (1-based), which the caller reports in TLC's order
-fn admit<P: Spec>(g: &mut Graph<P::St>, from: usize, threads: usize) -> Result<(u64, u32, u32)> {
+/// Checks the invariants of states `from..`, unless `safety` is unset, and records their state
+/// atoms; returns the error bits and the first failed invariant's code, as the safety driver's
+/// sink would, and the first state atom whose evaluation failed (1-based), which the caller
+/// reports in TLC's order
+fn admit<P: Spec>(g: &mut Graph<P::St>, from: usize, threads: usize, safety: bool) -> Result<(u64, u32, u32)> {
     let sw = g.sw;
     let n = g.states.len();
     let parts = {
@@ -540,7 +638,10 @@ fn admit<P: Spec>(g: &mut Graph<P::St>, from: usize, threads: usize) -> Result<(
             || (Vec::<u64>::new(), 0u64, 0u32, 0u32),
             |(bits, err, inv, aerr), i| {
                 let s = &states[i];
-                let c = P::invariants_hold(s);
+                // a search for the temporal checks alone evaluates no invariant, and no atom only
+                // an initial-state conjunct reads, which could fail on a state the search by
+                // orbits never kept
+                let c = if safety { P::invariants_hold(s) } else { 0 };
                 if c != 0 {
                     *err |= ERR_INVARIANT;
                     *inv = first_failure(*inv, c);
@@ -549,7 +650,7 @@ fn admit<P: Spec>(g: &mut Graph<P::St>, from: usize, threads: usize) -> Result<(
                 let at = bits.len();
                 bits.resize(at + sw, 0);
                 // only the first call admits the initial states
-                let e = P::live_state(s, from == 0, &mut bits[at..]);
+                let e = P::live_state(s, from == 0 && safety, &mut bits[at..]);
                 if e != 0 && *aerr == 0 {
                     *aerr = e;
                 }

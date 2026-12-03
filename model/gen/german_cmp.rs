@@ -59,6 +59,8 @@ pub const SLOTS: usize = 20;
 pub const MASK_WORDS: usize = 1;
 /// The cfg's CHECK_DEADLOCK
 pub const CHECK_DEADLOCK: bool = true;
+/// Whether `fingerprint` reduces by the cfg's SYMMETRY
+pub const SYMMETRY: bool = true;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["cache", "chan1", "chan2", "chan3", "invSet", "shrSet", "exGntd", "curCmd", "curPtr"];
 /// The TLC action each slot belongs to, the name a counterexample trace gives its step
@@ -1332,13 +1334,19 @@ fn fmix(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// SYMMETRY: per group element, the bits that stay in place
-const SYM_KEEP: [[u64; W]; 1] = [[0x430000]];
-/// Where each group element's moves start in SYM_MOVES
-const SYM_START: [u32; 2] = [0, 13];
-/// (src word, src bit, width, dst word, dst bit, table offset or u32::MAX, length word, bit, width, threshold)
-const SYM_MOVES: [(u32, u32, u32, u32, u32, u32, u32, u32, u32, i64); 13] = [(0, 0, 2, 0, 2, 4294967295, 0, 0, 0, -1), (0, 2, 2, 0, 0, 4294967295, 0, 0, 0, -1), (0, 4, 2, 0, 6, 4294967295, 0, 0, 0, -1), (0, 6, 2, 0, 4, 4294967295, 0, 0, 0, -1), (0, 8, 2, 0, 10, 4294967295, 0, 0, 0, -1), (0, 10, 2, 0, 8, 4294967295, 0, 0, 0, -1), (0, 20, 1, 0, 21, 4294967295, 0, 0, 0, -1), (0, 21, 1, 0, 20, 4294967295, 0, 0, 0, -1), (0, 12, 1, 0, 13, 4294967295, 0, 0, 0, -1), (0, 13, 1, 0, 12, 4294967295, 0, 0, 0, -1), (0, 14, 1, 0, 15, 4294967295, 0, 0, 0, -1), (0, 15, 1, 0, 14, 4294967295, 0, 0, 0, -1), (0, 18, 2, 0, 18, 0, 0, 0, 0, -1)];
-/// Enum remap tables, flat
+/// SYMMETRY: the group's elements other than the identity
+const SYM_N: usize = 1;
+/// Where the masked shifts building word w of element k's image start: entry k * W + w
+const SYM_SHIFT_AT: [u32; 2] = [0, 5];
+/// (source word, left shift, right shift, source mask)
+const SYM_SHIFT: [(u32, u32, u32, u64); 5] = [(0, 0, 2, 0xccc), (0, 0, 1, 0x20a000), (0, 0, 0, 0x430000), (0, 1, 0, 0x105000), (0, 2, 0, 0x333)];
+/// Where the table lookups building word w of element k's image start
+const SYM_LOOK_AT: [u32; 2] = [0, 1];
+/// (source word, source bit, width, destination bit, table offset, first condition, end)
+const SYM_LOOK: [(u32, u32, u32, u32, u32, u32, u32); 1] = [(0, 18, 2, 18, 0, 0, 0)];
+/// (word, bit, width, codes): a lookup applies only when each of its fields holds one of the codes
+const SYM_COND: [(u32, u32, u32, u64); 1] = [(0, 0, 0, 0)];
+/// Remap tables, flat
 const SYM_TAB: [u64; 4] = [0x1, 0x0, 0x2, 0x3];
 
 #[inline(always)]
@@ -1348,32 +1356,53 @@ fn sym_field(s: &State, w: u32, off: u32, width: u32) -> u64 {
 }
 
 /// The least of `s` and its images under the other elements of the SYMMETRY group, which
-/// TLC fingerprints. Inlined because the GPU build allows no calls in the PTX; the body is
+/// TLC fingerprints. An image is built a word at a time and dropped at the first word above
+/// the least so far. Inlined because the GPU build allows no calls in the PTX; the body is
 /// a walk over the tables, so each copy stays small whatever the group's size
 #[inline(always)]
 pub fn canon(s: &State) -> State {
     let mut m = *s;
     let mut k = 0;
-    while k < SYM_KEEP.len() {
+    while k < SYM_N {
         let mut t = [0u64; W];
+        // whether the image's words so far equal the least's
+        let mut tie = true;
         let mut w = 0;
         while w < W {
-            t[w] = s[w] & SYM_KEEP[k][w];
+            let g = k * W + w;
+            let mut x = 0u64;
+            let mut i = SYM_SHIFT_AT[g] as usize;
+            while i < SYM_SHIFT_AT[g + 1] as usize {
+                let (sw, l, r, mask) = SYM_SHIFT[i];
+                x |= ((s[sw as usize] & mask) << l) >> r;
+                i += 1;
+            }
+            let mut i = SYM_LOOK_AT[g] as usize;
+            while i < SYM_LOOK_AT[g + 1] as usize {
+                let (sw, so, width, dof, tab, c0, c1) = SYM_LOOK[i];
+                let mut on = true;
+                let mut c = c0 as usize;
+                while c < c1 as usize {
+                    let (cw, co, cwidth, codes) = SYM_COND[c];
+                    on &= (codes >> sym_field(s, cw, co, cwidth)) & 1 != 0;
+                    c += 1;
+                }
+                if on {
+                    x |= SYM_TAB[tab as usize + sym_field(s, sw, so, width) as usize] << dof;
+                }
+                i += 1;
+            }
+            t[w] = x;
+            if tie {
+                if x > m[w] {
+                    break;
+                }
+                tie = x == m[w];
+            }
             w += 1;
         }
-        let mut i = SYM_START[k] as usize;
-        while i < SYM_START[k + 1] as usize {
-            let (sw, so, width, dw, dof, tab, cw, co, cwidth, cmin) = SYM_MOVES[i];
-            if sym_field(s, cw, co, cwidth) as i64 > cmin {
-                let mut x = sym_field(s, sw, so, width);
-                if tab != u32::MAX {
-                    x = SYM_TAB[tab as usize + x as usize];
-                }
-                t[dw as usize] |= x << dof;
-            }
-            i += 1;
-        }
-        if t < m {
+        // an image that stopped early is above the least; one equal to it changes nothing
+        if !tie {
             m = t;
         }
         k += 1;

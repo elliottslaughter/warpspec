@@ -39,6 +39,7 @@ pub struct Tracer {
     count: Kernel,
     emit: Kernel,
     eval: Kernel,
+    overflow: Kernel,
     words: usize,
     init: Vec<u64>,
     check_deadlock: bool,
@@ -63,11 +64,13 @@ impl Tracer {
         let count = gpu.kernel(&lib, "ws_tr_count")?;
         let emit = gpu.kernel(&lib, "ws_tr_emit")?;
         let eval = gpu.kernel(&lib, "ws_tr_eval")?;
+        let overflow = gpu.kernel(&lib, "ws_tr_overflow")?;
         Ok(Self {
             gpu,
             count,
             emit,
             eval,
+            overflow,
             words: model.meta.words,
             init: model.meta.init.clone(),
             check_deadlock: model.meta.check_deadlock,
@@ -75,6 +78,30 @@ impl Tracer {
             compile_s: t.elapsed().as_secs_f64(),
             gpu_s: 0.0,
         })
+    }
+
+    /// The first slot of Next whose build from `state` overflows the encoding, as the CPU
+    /// runner's `overflow_action` names it, or None when none does
+    pub fn overflow_slot(&mut self, state: &[u64]) -> Result<Option<u32>> {
+        if state.len() != self.words.max(1) {
+            return Err(eyre!(
+                "a state of {} words, not {}",
+                state.len(),
+                self.words
+            ));
+        }
+        let cur = self.upload(state, "overflowing state")?;
+        let slot = self.gpu.buffer(4, "overflowing slot")?;
+        let args = TrArgs { n: 1 };
+        self.gpu_s += run(
+            &self.gpu,
+            &self.overflow,
+            &[Arg::Buf(&cur), Arg::Buf(&slot), Arg::Bytes(bytes_of(&args))],
+            1,
+        )?;
+        // SAFETY: the dispatch finished
+        let k: u32 = unsafe { read(&slot, 1) }[0];
+        Ok((k != u32::MAX).then_some(k))
     }
 
     /// A buffer holding `words`
