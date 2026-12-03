@@ -808,8 +808,8 @@ impl Gen<'_> {
                 Ok(V::B(self.t(cx, "bool", parts.join(" & "))))
             }
             // members of kinds no type holds both of are never equal, so neither are the
-            // sets; TLC compares sets of one size member by member in order, so the first
-            // pair stops it with an error where their kinds clash
+            // sets unless both are empty; TLC compares sets of one size member by member in
+            // order, so the first pair stops it with an error where their kinds clash
             (V::Sparse(ta, n, _), V::Sparse(tb, m, _)) if Self::ty_join(ta, tb).is_none() => {
                 let (ma, mb) = (self.sp_members(cx, a)?, self.sp_members(cx, b)?);
                 if let (Some((x, _)), Some((y, _))) = (ma.first(), mb.first())
@@ -821,12 +821,43 @@ impl Gen<'_> {
                     let ok = self.not(cx, err)?;
                     self.check(cx, bv(&ok)?, Kind::Error);
                 }
-                Ok(V::C(CV::Bool(false)))
+                self.both_empty(cx, a, b)
             }
-            (V::Sparse(..), V::Sparse(..)) => {
+            (V::Sparse(ta, n, _), V::Sparse(tb, m, _)) => {
                 let t = self.sp_join(&[a, b])?;
                 let x = self.to_sparse(cx, a, &t, self.sp_room(a)?, Kind::Overflow)?;
                 let y = self.to_sparse(cx, b, &t, self.sp_room(b)?, Kind::Overflow)?;
+                // a type that holds both sides' members may hold members TLC refuses to
+                // compare, as records whose field is a set of integers on one side and of
+                // Booleans on the other: TLC compares sets of one size pair by pair in
+                // order, so the first unequal pair stops it, with an error where they clash
+                if ta != tb {
+                    let (ma, mb) = (self.sp_members(cx, a)?, self.sp_members(cx, b)?);
+                    if ma.first().is_some_and(|(x, _)| clashes(tb, x)) {
+                        let (V::Sparse(_, _, kx), V::Sparse(_, _, ky)) = (&x, &y) else {
+                            unreachable!()
+                        };
+                        let mut reach =
+                            V::B(self.t(cx, "bool", format!("({n}) == ({m}) && ({n}) > 0")));
+                        let mut err = V::C(CV::Bool(false));
+                        for (i, ((ea, ga), (eb, _))) in ma.iter().zip(&mb).enumerate() {
+                            let here = self.and(cx, reach.clone(), ga.clone())?;
+                            let c = match &here {
+                                V::C(CV::Bool(false)) => break,
+                                V::B(g) => {
+                                    Self::under(cx, g, true, |cx| self.tlc_clash(cx, tb, ea, eb))?
+                                }
+                                _ => self.tlc_clash(cx, tb, ea, eb)?,
+                            };
+                            let hit = self.and(cx, here, c)?;
+                            err = self.or(cx, err, hit)?;
+                            let same = V::B(self.t(cx, "bool", format!("{} == {}", kx[i], ky[i])));
+                            reach = self.and(cx, reach, same)?;
+                        }
+                        let ok = self.not(cx, err)?;
+                        self.check(cx, bv(&ok)?, Kind::Error);
+                    }
+                }
                 self.sp_eq(cx, &x, &y)
             }
             (V::Sparse(t, n, ks), V::C(c)) | (V::C(c), V::Sparse(t, n, ks)) => {
@@ -876,7 +907,7 @@ impl Gen<'_> {
                     let err = self.and(cx, sized, held)?;
                     let ok = self.not(cx, err)?;
                     self.check(cx, bv(&ok)?, Kind::Error);
-                    return Ok(V::C(CV::Bool(false)));
+                    return self.both_empty(cx, a, b);
                 }
                 let both = |cx: &mut Cx| -> R<V> {
                     let one = self.sp_subseteq(cx, a, b)?;
@@ -891,6 +922,16 @@ impl Gen<'_> {
                 self.and(cx, sized, same)
             }
         }
+    }
+
+    /// Whether the sets `a` and `b` are both empty, the one way sets whose members are of
+    /// classes TLC refuses to compare are equal
+    fn both_empty(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
+        let zero = V::C(CV::Int(0));
+        let (m, n) = (self.card(cx, a)?, self.card(cx, b)?);
+        let none = self.eq(cx, &m, &zero)?;
+        let none2 = self.eq(cx, &n, &zero)?;
+        self.and(cx, none, none2)
     }
 
     /// `s = c` for a sparse set `s` of `n` members and the members `xs` of a constant set,
@@ -1092,6 +1133,9 @@ impl Gen<'_> {
             let held = self.arith(cx, ">", a, V::C(CV::Int(0)))?;
             return self.and(cx, sized, held);
         }
+        if nested_clash(t, x) {
+            return self.set_walk_clash(cx, x, m);
+        }
         // a value only the run picks clashes as the one it holds. Choices that clash alike,
         // as records that agree up to the clashing field do, share one test of the choice
         if let Some((sel, views)) = alternatives(x) {
@@ -1166,6 +1210,53 @@ impl Gen<'_> {
         Ok(err)
     }
 
+    /// Whether TLC comparing the sets `x` and `m` stops with an error, where one is constant
+    /// and the other's members range over a known list: TLC compares sets of one size pair
+    /// by pair in order, stopping at the first unequal pair, so which pairs it reaches
+    /// depends on the runtime members, which this follows
+    fn set_walk_clash(&self, cx: &mut Cx, x: &V, m: &V) -> R<V> {
+        let (xs, other) = match (x, m) {
+            (V::C(c), _) => (c.elems()?, m),
+            (_, V::C(c)) => (c.elems()?, x),
+            _ => {
+                return Err(format!(
+                    "comparing the runtime sets {x:?} and {m:?}, whose members' parts TLC may refuse to compare"
+                ));
+            }
+        };
+        let (a, b) = (self.card(cx, x)?, self.card(cx, m)?);
+        let sized = self.eq(cx, &a, &b)?;
+        if matches!(sized, V::C(CV::Bool(false))) || xs.is_empty() {
+            return Ok(V::C(CV::Bool(false)));
+        }
+        // at[i]: TLC has found the first i members of `other` equal to the first i of `xs`
+        // and compares its next member with xs[i]
+        let mut at = vec![V::C(CV::Bool(false)); xs.len() + 1];
+        at[0] = V::C(CV::Bool(true));
+        let mut err = V::C(CV::Bool(false));
+        for (u, g) in self.domain_of(cx, other)? {
+            let mut next = vec![V::C(CV::Bool(false)); xs.len() + 1];
+            next[xs.len()] = at[xs.len()].clone();
+            let ng = self.not(cx, g.clone())?;
+            for (i, xi) in xs.iter().enumerate() {
+                if matches!(at[i], V::C(CV::Bool(false))) {
+                    continue;
+                }
+                let here = self.and(cx, at[i].clone(), g.clone())?;
+                if cv_clash(xi, &u) {
+                    err = self.or(cx, err, here.clone())?;
+                }
+                let stay = self.and(cx, at[i].clone(), ng.clone())?;
+                next[i] = self.or(cx, next[i].clone(), stay)?;
+                if *xi == u {
+                    next[i + 1] = self.or(cx, next[i + 1].clone(), here)?;
+                }
+            }
+            at = next;
+        }
+        self.and(cx, sized, err)
+    }
+
     /// Whether `x` and a value of type `t` are of classes TLC refuses to compare
     fn class_clash(t: &Ty, x: &V) -> bool {
         matches!((Class::of_value(x), Class::of_type(t)), (Some(a), Some(b)) if a != b)
@@ -1201,6 +1292,10 @@ fn clash_in(t: &Ty, x: &V, all: bool) -> bool {
         // surely clashes
         return !all || matches!(x, V::C(_) | V::Elems(_));
     }
+    // a set whose members' own parts may clash may yet equal a value of the type
+    if nested_clash(t, x) {
+        return !all;
+    }
     Gen::class_clash(t, x)
         || cmp_fields(t, x).is_some_and(|xf| xf.iter().any(|(_, v, ft)| clash_in(ft, v, all)))
 }
@@ -1211,6 +1306,59 @@ fn clash_in(t: &Ty, x: &V, all: bool) -> bool {
 fn set_clash(t: &Ty, x: &V) -> bool {
     let Ty::Set(u) = t else { return false };
     matches!((set_kind(x), Class::of_all(u.list.iter())), (Some(a), Some(b)) if a != b)
+}
+
+/// Whether `x` is a set some member of which TLC may refuse to compare with a member of a
+/// set of type `t` though their classes agree, as {TRUE} with {1} in sets of sets
+fn nested_clash(t: &Ty, x: &V) -> bool {
+    let Ty::Set(u) = t else { return false };
+    let xs = match x {
+        V::C(c @ CV::Set(_)) => match c.elems() {
+            Ok(xs) => xs,
+            Err(_) => return false,
+        },
+        V::Set(w, _) => w.list.clone(),
+        _ => return false,
+    };
+    xs.iter().any(|a| u.list.iter().any(|b| cv_clash(a, b)))
+}
+
+/// Whether TLC comparing the constants `a` and `b` for equality stops with an error: values
+/// of classes it refuses to compare, or such values where it compares sets of one size, or
+/// functions of one domain, part by part in order up to the first unequal part
+fn cv_clash(a: &CV, b: &CV) -> bool {
+    let parts = |ps: Vec<(CV, CV)>| {
+        for (x, y) in ps {
+            if cv_clash(&x, &y) {
+                return true;
+            }
+            if x != y {
+                return false;
+            }
+        }
+        false
+    };
+    match (Class::of_const(a), Class::of_const(b)) {
+        (Some(x), Some(y)) if x != y => true,
+        (Some(Class::Set), Some(_)) => match (a.elems(), b.elems()) {
+            (Ok(xs), Ok(ys)) if xs.len() == ys.len() => parts(xs.into_iter().zip(ys).collect()),
+            _ => false,
+        },
+        (Some(Class::Fn), Some(_)) => match (a.graph(), b.graph()) {
+            (Some(xs), Some(ys))
+                if xs.len() == ys.len() && xs.iter().zip(&ys).all(|((j, _), (k, _))| j == k) =>
+            {
+                parts(
+                    xs.into_iter()
+                        .zip(ys)
+                        .map(|((_, x), (_, y))| (x, y))
+                        .collect(),
+                )
+            }
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// The one class every member of the set `x` may have, if they share one

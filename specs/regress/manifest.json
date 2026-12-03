@@ -1888,6 +1888,78 @@
           "stateDepth": 2
         }
       ]
+    },
+    {
+      "path": "specs/regress/LazyMemoCheck.tla",
+      "models": [
+        {
+          "path": "specs/regress/LazyMemoCheck.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseEmptyEq.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseEmptyEq.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseNestedSet.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseNestedSet.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseNestedCap.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseNestedCap.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseNestedMiss.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseNestedMiss.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseJoinClash.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseJoinClash.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseJoinMiss.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseJoinMiss.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
     }
   ]
 }

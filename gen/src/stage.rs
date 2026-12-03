@@ -5055,17 +5055,18 @@ impl<'a> Gen<'a> {
         let named_dom = if by_name {
             let d = self.ev(cx, &e, &b.set)?;
             if matches!(d, V::C(_)) {
-                let mark = (cx.checks.len(), cx.err_at.len());
-                match self.ev(cx, env, named) {
-                    Ok(fv) if cx.checks.len() == mark.0 => {
+                // a probe, so a table that raises checks leaves neither them, nor checks they
+                // merged into, nor a memo that would replay the table without them
+                let mut probe = cx.clone();
+                let raised = (probe.raised, probe.unlogged, probe.err_at.len());
+                match self.ev(&mut probe, env, named) {
+                    Ok(fv) if (probe.raised, probe.unlogged, probe.err_at.len()) == raised => {
+                        *cx = probe;
                         let k = self.ev(cx, env, a)?;
                         return self.apply(cx, &fv, &k).map(Some);
                     }
                     Err(m) if !m.starts_with(crate::cv::EVAL_ERROR) => return Err(m),
-                    _ => {
-                        cx.checks.truncate(mark.0);
-                        cx.err_at.truncate(mark.1);
-                    }
+                    _ => {}
                 }
             }
             Some(d)
