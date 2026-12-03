@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 
-use crate::layout::{Field, Lay, Layout, Map, Pos, Ty};
+use crate::layout::{Dom, Field, Lay, Layout, Map, Pos, Ty};
 use crate::value::Val;
 
 /// The fixed helpers: a packed value of up to 128 bits as two words, and `bits` over it
@@ -68,6 +68,7 @@ impl Layout {
         let mut e = Emitter {
             out: String::new(),
             next: 0,
+            univs: &self.univs,
         };
         let mut out = String::from(HELPERS);
         for (u, members) in self.univs.iter().enumerate() {
@@ -82,6 +83,7 @@ impl Layout {
                 let mut body = Emitter {
                     out: String::new(),
                     next: 0,
+                    univs: &self.univs,
                 };
                 body.val(m, 2);
                 out.push_str(&body.out);
@@ -129,13 +131,14 @@ fn leaf(p: &Pos) -> String {
     )
 }
 
-struct Emitter {
+struct Emitter<'a> {
     out: String,
     /// The next fresh variable's number
     next: u32,
+    univs: &'a [Vec<Val>],
 }
 
-impl Emitter {
+impl Emitter<'_> {
     fn line(&mut self, ind: usize, s: &str) {
         for _ in 0..ind {
             self.out.push_str("    ");
@@ -325,7 +328,86 @@ impl Emitter {
                 });
                 self.line(ind, "}");
             }
+            Ty::Dom(d) => {
+                let r = self.fresh("r");
+                let n = self.univs[d.univ].len() as u64;
+                let bits = d.val.bits;
+                self.line(ind, "{");
+                self.line(ind + 1, &format!("ws_raw {r} = {raw};"));
+                let has: Vec<String> = (0..n).map(|i| format!("ws_bit({r}, {i}u)")).collect();
+                // the offset fits in 64 bits, and one past the value reads as 0
+                let vals: Vec<String> = (0..n)
+                    .map(|i| format!("ws_bits({r}, {}u, {bits})", n + u64::from(bits) * i))
+                    .collect();
+                self.dom(d.univ, d.rec, &has, &vals, &d.val.ty, ind + 1);
+                self.line(ind, "}");
+            }
         }
+    }
+
+    /// Opens a function whose domain varies, as `Layout::dom` decodes it: `has[i]` and
+    /// `vals[i]` are C expressions for whether key `i` of universe `univ` is in the domain
+    /// and the `ws_raw` of its value of type `ty`
+    fn dom(
+        &mut self,
+        univ: usize,
+        rec: bool,
+        has: &[String],
+        vals: &[String],
+        ty: &Ty,
+        ind: usize,
+    ) {
+        let keys = self.univs[univ].clone();
+        let mut pre = Vec::new();
+        while let Some(i) = keys
+            .iter()
+            .position(|k| *k == Val::Int(pre.len() as i64 + 1))
+        {
+            pre.push(i);
+        }
+        let (n, q) = (self.fresh("n"), self.fresh("q"));
+        let count: Vec<String> = has.iter().map(|h| format!("({h} ? 1u : 0u)")).collect();
+        let count = if count.is_empty() {
+            "0u".to_string()
+        } else {
+            count.join(" + ")
+        };
+        self.line(ind, &format!("uint64_t {n} = {count};"));
+        let mut seq = vec![format!("{n} <= {}u", pre.len())];
+        seq.extend(
+            pre.iter()
+                .enumerate()
+                .map(|(j, &i)| format!("({n} <= {j}u || {})", has[i])),
+        );
+        self.line(ind, &format!("int {q} = {};", seq.join(" && ")));
+        self.line(ind, &format!("if ({q}) {{"));
+        self.line(ind + 1, "v->open(user, WS_KIND_SEQ);");
+        for &i in &pre {
+            self.line(ind + 1, &format!("if ({}) {{", has[i]));
+            self.ty(ty, &vals[i], ind + 2);
+            self.line(ind + 1, "}");
+        }
+        self.line(ind + 1, "v->close(user);");
+        self.line(ind, "} else {");
+        let kind = if rec { "REC" } else { "FUN" };
+        self.line(ind + 1, &format!("v->open(user, WS_KIND_{kind});"));
+        for (i, k) in keys.iter().enumerate() {
+            self.line(ind + 1, &format!("if ({}) {{", has[i]));
+            match (rec, k) {
+                (true, Val::Str(name)) => {
+                    self.line(ind + 2, &format!("v->field(user, {});", c_text(name)))
+                }
+                (true, other) => self.line(
+                    ind + 2,
+                    &format!("v->field(user, {});", c_text(&other.to_string())),
+                ),
+                (false, k) => self.val(k, ind + 2),
+            }
+            self.ty(ty, &vals[i], ind + 2);
+            self.line(ind + 1, "}");
+        }
+        self.line(ind + 1, "v->close(user);");
+        self.line(ind, "}");
     }
 
     /// Visits the value laid out as `lay` in the state `s`
@@ -355,6 +437,17 @@ impl Emitter {
                 self.line(ind, "v->close(user);");
             }
             Lay::Map(m) => self.map(m, ind, |e, x: &Lay, _| e.lay(x, ind)),
+            Lay::Dom { dom, chunks, vals } => {
+                let Dom { univ, rec, val } = dom;
+                let n = self.univs[*univ].len();
+                let has: Vec<String> = (0..n)
+                    .map(|i| format!("ws_bit({}, {}u)", leaf(&chunks[i / 64]), i % 64))
+                    .collect();
+                let vals: Vec<String> = vals.iter().map(leaf).collect();
+                self.line(ind, "{");
+                self.dom(*univ, *rec, &has, &vals, val, ind + 1);
+                self.line(ind, "}");
+            }
         }
     }
 }

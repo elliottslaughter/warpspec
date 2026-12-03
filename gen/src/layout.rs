@@ -141,6 +141,14 @@ fn ty(t: &Ty, us: &mut Univs) -> desc::Ty {
                 })
                 .collect(),
         },
+        Ty::Map { keys, val } => desc::Ty::Dom(desc::Dom {
+            univ: us.ix(keys),
+            rec: names(keys),
+            val: Box::new(Field {
+                bits: width(val),
+                ty: ty(val, us),
+            }),
+        }),
         Ty::Rec(_) | Ty::Fun(_) => desc::Ty::Map(keyed(
             keys_of(t)
                 .into_iter()
@@ -190,5 +198,25 @@ fn lay(l: &Lay, us: &mut Univs) -> desc::Lay {
         Lay::Fun(kv) => desc::Lay::Map(keyed(
             kv.iter().map(|(k, x)| (k.clone(), lay(x, us))).collect(),
         )),
+        Lay::Map {
+            keys,
+            dom,
+            vals,
+            val,
+        } => desc::Lay::Dom {
+            dom: desc::Dom {
+                univ: us.ix(keys),
+                rec: names(keys),
+                val: ty(val, us),
+            },
+            chunks: dom.iter().map(pos).collect(),
+            vals: vals.iter().map(pos).collect(),
+        },
     }
+}
+
+/// Whether a map over `keys` prints as a record when its domain is no `1..n`, as the
+/// generated decoder decides (`emit.rs`, `map_calls`)
+fn names(keys: &Univ) -> bool {
+    matches!(Shape::of(&keys.list.iter().collect::<Vec<_>>()), Shape::Rec)
 }

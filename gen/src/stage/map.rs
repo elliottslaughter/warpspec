@@ -10,7 +10,7 @@ use crate::cv::{CV, R, Sym, Univ, eval_error, model_type};
 use crate::ty::{Lay, Ty};
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use tla_mc::ast::{Ast, PathEl};
+use warpspec_syntax::lower::{Ast, PathEl};
 
 /// A map's domain words: each word's code and the bits it may set
 pub type DomWords = Vec<(String, u64)>;
@@ -1610,7 +1610,7 @@ pub(super) fn holds_map(v: &V) -> bool {
 impl<'a> Gen<'a> {
     /// The key a function constructor's bounds name in `env`: the bound value, or the tuple of
     /// them for several names
-    pub(super) fn bound_key(&self, env: &Env<'a>, bounds: &[tla_mc::ast::Bound]) -> CV {
+    pub(super) fn bound_key(&self, env: &Env<'a>, bounds: &[warpspec_syntax::lower::Bound]) -> CV {
         let val = |n: &String| match super::lookup(env, n) {
             Some(Bind::Val(V::C(x))) => x.clone(),
             _ => unreachable!(),
