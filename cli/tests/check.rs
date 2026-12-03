@@ -391,6 +391,73 @@ fn deadlock_exits_11() {
     assert!(stdout(&human).contains("Error: Deadlock reached."));
 }
 
+/// A runtime tree pruned of its completion marker, as a CI cache's cleanup of `target/`
+/// leaves it, is replaced safely even when concurrent checks race on the same pruned cache
+#[test]
+fn a_pruned_runtime_tree_is_rewritten() {
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let check = |backend: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
+        cmd.args([
+            "check",
+            "cli/tests/specs/Jugs.tla",
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ])
+        .arg("--cache-dir")
+        .arg(cache.path())
+        .env("WARPSPEC_GEN", generator())
+        .current_dir(repo());
+        json(&cmd.output().expect("run warpspec"))
+    };
+
+    let first = check("jit");
+    assert_eq!(first["result"], "violation", "{first}");
+    let trees: Vec<PathBuf> = std::fs::read_dir(cache.path().join("runtime"))
+        .expect("a runtime directory")
+        .map(|e| e.expect("an entry").path())
+        .collect();
+    assert_eq!(trees.len(), 1, "{trees:?}");
+    let tree = &trees[0];
+    std::fs::remove_file(tree.join(".complete")).expect("the marker");
+    std::fs::remove_dir_all(tree.join("host")).expect("the host sources");
+
+    // four concurrent rustc checks race on the pruned tree: each invokes cargo against
+    // runtime/<hash>/host, so a second process moving the first's tree aside would fail cargo
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let barrier = barrier.clone();
+            let cache_dir = cache.path().to_path_buf();
+            std::thread::spawn(move || {
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
+                cmd.args([
+                    "check",
+                    "cli/tests/specs/Jugs.tla",
+                    "--cpu",
+                    "--cpu-backend",
+                    "rustc",
+                    "--json",
+                ])
+                .arg("--cache-dir")
+                .arg(&cache_dir)
+                .env("WARPSPEC_GEN", generator())
+                .current_dir(repo());
+                barrier.wait();
+                json(&cmd.output().expect("run warpspec"))
+            })
+        })
+        .collect();
+    for handle in handles {
+        let v = handle.join().expect("worker panicked");
+        assert_eq!(v["result"], "violation", "{v}");
+    }
+    assert!(tree.join(".complete").is_file());
+    assert!(tree.join("host/Cargo.toml").is_file());
+}
+
 #[test]
 fn false_assumption_exits_10() {
     let out = run(&[
