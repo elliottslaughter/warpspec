@@ -1,9 +1,10 @@
-//! The CUDA backend through NVRTC: the generator lowers the model to CUDA C++
-//! (`--emit-cuda`), and warpspec-cuda compiles it in this process and searches it on the GPU,
-//! so a check needs neither rustc nor cuda-oxide. Without NVRTC (or with
-//! `WARPSPEC_CUDA_BACKEND=ptx`) warpspec-ptx writes the same kernels as PTX from the
-//! generator's Rust model, and the driver compiles them. `WARPSPEC_CUDA_BACKEND=oxide` skips
-//! this stage for the per-spec runner built with cuda-oxide
+//! The CUDA backend: warpspec-ptx writes the model's kernels as PTX from the generator's Rust
+//! model, the driver compiles them, and warpspec-cuda searches with them on the GPU, so a
+//! check needs neither rustc, NVRTC nor cuda-oxide. For a model the PTX emitter refuses, or
+//! PTX the driver cannot load, NVRTC compiles the generator's CUDA C++ lowering
+//! (`--emit-cuda`) of the same kernels in this process instead; `WARPSPEC_CUDA_BACKEND=nvrtc`
+//! or `ptx` uses only that compiler. `WARPSPEC_CUDA_BACKEND=oxide` skips this stage for the
+//! per-spec runner built with cuda-oxide
 //!
 //! The search reports through the runner's own formats (its JSON summary, and a
 //! `checker error:` message on a stop), so `outcome::parse_runner` ranks its result exactly
@@ -19,7 +20,7 @@ use warpspec_cuda::sim::{CHUNK, Options as SimOptions, Simulator};
 use warpspec_cuda::{CompileError, Model, ModelMeta, Program};
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
-use crate::backend::{Backend, CudaBuild, DirectPtx, GpuToolchain, PTX_FALLBACK_NOTE};
+use crate::backend::{Backend, CudaBuild, DirectPtx, GpuToolchain, NvrtcFallback};
 use crate::cache::Cache;
 use crate::check::{CheckOptions, describe, note_to};
 use crate::eligibility::{Gpu, off_gpu};
@@ -225,66 +226,126 @@ pub fn stage(
     // lift that blocker for CUDA and run after the safety search below
     debug_assert!(!model.meta.live() || opts.generator.skip_liveness);
 
-    let (kernels, cache_dir, library) = match &tc.build {
+    let compiled = match &tc.build {
         CudaBuild::Nvrtc(nvrtc) => match compile_nvrtc(opts, &tc, nvrtc, &model, cache)? {
-            Ok((k, dir)) => (
-                k,
-                dir,
-                format!(" ({}, {})", nvrtc.path, nvrtc.source.name()),
-            ),
+            Ok(c) => c,
             Err(b) => return to_cpu(opts, report, vec![b]),
         },
         CudaBuild::Ptx(why) => match compile_ptx(opts, &tc, rs, &model, cache)? {
-            Ok((k, dir)) => {
-                if let DirectPtx::Fallback(missing) = why {
-                    note_to(report, opts, PTX_FALLBACK_NOTE.to_string());
-                    // why NVRTC is missing, such as a download `--install-nvrtc` asked for
-                    // that failed, is what to fix for full speed
-                    note_to(report, opts, format!("no NVRTC: {}", missing.reason));
-                }
-                (k, dir, String::new())
+            Ok(c) => c,
+            Err(refused) => {
+                return match why {
+                    DirectPtx::Chosen => to_cpu(opts, report, vec![refused]),
+                    DirectPtx::Default(fallback) => {
+                        nvrtc_instead(opts, report, &tc, fallback, &model, cache, refused)
+                    }
+                };
             }
-            // NVRTC would compile what the fallback refuses, so its absence is a reason too
-            Err(b) => return to_cpu(opts, report, with_missing_nvrtc(&tc.build, b)),
         },
         CudaBuild::Oxide(_) => unreachable!("cuda-oxide builds return above"),
     };
+    match run(opts, report, &tc, &model, &compiled)? {
+        Ok(stage) => Ok(stage),
+        Err(unloadable) => match &tc.build {
+            CudaBuild::Ptx(DirectPtx::Default(fallback)) => {
+                nvrtc_instead(opts, report, &tc, fallback, &model, cache, unloadable)
+            }
+            _ => to_cpu(opts, report, vec![unloadable]),
+        },
+    }
+}
+
+/// Kernels in hand: what compiled them, and where they are cached
+struct Compiled {
+    kernels: warpspec_cuda::Kernels,
+    cache_dir: Option<std::path::PathBuf>,
+    /// The NVRTC library, for the build note, as ` (path, source)`
+    library: String,
+}
+
+/// Records `c` in the report and, unless the check only builds, searches with its kernels; or
+/// the blocker of a driver that cannot load them
+fn run(
+    opts: &CheckOptions,
+    report: &mut Draft,
+    tc: &GpuToolchain,
+    model: &Model,
+    c: &Compiled,
+) -> Result<Result<Stage, Blocker>, Stop> {
     report.cache = Some(CacheInfo {
-        key: kernels.key().to_string(),
+        key: c.kernels.key().to_string(),
         // a check with a lowering always runs the generator, which writes it
         inputs_hit: false,
-        hit: kernels.cached(),
-        dir: cache_dir.clone(),
+        hit: c.kernels.cached(),
+        dir: c.cache_dir.clone(),
     });
-    report.timings.build_s = kernels.compile_s();
+    report.timings.build_s = c.kernels.compile_s();
     if opts.build_only {
         note_to(
             report,
             opts,
             format!(
-                "compiled the model's kernels for {} with {}{library}{}",
+                "compiled the model's kernels for {} with {}{}{}",
                 tc.arch,
-                kernels.compiler(),
-                match &cache_dir {
+                c.kernels.compiler(),
+                c.library,
+                match &c.cache_dir {
                     Some(d) => format!(", cached in {}", d.display()),
                     None => String::new(),
                 }
             ),
         );
-        return Ok(Stage::Done(Verdict::Built));
+        return Ok(Ok(Stage::Done(Verdict::Built)));
     }
     if let Some(plan) = &opts.simulate {
-        return simulate(opts, plan, &model, &kernels, report);
+        return simulate(opts, plan, model, &c.kernels, report).map(Ok);
     }
-    search(opts, report, &tc, &model, &kernels)
+    search(opts, report, tc, model, &c.kernels)
 }
 
-/// The blockers for `b` under `build`: `b`, after the missing NVRTC when the kernels are the
-/// fallback's
-fn with_missing_nvrtc(build: &CudaBuild, b: Blocker) -> Vec<Blocker> {
-    match build {
-        CudaBuild::Ptx(DirectPtx::Fallback(missing)) => vec![missing.clone(), b],
-        _ => vec![b],
+/// The default backend's way past the direct PTX emitter: NVRTC compiles the model, for the
+/// reason `why` (the emitter's refusal, or the driver's of its PTX), and the check searches
+/// with that; without NVRTC, or with its kernels refused too, the check goes to the CPU with
+/// every reason, the missing NVRTC first so the hint to install it leads
+fn nvrtc_instead(
+    opts: &CheckOptions,
+    report: &mut Draft,
+    tc: &GpuToolchain,
+    fallback: &NvrtcFallback,
+    model: &Model,
+    cache: &Cache,
+    why: Blocker,
+) -> Result<Stage, Stop> {
+    let nvrtc = match fallback.find(&tc.arch) {
+        Ok(n) => n,
+        Err(missing) => return to_cpu(opts, report, vec![missing, why]),
+    };
+    if opts.progress {
+        eprintln!(
+            "warpspec: the direct PTX backend cannot run this model ({}); compiling with NVRTC",
+            why.reason
+        );
+    }
+    let tc = GpuToolchain {
+        build: CudaBuild::Nvrtc(nvrtc.clone()),
+        ..tc.clone()
+    };
+    let compiled = match compile_nvrtc(opts, &tc, &nvrtc, model, cache)? {
+        Ok(c) => c,
+        Err(b) => return to_cpu(opts, report, vec![why, b]),
+    };
+    // only kernels NVRTC compiled are worth the note; a refusal says why in its blockers
+    note_to(
+        report,
+        opts,
+        format!(
+            "compiled with NVRTC: the direct PTX backend cannot run this model ({})",
+            why.reason
+        ),
+    );
+    match run(opts, report, &tc, model, &compiled)? {
+        Ok(stage) => Ok(stage),
+        Err(b) => to_cpu(opts, report, vec![why, b]),
     }
 }
 
@@ -300,11 +361,11 @@ fn compile_ptx(
     rs: &Path,
     model: &Model,
     cache: &Cache,
-) -> Result<Result<(warpspec_cuda::Kernels, Option<std::path::PathBuf>), Blocker>, Stop> {
+) -> Result<Result<Compiled, Blocker>, Stop> {
     let cache_dir = (!opts.no_cache).then(|| cache.root.join("ptx"));
     if opts.progress {
         eprintln!(
-            "warpspec: writing the model's kernels for {} as PTX (no NVRTC)",
+            "warpspec: writing the model's kernels for {} as PTX",
             tc.arch
         );
     }
@@ -320,13 +381,16 @@ fn compile_ptx(
         std::thread::Builder::new()
             .stack_size(PTX_STACK)
             .spawn_scoped(s, || {
-                let lir = warpspec_lir::lower(&src).map_err(CompileError::Direct)?;
-                warpspec_cuda::compile_direct(model, &lir, &tc.arch, cache_dir.as_deref())
+                warpspec_cuda::compile_direct(model, &src, &tc.arch, cache_dir.as_deref())
             })
             .map(|h| h.join())
     });
     match compiled {
-        Ok(Ok(Ok(k))) => Ok(Ok((k, cache_dir))),
+        Ok(Ok(Ok(kernels))) => Ok(Ok(Compiled {
+            kernels,
+            cache_dir,
+            library: String::new(),
+        })),
         Ok(Ok(Err(CompileError::Direct(b)))) => Ok(Err(b)),
         Ok(Ok(Err(e))) => Err(Stop::new(StopKind::Build, e.to_string())),
         Ok(Err(_)) => Err(Stop::new(
@@ -348,7 +412,7 @@ fn compile_nvrtc(
     nvrtc: &warpspec_cuda::nvrtc::Nvrtc,
     model: &Model,
     cache: &Cache,
-) -> Result<Result<(warpspec_cuda::Kernels, Option<std::path::PathBuf>), Blocker>, Stop> {
+) -> Result<Result<Compiled, Blocker>, Stop> {
     let cache_dir = (!opts.no_cache).then(|| cache.root.join("cuda"));
     if opts.progress {
         eprintln!("warpspec: compiling the model for {} with NVRTC", tc.arch);
@@ -400,17 +464,22 @@ fn compile_nvrtc(
         }
         Err(e) => return Err(Stop::new(StopKind::Build, e.to_string())),
     };
-    Ok(Ok((kernels, cache_dir)))
+    Ok(Ok(Compiled {
+        kernels,
+        cache_dir,
+        library: format!(" ({library})"),
+    }))
 }
 
-/// Searches with `kernels`, and hands a violation to the CPU runner for its trace
+/// Searches with `kernels`, and hands a violation to the CPU runner for its trace; or the
+/// blocker of a driver that cannot load them, which the caller may answer with other kernels
 fn search(
     opts: &CheckOptions,
     report: &mut Draft,
     tc: &GpuToolchain,
     model: &Model,
     kernels: &warpspec_cuda::Kernels,
-) -> Result<Stage, Stop> {
+) -> Result<Result<Stage, Blocker>, Stop> {
     let search_opts = options(opts)?;
     let ran = match warpspec_cuda::search::run(kernels, &search_opts) {
         Ok(s) => Ran::of(&model.meta, tc, &search_opts, s),
@@ -420,7 +489,7 @@ fn search(
                 format!("the CUDA driver cannot run the search: {e}"),
                 "install or update the NVIDIA driver so `nvidia-smi` lists the GPU",
             );
-            return to_cpu(opts, report, vec![b]);
+            return to_cpu(opts, report, vec![b]).map(Ok);
         }
         Err(SearchError::Load(e)) => {
             let b = Blocker::new(
@@ -433,7 +502,7 @@ fn search(
                 ),
             )
             .about(SubjectKind::Env, "WARPSPEC_ARCH");
-            return to_cpu(opts, report, with_missing_nvrtc(&tc.build, b));
+            return Ok(Err(b));
         }
         Err(SearchError::Capacity(e)) => {
             let b = Blocker::new(
@@ -441,7 +510,7 @@ fn search(
                 e,
                 "lower --slots or --frontier, or add --compact to keep the visited set in less memory",
             );
-            return to_cpu(opts, report, vec![b]);
+            return to_cpu(opts, report, vec![b]).map(Ok);
         }
         Err(SearchError::Stopped(msg)) => Ran {
             success: false,
@@ -463,7 +532,7 @@ fn search(
             | Verdict::Deadlock
             | Verdict::Error(EvalError::Invariant(_) | EvalError::EncodingOverflow(_))
     );
-    Ok(if violation && !opts.no_trace {
+    Ok(Ok(if violation && !opts.no_trace {
         Stage::Then(
             Backend::Cpu,
             Some(Found {
@@ -474,7 +543,7 @@ fn search(
         )
     } else {
         Stage::Done(parsed.verdict)
-    })
+    }))
 }
 
 /// A `--simulate` check on CUDA: the random walks of cu/sim.cuh, whose verdict and counts the

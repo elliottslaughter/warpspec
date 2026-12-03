@@ -8,7 +8,8 @@
 //! Registers are virtual and unlimited, as PTX's are; ptxas allocates the machine's. A
 //! register is a predicate, 32 bits or 64 bits. Integers of 8 and 16 bits live in 32-bit
 //! registers, normalized: zero-extended when unsigned, sign-extended when signed, so a
-//! comparison or a division reads them as it reads a 32-bit value
+//! comparison or a division reads them as it reads a 32-bit value. A 128-bit integer is a
+//! pair of 64-bit registers, its arithmetic built from the carry and high-half instructions
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -115,6 +116,8 @@ pub(crate) enum Op2 {
     Sub,
     /// The low half of the product, wrapping
     Mul,
+    /// The high half of the full product
+    MulHi,
     /// Truncating division and remainder; the emitter traps on what Rust panics on first
     Div,
     Rem,
@@ -125,6 +128,17 @@ pub(crate) enum Op2 {
     Shr,
     Min,
     Max,
+}
+
+/// An addition or subtraction of u64s through the carry flag, which only these instructions
+/// read or write
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Carry {
+    pub sub: bool,
+    /// Adds the carry in (subtracts the borrow): `addc`, `subc`
+    pub cin: bool,
+    /// Sets the carry (the borrow) out: `.cc`
+    pub cout: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,6 +252,20 @@ pub(crate) enum Inst {
         a: Src,
         b: Src,
     },
+    /// A u64 addition or subtraction through the carry flag
+    Carry {
+        op: Carry,
+        d: Reg,
+        a: Src,
+        b: Src,
+    },
+    /// `d = a * b + c`, the low 64 bits
+    MadLo {
+        d: Reg,
+        a: Src,
+        b: Src,
+        c: Src,
+    },
     /// Bits `pos..pos + len` of `a`, extended by `t`'s signedness
     Bfe {
         t: It,
@@ -315,10 +343,10 @@ pub(crate) enum Inst {
     TrapIf {
         p: Reg,
     },
-    /// Returns, with `ret`'s value when the function has one
+    /// Returns, with the values of the function's return registers
     Ret,
     Call {
-        ret: Option<Reg>,
+        rets: Vec<Reg>,
         f: String,
         args: Vec<Reg>,
     },
@@ -548,13 +576,43 @@ impl Body {
     }
 
     pub fn call(&mut self, f: &str, ret: Option<Class>, args: Vec<Reg>) -> Option<Reg> {
-        let ret = ret.map(|c| self.reg(c));
+        let rets: Vec<Class> = ret.into_iter().collect();
+        self.call_n(f, &rets, args).pop()
+    }
+
+    /// A call of a function returning registers of `rets`
+    pub fn call_n(&mut self, f: &str, rets: &[Class], args: Vec<Reg>) -> Vec<Reg> {
+        let rets: Vec<Reg> = rets.iter().map(|&c| self.reg(c)).collect();
         self.push(Inst::Call {
-            ret,
+            rets: rets.clone(),
             f: f.to_string(),
             args,
         });
-        ret
+        rets
+    }
+
+    /// A u64 addition or subtraction through the carry flag
+    pub fn carry(&mut self, op: Carry, a: impl Into<Src>, b: impl Into<Src>) -> Reg {
+        let d = self.reg(Class::B64);
+        self.push(Inst::Carry {
+            op,
+            d,
+            a: a.into(),
+            b: b.into(),
+        });
+        d
+    }
+
+    /// `a * b + c` of u64s, the low 64 bits
+    pub fn mad_lo(&mut self, a: impl Into<Src>, b: impl Into<Src>, c: impl Into<Src>) -> Reg {
+        let d = self.reg(Class::B64);
+        self.push(Inst::MadLo {
+            d,
+            a: a.into(),
+            b: b.into(),
+            c: c.into(),
+        });
+        d
     }
 }
 
@@ -563,8 +621,11 @@ impl Body {
 pub(crate) enum Kind {
     /// A kernel, its parameters u64s loaded with [`Inst::LdParam`] by name
     Entry { params: Vec<String> },
-    /// A device function, its parameters and return value in registers
-    Func { params: Vec<Reg>, ret: Option<Reg> },
+    /// A device function, its parameters and return values in registers. Several return
+    /// values, which must be 64-bit, are printed as a `.param` aggregate the function stores
+    /// them in before it returns and the caller loads them from, since ptxas keeps the ABI only
+    /// for functions that return at most one register
+    Func { params: Vec<Reg>, rets: Vec<Reg> },
 }
 
 #[derive(Clone, Debug)]
@@ -598,7 +659,7 @@ impl Module {
     /// The module as PTX text
     pub fn print(&self) -> String {
         let mut out = format!(
-            "// written by warpspec-ptx, the direct PTX fallback\n.version {}.{}\n.target sm_{}\n.address_size 64\n\n",
+            "// written by warpspec-ptx, the direct PTX emitter\n.version {}.{}\n.target sm_{}\n.address_size 64\n\n",
             self.version.0, self.version.1, self.sm
         );
         for d in &self.data {
@@ -636,11 +697,11 @@ struct Printer<'a> {
 impl<'a> Printer<'a> {
     fn new(m: &'a Module, f: &'a Function) -> Self {
         let mut names = HashMap::new();
-        if let Kind::Func { params, ret } = &f.kind {
+        if let Kind::Func { params, rets } = &f.kind {
             for (k, p) in params.iter().enumerate() {
                 names.insert(*p, format!("%a{k}"));
             }
-            if let Some(r) = ret {
+            if let [r] = rets.as_slice() {
                 names.insert(*r, "%ret".to_string());
             }
         }
@@ -706,10 +767,11 @@ impl<'a> Printer<'a> {
                 let ps: Vec<String> = params.iter().map(|p| format!(".param .u64 {p}")).collect();
                 writeln!(out, ".visible .entry {}({})", f.name, ps.join(", ")).unwrap();
             }
-            Kind::Func { params, ret } => {
-                let ret = match ret {
-                    Some(r) => format!("(.reg .{} %ret) ", Self::class_name(r.class)),
-                    None => String::new(),
+            Kind::Func { params, rets } => {
+                let ret = match rets.as_slice() {
+                    [] => String::new(),
+                    [r] => format!("(.reg .{} %ret) ", Self::class_name(r.class)),
+                    rs => format!("(.param .align 8 .b8 {RETS}[{}]) ", 8 * rs.len()),
                 };
                 let ps: Vec<String> = params
                     .iter()
@@ -775,6 +837,7 @@ impl<'a> Printer<'a> {
                     Op2::Add => ("add", t.name()),
                     Op2::Sub => ("sub", t.name()),
                     Op2::Mul => ("mul.lo", t.name()),
+                    Op2::MulHi => ("mul.hi", t.name()),
                     Op2::Div => ("div", t.name()),
                     Op2::Rem => ("rem", t.name()),
                     Op2::And => ("and", t.bits()),
@@ -795,6 +858,22 @@ impl<'a> Printer<'a> {
                     self.src_as(*b, bw, sg && bw == w)
                 )
             }
+            Inst::Carry { op, d, a, b } => format!(
+                "{}{}{}.u64 {}, {}, {};",
+                if op.sub { "sub" } else { "add" },
+                if op.cin { "c" } else { "" },
+                if op.cout { ".cc" } else { "" },
+                self.reg(*d),
+                self.src(*a, true),
+                self.src(*b, true)
+            ),
+            Inst::MadLo { d, a, b, c } => format!(
+                "mad.lo.u64 {}, {}, {}, {};",
+                self.reg(*d),
+                self.src(*a, true),
+                self.src(*b, true),
+                self.src(*c, true)
+            ),
             Inst::Bfe { t, d, a, pos, len } => {
                 format!(
                     "bfe.{} {}, {}, {pos}, {len};",
@@ -883,12 +962,44 @@ impl<'a> Printer<'a> {
             }
             Inst::Trap => "trap;".to_string(),
             Inst::TrapIf { p } => format!("@{} trap;", self.reg(*p)),
-            Inst::Ret => "ret;".to_string(),
-            Inst::Call { ret, f, args } => {
+            Inst::Ret => match &self.f.kind {
+                Kind::Func { rets, .. } if rets.len() > 1 => {
+                    let mut s = String::new();
+                    for (k, r) in rets.iter().enumerate() {
+                        assert_eq!(r.class, Class::B64, "a return value of several is a u64");
+                        write!(
+                            s,
+                            "st.param.b64 [{RETS}+{}], {};\n    ",
+                            8 * k,
+                            self.reg(*r)
+                        )
+                        .unwrap();
+                    }
+                    s.push_str("ret;");
+                    s
+                }
+                _ => "ret;".to_string(),
+            },
+            Inst::Call { rets, f, args } => {
                 let args: Vec<String> = args.iter().map(|a| self.reg(*a)).collect();
-                match ret {
-                    Some(r) => format!("call ({}), {f}, ({});", self.reg(*r), args.join(", ")),
-                    None => format!("call {f}, ({});", args.join(", ")),
+                match rets.as_slice() {
+                    [] => format!("call {f}, ({});", args.join(", ")),
+                    [r] => format!("call ({}), {f}, ({});", self.reg(*r), args.join(", ")),
+                    rs => {
+                        // the aggregate lives in a block of its own, as each call's must
+                        let mut s = format!(
+                            "{{\n    .param .align 8 .b8 {GOT}[{}];\n    call ({GOT}), {f}, ({});",
+                            8 * rs.len(),
+                            args.join(", ")
+                        );
+                        for (k, r) in rs.iter().enumerate() {
+                            assert_eq!(r.class, Class::B64, "a return value of several is a u64");
+                            write!(s, "\n    ld.param.b64 {}, [{GOT}+{}];", self.reg(*r), 8 * k)
+                                .unwrap();
+                        }
+                        s.push_str("\n    }");
+                        s
+                    }
                 }
             }
             Inst::Sreg { d, s } => {
@@ -963,3 +1074,10 @@ impl<'a> Printer<'a> {
         out.push('\n');
     }
 }
+
+/// The `.param` aggregate a function returns several values in
+const RETS: &str = "ws_rets";
+
+/// The `.param` aggregate a call of such a function receives them in; another name, as a
+/// function returning several values may itself call one
+const GOT: &str = "ws_got";

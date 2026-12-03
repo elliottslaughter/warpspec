@@ -11,11 +11,12 @@
 //! Integers keep Rust's release semantics: arithmetic wraps, an 8- or 16-bit result is
 //! normalized back into its 32-bit register, shift amounts are masked to the width (PTX clamps
 //! them), and what a release build panics on (a zero divisor, `MIN / -1`, an index out of
-//! bounds) traps, as does code Rust would not reach. A bool is a predicate. Control flow maps
+//! bounds) traps, as does code Rust would not reach. A 128-bit integer is a pair of 64-bit
+//! registers ([`wide`](crate::wide)). A bool is a predicate. Control flow maps
 //! one to one onto labels and branches; after a jump the body drops what follows up to the
 //! next label, so an expression may diverge part way
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use warpspec_lir::analysis::{in_memory, leaf_count, pure_within};
 use warpspec_lir::ir::{
@@ -24,6 +25,7 @@ use warpspec_lir::ir::{
 };
 
 use crate::isa::{Body, Class, Cmp, Data, Inst, It, Mt, Op1, Op2, PLogic, Reg, Space, Src, Sym};
+use crate::wide::{self, Helper, Wide};
 
 pub(crate) type R<T> = Result<T, String>;
 
@@ -49,7 +51,17 @@ pub(crate) fn it(i: Int) -> It {
     It::of(i.bits() == 64, i.signed())
 }
 
-/// The register class of a scalar of type `t`
+/// Whether `t` is a scalar: a bool or an integer, one register or, at 128 bits, two
+fn is_scalar(t: &Ty) -> bool {
+    matches!(t, Ty::Bool | Ty::Int(_))
+}
+
+/// Whether integer type `i` lives in a pair of registers
+fn is_wide(i: Int) -> bool {
+    i.bits() == 128
+}
+
+/// The register class of a scalar of type `t` that fits one register
 fn scalar_class(t: &Ty) -> Option<Class> {
     match t {
         Ty::Bool => Some(Class::Pred),
@@ -122,7 +134,8 @@ fn mem_type(t: &Ty) -> R<Mt> {
             (16, true) => Mt::S16,
             (32, _) => Mt::U32,
             (64, _) => Mt::U64,
-            _ => return Err(format!("a {}-bit integer", i.bits())),
+            // two u64s, which load and store place themselves
+            _ => return Err(format!("a scalar store of a {}-bit integer", i.bits())),
         },
         t => return Err(format!("a scalar store of {t:?}")),
     })
@@ -193,12 +206,14 @@ impl<'m> ModuleCx<'m> {
     }
 }
 
-/// The module's global data: aggregate constants read through an index not known at compile
-/// time, each written once
+/// What the module's functions share beyond themselves: global data, the aggregate constants
+/// read through an index not known at compile time, each written once; and the helper
+/// functions 128-bit division calls
 #[derive(Default)]
 pub(crate) struct DataSet {
     pub data: Vec<Data>,
     by_name: HashMap<String, u32>,
+    pub helpers: BTreeSet<Helper>,
 }
 
 impl DataSet {
@@ -233,10 +248,11 @@ pub(crate) struct SinkRegs {
     pub inv: Reg,
 }
 
-/// A value: a scalar, an aggregate's parts, or nothing
+/// A value: a scalar in one register, a 128-bit integer, an aggregate's parts, or nothing
 #[derive(Clone, Debug)]
 pub(crate) enum Val {
     S(Reg),
+    W(Wide),
     Agg(Vec<Val>),
     Unit,
 }
@@ -245,7 +261,24 @@ impl Val {
     fn s(&self) -> R<Reg> {
         match self {
             Val::S(v) => Ok(*v),
+            Val::W(_) => Err("a 128-bit integer where a narrower scalar is expected".into()),
             _ => Err("an aggregate where a scalar is expected".into()),
+        }
+    }
+
+    fn w(&self) -> R<Wide> {
+        match self {
+            Val::W(w) => Ok(*w),
+            _ => Err("a value where a 128-bit integer is expected".into()),
+        }
+    }
+
+    /// Each scalar leaf, 128-bit integers whole, in memory order
+    fn scalars(&self, out: &mut Vec<Val>) {
+        match self {
+            Val::S(_) | Val::W(_) => out.push(self.clone()),
+            Val::Agg(p) => p.iter().for_each(|v| v.scalars(out)),
+            Val::Unit => {}
         }
     }
 
@@ -256,19 +289,22 @@ impl Val {
         }
     }
 
+    /// Each register, a 128-bit integer's low half first
     pub fn leaves(&self, out: &mut Vec<Reg>) {
         match self {
             Val::S(v) => out.push(*v),
+            Val::W(w) => out.extend([w.lo, w.hi]),
             Val::Agg(p) => p.iter().for_each(|v| v.leaves(out)),
             Val::Unit => {}
         }
     }
 }
 
-/// A local's registers, one per scalar leaf
+/// A local's registers, one per scalar leaf, two for a 128-bit one
 #[derive(Clone, Debug)]
 enum Vars {
     Leaf(Reg),
+    Wide(Wide),
     Node(Vec<Vars>),
     Unit,
 }
@@ -278,6 +314,7 @@ impl Vars {
     fn of(v: &Val) -> Vars {
         match v {
             Val::S(r) => Vars::Leaf(*r),
+            Val::W(w) => Vars::Wide(*w),
             Val::Agg(p) => Vars::Node(p.iter().map(Vars::of).collect()),
             Val::Unit => Vars::Unit,
         }
@@ -478,6 +515,7 @@ impl<'m> Tr<'_, 'm> {
 
     fn declare(&mut self, t: &Ty) -> R<Vars> {
         Ok(match t {
+            Ty::Int(i) if is_wide(*i) => Vars::Wide(wide::var(self.b)),
             Ty::Bool | Ty::Int(_) => {
                 let c = scalar_class(t).ok_or_else(|| format!("a local of type {t:?}"))?;
                 Vars::Leaf(self.b.reg(c))
@@ -509,7 +547,7 @@ impl<'m> Tr<'_, 'm> {
         if let Some(loc) = self.frame().locals.get(i).ok_or("an undeclared local")? {
             return Ok(loc.clone());
         }
-        let in_mem = self.frame().mem[i] && scalar_class(t).is_none() && leaf_count(t) > 0;
+        let in_mem = self.frame().mem[i] && !is_scalar(t) && leaf_count(t) > 0;
         let loc = if in_mem {
             Loc::Mem(self.buffer(t)?)
         } else {
@@ -548,6 +586,7 @@ impl<'m> Tr<'_, 'm> {
     fn read_vars(&mut self, v: &Vars) -> Val {
         match v {
             Vars::Leaf(x) => Val::S(self.b.copy(*x)),
+            Vars::Wide(w) => Val::W(wide::copy(self.b, *w)),
             Vars::Node(ch) => Val::Agg(ch.iter().map(|c| self.read_vars(c)).collect()),
             Vars::Unit => Val::Unit,
         }
@@ -563,6 +602,10 @@ impl<'m> Tr<'_, 'm> {
                     d: *x,
                     a: Src::Reg(s),
                 });
+                Ok(())
+            }
+            (Vars::Wide(d), Val::W(x)) => {
+                wide::mov(self.b, *d, x);
                 Ok(())
             }
             (Vars::Node(ch), Val::Agg(parts)) if ch.len() == parts.len() => {
@@ -601,6 +644,12 @@ impl<'m> Tr<'_, 'm> {
 
     fn load(&mut self, m: &Mem, t: &Ty) -> R<Val> {
         Ok(match t {
+            Ty::Int(i) if is_wide(*i) => {
+                let a = self.addr(m);
+                let lo = self.b.ld(m.sp, Mt::U64, a, m.off as i64);
+                let hi = self.b.ld(m.sp, Mt::U64, a, m.off as i64 + 8);
+                Val::W(Wide { lo, hi })
+            }
             Ty::Bool | Ty::Int(_) => {
                 let a = self.addr(m);
                 let mt = mem_type(t)?;
@@ -632,6 +681,19 @@ impl<'m> Tr<'_, 'm> {
 
     fn store(&mut self, m: &Mem, t: &Ty, v: Val) -> R<()> {
         match (t, v) {
+            (Ty::Int(i), Val::W(x)) if is_wide(*i) => {
+                let a = self.addr(m);
+                for (k, h) in [x.lo, x.hi].into_iter().enumerate() {
+                    self.b.push(Inst::St {
+                        sp: m.sp,
+                        mt: Mt::U64,
+                        a,
+                        off: m.off as i64 + 8 * k as i64,
+                        v: Src::Reg(h),
+                    });
+                }
+                Ok(())
+            }
             (Ty::Bool | Ty::Int(_), Val::S(x)) => {
                 let a = self.addr(m);
                 let mt = mem_type(t)?;
@@ -669,9 +731,12 @@ impl<'m> Tr<'_, 'm> {
 
     // ---- constants
 
-    fn int_const(&mut self, i: Int, v: i128) -> R<Reg> {
+    fn int_const(&mut self, i: Int, v: i128) -> R<Val> {
+        if is_wide(i) {
+            return Ok(Val::W(wide::imm(self.b, v as u128)));
+        }
         let c = scalar_class(&Ty::Int(i)).ok_or_else(|| format!("a {}-bit integer", i.bits()))?;
-        Ok(self.b.imm(c, reg_bits(i, v)))
+        Ok(Val::S(self.b.imm(c, reg_bits(i, v))))
     }
 
     fn bool_const(&mut self, b: bool) -> Reg {
@@ -680,7 +745,7 @@ impl<'m> Tr<'_, 'm> {
 
     fn const_val(&mut self, v: &ConstVal, t: &Ty) -> R<Val> {
         Ok(match (v, t) {
-            (ConstVal::Int(x), Ty::Int(i)) => Val::S(self.int_const(*i, *x)?),
+            (ConstVal::Int(x), Ty::Int(i)) => self.int_const(*i, *x)?,
             (ConstVal::Bool(b), Ty::Bool) => Val::S(self.bool_const(*b)),
             (ConstVal::Array(vs), Ty::Array(e, n)) if vs.len() as u64 == *n => {
                 Val::Agg(vs.iter().map(|v| self.const_val(v, e)).collect::<R<_>>()?)
@@ -837,6 +902,9 @@ impl<'m> Tr<'_, 'm> {
 
     fn switch(&mut self, scrutinee: &'m Expr, arms: &'m [Arm]) -> R<()> {
         let it = scrutinee.ty.int().ok_or("a switch on a non-integer")?;
+        if is_wide(it) {
+            return self.switch_wide(scrutinee, arms);
+        }
         let v = self.eval_scalar(scrutinee)?;
         let merge = self.b.label();
         let mut seen = HashSet::new();
@@ -863,6 +931,41 @@ impl<'m> Tr<'_, 'm> {
         let trap = self.b.label();
         let default = default.unwrap_or(trap);
         self.dispatch(it, v, &keys, default);
+        for (arm, &l) in arms.iter().zip(&labels) {
+            self.b.place(l);
+            self.block(&arm.body)?;
+            self.b.goto(merge);
+        }
+        self.b.place(trap);
+        self.b.push(Inst::Trap);
+        self.b.place(merge);
+        Ok(())
+    }
+
+    /// A switch on a 128-bit value: a compare for each case, in the arms' order
+    fn switch_wide(&mut self, scrutinee: &'m Expr, arms: &'m [Arm]) -> R<()> {
+        let v = self.eval(scrutinee)?.w()?;
+        let merge = self.b.label();
+        let mut seen = HashSet::new();
+        let mut default = None;
+        let mut labels = Vec::new();
+        for arm in arms {
+            let l = self.b.label();
+            for &c in &arm.cases {
+                // a value an earlier arm takes never reaches this one, as in Rust
+                if seen.insert(c as u128) {
+                    let k = wide::imm(self.b, c as u128);
+                    let hit = wide::cmp(self.b, Cmp::Eq, false, v, k);
+                    self.b.branch(hit, true, l);
+                }
+            }
+            if arm.default && default.is_none() {
+                default = Some(l);
+            }
+            labels.push(l);
+        }
+        let trap = self.b.label();
+        self.b.goto(default.unwrap_or(trap));
         for (arm, &l) in arms.iter().zip(&labels) {
             self.b.place(l);
             self.block(&arm.body)?;
@@ -939,8 +1042,17 @@ impl<'m> Tr<'_, 'm> {
 
     /// An index expression as a 64-bit index, trapping when out of `n`, as Rust panics
     fn index_value(&mut self, i: &'m Expr, n: u64) -> R<Reg> {
-        let v = self.eval_scalar(i)?;
         let it = i.ty.int().ok_or("an index that is not an integer")?;
+        if is_wide(it) {
+            // past 64 bits, or negative, is out of range of any array
+            let v = self.eval(i)?.w()?;
+            let high = self.b.setp(Cmp::Ne, It::U64, v.hi, 0u64);
+            self.b.push(Inst::TrapIf { p: high });
+            let oob = self.b.setp(Cmp::Ge, It::U64, v.lo, n);
+            self.b.push(Inst::TrapIf { p: oob });
+            return Ok(v.lo);
+        }
+        let v = self.eval_scalar(i)?;
         let v = match (it.bits(), it.signed()) {
             (64, _) => v,
             (_, true) => self.b.cvt(It::S64, It::S32, v),
@@ -1128,7 +1240,7 @@ impl<'m> Tr<'_, 'm> {
         match &e.kind {
             ExprKind::Int(v) => {
                 let i = e.ty.int().ok_or("an integer literal of no integer type")?;
-                Ok(Val::S(self.int_const(i, *v)?))
+                self.int_const(i, *v)
             }
             ExprKind::Bool(b) => Ok(Val::S(self.bool_const(*b))),
             ExprKind::Local(_) | ExprKind::Const(_) | ExprKind::Index(..) | ExprKind::Field(..) => {
@@ -1153,7 +1265,15 @@ impl<'m> Tr<'_, 'm> {
                 }
             }
             ExprKind::Unary(op, x) => {
-                let v = self.eval_scalar(x)?;
+                let v = self.eval(x)?;
+                if let Val::W(w) = v {
+                    return Ok(Val::W(match op {
+                        UnOp::BitNot => wide::not(self.b, w),
+                        UnOp::Neg => wide::neg(self.b, w),
+                        UnOp::Not => return Err("a logical not of an integer".into()),
+                    }));
+                }
+                let v = v.s()?;
                 Ok(Val::S(match op {
                     UnOp::Not => self.b.pnot(v),
                     UnOp::BitNot => {
@@ -1169,14 +1289,14 @@ impl<'m> Tr<'_, 'm> {
                 }))
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e),
-            ExprKind::Intrinsic(k, args) => self.intrinsic(*k, args).map(Val::S),
+            ExprKind::Intrinsic(k, args) => self.intrinsic(*k, args),
             ExprKind::Cast(x) => {
                 let v = self.eval(x)?;
                 if x.ty == e.ty {
                     return Ok(v);
                 }
                 let to = e.ty.int().ok_or_else(|| format!("a cast to {:?}", e.ty))?;
-                self.cast(v.s()?, &x.ty, to).map(Val::S)
+                self.cast_val(v, &x.ty, to)
             }
             ExprKind::Call { func, args, .. } => self.call(func, args),
             ExprKind::Sink(s) => {
@@ -1249,7 +1369,24 @@ impl<'m> Tr<'_, 'm> {
         }
     }
 
-    /// `v` of type `from` converted to `to` as `as` converts
+    /// `v` of type `from` converted to `to` as `as` converts, either side maybe 128 bits:
+    /// a narrower value extends by its own signedness, a wider one keeps its low bits
+    fn cast_val(&mut self, v: Val, from: &Ty, to: Int) -> R<Val> {
+        let from_wide = matches!(from, Ty::Int(i) if is_wide(*i));
+        Ok(match (from_wide, is_wide(to)) {
+            (true, true) => v,
+            (true, false) => Val::S(self.cast(v.w()?.lo, &Ty::Int(Int::U64), to)?),
+            (false, true) => {
+                let signed = matches!(from, Ty::Int(i) if i.signed());
+                let via = if signed { Int::I64 } else { Int::U64 };
+                let v64 = self.cast(v.s()?, from, via)?;
+                Val::W(wide::extend(self.b, v64, signed))
+            }
+            (false, false) => Val::S(self.cast(v.s()?, from, to)?),
+        })
+    }
+
+    /// `v` of type `from` converted to `to` as `as` converts, both at most 64 bits
     fn cast(&mut self, v: Reg, from: &Ty, to: Int) -> R<Reg> {
         let to_wide = to.bits() == 64;
         let from = match from {
@@ -1278,6 +1415,7 @@ impl<'m> Tr<'_, 'm> {
     fn select_val(&mut self, c: Reg, x: &Val, y: &Val) -> R<Val> {
         Ok(match (x, y) {
             (Val::S(a), Val::S(b)) => Val::S(self.select(c, *a, *b)?),
+            (Val::W(a), Val::W(b)) => Val::W(wide::select(self.b, c, *a, *b)),
             (Val::Agg(xs), Val::Agg(ys)) if xs.len() == ys.len() => Val::Agg(
                 xs.iter()
                     .zip(ys)
@@ -1309,21 +1447,26 @@ impl<'m> Tr<'_, 'm> {
         if matches!(op, BinOp::And | BinOp::Or) {
             return self.short_circuit(op == BinOp::And, l, r).map(Val::S);
         }
-        if op.is_cmp() && scalar_class(&l.ty).is_none() {
+        if op.is_cmp() && !is_scalar(&l.ty) {
             let x = self.eval(l)?;
             let y = self.eval(r)?;
             return self.compare_agg(op, &l.ty, &x, &y).map(Val::S);
         }
-        let x = self.eval_scalar(l)?;
+        let x = self.eval(l)?;
         if matches!(op, BinOp::Shl | BinOp::Shr) {
             let i = e.ty.int().ok_or("a shift of a non-integer")?;
             let amount = self.shift_amount(i, r)?;
-            return Ok(Val::S(self.shift(op == BinOp::Shr, i, x, amount)));
+            return self.shift_val(op == BinOp::Shr, i, x, amount);
         }
-        let y = self.eval_scalar(r)?;
+        let y = self.eval(r)?;
         if op.is_cmp() {
-            return self.compare(op, &l.ty, x, y).map(Val::S);
+            return self.compare_val(op, &l.ty, &x, &y).map(Val::S);
         }
+        if let (Val::W(x), Val::W(y)) = (&x, &y) {
+            let i = l.ty.int().ok_or("a 128-bit operation of a non-integer")?;
+            return self.wide_binary(op, i, *x, *y).map(Val::W);
+        }
+        let (x, y) = (x.s()?, y.s()?);
         if l.ty == Ty::Bool {
             let p = match op {
                 BinOp::BitAnd => PLogic::And,
@@ -1359,6 +1502,24 @@ impl<'m> Tr<'_, 'm> {
         }))
     }
 
+    /// `x op y` of 128-bit integers of type `i`
+    fn wide_binary(&mut self, op: BinOp, i: Int, x: Wide, y: Wide) -> R<Wide> {
+        let b = &mut *self.b;
+        Ok(match op {
+            BinOp::Add => wide::add(b, x, y),
+            BinOp::Sub => wide::sub(b, x, y),
+            BinOp::Mul => wide::mul(b, x, y),
+            BinOp::Div | BinOp::Rem => {
+                let helpers = &mut self.data.helpers;
+                wide::divide(b, helpers, i.signed(), op == BinOp::Rem, false, x, y)
+            }
+            BinOp::BitAnd => wide::bitwise(b, Op2::And, x, y),
+            BinOp::BitOr => wide::bitwise(b, Op2::Or, x, y),
+            BinOp::BitXor => wide::bitwise(b, Op2::Xor, x, y),
+            _ => return Err(format!("{op:?} of 128-bit integers")),
+        })
+    }
+
     /// The amount of a shift of a value of type `i`, masked to the width as Rust's release
     /// builds and wrapping_shl/shr do: an immediate when it is a literal
     fn shift_amount(&mut self, i: Int, n: &'m Expr) -> R<Src> {
@@ -1366,13 +1527,30 @@ impl<'m> Tr<'_, 'm> {
         if let ExprKind::Int(a) = n.kind {
             return Ok(Src::Imm((a as u64) & mask));
         }
-        let v = self.eval_scalar(n)?;
+        // only the amount's low bits count, as for a 128-bit amount's low half
+        let v = match self.eval(n)? {
+            Val::W(w) => w.lo,
+            v => v.s()?,
+        };
         let v = match v.class {
             Class::B64 => self.b.cvt(It::U32, It::U64, v),
             Class::B32 => v,
             Class::Pred => return Err("a shift by a bool".into()),
         };
         Ok(Src::Reg(self.b.op2(Op2::And, It::U32, v, mask)))
+    }
+
+    /// `x << n` or `x >> n` of type `i`, the amount from [`Self::shift_amount`]
+    fn shift_val(&mut self, right: bool, i: Int, x: Val, n: Src) -> R<Val> {
+        if is_wide(i) {
+            let x = x.w()?;
+            return Ok(Val::W(if right {
+                wide::shr(self.b, i.signed(), x, n)
+            } else {
+                wide::shl(self.b, x, n)
+            }));
+        }
+        Ok(Val::S(self.shift(right, i, x.s()?, n)))
     }
 
     fn shift(&mut self, right: bool, i: Int, x: Reg, n: Src) -> Reg {
@@ -1385,7 +1563,18 @@ impl<'m> Tr<'_, 'm> {
         }
     }
 
-    /// `x op y` of scalars of type `t`
+    /// `x op y` of scalars of type `t`, 128-bit integers among them
+    fn compare_val(&mut self, op: BinOp, t: &Ty, x: &Val, y: &Val) -> R<Reg> {
+        match (x, y) {
+            (Val::W(x), Val::W(y)) => {
+                let i = t.int().ok_or_else(|| format!("a comparison of {t:?}"))?;
+                Ok(wide::cmp(self.b, cmp(op), i.signed(), *x, *y))
+            }
+            _ => self.compare(op, t, x.s()?, y.s()?),
+        }
+    }
+
+    /// `x op y` of scalars of type `t` that fit a register
     fn compare(&mut self, op: BinOp, t: &Ty, x: Reg, y: Reg) -> R<Reg> {
         if *t == Ty::Bool {
             // false < true, as Rust orders bools
@@ -1443,8 +1632,8 @@ impl<'m> Tr<'_, 'm> {
     /// Rust compares arrays and tuples
     fn compare_agg(&mut self, op: BinOp, t: &Ty, l: &Val, r: &Val) -> R<Reg> {
         let (mut xs, mut ys, mut tys) = (Vec::new(), Vec::new(), Vec::new());
-        l.leaves(&mut xs);
-        r.leaves(&mut ys);
+        l.scalars(&mut xs);
+        r.scalars(&mut ys);
         leaf_types(t, &mut tys);
         if xs.len() != ys.len() || xs.len() != tys.len() {
             return Err("a comparison of values of different shapes".into());
@@ -1452,17 +1641,17 @@ impl<'m> Tr<'_, 'm> {
         let eq = |me: &mut Self| -> R<Reg> {
             let mut acc = me.bool_const(true);
             for ((x, y), t) in xs.iter().zip(&ys).zip(&tys) {
-                let e = me.compare(BinOp::Eq, t, *x, *y)?;
+                let e = me.compare_val(BinOp::Eq, t, x, y)?;
                 acc = me.b.plogic(PLogic::And, acc, e);
             }
             Ok(acc)
         };
         // a < b: the first unequal leaf decides
-        let lt = |me: &mut Self, a: &[Reg], b: &[Reg]| -> R<Reg> {
+        let lt = |me: &mut Self, a: &[Val], b: &[Val]| -> R<Reg> {
             let mut acc = me.bool_const(false);
             for k in (0..a.len()).rev() {
-                let less = me.compare(BinOp::Lt, &tys[k], a[k], b[k])?;
-                let same = me.compare(BinOp::Eq, &tys[k], a[k], b[k])?;
+                let less = me.compare_val(BinOp::Lt, &tys[k], &a[k], &b[k])?;
+                let same = me.compare_val(BinOp::Eq, &tys[k], &a[k], &b[k])?;
                 acc = me.select(same, acc, less)?;
             }
             Ok(acc)
@@ -1523,7 +1712,7 @@ impl<'m> Tr<'_, 'm> {
         }
     }
 
-    fn intrinsic(&mut self, k: Intrinsic, args: &'m [Expr]) -> R<Reg> {
+    fn intrinsic(&mut self, k: Intrinsic, args: &'m [Expr]) -> R<Val> {
         let arity = match k {
             Intrinsic::Abs
             | Intrinsic::CountOnes
@@ -1538,19 +1727,25 @@ impl<'m> Tr<'_, 'm> {
             .ty
             .int()
             .ok_or("an integer method of a non-integer")?;
-        let t = it(i);
-        let x = self.eval_scalar(&args[0])?;
+        let x = self.eval(&args[0])?;
         if let Intrinsic::WrappingShl | Intrinsic::WrappingShr = k {
             let n = self.shift_amount(i, &args[1])?;
-            return Ok(self.shift(k == Intrinsic::WrappingShr, i, x, n));
+            return self.shift_val(k == Intrinsic::WrappingShr, i, x, n);
         }
         let y = if arity == 2 {
-            Some(self.eval_scalar(&args[1])?)
+            Some(self.eval(&args[1])?)
         } else {
             None
         };
+        if is_wide(i) {
+            let y = y.map(|y| y.w()).transpose()?;
+            return self.wide_intrinsic(k, i, x.w()?, y);
+        }
+        let t = it(i);
+        let x = x.s()?;
+        let y = y.map(|y| y.s()).transpose()?;
         let y2 = || y.ok_or_else(|| "a missing argument".to_string());
-        Ok(match k {
+        Ok(Val::S(match k {
             Intrinsic::WrappingShl | Intrinsic::WrappingShr => unreachable!("handled above"),
             Intrinsic::DivEuclid => self.divide(i, false, true, x, y2()?),
             Intrinsic::RemEuclid => self.divide(i, true, true, x, y2()?),
@@ -1595,6 +1790,36 @@ impl<'m> Tr<'_, 'm> {
                     }
                 }
             }
+        }))
+    }
+
+    /// An intrinsic of a 128-bit integer `x` of type `i`, with `y` when it takes two
+    fn wide_intrinsic(&mut self, k: Intrinsic, i: Int, x: Wide, y: Option<Wide>) -> R<Val> {
+        let y2 = || y.ok_or_else(|| "a missing argument".to_string());
+        let b = &mut *self.b;
+        Ok(match k {
+            Intrinsic::WrappingShl | Intrinsic::WrappingShr => unreachable!("handled above"),
+            Intrinsic::DivEuclid | Intrinsic::RemEuclid => {
+                let rem = k == Intrinsic::RemEuclid;
+                let helpers = &mut self.data.helpers;
+                Val::W(wide::divide(b, helpers, i.signed(), rem, true, x, y2()?))
+            }
+            Intrinsic::Min | Intrinsic::Max => {
+                let y = y2()?;
+                // y when it orders strictly before (min) or after (max), else x, as Rust picks
+                let c = if k == Intrinsic::Min {
+                    Cmp::Lt
+                } else {
+                    Cmp::Gt
+                };
+                let pick_y = wide::cmp(b, c, i.signed(), y, x);
+                Val::W(wide::select(b, pick_y, y, x))
+            }
+            Intrinsic::Abs if !i.signed() => Val::W(x),
+            Intrinsic::Abs => Val::W(wide::abs(b, x)),
+            Intrinsic::CountOnes => Val::S(wide::popc(b, x)),
+            Intrinsic::LeadingZeros => Val::S(wide::clz(b, x)),
+            Intrinsic::TrailingZeros => Val::S(wide::ctz(b, x)),
         })
     }
 

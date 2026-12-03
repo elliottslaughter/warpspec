@@ -3,8 +3,8 @@
 //! compiling. The cache key covers everything that changes the output: the source, the
 //! target, the options and NVRTC's own version
 //!
-//! Without NVRTC, [`compile_direct`] writes the same kernels as PTX with warpspec-ptx, which
-//! the driver compiles when it loads them
+//! [`compile_direct`] writes the same kernels as PTX with warpspec-ptx instead, with no NVRTC,
+//! which the driver compiles when it loads them
 
 use std::fmt;
 use std::path::Path;
@@ -13,7 +13,6 @@ use std::time::Instant;
 use sha2::{Digest, Sha256};
 
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
-use warpspec_lir::ir::Module;
 use warpspec_ptx::Target;
 
 use crate::nvrtc::{Nvrtc, NvrtcError};
@@ -40,7 +39,7 @@ pub struct Kernels {
 pub enum Compiler {
     /// NVRTC, of this version as `major.minor`
     Nvrtc(String),
-    /// warpspec-ptx's direct PTX emitter, the fallback when there is no NVRTC
+    /// warpspec-ptx's direct PTX emitter, which needs no NVRTC
     DirectPtx,
 }
 
@@ -243,27 +242,20 @@ pub fn compile_program(
     })
 }
 
-/// The kernels of `model` for `arch` written as PTX by warpspec-ptx from `lir`, the model's
-/// IR (`warpspec_lir::lower` of the generator's Rust), with no NVRTC; the driver compiles the
-/// PTX when the search loads it. The PTX goes into `cache`, a directory, under a hash of
-/// itself, so an entry never goes stale and a hit says only that this exact PTX was made
-/// before
+/// The kernels of `model` for `arch` written as PTX by warpspec-ptx from `rs`, the
+/// generator's Rust model, with no NVRTC; the driver compiles the PTX when the search loads
+/// it. The PTX goes into `cache`, a directory, under a hash of what decides it: the Rust, the
+/// arch, the state's width and the emitter's sources ([`warpspec_ptx::SOURCES`]), so a second
+/// check of the same model reads it back without lowering or emitting again. Lowering and
+/// emitting recurse as deeply as the model's expressions nest, so a large model needs a
+/// thread with a large stack
 pub fn compile_direct(
     model: &Model,
-    lir: &Module,
+    rs: &str,
     arch: &str,
     cache: Option<&Path>,
 ) -> Result<Kernels, CompileError> {
     let start = Instant::now();
-    if lir.meta.words != model.meta.words as u64 {
-        return Err(CompileError::Direct(Blocker::construct(
-            warpspec_ptx::BACKEND,
-            format!(
-                "the IR has {} words per state and the metadata {}",
-                lir.meta.words, model.meta.words
-            ),
-        )));
-    }
     let target = Target::parse(arch).ok_or_else(|| {
         CompileError::Direct(
             Blocker::new(
@@ -278,10 +270,10 @@ pub fn compile_direct(
             .about(SubjectKind::Env, "WARPSPEC_ARCH"),
         )
     })?;
-    let ptx = warpspec_ptx::emit(lir, target).map_err(CompileError::Direct)?;
+    let words = model.meta.words.to_string();
     let key = {
         let mut h = Sha256::new();
-        for part in ["warpspec-ptx", arch, &ptx] {
+        for part in ["warpspec-ptx", warpspec_ptx::SOURCES, arch, &words, rs] {
             h.update((part.len() as u64).to_le_bytes());
             h.update(part.as_bytes());
         }
@@ -291,25 +283,39 @@ pub fn compile_direct(
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
     };
-    let cached = cache.is_some_and(|dir| dir.join(format!("{key}.ptx")).is_file());
-    if let Some(dir) = cache
-        && !cached
-    {
-        // a cache that cannot be written costs nothing: the PTX is in hand
-        let _ = write_cached(dir, &key, None, Some(&ptx));
-    }
-    Ok(Kernels {
+    let kernels = |ptx: String, cached: bool| Kernels {
         model: model.clone(),
         // the emitter writes only the search's kernels, bfs.cuh's
         program: Program::Search,
         arch: arch.to_string(),
         cubin: None,
         ptx: Some(ptx),
-        key,
+        key: key.clone(),
         cached,
         compile_s: start.elapsed().as_secs_f64(),
         compiler: Compiler::DirectPtx,
-    })
+    };
+    if let Some(dir) = cache
+        && let Some((_, Some(ptx))) = read_cached(dir, &key)
+    {
+        return Ok(kernels(ptx, true));
+    }
+    let lir = warpspec_lir::lower(rs).map_err(CompileError::Direct)?;
+    if lir.meta.words != model.meta.words as u64 {
+        return Err(CompileError::Direct(Blocker::construct(
+            warpspec_ptx::BACKEND,
+            format!(
+                "the IR has {} words per state and the metadata {}",
+                lir.meta.words, model.meta.words
+            ),
+        )));
+    }
+    let ptx = warpspec_ptx::emit(&lir, target).map_err(CompileError::Direct)?;
+    if let Some(dir) = cache {
+        // a cache that cannot be written costs nothing: the PTX is in hand
+        let _ = write_cached(dir, &key, None, Some(&ptx));
+    }
+    Ok(kernels(ptx, false))
 }
 
 /// The compute capability a target names, such as 120 for `sm_120`, `compute_120` or

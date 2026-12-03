@@ -6,11 +6,11 @@
 //! and cu/bfs.cuh and compiles that in-process with NVRTC, which [`nvrtc`] loads at run time,
 //! caching the PTX on disk; the search drives the kernels through the CUDA driver API, which
 //! [`driver`] loads the same way. Nothing of CUDA is linked, so warpspec builds and runs
-//! where no toolkit is installed until a check needs the GPU. Where there is a driver but no
-//! NVRTC, [`compile_direct`] writes the search's kernels as PTX with warpspec-ptx instead,
-//! which the driver compiles itself. `--simulate` compiles the model with cu/sim.cuh in place
-//! of cu/bfs.cuh ([`Program::Simulate`]), whose threads each walk one random behavior
-//! ([`sim::run`])
+//! where no toolkit is installed until a check needs the GPU. [`compile_direct`] writes the
+//! search's kernels as PTX with warpspec-ptx instead, which the driver compiles itself: the
+//! CLI's default, which needs no NVRTC at all. `--simulate` compiles the model with NVRTC and
+//! cu/sim.cuh in place of cu/bfs.cuh ([`Program::Simulate`]), whose threads each walk one
+//! random behavior ([`sim::run`])
 
 pub mod compile;
 pub mod driver;

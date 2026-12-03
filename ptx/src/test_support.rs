@@ -5,8 +5,9 @@
 //! whose shuffles read 0 from the absent lanes, so the warp reductions pass each thread's
 //! counters through. Memory is one arena whose regions know their state space and every
 //! access must be aligned and in bounds of a region of its space, as on the device; what PTX
-//! leaves undefined (a zero divisor, `MIN / -1`, a jump-table index out of range) is an error
-//! here rather than some value
+//! leaves undefined (a zero divisor, `MIN / -1`, a jump-table index out of range, a carry
+//! read before an instruction of the same straight-line run sets it) is an error here rather
+//! than some value
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -229,15 +230,24 @@ impl<'m, 'h> Machine<'m, 'h> {
 
     /// Calls device function `name` with `args`, giving its return value
     pub fn call(&mut self, name: &str, args: &[u64]) -> R<Option<u64>> {
+        let vs = self.call_n(name, args)?;
+        if vs.len() > 1 {
+            return undefined(format!("{name} returns {} values", vs.len()));
+        }
+        Ok(vs.first().copied())
+    }
+
+    /// Calls device function `name` with `args`, giving its return values
+    pub fn call_n(&mut self, name: &str, args: &[u64]) -> R<Vec<u64>> {
         if let Some(h) = self.hooks.get_mut(name) {
-            return Ok(Some(h(&mut self.mem, args)));
+            return Ok(vec![h(&mut self.mem, args)]);
         }
         let code = self
             .code
             .get(name)
             .ok_or_else(|| Stop::Undefined(format!("no function {name}")))?;
         let f = code.f;
-        let Kind::Func { params, ret } = &f.kind else {
+        let Kind::Func { params, rets } = &f.kind else {
             return undefined(format!("{name} is a kernel"));
         };
         if params.len() != args.len() {
@@ -247,9 +257,8 @@ impl<'m, 'h> Machine<'m, 'h> {
         for (p, &a) in params.iter().zip(args) {
             regs.set(*p, a);
         }
-        let ret = *ret;
         self.run(f, &mut regs, &[])?;
-        Ok(ret.map(|r| regs.get(r)))
+        Ok(rets.iter().map(|&r| regs.get(r)).collect())
     }
 
     /// Launches kernel `name` on `threads` threads, one after another, with `params` in the
@@ -307,6 +316,9 @@ impl<'m, 'h> Machine<'m, 'h> {
         let labels = Rc::clone(&self.code[f.name.as_str()].labels);
         let insts = &f.body.insts;
         let mut pc = 0;
+        // the carry flag, unset at a label or a call: the emitter reads it only right after
+        // the instruction that sets it
+        let mut cc: Option<bool> = None;
         while pc < insts.len() {
             if self.fuel == 0 {
                 return Err(Stop::OutOfFuel);
@@ -335,6 +347,36 @@ impl<'m, 'h> Machine<'m, 'h> {
                 }
                 Inst::Op2 { op, t, d, a, b } => {
                     let v = op2(*op, *t, Self::src(regs, *a, 64), Self::src(regs, *b, 64))?;
+                    regs.set(*d, v);
+                }
+                Inst::Carry { op, d, a, b } => {
+                    let (x, y) = (Self::src(regs, *a, 64), Self::src(regs, *b, 64));
+                    let cin = if op.cin {
+                        match cc {
+                            Some(c) => u64::from(c),
+                            None => return undefined("a carry read before it is set"),
+                        }
+                    } else {
+                        0
+                    };
+                    let (v, out) = if op.sub {
+                        let (v1, o1) = x.overflowing_sub(y);
+                        let (v2, o2) = v1.overflowing_sub(cin);
+                        (v2, o1 || o2)
+                    } else {
+                        let (v1, o1) = x.overflowing_add(y);
+                        let (v2, o2) = v1.overflowing_add(cin);
+                        (v2, o1 || o2)
+                    };
+                    if op.cout {
+                        cc = Some(out);
+                    }
+                    regs.set(*d, v);
+                }
+                Inst::MadLo { d, a, b, c } => {
+                    let v = Self::src(regs, *a, 64)
+                        .wrapping_mul(Self::src(regs, *b, 64))
+                        .wrapping_add(Self::src(regs, *c, 64));
                     regs.set(*d, v);
                 }
                 Inst::Bfe { t, d, a, pos, len } => {
@@ -414,7 +456,7 @@ impl<'m, 'h> Machine<'m, 'h> {
                     let x = Self::src(regs, *v, 64);
                     self.mem.store(at, bytes(*mt), *sp, x)?;
                 }
-                Inst::Label(_) => {}
+                Inst::Label(_) => cc = None,
                 Inst::Bra { l, p } => {
                     let go = match p {
                         None => true,
@@ -438,14 +480,15 @@ impl<'m, 'h> Machine<'m, 'h> {
                     }
                 }
                 Inst::Ret => return Ok(()),
-                Inst::Call { ret, f, args } => {
+                Inst::Call { rets, f, args } => {
+                    cc = None;
                     let vals: Vec<u64> = args.iter().map(|a| regs.get(*a)).collect();
-                    let v = self.call(f, &vals)?;
-                    if let Some(r) = ret {
-                        regs.set(
-                            *r,
-                            v.ok_or_else(|| Stop::Undefined(format!("{f}: no value")))?,
-                        );
+                    let vs = self.call_n(f, &vals)?;
+                    if vs.len() != rets.len() {
+                        return undefined(format!("{f}: {} values for {}", vs.len(), rets.len()));
+                    }
+                    for (r, v) in rets.iter().zip(vs) {
+                        regs.set(*r, v);
                     }
                 }
                 Inst::Sreg { d, s } => {
@@ -540,6 +583,8 @@ fn op2(op: Op2, t: It, a: u64, b: u64) -> R<u64> {
         Op2::Add => a.wrapping_add(bm),
         Op2::Sub => a.wrapping_sub(bm),
         Op2::Mul => a.wrapping_mul(bm),
+        Op2::MulHi if t.signed() => ((i128::from(sa) * i128::from(sb)) >> w) as u64,
+        Op2::MulHi => ((u128::from(a) * u128::from(bm)) >> w) as u64,
         Op2::Div | Op2::Rem if bm == 0 => return undefined("a zero divisor"),
         Op2::Div | Op2::Rem if t.signed() && sa == min && sb == -1 => {
             return undefined("MIN / -1");

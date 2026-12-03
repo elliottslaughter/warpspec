@@ -1,9 +1,9 @@
 //! `cargo xtask gen ptx-sweep`: every exhaustive corpus model and every regression fixture
 //! through the direct PTX emitter (warpspec-ptx) and ptxas, with no GPU. The generator writes
 //! each model's Rust and, when the CUDA lowering takes it, its CUDA C++; each model the CUDA
-//! backend could run must emit PTX that ptxas assembles for every arch asked for, or be kept
-//! off by a 128-bit integer, the one blocker the PTX backend adds. Writes
-//! `results/gen/ptx-sweep.tsv`
+//! backend could run, 128-bit integers and all, must emit PTX that ptxas assembles for every
+//! arch asked for. Writes `results/gen/ptx-sweep.tsv`, with the models that hold 128-bit
+//! integers marked
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,10 +36,8 @@ enum Outcome {
     NoModel(String),
     /// The CUDA lowering refused it, so neither CUDA backend runs it
     NotLowerable,
-    /// The PTX emitter refused it with a 128-bit integer, an explicit blocker
-    Wide(String),
-    /// Assembled for every arch
-    Ok { ptx_bytes: usize },
+    /// Assembled for every arch; `wide` when the model holds 128-bit integers
+    Ok { ptx_bytes: usize, wide: bool },
     /// The emitter refused a model the CUDA lowering took, or ptxas refused the PTX
     Failed(String),
 }
@@ -49,8 +47,13 @@ impl Outcome {
         match self {
             Outcome::NoModel(why) => ("no-model", why.clone()),
             Outcome::NotLowerable => ("not-lowerable", String::new()),
-            Outcome::Wide(why) => ("wide-integer", why.clone()),
-            Outcome::Ok { ptx_bytes } => ("ok", format!("{ptx_bytes} bytes")),
+            Outcome::Ok { ptx_bytes, wide } => (
+                "ok",
+                format!(
+                    "{ptx_bytes} bytes{}",
+                    if *wide { ", 128-bit integers" } else { "" }
+                ),
+            ),
             Outcome::Failed(why) => ("FAILED", why.clone()),
         }
     }
@@ -99,13 +102,13 @@ fn sweep_one(opts: &PtxSweepOpts, model: &util::ManifestModel, k: usize) -> Resu
         return Ok(Outcome::NotLowerable);
     }
     let src = fs::read_to_string(&rs)?;
+    let wide = warpspec_lir::lower(&src).is_ok_and(|m| m.widest_int() > 64);
     let mut bytes = 0;
     for arch in &opts.archs {
         let target = warpspec_ptx::Target::parse(arch)
             .ok_or_else(|| eyre!("{arch}: not an arch the PTX emitter targets"))?;
         let ptx = match warpspec_ptx::emit_model(&src, target) {
             Ok(p) => p,
-            Err(b) if b.kind_name() == "wide_integer" => return Ok(Outcome::Wide(b.reason)),
             Err(b) => return Ok(Outcome::Failed(format!("{arch}: {b}"))),
         };
         bytes = ptx.len();
@@ -121,7 +124,10 @@ fn sweep_one(opts: &PtxSweepOpts, model: &util::ManifestModel, k: usize) -> Resu
             return Ok(Outcome::Failed(format!("{arch}: {}", one_line(&err))));
         }
     }
-    Ok(Outcome::Ok { ptx_bytes: bytes })
+    Ok(Outcome::Ok {
+        ptx_bytes: bytes,
+        wide,
+    })
 }
 
 /// Runs the sweep; false when any model failed
@@ -154,8 +160,10 @@ pub fn ptx_sweep(root: &Path, opts: &PtxSweepOpts) -> Result<bool> {
     for (m, o) in models.iter().zip(outcomes) {
         let o = o?;
         match o {
-            Outcome::Ok { .. } => ok += 1,
-            Outcome::Wide(_) => wide += 1,
+            Outcome::Ok { wide: w, .. } => {
+                ok += 1;
+                wide += usize::from(w);
+            }
             Outcome::Failed(_) => failed += 1,
             _ => {}
         }
@@ -164,7 +172,7 @@ pub fn ptx_sweep(root: &Path, opts: &PtxSweepOpts) -> Result<bool> {
     }
     util::write_lines(&opts.tsv, &lines)?;
     say(&format!(
-        "{ok} assembled for {}, {wide} kept off by 128-bit integers, {failed} failed, of {} models; {}",
+        "{ok} assembled for {} ({wide} with 128-bit integers), {failed} failed, of {} models; {}",
         opts.archs.join(", "),
         models.len(),
         opts.tsv.display()
