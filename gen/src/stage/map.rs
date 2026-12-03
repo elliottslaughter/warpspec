@@ -409,6 +409,92 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// Where TLC stops comparing `a` with the constant `b`, as (sure, unsure). Two tuples of
+    /// one length compare element by element up to the first that differs, so a clash within
+    /// one is reached only where every earlier element is equal; any other runtime function
+    /// or set is looked into only where it is compared, so a clash inside one is unsure
+    fn clash_with(&self, cx: &mut Cx, a: &V, b: &CV) -> R<(V, V)> {
+        let no = || V::C(CV::Bool(false));
+        match (a, b) {
+            (V::C(_) | V::E(..), _) => Ok((self.cmp_clash(cx, a, &V::C(b.clone()))?, no())),
+            (V::Tup(xs), CV::Tup(ys)) if xs.len() == ys.len() => {
+                let (mut sure, mut unsure, mut reached) = (no(), no(), V::C(CV::Bool(true)));
+                for (x, y) in xs.iter().zip(ys) {
+                    let (s, u) = self.clash_with(cx, x, y)?;
+                    let s = self.and(cx, reached.clone(), s)?;
+                    let u = self.and(cx, reached.clone(), u)?;
+                    sure = self.or(cx, sure, s)?;
+                    unsure = self.or(cx, unsure, u)?;
+                    let same = self.eq(cx, x, &V::C(y.clone()))?;
+                    reached = self.and(cx, reached, same)?;
+                    if matches!(reached, V::C(CV::Bool(false))) {
+                        break;
+                    }
+                }
+                Ok((sure, unsure))
+            }
+            // tuples of two lengths are unequal before any element is compared
+            (V::Tup(_), CV::Tup(_)) => Ok((no(), no())),
+            _ => {
+                let Some(k) = v_class(a) else {
+                    return Err(format!("comparing {a:?} with {b}"));
+                };
+                let c = cv_class(b);
+                if clashes(k, c) {
+                    Ok((V::C(CV::Bool(true)), no()))
+                } else if k == c && matches!(k, Class::Fun | Class::Set) {
+                    Ok((no(), V::C(CV::Bool(true))))
+                } else {
+                    Ok((no(), no()))
+                }
+            }
+        }
+    }
+
+    /// Raises TLC's error comparing two sets, bitsets `x` and `y` over `u`, where it compares
+    /// members it cannot: sets of one size compare their members in order, as two maps'
+    /// domains do (`keys_clash`). Nothing is checked unless members of clashing kinds may
+    /// meet, so sets of one scalar kind cost nothing
+    pub(super) fn set_eq_clash(
+        &self,
+        cx: &mut Cx,
+        u: &Univ,
+        x: &[(String, u64)],
+        y: &[(String, u64)],
+    ) -> R<()> {
+        /// The most pairs of functions or sets looked into for a clash within
+        const MAX_PAIRS: usize = 1 << 16;
+        let by = key_classes(u);
+        let held = |ws: &[(String, u64)], ix: &[usize]| -> Vec<usize> {
+            ix.iter().copied().filter(|&i| may(ws, i)).collect()
+        };
+        let mut meet = false;
+        for (a, ai) in &by {
+            let xi = held(x, ai);
+            if xi.is_empty() {
+                continue;
+            }
+            for (b, bi) in &by {
+                let yi = held(y, bi);
+                if yi.is_empty() {
+                    continue;
+                }
+                meet |= clashes(*a, *b)
+                    || (a == b
+                        && matches!(a, Class::Fun | Class::Set)
+                        && xi.len() * yi.len() <= MAX_PAIRS
+                        && xi.iter().any(|&i| {
+                            yi.iter().any(|&j| tlc_eq(&u.list[i], &u.list[j]).is_none())
+                        }));
+            }
+        }
+        if !meet {
+            return Ok(());
+        }
+        let r = self.keys_clash(cx, u, x, y)?;
+        self.raise_sure(cx, r)
+    }
+
     /// Whether key `i` is in the domain, as a boolean
     pub(super) fn dom_bit(&self, cx: &mut Cx, dom: &[(String, u64)], i: usize) -> V {
         let (code, m) = &dom[i / 64];
@@ -517,11 +603,15 @@ impl<'a> Gen<'a> {
                 (ws, vs)
             }
             V::E(u, c) => {
-                // one of several constant functions: each one's map, chosen by which it is
+                // one of several constant functions: each one's map, chosen by which it is; a
+                // member with a key outside `keys` stops the run only where it is the one held
                 let mut acc: Option<V> = None;
                 for (i, x) in u.list.iter().enumerate().rev() {
-                    let hit = V::B(self.t(cx, "bool", format!("{c} == {i}")));
-                    let Some((d, vs)) = self.as_map(cx, &V::C(x.clone()), keys)? else {
+                    let cs = format!("{c} == {i}");
+                    let hit = V::B(self.t(cx, "bool", cs.clone()));
+                    let one =
+                        Self::under(cx, &cs, true, |cx| self.as_map(cx, &V::C(x.clone()), keys))?;
+                    let Some((d, vs)) = one else {
                         // a member that is no function is never a function's value
                         return Ok(None);
                     };
@@ -725,23 +815,31 @@ impl<'a> Gen<'a> {
             }
             (None, _) => return Err(format!("an EXCEPT key {key:?} of no known kind")),
         };
-        let mut clash = V::C(CV::Bool(false));
         let mut other = V::C(CV::Bool(false));
         for (c, is) in &kinds {
-            let bad: Vec<usize> = (0..keys.len())
-                .filter(|&i| clashes(*c, cv_class(&keys.list[i])))
-                .collect();
-            let held = self.holds_any(cx, &dom, &bad);
-            let hit = self.and(cx, is.clone(), held)?;
-            clash = self.or(cx, clash, hit)?;
             if *c != Class::Int {
                 other = self.or(cx, other, is.clone())?;
             }
         }
-        if !matches!(clash, V::C(CV::Bool(false))) {
-            let ok = self.not(cx, clash)?;
-            self.check(cx, bv(&ok)?, Kind::Error);
+        // the domain's keys compare with one another without error, so a key equal to one
+        // never clashes with another, and the order TLC looks them up in does not matter
+        let mut sure = V::C(CV::Bool(false));
+        let mut unsure = V::C(CV::Bool(false));
+        for (i, k) in keys.list.iter().enumerate() {
+            if !may(&dom, i) {
+                continue;
+            }
+            let (s, u) = self.clash_with(cx, key, k)?;
+            if matches!((&s, &u), (V::C(CV::Bool(false)), V::C(CV::Bool(false)))) {
+                continue;
+            }
+            let bit = self.dom_bit(cx, &dom, i);
+            let s = self.and(cx, bit.clone(), s)?;
+            let u = self.and(cx, bit, u)?;
+            sure = self.or(cx, sure, s)?;
+            unsure = self.or(cx, unsure, u)?;
         }
+        self.raise_sure(cx, (sure, unsure))?;
         // on an empty domain TLC stops for such a key on the tuple <<>> but not on a function
         // built empty, which the run does not tell apart
         if !matches!(other, V::C(CV::Bool(false))) {

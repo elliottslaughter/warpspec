@@ -445,6 +445,14 @@ pub struct Gen<'a> {
     pub bits: RefCell<HashMap<String, (String, u32)>>,
 }
 
+/// The most values of a runtime key `[x \in S |-> e][k]` evaluates e at, each under the test
+/// that k is it, rather than building the function
+const MAX_KEYS: usize = 64;
+
+/// The same where building a constant function fails at a key other than the one applied,
+/// which TLC never evaluates
+const MAX_WIDE_KEYS: usize = 4096;
+
 /// Staging unrolls every call, so recursion must bottom out on generation-time values;
 /// this many nested calls means it recurses on a runtime value and never will
 const MAX_CALL_DEPTH: u32 = 256;
@@ -1513,10 +1521,17 @@ impl<'a> Gen<'a> {
                     _ => unreachable!(),
                 };
                 if !self.fits(a, &u)? || !self.fits(b, &u)? {
+                    // TLC still compares their members, and stops on two it cannot compare
+                    if let Some(w) = self.join_univ(a, b) {
+                        let x = self.to_mask(cx, a, &w)?;
+                        let y = self.to_mask(cx, b, &w)?;
+                        self.set_eq_clash(cx, &w, &x, &y)?;
+                    }
                     return Ok(C(CV::Bool(false)));
                 }
                 let x = self.to_mask(cx, a, &u)?;
                 let y = self.to_mask(cx, b, &u)?;
+                self.set_eq_clash(cx, &u, &x, &y)?;
                 self.masks_eq(cx, &x, &y)?
             }
             (Elems(_), _) | (_, Elems(_)) => {
@@ -2621,7 +2636,11 @@ impl<'a> Gen<'a> {
                 }
                 self.any(cx, hits)
             }
-            Elems(xs) if matches!(x, Map { .. }) => self.map_in_elems(cx, x, xs),
+            // TLC searches a literal in the order the spec writes it, and comparing a map with
+            // a member may raise an error, so the search stops at the first equal member
+            Elems(xs) if matches!(x, Map { .. }) || xs.iter().any(|y| matches!(y, Map { .. })) => {
+                self.map_in_elems(cx, x, xs)
+            }
             Elems(xs) => {
                 let mut acc = C(CV::Bool(false));
                 for y in xs {
@@ -7311,21 +7330,43 @@ impl<'a> Gen<'a> {
                 }
                 // TLC applies `[x \in S |-> e]` to k without building it, also where an
                 // operator returns it: it evaluates e at k alone, and k outside S is its error
-                if let [a] = &args[..]
-                    && let Some((fenv, b, body, hops)) = self.cons_of(cx, env, f, 0)?
-                {
+                let cons = match &args[..] {
+                    [a] => self.cons_of(cx, env, f, 0)?.map(|c| (a, c)),
+                    _ => None,
+                };
+                if let Some((a, (fenv, b, body, hops))) = &cons {
                     let d = self.depth.get();
                     if d + hops >= MAX_CALL_DEPTH {
                         return Err(format!("calls nest past {MAX_CALL_DEPTH}"));
                     }
                     self.depth.set(d + hops);
-                    let r = self.apply_at(cx, env, &fenv, b, body, a);
+                    let r = self.apply_at(cx, env, fenv, b, body, a);
                     self.depth.set(d);
                     if let Some(v) = r? {
                         return Ok(v);
                     }
                 }
-                let fv = self.ev(cx, env, f)?;
+                let mark = (cx.stmts.len(), cx.checks.len());
+                let fv = match self.ev(cx, env, f) {
+                    Ok(v) => v,
+                    // a constant function TLC never builds, which fails at a key other than
+                    // the one applied: e at each value the key may take, past the usual limit
+                    Err(m)
+                        if m.starts_with(crate::cv::EVAL_ERROR)
+                            && (cx.stmts.len(), cx.checks.len()) == mark
+                            && let Some((a, (fenv, b, body, _))) = &cons =>
+                    {
+                        let s = self.ev(cx, fenv, &b.set)?;
+                        let k = self.ev(cx, env, a)?;
+                        if !matches!(s, V::C(_)) {
+                            return Err(m);
+                        }
+                        let wide =
+                            self.apply_cons(cx, fenv, &b.names[0], &s, &k, body, MAX_WIDE_KEYS)?;
+                        return wide.ok_or(m);
+                    }
+                    Err(m) => return Err(m),
+                };
                 let mut ks = Vec::new();
                 for a in args {
                     ks.push(self.ev(cx, env, a)?);
@@ -7417,7 +7458,7 @@ impl<'a> Gen<'a> {
     ) -> R<Option<V>> {
         let s = self.ev(cx, fenv, &b.set)?;
         let k = self.ev(cx, env, a)?;
-        if let Some(v) = self.apply_cons(cx, fenv, &b.names[0], &s, &k, body)? {
+        if let Some(v) = self.apply_cons(cx, fenv, &b.names[0], &s, &k, body, MAX_KEYS)? {
             return Ok(Some(v));
         }
         // a runtime key into a constant domain keeps the function's own bounds
@@ -7442,7 +7483,8 @@ impl<'a> Gen<'a> {
     /// `[x \in S |-> e][k]` as TLC evaluates it, at k alone, taken apart by each constant a
     /// runtime k may be: e is evaluated with x that constant under the test that k is it and
     /// it is in S, so x keeps its own bounds and an error in e is TLC's only there. None when
-    /// k is a constant or may be too many values to take apart
+    /// k is a constant or may be more than `max` values
+    #[allow(clippy::too_many_arguments)]
     fn apply_cons(
         &self,
         cx: &mut Cx,
@@ -7451,13 +7493,12 @@ impl<'a> Gen<'a> {
         s: &V,
         k: &V,
         body: &'a Ast,
+        max: usize,
     ) -> R<Option<V>> {
-        /// The most values of k the generator evaluates e at
-        const MAX_KEYS: usize = 64;
         if matches!(k, V::C(_)) {
             return Ok(None);
         }
-        let Some(ks) = possible(self, k).filter(|ks| ks.len() <= MAX_KEYS) else {
+        let Some(ks) = possible(self, k).filter(|ks| ks.len() <= max) else {
             return Ok(None);
         };
         let mut inside = V::C(CV::Bool(false));

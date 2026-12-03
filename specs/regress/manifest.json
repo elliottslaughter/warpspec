@@ -1721,6 +1721,82 @@
           "result": "evaluation error: LiteralLate"
         }
       ]
+    },
+    {
+      "path": "specs/regress/MapExceptKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapExceptKeyHolds.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapExceptKeyInner.cfg",
+          "result": "evaluation error: Inner"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapDomainEq.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapDomainEqHolds.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapDomainEqClash.cfg",
+          "result": "evaluation error: Clash"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapEnumStore.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapEnumStore.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapLiteralFirst.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapLiteralFirstHolds.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapLiteralFirstLate.cfg",
+          "result": "evaluation error: Late"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapLazyWide.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapLazyWideHolds.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapLazyWideBad.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
     }
   ]
 }
