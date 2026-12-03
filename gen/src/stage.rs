@@ -5011,6 +5011,13 @@ impl<'a> Gen<'a> {
                 };
                 return Err(crate::bundled::override_error(op));
             }
+            crate::bundled::QUALIFIED_NATIVE => {
+                let op = match args {
+                    [Ast::Str(op)] => op.as_str(),
+                    _ => "an operator",
+                };
+                return Err(crate::bundled::qualified_native_error(op));
+            }
             // TLC's output and assertion operators: values only, checks for Assert
             "PrintT" if args.len() == 1 => return Ok(V::C(CV::Bool(true))),
             "Print" if args.len() == 2 => return self.ev(cx, env, &args[1]),
@@ -5162,9 +5169,9 @@ impl<'a> Gen<'a> {
                         .collect(),
                 )))
             }
-            // a function on 1..n, such as `[1..2 -> S]`'s members, is a sequence; packed here
-            // when a bound is known only at run time
-            ("SubSeq", [s, m, k]) if !matches!(s, V::C(_)) && seq_graph(s).is_some() => {
+            // a function on 1..n, such as `[1..2 -> S]`'s members or `[i \in 1..3 |-> i]`, is a
+            // sequence; packed here when it or a bound is known only at run time
+            ("SubSeq", [s, m, k]) if seq_graph(s).is_some() => {
                 let g = seq_graph(s).unwrap_or_default();
                 let mut elem: Option<Ty> = None;
                 for (_, x) in &g {
@@ -7124,16 +7131,58 @@ impl<'a> Gen<'a> {
             return Ok(None);
         }
         let x = self.ev(cx, env, a)?;
+        self.ev_bases(cx, env, s)?;
         let mut acc = V::C(CV::Bool(true));
         for (e, g) in self.domain_of(cx, &x)? {
-            let Some(inside) = self.mem_through(cx, env, &V::C(e), s)? else {
-                return Ok(None);
+            // TLC tests the members of `a` in order and stops at the first outside `s`, so an
+            // element is tested only where it is a member and every earlier one was inside
+            let reach = self.and(cx, acc.clone(), g.clone())?;
+            let tested = match &reach {
+                V::C(CV::Bool(false)) => continue,
+                V::B(cs) => {
+                    let cs = cs.clone();
+                    Self::under(cx, &cs, true, |cx| self.mem_through(cx, env, &V::C(e), s))
+                }
+                _ => self.mem_through(cx, env, &V::C(e), s),
+            };
+            let inside = match tested {
+                Ok(Some(v)) => v,
+                Ok(None) => return Ok(None),
+                // TLC's error where the element is reached, and the test stops there
+                Err(m) if m.starts_with(crate::cv::EVAL_ERROR) && matches!(reach, V::B(_)) => {
+                    let ok = self.not(cx, reach)?;
+                    self.check(cx, bv(&ok)?, Kind::Error);
+                    V::C(CV::Bool(false))
+                }
+                Err(m) => return Err(m),
             };
             let ng = self.not(cx, g)?;
             let ok = self.or(cx, ng, inside)?;
             acc = self.and(cx, acc, ok)?;
         }
         Ok(Some(acc))
+    }
+
+    /// Evaluates the sets that `s`, a set `set_syntax` accepts, is built from, as TLC does
+    /// when it makes `s` a value whose membership it tests lazily, so an error there is TLC's
+    /// error even when no element is tested
+    fn ev_bases(&self, cx: &mut Cx, env: &Env<'a>, s: &'a Ast) -> R<()> {
+        let base = match s {
+            Ast::Prefix("SUBSET", y) => &**y,
+            Ast::SetFilter(b, _) => &b.set,
+            Ast::Ident(n) => {
+                return match self.global_set_def(env, n) {
+                    Some(body) => self.ev_bases(cx, &None, body),
+                    None => Ok(()),
+                };
+            }
+            _ => return Ok(()),
+        };
+        if self.set_syntax(env, base) {
+            self.ev_bases(cx, env, base)
+        } else {
+            self.ev(cx, env, base).map(drop)
+        }
     }
 
     /// Whether `s` is a set `mem_through` reads through

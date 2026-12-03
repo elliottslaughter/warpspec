@@ -344,6 +344,12 @@ fn load(
             skipped.push(inst.module.clone());
             continue;
         }
+        if !inst.name.is_empty() {
+            for g in &mut group {
+                let builtin = uses.builtin_text.contains(&g.name);
+                bundled::refuse_qualified_natives(g, builtin);
+            }
+        }
         // the modules whose names the INSTANCE sees: this one and those it extends
         let mut scope: Vec<&Module> = vec![&m];
         let mut k = 0;

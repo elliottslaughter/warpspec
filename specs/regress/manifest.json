@@ -1484,6 +1484,54 @@
           "stateDepth": 2
         }
       ]
+    },
+    {
+      "path": "specs/regress/SubSeqConst.tla",
+      "models": [
+        {
+          "path": "specs/regress/SubSeqConst.cfg",
+          "result": "success",
+          "distinctStates": 7,
+          "totalStates": 11,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ParamPassOp.tla",
+      "models": [
+        {
+          "path": "specs/regress/ParamPassOp.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ParamVarWith.tla",
+      "models": [
+        {
+          "path": "specs/regress/ParamVarWith.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SubsetLazy.tla",
+      "models": [
+        {
+          "path": "specs/regress/SubsetLazy.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
     }
   ]
 }

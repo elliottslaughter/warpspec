@@ -479,8 +479,9 @@ fn false_assumption_exits_10() {
 }
 
 /// Modules after the root in its file, nested instance paths, a nested module instantiated
-/// with its variables as parameters, operator constants substituted by a LAMBDA, a spec with
-/// only ASSUMEs, and SubSeq of a function on 1..n, each against TLC's counts and exit codes
+/// with its variables as parameters or under an explicit WITH, operator constants substituted
+/// by a LAMBDA and passed on, a spec with only ASSUMEs, SubSeq of a function on 1..n, and a
+/// subset of a filter over Nat, each against TLC's counts and exit codes
 #[test]
 fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
     for (spec, cfg, want) in [
@@ -488,6 +489,10 @@ fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
         ("NestParam", "NestParam", (35, 59, 8)),
         ("AssumeOnly", "AssumeOnly", (0, 0, 0)),
         ("SubSeqFun", "SubSeqFun", (64, 96, 2)),
+        ("SubSeqConst", "SubSeqConst", (7, 11, 2)),
+        ("ParamPassOp", "ParamPassOp", (3, 3, 3)),
+        ("ParamVarWith", "ParamVarWith", (4, 4, 4)),
+        ("SubsetLazy", "SubsetLazy", (2, 4, 1)),
     ] {
         let out = run(&[
             "check",
@@ -515,6 +520,24 @@ fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
         "{}",
         stdout(&out)
     );
+    // TLC evaluates the set a filter ranges over though the subset tested is empty, and
+    // computes Bitwise's shiftR in Java through a named instance too, so neither passes
+    for (spec, want) in [
+        ("AssumeBase", "division by zero in 1 \\div 0"),
+        (
+            "QualNative",
+            "Bitwise!shiftR is computed by TLC in Java, which the generator reproduces only for the operator in scope unqualified, not through a named instance",
+        ),
+    ] {
+        let out = run(&[
+            "check",
+            &format!("specs/regress/{spec}.tla"),
+            &format!("specs/regress/{spec}.cfg"),
+            "--cpu",
+        ]);
+        assert_eq!(out.status.code(), Some(10), "{spec}: {}", stdout(&out));
+        assert!(stdout(&out).contains(want), "{spec}: {}", stdout(&out));
+    }
 }
 
 #[test]

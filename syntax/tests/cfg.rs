@@ -123,8 +123,10 @@ fn every_repo_config_parses() {
     assert_eq!(
         empty,
         [
+            "AssumeBase.cfg",
             "BlockDagTest.cfg",
             "PrintValues.cfg",
+            "QualNative.cfg",
             "SmokeEWD998_SC.cfg",
             "TheoremTuple.cfg",
             "TransitiveClosure.cfg",

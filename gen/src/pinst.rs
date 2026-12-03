@@ -118,8 +118,9 @@ fn param_name(inst: &Instance, p: &str, taken: &HashSet<&str>) -> String {
 /// implicit substitution does: the parameter is renamed to `v!`, which no TLA+ source can
 /// write, in `ps` and in the WITH expressions, and `v <- v!` joins the substitutions, so `v`
 /// in M reads the instance's argument and `v' = e` assigns the variable it names, as for any
-/// substitution that reads a parameter. Returns `inst` and `ps` unchanged when no parameter
-/// names a variable of M
+/// substitution that reads a parameter. An explicit `WITH v <- e` keeps its place, and the
+/// parameter is then read only by the WITH expressions. Returns `inst` and `ps` unchanged when
+/// no parameter names a variable of M
 pub fn variable_params(
     inst: &Instance,
     ps: &[String],
@@ -132,17 +133,16 @@ pub fn variable_params(
     let mut inst = inst.clone();
     let mut ps = ps.to_vec();
     for p in ps.iter_mut().filter(|p| vars.contains(p.as_str())) {
-        if inst.subs.iter().any(|(x, _)| x == p) {
-            return Err(format!(
-                "parameter {p} of INSTANCE {} is also substituted by WITH",
-                inst.module
-            ));
-        }
+        // an explicit `WITH v <- e` replaces the implicit one, and the parameter is then read
+        // only by the WITH expressions
+        let explicit = inst.subs.iter().any(|(x, _)| x == p);
         let fresh = format!("{p}!");
         for (x, e) in &mut inst.subs {
             *e = crate::rename(e, p, &fresh).map_err(|w| format!("WITH {x}: {w}"))?;
         }
-        inst.subs.push((p.clone(), Ast::Ident(fresh.clone())));
+        if !explicit {
+            inst.subs.push((p.clone(), Ast::Ident(fresh.clone())));
+        }
         *p = fresh;
     }
     Ok((inst, ps))
@@ -229,11 +229,7 @@ pub fn expand(inst: &Instance, ps: &[String], group: &[Module]) -> Result<Expand
                 body = crate::rename(&body, p, q).map_err(|w| format!("{}: {w}", d.name))?;
             }
         }
-        let mut err = None;
-        let body = thread(&body, &qs, &arity, &mut err);
-        if let Some(e) = err {
-            return Err(format!("{}: {e}", d.name));
-        }
+        let body = thread(&body, &qs, &arity);
         defs.push(Rc::new(Def {
             name: d.name.clone(),
             params: qs.iter().cloned().chain(d.params.iter().cloned()).collect(),
@@ -269,7 +265,7 @@ pub fn expand(inst: &Instance, ps: &[String], group: &[Module]) -> Result<Expand
 
 /// `a` with the parameters passed first to every call of an instance definition; such a name
 /// is never bound inside `a`, since it holds a `!`
-fn thread(a: &Ast, ps: &[String], arity: &HashMap<String, usize>, err: &mut Option<String>) -> Ast {
+fn thread(a: &Ast, ps: &[String], arity: &HashMap<String, usize>) -> Ast {
     let args = |rest: Vec<Ast>| -> Vec<Ast> {
         ps.iter()
             .map(|p| Ast::Ident(p.clone()))
@@ -277,17 +273,21 @@ fn thread(a: &Ast, ps: &[String], arity: &HashMap<String, usize>, err: &mut Opti
             .collect()
     };
     match a {
-        Ast::Ident(n) if arity.contains_key(n) => {
-            if arity[n] > 0 {
-                // an operator passed as an argument would need the parameters bound in
-                err.get_or_insert(format!("operator {n} is passed as an argument"));
-            }
-            Ast::Apply(n.clone(), args(vec![]))
+        // an operator passed as an argument takes the parameters bound in: `LAMBDA a : n(ps, a)`,
+        // whose names hold a `!`, so they capture nothing
+        Ast::Ident(n) if arity.get(n).is_some_and(|k| *k > 0) => {
+            let fresh: Vec<String> = (1..=arity[n]).map(|i| format!("{n}!/{i}")).collect();
+            let call = Ast::Apply(
+                n.clone(),
+                args(fresh.iter().cloned().map(Ast::Ident).collect()),
+            );
+            Ast::Lambda(fresh, Box::new(call))
         }
+        Ast::Ident(n) if arity.contains_key(n) => Ast::Apply(n.clone(), args(vec![])),
         Ast::Apply(n, xs) if arity.contains_key(n) => Ast::Apply(
             n.clone(),
-            args(xs.iter().map(|x| thread(x, ps, arity, err)).collect()),
+            args(xs.iter().map(|x| thread(x, ps, arity)).collect()),
         ),
-        _ => warpspec_syntax::lower::map_children(a, &mut |x| thread(x, ps, arity, err)),
+        _ => warpspec_syntax::lower::map_children(a, &mut |x| thread(x, ps, arity)),
     }
 }
