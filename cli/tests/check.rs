@@ -506,29 +506,32 @@ fn false_assumption_exits_10() {
     assert_eq!(v["error"]["message"], "Error: ASSUME 1 is false.");
 }
 
-/// The VIEW fails on Init's second state: TLC's exit 75, named for the view rather than for a
-/// successor's encoding, which wider ints cannot fix
+/// The VIEW fails on Init's second state (ViewEvalErrorInit), or on its first, so that no
+/// initial state is kept (ViewEvalErrorNat): TLC's exit 75, named for the view rather than for
+/// a successor's encoding, which wider ints cannot fix
 #[test]
 fn view_error_on_an_initial_state_exits_75() {
-    let out = run(&[
-        "check",
-        "specs/regress/ViewEvalError.tla",
-        "specs/regress/ViewEvalErrorInit.cfg",
-        "--cpu",
-        "--json",
-    ]);
-    let v = json(&out);
-    assert_eq!(out.status.code(), Some(75), "{v}");
-    assert_eq!(v["result"], "error");
-    assert_eq!(v["error"]["kind"], "view_evaluation");
-    assert_eq!(
-        v["error"]["message"],
-        "Error: Evaluating the cfg's VIEW on an initial state failed."
-    );
-    assert!(
-        !v["error"]["hint"].to_string().contains("--int-bits"),
-        "{v}"
-    );
+    for cfg in ["ViewEvalErrorInit", "ViewEvalErrorNat"] {
+        let out = run(&[
+            "check",
+            "specs/regress/ViewEvalError.tla",
+            &format!("specs/regress/{cfg}.cfg"),
+            "--cpu",
+            "--json",
+        ]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(75), "{cfg}: {v}");
+        assert_eq!(v["result"], "error", "{cfg}");
+        assert_eq!(v["error"]["kind"], "view_evaluation", "{cfg}");
+        assert_eq!(
+            v["error"]["message"], "Error: Evaluating the cfg's VIEW on an initial state failed.",
+            "{cfg}"
+        );
+        assert!(
+            !v["error"]["hint"].to_string().contains("--int-bits"),
+            "{cfg}: {v}"
+        );
+    }
 }
 
 #[test]

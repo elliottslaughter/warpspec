@@ -1511,6 +1511,10 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
     loop {
         let width: u64 = cur.iter().map(|v| v.len() as u64).sum();
         if width == 0 {
+            // a view that fails on Init's first state leaves `INIT` empty
+            if seed {
+                init_error::<P>()?;
+            }
             break;
         }
 
