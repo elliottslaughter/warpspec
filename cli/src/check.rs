@@ -15,7 +15,7 @@ use crate::download;
 use crate::eligibility::{self, Gpu};
 use crate::generator::{self, GenFlags, Generated};
 use crate::nvrtc_install;
-use crate::outcome::{Failure, Stop, StopKind, Verdict, parse_runner};
+use crate::outcome::{Diagnostics, Failure, Stop, StopKind, Verdict, parse_runner};
 use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
 use crate::runner::{self, BuildError, BuildPlan, Exe, RunPlan, Search, Simulate};
 use crate::runtime;
@@ -148,6 +148,7 @@ pub struct CheckOptions {
     pub install_nvrtc: bool,
     /// Progress lines on stderr
     pub progress: bool,
+    pub diagnostics: runner::Diagnostics,
 }
 
 /// The spec and cfg, absolute and checked to exist
@@ -239,6 +240,7 @@ fn run_into(
     });
 
     report.continue_search = opts.continue_search;
+    diagnostics_conflict(opts)?;
     let plan = GenPlan {
         gen_bin,
         inputs: inputs.clone(),
@@ -554,6 +556,7 @@ fn run_into(
     }
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
+    report.diagnostics = Diagnostics::parse(report.runner.as_ref());
     Ok(parsed.verdict)
 }
 
@@ -962,13 +965,65 @@ fn zero_rustc_stage(
     }
 }
 
-/// The backend `opts` may run on: `--continue` searches on the CPU alone, as the GPU
-/// searches stop at the first failure
+/// `--dump-dot` and `--coverage` with a flag their labeled breadth-first search cannot take;
+/// clap refuses these combinations, and a caller building CheckOptions may not
+fn diagnostics_conflict(opts: &CheckOptions) -> Result<(), Stop> {
+    if !opts.diagnostics.any() {
+        return Ok(());
+    }
+    let other = [
+        (
+            opts.continue_search,
+            "--continue",
+            "they stop at the first violation",
+        ),
+        (
+            opts.compact.is_some(),
+            "--compact",
+            "they keep their own visited set",
+        ),
+        (opts.dfid.is_some(), "--dfid", "they search breadth first"),
+        (
+            opts.simulate.is_some(),
+            "--simulate",
+            "they search every reachable state",
+        ),
+        (
+            opts.checkpoint.is_some(),
+            "--checkpoint or --recover",
+            "no checkpoint saves what they record",
+        ),
+        (
+            opts.backend == BackendChoice::Gpu,
+            "--gpu",
+            "they run on the CPU",
+        ),
+        (
+            opts.slots.is_some(),
+            "--slots",
+            "their visited set grows as it needs, with no fixed table",
+        ),
+    ];
+    match other.into_iter().find(|o| o.0) {
+        Some((_, flag, why)) => Err(Stop::new(
+            StopKind::Usage,
+            format!("--dump-dot and --coverage do not combine with {flag}: {why}"),
+        )
+        .with_hint(format!("drop {flag}"))),
+        None => Ok(()),
+    }
+}
+
+/// The backend `opts` may run on: `--continue`, `--dump-dot` and `--coverage` search on the
+/// CPU alone, as the GPU searches neither continue past a failure nor label transitions
 fn backend_choice(opts: &CheckOptions, report: &mut Draft) -> Result<BackendChoice, Stop> {
+    let usage = |m: &str, hint: &str| Err(Stop::new(StopKind::Usage, m).with_hint(hint));
+    if opts.diagnostics.any() {
+        return Ok(BackendChoice::Cpu);
+    }
     if !opts.continue_search {
         return Ok(opts.backend);
     }
-    let usage = |m: &str, hint: &str| Err(Stop::new(StopKind::Usage, m).with_hint(hint));
     if opts.backend == BackendChoice::Gpu {
         let b = Blocker::new(
             Kind::Mode,
@@ -1119,7 +1174,7 @@ pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
     let search = match (opts.simulate, opts.dfid) {
         (Some(sim), _) => Search::Simulate(sim),
         (None, Some(depth)) => Search::Dfid(depth),
-        (None, None) => Search::Bfs(runner::Bfs {
+        (None, None) => Search::Bfs(Box::new(runner::Bfs {
             slots: opts.slots,
             compact: opts.compact,
             frontier: opts.frontier,
@@ -1129,7 +1184,8 @@ pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
             gpu,
             trace_limit: opts.trace_limit,
             continue_search: opts.continue_search,
-        }),
+            diagnostics: opts.diagnostics.clone(),
+        })),
     };
     RunPlan {
         threads: opts.threads.count(),

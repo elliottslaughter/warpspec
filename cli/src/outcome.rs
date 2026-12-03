@@ -1,7 +1,9 @@
 //! How a check ended, parsed once from the generator's and the runner's output into types
 //! that the report and the exit code read
 
-use serde::Serialize;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The search's totals, as TLC reports them
@@ -789,6 +791,51 @@ fn simulation_of(v: &Value) -> Option<SimRun> {
         seconds: v.get("seconds").and_then(Value::as_f64)?,
         states_per_s: f("states_per_s").unwrap_or(0.0),
     })
+}
+
+/// One row of `--coverage`: Init or an action, summed over its instances
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActionCoverage {
+    pub action: String,
+    /// New distinct states the action found
+    pub distinct: u64,
+    /// Successors the action generated that the CONSTRAINT kept, for Init every initial
+    /// state TLC generates
+    pub generated: u64,
+}
+
+/// What `--coverage` reported
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Coverage {
+    /// Init, then each action in the order Next names it
+    pub actions: Vec<ActionCoverage>,
+    /// Successors the CONSTRAINT pruned, which no action is credited with
+    pub constraint_pruned: u64,
+}
+
+/// The state graph `--dump-dot` wrote
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DumpDot {
+    pub path: PathBuf,
+    pub nodes: u64,
+    pub edges: u64,
+}
+
+/// What `--coverage` and `--dump-dot` reported, from the runner's JSON object
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Diagnostics {
+    pub coverage: Option<Coverage>,
+    pub dump_dot: Option<DumpDot>,
+}
+
+impl Diagnostics {
+    pub fn parse(raw: Option<&Value>) -> Self {
+        let field = |k: &str| raw.and_then(|v| v.get(k)).cloned();
+        Self {
+            coverage: field("coverage").and_then(|v| serde_json::from_value(v).ok()),
+            dump_dot: field("dump_dot").and_then(|v| serde_json::from_value(v).ok()),
+        }
+    }
 }
 
 /// What to do when a GPU level outgrows its frontier buffers, or under --compact its candidate
