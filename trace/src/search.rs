@@ -79,10 +79,10 @@ pub trait Expand {
     fn max_run(&self) -> usize;
 }
 
-/// A shortest path from an initial state to a state that fails as `target` says
+/// A path from an initial state to a failing state: the shortest under `reconstruct`, the
+/// random walk's own under `label`
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Path {
-    pub target: Target,
     /// The states, `words` words each, from an initial state to the failing one
     pub states: Vec<Vec<u64>>,
     /// The slot that takes `states[i]` to `states[i + 1]`
@@ -96,6 +96,9 @@ pub enum Error<E> {
     Limit(u64),
     /// Every reachable state was explored without reaching the reported failure
     Unreached(u64),
+    /// No action of Next takes a given path's state `i` (from 0) to the next one, or under an
+    /// invariant target, no successor of its last state fails with the target's code
+    Broken(usize),
     /// The backend failed
     Expand(E),
 }
@@ -109,6 +112,11 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
             Error::Unreached(total) => write!(
                 f,
                 "the trace search explored {total} states without reaching the failure the run reported"
+            ),
+            Error::Broken(i) => write!(
+                f,
+                "no action of Next takes trace state {} to the state after it",
+                i + 1
             ),
             Error::Expand(e) => write!(f, "{e}"),
         }
@@ -153,6 +161,68 @@ impl Level {
     fn len(&self, w: usize) -> usize {
         self.words.len() / w.max(1)
     }
+}
+
+/// The path through `states` (`words` words each, from an initial state), each a successor
+/// the CONSTRAINT keeps of the one before, as a random walk reached them. Each step's slot is
+/// the first that builds the next state, as the CPU runner names it (host/src/trace.rs
+/// `path_through`). With `end` an invariant code, the path goes on to the first successor of
+/// its last state that fails with it, as the walk checked every successor of the state it
+/// failed at; with none it ends at its last state, as at a deadlock or a successor that
+/// overflowed
+pub fn label<X: Expand>(
+    x: &mut X,
+    mut states: Vec<Vec<u64>>,
+    end: Option<u32>,
+) -> Result<Path, Error<X::Error>> {
+    let w = x.words().max(1);
+    let n = states.len();
+    if n == 0 {
+        return Err(Error::Broken(0));
+    }
+    if let Some(i) = states.iter().position(|s| s.len() != w) {
+        return Err(Error::Broken(i));
+    }
+    let flat = states.concat();
+    let mut slots = Vec::with_capacity(n);
+    let mut last: Option<(Vec<u64>, u32)> = None;
+    let mut start = 0;
+    while start < n {
+        let len = x.max_run().max(1).min(n - start);
+        let out = x
+            .expand(&flat[start * w..(start + len) * w])
+            .map_err(Error::Expand)?;
+        assert!(
+            (1..=len).contains(&out.done),
+            "a backend expanded {} of {len} states",
+            out.done
+        );
+        for k in 0..out.kids.len() {
+            let i = start + out.parents[k] as usize;
+            let kid = &out.kids.words[k * w..(k + 1) * w];
+            if i + 1 < n {
+                // the kids come grouped by parent, so the first match is the first slot's
+                if slots.len() == i && kid == states[i + 1].as_slice() {
+                    slots.push(out.slots[k]);
+                }
+            } else if let Some(code) = end
+                && last.is_none()
+                && out.kids.codes[k] == code
+            {
+                last = Some((kid.to_vec(), out.slots[k]));
+            }
+        }
+        start += out.done;
+        if slots.len() < start.min(n - 1) {
+            return Err(Error::Broken(slots.len()));
+        }
+    }
+    if end.is_some() {
+        let (s, k) = last.ok_or(Error::Broken(n - 1))?;
+        states.push(s);
+        slots.push(k);
+    }
+    Ok(Path { states, slots })
 }
 
 /// Finds a shortest path to a state that fails as `target` says, keeping at most `limit`
@@ -279,11 +349,7 @@ pub fn reconstruct<X: Expand>(
     }
     states.reverse();
     slots.reverse();
-    Ok(Path {
-        target,
-        states,
-        slots,
-    })
+    Ok(Path { states, slots })
 }
 
 #[cfg(test)]
@@ -375,6 +441,36 @@ mod tests {
             let q = reconstruct(&mut counter(&[0], 9, 5, run), Target::Invariant(1), 100).unwrap();
             assert_eq!(q, p, "run {run}");
         }
+    }
+
+    #[test]
+    fn labels_a_walk_with_the_first_slot_of_each_step() {
+        let states = |xs: &[u64]| xs.iter().map(|&x| vec![x]).collect::<Vec<_>>();
+        // each emitted twice, so the first copy's slot names the step
+        for run in [1, 2, 64] {
+            let mut c = counter(&[0], 9, 5, run);
+            c.copies = 2;
+            // under an invariant code the walk goes on to the successor that failed
+            let p = label(&mut c, states(&[0, 1, 3]), Some(1)).unwrap();
+            assert_eq!(p.states, states(&[0, 1, 3, 5]), "run {run}");
+            assert_eq!(p.slots, vec![0, 1, 1], "run {run}");
+            let d = label(&mut c, states(&[1, 3, 5, 7, 9]), None).unwrap();
+            assert_eq!((d.states.len(), d.slots), (5, vec![1, 1, 1, 1]));
+        }
+        // 0 never steps to 4, and 3 has no successor failing code 2
+        let mut c = counter(&[0], 9, 5, 4);
+        assert!(matches!(
+            label(&mut c, states(&[0, 1, 4]), None),
+            Err(Error::Broken(1))
+        ));
+        assert!(matches!(
+            label(&mut c, states(&[0, 1, 3]), Some(2)),
+            Err(Error::Broken(2))
+        ));
+        assert!(matches!(
+            label(&mut c, Vec::new(), None),
+            Err(Error::Broken(0))
+        ));
     }
 
     #[test]

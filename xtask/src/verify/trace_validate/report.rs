@@ -179,7 +179,10 @@ fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 fn parse_state(step: &Value, at: usize) -> Result<State, String> {
-    let tla = field(step, "tla")
+    // under an ALIAS, `tla` holds its fields and `unaliased` the state's variables
+    let tla = field(step, "unaliased")
+        .and_then(|u| field(u, "tla"))
+        .or_else(|| field(step, "tla"))
         .and_then(Value::as_object)
         .ok_or_else(|| format!("state {at} has no `tla` map"))?;
     let mut vars = BTreeMap::new();
@@ -493,5 +496,22 @@ fn parse_primary(report: &Value) -> Result<Parsed, String> {
             None => Ok(Parsed::NoTrace("result ok".into())),
         },
         other => Ok(Parsed::NoTrace(format!("result {other}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_aliased_step_is_read_as_its_state() {
+        let step = serde_json::json!({
+            "tla": {"total": "1"},
+            "unaliased": {"tla": {"x": "1", "y": "0"}},
+        });
+        let s = parse_state(&step, 1).unwrap();
+        assert_eq!(s.vars().keys().collect::<Vec<_>>(), ["x", "y"]);
+        let plain = serde_json::json!({"tla": {"x": "2"}});
+        assert_eq!(parse_state(&plain, 1).unwrap().vars()["x"], "2");
     }
 }

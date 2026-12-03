@@ -7,6 +7,7 @@ use std::time::Instant;
 use warpspec_lir::Dialect;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
+use crate::alias::AliasRun;
 use crate::backend::{Backend, BackendChoice, GpuSetup};
 use crate::cache::{self, Cache};
 use crate::cc_toolchain;
@@ -200,12 +201,23 @@ pub fn run(opts: CheckOptions) -> Report {
         (None, Some(_)) => Mode::Dfid,
         (None, None) => Mode::Exhaustive,
     };
-    let verdict = run_into(&opts, &mut draft).unwrap_or_else(Verdict::Stopped);
+    let mut alias = None;
+    let mut verdict = run_into(&opts, &mut draft, &mut alias).unwrap_or_else(Verdict::Stopped);
+    // every backend's trace is in the draft by now, so one pass aliases them all
+    if let Some(a) = &alias {
+        crate::alias::apply(a, &mut draft, &mut verdict);
+    }
     draft.timings.total_s = start.elapsed().as_secs_f64();
     Report { draft, verdict }
 }
 
-fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
+/// Runs the check into `report`, setting `alias` when the cfg names an ALIAS its traces are
+/// printed through
+fn run_into(
+    opts: &CheckOptions,
+    report: &mut Draft,
+    alias: &mut Option<AliasRun>,
+) -> Result<Verdict, Stop> {
     let usage = |m: String| Stop::new(StopKind::Usage, m);
     report.simulation = opts.simulate.map(|plan| Simulation { plan, run: None });
     let inputs = Inputs::resolve(&opts.spec, opts.cfg.as_deref())?;
@@ -217,38 +229,39 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     let gen_bin = generator::locate()?;
     let cache = Cache::locate(opts.cache_dir.as_deref()).map_err(|e| usage(format!("{e:#}")))?;
     let tree = runtime::shared(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
+    *alias = crate::alias::configured(&inputs.cfg).map(|name| AliasRun {
+        name,
+        gen_bin: gen_bin.clone(),
+        spec: inputs.spec.clone(),
+        cfg: inputs.cfg.clone(),
+        flags: opts.generator.clone(),
+        bundled: tree.modules_dir(),
+        cache: cache.clone(),
+    });
 
     report.continue_search = opts.continue_search;
     // checkpoints save the CPU search, so the default backend is the CPU's
-    let (backend, note) = match opts.simulate {
-        Some(_) => simulation_backend(opts.backend)?,
-        None => {
-            let choice = match (backend_choice(opts, report)?, &opts.checkpoint) {
-                (BackendChoice::Auto, Some(_)) => BackendChoice::Cpu,
-                (b, _) => b,
-            };
-            let setup = GpuSetup {
-                cache_root: &cache.root,
-                nvrtc: nvrtc_consent(
-                    opts,
-                    std::env::var("WARPSPEC_INSTALL_NVRTC").ok().as_deref(),
-                    cc_toolchain::interactive(),
-                ),
-                progress: opts.progress,
-            };
-            let backend = match Backend::resolve(choice, setup) {
-                Ok(b) => b,
-                Err((gpu, missing)) => {
-                    eligibility::off_gpu(opts, report, gpu, vec![missing])?;
-                    Backend::Cpu
-                }
-            };
-            (backend, None)
+    let choice = match (backend_choice(opts, report)?, &opts.checkpoint) {
+        (BackendChoice::Auto, Some(_)) => BackendChoice::Cpu,
+        (b, _) => b,
+    };
+    let setup = GpuSetup {
+        cache_root: &cache.root,
+        nvrtc: nvrtc_consent(
+            opts,
+            std::env::var("WARPSPEC_INSTALL_NVRTC").ok().as_deref(),
+            cc_toolchain::interactive(),
+        ),
+        progress: opts.progress,
+        simulate: opts.simulate.is_some(),
+    };
+    let backend = match Backend::resolve(choice, setup) {
+        Ok(b) => b,
+        Err((gpu, missing)) => {
+            eligibility::off_gpu(opts, report, gpu, vec![missing])?;
+            Backend::Cpu
         }
     };
-    if let Some(n) = note {
-        note_to(report, opts, n);
-    }
     let backend = eligibility::unless_unsupported(opts, report, backend)?;
     if matches!(backend, Backend::Cpu) && opts.frontier.is_some() {
         // only the auto choice gets here: clap refuses --frontier with --cpu
@@ -310,10 +323,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
             ));
             let model = dir.join("model.rs");
             // a lowering the record says succeeded must be in the model's directory
-            let lowered = |hash: &str| {
-                let files = zero_rustc::ModelFiles::cached(&dir, hash);
-                files.c.is_file() && files.description.is_file()
-            };
+            let lowered = |hash: &str| zero_rustc::ModelFiles::cached(&dir, hash).holds(hash);
             let usable = model.is_file()
                 && (!zero
                     || g.gpu_blockers.as_ref().is_some_and(|b| {
@@ -425,38 +435,34 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         } else {
             cache.model_dir(&key)
         };
-        let stored = model_dir.join("model.rs");
-        if !opts.no_cache {
-            std::fs::create_dir_all(&model_dir).map_err(|e| {
-                Stop::new(
-                    StopKind::Build,
-                    format!("create {}: {e}", model_dir.display()),
-                )
-            })?;
-            if !stored.is_file() {
-                cache::copy_atomic(&model_src, &stored)
-                    .map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
-            }
-            let _ = std::fs::write(
-                model_dir.join("source.txt"),
-                format!("{}\n{}\n", inputs.spec.display(), inputs.cfg.display()),
-            );
+        if !opts.no_cache
+            && let Err(stop) = store_model(&model_dir, &model_src, &inputs)
+        {
+            return without_trace(opts, report, cuda_found.as_ref(), stop, "");
         }
 
+        // a GPU simulation's replay runs one behavior with the drivers any CPU runner holds,
+        // so it needs no cargo either
         if matches!(backend, Backend::Cpu)
             && opts.cpu_backend.wants_lowering()
-            && cuda_found.is_none()
+            && cuda_found.as_ref().is_none_or(|f| f.replay.is_some())
         {
             let stage = if zero {
-                zero_rustc_stage(opts, report, &cache, &generated, &c_lib, &model_dir)?
+                zero_rustc_stage(opts, report, &cache, &generated, &c_lib, &model_dir)
             } else {
                 // a GPU check handed the model to the CPU, so its generation lowered it for
                 // the GPU only: lower it for the zero-rustc backends now
                 let dir = scratch.path().join("zero");
                 let files = zero_rustc::ModelFiles::in_dir(&dir);
                 match lower_for_cpu(&gen_bin, &inputs, opts, &tree, &files, &generated.digest) {
-                    Ok(g) => zero_rustc_stage(opts, report, &cache, &g, &files, &model_dir)?,
-                    Err(why) => zero_unavailable(opts, report, why)?,
+                    Ok(g) => zero_rustc_stage(opts, report, &cache, &g, &files, &model_dir),
+                    Err(why) => zero_unavailable(opts, report, why),
+                }
+            };
+            let stage = match stage {
+                Ok(s) => s,
+                Err(stop) => {
+                    return without_trace(opts, report, cuda_found.as_ref(), stop, "");
                 }
             };
             match stage {
@@ -488,17 +494,7 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
                 break (p, key, model_dir);
             }
             (Err(BuildError::NoCargo), found) => {
-                let stop = no_cargo(&why_rustc);
-                // the trace is extra: the GPU's verdict stands without it
-                if let Some(found) = found {
-                    note_to(
-                        report,
-                        opts,
-                        format!("no counterexample trace: {}", stop.message),
-                    );
-                    return Ok(found.verdict.clone());
-                }
-                return Err(stop);
+                return without_trace(opts, report, found.as_ref(), no_cargo(&why_rustc), "");
             }
             (Err(BuildError::Kernels(stop)), _) => {
                 let b = Blocker::new(
@@ -513,18 +509,15 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
                 backend = Backend::Cpu;
                 describe(report, opts, &backend);
             }
-            // the trace is extra: the GPU's verdict stands without it
-            (Err(BuildError::Other(e)), Some(found)) => {
-                note_to(
-                    report,
+            (Err(BuildError::Other(e)), found) => {
+                return without_trace(
                     opts,
-                    format!(
-                        "no counterexample trace: the CPU runner that reconstructs it did not build: {e}"
-                    ),
+                    report,
+                    found.as_ref(),
+                    e,
+                    "the CPU runner that reconstructs it did not build: ",
                 );
-                return Ok(found.verdict.clone());
             }
-            (Err(BuildError::Other(e)), None) => return Err(e),
         }
     };
     let gpu = matches!(backend, Backend::Gpu(_));
@@ -546,21 +539,27 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     if let Search::Bfs(b) = &mut plan.search {
         b.auto_spill_dir = Some(cache.root.join("spill"));
     }
-    let output = match (runner::run(&built.exe, &plan), &cuda_found) {
-        (Ok(o), _) => o,
-        // the trace is extra: the GPU's verdict stands without it
-        (Err(e), Some(found)) => {
-            note_to(
-                report,
+    // a GPU simulation's failing behavior, walked again alone for its trace
+    if let (Search::Simulate(sim), Some(behavior)) =
+        (&plan.search, cuda_found.as_ref().and_then(|f| f.replay))
+    {
+        plan.search = Search::Replay {
+            sim: *sim,
+            behavior,
+        };
+        plan.threads = 1;
+    }
+    let output = match runner::run(&built.exe, &plan) {
+        Ok(o) => o,
+        Err(e) => {
+            return without_trace(
                 opts,
-                format!(
-                    "no counterexample trace: the CPU runner that reconstructs it did not run: {}",
-                    e.message
-                ),
+                report,
+                cuda_found.as_ref(),
+                e,
+                "the CPU runner that reconstructs it did not run: ",
             );
-            return Ok(found.verdict.clone());
         }
-        (Err(e), None) => return Err(e),
     };
     let mut parsed = parse_runner(output.success, &output.stdout, &output.stderr);
     if opts.continue_search {
@@ -739,9 +738,9 @@ fn zero_rustc_stage(
         );
     };
     let files = zero_rustc::ModelFiles::cached(model_dir, hash);
-    // a lowering this run wrote goes under its hash, beside the model; a recorded one is
-    // there already
-    if !(files.c.is_file() && files.description.is_file()) {
+    // a lowering this run wrote goes under its hash, beside the model, in place of any pair
+    // there that is not that lowering; a recorded one is there already
+    if !files.holds(hash) {
         std::fs::create_dir_all(files.lowering_dir())
             .map_err(|e| build(format!("create {}: {e}", files.lowering_dir().display())))?;
         for (from, to) in [
@@ -886,26 +885,6 @@ fn continued(report: &mut Draft, opts: &CheckOptions, verdict: &mut Verdict) {
     }
 }
 
-/// The backend a simulation runs on: the CPU, as no GPU backend walks random behaviors yet.
-/// The default backend says so in a note, and `--gpu` refuses
-fn simulation_backend(choice: BackendChoice) -> Result<(Backend, Option<String>), Stop> {
-    match choice {
-        BackendChoice::Cpu => Ok((Backend::Cpu, None)),
-        BackendChoice::Auto => Ok((
-            Backend::Cpu,
-            Some(
-                "simulating on the CPU: --simulate has no GPU kernels yet (--cpu skips this note)"
-                    .to_string(),
-            ),
-        )),
-        BackendChoice::Gpu => Err(Stop::new(
-            StopKind::Usage,
-            "--gpu: --simulate has no GPU kernels yet, so a simulation runs on the CPU only",
-        )
-        .with_hint("drop --gpu or pass --cpu to run the simulation on the CPU")),
-    }
-}
-
 /// The cache's name for the runner a backend builds; Metal searches without one.
 /// Includes the host OS and CPU architecture so a cache shared across architectures
 /// (such as Apple silicon and Intel macOS) never reuses a runner built for another target
@@ -933,6 +912,46 @@ fn recorded_arch(backend: &Backend, g: &Generated) -> Option<String> {
         None => None,
         Some(b) if b.is_empty() => runner_arch(backend),
         Some(_) => runner_arch(&Backend::Cpu),
+    }
+}
+
+/// Keeps the generated model `model_src` in its cache directory `model_dir`, with the spec
+/// and cfg it came from
+fn store_model(model_dir: &Path, model_src: &Path, inputs: &Inputs) -> Result<(), Stop> {
+    let build = |what: String| Stop::new(StopKind::Build, what);
+    std::fs::create_dir_all(model_dir)
+        .map_err(|e| build(format!("create {}: {e}", model_dir.display())))?;
+    let stored = model_dir.join("model.rs");
+    if !stored.is_file() {
+        cache::copy_atomic(model_src, &stored).map_err(|e| build(format!("{e:#}")))?;
+    }
+    let _ = std::fs::write(
+        model_dir.join("source.txt"),
+        format!("{}\n{}\n", inputs.spec.display(), inputs.cfg.display()),
+    );
+    Ok(())
+}
+
+/// A step of handing a GPU check's model to the CPU that stopped with `stop`: a GPU check's
+/// verdict stands without the trace the CPU runner would have given, with a note saying why
+/// (after `why`), as the trace is extra; a check with no GPU verdict stops
+pub(crate) fn without_trace(
+    opts: &CheckOptions,
+    report: &mut Draft,
+    found: Option<&crate::cuda::Found>,
+    stop: Stop,
+    why: &str,
+) -> Result<Verdict, Stop> {
+    match found {
+        Some(found) => {
+            note_to(
+                report,
+                opts,
+                format!("no counterexample trace: {why}{}", stop.message),
+            );
+            Ok(found.verdict.clone())
+        }
+        None => Err(stop),
     }
 }
 
@@ -1050,6 +1069,50 @@ pub fn zig_consent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A model directory a file blocks fails to store the model, and a CUDA check that found
+    /// a violation keeps it with a note rather than stopping on the cache
+    #[test]
+    fn a_cache_that_cannot_store_the_model_keeps_the_gpu_verdict() {
+        use clap::Parser;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let blocker = dir.path().join("models");
+        std::fs::write(&blocker, "a file where the cache's directory goes").unwrap();
+        let src = dir.path().join("model.rs");
+        std::fs::write(&src, "// the model").unwrap();
+        let inputs = Inputs {
+            spec: "S.tla".into(),
+            cfg: "S.cfg".into(),
+        };
+        let stop = store_model(&blocker.join("key"), &src, &inputs).expect_err("a file blocks it");
+        assert_eq!(stop.kind, StopKind::Build);
+        assert!(stop.message.contains("create"), "{}", stop.message);
+        store_model(&dir.path().join("ok"), &src, &inputs).expect("a writable directory");
+        assert!(dir.path().join("ok/model.rs").is_file());
+
+        let cli = crate::Cli::try_parse_from(["warpspec", "check", "S.tla", "--simulate"])
+            .expect("the arguments parse");
+        let crate::Cmd::Check(args) = cli.cmd else {
+            panic!("a check")
+        };
+        let opts = crate::check_options(*args, CpuBackendChoice::Auto);
+        let found = crate::cuda::Found {
+            verdict: Verdict::Violated {
+                property: "Inv".into(),
+            },
+            level: Vec::new(),
+            replay: Some(0),
+        };
+        let mut report = Draft::new(None);
+        let v =
+            without_trace(&opts, &mut report, Some(&found), stop, "").expect("the verdict stands");
+        assert!(matches!(v, Verdict::Violated { ref property } if property == "Inv"));
+        assert!(
+            report.notes[0].starts_with("no counterexample trace: create "),
+            "{:?}",
+            report.notes
+        );
+    }
 
     fn recorded(gpu_blockers: Option<Vec<Blocker>>) -> Generated {
         Generated {

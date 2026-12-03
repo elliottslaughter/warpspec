@@ -433,6 +433,11 @@ pub struct ManifestModel {
     pub counts: Option<Counts>,
     /// The recorded distinct-state count, as the sweep TSV prints it
     pub distinct_text: Option<String>,
+    /// `soundResult`: the verdict warpspec reports where TLC's is unsound, with the same
+    /// counts. Under SYMMETRY TLC checks temporal properties over its graph of orbits, which
+    /// can miss a violation or report one no behavior has; warpspec checks them over every
+    /// state and reports the verdict the spec has without SYMMETRY
+    pub sound: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -455,6 +460,7 @@ struct RawModel {
     mode: Option<Value>,
     result: Option<Value>,
     untraced: Option<String>,
+    sound_result: Option<Value>,
     distinct_states: Option<Value>,
     total_states: Option<Value>,
     state_depth: Option<Value>,
@@ -489,6 +495,7 @@ pub fn load_manifest(base: &Path, path: &Path) -> Result<Vec<ManifestModel>> {
                 untraced: m.untraced,
                 counts,
                 distinct_text: m.distinct_states.as_ref().map(py_str),
+                sound: m.sound_result.as_ref().map(py_str),
                 cfg_path: m.path,
             });
         }

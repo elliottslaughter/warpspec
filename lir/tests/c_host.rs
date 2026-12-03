@@ -2,7 +2,9 @@
 //! shared library under `-std=c99 -Wall -Wextra -Werror -pedantic` with every C compiler at
 //! hand, and searched by tests/host/c_bfs.h through the `ws_*` entry points it reaches TLC's
 //! counts, and on every model small enough to search quickly the CUDA host build's exact
-//! result. Each search also checks `ws_traced_successors` against the kept successors
+//! result. Each search also checks `ws_traced_successors` against the kept successors, and
+//! the liveness atoms of the `live_*` models, built under UBSan and ASan, give the
+//! interpreter's bits and codes on every state and step the search reaches
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -10,9 +12,11 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use warpspec_lir::interp::{Interp, Value};
+use warpspec_lir::ir::{Int, Liveness};
 // the models here are searched for TLC's counts and built for their code, never for a verdict,
 // so the ones that check pruned states lower too, leaving those checks out
-use warpspec_lir::{Dialect, ModelMeta, lower_model, lower_model_skipping_pruned_checks};
+use warpspec_lir::{Dialect, ModelMeta, lower, lower_model, lower_model_skipping_pruned_checks};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -344,4 +348,132 @@ fn lower_model_refuses_a_model_without_slot_functions() {
     assert!(!code.contains("ws_traced_successors"));
     assert_eq!(Dialect::C.backend(), "C");
     assert_eq!(Dialect::C.max_int_bits(), 128);
+}
+
+/// `n` words read from hex fields
+fn words(fields: &mut dyn Iterator<Item = &str>, n: u64) -> Vec<u64> {
+    (0..n)
+        .map(|_| u64::from_str_radix(fields.next().expect("a word"), 16).expect("hex"))
+        .collect()
+}
+
+fn u64s(ws: &[u64]) -> Value {
+    Value::Array(
+        ws.iter()
+            .map(|&w| Value::int(Int::U64, i128::from(w)))
+            .collect(),
+    )
+}
+
+fn from_u64s(v: &Value) -> Vec<u64> {
+    match v {
+        Value::Array(xs) => xs
+            .iter()
+            .map(|x| x.bits().expect("a word") as u64)
+            .collect(),
+        v => panic!("not words: {v:?}"),
+    }
+}
+
+/// The C build of `name`'s liveness atoms under UBSan and ASan, on every state and step its
+/// search reaches, against the interpreter on the same IR; the lines compared
+fn live_atoms_agree(name: &str) -> Result<usize, String> {
+    let src = model(name);
+    let low = lower_model(&src, name, Dialect::C).map_err(|b| format!("{name}: {b}"))?;
+    let mut module = lower(&src).map_err(|b| format!("{name}: {b}"))?;
+    let Liveness::Lowered(live) = std::mem::take(&mut module.live) else {
+        return Err(format!("{name}: no lowered liveness atoms"));
+    };
+    let (sw, ew, words_n) = (live.state_words(), live.step_words(), module.meta.words);
+    module.funcs.extend(live.funcs);
+    let it = Interp::new(&module).map_err(|e| format!("{name}: {e:?}"))?;
+
+    let dir = scratch(&format!("{name}-live"));
+    let (c, exe) = (dir.join(format!("{name}.c")), dir.join(name));
+    std::fs::write(
+        &c,
+        format!("{}\n#define WS_LIVE_DUMP\n{}", low.code, driver(&low.meta)),
+    )
+    .unwrap();
+    build(
+        &compilers()[0],
+        &c,
+        &exe,
+        &[
+            "-std=c99",
+            "-O1",
+            "-g",
+            "-fsanitize=undefined,address",
+            "-fno-sanitize-recover=all",
+            "-fno-omit-frame-pointer",
+        ],
+    )?;
+    // the driver keeps its buffers to the end, which LeakSanitizer would call leaks
+    let out = Command::new(&exe)
+        .env("ASAN_OPTIONS", "detect_leaks=0")
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!(
+            "{name}: the sanitized C build exited with {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut n = 0;
+    for line in text.lines().filter(|l| l.starts_with(['S', 'E'])) {
+        let mut f = line.split(' ');
+        let kind = f.next().expect("a kind");
+        let flag = f.next().expect("a flag") == "1";
+        let (func, mut args, out_words) = if kind == "S" {
+            let s = words(&mut f, words_n);
+            let args = vec![u64s(&s), Value::Bool(flag), u64s(&vec![0; sw as usize])];
+            ("live_state", args, sw)
+        } else {
+            let s = words(&mut f, words_n);
+            let t = words(&mut f, words_n);
+            let args = vec![
+                u64s(&s),
+                u64s(&t),
+                Value::Bool(flag),
+                u64s(&vec![0; ew as usize]),
+            ];
+            ("live_step", args, ew)
+        };
+        let code = u32::from_str_radix(f.next().expect("a code"), 16).expect("hex");
+        let bits = words(&mut f, out_words);
+        let want_code = it
+            .call(func, &mut args, None)
+            .map_err(|e| format!("{name}: {line}: the interpreter: {e:?}"))?;
+        let want = (
+            want_code.bits().map(|b| b as u32),
+            from_u64s(args.last().expect("out")),
+        );
+        if want != (Some(code), bits.clone()) {
+            return Err(format!(
+                "{name}: {line}: C {code:x} {bits:x?}, interpreter {want:x?}"
+            ));
+        }
+        n += 1;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(n)
+}
+
+#[test]
+fn c_liveness_atoms_match_the_interpreter_under_sanitizers() {
+    let names: Vec<String> = names()
+        .into_iter()
+        .filter(|n| n.starts_with("live_"))
+        .collect();
+    assert!(names.len() >= 8, "{names:?}");
+    let compared = AtomicUsize::new(0);
+    let failed = each(&names, |name| {
+        compared.fetch_add(live_atoms_agree(name)?, Ordering::Relaxed);
+        Ok(())
+    });
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    let compared = compared.into_inner();
+    assert!(compared > 100, "{compared} lines compared");
 }

@@ -2064,6 +2064,69 @@ State 6: <Send(p2,0)>
         assert_eq!(v["backend"], "cpu", "{v}");
         assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
     }
+
+    /// `--simulate` walks the CPU runner's behaviors from the same seed, so the failure, its
+    /// trace and the counts are the CPU's, under `--gpu` and the default backend alike
+    #[test]
+    fn simulate_walks_the_cpu_s_behaviors_on_metal() {
+        let sim = |spec: &str, backend: &[&str], code: i32| {
+            let args = [
+                &["check", spec, "--simulate", "--seed", "3", "--json"][..],
+                backend,
+            ]
+            .concat();
+            let out = warpspec(&args)
+                .env_remove("WARPSPEC_NO_GPU")
+                .output()
+                .expect("run warpspec");
+            assert_eq!(
+                out.status.code(),
+                Some(code),
+                "{backend:?}: {}",
+                stdout(&out)
+            );
+            json(&out)
+        };
+        for (spec, code) in [
+            ("cli/tests/specs/Jugs.tla", 12),
+            ("cli/tests/specs/Countdown.tla", 11),
+            // an overflow computing a successor, whose trace names the action
+            ("specs/regress/TraceOverflow.tla", 75),
+        ] {
+            let cpu = sim(spec, &["--cpu"], code);
+            for backend in [&["--gpu"][..], &[]] {
+                let gpu = sim(spec, backend, code);
+                assert_eq!(gpu["backend"], "metal", "{gpu}");
+                assert_eq!(gpu["result"], cpu["result"], "{gpu}");
+                assert_eq!(gpu["violation"], cpu["violation"], "{gpu}");
+                assert_eq!(gpu["trace"], cpu["trace"], "{gpu}");
+                assert_eq!(gpu["error"], cpu["error"], "{gpu}");
+                assert_eq!(simulation_counts(&gpu), simulation_counts(&cpu), "{gpu}");
+            }
+        }
+        let quiet = sim("cli/tests/specs/Jugs.tla", &["--gpu", "--no-trace"], 12);
+        assert!(quiet["trace"].is_null(), "{quiet}");
+
+        // the kernels check invariants and deadlock only, as the CPU runner does
+        let live = run(&[
+            "check",
+            "specs/regress/LiveCounter.tla",
+            "specs/regress/LiveCounter.cfg",
+            "--simulate",
+            "--gpu",
+            "--json",
+        ]);
+        assert_eq!(live.status.code(), Some(1), "{}", stdout(&live));
+        let v = json(&live);
+        assert_eq!(v["error"]["kind"], "usage", "{v}");
+        assert!(
+            v["error"]["hint"]
+                .as_str()
+                .expect("hint")
+                .contains("--skip-liveness"),
+            "{v}"
+        );
+    }
 }
 
 #[test]
@@ -2425,6 +2488,226 @@ fn liveness_and_action_properties_check_with_tlc_exit_codes() {
     assert_eq!(v["result"], "violation");
     assert_eq!(v["violation"]["kind"], "action");
     assert_eq!(v["violation"]["property"], "OnlyInc");
+}
+
+/// SYMMETRY over sequences, functions and variant records holding model values counts as TLC
+/// does, and refuses a value whose image leaves its type. Temporal PROPERTIES under SYMMETRY are
+/// checked over every state, reaching the verdict and lasso the spec has without SYMMETRY
+#[test]
+fn symmetry_nested_values_and_liveness_match_tlc() {
+    const NOTE: &str = "the liveness check ignores SYMMETRY and searches every state";
+    let notes = |v: &Value| v["notes"].to_string();
+    let check = |spec: &str, cfg: &str| {
+        run(&[
+            "check",
+            &format!("specs/regress/{spec}.tla"),
+            &format!("specs/regress/{cfg}.cfg"),
+            "--cpu",
+            "--json",
+        ])
+    };
+    let check_on = |spec: &str, cfg: &str, backend: &str| {
+        run(&[
+            "check",
+            &format!("specs/regress/{spec}.tla"),
+            &format!("specs/regress/{cfg}.cfg"),
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ])
+    };
+    // TLC's counts, on each CPU backend, the zero-rustc ones lowering `canon`'s tables
+    for (spec, want) in [
+        ("SymSeqRec", (62, 131, 10)),
+        ("SymNested", (1648, 4074, 18)),
+        ("SymVariant", (16, 30, 6)),
+        ("SymAcross", (24, 93, 2)),
+        ("SymZeroWidth", (2, 3, 2)),
+        ("SymShapes", (131, 17031, 3)),
+        ("SymShapeSet", (131, 17031, 3)),
+        ("SymEmptySeq", (1, 4, 1)),
+    ] {
+        for backend in ["jit", "c", "rustc"] {
+            let o = run(&[
+                "check",
+                &format!("specs/regress/{spec}.tla"),
+                &format!("specs/regress/{spec}.cfg"),
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ]);
+            let v = json(&o);
+            assert_eq!(o.status.code(), Some(0), "{spec} {backend}: {v}");
+            assert_eq!(v["cpu_backend"], backend, "{spec}: {v}");
+            assert_eq!(counts(&v), want, "{spec} {backend}");
+        }
+    }
+
+    // swapping a and b takes the marker field outside {a}, where TLC counts 3 states
+    let singleton = check("SymSingleton", "SymSingleton");
+    assert_eq!(singleton.status.code(), Some(1), "{}", stdout(&singleton));
+    let msg = |o: &Output| json(o)["error"]["message"].to_string();
+    assert!(
+        msg(&singleton).contains("q.marker: holds a but not its symmetric image b"),
+        "{}",
+        stdout(&singleton)
+    );
+
+    // initial-state, [][A]_v and []P properties: the reduced search checks them, as TLC's does
+    let safety = check("SymLive", "SymLiveSafety");
+    assert_eq!(safety.status.code(), Some(0), "{}", stdout(&safety));
+    let v = json(&safety);
+    assert_eq!(counts(&v), (9, 17, 6));
+    assert!(!notes(&v).contains(NOTE), "{v}");
+
+    // temporal PROPERTIES are checked over every state: the verdict and the lasso are the
+    // spec's without SYMMETRY (TLC's under SYMMETRY differ for SymEdges, SymFairExit and
+    // SymMutexSFStarve), and the counts the reduced search's, as TLC's are, on each CPU backend
+    let dir = target().join(format!("cli-test-sym-live-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create the cfg dir");
+    for (spec, cfg, want, reduced) in [
+        ("SymLive", "SymLiveLive", None, Some((9, 17, 6))),
+        ("SymLive", "SymLiveFail", Some("NeverAllDone"), None),
+        ("SymMutex", "SymMutexWFSome", None, Some((21, 55, 11))),
+        ("SymMutex", "SymMutexWFFreed", None, Some((21, 55, 11))),
+        ("SymMutex", "SymMutexWFStarve", Some("Starve"), None),
+        ("SymMutex", "SymMutexSFStarve", None, Some((21, 55, 11))),
+        ("SymMutex", "SymMutexSFServed", Some("ServedCycles"), None),
+        ("SymEdges", "SymEdges", Some("Prop"), None),
+        ("SymTableau", "SymTableau", Some("Prop"), None),
+        ("SymFairExit", "SymFairExit", None, Some((4, 8, 3))),
+        ("SymReplay", "SymReplay", Some("Prop"), None),
+        ("SymTwist", "SymTwist", Some("Prop"), None),
+    ] {
+        let text =
+            std::fs::read_to_string(repo().join(format!("specs/regress/{cfg}.cfg"))).expect("cfg");
+        assert!(text.contains("SYMMETRY"), "{cfg}");
+        let plain = dir.join(format!("{cfg}.cfg"));
+        let without: String = text
+            .lines()
+            .filter(|l| !l.starts_with("SYMMETRY"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(&plain, without).expect("write the cfg");
+        let concrete = run(&[
+            "check",
+            &format!("specs/regress/{spec}.tla"),
+            plain.to_str().expect("utf-8"),
+            "--cpu",
+            "--json",
+        ]);
+        let vc = json(&concrete);
+        for backend in ["jit", "c", "rustc"] {
+            let sym = check_on(spec, cfg, backend);
+            let vs = json(&sym);
+            assert_eq!(vs["cpu_backend"], backend, "{cfg}: {vs}");
+            assert!(notes(&vs).contains(NOTE), "{cfg} {backend}: {vs}");
+            match want {
+                Some(prop) => {
+                    assert_eq!(sym.status.code(), Some(13), "{cfg} {backend}: {vs}");
+                    assert_eq!(vs["violation"]["property"], prop, "{cfg} {backend}: {vs}");
+                    // the same behavior, state by state, as without SYMMETRY
+                    assert!(
+                        vs["lasso_trace"]["cycle"]
+                            .as_array()
+                            .is_some_and(|c| !c.is_empty()),
+                        "{cfg} {backend}: {vs}"
+                    );
+                    assert_eq!(vs["lasso_trace"], vc["lasso_trace"], "{cfg} {backend}");
+                }
+                None => {
+                    assert_eq!(sym.status.code(), Some(0), "{cfg} {backend}: {vs}");
+                    assert_eq!(Some(counts(&vs)), reduced, "{cfg} {backend}");
+                }
+            }
+            assert_eq!(
+                sym.status.code(),
+                concrete.status.code(),
+                "{cfg} {backend}: {vc}"
+            );
+        }
+    }
+
+    // InvA and InitA hold on x = a, the state of its orbit TLC keeps, and fail on x = b, which
+    // only the search over every state meets: that search reports Live alone, as TLC does.
+    // In SymInitError and SymActError the initial and [][A]_v properties raise an error there,
+    // so that search must not evaluate them at all
+    for spec in ["SymMixed", "SymInitError", "SymActError"] {
+        for backend in ["jit", "c", "rustc"] {
+            let o = check_on(spec, spec, backend);
+            let v = json(&o);
+            assert_eq!(o.status.code(), Some(13), "{spec} {backend}: {v}");
+            assert_eq!(v["violation"]["property"], "Live", "{spec} {backend}: {v}");
+            let lasso = &v["lasso_trace"];
+            assert_eq!(
+                lasso["stem"],
+                serde_json::json!([]),
+                "{spec} {backend}: {v}"
+            );
+            assert_eq!(lasso["cycle"][0]["vars"]["x"], "a", "{spec} {backend}: {v}");
+            assert_eq!(
+                lasso["back_to"],
+                serde_json::json!({"state": 1, "action": "Stuttering"}),
+                "{spec} {backend}"
+            );
+        }
+    }
+
+    // SymTwist's cycle goes through both states of an orbit before it closes
+    let v = json(&check("SymTwist", "SymTwist"));
+    let xs: Vec<&Value> = v["lasso_trace"]["cycle"]
+        .as_array()
+        .expect("a cycle")
+        .iter()
+        .map(|s| &s["vars"]["x"])
+        .collect();
+    assert!(
+        xs.contains(&&serde_json::json!("a")) && xs.contains(&&serde_json::json!("b")),
+        "{v}"
+    );
+    assert_eq!(v["lasso_trace"]["back_to"]["action"], "Flip", "{v}");
+}
+
+/// A generator older than the model's `SYMMETRY` constant, chosen with `WARPSPEC_GEN`, still
+/// gives a model the rustc runner builds and checks: the runner takes a missing `SYMMETRY`
+/// as false, which such a generator, refusing temporal PROPERTIES under SYMMETRY, means
+#[cfg(unix)]
+#[test]
+fn a_model_without_symmetry_const_builds() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let old = dir.path().join("old-gen");
+    // a script is never cached as a generator, so every check runs it
+    std::fs::write(
+        &old,
+        format!(
+            "#!/bin/sh\n\"{}\" \"$@\" || exit $?\n\
+             grep -q '^pub const SYMMETRY' \"$3\" || exit 97\n\
+             grep -v '^pub const SYMMETRY' \"$3\" > \"$3.old\" && mv \"$3.old\" \"$3\"\n",
+            generator().display()
+        ),
+    )
+    .expect("write the stand-in generator");
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755))
+        .expect("make it executable");
+    let o = warpspec(&[
+        "check",
+        "specs/regress/SymSeqRec.tla",
+        "--cpu",
+        "--cpu-backend",
+        "rustc",
+        "--json",
+    ])
+    .env("WARPSPEC_GEN", &old)
+    .output()
+    .expect("run warpspec");
+    let v = json(&o);
+    assert_eq!(o.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (62, 131, 10), "{v}");
 }
 
 #[test]
@@ -3102,6 +3385,7 @@ fn simulate_finds_the_same_violation_on_any_thread_count() {
             "3",
             "--threads",
             threads,
+            "--cpu",
             "--json",
         ]);
         assert_eq!(out.status.code(), Some(12), "{}", stdout(&out));
@@ -3137,12 +3421,6 @@ fn simulate_finds_the_same_violation_on_any_thread_count() {
     // the seed alone fixes the behaviors, the failure and the counts
     assert_eq!(one["trace"], four["trace"]);
     assert_eq!(simulation_counts(&one), simulation_counts(&four));
-    // the default backend says why it simulates on the CPU
-    let notes = one["notes"].to_string();
-    assert!(
-        notes.contains("--simulate has no GPU kernels yet"),
-        "{notes}"
-    );
 
     let human = run(&[
         "check",
@@ -3484,39 +3762,7 @@ fn simulate_safe_spec_walks_every_trace() {
 }
 
 #[test]
-fn simulate_refuses_gpu_and_unchecked_properties_with_hints() {
-    let gpu = run(&[
-        "check",
-        "cli/tests/specs/Jugs.tla",
-        "--simulate",
-        "--gpu",
-        "--json",
-    ]);
-    assert_eq!(gpu.status.code(), Some(1));
-    let v = json(&gpu);
-    assert_eq!(v["error"]["kind"], "usage");
-    assert!(
-        v["error"]["message"]
-            .as_str()
-            .expect("message")
-            .contains("--simulate"),
-        "{v}"
-    );
-    assert!(
-        v["error"]["hint"]
-            .as_str()
-            .expect("hint")
-            .contains("pass --cpu"),
-        "{v}"
-    );
-    let human = run(&["check", "cli/tests/specs/Jugs.tla", "--simulate", "--gpu"]);
-    assert_eq!(human.status.code(), Some(1));
-    assert!(
-        stdout(&human).contains("hint: drop --gpu or pass --cpu"),
-        "{}",
-        stdout(&human)
-    );
-
+fn simulate_refuses_unchecked_properties_with_hints() {
     let live = run(&[
         "check",
         "specs/regress/LiveCounter.tla",
@@ -4392,6 +4638,18 @@ fn json_at_a_terminal_never_asks_to_download_zig() {
     assert!(human.contains("[y/N]"), "{human}");
 }
 
+/// A check of a model whose state, at `--int-bits 32`, is wider than the 64 words the model
+/// ABI's drivers take, so only the rustc runner runs it
+const WIDTH: [&str; 7] = [
+    "check",
+    "cli/tests/specs/Width.tla",
+    "cli/tests/specs/Width.cfg",
+    "--cpu",
+    "--int-bits",
+    "32",
+    "--json",
+];
+
 /// The fields of a JSON report every CPU backend must agree on: the verdict, its exit code,
 /// the counts, and the violation (or `--continue`'s violations), error and trace
 fn verdict(v: &Value) -> Value {
@@ -4568,6 +4826,241 @@ fn several_overflows_from_one_state_agree_across_cpu_backends() {
     }
 }
 
+/// A JSON report without what may differ between two runs of the same check: timings, rates,
+/// memory and the table sized from it, the cache, the CPU backend, and the name the runner
+/// gives the model
+fn comparable(mut v: Value) -> Value {
+    fn strip(v: &mut Value) {
+        match v {
+            Value::Object(m) => {
+                m.retain(|k, _| {
+                    !(k == "seconds"
+                        || k.ends_with("_s")
+                        || k.ends_with("per_s")
+                        || k == "peak_rss"
+                        || k == "timings"
+                        || k == "cache"
+                        || k == "cpu_backend")
+                });
+                m.values_mut().for_each(strip);
+            }
+            Value::Array(xs) => xs.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    strip(&mut v);
+    if let Some(r) = v.get_mut("runner").and_then(Value::as_object_mut) {
+        r.remove("spec");
+        // the fingerprint table is sized from the memory free when the run starts
+        if let Some(x) = r.get_mut("extra").and_then(Value::as_object_mut) {
+            x.remove("slots");
+            x.remove("auto");
+        }
+    }
+    v
+}
+
+/// The liveness pass runs on every CPU backend, with no rustc for jit and c: each reaches the
+/// same report as the rustc runner, field for field (lasso counterexamples and fairness
+/// included), and TLC's verdict, on the regress liveness models (WF, SF, `~>`, `[]<>`, `<>[]`,
+/// initial and `[][A]_v` conjuncts, ENABLED), a two-process lock under strong and weak
+/// fairness, atoms that raise evaluation errors or leave TLC's integers in state, ENABLED and
+/// step atoms, `[][A]_v` under a SYMMETRY, and the same models under `--skip-liveness`
+#[test]
+fn cpu_backends_agree_on_liveness() {
+    let r = "specs/regress";
+    let t = "cli/tests/specs";
+    let cases: Vec<(String, String, &[&str], &str, i32)> = [
+        (r, "LiveCounter", "LiveCounter", &[][..], "ok", 0),
+        (
+            r,
+            "LiveCounter",
+            "LiveCounter",
+            &["--skip-liveness"],
+            "ok",
+            0,
+        ),
+        (r, "LiveCounter", "LiveCounterUnfair", &[], "violation", 13),
+        (
+            r,
+            "LiveCounter",
+            "LiveCounterUnfair",
+            &["--skip-liveness"],
+            "ok",
+            0,
+        ),
+        (
+            r,
+            "LiveCounter",
+            "LiveCounterUnfairInf",
+            &[],
+            "violation",
+            13,
+        ),
+        (
+            r,
+            "LiveCounter",
+            "LiveCounterUnfairLeads",
+            &[],
+            "violation",
+            13,
+        ),
+        (
+            r,
+            "LiveCounter",
+            "LiveCounterStaysLow",
+            &[],
+            "violation",
+            13,
+        ),
+        (
+            r,
+            "LiveCounter",
+            "LiveCounterStaysLow",
+            &["--no-trace"],
+            "violation",
+            13,
+        ),
+        (r, "LiveCounter", "LiveCounterAction", &[], "violation", 12),
+        (r, "LiveCounter", "LiveCounterInit", &[], "violation", 12),
+        (r, "LiveTerm", "LiveTerm", &[], "ok", 0),
+        (r, "LiveTerm", "LiveTermEachDone", &[], "violation", 13),
+        (r, "LiveLoop", "LiveLoop", &[], "violation", 13),
+        (r, "LiveStrong", "LiveStrong", &[], "ok", 0),
+        (r, "LiveStrong", "LiveWeak", &[], "violation", 13),
+        (r, "LiveIdle", "LiveIdle", &[], "violation", 13),
+        (r, "LiveReview", "LiveReviewFairOrder", &[], "ok", 0),
+        (r, "LiveReview", "LiveReviewInitOnly", &[], "ok", 0),
+        (r, "LiveReview", "LiveReviewImpliedStutter", &[], "ok", 0),
+        (r, "LiveReview", "LiveReviewImpliedError", &[], "error", 76),
+        (
+            r,
+            "LiveReview",
+            "LiveReviewAngleStutter",
+            &[],
+            "violation",
+            13,
+        ),
+        (r, "LiveReview", "LiveReviewNamed", &[], "violation", 12),
+        (r, "LiveReview", "LiveReviewAngle", &[], "ok", 0),
+        (r, "LiveReview", "LiveReviewEnabled", &[], "ok", 0),
+        (r, "LiveReview", "LiveReviewIf", &[], "ok", 0),
+        (r, "LiveReview", "LiveReviewInitMany", &[], "violation", 12),
+        (r, "LiveReview", "LiveReviewMixed", &[], "violation", 12),
+        (
+            r,
+            "LiveReview",
+            "LiveReviewActionFirst",
+            &[],
+            "violation",
+            12,
+        ),
+        (r, "ParamStateLive", "ParamStateLive", &[], "ok", 0),
+        (
+            r,
+            "ParamStateLive",
+            "ParamStateLiveBack",
+            &[],
+            "violation",
+            13,
+        ),
+        (r, "FairScope", "FairScope", &[], "ok", 0),
+        (r, "FairScope", "FairScopeArgs", &[], "ok", 0),
+        (r, "FairScope", "FairScopeOwn", &[], "violation", 13),
+        (r, "SearchOrder", "SearchOrderLiveFails", &[], "error", 76),
+        (t, "MiniLock", "MiniLock", &[], "ok", 0),
+        (t, "MiniLock", "MiniLockWeak", &[], "violation", 13),
+        (t, "MiniLock", "MiniLockWeak", &["--skip-liveness"], "ok", 0),
+        (t, "LiveAtomErrors", "LiveAtomStateErr", &[], "error", 76),
+        (
+            t,
+            "LiveAtomErrors",
+            "LiveAtomStateOverflow",
+            &[],
+            "error",
+            76,
+        ),
+        (t, "LiveAtomErrors", "LiveAtomFairErr", &[], "error", 76),
+        (t, "LiveAtomErrors", "LiveAtomStepErr", &[], "error", 76),
+        (
+            t,
+            "LiveAtomErrors",
+            "LiveAtomStepOverflow",
+            &[],
+            "error",
+            76,
+        ),
+        (t, "LiveAtomErrors", "LiveAtomActionErr", &[], "error", 76),
+        (
+            t,
+            "LiveAtomErrors",
+            "LiveAtomActionErr",
+            &["--skip-liveness"],
+            "deadlock",
+            11,
+        ),
+        (t, "SymOwner", "SymOwner", &[], "ok", 0),
+        (t, "SymOwner", "SymOwnerStays", &[], "violation", 12),
+        (t, "SymOwner", "SymOwnerOne", &[], "ok", 0),
+    ]
+    .into_iter()
+    .map(|(dir, tla, cfg, flags, result, code)| {
+        (
+            format!("{dir}/{tla}.tla"),
+            format!("{dir}/{cfg}.cfg"),
+            flags,
+            result,
+            code,
+        )
+    })
+    .collect();
+    let mut lassos = 0;
+    for (spec, cfg, flags, result, code) in &cases {
+        let mut seen: Vec<(&str, Value)> = Vec::new();
+        for backend in ["jit", "c", "rustc"] {
+            let mut args = vec![
+                "check",
+                spec,
+                cfg,
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--threads",
+                "4",
+                "--json",
+            ];
+            args.extend_from_slice(flags);
+            let out = run(&args);
+            let v = json(&out);
+            let at = format!("{cfg} {flags:?} {backend}");
+            assert_eq!(v["cpu_backend"], backend, "{at}: {v}");
+            assert_eq!(v["result"], *result, "{at}: {v}");
+            assert_eq!(out.status.code(), Some(*code), "{at}: {v}");
+            // no note says the check fell back or ran without its PROPERTIES
+            assert!(
+                !v["notes"].to_string().contains("rustc runner"),
+                "{at}: {v}"
+            );
+            seen.push((backend, comparable(v)));
+        }
+        let (_, rustc) = seen.last().expect("three backends");
+        for (backend, v) in &seen {
+            assert_eq!(v, rustc, "{cfg} {flags:?}: {backend} and rustc disagree");
+        }
+        if !rustc["lasso_trace"].is_null() {
+            lassos += 1;
+        }
+        if flags.contains(&"--skip-liveness") {
+            assert!(
+                rustc["notes"].to_string().contains("SAFETY ONLY"),
+                "{cfg}: {rustc}"
+            );
+        }
+    }
+    // the temporal failures carry their lassos
+    assert!(lassos >= 12, "{lassos} lasso traces");
+}
+
 /// PATH without the directories that hold cargo or rustc, as on a machine that installed
 /// only warpspec's binaries and a C toolchain
 fn path_without_cargo() -> std::ffi::OsString {
@@ -4622,14 +5115,22 @@ fn checks_run_without_cargo_on_path() {
         assert_eq!(v["cpu_backend"], want, "{backend}: {v}");
     }
 
-    // liveness needs the rustc runner, which needs cargo
+    // the liveness pass runs on the JIT too, so a liveness check needs no cargo
     let out = check(&[
         "check",
         "specs/regress/LiveCounter.tla",
-        "specs/regress/LiveCounter.cfg",
+        "specs/regress/LiveCounterStaysLow.cfg",
         "--cpu",
         "--json",
     ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(13), "{v}");
+    assert_eq!(v["cpu_backend"], "jit", "{v}");
+    assert_eq!(v["violation"]["property"], "StaysLow", "{v}");
+    assert!(v["lasso_trace"]["cycle"].is_array(), "{v}");
+
+    // a model only the rustc runner runs needs cargo
+    let out = check(&WIDTH);
     let v = json(&out);
     assert_eq!(out.status.code(), Some(1), "{v}");
     assert_eq!(v["result"], "stopped", "{v}");
@@ -4637,10 +5138,9 @@ fn checks_run_without_cargo_on_path() {
     let msg = v["error"]["message"].as_str().expect("a message");
     assert!(msg.contains("cargo is not on PATH"), "{v}");
     assert!(
-        msg.contains("PROPERTY ReachesN needs the liveness pass, which only the rustc runner has"),
+        msg.contains("past the 64"),
         "says why rustc was needed: {v}"
     );
-    assert_eq!(msg.matches("--skip-liveness").count(), 1, "one hint: {v}");
     assert!(
         v["error"]["hint"]
             .as_str()
@@ -4661,18 +5161,92 @@ fn checks_run_without_cargo_on_path() {
     assert_eq!(v["cpu_backend"], "jit", "{v}");
 }
 
+/// A GPU simulation's trace replays its failing behavior on the CPU runner
+/// (`gen-cpu-simulate --replay`), which the zero-rustc runner runs with no cargo on PATH:
+/// the behavior it walks alone is the one the whole run reported, with the same trace
+#[test]
+fn simulation_replays_without_cargo_on_path() {
+    let path = path_without_cargo();
+    let cache = tempfile::tempdir().expect("temp dir");
+    let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+        .args([
+            "check",
+            "cli/tests/specs/Jugs.tla",
+            "--simulate",
+            "--seed",
+            "3",
+            "--cpu",
+            "--json",
+        ])
+        .arg("--cache-dir")
+        .arg(cache.path())
+        .env("WARPSPEC_GEN", generator())
+        .env("PATH", &path)
+        .env_remove("WARPSPEC_CACHE_DIR")
+        .env_remove("WARPSPEC_CPU_BACKEND")
+        .current_dir(repo())
+        .output()
+        .expect("run warpspec");
+    let run = json(&out);
+    assert_eq!(out.status.code(), Some(12), "{run}");
+    assert_eq!(run["cpu_backend"], "jit", "{run}");
+    let failing = run["simulation"]["failing_trace"]
+        .as_u64()
+        .expect("a failing behavior");
+
+    // the model and its C lowering, as a check that handed its model to the CPU lowers it
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = dir.path().join("model.rs");
+    let lowered = Command::new(generator())
+        .arg(repo().join("cli/tests/specs/Jugs.tla"))
+        .arg(repo().join("cli/tests/specs/Jugs.cfg"))
+        .arg(&model)
+        .arg("--emit-c")
+        .arg(dir.path().join("model.c"))
+        .output()
+        .expect("run the generator");
+    assert!(
+        lowered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lowered.stderr)
+    );
+    let replay = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+        .arg("__runner")
+        .arg("--model")
+        .arg(&model)
+        .arg("--description")
+        .arg(dir.path().join("model.json"))
+        .args(["--", "gen-cpu-simulate", "--installed", "--threads", "1"])
+        .args(["--num-traces", "10000", "--depth", "100", "--seed", "3"])
+        .args(["--replay", &failing.to_string()])
+        .env("PATH", &path)
+        .output()
+        .expect("run the zero-rustc runner");
+    let v: Value = serde_json::from_str(stdout(&replay).trim())
+        .unwrap_or_else(|e| panic!("{e}: {}", stdout(&replay)));
+    assert!(!replay.status.success(), "{v}");
+    assert_eq!(v["simulation"]["failing_trace"], failing, "{v}");
+    assert_eq!(v["trace"], run["trace"], "{v}");
+}
+
 /// `auto` checks a model the zero-rustc backends cannot lower with rustc and says why; an
 /// explicit `jit` or `c` refuses it with what to change; a bad variable is a usage error
 #[test]
 fn cpu_backend_choice_falls_back_or_refuses() {
-    let live = [
+    // a liveness check is the JIT's under auto, with no note
+    let v = json(&run(&[
         "check",
         "specs/regress/LiveCounter.tla",
         "specs/regress/LiveCounter.cfg",
         "--cpu",
         "--json",
-    ];
-    let v = json(&run(&live));
+    ]));
+    assert_eq!(v["cpu_backend"], "jit", "{v}");
+    assert_eq!(v["result"], "ok", "{v}");
+    assert!(!v["notes"].to_string().contains("zero-rustc"), "{v}");
+
+    let wide = WIDTH;
+    let v = json(&run(&wide));
     assert_eq!(v["cpu_backend"], "rustc", "{v}");
     assert_eq!(v["result"], "ok", "{v}");
     let notes = v["notes"].to_string();
@@ -4680,22 +5254,22 @@ fn cpu_backend_choice_falls_back_or_refuses() {
         notes.contains("zero-rustc") && notes.contains("rustc runner"),
         "{v}"
     );
-    let v = json(&run(&[&live[..], &["--cpu-backend", "rustc"]].concat()));
+    let v = json(&run(&[&wide[..], &["--cpu-backend", "rustc"]].concat()));
     assert_eq!(v["cpu_backend"], "rustc", "{v}");
     assert!(!v["notes"].to_string().contains("zero-rustc"), "{v}");
 
     for backend in ["jit", "c"] {
-        let out = run(&[&live[..], &["--cpu-backend", backend]].concat());
+        let out = run(&[&wide[..], &["--cpu-backend", backend]].concat());
         let v = json(&out);
         assert_eq!(out.status.code(), Some(1), "{v}");
         assert_eq!(v["error"]["kind"], "usage", "{v}");
         let msg = v["error"]["message"].as_str().expect("a message");
         assert!(msg.contains(&format!("--cpu-backend {backend}")), "{v}");
         let hint = v["error"]["hint"].as_str().expect("a hint");
-        assert!(hint.contains("--skip-liveness"), "{v}");
+        assert!(hint.contains("--int-bits"), "{v}");
     }
 
-    let out = warpspec(&live)
+    let out = warpspec(&wide)
         .env("WARPSPEC_CPU_BACKEND", "llvm")
         .output()
         .expect("run warpspec");
@@ -4756,8 +5330,8 @@ fn pruned_state_checks_keep_a_model_on_the_rustc_runner() {
         assert!(hint.contains("rustc CPU runner"), "{v}");
     }
 
-    // a liveness PROPERTY's refusal names the constraint too, which --skip-liveness would
-    // not lift
+    // a PROPERTY's state predicate, checked on the initial states the constraint prunes,
+    // is refused the same way
     let out = run(&[
         "check",
         "specs/regress/PrunedStart.tla",
@@ -4771,7 +5345,7 @@ fn pruned_state_checks_keep_a_model_on_the_rustc_runner() {
     assert_eq!(out.status.code(), Some(1), "{v}");
     let msg = v["error"]["message"].as_str().expect("a message");
     assert!(
-        msg.contains("PROPERTY Low needs the liveness pass")
+        msg.starts_with("--cpu-backend jit: ")
             && msg.contains("CONSTRAINT Small prunes states TLC still checks (Low)"),
         "{v}"
     );
@@ -4832,26 +5406,126 @@ fn zero_rustc_backends_cache_their_model() {
     );
 }
 
+/// A cached C lowering is used only as the pair the generator hashed: a description whose
+/// checks were dropped, or a safety-only `model.c` beside a description with liveness checks,
+/// is lowered again rather than passing a property nothing checked, and the JIT refuses a
+/// description whose liveness tables are not its model's however it is handed one
+#[test]
+fn a_cached_lowering_cannot_drop_a_liveness_check() {
+    let cache = tempfile::tempdir().expect("temp dir");
+    let check = |backend: &str, flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_warpspec"))
+            .args([
+                "check",
+                "specs/regress/LiveCounter.tla",
+                "specs/regress/LiveCounterStaysLow.cfg",
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ])
+            .args(flags)
+            .arg("--cache-dir")
+            .arg(cache.path())
+            .env("WARPSPEC_GEN", generator())
+            .env_remove("WARPSPEC_CACHE_DIR")
+            .env_remove("WARPSPEC_CPU_BACKEND")
+            .current_dir(repo())
+            .output()
+            .expect("run warpspec")
+    };
+    // models/<key>/zero/<lowering>/, each with its model.c and model.json
+    let lowerings = || -> Vec<PathBuf> {
+        std::fs::read_dir(cache.path().join("models"))
+            .expect("the cache's models")
+            .filter_map(|m| std::fs::read_dir(m.ok()?.path().join("zero")).ok())
+            .flatten()
+            .filter_map(|l| Some(l.ok()?.path()))
+            .filter(|d| d.join("model.json").is_file())
+            .collect()
+    };
+    let checks = |dir: &Path| -> usize {
+        let d: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("model.json")).expect("read the description"),
+        )
+        .expect("a description");
+        d["liveness"]["lowered"]["checks"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    let violated = |out: &Output, what: &str| {
+        let v = json(out);
+        assert_eq!(out.status.code(), Some(13), "{what}: {v}");
+        assert_eq!(v["result"], "violation", "{what}: {v}");
+        assert!(!v["lasso_trace"].is_null(), "{what}: {v}");
+    };
+
+    violated(&check("jit", &[]), "cold");
+    let live = match &lowerings()[..] {
+        [one] => one.clone(),
+        all => panic!("one lowering: {all:?}"),
+    };
+    assert_eq!(checks(&live), 1, "StaysLow's check");
+
+    // the description's checks dropped
+    let desc = live.join("model.json");
+    let mut d: Value =
+        serde_json::from_str(&std::fs::read_to_string(&desc).expect("read")).expect("json");
+    d["liveness"]["lowered"]["checks"] = Value::Array(Vec::new());
+    std::fs::write(&desc, d.to_string()).expect("edit the description");
+    for backend in ["jit", "c"] {
+        violated(&check(backend, &[]), &format!("{backend}, checks dropped"));
+        assert_eq!(checks(&live), 1, "{backend}: lowered again");
+    }
+
+    // the C of the same spec's safety-only model beside the description with its check
+    let out = check("c", &["--skip-liveness"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let safety = lowerings()
+        .into_iter()
+        .find(|l| checks(l) == 0)
+        .expect("the safety-only lowering");
+    std::fs::copy(safety.join("model.c"), live.join("model.c")).expect("swap the C");
+    for backend in ["c", "jit"] {
+        violated(&check(backend, &[]), &format!("{backend}, safety-only C"));
+    }
+
+    // past the cache, the JIT itself refuses a description whose tables are not the model's
+    let edited = tempfile::tempdir().expect("temp dir");
+    let desc = edited.path().join("model.json");
+    let mut d: Value = serde_json::from_str(
+        &std::fs::read_to_string(live.join("model.json")).expect("read the description"),
+    )
+    .expect("a description");
+    d["liveness"]["lowered"]["checks"] = Value::Array(Vec::new());
+    std::fs::write(&desc, d.to_string()).expect("write the description");
+    let model = live
+        .parent()
+        .and_then(Path::parent)
+        .expect("the model's directory")
+        .join("model.rs");
+    let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+        .arg("__runner")
+        .arg("--model")
+        .arg(&model)
+        .arg("--description")
+        .arg(&desc)
+        .args(["--", "gen-cpu-bfs", "--installed", "--threads", "1"])
+        .output()
+        .expect("run the runner");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("the model's liveness atoms and its description's liveness tables disagree"),
+        "{err}"
+    );
+}
+
 /// A model wider than the 64 words the model ABI's drivers take goes to the rustc runner
 /// under `auto`, and an explicit zero-rustc backend refuses it before compiling anything
 #[test]
 fn a_model_past_the_abi_width_goes_to_rustc() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    std::fs::write(
-        dir.path().join("Width.tla"),
-        "---- MODULE Width ----\nEXTENDS Naturals\nVARIABLE x\n\
-         Init == x = [i \\in 1..130 |-> 0]\n\
-         Next == x[1] < 2 /\\ x' = [x EXCEPT ![1] = @ + 1]\n====\n",
-    )
-    .expect("write spec");
-    std::fs::write(
-        dir.path().join("Width.cfg"),
-        "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
-    )
-    .expect("write cfg");
-    let spec = dir.path().join("Width.tla");
-    let spec = spec.to_str().expect("utf-8 path");
-    let args = ["check", spec, "--cpu", "--int-bits", "32", "--json"];
+    let args = WIDTH;
     let v = json(&run(&args));
     assert_eq!(v["result"], "ok", "{v}");
     assert_eq!(counts(&v), (3, 3, 3), "TLC's counts: {v}");

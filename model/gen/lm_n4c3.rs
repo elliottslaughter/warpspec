@@ -147,6 +147,8 @@ pub const SLOTS: usize = 84;
 pub const MASK_WORDS: usize = 2;
 /// The cfg's CHECK_DEADLOCK
 pub const CHECK_DEADLOCK: bool = true;
+/// Whether `fingerprint` reduces by the cfg's SYMMETRY
+pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["clock", "req", "ack", "network", "crit"];
 /// The TLC action each slot belongs to, the name a counterexample trace gives its step

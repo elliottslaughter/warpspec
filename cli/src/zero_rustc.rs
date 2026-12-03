@@ -5,8 +5,9 @@
 //!
 //! `warpspec check` runs the drivers in a child process, `warpspec __runner`, exactly as it
 //! runs a runner rustc built: the same command line, JSON on stdout, exit codes and pausing
-//! at a checkpoint. A model no backend here can lower (liveness PROPERTIES, constructs the
-//! lowering refuses) falls back to that rustc runner
+//! at a checkpoint. Both run the liveness pass the PROPERTIES need, over atoms lowered from
+//! the generated model's `live` module. A model no backend here can lower (constructs or
+//! liveness atoms the lowering refuses) falls back to that rustc runner
 
 pub mod clib;
 pub mod jit;
@@ -18,6 +19,7 @@ use std::process::ExitCode;
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use serde::Deserialize;
 use warpspec_lir::ModelMeta;
+use warpspec_lir::meta::Liveness;
 use warpspec_trace::Layout;
 
 use crate::runner::ZeroModel;
@@ -71,9 +73,11 @@ impl Description {
                 tla_gpu_host::model_abi::MAX_WORDS
             ));
         }
-        if raw.meta.liveness.is_some() {
+        // the C lowering refuses atoms it cannot translate, so a description that says so
+        // never stands for a model whose liveness checks go unchecked
+        if let Some(Liveness::Unsupported(why)) = &raw.meta.liveness {
             return Err(eyre!(
-                "the model needs the liveness pass, which only the rustc runner runs"
+                "the model's liveness atoms did not lower, so only the rustc runner checks its PROPERTIES: {why}"
             ));
         }
         // the runner reads an invariant code's flags at the model ABI's bits
@@ -122,6 +126,16 @@ impl ModelFiles {
             c: dir.join("model.c"),
             description: dir.join("model.json"),
         }
+    }
+
+    /// Whether the C lowering and its description are here and are the pair hashed as
+    /// `lowered`: a pair replaced or mixed with another lowering's (a safety-only `model.c`
+    /// beside a description with liveness checks, say) never stands in for it
+    pub fn holds(&self, lowered: &str) -> bool {
+        self.c.is_file()
+            && self.description.is_file()
+            && crate::generator::lowering_hash(&self.c, &self.description)
+                .is_ok_and(|h| h == lowered)
     }
 
     /// The directory of the lowering, where the JIT's verification and the C library go

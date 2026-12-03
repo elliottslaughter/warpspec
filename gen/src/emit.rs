@@ -524,6 +524,12 @@ pub fn file(m: &Model, r: &Report) -> String {
         m.check_deadlock
     )
     .unwrap();
+    writeln!(
+        o,
+        "/// Whether `fingerprint` reduces by the cfg's SYMMETRY\npub const SYMMETRY: bool = {};",
+        m.canon.is_some()
+    )
+    .unwrap();
     let names: Vec<String> = m
         .layout
         .vars

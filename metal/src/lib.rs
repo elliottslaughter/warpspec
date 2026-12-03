@@ -8,8 +8,9 @@
 //! `trace::Tracer` runs msl/trace.metal over the same model to reconstruct the shortest
 //! counterexample (`warpspec_trace::reconstruct`). A model whose PROPERTIES need the liveness
 //! pass also gets msl/live.metal, which records the state graph and searches it for a fair
-//! accepting cycle (`live::run`). The searches and the tracer exist only on macOS; elsewhere
-//! this crate is just the platform-independent metadata
+//! accepting cycle (`live::run`). `--simulate` compiles the model with msl/sim.metal instead,
+//! whose threads each walk one random behavior (`sim::Simulator`). The searches and the
+//! tracer exist only on macOS; elsewhere this crate is just the platform-independent metadata
 
 pub use warpspec_lir::meta::{Check, Fair, InvFailure, LiveMeta, Liveness, ModelMeta, Node, Stop};
 
@@ -21,6 +22,8 @@ pub mod compact;
 pub mod live;
 #[cfg(target_os = "macos")]
 pub mod runtime;
+#[cfg(target_os = "macos")]
+pub mod sim;
 #[cfg(target_os = "macos")]
 mod spill;
 #[cfg(target_os = "macos")]
@@ -57,6 +60,8 @@ pub const TRACE_KERNELS: &str = include_str!("../msl/trace.metal");
 pub const COMPACT_KERNELS: &str = include_str!("../msl/compact.metal");
 /// The liveness pass's kernels, compiled after `KERNELS` for the liveness pass only
 pub const LIVE_KERNELS: &str = include_str!("../msl/live.metal");
+/// The random-walk kernels of `--simulate`, compiled after a lowered model alone
+pub const SIM_KERNELS: &str = include_str!("../msl/sim.metal");
 /// The hand-ported EWD998 the runtime is checked against, with `EWD_N` defined
 pub const GOLDEN_EWD998: &str = include_str!("../msl/golden_ewd998.metal");
 
@@ -90,6 +95,11 @@ impl Model {
     /// `traced_successors`
     pub fn trace_source(&self) -> String {
         self.program(TRACE_KERNELS)
+    }
+
+    /// The program of the random-walk kernels, which need no visited set
+    pub fn sim_source(&self) -> String {
+        self.program(SIM_KERNELS)
     }
 
     fn program(&self, kernels: &str) -> String {

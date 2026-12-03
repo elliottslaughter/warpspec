@@ -304,7 +304,8 @@ impl CV {
                 .find(|(n, _)| n == f)
                 .map(|(_, v)| v.clone())
                 .ok_or(eval_error(format!("no field {f} in {self}"))),
-            _ => Err(format!("field {f} of a non-record {self}")),
+            // TLC's error, as selecting a field is applying the record to its name
+            _ => Err(eval_error(format!("field {f} of a non-record {self}"))),
         }
     }
 
