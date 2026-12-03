@@ -1439,6 +1439,19 @@
           "result": "safety failure: Inv"
         }
       ]
+    },
+    {
+      "path": "specs/regress/PrunedChecksOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/PrunedChecksOrder.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/ActionCheckOrder.cfg",
+          "result": "evaluation error"
+        }
+      ]
     }
   ]
 }

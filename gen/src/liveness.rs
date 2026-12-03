@@ -527,10 +527,12 @@ fn action<'a>(
         // an earlier branch already witnessed the action, which ends TLC's search
         let not_acc = g.not(out, acc.clone())?;
         let open = g.and(out, moved.clone(), not_acc)?;
+        // each check is `!(guard) || (ok)`, so it is wrapped whole before the checks are
+        // joined with `&&`, or a later check's guard would bind to an earlier one's `ok`
         oks.extend(
             g.witness_checks(out, &b, &gd, &open)?
                 .into_iter()
-                .map(|(c, _)| c),
+                .map(|(c, _)| format!("({c})")),
         );
         if error_only {
             continue;
@@ -553,7 +555,7 @@ fn action<'a>(
             b.checks
                 .iter()
                 .filter(|(ok, k)| *k != Kind::Constrained && ok != "true")
-                .map(|(ok, _)| format!("!({open}) || ({ok})")),
+                .map(|(ok, _)| format!("(!({open}) || ({ok}))")),
         );
         acc = g.or(out, acc, same)?;
     }
