@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `warpspec conform Spec.tla Spec.cfg log.jsonl`, which checks that a log of a real system's execution is a behavior of the spec. Each JSON line is a full or partial state (unmentioned variables match any value), flat or as `{"state": {...}, "action": "Send"}`, with values matched as `warpspec check --json` writes them and the Informal Trace Format's `#set`, `#tup`, `#map` and `#bigint`. The first line is matched against `Init`, each later one against the states reached in one step of `Next`, after up to `--hidden N` unobserved steps, or by stuttering unless `--no-stutter`; an `action` keeps only that action's steps. The cfg's invariants and its initial-state and `[][A]_v` properties are checked along the log unless `--no-invariants`. A log that does not conform gets the first line no state matches, the states matched before it, and the nearest candidate states with the variables they get wrong, in text or `--json`. Exit codes: 0 conforms, 20 initial state mismatch, 21 transition mismatch, 22 invariant or property violated along the log, 1 usage, log, spec or build error. It runs on every CPU backend (`--cpu-backend`). See [docs/conform.md](docs/conform.md)
+
 ## [0.2.1] - 2026-12-03
 
 - The five platform binary npm packages moved to the `@warpspec` scope: `@warpspec/linux-x64-gnu`, `@warpspec/linux-arm64-gnu`, `@warpspec/darwin-arm64`, `@warpspec/darwin-x64` and `@warpspec/win32-x64-msvc`. npm's spam check refused the unscoped Windows package name, so scoped names let Windows npm installs work. `npx warpspec` and `npm install -g warpspec` are unchanged.

@@ -454,6 +454,25 @@ pub enum Search {
         sim: Simulate,
         behavior: u64,
     },
+    /// `warpspec conform`: whether a log is a behavior of the model
+    Conform(Conform),
+}
+
+/// What `warpspec conform` asks the runner's `gen-cpu-conform` to check
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conform {
+    /// The log, absolute so it does not depend on the runner's directory
+    pub log: PathBuf,
+    /// Unobserved steps allowed before each logged step
+    pub hidden: u32,
+    /// Whether an observation may repeat the state before it
+    pub stutter: bool,
+    /// Whether the invariants and the initial-state and `[][A]_v` PROPERTIES are checked
+    pub invariants: bool,
+    /// The most states one observation may match, and one hidden step may reach
+    pub max_frontier: u64,
+    /// How many matched states and nearest candidates a mismatch reports
+    pub nearest: usize,
 }
 
 /// A breadth-first search's sizing, on the CPU or the GPU driver
@@ -661,6 +680,21 @@ pub fn command_for(exe: &Exe, plan: &RunPlan) -> Command {
             cmd.arg("--seed").arg(sim.seed.to_string());
             if let Search::Replay { behavior, .. } = &plan.search {
                 cmd.arg("--replay").arg(behavior.to_string());
+            }
+        }
+        Search::Conform(c) => {
+            cmd.arg("gen-cpu-conform")
+                .args(&model)
+                .arg("--log")
+                .arg(&c.log);
+            cmd.args(["--hidden", &c.hidden.to_string()]);
+            cmd.args(["--max-frontier", &c.max_frontier.to_string()]);
+            cmd.args(["--nearest", &c.nearest.to_string()]);
+            if !c.stutter {
+                cmd.arg("--no-stutter");
+            }
+            if !c.invariants {
+                cmd.arg("--no-invariants");
             }
         }
         Search::Dfid(depth) => {

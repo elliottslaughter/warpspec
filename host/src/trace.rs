@@ -795,6 +795,11 @@ pub(crate) fn state_text<P: Spec>(s: &P::St) -> Result<String> {
     Shown::Kept(s).text::<P>()
 }
 
+/// The values of every variable of kept state `s`, by name, as JSON and as TLA+ text
+pub(crate) fn vars_json<P: Spec>(s: &P::St) -> Result<(Value, Value)> {
+    Shown::Kept(s).vars_json::<P>()
+}
+
 /// A state of a trace: one the search keeps, or the pruned state it ends in
 enum Shown<'a, St> {
     Kept(&'a St),

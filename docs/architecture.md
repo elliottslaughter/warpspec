@@ -429,6 +429,12 @@ warpspec departs from TLC's exit codes in three places:
 - an error evaluating Init is found when the generator computes the initial states, and stops the check with exit 1, where TLC exits 75
 - `-continue` (and `warpspec check --continue`) exits with the code of its highest-ranked failure (false invariants in cfg order, then invariant errors, overflows and deadlocks), where TLC exits 0 after a search that went past violations
 
+## Trace conformance
+
+`warpspec conform Spec.tla Spec.cfg log.jsonl` checks that a log of a real system's states, full or partial, is a behavior of the spec ([docs/conform.md](conform.md)). It shares `warpspec check`'s pipeline up to the runner (`check::prepare` in `cli/src/check.rs`), on the CPU: the model is generated and compiled by the Cranelift JIT, a C compiler or rustc and cached as a CPU check's is. The runner's `gen-cpu-conform` driver (`host/src/conform.rs`) then walks the log on one thread through the `Spec` trait every backend implements: `init`, `traced_successors` for the steps and the slots that name their actions, `decode_var` to compare observed values, `invariants_hold`, and `live_state` and `live_step` for the initial-state and `[][A]_v` properties. It needs nothing from the generator a check does not use.
+
+The log is parsed in two steps (`host/src/conform/observe.rs`): the CLI reads the JSON alone before generating the model, so malformed lines stop it early, and the runner resolves each line against the model's variable and slot names into observations that name variables by index and actions by their slots. Each observation's matches, deduplicated by their words rather than by a fingerprint, which a `VIEW` or `SYMMETRY` would merge, are kept with the path to them, so a violation or a mismatch reports the behavior that led there. The runner prints one JSON object; a log the model's names do not resolve is reported as `status: log_error`, apart from the runner's own errors, and the CLI turns it into exit code 1 with the line.
+
 ## Errors and refusals
 
 The generator is designed to stop with an error naming any construct it cannot lower rather than emitting an approximate model; the TLC sweep checks that goal on the corpus. Text from the spec or cfg (labels, notes, names, string and model values) reaches the generated Rust only through `gen/src/text.rs`: comments escape everything outside printable ASCII, string literals escape quotes and backslashes too, and the trace module's template is filled in one pass, so no spec text can end a comment or literal and be compiled (`specs/regress/HostileText.tla` and `gen/tests/hostile_text.rs` check this). At run time:
@@ -741,7 +747,7 @@ On the GPU, every sanitizer gate of `cargo xtask verify gpu-suite` (the `check`,
 | `model/fair.rs` | The coloring liveness pass's steps, run as kernels and on CPU threads |
 | `model/spill.rs` | The spill tier, shared by `host/` and `cuda/` |
 | `cli/` | `warpspec`, the one-command CLI: generate, compile into a cached runner, run and report |
-| `host/` | The CPU and GPU (`--features gpu`) BFS drivers, the CPU depth-first iterative deepening driver, and the model ABI that runs a model library on the CPU drivers (`--features dynamic`), as the `tla_gpu_host` library, and the binary that lists its models and runs one; prints one JSON object per run |
+| `host/` | The CPU and GPU (`--features gpu`) BFS drivers, the CPU depth-first iterative deepening driver, the trace conformance driver, and the model ABI that runs a model library on the CPU drivers (`--features dynamic`), as the `tla_gpu_host` library, and the binary that lists its models and runs one; prints one JSON object per run |
 | `kernels/` | The cuda-oxide kernel crate and the committed PTX |
 | `cuda/` | `warpspec-cuda`, the CUDA driver `warpspec check` uses: NVRTC and CUDA driver loaders, the CUDA C++ prelude and BFS kernels, the on-disk kernel cache and the search, `--compact` and `--spill` included |
 | `metal/` | `warpspec-metal`, the Metal driver: an objc2-metal runtime, the MSL prelude, BFS and trace kernels, and a hand-ported golden EWD998 |

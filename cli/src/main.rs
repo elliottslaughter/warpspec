@@ -22,6 +22,7 @@ mod backend;
 mod cache;
 mod cc_toolchain;
 mod check;
+mod conform;
 mod cpu_backend;
 mod cuda;
 mod download;
@@ -72,6 +73,11 @@ enum Cmd {
     /// exit codes; `warpspec tlc -help` lists the options
     #[command(disable_help_flag = true)]
     Tlc(TlcArgs),
+    /// Check that a log of a system's states is a behavior of the spec: each line of the
+    /// JSON Lines log a full or partial state, with the action that reached it if known. Exits
+    /// 0 when it conforms, 20 when its first line matches no initial state, 21 when a later
+    /// line matches no state the spec reaches, 22 when an invariant or PROPERTY fails along it
+    Conform(Box<ConformArgs>),
     /// Only generate the Rust model for a spec and cfg (what `check` compiles)
     Gen(GenArgs),
     /// Download NVRTC, CUDA's runtime compiler, from NVIDIA into the cache, for the NVIDIA GPU
@@ -309,6 +315,52 @@ struct CheckArgs {
 }
 
 #[derive(Args)]
+struct ConformArgs {
+    /// The spec's root module
+    spec: PathBuf,
+    /// The TLC config
+    cfg: PathBuf,
+    /// The log: one JSON object per line, either the observed variables
+    /// (`{"x": 1, "action": "Inc"}`) or an envelope (`{"state": {"x": 1}, "action": "Inc"}`).
+    /// Variables a line leaves out match any value; `action` is optional
+    log: PathBuf,
+    /// Unobserved steps of Next the system may take before each logged step
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    hidden: u32,
+    /// Require each line after the first to be a step of Next; by default a line may also
+    /// repeat the state before it, a stuttering step
+    #[arg(long)]
+    no_stutter: bool,
+    /// Check neither the cfg's invariants nor its initial-state and [][A]_v PROPERTIES along
+    /// the log
+    #[arg(long)]
+    no_invariants: bool,
+    /// The most spec states one line may match, and one hidden step may reach (a number or
+    /// 2^k)
+    #[arg(long, value_name = "N", default_value = "2^20", value_parser = check::parse_count)]
+    max_frontier: u64,
+    /// How many matched states and nearest candidate states a mismatch shows
+    #[arg(long, value_name = "N", default_value_t = 3)]
+    nearest: usize,
+    /// What compiles the model: `jit`, `c`, `rustc` or `auto`, as for check [default:
+    /// $WARPSPEC_CPU_BACKEND, else auto]
+    #[arg(long, value_name = "BACKEND", value_enum)]
+    cpu_backend: Option<CpuBackendChoice>,
+    #[command(flatten)]
+    generator: GeneratorFlags,
+    /// Print one JSON object on stdout instead of a report
+    #[arg(long)]
+    json: bool,
+    /// Where generated models and runners are cached [default: $WARPSPEC_CACHE_DIR, else the
+    /// user cache directory]
+    #[arg(long, value_name = "DIR")]
+    cache_dir: Option<PathBuf>,
+    /// Build in scratch space and leave the cache untouched
+    #[arg(long)]
+    no_cache: bool,
+}
+
+#[derive(Args)]
 struct GenArgs {
     spec: PathBuf,
     cfg: PathBuf,
@@ -330,7 +382,17 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             // a script that asked for JSON gets its one object even when the flags are wrong
-            if flag_given("--json") {
+            if flag_given("--json") && std::env::args_os().nth(1).is_some_and(|a| a == "conform") {
+                let report = conform::Report {
+                    draft: report::Draft::new(None),
+                    log: PathBuf::new(),
+                    outcome: conform::Outcome::Stopped(Stop::new(
+                        StopKind::Usage,
+                        usage_message(&e),
+                    )),
+                };
+                println!("{}", report.to_json());
+            } else if flag_given("--json") {
                 let mut draft = report::Draft::new(None);
                 if flag_given("--simulate") {
                     draft.mode = report::Mode::Simulate;
@@ -365,6 +427,7 @@ fn main() -> ExitCode {
             };
             finish(&report, json)
         }
+        Cmd::Conform(args) => run_conform(*args),
         Cmd::Runner(args) => zero_rustc::runner_main(args.installed(), args.args),
         Cmd::Tlc(args) => tlc::main(&args.args),
         Cmd::Gen(args) => {
@@ -551,6 +614,46 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
 }
 
 /// Prints a finished check and gives its exit code
+fn run_conform(args: ConformArgs) -> ExitCode {
+    let json = args.json;
+    let env = std::env::var(cpu_backend::ENV).ok();
+    let report = match CpuBackendChoice::resolve(args.cpu_backend, env.as_deref()) {
+        Ok(cpu_backend) => conform::run(conform::ConformOptions {
+            spec: args.spec,
+            cfg: args.cfg,
+            log: args.log,
+            hidden: args.hidden,
+            stutter: !args.no_stutter,
+            invariants: !args.no_invariants,
+            max_frontier: args.max_frontier,
+            nearest: args.nearest,
+            cpu_backend,
+            generator: generator::GenFlags {
+                libs: args.generator.libs,
+                int_bits: args.generator.int_bits,
+                skip_liveness: args.generator.skip_liveness,
+                no_effects: false,
+                io_replay: None,
+                io_record: None,
+            },
+            cache_dir: args.cache_dir,
+            no_cache: args.no_cache,
+            progress: !json,
+        }),
+        Err(e) => conform::Report {
+            draft: report::Draft::new(Some(&args.spec)),
+            log: args.log,
+            outcome: conform::Outcome::Stopped(Stop::new(StopKind::Usage, e)),
+        },
+    };
+    if json {
+        println!("{}", report.to_json());
+    } else {
+        report.print_human();
+    }
+    ExitCode::from(report.exit_code())
+}
+
 fn finish(report: &report::Report, json: bool) -> ExitCode {
     if json {
         println!("{}", report.to_json());
