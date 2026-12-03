@@ -207,3 +207,18 @@ fn quantifier_errors_over_runtime_members_are_staged_apart() {
         "d = {1}: holds\nd = {1, 2}: holds\n"
     );
 }
+
+#[test]
+fn errors_whose_order_the_run_cannot_follow_stop_it() {
+    // a constant union keeps no order of its parts, so a part that holds (0 :> 4) and a
+    // part TLC stops on leave the result to an order the run does not know; `<<>>` may be
+    // the tuple TLC stops on for a string EXCEPT key, or a function built empty
+    assert_eq!(
+        init_invariants("MapStop.tla", "MapStopUnion.cfg"),
+        "f = <<>>: holds\nf = (0 :> 4): encoding overflow in Union\nf = <<5>>: holds\n"
+    );
+    assert_eq!(
+        init_invariants("MapStop.tla", "MapStopExceptEmpty.cfg"),
+        "f = <<>>: encoding overflow in ExceptEmpty\nf = (0 :> 4): holds\nf = <<5>>: holds\n"
+    );
+}

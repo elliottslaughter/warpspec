@@ -1422,12 +1422,15 @@ impl<'a> Gen<'a> {
                 B(self.t(cx, "bool", format!("{} == {}", iv(a)?, iv(b)?)))
             }
             (I(_), C(_)) | (C(_), I(_)) => C(CV::Bool(false)),
-            (B(_), _) | (_, B(_)) => match (a, b) {
-                (B(_), B(_)) | (B(_), C(CV::Bool(_))) | (C(CV::Bool(_)), B(_)) => {
-                    B(self.t(cx, "bool", format!("{} == {}", bv(a)?, bv(b)?)))
+            // a map against a Boolean is TLC's error, which `map_eq` raises
+            (B(_), _) | (_, B(_)) if !matches!(a, Map { .. }) && !matches!(b, Map { .. }) => {
+                match (a, b) {
+                    (B(_), B(_)) | (B(_), C(CV::Bool(_))) | (C(CV::Bool(_)), B(_)) => {
+                        B(self.t(cx, "bool", format!("{} == {}", bv(a)?, bv(b)?)))
+                    }
+                    _ => C(CV::Bool(false)),
                 }
-                _ => C(CV::Bool(false)),
-            },
+            }
             (E(u, c), C(x)) | (C(x), E(u, c)) => match u.idx.get(x) {
                 Some(i) => B(self.t(cx, "bool", format!("{c} == {i}"))),
                 None => C(CV::Bool(false)),
@@ -1534,9 +1537,14 @@ impl<'a> Gen<'a> {
                 if ka != kb {
                     return Ok(C(CV::Bool(false)));
                 }
+                // TLC compares the values in key order and stops at the first that differs,
+                // so an error comparing a pair is raised only where every earlier pair is equal
                 let mut acc = C(CV::Bool(true));
                 for ((_, x), (_, y)) in g.iter().zip(&h) {
-                    let e = self.eq(cx, x, y)?;
+                    if matches!(acc, C(CV::Bool(false))) {
+                        break;
+                    }
+                    let e = self.test_reached(cx, &acc.clone(), |cx| self.eq(cx, x, y))?;
                     acc = self.and(cx, acc, e)?;
                 }
                 acc
@@ -1933,6 +1941,33 @@ impl<'a> Gen<'a> {
         let r = f(cx);
         cx.conds.pop();
         r
+    }
+
+    /// A test `f` that TLC makes only once `reached` holds: the checks it raises are guarded
+    /// by `reached`, an error it meets on constants is TLC's error where `reached` holds, and
+    /// where `reached` cannot hold it is false
+    pub(crate) fn test_reached(
+        &self,
+        cx: &mut Cx,
+        reached: &V,
+        f: impl FnOnce(&mut Cx) -> R<V>,
+    ) -> R<V> {
+        let r = match reached {
+            V::C(CV::Bool(false)) => return Ok(V::C(CV::Bool(false))),
+            V::C(CV::Bool(true)) => return f(cx),
+            r => {
+                let cs = bv(r)?;
+                Self::under(cx, &cs, true, f)
+            }
+        };
+        match r {
+            Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => {
+                let ok = self.not(cx, reached.clone())?;
+                self.check(cx, bv(&ok)?, Kind::Error);
+                Ok(V::C(CV::Bool(false)))
+            }
+            r => r,
+        }
     }
 
     fn select_set(&self, cx: &mut Cx, cs: &str, a: &V, b: &V, u: Rc<Univ>) -> R<V> {
@@ -4320,11 +4355,7 @@ impl<'a> Gen<'a> {
     }
 
     /// `\\A` (`forall`) or `\\E` over runtime members, such as functions whose domain varies,
-    /// whose order TLC visits them in (value order) is not known at generation. Without an
-    /// error the result is the same in any order. With one, TLC raises it when no member
-    /// decides the quantifier, since it then visits every member; when one does, whether TLC
-    /// reaches the error first depends on that order, so the run stops as one it cannot
-    /// reproduce
+    /// whose order TLC visits them in (value order) is not known at generation
     fn quant_unordered(
         &self,
         cx: &mut Cx,
@@ -4332,21 +4363,37 @@ impl<'a> Gen<'a> {
         combos: Vec<(Env<'a>, V)>,
         body: &'a Ast,
     ) -> R<V> {
+        self.search_unordered(cx, forall, combos, |cx, e2, g| {
+            self.ev_after(cx, e2, g, true, body)
+        })
+    }
+
+    /// `\\A` (`forall`) or `\\E` of `body` over `items`, each present where its guard holds,
+    /// in an order TLC follows and the generator does not. Without an error the result is
+    /// the same in any order. With one, TLC raises it when no item decides the search, since
+    /// it then visits every item; when one does, whether TLC reaches the error first depends
+    /// on that order, so the run stops as one it cannot reproduce
+    pub(crate) fn search_unordered<T>(
+        &self,
+        cx: &mut Cx,
+        forall: bool,
+        items: Vec<(T, V)>,
+        mut body: impl FnMut(&mut Cx, &T, &V) -> R<V>,
+    ) -> R<V> {
         use V::*;
         let mut errs = Vec::new();
         let mut decides = Vec::new();
         let mut outs = Vec::new();
-        for (e2, g) in combos {
+        for (t, g) in items {
             if matches!(g, C(CV::Bool(false))) {
                 continue;
             }
-            let (v, err) =
-                self.errors_apart(cx, |cx| match self.ev_after(cx, &e2, &g, true, body) {
-                    Ok(v) => Ok(Some(v)),
-                    Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => Ok(None),
-                    Err(m) => Err(m),
-                })?;
-            // a body TLC cannot evaluate on this member is its error wherever it is present
+            let (v, err) = self.errors_apart(cx, |cx| match body(cx, &t, &g) {
+                Ok(v) => Ok(Some(v)),
+                Err(m) if m.starts_with(crate::cv::EVAL_ERROR) => Ok(None),
+                Err(m) => Err(m),
+            })?;
+            // a body TLC cannot evaluate on this item is its error wherever it is present
             let Some(v) = v else {
                 errs.push(g);
                 continue;
@@ -6871,6 +6918,8 @@ impl<'a> Gen<'a> {
                                     && ms.iter().any(|(m, _)| !is_const(m)) =>
                             {
                                 unordered = ms.len() > 1;
+                                // TLC sorts the set before it ranges over it
+                                self.guarded_norm(cx, ms, true)?;
                                 self.guarded_bindings(env, &b.names[0], ms)
                             }
                             _ => Self::tlc_sorted(self.domain_of(cx, &s)?)
@@ -7210,6 +7259,32 @@ impl<'a> Gen<'a> {
                             norm(V::Tup(ks))
                         };
                         return self.call_rec(cx, &op, &app, vec![k]);
+                    }
+                }
+                // TLC applies `[x \in S |-> e]` to k without building it: it evaluates e at k
+                // alone, and k outside S is its error
+                if let Ast::FuncCons(bounds, body) = &**f
+                    && let ([b], [a]) = (&bounds[..], &args[..])
+                    && !b.tuple
+                    && b.names.len() == 1
+                {
+                    let s = self.ev(cx, env, &b.set)?;
+                    let k = self.ev(cx, env, a)?;
+                    // a runtime key into a constant domain keeps the function's own bounds
+                    if !matches!(s, V::C(_)) || matches!(k, V::C(_)) {
+                        let inside = self.mem(cx, &k, &s)?;
+                        let e2 = bind(env, &b.names[0], Bind::Val(k));
+                        let v = self.ev_reached(cx, &e2, &inside, true, body)?;
+                        return match (v, &inside) {
+                            (Some(v), V::C(CV::Bool(true))) => Ok(v),
+                            (Some(v), V::B(c)) => {
+                                self.check(cx, c.clone(), Kind::Error);
+                                Ok(v)
+                            }
+                            _ => Err(crate::cv::eval_error(format!(
+                                "applying a function outside its domain {s:?}, or where its value fails"
+                            ))),
+                        };
                     }
                 }
                 let fv = self.ev(cx, env, f)?;

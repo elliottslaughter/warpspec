@@ -1518,6 +1518,51 @@
           "result": "evaluation error: Err"
         }
       ]
+    },
+    {
+      "path": "specs/regress/MapClash.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapClashCmpBool.cfg",
+          "result": "evaluation error: CmpBool"
+        },
+        {
+          "path": "specs/regress/MapClashCmpModel.cfg",
+          "result": "evaluation error: CmpModel"
+        },
+        {
+          "path": "specs/regress/MapClashInInt.cfg",
+          "result": "evaluation error: InInt"
+        },
+        {
+          "path": "specs/regress/MapClashCmpKeys.cfg",
+          "result": "evaluation error: CmpKeys"
+        },
+        {
+          "path": "specs/regress/MapClashInKeys.cfg",
+          "result": "evaluation error: InKeys"
+        },
+        {
+          "path": "specs/regress/MapClashExceptKey.cfg",
+          "result": "evaluation error: ExceptKey"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/MapReach.tla",
+      "models": [
+        {
+          "path": "specs/regress/MapReachReached.cfg",
+          "result": "success",
+          "distinctStates": 9,
+          "totalStates": 18,
+          "stateDepth": 1
+        },
+        {
+          "path": "specs/regress/MapReachMixed.cfg",
+          "result": "evaluation error: Mixed"
+        }
+      ]
     }
   ]
 }
