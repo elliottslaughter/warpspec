@@ -1755,6 +1755,63 @@
           "result": "safety failure: Inv"
         }
       ]
+    },
+    {
+      "path": "specs/regress/RuntimeRegisterIf.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeRegisterIf.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeLevelPrimed.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeLevelPrimed.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 4,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeInitRegister.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeInitRegister.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 6,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeRegisterTrace.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeRegisterTrace.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeInitSet.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeInitSet.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        }
+      ]
     }
   ]
 }

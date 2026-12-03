@@ -250,7 +250,7 @@ fn kinds<P: Spec>(found: Found) -> Result<Vec<Kind>> {
 fn report<P: Spec>(kinds: &[Kind], threads: usize, t: TraceArgs) -> Vec<Value> {
     let targets: Vec<Target> = kinds.iter().flat_map(|k| k.failures.iter().map(|f| f.target())).collect();
     let mut paths = match (t.no_trace, targets.is_empty()) {
-        (false, false) => trace::reconstruct_all::<P>(&targets, threads, t.trace_limit).into_iter().map(Some).collect(),
+        (false, false) => crate::generated::exploring_again::<P, _>(threads, |threads| trace::reconstruct_all::<P>(&targets, threads, t.trace_limit)).into_iter().map(Some).collect(),
         _ => targets.iter().map(|_| None).collect::<Vec<_>>(),
     }
     .into_iter();

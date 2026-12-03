@@ -285,6 +285,15 @@ pub struct TraceArgs {
     pub trace_limit: u64,
 }
 
+/// Whether the model writes TLC's registers as it runs, which ties each check to the order
+/// TLC makes it in
+pub(crate) fn writes_registers<P: Spec>() -> bool {
+    P::meta().runtime.is_some_and(|r| r.one_worker)
+}
+
+/// Why a search that checks out of TLC's order refuses a model that writes registers
+pub(crate) const WRITES_REGISTERS: &str = "the model writes TLC's registers with TLCSet, so each successor's CONSTRAINT and invariants must be checked as Next generates it";
+
 /// Readies the checker's runtime (`crate::rt`) for a model that calls it, before its search:
 /// replays what Init printed and set, unless the search resumes from a checkpoint, after which
 /// they were done, and gives the workers the search runs on, one when the model writes TLC's
@@ -297,14 +306,32 @@ pub(crate) fn rt_begin<P: Spec>(threads: usize, recover: bool) -> Result<usize> 
         bail!("a checkpoint does not save TLC's registers, so a model that calls TLCSet cannot resume from one; rerun it from the start");
     }
     crate::rt::set_level(0);
+    // a run in the same process, as the host API's tests make, starts with no register set
+    crate::rt::begin();
     if !recover {
         (rt.start)();
     }
+    crate::rt::started();
     if rt.one_worker && threads > 1 {
         eprintln!("note: the model writes TLC's registers with TLCSet, so the search runs on one worker, as TLC's does");
         return Ok(1);
     }
     Ok(threads)
+}
+
+/// `f` on the thread count it may use, as the search's states are explored again to find a
+/// trace: nothing prints a second time, and a model that writes registers explores from the
+/// search's start, in its order on one worker, so each state reads the registers the search
+/// read there
+pub(crate) fn exploring_again<P: Spec, T>(threads: usize, f: impl FnOnce(usize) -> T) -> T {
+    let writes = writes_registers::<P>();
+    let was = crate::rt::mute(if writes { crate::rt::Mute::Prints } else { crate::rt::Mute::All });
+    if writes {
+        crate::rt::replay_from_start();
+    }
+    let r = f(if writes { 1 } else { threads });
+    crate::rt::mute(was);
+    r
 }
 
 /// `res` with a counterexample trace attached when the run stopped on the spec
@@ -318,10 +345,7 @@ pub(crate) fn traced<P: Spec>(res: Result<Value>, t: TraceArgs, threads: usize) 
         Cause::Invariant { failure, .. } => Some(failure),
         _ => None,
     };
-    // exploring again to find the trace does not print or set registers a second time
-    let was = crate::rt::mute(true);
-    let found = trace::reconstruct::<P>(stop.cause.target(), threads, t.trace_limit);
-    crate::rt::mute(was);
+    let found = exploring_again::<P, _>(threads, |threads| trace::reconstruct::<P>(stop.cause.target(), threads, t.trace_limit));
     match found.and_then(|p| trace::render::<P>(&p, inv)) {
         Ok(r) => stop.trace = Some(r),
         Err(e) => eprintln!("no counterexample trace: {e}"),
@@ -1203,7 +1227,9 @@ struct CpuSink<'a, P: Spec> {
 
 impl<'a, P: Spec> CpuSink<'a, P> {
     fn new(table: &'a FpTable, keep: bool) -> Self {
-        let probes = if keep { AUTO_PROBES } else { MAX_PROBE };
+        // a successor left waiting for room has its invariants checked at the level's end, so
+        // a model that writes registers probes on for room, as a fixed table does
+        let probes = if keep && !writes_registers::<P>() { AUTO_PROBES } else { MAX_PROBE };
         Self { table, probes, keep, next: Vec::new(), pending: Vec::new(), gen_all: 0, gen_in: 0, added: 0, told: 0, err: 0, inv: 0 }
     }
 
@@ -1403,6 +1429,11 @@ impl WithModel for CpuBfs<'_> {
         }
 
         let level = slots.unwrap_or(LEVEL_SLOTS);
+        // the compact set checks a level's invariants once its expansion ends, so they would
+        // read registers its later states wrote, where TLC checks each successor as found
+        if compact.is_some() && writes_registers::<P>() {
+            bail!("{WRITES_REGISTERS}, which --compact and --spill check out of TLC's order; run without them");
+        }
         match (compact, spill.config()?) {
             (Some(nb), Some(cfg)) => traced::<P>(crate::spill::cpu::run::<P>(args.inline, threads, level, nb, &cfg, ck, args.deadlock::<P>()), t, threads),
             (Some(nb), None) => traced::<P>(cpu_compact_of::<P>(args.inline, threads, level, nb, ck, args.deadlock::<P>()), t, threads),
@@ -1463,6 +1494,9 @@ impl WithModel for CpuDfid<'_> {
         let Self { args, max_depth } = self;
         if !args.skip_liveness && P::meta().live.on {
             bail!("--dfid checks invariants, []P properties and deadlock only; the model has other PROPERTIES, so pass --skip-liveness");
+        }
+        if writes_registers::<P>() {
+            bail!("{WRITES_REGISTERS}, which --dfid checks once a state's successors are all found; run without --dfid");
         }
         rt_begin::<P>(1, false)?;
 
@@ -1601,6 +1635,9 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 let need = held >= fill || !part.pending.is_empty();
                 if over || (need && !can_grow) {
                     let why = if over { "the fingerprint table and frontier reached" } else { "the fingerprint table can grow no further within" };
+                    if writes_registers::<P>() {
+                        bail!("checker error: {why} the {} memory budget at depth {} with {held} states; {WRITES_REGISTERS}, which the compact set and spilling do not, so the search stops here", human_bytes(a.ram), tot.depth);
+                    }
                     eprintln!("{why} the {} memory budget at depth {} with {held} states; moving to the compact set and spilling to {}", human_bytes(a.ram), tot.depth, a.dir.display());
                     let at = chunks.get(from).copied().unwrap_or((cur.len(), 0));
                     let acc = crate::spill::Counts { gen_all: part.gen_all, gen_in: part.gen_in, expand: crate::spill::Faults { err: part.err, inv: part.inv }, ..Default::default() };

@@ -539,7 +539,7 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
                     l.starts_with("Error: ") || l.starts_with("no counterexample trace for ")
                 })
                 .unwrap_or(lines.len());
-            return continued(v, raw.clone(), lines[..end].to_vec(), stats_of(v));
+            return continued(v, raw.clone(), lines[..end].to_vec(), stats_of(v), prints);
         }
         let (log, trace_text) = split_trace_text(lines);
         let prop = v
@@ -687,8 +687,9 @@ fn continued(
     raw: Option<Value>,
     log: Vec<String>,
     stats: Option<Stats>,
+    prints: Vec<String>,
 ) -> RunnerOutcome {
-    let bad = |m: String| RunnerOutcome {
+    let bad = |m: String, prints: Vec<String>| RunnerOutcome {
         verdict: Stop::new(StopKind::Runner, m).into(),
         raw: raw.clone(),
         trace: None,
@@ -696,20 +697,29 @@ fn continued(
         trace_text: None,
         log: log.clone(),
         simulation: None,
-        prints: Vec::new(),
+        prints,
     };
     let Some(stats) = stats else {
-        return bad("the runner's --continue summary has no totals".to_string());
+        return bad(
+            "the runner's --continue summary has no totals".to_string(),
+            prints,
+        );
     };
     let Some(list) = v.get("violations").and_then(Value::as_array) else {
-        return bad("the runner's --continue summary lists no violations".to_string());
+        return bad(
+            "the runner's --continue summary lists no violations".to_string(),
+            prints,
+        );
     };
     let found: Option<Vec<Found>> = list.iter().map(found_of).collect();
     let Some(found) = found.and_then(Violations::new) else {
-        return bad(format!(
-            "the runner's --continue violations do not parse: {}",
-            Value::Array(list.clone())
-        ));
+        return bad(
+            format!(
+                "the runner's --continue violations do not parse: {}",
+                Value::Array(list.clone())
+            ),
+            prints,
+        );
     };
     let trace = found.primary().trace.clone();
     RunnerOutcome {
@@ -720,7 +730,7 @@ fn continued(
         trace_text: None,
         log,
         simulation: None,
-        prints: Vec::new(),
+        prints,
     }
 }
 

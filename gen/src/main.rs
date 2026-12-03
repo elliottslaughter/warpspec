@@ -1660,6 +1660,9 @@ fn compile_staged(
     // initial state as often as any other
     let mut seen = HashSet::new();
     let lay = g.layout.as_ref().unwrap();
+    // TLC checks each initial state's CONSTRAINT and invariants as Init finds it, so they read
+    // the registers as Init's effects up to that state and the checks before it left them
+    g.rt.restart();
     for b in &init_brs {
         if !b.pre.is_empty() || !b.post.is_empty() {
             bail!("Init has a guard that is not constant");
@@ -1667,6 +1670,7 @@ fn compile_staged(
         let mut words = vec![0u64; lay.words];
         for x in &b.start {
             if started.insert(x.id) {
+                g.rt.replay(x);
                 start.push(x.clone());
             }
         }
@@ -1776,6 +1780,8 @@ fn compile_staged(
             p.checks = oks.into_iter().map(|c| (c, stage::Kind::Error)).collect();
             p.mult.clear();
             p.probe = true;
+            // the branch's own slot runs its effects, after the guards that come before them
+            p.effects.clear();
             // a family slot's guards over a loop level hold for some iterations only, so
             // they leave the enabled mask for the builder
             if !p.family.is_empty() {

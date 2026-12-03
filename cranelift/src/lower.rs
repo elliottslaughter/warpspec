@@ -1939,20 +1939,14 @@ impl<'a> Tr<'a, '_> {
                 self.b.set_cold_block(grow);
                 self.branch(full, grow, put);
                 self.open(grow);
-                let sig = match self.grow_sig {
-                    Some(s) => s,
-                    None => {
-                        let mut sig = Signature::new(self.module.isa().default_call_conv());
-                        sig.params.push(AbiParam::new(types::I64));
-                        let s = self.b.import_signature(sig);
-                        self.grow_sig = Some(s);
-                        s
-                    }
-                };
-                let f = self.b.ins().load(types::I64, fl, sink, sink_layout::GROW);
-                self.b.ins().call_indirect(sig, f, &[sink]);
+                self.call_grow(sink);
                 self.goto(put);
                 self.open(put);
+                // the runtime's grow may take the states out, so it can leave `len` changed
+                let len = match self.cx.runtime {
+                    Some(_) => self.b.ins().load(types::I64, fl, sink, sink_layout::LEN),
+                    None => len,
+                };
                 let states = self.b.ins().load(types::I64, fl, sink, sink_layout::STATES);
                 let off = self.b.ins().imul_imm_u(len, 8 * words.len() as i64);
                 let at = self.b.ins().iadd(states, off);
@@ -1961,9 +1955,33 @@ impl<'a> Tr<'a, '_> {
                 }
                 let len1 = self.b.ins().iadd_imm_s(len, 1);
                 self.b.ins().store(fl, len1, sink, sink_layout::LEN);
+                // TLC checks each successor as Next generates it, before the next one prints
+                // or sets anything, so the sink's owner sees it here
+                if self.cx.runtime.is_some() {
+                    self.call_grow(sink);
+                }
             }
         }
         Ok(())
+    }
+
+    /// Calls the sink's `grow`
+    fn call_grow(&mut self, sink: Value) {
+        let sig = match self.grow_sig {
+            Some(s) => s,
+            None => {
+                let mut sig = Signature::new(self.module.isa().default_call_conv());
+                sig.params.push(AbiParam::new(types::I64));
+                let s = self.b.import_signature(sig);
+                self.grow_sig = Some(s);
+                s
+            }
+        };
+        let f = self
+            .b
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), sink, sink_layout::GROW);
+        self.b.ins().call_indirect(sig, f, &[sink]);
     }
 }
 

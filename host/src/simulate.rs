@@ -104,6 +104,17 @@ struct Expansion<St> {
     kept: Vec<St>,
     generated: u64,
     overflow: bool,
+    /// For a model that calls the checker's runtime, the invariants, checked on each kept
+    /// successor as Next generates it, as TLC checks them, with their codes in `codes`
+    check: Option<fn(&St) -> u32>,
+    codes: Vec<u32>,
+}
+
+impl<St: Copy> Expansion<St> {
+    fn new<P: Spec<St = St>>() -> Self {
+        let check = P::meta().runtime.map(|_| P::invariants_hold as fn(&St) -> u32);
+        Self { kept: Vec::new(), generated: 0, overflow: false, check, codes: Vec::new() }
+    }
 }
 
 impl<St: Copy> GenSink<St> for Expansion<St> {
@@ -112,6 +123,9 @@ impl<St: Copy> GenSink<St> for Expansion<St> {
     }
 
     fn emit(&mut self, s: &St) {
+        if let Some(check) = self.check {
+            self.codes.push(check(s));
+        }
         self.kept.push(*s);
     }
 
@@ -183,6 +197,7 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
 
         let cur = *path.last().expect("a behavior starts with its initial state");
         ex.kept.clear();
+        ex.codes.clear();
         ex.generated = 0;
         ex.overflow = false;
         // TLC's level of `cur`, which Init's states start at 1
@@ -194,7 +209,10 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
         // checks every state it adds; the lowest code wins, as it does across a level
         let (mut code, mut bad) = (0, None);
         for (j, t) in ex.kept.iter().enumerate() {
-            let c = P::invariants_hold(t);
+            let c = match ex.check {
+                Some(_) => ex.codes[j],
+                None => P::invariants_hold(t),
+            };
             if c != 0 && first_failure(code, c) != code {
                 (code, bad) = (c, Some(j));
             }
@@ -254,7 +272,7 @@ fn run_walks<P: Spec>(plan: Plan, threads: NonZeroUsize) -> (Tally, Option<Failu
                 sc.spawn(|| {
                     let mut mine = Vec::new();
                     let mut path = Vec::with_capacity(plan.depth.min(1 << 16) as usize + 1);
-                    let mut ex = Expansion { kept: Vec::new(), generated: 0, overflow: false };
+                    let mut ex = Expansion::new::<P>();
                     loop {
                         let b = next.fetch_add(1, Ordering::Relaxed);
                         if b >= blocks || b > stop.load(Ordering::Relaxed) {
@@ -312,7 +330,7 @@ fn replay<P: Spec>(plan: Plan, id: u64) -> Result<(Tally, Option<Failure<P::St>>
     }
     let mut tally = Tally::default();
     let mut path = Vec::new();
-    let mut ex = Expansion { kept: Vec::new(), generated: 0, overflow: false };
+    let mut ex = Expansion::new::<P>();
     Ok(match walk::<P>(plan, id, 0, &AtomicU64::new(u64::MAX), &mut tally, &mut path, &mut ex) {
         Walk::Done { steps } => {
             (tally.completed, tally.steps, tally.max_depth) = (1, steps, steps);

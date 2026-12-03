@@ -101,6 +101,13 @@ impl Runtime {
         *self.regs.borrow_mut() = self.base.borrow().clone();
     }
 
+    /// Does again what effect `x` did to the registers
+    pub fn replay(&self, x: &Start) {
+        if let StartKind::Set(i, v) = x.what {
+            self.regs.borrow_mut().insert(i, v);
+        }
+    }
+
     fn note(&self, op: &str) {
         let mut ops = self.ops.borrow_mut();
         if !ops.iter().any(|o| o.name == op) {
@@ -269,6 +276,13 @@ impl<'a> Gen<'a> {
         Ok(match cx.when {
             When::Init => V::C(CV::Int(0)),
             When::InitState => V::C(CV::Int(1)),
+            // `TLCGet("level")'` is the level of the successor, as TLC evaluates it there
+            When::Next if cx.primed => {
+                self.rt.note("TLCGet(\"level\")");
+                let l = self.ti(cx, "rt::level()".into(), Some((1, max - 1)));
+                let V::I(l) = l else { unreachable!() };
+                self.ti(cx, format!("{l} + 1"), Some((2, max)))
+            }
             When::Next => {
                 self.rt.note("TLCGet(\"level\")");
                 self.ti(cx, "rt::level()".into(), Some((1, max)))
@@ -293,16 +307,26 @@ impl<'a> Gen<'a> {
             };
         }
         self.rt.note("TLCGet(i)");
-        // each read is its own call, so a write between two reads is seen
-        let has = self.fresh(cx, "bool", format!("rt::reg_has({i}i64)"));
+        // each read is its own call, so a write between two reads is seen; in Next a read the
+        // slots of one state share reads once, as TLC evaluates a shared prefix once
+        let fx = self.fx_id(cx);
+        let has = self.fresh(cx, "bool", format!("rt::reg_has({fx}u64, {i}i64)"));
         self.check(cx, has, Kind::Error);
-        Ok(V::I(self.fresh(cx, "i64", format!("rt::reg_get({i}i64)"))))
+        Ok(V::I(self.fresh(
+            cx,
+            "i64",
+            format!("rt::reg_get({fx}u64, {i}i64)"),
+        )))
     }
 
     /// `TLCSet(i, x)`, which is TRUE
     fn reg_set(&self, cx: &mut Cx, env: &Env<'a>, i: i64, x: &'a Ast) -> R<V> {
         let x = self.ev(cx, env, x)?;
         self.volatile();
+        // a register Init sets is read as the model runs, by the GPU's kernels too, and a
+        // checkpoint does not save it
+        self.rt.note("TLCSet");
+        self.rt.writes.set(true);
         if !cx.when.runs() {
             let V::C(CV::Int(v)) = x else {
                 return Err(format!(
@@ -328,8 +352,6 @@ impl<'a> Gen<'a> {
                 ));
             }
         };
-        self.rt.note("TLCSet");
-        self.rt.writes.set(true);
         if let Some(on) = self.effect_guard(cx)? {
             let fx = self.fx_id(cx);
             let t = self.fresh(

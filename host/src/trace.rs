@@ -13,7 +13,7 @@
 //! first. Within a depth the path ends at the first failing state in level order, which does
 //! not depend on the thread count
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -363,6 +363,65 @@ fn expand<P: Spec>(level: &[(P::St, usize)], seen: &FpSet, threads: usize, cap: 
     Expanded { chunks: outs.into_iter().map(|(_, o)| o).collect(), full: held.into_inner() > cap }
 }
 
+/// The sink of `expand_in_order`: each successor not seen before, with its invariants checked
+/// as Next generates it
+struct InOrder<'a, P: Spec> {
+    seen: &'a FpSet,
+    here: FpSet,
+    kids: Vec<(P::St, u64, u32, usize)>,
+    parent: usize,
+    overflowed: bool,
+    cap: usize,
+}
+
+impl<P: Spec> GenSink<P::St> for InOrder<'_, P> {
+    fn generated(&mut self) {}
+
+    fn emit(&mut self, t: &P::St) {
+        if self.kids.len() > self.cap {
+            return;
+        }
+
+        let fp = P::fingerprint(t);
+        if !self.seen.contains(&fp) && self.here.insert(fp) {
+            self.kids.push((*t, fp, P::invariants_hold(t), self.parent));
+        }
+    }
+
+    fn overflow(&mut self) {
+        self.overflowed = true;
+    }
+}
+
+/// `expand` for a model that writes TLC's registers: on one worker, in the search's order,
+/// checking each new successor's invariants as Next generates it, as the search does, so
+/// every state reads the registers the search read; `regs` gets the registers each state
+/// of the level was expanded with
+fn expand_in_order<P: Spec>(level: &[(P::St, usize)], seen: &FpSet, cap: usize, scan: bool, regs: &mut Vec<BTreeMap<i64, i64>>) -> Expanded<P::St> {
+    let mut sink = InOrder::<P> { seen, here: FpSet::default(), kids: Vec::new(), parent: 0, overflowed: false, cap };
+    let mut out = ChunkOut { kids: Vec::new(), dead: None, over: None };
+    for (i, (s, _)) in level.iter().enumerate() {
+        if sink.kids.len() > cap && !scan {
+            break;
+        }
+
+        regs.push(crate::rt::snapshot());
+        sink.parent = i;
+        sink.overflowed = false;
+        if P::successors(s, false, &mut sink) == 0 && P::meta().check_deadlock && out.dead.is_none() {
+            out.dead = Some(i);
+        }
+
+        if sink.overflowed && out.over.is_none() {
+            out.over = Some(i);
+        }
+    }
+
+    let full = sink.kids.len() > cap;
+    out.kids = sink.kids;
+    Expanded { chunks: vec![out], full }
+}
+
 /// Finds a shortest path to a state that fails as `target` says, keeping at most `limit`
 /// states, and buffering at most `limit` successors of a level, on `threads` workers.
 /// A state failing the reported invariant ends the path even when another invariant fails
@@ -390,6 +449,11 @@ pub fn reconstruct_all<P: Spec>(targets: &[Target], threads: usize, limit: u64) 
             }
         }
     };
+    // a model that writes registers explores in the search's order, which the caller started
+    // from the registers the search started with
+    let in_order = P::meta().runtime.is_some_and(|r| r.one_worker);
+    // the registers each expanded state was expanded with, by level, for naming the slots
+    let mut regs: Vec<Vec<BTreeMap<i64, i64>>> = Vec::new();
     let mut first = Vec::new();
     let mut failing = Vec::new();
     // TLCGet("level") evaluates as the search did: at each level's depth, on every worker
@@ -428,7 +492,12 @@ pub fn reconstruct_all<P: Spec>(targets: &[Target], threads: usize, limit: u64) 
             let wants = |k: Target| targets.iter().zip(&ends).any(|(t, e)| *t == k && e.is_none());
             let (dead, overflow) = (wants(Target::Deadlock), wants(Target::Overflow));
             crate::rt::set_level(d as u64 + 1);
-            let level = expand::<P>(&levels[d], &seen, threads, cap, dead || overflow);
+            let level = if in_order {
+                regs.push(Vec::new());
+                expand_in_order::<P>(&levels[d], &seen, cap, dead || overflow, &mut regs[d])
+            } else {
+                expand::<P>(&levels[d], &seen, threads, cap, dead || overflow)
+            };
             // the run reports a deadlock only when the level's successors hold every invariant,
             // so a deadlocked state in this level already ends the path
             for (t, end) in targets.iter().zip(ends.iter_mut()) {
@@ -478,36 +547,57 @@ pub fn reconstruct_all<P: Spec>(targets: &[Target], threads: usize, limit: u64) 
         .iter()
         .zip(ends)
         .map(|(&target, end)| match (end, &failed) {
-            (Some(end), _) => path_to::<P>(&levels, target, end),
+            (Some(end), _) => path_to::<P>(&levels, &regs, target, end),
             (None, Some(why)) => Err(eyre!("{why}")),
             (None, None) => unreachable!("the search ends early only once every target has an end"),
         })
         .collect()
 }
 
-/// The path through `levels` that ends at `(level, index)`, with the slot of each step
-fn path_to<P: Spec>(levels: &[Vec<(P::St, usize)>], target: Target, (mut d, mut i): (usize, usize)) -> Result<Path<P::St>> {
+/// The path through `levels` that ends at `(level, index)`, with the slot of each step; with
+/// `regs`, each step's slot is named under the registers its state was expanded with
+fn path_to<P: Spec>(levels: &[Vec<(P::St, usize)>], regs: &[Vec<BTreeMap<i64, i64>>], target: Target, (mut d, mut i): (usize, usize)) -> Result<Path<P::St>> {
     let end = i;
     let mut states = vec![levels[d][i].0];
+    let mut at = vec![i];
     while d > 0 {
         i = levels[d][i].1;
         d -= 1;
         states.push(levels[d][i].0);
+        at.push(i);
     }
 
     states.reverse();
-    path_through::<P>(target, states, Some(end))
+    at.reverse();
+    path_through_with::<P>(target, states, Some(end), |j| {
+        if let Some(r) = regs.get(j).and_then(|l| l.get(at[j])) {
+            crate::rt::restore(r);
+        }
+    })
 }
 
 /// The path through `states`, each a successor of the one before, ending in a state that fails
 /// as `target` says, with the slot of each step and the last state's place `end` in its level
 pub fn path_through<P: Spec>(target: Target, states: Vec<P::St>, end: Option<usize>) -> Result<Path<P::St>> {
+    path_through_with::<P>(target, states, end, |_| {})
+}
+
+/// `path_through`, calling `before(j)` before naming the slot that leaves state `j`
+fn path_through_with<P: Spec>(target: Target, states: Vec<P::St>, end: Option<usize>, mut before: impl FnMut(usize)) -> Result<Path<P::St>> {
     let mut slots = Vec::with_capacity(states.len().saturating_sub(1));
+    // naming a step's slot evaluates Next again, which prints and sets nothing a second time
+    let was = crate::rt::mute(crate::rt::Mute::All);
     crate::rt::set_thread_level(None);
-    for (j, w) in states.windows(2).enumerate() {
+    let named = states.windows(2).enumerate().try_for_each(|(j, w)| {
         crate::rt::set_level(j as u64 + 1);
-        slots.push(slot_between::<P>(&w[0], &w[1]).ok_or_else(|| eyre!("no slot builds trace state {} from state {}", j + 2, j + 1))?);
-    }
+        before(j);
+        crate::rt::expand_begin();
+        let k = slot_between::<P>(&w[0], &w[1]).ok_or_else(|| eyre!("no slot builds trace state {} from state {}", j + 2, j + 1))?;
+        slots.push(k);
+        Ok::<(), color_eyre::Report>(())
+    });
+    crate::rt::mute(was);
+    named?;
 
     Ok(Path { target, states, slots, end })
 }

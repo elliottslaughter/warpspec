@@ -5,7 +5,8 @@
  * threads at once with the same `ctx`, and must not keep a pointer it is passed past the call.
  * Within one call the model calls the emit function or visitor it was handed from one thread
  * at a time, and every state it emits is 8-byte aligned and not NULL. The runner never calls
- * back into the model from inside an emit callback. A library with temporal liveness checks
+ * back into the model from inside an emit callback, except for a model with a runtime table,
+ * whose successors events it acts on as they come, calling invariants_hold. A library with temporal liveness checks
  * (`checks`) must not set has_symmetry; initial and `[][A]_v` conjuncts may. Version 2 appends
  * overflow_slot to version 1's table, and version 3 appends runtime, which a model running
  * TLC's TLCGet, TLCSet, Print or PrintT sets; a runner reads all three
@@ -128,8 +129,8 @@ typedef struct {
    before it returned */
 typedef struct {
     int64_t (*level)(void);
-    bool (*reg_has)(int64_t i);
-    int64_t (*reg_get)(int64_t i);
+    bool (*reg_has)(uint64_t fx, int64_t i);
+    int64_t (*reg_get)(uint64_t fx, int64_t i);
     uint64_t (*reg_set)(bool on, uint64_t fx, int64_t i, int64_t v);
     uint64_t (*pr_begin)(bool on, uint64_t fx);
     uint64_t (*pr_text)(uint64_t tok, bool on, uint64_t word, uint32_t n);

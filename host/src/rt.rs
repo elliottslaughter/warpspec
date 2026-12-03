@@ -6,7 +6,9 @@
 //! functions behind the model ABI's `ws_runtime` table. The drivers say which level they
 //! expand ([`set_level`], or [`set_thread_level`] for a search whose threads are at different
 //! depths), mark where each state's expansion starts ([`expand_begin`], which the model
-//! calls), and mute the effects while they explore again to rebuild a trace ([`mute`])
+//! calls), and mute the effects while they explore again to rebuild a trace ([`mute`]);
+//! [`begin`] readies the registers for a search, and [`replay_from_start`] for exploring its
+//! states again in the same order
 //!
 //! A print is built a piece at a time, `pr_begin`, then text and integers, then `pr_end`,
 //! which pretty-prints each value as TLC does (`tlc2.pprint`, 80 columns) and writes the line
@@ -19,7 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 
 /// What a driver reads about a model that runs TLC's runtime operators
 #[derive(Clone, Copy, Debug)]
@@ -32,16 +34,33 @@ pub struct RuntimeMeta {
 
 /// The level of the states the search expands, for every thread without its own
 static LEVEL: AtomicI64 = AtomicI64::new(0);
-/// Whether effects are muted while the drivers explore again
-static MUTED: AtomicBool = AtomicBool::new(false);
+/// Which effects are muted while the drivers explore again, a `Mute` as a byte
+static MUTED: AtomicU8 = AtomicU8::new(Mute::Off as u8);
 /// TLC's registers
 static REGS: Mutex<BTreeMap<i64, i64>> = Mutex::new(BTreeMap::new());
+/// The registers as the search started, once Init had set them
+static START: Mutex<BTreeMap<i64, i64>> = Mutex::new(BTreeMap::new());
+
+/// Which effects happen while the drivers explore states again
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Mute {
+    /// Every effect happens, as in the search
+    Off,
+    /// Prints do not, register writes do: exploring the states again in the search's order
+    /// gives each state the registers the search read there
+    Prints,
+    /// Nothing prints or writes a register
+    All,
+}
 
 thread_local! {
     /// The level this thread expands at, when it differs from the others'
     static THREAD_LEVEL: Cell<Option<i64>> = const { Cell::new(None) };
     /// The effects already done while expanding the current state
     static DONE: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    /// The register reads already made while expanding the current state, by number
+    static READS: RefCell<Vec<(u64, Option<i64>)>> = const { RefCell::new(Vec::new()) };
     /// The print being built
     static PRINT: RefCell<Print> = const { RefCell::new(Print { on: false, parts: Vec::new(), cur: Vec::new() }) };
 }
@@ -66,14 +85,53 @@ pub fn set_thread_level(level: Option<u64>) {
     THREAD_LEVEL.with(|l| l.set(level.map(|l| l as i64)));
 }
 
-/// Mutes the effects while the drivers explore states again, as to rebuild a trace, so
-/// nothing prints twice; returns whether they were muted before
-pub fn mute(on: bool) -> bool {
-    MUTED.swap(on, Ordering::Relaxed)
+/// Mutes effects while the drivers explore states again, as to rebuild a trace, so nothing
+/// prints twice; returns what was muted before
+pub fn mute(m: Mute) -> Mute {
+    match MUTED.swap(m as u8, Ordering::Relaxed) {
+        0 => Mute::Off,
+        1 => Mute::Prints,
+        _ => Mute::All,
+    }
 }
 
-fn muted() -> bool {
-    MUTED.load(Ordering::Relaxed)
+fn muted() -> Mute {
+    match MUTED.load(Ordering::Relaxed) {
+        0 => Mute::Off,
+        1 => Mute::Prints,
+        _ => Mute::All,
+    }
+}
+
+fn regs() -> std::sync::MutexGuard<'static, BTreeMap<i64, i64>> {
+    REGS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Readies the registers for a search: none set, as in a new TLC run, until the model's
+/// start replays what Init set; `started` then records them for [`replay_from_start`]
+pub fn begin() {
+    regs().clear();
+}
+
+/// Records the registers as the search starts, after the model's start ran
+pub fn started() {
+    *START.lock().unwrap_or_else(|e| e.into_inner()) = regs().clone();
+}
+
+/// Puts the registers back to how the search started, to explore its states again in its
+/// order with register writes on ([`Mute::Prints`])
+pub fn replay_from_start() {
+    *regs() = START.lock().unwrap_or_else(|e| e.into_inner()).clone();
+}
+
+/// The registers now, to put back with [`restore`]
+pub fn snapshot() -> BTreeMap<i64, i64> {
+    regs().clone()
+}
+
+/// Sets the registers to `r`
+pub fn restore(r: &BTreeMap<i64, i64>) {
+    *regs() = r.clone();
 }
 
 /// Whether effect `fx` happens now: 0 always does, another only the first time while
@@ -101,27 +159,44 @@ pub fn level() -> i64 {
 /// Starts the expansion of a state
 pub fn expand_begin() -> u64 {
     DONE.with(|d| d.borrow_mut().clear());
+    READS.with(|r| r.borrow_mut().clear());
     0
 }
 
-/// Whether register `i` is set
-pub fn reg_has(i: i64) -> bool {
-    REGS.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&i)
+/// Register `i` as read `fx`: read once per state expanded for a read numbered `fx`, which
+/// the slots that share it see alike, and afresh for 0
+fn read(fx: u64, i: i64) -> Option<i64> {
+    if fx == 0 {
+        return regs().get(&i).copied();
+    }
+    READS.with(|r| {
+        let mut r = r.borrow_mut();
+        match r.iter().find(|(f, _)| *f == fx) {
+            Some(&(_, v)) => v,
+            None => {
+                let v = regs().get(&i).copied();
+                r.push((fx, v));
+                v
+            }
+        }
+    })
 }
 
-/// Register `i`, 0 when it is not set, which the model checks first with [`reg_has`]
-pub fn reg_get(i: i64) -> i64 {
-    REGS.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&i)
-        .copied()
-        .unwrap_or(0)
+/// Whether register `i` is set, as read `fx`
+pub fn reg_has(fx: u64, i: i64) -> bool {
+    read(fx, i).is_some()
+}
+
+/// Register `i` as read `fx`, 0 when it is not set, which the model checks first with
+/// [`reg_has`]
+pub fn reg_get(fx: u64, i: i64) -> i64 {
+    read(fx, i).unwrap_or(0)
 }
 
 /// `TLCSet(i, v)` where `on`
 pub fn reg_set(on: bool, fx: u64, i: i64, v: i64) -> u64 {
-    if on && !muted() && fresh(fx) {
-        REGS.lock().unwrap_or_else(|e| e.into_inner()).insert(i, v);
+    if on && muted() != Mute::All && fresh(fx) {
+        regs().insert(i, v);
     }
     0
 }
@@ -129,7 +204,7 @@ pub fn reg_set(on: bool, fx: u64, i: i64, v: i64) -> u64 {
 /// Starts a print, which happens where `on`
 pub fn pr_begin(on: bool, fx: u64) -> u64 {
     // checked last, as `fresh` records the effect done
-    let on = on && !muted() && fresh(fx);
+    let on = on && muted() == Mute::Off && fresh(fx);
     PRINT.with(|p| {
         let mut p = p.borrow_mut();
         p.on = on;
@@ -217,8 +292,8 @@ fn print_line(text: &str) {
 #[derive(Clone, Copy)]
 pub struct Hooks {
     pub level: extern "C" fn() -> i64,
-    pub reg_has: extern "C" fn(i64) -> bool,
-    pub reg_get: extern "C" fn(i64) -> i64,
+    pub reg_has: extern "C" fn(u64, i64) -> bool,
+    pub reg_get: extern "C" fn(u64, i64) -> i64,
     pub reg_set: extern "C" fn(bool, u64, i64, i64) -> u64,
     pub pr_begin: extern "C" fn(bool, u64) -> u64,
     pub pr_text: extern "C" fn(u64, bool, u64, u32) -> u64,
@@ -232,11 +307,11 @@ mod c {
     pub extern "C" fn level() -> i64 {
         super::level()
     }
-    pub extern "C" fn reg_has(i: i64) -> bool {
-        super::reg_has(i)
+    pub extern "C" fn reg_has(fx: u64, i: i64) -> bool {
+        super::reg_has(fx, i)
     }
-    pub extern "C" fn reg_get(i: i64) -> i64 {
-        super::reg_get(i)
+    pub extern "C" fn reg_get(fx: u64, i: i64) -> i64 {
+        super::reg_get(fx, i)
     }
     pub extern "C" fn reg_set(on: bool, fx: u64, i: i64, v: i64) -> u64 {
         super::reg_set(on, fx, i, v)

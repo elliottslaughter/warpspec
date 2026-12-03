@@ -330,9 +330,9 @@ pub enum Intrinsic {
 pub enum HostFn {
     /// `level() -> i64`: the TLC level of the state being expanded
     Level,
-    /// `reg_has(i: i64) -> bool`: whether register `i` is set
+    /// `reg_has(fx: u64, i: i64) -> bool`: whether register `i` is set, read once per expansion for a nonzero `fx`
     RegHas,
-    /// `reg_get(i: i64) -> i64`
+    /// `reg_get(fx: u64, i: i64) -> i64`
     RegGet,
     /// `reg_set(on: bool, fx: u64, i: i64, v: i64) -> u64`
     RegSet,
@@ -396,8 +396,8 @@ impl HostFn {
         match self {
             HostFn::Level => (vec![], i),
             HostFn::ExpandBegin => (vec![], u),
-            HostFn::RegHas => (vec![i], b),
-            HostFn::RegGet => (vec![i.clone()], i),
+            HostFn::RegHas => (vec![u.clone(), i], b),
+            HostFn::RegGet => (vec![u.clone(), i.clone()], i),
             HostFn::RegSet => (vec![b, u.clone(), i.clone(), i], u),
             HostFn::PrBegin => (vec![b, u.clone()], u),
             HostFn::PrText => (vec![u.clone(), b, u.clone(), u32_], u),

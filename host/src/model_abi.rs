@@ -23,7 +23,10 @@
 //! `emit` function or the visitor it was handed from one thread at a time, and every state
 //! it emits is 8-byte aligned and not null. The runner never calls into the model
 //! from inside an `emit` callback: it buffers what `successors` and `traced_successors` emit
-//! and acts on it once they return, so a model may hold a lock across those calls
+//! and acts on it once they return, so a model may hold a lock across those calls. A model
+//! with a `runtime` table is the exception: TLC checks each successor's CONSTRAINT and
+//! invariants as Next generates it, so the runner acts on each `successors` event, calling
+//! `invariants_hold`, from inside the emit callback
 //!
 //! A model that breaks the contract (an event kind the ABI lacks, a zero fingerprint, a
 //! nonzero status from `canonicalize` or `traced_successors`) stops the runner with a panic
@@ -712,6 +715,73 @@ impl Events {
     }
 }
 
+/// What `inline_emit` hands each successor to, for a model that calls the checker's runtime
+struct Inline<'a, K, const W: usize> {
+    sink: &'a mut K,
+    words: usize,
+    n: u32,
+    /// The first emit that broke the contract
+    bad: Option<String>,
+    /// A panic in the runner's code, resumed once the model returns
+    panic: Option<Box<dyn std::any::Any + Send>>,
+}
+
+/// `successors` of a model that calls the checker's runtime: each event goes to `sink` from
+/// inside the emit callback, which the ABI allows for such a model only
+fn inline_successors<K: GenSink<[u64; W]>, const W: usize>(l: &Loaded, s: &[u64; W], sink: &mut K) -> u32 {
+    let mut e = Inline::<K, W> { sink, words: l.words, n: 0, bad: None, panic: None };
+    // SAFETY: the ABI's successors contract; `e` outlives the call
+    let status = unsafe { (l.successors)(l.ctx, s.as_ptr(), inline_emit::<K, W>, (&raw mut e).cast()) };
+    if let Some(p) = e.panic.take() {
+        std::panic::resume_unwind(p);
+    }
+    if status != 0 {
+        fault(l, format_args!("successors failed with status {status}"));
+    }
+    if let Some(why) = e.bad.take() {
+        fault(l, why);
+    }
+    e.n
+}
+
+// runner code runs here, so a panic is caught and resumed outside the model's frames
+unsafe extern "C" fn inline_emit<K: GenSink<[u64; W]>, const W: usize>(user: *mut c_void, kind: u32, state: *const u64) {
+    // SAFETY: `user` is the `Inline` `inline_successors` passed
+    let e = unsafe { &mut *user.cast::<Inline<'_, K, W>>() };
+    if e.panic.is_some() || e.bad.is_some() {
+        return;
+    }
+    let mut t = [0u64; W];
+    match kind {
+        SUCC_KEPT => match bad_state(state) {
+            Some(why) => {
+                e.bad = Some(format!("a kept successor with {why}"));
+                return;
+            }
+            // SAFETY: the ABI's emit contract: a kept state is `words` readable words
+            None => t[..e.words].copy_from_slice(unsafe { std::slice::from_raw_parts(state, e.words) }),
+        },
+        SUCC_CONSTRAINED | SUCC_OVERFLOW => {}
+        k => {
+            e.bad = Some(format!("successor event {k}, which the model ABI does not define"));
+            return;
+        }
+    }
+    e.n = e.n.saturating_add(1);
+    let sink = &mut *e.sink;
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        sink.generated();
+        match kind {
+            SUCC_KEPT => sink.emit(&t),
+            SUCC_OVERFLOW => sink.overflow(),
+            _ => {}
+        }
+    }));
+    if let Err(p) = r {
+        e.panic = Some(p);
+    }
+}
+
 // the emit callbacks only record, so no runner code (and no panic) runs inside the model's frames
 unsafe extern "C" fn successor_emit(user: *mut c_void, kind: u32, state: *const u64) {
     // SAFETY: `user` is the `Events` `successors` passed
@@ -830,6 +900,11 @@ impl<const W: usize> Spec for DynamicSpec<W> {
 
     fn successors<K: GenSink<[u64; W]>>(s: &[u64; W], _inline: bool, sink: &mut K) -> u32 {
         let l = model::<W>();
+        // TLC checks a successor's CONSTRAINT and invariants as Next generates it, and with
+        // the runtime what they print and the registers they read depend on that order
+        if l.rt_start.is_some() {
+            return inline_successors(l, s, sink);
+        }
         let mut e = Events::take(l.words);
         // SAFETY: the ABI's successors contract; `e` outlives the call
         let status = unsafe { (l.successors)(l.ctx, s.as_ptr(), successor_emit, (&raw mut e).cast()) };

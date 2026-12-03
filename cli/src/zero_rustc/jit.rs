@@ -269,7 +269,7 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
 /// The runner's runtime functions, which the compiled code calls by address
 fn runtime() -> Runtime {
     let h: &Hooks = &HOOKS;
-    Runtime(HostFn::ALL.map(|f| match f {
+    let addrs = HostFn::ALL.map(|f| match f {
         HostFn::Level => h.level as usize,
         HostFn::RegHas => h.reg_has as usize,
         HostFn::RegGet => h.reg_get as usize,
@@ -280,7 +280,10 @@ fn runtime() -> Runtime {
         HostFn::PrNext => h.pr_next as usize,
         HostFn::PrEnd => h.pr_end as usize,
         HostFn::ExpandBegin => h.expand_begin as usize,
-    }))
+    });
+    // SAFETY: each hook is a static `extern "C"` function whose signature `Hooks` fixes to the
+    // one `HostFn::sig` gives, and the runtime it calls is thread safe
+    unsafe { Runtime::new(addrs) }
 }
 
 /// The code was compiled against the runner's own runtime, so there is nothing to install
@@ -322,19 +325,39 @@ unsafe extern "C" fn successors(
             }
             None => buf.insert(StateBuf::new(m.words)),
         };
-        // SAFETY: the ABI passes one state, which is not the buffer's; the compiled code
-        // keeps the sink's contract, and `finish` follows the call
-        unsafe {
-            (m.entry.successors)(s, buf.sink());
-            buf.finish();
-        }
+        let kept = if m.entry.rt_start.is_some() {
+            // a model that calls the runtime hands each successor on as it builds it, so the
+            // runner checks it before the next one prints or sets anything, as TLC does
+            let mut kept = 0u64;
+            let mut each = |t: &[u64]| {
+                kept += 1;
+                // SAFETY: the ABI's emit contract; `t` is one aligned state
+                unsafe { emit(user, SUCC_KEPT, t.as_ptr()) };
+            };
+            // SAFETY: the ABI passes one state, which is not the buffer's, and the compiled
+            // code keeps the sink's contract
+            unsafe {
+                buf.forward(&mut each, |sink| {
+                    (m.entry.successors)(s, sink);
+                })
+            };
+            kept
+        } else {
+            // SAFETY: the ABI passes one state, which is not the buffer's; the compiled code
+            // keeps the sink's contract, and `finish` follows the call
+            unsafe {
+                (m.entry.successors)(s, buf.sink());
+                buf.finish();
+            }
+            for t in buf.states() {
+                // SAFETY: the ABI's emit contract; `t` is one aligned state
+                unsafe { emit(user, SUCC_KEPT, t.as_ptr()) };
+            }
+            buf.len() as u64
+        };
         // one event per successor Next generated: the kept ones, an overflow, and the ones
         // the CONSTRAINT pruned
-        for t in buf.states() {
-            // SAFETY: the ABI's emit contract; `t` is one aligned state
-            unsafe { emit(user, SUCC_KEPT, t.as_ptr()) };
-        }
-        let mut rest = buf.generated_count().saturating_sub(buf.len() as u64);
+        let mut rest = buf.generated_count().saturating_sub(kept);
         if buf.overflowed() {
             // SAFETY: as above; an overflow carries no state
             unsafe { emit(user, SUCC_OVERFLOW, std::ptr::null()) };

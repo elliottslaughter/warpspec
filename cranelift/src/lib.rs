@@ -50,12 +50,24 @@ mod traced;
 pub use live::{LiveModel, LiveStateFn, LiveStepFn};
 pub use traced::TracedModel;
 
-/// The addresses of the checker's runtime functions, in [`HostFn::ALL`]'s order, each an
-/// `extern "C"` function of the signature [`HostFn::sig`] gives
+/// The addresses of the checker's runtime functions, in [`HostFn::ALL`]'s order, which compiled
+/// code calls
 #[derive(Clone, Copy, Debug)]
-pub struct Runtime(pub [usize; HostFn::ALL.len()]);
+pub struct Runtime([usize; HostFn::ALL.len()]);
 
 impl Runtime {
+    /// A runtime of these function addresses, in [`HostFn::ALL`]'s order
+    ///
+    /// # Safety
+    ///
+    /// Each address must be that of an `extern "C"` function of the signature [`HostFn::sig`]
+    /// gives for its [`HostFn`], which lives as long as any model compiled against it and may
+    /// be called from any thread that runs the model; compiled code calls it with no further
+    /// check
+    pub unsafe fn new(addrs: [usize; HostFn::ALL.len()]) -> Self {
+        Runtime(addrs)
+    }
+
     pub(crate) fn addr(&self, f: HostFn) -> usize {
         let i = HostFn::ALL
             .iter()
@@ -97,8 +109,10 @@ impl std::error::Error for Error {}
 ///
 /// The compiled code appends each emitted state's `words` words at `states + len * words`,
 /// calling `grow` first whenever `len == cap`; `grow` must leave `cap > len` (it may move
-/// `states`). It adds one to `generated` per successor Next generates and sets `overflow` to 1
-/// when a value leaves the range its encoding holds. [`StateBuf`] is a safe owner of one
+/// `states`). Code compiled with a [`Runtime`] also calls `grow` after each append, and reads
+/// `len` again after each call, so its `grow` may take the states out and set `len` to 0. It
+/// adds one to `generated` per successor Next generates and sets `overflow` to 1 when a value
+/// leaves the range its encoding holds. [`StateBuf`] is a safe owner of one
 #[repr(C)]
 #[derive(Debug)]
 pub struct Sink {
@@ -138,6 +152,15 @@ pub struct StateBuf {
     sink: Sink,
     words: usize,
     store: Vec<u64>,
+    /// Where `grow` hands the states it takes out, during [`StateBuf::forward`]
+    forward: Option<Forward>,
+}
+
+/// A callback for each state, by a context pointer and a function of it
+#[derive(Clone, Copy)]
+struct Forward {
+    ctx: *mut std::ffi::c_void,
+    each: unsafe fn(*mut std::ffi::c_void, &[u64]),
 }
 
 impl StateBuf {
@@ -156,6 +179,7 @@ impl StateBuf {
             },
             words,
             store,
+            forward: None,
         }
     }
 
@@ -192,6 +216,34 @@ impl StateBuf {
         debug_assert!(self.sink.len <= self.sink.cap);
         // the compiled code wrote `len` whole states below `cap`
         unsafe { self.store.set_len(self.sink.len as usize * self.words) };
+    }
+
+    /// Runs `run` on an empty buffer's sink, handing `each` every state the compiled code
+    /// appends, in order, as soon as a model compiled with a [`Runtime`] has appended it, and
+    /// the rest once `run` returns; the buffer is empty afterwards
+    ///
+    /// # Safety
+    /// `run` may only call compiled code on the sink, which keeps the [`Sink`] contract
+    pub unsafe fn forward<F: FnMut(&[u64])>(&mut self, each: &mut F, run: impl FnOnce(*mut Sink)) {
+        /// # Safety
+        /// `ctx` is the `F` `forward` borrowed
+        unsafe fn call<F: FnMut(&[u64])>(ctx: *mut std::ffi::c_void, s: &[u64]) {
+            // SAFETY: the caller's contract
+            unsafe { (*ctx.cast::<F>())(s) }
+        }
+        self.clear();
+        self.forward = Some(Forward {
+            ctx: std::ptr::from_mut(each).cast(),
+            each: call::<F>,
+        });
+        run(self.sink());
+        self.forward = None;
+        // SAFETY: the caller's contract
+        unsafe { self.finish() };
+        for s in self.store.chunks_exact(self.words) {
+            each(s);
+        }
+        self.store.clear();
     }
 
     /// Appends one state, as a Rust sink does
@@ -241,6 +293,15 @@ unsafe extern "C" fn grow_state_buf(sink: *mut Sink) {
     // only on the sink StateBuf::sink handed out
     let buf = unsafe { &mut *(sink as *mut StateBuf) };
     let words = buf.words;
+    if let Some(f) = buf.forward {
+        for k in 0..buf.sink.len as usize {
+            // SAFETY: the compiled code wrote `len` whole states from `states`
+            let s = unsafe { std::slice::from_raw_parts(buf.sink.states.add(k * words), words) };
+            // SAFETY: `forward` set `f` from the callback it holds borrowed for the call
+            unsafe { (f.each)(f.ctx, s) };
+        }
+        buf.sink.len = 0;
+    }
     unsafe { buf.store.set_len(buf.sink.len as usize * words) };
     let want = buf.store.len().max(words * 64);
     buf.store.reserve(want);

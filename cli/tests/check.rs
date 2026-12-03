@@ -5234,10 +5234,9 @@ mod runtime_builtins {
     }
 
     /// Each successor's CONSTRAINT and invariant prints come as Next generates it, and a
-    /// successor the CONSTRAINT prunes is still checked; the model ABI's drivers take a
-    /// state's successors in one batch, so their invariant prints follow the batch
+    /// successor the CONSTRAINT prunes is still checked, on the model ABI's backends too
     #[test]
-    fn print_order_follows_tlc_with_the_abi_batching_invariants() {
+    fn print_order_follows_tlc_on_every_cpu_backend() {
         let tlc = [
             "<<\"con\", 0>>",
             "<<\"inv\", 0>>",
@@ -5255,18 +5254,11 @@ mod runtime_builtins {
             "<<\"A\", 2>>",
             "<<\"B\", 2>>",
         ];
-        let mut batched = tlc;
-        batched[4..8].copy_from_slice(&[
-            "<<\"B\", 0>>",
-            "<<\"con\", 2>>",
-            "<<\"inv\", 1>>",
-            "<<\"inv\", 2>>",
-        ]);
-        for (backend, want) in [("rustc", tlc), ("jit", batched), ("c", batched)] {
+        for backend in BACKENDS {
             let one = ["--cpu", "--cpu-backend", backend, "--threads", "1"];
             let (_, v) = check("RuntimePrintOrder", &one);
             assert_eq!(counts(&v), (3, 5, 2), "{backend}: {v}");
-            assert_eq!(prints(&v), want, "{backend}");
+            assert_eq!(prints(&v), tlc, "{backend}");
         }
     }
 
@@ -5296,6 +5288,129 @@ mod runtime_builtins {
         }
     }
 
+    /// Registers and the level read as TLC reads them: an IF whose THEN arm writes the register
+    /// it tests takes one arm, an action whose guard fails writes nothing, a primed level is
+    /// the successor's, and Init's writes reach each initial state's CONSTRAINT as TLC checks it
+    #[test]
+    fn registers_and_levels_read_as_tlcs_do() {
+        // the spec, its distinct, generated and depth, and what TLC prints
+        type Case = (&'static str, (u64, u64, u64), &'static [&'static str]);
+        let cases: [Case; 3] = [
+            (
+                "RuntimeRegisterIf",
+                (4, 4, 4),
+                &["<<0, 0>>", "<<1, 1>>", "<<3, 0>>", "<<4, 1>>"],
+            ),
+            (
+                "RuntimeLevelPrimed",
+                (4, 4, 4),
+                &["<<0, 0>>", "<<1, 21>>", "<<2, 32>>", "<<3, 43>>"],
+            ),
+            (
+                "RuntimeInitRegister",
+                (3, 6, 1),
+                &[
+                    "<<\"con\", 0, 0>>",
+                    "<<\"con\", 1, 1>>",
+                    "<<\"con\", 2, 2>>",
+                    "<<\"con\", 0, 2>>",
+                    "<<\"con\", 1, 2>>",
+                    "<<\"con\", 2, 2>>",
+                ],
+            ),
+        ];
+        for backend in BACKENDS {
+            for (spec, want, printed) in cases {
+                let (_, v) = check(spec, &["--cpu", "--cpu-backend", backend]);
+                assert_eq!(v["result"], "ok", "{spec} {backend}: {v}");
+                assert_eq!(counts(&v), want, "{spec} {backend}: {v}");
+                assert_eq!(prints(&v), printed, "{spec} {backend}");
+            }
+        }
+    }
+
+    /// An invariant on a register each expansion adds to fails at the state TLC checks after
+    /// the third expansion, and the trace, rebuilt by exploring again, leads to that state
+    #[test]
+    fn a_register_failure_traces_to_the_state_tlc_fails() {
+        for backend in BACKENDS {
+            let (out, v) = check("RuntimeRegisterTrace", &["--cpu", "--cpu-backend", backend]);
+            assert_eq!(out.status.code(), Some(12), "{backend}: {v}");
+            assert_eq!(v["violation"]["property"], "Inv", "{backend}: {v}");
+            let steps: Vec<(&str, u64)> = v["trace"]
+                .as_array()
+                .expect("trace")
+                .iter()
+                .map(|t| {
+                    (
+                        t["action"].as_str().expect("action"),
+                        t["vars"]["x"].as_u64().expect("x"),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                steps,
+                [("Initial predicate", 0), ("B", 2), ("B", 4)],
+                "{backend}: {v}"
+            );
+        }
+    }
+
+    /// A model only whose Init calls TLCSet still writes the registers: the generator keeps it
+    /// off the GPU, it runs on one worker, and the searches that would check it out of TLC's
+    /// order, or resume it without its registers, refuse it
+    #[test]
+    fn an_init_only_tlcset_still_marks_a_register_writer() {
+        let (out, v) = check("RuntimeInitSet", &["--cpu", "--threads", "4"]);
+        assert_eq!(out.status.code(), Some(0), "{v}");
+        assert_eq!(counts(&v), (3, 3, 3), "{v}");
+        assert_eq!(v["threads"], 1, "{v}");
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let ck = dir.path().join("ck");
+        let ck = ck.to_str().expect("utf-8 path");
+        for (extra, want) in [
+            (&["--compact", "4096"][..], "--compact and --spill"),
+            (&["--dfid", "10"][..], "--dfid"),
+            (&["--recover", ck][..], "cannot resume from one"),
+        ] {
+            let (out, v) = check("RuntimeInitSet", &[&["--cpu"][..], extra].concat());
+            assert_eq!(out.status.code(), Some(1), "{extra:?}: {v}");
+            let msg = v["error"]["message"].as_str().expect("message");
+            assert!(msg.contains(want), "{extra:?}: {v}");
+        }
+
+        let gpu = dir.path().join("gpu.json");
+        let out = Command::new(generator())
+            .arg(repo().join("specs/regress/RuntimeInitSet.tla"))
+            .arg(repo().join("specs/regress/RuntimeInitSet.cfg"))
+            .arg(dir.path().join("model.rs"))
+            .arg("--gpu-eligibility")
+            .arg(&gpu)
+            .output()
+            .expect("run tla-gpu-gen");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: Value =
+            serde_json::from_str(&std::fs::read_to_string(&gpu).expect("gpu.json")).expect("JSON");
+        let got: Vec<(&str, u64, u64)> = v["blockers"]
+            .as_array()
+            .expect("blockers")
+            .iter()
+            .map(|b| {
+                (
+                    b["subject"]["name"].as_str().expect("name"),
+                    b["location"]["line"].as_u64().expect("line"),
+                    b["location"]["column"].as_u64().expect("column"),
+                )
+            })
+            .collect();
+        assert_eq!(got, [("TLCSet", 6, 18), ("TLCGet(i)", 8, 8)], "{v}");
+    }
+
     /// TLCExt's AssertEq is TLA+ that TLC evaluates, so a failing one prints its values once,
     /// not again as the trace is rebuilt, and its PrintT is located at the spec's AssertEq
     #[test]
@@ -5313,6 +5428,43 @@ mod runtime_builtins {
                 prints(&v),
                 ["\"Assertion failed\"", "<<2>>", "<<0>>"],
                 "{backend}"
+            );
+
+            // TLC's -continue checks on, and the summary keeps what each failure printed
+            let (out, v) = check(
+                "RuntimeAssertEq",
+                &["--cpu", "--cpu-backend", backend, "--continue"],
+            );
+            assert_eq!(out.status.code(), Some(12), "{backend}: {v}");
+            assert_eq!(
+                prints(&v),
+                [
+                    "\"Assertion failed\"",
+                    "<<2>>",
+                    "<<0>>",
+                    "\"Assertion failed\"",
+                    "<<3>>",
+                    "<<1>>"
+                ],
+                "{backend}"
+            );
+
+            // a simulated failure's trace names its steps without printing again
+            let (_, v) = check(
+                "RuntimeAssertEq",
+                &[
+                    "--cpu",
+                    "--cpu-backend",
+                    backend,
+                    "--simulate",
+                    "--threads",
+                    "1",
+                ],
+            );
+            assert_eq!(
+                prints(&v),
+                ["\"Assertion failed\"", "<<2>>", "<<0>>"],
+                "{backend}: {v}"
             );
         }
 
