@@ -1626,7 +1626,14 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
             // Init's states the CONSTRAINT rejects still count as generated, as in TLC, even
             // when it rejects them all
             tot.gen_all += P::meta().init_generated;
-            (vec![P::init().to_vec()], true)
+            let init = P::init().to_vec();
+            // with every initial state pruned no level is expanded, so the invariants the
+            // pruned ones fail stop the run here
+            if init.is_empty() {
+                let code = init_pruned_inv::<P>();
+                check::<P>(if code != 0 { ERR_INVARIANT } else { 0 }, code)?;
+            }
+            (vec![init], true)
         }
     };
     let mut paused = false;
