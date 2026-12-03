@@ -15,6 +15,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::util::{self, Catalog, Waited, capture, py_splitlines, py_strip, say, strip_ansi};
+use crate::verify::trace_validate::oracle::bare_identifiers;
 
 /// The header of `results/gen/trace-check.tsv`
 pub const TRACE_HEADER: &str = "cfg\ttlc states\tour states\tnote\tverdict";
@@ -503,33 +504,7 @@ fn model_values_in(steps: &[Value]) -> BTreeSet<String> {
             continue;
         };
         for val in tla.values().filter_map(Value::as_str) {
-            let b = val.as_bytes();
-            let mut i = 0;
-            while i < b.len() {
-                if b[i] == b'"' {
-                    i += 1;
-                    while i < b.len() && b[i] != b'"' {
-                        i += if b[i] == b'\\' { 2 } else { 1 };
-                    }
-                    i = (i + 1).min(b.len());
-                } else if b[i].is_ascii_alphabetic() || b[i] == b'_' {
-                    let start = i;
-                    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-                        i += 1;
-                    }
-                    let ident = &val[start..i];
-                    let mut j = i;
-                    while j < b.len() && b[j].is_ascii_whitespace() {
-                        j += 1;
-                    }
-                    let is_record_field = val[j..].starts_with("|->");
-                    if !is_record_field && ident != "TRUE" && ident != "FALSE" {
-                        out.insert(ident.to_string());
-                    }
-                } else {
-                    i += 1;
-                }
-            }
+            bare_identifiers(val, &mut out);
         }
     }
     out
