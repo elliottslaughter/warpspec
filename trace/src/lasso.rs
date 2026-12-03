@@ -11,8 +11,9 @@ use std::fmt;
 use serde_json::json;
 
 use crate::layout::Layout;
-use crate::render::{Rendered, step_json};
+use crate::render::{Rendered, action_fields, op_name, step_json};
 use crate::search::Expand;
+use crate::value::object;
 
 /// A lasso's states, stuttering steps dropped: `stem` (from an initial state, possibly empty)
 /// leads into `cycle` (never empty), whose last state steps back to its first
@@ -97,7 +98,7 @@ pub fn render_lasso<X: Expand>(
             _ => Some(slot(i - 1)?),
         };
         let action = k.map_or("Initial predicate", |k| layout.slot_name(k));
-        text.push_str(&format!("State {}: <{action}>\n", i + 1));
+        text.push_str(&format!("State {}: <{}>\n", i + 1, op_name(action)));
         text.push_str(&layout.fmt_state(s));
         text.push_str("\n\n");
         let step = step_json(layout, s, i + 1, action, k);
@@ -117,8 +118,13 @@ pub fn render_lasso<X: Expand>(
     } else {
         let k = slot(steps.len() - 1).map_err(|_| Error::NoStep { to: first })?;
         let name = layout.slot_name(k);
-        text.push_str(&format!("Back to state {first}: <{name}>\n\n"));
-        json!({"state": first, "action": name, "slot": k})
+        text.push_str(&format!("Back to state {first}: <{}>\n\n", op_name(name)));
+        let mut back = action_fields(name);
+        back.extend([
+            ("state".to_string(), json!(first)),
+            ("slot".to_string(), json!(k)),
+        ]);
+        object(back)
     };
     Ok(Rendered {
         text,
@@ -260,6 +266,11 @@ mod tests {
     }
 
     fn ring() -> Layout {
+        ring_named(&["Inc", "Reset"])
+    }
+
+    /// `ring` with these slot names
+    fn ring_named(slots: &[&str]) -> Layout {
         Layout::new(
             1,
             vec![Var {
@@ -273,7 +284,7 @@ mod tests {
                     ty: Ty::Int { lo: 0 },
                 },
             }],
-            vec!["Inc".into(), "Reset".into()],
+            slots.iter().map(|s| s.to_string()).collect(),
             vec![],
         )
         .unwrap()
@@ -346,5 +357,29 @@ mod tests {
             render_action(&mut Ring, &ring(), "Grows", &[vec![0], vec![2]]),
             Err(Error::NoStep { to: 2 })
         ));
+    }
+
+    /// A slot named by a call with constant arguments prints as its operator, as the CPU
+    /// runner prints it, and keeps the call in its JSON `call`
+    #[test]
+    fn names_a_call_by_its_operator() {
+        let lasso = Lasso {
+            stem: vec![vec![0]],
+            cycle: vec![vec![1], vec![2], vec![0]],
+        };
+        let layout = ring_named(&["Inc(1)", "Reset"]);
+        let r = render_lasso(&mut Ring, &layout, "Stops", &lasso).unwrap();
+        assert!(r.text.contains("State 2: <Inc>\n"));
+        assert!(r.text.ends_with("Back to state 2: <Inc>\n\n"));
+        assert_eq!(
+            r.json["cycle"][0],
+            json!({"state": 2, "action": "Inc", "call": "Inc(1)", "slot": 0, "tla": {"x": "1"}, "vars": {"x": 1}})
+        );
+        assert_eq!(r.json["cycle"][2]["action"], "Reset");
+        assert!(r.json["cycle"][2].get("call").is_none());
+        assert_eq!(
+            r.json["back_to"],
+            json!({"state": 2, "action": "Inc", "call": "Inc(1)", "slot": 0})
+        );
     }
 }

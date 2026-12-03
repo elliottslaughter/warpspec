@@ -2,22 +2,23 @@
 //!
 //! Types:
 //! - str: enum of 1
-//! - fn: [2 keys -> 0..31]
-//! - sub: enum of 1
+//! - fn: [node-1: 0..31, ok: 0..31]
+//! - sub: subset of 2 values
 //! - big: subset of 70 values
 //!
 //! Notes:
 //! - str: type inferred from Init and widened from Next (enum of 1)
-//! - fn: type inferred from Init and widened from Next ([2 keys -> 0..?])
+//! - fn: type inferred from Init and widened from Next ([node-1: 0..?, ok: 0..?])
 //! - big: type inferred from Init and widened from Next (subset of 70 values)
-//! - fn["node-1"]: no upper bound; encoded up to 31 (overflow is detected)
-//! - fn["ok"]: no upper bound; encoded up to 31 (overflow is detected)
+//! - fn.node-1: no upper bound; encoded up to 31 (overflow is detected)
+//! - fn.ok: no upper bound; encoded up to 31 (overflow is detected)
 //!
 //! Layout, 2 words ([c] marks a bound from CONSTRAINT):
 //! - word 0 bit  0: big (set bits 0..64): 64 bits
 //! - word 1 bit  0: big (set bits 64..70): 6 bits
-//! - word 1 bit  6: fn["node-1"]: 5 bits
-//! - word 1 bit 11: fn["ok"]: 5 bits
+//! - word 1 bit  6: fn.node-1: 5 bits
+//! - word 1 bit 11: fn.ok: 5 bits
+//! - word 1 bit 16: sub (set bits 0..2): 2 bits
 //!
 //! Slots:
 //! - 0: k=1
@@ -103,7 +104,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["str", "fn", "sub", "big"];
-/// The TLC action each slot belongs to, the name a counterexample trace gives its step
+/// The TLC action each slot belongs to: the call with its constant arguments where TLC
+/// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next", "Next"];
 
 pub type State = [u64; W];
@@ -150,7 +152,7 @@ pub unsafe fn store(p: *mut u64, s: &State) {
 
 /// Init's states that satisfy the CONSTRAINT
 pub const INIT: [State; 1] = [
-    [0x1, 0x0],
+    [0x1, 0x30000],
 ];
 /// Init's states as TLC counts them generated, before the CONSTRAINT
 pub const INIT_GENERATED: u64 = 1;
@@ -3028,10 +3030,15 @@ pub const INV_OVERFLOW: u32 = 1 << 29;
 /// when a check its evaluation raised failed
 #[inline(always)]
 pub fn invariants_hold(s: &State, p: &Params) -> u32 {
-    let v561: u64 = (s[1] >> 0) & 0x3f;
-    let v562: bool = (v561 >> 5) & 1 != 0;
-    let v563: bool = !v562;
-    if !(v563) {
+    let v630: u64 = (s[1] >> 16) & 0x3;
+    let v631: bool = (v630 == 0x3u64);
+    let v633: u64 = (s[1] >> 0) & 0x3f;
+    let v634: bool = (v633 >> 5) & 1 != 0;
+    let v635: bool = !v634;
+    if !(v631) {
+        return 1;
+    }
+    if !(v635) {
         return 2;
     }
     0
@@ -3095,7 +3102,7 @@ pub mod trace {
         match i {
             0 => { u0(0u64, v); }
             1 => { v.open(Kind::Fun); v.string("node-1"); v.int((((s[1] >> 6) & 0x1f)) as i64 + 0); v.string("ok"); v.int((((s[1] >> 11) & 0x1f)) as i64 + 0); v.close(); }
-            2 => { u1(0u64, v); }
+            2 => { v.open(Kind::Set); { let b0: u64 = ((s[1] >> 16) & 0x3); let mut i0 = 0u64; while i0 < 2 { if (b0 >> i0) & 1 != 0 { u1(0 + i0, v); } i0 += 1; } } v.close(); }
             3 => { v.open(Kind::Set); { let b0: u64 = ((s[0] >> 0) & 0xffffffffffffffff); let mut i0 = 0u64; while i0 < 64 { if (b0 >> i0) & 1 != 0 { u2(0 + i0, v); } i0 += 1; } } { let b0: u64 = ((s[1] >> 0) & 0x3f); let mut i0 = 0u64; while i0 < 6 { if (b0 >> i0) & 1 != 0 { u2(64 + i0, v); } i0 += 1; } } v.close(); }
             _ => {}
         }
@@ -3110,7 +3117,8 @@ pub mod trace {
 
     fn u1<V: Visit>(i: u64, v: &mut V) {
         match i {
-            0 => { v.open(Kind::Set); v.open(Kind::Set); v.close(); v.open(Kind::Set); v.model_value("a"); v.close(); v.close(); }
+            0 => { v.open(Kind::Set); v.close(); }
+            1 => { v.open(Kind::Set); v.model_value("a"); v.close(); }
             _ => v.model_value("?"),
         }
     }

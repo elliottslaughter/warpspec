@@ -1,0 +1,49 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 50 and seed 5951912702554153142 with 1 worker on 24 cores with 1820MB heap and 64MB offheap memory [pid: 246570] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-gen-quickfixes-cc5f2c1e7bc24df8/specs/regress/CrossTypeErr.tla
+Parsing file /tmp/tlc-12760634309828051344/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-12760634309828051344/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-12760634309828051344/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-12760634309828051344/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-12760634309828051344/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-12760634309828051344/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-12760634309828051344/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module CrossTypeErr
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module CrossTypeErr
+Starting... (2026-12-02 20:34:18)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 20:34:19.
+Error: Evaluating invariant InvTup failed.
+Attempted to check equality of the function <<1>> with the value:
+3
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ n = 0
+/\ x = <<1>>
+
+State 2: <NextOk line 12, col 11 to line 12, col 39 of module CrossTypeErr>
+/\ n = 1
+/\ x = <<1>>
+
+State 3: <NextOk line 12, col 11 to line 12, col 39 of module CrossTypeErr>
+/\ n = 2
+/\ x = <<1>>
+
+State 4: <NextOk line 12, col 11 to line 12, col 39 of module CrossTypeErr>
+/\ n = 3
+/\ x = <<1>>
+
+4 states generated, 4 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
+The average outdegree of the complete state graph is 1 (minimum is 1, the maximum 1 and the 95th percentile is 1).
+Finished in 00s at (2026-12-02 20:34:19)
+Trace exploration spec path: ./CrossTypeErr_TTrace_1796265258.tla

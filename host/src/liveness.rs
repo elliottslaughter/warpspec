@@ -1367,20 +1367,7 @@ mod tests {
         assert_eq!(ours.len(), tlc.len(), "TLC's lasso length: {ce}");
         for (i, (s, t)) in ours.iter().zip(&tlc).enumerate() {
             assert_eq!(s["state"], i + 1);
-            // another lasso of the same shape may take an action with other arguments
-            let family = |a: &str| {
-                if same {
-                    a.to_string()
-                } else {
-                    a.split('(').next().unwrap().to_string()
-                }
-            };
-            assert_eq!(
-                family(s["action"].as_str().unwrap()),
-                family(&t.action),
-                "state {}",
-                i + 1
-            );
+            assert_eq!(s["action"].as_str().unwrap(), t.action, "state {}", i + 1);
             let tla = s["tla"].as_object().unwrap();
             assert_eq!(tla.len(), t.vars.len());
             if same {

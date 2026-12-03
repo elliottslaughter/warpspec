@@ -1246,7 +1246,7 @@ State 1: <Initial predicate>
 /\ trail = <<>>
 /\ hist = (p1 :> {} @@ p2 :> {} @@ p3 :> {})
 
-State 2: <Enqueue(p1)>
+State 2: <Enqueue>
 /\ pc = (p1 :> "wait" @@ p2 :> "idle" @@ p3 :> "idle")
 /\ queue = <<p1>>
 /\ msgs = {}
@@ -1256,7 +1256,7 @@ State 2: <Enqueue(p1)>
 /\ trail = <<>>
 /\ hist = (p1 :> {} @@ p2 :> {} @@ p3 :> {})
 
-State 3: <Enqueue(p2)>
+State 3: <Enqueue>
 /\ pc = (p1 :> "wait" @@ p2 :> "wait" @@ p3 :> "idle")
 /\ queue = <<p1, p2>>
 /\ msgs = {}
@@ -1266,7 +1266,7 @@ State 3: <Enqueue(p2)>
 /\ trail = <<>>
 /\ hist = (p1 :> {} @@ p2 :> {} @@ p3 :> {})
 
-State 4: <Enqueue(p3)>
+State 4: <Enqueue>
 /\ pc = (p1 :> "wait" @@ p2 :> "wait" @@ p3 :> "wait")
 /\ queue = <<p1, p2, p3>>
 /\ msgs = {}
@@ -1276,7 +1276,7 @@ State 4: <Enqueue(p3)>
 /\ trail = <<>>
 /\ hist = (p1 :> {} @@ p2 :> {} @@ p3 :> {})
 
-State 5: <Send(p1,0)>
+State 5: <Send>
 /\ pc = (p1 :> "done" @@ p2 :> "wait" @@ p3 :> "wait")
 /\ queue = <<p1, p2, p3>>
 /\ msgs = {[from |-> p1, val |-> 0]}
@@ -1286,7 +1286,7 @@ State 5: <Send(p1,0)>
 /\ trail = <<[n |-> 0, who |-> p1]>>
 /\ hist = (p1 :> {0, 7} @@ p2 :> {} @@ p3 :> {})
 
-State 6: <Send(p2,0)>
+State 6: <Send>
 /\ pc = (p1 :> "done" @@ p2 :> "done" @@ p3 :> "wait")
 /\ queue = <<p1, p2, p3>>
 /\ msgs = {[from |-> p1, val |-> 0], [from |-> p2, val |-> 1]}
@@ -1318,10 +1318,10 @@ State 6: <Send(p2,0)>
                 {"action": "Initial predicate", "state": 1,
                  "tla": {"owner": "[a |-> None, b |-> None]", "pc": "(P :> 0 @@ Q :> 0)"},
                  "vars": {"owner": {"a": "None", "b": "None"}, "pc": {"P": 0, "Q": 0}}},
-                {"action": "Acquire(P)", "slot": 1, "state": 2,
+                {"action": "Acquire", "call": "Acquire(P)", "slot": 1, "state": 2,
                  "tla": {"owner": "[a |-> P, b |-> None]", "pc": "(P :> 1 @@ Q :> 0)"},
                  "vars": {"owner": {"a": "P", "b": "None"}, "pc": {"P": 1, "Q": 0}}},
-                {"action": "Acquire(Q)", "slot": 4, "state": 3,
+                {"action": "Acquire", "call": "Acquire(Q)", "slot": 4, "state": 3,
                  "tla": {"owner": "[a |-> P, b |-> Q]", "pc": "(P :> 1 @@ Q :> 1)"},
                  "vars": {"owner": {"a": "P", "b": "Q"}, "pc": {"P": 1, "Q": 1}}}
             ]),

@@ -93,7 +93,8 @@ pub const CHECK_DEADLOCK: bool = true;
 pub const SYMMETRY: bool = false;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["clock", "req", "ack", "network", "crit"];
-/// The TLC action each slot belongs to, the name a counterexample trace gives its step
+/// The TLC action each slot belongs to: the call with its constant arguments where TLC
+/// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["Request(1)", "Enter(1)", "Exit(1)", "Request(2)", "Enter(2)", "Exit(2)", "Request(3)", "Enter(3)", "Exit(3)", "ReceiveRequest(1,2)", "ReceiveRequest(1,2)", "ReceiveAck(1,2)", "ReceiveAck(1,2)", "ReceiveRelease(1,2)", "ReceiveRelease(1,2)", "ReceiveRequest(1,3)", "ReceiveRequest(1,3)", "ReceiveAck(1,3)", "ReceiveAck(1,3)", "ReceiveRelease(1,3)", "ReceiveRelease(1,3)", "ReceiveRequest(2,1)", "ReceiveRequest(2,1)", "ReceiveAck(2,1)", "ReceiveAck(2,1)", "ReceiveRelease(2,1)", "ReceiveRelease(2,1)", "ReceiveRequest(2,3)", "ReceiveRequest(2,3)", "ReceiveAck(2,3)", "ReceiveAck(2,3)", "ReceiveRelease(2,3)", "ReceiveRelease(2,3)", "ReceiveRequest(3,1)", "ReceiveRequest(3,1)", "ReceiveAck(3,1)", "ReceiveAck(3,1)", "ReceiveRelease(3,1)", "ReceiveRelease(3,1)", "ReceiveRequest(3,2)", "ReceiveRequest(3,2)", "ReceiveAck(3,2)", "ReceiveAck(3,2)", "ReceiveRelease(3,2)", "ReceiveRelease(3,2)"];
 
 pub type State = [u64; W];
@@ -3880,16 +3881,16 @@ pub fn invariants_hold(s: &State, p: &Params) -> u32 {
     let v2417: bool = v2410 & v2411;
     let v2418: bool = v2411 & v2409;
     let v2419: bool = v2411 & v2410;
-    let v2421: bool = !v2413;
-    let v2423: bool = !v2414;
+    let v2421: bool = !v2415;
+    let v2423: bool = !v2418;
     let v2424: bool = v2421 & v2423;
-    let v2426: bool = !v2415;
+    let v2426: bool = !v2413;
     let v2427: bool = v2424 & v2426;
-    let v2430: bool = !v2417;
+    let v2430: bool = !v2419;
     let v2431: bool = v2427 & v2430;
-    let v2433: bool = !v2418;
+    let v2433: bool = !v2414;
     let v2434: bool = v2431 & v2433;
-    let v2436: bool = !v2419;
+    let v2436: bool = !v2417;
     let v2437: bool = v2434 & v2436;
     if !(v2407) {
         return 1;

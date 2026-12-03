@@ -1,0 +1,27 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 114 and seed -2758725594246169706 with 1 worker on 24 cores with 1820MB heap and 64MB offheap memory [pid: 256113] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-gen-quickfixes-cc5f2c1e7bc24df8/specs/regress/TraceActionNames.tla
+Parsing file /tmp/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module TraceActionNames
+Starting... (2026-12-02 20:35:24)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-02 20:35:28.
+Error: Invariant Safe is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ n = 0
+/\ sent = (p1 :> 0 @@ p2 :> 0)
+
+State 2: <Send line 9, col 15 to line 11, col 23 of module TraceActionNames>
+/\ n = 0
+/\ sent = (p1 :> 1 @@ p2 :> 0)
+
+State 3: <Next line 14, col 12 to line 14, col 57 of module TraceActionNames>
+/\ n = 9
+/\ sent = (p1 :> 1 @@ p2 :> 0)
+
+7 states generated, 7 distinct states found, 4 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 3 (minimum is 3, the maximum 3 and the 95th percentile is 3).
+Finished in 04s at (2026-12-02 20:35:28)
