@@ -368,10 +368,10 @@ mod tests {
             (Priority::Low, "tla-gpu lm-big".into())
         );
         assert_eq!(
-            priority_and_name(&tag, &d("2h"), Some("blocks PR 12"), false),
+            priority_and_name(&tag, &d("2h"), Some("blocks release"), false),
             (
                 Priority::Medium,
-                "tla-gpu lm-big (medium: blocks PR 12)".into()
+                "tla-gpu lm-big (medium: blocks release)".into()
             )
         );
     }

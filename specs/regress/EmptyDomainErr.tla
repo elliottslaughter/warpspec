@@ -1,5 +1,5 @@
 --------------------------- MODULE EmptyDomainErr ---------------------------
-\* FuzzTLA F7: an error raised while computing a domain is TLC's even when the domain
+\* An error raised while computing a domain is TLC's even when the domain
 \* comes out empty (here a CASE with no true arm, which yields {} in the generator)
 EXTENDS Integers
 VARIABLE x

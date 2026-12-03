@@ -1761,10 +1761,9 @@ impl Suite<'_> {
 
     fn sym(&mut self) -> Result<()> {
         // the Examples SYMMETRY models against TLC's manifest counts (tlaplus/Examples
-        // ca16805), pre-registered in research symmetry-2026-11-08.md; voting and german_data
-        // permute two sets. fastpaxos (13.6 MB of Rust) did not get through the PTX build in
-        // 2 h. kvs_medium (TLC w1) is gated by the kvs phase. kvs_medium_nosym is the same
-        // cfg without SYMMETRY, the overhead A/B's control (TLC w1:
+        // ca16805); voting and german_data permute two sets. fastpaxos (13.6 MB of Rust) did not
+        // get through the PTX build in 2 h. kvs_medium (TLC w1) is gated by the kvs phase.
+        // kvs_medium_nosym is the same cfg without SYMMETRY, the overhead A/B's control (TLC w1:
         // results/tlc/kvs-safety-medium-nosym-w1.log)
         let mut bad = false;
         let rows = [
