@@ -900,6 +900,10 @@ impl Lay {
     pub fn shift_ids(&mut self, by: usize) {
         match self {
             Lay::Leaf(p, _) => p.id += by,
+            Lay::Wide(lo, hi, _) => {
+                lo.id += by;
+                hi.id += by;
+            }
             Lay::Set(_, ps) => ps.iter_mut().for_each(|p| p.id += by),
             Lay::Rec(xs) => xs.iter_mut().for_each(|(_, l)| l.shift_ids(by)),
             Lay::Fun(xs) => xs.iter_mut().for_each(|(_, l)| l.shift_ids(by)),
