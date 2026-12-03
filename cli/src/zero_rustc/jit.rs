@@ -361,6 +361,12 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
         } else {
             std::ptr::null()
         },
+        // the compiled model leaves it out under the checker's runtime, as the ABI asks
+        invariant_failed: jit
+            .entry
+            .invariant_failed
+            .is_some()
+            .then_some(invariant_failed as InvariantFailedAbi),
     }));
     // a checkpoint is the generated model's, whichever backend compiled it
     let code = ModelCode::Generated(String::leak(src).as_bytes());
@@ -751,6 +757,7 @@ unsafe extern "C" fn decode_init_pruned_var(
 
 type LiveStateAbi = unsafe extern "C" fn(*mut c_void, *const u64, bool, *mut u64) -> u32;
 type LiveStepAbi = unsafe extern "C" fn(*mut c_void, *const u64, *const u64, bool, *mut u64) -> u32;
+type InvariantFailedAbi = unsafe extern "C" fn(*mut c_void, *const u64, u32) -> u32;
 
 unsafe extern "C" fn live_state(ctx: *mut c_void, s: *const u64, init: bool, out: *mut u64) -> u32 {
     let (state, _) = model(ctx)
@@ -777,6 +784,15 @@ unsafe extern "C" fn live_step(
 unsafe extern "C" fn invariants_hold(ctx: *mut c_void, s: *const u64) -> u32 {
     // SAFETY: the ABI passes one state
     unsafe { (model(ctx).entry.invariants_hold)(s) }
+}
+
+unsafe extern "C" fn invariant_failed(ctx: *mut c_void, s: *const u64, k: u32) -> u32 {
+    let f = model(ctx)
+        .entry
+        .invariant_failed
+        .expect("the table has invariant_failed only with the entry point");
+    // SAFETY: the ABI passes one state
+    unsafe { f(s, k) }
 }
 
 unsafe extern "C" fn fingerprint(ctx: *mut c_void, s: *const u64) -> u64 {

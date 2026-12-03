@@ -350,3 +350,15 @@ fn pruned_state_checks_match_rustc() {
     assert!(CompiledModel::compile_skipping_pruned_checks(&module).is_ok());
     assert!(CompiledModel::from_source(&model("trace_diehard")).is_ok());
 }
+
+/// `invariant_failed` checks one invariant alone: ContinueAll's initial state fails both of
+/// its invariants, which `invariants_hold` reports only the first of
+#[test]
+fn each_invariant_is_checked_alone() {
+    let m = compile("continue_all");
+    let init = m.meta().init.clone();
+    assert_eq!(init.len(), m.words(), "one initial state");
+    assert_eq!(m.invariants_hold(&init), 1);
+    let codes: Vec<Option<u32>> = (1..=2).map(|k| m.invariant_failed(&init, k)).collect();
+    assert_eq!(codes, [Some(1), Some(2)]);
+}

@@ -18,7 +18,10 @@
 //! other callback, and calls its `start` once before the search. Version 5 appends `pruned`,
 //! which a model that checks the states CONSTRAINT or ACTION_CONSTRAINT prunes sets, as TLC
 //! checks them: Init's pruned states that fail, the `SUCC_PRUNED` event, and the callbacks a
-//! counterexample trace ending in a pruned state is printed through
+//! counterexample trace ending in a pruned state is printed through. Version 6 appends
+//! `invariant_failed`, which checks one invariant alone, so `--continue` reports every
+//! invariant a state violates, as TLC's `-continue` does; without it the runner reports the
+//! first, as `invariants_hold` gives it
 //!
 //! A state is `words` 64-bit words. The drivers keep states in fixed-size arrays, so a model of
 //! `words` words runs as `DynamicSpec<W>` for the smallest width in `WIDTHS` that holds it, with
@@ -52,10 +55,10 @@ use crate::generated::{GenSink, LiveCheck, LiveMeta, ModelCode, OverflowAction, 
 use crate::trace;
 
 /// The version of the table layout this runner reads, and a model it builds declares
-pub const ABI_VERSION: u32 = 5;
+pub const ABI_VERSION: u32 = 6;
 /// The oldest table layout this runner reads: version 1 is version 2 without `overflow_slot`,
-/// version 3 is version 2's layout, version 4 is version 3 with `runtime`, and version 5 is
-/// version 4 with `pruned`
+/// version 3 is version 2's layout, version 4 is version 3 with `runtime`, version 5 is
+/// version 4 with `pruned`, and version 6 is version 5 with `invariant_failed`
 pub const MIN_ABI_VERSION: u32 = 1;
 /// The symbol a model library exports
 pub const ENTRY_SYMBOL: &str = "warpspec_model_vtable";
@@ -278,6 +281,10 @@ pub struct ModelVTable {
     /// Version 5: for a model that checks the states CONSTRAINT or ACTION_CONSTRAINT prunes,
     /// else null, for a model whose CONSTRAINT prunes no state TLC still checks
     pub pruned: *const ModelPruned,
+    /// Version 6, optional: the `invariants_hold` code of the invariant at the 1-based index
+    /// `k` into `invariant_names` alone, 0 when it holds. A model with a `runtime` table leaves
+    /// it null, as each invariant's effects run only as `invariants_hold` runs them
+    pub invariant_failed: Option<unsafe extern "C" fn(ctx: *mut c_void, state: *const u64, k: u32) -> u32>,
 }
 
 /// What a model that checks the states CONSTRAINT or ACTION_CONSTRAINT prunes gives the runner
@@ -314,6 +321,7 @@ type InitFn = unsafe extern "C" fn(*mut c_void, EmitState, *mut c_void) -> u32;
 type SuccFn = unsafe extern "C" fn(*mut c_void, *const u64, EmitSuccessor, *mut c_void) -> u32;
 type TracedFn = unsafe extern "C" fn(*mut c_void, *const u64, EmitTraced, *mut c_void) -> u32;
 type InvFn = unsafe extern "C" fn(*mut c_void, *const u64) -> u32;
+type InvFailedFn = unsafe extern "C" fn(*mut c_void, *const u64, u32) -> u32;
 type DecodeFn = unsafe extern "C" fn(*mut c_void, *const u64, usize, *const ValueVisitor, *mut c_void) -> u32;
 type FpFn = unsafe extern "C" fn(*mut c_void, *const u64) -> u64;
 type CanonFn = unsafe extern "C" fn(*mut c_void, *const u64, *mut u64) -> u32;
@@ -354,6 +362,8 @@ struct Loaded {
     successors: SuccFn,
     traced: TracedFn,
     invariants: InvFn,
+    /// Checks one invariant alone, for `--continue`
+    invariant_failed: Option<InvFailedFn>,
     decode: DecodeFn,
     fingerprint: Fingerprint,
     live: Option<LiveFns>,
@@ -532,6 +542,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         1 => std::mem::offset_of!(ModelVTable, overflow_slot),
         2 | 3 => std::mem::offset_of!(ModelVTable, runtime),
         4 => std::mem::offset_of!(ModelVTable, pruned),
+        5 => std::mem::offset_of!(ModelVTable, invariant_failed),
         _ => size_of::<ModelVTable>(),
     };
     let mut table = std::mem::MaybeUninit::<ModelVTable>::zeroed();
@@ -549,6 +560,8 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
     let successors = vt.successors.ok_or_else(|| required("successors"))?;
     let traced = vt.traced_successors.ok_or_else(|| required("traced_successors"))?;
     let invariants = vt.invariants_hold.ok_or_else(|| required("invariants_hold"))?;
+    // its effects run only in `invariants_hold`, so the one-at-a-time check would skip them
+    ensure!(vt.runtime.is_null() || vt.invariant_failed.is_none(), "a model with a runtime table sets invariant_failed");
     let decode = vt.decode_var.ok_or_else(|| required("decode_var"))?;
     let overflow_slot = vt.overflow_slot;
     let fingerprint = match (vt.fingerprint, vt.canonicalize) {
@@ -637,6 +650,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         successors,
         traced,
         invariants,
+        invariant_failed: vt.invariant_failed,
         decode,
         fingerprint,
         live: live_fns,
@@ -1090,6 +1104,29 @@ impl<const W: usize> Spec for DynamicSpec<W> {
         unsafe { (l.invariants)(l.ctx, s.as_ptr()) }
     }
 
+    fn invariant_failures(s: &[u64; W], f: &mut dyn FnMut(u32)) {
+        let l = model::<W>();
+        let Some(failed) = l.invariant_failed else {
+            let code = Self::invariants_hold(s);
+            if code != 0 {
+                f(code);
+            }
+            return;
+        };
+        for k in 1..=l.meta.invariant_names.len() as u32 {
+            // SAFETY: the ABI's invariant_failed contract; k names one of the invariants
+            let code = unsafe { failed(l.ctx, s.as_ptr(), k) };
+            if code != 0 {
+                f(code);
+            }
+            // TLC stops on an invariant it fails to evaluate, so no later one is checked to
+            // outrank that error
+            if code & (INV_EVAL_ERROR | INV_OVERFLOW) != 0 {
+                return;
+            }
+        }
+    }
+
     fn fingerprint(s: &[u64; W]) -> u64 {
         let l = model::<W>();
         match l.fingerprint {
@@ -1478,6 +1515,25 @@ mod tests {
             out
         }
 
+        /// The code `invariant_failures` gives invariant `k`, its flags moved to the ABI's
+        unsafe extern "C" fn invariant_failed(_: *mut c_void, s: *const u64, k: u32) -> u32 {
+            enter();
+            let m = P::meta();
+            let mut out = 0;
+            P::invariant_failures(&Self::state(s), &mut |c| {
+                if c & !(m.inv_eval_error | m.inv_overflow) == k {
+                    out = c & !(m.inv_eval_error | m.inv_overflow);
+                    if c & m.inv_eval_error != 0 {
+                        out |= INV_EVAL_ERROR;
+                    }
+                    if c & m.inv_overflow != 0 {
+                        out |= INV_OVERFLOW;
+                    }
+                }
+            });
+            out
+        }
+
         unsafe extern "C" fn decode(_: *mut c_void, s: *const u64, i: usize, v: *const ValueVisitor, user: *mut c_void) -> u32 {
             enter();
             match P::decode_var(&Self::state(s), i) {
@@ -1602,6 +1658,7 @@ mod tests {
                 } else {
                     std::ptr::null()
                 },
+                invariant_failed: Some(Self::invariant_failed),
             }))
         }
     }
@@ -1841,7 +1898,7 @@ mod tests {
             let err = unsafe { install(vt, None, ModelCode::Library(0)) }.err().map(|e| format!("{e:#}")).unwrap_or_default();
             assert!(err.contains(want), "want {want:?}, got {err:?}");
         };
-        refuse(&|v, _| v.abi_version = ABI_VERSION + 1, "ABI version 6");
+        refuse(&|v, _| v.abi_version = ABI_VERSION + 1, &format!("ABI version {}", ABI_VERSION + 1));
         refuse(&|v, _| v.abi_version = 0, "ABI version 0");
         // a table of another version may be shorter than this one; only its version is read
         let short: &'static u64 = Box::leak(Box::new(7));

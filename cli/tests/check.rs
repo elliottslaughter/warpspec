@@ -3955,6 +3955,63 @@ mod continue_search {
         assert_eq!(steps(&found[0]["trace"]), want.first["line"]);
     }
 
+    /// Every invariant an initial state fails, on the backends a machine without cargo runs:
+    /// the JIT and a C compiler's library check each invariant alone through the model ABI, as
+    /// the rustc runner does, and stop at one they fail to evaluate, as TLC -continue stops
+    #[test]
+    fn co_failing_invariants_are_reported_without_cargo() {
+        let path = path_without_cargo();
+        // a cache of its own, so no runner an earlier check built with cargo stands in
+        let cache = tempfile::tempdir().expect("temp dir");
+        let check = |spec: &str, backend: &str| {
+            let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+                .args(["check", spec, "--cpu", "--continue", "--json"])
+                .args(["--cpu-backend", backend, "--cache-dir"])
+                .arg(cache.path())
+                .env("WARPSPEC_GEN", generator())
+                .env("PATH", &path)
+                .env_remove("WARPSPEC_CACHE_DIR")
+                .env_remove("WARPSPEC_CPU_BACKEND")
+                .current_dir(repo())
+                .output()
+                .expect("run warpspec");
+            let v = json(&out);
+            assert_eq!(v["cpu_backend"], backend, "{v}");
+            let found: Vec<(String, String)> = v["violations"]
+                .as_array()
+                .expect("violations")
+                .iter()
+                .map(|f| (f["kind"].to_string(), f["name"].to_string()))
+                .collect();
+            (out.status.code(), v, found)
+        };
+        let pair = |kind: &str, name: &str| (format!("{kind:?}"), format!("{name:?}"));
+        for backend in ["jit", "c"] {
+            // TLC -continue on ContinueAll reports Inv1 and Inv2 on its one initial state
+            let (code, v, found) = check("specs/regress/ContinueAll.tla", backend);
+            assert_eq!(code, Some(12), "{backend}: {v}");
+            assert_eq!(
+                found,
+                [pair("invariant", "Inv1"), pair("invariant", "Inv2")],
+                "{backend}: {v}"
+            );
+            for f in v["violations"].as_array().expect("violations") {
+                assert_eq!(f["states"].as_u64(), Some(1), "{backend}: {v}");
+                assert_eq!(
+                    f["trace"].as_array().map(Vec::len),
+                    Some(1),
+                    "{backend}: {v}"
+                );
+            }
+
+            // Inv1 divides by zero there, so Inv2, which fails too, is never checked
+            let (code, v, found) = check("cli/tests/specs/ContinueAllEvalError.tla", backend);
+            assert_eq!(code, Some(76), "{backend}: {v}");
+            assert_eq!(found, [pair("evaluation", "Inv1")], "{backend}: {v}");
+            assert_eq!(v["error"]["invariant"], "Inv1", "{backend}: {v}");
+        }
+    }
+
     #[test]
     fn a_skipped_successor_is_reported_with_partial_totals() {
         // 10 \div (2 - x) fails at x = 2, where the default run stops, and the search goes on

@@ -5,8 +5,8 @@
 //! host fills in and the helpers), the model's types, constants and functions, all `static`,
 //! then the entry points the host calls over a state's packed words: `ws_successors`,
 //! `ws_invariants_hold`, `ws_fingerprint`, for a generated model `ws_traced_successors` and
-//! `ws_overflow_slot`, and for a model whose liveness atoms lowered `ws_live_state` and
-//! `ws_live_step`
+//! `ws_overflow_slot`, for one without the checker's runtime `ws_invariant_failed`, and for a
+//! model whose liveness atoms lowered `ws_live_state` and `ws_live_step`
 //!
 //! C has none of C++'s references, templates or lambdas, so:
 //! - an array is a struct around a C array (`ws_aK`), which copies, assigns, passes and
@@ -409,6 +409,12 @@ fn head(types: &mut Types, f: &Func) -> R<String> {
     ))
 }
 
+/// Whether the C code has `ws_invariant_failed`, which checks one invariant alone: a model
+/// without the checker's runtime whose generator wrote `invariant_failed`
+pub(crate) fn invariant_failed(m: &Module) -> bool {
+    !m.meta.runtime && m.func("invariant_failed").is_some()
+}
+
 /// The entry points the host calls, over a state's packed words
 fn entry_points(types: &mut Types, m: &Module) -> R<String> {
     let state = types.name(&state_ty(m))?;
@@ -428,6 +434,15 @@ fn entry_points(types: &mut Types, m: &Module) -> R<String> {
          static WS_UNUSED uint64_t ws_fingerprint(const uint64_t *s) {{\n    return m_fingerprint((const {state} *)s);\n}}\n",
         words = m.meta.words,
     );
+    // under the checker's runtime each invariant's effects run only in `invariants_hold`
+    if invariant_failed(m) {
+        write!(
+            out,
+            "#define WS_INVARIANT_FAILED 1\n\
+             static WS_UNUSED uint32_t ws_invariant_failed(const uint64_t *s, uint32_t k) {{\n    return m_invariant_failed((const {state} *)s, k);\n}}\n"
+        )
+        .unwrap();
+    }
     // the atoms set bits in `out`, which the caller zeroes and sizes to WS_LIVE_SW or
     // WS_LIVE_EW words (one at least), as the Rust model's `live` module does
     if let Liveness::Lowered(l) = &m.live {

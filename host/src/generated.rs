@@ -43,7 +43,7 @@ pub trait Spec: 'static {
     fn invariants_hold(s: &Self::St) -> u32;
     /// Calls `f` with the code of each invariant that fails in `s`, in the cfg's order, as TLC's
     /// `-continue` checks every one on an initial state. A model that cannot check them one by
-    /// one, such as a model library, whose ABI checks only the first, reports that one alone
+    /// one, such as a model library without the ABI's `invariant_failed`, reports the first alone
     fn invariant_failures(s: &Self::St, f: &mut dyn FnMut(u32)) {
         let code = Self::invariants_hold(s);
         if code != 0 {
