@@ -1,0 +1,46 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 16 and seed -4472145389781349370 with 1 worker on 24 cores with 1820MB heap and 64MB offheap memory [pid: 975750] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fuzz-soundness-c798e0f716ce6480/specs/regress/EnabledErr.tla
+Parsing file /tmp/tlc-4520233771206016005/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-4520233771206016005/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-4520233771206016005/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-4520233771206016005/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-4520233771206016005/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-4520233771206016005/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-4520233771206016005/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module EnabledErr
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module EnabledErr
+Starting... (2026-12-02 14:56:37)
+Computing initial states...
+Error: Attempted to access index 0 of tuple
+<<TRUE>>
+which is out of bounds.
+While working on the initial state:
+step = 0
+
+Error: TLC was unable to fingerprint.
+
+Fingerprint Stack Trace:
+0. Line 6, column 9 to line 6, column 16 in EnabledErr
+1. Line 12, column 19 to line 12, column 54 in EnabledErr
+2. Line 12, column 28 to line 12, column 53 in EnabledErr
+3. Line 12, column 28 to line 12, column 41 in EnabledErr
+4. Line 12, column 28 to line 12, column 35 in EnabledErr
+
+
+Reason:
+Attempted to access index 0 of tuple
+<<TRUE>>
+which is out of bounds.
+1 states generated, 1 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 1.
+Finished in 00s at (2026-12-02 14:56:37)

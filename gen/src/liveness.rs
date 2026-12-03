@@ -510,27 +510,11 @@ fn action<'a>(
         // an earlier branch already witnessed the action, which ends TLC's search
         let not_acc = g.not(out, acc.clone())?;
         let open = g.and(out, moved.clone(), not_acc)?;
-        // Kind::Error checks fire under only the guards that preceded them, matching TLC's
-        // left-to-right evaluation so a later false guard cannot suppress an earlier Assert
-        for (ok, np, nq, _) in &b.err_at {
-            if ok != "true" {
-                let mut pg = V::C(CV::Bool(true));
-                for c in b.pre[..*np].iter().chain(&b.post[..*nq]) {
-                    pg = g.and(out, pg, V::B(c.clone()))?;
-                }
-                let gc = code(g.and(out, pg, open.clone())?)?;
-                oks.push(format!("!({gc}) || ({ok})"));
-            }
-        }
-        let gc = code(g.and(out, gd.clone(), open)?)?;
-        if b.failed.is_some() {
-            oks.push(format!("!({gc}) || (false)"));
-        }
-        for (ok, k) in &b.checks {
-            if *k == Kind::Overflow && ok != "true" {
-                oks.push(format!("!({gc}) || ({ok})"));
-            }
-        }
+        oks.extend(
+            g.witness_checks(out, &b, &gd, &open)?
+                .into_iter()
+                .map(|(c, _)| c),
+        );
         if error_only {
             continue;
         }
@@ -994,6 +978,7 @@ impl<'a> Live<'a> {
                 AtomKind::Enabled(v) => {
                     let mut base = Cx::on("s");
                     base.no_family = true;
+                    base.witness = true;
                     base.live = true;
                     // an instance substitutes into the action before the ENABLED its code
                     // states sees it, primes excepted, as for `ENABLED` itself

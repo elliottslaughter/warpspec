@@ -1114,6 +1114,194 @@
           "stateDepth": 2
         }
       ]
+    },
+    {
+      "path": "specs/regress/ChooseNone.tla",
+      "models": [
+        {
+          "path": "specs/regress/ChooseNoneGuarded.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        },
+        {
+          "path": "specs/regress/ChooseNoneInv.cfg",
+          "result": "evaluation error: InvNone"
+        },
+        {
+          "path": "specs/regress/ChooseNoneNext.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/ChooseNoneRuntime.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/ChooseNoneTuple.cfg",
+          "result": "evaluation error: InvTuple"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/EmptyDomainErr.tla",
+      "models": [
+        {
+          "path": "specs/regress/EmptyDomainErrInvAll.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EmptyDomainErrInvChoose.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EmptyDomainErrInvExists.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EmptyDomainErrInvFcn.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EmptyDomainErrInvFilter.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EmptyDomainErrInvMap.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EmptyDomainErrNextAll.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EmptyDomainErrNextCount.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EmptyDomainErrNextEnabled.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EmptyDomainErrNextExists.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EmptyDomainErrNextFilter.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EmptyDomainErrNextIn.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/EnabledErr.tla",
+      "models": [
+        {
+          "path": "specs/regress/EnabledErrGuarded.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        },
+        {
+          "path": "specs/regress/EnabledErrInvAssigned.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EnabledErrInvBeforeGuard.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EnabledErrInvFirst.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EnabledErrInvIndex.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EnabledErrInvOrder.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/EnabledErrNext.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/NonSetDomain.tla",
+      "models": [
+        {
+          "path": "specs/regress/NonSetDomainExists.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/NonSetDomainIn.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/NonSetDomainRange.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SearchOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/SearchOrder.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        },
+        {
+          "path": "specs/regress/SearchOrderCaseFails.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/SearchOrderEmptyBound.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/SearchOrderForallFails.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/SearchOrderImpliesFails.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/SearchOrderInitDup.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        },
+        {
+          "path": "specs/regress/SearchOrderLiveFails.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/SearchOrderNextForall.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 3,
+          "stateDepth": 3
+        },
+        {
+          "path": "specs/regress/SearchOrderSetFails.cfg",
+          "result": "evaluation error"
+        },
+        {
+          "path": "specs/regress/SearchOrderUnionFails.cfg",
+          "result": "evaluation error"
+        }
+      ]
     }
   ]
 }

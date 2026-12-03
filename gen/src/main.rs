@@ -1651,10 +1651,23 @@ fn compile_staged(
         .map_err(|m| eyre!("{m} (--skip-liveness checks safety only)"))?;
     notes.extend(live_notes);
 
+    // TLC counts the distinct initial states as generated (ModelChecker.java sets the count
+    // to its fingerprint set's size after Init), while Init's branches can repeat a state, as
+    // the disjuncts of a P => Q that both hold do
+    let init_generated = init_brs
+        .iter()
+        .map(|b| {
+            lay.vars
+                .iter()
+                .map(|(n, _)| format!("{:?}", b.assigns.get(n)))
+                .collect::<Vec<_>>()
+        })
+        .collect::<BTreeSet<_>>()
+        .len();
     let model = Model {
         layout: g.layout.take().unwrap(),
         init,
-        init_generated: init_brs.len(),
+        init_generated,
         slots,
         residual,
         invariants,
