@@ -999,7 +999,8 @@ impl<'a> FnEmitter<'a> {
             Intrinsic::Abs
             | Intrinsic::CountOnes
             | Intrinsic::TrailingZeros
-            | Intrinsic::LeadingZeros => 1,
+            | Intrinsic::LeadingZeros
+            | Intrinsic::ReverseBits => 1,
             _ => 2,
         };
         if args.len() != arity {
@@ -1013,6 +1014,10 @@ impl<'a> FnEmitter<'a> {
         match k {
             Intrinsic::WrappingShl | Intrinsic::WrappingShr => {
                 return self.shift(k == Intrinsic::WrappingShr, arg_int, &args[0], &args[1]);
+            }
+            // a narrow value would reverse within its promoted width
+            Intrinsic::ReverseBits if arg_int.bits() < 32 => {
+                return Err("reverse_bits of an integer narrower than 32 bits".into());
             }
             Intrinsic::CountOnes | Intrinsic::TrailingZeros | Intrinsic::LeadingZeros
                 if arg_int.bits() < 32 =>
@@ -1052,6 +1057,7 @@ impl<'a> FnEmitter<'a> {
             Intrinsic::CountOnes => Ok(call("ws_count_ones")),
             Intrinsic::TrailingZeros => Ok(call("ws_trailing_zeros")),
             Intrinsic::LeadingZeros => Ok(call("ws_leading_zeros")),
+            Intrinsic::ReverseBits => Ok(call("ws_reverse_bits")),
             Intrinsic::WrappingShl | Intrinsic::WrappingShr => unreachable!("handled above"),
         }
     }

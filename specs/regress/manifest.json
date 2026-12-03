@@ -1436,6 +1436,106 @@
           "result": "safety failure: Inv2"
         }
       ]
+    },
+    {
+      "path": "specs/regress/LargeConst.tla",
+      "models": [
+        {
+          "path": "specs/regress/LargeConst.cfg",
+          "result": "success",
+          "distinctStates": 76,
+          "totalStates": 92,
+          "stateDepth": 6
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseSet.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseSet.cfg",
+          "result": "success",
+          "distinctStates": 18810,
+          "totalStates": 101421,
+          "stateDepth": 22
+        },
+        {
+          "path": "specs/regress/SparseSetTrace.cfg",
+          "result": "safety failure: Small"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseInts.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseInts.cfg",
+          "result": "success",
+          "distinctStates": 11396,
+          "totalStates": 15976,
+          "stateDepth": 15
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseComp.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseComp.cfg",
+          "result": "success",
+          "distinctStates": 19,
+          "totalStates": 29,
+          "stateDepth": 7
+        },
+        {
+          "path": "specs/regress/SparseCompTrace.cfg",
+          "result": "safety failure: Few"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeFcn.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeFcn.cfg",
+          "result": "success",
+          "distinctStates": 5566,
+          "totalStates": 32604,
+          "stateDepth": 13
+        },
+        {
+          "path": "specs/regress/RuntimeFcnTrace.cfg",
+          "result": "safety failure: Calm"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseUnion.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseUnion.cfg",
+          "result": "success",
+          "distinctStates": 6,
+          "totalStates": 12,
+          "stateDepth": 4
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SparseNested.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseNested.cfg",
+          "result": "success",
+          "distinctStates": 350,
+          "totalStates": 1163,
+          "stateDepth": 15
+        },
+        {
+          "path": "specs/regress/SparseNestedTrace.cfg",
+          "result": "safety failure: Short"
+        }
+      ]
     }
   ]
 }

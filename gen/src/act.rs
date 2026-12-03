@@ -596,6 +596,27 @@ impl<'a> Gen<'a> {
                         return Ok(vec![b0]);
                     };
                     let mark = (b0.checks.len(), b0.err_at.len());
+                    // a sparse set's members are known only at run time: one branch per slot,
+                    // in value order, each taken where its slot holds a member
+                    if let Some(members) = self.sparse_members(&mut b0, &s)? {
+                        b0.act.fixed = true;
+                        let mut out = Vec::new();
+                        for (i, (x, g)) in members.into_iter().enumerate() {
+                            let Some(mut b) = self.guard(b0.clone(), g)? else {
+                                continue;
+                            };
+                            b.label.push(format!("{v}'=<member {i}>"));
+                            b.assigns.insert(v.clone(), x);
+                            out.push(b);
+                        }
+                        if out.is_empty() {
+                            return Ok(self
+                                .guard(b0, V::C(CV::Bool(false)))?
+                                .into_iter()
+                                .collect());
+                        }
+                        return Ok(out);
+                    }
                     let mut dom = match self.domain_of(&mut b0, &s) {
                         Ok(d) => d,
                         Err(m) => {

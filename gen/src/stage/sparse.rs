@@ -1,0 +1,868 @@
+//! Sparse sets: subsets of a universe too wide for a bitset (`Ty::Sparse`)
+//!
+//! A sparse set is staged as `V::Sparse`: the packed type of its members, a member count
+//! and one slot per member it may hold. Each slot holds a member's order key (its packed
+//! code with the leaves reordered so comparing keys compares values as TLC does), sorted
+//! ascending in the first `count` slots, the rest zero, so equal sets stage and pack the
+//! same and ranging over the slots follows value order. Operations that rebuild a set go
+//! through the generated `sp_build_K_L` and `sp_keep_K` helpers (`emit::sparse_helpers`),
+//! one per slot count, whose loops run over constant bounds, so they inline with no calls on
+//! the GPU and lower to MSL, which has no const generics
+
+use super::*;
+use crate::ty::{KeySeg, MAX_SET_CAP};
+
+/// The value of a literal key or count, such as `12u64` or `0x1fu64`
+pub(super) fn lit(s: &str) -> Option<u64> {
+    let s = s.strip_suffix("u64")?;
+    match s.strip_prefix("0x") {
+        Some(h) => u64::from_str_radix(h, 16).ok(),
+        None => s.parse().ok(),
+    }
+}
+
+/// The most members a set operand of a sparse set operation may list, past which no sparse
+/// set could hold the result
+const MAX_ITEMS: usize = 4 * MAX_SET_CAP;
+
+/// Each leaf of a member's order key with the key offset it lands at
+fn key_perm(t: &Ty) -> R<Vec<(KeySeg, u32)>> {
+    let segs = t.key_segments()?;
+    let total: u32 = segs.iter().map(KeySeg::width).sum();
+    let mut out = Vec::new();
+    let mut used = 0;
+    for seg in segs {
+        used += seg.width();
+        out.push((seg, total - used));
+    }
+    Ok(out)
+}
+
+/// Whether every leaf's key is its code bits in place, so key and code are one
+fn key_is_code(perm: &[(KeySeg, u32)]) -> bool {
+    perm.iter()
+        .all(|(s, d)| matches!(s, KeySeg::Bits { off, .. } if off == d))
+}
+
+/// The `n` low bits of `b` in reverse order
+fn rev_bits(b: u64, n: u32) -> u64 {
+    b.reverse_bits() >> (64 - n)
+}
+
+impl Gen<'_> {
+    /// The order key of the packed code `code` of type `t`, as a Rust expression; `code`
+    /// must be a temp or literal, as it may be read once per leaf
+    pub(super) fn key_expr(t: &Ty, code: &str) -> R<String> {
+        if let Some(c) = lit(code) {
+            return Ok(format!("{}u64", Self::key_bits(t, c)?));
+        }
+        let perm = key_perm(t)?;
+        if key_is_code(&perm) {
+            return Ok(code.to_string());
+        }
+        let parts: Vec<String> = perm
+            .iter()
+            .map(|(s, d)| match *s {
+                KeySeg::Bits { off, w } => {
+                    format!("((({code} >> {off}) & {:#x}u64) << {d})", mask(w))
+                }
+                KeySeg::Set { off, n } => {
+                    let (m, b) = (mask(n), format!("(({code} >> {off}) & {:#x}u64)", mask(n)));
+                    format!(
+                        "((((({b}).count_ones() as u64) << {n}) | (!(({b}).reverse_bits() >> {}) & {m:#x}u64)) << {d})",
+                        64 - n
+                    )
+                }
+            })
+            .collect();
+        Ok(format!("({})", parts.join(" | ")))
+    }
+
+    /// The packed code of the order key `key` of type `t`, as a Rust expression
+    pub(crate) fn code_expr(t: &Ty, key: &str) -> R<String> {
+        let perm = key_perm(t)?;
+        if key_is_code(&perm) {
+            return Ok(key.to_string());
+        }
+        let parts: Vec<String> = perm
+            .iter()
+            .map(|(s, d)| match *s {
+                KeySeg::Bits { off, w } => {
+                    format!("((({key} >> {d}) & {:#x}u64) << {off})", mask(w))
+                }
+                KeySeg::Set { off, n } => format!(
+                    "(((!({key} >> {d}) & {:#x}u64).reverse_bits() >> {}) << {off})",
+                    mask(n),
+                    64 - n
+                ),
+            })
+            .collect();
+        Ok(format!("({})", parts.join(" | ")))
+    }
+
+    /// The order key of a constant packed code
+    pub(crate) fn key_bits(t: &Ty, code: u64) -> R<u64> {
+        Ok(key_perm(t)?.iter().fold(0, |k, (s, d)| {
+            k | match *s {
+                KeySeg::Bits { off, w } => ((code >> off) & mask(w)) << d,
+                KeySeg::Set { off, n } => {
+                    let b = (code >> off) & mask(n);
+                    (((b.count_ones() as u64) << n) | (!rev_bits(b, n) & mask(n))) << d
+                }
+            }
+        }))
+    }
+
+    /// The order key of a constant member, or None when type `t` cannot hold it
+    pub(crate) fn key_const(&self, t: &Ty, x: &CV) -> Option<u64> {
+        // a member's code fits a word, as key_segments checks
+        let code = u64::try_from(self.encode_const(t, x).ok()?).ok()?;
+        Self::key_bits(t, code).ok()
+    }
+
+    /// Each slot of a sparse set as (member, whether the slot holds one), one per slot
+    pub(super) fn sp_members(&self, cx: &mut Cx, s: &V) -> R<Vec<(V, V)>> {
+        let V::Sparse(t, n, ks) = s else {
+            return Err(format!("expected a sparse set, got {s:?}"));
+        };
+        let mut out = Vec::new();
+        for (i, k) in ks.iter().enumerate() {
+            let g = self.slot_used(cx, n, i);
+            let code = match lit(k) {
+                Some(_) => k.clone(),
+                None => {
+                    let e = Self::code_expr(t, k)?;
+                    if e == *k { e } else { self.t(cx, "u64", e) }
+                }
+            };
+            let x = self.decode(cx, t, &code)?;
+            out.push((x, g));
+        }
+        Ok(out)
+    }
+
+    /// Whether slot `i` of a set of `n` members holds one
+    pub(super) fn slot_used(&self, cx: &mut Cx, n: &str, i: usize) -> V {
+        match lit(n) {
+            Some(c) => V::C(CV::Bool((i as u64) < c)),
+            None => V::B(self.t(cx, "bool", format!("{n} > {i}"))),
+        }
+    }
+
+    /// Whether type `t` can hold `v`, as a Boolean, raising no check
+    pub(super) fn sp_fits(&self, cx: &mut Cx, t: &Ty, v: &V) -> R<V> {
+        use V::*;
+        Ok(match (t, v) {
+            (_, C(c)) => C(CV::Bool(self.encode_const(t, c).is_ok())),
+            (Ty::Enum(u), E(w, _)) if u == w => C(CV::Bool(true)),
+            // the members of the value's universe the type holds
+            (_, E(w, _)) => {
+                let fit: Vec<CV> = w
+                    .list
+                    .iter()
+                    .filter(|x| self.encode_const(t, x).is_ok())
+                    .cloned()
+                    .collect();
+                if fit.len() == w.len() {
+                    C(CV::Bool(true))
+                } else {
+                    self.mem(cx, v, &C(CV::Set(fit)))?
+                }
+            }
+            (
+                Ty::Int {
+                    lo: Some(lo),
+                    hi: Some(hi),
+                    ..
+                },
+                I(_),
+            ) => {
+                let lo_ok = self.arith(cx, ">=", v.clone(), C(CV::Int(*lo)))?;
+                let hi_ok = self.arith(cx, "<=", v.clone(), C(CV::Int(*hi)))?;
+                self.and(cx, lo_ok, hi_ok)?
+            }
+            (Ty::Bool, B(_)) => C(CV::Bool(true)),
+            (Ty::Enum(u), _) => self.mem(cx, v, &C(CV::Set(u.list.clone())))?,
+            (Ty::Rec(_) | Ty::Fun(_), Var(..)) => {
+                return Err(format!(
+                    "a variant record tested against a sparse set of {t:?}"
+                ));
+            }
+            (Ty::Rec(_) | Ty::Fun(_), _) => {
+                let kv: Vec<(CV, &Ty)> = match t {
+                    Ty::Rec(fs) => fs.iter().map(|(n, t)| (CV::Str(n.clone()), t)).collect(),
+                    Ty::Fun(kv) => kv.iter().map(|(k, t)| (k.clone(), t)).collect(),
+                    _ => unreachable!(),
+                };
+                let Some(g) = graph(v) else {
+                    return Ok(C(CV::Bool(false)));
+                };
+                if g.len() != kv.len() || g.iter().zip(&kv).any(|((a, _), (b, _))| a != b) {
+                    return Ok(C(CV::Bool(false)));
+                }
+                let mut acc = C(CV::Bool(true));
+                for ((_, x), (_, ft)) in g.iter().zip(&kv) {
+                    let ok = self.sp_fits(cx, ft, x)?;
+                    acc = self.and(cx, acc, ok)?;
+                }
+                acc
+            }
+            _ => C(CV::Bool(false)),
+        })
+    }
+
+    /// The order key of `v` as a member of type `t`; a value the type cannot hold stops the
+    /// run as an overflow, where the guards `cx` holds say it is reached
+    pub(super) fn sp_key(&self, cx: &mut Cx, t: &Ty, v: &V) -> R<String> {
+        if let V::C(c) = v {
+            return match self.key_const(t, c) {
+                Some(k) => Ok(format!("{k}u64")),
+                None => {
+                    self.check(cx, "false".into(), Kind::Overflow);
+                    Ok("0u64".into())
+                }
+            };
+        }
+        let code = self.encode(cx, t, v)?;
+        let code = if lit(&code).is_some() {
+            code
+        } else {
+            self.t(cx, "u64", code)
+        };
+        let k = Self::key_expr(t, &code)?;
+        Ok(if k == code { k } else { self.t(cx, "u64", k) })
+    }
+
+    /// Whether the sparse set `s` holds the member whose key in its type is `key`
+    pub(super) fn sp_has(&self, cx: &mut Cx, s: &V, key: &str) -> R<V> {
+        let V::Sparse(_, n, ks) = s else {
+            unreachable!()
+        };
+        let mut hits = Vec::new();
+        for (i, k) in ks.iter().enumerate() {
+            let used = self.slot_used(cx, n, i);
+            if matches!(used, V::C(CV::Bool(false))) {
+                continue;
+            }
+            let same = match (lit(k), lit(key)) {
+                (Some(a), Some(b)) => V::C(CV::Bool(a == b)),
+                _ => V::B(self.t(cx, "bool", format!("{k} == {key}"))),
+            };
+            hits.push(self.and(cx, used, same)?);
+        }
+        self.any(cx, hits)
+    }
+
+    /// `x \in s` for a sparse set `s`
+    pub(super) fn sp_mem(&self, cx: &mut Cx, x: &V, s: &V) -> R<V> {
+        let V::Sparse(t, ..) = s else { unreachable!() };
+        let ok = self.sp_fits(cx, t, x)?;
+        let key = match &ok {
+            V::C(CV::Bool(false)) => return Ok(ok),
+            V::C(_) => self.sp_key(cx, t, x)?,
+            V::B(g) => Self::under(cx, g, true, |cx| self.sp_key(cx, t, x))?,
+            _ => unreachable!(),
+        };
+        let has = self.sp_has(cx, s, &key)?;
+        self.and(cx, ok, has)
+    }
+
+    /// The members of set `v` as (key in type `t`, whether it is a member); a member `t`
+    /// cannot hold stops the run as an overflow where it is one
+    pub(super) fn sp_items(&self, cx: &mut Cx, v: &V, t: &Rc<Ty>) -> R<Vec<(String, V)>> {
+        let mut out = Vec::new();
+        match v {
+            V::Sparse(t2, n, ks) if t2 == t => {
+                for (i, k) in ks.iter().enumerate() {
+                    let g = self.slot_used(cx, n, i);
+                    if !matches!(g, V::C(CV::Bool(false))) {
+                        out.push((k.clone(), g));
+                    }
+                }
+            }
+            V::Sparse(..) => {
+                for (x, g) in self.sp_members(cx, v)? {
+                    let k = match &g {
+                        V::B(c) => Self::under(cx, c, true, |cx| self.sp_key(cx, t, &x))?,
+                        _ => self.sp_key(cx, t, &x)?,
+                    };
+                    out.push((k, g));
+                }
+            }
+            V::C(c) => {
+                let xs = c.elems()?;
+                if xs.len() > MAX_ITEMS {
+                    return Err(format!(
+                        "a set of {} members meets a sparse set, which holds at most {MAX_SET_CAP}",
+                        xs.len()
+                    ));
+                }
+                for x in xs {
+                    out.push((self.sp_key(cx, t, &V::C(x))?, V::C(CV::Bool(true))));
+                }
+            }
+            V::Elems(xs) => {
+                for x in xs {
+                    out.push((self.sp_key(cx, t, x)?, V::C(CV::Bool(true))));
+                }
+            }
+            V::Set(..) | V::X(_) | V::E(..) => {
+                let dom = self.domain_of(cx, v)?;
+                if dom.len() > MAX_ITEMS * 64 {
+                    return Err(format!(
+                        "a set of up to {} members meets a sparse set",
+                        dom.len()
+                    ));
+                }
+                for (x, g) in dom {
+                    let k = match &g {
+                        V::B(c) => {
+                            Self::under(cx, c, true, |cx| self.sp_key(cx, t, &V::C(x.clone())))?
+                        }
+                        _ => self.sp_key(cx, t, &V::C(x))?,
+                    };
+                    out.push((k, g));
+                }
+            }
+            _ => return Err(format!("expected a set, got {v:?}")),
+        }
+        Ok(out)
+    }
+
+    /// The sparse set of type `t` holding the keys whose guards hold, with room for `cap`
+    /// members; more stops the run as `kind` says
+    pub(super) fn sp_build(
+        &self,
+        cx: &mut Cx,
+        t: &Rc<Ty>,
+        items: Vec<(String, V)>,
+        cap: usize,
+        kind: Kind,
+    ) -> R<V> {
+        let items: Vec<(String, V)> = items
+            .into_iter()
+            .filter(|(_, g)| !matches!(g, V::C(CV::Bool(false))))
+            .collect();
+        let all_lit: Option<Vec<u64>> = items
+            .iter()
+            .map(|(k, g)| matches!(g, V::C(CV::Bool(true))).then(|| lit(k)).flatten())
+            .collect();
+        if let Some(mut keys) = all_lit {
+            keys.sort();
+            keys.dedup();
+            if keys.len() > cap {
+                self.check(cx, "false".into(), kind);
+                keys.truncate(cap);
+            }
+            let n = keys.len();
+            let mut ks: Vec<String> = keys.into_iter().map(|k| format!("{k}u64")).collect();
+            ks.resize(cap, "0u64".into());
+            return Ok(V::Sparse(t.clone(), format!("{n}u64"), ks));
+        }
+        let l = items.len();
+        let keys: Vec<&str> = items.iter().map(|(k, _)| k.as_str()).collect();
+        let mut guards = Vec::new();
+        for (_, g) in &items {
+            guards.push(bv(g)?);
+        }
+        let r = self.t(
+            cx,
+            &format!("([u64; {cap}], u64, bool)"),
+            format!(
+                "sp_build_{cap}_{l}([{}], [{}])",
+                keys.join(", "),
+                guards.join(", ")
+            ),
+        );
+        if l > cap {
+            self.check(cx, format!("!{r}.2"), kind);
+        }
+        let n = self.t(cx, "u64", format!("{r}.1"));
+        let ks = (0..cap)
+            .map(|i| self.t(cx, "u64", format!("{r}.0[{i}]")))
+            .collect();
+        Ok(V::Sparse(t.clone(), n, ks))
+    }
+
+    /// The members of sparse set `s` whose `keep` entry holds, `keep` having one entry per
+    /// slot that already says the slot is used
+    pub(super) fn sp_keep(&self, cx: &mut Cx, s: &V, keep: Vec<V>) -> R<V> {
+        let V::Sparse(t, _, ks) = s else {
+            unreachable!()
+        };
+        let cap = ks.len();
+        if keep.iter().all(|k| matches!(k, V::C(CV::Bool(false)))) {
+            return Ok(V::Sparse(
+                t.clone(),
+                "0u64".into(),
+                vec!["0u64".into(); cap],
+            ));
+        }
+        let mut gs = Vec::new();
+        for k in &keep {
+            gs.push(bv(k)?);
+        }
+        let r = self.t(
+            cx,
+            &format!("([u64; {cap}], u64)"),
+            format!("sp_keep_{cap}([{}], [{}])", ks.join(", "), gs.join(", ")),
+        );
+        let n = self.t(cx, "u64", format!("{r}.1"));
+        let out = (0..cap)
+            .map(|i| self.t(cx, "u64", format!("{r}.0[{i}]")))
+            .collect();
+        Ok(V::Sparse(t.clone(), n, out))
+    }
+
+    /// One slot's keep entry: the slot is used and `p` holds of its member
+    pub(super) fn sp_slot_keep(
+        &self,
+        cx: &mut Cx,
+        s: &V,
+        mut p: impl FnMut(&Self, &mut Cx, &V) -> R<V>,
+    ) -> R<Vec<V>> {
+        let V::Sparse(_, n, ks) = s else {
+            unreachable!()
+        };
+        let members = self.sp_members(cx, s)?;
+        let mut keep = vec![V::C(CV::Bool(false)); ks.len()];
+        let mut it = members.into_iter();
+        for (i, slot) in keep.iter_mut().enumerate() {
+            let used = self.slot_used(cx, n, i);
+            if matches!(used, V::C(CV::Bool(false))) {
+                continue;
+            }
+            let (x, g) = it.next().expect("a used slot has a member");
+            let ok = match &g {
+                V::B(c) => Self::under(cx, c, true, |cx| p(self, cx, &x))?,
+                _ => p(self, cx, &x)?,
+            };
+            *slot = self.and(cx, g, ok)?;
+        }
+        Ok(keep)
+    }
+
+    /// The packed type of a member of a sparse set: `ty_of`, and also constant sets, records
+    /// and tuples, which only a sparse set's members are typed from
+    pub(super) fn sp_ty_of(&self, x: &V) -> Option<Ty> {
+        match x {
+            V::C(c @ (CV::Set(_) | CV::Rec(_) | CV::Tup(_))) => {
+                Ty::elem_of(std::slice::from_ref(c)).ok()
+            }
+            V::Rec(fs) => Some(Ty::Rec(
+                fs.iter()
+                    .map(|(n, x)| Some((n.clone(), self.sp_ty_of(x)?)))
+                    .collect::<Option<_>>()?,
+            )),
+            V::Tup(xs) => Some(Ty::Fun(
+                xs.iter()
+                    .enumerate()
+                    .map(|(i, x)| Some((CV::Int(i as i64 + 1), self.sp_ty_of(x)?)))
+                    .collect::<Option<_>>()?,
+            )),
+            _ => self.ty_of(x),
+        }
+    }
+
+    /// The packed type of a set's members, for one sparse operand: its own, or one listing
+    /// the members of a constant, literal or bitset
+    pub(super) fn sp_elem_ty(&self, v: &V) -> R<Option<Ty>> {
+        Ok(match v {
+            V::Sparse(t, ..) => Some((**t).clone()),
+            V::C(c) => {
+                let xs = c.elems()?;
+                if xs.is_empty() {
+                    None
+                } else {
+                    Some(Ty::elem_of(&xs)?)
+                }
+            }
+            V::Set(u, _) if u.len() > 0 => Some(Ty::elem_of(&u.list)?),
+            V::Set(..) => None,
+            V::Elems(xs) => {
+                let mut acc: Option<Ty> = None;
+                for x in xs {
+                    let t = self
+                        .sp_ty_of(x)
+                        .ok_or_else(|| format!("a member {x:?} with no packed type"))?;
+                    acc = Some(match acc {
+                        None => t,
+                        Some(a) => Self::ty_join(&a, &t)
+                            .ok_or_else(|| format!("members of types {a:?} and {t:?}"))?,
+                    });
+                }
+                acc
+            }
+            _ => return Err(format!("{v:?} has no member type for a sparse set")),
+        })
+    }
+
+    /// The member type of an operation's sparse result, holding both operands' members
+    pub(super) fn sp_join(&self, vs: &[&V]) -> R<Rc<Ty>> {
+        let mut acc: Option<Ty> = None;
+        for v in vs {
+            let Some(t) = self.sp_elem_ty(v)? else {
+                continue;
+            };
+            acc = Some(match acc {
+                None => t,
+                Some(a) => Self::ty_join(&a, &t)
+                    .ok_or_else(|| format!("sparse set members of types {a:?} and {t:?}"))?,
+            });
+        }
+        let t = acc.ok_or("a sparse set operation with no member type")?;
+        t.key_segments()?;
+        Ok(Rc::new(t))
+    }
+
+    /// `v` as a sparse set of type `t` with room for `cap` members, more stopping the run
+    /// as `kind` says
+    pub(super) fn to_sparse(&self, cx: &mut Cx, v: &V, t: &Rc<Ty>, cap: usize, kind: Kind) -> R<V> {
+        if let V::Sparse(t2, n, ks) = v
+            && t2 == t
+        {
+            if ks.len() <= cap {
+                let mut ks = ks.clone();
+                ks.resize(cap, "0u64".into());
+                return Ok(V::Sparse(t.clone(), n.clone(), ks));
+            }
+            // the slots past `cap` are zero once the count fits
+            if lit(n).is_none_or(|c| c as usize > cap) {
+                self.check(cx, format!("{n} <= {cap}"), kind);
+            }
+            return Ok(V::Sparse(t.clone(), n.clone(), ks[..cap].to_vec()));
+        }
+        let items = self.sp_items(cx, v, t)?;
+        self.sp_build(cx, t, items, cap, kind)
+    }
+
+    /// How many members `v` may hold, as a sparse operand
+    pub(super) fn sp_room(&self, v: &V) -> R<usize> {
+        Ok(match v {
+            V::Sparse(_, _, ks) => ks.len(),
+            V::C(c) => c.elems()?.len(),
+            V::Elems(xs) => xs.len(),
+            V::Set(u, _) => u.len(),
+            _ => MAX_ITEMS,
+        })
+    }
+
+    /// `a op b` for \cup, \cap and \ where an operand is a sparse set
+    pub(super) fn sp_set_op(&self, cx: &mut Cx, op: &str, a: V, b: V) -> R<V> {
+        match op {
+            "\\cup" => {
+                let t = self.sp_join(&[&a, &b])?;
+                let mut items = self.sp_items(cx, &a, &t)?;
+                items.extend(self.sp_items(cx, &b, &t)?);
+                if items.is_empty() {
+                    return Ok(V::C(CV::Set(vec![])));
+                }
+                let cap = items.len().min(MAX_ITEMS);
+                self.sp_build(cx, &t, items, cap, Kind::Overflow)
+            }
+            "\\cap" if !matches!(a, V::Sparse(..)) => self.sp_set_op(cx, op, b, a),
+            _ if matches!(a, V::Sparse(..)) => {
+                let keep_in = op == "\\cap";
+                let keep = self.sp_slot_keep(cx, &a, |g, cx, x| {
+                    let inside = g.mem(cx, x, &b)?;
+                    if keep_in {
+                        Ok(inside)
+                    } else {
+                        g.not(cx, inside)
+                    }
+                })?;
+                self.sp_keep(cx, &a, keep)
+            }
+            // a set that is not sparse less a sparse one: a's own kind of set, less each
+            // member the sparse one holds
+            _ => {
+                let mut picked = Vec::new();
+                for (x, g) in self.domain_of(cx, &a)? {
+                    let inside = self.sp_mem(cx, &V::C(x.clone()), &b)?;
+                    let out = self.not(cx, inside)?;
+                    picked.push((x, self.and(cx, g, out)?));
+                }
+                self.set_from_bits(cx, &a, picked)
+            }
+        }
+    }
+
+    /// `x \subseteq y` where either is a sparse set
+    pub(super) fn sp_subseteq(&self, cx: &mut Cx, x: &V, y: &V) -> R<V> {
+        if let V::Sparse(t, _, ks) = x {
+            if let V::Sparse(t2, n2, ks2) = y
+                && t == t2
+            {
+                let y = V::Sparse(t2.clone(), n2.clone(), ks2.clone());
+                let V::Sparse(_, n, _) = x else {
+                    unreachable!()
+                };
+                let mut acc = V::C(CV::Bool(true));
+                for (i, k) in ks.iter().enumerate() {
+                    let used = self.slot_used(cx, n, i);
+                    if matches!(used, V::C(CV::Bool(false))) {
+                        continue;
+                    }
+                    let has = self.sp_has(cx, &y, k)?;
+                    let unused = self.not(cx, used)?;
+                    let ok = self.or(cx, unused, has)?;
+                    acc = self.and(cx, acc, ok)?;
+                }
+                return Ok(acc);
+            }
+            let mut acc = V::C(CV::Bool(true));
+            for (e, g) in self.sp_members(cx, x)? {
+                let inside = match &g {
+                    V::B(c) => Self::under(cx, c, true, |cx| self.mem(cx, &e, y))?,
+                    _ => self.mem(cx, &e, y)?,
+                };
+                let ng = self.not(cx, g)?;
+                let ok = self.or(cx, ng, inside)?;
+                acc = self.and(cx, acc, ok)?;
+            }
+            return Ok(acc);
+        }
+        // y is sparse: more members than it has room for never fit
+        let V::Sparse(_, _, ks) = y else {
+            unreachable!()
+        };
+        if let V::C(c) = x
+            && c.elems()?.len() > ks.len()
+        {
+            return Ok(V::C(CV::Bool(false)));
+        }
+        let members: Vec<(V, V)> = match x {
+            V::Elems(xs) => xs
+                .iter()
+                .map(|e| (e.clone(), V::C(CV::Bool(true))))
+                .collect(),
+            _ => self
+                .domain_of(cx, x)?
+                .into_iter()
+                .map(|(e, g)| (V::C(e), g))
+                .collect(),
+        };
+        let mut acc = V::C(CV::Bool(true));
+        for (e, g) in members {
+            let inside = self.sp_mem(cx, &e, y)?;
+            let ng = self.not(cx, g)?;
+            let ok = self.or(cx, ng, inside)?;
+            acc = self.and(cx, acc, ok)?;
+            if matches!(acc, V::C(CV::Bool(false))) {
+                break;
+            }
+        }
+        Ok(acc)
+    }
+
+    /// `a = b` where either is a sparse set
+    pub(super) fn sp_eq(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
+        match (a, b) {
+            (V::Sparse(t, n, ks), V::Sparse(t2, m, ls)) if t == t2 => {
+                let mut parts = vec![format!("({n} == {m})")];
+                for i in 0..ks.len().max(ls.len()) {
+                    let k = ks.get(i).map_or("0u64", |s| s.as_str());
+                    let l = ls.get(i).map_or("0u64", |s| s.as_str());
+                    if k != l {
+                        parts.push(format!("({k} == {l})"));
+                    }
+                }
+                Ok(V::B(self.t(cx, "bool", parts.join(" & "))))
+            }
+            (V::Sparse(..), V::Sparse(..)) => {
+                let t = self.sp_join(&[a, b])?;
+                let x = self.to_sparse(cx, a, &t, self.sp_room(a)?, Kind::Overflow)?;
+                let y = self.to_sparse(cx, b, &t, self.sp_room(b)?, Kind::Overflow)?;
+                self.sp_eq(cx, &x, &y)
+            }
+            (V::Sparse(t, _, ks), V::C(c)) | (V::C(c), V::Sparse(t, _, ks)) => {
+                let xs = c.elems()?;
+                if xs.len() > ks.len() {
+                    return Ok(V::C(CV::Bool(false)));
+                }
+                let Some(keys) = xs
+                    .iter()
+                    .map(|x| self.key_const(t, x))
+                    .collect::<Option<Vec<u64>>>()
+                else {
+                    return Ok(V::C(CV::Bool(false)));
+                };
+                let s = if matches!(a, V::Sparse(..)) { a } else { b };
+                let lits = self.sp_build(
+                    cx,
+                    t,
+                    keys.into_iter()
+                        .map(|k| (format!("{k}u64"), V::C(CV::Bool(true))))
+                        .collect(),
+                    ks.len(),
+                    Kind::Overflow,
+                )?;
+                self.sp_eq(cx, s, &lits)
+            }
+            _ => {
+                let one = self.sp_subseteq(cx, a, b)?;
+                let two = self.sp_subseteq(cx, b, a)?;
+                self.and(cx, one, two)
+            }
+        }
+    }
+
+    /// `IF c THEN a ELSE b` where an arm is a sparse set
+    pub(super) fn sp_select(&self, cx: &mut Cx, cs: &str, a: &V, b: &V) -> R<V> {
+        let t = self.sp_join(&[a, b])?;
+        let cap = self.sp_room(a)?.max(self.sp_room(b)?).min(MAX_ITEMS);
+        let x = Self::under(cx, cs, true, |cx| {
+            self.to_sparse(cx, a, &t, cap, Kind::Overflow)
+        })?;
+        let y = Self::under(cx, cs, false, |cx| {
+            self.to_sparse(cx, b, &t, cap, Kind::Overflow)
+        })?;
+        let (V::Sparse(_, n, ks), V::Sparse(_, m, ls)) = (&x, &y) else {
+            unreachable!()
+        };
+        let pick = |g: &Self, cx: &mut Cx, p: &str, q: &str| {
+            if p == q {
+                p.to_string()
+            } else {
+                g.t(cx, "u64", format!("if {cs} {{ {p} }} else {{ {q} }}"))
+            }
+        };
+        let count = pick(self, cx, n, m);
+        let slots = ks
+            .iter()
+            .zip(ls)
+            .map(|(p, q)| pick(self, cx, p, q))
+            .collect();
+        Ok(V::Sparse(t, count, slots))
+    }
+
+    /// Cardinality of a sparse set
+    pub(super) fn sp_card(&self, cx: &mut Cx, s: &V) -> V {
+        let V::Sparse(_, n, ks) = s else {
+            unreachable!()
+        };
+        match lit(n) {
+            Some(c) => V::C(CV::Int(c as i64)),
+            None => self.ti(cx, format!("({n} as i64)"), Some((0, ks.len() as i64))),
+        }
+    }
+
+    /// The set of runtime values `picked` gives, each with the condition that it is in the
+    /// set, as a sparse set over their joined type
+    pub(super) fn sp_from_values(&self, cx: &mut Cx, picked: Vec<(V, V)>) -> R<V> {
+        let elems = V::Elems(picked.iter().map(|(v, _)| v.clone()).collect());
+        let t = self.sp_join(&[&elems])?;
+        let mut items = Vec::new();
+        for (v, g) in picked {
+            let k = match &g {
+                V::B(c) => Self::under(cx, c, true, |cx| self.sp_key(cx, &t, &v))?,
+                _ => self.sp_key(cx, &t, &v)?,
+            };
+            items.push((k, g));
+        }
+        let cap = items.len().min(MAX_ITEMS);
+        self.sp_build(cx, &t, items, cap, Kind::Overflow)
+    }
+
+    /// Writes a value into a sparse set's layout
+    pub(super) fn write_sparse(
+        &self,
+        cx: &mut Cx,
+        lay: &Lay,
+        v: &V,
+        out: &mut Vec<(usize, u32, u32, String)>,
+    ) -> R<()> {
+        let Lay::Sparse(t, n, ps) = lay else {
+            unreachable!()
+        };
+        let Ty::Sparse { elem, cap_c, .. } = &**t else {
+            unreachable!()
+        };
+        let cap_c = *cap_c;
+        let elem = Rc::new((**elem).clone());
+        let kind = if cap_c {
+            Kind::Constrained
+        } else {
+            Kind::Overflow
+        };
+        let s = self.to_sparse(cx, v, &elem, ps.len(), kind)?;
+        let V::Sparse(_, count, ks) = &s else {
+            unreachable!()
+        };
+        if !self.is_read(count, n.id) && n.width > 0 {
+            out.push((n.w, n.off, n.width, count.clone()));
+        }
+        for (k, p) in ks.iter().zip(ps) {
+            if !self.is_read(k, p.id) && p.width > 0 {
+                out.push((p.w, p.off, p.width, k.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads a sparse set's layout
+    pub(super) fn read_sparse(
+        &self,
+        cx: &mut Cx,
+        src: &'static str,
+        t: &Rc<Ty>,
+        n: &Pos,
+        ps: &[Pos],
+    ) -> R<V> {
+        let Ty::Sparse { elem, .. } = &**t else {
+            unreachable!()
+        };
+        let mut read = |p: &Pos| {
+            if p.width == 0 {
+                return "0u64".to_string();
+            }
+            let c = self.t(
+                cx,
+                "u64",
+                format!("({src}[{}] >> {}) & {:#x}", p.w, p.off, mask(p.width)),
+            );
+            self.reads.borrow_mut().insert(c.clone(), (src, p.id));
+            c
+        };
+        let count = read(n);
+        let ks = ps.iter().map(&mut read).collect();
+        Ok(V::Sparse(Rc::new((**elem).clone()), count, ks))
+    }
+
+    /// Packs a constant into a sparse set's layout
+    pub(super) fn pack_sparse(
+        &self,
+        t: &Ty,
+        n: &Pos,
+        ps: &[Pos],
+        v: &CV,
+        words: &mut [u64],
+    ) -> R<()> {
+        let Ty::Sparse { elem, .. } = t else {
+            unreachable!()
+        };
+        let mut keys = Vec::new();
+        for x in v.elems()? {
+            keys.push(
+                self.key_const(elem, &x)
+                    .ok_or(format!("{x} does not fit the set's members' type"))?,
+            );
+        }
+        keys.sort();
+        if keys.len() > ps.len() {
+            return Err(format!(
+                "{v} has more than the {} members its set may hold",
+                ps.len()
+            ));
+        }
+        if n.width > 0 {
+            words[n.w] |= (keys.len() as u64) << n.off;
+        }
+        for (k, p) in keys.into_iter().zip(ps) {
+            if p.width > 0 {
+                words[p.w] |= k << p.off;
+            }
+        }
+        Ok(())
+    }
+}

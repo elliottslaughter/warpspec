@@ -144,7 +144,7 @@ fn encoding(t: &Ty) -> Ty {
             cap: *cap,
             cap_c: false,
         },
-        Ty::Bool | Ty::Enum(_) | Ty::Set(_) => t.clone(),
+        Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } => t.clone(),
     }
 }
 
@@ -248,7 +248,7 @@ impl Emit<'_> {
                         .into_iter()
                         .all(|x| x)
             }
-            Ty::Seq { elem, .. } => self.fixed(elem, path)?,
+            Ty::Seq { elem, .. } | Ty::Sparse { elem, .. } => self.fixed(elem, path)?,
             // a variant record's fields share bits between shapes, which no per-leaf table
             // remaps, so only one the permutation leaves alone is supported
             Ty::Var { fields, .. } => {
@@ -368,6 +368,19 @@ impl Emit<'_> {
                         width: 1,
                     };
                     self.copy(&a, &b, u32::MAX, NO_COND);
+                }
+            }
+            // a permuted member would move to another slot to keep the slots sorted, which
+            // no per-leaf table does, so only a set the permutation leaves alone is supported
+            (Lay::Sparse(t, n, ps), Lay::Sparse(_, m, qs)) => {
+                if !self.fixed(t, path)? {
+                    return Err(format!(
+                        "{path}: SYMMETRY permutes the members of a sparse set, which is not supported"
+                    ));
+                }
+                self.copy(n, m, u32::MAX, NO_COND);
+                for (a, b) in ps.iter().zip(qs) {
+                    self.copy(a, b, u32::MAX, NO_COND);
                 }
             }
             (Lay::Rec(fs), Lay::Rec(gs)) => {

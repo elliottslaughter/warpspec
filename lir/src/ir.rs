@@ -321,6 +321,8 @@ pub enum Intrinsic {
     CountOnes,
     TrailingZeros,
     LeadingZeros,
+    /// The bits in reverse order, of the argument's type (64 or 32 bits)
+    ReverseBits,
 }
 
 /// A call of the sink

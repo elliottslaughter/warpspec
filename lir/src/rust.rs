@@ -2144,6 +2144,7 @@ impl<'m> FnCx<'m> {
             ("count_ones", 0) => u32_res(Intrinsic::CountOnes, rc),
             ("trailing_zeros", 0) => u32_res(Intrinsic::TrailingZeros, rc),
             ("leading_zeros", 0) => u32_res(Intrinsic::LeadingZeros, rc),
+            ("reverse_bits", 0) => (call(Intrinsic::ReverseBits, vec![rc], ty), t),
             ("len", 0) => match t {
                 T::Array(_, n) => (int_lit(Int::U64, i128::from(n))?, T::Int(Int::U64)),
                 _ if self.infer => (int_lit(Int::U64, 0)?, T::Int(Int::U64)),

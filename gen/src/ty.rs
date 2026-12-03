@@ -37,6 +37,15 @@ pub enum Ty {
     Fun(Vec<(CV, Ty)>),
     /// a subset of a finite universe, as a bitset
     Set(Rc<Univ>),
+    /// a subset of a universe too wide for a bitset (over `MAX_SET_BITS` values): at most
+    /// `cap` members, each packed as `elem` and stored as its order key (`key_segments`),
+    /// sorted ascending in the first slots with the rest zero, so equal sets pack the same,
+    /// then the member count. `cap_c` says the cap came from a CONSTRAINT
+    Sparse {
+        elem: Box<Ty>,
+        cap: Option<usize>,
+        cap_c: bool,
+    },
     /// a sequence of at most `cap` elements, packed as a length then the elements, head first
     Seq {
         elem: Box<Ty>,
@@ -140,7 +149,8 @@ fn first_len(vals: &[CV]) -> usize {
     }
 }
 
-/// The widest bitset a state variable may pack, in elements
+/// The widest bitset a state variable may pack, in elements; a set over a wider universe
+/// packs as a `Ty::Sparse` list of its members
 pub const MAX_SET_BITS: usize = 4096;
 
 /// The widest packed sequence, held in a u128; its elements still fit a word each
@@ -166,6 +176,12 @@ pub fn seq_fit(ew: u32, bits: u32) -> usize {
         .find(|c| clog2(*c as u128 + 1) + *c as u32 * ew <= bits)
         .unwrap_or(0)
 }
+
+/// The members a sparse set holds when no `Cardinality(v) <= k` bound gives its capacity
+pub const DEFAULT_SET_CAP: usize = 16;
+
+/// The most members one sparse set may hold, so its slot loops stay small
+pub const MAX_SET_CAP: usize = 64;
 
 pub fn clog2(n: u128) -> u32 {
     if n <= 1 {
@@ -208,6 +224,10 @@ impl Ty {
             }
             Ty::Fun(kv) => kv.iter().map(|(_, t)| t.width()).sum::<R<u32>>()?,
             Ty::Set(u) => u.len() as u32,
+            Ty::Sparse {
+                elem, cap: Some(c), ..
+            } => clog2(*c as u128 + 1) + *c as u32 * elem.key_width()?,
+            Ty::Sparse { .. } => return Err("a sparse set without a capacity".into()),
             Ty::Seq {
                 elem, cap: Some(c), ..
             } => clog2(*c as u128 + 1) + *c as u32 * elem.width()?,
@@ -240,6 +260,20 @@ impl Ty {
                 Sym::FuncSet(d, c) => {
                     let ct = Ty::of_set(c)?;
                     Ty::Fun(d.elems()?.into_iter().map(|k| (k, ct.clone())).collect())
+                }
+                // sets of sets too many for a bitset, as SUBSET of a described SUBSET: a
+                // sparse set typed from the inner powerset, never listing its members
+                Sym::Subset(b)
+                    if matches!(b, CV::Sym(x) if matches!(**x, Sym::Subset(_)))
+                        && b.count().is_some_and(|n| n > MAX_SET_BITS as u128) =>
+                {
+                    let elem = Ty::of_set(b)?;
+                    elem.key_segments()?;
+                    Ty::Sparse {
+                        elem: Box::new(elem),
+                        cap: None,
+                        cap_c: false,
+                    }
                 }
                 Sym::Subset(b) => Ty::Set(Rc::new(Univ::new(b.elems()?))),
                 Sym::RecSet(fs) => {
@@ -421,6 +455,18 @@ impl Ty {
                 Ty::Enum(merge(u, w))
             }
             (Ty::Set(u), Ty::Set(w)) if u.tag.is_none() && w.tag.is_none() => Ty::Set(merge(u, w)),
+            (
+                Ty::Sparse {
+                    elem: x, cap: c, ..
+                },
+                Ty::Sparse {
+                    elem: y, cap: d, ..
+                },
+            ) => Ty::Sparse {
+                elem: Box::new(x.union(y)?),
+                cap: c.zip(*d).map(|(c, d)| c.max(d)),
+                cap_c: false,
+            },
             (Ty::Fun(x), Ty::Fun(y))
                 if x.len() == y.len() && x.iter().zip(y).all(|((k, _), (j, _))| k == j) =>
             {
@@ -611,7 +657,7 @@ impl Ty {
                 .iter_mut()
                 .for_each(|(k, t)| t.claimed(&format!("{path}[{k}]"))),
             Ty::Seq { elem, .. } => elem.claimed(&format!("{path}[_]")),
-            Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
+            Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } => {}
         }
     }
 
@@ -631,7 +677,7 @@ impl Ty {
             }
             Ty::Fun(kv) => kv.iter_mut().for_each(|(_, t)| t.unclaim()),
             Ty::Seq { elem, .. } => elem.unclaim(),
-            Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
+            Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } => {}
         }
     }
 
@@ -714,7 +760,7 @@ impl Ty {
                     notes.extend(said);
                 }
             }
-            Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
+            Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } => {}
         }
     }
 
@@ -784,7 +830,7 @@ impl Ty {
                     .collect();
                 elem.fit_init(slack, &format!("{path}[_]"), &sub, notes);
             }
-            Ty::Bool | Ty::Enum(_) | Ty::Set(_) => {}
+            Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } => {}
         }
     }
 
@@ -854,7 +900,258 @@ impl Ty {
                 }
                 Ok(())
             }
+            Ty::Sparse { elem, cap, .. } => {
+                elem.close(slack, &format!("{path}{{_}}"), notes)?;
+                if cap.is_none() {
+                    *cap = Some(DEFAULT_SET_CAP);
+                    notes.push(format!(
+                        "{path}: no Cardinality bound; encoded up to {DEFAULT_SET_CAP} members (overflow is detected)"
+                    ));
+                }
+                Ok(())
+            }
             Ty::Bool | Ty::Enum(_) | Ty::Set(_) => Ok(()),
+        }
+    }
+}
+
+impl Ty {
+    /// Turns every bitset over a universe wider than `MAX_SET_BITS` into a sparse set of its
+    /// members, typed by `elem_of`
+    pub fn sparsify(&mut self, path: &str) -> R<()> {
+        match self {
+            Ty::Set(u) if u.len() > MAX_SET_BITS => {
+                let elem = Ty::elem_of(&u.list).map_err(|m| {
+                    format!(
+                        "{path}: a set over {} values is too wide for a bitset (limit {MAX_SET_BITS}), and its members have no packed type for a sparse set: {m}",
+                        u.len()
+                    )
+                })?;
+                *self = Ty::Sparse {
+                    elem: Box::new(elem),
+                    cap: None,
+                    cap_c: false,
+                };
+                Ok(())
+            }
+            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => fs
+                .iter_mut()
+                .try_for_each(|(n, t)| t.sparsify(&format!("{path}.{n}"))),
+            Ty::Fun(kv) => kv
+                .iter_mut()
+                .try_for_each(|(k, t)| t.sparsify(&format!("{path}[{k}]"))),
+            _ => Ok(()),
+        }
+    }
+
+    /// A packed type holding every value of a universe, whose order keys follow value order:
+    /// integers, Booleans and enums, records with one field set, and tuples of one length,
+    /// each built from those
+    pub fn elem_of(list: &[CV]) -> R<Ty> {
+        let Some(first) = list.first() else {
+            return Err("an empty universe".into());
+        };
+        let column = |f: &dyn Fn(&CV) -> Option<CV>| -> R<Ty> {
+            let vals: Option<Vec<CV>> = list.iter().map(f).collect();
+            let vals = vals.ok_or("members of different shapes")?;
+            let CV::Set(vals) = CV::set(vals) else {
+                unreachable!()
+            };
+            Ty::elem_of(&vals)
+        };
+        let t = match first {
+            CV::Int(_) if list.iter().all(|x| matches!(x, CV::Int(_))) => {
+                let lo = list.iter().map(|x| x.as_int().unwrap()).min().unwrap();
+                let hi = list.iter().map(|x| x.as_int().unwrap()).max().unwrap();
+                Ty::int_range(lo, hi)
+            }
+            CV::Bool(_) if list.iter().all(|x| matches!(x, CV::Bool(_))) => Ty::Bool,
+            CV::Rec(_) if list.iter().all(|x| matches!(x, CV::Rec(_))) => {
+                // records of several field sets: each set's records typed alone, joined
+                let mut groups: Vec<(Vec<String>, Vec<CV>)> = Vec::new();
+                for x in list {
+                    let CV::Rec(fs) = x else { unreachable!() };
+                    let names: Vec<String> = fs.iter().map(|(n, _)| n.clone()).collect();
+                    match groups.iter_mut().find(|(m, _)| *m == names) {
+                        Some((_, xs)) => xs.push(x.clone()),
+                        None => groups.push((names, vec![x.clone()])),
+                    }
+                }
+                if groups.len() == 1 {
+                    Ty::rec_of(list)?
+                } else {
+                    let mut acc: Option<Ty> = None;
+                    for (_, xs) in groups {
+                        let CV::Set(xs) = CV::set(xs) else {
+                            unreachable!()
+                        };
+                        let t = Ty::rec_of(&xs)?;
+                        acc = Some(match acc {
+                            None => t,
+                            Some(a) => a.union(&t).ok_or("records whose fields' types differ")?,
+                        });
+                    }
+                    acc.unwrap()
+                }
+            }
+            CV::Tup(t0) if !t0.is_empty() => {
+                let mut out = Vec::new();
+                for i in 0..t0.len() {
+                    let t = column(&|x| match x {
+                        CV::Tup(t) if t.len() == t0.len() => Some(t[i].clone()),
+                        _ => None,
+                    })?;
+                    out.push((CV::Int(i as i64 + 1), t));
+                }
+                Ty::Fun(out)
+            }
+            CV::Str(_) | CV::Model(_)
+                if list.iter().all(|x| matches!(x, CV::Str(_) | CV::Model(_))) =>
+            {
+                Ty::Enum(Rc::new(Univ::new(list.to_vec())))
+            }
+            // sets as bitsets over every member any of them holds
+            CV::Set(_) if list.iter().all(|x| matches!(x, CV::Set(_))) => {
+                let mut all = Vec::new();
+                for x in list {
+                    all.extend(x.elems()?);
+                }
+                let CV::Set(all) = CV::set(all) else {
+                    unreachable!()
+                };
+                Ty::Set(Rc::new(Univ::new(all)))
+            }
+            _ => return Err(format!("{first} and its kind of members")),
+        };
+        t.key_segments()?;
+        Ok(t)
+    }
+
+    /// The record type holding every record of `list`, which share one field set
+    fn rec_of(list: &[CV]) -> R<Ty> {
+        let Some(CV::Rec(f0)) = list.first() else {
+            unreachable!()
+        };
+        let column = |f: &dyn Fn(&CV) -> Option<CV>| -> R<Ty> {
+            let vals: Option<Vec<CV>> = list.iter().map(f).collect();
+            let vals = vals.ok_or("members of different shapes")?;
+            let CV::Set(vals) = CV::set(vals) else {
+                unreachable!()
+            };
+            Ty::elem_of(&vals)
+        };
+        let mut out = Vec::new();
+        for (n, _) in f0 {
+            let t = column(&|x| match x {
+                CV::Rec(fs) if fs.len() == f0.len() => {
+                    fs.iter().find(|(m, _)| m == n).map(|(_, v)| v.clone())
+                }
+                _ => None,
+            })?;
+            out.push((n.clone(), t));
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(Ty::Rec(out))
+    }
+
+    /// The leaves of a packed value in its encoding, most significant first in TLC's value
+    /// order: a record's fields by name, a function's values by key, so comparing the
+    /// concatenated keys of the leaves compares the values. An integer's code counts up
+    /// from its least value, a Boolean's is FALSE then TRUE, an enum's is its index in a
+    /// universe listed in value order, and a bitset's bits follow that order too
+    pub fn key_segments(&self) -> R<Vec<KeySeg>> {
+        fn walk(t: &Ty, base: u32, out: &mut Vec<KeySeg>) -> R<()> {
+            match t {
+                Ty::Int { .. } | Ty::Bool | Ty::Enum(_) => {
+                    let w = t.width()?;
+                    if w > 0 {
+                        out.push(KeySeg::Bits { off: base, w });
+                    }
+                }
+                Ty::Set(u) => {
+                    if u.len() > 0 {
+                        out.push(KeySeg::Set {
+                            off: base,
+                            n: u.len() as u32,
+                        });
+                    }
+                }
+                Ty::Rec(_) | Ty::Fun(_) | Ty::Var { .. } => {
+                    let mut off = base;
+                    let kids: Vec<(CV, &Ty)> = match t {
+                        Ty::Rec(fs) => fs.iter().map(|(n, t)| (CV::Str(n.clone()), t)).collect(),
+                        Ty::Fun(kv) => kv.iter().map(|(k, t)| (k.clone(), t)).collect(),
+                        // the field set's index first, as records of fewer fields and then
+                        // of lesser field names come first, then the fields; two records of
+                        // one field set lack the same fields, which are zero in both
+                        Ty::Var { shapes, fields } => {
+                            let w = clog2(shapes.len() as u128);
+                            if w > 0 {
+                                out.push(KeySeg::Bits { off, w });
+                            }
+                            off += w;
+                            fields
+                                .iter()
+                                .map(|(n, t)| (CV::Str(n.clone()), t))
+                                .collect()
+                        }
+                        _ => unreachable!(),
+                    };
+                    let mut placed = Vec::new();
+                    for (k, ft) in kids {
+                        placed.push((k, ft, off));
+                        off += ft.width()?;
+                    }
+                    placed.sort_by(|a, b| a.0.cmp(&b.0));
+                    for (_, ft, off) in placed {
+                        walk(ft, off, out)?;
+                    }
+                }
+                Ty::Sparse { .. } => {
+                    return Err(format!(
+                        "a set whose members are sets over more than {MAX_SET_BITS} values"
+                    ));
+                }
+                _ => return Err(format!("{t:?} has no order-preserving packing")),
+            }
+            Ok(())
+        }
+        let mut out = Vec::new();
+        walk(self, 0, &mut out)?;
+        if self.width()? > 64 {
+            return Err(format!("{} bits do not fit one word", self.width()?));
+        }
+        let kw: u32 = out.iter().map(KeySeg::width).sum();
+        if kw > 64 {
+            return Err(format!("an order key of {kw} bits does not fit one word"));
+        }
+        Ok(out)
+    }
+
+    /// The width of a member's order key in a sparse set's slot
+    pub fn key_width(&self) -> R<u32> {
+        Ok(self.key_segments()?.iter().map(KeySeg::width).sum())
+    }
+}
+
+/// One leaf of a packed value as it is placed in an order key (`Ty::key_segments`)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeySeg {
+    /// `w` bits at `off`, which compare as an unsigned number
+    Bits { off: u32, w: u32 },
+    /// A bitset of `n` members at `off`. TLC orders sets by size, then by the least member
+    /// in which they differ, the set holding it first, so its key is the member count over
+    /// the complement of the bits reversed: of two sets of one size, the one holding the
+    /// least differing member then has the lower key
+    Set { off: u32, n: u32 },
+}
+
+impl KeySeg {
+    /// The bits this leaf takes in the key
+    pub fn width(&self) -> u32 {
+        match *self {
+            KeySeg::Bits { w, .. } => w,
+            KeySeg::Set { n, .. } => clog2(n as u128 + 1) + n,
         }
     }
 }
@@ -883,6 +1180,8 @@ pub enum Lay {
     Wide(Pos, Pos, Ty),
     /// a bitset split into chunks of at most 64 elements
     Set(Rc<Univ>, Vec<Pos>),
+    /// a sparse set (`Ty::Sparse`): its member count, then one leaf per member slot
+    Sparse(Rc<Ty>, Pos, Vec<Pos>),
     Rec(Vec<(String, Lay)>),
     Fun(Vec<(CV, Lay)>),
 }
@@ -901,6 +1200,10 @@ impl Lay {
             Lay::Leaf(p, _) => out.push(*p),
             Lay::Wide(lo, hi, _) => out.extend([*lo, *hi]),
             Lay::Set(_, ps) => out.extend(ps.iter().copied()),
+            Lay::Sparse(_, n, ps) => {
+                out.push(*n);
+                out.extend(ps.iter().copied());
+            }
             Lay::Rec(xs) => xs.iter().for_each(|(_, l)| l.positions(out)),
             Lay::Fun(xs) => xs.iter().for_each(|(_, l)| l.positions(out)),
         }
@@ -984,6 +1287,32 @@ impl Layout {
                     let hi = part(64, width);
                     Lay::Wide(lo, hi, t.clone())
                 }
+                Ty::Sparse { elem, cap, .. } => {
+                    let cap =
+                        cap.ok_or_else(|| format!("{path}: a sparse set without a capacity"))?;
+                    if cap > MAX_SET_CAP {
+                        return Err(format!(
+                            "{path}: a sparse set of up to {cap} members is over the {MAX_SET_CAP} one may hold"
+                        ));
+                    }
+                    // a slot holds a member's order key, which key_segments fits in a word
+                    let ew = elem.key_width().map_err(|m| format!("{path}: {m}"))?;
+                    let mut leaf = |width: u32, what: String| {
+                        let p = Pos {
+                            id: leaves.len(),
+                            w: 0,
+                            off: 0,
+                            width,
+                        };
+                        leaves.push((width, what));
+                        p
+                    };
+                    let n = leaf(clog2(cap as u128 + 1), format!("{path} (member count)"));
+                    let ps = (0..cap)
+                        .map(|i| leaf(ew, format!("{path} (member {i})")))
+                        .collect();
+                    Lay::Sparse(Rc::new(t.clone()), n, ps)
+                }
                 _ => {
                     let width = t.width()?;
                     if width > 64 {
@@ -1033,6 +1362,10 @@ impl Layout {
                     (hi.w, hi.off) = place[hi.id];
                 }
                 Lay::Set(_, ps) => ps.iter_mut().for_each(|p| (p.w, p.off) = place[p.id]),
+                Lay::Sparse(_, n, ps) => {
+                    (n.w, n.off) = place[n.id];
+                    ps.iter_mut().for_each(|p| (p.w, p.off) = place[p.id]);
+                }
                 Lay::Rec(fs) => fs.iter_mut().for_each(|(_, l)| fix(l, place)),
                 Lay::Fun(kv) => kv.iter_mut().for_each(|(_, l)| fix(l, place)),
             }

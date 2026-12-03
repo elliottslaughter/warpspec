@@ -560,7 +560,7 @@ pub fn describe(v: &Verdict) -> String {
 fn eval_hint(e: &EvalError) -> Option<&'static str> {
     match e {
         EvalError::EncodingOverflow(_) => Some(
-            "if TLC accepts the spec, an integer outgrew its inferred range: bound it in TypeOK or rerun with a larger --int-bits",
+            "if TLC accepts the spec, an integer outgrew its inferred range or a set over a large universe outgrew its member capacity: bound it in TypeOK, add an invariant such as Cardinality(s) <= k, or rerun with a larger --int-bits",
         ),
         EvalError::Invariant(_) => Some(
             "TLC reports an error evaluating this invariant too, such as a failed Assert or a function applied outside its domain",

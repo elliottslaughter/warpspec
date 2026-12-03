@@ -103,7 +103,7 @@ impl CV {
 
     /// How many members a finite set has, counted from its description without listing it;
     /// none for an infinite set or a count past `u128`
-    fn count(&self) -> Option<u128> {
+    pub fn count(&self) -> Option<u128> {
         fn product<'a>(mut xs: impl Iterator<Item = &'a CV>) -> Option<u128> {
             xs.try_fold(1u128, |acc, x| acc.checked_mul(x.count()?))
         }

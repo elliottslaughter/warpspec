@@ -907,8 +907,19 @@ pub struct Invariant {
     pub overflows: Vec<String>,
 }
 
-/// A bound on a state path: (path, is_len, lo, hi)
-type BoundAtom = ((String, Vec<Step>), bool, Option<i64>, Option<i64>);
+/// What a bound on a state path bounds
+#[derive(Clone, Copy, PartialEq)]
+enum Measure {
+    /// the integer at the path
+    Value,
+    /// `Len` of the sequence at the path
+    Len,
+    /// `Cardinality` of the set at the path
+    Card,
+}
+
+/// A bound on a state path: (path, what it bounds, lo, hi)
+type BoundAtom = ((String, Vec<Step>), Measure, Option<i64>, Option<i64>);
 
 impl<'a> Gen<'a> {
     /// Whether `a` is a conjunction of `[]P` with each P a state predicate, collecting the Ps
@@ -1019,7 +1030,8 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// A bound `path op c` (or `c op path`, or on `Len(path)`) as (path, is_len, lo, hi)
+    /// A bound `path op c` (or `c op path`, or on `Len(path)` or `Cardinality(path)`) as
+    /// (path, what it bounds, lo, hi)
     fn bound_atom(&self, env: &Env<'a>, a: &'a Ast) -> Option<BoundAtom> {
         let Ast::Bin(op, l, r) = a else { return None };
         let flip = |op: &str| match op {
@@ -1036,9 +1048,12 @@ impl<'a> Gen<'a> {
         };
         let (path, is_len) = match side {
             Ast::Apply(n, args) if n == "Len" && args.len() == 1 => {
-                (self.state_path(env, &args[0])?, true)
+                (self.state_path(env, &args[0])?, Measure::Len)
             }
-            _ => (self.state_path(env, side)?, false),
+            Ast::Apply(n, args) if n == "Cardinality" && args.len() == 1 => {
+                (self.state_path(env, &args[0])?, Measure::Card)
+            }
+            _ => (self.state_path(env, side)?, Measure::Value),
         };
         let (lo, hi) = match op {
             "<=" | "=<" | "\\leq" => (None, Some(c)),
@@ -1056,7 +1071,7 @@ impl<'a> Gen<'a> {
     fn apply_bound(
         types: &mut [(String, Ty)],
         (var, path): &(String, Vec<Step>),
-        is_len: bool,
+        is_len: Measure,
         lo: Option<i64>,
         hi: Option<i64>,
         edge: Edge,
@@ -1072,13 +1087,27 @@ impl<'a> Gen<'a> {
         }
         let Ok(t) = t.at_mut(path) else { return false };
         match (t, is_len) {
-            (Ty::Seq { cap, cap_c, .. }, true) => {
+            (Ty::Seq { cap, cap_c, .. }, Measure::Len) => {
                 let Some(h) = hi else { return false };
                 if h < 0 {
                     return false;
                 }
                 if cap.is_none_or(|c| (h as usize) < c || ((h as usize) == c && from_constraint)) {
                     *cap = Some(h as usize);
+                    *cap_c = from_constraint;
+                }
+                true
+            }
+            // an invariant's bound leaves room for one member more, so a successor that
+            // grows past it is encoded and reported as violating the invariant
+            (Ty::Sparse { cap, cap_c, .. }, Measure::Card) => {
+                let Some(h) = hi else { return false };
+                if h < 0 {
+                    return false;
+                }
+                let room = if from_constraint { h } else { h + 1 } as usize;
+                if cap.is_none_or(|c| room < c || (room == c && from_constraint)) {
+                    *cap = Some(room);
                     *cap_c = from_constraint;
                 }
                 true
@@ -1090,7 +1119,7 @@ impl<'a> Gen<'a> {
                     lo_e,
                     hi_e,
                 },
-                false,
+                Measure::Value,
             ) => {
                 if let Some(x) = lo
                     && l.is_none_or(|y| x > y || (x == y && from_constraint))
@@ -1153,6 +1182,12 @@ fn describe(t: &Ty) -> String {
             }
         }
         Ty::Set(u) => format!("subset of {} values", u.len()),
+        Ty::Sparse { elem, cap, cap_c } => format!(
+            "sparse set of {} cap {}{}",
+            describe(elem),
+            cap.map_or("?".into(), |c| c.to_string()),
+            if *cap_c { "[c]" } else { "" }
+        ),
         Ty::Seq { elem, cap, cap_c } => format!(
             "Seq({}) cap {}{}",
             describe(elem),
@@ -1471,6 +1506,8 @@ fn compile_staged(
                 t
             }
         };
+        let mut t = t;
+        t.sparsify(v).map_err(e)?;
         types.push((v.clone(), t));
     }
     let mut con_conj = Vec::new();
@@ -3406,6 +3443,28 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
             out.to_str().unwrap(),
         ]);
         generate(&args).expect(name).1.types
+    }
+
+    /// Sparse sets lower to MSL for the Metal backend: their helpers are spelled out per size,
+    /// and a set member's order key reverses its bits
+    #[test]
+    fn sparse_sets_lower_to_msl() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
+        for (name, reverses) in [("SparseSet", false), ("SparseNested", true)] {
+            let out = std::env::temp_dir().join(format!("tla-gpu-gen-msl-{name}.rs"));
+            let args = Args::parse_from([
+                "tla-gpu-gen",
+                &format!("{dir}/{name}.tla"),
+                &format!("{dir}/{name}.cfg"),
+                out.to_str().unwrap(),
+            ]);
+            let (model, report) = generate(&args).expect(name);
+            let src = crate::emit::file(&model, &report);
+            assert!(src.contains("fn sp_build_"), "{name}: no sparse helper");
+            let low = crate::emit_msl::lower(&src, name).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(low.msl.contains("sp_build_"), "{name}");
+            assert_eq!(low.msl.contains("ws_reverse_bits("), reverses, "{name}");
+        }
     }
 
     #[test]

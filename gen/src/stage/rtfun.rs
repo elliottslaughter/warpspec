@@ -1,0 +1,214 @@
+//! Functions over runtime domains: `[x \in S |-> e]` where `S` is known only at run time
+//!
+//! Such a function is staged as `V::Map`: its domain, and for each member the domain may
+//! hold (each value of a bitset's universe, or each slot of a sparse set) that member,
+//! whether the domain holds it, and the body's value there. Applying it tests membership
+//! (outside the domain is TLC's error) and selects the entry whose member matches
+
+use super::*;
+
+impl<'a> Gen<'a> {
+    /// `[x \in S |-> e]` for one bound over a set known only at run time; None when the
+    /// bound's domain is constant, which the constant-domain path stages
+    pub(super) fn map_cons(
+        &self,
+        cx: &mut Cx,
+        env: &Env<'a>,
+        bounds: &'a [Bound],
+        body: &'a Ast,
+    ) -> R<Option<V>> {
+        let [b] = bounds else { return Ok(None) };
+        if b.tuple || b.names.len() != 1 {
+            return Ok(None);
+        }
+        let dom = self.ev(cx, env, &b.set)?;
+        if matches!(dom, V::C(_)) {
+            return Ok(None);
+        }
+        let dom = self.materialize(cx, &dom)?;
+        let combos = self.bindings(cx, env, bounds)?;
+        // every member constant and surely in the domain: the constant-domain path
+        if combos.iter().all(|(e2, g, _)| {
+            matches!(g, V::C(CV::Bool(true)))
+                && matches!(lookup(e2, &b.names[0]), Some(Bind::Val(V::C(_))))
+        }) {
+            return Ok(None);
+        }
+        let mut entries = Vec::new();
+        for (e2, g, _) in combos {
+            if matches!(g, V::C(CV::Bool(false))) {
+                continue;
+            }
+            let Some(Bind::Val(key)) = lookup(&e2, &b.names[0]) else {
+                unreachable!()
+            };
+            let key = key.clone();
+            // a member TLC could not evaluate the body on is its error where it is one
+            if let Some(v) = self.member_ev(cx, &e2, &g, body)? {
+                entries.push((key, g, v));
+            }
+        }
+        Ok(Some(V::Map(Box::new(dom), entries)))
+    }
+
+    /// `f[k]` for a function over a runtime domain
+    pub(super) fn map_apply(&self, cx: &mut Cx, f: &V, k: &V) -> R<V> {
+        let V::Map(dom, es) = f else { unreachable!() };
+        let inside = self.mem(cx, k, dom)?;
+        match &inside {
+            V::C(CV::Bool(true)) => {}
+            V::C(CV::Bool(false)) => {
+                return Err(crate::cv::eval_error(format!(
+                    "{k:?} outside a function's domain"
+                )));
+            }
+            _ => self.check(cx, bv(&inside)?, Kind::Error),
+        }
+        let mut cands = Vec::new();
+        for (key, g, v) in es {
+            let same = self.eq(cx, k, key)?;
+            let hit = self.and(cx, g.clone(), same)?;
+            if matches!(hit, V::C(CV::Bool(false))) {
+                continue;
+            }
+            let sure = matches!(hit, V::C(CV::Bool(true)));
+            cands.push((hit, v.clone()));
+            if sure {
+                break;
+            }
+        }
+        let mut acc: Option<V> = None;
+        for (hit, v) in cands.into_iter().rev() {
+            acc = Some(match acc {
+                None => v,
+                Some(rest) => self.select(cx, &hit, v, rest)?,
+            });
+        }
+        acc.ok_or_else(|| crate::cv::eval_error(format!("{k:?} outside a function's domain")))
+    }
+
+    /// The domain of a function-like value, as a set
+    fn fn_domain(&self, f: &V) -> Option<V> {
+        match f {
+            V::Map(dom, _) => Some((**dom).clone()),
+            _ => graph(f).map(|g| V::C(CV::set(g.into_iter().map(|(k, _)| k).collect()))),
+        }
+    }
+
+    /// `a = b` where either is a function over a runtime domain: equal domains, and equal
+    /// values at each member of them
+    pub(super) fn map_eq(&self, cx: &mut Cx, a: &V, b: &V) -> R<V> {
+        let (m, other) = if matches!(a, V::Map(..)) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let V::Map(dom, es) = m else { unreachable!() };
+        let Some(od) = self.fn_domain(other) else {
+            return Ok(V::C(CV::Bool(false)));
+        };
+        let same = self.eq(cx, dom, &od)?;
+        if matches!(same, V::C(CV::Bool(false))) {
+            return Ok(same);
+        }
+        let mut acc = same.clone();
+        for (key, g, v) in es {
+            // the other function is applied only at a member of both domains
+            let reach = self.and(cx, same.clone(), g.clone())?;
+            let w = match &reach {
+                V::C(CV::Bool(false)) => continue,
+                V::B(c) => Self::under(cx, c, true, |cx| self.apply(cx, other, key))?,
+                _ => self.apply(cx, other, key)?,
+            };
+            let e = self.eq(cx, v, &w)?;
+            let out = self.not(cx, g.clone())?;
+            let ok = self.or(cx, out, e)?;
+            acc = self.and(cx, acc, ok)?;
+        }
+        Ok(acc)
+    }
+
+    /// A function over a runtime domain as the function on the constant domain `keys` it must
+    /// have to be stored there; another domain cannot be encoded and stops the run
+    pub(super) fn map_on(&self, cx: &mut Cx, f: &V, keys: &[CV], like: &V) -> R<V> {
+        let V::Map(dom, _) = f else { unreachable!() };
+        let same = self.eq(cx, dom, &V::C(CV::set(keys.to_vec())))?;
+        if !matches!(same, V::C(CV::Bool(true))) {
+            self.check(cx, bv(&same)?, Kind::Overflow);
+        }
+        let mut g = Vec::new();
+        for k in keys {
+            let v = match &same {
+                V::B(c) => Self::under(cx, c, true, |cx| self.map_apply(cx, f, &V::C(k.clone())))?,
+                V::C(CV::Bool(false)) => return Ok(like.clone()),
+                _ => self.map_apply(cx, f, &V::C(k.clone()))?,
+            };
+            g.push((k.clone(), v));
+        }
+        Ok(regraph(like, g))
+    }
+
+    /// `f \in S` for a function over a runtime domain: a function set by its domain and
+    /// range, any other set member by member
+    pub(super) fn map_mem(&self, cx: &mut Cx, f: &V, s: &V) -> R<V> {
+        let V::Map(dom, es) = f else { unreachable!() };
+        let parts = match s {
+            V::C(CV::Sym(sym)) => match &**sym {
+                Sym::FuncSet(d, c) => Some((V::C(d.clone()), V::C(c.clone()))),
+                _ => None,
+            },
+            V::X(sx) => match &**sx {
+                SetX::FuncSet(d, c) => Some((d.clone(), c.clone())),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((d, c)) = parts {
+            let mut acc = self.eq(cx, dom, &d)?;
+            for (_, g, v) in es {
+                let inside = match g {
+                    V::B(gc) => Self::under(cx, gc, true, |cx| self.mem(cx, v, &c))?,
+                    _ => self.mem(cx, v, &c)?,
+                };
+                let out = self.not(cx, g.clone())?;
+                let ok = self.or(cx, out, inside)?;
+                acc = self.and(cx, acc, ok)?;
+            }
+            return Ok(acc);
+        }
+        let mut acc = V::C(CV::Bool(false));
+        for (y, g) in self.domain_vals_of(cx, s, false)? {
+            let e = self.eq(cx, f, &y)?;
+            let hit = self.and(cx, g, e)?;
+            acc = self.or(cx, acc, hit)?;
+        }
+        Ok(acc)
+    }
+
+    /// `IF c THEN a ELSE b` between functions over runtime domains with the same candidate
+    /// members, such as two over one bitset's universe
+    pub(super) fn map_select(&self, cx: &mut Cx, c: &V, a: &V, b: &V) -> R<V> {
+        let (V::Map(da, ea), V::Map(db, eb)) = (a, b) else {
+            return Err(format!(
+                "IF between a function over a runtime domain and {:?}",
+                if matches!(a, V::Map(..)) { b } else { a }
+            ));
+        };
+        let same_keys = ea.len() == eb.len()
+            && ea
+                .iter()
+                .zip(eb)
+                .all(|((k, _, _), (j, _, _))| matches!((k, j), (V::C(x), V::C(y)) if x == y));
+        if !same_keys {
+            return Err("IF between functions over runtime domains with different members".into());
+        }
+        let dom = self.select(cx, c, (**da).clone(), (**db).clone())?;
+        let mut es = Vec::new();
+        for ((k, g, v), (_, h, w)) in ea.iter().zip(eb) {
+            let g2 = self.select(cx, c, g.clone(), h.clone())?;
+            let v2 = self.select(cx, c, v.clone(), w.clone())?;
+            es.push((k.clone(), g2, v2));
+        }
+        Ok(V::Map(Box::new(dom), es))
+    }
+}

@@ -459,6 +459,46 @@ fn a_pruned_runtime_tree_is_rewritten() {
 }
 
 #[test]
+fn sparse_set_past_its_capacity_stops_and_its_bound_matches_tlc() {
+    let spec = "cli/tests/specs/SparseOverflow.tla";
+    // TLC accepts this spec; with no Cardinality bound the set holds 16 members, so the
+    // 17th must stop the run rather than vanish from the state
+    let out = run(&[
+        "check",
+        spec,
+        "cli/tests/specs/SparseOverflow.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(75));
+    let v = json(&out);
+    assert_eq!(v["error"]["kind"], "encoding_overflow");
+    assert!(v["stats"].is_null());
+    assert!(
+        v["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("Cardinality(s) <= k"),
+        "{v}"
+    );
+    assert_eq!(
+        v["notes"][0],
+        "s: no Cardinality bound; encoded up to 16 members (overflow is detected)"
+    );
+
+    // TLC 2026.11.28, one worker: 131072 generated, 131072 distinct, depth 18
+    let bounded = run(&[
+        "check",
+        spec,
+        "cli/tests/specs/SparseOverflowBounded.cfg",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(bounded.status.code(), Some(0));
+    assert_eq!(counts(&json(&bounded)), (131_072, 131_072, 18));
+}
+
+#[test]
 fn false_assumption_exits_10() {
     let out = run(&[
         "check",
