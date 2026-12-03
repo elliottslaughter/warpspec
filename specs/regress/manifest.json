@@ -1516,10 +1516,6 @@
         {
           "path": "specs/regress/MapQuantErr.cfg",
           "result": "evaluation error: Err"
-        },
-        {
-          "path": "specs/regress/MapQuantOrder.cfg",
-          "result": "evaluation error"
         }
       ]
     }

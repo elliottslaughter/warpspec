@@ -142,11 +142,68 @@ Sym == Permutations({a, b})
     );
 }
 
+/// Generates a fixture and runs its invariants on each initial state, one line per state:
+/// its value, then `holds` or the failure `invariants_hold` returns
+fn init_invariants(name: &str, cfg: &str) -> String {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("maps")
+        .join(cfg.trim_end_matches(".cfg").to_lowercase());
+    std::fs::create_dir_all(&dir).unwrap();
+    let g = generate(&regress(name), &regress(cfg), &dir.join("model.rs"));
+    assert!(g.status.success(), "{}", String::from_utf8_lossy(&g.stderr));
+    let main = r#"mod model;
+fn main() {
+    use model::*;
+    for s in INIT {
+        let mut text = String::new();
+        trace::fmt_state(&s, &mut text).unwrap();
+        let code = invariants_hold(&s, &Params);
+        let name = (code & !(INV_EVAL_ERROR | INV_OVERFLOW))
+            .checked_sub(1)
+            .map(|i| INVARIANT_NAMES[i as usize]);
+        let verdict = match name {
+            None => "holds".to_string(),
+            Some(n) if code & INV_OVERFLOW != 0 => format!("encoding overflow in {n}"),
+            Some(n) if code & INV_EVAL_ERROR != 0 => format!("error evaluating {n}"),
+            Some(n) => format!("violated {n}"),
+        };
+        println!("{text}: {verdict}");
+    }
+}
+"#;
+    std::fs::write(dir.join("main.rs"), main).unwrap();
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let built = Command::new(rustc)
+        .args(["--edition", "2024", "-o"])
+        .arg(dir.join("run"))
+        .arg(dir.join("main.rs"))
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "generated model does not compile:\n{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let ran = Command::new(dir.join("run")).output().unwrap();
+    assert!(ran.status.success());
+    String::from_utf8(ran.stdout).unwrap()
+}
+
 #[test]
 fn quantifier_errors_over_runtime_members_are_staged_apart() {
-    // which member TLC reaches first is unknown, so an error a deciding member may
-    // pre-empt stops the run as an overflow, and one no member pre-empts is TLC's error
-    let src = generate_and_build("MapQuant.tla", "MapQuantOrder.cfg");
-    assert!(src.contains("pub const INVARIANT_NAMES"));
-    assert!(src.contains("Order"));
+    // with d = {1, 2} one member of S errors on g[99]; in Order the other member decides
+    // the \E, and TLC's value order, unknown when generating, picks which comes first, so
+    // the run stops as an overflow. In Err no member decides, so it is TLC's error
+    assert_eq!(
+        init_invariants("MapQuant.tla", "MapQuantOrder.cfg"),
+        "d = {1}: holds\nd = {1, 2}: encoding overflow in Order\n"
+    );
+    assert_eq!(
+        init_invariants("MapQuant.tla", "MapQuantErr.cfg"),
+        "d = {1}: error evaluating Err\nd = {1, 2}: error evaluating Err\n"
+    );
+    assert_eq!(
+        init_invariants("MapQuant.tla", "MapQuantSome.cfg"),
+        "d = {1}: holds\nd = {1, 2}: holds\n"
+    );
 }
