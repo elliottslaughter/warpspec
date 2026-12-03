@@ -22,6 +22,7 @@ pub mod ir;
 pub mod meta;
 mod msl_trace;
 pub mod rust;
+pub mod wire;
 
 pub use c::{Dialect, emit};
 pub use cabi::lower_library;
@@ -33,6 +34,8 @@ pub use rust::lower;
 #[derive(Clone, Debug)]
 pub struct Lowered {
     pub code: String,
+    /// The module `code` was written from, which `wire` writes for the backends that load it
+    pub module: ir::Module,
     pub meta: ModelMeta,
     /// Why the backend cannot run the liveness pass the cfg's PROPERTIES need, if it cannot
     pub live_off: Option<LiveOff>,
@@ -136,9 +139,11 @@ fn lower_module(mut module: ir::Module, name: &str, dialect: Dialect) -> Result<
             Err(e) => unsupported(LiveOff::Atoms(e)),
         },
     };
+    let meta = ModelMeta::new(name, &module.meta, liveness);
     Ok(Lowered {
         code,
-        meta: ModelMeta::new(name, &module.meta, liveness),
+        module,
+        meta,
         live_off,
     })
 }

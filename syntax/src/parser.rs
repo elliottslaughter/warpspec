@@ -1048,3 +1048,8 @@ pub(crate) fn span(a: Range, b: Range) -> Range {
         end_col: b.end_col,
     }
 }
+
+/// A string literal's value, its quotes stripped and escapes resolved as SANY does
+pub(crate) fn unescape_str(literal: &str) -> String {
+    expr::unescape(literal)
+}

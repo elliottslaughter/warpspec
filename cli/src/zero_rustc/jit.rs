@@ -75,6 +75,18 @@ fn leak_names<'a>(names: impl Iterator<Item = &'a str>) -> (*const StrRef, usize
     (v.as_ptr(), v.len())
 }
 
+/// The IR of the generated model `src`: the generator's, from the `.lir` beside its
+/// `description` when this build reads it and it was lowered from `src`, else lowered here
+fn module(src: &str, description: &Path) -> Result<Module> {
+    let lir = super::ModelFiles::lir_of(description);
+    if let Ok(text) = std::fs::read_to_string(&lir)
+        && let Ok(m) = warpspec_lir::wire::from_str(&text, src)
+    {
+        return Ok(m);
+    }
+    warpspec_lir::lower(src).map_err(|b| eyre!("lower the model: {b}"))
+}
+
 fn leak_u32s(xs: &[u32]) -> U32Slice {
     let v: &'static [u32] = Vec::leak(xs.to_vec());
     U32Slice {
@@ -184,7 +196,7 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
     let src = std::fs::read_to_string(model_rs)
         .wrap_err_with(|| format!("read the generated model {}", model_rs.display()))?;
     let desc = Description::read(description)?;
-    let module = warpspec_lir::lower(&src).map_err(|b| eyre!("lower the model: {b}"))?;
+    let module = module(&src, description)?;
     let compiled = CompiledModel::compile(&module)
         .map_err(|e| eyre!("compile the model with Cranelift: {e}"))?;
     let meta = &desc.meta;
@@ -496,7 +508,7 @@ pub fn verify(dir: &Path, files: &super::ModelFiles) -> Result<Verified> {
     let src = std::fs::read_to_string(&files.rust)
         .wrap_err_with(|| format!("read the generated model {}", files.rust.display()))?;
     let desc = Description::read(&files.description)?;
-    let module = warpspec_lir::lower(&src).map_err(|b| eyre!("lower the model: {b}"))?;
+    let module = module(&src, &files.description)?;
     CompiledModel::compile(&module).map_err(|e| eyre!("{e}"))?;
     compile_live(&module, desc.meta.liveness.as_ref())?;
     if let Some(stamp) = stamp {

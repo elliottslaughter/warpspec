@@ -28,6 +28,10 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
     ),
     ("specs/regress/TraceRich.cfg", "regress/trace_rich-w1.log"),
     (
+        "specs/regress/TraceActionNames.cfg",
+        "regress/trace_action_names-w1.log",
+    ),
+    (
         "specs/regress/InvBoundLt.cfg",
         "regress/inv_bound_lt-w1.log",
     ),
@@ -86,6 +90,18 @@ const FIXTURE_LOGS: &[(&str, &str)] = &[
     (
         "specs/regress/ChooseNoneTuple.cfg",
         "regress/choose_none_tuple-w1.log",
+    ),
+    (
+        "specs/regress/IntBelowInitInv.cfg",
+        "regress/int_below_init_inv-w1.log",
+    ),
+    (
+        "specs/regress/MixedEnumBoolEq.cfg",
+        "regress/mixed_enum_bool_eq-w1.log",
+    ),
+    (
+        "specs/regress/GuardedEnumCounter.cfg",
+        "regress/guarded_enum_counter-w1.log",
     ),
 ];
 
@@ -250,6 +266,15 @@ fn has_safety_trace(root: &Path, cfg: &str) -> bool {
     parse_tlc_violation(&text).is_some()
 }
 
+/// The operator an action header names: TLC 1.8 and later print a split action with its
+/// constant arguments (`Send(p1,0)`), TLC 1.7 and warpspec the bare operator (`Send`)
+fn bare_action(header: &str) -> String {
+    header
+        .split_once('(')
+        .map_or(header, |(op, _)| op)
+        .to_string()
+}
+
 /// Parses the states of the counterexample a TLC log prints
 pub fn parse_tlc_trace(text: &str) -> Vec<TlcState> {
     let mut states: Vec<TlcState> = Vec::new();
@@ -280,7 +305,7 @@ pub fn parse_tlc_trace(text: &str) -> Vec<TlcState> {
         if line.starts_with("State ") {
             if let Some((_, after)) = line.split_once('<') {
                 let inner = after.trim_end_matches('>');
-                let action = inner.split(" line ").next().unwrap_or(inner).to_string();
+                let action = bare_action(inner.split(" line ").next().unwrap_or(inner));
                 states.push(TlcState {
                     action,
                     vars: BTreeMap::new(),
@@ -846,13 +871,18 @@ State 2: <Step line 10, col 1 to line 12, col 5 of module M>
 /\\ x = {2, 1}
 /\\ r = [b |-> 2, a |-> 1]
 
+State 3: <Send(p1,\"a\") line 14, col 1 to line 15, col 5 of module M>
+/\\ x = {2, 1}
+/\\ r = [b |-> 2, a |-> 1]
+
 4 states generated, 3 distinct states found
 ";
         let trace = parse_tlc_trace(log);
-        assert_eq!(trace.len(), 2);
+        assert_eq!(trace.len(), 3);
         assert_eq!(trace[0].action, "Initial predicate");
         assert_eq!(trace[0].vars["r"], "[a |-> 1, b |-> 2]");
         assert_eq!(trace[1].action, "Step");
+        assert_eq!(trace[2].action, "Send");
         assert_eq!(
             canon_tla(&trace[0].vars["x"]),
             canon_tla(&trace[1].vars["x"])

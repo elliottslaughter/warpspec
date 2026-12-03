@@ -18,21 +18,6 @@ use crate::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, ERR_TABLE_FULL, MAX_PROBE
 /// averages under three
 const PROBES: u32 = 64;
 
-/// `par_over`, on this thread when the work fits the one chunk `par_over` would hand a single
-/// worker anyway; small spans are common here, and spawning a thread costs more than they do
-fn par<T: Sync, S: Send, V: AsRef<[T]> + Sync>(segs: &[V], threads: usize, init: impl Fn() -> S + Sync, f: impl Fn(&mut S, &T) + Sync) -> Vec<S> {
-    if segs.iter().map(|s| s.as_ref().len()).sum::<usize>() > 1024 {
-        return par_over(segs, threads, init, f);
-    }
-
-    let mut st = init();
-    for x in segs.iter().flat_map(|s| s.as_ref()) {
-        f(&mut st, x);
-    }
-
-    vec![st]
-}
-
 pub(crate) struct Cpu<P: Spec> {
     level: FpTable,
     hot: CSet,
@@ -73,7 +58,7 @@ impl<P: Spec> Engine for Cpu<P> {
             }
             vec![s]
         } else {
-            par(
+            par_over(
                 &states,
                 self.threads,
                 || LevelSink::<P>::bounded(level, probes),
@@ -117,7 +102,7 @@ impl<P: Spec> Engine for Cpu<P> {
         }
 
         // the misses' invariants are checked once the runs show which are new, in `check_new`
-        let fresh = par(&cands, self.threads, Fresh::default, |f, &(s, fp, slot)| {
+        let fresh = par_over(&cands, self.threads, Fresh::default, |f, &(s, fp, slot)| {
             level.0[slot].store(0, Ordering::Relaxed);
             if !hot.has(fp) {
                 f.words.extend_from_slice(s.as_ref());
@@ -133,7 +118,7 @@ impl<P: Spec> Engine for Cpu<P> {
     }
 
     fn check_new(&mut self, words: &[u64]) -> Result<Faults> {
-        let faults = par(&[words.chunks_exact(P::W).collect::<Vec<_>>()], self.threads, Faults::default, |f, w| {
+        let faults = par_over(&[words.chunks_exact(P::W).collect::<Vec<_>>()], self.threads, Faults::default, |f, w| {
             let code = P::invariants_hold(&P::load(w));
             if code != 0 {
                 f.add(Faults { err: ERR_INVARIANT, inv: code });
@@ -169,7 +154,7 @@ impl<P: Spec> Engine for Cpu<P> {
 
     fn insert(&mut self, _words: &[u64], fps: &[u64]) -> Result<u64> {
         let hot = &self.hot;
-        Ok(par(&[fps], self.threads, || 0u64, |lost, &fp| *lost += u64::from(!hot.add(fp))).into_iter().sum())
+        Ok(par_over(&[fps], self.threads, || 0u64, |lost, &fp| *lost += u64::from(!hot.add(fp))).into_iter().sum())
     }
 
     fn flush_hot(&mut self, piece: u64, f: &mut dyn FnMut(Vec<u64>) -> Result<()>) -> Result<()> {
@@ -184,7 +169,7 @@ impl<P: Spec> Engine for Cpu<P> {
         }
 
         let words: &[_] = &self.hot.w;
-        par(&[words], self.threads, || (), |_, a| a.store(0, Ordering::Relaxed));
+        par_over(&[words], self.threads, || (), |_, a| a.store(0, Ordering::Relaxed));
         Ok(())
     }
 }
@@ -210,7 +195,7 @@ pub(crate) fn resume<P: Spec>(inline: bool, threads: usize, table: FpTable, r: H
     let piece = (cfg.ram / 4 / 8).max(MIN_PIECE) as usize;
     let t_runs = Instant::now();
     for slots in table.0.chunks(piece) {
-        let mut keys: Vec<u64> = par(&[slots], threads, Vec::new, |v, s| {
+        let mut keys: Vec<u64> = par_over(&[slots], threads, Vec::new, |v, s| {
             let k = s.load(Ordering::Relaxed);
             if k != 0 {
                 v.push(k);

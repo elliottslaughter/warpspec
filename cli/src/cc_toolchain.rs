@@ -2,129 +2,19 @@
 //! loads through the model ABI (host/src/model_abi.rs), with no rustc
 //!
 //! `discover` tries, in order, and takes the first compiler that builds a probe library:
-//! 1. `$WARPSPEC_CC` (or `--cc`), a program and its leading arguments such as `zig cc`; when
-//!    set it is the only candidate, so a broken override fails rather than being skipped
+//! 1. `$WARPSPEC_CC`, a program and its leading arguments such as `zig cc`; when set it is
+//!    the only candidate, so a broken override fails rather than being skipped
 //! 2. `clang`, `gcc` and `cc` on PATH
-//! 3. `zig` on PATH, then a Zig warpspec installed before under
-//!    `<cache>/toolchains/zig-<ZIG_VERSION>-<platform>/`, run as `zig cc`
-//! 4. a pinned official Zig release, downloaded into that directory, only with consent:
-//!    `--install-zig` or `WARPSPEC_INSTALL_ZIG` set to `1`, `true` or `yes`, or a yes at a
-//!    prompt on an interactive terminal. Without consent nothing is downloaded and the outcome
-//!    is `Unavailable`, so the caller can fall back to a backend that needs no C compiler
+//! 3. `zig` on PATH, run as `zig cc`
 //!
-//! The download is checked against the SHA-256 pinned below before it is unpacked, and
-//! unpacked into a staging directory renamed into place, so an interrupted or concurrent
-//! install never leaves a half-written toolchain. It runs the system's `curl` and `tar`, as
-//! macOS, Windows 10 and later and most Linux distributions ship them
+//! Nothing is downloaded or installed: with none of these, the outcome is `Unavailable`, so
+//! the caller can fall back to a backend that needs no C compiler or say how to get one
 
 use std::ffi::OsString;
-use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use sha2::{Digest, Sha256};
-
-/// The Zig release the installer downloads
-pub const ZIG_VERSION: &str = "0.17.1";
-
-/// How a Zig release is packed
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ArchiveKind {
-    TarXz,
-    Zip,
-}
-
-/// One platform's pinned Zig release
-#[derive(Clone, Copy, Debug)]
-pub struct ZigRelease {
-    /// Zig's name for the platform, such as `aarch64-macos`
-    pub platform: &'static str,
-    pub url: &'static str,
-    /// Lowercase hex SHA-256 of the archive, from ziglang.org/download/index.json
-    pub sha256: &'static str,
-    pub size: u64,
-    pub kind: ArchiveKind,
-}
-
-impl ZigRelease {
-    /// The directory the archive holds everything under
-    pub fn top_dir(&self) -> String {
-        format!("zig-{}-{ZIG_VERSION}", self.platform)
-    }
-
-    fn archive_name(&self) -> &'static str {
-        match self.kind {
-            ArchiveKind::TarXz => "zig.tar.xz",
-            ArchiveKind::Zip => "zig.zip",
-        }
-    }
-}
-
-/// The pinned releases, one per platform warpspec ships for
-pub const ZIG_RELEASES: &[ZigRelease] = &[
-    ZigRelease {
-        platform: "x86_64-linux",
-        url: "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
-        sha256: "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
-        size: 57_411_036,
-        kind: ArchiveKind::TarXz,
-    },
-    ZigRelease {
-        platform: "aarch64-linux",
-        url: "https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz",
-        sha256: "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795",
-        size: 52_977_364,
-        kind: ArchiveKind::TarXz,
-    },
-    ZigRelease {
-        platform: "aarch64-macos",
-        url: "https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz",
-        sha256: "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d",
-        size: 54_001_240,
-        kind: ArchiveKind::TarXz,
-    },
-    ZigRelease {
-        platform: "x86_64-macos",
-        url: "https://ziglang.org/download/0.17.1/zig-x86_64-macos-0.17.1.tar.xz",
-        sha256: "9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7",
-        size: 59_496_824,
-        kind: ArchiveKind::TarXz,
-    },
-    ZigRelease {
-        platform: "x86_64-windows",
-        url: "https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip",
-        sha256: "b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e",
-        size: 100_343_666,
-        kind: ArchiveKind::Zip,
-    },
-];
-
-/// The pinned release for `arch` and `os` (`std::env::consts` names), if there is one
-pub fn zig_release_for(arch: &str, os: &str) -> Option<&'static ZigRelease> {
-    let os = match os {
-        "macos" => "macos",
-        "linux" => "linux",
-        "windows" => "windows",
-        _ => return None,
-    };
-    let platform = format!("{arch}-{os}");
-    ZIG_RELEASES.iter().find(|r| r.platform == platform)
-}
-
-/// Where a C compiler came from
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Origin {
-    /// `$WARPSPEC_CC` or `--cc`
-    Override,
-    /// `clang`, `gcc` or `cc` on PATH
-    System,
-    /// `zig` on PATH
-    ZigOnPath,
-    /// A Zig an earlier install left in the cache
-    ZigCached,
-    /// The Zig this discovery downloaded
-    ZigInstalled,
-}
+use crate::download::TempDir;
 
 /// A C compiler that built the probe library
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,7 +22,6 @@ pub struct CCompiler {
     /// The program, and the arguments every compile starts with (`cc` for Zig)
     pub program: PathBuf,
     pub lead: Vec<OsString>,
-    pub origin: Origin,
 }
 
 impl CCompiler {
@@ -186,48 +75,6 @@ pub fn shared_library_name(stem: &str) -> String {
     )
 }
 
-/// Whether discovery may download Zig
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Consent {
-    /// `--install-zig` or `WARPSPEC_INSTALL_ZIG=1`
-    Granted,
-    /// An interactive terminal: ask, defaulting to no
-    Ask,
-    /// Neither: never download
-    Refused,
-}
-
-impl Consent {
-    /// Consent from the flag, `WARPSPEC_INSTALL_ZIG` and whether a person is at the terminal
-    pub fn resolve(flag: bool, env: &Env, interactive: bool) -> Self {
-        if flag || env.install_zig {
-            Self::Granted
-        } else if interactive {
-            Self::Ask
-        } else {
-            Self::Refused
-        }
-    }
-}
-
-/// Whether stdin, stdout and stderr are all a terminal outside CI, so a prompt can be
-/// answered; a run piped anywhere, such as into `tee`, never prompts
-pub fn interactive() -> bool {
-    interactive_with(
-        [
-            std::io::stdin().is_terminal(),
-            std::io::stdout().is_terminal(),
-            std::io::stderr().is_terminal(),
-        ],
-        std::env::var_os("CI").as_deref(),
-    )
-}
-
-/// [`interactive`] given whether stdin, stdout and stderr are terminals and the value of `CI`
-pub fn interactive_with(terminals: [bool; 3], ci: Option<&std::ffi::OsStr>) -> bool {
-    terminals.iter().all(|&t| t) && ci.is_none_or(|v| v.is_empty() || v == "false")
-}
-
 /// What discovery reads from the environment
 #[derive(Clone, Debug, Default)]
 pub struct Env {
@@ -235,8 +82,6 @@ pub struct Env {
     pub cc_override: Option<Vec<OsString>>,
     /// The PATH directories, in order
     pub path: Vec<PathBuf>,
-    /// `WARPSPEC_INSTALL_ZIG` is `1`, `true` or `yes`
-    pub install_zig: bool,
 }
 
 impl Env {
@@ -245,13 +90,7 @@ impl Env {
         let path = std::env::var_os("PATH")
             .map(|p| std::env::split_paths(&p).collect())
             .unwrap_or_default();
-        let install_zig = std::env::var("WARPSPEC_INSTALL_ZIG")
-            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
-        Self {
-            cc_override,
-            path,
-            install_zig,
-        }
+        Self { cc_override, path }
     }
 
     /// The first `name` on PATH that is an executable file, adding the executable suffix on
@@ -341,89 +180,19 @@ impl std::fmt::Display for Unavailable {
     }
 }
 
-/// Downloads a URL to a file
-pub trait Fetch {
-    fn fetch(&self, url: &str, dest: &Path) -> Result<(), String>;
-}
+/// The hint when no candidate works and no override is set
+const NO_COMPILER_HINT: &str = "install clang, gcc or zig, or set WARPSPEC_CC to a C compiler";
 
-/// `curl` over HTTPS only
-pub struct Curl;
-
-impl Fetch for Curl {
-    fn fetch(&self, url: &str, dest: &Path) -> Result<(), String> {
-        let out = crate::proc::output(
-            Command::new("curl")
-                .args([
-                    "--proto",
-                    "=https",
-                    "--tlsv1.2",
-                    "-fsSL",
-                    "--retry",
-                    "2",
-                    "-o",
-                ])
-                .arg(dest)
-                .arg(url),
-        )
-        .map_err(|e| format!("run curl: {e}"))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(format!(
-                "curl {url} failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))
-        }
-    }
-}
-
-/// Asks the person at the terminal whether to download Zig
-pub trait Prompt {
-    fn confirm(&mut self, message: &str) -> bool;
-}
-
-/// Asks on stderr and reads the answer from stdin, defaulting to no
-pub struct Terminal;
-
-impl Prompt for Terminal {
-    fn confirm(&mut self, message: &str) -> bool {
-        eprint!("{message} [y/N] ");
-        let _ = std::io::stderr().flush();
-        let mut line = String::new();
-        if std::io::stdin().lock().read_line(&mut line).is_err() {
-            return false;
-        }
-        matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-    }
-}
-
-/// What discovery runs against: the environment, the cache, and how it downloads and asks
+/// What discovery runs against: the environment, and the cache the probe builds in
 pub struct Discovery<'a> {
     pub env: &'a Env,
-    /// The warpspec cache root; Zig goes under `toolchains/`
+    /// The warpspec cache root; probes build under `tmp/`
     pub cache_root: &'a Path,
-    pub consent: Consent,
-    /// The release to install; None when none is pinned for this platform
-    pub release: Option<&'a ZigRelease>,
-    pub fetch: &'a dyn Fetch,
-    pub prompt: &'a mut dyn Prompt,
-}
-
-/// The directory a Zig release installs into under the cache root
-pub fn zig_dir(cache_root: &Path, platform: &str) -> PathBuf {
-    cache_root
-        .join("toolchains")
-        .join(format!("zig-{ZIG_VERSION}-{platform}"))
-}
-
-fn zig_exe(dir: &Path) -> PathBuf {
-    dir.join(format!("zig{}", std::env::consts::EXE_SUFFIX))
 }
 
 impl Discovery<'_> {
     /// The first compiler, in the order the module describes, that builds the probe
-    pub fn run(&mut self) -> Result<CCompiler, Unavailable> {
-        let mut tried = Vec::new();
+    pub fn run(&self) -> Result<CCompiler, Unavailable> {
         let scratch = match tempdir(self.cache_root) {
             Ok(d) => d,
             Err(e) => {
@@ -438,7 +207,6 @@ impl Discovery<'_> {
             let cc = CCompiler {
                 program: PathBuf::from(&parts[0]),
                 lead: parts[1..].to_vec(),
-                origin: Origin::Override,
             };
             return match probe(&cc, scratch.path()) {
                 Ok(()) => Ok(cc),
@@ -449,118 +217,29 @@ impl Discovery<'_> {
             };
         }
 
-        for name in ["clang", "gcc", "cc"] {
+        let mut tried = Vec::new();
+        // zig is a C compiler only behind its `cc` subcommand
+        let candidates: [(&str, &[&str]); 4] =
+            [("clang", &[]), ("gcc", &[]), ("cc", &[]), ("zig", &["cc"])];
+        for (name, lead) in candidates {
             let Some(program) = self.env.which(name) else {
                 tried.push((name.to_string(), "not on PATH".into()));
                 continue;
             };
             let cc = CCompiler {
                 program,
-                lead: Vec::new(),
-                origin: Origin::System,
+                lead: lead.iter().map(OsString::from).collect(),
             };
             match probe(&cc, scratch.path()) {
                 Ok(()) => return Ok(cc),
                 Err(why) => tried.push((cc.display(), why)),
             }
         }
-
-        let zig = |program: PathBuf, origin| CCompiler {
-            program,
-            lead: vec!["cc".into()],
-            origin,
-        };
-        let cached_dir = match self.release {
-            Some(release) => zig_dir(self.cache_root, release.platform),
-            None => zig_dir(
-                self.cache_root,
-                &format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
-            ),
-        };
-        let candidates = [
-            self.env.which("zig").map(|p| zig(p, Origin::ZigOnPath)),
-            Some(zig_exe(&cached_dir))
-                .filter(|p| p.is_file())
-                .map(|p| zig(p, Origin::ZigCached)),
-        ];
-        if candidates[0].is_none() {
-            tried.push(("zig".into(), "not on PATH".into()));
-        }
-        for cc in candidates.into_iter().flatten() {
-            match probe(&cc, scratch.path()) {
-                Ok(()) => return Ok(cc),
-                Err(why) => tried.push((cc.display(), why)),
-            }
-        }
-
-        let Some(release) = self.release else {
-            return Err(Unavailable {
-                tried,
-                hint: format!(
-                    "install clang or gcc, or set WARPSPEC_CC; warpspec pins no Zig build for {}-{}",
-                    std::env::consts::ARCH,
-                    std::env::consts::OS
-                ),
-            });
-        };
-        let dir = zig_dir(self.cache_root, release.platform);
-        let allowed = match self.consent {
-            Consent::Granted => true,
-            Consent::Refused => false,
-            Consent::Ask => self.prompt.confirm(&format!(
-                "warpspec compiles models to C for full LLVM -O2 speed on the CPU without rustc or the Visual Studio build tools, and found no C compiler.\nDownload Zig {ZIG_VERSION} ({} MB, checked against its pinned SHA-256) from ziglang.org into {}?",
-                release.size.div_ceil(1 << 20),
-                dir.display()
-            )),
-        };
-        if !allowed {
-            tried.push((format!("Zig {ZIG_VERSION} download"), "not allowed".into()));
-            return Err(Unavailable {
-                tried,
-                hint: "install clang or gcc, set WARPSPEC_CC, or allow the Zig download with --install-zig or WARPSPEC_INSTALL_ZIG=1".into(),
-            });
-        }
-
-        let installed = (|| {
-            // one install per cache at a time, held until the new Zig passes its probe, so a
-            // concurrent discovery never moves a copy another is about to probe
-            let _lock = lock_toolchains(self.cache_root)?;
-            // a discovery that held the lock before this one may have installed it already
-            let cached = zig(zig_exe(&dir), Origin::ZigCached);
-            if cached.program.is_file() && probe(&cached, scratch.path()).is_ok() {
-                return Ok(cached);
-            }
-            let cc = install_zig(release, self.cache_root, self.fetch)
-                .map(|dir| zig(zig_exe(&dir), Origin::ZigInstalled))?;
-            probe(&cc, scratch.path()).map(|()| cc)
-        })();
-        match installed {
-            Ok(cc) => Ok(cc),
-            Err(why) => {
-                tried.push((format!("Zig {ZIG_VERSION} download"), why));
-                Err(Unavailable {
-                    tried,
-                    hint: "install clang or gcc, or set WARPSPEC_CC".into(),
-                })
-            }
-        }
+        Err(Unavailable {
+            tried,
+            hint: NO_COMPILER_HINT.into(),
+        })
     }
-}
-
-/// Holds the lock on `<cache>/toolchains` until dropped, waiting for another holder
-fn lock_toolchains(cache_root: &Path) -> Result<std::fs::File, String> {
-    let dir = cache_root.join("toolchains");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let path = dir.join("install.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|e| format!("open {}: {e}", path.display()))?;
-    file.lock()
-        .map_err(|e| format!("lock {}: {e}", path.display()))?;
-    Ok(file)
 }
 
 /// Builds a one-function shared library with `cc`, then loads it and calls the function, so
@@ -595,21 +274,7 @@ fn probe(cc: &CCompiler, dir: &Path) -> Result<(), String> {
     }
 }
 
-/// A directory removed with everything in it when dropped
-pub(crate) struct TempDir(pub(crate) PathBuf);
-
-impl TempDir {
-    pub(crate) fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+/// A fresh directory under `<root>/tmp` for probes, removed when dropped
 fn tempdir(root: &Path) -> Result<TempDir, String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -626,161 +291,18 @@ fn tempdir(root: &Path) -> Result<TempDir, String> {
     Ok(TempDir(dir))
 }
 
-/// Lowercase hex SHA-256 of the file at `path`
-pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut f = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 16];
-    loop {
-        let n = f
-            .read(&mut buf)
-            .map_err(|e| format!("read {}: {e}", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// Downloads `release`, checks its SHA-256 and unpacks it into
-/// `zig_dir(cache_root, release.platform)`; returns the directory it installed into. A Zig
-/// already there is replaced, since discovery installs only when none is there or the one
-/// there failed its probe
-pub fn install_zig(
-    release: &ZigRelease,
-    cache_root: &Path,
-    fetch: &dyn Fetch,
-) -> Result<PathBuf, String> {
-    let dest = zig_dir(cache_root, release.platform);
-    let toolchains = dest.parent().expect("zig_dir has a parent");
-    std::fs::create_dir_all(toolchains)
-        .map_err(|e| format!("create {}: {e}", toolchains.display()))?;
-    // staging sits beside the destination so the final rename stays on one file system
-    let staging = TempDir(toolchains.join(format!(
-        ".zig-{ZIG_VERSION}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    )));
-    std::fs::create_dir_all(staging.path())
-        .map_err(|e| format!("create {}: {e}", staging.path().display()))?;
-
-    let archive = staging.path().join(release.archive_name());
-    fetch.fetch(release.url, &archive)?;
-    let got = sha256_file(&archive)?;
-    if got != release.sha256 {
-        return Err(format!(
-            "{} has SHA-256 {got}, not the pinned {}; nothing was installed",
-            release.url, release.sha256
-        ));
-    }
-
-    let unpacked = staging.path().join("unpacked");
-    std::fs::create_dir_all(&unpacked)
-        .map_err(|e| format!("create {}: {e}", unpacked.display()))?;
-    let out = crate::proc::output(
-        Command::new("tar")
-            .arg("-xf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(&unpacked),
-    )
-    .map_err(|e| format!("run tar: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "tar could not unpack {}: {}",
-            archive.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    let top = unpacked.join(release.top_dir());
-    if !zig_exe(&top).is_file() {
-        return Err(format!(
-            "the archive holds no {}",
-            zig_exe(Path::new(&release.top_dir())).display()
-        ));
-    }
-
-    if dest.exists() {
-        // the old copy leaves with the staging directory
-        let _ = std::fs::rename(&dest, staging.path().join("replaced"));
-    }
-    match std::fs::rename(&top, &dest) {
-        Ok(()) => Ok(dest),
-        // another install finished first; its copy is the same release
-        Err(_) if zig_exe(&dest).is_file() => Ok(dest),
-        Err(e) => Err(format!("move {} to {}: {e}", top.display(), dest.display())),
-    }
-}
-
-/// The C compiler for this machine, downloading Zig only with `consent`
-pub fn discover(cache_root: &Path, consent: Consent) -> Result<CCompiler, Unavailable> {
-    let env = Env::from_process();
+/// The C compiler for this machine, from `WARPSPEC_CC` or PATH
+pub fn discover(cache_root: &Path) -> Result<CCompiler, Unavailable> {
     Discovery {
-        env: &env,
+        env: &Env::from_process(),
         cache_root,
-        consent,
-        release: zig_release_for(std::env::consts::ARCH, std::env::consts::OS),
-        fetch: &Curl,
-        prompt: &mut Terminal,
     }
     .run()
 }
 
 #[cfg(test)]
 mod tests {
-    /// A prompt needs all three standard streams on a terminal outside CI, so a run piped into
-    /// `tee` or reading a file never asks
-    #[test]
-    fn only_a_run_wholly_at_a_terminal_is_interactive() {
-        use std::ffi::OsStr;
-        assert!(interactive_with([true; 3], None));
-        assert!(interactive_with([true; 3], Some(OsStr::new("false"))));
-        assert!(interactive_with([true; 3], Some(OsStr::new(""))));
-        assert!(!interactive_with([true; 3], Some(OsStr::new("true"))));
-        assert!(!interactive_with([false, true, true], None));
-        assert!(!interactive_with([true, false, true], None));
-        assert!(!interactive_with([true, true, false], None));
-    }
-
-    #[cfg(unix)]
-    use std::cell::Cell;
-
     use super::*;
-
-    #[cfg(unix)]
-    /// Copies a local file in place of a download, counting the calls
-    #[cfg(unix)]
-    struct LocalFetch {
-        file: PathBuf,
-        calls: Cell<u32>,
-    }
-
-    #[cfg(unix)]
-    impl Fetch for LocalFetch {
-        fn fetch(&self, _url: &str, dest: &Path) -> Result<(), String> {
-            self.calls.set(self.calls.get() + 1);
-            std::fs::copy(&self.file, dest)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        }
-    }
-
-    #[cfg(unix)]
-    /// Answers a prompt with a fixed reply, counting the questions
-    #[cfg(unix)]
-    struct Answer(bool, u32);
-
-    #[cfg(unix)]
-    impl Prompt for Answer {
-        fn confirm(&mut self, _message: &str) -> bool {
-            self.1 += 1;
-            self.0
-        }
-    }
 
     fn root() -> tempfile::TempDir {
         tempfile::tempdir().expect("a temporary directory")
@@ -809,9 +331,12 @@ mod tests {
 
     /// A stand-in compiler: a script that logs its name and arguments to `log` and then
     /// does what `kind` says. Run as `zig cc`, it drops the `cc`
+    ///
+    /// A child `sh` writes the script, so this process never holds it open for writing: a
+    /// test thread that forks while it is open would leave an inherited write descriptor,
+    /// and Linux refuses to run the script (`ETXTBSY`) until that child execs
     #[cfg(unix)]
     fn fake_cc(dir: &Path, name: &str, kind: Fake, log: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
         let head = format!(
             "#!/bin/sh\necho \"{name} $*\" >> '{}'\n[ \"$1\" = cc ] && shift\n",
@@ -824,62 +349,27 @@ mod tests {
                 "{head}out=\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = -o ]; then out=$2; fi\n  shift\ndone\nprintf lib > \"$out\"\n"
             ),
         };
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let st = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+                "sh",
+            ])
+            .arg(&body)
+            .arg(&path)
+            .status()
+            .expect("run sh");
+        assert!(st.success(), "write {}", path.display());
         path
     }
 
     #[cfg(unix)]
-    fn discovery_with<'a>(
-        env: &'a Env,
-        root: &'a Path,
-        consent: Consent,
-        release: Option<&'a ZigRelease>,
-        fetch: &'a dyn Fetch,
-        prompt: &'a mut dyn Prompt,
-    ) -> Discovery<'a> {
+    fn find(env: &Env, root: &Path) -> Result<CCompiler, Unavailable> {
         Discovery {
             env,
             cache_root: root,
-            consent,
-            release,
-            fetch,
-            prompt,
         }
-    }
-
-    /// A mock Zig release: a tar.gz holding `zig-<platform>-<version>/zig`, a working fake
-    /// compiler, and the release pinned to its real SHA-256
-    #[cfg(unix)]
-    fn mock_release(dir: &Path, log: &Path) -> (ZigRelease, PathBuf) {
-        mock_release_for(dir, "mock-test", log)
-    }
-
-    #[cfg(unix)]
-    fn mock_release_for(dir: &Path, platform: &'static str, log: &Path) -> (ZigRelease, PathBuf) {
-        let pack = dir.join(format!("pack-{platform}"));
-        let top = pack.join(format!("zig-{platform}-{ZIG_VERSION}"));
-        std::fs::create_dir_all(&top).unwrap();
-        fake_cc(&top, "zig", Fake::Works, log);
-        let archive = dir.join(format!("zig-{platform}.tar.gz"));
-        let st = Command::new("tar")
-            .arg("-czf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(&pack)
-            .arg(top.file_name().unwrap())
-            .status()
-            .unwrap();
-        assert!(st.success());
-        let sha: &'static str = String::leak(sha256_file(&archive).unwrap());
-        let release = ZigRelease {
-            platform,
-            url: "https://ziglang.org/mock",
-            sha256: sha,
-            size: std::fs::metadata(&archive).unwrap().len(),
-            kind: ArchiveKind::TarXz,
-        };
-        (release, archive)
+        .run()
     }
 
     #[cfg(unix)]
@@ -907,39 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn pinned_releases_cover_the_shipped_platforms() {
-        for (arch, os) in [
-            ("x86_64", "linux"),
-            ("aarch64", "linux"),
-            ("aarch64", "macos"),
-            ("x86_64", "macos"),
-            ("x86_64", "windows"),
-        ] {
-            let r = zig_release_for(arch, os).unwrap_or_else(|| panic!("{arch}-{os}"));
-            assert!(r.url.starts_with("https://ziglang.org/download/"));
-            assert!(r.url.contains(&r.top_dir()), "{}", r.url);
-            assert_eq!(r.sha256.len(), 64);
-            assert!(
-                r.sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            );
-        }
-        assert!(zig_release_for("x86_64", "freebsd").is_none());
-        assert!(zig_release_for("riscv64", "linux").is_none());
-    }
-
-    #[test]
-    fn consent_needs_a_flag_or_a_terminal() {
-        let env = Env::default();
-        assert_eq!(Consent::resolve(false, &env, false), Consent::Refused);
-        assert_eq!(Consent::resolve(false, &env, true), Consent::Ask);
-        assert_eq!(Consent::resolve(true, &env, false), Consent::Granted);
-        let env = Env {
-            install_zig: true,
-            ..Env::default()
-        };
-        assert_eq!(Consent::resolve(false, &env, false), Consent::Granted);
+    fn overrides_split_into_a_program_and_its_arguments() {
         assert_eq!(
             split_command("  zig   cc ".as_ref()),
             Some(vec!["zig".into(), "cc".into()])
@@ -988,25 +446,18 @@ mod tests {
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
         let log = r.path().join("log");
-        let fetch = LocalFetch {
-            file: PathBuf::new(),
-            calls: Cell::new(0),
-        };
-        let mut ask = Answer(false, 0);
-        let find = |env: &Env, ask: &mut Answer| {
-            discovery_with(env, r.path(), Consent::Refused, None, &fetch, ask).run()
-        };
 
         // gcc on PATH, and a broken clang ahead of it, which is passed over
         fake_cc(&a, "clang", Fake::Broken, &log);
         let gcc = fake_cc(&b, "gcc", Fake::Works, &log);
-        fake_cc(&b, "zig", Fake::Works, &log);
+        let cc_path = fake_cc(&b, "cc", Fake::Works, &log);
+        let zig = fake_cc(&b, "zig", Fake::Works, &log);
         let env = Env {
             path: vec![a.clone(), b.clone()],
             ..Env::default()
         };
-        let cc = find(&env, &mut ask).unwrap();
-        assert_eq!((cc.program, cc.origin), (gcc.clone(), Origin::System));
+        let cc = find(&env, r.path()).unwrap();
+        assert_eq!((cc.program, cc.lead), (gcc.clone(), vec![]));
         let probes = std::fs::read_to_string(&log).unwrap();
         assert!(
             probes.starts_with("clang -std=c99 -O2 -shared -fPIC"),
@@ -1023,16 +474,14 @@ mod tests {
             cc_override: Some(vec![over.clone().into(), "-w".into()]),
             ..env.clone()
         };
-        let cc = find(&env_over, &mut ask).unwrap();
-        assert_eq!(
-            (cc.program, cc.lead, cc.origin),
-            (over, vec!["-w".into()], Origin::Override)
-        );
+        let cc = find(&env_over, r.path()).unwrap();
+        assert_eq!((cc.program, cc.lead), (over, vec!["-w".into()]));
         let broken = Env {
             cc_override: Some(vec![a.join("clang").into()]),
             ..env.clone()
         };
-        let err = find(&broken, &mut ask).unwrap_err();
+        let err = find(&broken, r.path()).unwrap_err();
+        assert_eq!(err.tried.len(), 1, "{err}");
         assert!(err.hint.contains("WARPSPEC_CC"), "{err}");
 
         // a compiler whose output this machine cannot load, such as a cross compiler's, fails
@@ -1041,7 +490,7 @@ mod tests {
             cc_override: Some(vec![fake_cc(&a, "crosscc", Fake::Junk, &log).into()]),
             ..env.clone()
         };
-        let err = find(&junk, &mut ask).unwrap_err();
+        let err = find(&junk, r.path()).unwrap_err();
         assert!(err.tried[0].1.contains("cannot load"), "{err}");
 
         // hidden visibility, as a model may build with, still exports the probe
@@ -1049,31 +498,31 @@ mod tests {
             cc_override: Some(vec![real_cc().into(), "-fvisibility=hidden".into()]),
             ..env.clone()
         };
-        find(&hidden, &mut ask).unwrap();
+        find(&hidden, r.path()).unwrap();
+
+        // without gcc, cc comes next
+        std::fs::remove_file(&gcc).unwrap();
+        let cc = find(&env, r.path()).unwrap();
+        assert_eq!((cc.program, cc.lead), (cc_path.clone(), vec![]));
 
         // with no C compiler, zig on PATH runs as `zig cc`
-        std::fs::remove_file(&gcc).unwrap();
-        let cc = find(&env, &mut ask).unwrap();
+        std::fs::remove_file(&cc_path).unwrap();
+        let cc = find(&env, r.path()).unwrap();
         assert_eq!(
-            (cc.lead, cc.origin),
-            (vec![OsString::from("cc")], Origin::ZigOnPath)
+            (cc.program, cc.lead),
+            (zig.clone(), vec![OsString::from("cc")])
+        );
+        assert!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .any(|l| l.starts_with("zig cc -std=c99")),
+            "zig runs as `zig cc`"
         );
 
-        // without zig on PATH, the cached install
-        std::fs::remove_file(b.join("zig")).unwrap();
-        let host_platform = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
-        let cached = zig_dir(r.path(), &host_platform);
-        std::fs::create_dir_all(&cached).unwrap();
-        fake_cc(&cached, "zig", Fake::Works, &log);
-        let cc = find(&env, &mut ask).unwrap();
-        assert_eq!(
-            (cc.program, cc.origin),
-            (cached.join("zig"), Origin::ZigCached)
-        );
-
-        // and with nothing at all, unavailable, naming every candidate
-        std::fs::remove_dir_all(&cached).unwrap();
-        let err = find(&env, &mut ask).unwrap_err();
+        // and with nothing usable, unavailable, naming every candidate and how to get one
+        std::fs::remove_file(&zig).unwrap();
+        let err = find(&env, r.path()).unwrap_err();
         let tried: Vec<&str> = err.tried.iter().map(|(w, _)| w.as_str()).collect();
         assert_eq!(tried.len(), 4, "{err}");
         assert!(
@@ -1083,224 +532,40 @@ mod tests {
                 && tried[3] == "zig",
             "{err}"
         );
-        assert_eq!(fetch.calls.get(), 0);
-        assert_eq!(ask.1, 0);
+        assert_eq!(err.hint, NO_COMPILER_HINT);
+        // nothing went into the cache but the probe scratch, which is gone
+        let left: Vec<_> = std::fs::read_dir(r.path().join("tmp")).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(!r.path().join("toolchains").exists());
     }
 
+    /// An empty PATH finds nothing, names all four candidates as missing, and says how to get
+    /// a compiler
     #[cfg(unix)]
     #[test]
-    fn no_download_without_consent() {
+    fn no_compiler_on_path_is_unavailable_with_a_hint() {
         let r = root();
-        let log = r.path().join("log");
-        let (release, archive) = mock_release(r.path(), &log);
-        let fetch = LocalFetch {
-            file: archive,
-            calls: Cell::new(0),
-        };
         let env = Env {
             path: vec![r.path().join("empty")],
             ..Env::default()
         };
-
-        let mut ask = Answer(true, 0);
-        let err = discovery_with(
-            &env,
-            r.path(),
-            Consent::Refused,
-            Some(&release),
-            &fetch,
-            &mut ask,
-        )
-        .run()
-        .unwrap_err();
+        let err = find(&env, r.path()).unwrap_err();
         assert_eq!(
-            fetch.calls.get(),
-            0,
-            "a non-interactive run must not download"
+            err.tried,
+            ["clang", "gcc", "cc", "zig"]
+                .map(|n| (n.to_string(), "not on PATH".to_string()))
+                .to_vec()
         );
-        assert_eq!(ask.1, 0, "a non-interactive run must not prompt");
         assert!(
-            err.hint.contains("--install-zig") && err.hint.contains("WARPSPEC_INSTALL_ZIG"),
-            "{err}"
-        );
-
-        // a no at the prompt downloads nothing either
-        let mut no = Answer(false, 0);
-        discovery_with(
-            &env,
-            r.path(),
-            Consent::Ask,
-            Some(&release),
-            &fetch,
-            &mut no,
-        )
-        .run()
-        .unwrap_err();
-        assert_eq!((no.1, fetch.calls.get()), (1, 0));
-        assert!(!zig_dir(r.path(), release.platform).exists());
-
-        // a yes installs it, and the next discovery finds the cached copy without a download
-        let mut yes = Answer(true, 0);
-        let cc = discovery_with(
-            &env,
-            r.path(),
-            Consent::Ask,
-            Some(&release),
-            &fetch,
-            &mut yes,
-        )
-        .run()
-        .unwrap();
-        assert_eq!((cc.origin, fetch.calls.get()), (Origin::ZigInstalled, 1));
-        assert_eq!(cc.program, zig_dir(r.path(), release.platform).join("zig"));
-        let cc = discovery_with(
-            &env,
-            r.path(),
-            Consent::Refused,
-            Some(&release),
-            &fetch,
-            &mut no,
-        )
-        .run()
-        .unwrap();
-        assert_eq!((cc.origin, fetch.calls.get()), (Origin::ZigCached, 1));
-
-        // a cached Zig that fails its probe is replaced by a verified download, not reused
-        let cached = zig_dir(r.path(), release.platform);
-        fake_cc(&cached, "zig", Fake::Broken, &log);
-        let cc = discovery_with(
-            &env,
-            r.path(),
-            Consent::Granted,
-            Some(&release),
-            &fetch,
-            &mut no,
-        )
-        .run()
-        .unwrap();
-        assert_eq!((cc.origin, fetch.calls.get()), (Origin::ZigInstalled, 2));
-        assert!(
-            !std::fs::read_to_string(cached.join("zig"))
-                .unwrap()
-                .contains("broken")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn install_checks_sha256_and_moves_into_place_whole() {
-        let r = root();
-        let log = r.path().join("log");
-        let (release, archive) = mock_release(r.path(), &log);
-        let fetch = LocalFetch {
-            file: archive,
-            calls: Cell::new(0),
-        };
-
-        let wrong = ZigRelease {
-            sha256: "0000000000000000000000000000000000000000000000000000000000000000",
-            ..release
-        };
-        let err = install_zig(&wrong, r.path(), &fetch).unwrap_err();
-        assert!(err.contains("not the pinned"), "{err}");
-        let toolchains = r.path().join("toolchains");
-        assert!(!zig_dir(r.path(), release.platform).exists());
-        // the staging directory is gone too
-        assert_eq!(std::fs::read_dir(&toolchains).unwrap().count(), 0);
-
-        let missing = ZigRelease {
-            platform: "other",
-            ..release
-        };
-        let err = install_zig(&missing, r.path(), &fetch).unwrap_err();
-        assert!(err.contains("holds no"), "{err}");
-        assert!(!zig_dir(r.path(), missing.platform).exists());
-
-        let dir = install_zig(&release, r.path(), &fetch).unwrap();
-        assert_eq!(dir, zig_dir(r.path(), release.platform));
-        assert!(dir.join("zig").is_file());
-        assert_eq!(std::fs::read_dir(&toolchains).unwrap().count(), 1);
-        // installing over a copy replaces it whole, leaving no staging or old copy behind
-        std::fs::write(dir.join("stale"), "").unwrap();
-        install_zig(&release, r.path(), &fetch).unwrap();
-        assert_eq!(fetch.calls.get(), 4);
-        assert!(dir.join("zig").is_file() && !dir.join("stale").exists());
-        assert_eq!(std::fs::read_dir(&toolchains).unwrap().count(), 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn platform_zig_installs_do_not_clobber_each_other() {
-        let r = root();
-        let log = r.path().join("log");
-        let (arm_release, arm_archive) = mock_release_for(r.path(), "aarch64-macos", &log);
-        let (x64_release, x64_archive) = mock_release_for(r.path(), "x86_64-macos", &log);
-        let arm_fetch = LocalFetch {
-            file: arm_archive,
-            calls: Cell::new(0),
-        };
-        let x64_fetch = LocalFetch {
-            file: x64_archive,
-            calls: Cell::new(0),
-        };
-        let env = Env {
-            path: vec![r.path().join("empty")],
-            ..Env::default()
-        };
-        let mut ask = Answer(false, 0);
-
-        let arm = discovery_with(
-            &env,
-            r.path(),
-            Consent::Granted,
-            Some(&arm_release),
-            &arm_fetch,
-            &mut ask,
-        )
-        .run()
-        .unwrap();
-        let x64 = discovery_with(
-            &env,
-            r.path(),
-            Consent::Granted,
-            Some(&x64_release),
-            &x64_fetch,
-            &mut ask,
-        )
-        .run()
-        .unwrap();
-        assert_ne!(arm.program, x64.program);
-        assert_eq!(arm.program, zig_dir(r.path(), "aarch64-macos").join("zig"));
-        assert_eq!(x64.program, zig_dir(r.path(), "x86_64-macos").join("zig"));
-
-        // switching back reuses each platform's cached copy without downloading again
-        let arm_again = discovery_with(
-            &env,
-            r.path(),
-            Consent::Refused,
-            Some(&arm_release),
-            &arm_fetch,
-            &mut ask,
-        )
-        .run()
-        .unwrap();
-        let x64_again = discovery_with(
-            &env,
-            r.path(),
-            Consent::Refused,
-            Some(&x64_release),
-            &x64_fetch,
-            &mut ask,
-        )
-        .run()
-        .unwrap();
-        assert_eq!(
-            (arm_again.origin, arm_fetch.calls.get()),
-            (Origin::ZigCached, 1)
+            ["clang", "gcc", "zig", "WARPSPEC_CC"]
+                .iter()
+                .all(|w| err.hint.contains(w)),
+            "{}",
+            err.hint
         );
         assert_eq!(
-            (x64_again.origin, x64_fetch.calls.get()),
-            (Origin::ZigCached, 1)
+            err.to_string(),
+            "no usable C compiler\n  clang: not on PATH\n  gcc: not on PATH\n  cc: not on PATH\n  zig: not on PATH"
         );
     }
 
@@ -1315,7 +580,7 @@ mod tests {
             .map(PathBuf::from)
             .unwrap_or_else(|| repo.join("target"));
         let r = root();
-        let cc = discover(r.path(), Consent::Refused).unwrap_or_else(|e| panic!("{e}"));
+        let cc = discover(r.path()).unwrap_or_else(|e| panic!("{e}"));
         let fixtures = repo.join("host/tests/fixtures");
         let lib = r.path().join(shared_library_name("diehard"));
         cc.compile_shared(
@@ -1359,17 +624,6 @@ mod tests {
         assert_eq!(
             (&v["distinct"], &v["generated_all"], &v["depth"], &v["spec"]),
             (&16.into(), &97.into(), &8.into(), &"DieHard".into())
-        );
-    }
-
-    #[test]
-    fn sha256_of_a_known_file() {
-        let r = root();
-        let f = r.path().join("abc");
-        std::fs::write(&f, "abc").unwrap();
-        assert_eq!(
-            sha256_file(&f).unwrap(),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
 }

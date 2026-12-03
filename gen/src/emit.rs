@@ -548,7 +548,7 @@ pub fn file(m: &Model, r: &Report) -> String {
         .collect();
     writeln!(
         o,
-        "/// The TLC action each slot belongs to, the name a counterexample trace gives its step\npub const SLOT_NAMES: &[&str] = &[{}];",
+        "/// The TLC action each slot belongs to: the call with its constant arguments where TLC\n/// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator\npub const SLOT_NAMES: &[&str] = &[{}];",
         acts.join(", ")
     )
     .unwrap();

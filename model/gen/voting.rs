@@ -48,7 +48,8 @@ pub const CHECK_DEADLOCK: bool = false;
 pub const SYMMETRY: bool = true;
 /// The state variables, in the order `trace::var` numbers them
 pub const VAR_NAMES: &[&str] = &["votes", "maxBal"];
-/// The TLC action each slot belongs to, the name a counterexample trace gives its step
+/// The TLC action each slot belongs to: the call with its constant arguments where TLC
+/// splits Next into one (`Send(p1,0)`), which a counterexample prints as its operator
 pub const SLOT_NAMES: &[&str] = &["IncreaseMaxBal(a1,0)", "VoteFor(a1,0,v1)", "VoteFor(a1,0,v2)", "IncreaseMaxBal(a1,1)", "VoteFor(a1,1,v1)", "VoteFor(a1,1,v2)", "IncreaseMaxBal(a2,0)", "VoteFor(a2,0,v1)", "VoteFor(a2,0,v2)", "IncreaseMaxBal(a2,1)", "VoteFor(a2,1,v1)", "VoteFor(a2,1,v2)", "IncreaseMaxBal(a3,0)", "VoteFor(a3,0,v1)", "VoteFor(a3,0,v2)", "IncreaseMaxBal(a3,1)", "VoteFor(a3,1,v1)", "VoteFor(a3,1,v2)"];
 
 pub type State = [u64; W];
