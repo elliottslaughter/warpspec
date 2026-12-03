@@ -392,6 +392,10 @@ pub struct PcalParityArgs {
     /// The output file (default results/pcal/parity.tsv)
     #[arg(long)]
     pub tsv: Option<PathBuf>,
+    /// Also write the SHA-256 manifest of pcal.trans's output for the corpus modules that
+    /// pcal/tests/corpus.rs checks without Java (pcal/tests/corpus-oracle.tsv)
+    #[arg(long)]
+    pub manifest: Option<PathBuf>,
 }
 
 /// `cargo xtask verify sany-parity`
@@ -625,6 +629,7 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                     tlc_timeout: Duration::from_secs(a.tlc_timeout),
                     no_cache: a.no_cache,
                     tsv: a.tsv.unwrap_or(root.join("results/pcal/parity.tsv")),
+                    manifest: a.manifest,
                 };
                 let rows = pcal_parity::pcal_parity(&root, &opts)?;
                 return Ok(code(a.no_fail || !rows.iter().any(|r| r.is_failure())));

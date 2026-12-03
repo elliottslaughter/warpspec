@@ -47,7 +47,13 @@ pub struct PcalParityOpts {
     /// Ignore and overwrite cached oracle results
     pub no_cache: bool,
     pub tsv: PathBuf,
+    /// Also write the SHA-256 of pcal.trans's module and `.cfg` for each module under
+    /// [`ROOTS`] here, the manifest `pcal/tests/corpus.rs` checks the port against
+    pub manifest: Option<PathBuf>,
 }
+
+/// The manifest's header
+pub const MANIFEST_HEADER: &str = "file\ttla_sha256\tcfg_sha256";
 
 /// What one translator did to one module
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +218,19 @@ pub fn pcal_parity(root: &Path, opts: &PcalParityOpts) -> Result<Vec<Row>> {
         fs::create_dir_all(dir)?;
     }
     fs::write(&opts.tsv, out)?;
+
+    if let Some(manifest) = &opts.manifest {
+        let mut out = String::from(MANIFEST_HEADER);
+        out.push('\n');
+        for row in &rows {
+            let in_roots = ROOTS.iter().any(|r| row.file.starts_with(r));
+            if let (true, Outcome::Translated { tla, cfg }) = (in_roots, &row.oracle) {
+                let sha = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()));
+                let _ = writeln!(out, "{}\t{}\t{}", row.file, sha(tla), sha(cfg));
+            }
+        }
+        fs::write(manifest, out)?;
+    }
 
     let parity = rows.iter().filter(|r| r.byte_parity()).count();
     let translated = rows
