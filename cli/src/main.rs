@@ -12,6 +12,7 @@
 //! compiles and searches in-process, so a GPU check needs no rustc (`metal` feature, on by
 //! default)
 
+mod alias;
 mod backend;
 mod cache;
 mod cc_toolchain;

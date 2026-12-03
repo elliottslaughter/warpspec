@@ -202,6 +202,42 @@ pub fn generate(
     })
 }
 
+/// Prints the trace states in `input` through the cfg's ALIAS into `out`
+/// (`tla-gpu-gen --eval-alias`), or says why it could not
+pub fn eval_alias(
+    bin: &Path,
+    spec: &Path,
+    cfg: &Path,
+    flags: &GenFlags,
+    bundled: &Path,
+    input: &Path,
+    out: &Path,
+) -> Result<(), String> {
+    let mut cmd = Command::new(bin);
+    cmd.arg(spec)
+        .arg(cfg)
+        .arg(out)
+        .arg("--eval-alias")
+        .arg(input)
+        .current_dir(spec_dir(spec))
+        .env("RUST_BACKTRACE", "0")
+        .env("RUST_LIB_BACKTRACE", "0");
+    for lib in lib_dirs(flags, bundled) {
+        cmd.arg("--lib").arg(lib);
+    }
+    let output =
+        crate::proc::output(&mut cmd).map_err(|e| format!("run {}: {e}", bin.display()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(
+        match parse_generator_failure(&String::from_utf8_lossy(&output.stderr)) {
+            Verdict::Stopped(s) => s.message,
+            v => format!("{v:?}"),
+        },
+    )
+}
+
 /// The spec's directory, where the generator runs and looks for modules first
 fn spec_dir(spec: &Path) -> &Path {
     spec.parent()

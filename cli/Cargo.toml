@@ -44,6 +44,8 @@ warpspec-cranelift = { path = "../cranelift" }
 warpspec-cuda = { path = "../cuda" }
 warpspec-lir = { path = "../lir" }
 warpspec-trace = { path = "../trace" }
+# reads the cfg's ALIAS, which the traces are printed through
+warpspec-syntax = { path = "../syntax" }
 
 # passing Ctrl-C and SIGTERM to a checkpointing runner, which pauses on them
 [target.'cfg(unix)'.dependencies]

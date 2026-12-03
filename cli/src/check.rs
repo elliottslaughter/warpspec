@@ -7,6 +7,7 @@ use std::time::Instant;
 use warpspec_lir::Dialect;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
+use crate::alias::AliasRun;
 use crate::backend::{Backend, BackendChoice, GpuSetup};
 use crate::cache::{self, Cache};
 use crate::cc_toolchain;
@@ -200,12 +201,23 @@ pub fn run(opts: CheckOptions) -> Report {
         (None, Some(_)) => Mode::Dfid,
         (None, None) => Mode::Exhaustive,
     };
-    let verdict = run_into(&opts, &mut draft).unwrap_or_else(Verdict::Stopped);
+    let mut alias = None;
+    let mut verdict = run_into(&opts, &mut draft, &mut alias).unwrap_or_else(Verdict::Stopped);
+    // every backend's trace is in the draft by now, so one pass aliases them all
+    if let Some(a) = &alias {
+        crate::alias::apply(a, &mut draft, &mut verdict);
+    }
     draft.timings.total_s = start.elapsed().as_secs_f64();
     Report { draft, verdict }
 }
 
-fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
+/// Runs the check into `report`, setting `alias` when the cfg names an ALIAS its traces are
+/// printed through
+fn run_into(
+    opts: &CheckOptions,
+    report: &mut Draft,
+    alias: &mut Option<AliasRun>,
+) -> Result<Verdict, Stop> {
     let usage = |m: String| Stop::new(StopKind::Usage, m);
     report.simulation = opts.simulate.map(|plan| Simulation { plan, run: None });
     let inputs = Inputs::resolve(&opts.spec, opts.cfg.as_deref())?;
@@ -217,6 +229,15 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
     let gen_bin = generator::locate()?;
     let cache = Cache::locate(opts.cache_dir.as_deref()).map_err(|e| usage(format!("{e:#}")))?;
     let tree = runtime::shared(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
+    *alias = crate::alias::configured(&inputs.cfg).map(|name| AliasRun {
+        name,
+        gen_bin: gen_bin.clone(),
+        spec: inputs.spec.clone(),
+        cfg: inputs.cfg.clone(),
+        flags: opts.generator.clone(),
+        bundled: tree.modules_dir(),
+        cache: cache.clone(),
+    });
 
     report.continue_search = opts.continue_search;
     // checkpoints save the CPU search, so the default backend is the CPU's
