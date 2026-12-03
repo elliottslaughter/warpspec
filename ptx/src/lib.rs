@@ -1,19 +1,21 @@
 //! warpspec-ptx: the CUDA backend's kernels written straight to PTX, with no compiler
 //!
-//! The CUDA backend normally compiles the model's CUDA C++ with NVRTC. On a machine with the
-//! NVIDIA driver but no NVRTC, this crate writes the same kernels as PTX text from the model's
+//! The CUDA backend's default compiler, which needs only the NVIDIA driver: this crate writes
+//! the kernels of the model's CUDA C++ lowering as PTX text from the model's
 //! [`warpspec_lir::ir::Module`], which the driver's own JIT compiles when it loads the module.
+//! NVRTC compiles the CUDA C++ for what this crate refuses.
 //! The kernels keep cu/bfs.cuh's names, parameters, counters and table layouts, so the host
 //! search runs them unchanged ([`kernels`] has the details)
 //!
 //! The PTX is generated as an instruction list ([`isa`]) and printed, every model function
 //! inlined into its caller ([`lower`]). Integers keep Rust's release semantics, and what a
-//! release build panics on traps. What the translation does not cover, and integers wider
-//! than 64 bits, fail with a [`Blocker`] before anything runs
+//! release build panics on traps; a 128-bit integer is a pair of 64-bit registers ([`wide`]).
+//! What the translation does not cover fails with a [`Blocker`] before anything runs
 
 mod isa;
 mod kernels;
 mod lower;
+mod wide;
 
 #[cfg(test)]
 mod test_support;
@@ -22,14 +24,15 @@ mod tests;
 
 use std::fmt;
 
-use warpspec_lir::gpu::{Blocker, Kind};
+use warpspec_lir::gpu::Blocker;
 use warpspec_lir::ir::Module;
-
-/// The widest integer the PTX lowering holds
-pub const MAX_INT_BITS: u32 = 64;
 
 /// The backend's name in blockers and notes
 pub const BACKEND: &str = "direct PTX";
+
+/// A hash of the emitter's sources and warpspec-lir's, which decide the PTX a model's Rust
+/// gets: a cache of emitted PTX keys on it with the model, so a new emitter writes its own
+pub const SOURCES: &str = include_str!(concat!(env!("OUT_DIR"), "/sources.txt"));
 
 /// The GPU architecture the PTX targets, such as `sm_89`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -104,20 +107,6 @@ impl fmt::Display for Target {
 /// Cranelift, since the driver's JIT does less of that folding than NVVM. Liveness is not
 /// checked here, so `m.live` is ignored
 pub fn emit(m: &Module, target: Target) -> Result<String, Blocker> {
-    let widest = m.widest_int();
-    if widest > MAX_INT_BITS {
-        return Err(Blocker::new(
-            Kind::WideInteger {
-                bits: widest,
-                limit: MAX_INT_BITS,
-            },
-            format!(
-                "the model holds {widest}-bit integers, and the {BACKEND} backend's integers \
-                 hold at most {MAX_INT_BITS} bits"
-            ),
-            format!("narrow the state so every value packs into {MAX_INT_BITS} bits"),
-        ));
-    }
     let ptx = kernels::module(&warpspec_lir::opt::optimize(m), target, m.meta.symmetry)
         .map_err(|why| Blocker::construct(BACKEND, why))?;
     Ok(ptx.print())

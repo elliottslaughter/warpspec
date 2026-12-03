@@ -63,10 +63,10 @@ enum Cmd {
     Check(Box<CheckArgs>),
     /// Only generate the Rust model for a spec and cfg (what `check` compiles)
     Gen(GenArgs),
-    /// Download NVRTC, CUDA's runtime compiler, from NVIDIA into the cache, so NVIDIA GPU
-    /// checks run at full speed without the CUDA toolkit, rather than on the slower direct PTX
-    /// fallback: the pinned release this machine's driver and GPU can use, checked against
-    /// its SHA-256, under NVIDIA's CUDA Toolkit EULA
+    /// Download NVRTC, CUDA's runtime compiler, from NVIDIA into the cache, for the NVIDIA GPU
+    /// checks that compile with it (a model the built-in PTX emitter refuses, --simulate, or
+    /// WARPSPEC_CUDA_BACKEND=nvrtc) without the CUDA toolkit: the pinned release this machine's
+    /// driver and GPU can use, checked against its SHA-256, under NVIDIA's CUDA Toolkit EULA
     InstallNvrtc(InstallNvrtcArgs),
     /// Runs the CPU drivers in this process over a model compiled without rustc; `check`
     /// starts it, with the command line a rustc-built runner takes
@@ -154,17 +154,17 @@ struct CheckArgs {
     #[arg(long, value_name = "BACKEND", value_enum, conflicts_with = "gpu")]
     cpu_backend: Option<CpuBackendChoice>,
     /// Run on the GPU: Metal on macOS, else NVIDIA GPU 0; fails with a setup hint when no GPU
-    /// is found. NVIDIA GPUs need only the driver: without NVRTC (CUDA's runtime compiler),
-    /// the model's kernels are written as PTX by warpspec's built-in, slower direct PTX
-    /// fallback (WARPSPEC_CUDA_BACKEND=ptx picks it even with NVRTC)
+    /// is found. NVIDIA GPUs need only the driver: warpspec writes the model's kernels as PTX
+    /// itself, and compiles with NVRTC (CUDA's runtime compiler) only a model it refuses and
+    /// --simulate
     #[arg(long)]
     gpu: bool,
-    /// NVIDIA GPUs: when no NVRTC (CUDA's runtime compiler) is installed, download NVIDIA's
-    /// into the cache without asking, as `warpspec install-nvrtc` does (also
-    /// WARPSPEC_INSTALL_NVRTC set to 1, true or yes). Otherwise only an interactive terminal is
-    /// asked, so --json and a non-interactive run download only with this flag or that
-    /// variable. Without NVRTC, as when the download fails, the check runs on the direct PTX
-    /// fallback and says why
+    /// NVIDIA GPUs: when a check compiles with NVRTC (CUDA's runtime compiler), for a model the
+    /// built-in PTX emitter refuses, --simulate, or WARPSPEC_CUDA_BACKEND=nvrtc, and none is
+    /// installed, download NVIDIA's into the cache without asking, as `warpspec install-nvrtc`
+    /// does (also WARPSPEC_INSTALL_NVRTC set to 1, true or yes). Otherwise only an interactive
+    /// terminal is asked, so --json and a non-interactive run download only with this flag or
+    /// that variable
     #[arg(long, conflicts_with = "cpu")]
     install_nvrtc: bool,
     /// CPU worker threads, or `auto` for one per core

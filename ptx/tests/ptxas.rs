@@ -1,5 +1,6 @@
-//! Every checked-in model (model/gen) and a synthetic model of each width 1..=64 words emits
-//! PTX that ptxas assembles for sm_75, sm_80 and sm_89, the architectures the CUDA backend
+//! Every checked-in model (model/gen and ptx/fixtures, and the directories of generated models
+//! `WARPSPEC_PTX_MODELS` lists) and a synthetic model of each width 1..=64 words emits PTX
+//! that ptxas assembles for sm_75, sm_80, sm_89 and sm_120, the architectures the CUDA backend
 //! meets most. Skipped, saying so, where there is no ptxas: `WARPSPEC_PTXAS` names it, else
 //! /usr/local/cuda/bin/ptxas or one on PATH
 
@@ -28,7 +29,7 @@ fn ptxas() -> Option<PathBuf> {
         .map(|_| "ptxas".into())
 }
 
-const ARCHS: [&str; 3] = ["sm_75", "sm_80", "sm_89"];
+const ARCHS: [&str; 4] = ["sm_75", "sm_80", "sm_89", "sm_120"];
 
 /// Assembles `ptx` for every arch in [`ARCHS`], giving ptxas's errors
 fn assemble(ptxas: &Path, dir: &Path, name: &str, src: &str) -> Result<(), String> {
@@ -70,18 +71,29 @@ fn every_model_assembles() {
         return;
     };
     let dir = scratch("ptxas-models");
-    let mut names: Vec<String> = std::fs::read_dir(root().join("model/gen"))
-        .expect("model/gen")
-        .filter_map(|e| Some(e.ok()?.path().file_stem()?.to_string_lossy().into_owned()))
-        .collect();
-    names.sort();
-    assert!(names.len() >= 30, "{names:?}");
-    let failed: Vec<String> = names
+    let rs_in = |dir: &Path| -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .filter_map(|e| Some(e.ok()?.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+            .collect();
+        paths.sort();
+        paths
+    };
+    let mut paths = rs_in(&root().join("model/gen"));
+    assert!(paths.len() >= 30, "{paths:?}");
+    paths.extend(rs_in(&root().join("ptx/fixtures")));
+    if let Some(dirs) = std::env::var_os("WARPSPEC_PTX_MODELS") {
+        for d in std::env::split_paths(&dirs) {
+            paths.extend(rs_in(&d));
+        }
+    }
+    let failed: Vec<String> = paths
         .iter()
-        .filter_map(|name| {
-            let src = std::fs::read_to_string(root().join(format!("model/gen/{name}.rs")))
-                .expect("read the model");
-            assemble(&ptxas, &dir, name, &src)
+        .filter_map(|path| {
+            let name = path.file_stem()?.to_string_lossy().into_owned();
+            let src = std::fs::read_to_string(path).expect("read the model");
+            assemble(&ptxas, &dir, &name, &src)
                 .err()
                 .map(|e| format!("{name}: {e}"))
         })

@@ -3,8 +3,8 @@
 //! compiling. The cache key covers everything that changes the output: the source, the
 //! target, the options and NVRTC's own version
 //!
-//! Without NVRTC, [`compile_direct`] writes the same kernels as PTX with warpspec-ptx, which
-//! the driver compiles when it loads them
+//! [`compile_direct`] writes the same kernels as PTX with warpspec-ptx instead, with no NVRTC,
+//! which the driver compiles when it loads them
 
 use std::fmt;
 use std::path::Path;
@@ -13,7 +13,6 @@ use std::time::Instant;
 use sha2::{Digest, Sha256};
 
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
-use warpspec_lir::ir::Module;
 use warpspec_ptx::Target;
 
 use crate::nvrtc::{Nvrtc, NvrtcError};
@@ -40,7 +39,7 @@ pub struct Kernels {
 pub enum Compiler {
     /// NVRTC, of this version as `major.minor`
     Nvrtc(String),
-    /// warpspec-ptx's direct PTX emitter, the fallback when there is no NVRTC
+    /// warpspec-ptx's direct PTX emitter, which needs no NVRTC
     DirectPtx,
 }
 
@@ -117,6 +116,8 @@ pub enum CompileError {
     Nvrtc(NvrtcError),
     /// The direct PTX emitter does not translate the model, or targets no such arch
     Direct(Blocker),
+    /// The model holds integers wider than NVRTC compiles on this platform ([`NVRTC_INT_BITS`])
+    WideInteger { bits: u32, limit: u32 },
 }
 
 impl fmt::Display for CompileError {
@@ -136,11 +137,20 @@ impl fmt::Display for CompileError {
             Self::Compile { log } => write!(f, "NVRTC could not compile the model:\n{log}"),
             Self::Nvrtc(e) => write!(f, "{e}"),
             Self::Direct(b) => write!(f, "{b}"),
+            Self::WideInteger { bits, limit } => write!(
+                f,
+                "the model holds {bits}-bit integers, and NVRTC's on this platform hold at most {limit} bits"
+            ),
         }
     }
 }
 
 impl std::error::Error for CompileError {}
+
+/// The widest integer NVRTC compiles here: the lowering writes __int128 for values wider
+/// than 64 bits, which NVRTC accepts only when asked (`--device-int128`) and only where the
+/// host's C++ has it, as MSVC on Windows does not
+pub const NVRTC_INT_BITS: u32 = if cfg!(windows) { 64 } else { 128 };
 
 /// NVRTC's options for `arch`
 pub fn options(arch: &str) -> Vec<String> {
@@ -148,12 +158,19 @@ pub fn options(arch: &str) -> Vec<String> {
         format!("--gpu-architecture={arch}"),
         "-std=c++17".to_string(),
     ];
-    // the lowering uses __int128 for values wider than 64 bits; NVRTC accepts it only when
-    // asked, and only where the host's C++ has it
-    if !cfg!(windows) {
+    if NVRTC_INT_BITS == 128 {
         o.push("--device-int128".to_string());
     }
     o
+}
+
+/// Whether NVRTC, whose integers hold `limit` bits, compiles `model`, refused before NVRTC
+/// meets an `__int128` it would fail on with a log that reads like a fault in the model
+fn fits_nvrtc(model: &Model, limit: u32) -> Result<(), CompileError> {
+    match model.meta.int_bits {
+        bits if bits > limit => Err(CompileError::WideInteger { bits, limit }),
+        _ => Ok(()),
+    }
 }
 
 /// The search kernels of `model` for `arch` (such as `sm_120`): from `cache`, a directory,
@@ -175,6 +192,7 @@ pub fn compile_program(
     arch: &str,
     cache: Option<&Path>,
 ) -> Result<Kernels, CompileError> {
+    fits_nvrtc(model, NVRTC_INT_BITS)?;
     let start = Instant::now();
     let version = format!("{}.{}", nvrtc.version.0, nvrtc.version.1);
     let src = model.program_source(program);
@@ -243,27 +261,20 @@ pub fn compile_program(
     })
 }
 
-/// The kernels of `model` for `arch` written as PTX by warpspec-ptx from `lir`, the model's
-/// IR (`warpspec_lir::lower` of the generator's Rust), with no NVRTC; the driver compiles the
-/// PTX when the search loads it. The PTX goes into `cache`, a directory, under a hash of
-/// itself, so an entry never goes stale and a hit says only that this exact PTX was made
-/// before
+/// The kernels of `model` for `arch` written as PTX by warpspec-ptx from `rs`, the
+/// generator's Rust model, with no NVRTC; the driver compiles the PTX when the search loads
+/// it. The PTX goes into `cache`, a directory, under a hash of what decides it: the Rust, the
+/// arch, the state's width and the emitter's sources ([`warpspec_ptx::SOURCES`]), so a second
+/// check of the same model reads it back without lowering or emitting again. Lowering and
+/// emitting recurse as deeply as the model's expressions nest, so a large model needs a
+/// thread with a large stack
 pub fn compile_direct(
     model: &Model,
-    lir: &Module,
+    rs: &str,
     arch: &str,
     cache: Option<&Path>,
 ) -> Result<Kernels, CompileError> {
     let start = Instant::now();
-    if lir.meta.words != model.meta.words as u64 {
-        return Err(CompileError::Direct(Blocker::construct(
-            warpspec_ptx::BACKEND,
-            format!(
-                "the IR has {} words per state and the metadata {}",
-                lir.meta.words, model.meta.words
-            ),
-        )));
-    }
     let target = Target::parse(arch).ok_or_else(|| {
         CompileError::Direct(
             Blocker::new(
@@ -278,10 +289,10 @@ pub fn compile_direct(
             .about(SubjectKind::Env, "WARPSPEC_ARCH"),
         )
     })?;
-    let ptx = warpspec_ptx::emit(lir, target).map_err(CompileError::Direct)?;
+    let words = model.meta.words.to_string();
     let key = {
         let mut h = Sha256::new();
-        for part in ["warpspec-ptx", arch, &ptx] {
+        for part in ["warpspec-ptx", warpspec_ptx::SOURCES, arch, &words, rs] {
             h.update((part.len() as u64).to_le_bytes());
             h.update(part.as_bytes());
         }
@@ -291,25 +302,39 @@ pub fn compile_direct(
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
     };
-    let cached = cache.is_some_and(|dir| dir.join(format!("{key}.ptx")).is_file());
-    if let Some(dir) = cache
-        && !cached
-    {
-        // a cache that cannot be written costs nothing: the PTX is in hand
-        let _ = write_cached(dir, &key, None, Some(&ptx));
-    }
-    Ok(Kernels {
+    let kernels = |ptx: String, cached: bool| Kernels {
         model: model.clone(),
         // the emitter writes only the search's kernels, bfs.cuh's
         program: Program::Search,
         arch: arch.to_string(),
         cubin: None,
         ptx: Some(ptx),
-        key,
+        key: key.clone(),
         cached,
         compile_s: start.elapsed().as_secs_f64(),
         compiler: Compiler::DirectPtx,
-    })
+    };
+    if let Some(dir) = cache
+        && let Some((_, Some(ptx))) = read_cached(dir, &key)
+    {
+        return Ok(kernels(ptx, true));
+    }
+    let lir = warpspec_lir::lower(rs).map_err(CompileError::Direct)?;
+    if lir.meta.words != model.meta.words as u64 {
+        return Err(CompileError::Direct(Blocker::construct(
+            warpspec_ptx::BACKEND,
+            format!(
+                "the IR has {} words per state and the metadata {}",
+                lir.meta.words, model.meta.words
+            ),
+        )));
+    }
+    let ptx = warpspec_ptx::emit(&lir, target).map_err(CompileError::Direct)?;
+    if let Some(dir) = cache {
+        // a cache that cannot be written costs nothing: the PTX is in hand
+        let _ = write_cached(dir, &key, None, Some(&ptx));
+    }
+    Ok(kernels(ptx, false))
 }
 
 /// The compute capability a target names, such as 120 for `sm_120`, `compute_120` or
@@ -326,10 +351,16 @@ fn capability(arch: &str) -> Option<u32> {
 
 type Cached = (Option<Vec<u8>>, Option<String>);
 
-/// The cached CUBIN and PTX under `key`, when there is at least one
+/// The cached CUBIN and PTX under `key`, when there is at least one. An empty CUBIN, or PTX
+/// with no `.version` directive, as a full disk or another tool may leave, reads as absent,
+/// so the caller compiles again and renames a whole file over it
 fn read_cached(dir: &Path, key: &str) -> Option<Cached> {
-    let cubin = std::fs::read(dir.join(format!("{key}.cubin"))).ok();
-    let ptx = std::fs::read_to_string(dir.join(format!("{key}.ptx"))).ok();
+    let cubin = std::fs::read(dir.join(format!("{key}.cubin")))
+        .ok()
+        .filter(|c| !c.is_empty());
+    let ptx = std::fs::read_to_string(dir.join(format!("{key}.ptx")))
+        .ok()
+        .filter(|p| p.lines().any(|l| l.trim_start().starts_with(".version")));
     (cubin.is_some() || ptx.is_some()).then_some((cubin, ptx))
 }
 
@@ -368,5 +399,58 @@ mod tests {
         assert_eq!(capability("sm_100f"), Some(100));
         assert_eq!(capability("gfx90a"), None);
         assert_eq!(capability("sm_"), None);
+    }
+
+    /// VariantMsgs, whose 124-bit state variable the model holds in 128-bit integers
+    fn wide_model() -> (Model, &'static str) {
+        let rs = include_str!("../../ptx/fixtures/variant_msgs.rs");
+        let low = warpspec_lir::lower_model(rs, "variant_msgs", warpspec_lir::Dialect::Cuda)
+            .expect("the CUDA lowering takes 128-bit integers on every platform");
+        let model = Model {
+            meta: low.meta,
+            cu: low.code,
+        };
+        (model, rs)
+    }
+
+    /// The metadata carries the model's widest integer, so NVRTC without 128-bit integers
+    /// refuses the model before compiling, while one with them takes it
+    #[test]
+    fn nvrtc_refuses_integers_wider_than_its_own() {
+        let (model, _) = wide_model();
+        assert_eq!(model.meta.int_bits, 128);
+        match fits_nvrtc(&model, 64) {
+            Err(CompileError::WideInteger {
+                bits: 128,
+                limit: 64,
+            }) => {}
+            other => panic!("{other:?}"),
+        }
+        assert!(fits_nvrtc(&model, 128).is_ok());
+        assert_eq!(
+            options("sm_89").contains(&"--device-int128".to_string()),
+            NVRTC_INT_BITS == 128
+        );
+    }
+
+    /// A cached PTX file that is empty or has no `.version`, as a failed write leaves, is
+    /// written again rather than handed to the driver
+    #[test]
+    fn a_broken_ptx_cache_entry_is_written_again() {
+        let (model, rs) = wide_model();
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let first = compile_direct(&model, rs, "sm_89", Some(dir.path())).expect("PTX");
+        assert!(!first.cached);
+        let path = dir.path().join(format!("{}.ptx", first.key));
+        let whole = std::fs::read_to_string(&path).expect("the cached PTX");
+        let again = compile_direct(&model, rs, "sm_89", Some(dir.path())).expect("PTX");
+        assert!(again.cached);
+        for broken in ["", "// written by warpspec-ptx\n.target sm_89\n"] {
+            std::fs::write(&path, broken).expect("break the entry");
+            let k = compile_direct(&model, rs, "sm_89", Some(dir.path())).expect("PTX");
+            assert!(!k.cached, "{broken:?} read as a cache hit");
+            assert_eq!(k.ptx.as_deref(), Some(whole.as_str()));
+            assert_eq!(std::fs::read_to_string(&path).expect("rewritten"), whole);
+        }
     }
 }

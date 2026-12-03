@@ -77,6 +77,7 @@ fn toy() -> Model {
             inv_overflow: 0,
             liveness: None,
             symmetry: false,
+            int_bits: 64,
         },
         cu: TOY.into(),
     }

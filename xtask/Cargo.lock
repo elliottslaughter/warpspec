@@ -782,6 +782,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "warpspec-lir",
  "warpspec-ptx",
  "warpspec-syntax",
 ]

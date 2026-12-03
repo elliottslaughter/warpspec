@@ -136,7 +136,11 @@ pub enum GenCmd {
         )]
         ptxas: PathBuf,
         /// The archs to assemble for
-        #[arg(long, value_delimiter = ',', default_value = "sm_75,sm_80,sm_89")]
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "sm_75,sm_80,sm_89,sm_120"
+        )]
         archs: Vec<String>,
         /// The output file (default results/gen/ptx-sweep.tsv)
         #[arg(long)]

@@ -21,6 +21,7 @@ use crate::isa::{
     Space, Src, Sreg,
 };
 use crate::lower::{DataSet, EMIT_FN, ModuleCx, R, SinkRegs, Val, emit_result, translate};
+use crate::wide;
 
 pub(crate) const ERR_INVARIANT: u64 = 1;
 pub(crate) const ERR_FRONTIER_FULL: u64 = 2;
@@ -67,7 +68,7 @@ pub(crate) fn module(m: &Module, target: Target, ordered_seed: bool) -> R<Ptx> {
         w,
         check_deadlock,
     };
-    let mut funcs = vec![
+    let funcs = vec![
         k.state_fn(&mut data, FINGERPRINT_FN, "fingerprint", Class::B64)?,
         k.state_fn(&mut data, INVARIANTS_FN, "invariants_hold", Class::B32)?,
         k.emit_fn(),
@@ -83,13 +84,15 @@ pub(crate) fn module(m: &Module, target: Target, ordered_seed: bool) -> R<Ptx> {
         k.filter(),
         k.vinsert(),
     ];
-    // a function is declared before the first call to it: callees come first already
-    funcs.shrink_to_fit();
+    // a function is declared before the first call to it: callees come first already, and
+    // the 128-bit helpers, which call no model code, before them all
+    let mut all = wide::helper_funcs(&data.helpers);
+    all.extend(funcs);
     Ok(Ptx {
         version: target.ptx_version(),
         sm: target.sm(),
         data: data.data,
-        funcs,
+        funcs: all,
     })
 }
 
@@ -382,7 +385,7 @@ fn func(name: &str, classes: &[Class], ret: Option<Class>) -> (Function, Vec<Reg
         name: name.to_string(),
         kind: Kind::Func {
             params: params.clone(),
-            ret,
+            rets: ret.into_iter().collect(),
         },
         body,
     };

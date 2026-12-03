@@ -120,7 +120,7 @@ pub fn lower_model(src: &str, name: &str, dialect: Dialect) -> Result<Lowered, B
             Err(e) => unsupported(LiveOff::Atoms(e)),
         },
     };
-    let meta = ModelMeta::new(name, &module.meta, liveness);
+    let meta = ModelMeta::new(name, &module.meta, liveness, module.widest_int());
     Ok(Lowered {
         code,
         module,

@@ -1,8 +1,10 @@
 //! The emitted PTX, run on the host simulator, against `warpspec_lir::interp`: the
 //! differential fuzz cases of warpspec-lir (lir/tests/diff_fuzz), and over every checked-in
-//! model (model/gen) each entry point on reachable states and on those states with random
-//! bits flipped, then whole searches through the real kernels, with the exact visited table
-//! and with the compact set
+//! model (model/gen, and ptx/fixtures for what model/gen lacks, such as 128-bit integers)
+//! each entry point on reachable states and on those states with random bits flipped, then
+//! whole searches through the real kernels, with the exact visited table and with the compact
+//! set. `WARPSPEC_PTX_MODELS`, directories of generated models separated as PATH is, adds
+//! models too large to check in, such as WideSeq's
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -12,10 +14,11 @@ use warpspec_lir::interp::{self, Interp, Value};
 use warpspec_lir::ir::{Int, Module};
 
 use crate::Target;
-use crate::isa::{Body, Class, Function, Inst, It, Kind, Module as Ptx, Src};
+use crate::isa::{Body, Class, Function, Inst, It, Kind, Module as Ptx, Reg, Src};
 use crate::kernels::{ERR_DEADLOCK, ERR_INVARIANT};
 use crate::lower::{DataSet, ModuleCx, Val, reg_bits, translate};
 use crate::test_support::{Machine, Stop};
+use crate::wide;
 
 // shared with warpspec-lir's differential tests, which use only part of each
 #[allow(dead_code)]
@@ -31,13 +34,24 @@ mod random;
 const ERR_ENCODING: u64 = crate::lower::ERR_ENCODING;
 
 fn models() -> Vec<(String, Module)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../model/gen");
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .expect("model/gen")
-        .map(|e| e.expect("an entry").path())
-        .collect();
-    paths.sort();
+    let rs_in = |dir: &Path| -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .map(|e| e.expect("an entry").path())
+            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+            .collect();
+        paths.sort();
+        paths
+    };
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = rs_in(&here.join("../model/gen"));
     assert!(paths.len() >= 30, "{paths:?}");
+    paths.extend(rs_in(&here.join("fixtures")));
+    if let Some(dirs) = std::env::var_os("WARPSPEC_PTX_MODELS") {
+        for d in std::env::split_paths(&dirs) {
+            paths.extend(rs_in(&d));
+        }
+    }
     paths
         .iter()
         .map(|p| {
@@ -520,65 +534,82 @@ fn targets_parse_to_the_nearest_known_arch() {
     assert_eq!(t("gfx90a"), None);
 }
 
+/// A model that packs a variable into 128 bits emits PTX whose 128-bit arithmetic goes
+/// through register pairs; the fixture keeps the model tests above covering them
 #[test]
-fn wide_integers_are_a_blocker() {
+fn wide_integer_models_emit() {
     let src = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../model/gen/trace_diehard.rs"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/variant_msgs.rs"),
     )
-    .expect("read the model")
-    .replace(
-        "pub fn fingerprint(s: &State) -> u64 {\n    fmix(",
-        "pub fn fingerprint(s: &State) -> u64 {\n    let wide: u128 = s[0] as u128;\n    fmix((wide as u64) ^ ",
-    );
-    assert!(src.contains("u128"), "the edit applies");
-    let b = crate::emit_model(&src, Target::new(89).expect("sm_89")).expect_err("a blocker");
-    assert_eq!(
-        b.kind,
-        warpspec_lir::gpu::Kind::WideInteger {
-            bits: 128,
-            limit: 64
-        }
-    );
+    .expect("read the fixture");
+    let m = warpspec_lir::lower(&src).expect("lowers");
+    assert_eq!(m.widest_int(), 128);
+    let ptx = crate::emit_model(&src, Target::new(89).expect("sm_89")).expect("PTX");
+    assert!(ptx.contains("shl.b64"), "128-bit shifts of both halves");
 }
 
 /// A device function computing fuzz case `c`'s function of its arguments, a bool result as
-/// 0 or 1
+/// 0 or 1; a 128-bit argument or result is two registers, the low half first
 fn case_function(cx: &ModuleCx, data: &mut DataSet, c: &case::Case) -> Result<Function, String> {
     let f = cx.func(&c.name)?;
     let mut b = Body::default();
     let class = |i: Int| {
-        if i.bits() == 64 {
+        if i.bits() >= 64 {
             Class::B64
         } else {
             Class::B32
         }
     };
-    let params: Vec<_> = c.params.iter().map(|&i| b.reg(class(i))).collect();
-    let ret = b.reg(match c.ret {
-        case::Ret::Int(i) => class(i),
-        case::Ret::Bool => Class::B32,
-    });
-    let args = params.iter().map(|&r| Val::S(r)).collect();
-    let Val::S(v) = translate(cx, data, &mut b, f, args, None)? else {
-        return Err("no scalar result".into());
+    let mut params = Vec::new();
+    let mut args = Vec::new();
+    for &i in &c.params {
+        if i.bits() == 128 {
+            let w = wide::var(&mut b);
+            params.extend([w.lo, w.hi]);
+            args.push(Val::W(w));
+        } else {
+            let r = b.reg(class(i));
+            params.push(r);
+            args.push(Val::S(r));
+        }
+    }
+    let rets: Vec<Reg> = match c.ret {
+        case::Ret::Int(i) if i.bits() == 128 => vec![b.reg(Class::B64), b.reg(Class::B64)],
+        case::Ret::Int(i) => vec![b.reg(class(i))],
+        case::Ret::Bool => vec![b.reg(Class::B32)],
     };
-    let v = match c.ret {
-        case::Ret::Bool => b.selp(It::U32, 1u64, 0u64, v),
-        case::Ret::Int(_) => v,
+    let vals = match (c.ret, translate(cx, data, &mut b, f, args, None)?) {
+        (case::Ret::Bool, Val::S(v)) => vec![b.selp(It::U32, 1u64, 0u64, v)],
+        (case::Ret::Int(_), Val::S(v)) => vec![v],
+        (case::Ret::Int(_), Val::W(w)) => vec![w.lo, w.hi],
+        (_, v) => return Err(format!("a result {v:?}")),
     };
-    b.push(Inst::Mov {
-        d: ret,
-        a: Src::Reg(v),
-    });
+    if vals.len() != rets.len() {
+        return Err(format!(
+            "{} result registers for {}",
+            vals.len(),
+            rets.len()
+        ));
+    }
+    for (&d, v) in rets.iter().zip(vals) {
+        b.push(Inst::Mov { d, a: Src::Reg(v) });
+    }
     b.push(Inst::Ret);
     Ok(Function {
         name: c.name.clone(),
-        kind: Kind::Func {
-            params,
-            ret: Some(ret),
-        },
+        kind: Kind::Func { params, rets },
         body: b,
     })
+}
+
+/// `v` of type `i` as the registers that hold it: one, or a 128-bit value's two halves
+fn int_regs(i: Int, v: i128) -> Vec<u64> {
+    if i.bits() == 128 {
+        let u = v as u128;
+        vec![u as u64, (u >> 64) as u64]
+    } else {
+        vec![reg_bits(i, v)]
+    }
 }
 
 fn env_num(name: &str) -> Option<u64> {
@@ -617,8 +648,140 @@ fn fuzz_cases_match_the_interpreter() {
     let count = env_num("WARPSPEC_LIR_FUZZ_CASES").unwrap_or(300) as usize;
     let mut cases = curated::all();
     cases.extend(random::cases(seed, count, "r", 24));
+    let wide_cases = cases.iter().filter(|c| c.src.contains("128")).count();
+    assert!(wide_cases > 100, "{wide_cases} cases with 128-bit integers");
+    let (rows, wide_rows, helpers) = run_cases(&cases, "fuzz");
+    assert!(rows > 2000, "{rows} rows");
+    assert!(wide_rows > 1000, "{wide_rows} rows with 128-bit integers");
+    assert_eq!(helpers, 2, "both division helpers");
+}
+
+/// 128-bit integers where the fuzz cases seldom put them: in arrays and tuples kept in local
+/// memory and written through an index known only at run time, in constant tables read from
+/// global data, as a switch's scrutinee, and as leaves of compared aggregates
+#[test]
+fn wide_values_in_memory_match_the_interpreter() {
+    use case::{boundary, cross};
+    let small: Vec<i128> = (0..12).collect();
+    let (u, i) = (boundary(Int::U128), boundary(Int::I128));
+    let scrutinees = [
+        0,
+        1,
+        2,
+        3,
+        0xffff_ffff_ffff_ffff_ffff,
+        -1,
+        1 << 64,
+        i128::MAX,
+    ];
+    let cases = [
+        wm(
+            "wm_table",
+            WM_TABLE,
+            &[Int::U64],
+            Int::U128,
+            small.iter().map(|&a| vec![a]).collect(),
+        ),
+        wm(
+            "wm_local",
+            WM_LOCAL,
+            &[Int::U64, Int::U128],
+            Int::U128,
+            cross(&[small.clone(), u.clone()], 200),
+        ),
+        wm(
+            "wm_tuple",
+            WM_TUPLE,
+            &[Int::U64, Int::I128],
+            Int::I128,
+            cross(&[small.clone(), i.clone()], 200),
+        ),
+        wm(
+            "wm_match",
+            WM_MATCH,
+            &[Int::U128],
+            Int::U32,
+            scrutinees.iter().chain(&u).map(|&v| vec![v]).collect(),
+        ),
+        wm(
+            "wm_cmp",
+            WM_CMP,
+            &[Int::I128, Int::I128],
+            Int::U32,
+            cross(&[i.clone(), i], 200),
+        ),
+    ];
+    let (rows, _, _) = run_cases(&cases, "wide-memory");
+    assert!(rows >= 300, "{rows} rows");
+}
+
+/// A case `name` of the Rust `src`, which takes `params` and gives `ret`, run on `rows`
+fn wm(name: &str, src: &str, params: &[Int], ret: Int, rows: Vec<Vec<i128>>) -> case::Case {
+    case::Case {
+        name: name.to_string(),
+        src: src.to_string(),
+        params: params.to_vec(),
+        ret: case::Ret::Int(ret),
+        rows,
+    }
+}
+
+const WM_TABLE: &str = "
+const WT: [u128; 4] = [0, 1, u128::MAX, 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210];
+const WS: [(u8, i128); 3] = [(1, -5), (2, i128::MIN), (3, i128::MAX)];
+fn wm_table(a: u64) -> u128 {
+    let (k, v) = WS[(a % 3) as usize];
+    WT[(a % 4) as usize] ^ (v as u128) ^ (k as u128)
+}";
+
+const WM_LOCAL: &str = "
+fn wm_local(a: u64, b: u128) -> u128 {
+    let mut v = [b, !b, b.wrapping_mul(3), b >> 7, 5u128, b ^ 0xffu128, b << 100, 9u128];
+    v[(a % 8) as usize] = v[((a + 1) % 8) as usize].wrapping_add(b);
+    let mut s = 0u128;
+    let mut k = 0;
+    while k < 8 {
+        s = s ^ (v[k] << k);
+        k += 1;
+    }
+    s ^ v[((a * 3) % 8) as usize]
+}";
+
+const WM_TUPLE: &str = "
+fn wm_tuple(a: u64, b: i128) -> i128 {
+    let mut t: [(i128, u64); 3] = [(b, a), (b.wrapping_neg(), a ^ 1), (b >> 3, 7u64)];
+    t[(a % 3) as usize].0 = t[((a + 2) % 3) as usize].0 ^ (a as i128);
+    t[0].0 ^ t[1].0.wrapping_add(t[2].0) ^ (t[(a % 3) as usize].1 as i128)
+}";
+
+const WM_MATCH: &str = "
+fn wm_match(b: u128) -> u32 {
+    match b {
+        0 => 1,
+        1 | 2 => 2,
+        0xffff_ffff_ffff_ffff_ffff => 3,
+        340282366920938463463374607431768211455 => 4,
+        _ => 5,
+    }
+}";
+
+const WM_CMP: &str = "
+fn wm_cmp(a: i128, b: i128) -> u32 {
+    let x: (i128, [i128; 2]) = (a, [b, a]);
+    let y: (i128, [i128; 2]) = (b, [a, b]);
+    let lt = (x < y) as u32;
+    let eq = (x == y) as u32;
+    let ge = (x >= y) as u32;
+    let gt = (x.1 > y.1) as u32;
+    lt | eq << 1 | ge << 2 | gt << 3
+}";
+
+/// Runs each row of `cases` through the PTX on the simulator against the interpreter, then
+/// assembles the batch with ptxas where there is one; gives the rows run, those of cases with
+/// 128-bit integers, and the division helpers the batch needed
+fn run_cases(cases: &[case::Case], tag: &str) -> (usize, usize, usize) {
     let mut src = String::from(case::PRELUDE);
-    for c in &cases {
+    for c in cases {
         src.push('\n');
         src.push_str(&c.src);
         src.push('\n');
@@ -628,32 +791,24 @@ fn fuzz_cases_match_the_interpreter() {
     let cx = ModuleCx::new(&m).expect("a context");
     let mut data = DataSet::default();
     let mut funcs = Vec::new();
-    let mut run = Vec::new();
-    for c in &cases {
-        // 128-bit integers are a blocker of the whole model, not a case to run
-        if c.src.contains("128") {
-            continue;
-        }
+    for c in cases {
         let f = case_function(&cx, &mut data, c).unwrap_or_else(|e| panic!("{}: {e}", c.name));
         funcs.push(f);
-        run.push(c);
     }
-    assert!(
-        run.len() > cases.len() / 2,
-        "{} of {} cases",
-        run.len(),
-        cases.len()
-    );
+    // the division helpers, before the cases that call them
+    let mut all = wide::helper_funcs(&data.helpers);
+    let helpers = all.len();
+    all.extend(funcs);
     let target = Target::new(89).expect("sm_89");
     let p = Ptx {
         version: target.ptx_version(),
         sm: target.sm(),
         data: data.data,
-        funcs,
+        funcs: all,
     };
     let mut mc = Machine::new(&p);
-    let (mut failed, mut rows) = (Vec::new(), 0);
-    for c in &run {
+    let (mut failed, mut rows, mut wide_rows) = (Vec::new(), 0, 0);
+    for c in cases {
         for row in &c.rows {
             let mut args: Vec<Value> = row
                 .iter()
@@ -667,22 +822,25 @@ fn fuzz_cases_match_the_interpreter() {
                 Err(e) => panic!("{}: {e}", c.name),
             };
             let want = want.map(|v| match c.ret {
-                case::Ret::Int(i) => reg_bits(i, v),
-                case::Ret::Bool => v as u64,
+                case::Ret::Int(i) => int_regs(i, v),
+                case::Ret::Bool => vec![v as u64],
             });
             let regs: Vec<u64> = row
                 .iter()
                 .zip(&c.params)
-                .map(|(&v, &i)| reg_bits(i, v))
+                .flat_map(|(&v, &i)| int_regs(i, v))
                 .collect();
             mc.fuel = 1 << 26;
-            let got = match mc.call(&c.name, &regs) {
-                Ok(v) => Some(v.expect("a value")),
+            let got = match mc.call_n(&c.name, &regs) {
+                Ok(v) => Some(v),
                 Err(Stop::Trap) => None,
                 Err(Stop::OutOfFuel) => continue,
                 Err(e) => panic!("{}: {e:?}\n{}", c.name, c.src),
             };
             rows += 1;
+            if c.src.contains("128") {
+                wide_rows += 1;
+            }
             if want != got {
                 failed.push(format!(
                     "{} {row:?}: interp {want:x?}, ptx {got:x?}\n{}",
@@ -697,9 +855,9 @@ fn fuzz_cases_match_the_interpreter() {
         failed.len(),
         failed[..failed.len().min(5)].join("\n")
     );
-    assert!(rows > 2000, "{rows} rows");
-
-    assembles(&p, "fuzz");
+    drop(mc);
+    assembles(&p, tag);
+    (rows, wide_rows, helpers)
 }
 
 /// Assembles `p`'s functions for sm_89 with ptxas, when this machine has it
