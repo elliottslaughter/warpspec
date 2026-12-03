@@ -94,6 +94,8 @@ pub struct Draft {
     /// Set for a `--simulate` check once its options parsed, from before it runs
     pub simulation: Option<Simulation>,
     pub notes: Vec<String>,
+    /// What the ASSUMEs and constant definitions printed through Print and PrintT
+    pub prints: Vec<String>,
     /// Why the check did not run on its GPU backend, when it could not
     pub gpu_ineligible: Option<Ineligible>,
     /// ASSUMEs the generator left unchecked, which TLC would evaluate
@@ -137,6 +139,7 @@ impl Draft {
             mode: Mode::Exhaustive,
             simulation: None,
             notes: Vec::new(),
+            prints: Vec::new(),
             gpu_ineligible: None,
             unchecked_assumptions: Vec::new(),
             model_summary: None,
@@ -226,6 +229,7 @@ impl Report {
             "lasso_trace": self.draft.lasso_trace,
             "error": error,
             "notes": self.draft.notes,
+            "prints": self.draft.prints,
             "gpu_ineligible": self.draft.gpu_ineligible,
             "unchecked_assumptions": self.draft.unchecked_assumptions,
             "model": self.draft.model_summary,
@@ -298,6 +302,10 @@ impl Report {
                 "warpspec {}: {verb} {spec} with {cfg} {on}",
                 env!("CARGO_PKG_VERSION")
             );
+        }
+        // TLC prints these as it evaluates the ASSUMEs and constants, before its search
+        for line in &self.draft.prints {
+            println!("{line}");
         }
         for line in &self.draft.runner_log {
             println!("{line}");

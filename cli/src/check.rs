@@ -307,12 +307,43 @@ fn run_into(
     // a CPU check lowers the model for the zero-rustc backends unless rustc is asked for
     let zero = matches!(backend, Backend::Cpu) && opts.cpu_backend.wants_lowering();
     // the CPU's generation beside the probe is this check's when the probe fell back to it
-    let ready = speculative
-        .as_mut()
-        .filter(|_| zero)
-        .and_then(|s| s.run.take());
-    // a GPU check stops the CPU's generator now rather than waiting out its run
+    let mut ready = None;
+    // one a GPU check stops, if it had already finished
+    let mut earlier = None;
+    if let Some(s) = speculative.as_mut()
+        && let Some(t) = s.run.take()
+    {
+        if zero {
+            ready = Some(t);
+        } else {
+            // a GPU check stops the CPU's generator now rather than waiting out its run
+            let finished = t.is_finished();
+            s.cancel.cancel();
+            let run = t.join();
+            if finished {
+                earlier = run.ok().and_then(Result::ok);
+            }
+        }
+    }
     drop(speculative);
+    // a finished run already printed and wrote what the constants print and write, so this
+    // check's run does neither again and reads the files as that one found them; the earlier
+    // run's scratch space, which holds that record, lives until the check ends
+    let replayed = earlier
+        .as_ref()
+        .filter(|e: &&Generation| !e.generated.effects.is_empty());
+    let earlier_prints = replayed.map(|e| e.generated.prints.clone());
+    let plan = match replayed {
+        Some(e) => GenPlan {
+            flags: GenFlags {
+                no_effects: true,
+                io_replay: e.generated.io_record.clone(),
+                ..plan.flags.clone()
+            },
+            ..plan
+        },
+        None => plan,
+    };
     let generation = match ready {
         Some(t) => t
             .join()
@@ -326,7 +357,11 @@ fn run_into(
         inputs_hit,
     } = match generation {
         Ok(g) => g,
-        Err(verdict) => return Ok(verdict),
+        // TLC prints what came before the ASSUME it stops on
+        Err(f) => {
+            report.prints = earlier_prints.unwrap_or(f.prints);
+            return Ok(*f.verdict);
+        }
     };
     report.timings.generate_s = generated.seconds;
     // the summary states the cfg's deadlock check, which --no-deadlock overrides at run time
@@ -346,6 +381,7 @@ fn run_into(
         }
         report.notes.push(n.clone());
     }
+    report.prints = earlier_prints.unwrap_or_else(|| generated.prints.clone());
     for a in &generated.unchecked_assumptions {
         if opts.progress {
             eprintln!("warpspec: note: {a}");
@@ -425,7 +461,7 @@ fn run_into(
                 // the GPU only: lower it for the zero-rustc backends now
                 let dir = files.scratch.path().join("zero");
                 let zfiles = zero_rustc::ModelFiles::in_dir(&dir);
-                match lower_for_cpu(&plan, &zfiles, &generated.digest) {
+                match lower_for_cpu(&plan, &zfiles, &generated) {
                     Ok(g) => zero_rustc_stage(opts, report, &cache, &g, &zfiles, &model_dir),
                     Err(why) => zero_unavailable(opts, report, why),
                 }
@@ -597,7 +633,7 @@ struct Generation {
 /// The CPU's generation running beside the GPU probe. Dropped unused, it kills the generator
 /// and joins the thread, so its scratch space is gone and no generator outlives the choice
 struct Speculative {
-    run: Option<std::thread::JoinHandle<Result<Generation, Verdict>>>,
+    run: Option<std::thread::JoinHandle<Result<Generation, generator::Failed>>>,
     cancel: crate::proc::Cancel,
 }
 
@@ -620,11 +656,11 @@ fn generate_for(
     backend: &Backend,
     zero: bool,
     cancel: Option<&crate::proc::Cancel>,
-) -> Result<Generation, Verdict> {
+) -> Result<Generation, generator::Failed> {
     let cache = &plan.cache;
-    let scratch = cache
-        .scratch("gen")
-        .map_err(|e| Stop::new(StopKind::Usage, format!("{e:#}")))?;
+    let scratch = cache.scratch("gen").map_err(|e| {
+        generator::Failed::from(Verdict::from(Stop::new(StopKind::Usage, format!("{e:#}"))))
+    })?;
     let files = GenFiles {
         out: scratch.path().join("model.rs"),
         msl: scratch.path().join("model.metal"),
@@ -688,6 +724,12 @@ fn generate_for(
             inputs_hit: true,
         });
     }
+    // what the constants' files held before this run wrote them stays in the scratch
+    // directory, for a second run that lowers the model for the CPU
+    let flags = GenFlags {
+        io_record: Some(files.scratch.path().join("io.json")),
+        ..plan.flags.clone()
+    };
     let generated = generator::generate(
         &plan.gen_bin,
         &plan.inputs.spec,
@@ -695,14 +737,17 @@ fn generate_for(
         &files.out,
         (backend.gpu().is_some() || zero).then_some(files.eligible.as_path()),
         lowering,
-        &plan.flags,
+        &flags,
         &plan.modules,
         cancel,
     )?;
     // the record only saves the next check the generator run, so failing to write it fails
     // nothing. Inputs that changed while the generator ran may not be what it read, so the
     // key must still match afterwards
+    // a generation that read the environment or a file, printed or wrote one must run again
+    // on the next check, as TLC does all of that each time it starts
     if let Some(k) = &before
+        && generated.effects.is_empty()
         && let Some(digest) = known_digest.or_else(|| digest_task?.join().ok().flatten())
         && input_key().as_ref() == Some(k)
     {
@@ -751,10 +796,20 @@ fn no_cargo(why: &str) -> Stop {
 fn lower_for_cpu(
     plan: &GenPlan,
     files: &zero_rustc::ModelFiles,
-    digest: &str,
+    first: &Generated,
 ) -> Result<Generated, String> {
     let dir = files.lowering_dir();
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    // the first run already wrote and printed what the constants write and print, and this
+    // one reads the files as that one, or the one it replayed, found them
+    let flags = GenFlags {
+        no_effects: true,
+        io_replay: first
+            .io_record
+            .clone()
+            .or_else(|| plan.flags.io_replay.clone()),
+        ..plan.flags.clone()
+    };
     let g = generator::generate(
         &plan.gen_bin,
         &plan.inputs.spec,
@@ -762,18 +817,18 @@ fn lower_for_cpu(
         &files.rust,
         Some(&dir.join("gpu.json")),
         Some((Dialect::C, &files.c)),
-        &plan.flags,
+        &flags,
         &plan.modules,
         None,
     )
-    .map_err(|v| {
+    .map_err(|f| {
         format!(
             "the generator could not lower the model to C: {}",
-            crate::report::describe(&v)
+            crate::report::describe(&f.verdict)
         )
     })?;
     // the lowering must be of the model the cache holds
-    if g.digest != digest {
+    if g.digest != first.digest {
         return Err("the generator wrote another model when asked for its C lowering".to_string());
     }
     Ok(g)
@@ -1222,7 +1277,16 @@ pub fn gen_only(
         flags,
         &bundled.modules_dir(),
         None,
-    )?;
+    );
+    // TLC prints these before it checks the ASSUMEs' outcome
+    let prints = match &g {
+        Ok(g) => &g.prints,
+        Err(f) => &f.prints,
+    };
+    for line in prints {
+        eprintln!("{line}");
+    }
+    let g = g.map_err(|f| *f.verdict)?;
     eprintln!(
         "{}: {}",
         out.display(),
@@ -1301,7 +1365,10 @@ mod tests {
             summary: None,
             gpu_blockers,
             lowered: None,
+            prints: Vec::new(),
+            effects: Vec::new(),
             seconds: 0.0,
+            io_record: None,
         }
     }
 

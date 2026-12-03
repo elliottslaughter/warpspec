@@ -910,6 +910,7 @@ pub(crate) fn cv_tla(c: &CV) -> String {
         Sym::Product(xs) => format!("({})", join(xs, " \\X ")),
         Sym::Cup(xs) => format!("({})", join(xs, " \\cup ")),
         Sym::Diff(a, b) => format!("({} \\ {})", cv_tla(a), cv_tla(b)),
+        Sym::Perms(b) => format!("Permutations({})", cv_tla(b)),
     }
 }
 

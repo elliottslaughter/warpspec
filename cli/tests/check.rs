@@ -3648,6 +3648,131 @@ fn unchanged_inputs_skip_the_generator_and_a_module_edit_reruns_it() {
     assert_eq!(check_with(&lib_arg), (true, 5));
 }
 
+#[test]
+fn a_changed_environment_variable_reaches_ioenv_on_the_next_check() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(
+        dir.path().join("Env.tla"),
+        "---- MODULE Env ----\nEXTENDS IOUtils, TLC\nVARIABLE x\n\
+         ASSUME PrintT(IOEnv.WS_ENV_PROBE)\nASSUME PrintT(IOEnv.RUST_BACKTRACE)\n\
+         Init == x = 0\nNext == x' = x\n====\n",
+    )
+    .expect("write Env.tla");
+    std::fs::write(dir.path().join("Env.cfg"), "INIT Init\nNEXT Next\n").expect("write Env.cfg");
+    let spec = dir.path().join("Env.tla");
+    let check = |value: &str| {
+        let v = json(
+            &warpspec(&[
+                "check",
+                spec.to_str().expect("utf-8 path"),
+                "--cpu",
+                "--json",
+            ])
+            .env("WS_ENV_PROBE", value)
+            // warpspec quiets the generator's backtraces, but IOEnv sees the caller's
+            .env("RUST_BACKTRACE", "1")
+            .output()
+            .expect("run warpspec"),
+        );
+        assert_eq!(v["result"], "ok", "{v}");
+        assert_eq!(v["cache"]["inputs_hit"], false, "{v}");
+        v["prints"].clone()
+    };
+    assert_eq!(check("one"), serde_json::json!(["\"one\"", "\"1\""]));
+    assert_eq!(check("two"), serde_json::json!(["\"two\"", "\"1\""]));
+}
+
+#[test]
+fn prints_before_a_false_assumption_are_kept() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(
+        dir.path().join("Said.tla"),
+        "---- MODULE Said ----\nEXTENDS TLC\nVARIABLE x\n\
+         ASSUME PrintT(\"before\")\nASSUME FALSE\n\
+         Init == x = 0\nNext == x' = x\n====\n",
+    )
+    .expect("write Said.tla");
+    std::fs::write(dir.path().join("Said.cfg"), "INIT Init\nNEXT Next\n").expect("write Said.cfg");
+    let spec = dir.path().join("Said.tla");
+    let check = |extra: &[&str]| {
+        let mut argv = vec!["check", spec.to_str().expect("utf-8 path"), "--cpu"];
+        argv.extend(extra);
+        warpspec(&argv)
+            .current_dir(dir.path())
+            .output()
+            .expect("run warpspec")
+    };
+
+    let out = check(&["--json"]);
+    assert_eq!(out.status.code(), Some(10));
+    let v = json(&out);
+    assert_eq!(v["error"]["message"], "Error: ASSUME 2 is false.", "{v}");
+    assert_eq!(v["prints"], serde_json::json!(["\"before\""]), "{v}");
+
+    let out = check(&[]);
+    assert_eq!(out.status.code(), Some(10));
+    // on the same stream as a passing run's prints, as TLC does
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\n\"before\"\n"), "{stdout}");
+    // the record of what the writes replaced stays in warpspec's own scratch space
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("list the spec's directory")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+}
+
+#[test]
+fn assume_effects_run_on_every_check_and_a_reached_write_stops_the_search() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let write = |name: &str, text: &str| {
+        std::fs::write(dir.path().join(name), text).expect("write spec file");
+    };
+    write(
+        "Effects.tla",
+        "---- MODULE Effects ----\nEXTENDS Naturals, TLC, Json\nVARIABLE x\n\
+         ASSUME PrintT(<<\"seed\", TLCGet(\"config\").seed>>)\n\
+         ASSUME JsonSerialize(\"out.json\", <<1, 2>>)\n\
+         ASSUME JsonDeserialize(\"out.json\") = <<1, 2>>\n\
+         Init == x = 0\nNext == x' = (x + 1) % 4\n\
+         Inv == x < 3 \\/ JsonSerialize(\"late.json\", <<x>>)\n====\n",
+    );
+    write("Effects.cfg", "INIT Init\nNEXT Next\nINVARIANT Inv\n");
+    let spec = dir.path().join("Effects.tla");
+    // file names resolve against the directory warpspec runs in, as against TLC's
+    let check = || {
+        let out = warpspec(&[
+            "check",
+            spec.to_str().expect("utf-8 path"),
+            "--cpu",
+            "--json",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .expect("run warpspec");
+        (out.status.code(), json(&out))
+    };
+
+    for _ in 0..2 {
+        let (code, v) = check();
+        // the generation prints and writes, so it is never served from the cache
+        assert_eq!(v["cache"]["inputs_hit"], false, "{v}");
+        assert_eq!(
+            v["prints"],
+            serde_json::json!(["<<\"seed\", \"0\">>"]),
+            "{v}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("out.json")).expect("out.json"),
+            "[1,2]"
+        );
+        // the invariant's write is reached at x = 3 and stops the search there
+        assert_eq!(code, Some(76), "{v}");
+        assert_eq!(v["result"], "error", "{v}");
+        assert!(!dir.path().join("late.json").exists());
+    }
+}
+
 // shell-script stand-ins for the tools
 #[cfg(unix)]
 #[test]
