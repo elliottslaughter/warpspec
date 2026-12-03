@@ -2508,6 +2508,31 @@ fn leaf_name((var, path): &(String, Vec<Step>)) -> String {
 /// The layout name of the VIEW's value, which no TLA+ variable can take
 const VIEW_PATH: &str = "(VIEW)";
 
+/// Whether `a` reads a state variable, through the definitions it names, as TLC's level
+/// analysis decides whether a definition is a constant
+fn reads_state(g: &Gen, a: &Ast, seen: &mut HashSet<usize>) -> bool {
+    if warpspec_syntax::lower::children(a)
+        .into_iter()
+        .any(|c| reads_state(g, c, seen))
+    {
+        return true;
+    }
+    let (Ast::Ident(n) | Ast::Apply(n, _)) = a else {
+        return false;
+    };
+    let n = g.subst.get(n.as_str()).map_or(n.as_str(), String::as_str);
+    if g.consts.contains_key(n) {
+        return false;
+    }
+    if g.vars.iter().any(|v| v == n) {
+        return true;
+    }
+    match g.defs.get(n) {
+        Some(d) if seen.insert(&d.body as *const Ast as usize) => reads_state(g, &d.body, seen),
+        _ => false,
+    }
+}
+
 /// The view of `n` when it fails on every state, which TLC reports only once it fingerprints
 /// a state the constraints keep: such a state fails `view_ok`, and the one bit is never read
 fn failing_view(n: &str, why: &str, notes: &mut Vec<String>) -> Result<(ViewCode, String)> {
@@ -2544,6 +2569,13 @@ fn view_code<'a>(
 ) -> Result<(ViewCode, String)> {
     let mut cx = Cx::on("s");
     let v = match g.ev(&mut cx, &None, body) {
+        // TLC evaluates a view that reads no variable once, at startup, and rejects it when
+        // that succeeds; one whose evaluation fails stays an expression, failing per state
+        Ok(V::C(_)) if cx.checks.is_empty() && !reads_state(g, body, &mut HashSet::new()) => {
+            bail!(
+                "VIEW {n} reads no variable, and TLC rejects such a view (\"The view function {n} cannot be a constant\")"
+            );
+        }
         Ok(v) if Gen::fingerprint_fails(&v) => {
             return failing_view(n, "TLC cannot fingerprint its value", notes);
         }
@@ -2878,7 +2910,7 @@ mod tests {
     /// cannot fingerprint, stops the run at the first state the constraints keep
     #[test]
     fn view_errors_and_substitutions_follow_tlc() {
-        let main = "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nZero == 0\nPass == x\nNatPair == <<x, Nat>>\nMixed == {TRUE, x}\nPicky == Assert(x < 2, \"bad view\")\nDivZero == 1 \\div 0\nLow == x < 5\nNone == x > 5\nSometimes == IF x = 0 THEN {TRUE} ELSE {TRUE, 1}\nTups == {<<1>>, <<TRUE>>}\nTupRec == {<<1>>, [a |-> 1]}";
+        let main = "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nZero == 0\nPass == x\nNatPair == <<x, Nat>>\nMixed == {TRUE, x}\nPicky == Assert(x < 2, \"bad view\")\nDivZero == 1 \\div 0\nLow == x < 5\nNone == x > 5\nSometimes == IF x = 0 THEN {TRUE} ELSE {TRUE, 1}\nTups == IF x = 0 THEN {<<1>>} ELSE {<<1>>, <<TRUE>>}\nTupRec == IF x = 0 THEN {<<1>>} ELSE {<<1>>, [a |-> 1]}\nNatOnly == Nat";
         let cfg = |rest: &str| format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{rest}");
         let run = |rest: &str| {
             compile_model("view-err", &[("Main", main)], &cfg(rest))
@@ -2887,7 +2919,6 @@ mod tests {
         };
         // (cfg, initial states kept, init error, the view fails everywhere)
         let cases = [
-            ("VIEW Zero\n", 1, false, false),
             ("VIEW Zero\nCONSTANT Zero <- Pass\n", 3, false, false),
             ("VIEW NatPair\n", 0, true, true),
             ("VIEW Mixed\n", 0, true, true),
@@ -2919,8 +2950,20 @@ mod tests {
                 "{v}: {err:?}"
             );
         }
+        // TLC rejects a view that reads no variable once it evaluates, as a constant
+        for v in ["Zero", "NatOnly"] {
+            let Err(err) =
+                compile_model("view-err", &[("Main", main)], &cfg(&format!("VIEW {v}\n")))
+            else {
+                panic!("{v}: a constant view is refused");
+            };
+            assert!(
+                format!("{err:?}").contains("cannot be a constant"),
+                "{v}: {err:?}"
+            );
+        }
         // a typed model value compares with no integer
-        let typed = format!("{main}\nCONSTANT A\nTyped == {{A, 1}}");
+        let typed = format!("{main}\nCONSTANT A\nTyped == {{A, x}}");
         let (m, _) = compile_model(
             "view-err",
             &[("Main", &typed)],
