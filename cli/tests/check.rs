@@ -396,25 +396,24 @@ fn deadlock_exits_11() {
 #[test]
 fn a_pruned_runtime_tree_is_rewritten() {
     let cache = tempfile::tempdir().expect("a temporary directory");
-    let check = |backend: &str| {
+    let check = |spec: &str, backend: &str| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
-        cmd.args([
-            "check",
-            "cli/tests/specs/Jugs.tla",
-            "--cpu",
-            "--cpu-backend",
-            backend,
-            "--json",
-        ])
-        .arg("--cache-dir")
-        .arg(cache.path())
-        .env("WARPSPEC_GEN", generator())
-        .current_dir(repo());
+        cmd.args(["check", spec, "--cpu", "--cpu-backend", backend, "--json"])
+            .arg("--cache-dir")
+            .arg(cache.path())
+            .env("WARPSPEC_GEN", generator())
+            .current_dir(repo());
         json(&cmd.output().expect("run warpspec"))
     };
 
-    let first = check("jit");
-    assert_eq!(first["result"], "violation", "{first}");
+    // only a rustc build reads the tree, so a JIT check never writes it
+    let jit = check("cli/tests/specs/Jugs.tla", "jit");
+    assert_eq!(jit["result"], "violation", "{jit}");
+    assert!(!cache.path().join("runtime").exists());
+
+    // another spec builds the tree, so the racing Jugs checks below each build a runner
+    let first = check("cli/tests/specs/Countdown.tla", "rustc");
+    assert_eq!(first["result"], "deadlock", "{first}");
     let trees: Vec<PathBuf> = std::fs::read_dir(cache.path().join("runtime"))
         .expect("a runtime directory")
         .map(|e| e.expect("an entry").path())
@@ -877,6 +876,10 @@ fn generator_names_what_keeps_a_model_off_the_gpu() {
     );
     assert!(Path::new(msl).exists() && meta.exists());
 
+    // only the C lowering writes the IR, so a refused MSL lowering leaves a `.lir` beside it
+    let lir = Path::new(msl).with_extension("lir");
+    std::fs::write(&lir, "not the generator's").expect("write the file");
+
     // box's 15 records take 124 bits, which Metal's 64-bit integers cannot hold
     let v = generate(
         "specs/regress/VariantMsgs.tla",
@@ -906,6 +909,10 @@ fn generator_names_what_keeps_a_model_off_the_gpu() {
     assert!(
         !Path::new(msl).exists() && !meta.exists(),
         "no MSL, not even the last model's, for a model Metal cannot hold"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&lir).expect("the file beside the MSL"),
+        "not the generator's"
     );
 
     // the eligibility file may not take the MSL metadata's place
@@ -2199,6 +2206,226 @@ fn liveness_and_action_properties_check_with_tlc_exit_codes() {
     assert_eq!(v["result"], "violation");
     assert_eq!(v["violation"]["kind"], "action");
     assert_eq!(v["violation"]["property"], "OnlyInc");
+}
+
+/// SYMMETRY over sequences, functions and variant records holding model values counts as TLC
+/// does, and refuses a value whose image leaves its type. Temporal PROPERTIES under SYMMETRY are
+/// checked over every state, reaching the verdict and lasso the spec has without SYMMETRY
+#[test]
+fn symmetry_nested_values_and_liveness_match_tlc() {
+    const NOTE: &str = "the liveness check ignores SYMMETRY and searches every state";
+    let notes = |v: &Value| v["notes"].to_string();
+    let check = |spec: &str, cfg: &str| {
+        run(&[
+            "check",
+            &format!("specs/regress/{spec}.tla"),
+            &format!("specs/regress/{cfg}.cfg"),
+            "--cpu",
+            "--json",
+        ])
+    };
+    let check_on = |spec: &str, cfg: &str, backend: &str| {
+        run(&[
+            "check",
+            &format!("specs/regress/{spec}.tla"),
+            &format!("specs/regress/{cfg}.cfg"),
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ])
+    };
+    // TLC's counts, on each CPU backend, the zero-rustc ones lowering `canon`'s tables
+    for (spec, want) in [
+        ("SymSeqRec", (62, 131, 10)),
+        ("SymNested", (1648, 4074, 18)),
+        ("SymVariant", (16, 30, 6)),
+        ("SymAcross", (24, 93, 2)),
+        ("SymZeroWidth", (2, 3, 2)),
+        ("SymShapes", (131, 17031, 3)),
+        ("SymShapeSet", (131, 17031, 3)),
+        ("SymEmptySeq", (1, 4, 1)),
+    ] {
+        for backend in ["jit", "c", "rustc"] {
+            let o = run(&[
+                "check",
+                &format!("specs/regress/{spec}.tla"),
+                &format!("specs/regress/{spec}.cfg"),
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ]);
+            let v = json(&o);
+            assert_eq!(o.status.code(), Some(0), "{spec} {backend}: {v}");
+            assert_eq!(v["cpu_backend"], backend, "{spec}: {v}");
+            assert_eq!(counts(&v), want, "{spec} {backend}");
+        }
+    }
+
+    // swapping a and b takes the marker field outside {a}, where TLC counts 3 states
+    let singleton = check("SymSingleton", "SymSingleton");
+    assert_eq!(singleton.status.code(), Some(1), "{}", stdout(&singleton));
+    let msg = |o: &Output| json(o)["error"]["message"].to_string();
+    assert!(
+        msg(&singleton).contains("q.marker: holds a but not its symmetric image b"),
+        "{}",
+        stdout(&singleton)
+    );
+
+    // initial-state, [][A]_v and []P properties: the reduced search checks them, as TLC's does
+    let safety = check("SymLive", "SymLiveSafety");
+    assert_eq!(safety.status.code(), Some(0), "{}", stdout(&safety));
+    let v = json(&safety);
+    assert_eq!(counts(&v), (9, 17, 6));
+    assert!(!notes(&v).contains(NOTE), "{v}");
+
+    // temporal PROPERTIES are checked over every state: the verdict and the lasso are the
+    // spec's without SYMMETRY (TLC's under SYMMETRY differ for SymEdges, SymFairExit and
+    // SymMutexSFStarve), and the counts the reduced search's, as TLC's are, on each CPU backend
+    let dir = target().join(format!("cli-test-sym-live-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create the cfg dir");
+    for (spec, cfg, want, reduced) in [
+        ("SymLive", "SymLiveLive", None, Some((9, 17, 6))),
+        ("SymLive", "SymLiveFail", Some("NeverAllDone"), None),
+        ("SymMutex", "SymMutexWFSome", None, Some((21, 55, 11))),
+        ("SymMutex", "SymMutexWFFreed", None, Some((21, 55, 11))),
+        ("SymMutex", "SymMutexWFStarve", Some("Starve"), None),
+        ("SymMutex", "SymMutexSFStarve", None, Some((21, 55, 11))),
+        ("SymMutex", "SymMutexSFServed", Some("ServedCycles"), None),
+        ("SymEdges", "SymEdges", Some("Prop"), None),
+        ("SymTableau", "SymTableau", Some("Prop"), None),
+        ("SymFairExit", "SymFairExit", None, Some((4, 8, 3))),
+        ("SymReplay", "SymReplay", Some("Prop"), None),
+        ("SymTwist", "SymTwist", Some("Prop"), None),
+    ] {
+        let text =
+            std::fs::read_to_string(repo().join(format!("specs/regress/{cfg}.cfg"))).expect("cfg");
+        assert!(text.contains("SYMMETRY"), "{cfg}");
+        let plain = dir.join(format!("{cfg}.cfg"));
+        let without: String = text
+            .lines()
+            .filter(|l| !l.starts_with("SYMMETRY"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(&plain, without).expect("write the cfg");
+        let concrete = run(&[
+            "check",
+            &format!("specs/regress/{spec}.tla"),
+            plain.to_str().expect("utf-8"),
+            "--cpu",
+            "--json",
+        ]);
+        let vc = json(&concrete);
+        for backend in ["jit", "c", "rustc"] {
+            let sym = check_on(spec, cfg, backend);
+            let vs = json(&sym);
+            assert_eq!(vs["cpu_backend"], backend, "{cfg}: {vs}");
+            assert!(notes(&vs).contains(NOTE), "{cfg} {backend}: {vs}");
+            match want {
+                Some(prop) => {
+                    assert_eq!(sym.status.code(), Some(13), "{cfg} {backend}: {vs}");
+                    assert_eq!(vs["violation"]["property"], prop, "{cfg} {backend}: {vs}");
+                    // the same behavior, state by state, as without SYMMETRY
+                    assert!(
+                        vs["lasso_trace"]["cycle"]
+                            .as_array()
+                            .is_some_and(|c| !c.is_empty()),
+                        "{cfg} {backend}: {vs}"
+                    );
+                    assert_eq!(vs["lasso_trace"], vc["lasso_trace"], "{cfg} {backend}");
+                }
+                None => {
+                    assert_eq!(sym.status.code(), Some(0), "{cfg} {backend}: {vs}");
+                    assert_eq!(Some(counts(&vs)), reduced, "{cfg} {backend}");
+                }
+            }
+            assert_eq!(
+                sym.status.code(),
+                concrete.status.code(),
+                "{cfg} {backend}: {vc}"
+            );
+        }
+    }
+
+    // InvA and InitA hold on x = a, the state of its orbit TLC keeps, and fail on x = b, which
+    // only the search over every state meets: that search reports Live alone, as TLC does.
+    // In SymInitError and SymActError the initial and [][A]_v properties raise an error there,
+    // so that search must not evaluate them at all
+    for spec in ["SymMixed", "SymInitError", "SymActError"] {
+        for backend in ["jit", "c", "rustc"] {
+            let o = check_on(spec, spec, backend);
+            let v = json(&o);
+            assert_eq!(o.status.code(), Some(13), "{spec} {backend}: {v}");
+            assert_eq!(v["violation"]["property"], "Live", "{spec} {backend}: {v}");
+            let lasso = &v["lasso_trace"];
+            assert_eq!(
+                lasso["stem"],
+                serde_json::json!([]),
+                "{spec} {backend}: {v}"
+            );
+            assert_eq!(lasso["cycle"][0]["vars"]["x"], "a", "{spec} {backend}: {v}");
+            assert_eq!(
+                lasso["back_to"],
+                serde_json::json!({"state": 1, "action": "Stuttering"}),
+                "{spec} {backend}"
+            );
+        }
+    }
+
+    // SymTwist's cycle goes through both states of an orbit before it closes
+    let v = json(&check("SymTwist", "SymTwist"));
+    let xs: Vec<&Value> = v["lasso_trace"]["cycle"]
+        .as_array()
+        .expect("a cycle")
+        .iter()
+        .map(|s| &s["vars"]["x"])
+        .collect();
+    assert!(
+        xs.contains(&&serde_json::json!("a")) && xs.contains(&&serde_json::json!("b")),
+        "{v}"
+    );
+    assert_eq!(v["lasso_trace"]["back_to"]["action"], "Flip", "{v}");
+}
+
+/// A generator older than the model's `SYMMETRY` constant, chosen with `WARPSPEC_GEN`, still
+/// gives a model the rustc runner builds and checks: the runner takes a missing `SYMMETRY`
+/// as false, which such a generator, refusing temporal PROPERTIES under SYMMETRY, means
+#[cfg(unix)]
+#[test]
+fn a_model_without_symmetry_const_builds() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let old = dir.path().join("old-gen");
+    // a script is never cached as a generator, so every check runs it
+    std::fs::write(
+        &old,
+        format!(
+            "#!/bin/sh\n\"{}\" \"$@\" || exit $?\n\
+             grep -q '^pub const SYMMETRY' \"$3\" || exit 97\n\
+             grep -v '^pub const SYMMETRY' \"$3\" > \"$3.old\" && mv \"$3.old\" \"$3\"\n",
+            generator().display()
+        ),
+    )
+    .expect("write the stand-in generator");
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755))
+        .expect("make it executable");
+    let o = warpspec(&[
+        "check",
+        "specs/regress/SymSeqRec.tla",
+        "--cpu",
+        "--cpu-backend",
+        "rustc",
+        "--json",
+    ])
+    .env("WARPSPEC_GEN", &old)
+    .output()
+    .expect("run warpspec");
+    let v = json(&o);
+    assert_eq!(o.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (62, 131, 10), "{v}");
 }
 
 #[test]
@@ -3807,32 +4034,30 @@ fn killing_warpspec_kills_its_c_compiler() {
     }
 }
 
-/// `--json` at a terminal never prompts for the Zig download: a C check with no compiler on
-/// PATH stops with the reason in JSON, and `warpspec toolchain --json` reports the refusal,
-/// where a run with progress on that terminal would ask. `script` gives the run a terminal
+/// `--cpu-backend c` with no C compiler on PATH stops with every candidate it tried and how to
+/// get one, downloads nothing into its cache, and never prompts, even on a terminal.
+/// `script` gives the run a terminal
 #[cfg(target_os = "linux")]
 #[test]
-fn json_at_a_terminal_never_asks_to_download_zig() {
+fn c_backend_without_a_compiler_stops_with_a_hint() {
     let script = Path::new("/usr/bin/script");
     assert!(
         script.is_file(),
         "the test runs warpspec on a terminal through script(1)"
     );
-    let dir = fresh_dir("json-at-a-terminal");
+    let dir = fresh_dir("c-without-a-compiler");
     let empty = dir.join("empty-path");
     std::fs::create_dir_all(&empty).expect("dir");
+    // a cache of its own, so no earlier test's model library is found there
     let cache = dir.join("cache");
     let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let at_terminal = |args: &[&str]| -> String {
-        // no compiler on PATH and no CI, so only consent stands between the run and a prompt
         let mut line = vec![
             "/usr/bin/env".to_string(),
             "-u".into(),
             "CI".into(),
             "-u".into(),
             "WARPSPEC_CC".into(),
-            "-u".into(),
-            "WARPSPEC_INSTALL_ZIG".into(),
             format!("PATH={}", empty.display()),
             format!("WARPSPEC_GEN={}", generator().display()),
             env!("CARGO_BIN_EXE_warpspec").into(),
@@ -3848,43 +4073,42 @@ fn json_at_a_terminal_never_asks_to_download_zig() {
             .expect("run script");
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
-
-    let check = at_terminal(&[
+    let check = [
         "check",
         "cli/tests/specs/Jugs.tla",
         "--cpu",
         "--cpu-backend",
         "c",
-        "--json",
-    ]);
-    assert!(!check.contains("[y/N]"), "{check}");
-    let line = check
+    ];
+
+    let json = at_terminal(&[&check[..], &["--json"]].concat());
+    assert!(!json.contains("[y/N]"), "{json}");
+    let line = json
         .lines()
         .rev()
         .find(|l| l.trim_start().starts_with('{'))
-        .unwrap_or_else(|| panic!("a JSON report: {check}"));
+        .unwrap_or_else(|| panic!("a JSON report: {json}"));
     let v: Value = serde_json::from_str(line.trim()).expect("the report parses");
     assert_eq!(v["result"], "stopped", "{v}");
-    assert!(
-        v["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("download: not allowed")),
-        "{v}"
-    );
+    let message = v["error"]["message"].as_str().unwrap_or_default();
+    for candidate in [
+        "clang: not on PATH",
+        "gcc: not on PATH",
+        "cc: not on PATH",
+        "zig: not on PATH",
+    ] {
+        assert!(message.contains(candidate), "{candidate}: {v}");
+    }
+    let hint = v["error"]["hint"].as_str().unwrap_or_default();
+    for word in ["clang", "gcc", "zig", "WARPSPEC_CC", "--cpu-backend jit"] {
+        assert!(hint.contains(word), "{word}: {v}");
+    }
 
-    let toolchain = at_terminal(&["toolchain", "--json"]);
-    assert!(!toolchain.contains("[y/N]"), "{toolchain}");
-    assert!(toolchain.contains("not allowed"), "{toolchain}");
-
-    // the same check with progress on the terminal is the one that asks
-    let human = at_terminal(&[
-        "check",
-        "cli/tests/specs/Jugs.tla",
-        "--cpu",
-        "--cpu-backend",
-        "c",
-    ]);
-    assert!(human.contains("[y/N]"), "{human}");
+    // with progress on the terminal too, it stops rather than asks
+    let human = at_terminal(&check);
+    assert!(!human.contains("[y/N]"), "{human}");
+    assert!(human.contains("no usable C compiler"), "{human}");
+    assert!(!cache.join("toolchains").exists());
 }
 
 /// A check of a model whose state, at `--int-bits 32`, is wider than the 64 words the model
@@ -4791,6 +5015,106 @@ fn each_generators_c_lowering_is_cached_apart() {
         .expect("the lowerings")
         .count();
     assert_eq!(lowerings, 2, "one lowering per generator");
+}
+
+/// The JIT loads the IR the generator wrote beside its C lowering instead of lowering the Rust
+/// model again, and lowers the model itself, to the same counts, when the file is of another
+/// build's IR, was lowered from other generated Rust, or is not IR at all
+#[test]
+fn the_jit_runs_the_generators_ir_or_lowers_the_model_itself() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cache = dir.path().join("cache");
+    let check = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+            .args([
+                "check",
+                "specs/regress/ChooseOrderVar.tla",
+                "--cpu",
+                "--cpu-backend",
+                "jit",
+                "--json",
+            ])
+            .arg("--cache-dir")
+            .arg(&cache)
+            .env("WARPSPEC_GEN", generator())
+            .env_remove("WARPSPEC_CACHE_DIR")
+            .current_dir(repo())
+            .output()
+            .expect("run warpspec");
+        (out.status.code(), json(&out))
+    };
+    let (code, v) = check();
+    assert_eq!((code, counts(&v)), (Some(0), (216, 494, 6)), "{v}");
+    assert_eq!(v["cpu_backend"], "jit", "{v}");
+    let model_dir = Path::new(v["cache"]["dir"].as_str().expect("a model dir")).to_path_buf();
+    let lowering = std::fs::read_dir(model_dir.join("zero"))
+        .expect("the lowering")
+        .next()
+        .expect("one lowering")
+        .expect("a directory entry")
+        .path();
+    let lir = lowering.join("model.lir");
+    let ir: Value =
+        serde_json::from_str(&std::fs::read_to_string(&lir).expect("the generator's IR"))
+            .expect("the IR is JSON");
+    assert!(
+        ir["funcs"].as_array().is_some_and(|f| !f.is_empty()),
+        "{ir}"
+    );
+
+    // the cache hashes the IR with the lowering, so an edited file is regenerated, never run
+    std::fs::write(&lir, "not the IR").expect("write the IR");
+    let (code, v) = check();
+    assert_eq!((code, counts(&v)), (Some(0), (216, 494, 6)), "{v}");
+    assert_eq!(v["cache"]["inputs_hit"], false, "{v}");
+    std::fs::write(&lir, ir.to_string()).expect("restore the IR");
+
+    // the runner, given the files directly, compiles what the IR file holds, so IR with no
+    // functions fails; another build's IR, IR lowered from other generated Rust (the broken
+    // IR, which would fail if the JIT ran it), and a file that is not IR leave the JIT to
+    // lower the model
+    let model = model_dir.join("model.rs");
+    let files = tempfile::tempdir().expect("temp dir");
+    std::fs::copy(lowering.join("model.json"), files.path().join("model.json"))
+        .expect("copy the description");
+    let runner = |text: &str| {
+        std::fs::write(files.path().join("model.lir"), text).expect("write the IR");
+        let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+            .arg("__runner")
+            .arg("--model")
+            .arg(&model)
+            .arg("--description")
+            .arg(files.path().join("model.json"))
+            .args(["--", "gen-cpu-bfs", "--installed", "--threads", "1"])
+            .output()
+            .expect("run the runner");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr),
+        )
+    };
+    let (code, out) = runner(&ir.to_string());
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("\"distinct\":216"), "{out}");
+    let mut empty = ir.clone();
+    empty["funcs"] = Value::Array(Vec::new());
+    let (code, out) = runner(&empty.to_string());
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("successors"), "{out}");
+    let mut other = ir.clone();
+    other["format"] = Value::String("0000000000000000".into());
+    let mut foreign = empty.clone();
+    foreign["source"] = Value::String("0".repeat(64));
+    for text in [
+        other.to_string(),
+        foreign.to_string(),
+        "not the IR".to_string(),
+    ] {
+        let (code, out) = runner(&text);
+        assert_eq!(code, Some(0), "{out}");
+        assert!(out.contains("\"distinct\":216"), "{out}");
+    }
 }
 
 /// A generator from before `--emit-c` stops a zero-rustc check with what to do, not with

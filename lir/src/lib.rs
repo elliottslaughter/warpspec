@@ -22,6 +22,7 @@ pub mod ir;
 pub mod meta;
 mod msl_trace;
 pub mod rust;
+pub mod wire;
 
 pub use c::{Dialect, emit};
 pub use cabi::lower_library;
@@ -33,6 +34,8 @@ pub use rust::lower;
 #[derive(Clone, Debug)]
 pub struct Lowered {
     pub code: String,
+    /// The module `code` was written from, which `wire` writes for the backends that load it
+    pub module: ir::Module,
     pub meta: ModelMeta,
     /// Why the backend cannot run the liveness pass the cfg's PROPERTIES need, if it cannot
     pub live_off: Option<LiveOff>,
@@ -45,8 +48,8 @@ pub enum LiveOff {
     Backend,
     /// The atoms are outside what the lowering translates, for the reason given
     Atoms(String),
-    /// The cfg has a SYMMETRY, by which Metal's pass does not reduce its graph (the CPU's
-    /// does, for the initial and `[][A]_v` conjuncts the generator allows with one)
+    /// The cfg has a SYMMETRY: Metal's pass does not search twice, by orbits for the counts and
+    /// by states for the temporal checks, as the CPU's does
     Symmetry,
 }
 
@@ -57,7 +60,7 @@ impl LiveOff {
             LiveOff::Backend => format!("the {} backend has no liveness pass", dialect.backend()),
             LiveOff::Atoms(why) => why.clone(),
             LiveOff::Symmetry => {
-                "the Metal liveness pass does not reduce its graph by the cfg's SYMMETRY".into()
+                "the Metal liveness pass does not check the temporal PROPERTIES of a cfg with a SYMMETRY over every state".into()
             }
         }
     }
@@ -104,9 +107,8 @@ pub fn lower_model(src: &str, name: &str, dialect: Dialect) -> Result<Lowered, B
         ir::Liveness::Off => (None, None),
         _ if !has_pass => unsupported(LiveOff::Backend),
         ir::Liveness::Unsupported(why) => unsupported(LiveOff::Atoms(why.clone())),
-        // the CPU pass checks a SYMMETRY model's initial and `[][A]_v` PROPERTIES (the
-        // generator refuses temporal ones) over the reduced graph; the Metal recording keeps
-        // every state
+        // the CPU pass counts a SYMMETRY model by orbits and checks its temporal PROPERTIES
+        // over every state, which Metal's does not do
         ir::Liveness::Lowered(_) if module.meta.symmetry && dialect == Dialect::Msl => {
             unsupported(LiveOff::Symmetry)
         }
@@ -116,9 +118,11 @@ pub fn lower_model(src: &str, name: &str, dialect: Dialect) -> Result<Lowered, B
             Err(e) => unsupported(LiveOff::Atoms(e)),
         },
     };
+    let meta = ModelMeta::new(name, &module.meta, liveness);
     Ok(Lowered {
         code,
-        meta: ModelMeta::new(name, &module.meta, liveness),
+        module,
+        meta,
         live_off,
     })
 }

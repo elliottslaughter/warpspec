@@ -95,7 +95,7 @@ INVARIANTS TypeOK MutualExclusion
 - Give every variable a type in a `TypeOK`-style invariant (`x \in S`, `f \in [D -> R]`, `s \in Seq(S)` together with a length bound such as `Len(s) <= 3`, `m \in SUBSET Msgs`). Otherwise the generator infers types from Init and Next.
 - Keep the state finite. Bound counters with a `CONSTRAINT` (`StateConstraint == clock[p] <= MaxClock`) or in `TypeOK`. An unbounded integer gets 5 bits (`--int-bits N` widens it), and a value outside its type is reported as `encoding_overflow`.
 - Use model values (`p1`, `p2`) for process ids, and `SYMMETRY` in the cfg to cut the state space when the processes are interchangeable.
-- Liveness properties, `WF`/`SF` fairness, and initial/action `PROPERTY` checks run on the CPU (`--cpu`, or pass `--skip-liveness` for safety only / GPU runs). Liveness under `SYMMETRY` and `VIEW` are refused.
+- Liveness properties, `WF`/`SF` fairness, and initial/action `PROPERTY` checks run on the CPU (`--cpu`, or pass `--skip-liveness` for safety only / GPU runs). Under `SYMMETRY`, temporal properties are checked over every state, so their verdict and counterexample can differ from TLC's (TLC checks the reduced graph, which can miss or invent violations); counts still match TLC's reduced search. `VIEW` is refused.
 - `CommunityModules`, `TLCExt` and `Randomization` are built in; use `--lib DIR` only for local or custom extra modules.
 - A `generation` error names the construct the generator couldn't lower. Rewrite that expression in plainer TLA+ (an explicit set, a bounded quantifier, no unbounded `Seq(S)` membership without a length bound) and rerun.
 

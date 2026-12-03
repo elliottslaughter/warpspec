@@ -67,8 +67,9 @@ struct Args {
     #[arg(long)]
     emit_cuda: Option<PathBuf>,
     /// Also lower the model to a C99 model library for the CPU runner, which a C compiler
-    /// builds with no rustc: writes this .c file and its metadata and state layout beside it
-    /// as .json, unless the lowering refuses the model, which --gpu-eligibility then says why
+    /// builds with no rustc: writes this .c file, its metadata and state layout beside it as
+    /// .json and the IR it was written from as .lir (which the CPU JIT loads), unless the
+    /// lowering refuses the model, which --gpu-eligibility then says why
     #[arg(long)]
     emit_c: Option<PathBuf>,
     /// Write what keeps the model off the GPU here, as `{"blockers": [...]}` (warpspec-lir's
@@ -2159,6 +2160,16 @@ fn file_identity(p: &Path) -> PathBuf {
     }
 }
 
+/// Removes an output an earlier run left at `p`, if there is one
+fn remove_stale(p: &Path) -> Result<()> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            bail!("remove the stale {}: {e}", p.display())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Refuses outputs that would overwrite an input or each other, each `(flag, path)`
 fn distinct_outputs(inputs: &[(&str, &Path)], outputs: &[(&str, &Path)]) -> Result<()> {
     for (i, (flag, path)) in outputs.iter().enumerate() {
@@ -2205,13 +2216,21 @@ fn main() -> Result<()> {
         .map(|(_, p)| p.with_extension("json"))
         .collect();
     let mut outputs: Vec<(&str, &Path)> = vec![("OUT", args.out.as_path())];
-    for ((dialect, code), meta) in lowerings.iter().zip(&metas) {
+    // the C lowering also writes the IR it was written from, which the CPU JIT loads
+    let lirs: Vec<Option<PathBuf>> = lowerings
+        .iter()
+        .map(|(d, p)| (*d == Dialect::C).then(|| p.with_extension("lir")))
+        .collect();
+    for (((dialect, code), meta), lir) in lowerings.iter().zip(&metas).zip(&lirs) {
         let (flag, of_meta) = match dialect {
             Dialect::Msl => ("--emit-msl", "--emit-msl's metadata"),
             Dialect::Cuda => ("--emit-cuda", "--emit-cuda's metadata"),
             Dialect::C => ("--emit-c", "--emit-c's metadata"),
         };
         outputs.extend([(flag, code.as_path()), (of_meta, meta.as_path())]);
+        if let Some(lir) = lir {
+            outputs.push(("--emit-c's IR", lir.as_path()));
+        }
     }
     outputs.extend(
         args.gpu_eligibility
@@ -2273,6 +2292,15 @@ fn main() -> Result<()> {
         match lowered {
             Ok(low) => {
                 std::fs::write(path, &low.code)?;
+                // the IR only saves its readers a lowering, so a module the file cannot hold
+                // leaves none, and they lower the Rust model themselves
+                if *dialect == Dialect::C {
+                    let lir = path.with_extension("lir");
+                    match warpspec_lir::wire::to_string(&low.module, &src) {
+                        Some(text) => std::fs::write(&lir, text)?,
+                        None => remove_stale(&lir)?,
+                    }
+                }
                 let mut meta = serde_json::to_value(&low.meta)?;
                 // the state layout rides along, so a GPU backend decodes a counterexample
                 // without compiling the Rust model's decoders; one the decoder cannot describe
@@ -2292,14 +2320,14 @@ fn main() -> Result<()> {
                 refused.push((*dialect, live));
             }
             Err(b) => {
-                // a caller that loads the paths must not find an earlier model's code there
-                for p in [path.to_path_buf(), path.with_extension("json")] {
-                    match std::fs::remove_file(&p) {
-                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                            bail!("remove the stale {}: {e}", p.display())
-                        }
-                        _ => {}
-                    }
+                // a caller that loads the paths must not find an earlier model's code there;
+                // only the C lowering writes the IR, so only it removes a `.lir`
+                let lir = (*dialect == Dialect::C).then(|| path.with_extension("lir"));
+                for p in [path.to_path_buf(), path.with_extension("json")]
+                    .into_iter()
+                    .chain(lir)
+                {
+                    remove_stale(&p)?;
                 }
                 // a model library whose liveness atoms do not lower keeps the model off the
                 // library, said once per PROPERTY; any other refusal stands alone, since the
@@ -3409,8 +3437,8 @@ mod tests {
         );
     }
 
-    /// A variant record compared with or tested against what TLC stops on, or permuted by a
-    /// SYMMETRY in a field, is refused rather than given a value TLC never computes
+    /// A variant record compared with or tested against what TLC stops on is refused rather
+    /// than given a value TLC never computes
     #[test]
     fn variant_records_refuse_what_tlc_stops_on() {
         let main = |extra: &str, inv: &str| {
@@ -3440,12 +3468,6 @@ mod tests {
                 main("", "m \\in [d -> Nat] \\/ m.who \\in P"),
                 cfg.to_string(),
                 "membership of a record whose fields vary",
-            ),
-            (
-                "varsymmetry",
-                main("Perms == Permutations(P)", "TRUE"),
-                format!("{cfg}SYMMETRY Perms\n"),
-                "SYMMETRY permutes field who",
             ),
             // TLC: comparing a record with a Boolean is an error, which the arm for Booleans
             // must not take as unequal

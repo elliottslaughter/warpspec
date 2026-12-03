@@ -158,8 +158,8 @@ pub struct ModelAbiMeta {
     /// The cfg's CHECK_DEADLOCK
     pub check_deadlock: bool,
     /// Whether the model reduces by SYMMETRY, through `canonicalize` or `fingerprint` or by
-    /// emitting orbit representatives. The runner refuses liveness checks with it, since a
-    /// cycle through symmetric states need not be a cycle of any behavior
+    /// emitting orbit representatives. The runner refuses a library's temporal PROPERTIES with
+    /// it; only a generated model's are checked, over every state
     pub has_symmetry: bool,
     /// Whether the model fingerprints a VIEW through `fingerprint`; describes the model, and
     /// the runner does not read it
@@ -484,6 +484,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         name,
         code,
         check_deadlock: m.check_deadlock,
+        symmetry: m.has_symmetry,
         init_generated: m.init_generated,
         invariant_names,
         inv_eval_error: INV_EVAL_ERROR,
@@ -492,9 +493,6 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         slot_names,
         live,
     }));
-
-    // the generator refuses these too
-    ensure!(!(m.has_symmetry && !meta.live.checks.is_empty()), "temporal PROPERTIES under SYMMETRY are not supported (the quotient graph's cycles are not behaviors)");
 
     let mut init = InitSink { words: m.words, states: Vec::new(), bad: None };
     // SAFETY: the ABI's init contract; `init` outlives the call
@@ -1441,11 +1439,12 @@ mod tests {
         refuse(&|_, m| m.name = StrRef { ptr: b"\xff".as_ptr(), len: 1 }, "name is not UTF-8");
         assert!(unsafe { install(std::ptr::null(), None, ModelCode::Library(0)) }.is_err());
 
-        // a liveness check of a symmetry-reduced graph could pass on a cycle no behavior has
+        // temporal PROPERTIES under SYMMETRY load: `liveness.rs` checks them over every state
         let vt = Bridge::<generated::live_weak::Params>::vtable(true).cast_mut();
         unsafe { (*(*vt).meta.cast_mut()).has_symmetry = true };
-        let err = unsafe { install(vt, None, ModelCode::Library(0)) }.unwrap_err();
-        assert!(format!("{err:#}").contains("under SYMMETRY are not supported"), "{err:#}");
+        // parsed, not installed, so no other test's model is replaced
+        let loaded = unsafe { parse(vt, None, ModelCode::Library(0)) }.expect("a symmetric liveness model");
+        assert!(loaded.meta.symmetry && !loaded.meta.live.checks.is_empty());
     }
 
     unsafe extern "C" fn zero_fingerprint(_: *mut c_void, _: *const u64) -> u64 {
