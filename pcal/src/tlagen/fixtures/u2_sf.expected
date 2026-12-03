@@ -1,0 +1,108 @@
+CONSTANT defaultInitValue
+VARIABLES pc, alpha_variable, beta_variable, gamma_variable, delta_variable, 
+          epsilon_variable, zeta_variable, eta_variable, theta, q, stack
+
+(* define statement *)
+Sum == alpha_variable + beta_variable
+Ok == /\ Sum >= 0
+      /\ q = q
+
+VARIABLES amount, old
+
+vars == << pc, alpha_variable, beta_variable, gamma_variable, delta_variable, 
+           epsilon_variable, zeta_variable, eta_variable, theta, q, stack, 
+           amount, old >>
+
+Init == (* Global variables *)
+        /\ alpha_variable = 0
+        /\ beta_variable = 1
+        /\ gamma_variable = 2
+        /\ delta_variable = 3
+        /\ epsilon_variable = 4
+        /\ zeta_variable = 5
+        /\ eta_variable = 6
+        /\ theta = defaultInitValue
+        /\ q = <<>>
+        (* Procedure Add *)
+        /\ amount = 0
+        /\ old = amount
+        /\ stack = << >>
+        /\ pc = "s1"
+
+a1 == /\ pc = "a1"
+      /\ alpha_variable' = alpha_variable + amount
+      /\ IF amount > 1
+            THEN /\ theta' = amount
+            ELSE /\ TRUE
+                 /\ theta' = theta
+      /\ pc' = "a2"
+      /\ UNCHANGED << beta_variable, gamma_variable, delta_variable, 
+                      epsilon_variable, zeta_variable, eta_variable, q, stack, 
+                      amount, old >>
+
+a2 == /\ pc = "a2"
+      /\ pc' = Head(stack).pc
+      /\ old' = Head(stack).old
+      /\ amount' = Head(stack).amount
+      /\ stack' = Tail(stack)
+      /\ UNCHANGED << alpha_variable, beta_variable, gamma_variable, 
+                      delta_variable, epsilon_variable, zeta_variable, 
+                      eta_variable, theta, q >>
+
+Add == a1 \/ a2
+
+s1 == /\ pc = "s1"
+      /\ /\ amount' = 5
+         /\ stack' = << [ procedure |->  "Add",
+                          pc        |->  "s2",
+                          old       |->  old,
+                          amount    |->  amount ] >>
+                      \o stack
+      /\ old' = amount'
+      /\ pc' = "a1"
+      /\ UNCHANGED << alpha_variable, beta_variable, gamma_variable, 
+                      delta_variable, epsilon_variable, zeta_variable, 
+                      eta_variable, theta, q >>
+
+s2 == /\ pc = "s2"
+      /\ Assert(alpha_variable + beta_variable + gamma_variable + delta_variable > epsilon_variable, 
+                "Failure of assertion at line 22, column 7.")
+      /\ pc' = "s3"
+      /\ UNCHANGED << alpha_variable, beta_variable, gamma_variable, 
+                      delta_variable, epsilon_variable, zeta_variable, 
+                      eta_variable, theta, q, stack, amount, old >>
+
+s3 == /\ pc = "s3"
+      /\ alpha_variable' = alpha_variable + 1
+      /\ beta_variable' = alpha_variable'
+      /\ q' = Append(q, alpha_variable' = 1)
+      /\ pc' = "s4"
+      /\ UNCHANGED << gamma_variable, delta_variable, epsilon_variable, 
+                      zeta_variable, eta_variable, theta, stack, amount, old >>
+
+s4 == /\ pc = "s4"
+      /\ IF alpha_variable < 3
+            THEN /\ \/ /\ alpha_variable' = alpha_variable + 1
+                       /\ UNCHANGED <<beta_variable, gamma_variable>>
+                    \/ /\ TRUE
+                       /\ UNCHANGED <<alpha_variable, beta_variable, gamma_variable>>
+                    \/ /\ beta_variable' = 0
+                       /\ gamma_variable' = 1
+                       /\ UNCHANGED alpha_variable
+                 /\ pc' = "s4"
+            ELSE /\ pc' = "Done"
+                 /\ UNCHANGED << alpha_variable, beta_variable, gamma_variable >>
+      /\ UNCHANGED << delta_variable, epsilon_variable, zeta_variable, 
+                      eta_variable, theta, q, stack, amount, old >>
+
+(* Allow infinite stuttering to prevent deadlock on termination. *)
+Terminating == pc = "Done" /\ UNCHANGED vars
+
+Next == Add \/ s1 \/ s2 \/ s3 \/ s4
+           \/ Terminating
+
+Spec == /\ Init /\ [][Next]_vars
+        /\ WF_vars(Next)
+
+Termination == <>(pc = "Done")
+

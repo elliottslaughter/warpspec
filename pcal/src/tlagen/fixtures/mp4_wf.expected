@@ -1,0 +1,21 @@
+VARIABLE x
+
+vars == << x >>
+
+ProcSet == (1..2) \cup {0}
+
+Init == (* Global variables *)
+        /\ x = 0
+
+Inc(self) == x' = x + 1
+
+Reset == /\ x > 3
+         /\ x' = 0
+
+Next == Reset
+           \/ (\E self \in 1..2: Inc(self))
+
+Spec == /\ Init /\ [][Next]_vars
+        /\ \A self \in 1..2 : WF_vars(Inc(self))
+        /\ WF_vars(Reset)
+

@@ -1,0 +1,36 @@
+VARIABLES pc, x, local
+
+vars == << pc, x, local >>
+
+ProcSet == ({"w1", "w2"})
+
+Init == (* Global variables *)
+        /\ x = 0
+        (* Process Worker *)
+        /\ local = [self \in {"w1", "w2"} |-> 0]
+        /\ pc = [self \in ProcSet |-> "w1"]
+
+w1(self) == /\ pc[self] = "w1"
+            /\ local' = [local EXCEPT ![self] = x]
+            /\ pc' = [pc EXCEPT ![self] = "w2"]
+            /\ x' = x
+
+w2(self) == /\ pc[self] = "w2"
+            /\ x' = local[self] + 1
+            /\ pc' = [pc EXCEPT ![self] = "w3"]
+            /\ local' = local
+
+w3(self) == /\ pc[self] = "w3"
+            /\ x' = 0
+            /\ pc' = [pc EXCEPT ![self] = "Done"]
+            /\ local' = local
+
+Worker(self) == w1(self) \/ w2(self) \/ w3(self)
+
+Next == (\E self \in {"w1", "w2"}: Worker(self))
+
+Spec == /\ Init /\ [][Next]_vars
+        /\ WF_vars(Next)
+
+Termination == <>(\A self \in ProcSet: pc[self] = "Done")
+

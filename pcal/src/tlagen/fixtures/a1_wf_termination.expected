@@ -1,0 +1,31 @@
+VARIABLES pc, x, f
+
+vars == << pc, x, f >>
+
+Init == (* Global variables *)
+        /\ x \in {1, 2}
+        /\ f = [i \in 1..2 |-> 0]
+        /\ pc = "a"
+
+a == /\ pc = "a"
+     /\ f' = [f EXCEPT ![1] = x + 1]
+     /\ pc' = "b"
+     /\ x' = x
+
+b == /\ pc = "b"
+     /\ \E y \in {3, 4}:
+          x' = y
+     /\ pc' = "Done"
+     /\ f' = f
+
+(* Allow infinite stuttering to prevent deadlock on termination. *)
+Terminating == pc = "Done" /\ UNCHANGED vars
+
+Next == a \/ b
+           \/ Terminating
+
+Spec == /\ Init /\ [][Next]_vars
+        /\ WF_vars(Next)
+
+Termination == <>(pc = "Done")
+

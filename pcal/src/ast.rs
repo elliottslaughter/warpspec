@@ -465,6 +465,13 @@ impl AstPrinter {
         p.out
     }
 
+    /// Any node as its `toString` prints it, as pcal.trans's bug reports quote nodes
+    pub fn print_node<T: JPrint + ?Sized>(params: &Params, node: &T) -> String {
+        let mut p = Self::new(params);
+        node.jprint(&mut p);
+        p.out
+    }
+
     fn s(&mut self, s: &str) {
         self.out.push_str(s);
     }
