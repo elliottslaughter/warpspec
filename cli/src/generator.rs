@@ -36,11 +36,8 @@ pub struct GenFlags {
 pub struct Generated {
     /// Lowercase hex SHA-256 of the model's source
     pub digest: String,
-    /// The generator's `note:` lines other than unchecked ASSUMEs, such as liveness skipped
+    /// The generator's `note:` lines, such as liveness skipped
     pub notes: Vec<String>,
-    /// ASSUMEs the generator could not evaluate (`ASSUME at <where> not checked: why`), which TLC
-    /// checks before the search; a pass holds only if they are TRUE
-    pub unchecked_assumptions: Vec<String>,
     /// Words, slots, initial states and whether deadlock is checked
     pub summary: Option<String>,
     /// What keeps the model off the backend the run lowered it for (a GPU, or the zero-rustc
@@ -271,11 +268,11 @@ fn run(
     }
 
     let text = strip_ansi(&stderr);
-    let (unchecked_assumptions, notes) = sort_notes(
-        text.lines()
-            .filter_map(|l| l.strip_prefix("note: "))
-            .map(str::to_string),
-    );
+    let notes = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("note: "))
+        .map(str::to_string)
+        .collect();
     // `<out>: 4 words, 45 slots, 1 initial states, deadlock check true`
     let summary = text
         .lines()
@@ -304,7 +301,6 @@ fn run(
     Ok(Generated {
         digest: hex(&Sha256::digest(&source)),
         notes,
-        unchecked_assumptions,
         summary,
         gpu_blockers,
         lowered,
@@ -511,14 +507,6 @@ pub fn input_key(
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Splits the generator's notes (its `note: ` lines without the prefix) into the ASSUMEs it
-/// could not evaluate and everything else, in order
-fn sort_notes(notes: impl IntoIterator<Item = String>) -> (Vec<String>, Vec<String>) {
-    notes
-        .into_iter()
-        .partition(|n| n.starts_with("ASSUME ") && n.contains(" not checked"))
 }
 
 /// The SHA-256 a C lowering `c` and its description `desc` are cached under

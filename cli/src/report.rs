@@ -99,8 +99,6 @@ pub struct Draft {
     pub prints: Vec<String>,
     /// Why the check did not run on its GPU backend, when it could not
     pub gpu_ineligible: Option<Ineligible>,
-    /// ASSUMEs the generator left unchecked, which TLC would evaluate
-    pub unchecked_assumptions: Vec<String>,
     pub model_summary: Option<String>,
     pub cache: Option<CacheInfo>,
     pub timings: Timings,
@@ -144,7 +142,6 @@ impl Draft {
             notes: Vec::new(),
             prints: Vec::new(),
             gpu_ineligible: None,
-            unchecked_assumptions: Vec::new(),
             model_summary: None,
             cache: None,
             timings: Timings::default(),
@@ -236,7 +233,6 @@ impl Report {
             "notes": self.draft.notes,
             "prints": self.draft.prints,
             "gpu_ineligible": self.draft.gpu_ineligible,
-            "unchecked_assumptions": self.draft.unchecked_assumptions,
             "model": self.draft.model_summary,
             "cache": self.draft.cache.as_ref().map(|c| json!({ "key": c.key, "inputs_hit": c.inputs_hit, "hit": c.hit, "dir": c.dir.as_ref().map(|d| d.display().to_string()) })),
             "timings": {
@@ -328,11 +324,6 @@ impl Report {
         match &self.verdict {
             Verdict::Passed(s) => {
                 print_stats(s);
-                for a in &self.draft.unchecked_assumptions {
-                    println!(
-                        "Warning: {a}. TLC evaluates every ASSUME first, so this result holds only if it is TRUE."
-                    );
-                }
             }
             Verdict::Paused { stats, checkpoint } => {
                 println!("{}", describe(&self.verdict));
@@ -345,11 +336,6 @@ impl Report {
             Verdict::Simulated => {
                 if let Some(sim) = &self.draft.simulation {
                     print_simulation(sim);
-                }
-                for a in &self.draft.unchecked_assumptions {
-                    println!(
-                        "Warning: {a}. TLC evaluates every ASSUME first, so this result holds only if it is TRUE."
-                    );
                 }
             }
             Verdict::Stopped(s) => {

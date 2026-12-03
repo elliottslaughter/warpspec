@@ -4,7 +4,6 @@
 //! - contents: [2 keys -> -31..31]
 //!
 //! Notes:
-//! - ASSUME at line 19, col 8 to line 20, col 22 of module DieHarder not checked: cannot enumerate the infinite set Nat
 //! - contents["j1"]: no upper bound; encoded up to 31 (overflow is detected)
 //! - contents["j2"]: no upper bound; encoded up to 31 (overflow is detected)
 //! - contents["j1"]: Next steps past the invariant's 0..31; encoded as -31..31 so the violation is checked

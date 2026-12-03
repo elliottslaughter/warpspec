@@ -982,10 +982,11 @@ fn checked<'a>(g: &Gen<'a>, named: &'a HashMap<String, Ast>, n: &str) -> Option<
 
 /// Checks the ASSUMEs of the root module and of those it extends, as TLC does before it
 /// computes a state (it skips those of instantiated modules). One that stages to FALSE is
-/// refused; so is one that calls an operator TLC implements in Java the generator refuses,
-/// and with `strict`, one that does not stage to a constant. Otherwise such an ASSUME is
-/// left unchecked and named in the returned notes
-fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result<Vec<String>> {
+/// refused with TLC's words; so is one that calls an operator TLC implements in Java the
+/// generator refuses, one whose evaluation fails as TLC's does, and with `strict`, one that
+/// does not stage to a constant. Any other ASSUME the generator cannot evaluate refuses the
+/// model as unsupported, since a search that ran without it could pass where TLC fails
+fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result<()> {
     // TLC computes its constant definitions before the ASSUMEs, so what they print, draw
     // and write comes first; one it cannot compute is computed at its use instead
     g.builtins.set_startup(true);
@@ -993,7 +994,6 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result
         let _ = g.ev(&mut Cx::default(), &None, &Ast::Ident(n.clone()));
     }
     g.builtins.set_startup(false);
-    let mut notes = Vec::new();
     for m in modules {
         for a in &m.assumes {
             let at = format!("{} of module {}", a.range, m.name);
@@ -1045,10 +1045,18 @@ fn check_assumes<'a>(g: &Gen<'a>, modules: &'a [Module], strict: bool) -> Result
                 g.builtins.stash_io();
                 bail!("ASSUME at {at}: {why}");
             }
-            notes.push(format!("ASSUME at {at} not checked: {why}"));
+            // not TLC's error, so the message must not start as `Assumption` or `ASSUME`,
+            // which warpspec reports as TLC's exit 10; leaving it unchecked would let a FALSE
+            // one pass, and no corpus model relies on one the generator cannot evaluate
+            bail!(
+                "unsupported: the generator cannot evaluate the ASSUME at {at} ({why}), and TLC \
+                 checks every ASSUME before any state, so the check stops rather than pass \
+                 without it; rewrite it as a constant expression the generator evaluates, or \
+                 check it with TLC"
+            );
         }
     }
-    Ok(notes)
+    Ok(())
 }
 
 /// The definitions TLC computes before the ASSUMEs that print, draw, or read or write a file
@@ -2020,7 +2028,7 @@ fn compile_staged(
         .into_iter()
         .map(String::from)
         .collect();
-    let assume_notes = check_assumes(&g, &modules, no_behavior)?;
+    check_assumes(&g, &modules, no_behavior)?;
     check_substitutes(&g, &cfg.substitutions, &root_constants)?;
     // TLC's registers keep what the ASSUMEs set, so Init and the search start from them
     for (i, v) in g.builtins.int_registers() {
@@ -2067,7 +2075,7 @@ fn compile_staged(
     // a PROPERTY that is []P for a state predicate P is an invariant to TLC as well; the
     // rest is split by liveness.rs into initial predicates, action properties and temporal
     // formulas, all checked by the liveness pass
-    let mut notes = assume_notes;
+    let mut notes = Vec::new();
     let mut prop_invs: Vec<(String, &Ast, Env)> = Vec::new();
     let mut unchecked = Vec::new();
     let mut live = liveness::Live {

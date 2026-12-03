@@ -10315,6 +10315,11 @@ impl<'a> Gen<'a> {
                 }
             }
             Ast::SetFilter(b, _) => &b.set,
+            // TLC makes `[D -> R]` from the values of D and R
+            Ast::FuncSet(d, c) => {
+                self.ev(cx, env, d)?;
+                &**c
+            }
             Ast::Ident(n) => {
                 return match self.global_set_def(env, n) {
                     Some(body) => self.ev_set_parts(cx, &None, body),
@@ -10408,6 +10413,8 @@ impl<'a> Gen<'a> {
         match s {
             Ast::Prefix("SUBSET", _) => true,
             Ast::SetFilter(b, _) => !b.tuple && b.names.len() == 1,
+            // `[D -> {n \in Nat : P}]`: TLC keeps the codomain unlisted and tests each value
+            Ast::FuncSet(_, c) => self.set_syntax(env, c),
             Ast::Ident(n) => self.global_set_def(env, n).is_some(),
             _ => false,
         }
@@ -10467,12 +10474,58 @@ impl<'a> Gen<'a> {
                     .unwrap_or(V::C(CV::Bool(false)));
                 Ok(Some(self.and(cx, inside, p)?))
             }
+            Ast::FuncSet(d, c) => self.mem_fn_set(cx, env, x, d, c, &mem_in).map(Some),
             Ast::Ident(n) => match self.global_set_def(env, n) {
                 Some(body) => self.mem_through(cx, &None, x, body),
                 None => Ok(None),
             },
             _ => Ok(None),
         }
+    }
+
+    /// `x \in [d -> c]` for a codomain `c` with no value, as TLC tests a function against a
+    /// set of functions: its domain against `d`, then each of its values against `c` in domain
+    /// order, testing none past the first outside, with `mem_in` testing one value
+    fn mem_fn_set(
+        &self,
+        cx: &mut Cx,
+        env: &Env<'a>,
+        x: &V,
+        d: &'a Ast,
+        c: &'a Ast,
+        mem_in: &dyn Fn(&mut Cx, &Env<'a>, &V, &'a Ast) -> R<V>,
+    ) -> R<V> {
+        let V::C(d) = self.ev(cx, env, d)? else {
+            return Err(format!(
+                "membership in a function set over a runtime domain whose codomain {c:?} is not listed"
+            ));
+        };
+        let g = match graph(x) {
+            Some(g) => g,
+            // a constant that is no function is outside, as `Sym::FuncSet` in `mem_sym` holds
+            None if matches!(x, V::C(_)) => return Ok(V::C(CV::Bool(false))),
+            None => {
+                return Err(format!(
+                    "membership of a runtime value {x:?} in a function set whose codomain {c:?} is not listed"
+                ));
+            }
+        };
+        let dom = CV::set(g.iter().map(|(k, _)| k.clone()).collect());
+        if !crate::cv::set_eq(&dom, &d)? {
+            return Ok(V::C(CV::Bool(false)));
+        }
+        let mut g = g;
+        g.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let mut acc = V::C(CV::Bool(true));
+        for (_, v) in g {
+            if matches!(acc, V::C(CV::Bool(false))) {
+                break;
+            }
+            let reached = acc.clone();
+            let inside = self.test_reached(cx, &reached, |cx| mem_in(cx, env, &v, c))?;
+            acc = self.and(cx, acc, inside)?;
+        }
+        Ok(acc)
     }
 
     pub fn bind_let(&self, env: &Env<'a>, defs: &'a [Rc<Def>]) -> Env<'a> {

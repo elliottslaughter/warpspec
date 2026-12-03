@@ -906,18 +906,6 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock) {
         )),
         v => failure(out, v, draft.trace_text.as_deref(), dfid),
     }
-    // not a TLC warning but a condition on the verdict, so -nowarning keeps it
-    {
-        for a in &draft.unchecked_assumptions {
-            out.push(Msg::new(
-                CODE_GENERAL,
-                Class::Warning,
-                format!(
-                    "{a}. TLC evaluates every ASSUME first, so this result holds only if it is TRUE."
-                ),
-            ));
-        }
-    }
     if let Some(s) = counted
         && dfid
     {

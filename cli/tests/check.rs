@@ -3015,32 +3015,55 @@ fn skill_example_passes_and_its_documented_bug_is_caught() {
 }
 
 #[test]
-fn unchecked_assumption_is_reported_on_a_pass() {
-    // TLC holds this ASSUME, testing the membership without listing Nat, which the generator
-    // cannot evaluate
+fn function_set_assumes_are_checked_and_an_unevaluable_one_stops() {
+    // TLC tests `Cap \in [{"a"} -> {n \in Nat : n > 0}]` without listing Nat, as the
+    // generator now does: each value against the filter
     let out = run(&[
         "check",
         "cli/tests/specs/UncheckedAssume.tla",
         "--cpu",
         "--json",
     ]);
-    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
     let v = json(&out);
     assert_eq!(v["result"], "ok");
+    assert_eq!(v["stats"]["distinct"], 2, "{v}");
+
+    // a value outside the codomain is TLC's false assumption, exit 10
+    let out = run(&[
+        "check",
+        "cli/tests/specs/FnSetAssumeFalse.tla",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(10), "{}", stdout(&out));
+    let v = json(&out);
+    assert_eq!(v["result"], "error", "{v}");
+    assert_eq!(v["error"]["kind"], "assumption", "{v}");
     assert_eq!(
-        v["unchecked_assumptions"],
-        serde_json::json!([
-            "ASSUME at line 5, col 8 to line 5, col 45 of module UncheckedAssume not checked: cannot enumerate the infinite set Nat"
-        ])
+        v["error"]["message"],
+        "Error: Assumption line 5, col 8 to line 5, col 45 of module FnSetAssumeFalse is false.",
+        "{v}"
     );
 
-    let human = run(&["check", "cli/tests/specs/UncheckedAssume.tla", "--cpu"]);
+    // one the generator cannot evaluate stops the check rather than pass without it, which
+    // would hide a FALSE one
+    let out = run(&[
+        "check",
+        "cli/tests/specs/AssumeUnevaluable.tla",
+        "--cpu",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    let v = json(&out);
+    assert_eq!(v["result"], "stopped", "{v}");
+    assert_eq!(v["error"]["kind"], "generation", "{v}");
+    let message = v["error"]["message"].as_str().expect("a message");
     assert!(
-        stdout(&human).contains(
-            "Warning: ASSUME at line 5, col 8 to line 5, col 45 of module UncheckedAssume not checked: cannot enumerate the infinite set Nat. TLC evaluates every ASSUME first"
+        message.starts_with(
+            "unsupported: the generator cannot evaluate the ASSUME at line 4, col 8 to line 4, col 28 of module AssumeUnevaluable (cannot enumerate the infinite set Nat)"
         ),
-        "{}",
-        stdout(&human)
+        "{message}"
     );
 
     // a failed Assert stops TLC before any state, with exit 10
@@ -3067,7 +3090,6 @@ fn an_assume_whose_assert_fails_exits_as_tlc_does() {
     assert_eq!(out.status.code(), Some(10));
     let v = json(&out);
     assert_eq!(v["exit_code"], 10, "{v}");
-    assert_eq!(v["unchecked_assumptions"], serde_json::json!([]), "{v}");
 }
 
 #[test]

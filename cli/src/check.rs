@@ -412,12 +412,6 @@ fn run_into(
         report.notes.push(n.clone());
     }
     report.prints = earlier_prints.unwrap_or_else(|| generated.prints.clone());
-    for a in &generated.unchecked_assumptions {
-        if opts.progress {
-            eprintln!("warpspec: note: {a}");
-        }
-    }
-    report.unchecked_assumptions = generated.unchecked_assumptions.clone();
 
     // what keeps the model off its GPU (liveness PROPERTIES, what the lowering refused) sends
     // it to the CPU before anything is built for the GPU
@@ -1396,7 +1390,6 @@ mod tests {
         Generated {
             digest: "d".into(),
             notes: Vec::new(),
-            unchecked_assumptions: Vec::new(),
             summary: None,
             gpu_blockers,
             lowered: None,
