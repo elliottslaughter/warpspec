@@ -81,23 +81,33 @@ fn conj(xs: &[String]) -> String {
 /// shifted left 2 over BUILT, CONSTRAINED or OVERFLOW; `t` starts as a copy of `s`
 fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     let sl = &m.slots[k];
-    let pick = |want: &dyn Fn(Kind) -> bool| -> Vec<String> {
-        sl.cx
-            .checks
+    // Next's checks, then the ACTION_CONSTRAINT's, which TLC evaluates only on a successor the
+    // CONSTRAINT keeps
+    let (next, action) = sl.cx.checks.split_at(sl.ac_from.min(sl.cx.checks.len()));
+    let pick = |checks: &[(String, Kind)], want: &dyn Fn(Kind) -> bool| -> Vec<String> {
+        checks
             .iter()
             .filter(|(_, k)| want(*k))
             .map(|(c, _)| format!("({c})"))
             .collect()
     };
-    let cons = pick(&|k| k.prunes());
-    let ovf = pick(&|k| k == Kind::Overflow);
-    let err = pick(&|k| k == Kind::Error);
+    let err = pick(next, &|k| k == Kind::Error);
+    let cons = pick(next, &|k| k.prunes());
+    let action_err = pick(action, &|k| k == Kind::Error);
+    let action_cons = pick(action, &|k| k.prunes());
+    let ovf = pick(sl.cx.checks.as_slice(), &|k| k == Kind::Overflow);
     let post: Vec<String> = sl.cx.post.iter().map(|c| format!("({c})")).collect();
     let mut roots: Vec<&str> = Vec::new();
     roots.extend(post.iter().map(|s| s.as_str()));
     roots.extend(err.iter().map(|s| s.as_str()));
     roots.extend(cons.iter().map(|s| s.as_str()));
+    roots.extend(action_err.iter().map(|s| s.as_str()));
+    roots.extend(action_cons.iter().map(|s| s.as_str()));
     roots.extend(ovf.iter().map(|s| s.as_str()));
+    if let Some(c) = &sl.constraint {
+        roots.extend(c.checks.iter().map(|s| s.as_str()));
+        roots.push(&c.holds);
+    }
     roots.extend(sl.writes.iter().map(|w| w.3.as_str()));
     // the result is (branch count << 2) | outcome; the count is how many times TLC
     // generates this successor
@@ -169,23 +179,40 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
     if !sl.cx.mult.is_empty() {
         writeln!(o, "{ind}    let k: u32 = {k};").unwrap();
     }
-    // TLC's own errors come before any pruning
-    if !err.is_empty() {
-        writeln!(
-            o,
-            "{ind}    if !({}) {{ break 'b ({kc} << 2) | OVERFLOW; }}",
-            conj(&err)
-        )
-        .unwrap();
+    // TLC's errors building the successor come before any pruning; then its CONSTRAINT, the
+    // bounds and the conjuncts left over, an error evaluating which stops the run; then its
+    // ACTION_CONSTRAINT, evaluated only on a successor the CONSTRAINT keeps. The encoding is
+    // checked last, as TLC has none and a pruned successor is never packed
+    let stop = |o: &mut String, xs: &[String]| {
+        if !xs.is_empty() {
+            writeln!(
+                o,
+                "{ind}    if !({}) {{ break 'b ({kc} << 2) | OVERFLOW; }}",
+                conj(xs)
+            )
+            .unwrap();
+        }
+    };
+    let prune = |o: &mut String, xs: &[String]| {
+        if !xs.is_empty() {
+            writeln!(
+                o,
+                "{ind}    if !({}) {{ break 'b ({kc} << 2) | CONSTRAINED; }}",
+                conj(xs)
+            )
+            .unwrap();
+        }
+    };
+    stop(&mut o, &err);
+    prune(&mut o, &cons);
+    if let Some(c) = &sl.constraint {
+        stop(&mut o, &c.checks);
+        if c.holds != "true" {
+            prune(&mut o, &[format!("({})", c.holds)]);
+        }
     }
-    if !cons.is_empty() {
-        writeln!(
-            o,
-            "{ind}    if !({}) {{ break 'b ({kc} << 2) | CONSTRAINED; }}",
-            conj(&cons)
-        )
-        .unwrap();
-    }
+    stop(&mut o, &action_err);
+    prune(&mut o, &action_cons);
     if !ovf.is_empty() {
         writeln!(
             o,
@@ -199,20 +226,6 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
         writeln!(
             o,
             "{ind}    t[{w}] = (t[{w}] & !{mask:#x}) | ({raw} << {off});"
-        )
-        .unwrap();
-    }
-    if let Some((_, _, ovf)) = &m.residual {
-        if ovf != "true" {
-            writeln!(
-                o,
-                "{ind}    if !constraint_checks_hold(t) {{ break 'b ({kc} << 2) | OVERFLOW; }}"
-            )
-            .unwrap();
-        }
-        writeln!(
-            o,
-            "{ind}    if !constraint_holds(t) {{ break 'b ({kc} << 2) | CONSTRAINED; }}"
         )
         .unwrap();
     }
@@ -637,21 +650,6 @@ const OVERFLOW: u32 = 3;
         writeln!(o, "        let c = r & 3;\n        if c != DISABLED {{\n            let mut j = r >> 2;\n            while j > 0 {{\n                j -= 1;\n                n += 1;\n                sink.generated();\n                if c == BUILT {{\n                    sink.emit(t);\n                }} else if c == OVERFLOW {{\n                    sink.overflow();\n                }}\n            }}\n{}        }}\n    }}", pruned_call(k, "&[]")).unwrap();
     }
     writeln!(o, "    n\n}}\n").unwrap();
-
-    if let Some((stmts, expr, ovf)) = &m.residual {
-        writeln!(o, "/// The CONSTRAINT conjuncts not compiled into bounds\n#[inline(always)]\nfn constraint_holds(t: &State) -> bool {{").unwrap();
-        for s in needed(stmts, &[expr]) {
-            writeln!(o, "    {s}").unwrap();
-        }
-        writeln!(o, "    {expr}\n}}\n").unwrap();
-        if ovf != "true" {
-            writeln!(o, "/// The checks evaluating the residual CONSTRAINT raised\n#[inline(always)]\nfn constraint_checks_hold(t: &State) -> bool {{").unwrap();
-            for s in needed(stmts, &[ovf]) {
-                writeln!(o, "    {s}").unwrap();
-            }
-            writeln!(o, "    {ovf}\n}}\n").unwrap();
-        }
-    }
 
     let inv = &m.invariants;
     let names: Vec<String> = inv.each.iter().map(|i| text::str_lit(&i.name)).collect();

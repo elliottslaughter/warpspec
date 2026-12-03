@@ -875,6 +875,22 @@ pub struct Slot {
     /// What TLC still checks on the successor when CONSTRAINT or ACTION_CONSTRAINT prunes it;
     /// None for a slot whose successor is never pruned or has nothing to check
     pub pruned: Option<Pruned>,
+    /// The CONSTRAINT conjuncts not compiled into bounds, staged over the successor's values
+    /// before they are packed; None where they hold on every successor the slot builds
+    pub constraint: Option<SlotConstraint>,
+    /// Where the ACTION_CONSTRAINT's checks start in `cx.checks`: TLC evaluates it only on a
+    /// successor the CONSTRAINT keeps, so its errors come after the CONSTRAINT's pruning
+    pub ac_from: usize,
+}
+
+/// The residual CONSTRAINT on one slot's successor, over the values the slot computes, so a
+/// value the constraint prunes need not fit the layout, as TLC needs no encoding for it
+pub struct SlotConstraint {
+    /// The checks evaluating the constraint raised, each of which stops the run when it fails,
+    /// as TLC's error would
+    pub checks: Vec<String>,
+    /// The constraint itself
+    pub holds: String,
 }
 
 /// The checks TLC makes on a successor that CONSTRAINT or ACTION_CONSTRAINT prunes, which it
@@ -915,9 +931,6 @@ pub struct Model {
     /// check, and the state's values in layout order, for the counterexample trace
     pub init_pruned: Vec<(InitFail, Vec<CV>)>,
     pub slots: Vec<Slot>,
-    /// Code for the CONSTRAINT conjuncts not turned into bounds, over `t`: statements, the
-    /// constraint, and the checks its evaluation raised
-    pub residual: Option<(Vec<String>, String, String)>,
     pub invariants: Invariants,
     /// The cfg's CONSTRAINT and ACTION_CONSTRAINT operators, in its order, each with its
     /// keyword
@@ -1056,6 +1069,12 @@ impl<'a> Gen<'a> {
             Ok(V::C(CV::Int(i))) => Some(i),
             _ => None,
         }
+    }
+
+    /// Whether `a` is TRUE in every state, so as a CONSTRAINT conjunct it neither prunes nor errs
+    fn const_true(&self, env: &Env<'a>, a: &'a Ast) -> bool {
+        let mut cx = Cx::default();
+        matches!(self.ev(&mut cx, env, a), Ok(V::C(CV::Bool(true))))
     }
 
     /// A bound `path op c` (or `c op path`, or on `Len(path)`) as (path, is_len, lo, hi)
@@ -1507,6 +1526,9 @@ fn compile_staged(
     // would prune a successor before TLC evaluates that conjunct on it, and narrow the types
     // it is staged under, hiding an error TLC raises there
     for (a, env) in &con_conj {
+        if g.const_true(env, a) {
+            continue;
+        }
         if residual.is_empty()
             && let Some((path, is_len, lo, hi)) = g.bound_atom(env, a)
             && Gen::apply_bound(&mut types, &path, is_len, lo, hi, Edge::Constraint)
@@ -1748,11 +1770,14 @@ fn compile_staged(
                 p.pre = pre;
                 p.post.splice(0..0, dep);
             }
+            let ac_from = p.checks.len();
             slots.push(Slot {
                 label: format!("{} (error before a later guard)", b.label.join(" ")),
                 cx: p,
                 writes: Vec::new(),
                 pruned: None,
+                constraint: None,
+                ac_from,
             });
         }
         if b.dead {
@@ -1763,6 +1788,8 @@ fn compile_staged(
         let lay = g.layout.as_ref().unwrap();
         // only a successor that is built can be pruned and checked
         let mut builds = false;
+        let mut constraint = None;
+        let mut ac_from = None;
         let mut missing = Vec::new();
         for (n, l) in &lay.vars {
             match b.assigns.get(n).cloned() {
@@ -1795,6 +1822,11 @@ fn compile_staged(
                 b.memo.clear();
             }
             builds = true;
+            constraint = stage_constraint(&g, &mut b, &residual)
+                .map_err(|m| eyre!("{label}: CONSTRAINT: {m}"))?;
+            // the ACTION_CONSTRAINT's checks stay apart from Next's, as they run later
+            ac_from = Some(b.checks.len());
+            b.check_floor = b.checks.len();
             for n in &cfg.action_constraints {
                 let d = g
                     .defs
@@ -1815,7 +1847,8 @@ fn compile_staged(
                 }
             }
         }
-        let prunable = !residual.is_empty() || b.checks.iter().any(|(_, k)| k.prunes());
+        let prunable = constraint.as_ref().is_some_and(|c| c.holds != "true")
+            || b.checks.iter().any(|(_, k)| k.prunes());
         let pruned = if builds && prunable && !(inv_list.is_empty() && live.actions.is_empty()) {
             Some(stage_pruned(&g, &b, &inv_list, &live).map_err(|m| eyre!("{label}: {m}"))?)
         } else {
@@ -1830,11 +1863,14 @@ fn compile_staged(
             b.pre = pre;
             b.post.splice(0..0, dep);
         }
+        let ac_from = ac_from.unwrap_or(b.checks.len());
         slots.push(Slot {
             label,
             cx: b,
             writes,
             pruned,
+            constraint,
+            ac_from,
         });
     }
     if !incomplete.is_empty() {
@@ -1864,35 +1900,12 @@ fn compile_staged(
         ));
     }
 
-    let residual = if residual.is_empty() {
-        None
-    } else {
-        let mut cx = Cx::on("t");
-        let mut parts = Vec::new();
-        for (a, env) in &residual {
-            match g.ev(&mut cx, env, a).map_err(e)? {
-                V::C(CV::Bool(true)) => {}
-                V::C(CV::Bool(false)) => parts.push("false".to_string()),
-                V::B(c) => parts.push(c),
-                v => bail!("constraint is not a boolean: {v:?}"),
-            }
-        }
+    if !residual.is_empty() {
         notes.push(format!(
             "{} CONSTRAINT conjuncts are checked on each successor, not as bounds",
             residual.len()
         ));
-        // a check raised while evaluating the constraint stops the run, as TLC's error
-        // would, rather than pruning the successor
-        let ovf: Vec<String> = cx.checks.iter().map(|(c, _)| format!("({c})")).collect();
-        let join = |xs: &[String]| {
-            if xs.is_empty() {
-                "true".to_string()
-            } else {
-                xs.join(" && ")
-            }
-        };
-        Some((cx.stmts, join(&parts), join(&ovf)))
-    };
+    }
 
     let mut cx = Cx::on("s");
     let mut each = Vec::new();
@@ -1979,7 +1992,6 @@ fn compile_staged(
         init_pruned,
         init_generated,
         slots,
-        residual,
         invariants,
         constraints: (cfg.constraints.iter().map(|c| ("CONSTRAINT", c.clone())))
             .chain(
@@ -2004,6 +2016,50 @@ fn compile_staged(
 /// Stages what TLC checks on the successor slot `b` builds when CONSTRAINT or ACTION_CONSTRAINT
 /// prunes it: each invariant read over the successor's values as the slot computes them
 /// (`Inv'`), then each `[][A]_v` conjunct on the step to it
+/// The residual CONSTRAINT conjuncts on the successor branch `b` builds, staged over the values
+/// it computes, which need not fit the layout: TLC evaluates the CONSTRAINT on the successor
+/// before the ACTION_CONSTRAINT and needs no encoding for a value it prunes. Its statements join
+/// the branch's; None when the conjuncts hold on every such successor and raise no check
+fn stage_constraint<'a>(
+    g: &Gen<'a>,
+    b: &mut Cx,
+    residual: &[(&'a Ast, Env<'a>)],
+) -> Result<Option<SlotConstraint>, String> {
+    if residual.is_empty() {
+        return Ok(None);
+    }
+    let mut cx = Cx {
+        src: b.src,
+        stmts: b.stmts.clone(),
+        assigns: b.assigns.clone(),
+        primed: true,
+        no_family: true,
+        ..Default::default()
+    };
+    let mut parts = Vec::new();
+    for (a, env) in residual {
+        match g.ev(&mut cx, env, a)? {
+            V::C(CV::Bool(true)) => {}
+            V::C(CV::Bool(false)) => parts.push("false".to_string()),
+            V::B(c) => parts.push(c),
+            v => return Err(format!("constraint is not a boolean: {v:?}")),
+        }
+    }
+    let checks: Vec<String> = cx.checks.iter().map(|(c, _)| format!("({c})")).collect();
+    if parts.is_empty() && checks.is_empty() {
+        return Ok(None);
+    }
+    b.stmts = cx.stmts;
+    Ok(Some(SlotConstraint {
+        checks,
+        holds: if parts.is_empty() {
+            "true".to_string()
+        } else {
+            parts.join(" && ")
+        },
+    }))
+}
+
 fn stage_pruned<'a>(
     g: &Gen<'a>,
     b: &Cx,

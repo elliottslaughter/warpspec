@@ -7,7 +7,7 @@
 //! - x: type inferred from Init and widened from Next (0..?)
 //! - x: no upper bound; encoded up to 31 (overflow is detected)
 //! - 1 CONSTRAINT conjuncts are checked on each successor, not as bounds
-//! - 3 slots check the invariants on the successors CONSTRAINT or ACTION_CONSTRAINT prune, as TLC does
+//! - 1 slots check the invariants on the successors CONSTRAINT or ACTION_CONSTRAINT prune, as TLC does
 //!
 //! Layout, 1 words ([c] marks a bound from CONSTRAINT):
 //! - word 0 bit  0: x: 5 bits
@@ -112,17 +112,15 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
     match k {
         0 => 'b: {
             t[0] = (t[0] & !0x1f) | (0u64 << 0);
-            if !constraint_holds(t) { break 'b (1 << 2) | CONSTRAINED; }
             (1 << 2) | BUILT
         },
         1 => 'b: {
+            if !((false)) { break 'b (1 << 2) | CONSTRAINED; }
             t[0] = (t[0] & !0x1f) | (1u64 << 0);
-            if !constraint_holds(t) { break 'b (1 << 2) | CONSTRAINED; }
             (1 << 2) | BUILT
         },
         2 => 'b: {
             t[0] = (t[0] & !0x1f) | (2u64 << 0);
-            if !constraint_holds(t) { break 'b (1 << 2) | CONSTRAINED; }
             (1 << 2) | BUILT
         },
         _ => OVERFLOW,
@@ -136,18 +134,9 @@ fn build(s: &State, t: &mut State, k: u32) -> u32 {
 #[cfg_attr(warpspec_gpu_pruned_checks, inline(always))]
 pub fn pruned(s: &State, k: u32, it: &[u64]) -> u32 {
     match k {
-        0 => pruned_0(s, it),
         1 => pruned_1(s, it),
-        2 => pruned_2(s, it),
         _ => 0,
     }
-}
-
-#[cfg_attr(warpspec_gpu_pruned_checks, inline(always))]
-#[cfg_attr(not(warpspec_gpu_pruned_checks), cold, inline(never))]
-fn pruned_0(s: &State, it: &[u64]) -> u32 {
-    let _ = it;
-    0
 }
 
 #[cfg_attr(warpspec_gpu_pruned_checks, inline(always))]
@@ -157,13 +146,6 @@ fn pruned_1(s: &State, it: &[u64]) -> u32 {
     if !(false) {
         return 1;
     }
-    0
-}
-
-#[cfg_attr(warpspec_gpu_pruned_checks, inline(always))]
-#[cfg_attr(not(warpspec_gpu_pruned_checks), cold, inline(never))]
-fn pruned_2(s: &State, it: &[u64]) -> u32 {
-    let _ = it;
     0
 }
 
@@ -221,7 +203,6 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let t = &mut t;
         let r: u32 = 'b: {
             t[0] = (t[0] & !0x1f) | (0u64 << 0);
-            if !constraint_holds(t) { break 'b (1 << 2) | CONSTRAINED; }
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -237,23 +218,14 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
-                let code = pruned_0(s, &[]);
-                // once per generated copy, as TLC checks and reports each
-                let mut j = r >> 2;
-                while code != 0 && j > 0 {
-                    j -= 1;
-                    sink.pruned(code);
-                }
-            }
         }
     }
     if (m[0] >> 1) & 1 != 0 {
         let mut t = *s;
         let t = &mut t;
         let r: u32 = 'b: {
+            if !((false)) { break 'b (1 << 2) | CONSTRAINED; }
             t[0] = (t[0] & !0x1f) | (1u64 << 0);
-            if !constraint_holds(t) { break 'b (1 << 2) | CONSTRAINED; }
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -285,7 +257,6 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
         let t = &mut t;
         let r: u32 = 'b: {
             t[0] = (t[0] & !0x1f) | (2u64 << 0);
-            if !constraint_holds(t) { break 'b (1 << 2) | CONSTRAINED; }
             (1 << 2) | BUILT
         };
         let c = r & 3;
@@ -301,29 +272,9 @@ pub fn successors_inline<S: Sink>(s: &State, p: &Params, sink: &mut S) -> u32 {
                     sink.overflow();
                 }
             }
-            if S::PRUNED && c == CONSTRAINED && r >> 2 > 0 {
-                let code = pruned_2(s, &[]);
-                // once per generated copy, as TLC checks and reports each
-                let mut j = r >> 2;
-                while code != 0 && j > 0 {
-                    j -= 1;
-                    sink.pruned(code);
-                }
-            }
         }
     }
     n
-}
-
-/// The CONSTRAINT conjuncts not compiled into bounds
-#[inline(always)]
-fn constraint_holds(t: &State) -> bool {
-    let v0: u64 = (t[0] >> 0) & 0x1f;
-    let v1: i64 = (v0 as i64) + 0;
-    let v2: bool = v1 == 0i64;
-    let v3: bool = v1 == 2i64;
-    let v4: bool = v2 | v3;
-    v4
 }
 
 /// The cfg's INVARIANTs, then its `[]P` PROPERTIES, in the order `invariants_hold` checks them
@@ -347,11 +298,11 @@ pub const PRUNED_TRUNCATED: u32 = 1 << 27;
 /// when a check its evaluation raised failed
 #[inline(always)]
 pub fn invariants_hold(s: &State, p: &Params) -> u32 {
-    let v5: u64 = (s[0] >> 0) & 0x1f;
-    let v6: i64 = (v5 as i64) + 0;
-    let v7: bool = v6 == 1i64;
-    let v8: bool = !v7;
-    if !(v8) {
+    let v0: u64 = (s[0] >> 0) & 0x1f;
+    let v1: i64 = (v0 as i64) + 0;
+    let v2: bool = v1 == 1i64;
+    let v3: bool = !v2;
+    if !(v3) {
         return 1;
     }
     0
@@ -588,21 +539,9 @@ pub mod trace {
     /// successor past a CONSTRAINT bound decodes too
     pub fn pruned_var<V: Visit>(s: &State, k: u32, it: &[u64], i: usize, v: &mut V) {
         match k {
-            0 => {
-                match i {
-                    0 => { v.int(0); }
-                    _ => {}
-                }
-            }
             1 => {
                 match i {
                     0 => { v.int(1); }
-                    _ => {}
-                }
-            }
-            2 => {
-                match i {
-                    0 => { v.int(2); }
                     _ => {}
                 }
             }

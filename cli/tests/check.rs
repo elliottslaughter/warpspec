@@ -2944,6 +2944,52 @@ fn a_pruned_successor_cut_short_names_its_action() {
     }
 }
 
+// TLC prunes by CONSTRAINT before it evaluates ACTION_CONSTRAINT or packs
+// the successor, so neither may stop a run on a state the constraint prunes
+#[test]
+fn a_state_constraint_prunes_before_later_successor_checks() {
+    for (spec, last) in [("ConstraintOrder", 1), ("ConstraintOutOfRange", 9999)] {
+        for mode in [&[][..], &["--compact", "1024"], &["--dfid", "4"]] {
+            let out = run(&[
+                &[
+                    "check",
+                    &format!("cli/tests/specs/{spec}.tla"),
+                    "--cpu",
+                    "--json",
+                ][..],
+                mode,
+            ]
+            .concat());
+            let v = json(&out);
+            assert_eq!(out.status.code(), Some(12), "{spec} {mode:?}: {v}");
+            assert_eq!(v["violation"]["property"], "Inv", "{spec} {mode:?}: {v}");
+            let xs: Vec<_> = v["trace"]
+                .as_array()
+                .expect("a trace")
+                .iter()
+                .map(|s| s["vars"]["x"].as_u64())
+                .collect();
+            assert_eq!(xs, [Some(0), Some(last)], "{spec} {mode:?}: {v}");
+            assert_eq!(v["trace"][1]["pruned"], true, "{spec} {mode:?}: {v}");
+        }
+    }
+}
+
+// a constant TRUE CONSTRAINT prunes nothing, so it must not block ENABLED
+#[test]
+fn a_vacuous_constraint_keeps_enabled_checkable() {
+    let out = run(&[
+        "check",
+        "cli/tests/specs/VacuousKeep.tla",
+        "--cpu",
+        "--json",
+    ]);
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["result"], "ok", "{v}");
+    assert_eq!(v["stats"]["distinct"], 1, "{v}");
+}
+
 #[test]
 fn simulate_safe_spec_walks_every_trace() {
     let args = [
