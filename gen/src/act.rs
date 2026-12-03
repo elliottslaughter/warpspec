@@ -13,6 +13,7 @@ use crate::stage::{
     Bind, Cx, Env, FAMILY_LEVELS, FAMILY_MIN, FAMILY_SPAN, Fresh, Gen, Kind, Level, SetX, V, bind,
     is_fresh, lookup,
 };
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use warpspec_syntax::lower::{Ast, Bound, Def};
 
@@ -80,7 +81,8 @@ impl<'a> Gen<'a> {
     fn guard_expr(&self, mut br: Cx, env: &Env<'a>, e: &'a Ast) -> R<Option<Cx>> {
         br.used_prime = false;
         let truncs = br.truncs;
-        match self.ev_branch(&mut br, env, e)? {
+        let (v, seen) = self.ev_watching(&mut br, env, e)?;
+        match v {
             // the cap that cut the Append short also bounds its length, so a guard such as
             // `Len(Append(s, x)) > N` folds to false whatever TLC finds, and dropping the
             // branch would drop the check that catches the cut; where no successor is built the
@@ -89,55 +91,43 @@ impl<'a> Gen<'a> {
                 "a guard that appends past the sequence capacity a CONSTRAINT bounds, and is false by that bound alone, is not supported"
                     .into(),
             ),
-            Some(V::C(CV::Bool(false))) => {
-                // a guard over a value an Append cut short, such as `Len(s') > N` past a cap of
-                // N, can fold to false by the cap alone, so the cut it reads stops the run where
-                // the guards before it hold, as TLC finds the guard true
-                let primed = self.primed_reads(e);
-                let held: Vec<V> = primed
-                    .iter()
-                    .filter_map(|n| br.assigns.get(n).cloned())
-                    .collect();
-                self.raise_cuts(&mut br, |stmts, t| {
-                    held.iter().any(|v| crate::stage::v_reads(stmts, v, t))
-                });
-                self.guard(br, V::C(CV::Bool(false)))
+            Some(v @ V::C(CV::Bool(_))) => {
+                self.raise_folded_cuts(&mut br, &seen);
+                self.guard(br, v)
             }
             Some(v) => self.guard(br, v),
             None => Ok(Some(br)),
         }
     }
 
-    /// The variables `e` reads primed, through the operators it applies
-    fn primed_reads(&self, e: &'a Ast) -> Vec<String> {
-        fn walk<'a>(
-            g: &Gen<'a>,
-            a: &'a Ast,
-            primed: bool,
-            seen: &mut Vec<&'a str>,
-            out: &mut Vec<String>,
-        ) {
-            match a {
-                Ast::Prime(x) => return walk(g, x, true, seen, out),
-                Ast::Ident(n) if primed && g.vars.contains(n) && !out.contains(n) => {
-                    out.push(n.clone());
-                }
-                _ => {}
-            }
-            if let Ast::Ident(n) | Ast::Apply(n, _) = a
-                && !seen.contains(&n.as_str())
-                && let Some(d) = g.defs.get(n.as_str())
-            {
-                seen.push(n);
-                walk(g, &d.body, primed, seen, out);
-            }
-            for c in warpspec_syntax::lower::children(a) {
-                walk(g, c, primed, seen, out);
-            }
+    /// Evaluates `e` in branch `br` as `ev_branch` does, with the variables it reads primed
+    fn ev_watching(
+        &self,
+        br: &mut Cx,
+        env: &Env<'a>,
+        e: &'a Ast,
+    ) -> R<(Option<V>, BTreeSet<String>)> {
+        let outer = br.primed_seen.replace(BTreeSet::new());
+        let r = self.ev_branch(br, env, e);
+        let seen = std::mem::replace(&mut br.primed_seen, outer).unwrap_or_default();
+        if let Some(o) = &mut br.primed_seen {
+            o.extend(seen.iter().cloned());
         }
-        let mut out = Vec::new();
-        walk(self, e, false, &mut Vec::new(), &mut out);
-        out
+        Ok((r?, seen))
+    }
+
+    /// Raises the cut of each value an Append cut short that a guard or IF condition, which
+    /// folded to a constant, read through the variables `seen` it read primed: the cap that cut
+    /// it, such as `Len(s') > N` past a cap of N, can decide the fold alone, so TLC may find
+    /// the other value, and the run stops where the guards before it hold
+    fn raise_folded_cuts(&self, br: &mut Cx, seen: &BTreeSet<String>) {
+        let held: Vec<V> = seen
+            .iter()
+            .filter_map(|n| br.assigns.get(n).cloned())
+            .collect();
+        self.raise_cuts(br, |stmts, t| {
+            held.iter().any(|v| crate::stage::v_reads(stmts, v, t))
+        });
     }
 
     /// Evaluates `e` in branch `br`, or ends the branch at a TLA+ evaluation error, which TLC
@@ -739,9 +729,13 @@ impl<'a> Gen<'a> {
         let mut b0 = br;
         b0.act.fixed = true;
         b0.used_prime = false;
-        let Some(cv) = self.ev_branch(&mut b0, env, c)? else {
+        let (cv, seen) = self.ev_watching(&mut b0, env, c)?;
+        let Some(cv) = cv else {
             return Ok(vec![b0]);
         };
+        if let V::C(CV::Bool(_)) = cv {
+            self.raise_folded_cuts(&mut b0, &seen);
+        }
         let other = |b1: Cx| match b {
             Some(b) => self.enumerate(b, env, b1),
             None => Ok(vec![b1]),

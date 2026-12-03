@@ -13,7 +13,7 @@
 use crate::cv::{CV, R, Sym, Univ, model_type, set_eq};
 use crate::ty::{Edge, Lay, Layout, Past, Reach, Ty, clog2};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use warpspec_syntax::lower::{Ast, Bound, Def, PathEl};
 
@@ -73,6 +73,21 @@ pub const FAMILY_SPAN: i64 = 8;
 /// The most loop levels a family slot nests
 pub const FAMILY_LEVELS: usize = 4;
 
+/// A value an Append past its room cut short
+#[derive(Clone, Debug)]
+pub struct Cut {
+    /// The temp holding the cut-short value
+    pub value: String,
+    /// The condition of its check, which holds where nothing was cut
+    pub ok: String,
+    /// Truncated at a CONSTRAINT cap, else Overflow
+    pub kind: Kind,
+    /// Its check's index in `Cx::checks`, fixed when the Append is staged: a later check of
+    /// the same condition that cannot merge with it, such as an ACTION_CONSTRAINT's, takes
+    /// over the condition's `check_ix` entry, but this check still runs where it was raised
+    pub ix: usize,
+}
+
 /// What a failed check means for a successor
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -122,10 +137,13 @@ pub struct Cx {
     /// How many `Kind::Truncated` checks were raised, so a guard can tell it read a value an
     /// Append past a CONSTRAINT cap cut short
     pub truncs: usize,
-    /// Each value an Append past its room cut short, as its temp and its check's condition and
-    /// kind (Truncated at a CONSTRAINT cap, else Overflow), so a guard that reads the value
-    /// raises the check before it
-    pub cut: Vec<(String, String, Kind)>,
+    /// Each value an Append past its room cut short, so a guard that reads the value raises
+    /// its check before it
+    pub cut: Vec<Cut>,
+    /// While Some, the variables read primed since it was set, through LET definitions and
+    /// operator parameters alike, so a guard that folds to a constant tells which successor
+    /// values it read
+    pub primed_seen: Option<BTreeSet<String>>,
     /// The temp holding each conjunction of conds a check was guarded by
     pub guard_tmps: HashMap<String, String>,
     /// The temp already bound to each `type = expr` on this branch, so a repeat reuses it
@@ -3150,10 +3168,19 @@ impl<'a> Gen<'a> {
             Kind::Overflow
         };
         self.check(cx, ok.clone(), kind);
+        let ix = cx.check_ix.get(&(ok.clone(), kind)).map(|e| e.0);
         let full = w.mask(lw + ew * cap as u32);
         let next = w.up(&format!("({len} + 1)"));
         let v = self.t(cx, w.ty(), format!("((({c} & !{:#x}) | {raw}.wrapping_shl(({lw} + {ew} * {len}) as u32)) | {next}) & {full}", mask(lw)));
-        cx.cut.push((v.clone(), ok, kind));
+        // a check one of its own conds states was never raised, so nothing is cut
+        if let Some(ix) = ix {
+            cx.cut.push(Cut {
+                value: v.clone(),
+                ok,
+                kind,
+                ix,
+            });
+        }
         Ok(V::Seq(t.clone(), v))
     }
 
@@ -3168,18 +3195,25 @@ impl<'a> Gen<'a> {
     /// `err_at`, at that guard's position, as `raise_cuts_read_by` does
     pub fn raise_cuts(&self, cx: &mut Cx, reads: impl Fn(&[String], &str) -> bool) {
         let pos = (cx.pre.len(), cx.post.len(), cx.family.len());
-        for (t, ok, kind) in &cx.cut {
-            let key = (ok.clone(), *kind);
-            // a check one of its own conds states was never raised, so nothing was cut
-            let Some((i, g, None)) = cx.check_ix.get(&key).cloned() else {
+        for c in &cx.cut {
+            let Some((code, kind)) = cx.checks.get(c.ix).cloned() else {
                 continue;
             };
-            if i >= cx.checks.len() || !reads(&cx.stmts, t) {
+            let key = (c.ok.clone(), c.kind);
+            // the condition's entry is this check's unless a later one took it over; then
+            // whether this one was raised shows in err_at
+            let entry = cx.check_ix.get(&key).cloned().filter(|e| e.0 == c.ix);
+            let raised = match &entry {
+                Some((_, _, err_ix)) => err_ix.is_some(),
+                None => cx.err_at.iter().any(|e| e.0 == code && e.4 == kind),
+            };
+            if kind != c.kind || raised || !reads(&cx.stmts, &c.value) {
                 continue;
             }
-            cx.check_ix.insert(key, (i, g, Some(cx.err_at.len())));
-            cx.err_at
-                .push((cx.checks[i].0.clone(), pos.0, pos.1, pos.2, *kind));
+            if let Some((i, g, None)) = entry {
+                cx.check_ix.insert(key, (i, g, Some(cx.err_at.len())));
+            }
+            cx.err_at.push((code, pos.0, pos.1, pos.2, kind));
         }
     }
 
@@ -6483,6 +6517,9 @@ impl<'a> Gen<'a> {
                 Ast::Ident(v) if self.vars.contains(v) => {
                     cx.used_prime = true;
                     self.state_reads.set(self.state_reads.get() + 1);
+                    if let Some(seen) = &mut cx.primed_seen {
+                        seen.insert(v.clone());
+                    }
                     cx.assigns
                         .get(v)
                         .cloned()

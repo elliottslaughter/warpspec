@@ -105,9 +105,8 @@ fn slot_body(m: &Model, k: usize, ind: &str) -> String {
         sl.cx
             .cut
             .iter()
-            .filter(|(_, _, kind)| *kind == Kind::Overflow)
-            .filter_map(|(_, ok, kind)| sl.cx.check_ix.get(&(ok.clone(), *kind)))
-            .map(|(i, _, _)| *i)
+            .filter(|c| c.kind == Kind::Overflow)
+            .map(|c| c.ix)
             .filter(|i| {
                 sl.cx
                     .checks

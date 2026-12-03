@@ -3643,12 +3643,13 @@ fn a_guard_reading_a_cut_short_value_stops_on_the_cut() {
     assert_eq!(v["result"], "ok", "{v}");
 }
 
-// TLC reports Inv on the 13-element successor under both cfgs (exit 12); warpspec has no
-// room for it, so it must stop on the cut rather than let a folded guard drop the successor
-// (Fold) or a CONSTRAINT prune it and its checks read the cut-short value (Prune)
+// TLC reports Inv on the 13-element successor under every cfg (exit 12); warpspec has no
+// room for it, so it must stop on the cut rather than let a folded guard or IF drop the
+// successor (Fold, FoldLet, FoldParam, FoldIf) or a CONSTRAINT prune it and its checks read
+// the cut-short value (Prune, and Reuse, whose ACTION_CONSTRAINT stages the same Append)
 #[test]
 fn an_append_cut_short_stops_before_a_fold_or_a_prune_hides_it() {
-    for next in ["Fold", "Prune"] {
+    for next in ["Fold", "Prune", "FoldLet", "FoldParam", "FoldIf", "Reuse"] {
         let out = run(&[
             "check",
             "cli/tests/specs/AppendCut.tla",
