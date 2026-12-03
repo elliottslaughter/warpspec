@@ -3652,8 +3652,8 @@ mod tests {
         );
     }
 
-    /// A variant record compared with or tested against what TLC stops on, or permuted by a
-    /// SYMMETRY in a field, is refused rather than given a value TLC never computes
+    /// A variant record compared with or tested against what TLC stops on is refused rather
+    /// than given a value TLC never computes
     #[test]
     fn variant_records_refuse_what_tlc_stops_on() {
         let main = |extra: &str, inv: &str| {
@@ -3683,12 +3683,6 @@ mod tests {
                 main("", "m \\in [d -> Nat] \\/ m.who \\in P"),
                 cfg.to_string(),
                 "membership of a record whose fields vary",
-            ),
-            (
-                "varsymmetry",
-                main("Perms == Permutations(P)", "TRUE"),
-                format!("{cfg}SYMMETRY Perms\n"),
-                "SYMMETRY permutes field who",
             ),
             // TLC: comparing a record with a Boolean is an error, which the arm for Booleans
             // must not take as unequal

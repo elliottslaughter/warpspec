@@ -76,6 +76,11 @@ pub struct SpecMeta {
     pub code: ModelCode,
     /// The cfg's CHECK_DEADLOCK
     pub check_deadlock: bool,
+    /// Whether `fingerprint` reduces by the cfg's SYMMETRY, so that one fingerprint stands
+    /// for a whole orbit. False for a model from a generator older than `SYMMETRY`
+    /// ([`symmetry_of`](crate::symmetry_of)), which refused temporal PROPERTIES under
+    /// SYMMETRY, the only case this is read for
+    pub symmetry: bool,
     /// Init's states as TLC counts them generated, before the CONSTRAINT
     pub init_generated: u64,
     /// The cfg's invariants, in the order `invariants_hold` checks them
@@ -323,6 +328,23 @@ pub fn unknown_model(name: &str, names: &[&str]) -> Report {
     eyre!("unknown generated model {name}; have {}", names.join(", "))
 }
 
+/// The generated module `$name`'s `SYMMETRY`, or false when it has none: an older generator
+/// (`WARPSPEC_GEN`) writes no `SYMMETRY`, and its model must still build. A glob import in
+/// the inner block shadows the outer default only when the module has the constant
+#[doc(hidden)]
+#[macro_export]
+macro_rules! symmetry_of {
+    ($name:ident) => {{
+        #[allow(dead_code)]
+        const SYMMETRY: bool = false;
+        {
+            #[allow(unused_imports)]
+            use $name::*;
+            SYMMETRY
+        }
+    }};
+}
+
 /// Compiles each listed generated module (`name => "path/to/model.rs"`, the path relative
 /// to the invoking file) as `pub mod name`, implements [`Spec`] for its `Params`, and
 /// defines `pub struct Models`, the [`Registry`] of them all. Only this package's binary
@@ -392,6 +414,7 @@ macro_rules! models {
                         name: stringify!($name),
                         code: $crate::generated::ModelCode::Generated(include_bytes!($path)),
                         check_deadlock: $name::CHECK_DEADLOCK,
+                        symmetry: $crate::symmetry_of!($name),
                         init_generated: $name::INIT_GENERATED,
                         invariant_names: $name::INVARIANT_NAMES,
                         inv_eval_error: $name::INV_EVAL_ERROR,

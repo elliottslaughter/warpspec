@@ -2237,6 +2237,226 @@ fn action_trace(v: &serde_json::Value) -> Vec<&str> {
         .collect()
 }
 
+/// SYMMETRY over sequences, functions and variant records holding model values counts as TLC
+/// does, and refuses a value whose image leaves its type. Temporal PROPERTIES under SYMMETRY are
+/// checked over every state, reaching the verdict and lasso the spec has without SYMMETRY
+#[test]
+fn symmetry_nested_values_and_liveness_match_tlc() {
+    const NOTE: &str = "the liveness check ignores SYMMETRY and searches every state";
+    let notes = |v: &Value| v["notes"].to_string();
+    let check = |spec: &str, cfg: &str| {
+        run(&[
+            "check",
+            &format!("specs/regress/{spec}.tla"),
+            &format!("specs/regress/{cfg}.cfg"),
+            "--cpu",
+            "--json",
+        ])
+    };
+    let check_on = |spec: &str, cfg: &str, backend: &str| {
+        run(&[
+            "check",
+            &format!("specs/regress/{spec}.tla"),
+            &format!("specs/regress/{cfg}.cfg"),
+            "--cpu",
+            "--cpu-backend",
+            backend,
+            "--json",
+        ])
+    };
+    // TLC's counts, on each CPU backend, the zero-rustc ones lowering `canon`'s tables
+    for (spec, want) in [
+        ("SymSeqRec", (62, 131, 10)),
+        ("SymNested", (1648, 4074, 18)),
+        ("SymVariant", (16, 30, 6)),
+        ("SymAcross", (24, 93, 2)),
+        ("SymZeroWidth", (2, 3, 2)),
+        ("SymShapes", (131, 17031, 3)),
+        ("SymShapeSet", (131, 17031, 3)),
+        ("SymEmptySeq", (1, 4, 1)),
+    ] {
+        for backend in ["jit", "c", "rustc"] {
+            let o = run(&[
+                "check",
+                &format!("specs/regress/{spec}.tla"),
+                &format!("specs/regress/{spec}.cfg"),
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ]);
+            let v = json(&o);
+            assert_eq!(o.status.code(), Some(0), "{spec} {backend}: {v}");
+            assert_eq!(v["cpu_backend"], backend, "{spec}: {v}");
+            assert_eq!(counts(&v), want, "{spec} {backend}");
+        }
+    }
+
+    // swapping a and b takes the marker field outside {a}, where TLC counts 3 states
+    let singleton = check("SymSingleton", "SymSingleton");
+    assert_eq!(singleton.status.code(), Some(1), "{}", stdout(&singleton));
+    let msg = |o: &Output| json(o)["error"]["message"].to_string();
+    assert!(
+        msg(&singleton).contains("q.marker: holds a but not its symmetric image b"),
+        "{}",
+        stdout(&singleton)
+    );
+
+    // initial-state, [][A]_v and []P properties: the reduced search checks them, as TLC's does
+    let safety = check("SymLive", "SymLiveSafety");
+    assert_eq!(safety.status.code(), Some(0), "{}", stdout(&safety));
+    let v = json(&safety);
+    assert_eq!(counts(&v), (9, 17, 6));
+    assert!(!notes(&v).contains(NOTE), "{v}");
+
+    // temporal PROPERTIES are checked over every state: the verdict and the lasso are the
+    // spec's without SYMMETRY (TLC's under SYMMETRY differ for SymEdges, SymFairExit and
+    // SymMutexSFStarve), and the counts the reduced search's, as TLC's are, on each CPU backend
+    let dir = target().join(format!("cli-test-sym-live-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create the cfg dir");
+    for (spec, cfg, want, reduced) in [
+        ("SymLive", "SymLiveLive", None, Some((9, 17, 6))),
+        ("SymLive", "SymLiveFail", Some("NeverAllDone"), None),
+        ("SymMutex", "SymMutexWFSome", None, Some((21, 55, 11))),
+        ("SymMutex", "SymMutexWFFreed", None, Some((21, 55, 11))),
+        ("SymMutex", "SymMutexWFStarve", Some("Starve"), None),
+        ("SymMutex", "SymMutexSFStarve", None, Some((21, 55, 11))),
+        ("SymMutex", "SymMutexSFServed", Some("ServedCycles"), None),
+        ("SymEdges", "SymEdges", Some("Prop"), None),
+        ("SymTableau", "SymTableau", Some("Prop"), None),
+        ("SymFairExit", "SymFairExit", None, Some((4, 8, 3))),
+        ("SymReplay", "SymReplay", Some("Prop"), None),
+        ("SymTwist", "SymTwist", Some("Prop"), None),
+    ] {
+        let text =
+            std::fs::read_to_string(repo().join(format!("specs/regress/{cfg}.cfg"))).expect("cfg");
+        assert!(text.contains("SYMMETRY"), "{cfg}");
+        let plain = dir.join(format!("{cfg}.cfg"));
+        let without: String = text
+            .lines()
+            .filter(|l| !l.starts_with("SYMMETRY"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(&plain, without).expect("write the cfg");
+        let concrete = run(&[
+            "check",
+            &format!("specs/regress/{spec}.tla"),
+            plain.to_str().expect("utf-8"),
+            "--cpu",
+            "--json",
+        ]);
+        let vc = json(&concrete);
+        for backend in ["jit", "c", "rustc"] {
+            let sym = check_on(spec, cfg, backend);
+            let vs = json(&sym);
+            assert_eq!(vs["cpu_backend"], backend, "{cfg}: {vs}");
+            assert!(notes(&vs).contains(NOTE), "{cfg} {backend}: {vs}");
+            match want {
+                Some(prop) => {
+                    assert_eq!(sym.status.code(), Some(13), "{cfg} {backend}: {vs}");
+                    assert_eq!(vs["violation"]["property"], prop, "{cfg} {backend}: {vs}");
+                    // the same behavior, state by state, as without SYMMETRY
+                    assert!(
+                        vs["lasso_trace"]["cycle"]
+                            .as_array()
+                            .is_some_and(|c| !c.is_empty()),
+                        "{cfg} {backend}: {vs}"
+                    );
+                    assert_eq!(vs["lasso_trace"], vc["lasso_trace"], "{cfg} {backend}");
+                }
+                None => {
+                    assert_eq!(sym.status.code(), Some(0), "{cfg} {backend}: {vs}");
+                    assert_eq!(Some(counts(&vs)), reduced, "{cfg} {backend}");
+                }
+            }
+            assert_eq!(
+                sym.status.code(),
+                concrete.status.code(),
+                "{cfg} {backend}: {vc}"
+            );
+        }
+    }
+
+    // InvA and InitA hold on x = a, the state of its orbit TLC keeps, and fail on x = b, which
+    // only the search over every state meets: that search reports Live alone, as TLC does.
+    // In SymInitError and SymActError the initial and [][A]_v properties raise an error there,
+    // so that search must not evaluate them at all
+    for spec in ["SymMixed", "SymInitError", "SymActError"] {
+        for backend in ["jit", "c", "rustc"] {
+            let o = check_on(spec, spec, backend);
+            let v = json(&o);
+            assert_eq!(o.status.code(), Some(13), "{spec} {backend}: {v}");
+            assert_eq!(v["violation"]["property"], "Live", "{spec} {backend}: {v}");
+            let lasso = &v["lasso_trace"];
+            assert_eq!(
+                lasso["stem"],
+                serde_json::json!([]),
+                "{spec} {backend}: {v}"
+            );
+            assert_eq!(lasso["cycle"][0]["vars"]["x"], "a", "{spec} {backend}: {v}");
+            assert_eq!(
+                lasso["back_to"],
+                serde_json::json!({"state": 1, "action": "Stuttering"}),
+                "{spec} {backend}"
+            );
+        }
+    }
+
+    // SymTwist's cycle goes through both states of an orbit before it closes
+    let v = json(&check("SymTwist", "SymTwist"));
+    let xs: Vec<&Value> = v["lasso_trace"]["cycle"]
+        .as_array()
+        .expect("a cycle")
+        .iter()
+        .map(|s| &s["vars"]["x"])
+        .collect();
+    assert!(
+        xs.contains(&&serde_json::json!("a")) && xs.contains(&&serde_json::json!("b")),
+        "{v}"
+    );
+    assert_eq!(v["lasso_trace"]["back_to"]["action"], "Flip", "{v}");
+}
+
+/// A generator older than the model's `SYMMETRY` constant, chosen with `WARPSPEC_GEN`, still
+/// gives a model the rustc runner builds and checks: the runner takes a missing `SYMMETRY`
+/// as false, which such a generator, refusing temporal PROPERTIES under SYMMETRY, means
+#[cfg(unix)]
+#[test]
+fn a_model_without_symmetry_const_builds() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let old = dir.path().join("old-gen");
+    // a script is never cached as a generator, so every check runs it
+    std::fs::write(
+        &old,
+        format!(
+            "#!/bin/sh\n\"{}\" \"$@\" || exit $?\n\
+             grep -q '^pub const SYMMETRY' \"$3\" || exit 97\n\
+             grep -v '^pub const SYMMETRY' \"$3\" > \"$3.old\" && mv \"$3.old\" \"$3\"\n",
+            generator().display()
+        ),
+    )
+    .expect("write the stand-in generator");
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755))
+        .expect("make it executable");
+    let o = warpspec(&[
+        "check",
+        "specs/regress/SymSeqRec.tla",
+        "--cpu",
+        "--cpu-backend",
+        "rustc",
+        "--json",
+    ])
+    .env("WARPSPEC_GEN", &old)
+    .output()
+    .expect("run warpspec");
+    let v = json(&o);
+    assert_eq!(o.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (62, 131, 10), "{v}");
+}
+
 #[test]
 fn liveness_action_guard_and_temporal_if_preserve_eval_errors() {
     let dir = target().join(format!("cli-test-live-eval-err-{}", std::process::id()));
