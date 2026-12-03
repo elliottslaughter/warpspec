@@ -269,7 +269,7 @@ pub struct Path<St> {
 
 impl<St> Path<St> {
     /// The states the trace shows, the pruned one it ends in included
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.states.len() + usize::from(self.pruned.is_some())
     }
 }

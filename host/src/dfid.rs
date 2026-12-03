@@ -498,7 +498,7 @@ mod tests {
     }
 
     /// The states of a rendered trace's JSON, decoded into the model's states
-    fn trace_states<P: Spec>(stop: &Stopped) -> Vec<Value> {
+    fn trace_states(stop: &Stopped) -> Vec<Value> {
         stop.trace.as_ref().expect("a trace").json["trace"].as_array().expect("trace steps").iter().map(|s| s["vars"].clone()).collect()
     }
 
@@ -514,13 +514,13 @@ mod tests {
         let stop = stopped::<P>(7);
         assert_eq!(stop.err, ERR_INVARIANT);
         assert_eq!(stop.inv, Some(InvFailure::Violated("NotSolved")));
-        let states = trace_states::<P>(&stop);
+        let states = trace_states(&stop);
         assert_eq!(states.len(), 7);
         assert_eq!(states[0], json!({"big": 0, "small": 0}));
         assert_eq!(states[6]["big"], 4);
         // the same counterexample however far past it the bound goes
         let deeper = stopped::<P>(40);
-        assert_eq!(trace_states::<P>(&deeper), states);
+        assert_eq!(trace_states(&deeper), states);
         let text = &stop.trace.as_ref().expect("a trace").text;
         assert!(text.starts_with("Error: Invariant NotSolved is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n"), "{text}");
 
@@ -590,14 +590,14 @@ mod tests {
         let stop = stopped::<P>(10);
         assert_eq!(stop.err, ERR_INVARIANT);
         assert_eq!(stop.inv, Some(InvFailure::Violated("Inv")));
-        let xs: Vec<Value> = trace_states::<P>(&stop).iter().map(|s| s["x"].clone()).collect();
+        let xs: Vec<Value> = trace_states(&stop).iter().map(|s| s["x"].clone()).collect();
         assert_eq!(xs, vec![json!(0), json!(2), json!(4)]);
 
         // and on PrunedStartInv at the pruned initial state x = 3
         type Q = trace_pruned_init::Params;
         let stop = stopped::<Q>(10);
         assert_eq!(stop.inv, Some(InvFailure::Violated("Low")));
-        assert_eq!(trace_states::<Q>(&stop), vec![json!({"x": 3})]);
+        assert_eq!(trace_states(&stop), vec![json!({"x": 3})]);
         let text = &stop.trace.as_ref().expect("a trace").text;
         assert!(text.starts_with("Error: Invariant Low is violated by the initial state:\n"), "{text}");
     }
