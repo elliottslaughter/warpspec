@@ -3510,8 +3510,9 @@ impl<'a> Gen<'a> {
     }
 
     /// Whether TLC fails to normalize the constant `c`, as it does when it evaluates a constant
-    /// definition at startup: `c` holds a set of values TLC cannot compare, such as {TRUE, 1}
-    /// or {<<1>>, <<TRUE>>}, which TLC compares element by element
+    /// definition at startup: `c` holds a set with two values TLC cannot compare, such as
+    /// {TRUE, 1} or {<<1>>, <<TRUE>>}. Of a bigger set TLC's sort compares only some pairs,
+    /// so a set whose every failing pair TLC's sort skips is taken as failing too
     pub(crate) fn unnormalizable(c: &CV) -> bool {
         match c {
             CV::Tup(xs) => xs.iter().any(Self::unnormalizable),
@@ -3519,7 +3520,13 @@ impl<'a> Gen<'a> {
             CV::Fun(kv) => kv
                 .iter()
                 .any(|(k, x)| Self::unnormalizable(k) || Self::unnormalizable(x)),
-            CV::Set(xs) => Shape::all(xs.iter()).bad() || xs.iter().any(Self::unnormalizable),
+            CV::Set(xs) => {
+                xs.iter().any(Self::unnormalizable)
+                    || xs
+                        .iter()
+                        .enumerate()
+                        .any(|(i, a)| xs[i + 1..].iter().any(|b| Self::tlc_equal(a, b).is_none()))
+            }
             CV::Sym(_) | CV::Bool(_) | CV::Int(_) | CV::Str(_) | CV::Model(_) => false,
         }
     }
@@ -3531,6 +3538,35 @@ impl<'a> Gen<'a> {
             CV::Rec(fs) => fs.iter().all(|(_, x)| Self::printable(x)),
             CV::Fun(kv) => kv
                 .iter()
+    /// Whether the constants `a` and `b` are equal by TLC's comparison, or None where it fails:
+    /// TLC compares tuples of one length, and records of one size, element by element and stops
+    /// at the first that differs, so {<<0, 1>>, <<1, TRUE>>} compares and {<<1, 1>>, <<1, TRUE>>}
+    /// does not
+    fn tlc_equal(a: &CV, b: &CV) -> Option<bool> {
+        match (a, b) {
+            (CV::Tup(xs), CV::Tup(ys)) if xs.len() != ys.len() => Some(false),
+            (CV::Tup(xs), CV::Tup(ys)) => {
+                for (x, y) in xs.iter().zip(ys) {
+                    if !Self::tlc_equal(x, y)? {
+                        return Some(false);
+                    }
+                }
+                Some(true)
+            }
+            (CV::Rec(fs), CV::Rec(gs)) if fs.len() != gs.len() => Some(false),
+            // both lists are sorted by field name, the order TLC compares fields in
+            (CV::Rec(fs), CV::Rec(gs)) => {
+                for ((n, x), (m, y)) in fs.iter().zip(gs) {
+                    if n != m || !Self::tlc_equal(x, y)? {
+                        return Some(false);
+                    }
+                }
+                Some(true)
+            }
+            _ => (!Shape::all([a, b].into_iter()).bad()).then(|| a == b),
+        }
+    }
+
                 .all(|(k, x)| Self::printable(k) && Self::printable(x)),
             CV::Set(xs) => xs.iter().all(Self::printable) && !mixed(xs.iter().map(cv_kind)),
             // a described set TLC lists to fingerprint, as it can when it is finite; one too
