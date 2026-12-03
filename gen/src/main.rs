@@ -1634,6 +1634,7 @@ fn compile_staged(
     check_substitutions(&g, &cfg.substitutions, &root_constants, &uses.standard_defs)?;
     let no_behavior = cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none();
     let assume_notes = check_assumes(&g, &modules, no_behavior)?;
+    check_substitutes(&g, &cfg.substitutions, &root_constants)?;
     let mut fair_src = Vec::new();
     let (init_ast, next_ast): (&Ast, &Ast) = match (&cfg.spec, &cfg.init, &cfg.next) {
         (Some(s), _, _) => {
@@ -1886,7 +1887,9 @@ fn compile_staged(
             // TLC's view, which takes the body as the module wrote it
             let written = view_written
                 .as_deref()
-                .filter(|w| !std::ptr::eq(*w, *d) && w.params.is_empty());
+                .filter(|w| !std::ptr::eq(*w, *d) && w.params.is_empty())
+                // a cfg value is the view's value, which TLC rejects as a constant
+                .filter(|_| !g.consts.contains_key(r));
             let d = written.unwrap_or(d);
             if !d.params.is_empty() {
                 bail!("VIEW {n} takes arguments");
@@ -3161,13 +3164,10 @@ fn leaf_name((var, path): &(String, Vec<Step>)) -> String {
 /// The layout name of the VIEW's value, which no TLA+ variable can take
 const VIEW_PATH: &str = "(VIEW)";
 
-/// Refuses the cfg substitutions TLC refuses before it computes a state: one for a name
-/// that is neither one of the root module's `constants` nor a definition it sees; a name on
-/// both sides of a `<-`, in any order, which a chain or a cycle needs; a variable as the
-/// replacement; two definitions that take different numbers of arguments; and, for a
-/// declared CONSTANT, a replacement whose evaluation reads a variable, as TLC evaluates it at
-/// startup, unless the cfg gives the replacement a value. It also refuses a replacement that refers back
-/// to the name it replaces, on which TLC overflows its stack
+/// Refuses the cfg substitutions TLC refuses by their names: one for a name that is neither
+/// one of the root module's `constants` nor a definition it sees; a name on both sides of a
+/// `<-`, in any order, which a chain or a cycle needs; a variable as the replacement; and two
+/// definitions that take different numbers of arguments
 fn check_substitutions(
     g: &Gen,
     subs: &[(String, String)],
@@ -3200,6 +3200,16 @@ fn check_substitutions(
             "the cfg substitutes {y} for {x}, which take different numbers of arguments, and TLC refuses that (\"substitutes for {x} with {y} of different number of arguments\")"
         );
     }
+    Ok(())
+}
+
+/// Refuses the cfg substitutions TLC refuses by their replacement's value: for a declared
+/// CONSTANT, a replacement whose evaluation reads a variable, unless the cfg gives the
+/// replacement a value, and a replacement that refers back to the name it replaces, on which
+/// TLC overflows its stack. It runs once the startup definitions and the ASSUMEs have
+/// evaluated, so what it computes, and the generator memoizes, sees what their file writes
+/// and register sets left
+fn check_substitutes(g: &Gen, subs: &[(String, String)], constants: &HashSet<&str>) -> Result<()> {
     for (x, y) in subs {
         let Some(d) = g.defs.get(y.as_str()).filter(|d| d.params.is_empty()) else {
             continue;
@@ -3829,6 +3839,15 @@ mod tests {
         // TLC's view stays x past a module-scoped override, and takes Rep through `<-`
         assert_eq!(kept("CONSTANT ViewOp <-[Sub] Rep\n"), 3);
         assert_eq!(kept("CONSTANT ViewOp <- Rep\n"), 2);
+        // a cfg value is the view's value, which TLC rejects as a constant
+        let cfg = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nVIEW ViewOp\nCONSTANT ViewOp <-[Sub] Rep\nCONSTANT ViewOp = 0\n";
+        let Err(err) = compile_model("scoped", &[("Main", main), ("Sub", sub)], cfg) else {
+            panic!("a VIEW with a cfg value is refused");
+        };
+        assert!(
+            format!("{err:?}").contains("cannot be a constant"),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -4481,6 +4500,22 @@ mod tests {
             behavior,
         )
         .expect("Old reads [1]");
+
+        // the cfg's substitution check evaluates after the startup writes, so the constant it
+        // reads, which the generator memoizes, holds what they wrote
+        let file = at("substituted.json");
+        std::fs::write(&file, "[1]").unwrap();
+        compile_main(
+            "subafter",
+            &[(
+                "Main",
+                &format!(
+                    "EXTENDS Naturals, Json\nCONSTANT C\nVARIABLE x\nUpdate == JsonSerialize({file:?}, <<2>>)\nGet == JsonDeserialize({file:?})\nRep == IF Get = <<1>> THEN 0 ELSE 1\nASSUME Get = <<2>>\nInit == x = 0\nNext == x' = x\nInv == TRUE"
+                ),
+            )],
+            &format!("{behavior}CONSTANT C <- Rep\n"),
+        )
+        .expect("Get reads what Update wrote");
 
         // a comparator reading a register sorts by the register's value at each call
         compile_main(
