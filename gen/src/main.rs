@@ -16,7 +16,10 @@ mod cfg;
 mod cv;
 mod emit;
 mod emit_msl;
+mod gpu;
+mod layout;
 mod liveness;
+mod locate;
 mod pinst;
 mod stage;
 mod sym;
@@ -28,7 +31,7 @@ use color_eyre::eyre::{Result, bail, eyre};
 use cv::CV;
 use stage::{Cx, Env, Gen, V};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use ty::{Edge, Layout, Reach, Step, Ty};
 use warpspec_syntax::lower::{Ast, Def, Module};
@@ -51,10 +54,15 @@ struct Args {
     #[arg(long)]
     skip_liveness: bool,
     /// Also lower the model to MSL for the Metal backend: writes this .metal file and its
-    /// metadata beside it as .json, or for a model the lowering does not support only the
-    /// .json, as `{"unsupported": why}`
+    /// metadata beside it as .json, unless the lowering refuses the model, which
+    /// --gpu-eligibility then says why
     #[arg(long)]
     emit_msl: Option<PathBuf>,
+    /// Write what keeps the model off the GPU here, as `{"blockers": [...]}` (warpspec-lir's
+    /// `gpu::Blocker`s): PROPERTIES that need the liveness pass and, with --emit-msl, what
+    /// the Metal lowering refused; an empty list when nothing does
+    #[arg(long)]
+    gpu_eligibility: Option<PathBuf>,
 }
 
 /// Modules TLC builds in, which are never read from source here
@@ -2143,9 +2151,57 @@ fn generate(args: &Args) -> Result<(Model, Report)> {
     Ok(out)
 }
 
+/// Where `p` leads, to tell whether two paths name one file before either is written: the
+/// file's canonical path when it exists, else its directory's joined with its name, so
+/// `sub/../m.json` and `m.json` compare equal
+fn file_identity(p: &Path) -> PathBuf {
+    if let Ok(c) = p.canonicalize() {
+        return c;
+    }
+    let dir = match p.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    match (dir.canonicalize(), p.file_name()) {
+        (Ok(d), Some(name)) => d.join(name),
+        _ => std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()),
+    }
+}
+
+/// Refuses outputs that would overwrite an input or each other, each `(flag, path)`
+fn distinct_outputs(inputs: &[(&str, &Path)], outputs: &[(&str, &Path)]) -> Result<()> {
+    for (i, (flag, path)) in outputs.iter().enumerate() {
+        let id = file_identity(path);
+        if let Some((other, _)) = inputs
+            .iter()
+            .chain(&outputs[..i])
+            .find(|(_, p)| file_identity(p) == id)
+        {
+            bail!(
+                "{flag} {} is the same file as {other}; give each output its own path",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     color_eyre::install()?;
     let args = Args::parse();
+    let msl_json = args.emit_msl.as_ref().map(|p| p.with_extension("json"));
+    let outputs: Vec<(&str, &Path)> = [
+        Some(("OUT", args.out.as_path())),
+        args.emit_msl.as_deref().map(|p| ("--emit-msl", p)),
+        msl_json.as_deref().map(|p| ("--emit-msl's metadata", p)),
+        args.gpu_eligibility
+            .as_deref()
+            .map(|p| ("--gpu-eligibility", p)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    distinct_outputs(&[("SPEC", &args.spec), ("CFG", &args.cfg)], &outputs)?;
     let (model, report) = generate(&args)?;
     let src = emit::file(&model, &report);
     // past this size rustc takes many minutes or more; the usual cause is a set operation
@@ -2165,21 +2221,58 @@ fn main() -> Result<()> {
         );
     }
     std::fs::write(&args.out, &src)?;
+    let spec_src = locate::Source::read(&args.spec);
+    let mut msl_blockers = Vec::new();
     if let Some(path) = &args.emit_msl {
         let name = args
             .out
             .file_stem()
             .map_or_else(|| "model".into(), |s| s.to_string_lossy());
-        // a model outside the lowering's subset still checks on the CPU, so its reason goes
-        // where the metadata would, for the caller to report
-        let meta = match emit_msl::lower(&src, &name) {
+        // a model the lowering refuses still checks on the CPU, and the blockers say why
+        match emit_msl::lower(&src, &name) {
             Ok(low) => {
                 std::fs::write(path, &low.msl)?;
-                low.meta
+                let mut meta = low.meta;
+                // the state layout rides along, so the Metal backend decodes a counterexample
+                // without compiling the Rust model's decoders; one the decoder cannot describe
+                // costs only the GPU trace, never the Metal search
+                match layout::describe(&model)
+                    .and_then(|l| serde_json::to_value(l).map_err(|e| e.to_string()))
+                {
+                    Ok(layout) => meta["layout"] = layout,
+                    Err(e) => meta["layout_error"] = e.into(),
+                }
+                std::fs::write(path.with_extension("json"), serde_json::to_string(&meta)?)?;
             }
-            Err(e) => serde_json::json!({ "unsupported": e }),
-        };
-        std::fs::write(path.with_extension("json"), serde_json::to_string(&meta)?)?;
+            Err(b) => {
+                // a caller that loads the paths must not find an earlier model's MSL there
+                for p in [path.clone(), path.with_extension("json")] {
+                    match std::fs::remove_file(&p) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                            bail!("remove the stale {}: {e}", p.display())
+                        }
+                        _ => {}
+                    }
+                }
+                msl_blockers = gpu::lowering("Metal", b, &model, spec_src.as_ref())
+            }
+        }
+    }
+    let mut blockers = msl_blockers;
+    blockers.extend(gpu::liveness(&model, spec_src.as_ref()));
+    match &args.gpu_eligibility {
+        Some(path) => std::fs::write(
+            path,
+            serde_json::to_string(&serde_json::json!({ "blockers": blockers }))?,
+        )?,
+        None => {
+            for b in blockers.iter().filter(|_| args.emit_msl.is_some()) {
+                eprintln!(
+                    "note: the Metal backend cannot check this model: {b}; {}",
+                    b.hint
+                );
+            }
+        }
     }
     eprintln!(
         "{}: {} words, {} slots, {} initial states, deadlock check {}, {} liveness checks",
@@ -2445,7 +2538,7 @@ fn type_set<'a>(g: &Gen<'a>, env: &Env<'a>, v: &str, a: &'a Ast) -> Option<CV> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, Report, compile, generate};
+    use super::{Args, Report, compile, distinct_outputs, generate};
     use crate::ty::{Edge, Past, Reach, Ty};
     use clap::Parser;
     use std::collections::BTreeMap;
@@ -3884,5 +3977,44 @@ ASSUME (CHOOSE S \in {{<<0>>}, [{} -> Nat], [{1} -> {0, 1}]} : TRUE) = {<<>>}"#,
             "{:?}",
             nested.notes
         );
+    }
+    /// Outputs that reach an input or each other through `..` are refused before anything is
+    /// written, and distinct ones pass
+    #[test]
+    fn refuses_outputs_that_name_one_file() {
+        let dir = std::env::temp_dir().join(format!("ws-outputs-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let spec = dir.join("Spec.tla");
+        std::fs::write(&spec, "").unwrap();
+        let cfg = dir.join("Spec.cfg");
+        let inputs = [("SPEC", spec.as_path()), ("CFG", cfg.as_path())];
+        let via_sub = |name: &str| dir.join("sub").join("..").join(name);
+
+        let over_spec = via_sub("Spec.tla");
+        let err = distinct_outputs(&inputs, &[("--gpu-eligibility", &over_spec)]).unwrap_err();
+        assert!(
+            err.to_string().contains("is the same file as SPEC"),
+            "{err}"
+        );
+
+        // neither file exists yet, so only their directories resolve
+        let (json, elig) = (dir.join("m.json"), via_sub("m.json"));
+        let err = distinct_outputs(
+            &inputs,
+            &[
+                ("--emit-msl's metadata", &json),
+                ("--gpu-eligibility", &elig),
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("--gpu-eligibility")
+                && err.to_string().contains("--emit-msl's metadata"),
+            "{err}"
+        );
+
+        let (out, gpu) = (dir.join("m.rs"), via_sub("gpu.json"));
+        distinct_outputs(&inputs, &[("OUT", &out), ("--gpu-eligibility", &gpu)]).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

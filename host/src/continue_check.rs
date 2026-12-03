@@ -134,10 +134,10 @@ impl<P: Spec> GenSink<P::St> for Sink<'_, P> {
 fn rank<P: Spec>(f: Failure) -> (u8, u32) {
     match f {
         Failure::Invariant(code) => {
-            let index = code & !(P::INV_EVAL_ERROR | P::INV_OVERFLOW);
-            let class = if code & P::INV_OVERFLOW != 0 {
+            let index = code & !(P::meta().inv_eval_error | P::meta().inv_overflow);
+            let class = if code & P::meta().inv_overflow != 0 {
                 2
-            } else if code & P::INV_EVAL_ERROR != 0 {
+            } else if code & P::meta().inv_eval_error != 0 {
                 1
             } else {
                 0
@@ -167,14 +167,14 @@ pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs) -> R
     }
 
     // Init's states the CONSTRAINT prunes are checked too, as TLC checks them
-    for &code in P::INIT_PRUNED {
+    for &code in P::meta().init_pruned {
         if let PrunedFail::Invariant(c) = PrunedFail::parse::<P>(code) {
             seed.found.note(Failure::Invariant(c), 1);
         }
     }
 
     // Init's states the CONSTRAINT rejects still count as generated, as in TLC
-    tot.gen_all += P::INIT_GENERATED;
+    tot.gen_all += P::meta().init_generated;
     tot.gen_in += seed.gen_in;
     tot.distinct += seed.added;
     let mut found = seed.found;
@@ -190,7 +190,7 @@ pub fn run<P: Spec>(inline: bool, threads: usize, slots: u64, t: TraceArgs) -> R
         let depth = tot.depth;
         let sinks = par_over(&cur, threads, || Sink::<P>::new(&table, depth + 1), |sink, s| {
             sink.overflowed = false;
-            if P::successors(s, inline, sink) == 0 && P::CHECK_DEADLOCK {
+            if P::successors(s, inline, sink) == 0 && P::meta().check_deadlock {
                 sink.found.note(Failure::Deadlock, depth);
             }
 
@@ -381,8 +381,8 @@ mod tests {
     #[test]
     fn ranks_failures_for_the_exit_code() {
         type P = trace_twoinv::Params;
-        let mut fs = vec![Failure::Deadlock, Failure::Overflow, Failure::Invariant(2 | P::INV_EVAL_ERROR), Failure::Invariant(2), Failure::Invariant(1 | P::INV_OVERFLOW), Failure::Invariant(1)];
+        let mut fs = vec![Failure::Deadlock, Failure::Overflow, Failure::Invariant(2 | P::meta().inv_eval_error), Failure::Invariant(2), Failure::Invariant(1 | P::meta().inv_overflow), Failure::Invariant(1)];
         fs.sort_by_key(|f| rank::<P>(*f));
-        assert_eq!(fs, vec![Failure::Invariant(1), Failure::Invariant(2), Failure::Invariant(2 | P::INV_EVAL_ERROR), Failure::Invariant(1 | P::INV_OVERFLOW), Failure::Overflow, Failure::Deadlock]);
+        assert_eq!(fs, vec![Failure::Invariant(1), Failure::Invariant(2), Failure::Invariant(2 | P::meta().inv_eval_error), Failure::Invariant(1 | P::meta().inv_overflow), Failure::Overflow, Failure::Deadlock]);
     }
 }

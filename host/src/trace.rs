@@ -68,6 +68,72 @@ impl Val {
             }
         }
     }
+
+    #[cfg(any(feature = "dynamic", test))]
+    /// Appends the value as TLA+ text, the way TLC prints it and a generated model's
+    /// `trace::Text` writes it
+    pub fn write_tla(&self, out: &mut String) {
+        use std::fmt::Write as _;
+        let list = |out: &mut String, open: &str, xs: &[Val], close: &str| {
+            out.push_str(open);
+            for (i, x) in xs.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                x.write_tla(out);
+            }
+            out.push_str(close);
+        };
+        match self {
+            Val::Int(i) => {
+                let _ = write!(out, "{i}");
+            }
+            Val::Bool(b) => out.push_str(if *b { "TRUE" } else { "FALSE" }),
+            Val::Str(s) => {
+                out.push('"');
+                // TLC escapes a string's quotes, backslashes and control characters
+                for c in s.chars() {
+                    match c {
+                        '"' => out.push_str("\\\""),
+                        '\\' => out.push_str("\\\\"),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '\t' => out.push_str("\\t"),
+                        '\x0c' => out.push_str("\\f"),
+                        c => out.push(c),
+                    }
+                }
+                out.push('"');
+            }
+            Val::Model(s) => out.push_str(s),
+            Val::Set(xs) => list(out, "{", xs, "}"),
+            Val::Seq(xs) => list(out, "<<", xs, ">>"),
+            Val::Rec(fs) => {
+                out.push('[');
+                for (i, (n, v)) in fs.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(n);
+                    out.push_str(" |-> ");
+                    v.write_tla(out);
+                }
+                out.push(']');
+            }
+            Val::Fun(kv) => {
+                out.push('(');
+                for (i, (k, v)) in kv.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(" @@ ");
+                    }
+                    k.write_tla(out);
+                    out.push_str(" :> ");
+                    v.write_tla(out);
+                }
+                out.push(')');
+            }
+        }
+    }
 }
 
 /// One compound value being built
@@ -183,7 +249,7 @@ pub enum Target {
 pub enum PrunedEnd {
     /// The successor slot `slot` builds from the path's last state with its cursor at `it`
     Successor { slot: u32, it: Vec<u64> },
-    /// The initial state at this index of `INIT_PRUNED`
+    /// The initial state at this index of `SpecMeta::init_pruned`
     Init(usize),
 }
 
@@ -306,14 +372,14 @@ fn expand<P: Spec>(
                         for (i, (s, _)) in level.iter().enumerate().skip(c * CHUNK).take(CHUNK) {
                             sink.clear();
                             if P::successors(s, false, &mut sink) == 0
-                                && P::CHECK_DEADLOCK
+                                && P::meta().check_deadlock
                                 && out.dead.is_none()
                             {
                                 out.dead = Some(i);
                             }
 
                             // a sequence a pruned successor cuts short leaves the encoding too
-                            if (sink.overflowed || sink.pruned.contains(&P::PRUNED_TRUNCATED)) && out.over.is_none() {
+                            if (sink.overflowed || sink.pruned.contains(&P::meta().pruned_truncated)) && out.over.is_none() {
                                 out.over = Some(i);
                             }
 
@@ -367,7 +433,7 @@ enum End {
     Kept(usize, usize),
     /// At a pruned successor of the state at (level, index) that fails with this code
     PrunedOf(usize, usize, u32),
-    /// At the initial state at this index of `INIT_PRUNED`
+    /// At the initial state at this index of `SpecMeta::init_pruned`
     PrunedInit(usize),
 }
 
@@ -437,7 +503,7 @@ pub fn reconstruct_all<P: Spec>(targets: &[Target], checks: PrunedChecks, thread
         // TLC checks Init's pruned states with the rest, so a kept one failing the same way
         // makes as short a trace
         for want in open_pruned(&ends) {
-            if let Some(j) = P::INIT_PRUNED.iter().position(|&c| c == want) {
+            if let Some(j) = P::meta().init_pruned.iter().position(|&c| c == want) {
                 let k = targets.iter().zip(&ends).position(|(t, e)| *t == Target::Invariant(want) && e.is_none()).expect("an open target");
                 ends[k] = Some(End::PrunedInit(j));
             }
@@ -564,7 +630,7 @@ pub fn ends_pruned<P: Spec>(mut path: Path<P::St>, code: u32) -> Result<Path<P::
     Ok(path)
 }
 
-/// The path to the initial state at index `j` of `INIT_PRUNED`, which fails as `target` says
+/// The path to the initial state at index `j` of `SpecMeta::init_pruned`, which fails as `target` says
 pub fn pruned_init<St>(target: Target, j: usize) -> Path<St> {
     Path {
         target,
@@ -606,7 +672,7 @@ impl<St> Shown<'_, St> {
                 .wrap_err_with(|| {
                     format!(
                         "the pruned successor's {} cannot be printed",
-                        P::VAR_NAMES[i]
+                        P::meta().var_names[i]
                     )
                 }),
             Shown::Init(j) => P::decode_init_pruned_var(j, i),
@@ -628,9 +694,9 @@ impl<St> Shown<'_, St> {
     /// The state as TLC prints it, one `/\ name = value` line per variable, or just
     /// `name = value` for a lone variable
     fn text<P: Spec<St = St>>(&self) -> Result<String> {
-        let n = P::VAR_NAMES.len();
+        let n = P::meta().var_names.len();
         let mut out = String::new();
-        for (i, name) in P::VAR_NAMES.iter().enumerate() {
+        for (i, name) in P::meta().var_names.iter().enumerate() {
             if i > 0 {
                 out.push('\n');
             }
@@ -648,7 +714,7 @@ impl<St> Shown<'_, St> {
     /// The values of every variable, by name
     fn vars_json<P: Spec<St = St>>(&self) -> Result<(Value, Value)> {
         let (mut vars, mut tla) = (Map::new(), Map::new());
-        for (i, name) in P::VAR_NAMES.iter().enumerate() {
+        for (i, name) in P::meta().var_names.iter().enumerate() {
             vars.insert(name.to_string(), self.decode::<P>(i)?.to_json());
             let mut text = String::new();
             self.fmt::<P>(i, &mut text)?;
@@ -670,7 +736,7 @@ pub struct Rendered {
 fn action<P: Spec>(slot: Option<u32>) -> &'static str {
     match slot {
         None => "Initial predicate",
-        Some(k) => P::SLOT_NAMES.get(k as usize).copied().unwrap_or("Next"),
+        Some(k) => P::meta().slot_names.get(k as usize).copied().unwrap_or("Next"),
     }
 }
 
@@ -801,7 +867,7 @@ fn step_json<P: Spec>(
 
 /// The action TLC names slot `k` by
 fn slot_name<P: Spec>(k: u32) -> &'static str {
-    P::SLOT_NAMES.get(k as usize).copied().unwrap_or("Next")
+    P::meta().slot_names.get(k as usize).copied().unwrap_or("Next")
 }
 
 /// `lasso`, a counterexample to the temporal property `property`, as TLC prints it and as
@@ -1096,7 +1162,7 @@ pub(crate) mod tests {
     /// order and ours can pick, so the states must match too
     fn check<P: Spec>(want: Want, log: &str, same: bool) -> Path<P::St> {
         let target = match want {
-            Want::Invariant(n) => Target::Invariant(1 + P::INVARIANT_NAMES.iter().position(|x| *x == n).unwrap() as u32),
+            Want::Invariant(n) => Target::Invariant(1 + P::meta().invariant_names.iter().position(|x| *x == n).unwrap() as u32),
             Want::Deadlock => Target::Deadlock,
         };
         let path = reconstruct::<P>(target, PrunedChecks::Checked, 1, 1 << 20).unwrap();
@@ -1132,14 +1198,14 @@ pub(crate) mod tests {
         let tlc = tlc_trace(log);
         assert_eq!(tlc.len(), path.states.len(), "TLC's trace length");
         for (i, (s, t)) in path.states.iter().zip(&tlc).enumerate() {
-            let action = if i == 0 { "Initial predicate" } else { P::SLOT_NAMES[path.slots[i - 1] as usize] };
+            let action = if i == 0 { "Initial predicate" } else { P::meta().slot_names[path.slots[i - 1] as usize] };
             assert_eq!(action, t.action, "state {}", i + 1);
-            assert_eq!(t.vars.len(), P::VAR_NAMES.len());
+            assert_eq!(t.vars.len(), P::meta().var_names.len());
             if !same {
                 continue;
             }
 
-            for (j, name) in P::VAR_NAMES.iter().enumerate() {
+            for (j, name) in P::meta().var_names.iter().enumerate() {
                 let mut ours = String::new();
                 P::fmt_var(s, j, &mut ours).unwrap();
                 assert_eq!(canon(&ours), canon(&t.vars[*name]), "state {} variable {name}", i + 1);
@@ -1147,7 +1213,7 @@ pub(crate) mod tests {
         }
 
         let inv = match want {
-            Want::Invariant(n) => Some(InvFailure::Violated(P::INVARIANT_NAMES.iter().find(|x| **x == n).unwrap())),
+            Want::Invariant(n) => Some(InvFailure::Violated(P::meta().invariant_names.iter().find(|x| **x == n).unwrap())),
             Want::Deadlock => None,
         };
         let r = render::<P>(&path, inv).unwrap();
@@ -1205,7 +1271,7 @@ pub(crate) mod tests {
         const { assert!(trace_rich::W > 1) };
         let p = check::<P>(Want::Invariant("Safe"), "regress/trace_rich-w1.log", true);
         let last = p.states.last().unwrap();
-        let var = |n: &str| P::decode_var(last, P::VAR_NAMES.iter().position(|x| *x == n).unwrap()).unwrap().to_json();
+        let var = |n: &str| P::decode_var(last, P::meta().var_names.iter().position(|x| *x == n).unwrap()).unwrap().to_json();
         assert_eq!(var("msgs"), json!([{"from": "p1", "val": 0}, {"from": "p2", "val": 1}]));
         assert_eq!(var("trail"), json!([{"n": 0, "who": "p1"}, {"n": 0, "who": "p2"}]));
         assert_eq!(var("hist"), json!({"p1": [0, 7], "p2": [1, 7], "p3": []}));
@@ -1214,7 +1280,7 @@ pub(crate) mod tests {
         assert_eq!(var("queue"), json!(["p1", "p2", "p3"]));
         assert_eq!(var("seen"), json!([true, false]));
         let mut text = String::new();
-        P::fmt_var(last, P::VAR_NAMES.iter().position(|x| *x == "trail").unwrap(), &mut text).unwrap();
+        P::fmt_var(last, P::meta().var_names.iter().position(|x| *x == "trail").unwrap(), &mut text).unwrap();
         assert_eq!(text, "<<[n |-> 0, who |-> p1], [n |-> 0, who |-> p2]>>");
     }
 
@@ -1232,7 +1298,7 @@ pub(crate) mod tests {
         const { assert!(trace_values::W > 1) };
         let p = check::<P>(Want::Invariant("Inv"), "regress/trace_values-w1.log", true);
         let last = p.states.last().unwrap();
-        let ix = |n: &str| P::VAR_NAMES.iter().position(|x| *x == n).unwrap();
+        let ix = |n: &str| P::meta().var_names.iter().position(|x| *x == n).unwrap();
         let text = |n: &str| {
             let mut t = String::new();
             P::fmt_var(last, ix(n), &mut t).unwrap();
@@ -1249,6 +1315,39 @@ pub(crate) mod tests {
         assert_eq!(var("big"), json!([1, 70]));
     }
 
+    /// `Val::write_tla` over `decode_var` writes what the model's own `fmt_var` writes, on
+    /// the first few thousand states a breadth-first search of the model reaches
+    fn text_matches_model<P: Spec>() {
+        let mut seen = HashSet::new();
+        let mut level: Vec<P::St> = P::init().to_vec();
+        let mut checked = 0;
+        while !level.is_empty() && checked < 5000 {
+            let mut next = Vec::new();
+            for s in &level {
+                if !seen.insert(P::fingerprint(s)) {
+                    continue;
+                }
+                for i in 0..P::meta().var_names.len() {
+                    let (mut want, mut got) = (String::new(), String::new());
+                    P::fmt_var(s, i, &mut want).unwrap();
+                    P::decode_var(s, i).unwrap().write_tla(&mut got);
+                    assert_eq!(got, want, "{} variable {}", P::meta().name, P::meta().var_names[i]);
+                }
+                checked += 1;
+                next.extend(successors_of::<P>(s).1);
+            }
+            level = next;
+        }
+        assert!(checked > 1, "{}: only {checked} states", P::meta().name);
+    }
+
+    #[test]
+    fn val_text_matches_generated_text() {
+        text_matches_model::<trace_values::Params>();
+        text_matches_model::<trace_rich::Params>();
+        text_matches_model::<trace_hanoi::Params>();
+    }
+
     #[test]
     fn json_keys_stay_apart() {
         let f = Val::Fun(vec![(Val::Model("p"), Val::Int(1)), (Val::Str("p"), Val::Int(2))]);
@@ -1262,7 +1361,7 @@ pub(crate) mod tests {
         // TLC checks Inv on x = 4, which CONSTRAINT prunes, so its trace ends in a state the
         // search never keeps, printed from the slot's own values
         type P = trace_pruned::Params;
-        let code = 1 + P::INVARIANT_NAMES.iter().position(|x| *x == "Inv").unwrap() as u32;
+        let code = 1 + P::meta().invariant_names.iter().position(|x| *x == "Inv").unwrap() as u32;
         let path =
             reconstruct::<P>(Target::Invariant(code), PrunedChecks::Checked, 1, 1 << 20).unwrap();
         let par =
@@ -1275,7 +1374,7 @@ pub(crate) mod tests {
                 path.pruned
             );
         };
-        assert_eq!(P::SLOT_NAMES[*slot as usize], "Up(2)");
+        assert_eq!(P::meta().slot_names[*slot as usize], "Up(2)");
         assert!(path.states.iter().all(|s| P::invariants_hold(s) == 0));
 
         let r = render::<P>(&path, Some(InvFailure::Violated("Inv"))).unwrap();
@@ -1285,7 +1384,7 @@ pub(crate) mod tests {
         assert_eq!(tlc.len(), steps.len());
         for (i, (step, t)) in steps.iter().zip(&tlc).enumerate() {
             assert_eq!(step["action"], t.action.as_str(), "state {}", i + 1);
-            for name in P::VAR_NAMES {
+            for name in P::meta().var_names {
                 assert_eq!(
                     canon(step["tla"][*name].as_str().unwrap()),
                     canon(&t.vars[*name]),
@@ -1346,7 +1445,7 @@ pub(crate) mod tests {
                 checked.pruned
             );
         };
-        assert_eq!(P::SLOT_NAMES[slot as usize], "Jump");
+        assert_eq!(P::meta().slot_names[slot as usize], "Jump");
         let r = render::<P>(&checked, Some(InvFailure::Violated("Inv"))).unwrap();
         assert!(r.text.ends_with("State 2: <Jump>\nx = 3\n\n"), "{}", r.text);
 
@@ -1364,7 +1463,7 @@ pub(crate) mod tests {
         // Inv fails on the pruned y = 2, whose vals is a set literal over x's 0..10000, which
         // the trace cannot print; the path is still found and the render says why it fails
         type P = pruned_unshown::Params;
-        let code = 1 + P::INVARIANT_NAMES.iter().position(|x| *x == "Inv").unwrap() as u32;
+        let code = 1 + P::meta().invariant_names.iter().position(|x| *x == "Inv").unwrap() as u32;
         let path =
             reconstruct::<P>(Target::Invariant(code), PrunedChecks::Checked, 1, 1 << 20).unwrap();
         assert_eq!(path.states.len(), 2);

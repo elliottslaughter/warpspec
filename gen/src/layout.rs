@@ -1,0 +1,194 @@
+//! The state layout descriptor (`warpspec_trace::Layout`) the generator writes beside its MSL
+//! lowering, so a backend that compiles no Rust decodes and prints counterexample states
+//! exactly as the generated model's `trace` module does (`emit.rs`, `trace_module`): each
+//! choice below mirrors one of that module's decoders
+
+use std::rc::Rc;
+
+use warpspec_trace::Val;
+use warpspec_trace::layout::{self as desc, Field, Map, VarField};
+
+use crate::Model;
+use crate::cv::{CV, Univ};
+use crate::emit::{Shape, cv_tla, keys_of, listed};
+use crate::ty::{Lay, Pos, Ty, clog2};
+
+/// The universes enums and sets index into, each listed once
+#[derive(Default)]
+struct Univs(Vec<Rc<Univ>>);
+
+impl Univs {
+    fn ix(&mut self, u: &Rc<Univ>) -> usize {
+        match self.0.iter().position(|x| x.list == u.list) {
+            Some(k) => k,
+            None => {
+                self.0.push(u.clone());
+                self.0.len() - 1
+            }
+        }
+    }
+}
+
+/// How `m`'s states decode
+pub fn describe(m: &Model) -> Result<desc::Layout, String> {
+    let mut us = Univs::default();
+    let vars = m
+        .layout
+        .vars
+        .iter()
+        .map(|(name, l)| desc::Var {
+            name: name.clone(),
+            lay: lay(l, &mut us),
+        })
+        .collect();
+    let slots = m
+        .slots
+        .iter()
+        .map(|s| s.cx.act.name.clone().unwrap_or_else(|| "Next".into()))
+        .collect();
+    let univs =
+        us.0.iter()
+            .map(|u| u.list.iter().map(value).collect())
+            .collect();
+    desc::Layout::new(m.layout.words, vars, slots, univs)
+}
+
+/// Constant `c` as the generated decoder rebuilds it (`emit.rs`, `cv_calls`)
+fn value(c: &CV) -> Val {
+    match c {
+        CV::Bool(b) => Val::Bool(*b),
+        CV::Int(i) => Val::Int(*i),
+        CV::Str(s) => Val::Str(s.clone()),
+        CV::Model(s) => Val::Model(s.clone()),
+        CV::Tup(xs) => Val::Seq(xs.iter().map(value).collect()),
+        CV::Set(xs) => Val::Set(xs.iter().map(value).collect()),
+        // a record holds any function on strings, which TLC prints as pairs when a string
+        // is no name
+        CV::Rec(_) | CV::Fun(_) => {
+            let kv = c.graph().unwrap_or_default();
+            match keyed(kv.into_iter().map(|(k, x)| (k, value(&x))).collect()) {
+                Map::Seq(xs) => Val::Seq(xs),
+                Map::Rec(fs) => Val::Rec(fs),
+                Map::Fun(kv) => Val::Fun(kv),
+            }
+        }
+        // a state can hold a described set, such as SUBSET {a}; TLC lists its members
+        CV::Sym(_) => match listed(c) {
+            Some(xs) => value(&CV::Set(xs)),
+            None => Val::Model(cv_tla(c)),
+        },
+    }
+}
+
+/// Members keyed as TLC prints a function with these keys
+fn keyed<T>(kids: Vec<(CV, T)>) -> Map<T> {
+    let keys: Vec<&CV> = kids.iter().map(|(k, _)| k).collect();
+    match Shape::of(&keys) {
+        Shape::Seq => Map::Seq(kids.into_iter().map(|(_, x)| x).collect()),
+        Shape::Rec => Map::Rec(
+            kids.into_iter()
+                .map(|(k, x)| match k {
+                    CV::Str(n) => (n, x),
+                    // Shape::of names a record only when every key is a string
+                    other => (other.to_string(), x),
+                })
+                .collect(),
+        ),
+        Shape::Fun => Map::Fun(kids.into_iter().map(|(k, x)| (value(&k), x)).collect()),
+    }
+}
+
+fn width(t: &Ty) -> u32 {
+    t.width().unwrap_or(0)
+}
+
+/// How a value of type `t` decodes from its bits (`emit.rs`, `ty_calls`)
+fn ty(t: &Ty, us: &mut Univs) -> desc::Ty {
+    match t {
+        Ty::Int { lo, .. } => desc::Ty::Int {
+            lo: lo.unwrap_or(0),
+        },
+        Ty::Bool => desc::Ty::Bool,
+        Ty::Enum(u) => desc::Ty::Enum { univ: us.ix(u) },
+        Ty::Set(u) => desc::Ty::Set {
+            univ: us.ix(u),
+            len: u.len() as u32,
+        },
+        Ty::Seq { elem, cap, .. } => {
+            let cap = cap.unwrap_or(0);
+            desc::Ty::Seq {
+                elem: Box::new(ty(elem, us)),
+                cap: cap as u64,
+                len_bits: clog2(cap as u128 + 1),
+                elem_bits: width(elem),
+            }
+        }
+        Ty::Var { shapes, fields } => desc::Ty::Var {
+            tag_bits: clog2(shapes.len() as u128),
+            fields: fields
+                .iter()
+                .map(|(n, ft)| VarField {
+                    name: n.clone(),
+                    shapes: shapes
+                        .list
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, sh)| CV::Str(n.clone()).member(sh).unwrap_or(false))
+                        .map(|(i, _)| i as u64)
+                        .collect(),
+                    bits: width(ft),
+                    ty: ty(ft, us),
+                })
+                .collect(),
+        },
+        Ty::Rec(_) | Ty::Fun(_) => desc::Ty::Map(keyed(
+            keys_of(t)
+                .into_iter()
+                .map(|(k, ft)| {
+                    (
+                        k,
+                        Field {
+                            bits: width(ft),
+                            ty: ty(ft, us),
+                        },
+                    )
+                })
+                .collect(),
+        )),
+    }
+}
+
+fn pos(p: &Pos) -> desc::Pos {
+    desc::Pos {
+        word: p.w,
+        off: p.off,
+        width: p.width,
+    }
+}
+
+/// How the part of the state `l` places decodes (`emit.rs`, `lay_calls`)
+fn lay(l: &Lay, us: &mut Univs) -> desc::Lay {
+    match l {
+        Lay::Leaf(p, t) => desc::Lay::Leaf {
+            at: pos(p),
+            ty: ty(t, us),
+        },
+        Lay::Wide(lo, hi, t) => desc::Lay::Wide {
+            lo: pos(lo),
+            hi: pos(hi),
+            ty: ty(t, us),
+        },
+        Lay::Set(u, ps) => desc::Lay::Set {
+            univ: us.ix(u),
+            chunks: ps.iter().map(pos).collect(),
+        },
+        Lay::Rec(fs) => desc::Lay::Map(keyed(
+            fs.iter()
+                .map(|(n, x)| (CV::Str(n.clone()), lay(x, us)))
+                .collect(),
+        )),
+        Lay::Fun(kv) => desc::Lay::Map(keyed(
+            kv.iter().map(|(k, x)| (k.clone(), lay(x, us))).collect(),
+        )),
+    }
+}

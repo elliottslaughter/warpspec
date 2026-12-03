@@ -128,7 +128,7 @@ enum End {
     /// At a successor of its last state that CONSTRAINT or ACTION_CONSTRAINT pruned and that
     /// fails the invariant the run stopped on
     PrunedSuccessor,
-    /// At the initial state at this index of `INIT_PRUNED`, the behavior having no states
+    /// At the initial state at this index of `SpecMeta::init_pruned`, the behavior having no states
     PrunedInit(usize),
 }
 
@@ -230,7 +230,7 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
         // TLC's simulator reports a deadlock at a state whose successors the CONSTRAINT all
         // prunes too, where its search reports none; a successor that failed to evaluate leaves
         // the expansion unknown, so no successor kept is no deadlock then
-        if (n == 0 || ex.kept.is_empty()) && !ex.overflow && P::CHECK_DEADLOCK {
+        if (n == 0 || ex.kept.is_empty()) && !ex.overflow && P::meta().check_deadlock {
             err |= ERR_DEADLOCK;
         }
         if err != 0 {
@@ -330,7 +330,7 @@ fn run_walks<P: Spec>(plan: Plan, threads: NonZeroUsize) -> (Tally, Option<Failu
 pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Value> {
     // the runner's own --threads 0 runs on one worker, which the summary reports
     let threads = NonZeroUsize::new(threads).unwrap_or(NonZeroUsize::MIN);
-    if P::LIVE && !args.skip_liveness {
+    if P::meta().live.on && !args.skip_liveness {
         bail!("--simulate checks invariants and deadlock only, and the cfg's PROPERTIES need the liveness pass: pass --skip-liveness to simulate the safety part");
     }
 
@@ -339,9 +339,9 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
     let summary = |t: &Tally, failing: Option<u64>| {
         let secs = start.elapsed().as_secs_f64();
         // Init's states count as generated once, as the search counts them
-        let generated = t.generated + P::INIT_GENERATED;
+        let generated = t.generated + P::meta().init_generated;
         json!({
-            "spec": P::NAME, "mode": "simulate", "generated_model": true, "state_bytes": P::W * 8,
+            "spec": P::meta().name, "mode": "simulate", "generated_model": true, "state_bytes": P::W * 8,
             "init": P::init().len(), "seconds": secs,
             "simulation": {
                 "seed": plan.seed, "traces": plan.traces, "depth": plan.depth,
@@ -362,7 +362,7 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
         let c = P::invariants_hold(s);
         if c != 0 && first_failure(code, c) != code { (c, Some((vec![*s], End::Kept))) } else { (code, bad) }
     });
-    for (j, &p) in P::INIT_PRUNED.iter().enumerate() {
+    for (j, &p) in P::meta().init_pruned.iter().enumerate() {
         if let PrunedFail::Invariant(c) = PrunedFail::parse::<P>(p)
             && first_failure(code, c) != code
         {
@@ -450,7 +450,7 @@ mod tests {
     /// The simulation of a fixture model: its summary, or the stopped run's error bits, trace
     /// and summary
     fn simulate(model: &str, threads: usize, sim: SimArgs) -> std::result::Result<Value, (u64, Option<Value>, Value)> {
-        let args = GenArgs { model: model.into(), inline: false, skip_liveness: true, trace: crate::generated::TraceArgs { trace: false, no_trace: false, trace_limit: 1 << 20 } };
+        let args = GenArgs { model: Some(model.into()), lib: None, inline: false, skip_liveness: true, trace: crate::generated::TraceArgs { trace: false, no_trace: false, trace_limit: 1 << 20 } };
         crate::generated::simulate(&args, threads, &sim).map_err(|e| {
             let s = e.downcast::<Stopped>().expect("a stopped run");
             (s.err, s.trace.map(|t| t.json), s.summary.expect("a summary"))

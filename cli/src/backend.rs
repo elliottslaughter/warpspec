@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::outcome::{Stop, StopKind};
+use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
+
+use crate::eligibility::Gpu;
 
 /// The cuda-rust revision kernels/ builds against (scripts/env.sh)
 pub const OXIDE_REPO: &str = "https://github.com/NVIDIA/cuda-rust.git";
@@ -56,56 +58,42 @@ pub struct GpuToolchain {
     pub cuda_home: PathBuf,
 }
 
-/// The one-line setup hint for a missing GPU piece
-pub fn setup_hint() -> String {
+/// The setup step that installs the pinned cargo-oxide and its toolchain
+fn install_oxide() -> String {
     format!(
-        "GPU runs need an NVIDIA driver (nvidia-smi), a CUDA toolkit, Rust {OXIDE_TOOLCHAIN} with rust-src, rustc-dev and llvm-tools, and cargo-oxide at {OXIDE_REPO}@{}: run `cargo xtask build install-oxide` from a warpspec checkout, or pass --cpu",
+        "run `cargo xtask build install-oxide` from a warpspec checkout, which installs Rust {OXIDE_TOOLCHAIN} with rust-src, rustc-dev and llvm-tools and cargo-oxide at {OXIDE_REPO}@{}",
         &OXIDE_REV[..12]
     )
 }
 
+/// A missing piece of the GPU setup, and how to supply it
+fn missing(reason: impl Into<String>, hint: impl Into<String>) -> Blocker {
+    Blocker::new(Kind::Device, reason, hint)
+}
+
 impl Backend {
-    /// Resolves `choice`; `Auto` without a usable GPU picks the CPU and returns why as a note.
-    /// A build with the Metal backend (macOS) uses Metal as its GPU
-    pub fn resolve(choice: BackendChoice) -> Result<(Self, Option<String>), Stop> {
-        #[cfg(all(feature = "metal", target_os = "macos"))]
-        {
-            return match (choice, crate::metal::detect()) {
-                (BackendChoice::Cpu, _) => Ok((Self::Cpu, None)),
-                (_, Ok(device)) => Ok((Self::Metal(device), None)),
-                (BackendChoice::Gpu, Err(missing)) => Err(Stop::new(
-                    StopKind::GpuUnavailable,
-                    format!("--gpu: {missing}"),
-                )
-                .with_hint("pass --cpu")),
-                (BackendChoice::Auto, Err(missing)) => Ok((
-                    Self::Cpu,
-                    Some(format!(
-                        "checking on the CPU: {missing} (--cpu skips this probe, --gpu requires the GPU)"
-                    )),
-                )),
-            };
+    /// Resolves `choice`: the backend, or for a GPU this machine cannot use, which GPU backend
+    /// this build has and what is missing for it. A build with the Metal backend (macOS) uses
+    /// Metal as its GPU
+    pub fn resolve(choice: BackendChoice) -> Result<Self, (Gpu, Blocker)> {
+        if choice == BackendChoice::Cpu {
+            return Ok(Self::Cpu);
         }
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        return crate::metal::detect()
+            .map(Self::Metal)
+            .map_err(|b| (Gpu::Metal, b));
         #[allow(unreachable_code)]
-        match choice {
-            BackendChoice::Cpu => Ok((Self::Cpu, None)),
-            BackendChoice::Gpu => match detect_gpu() {
-                Ok(tc) => Ok((Self::Gpu(tc), None)),
-                Err(missing) => Err(Stop::new(
-                    StopKind::GpuUnavailable,
-                    format!("--gpu: {missing}"),
-                )
-                .with_hint(setup_hint())),
-            },
-            BackendChoice::Auto => match detect_gpu() {
-                Ok(tc) => Ok((Self::Gpu(tc), None)),
-                Err(missing) => Ok((
-                    Self::Cpu,
-                    Some(format!(
-                        "checking on the CPU: {missing} (--cpu skips this probe, --gpu requires the GPU)"
-                    )),
-                )),
-            },
+        detect_gpu().map(Self::Gpu).map_err(|b| (Gpu::Cuda, b))
+    }
+
+    /// The GPU backend this is, if any
+    pub fn gpu(&self) -> Option<Gpu> {
+        match self {
+            Self::Cpu => None,
+            Self::Gpu(_) => Some(Gpu::Cuda),
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Self::Metal(_) => Some(Gpu::Metal),
         }
     }
 
@@ -127,16 +115,32 @@ impl Backend {
     }
 }
 
-/// The GPU toolchain, or what is missing from it
-pub fn detect_gpu() -> Result<GpuToolchain, String> {
+/// `WARPSPEC_NO_GPU` set, which keeps every GPU backend off
+pub fn no_gpu_env() -> Option<Blocker> {
     // WARPSPEC_NO_GPU forces the CPU, for tests and for machines whose GPU is busy
-    if std::env::var_os("WARPSPEC_NO_GPU").is_some_and(|v| !v.is_empty()) {
-        return Err("WARPSPEC_NO_GPU is set".to_string());
+    std::env::var_os("WARPSPEC_NO_GPU")
+        .is_some_and(|v| !v.is_empty())
+        .then(|| {
+            missing(
+                "WARPSPEC_NO_GPU is set",
+                "unset WARPSPEC_NO_GPU (it keeps every check off the GPU)",
+            )
+            .about(SubjectKind::Env, "WARPSPEC_NO_GPU")
+        })
+}
+
+/// The GPU toolchain, or what is missing from it
+pub fn detect_gpu() -> Result<GpuToolchain, Blocker> {
+    if let Some(b) = no_gpu_env() {
+        return Err(b);
     }
     // the GPU path (cuda-oxide, the CUDA toolkit layout, cargo-oxide's home) is built and
     // tested on Linux only, so Windows checks on the CPU rather than probing for it
     if cfg!(windows) {
-        return Err("GPU checks are not supported on Windows".to_string());
+        return Err(missing(
+            "GPU checks are not supported on Windows",
+            "check on Linux with an NVIDIA GPU, or on an Apple silicon Mac",
+        ));
     }
 
     // WARPSPEC_ARCH builds for that arch without probing a GPU, so a machine without one can
@@ -150,9 +154,11 @@ pub fn detect_gpu() -> Result<GpuToolchain, String> {
                 && arch.len() > 3
                 && arch[3..].chars().all(|c| c.is_ascii_digit()))
             {
-                return Err(format!(
-                    "WARPSPEC_ARCH={arch} is not a PTX target such as sm_120"
-                ));
+                return Err(missing(
+                    format!("WARPSPEC_ARCH={arch} is not a PTX target such as sm_120"),
+                    "set WARPSPEC_ARCH to the GPU's compute capability as sm_XY, such as sm_120, or unset it to probe the GPU",
+                )
+                .about(SubjectKind::Env, "WARPSPEC_ARCH"));
             }
             ("GPU not probed (WARPSPEC_ARCH)".to_string(), arch)
         }
@@ -162,7 +168,7 @@ pub fn detect_gpu() -> Result<GpuToolchain, String> {
     let cargo_home = oxide_home();
     let on_path = which("cargo-oxide");
     if cargo_home.is_none() && on_path.is_none() {
-        return Err("cargo-oxide is not installed".to_string());
+        return Err(missing("cargo-oxide is not installed", install_oxide()));
     }
 
     let sysroot = Command::new("rustc")
@@ -173,7 +179,12 @@ pub fn detect_gpu() -> Result<GpuToolchain, String> {
         .ok()
         .filter(|o| o.status.success())
         .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
-        .ok_or_else(|| format!("Rust {OXIDE_TOOLCHAIN} is not installed"))?;
+        .ok_or_else(|| {
+            missing(
+                format!("Rust {OXIDE_TOOLCHAIN} is not installed"),
+                install_oxide(),
+            )
+        })?;
     let host = Command::new("rustc")
         .arg(format!("+{OXIDE_TOOLCHAIN}"))
         .arg("-vV")
@@ -185,11 +196,17 @@ pub fn detect_gpu() -> Result<GpuToolchain, String> {
                 .lines()
                 .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
         })
-        .ok_or_else(|| format!("rustc +{OXIDE_TOOLCHAIN} reports no host triple"))?;
+        .ok_or_else(|| {
+            missing(
+                format!("rustc +{OXIDE_TOOLCHAIN} reports no host triple"),
+                format!("reinstall the toolchain: rustup toolchain install {OXIDE_TOOLCHAIN}"),
+            )
+        })?;
     let llc = sysroot.join("lib/rustlib").join(host).join("bin/llc");
     if !llc.is_file() {
-        return Err(format!(
-            "no llc for Rust {OXIDE_TOOLCHAIN} (rustup component add llvm-tools --toolchain {OXIDE_TOOLCHAIN})"
+        return Err(missing(
+            format!("no llc for Rust {OXIDE_TOOLCHAIN}"),
+            format!("rustup component add llvm-tools --toolchain {OXIDE_TOOLCHAIN}"),
         ));
     }
 
@@ -197,10 +214,11 @@ pub fn detect_gpu() -> Result<GpuToolchain, String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/usr/local/cuda"));
     if !cuda_home.join("nvvm/libdevice/libdevice.10.bc").is_file() {
-        return Err(format!(
-            "no CUDA toolkit at {} (set CUDA_HOME)",
-            cuda_home.display()
-        ));
+        return Err(missing(
+            format!("no CUDA toolkit at {}", cuda_home.display()),
+            "install the CUDA toolkit, or set CUDA_HOME to the one installed",
+        )
+        .about(SubjectKind::Env, "CUDA_HOME"));
     }
 
     Ok(GpuToolchain {
@@ -213,21 +231,27 @@ pub fn detect_gpu() -> Result<GpuToolchain, String> {
 }
 
 /// The GPU's name and PTX target, from nvidia-smi
-fn probe_gpu() -> Result<(String, String), String> {
+fn probe_gpu() -> Result<(String, String), Blocker> {
     let smi = Command::new("nvidia-smi")
         .args(["--query-gpu=name,compute_cap", "--format=csv,noheader"])
         .output();
     match smi {
         Ok(o) if o.status.success() => gpu_target(&String::from_utf8_lossy(&o.stdout)),
-        Ok(_) => Err("no NVIDIA GPU found (nvidia-smi cannot reach a driver)".to_string()),
-        Err(_) => Err("no NVIDIA GPU found (nvidia-smi is not installed)".to_string()),
+        Ok(_) => Err(missing(
+            "no NVIDIA GPU found (nvidia-smi cannot reach a driver)",
+            "load the NVIDIA kernel driver; `nvidia-smi` should list the GPU",
+        )),
+        Err(_) => Err(missing(
+            "no NVIDIA GPU found (nvidia-smi is not installed)",
+            "install the NVIDIA driver, which provides nvidia-smi",
+        )),
     }
 }
 
 /// The device and PTX target from nvidia-smi's `name, compute_cap` rows. The runner uses
 /// CUDA device 0, whose nvidia-smi row depends on CUDA_VISIBLE_DEVICES and
 /// CUDA_DEVICE_ORDER, so GPUs of different architectures need WARPSPEC_ARCH
-fn gpu_target(rows: &str) -> Result<(String, String), String> {
+fn gpu_target(rows: &str) -> Result<(String, String), Blocker> {
     let gpus = rows
         .lines()
         .map(str::trim)
@@ -240,16 +264,26 @@ fn gpu_target(rows: &str) -> Result<(String, String), String> {
                         format!("sm_{}", cap.trim().replace('.', "")),
                     )
                 })
-                .ok_or_else(|| format!("unexpected nvidia-smi output {l:?}"))
+                .ok_or_else(|| {
+                    missing(
+                        format!("unexpected nvidia-smi output {l:?}"),
+                        "set WARPSPEC_ARCH to the GPU's compute capability as sm_XY, such as sm_120, to skip the probe",
+                    )
+                })
         })
         .collect::<Result<Vec<_>, _>>()?;
     let Some((device, arch)) = gpus.first().cloned() else {
-        return Err("no NVIDIA GPU found (nvidia-smi lists none)".to_string());
+        return Err(missing(
+            "no NVIDIA GPU found (nvidia-smi lists none)",
+            "check that CUDA_VISIBLE_DEVICES leaves a GPU visible and `nvidia-smi` lists it",
+        ));
     };
     if let Some((_, other)) = gpus.iter().find(|(_, a)| *a != arch) {
-        return Err(format!(
-            "GPUs of different architectures ({arch}, {other}): set WARPSPEC_ARCH to the one CUDA device 0 is"
-        ));
+        return Err(missing(
+            format!("GPUs of different architectures ({arch}, {other})"),
+            "set WARPSPEC_ARCH to the architecture of CUDA device 0, such as sm_120",
+        )
+        .about(SubjectKind::Env, "WARPSPEC_ARCH"));
     }
 
     Ok((device, arch))
@@ -286,7 +320,8 @@ mod tests {
         );
         let mixed = gpu_target("NVIDIA GeForce RTX 5090, 12.0\nNVIDIA A100-SXM4-80GB, 8.0\n")
             .expect_err("mixed architectures are ambiguous");
-        assert!(mixed.contains("sm_120, sm_80"), "{mixed}");
+        assert!(mixed.reason.contains("sm_120, sm_80"), "{mixed}");
+        assert!(mixed.hint.contains("WARPSPEC_ARCH"), "{mixed}");
         assert!(gpu_target("").is_err());
     }
 }

@@ -4,7 +4,9 @@
 //!
 //! The search reports through the runner's own formats (its JSON summary, and a
 //! `checker error:` message on a stop), so `outcome::parse_runner` ranks a Metal result
-//! exactly as it ranks a CPU or CUDA one
+//! exactly as it ranks a CPU or CUDA one. A stop on a failed invariant or a deadlock is
+//! traced on the GPU too (`warpspec_metal::trace`), and its states are decoded with the
+//! layout the generator wrote beside the MSL, so a counterexample needs no rustc either
 
 use std::path::Path;
 
@@ -12,11 +14,16 @@ use serde_json::json;
 use warpspec_metal::bfs::{
     self, ERR_FRONTIER_FULL, ERR_TABLE_FULL, MAX_SLOTS_LOG2, MIN_SLOTS_LOG2, Options,
 };
-use warpspec_metal::runtime::{CompileError, Gpu};
-use warpspec_metal::{Model, ModelMeta};
+use warpspec_metal::runtime::{CompileError, Gpu as MetalGpu};
+use warpspec_metal::trace::Tracer;
+use warpspec_metal::{InvFailure, Model, ModelMeta};
+use warpspec_trace::{DEFAULT_LIMIT, Failure, InvKind, Layout, Rendered};
 
-use crate::backend::{Backend, BackendChoice};
+use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
+
+use crate::backend::{Backend, no_gpu_env};
 use crate::check::{CheckOptions, describe, note_to};
+use crate::eligibility::{Gpu, off_gpu};
 use crate::outcome::{EvalError, Stop, StopKind, Verdict, parse_runner};
 use crate::report::Draft;
 
@@ -30,25 +37,44 @@ const DEFAULT_FRONTIER: u64 = 1 << 24;
 const GROUP: usize = 256;
 
 /// The Metal device's name, or why there is none
-pub fn detect() -> Result<String, String> {
+pub fn detect() -> Result<String, Blocker> {
     // WARPSPEC_NO_GPU forces the CPU, as it does for CUDA
-    if std::env::var_os("WARPSPEC_NO_GPU").is_some_and(|v| !v.is_empty()) {
-        return Err("WARPSPEC_NO_GPU is set".to_string());
+    if let Some(b) = no_gpu_env() {
+        return Err(b);
     }
-    Gpu::new()
-        .map(|g| g.name())
-        .map_err(|e| format!("no Metal device ({e})"))
+    MetalGpu::new().map(|g| g.name()).map_err(|e| {
+        Blocker::new(
+            Kind::Device,
+            format!("no Metal device ({e})"),
+            "Metal checks need Apple silicon and macOS 15 or later",
+        )
+    })
 }
 
-/// The generator's MSL lowering of a model
-pub enum Lowering {
-    Ready(Model),
-    /// Outside the lowering's subset, for the reason given
-    Unsupported(String),
+/// How a model's states decode for its counterexample trace on the GPU
+pub enum TraceLayout {
+    /// As wide as the model's states
+    Ready(Layout),
+    /// Why the GPU cannot decode the states, which costs the trace but not the search
+    Unavailable(String),
 }
 
-/// The lowered model the generator wrote to `msl`, with its metadata beside it as .json
-pub fn load(msl: &Path) -> Result<Lowering, Stop> {
+/// The metadata the generator writes beside the MSL
+#[derive(serde::Deserialize)]
+struct Meta {
+    #[serde(flatten)]
+    model: ModelMeta,
+    /// How the model's states decode for a counterexample, parsed apart from the rest so a
+    /// layout the decoder refuses leaves the search on Metal
+    layout: Option<serde_json::Value>,
+    /// Why the generator could not describe the layout, in its place
+    layout_error: Option<String>,
+}
+
+/// The lowered model the generator wrote to `msl`, with how its states decode, from its
+/// metadata beside it as .json; the generator writes them only for a model its GPU
+/// eligibility leaves on Metal
+pub fn load(msl: &Path) -> Result<(Model, TraceLayout), Stop> {
     let read = |p: &Path| {
         std::fs::read_to_string(p).map_err(|e| {
             Stop::new(
@@ -57,23 +83,49 @@ pub fn load(msl: &Path) -> Result<Lowering, Stop> {
             )
         })
     };
-    let bad = |e: serde_json::Error| {
+    let bad_meta = |why: String| {
         Stop::new(
             StopKind::Generation,
-            format!("the MSL model's metadata: {e}"),
+            format!("the MSL model's metadata: {why}"),
         )
     };
-    let json: serde_json::Value =
-        serde_json::from_str(&read(&msl.with_extension("json"))?).map_err(bad)?;
-    if let Some(why) = json.get("unsupported").and_then(|w| w.as_str()) {
-        return Ok(Lowering::Unsupported(why.to_string()));
+    let meta: Meta = serde_json::from_str(&read(&msl.with_extension("json"))?)
+        .map_err(|e| bad_meta(e.to_string()))?;
+    let w = meta.model.words;
+    // the kernels and the trace index states by these, so nothing past here re-checks them
+    let wrong = if w == 0 {
+        Some(format!("{w}-word states"))
+    } else if !meta.model.init.len().is_multiple_of(w) {
+        Some(format!(
+            "{} words of initial states, not whole {w}-word states",
+            meta.model.init.len()
+        ))
+    } else {
+        None
+    };
+    if let Some(wrong) = wrong {
+        return Err(bad_meta(wrong));
     }
-    let meta: ModelMeta = serde_json::from_value(json).map_err(bad)?;
-    Ok(Lowering::Ready(Model {
-        meta,
+    let layout = match (meta.layout, meta.layout_error) {
+        (Some(l), None) => match serde_json::from_value::<Layout>(l) {
+            Ok(l) if l.words() == w => TraceLayout::Ready(l),
+            Ok(l) => {
+                TraceLayout::Unavailable(format!("a {}-word layout for {w}-word states", l.words()))
+            }
+            Err(e) => TraceLayout::Unavailable(e.to_string()),
+        },
+        (None, Some(e)) => TraceLayout::Unavailable(e),
+        (l, _) => {
+            let has = if l.is_some() { "both" } else { "neither" };
+            return Err(bad_meta(format!("{has} a layout and a layout_error")));
+        }
+    };
+    let model = Model {
+        meta: meta.model,
         msl: read(msl)?,
         defines: Vec::new(),
-    }))
+    };
+    Ok((model, layout))
 }
 
 /// A finished Metal search, in the runner's output formats
@@ -83,6 +135,8 @@ pub struct Ran {
     pub stdout: String,
     /// `Error: checker error: ...` when it stopped
     pub stderr: String,
+    /// Why the search stopped, when the kernels stopped it
+    pub stop: Option<warpspec_metal::Stop>,
     pub compile_s: f64,
     /// Setup and search
     pub run_s: f64,
@@ -101,8 +155,7 @@ pub fn run(
     levels: bool,
     compile_only: bool,
 ) -> Result<Ran, Stop> {
-    let usage = |m: String| Stop::new(StopKind::Usage, m);
-    let gpu = Gpu::new().map_err(|e| Stop::new(StopKind::GpuUnavailable, format!("{e:#}")))?;
+    let gpu = MetalGpu::new().map_err(|e| Stop::new(StopKind::GpuUnavailable, format!("{e:#}")))?;
     if compile_only {
         let lib = gpu
             .compile(&model.source())
@@ -111,6 +164,7 @@ pub fn run(
             success: true,
             stdout: String::new(),
             stderr: String::new(),
+            stop: None,
             compile_s: lib.compile_s,
             run_s: 0.0,
             notes: Vec::new(),
@@ -124,9 +178,11 @@ pub fn run(
         Some(s) => {
             let k = s.next_power_of_two().trailing_zeros().max(MIN_SLOTS_LOG2);
             if k > MAX_SLOTS_LOG2 {
-                return Err(usage(format!(
-                    "--slots: the Metal table holds at most 2^{MAX_SLOTS_LOG2} slots"
-                )));
+                return Err(Stop::new(
+                    StopKind::Capacity,
+                    format!("--slots: the Metal table holds at most 2^{MAX_SLOTS_LOG2} slots"),
+                )
+                .with_hint(format!("lower --slots to 2^{MAX_SLOTS_LOG2} or less")));
             }
             Some(k)
         }
@@ -192,6 +248,7 @@ pub fn run(
                         success: false,
                         stdout: String::new(),
                         stderr: format!("Error: {msg}"),
+                        stop: None,
                         compile_s,
                         run_s,
                         notes,
@@ -219,6 +276,7 @@ pub fn run(
                 success: false,
                 stdout: String::new(),
                 stderr: format!("Error: {}", model.meta.stop_message(&stop)),
+                stop: Some(stop),
                 compile_s,
                 run_s,
                 notes,
@@ -244,6 +302,7 @@ pub fn run(
             success: true,
             stdout: summary.to_string(),
             stderr: String::new(),
+            stop: None,
             compile_s,
             run_s,
             notes,
@@ -258,21 +317,34 @@ pub fn unless_unsupported(
     report: &mut Draft,
     backend: Backend,
 ) -> Result<Backend, Stop> {
-    let flag = if opts.compact.is_some() {
-        "--compact"
-    } else if opts.spill.is_some() {
-        "--spill"
-    } else {
-        return Ok(backend);
-    };
     if !backend.is_metal() {
         return Ok(backend);
     }
-    let why = format!("the Metal backend does not support {flag} yet");
-    if opts.backend == BackendChoice::Gpu {
-        return Err(Stop::new(StopKind::Usage, format!("--gpu: {why}")).with_hint("pass --cpu"));
+    let mut blockers = Vec::new();
+    if opts.compact.is_some() {
+        blockers.push(
+            Blocker::new(
+                Kind::Mode,
+                "the Metal backend does not support --compact yet",
+                "drop --compact: without --slots, Metal's fingerprint table grows in place up to the GPU's working set",
+            )
+            .about(SubjectKind::Flag, "--compact"),
+        );
     }
-    note_to(report, opts, format!("checking on the CPU: {why}"));
+    if opts.spill.is_some() {
+        blockers.push(
+            Blocker::new(
+                Kind::Mode,
+                "the Metal backend does not support --spill yet",
+                "drop --spill and --compact: Metal keeps the visited set in GPU memory only",
+            )
+            .about(SubjectKind::Flag, "--spill"),
+        );
+    }
+    if blockers.is_empty() {
+        return Ok(backend);
+    }
+    off_gpu(opts, report, Gpu::Metal, blockers)?;
     Ok(Backend::Cpu)
 }
 
@@ -280,13 +352,71 @@ pub fn unless_unsupported(
 pub enum Stage {
     /// The final verdict
     Done(Verdict),
-    /// Go on with this backend, the CPU after a Metal search; with Metal's verdict when it
-    /// found a violation whose counterexample trace the CPU runner reconstructs
-    Then(Backend, Option<Verdict>),
+    /// Go on with this backend, the CPU when Metal cannot check the model
+    Then(Backend),
 }
 
-/// Runs the Metal search of a check on `backend`, from the generator's lowering at `msl`.
-/// Under the auto choice, a model Metal cannot check goes to the CPU; `--gpu` refuses it
+/// The failure a trace leads to, for a verdict that has one: a failed invariant names its
+/// code, as the kernels reported it, or a deadlock
+fn failure(meta: &ModelMeta, verdict: &Verdict, stop: &warpspec_metal::Stop) -> Option<Failure> {
+    match verdict {
+        Verdict::Violated { .. }
+        | Verdict::Error(EvalError::Invariant(_) | EvalError::EncodingOverflow(Some(_))) => {
+            let (kind, name) = match meta.inv_failure(stop.inv)? {
+                InvFailure::Violated(n) => (InvKind::Violated, n),
+                InvFailure::EvalError(n) => (InvKind::EvalError, n),
+                InvFailure::Overflow(n) => (InvKind::Overflow, n),
+            };
+            Some(Failure::Invariant {
+                code: stop.inv,
+                kind,
+                name,
+            })
+        }
+        Verdict::Deadlock => Some(Failure::Deadlock),
+        _ => None,
+    }
+}
+
+/// The shortest counterexample to `failure`, found and decoded on the GPU with no rustc, or
+/// the note saying why there is none and what to do about it
+fn trace(
+    model: &Model,
+    layout: &TraceLayout,
+    failure: &Failure,
+    limit: u64,
+) -> Result<Rendered, String> {
+    let layout = match layout {
+        TraceLayout::Ready(l) => l,
+        TraceLayout::Unavailable(why) => {
+            return Err(format!(
+                "no counterexample trace: the GPU cannot decode this model's states ({why}); rerun with --cpu for the CPU runner's trace"
+            ));
+        }
+    };
+    fn kernels(e: impl std::fmt::Display) -> String {
+        format!(
+            "no counterexample trace: the GPU trace kernels failed ({e:#}); rerun with --cpu for the CPU runner's trace"
+        )
+    }
+    let mut tracer = Tracer::new(model).map_err(kernels)?;
+    let path = warpspec_trace::reconstruct(&mut tracer, failure.target(), limit).map_err(|e| {
+        match e {
+            warpspec_trace::search::Error::Limit(_) => format!(
+                "no counterexample trace: {e}; rerun with a higher --trace-limit, which bounds the states the trace search keeps"
+            ),
+            warpspec_trace::search::Error::Unreached(_) => format!(
+                "no counterexample trace: {e}, a bug in the GPU trace; rerun with --cpu for the CPU runner's trace"
+            ),
+            warpspec_trace::search::Error::Expand(e) => kernels(e),
+        }
+    })?;
+    Ok(warpspec_trace::render(layout, &path, failure))
+}
+
+/// Runs the Metal search of a check on `backend`, from the generator's lowering at `msl`,
+/// which the check's GPU eligibility already cleared. Under the auto choice, MSL that Metal
+/// fails to compile and tables too large for the GPU go to the CPU; `--gpu` refuses them
 pub fn stage(
     opts: &CheckOptions,
     msl: &Path,
@@ -294,39 +424,44 @@ pub fn stage(
     backend: Backend,
 ) -> Result<Stage, Stop> {
     if !backend.is_metal() {
-        return Ok(Stage::Then(backend, None));
+        return Ok(Stage::Then(backend));
     }
-    let mut to_cpu = |kind: StopKind, why: String, hint: &str| {
-        if opts.backend == BackendChoice::Gpu {
-            return Err(Stop::new(kind, format!("--gpu: {why}")).with_hint(hint.to_string()));
-        }
-        note_to(report, opts, format!("checking on the CPU: {why}"));
-        describe(report, opts, &Backend::Cpu);
-        Ok(Stage::Then(Backend::Cpu, None))
-    };
-    let model = match load(msl)? {
-        Lowering::Ready(m) => m,
-        Lowering::Unsupported(why) => {
-            return to_cpu(
-                StopKind::Generation,
-                format!("the Metal backend cannot lower this model ({why})"),
-                "pass --cpu",
-            );
-        }
-    };
-    if model.meta.live && !opts.generator.skip_liveness {
-        return to_cpu(
-            StopKind::Usage,
-            "the Metal driver checks safety only, and the cfg's PROPERTIES need the liveness pass"
-                .into(),
-            "rerun with --skip-liveness to check safety only, or with --cpu",
-        );
-    }
-
+    let (model, layout) = load(msl)?;
     let ran = match run(&model, opts.slots, opts.frontier, false, opts.build_only) {
         // a lowering the MSL compiler refuses is the lowering's bug, which the CPU sidesteps
         Err(stop) if stop.kind == StopKind::Build => {
-            return to_cpu(StopKind::Build, stop.message, "pass --cpu");
+            let b = Blocker::new(
+                Kind::KernelCompile,
+                format!("Metal's compiler refused the model's MSL: {}", stop.message),
+                "none in the spec: a spec TLC accepts that stops here is a bug in warpspec's MSL lowering, worth reporting with the spec",
+            );
+            off_gpu(opts, report, Gpu::Metal, vec![b])?;
+            describe(report, opts, &Backend::Cpu);
+            return Ok(Stage::Then(Backend::Cpu));
+        }
+        // the GPU's limit alone: the CPU keeps its table in host memory and ignores
+        // --frontier, so the auto choice goes on there
+        Err(stop) if stop.kind == StopKind::Capacity => {
+            let set: Vec<&str> = [
+                ("--slots", opts.slots.is_some()),
+                ("--frontier", opts.frontier.is_some()),
+            ]
+            .into_iter()
+            .filter_map(|(f, set)| set.then_some(f))
+            .collect();
+            let mut b = Blocker::new(
+                Kind::Capacity,
+                stop.message,
+                stop.hint
+                    .unwrap_or_else(|| "lower --slots or --frontier".into()),
+            );
+            // a lone flag is what sized past the GPU; with both, the reason names each size
+            if let [f] = set[..] {
+                b = b.about(SubjectKind::Flag, f);
+            }
+            off_gpu(opts, report, Gpu::Metal, vec![b])?;
+            describe(report, opts, &Backend::Cpu);
+            return Ok(Stage::Then(Backend::Cpu));
         }
         r => r?,
     };
@@ -351,15 +486,26 @@ pub fn stage(
     }
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
-    let violation = matches!(
-        parsed.verdict,
-        Verdict::Violated { .. }
-            | Verdict::Deadlock
-            | Verdict::Error(EvalError::Invariant(_) | EvalError::EncodingOverflow(Some(_)))
-    );
-    Ok(if violation && !opts.no_trace {
-        Stage::Then(Backend::Cpu, Some(parsed.verdict))
-    } else {
-        Stage::Done(parsed.verdict)
-    })
+    let failed = ran
+        .stop
+        .as_ref()
+        .and_then(|stop| failure(&model.meta, &parsed.verdict, stop));
+    if let Some(f) = failed.filter(|_| !opts.no_trace) {
+        let start = std::time::Instant::now();
+        // the trace is extra: Metal's verdict stands without it, as the CPU runner's does
+        match trace(
+            &model,
+            &layout,
+            &f,
+            opts.trace_limit.unwrap_or(DEFAULT_LIMIT),
+        ) {
+            Ok(r) => {
+                report.trace = r.json.get("trace").cloned();
+                report.trace_text = Some(r.text.trim_end().to_string());
+            }
+            Err(note) => note_to(report, opts, note),
+        }
+        report.timings.run_s += start.elapsed().as_secs_f64();
+    }
+    Ok(Stage::Done(parsed.verdict))
 }

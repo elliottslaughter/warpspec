@@ -73,14 +73,17 @@ fn find() -> Result<PathBuf, Stop> {
     .with_hint("install both binaries with scripts/install.sh, or set WARPSPEC_GEN"))
 }
 
-/// Generates the model for `spec` and `cfg` into `out`, and with `msl` its MSL lowering
-/// there (metadata beside it as .json). `bundled` is the directory holding the generator's
-/// own modules, searched after the spec's directory and `--lib`
+/// Generates the model for `spec` and `cfg` into `out`; with `gpu` also what keeps it off
+/// the GPU there (`--gpu-eligibility`), and with `msl` its MSL lowering there (metadata
+/// beside it as .json). `bundled` is the directory holding the generator's own modules,
+/// searched after the spec's directory and `--lib`
+#[allow(clippy::too_many_arguments)]
 pub fn generate(
     bin: &Path,
     spec: &Path,
     cfg: &Path,
     out: &Path,
+    gpu: Option<&Path>,
     msl: Option<&Path>,
     flags: &GenFlags,
     bundled: &Path,
@@ -101,6 +104,9 @@ pub fn generate(
     }
     if flags.skip_liveness {
         cmd.arg("--skip-liveness");
+    }
+    if let Some(g) = gpu {
+        cmd.arg("--gpu-eligibility").arg(g);
     }
     if let Some(m) = msl {
         cmd.arg("--emit-msl").arg(m);

@@ -88,8 +88,22 @@ pub struct BuildPlan<'a> {
     pub progress: bool,
 }
 
+/// Why a runner did not build
+#[derive(Debug)]
+pub enum BuildError {
+    /// cuda-oxide could not compile the model's kernels, which the CPU runner does without
+    Kernels(Stop),
+    Other(Stop),
+}
+
+impl From<Stop> for BuildError {
+    fn from(s: Stop) -> Self {
+        Self::Other(s)
+    }
+}
+
 /// The runner in `model_dir`, compiled unless it is there already
-pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
+pub fn ensure(plan: &BuildPlan) -> Result<Runner, BuildError> {
     let bin = plan
         .model_dir
         .join(format!("runner{}", std::env::consts::EXE_SUFFIX));
@@ -188,7 +202,7 @@ pub fn ensure(plan: &BuildPlan) -> Result<Runner, Stop> {
 
 /// `cargo` without the variables that would move the nested build's output away from
 /// `target/release`, such as an enclosing `cargo run`'s target directory
-fn cargo() -> Command {
+pub(crate) fn cargo() -> Command {
     let mut cmd = Command::new("cargo");
     for var in [
         "CARGO_TARGET_DIR",
@@ -201,7 +215,7 @@ fn cargo() -> Command {
 }
 
 /// The executable cargo's JSON messages report for the binary target `name`
-fn built_executable(messages: &str, name: &str) -> Option<PathBuf> {
+pub(crate) fn built_executable(messages: &str, name: &str) -> Option<PathBuf> {
     messages
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())

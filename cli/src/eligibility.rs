@@ -1,0 +1,254 @@
+//! Checks a GPU backend cannot run, whatever found why: the machine (no device or toolchain),
+//! the flags (a mode the backend lacks), the generator (liveness PROPERTIES, what the lowering
+//! refused) or the kernel compiler. Each reason is a warpspec-lir `gpu::Blocker`, naming the
+//! TLA+ variable, property or flag it concerns, where the spec declares it, and how to make
+//! the model GPU-eligible. Under the auto choice the check goes on on the CPU with a note;
+//! `--gpu` stops with the blockers' hints and `or rerun with --cpu`. Either way the report's
+//! `gpu_ineligible` holds the blockers
+
+use std::path::Path;
+
+use serde::Serialize;
+use warpspec_lir::gpu::{Blocker, Kind};
+
+use crate::backend::BackendChoice;
+use crate::check::CheckOptions;
+use crate::outcome::{Stop, StopKind};
+use crate::report::Draft;
+
+/// A GPU backend
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Gpu {
+    /// Apple silicon through Metal
+    Metal,
+    /// NVIDIA GPUs through CUDA
+    Cuda,
+}
+
+impl Gpu {
+    /// The GPU backend this build of warpspec has: Metal on macOS, CUDA elsewhere
+    pub fn of_build() -> Self {
+        if cfg!(all(feature = "metal", target_os = "macos")) {
+            Gpu::Metal
+        } else {
+            Gpu::Cuda
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Gpu::Metal => "Metal",
+            Gpu::Cuda => "CUDA",
+        }
+    }
+}
+
+/// Why a check did not run on its GPU backend, as the JSON report's `gpu_ineligible` gives it
+#[derive(Clone, Debug, Serialize)]
+pub struct Ineligible {
+    pub backend: Gpu,
+    pub outcome: Outcome,
+    pub blockers: Vec<Blocker>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// The check went on on the CPU
+    CpuFallback,
+    /// The check stopped
+    Refused,
+}
+
+/// Records why `gpu` cannot run the check: under the auto choice the check goes on on the CPU
+/// with a note saying why; under `--gpu` it stops
+pub fn off_gpu(
+    opts: &CheckOptions,
+    report: &mut Draft,
+    gpu: Gpu,
+    blockers: Vec<Blocker>,
+) -> Result<(), Stop> {
+    if opts.backend == BackendChoice::Gpu {
+        return Err(refuse(opts, report, gpu, blockers));
+    }
+    // a machine without a GPU sees this on every check, so it says how to skip the probe
+    let lead = if blockers.iter().all(|b| b.kind == Kind::Device) {
+        "checking on the CPU (--cpu skips this probe)"
+    } else {
+        "checking on the CPU"
+    };
+    print(opts, &format!("note: {lead}"), gpu, &blockers);
+    report
+        .notes
+        .push(format!("{lead}: {}", summary(gpu, &blockers)));
+    report.gpu_ineligible = Some(Ineligible {
+        backend: gpu,
+        outcome: Outcome::CpuFallback,
+        blockers,
+    });
+    Ok(())
+}
+
+/// The stop under `--gpu` for what keeps `gpu` from the check
+pub fn refuse(opts: &CheckOptions, report: &mut Draft, gpu: Gpu, blockers: Vec<Blocker>) -> Stop {
+    print(opts, "error: --gpu", gpu, &blockers);
+    let message = format!("--gpu: {}", summary(gpu, &blockers));
+    // --frontier sizes the GPU's frontier alone, so clap refuses it beside --cpu
+    let cpu = if opts.frontier.is_some() {
+        "rerun with --cpu in place of --gpu and without --frontier"
+    } else {
+        "rerun with --cpu"
+    };
+    let hint = format!("{}, or {cpu}", hints(&blockers).join("; "));
+    let kind = stop_kind(&blockers[0]);
+    report.gpu_ineligible = Some(Ineligible {
+        backend: gpu,
+        outcome: Outcome::Refused,
+        blockers,
+    });
+    Stop::new(kind, message).with_hint(hint)
+}
+
+/// The blockers on stderr, after `lead`, when the check shows progress
+fn print(opts: &CheckOptions, lead: &str, gpu: Gpu, blockers: &[Blocker]) {
+    if opts.progress {
+        for line in lines(gpu, blockers, &hints(blockers)) {
+            eprintln!("warpspec: {}", line.replace("{lead}", lead));
+        }
+    }
+}
+
+/// The Stop a refusal is, by what blocks the GPU
+fn stop_kind(b: &Blocker) -> StopKind {
+    match b.kind {
+        Kind::Device => StopKind::GpuUnavailable,
+        Kind::Mode | Kind::Liveness => StopKind::Usage,
+        Kind::KernelCompile => StopKind::Build,
+        Kind::Capacity => StopKind::Capacity,
+        Kind::WideInteger { .. }
+        | Kind::UnsupportedConstruct
+        | Kind::CpuOnlyBuiltin
+        | Kind::InternedHandle => StopKind::Generation,
+    }
+}
+
+/// One line for the report: a lone blocker with where it is, several by their reasons after
+/// the backend's name (the JSON and the stderr list give each one's place)
+fn summary(gpu: Gpu, blockers: &[Blocker]) -> String {
+    match blockers {
+        [b] => short(b),
+        bs => format!(
+            "the {} backend cannot check this model: {}",
+            gpu.name(),
+            bs.iter()
+                .map(|b| b.reason.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+    }
+}
+
+/// The blocker's reason and its place in the spec, by file name: every place is in the spec
+/// the check names
+fn short(b: &Blocker) -> String {
+    match &b.location {
+        Some(l) => {
+            let file = Path::new(&l.file)
+                .file_name()
+                .map_or_else(|| l.file.clone(), |f| f.to_string_lossy().into_owned());
+            format!("{} ({file}:{}:{})", b.reason, l.line, l.column)
+        }
+        None => b.reason.clone(),
+    }
+}
+
+/// The blockers' distinct hints, in order
+fn hints(blockers: &[Blocker]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for b in blockers {
+        if !out.contains(&b.hint.as_str()) {
+            out.push(&b.hint);
+        }
+    }
+    out
+}
+
+/// The stderr lines, each after `warpspec: `, with `{lead}` for what happens to the check
+fn lines(gpu: Gpu, blockers: &[Blocker], hints: &[&str]) -> Vec<String> {
+    let mut out = match blockers {
+        [b] => vec![format!("{{lead}}: {}", short(b))],
+        bs => std::iter::once(format!(
+            "{{lead}}: the {} backend cannot check this model:",
+            gpu.name()
+        ))
+        .chain(bs.iter().map(|b| format!("  - {}", short(b))))
+        .collect(),
+    };
+    out.extend(hints.iter().map(|h| format!("  to check on the GPU: {h}")));
+    out
+}
+
+/// The blockers the generator wrote with `--gpu-eligibility`
+pub fn read(path: &Path) -> Result<Vec<Blocker>, Stop> {
+    #[derive(serde::Deserialize)]
+    struct File {
+        blockers: Vec<Blocker>,
+    }
+    let bad = |e: String| {
+        Stop::new(
+            StopKind::Generation,
+            format!("the generator's GPU eligibility {}: {e}", path.display()),
+        )
+    };
+    let text = std::fs::read_to_string(path).map_err(|e| bad(e.to_string()))?;
+    let file: File = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
+    Ok(file.blockers)
+}
+
+#[cfg(test)]
+mod tests {
+    use warpspec_lir::gpu::{Location, SubjectKind};
+
+    use super::*;
+
+    fn live(name: &str, line: u32) -> Blocker {
+        Blocker::new(
+            Kind::Liveness,
+            format!("PROPERTY {name} needs the liveness pass"),
+            "rerun with --skip-liveness",
+        )
+        .about(SubjectKind::Property, name)
+        .at(Some(Location {
+            file: "/specs/Spec.tla".into(),
+            line,
+            column: 1,
+        }))
+    }
+
+    #[test]
+    fn several_blockers_list_each_and_share_a_hint() {
+        let bs = [live("A", 3), live("B", 4)];
+        let hs = hints(&bs);
+        assert_eq!(hs, ["rerun with --skip-liveness"]);
+        assert_eq!(
+            lines(Gpu::Metal, &bs, &hs),
+            [
+                "{lead}: the Metal backend cannot check this model:",
+                "  - PROPERTY A needs the liveness pass (Spec.tla:3:1)",
+                "  - PROPERTY B needs the liveness pass (Spec.tla:4:1)",
+                "  to check on the GPU: rerun with --skip-liveness",
+            ]
+        );
+        assert_eq!(
+            summary(Gpu::Metal, &bs),
+            "the Metal backend cannot check this model: PROPERTY A needs the liveness pass; \
+             PROPERTY B needs the liveness pass"
+        );
+        assert_eq!(
+            summary(Gpu::Cuda, &bs[..1]),
+            "PROPERTY A needs the liveness pass (Spec.tla:3:1)"
+        );
+        assert_eq!(stop_kind(&bs[0]), StopKind::Usage);
+    }
+}

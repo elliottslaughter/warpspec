@@ -124,7 +124,7 @@ enum Failure<St> {
     /// A successor CONSTRAINT or ACTION_CONSTRAINT prunes from the last state of the path
     /// fails the invariant with this code, which TLC checks on it all the same
     PrunedInvariant(u32, Vec<St>),
-    /// The initial state at this index of `INIT_PRUNED` fails the invariant with this code
+    /// The initial state at this index of `SpecMeta::init_pruned` fails the invariant with this code
     PrunedInit(u32, usize),
     /// The last state of the path has no successor
     Deadlock(Vec<St>),
@@ -210,7 +210,7 @@ impl<P: Spec> Search<P> {
         self.tot.gen_in += self.sink.gen_in;
         // an error evaluating Next outranks the deadlock it leaves, as in the breadth-first
         // search and TLC, and a successor that fails an invariant outranks the error
-        if n == 0 && P::CHECK_DEADLOCK && !self.sink.overflow {
+        if n == 0 && P::meta().check_deadlock && !self.sink.overflow {
             return Err(Failure::Deadlock(self.path(None)));
         }
 
@@ -299,7 +299,7 @@ impl<P: Spec> Search<P> {
     /// state, so every reachable state was checked, and how many iterations ran
     fn run(&mut self, max_depth: u32) -> Result<(bool, u32), Failure<P::St>> {
         // Init's states the CONSTRAINT rejects still count as generated, as in TLC
-        self.tot.gen_all += P::INIT_GENERATED;
+        self.tot.gen_all += P::meta().init_generated;
         let mut roots = Vec::new();
         for s in P::init() {
             self.tot.gen_in += 1;
@@ -315,7 +315,7 @@ impl<P: Spec> Search<P> {
         }
 
         // Init's states the CONSTRAINT prunes are checked too, as TLC checks them
-        for (j, &code) in P::INIT_PRUNED.iter().enumerate() {
+        for (j, &code) in P::meta().init_pruned.iter().enumerate() {
             if let PrunedFail::Invariant(c) = PrunedFail::parse::<P>(code) {
                 return Err(Failure::PrunedInit(c, j));
             }
@@ -358,7 +358,7 @@ pub fn run<P: Spec>(inline: bool, max_depth: u32, trace: bool) -> Result<Value> 
     tot.depth = search.widths.len() as u64;
     tot.widest = search.widths.iter().copied().max().unwrap_or(0);
     let mut out = summary::<P>("cpu-dfid", &tot, secs, json!({"threads": 1, "inline": inline, "iterations": iterations, "widths": search.widths}));
-    out["dfid"] = json!({"max_depth": max_depth, "complete": complete, "deadlock": P::CHECK_DEADLOCK});
+    out["dfid"] = json!({"max_depth": max_depth, "complete": complete, "deadlock": P::meta().check_deadlock});
     Ok(out)
 }
 
@@ -370,7 +370,7 @@ fn stop<P: Spec>(f: Failure<P::St>, trace: bool) -> Report {
         Kept,
         /// At a pruned successor of the last state of the path that fails as the run did
         PrunedSuccessor,
-        /// At the initial state at this index of `INIT_PRUNED`
+        /// At the initial state at this index of `SpecMeta::init_pruned`
         PrunedInit(usize),
     }
 
@@ -447,7 +447,7 @@ mod tests {
     }
 
     fn run_to<P: Spec>(max_depth: u32) -> Value {
-        run::<P>(false, max_depth, true).unwrap_or_else(|e| panic!("{} to depth {max_depth}: {e}", P::NAME))
+        run::<P>(false, max_depth, true).unwrap_or_else(|e| panic!("{} to depth {max_depth}: {e}", P::meta().name))
     }
 
     /// Runs to every depth up to `cap`, or two past the diameter, and checks each against the
@@ -459,9 +459,9 @@ mod tests {
         for n in 1..=cap.min(diameter.saturating_add(2)) {
             let v = run_to::<P>(n);
             let within: u64 = levels.iter().take(n as usize).map(|(l, _)| l.len() as u64).sum();
-            assert_eq!(v["distinct"], within, "{} distinct to depth {n}", P::NAME);
-            assert_eq!(v["depth"], diameter.min(n), "{} depth to depth {n}", P::NAME);
-            assert_eq!(v["dfid"]["complete"], n > diameter, "{} complete to depth {n}", P::NAME);
+            assert_eq!(v["distinct"], within, "{} distinct to depth {n}", P::meta().name);
+            assert_eq!(v["depth"], diameter.min(n), "{} depth to depth {n}", P::meta().name);
+            assert_eq!(v["dfid"]["complete"], n > diameter, "{} complete to depth {n}", P::meta().name);
         }
     }
 
@@ -485,7 +485,7 @@ mod tests {
         let (levels, _) = bfs::<P>(usize::MAX);
         for n in [1u32, 2, 3, 6, 10] {
             let v = run_to::<P>(n);
-            let expected: u64 = P::INIT_GENERATED + (1..n).map(|k| levels.iter().take(k as usize).map(|(_, g)| g).sum::<u64>()).sum::<u64>();
+            let expected: u64 = P::meta().init_generated + (1..n).map(|k| levels.iter().take(k as usize).map(|(_, g)| g).sum::<u64>()).sum::<u64>();
             assert_eq!(v["generated_all"], expected, "generated to depth {n}");
             assert_eq!(v["extra"]["iterations"], n.saturating_sub(1));
         }
@@ -556,7 +556,7 @@ mod tests {
     /// The words of a trace's last state, found again by walking its steps' slots from Init
     fn last_words<P: Spec>(stop: &Stopped) -> Vec<u64> {
         let steps = stop.trace.as_ref().expect("a trace").json["trace"].as_array().expect("steps").clone();
-        let want = |s: &P::St, i: usize| P::VAR_NAMES.iter().enumerate().all(|(j, n)| P::decode_var(s, j).expect("decodes").to_json() == steps[i]["vars"][*n]);
+        let want = |s: &P::St, i: usize| P::meta().var_names.iter().enumerate().all(|(j, n)| P::decode_var(s, j).expect("decodes").to_json() == steps[i]["vars"][*n]);
         let mut cur = *P::init().iter().find(|s| want(s, 0)).expect("the trace starts in Init");
         for (i, step) in steps.iter().enumerate().skip(1) {
             let slot = step["slot"].as_u64().expect("a slot") as u32;

@@ -396,6 +396,7 @@ dependencies = [
  "color-eyre",
  "cudarc",
  "libc",
+ "libloading",
  "serde_json",
  "windows-sys",
 ]

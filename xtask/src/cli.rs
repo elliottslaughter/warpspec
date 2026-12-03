@@ -126,8 +126,9 @@ pub enum VerifyCmd {
     /// Check every corpus model the generator accepts, and the regression fixtures, on the
     /// CPU against TLC; writes results/gen/sweep-check.tsv
     SweepCheck(SweepArgs),
-    /// Compare generated CPU counterexample traces against single-worker TLC logs;
-    /// writes results/gen/trace-check.tsv
+    /// Compare generated CPU counterexample traces, or with --warpspec Metal ones, against
+    /// single-worker TLC logs; writes results/gen/trace-check.tsv
+    /// (trace-check-metal.tsv)
     Traces(TracesArgs),
     /// Compare the warpspec-syntax front end with SANY on every TLA+ module in the repo;
     /// writes results/syntax/sany-parity.tsv
@@ -214,12 +215,18 @@ pub struct TracesArgs {
     /// Check these comma-separated cfg paths instead of every cfg with a counterexample log
     #[arg(long, env = "TRACE_CFGS", value_delimiter = ',')]
     pub cfgs: Option<Vec<String>>,
-    /// The output file (default results/gen/trace-check.tsv)
+    /// The output file (default results/gen/trace-check.tsv, or trace-check-metal.tsv with
+    /// --warpspec)
     #[arg(long, env = "TRACE_TSV")]
     pub tsv: Option<PathBuf>,
     /// Per-model timeout in seconds
     #[arg(long, default_value_t = 600)]
     pub timeout: u64,
+    /// Trace each cfg with this `warpspec` binary on the Metal backend (`warpspec check
+    /// --gpu --json`), which reconstructs the trace on the GPU, instead of the sweep's CPU
+    /// host binaries
+    #[arg(long, value_name = "WARPSPEC")]
+    pub warpspec: Option<PathBuf>,
 }
 
 /// `cargo xtask verify sany-parity`
@@ -426,10 +433,16 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(code(a.no_fail || !rows.iter().any(|r| r.is_failure())));
             }
             VerifyCmd::Traces(a) => {
+                let file = if a.warpspec.is_some() {
+                    "results/gen/trace-check-metal.tsv"
+                } else {
+                    "results/gen/trace-check.tsv"
+                };
                 let opts = TraceOpts {
                     cfgs: a.cfgs.filter(|c| c.iter().any(|s| !s.is_empty())),
-                    tsv: a.tsv.unwrap_or(root.join("results/gen/trace-check.tsv")),
+                    tsv: a.tsv.unwrap_or(root.join(file)),
                     timeout: Duration::from_secs(a.timeout),
+                    metal: a.warpspec,
                 };
                 return Ok(code(traces::trace_check(&root, &opts)?));
             }

@@ -10,12 +10,14 @@ use std::process::Command;
 
 use crate::backend::{GpuToolchain, OXIDE_TOOLCHAIN};
 use crate::outcome::{Stop, StopKind};
-use crate::runner::{BuildPlan, MODEL_NAME, run_build};
+use crate::runner::{BuildError, BuildPlan, MODEL_NAME, run_build};
 use crate::runtime::{self, Tree};
 
 /// A copy of the runtime tree for one GPU model, with kernels/ listing only that model and
-/// its PTX at the path host/ embeds
-pub fn tree(plan: &BuildPlan, tc: &GpuToolchain, model: &Path) -> Result<Tree, Stop> {
+/// its PTX at the path host/ embeds. Only what cuda-oxide does or makes is
+/// [`BuildError::Kernels`]; writing the tree, a toolchain to set up and the cache's files are
+/// [`BuildError::Other`], which the CPU would hit too
+pub fn tree(plan: &BuildPlan, tc: &GpuToolchain, model: &Path) -> Result<Tree, BuildError> {
     let io =
         |what: &str, e: color_eyre::Report| Stop::new(StopKind::Build, format!("{what}: {e:#}"));
     let dir = plan.model_dir.join("gpu-src");
@@ -35,7 +37,7 @@ pub fn tree(plan: &BuildPlan, tc: &GpuToolchain, model: &Path) -> Result<Tree, S
     std::fs::create_dir_all(&ptx_tmp).map_err(|e| io("create the PTX directory", e.into()))?;
     let target = plan.cache.root.join("target-oxide").join(&tc.arch);
     let cmd = oxide_build(tc, &tree.kernels_dir(), &target, &ptx_tmp)?;
-    run_build(cmd, "building the GPU kernels")?;
+    run_build(cmd, "building the GPU kernels").map_err(BuildError::Kernels)?;
 
     let ptx = std::fs::read_dir(&ptx_tmp)
         .ok()
@@ -44,14 +46,16 @@ pub fn tree(plan: &BuildPlan, tc: &GpuToolchain, model: &Path) -> Result<Tree, S
                 .map(|e| e.path())
                 .find(|p| p.extension().is_some_and(|x| x == "ptx"))
         })
-        .ok_or_else(|| Stop::new(StopKind::Build, "cargo-oxide wrote no PTX"))?;
+        .ok_or_else(|| {
+            BuildError::Kernels(Stop::new(StopKind::Build, "cargo-oxide wrote no PTX"))
+        })?;
     let text = std::fs::read_to_string(&ptx).map_err(|e| io("read the PTX", e.into()))?;
     // cargo xtask build ptx refuses PTX with a call: the kernels are built to inline everything
     if text.lines().any(|l| l.trim_start().starts_with("call")) {
-        return Err(Stop::new(
+        return Err(BuildError::Kernels(Stop::new(
             StopKind::Build,
             "the model's PTX contains a call, which the kernels do not support",
-        ));
+        )));
     }
     // host/ embeds kernels/ptx/tla_gpu.sm_120.ptx; PTX for another arch goes in its place
     let dest = tree.kernels_dir().join("ptx/tla_gpu.sm_120.ptx");

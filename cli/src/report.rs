@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::eligibility::Ineligible;
 use crate::outcome::{EvalError, Failure, Found, SimRun, Stats, Verdict};
 use crate::runner::Simulate;
 
@@ -85,6 +86,8 @@ pub struct Draft {
     /// Set for a `--simulate` check once its options parsed, from before it runs
     pub simulation: Option<Simulation>,
     pub notes: Vec<String>,
+    /// Why the check did not run on its GPU backend, when it could not
+    pub gpu_ineligible: Option<Ineligible>,
     /// ASSUMEs the generator left unchecked, which TLC would evaluate
     pub unchecked_assumptions: Vec<String>,
     pub model_summary: Option<String>,
@@ -121,6 +124,7 @@ impl Draft {
             mode: Mode::Exhaustive,
             simulation: None,
             notes: Vec::new(),
+            gpu_ineligible: None,
             unchecked_assumptions: Vec::new(),
             model_summary: None,
             cache: None,
@@ -200,6 +204,7 @@ impl Report {
             "lasso_trace": self.draft.lasso_trace,
             "error": error,
             "notes": self.draft.notes,
+            "gpu_ineligible": self.draft.gpu_ineligible,
             "unchecked_assumptions": self.draft.unchecked_assumptions,
             "model": self.draft.model_summary,
             "cache": self.draft.cache.as_ref().map(|c| json!({ "key": c.key, "hit": c.hit, "dir": c.dir.as_ref().map(|d| d.display().to_string()) })),
