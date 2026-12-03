@@ -537,7 +537,11 @@ fn run_into(opts: &CheckOptions, report: &mut Draft) -> Result<Verdict, Stop> {
         return Ok(Verdict::Built);
     }
 
-    let plan = run_plan(opts, gpu);
+    let mut plan = run_plan(opts, gpu);
+    // the cache is on a disk the user chose for builds, where /tmp may be memory
+    if let Search::Bfs(b) = &mut plan.search {
+        b.auto_spill_dir = Some(cache.root.join("spill"));
+    }
     let output = match (runner::run(&built.exe, &plan), &cuda_found) {
         (Ok(o), _) => o,
         // the trace is extra: the GPU's verdict stands without it
@@ -970,6 +974,7 @@ pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
             compact: opts.compact,
             frontier: opts.frontier,
             spill: opts.spill.clone(),
+            auto_spill_dir: None,
             checkpoint: opts.checkpoint.clone(),
             gpu,
             trace_limit: opts.trace_limit,

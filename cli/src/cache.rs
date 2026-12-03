@@ -93,6 +93,23 @@ impl Cache {
         Ok(Scratch(dir))
     }
 
+    /// Holds the lock for runtime `hash` until dropped, serializing writes and stale-tree
+    /// replacement for that runtime directory across processes
+    pub fn runtime_lock(&self, hash: &str) -> Result<File> {
+        std::fs::create_dir_all(&self.root)
+            .wrap_err_with(|| format!("create {}", self.root.display()))?;
+        let path = self.root.join(format!("runtime-{hash}.lock"));
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .wrap_err_with(|| format!("open {}", path.display()))?;
+        file.lock()
+            .wrap_err_with(|| format!("lock {}", path.display()))?;
+        Ok(file)
+    }
+
     /// Holds the build lock until dropped. Runner builds share `targets/<hash>/`, and each copies
     /// the binary cargo writes at one fixed path out of it, so they take turns
     pub fn build_lock(&self, on_wait: impl FnOnce()) -> Result<File> {

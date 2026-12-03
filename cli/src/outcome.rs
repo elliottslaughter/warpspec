@@ -865,7 +865,7 @@ fn checker_errors(errs: &str) -> Verdict {
         let hint = if what == "frontier full" {
             FRONTIER_HINT
         } else {
-            "raise --slots or use --compact"
+            "raise --slots or use --compact; on the CPU, leave out --slots to let the table grow"
         };
         return Stop::new(StopKind::Capacity, what.clone())
             .with_hint(hint)

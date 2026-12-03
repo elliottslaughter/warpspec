@@ -87,7 +87,7 @@ enum Cmd {
     CpuBfs {
         #[command(flatten)]
         model: ModelArgs,
-        #[arg(long, default_value_t = 24)]
+        #[arg(long, default_value_t = 24, value_parser = parse_threads)]
         threads: usize,
         /// Hash-set slots (8 bytes each)
         #[arg(long, default_value_t = 1 << 29)]
@@ -110,7 +110,7 @@ enum Cmd {
     LmCpuBfs {
         #[command(flatten)]
         model: lamport::LmArgs,
-        #[arg(long, default_value_t = 24)]
+        #[arg(long, default_value_t = 24, value_parser = parse_threads)]
         threads: usize,
         /// Fingerprint-set slots (8 bytes each)
         #[arg(long, default_value_t = 1 << 27)]
@@ -133,17 +133,22 @@ enum Cmd {
     GenCpuBfs {
         #[command(flatten)]
         model: generated::GenArgs,
-        #[arg(long, default_value_t = 24)]
+        #[arg(long, default_value_t = 24, value_parser = parse_threads)]
         threads: usize,
-        /// Fingerprint-set slots (8 bytes each); with --compact, the per-level table's
-        #[arg(long, default_value_t = 1 << 27)]
-        slots: u64,
+        /// Fingerprint-set slots (8 bytes each), a fixed table that stops the run with `table
+        /// full` once full; with --compact, the per-level table's [default: 2^27]. Without
+        /// either, the table starts at 2^20 slots, doubles at half load, and past --auto-ram
+        /// moves to the compact set and spills to files
+        #[arg(long)]
+        slots: Option<u64>,
         /// Keep the visited set in a compact table of this many 64-byte buckets
         /// (model/cset.rs; 12 states a bucket at >= 2^28 buckets) instead of 8-byte slots
         #[arg(long)]
         compact: Option<u64>,
         #[command(flatten)]
         spill: spill::SpillArgs,
+        #[command(flatten)]
+        auto: generated::AutoArgs,
         /// Keep searching past every invariant violation, deadlock and encoding overflow, as
         /// TLC's -continue does, and report each kind with a trace to its first state
         #[arg(long = "continue")]
@@ -164,7 +169,7 @@ enum Cmd {
     GenCpuSimulate {
         #[command(flatten)]
         model: generated::GenArgs,
-        #[arg(long, default_value_t = 24)]
+        #[arg(long, default_value_t = 24, value_parser = parse_threads)]
         threads: usize,
         #[command(flatten)]
         sim: simulate::SimArgs,
@@ -230,7 +235,7 @@ impl Cmd {
             Cmd::LmCpuBfs { model, .. } | Cmd::LmGpuBfs { model, .. } => {
                 model.params()?;
             }
-            Cmd::GenCpuBfs { model, compact, spill, continue_search, checkpoint, .. } => {
+            Cmd::GenCpuBfs { model, compact, spill, continue_search, checkpoint, auto, .. } => {
                 check_gen::<M>(model, *compact, spill)?;
                 if *continue_search && compact.is_some() {
                     bail!("--continue keeps the visited set in the fingerprint table; it cannot take --compact or --spill");
@@ -240,6 +245,11 @@ impl Cmd {
                     bail!("--continue cannot take --checkpoint or --recover; checkpoints save the search that stops at its first failure");
                 }
                 checkpoint.validate()?;
+                // a checkpoint keeps a fixed table, so the auto-sized table's settings do not apply
+                if checkpoint.active() && (auto.auto_ram.is_some() || auto.auto_spill_dir.is_some()) {
+                    bail!("--checkpoint and --recover keep a fixed table; they cannot take --auto-ram or --auto-spill-dir");
+                }
+                auto.config()?;
             }
             Cmd::GenCpuDfid { model, .. } => check_model::<M>(model)?,
             Cmd::GenCpuSimulate { model, .. } => check_gen::<M>(model, None, &spill::SpillArgs::default())?,
@@ -428,6 +438,12 @@ fn summary(mode: &str, p: &Params, t: &Totals, secs: f64, extra: Value) -> Value
         "distinct_per_s": t.distinct as f64 / secs, "generated_per_s": t.gen_all as f64 / secs,
         "extra": extra,
     })
+}
+
+/// A worker thread count, where 0 means one: every driver runs at least one worker, and a
+/// pass over the table with none would drop every key it moves
+fn parse_threads(s: &str) -> std::result::Result<usize, String> {
+    s.parse::<usize>().map(|n| n.max(1)).map_err(|e| format!("expected a thread count, not {s:?}: {e}"))
 }
 
 fn cpu_bfs(p: Params, threads: usize, slots: u64) -> Result<Value> {
@@ -860,8 +876,9 @@ fn run<M: Registry>(cmd: Cmd) -> Result<Value> {
         Cmd::LmGpuBfs { model, slots, frontier, levels } => lamport::gpu::bfs(model.params()?, model.inline, slots, frontier, levels)?,
         #[cfg(feature = "gpu")]
         Cmd::GpuBfs { model, slots, frontier, levels } => gpu::bfs(model.params()?, slots, frontier, levels)?,
-        Cmd::GenCpuBfs { model, threads, slots, continue_search: true, .. } => generated::with_spec::<M, _>(&model, generated::CpuContinue { args: &model, threads, slots })??,
-        Cmd::GenCpuBfs { model, threads, slots, compact, spill, continue_search: false, checkpoint } => generated::with_spec::<M, _>(&model, generated::CpuBfs { args: &model, threads, slots, compact, spill: &spill, ck: &checkpoint })??,
+        // --continue keeps a fixed table, of the size it had before the table grew on its own
+        Cmd::GenCpuBfs { model, threads, slots, continue_search: true, .. } => generated::with_spec::<M, _>(&model, generated::CpuContinue { args: &model, threads, slots: slots.unwrap_or(generated::LEVEL_SLOTS) })??,
+        Cmd::GenCpuBfs { model, threads, slots, compact, spill, continue_search: false, checkpoint, auto } => generated::with_spec::<M, _>(&model, generated::CpuBfs { args: &model, threads, slots, compact, spill: &spill, auto: &auto, ck: &checkpoint })??,
         Cmd::GenCpuDfid { model, max_depth } => generated::with_spec::<M, _>(&model, generated::CpuDfid { args: &model, max_depth })??,
         Cmd::GenCpuSimulate { model, threads, sim } => generated::with_spec::<M, _>(&model, generated::Simulate { args: &model, threads, sim: &sim })??,
         #[cfg(feature = "gpu")]
