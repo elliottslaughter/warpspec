@@ -479,14 +479,16 @@ fn false_assumption_exits_10() {
 }
 
 /// Modules after the root in its file, nested instance paths, a nested module instantiated
-/// with its variables as parameters, operator constants substituted by a LAMBDA, and a spec
-/// with only ASSUMEs, each against TLC's counts and exit codes
+/// with its variables as parameters, operator constants substituted by a LAMBDA, a spec with
+/// only ASSUMEs, and braf's arrays over runtime domains, each against TLC's counts and exit
+/// codes
 #[test]
-fn nested_modules_instances_and_assumption_only_specs_match_tlc() {
+fn nested_modules_assumption_only_specs_and_runtime_arrays_match_tlc() {
     for (spec, cfg, want) in [
         ("NestFwd", "NestFwd", (13, 30, 5)),
         ("NestParam", "NestParam", (35, 59, 8)),
         ("AssumeOnly", "AssumeOnly", (0, 0, 0)),
+        ("ArrayRuntime", "ArrayRuntime", (37, 59, 6)),
     ] {
         let out = run(&[
             "check",

@@ -1472,6 +1472,18 @@
           "stateDepth": 0
         }
       ]
+    },
+    {
+      "path": "specs/regress/ArrayRuntime.tla",
+      "models": [
+        {
+          "path": "specs/regress/ArrayRuntime.cfg",
+          "result": "success",
+          "distinctStates": 37,
+          "totalStates": 59,
+          "stateDepth": 6
+        }
+      ]
     }
   ]
 }
