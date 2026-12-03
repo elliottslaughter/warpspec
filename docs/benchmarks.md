@@ -88,7 +88,7 @@ The 4 not compared:
 - `MCKVSSafetyLarge` does not fit the CPU sweep (over 600 s on 4 threads; its 594,616,815-state GPU counts are in the table above).
 - `c1cs`, `CarTalkPuzzle/Model_3` and diskpaxos's `MC_HDiskSynod` have no TLC result to compare with.
 
-No generated model gives a count or verdict that differs from TLC's; `EWD998Chan`, whose channels mix two record shapes, packs them as variant records and matches TLC's counts. Of the 266 regression fixtures in `specs/regress/`, 262 agree with TLC, 3 are `SOUND` rows where TLC's verdict under SYMMETRY is wrong, and `SymSingleton` is refused, as it is meant to be. They cover safety, liveness (`Live*.cfg`), bundled-module/front-end, and counterexample-trace fixtures.
+No generated model gives a count or verdict that differs from TLC's; `EWD998Chan`, whose channels mix two record shapes, packs them as variant records and matches TLC's counts. Of the 330 regression fixtures in `specs/regress/`, 326 agree with TLC, 3 are `SOUND` rows where TLC's verdict under SYMMETRY is wrong, and `SymSingleton` is refused, as it is meant to be. They cover safety, liveness (`Live*.cfg`), bundled-module/front-end, and counterexample-trace fixtures.
 
 ### What the refused models need
 

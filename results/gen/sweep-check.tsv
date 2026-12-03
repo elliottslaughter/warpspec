@@ -348,6 +348,70 @@ specs/regress/WideThenDeadInit.cfg	s_specs_regress_widethendeadinit	safety failu
 specs/regress/WideThenDeadNext.cfg	s_specs_regress_widethendeadnext	safety failure: Small	invariant violated: Small	PASS
 specs/regress/SameLevel.cfg	s_specs_regress_samelevel	safety failure: Inv	invariant violated: Inv	PASS
 specs/regress/TraceInvDepths.cfg	s_specs_regress_traceinvdepths	safety failure: Inv2	invariant violated: Inv2	PASS
+specs/regress/CrossTypeEq.cfg	s_specs_regress_crosstypeeq	success 7/9/5	success 7/9/5	PASS
+specs/regress/CrossTypeErrNext.cfg	s_specs_regress_crosstypeerrnext	evaluation error	encoding overflow	PASS (outcome only) (--int-bits 8)
+specs/regress/CrossTypeErrInv.cfg	s_specs_regress_crosstypeerrinv	evaluation error: InvTup	error evaluating invariant InvTup	PASS
+specs/regress/SelectSeqRuntime.cfg	s_specs_regress_selectseqruntime	success 35/71/7	success 35/71/7	PASS
+specs/regress/TraceActionNames.cfg	s_specs_regress_traceactionnames	safety failure: Safe	invariant violated: Safe	PASS
+specs/regress/MixedKindLeaf.cfg	s_specs_regress_mixedkindleaf	success 68/409/5	success 68/409/5	PASS
+specs/regress/EmptyEnumCup.cfg	s_specs_regress_emptyenumcup	success 1050/10651/12	success 1050/10651/12	PASS
+specs/regress/DeepRecursion.cfg	s_specs_regress_deeprecursion	success 1/2/1	success 1/2/1	PASS
+specs/regress/IntBelowInit.cfg	s_specs_regress_intbelowinit	success 35/99/8	success 35/99/8	PASS
+specs/regress/IntBelowInitInv.cfg	s_specs_regress_intbelowinitinv	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/StaticMemo.cfg	s_specs_regress_staticmemo	success 5/21/2	success 5/21/2	PASS
+specs/regress/IntUnbounded.cfg	s_specs_regress_intunbounded	success 420/800/40	success 420/800/40	PASS (--int-bits 8)
+specs/regress/CrossTypeEnumErr.cfg	s_specs_regress_crosstypeenumerr	evaluation error: Inv	error evaluating invariant Inv	PASS
+specs/regress/CrossTypeShortCircuit.cfg	s_specs_regress_crosstypeshortcircuit	success 1/2/1	success 1/2/1	PASS
+specs/regress/SelectSeqAbsent.cfg	s_specs_regress_selectseqabsent	success 1/2/1	success 1/2/1	PASS
+specs/regress/CupModelOrSet.cfg	s_specs_regress_cupmodelorset	success 3/4/3	success 3/4/3	PASS
+specs/regress/IntStatedLow.cfg	s_specs_regress_intstatedlow	success 2/5/2	success 2/5/2	PASS
+specs/regress/MixedEnumBoolEq.cfg	s_specs_regress_mixedenumbooleq	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/GuardedEnumCounter.cfg	s_specs_regress_guardedenumcounter	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/VariantRecordEqStop.cfg	s_specs_regress_variantrecordeqstop	success 1/2/1	success 1/2/1	PASS
+specs/regress/RecordFieldOrderEq.cfg	s_specs_regress_recordfieldordereq	success 1/2/1	success 1/2/1	PASS
+specs/regress/CupRuntimeIntoEnum.cfg	s_specs_regress_cupruntimeintoenum	success 9/19/4	success 9/19/4	PASS
+specs/regress/RecordFieldsBothError.cfg	s_specs_regress_recordfieldsbotherror	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/RecordFieldsBothErrorNext.cfg	s_specs_regress_recordfieldsbotherrornext	evaluation error: Inv	error evaluating invariant Inv	PASS
+specs/regress/SeqOfConstSet.cfg	s_specs_regress_seqofconstset	success 6/7/6	success 6/7/6	PASS
+specs/regress/MemoEnabledInstance.cfg	s_specs_regress_memoenabledinstance	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/RecordFieldsNestedError.cfg	s_specs_regress_recordfieldsnestederror	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/EnumTupleKindError.cfg	s_specs_regress_enumtuplekinderror	evaluation error: Inv	error evaluating invariant Inv	PASS
+specs/regress/SeqElemKindError.cfg	s_specs_regress_seqelemkinderror	evaluation error: Inv	error evaluating invariant Inv	PASS
+specs/regress/SetElemKindError.cfg	s_specs_regress_setelemkinderror	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/IntPromoteUnreached.cfg	s_specs_regress_intpromoteunreached	success 1/2/1	success 1/2/1	PASS
+specs/regress/CupBitsetIntoEnum.cfg	s_specs_regress_cupbitsetintoenum	success 3/4/3	success 3/4/3	PASS
+specs/regress/SetTupleKindError.cfg	s_specs_regress_settuplekinderror	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/MixedUniverseSet.cfg	s_specs_regress_mixeduniverseset	evaluation error: Inv	error evaluating invariant Inv	PASS
+specs/regress/WideEnum.cfg	s_specs_regress_wideenum	evaluation error: Inv	error evaluating invariant Inv	PASS
+specs/regress/FieldOrder.cfg	s_specs_regress_fieldorder	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/FieldOrderReverse.cfg	s_specs_regress_fieldorderreverse	success 1/2/1	success 1/2/1	PASS
+specs/regress/NestedPromotion.cfg	s_specs_regress_nestedpromotion	success 1/2/1	success 1/2/1	PASS
+specs/regress/GlobalPromotion.cfg	s_specs_regress_globalpromotion	success 2/3/2	success 2/3/2	PASS
+specs/regress/FieldImport.cfg	s_specs_regress_fieldimport	success 1/2/1	success 1/2/1	PASS
+specs/regress/FieldImportReverse.cfg	s_specs_regress_fieldimportreverse	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/SetRuntimeLiteral.cfg	s_specs_regress_setruntimeliteral	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/SetOrderStop.cfg	s_specs_regress_setorderstop	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/SetOrderPass.cfg	s_specs_regress_setorderpass	success 1/2/1	success 1/2/1	PASS
+specs/regress/SetInternOrder.cfg	s_specs_regress_setinternorder	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/SetInternOrderReverse.cfg	s_specs_regress_setinternorderreverse	success 1/2/1	success 1/2/1	PASS
+specs/regress/InvKindClash.cfg	s_specs_regress_invkindclash	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/InvKindClashTyped.cfg	s_specs_regress_invkindclashtyped	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/InvKindClashLater.cfg	s_specs_regress_invkindclashlater	safety failure: First	invariant violated: First	PASS
+specs/regress/RecordKeyLater.cfg	s_specs_regress_recordkeylater	success 1/2/1	success 1/2/1	PASS
+specs/regress/FunKeyLater.cfg	s_specs_regress_funkeylater	success 1/2/1	success 1/2/1	PASS
+specs/regress/SetSymbolOrder.cfg	s_specs_regress_setsymbolorder	success 1/2/1	success 1/2/1	PASS
+specs/regress/SetSymbolOrderStop.cfg	s_specs_regress_setsymbolorderstop	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/SetSortStop.cfg	s_specs_regress_setsortstop	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/SetSortSizes.cfg	s_specs_regress_setsortsizes	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/SetSortModel.cfg	s_specs_regress_setsortmodel	success 1/2/1	success 1/2/1	PASS
+specs/regress/SetSortTupleRecord.cfg	s_specs_regress_setsorttuplerecord	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/SetSortSymbolic.cfg	s_specs_regress_setsortsymbolic	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/TupleRecordEq.cfg	s_specs_regress_tuplerecordeq	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/SeqRecordEq.cfg	s_specs_regress_seqrecordeq	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/TupleRecordSizes.cfg	s_specs_regress_tuplerecordsizes	success 1/2/1	success 1/2/1	PASS
+specs/regress/SeqRecordLeft.cfg	s_specs_regress_seqrecordleft	evaluation error	error evaluating invariant Inv	PASS (outcome only)
+specs/regress/FunctionDomainsPass.cfg	s_specs_regress_functiondomainspass	success 1/2/1	success 1/2/1	PASS
+specs/regress/ModelKeyTuple.cfg	s_specs_regress_modelkeytuple	evaluation error	error evaluating invariant Inv	PASS (outcome only)
 specs/regress/MapZSeq.cfg	s_specs_regress_mapzseq	success 547/667/5	success 547/667/5	PASS
 specs/regress/MapZSeqTrace.cfg	s_specs_regress_mapzseqtrace	safety failure: Bad	invariant violated: Bad	PASS
 specs/regress/MapBag.cfg	s_specs_regress_mapbag	success 85/277/7	success 85/277/7	PASS

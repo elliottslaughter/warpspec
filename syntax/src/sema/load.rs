@@ -73,7 +73,12 @@ pub struct SourceFile {
     pub path: Option<PathBuf>,
     /// The text it was parsed from
     pub text: Rc<str>,
+    /// Its place in the order SANY parsed the files in, the root file's 0
+    pub parsed: usize,
 }
+
+/// The module TLC loads with every spec, as though the root module extended it last
+const TLC_TRACE: &str = "_TLCTrace";
 
 /// Reads and parses the module in `path` and every file it depends on, returning them in the
 /// order SANY analyzes them (dependencies first, the root last), or the error that stopped
@@ -84,6 +89,24 @@ pub struct SourceFile {
 /// anywhere in the spec, before any INSTANCE name, binding the inner modules of each
 /// extended file into the contexts of the modules that extend it
 pub fn load(path: &Path, library: &Library) -> Result<Vec<SourceFile>, Vec<Diagnostic>> {
+    load_with(path, library, None)
+}
+
+/// `load` as TLC loads a spec, with `_TLCTrace` and the modules it extends, which TLC adds as
+/// the root module's last extension
+pub(crate) fn load_for_tlc(
+    path: &Path,
+    library: &Library,
+) -> Result<Vec<SourceFile>, Vec<Diagnostic>> {
+    load_with(path, library, Some(TLC_TRACE))
+}
+
+/// `load`, with the root module extending `extra` after the modules it lists
+fn load_with(
+    path: &Path,
+    library: &Library,
+    extra: Option<&str>,
+) -> Result<Vec<SourceFile>, Vec<Diagnostic>> {
     let stem = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
@@ -111,7 +134,7 @@ pub fn load(path: &Path, library: &Library) -> Result<Vec<SourceFile>, Vec<Diagn
         by_name: HashMap::new(),
         mods: Vec::new(),
     };
-    spec.load(&stem, path, root_src)
+    spec.load(&stem, path, root_src, extra)
         .map_err(|error| vec![error])
 }
 
@@ -182,9 +205,16 @@ impl Spec {
         root: &str,
         path: &Path,
         root_src: String,
+        extra: Option<&str>,
     ) -> Result<Vec<SourceFile>, Diagnostic> {
         let root_unit = self.parse_unit(root, Cow::Owned(root_src), false, Some(path.into()))?;
         let root_mod = self.units[root_unit].root;
+        if let Some(extra) = extra
+            && root != extra
+            && !self.mods[root_mod].extends.iter().any(|e| **e == *extra)
+        {
+            self.mods[root_mod].extends.push(Rc::from(extra));
+        }
         loop {
             let (name, extender, next) = if let Some((name, extender)) =
                 self.unresolved_extension(root_mod, &mut HashSet::new())
@@ -313,6 +343,7 @@ impl Spec {
                 standard,
                 path,
                 text: Rc::from(&*src),
+                parsed: unit,
             },
             root,
             extendees: Vec::new(),

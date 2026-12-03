@@ -11,7 +11,7 @@ use std::sync::Arc;
 use warpspec_cuda::nvrtc::Nvrtc;
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
-use crate::cc_toolchain::Consent;
+use crate::download::Consent;
 use crate::eligibility::Gpu;
 
 /// The cuda-rust revision kernels/ builds against (scripts/env.sh)
@@ -345,20 +345,45 @@ pub fn gpu_arch() -> Option<String> {
 
 /// The GPU's name and PTX target, from nvidia-smi
 fn probe_gpu() -> Result<(String, String), Blocker> {
+    let no_driver = || {
+        missing(
+            "no NVIDIA GPU found (nvidia-smi cannot reach a driver)",
+            "load the NVIDIA kernel driver; `nvidia-smi` should list the GPU",
+        )
+    };
+    // nvidia-smi took longer to fail on a machine without the driver than a small check
+    // takes, and needs the kernel driver, which Linux shows under /proc and /dev, or WSL's
+    // GPU device
+    if cfg!(target_os = "linux") && driver_absent(Path::new("/")) && which("nvidia-smi").is_some() {
+        return Err(no_driver());
+    }
     let smi = crate::proc::output(
         Command::new("nvidia-smi").args(["--query-gpu=name,compute_cap", "--format=csv,noheader"]),
     );
     match smi {
         Ok(o) if o.status.success() => gpu_target(&String::from_utf8_lossy(&o.stdout)),
-        Ok(_) => Err(missing(
-            "no NVIDIA GPU found (nvidia-smi cannot reach a driver)",
-            "load the NVIDIA kernel driver; `nvidia-smi` should list the GPU",
-        )),
+        Ok(_) => Err(no_driver()),
         Err(_) => Err(missing(
             "no NVIDIA GPU found (nvidia-smi is not installed)",
             "install the NVIDIA driver, which provides nvidia-smi",
         )),
     }
+}
+
+/// Whether the system under `root` surely has no NVIDIA driver nvidia-smi could reach: none
+/// of the kernel module's /proc entry, its control and first GPU devices, which a container
+/// may be given without that /proc entry, or WSL's GPU device, through which WSL's nvidia-smi
+/// reaches the Windows driver. A path that cannot be checked, as a restricted /proc leaves
+/// it, might be there, so nvidia-smi decides
+fn driver_absent(root: &Path) -> bool {
+    [
+        "proc/driver/nvidia",
+        "dev/nvidiactl",
+        "dev/nvidia0",
+        "dev/dxg",
+    ]
+    .iter()
+    .all(|p| matches!(root.join(p).try_exists(), Ok(false)))
 }
 
 /// The device and PTX target from nvidia-smi's `name, compute_cap` rows. The runner uses
@@ -424,6 +449,40 @@ fn which(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_driver_shows_in_proc_or_dev_or_as_wsl_s_gpu_device() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(driver_absent(root.path()));
+        for marker in [
+            "proc/driver/nvidia",
+            "dev/nvidiactl",
+            "dev/nvidia0",
+            "dev/dxg",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join(marker);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            assert!(!driver_absent(root.path()), "{marker}");
+        }
+    }
+
+    /// A /proc the check cannot look into might hold the driver
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_proc_is_not_taken_as_no_driver() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let proc = root.path().join("proc");
+        std::fs::create_dir_all(proc.join("driver")).unwrap();
+        std::fs::set_permissions(&proc, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // root reads it anyway, so the case exists only for other users
+        let blocked = std::fs::read_dir(&proc).is_err();
+        let absent = driver_absent(root.path());
+        std::fs::set_permissions(&proc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(absent, !blocked);
+    }
 
     #[test]
     fn gpu_target_needs_one_architecture() {

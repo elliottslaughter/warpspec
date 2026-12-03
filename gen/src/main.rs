@@ -33,22 +33,24 @@ use stage::{Cx, Env, Gen, V};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use ty::{Edge, Layout, Reach, Step, Ty};
+use ty::{Edge, Layout, Promotion, Reach, Step, Ty};
 use warpspec_lir::gpu::{Blocker, Kind};
 use warpspec_lir::{Dialect, LiveOff};
 use warpspec_syntax::lower::{Ast, Def, Module};
 use warpspec_syntax::resolved::Level;
 use warpspec_syntax::{Library, check_file};
 
-#[derive(clap::Parser)]
+#[derive(Clone, clap::Parser)]
 struct Args {
     spec: PathBuf,
     cfg: PathBuf,
     out: PathBuf,
     /// Bits for an integer whose type and constraints leave a side unbounded: 1 to 32, as
-    /// TLC's integers are 32-bit
-    #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=32))]
-    int_bits: u32,
+    /// TLC's integers are 32-bit, 5 when not given. Given explicitly, it also gives an
+    /// integer typed only by Init's values that much room below them when Next may store
+    /// a value below them
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=32))]
+    int_bits: Option<u32>,
     /// Extra directories to look for EXTENDS modules in, before the built-in CommunityModules
     #[arg(long)]
     lib: Vec<PathBuf>,
@@ -67,8 +69,9 @@ struct Args {
     #[arg(long)]
     emit_cuda: Option<PathBuf>,
     /// Also lower the model to a C99 model library for the CPU runner, which a C compiler
-    /// builds with no rustc: writes this .c file and its metadata and state layout beside it
-    /// as .json, unless the lowering refuses the model, which --gpu-eligibility then says why
+    /// builds with no rustc: writes this .c file, its metadata and state layout beside it as
+    /// .json and the IR it was written from as .lir (which the CPU JIT loads), unless the
+    /// lowering refuses the model, which --gpu-eligibility then says why
     #[arg(long)]
     emit_c: Option<PathBuf>,
     /// Write what keeps the model off the GPU here, as `{"blockers": [...]}` (warpspec-lir's
@@ -76,12 +79,20 @@ struct Args {
     /// --emit-cuda or --emit-c, what that lowering refused; an empty list when nothing does
     #[arg(long)]
     gpu_eligibility: Option<PathBuf>,
+    /// Leaves Init gives integers, by path, that stay integers when Next also stores a value
+    /// of another kind there, so storing it stops the run as an overflow, rather than being
+    /// typed as an enum of every value; set for leaves whose enum fails (see `generate`)
+    #[arg(skip)]
+    int_leaves: BTreeSet<String>,
     /// Instead of generating a model, print counterexample states through the cfg's ALIAS:
     /// reads `{"states": [{var: TLA+ text}], "steps": [[state, next state]]}` from this file
     /// and writes each step's aliased state to OUT as `{"alias", "steps": [...]}`
     #[arg(long, conflicts_with_all = ["emit_msl", "emit_cuda", "emit_c", "gpu_eligibility"])]
     eval_alias: Option<PathBuf>,
 }
+
+/// The `--int-bits` an integer with an unbounded side gets when the flag is not given
+const DEFAULT_INT_BITS: u32 = 5;
 
 /// Modules TLC builds in, which are never read from source here
 const STANDARD: &[&str] = &[
@@ -190,6 +201,9 @@ impl Locals {
 /// lower holds the error
 struct Sources {
     modules: HashMap<String, std::result::Result<Module, String>>,
+    /// The names TLC interns for the spec, in the order it interns them (see
+    /// `warpspec_syntax::tlc_interned_names` and `stage::TlcOrder`)
+    names: Vec<String>,
     /// The level SANY gave each definition in the root module's scope
     levels: HashMap<String, Level>,
 }
@@ -223,6 +237,7 @@ fn check_spec(args: &Args, uses: &mut Uses) -> Result<Sources> {
     });
     let mut sources = Sources {
         modules: HashMap::new(),
+        names: warpspec_syntax::tlc_interned_names(&args.spec, &library),
         levels,
     };
     for file in checked.sources() {
@@ -1109,14 +1124,15 @@ impl<'a> Gen<'a> {
                 },
                 false,
             ) => {
+                // a bound guessed from Init's values gives way to any stated one
                 if let Some(x) = lo
-                    && l.is_none_or(|y| x > y || (x == y && from_constraint))
+                    && (lo_e.is_guess() || l.is_none_or(|y| x > y || (x == y && from_constraint)))
                 {
                     *l = Some(x);
                     *lo_e = edge.clone();
                 }
                 if let Some(x) = hi
-                    && h.is_none_or(|y| x < y || (x == y && from_constraint))
+                    && (hi_e.is_guess() || h.is_none_or(|y| x < y || (x == y && from_constraint)))
                 {
                     *h = Some(x);
                     *hi_e = edge;
@@ -1186,13 +1202,26 @@ fn describe(t: &Ty) -> String {
 
 /// Generates the model. `extra` widens the universes inferred from Init, and `reach` the
 /// invariant integer bounds, by how far successors were staged to reach past them
+/// and `promoted` gets the integer leaves typed as enums of the other values Next stores
 fn compile(
     args: &Args,
     extra: &BTreeMap<String, BTreeSet<CV>>,
     reach: &BTreeMap<Rc<str>, Reach>,
+    promoted: &mut BTreeSet<String>,
 ) -> Result<(Model, Report)> {
     cv::UNDECIDED_ORDER.with(|u| u.take());
-    let res = compile_staged(args, extra, reach);
+    promoted.clear();
+    let res = compile_staged(args, extra, reach, promoted).map_err(|e| {
+        if promoted.is_empty() {
+            e
+        } else {
+            Promoted {
+                leaves: promoted.clone(),
+                cause: e,
+            }
+            .into()
+        }
+    });
     // a set ordered apart from TLC may decide a CHOOSE, the order a set is ranged over, or
     // whether two forms of one set are equal, so neither the model nor an error such as a
     // false ASSUME would be TLC's
@@ -1214,6 +1243,8 @@ struct Front {
     cdot: bool,
     /// The level SANY gave each definition in the root module's scope
     levels: HashMap<String, Level>,
+    /// The order TLC sorts strings and model values in
+    order: stage::TlcOrder,
 }
 
 /// Loads and checks `args.spec` and reads `args.cfg`, refusing what the generator does not
@@ -1284,6 +1315,7 @@ fn front(args: &Args) -> Result<Front> {
     }
 
     let levels = std::mem::take(&mut sources.levels);
+    let order = tlc_order(args, &sources);
     Ok(Front {
         modules,
         uses,
@@ -1292,6 +1324,7 @@ fn front(args: &Args) -> Result<Front> {
         scoped_values,
         cdot,
         levels,
+        order,
     })
 }
 
@@ -1302,6 +1335,7 @@ fn new_gen<'a>(
     cfg: &cfg::Base,
     scoped_values: &[cfg::ScopedValue],
     cdot: bool,
+    order: stage::TlcOrder,
 ) -> Gen<'a> {
     let mut defs = HashMap::new();
     let mut vars = Vec::new();
@@ -1351,6 +1385,7 @@ fn new_gen<'a>(
         abstract_vars: std::mem::take(&mut uses.abstract_vars),
         inst_scope,
         memo: Default::default(),
+        uses: Default::default(),
         layout: None,
         tmp: Default::default(),
         reads: Default::default(),
@@ -1361,6 +1396,8 @@ fn new_gen<'a>(
         cont: Default::default(),
         cdot,
         bits: Default::default(),
+        order,
+        stops: Default::default(),
     }
 }
 
@@ -1368,7 +1405,9 @@ fn compile_staged(
     args: &Args,
     extra: &BTreeMap<String, BTreeSet<CV>>,
     reach: &BTreeMap<Rc<str>, Reach>,
+    promoted: &mut BTreeSet<String>,
 ) -> Result<(Model, Report)> {
+    let int_bits = args.int_bits.unwrap_or(DEFAULT_INT_BITS);
     let Front {
         modules,
         mut uses,
@@ -1377,8 +1416,9 @@ fn compile_staged(
         scoped_values,
         cdot,
         levels,
+        order,
     } = front(args)?;
-    let mut g = new_gen(&modules, &mut uses, &cfg, &scoped_values, cdot);
+    let mut g = new_gen(&modules, &mut uses, &cfg, &scoped_values, cdot, order);
     let e = |s: String| eyre!(s);
     let no_behavior = cfg.spec.is_none() && cfg.init.is_none() && cfg.next.is_none();
     let assume_notes = check_assumes(&g, &modules, no_behavior)?;
@@ -1532,7 +1572,12 @@ fn compile_staged(
                     .get(v)
                     .cloned()
                     .unwrap_or_default();
-                let t = Ty::infer(v, &vals, extra).map_err(|m| eyre!("no `{v} \\in S` or `{v} \\subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: {m}"))?;
+                let mut promote = Promotion {
+                    stay: args.int_leaves.clone(),
+                    made: BTreeSet::new(),
+                };
+                let t = Ty::infer(v, &vals, extra, args.int_bits, &mut promote).map_err(|m| eyre!("no `{v} \\in S` or `{v} \\subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: {m}"))?;
+                promoted.extend(promote.made);
                 notes.push(format!(
                     "{v}: type inferred from Init and widened from Next ({})",
                     describe(&t)
@@ -1601,12 +1646,12 @@ fn compile_staged(
     }
     for (n, t) in &mut types {
         if let Some(vals) = init_cvs.get(n) {
-            t.fit_init(args.int_bits, n, vals, &mut notes);
+            t.fit_init(int_bits, n, vals, &mut notes);
         }
-        t.close(args.int_bits, n, &mut notes).map_err(e)?;
+        t.close(int_bits, n, &mut notes).map_err(e)?;
         // after `close`, so the slack an open side gets still counts from the invariant's
         // bound rather than from past it
-        t.widen(args.int_bits, reach, &mut notes);
+        t.widen(int_bits, reach, &mut notes);
     }
     let type_lines: Vec<String> = types
         .iter()
@@ -1913,10 +1958,17 @@ fn compile_staged(
         // earlier invariant cached keeps that one's checks, which run first anyway
         let first = cx.checks.len();
         cx.check_floor = first;
-        let holds = match g
-            .ev(&mut cx, &env, body)
-            .map_err(|m| eyre!("invariant {n}: {m}"))?
-        {
+        let value = match g.ev(&mut cx, &env, body) {
+            // an error TLC raises evaluating it wherever it is checked, which stops the run
+            // as TLC's does, after the invariants before it pass
+            Err(m) if m.starts_with(cv::EVAL_ERROR) => {
+                cx.checks.truncate(first);
+                cx.checks.push(("false".into(), stage::Kind::Error));
+                V::C(CV::Bool(true))
+            }
+            v => v.map_err(|m| eyre!("invariant {n}: {m}"))?,
+        };
+        let holds = match value {
             V::C(CV::Bool(true)) => "true".to_string(),
             V::C(CV::Bool(false)) => "false".to_string(),
             V::B(c) => c,
@@ -2005,16 +2057,134 @@ fn compile_staged(
     Ok((model, report))
 }
 
-/// Generates the model, regenerating while inferred universes or invariant bounds widen
+/// The generation rounds never stopped widening an inferred universe, with `leaves` the
+/// integer leaves typed as enums of the other values Next stores
+#[derive(Debug)]
+struct StillWidening {
+    leaves: BTreeSet<String>,
+}
+
+impl std::fmt::Display for StillWidening {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("inferred types still widening after 64 rounds")
+    }
+}
+
+impl std::error::Error for StillWidening {}
+
+/// The order TLC interns names in: the cfg's string and model values, which TLC reads before
+/// the spec, then the modules' identifiers and strings
+fn tlc_order(args: &Args, sources: &Sources) -> stage::TlcOrder {
+    fn values(v: &cfg::Value, out: &mut Vec<String>) {
+        match v {
+            cfg::Value::Str(s) | cfg::Value::Model(s) => out.push(s.clone()),
+            cfg::Value::Set(xs) => xs.iter().for_each(|x| values(x, out)),
+            cfg::Value::Int(_) | cfg::Value::Bool(_) => {}
+        }
+    }
+    let mut names = Vec::new();
+    if let Ok(c) = warpspec_syntax::cfg::parse_file(&args.cfg) {
+        for k in &c.constants {
+            match k {
+                warpspec_syntax::cfg::Constant::Value { value, .. } => values(value, &mut names),
+                warpspec_syntax::cfg::Constant::Point { args, value, .. } => {
+                    args.iter().for_each(|a| values(a, &mut names));
+                    values(value, &mut names);
+                }
+                _ => {}
+            }
+        }
+    }
+    stage::TlcOrder::new(names.into_iter().chain(sources.names.iter().cloned()))
+}
+
+/// Generation failed with `leaves`, integer leaves, typed as enums of the other values Next
+/// stores
+#[derive(Debug)]
+struct Promoted {
+    leaves: BTreeSet<String>,
+    cause: color_eyre::eyre::Report,
+}
+
+impl std::fmt::Display for Promoted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.cause)
+    }
+}
+
+impl std::error::Error for Promoted {}
+
+/// Generates the model. A leaf Init gives integers that Next also gives a model value or a
+/// string is typed as an enum of every value it stores, which only settles when Next's
+/// arithmetic on it does: a counter guarded by `x < 3` adds `x + 1` for every member, since
+/// staging does not see the guard. When the rounds never settle, or generation fails, say
+/// because Next also stores an integer of a range too wide to list there, every such leaf
+/// stays an integer, so storing a value of another kind there stops the run as an
+/// overflow. Then each is typed as an enum again where the model still generates, so only
+/// the leaves whose enum fails stay integers
 fn generate(args: &Args) -> Result<(Model, Report)> {
+    let first = match generate_rounds(args) {
+        Err(e) => e,
+        out => return out,
+    };
+    let (leaves, why) = if let Some(w) = first.downcast_ref::<StillWidening>() {
+        (
+            w.leaves.clone(),
+            "typing them as enums kept widening".to_string(),
+        )
+    } else if let Some(p) = first.downcast_ref::<Promoted>() {
+        (
+            p.leaves.clone(),
+            format!("typing them as enums failed: {p}"),
+        )
+    } else {
+        return Err(first);
+    };
+    if leaves.is_empty() {
+        return Err(first);
+    }
+    let with = |stay: &BTreeSet<String>| Args {
+        int_leaves: args.int_leaves.union(stay).cloned().collect(),
+        ..args.clone()
+    };
+    let mut stay = leaves.clone();
+    let mut out = match generate_rounds(&with(&stay)) {
+        Ok(out) => out,
+        // the enum's own failure, which the leaves staying integers did not get past
+        Err(e) => {
+            return match first.downcast::<Promoted>() {
+                Ok(p) => Err(p.cause),
+                Err(_) => Err(e),
+            };
+        }
+    };
+    for leaf in &leaves {
+        let mut fewer = stay.clone();
+        fewer.remove(leaf);
+        if let Ok(o) = generate_rounds(&with(&fewer)) {
+            stay = fewer;
+            out = o;
+        }
+    }
+    let names: Vec<&str> = stay.iter().map(String::as_str).collect();
+    out.1.notes.push(format!(
+        "{}: integer leaves that Next also stores other kinds of values into stay integers, so storing one stops the run as an overflow: {why}",
+        names.join(", ")
+    ));
+    Ok(out)
+}
+
+/// Generates the model, regenerating while inferred universes or invariant bounds widen
+fn generate_rounds(args: &Args) -> Result<(Model, Report)> {
     // inferred universes grow until no successor stores a value outside them
     let mut extra: BTreeMap<String, BTreeSet<CV>> = BTreeMap::new();
     let mut round = 0;
     let none = BTreeMap::new();
+    let mut promoted = BTreeSet::new();
     let out = loop {
         stage::WIDEN.with(|w| w.borrow_mut().clear());
         stage::REACH.with(|r| r.borrow_mut().clear());
-        let res = compile(args, &extra, &none);
+        let res = compile(args, &extra, &none, &mut promoted);
         let mut grew = false;
         for (t, x) in stage::WIDEN.with(|w| w.take()) {
             grew |= extra.entry(t).or_default().insert(x);
@@ -2036,7 +2206,7 @@ fn generate(args: &Args) -> Result<(Model, Report)> {
             let mut wide_round = 0;
             let wide = loop {
                 stage::WIDEN.with(|w| w.borrow_mut().clear());
-                let out = compile(args, &wide_extra, &reach);
+                let out = compile(args, &wide_extra, &reach, &mut BTreeSet::new());
                 let mut grew = false;
                 for (t, x) in stage::WIDEN.with(|w| w.take()) {
                     grew |= wide_extra.entry(t).or_default().insert(x);
@@ -2065,7 +2235,7 @@ fn generate(args: &Args) -> Result<(Model, Report)> {
         }
         round += 1;
         if round > 64 {
-            bail!("inferred types still widening after 64 rounds");
+            return Err(StillWidening { leaves: promoted }.into());
         }
     };
     Ok(out)
@@ -2081,9 +2251,10 @@ fn eval_alias(args: &Args, input: &Path) -> Result<()> {
         scoped_values,
         cdot,
         levels,
+        order,
         ..
     } = front(args)?;
-    let g = new_gen(&modules, &mut uses, &cfg, &scoped_values, cdot);
+    let g = new_gen(&modules, &mut uses, &cfg, &scoped_values, cdot, order);
     let name = cfg
         .alias
         .as_deref()
@@ -2164,6 +2335,16 @@ fn file_identity(p: &Path) -> PathBuf {
     }
 }
 
+/// Removes an output an earlier run left at `p`, if there is one
+fn remove_stale(p: &Path) -> Result<()> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            bail!("remove the stale {}: {e}", p.display())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Refuses outputs that would overwrite an input or each other, each `(flag, path)`
 fn distinct_outputs(inputs: &[(&str, &Path)], outputs: &[(&str, &Path)]) -> Result<()> {
     for (i, (flag, path)) in outputs.iter().enumerate() {
@@ -2182,6 +2363,11 @@ fn distinct_outputs(inputs: &[(&str, &Path)], outputs: &[(&str, &Path)]) -> Resu
     Ok(())
 }
 
+/// The generator thread's stack. Staging recurses through several frames per nested operator
+/// call, so a RECURSIVE operator `stage::MAX_CALL_DEPTH` levels deep needs far more than the
+/// main thread's 8 MiB; the pages are only reserved until touched
+const GEN_STACK: usize = 1 << 30;
+
 fn main() -> Result<()> {
     color_eyre::install()?;
     let args = Args::parse();
@@ -2196,27 +2382,28 @@ fn main() -> Result<()> {
         )?;
         return eval_alias(&args, input);
     }
-    let lowerings: Vec<(Dialect, &PathBuf)> = [
-        (Dialect::Msl, &args.emit_msl),
-        (Dialect::Cuda, &args.emit_cuda),
-        (Dialect::C, &args.emit_c),
-    ]
-    .into_iter()
-    .filter_map(|(d, p)| p.as_ref().map(|p| (d, p)))
-    .collect();
+    let lowerings = lowerings(&args);
     // a lowering writes its metadata beside its code
     let metas: Vec<PathBuf> = lowerings
         .iter()
         .map(|(_, p)| p.with_extension("json"))
         .collect();
     let mut outputs: Vec<(&str, &Path)> = vec![("OUT", args.out.as_path())];
-    for ((dialect, code), meta) in lowerings.iter().zip(&metas) {
+    // the C lowering also writes the IR it was written from, which the CPU JIT loads
+    let lirs: Vec<Option<PathBuf>> = lowerings
+        .iter()
+        .map(|(d, p)| (*d == Dialect::C).then(|| p.with_extension("lir")))
+        .collect();
+    for (((dialect, code), meta), lir) in lowerings.iter().zip(&metas).zip(&lirs) {
         let (flag, of_meta) = match dialect {
             Dialect::Msl => ("--emit-msl", "--emit-msl's metadata"),
             Dialect::Cuda => ("--emit-cuda", "--emit-cuda's metadata"),
             Dialect::C => ("--emit-c", "--emit-c's metadata"),
         };
         outputs.extend([(flag, code.as_path()), (of_meta, meta.as_path())]);
+        if let Some(lir) = lir {
+            outputs.push(("--emit-c's IR", lir.as_path()));
+        }
     }
     outputs.extend(
         args.gpu_eligibility
@@ -2230,7 +2417,31 @@ fn main() -> Result<()> {
             "--gpu-eligibility lists one backend's blockers; pass one of --emit-msl, --emit-cuda and --emit-c"
         );
     }
-    let (model, report) = generate(&args)?;
+    let worker = std::thread::Builder::new()
+        .name("tla-gpu-gen".into())
+        .stack_size(GEN_STACK)
+        .spawn(move || run(&args))?;
+    match worker.join() {
+        Ok(r) => r,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+/// Each GPU lowering asked for, with the path its code goes to
+fn lowerings(args: &Args) -> Vec<(Dialect, &PathBuf)> {
+    [
+        (Dialect::Msl, &args.emit_msl),
+        (Dialect::Cuda, &args.emit_cuda),
+        (Dialect::C, &args.emit_c),
+    ]
+    .into_iter()
+    .filter_map(|(d, p)| p.as_ref().map(|p| (d, p)))
+    .collect()
+}
+
+fn run(args: &Args) -> Result<()> {
+    let lowerings = lowerings(args);
+    let (model, report) = generate(args)?;
     let src = emit::file(&model, &report);
     // past this size rustc takes many minutes or more; the usual cause is a set operation
     // over a runtime set that the prototype unrolls instead of lowering to a loop
@@ -2278,6 +2489,15 @@ fn main() -> Result<()> {
         match lowered {
             Ok(low) => {
                 std::fs::write(path, &low.code)?;
+                // the IR only saves its readers a lowering, so a module the file cannot hold
+                // leaves none, and they lower the Rust model themselves
+                if *dialect == Dialect::C {
+                    let lir = path.with_extension("lir");
+                    match warpspec_lir::wire::to_string(&low.module, &src) {
+                        Some(text) => std::fs::write(&lir, text)?,
+                        None => remove_stale(&lir)?,
+                    }
+                }
                 let mut meta = serde_json::to_value(&low.meta)?;
                 // the state layout rides along, so a GPU backend decodes a counterexample
                 // without compiling the Rust model's decoders; one the decoder cannot describe
@@ -2297,14 +2517,14 @@ fn main() -> Result<()> {
                 refused.push((*dialect, live));
             }
             Err(b) => {
-                // a caller that loads the paths must not find an earlier model's code there
-                for p in [path.to_path_buf(), path.with_extension("json")] {
-                    match std::fs::remove_file(&p) {
-                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                            bail!("remove the stale {}: {e}", p.display())
-                        }
-                        _ => {}
-                    }
+                // a caller that loads the paths must not find an earlier model's code there;
+                // only the C lowering writes the IR, so only it removes a `.lir`
+                let lir = (*dialect == Dialect::C).then(|| path.with_extension("lir"));
+                for p in [path.to_path_buf(), path.with_extension("json")]
+                    .into_iter()
+                    .chain(lir)
+                {
+                    remove_stale(&p)?;
                 }
                 // a model library whose liveness atoms do not lower keeps the model off the
                 // library, said once per PROPERTY; any other refusal stands alone, since the
@@ -2613,7 +2833,7 @@ mod tests {
     use super::{Args, Report, compile, distinct_outputs, generate};
     use crate::ty::{Edge, Past, Reach, Ty};
     use clap::Parser;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2629,9 +2849,14 @@ mod tests {
             &format!("{dir}/SymBounds.cfg"),
             out.to_str().unwrap(),
         ]);
-        let err = compile(&args, &BTreeMap::new(), &BTreeMap::new())
-            .err()
-            .expect("SymBounds must be refused");
+        let err = compile(
+            &args,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut BTreeSet::new(),
+        )
+        .err()
+        .expect("SymBounds must be refused");
         assert!(
             format!("{err:?}").contains("its type differs from its symmetric image's"),
             "{err:?}"
@@ -2651,7 +2876,12 @@ mod tests {
                 &format!("{dir}/{cfg}.cfg"),
                 out.to_str().unwrap(),
             ]);
-            compile(&args, &BTreeMap::new(), &BTreeMap::new())
+            compile(
+                &args,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &mut BTreeSet::new(),
+            )
         };
         let err = run("ParamAssumeFalse")
             .err()
@@ -2680,8 +2910,13 @@ mod tests {
             dir.join("InitDup.cfg").to_str().unwrap(),
             dir.join("out.rs").to_str().unwrap(),
         ]);
-        let (model, _) =
-            compile(&args, &BTreeMap::new(), &BTreeMap::new()).expect("InitDup generates");
+        let (model, _) = compile(
+            &args,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut BTreeSet::new(),
+        )
+        .expect("InitDup generates");
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((model.init.len(), model.init_generated), (3, 3));
         assert_eq!(
@@ -2709,8 +2944,13 @@ mod tests {
             &format!("{dir}/SanyFront.cfg"),
             out.to_str().unwrap(),
         ]);
-        let (model, report) =
-            compile(&args, &BTreeMap::new(), &BTreeMap::new()).expect("SanyFront generates");
+        let (model, report) = compile(
+            &args,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut BTreeSet::new(),
+        )
+        .expect("SanyFront generates");
         assert_eq!(model.init.len(), 1);
         assert!(
             report.types.iter().any(|t| t == "tag: enum of 2"),
@@ -2809,6 +3049,44 @@ mod tests {
 
     /// `compile_main`, keeping the report of what the generator inferred
     fn compile_report(case: &str, files: &[(&str, &str)], cfg: &str) -> color_eyre::Result<Report> {
+        compile_model(case, files, cfg).map(|(_, report)| report)
+    }
+
+    /// `compile_main`, keeping the model and the report
+    fn compile_model(
+        case: &str,
+        files: &[(&str, &str)],
+        cfg: &str,
+    ) -> color_eyre::Result<(crate::Model, Report)> {
+        in_spec_dir(case, files, cfg, &[], |args| {
+            compile(
+                args,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &mut BTreeSet::new(),
+            )
+        })
+    }
+
+    /// The spec generated with these generator flags, every round as the binary runs them
+    fn generate_with(
+        case: &str,
+        files: &[(&str, &str)],
+        cfg: &str,
+        flags: &[&str],
+    ) -> color_eyre::Result<(crate::Model, Report)> {
+        in_spec_dir(case, files, cfg, flags, generate)
+    }
+
+    /// `f` on the arguments for the spec of `files` and `cfg` with these flags, written into a
+    /// fresh directory that is removed afterwards
+    fn in_spec_dir<T>(
+        case: &str,
+        files: &[(&str, &str)],
+        cfg: &str,
+        flags: &[&str],
+        f: impl FnOnce(&Args) -> T,
+    ) -> T {
         // tests run in parallel and may reuse a case name, so each call gets its own directory
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -2820,13 +3098,17 @@ mod tests {
             std::fs::write(dir.join(format!("{name}.tla")), src).unwrap();
         }
         std::fs::write(dir.join("Main.cfg"), cfg).unwrap();
-        let args = Args::parse_from([
-            "tla-gpu-gen",
-            dir.join("Main.tla").to_str().unwrap(),
-            dir.join("Main.cfg").to_str().unwrap(),
-            dir.join("out.rs").to_str().unwrap(),
-        ]);
-        let r = compile(&args, &BTreeMap::new(), &BTreeMap::new()).map(|(_, report)| report);
+        let args = Args::parse_from(
+            [
+                "tla-gpu-gen",
+                dir.join("Main.tla").to_str().unwrap(),
+                dir.join("Main.cfg").to_str().unwrap(),
+                dir.join("out.rs").to_str().unwrap(),
+            ]
+            .into_iter()
+            .chain(flags.iter().copied()),
+        );
+        let r = f(&args);
         std::fs::remove_dir_all(&dir).unwrap();
         r
     }
@@ -3414,8 +3696,9 @@ mod tests {
         );
     }
 
-    /// A variant record compared with or tested against what TLC stops on is refused rather
-    /// than given a value TLC never computes
+    /// A variant record tested against what TLC stops on is refused rather than given a value
+    /// TLC never computes, while an invariant that raises TLC's error in every state raises it
+    /// on the first, after the invariants before it
     #[test]
     fn variant_records_refuse_what_tlc_stops_on() {
         let main = |extra: &str, inv: &str| {
@@ -3425,26 +3708,26 @@ mod tests {
         };
         let cfg = "CONSTANT P = {p1, p2}\nINIT Init\nNEXT Next\nINVARIANT TypeOK\nINVARIANT Inv\n";
         let cases = [
-            // TLC: comparing a record with an integer is an error
+            // TLC: comparing a record with an integer is an error, in every state
             (
                 "varint",
                 main("", "m /= 0"),
                 cfg.to_string(),
-                "which TLC stops on",
+                None,
             ),
             // TLC: testing a record for membership in Nat is an error
             (
                 "varnat",
                 main("", "m \\notin Nat"),
                 cfg.to_string(),
-                "membership of a record whose fields vary",
+                Some("membership of a record whose fields vary"),
             ),
             // TLC: [q |-> 0] is in [d -> Nat] while d = {"q"}
             (
                 "varfuncset",
                 main("", "m \\in [d -> Nat] \\/ m.who \\in P"),
                 cfg.to_string(),
-                "membership of a record whose fields vary",
+                Some("membership of a record whose fields vary"),
             ),
             // TLC: comparing a record with a Boolean is an error, which the arm for Booleans
             // must not take as unequal
@@ -3452,35 +3735,47 @@ mod tests {
                 "varbool",
                 main("", "m # (d = {})"),
                 cfg.to_string(),
-                "which TLC stops on",
+                None,
             ),
             // TLC: comparing a record with a typed model value is an error
             (
                 "vartyped",
                 main("", "m # (CHOOSE p \\in P : TRUE)"),
                 cfg.replace("{p1, p2}", "{a_1, a_2}"),
-                "which TLC stops on",
+                None,
             ),
             // TLC types a model value by its first character whatever that is
             (
                 "vardigit",
                 main("", "m # (CHOOSE p \\in P : TRUE)"),
                 cfg.replace("{p1, p2}", "{1_x, 2_x}"),
-                "which TLC stops on",
+                None,
             ),
             // TLC: tests "val" \in Nat, its error, before it reaches the names x and z
             (
                 "varsetorder",
                 "EXTENDS Naturals\nVARIABLES m, s\nTypeOK == m \\in [a : {\"val\"}, x : Nat] \\cup [a : {\"val\"}, y : BOOLEAN]\nInit == m \\in {[a |-> \"val\", x |-> 0], [a |-> \"val\", y |-> TRUE]} /\\ s = {0}\nNext == UNCHANGED <<m, s>>\nInv == m \\notin [a : Nat, z : s]".to_string(),
                 cfg.to_string(),
-                "compared with the members of Nat",
+                None,
             ),
         ];
-        for (case, body, cfg, want) in cases {
-            let err = compile_main(case, &[("Main", &body)], &cfg)
-                .err()
-                .unwrap_or_else(|| panic!("{case} must be refused"));
-            assert!(format!("{err:?}").contains(want), "{case}: {err:?}");
+        for (case, body, cfg, refusal) in cases {
+            let out = compile_model(case, &[("Main", &body)], &cfg);
+            match refusal {
+                Some(want) => {
+                    let err = out
+                        .err()
+                        .unwrap_or_else(|| panic!("{case} must be refused"));
+                    assert!(format!("{err:?}").contains(want), "{case}: {err:?}");
+                }
+                // Inv, checked after TypeOK, raises the error whatever the state
+                None => {
+                    let (model, _) = out.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    let inv = &model.invariants.each[1];
+                    assert_eq!(inv.name, "Inv", "{case}");
+                    assert_eq!(inv.errors, ["(false)"], "{case}");
+                }
+            }
         }
     }
 
@@ -4017,6 +4312,60 @@ ASSUME (CHOOSE S \in {{<<0>>}, [{} -> Nat], [{1} -> {0, 1}]} : TRUE) = {<<>>}"#,
             nested.notes
         );
     }
+
+    /// An integer Next steps below its Init values gets the `2^N - 1` values of room an
+    /// explicit `--int-bits N` promises past those values on each side, above the greatest too
+    #[test]
+    fn int_bits_room_is_past_each_side_of_init() {
+        let body = "EXTENDS Integers\nVARIABLE x\nInit == x \\in {0, 1}\nNext == \\/ x = 0 /\\ x' = -1\n        \\/ x = 1 /\\ x' = 4\n        \\/ x \\in {-1, 4} /\\ UNCHANGED x";
+        let (_, report) = generate_with(
+            "introom",
+            &[("Main", body)],
+            "INIT Init\nNEXT Next\n",
+            &["--int-bits", "2"],
+        )
+        .unwrap();
+        assert!(
+            report.types.iter().any(|t| t == "x: -3..4"),
+            "{:?}",
+            report.types
+        );
+    }
+
+    /// A recursive operator that never bottoms out is refused at the call depth limit, also in
+    /// the conjuncts an invariant splits into, rather than overflowing the stack
+    #[test]
+    fn unbounded_recursion_is_refused() {
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+        let cases = [
+            // an invariant's conjuncts through a call
+            "RECURSIVE R(_)\nR(n) == R(n + 1)\nInit == x = 0\nNext == UNCHANGED x\nInv == R(0)",
+            // an invariant's conjuncts through a definition without parameters
+            "RECURSIVE R\nR == R\nInit == x = 0\nNext == UNCHANGED x\nInv == R",
+            // the actions Next splits into
+            "RECURSIVE R(_)\nR(n) == x' = x /\\ R(n)\nInit == x = 0\nNext == R(0)\nInv == TRUE",
+            // a definition without parameters inside an expression
+            "RECURSIVE R\nR == IF x = 0 THEN R ELSE TRUE\nInit == x = 0\nNext == UNCHANGED x\nInv == R",
+        ];
+        for body in cases {
+            let err = std::thread::Builder::new()
+                .stack_size(crate::GEN_STACK)
+                .spawn(move || {
+                    compile_main(
+                        "reclimit",
+                        &[("Main", &format!("EXTENDS Integers\nVARIABLE x\n{body}"))],
+                        cfg,
+                    )
+                    .expect_err("R never bottoms out")
+                    .to_string()
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            assert!(err.contains("R: calls nest past 4096"), "{body}: {err}");
+        }
+    }
+
     /// Outputs that reach an input or each other through `..` are refused before anything is
     /// written, and distinct ones pass
     #[test]
