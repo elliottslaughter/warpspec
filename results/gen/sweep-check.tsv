@@ -491,3 +491,9 @@ specs/regress/MapTypedSure.cfg	s_specs_regress_maptypedsure	evaluation error: In
 specs/regress/MapTupleSourceInterval.cfg	s_specs_regress_maptuplesourceinterval	evaluation error: Interval	error evaluating invariant Interval	PASS
 specs/regress/MapPairSingle.cfg	s_specs_regress_mappairsingle	success 3/6/1	success 3/6/1	PASS
 specs/regress/MapSortIntervalInt.cfg	s_specs_regress_mapsortintervalint	success 3/5/2	success 3/5/2	PASS
+specs/regress/FloorDiv.cfg	s_specs_regress_floordiv	success 90/180/1	success 90/180/1	PASS
+specs/regress/FloorDivModErr.cfg	s_specs_regress_floordivmoderr	evaluation error	error evaluating invariant ModErr	PASS (outcome only)
+specs/regress/NegLiteral.cfg	s_specs_regress_negliteral	safety failure: Inv	invariant violated: Inv	PASS
+specs/regress/NegLiteralExact.cfg	s_specs_regress_negliteralexact	success 3/6/1	success 3/6/1	PASS
+specs/regress/InitPastBound.cfg	s_specs_regress_initpastbound	safety failure: IntInv	invariant violated: IntInv	PASS
+specs/regress/InitPastBoundSeq.cfg	s_specs_regress_initpastboundseq	safety failure: SeqInv	invariant violated: SeqInv	PASS

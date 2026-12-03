@@ -72,6 +72,22 @@ error credited to the wrong clause, a broken or unfair lasso) and checks that ea
 with the expected diagnosis, while a constraint TLC skips after one that is FALSE may fail
 to evaluate; it needs `java` and the jar.
 
+## Differential fuzzing against TLC
+
+`cargo xtask fuzz` runs FuzzTLA campaigns with warpspec as its generic checker (`setup`,
+`init`, `run`, `report`, `extract`, `recheck`, `adapter`). `cargo xtask fuzz diff` needs no
+FuzzTLA: it generates its own specs (records, variant records, sequences, functions with
+`EXCEPT`, `CHOOSE`, `LOCAL` definitions, quantifiers, `\div` and `%` on negative values,
+CONSTRAINT and ACTION_CONSTRAINT) and checks each with TLC and with warpspec's BFS,
+`--threads`, `--compact`, `--continue` and `--dfid`, and checks its Cranelift JIT and C CPU
+backends against its rustc runner. Every mismatch is minimized into a module, cfg and `repro.json` under
+`<out>/mismatches/`, and the command exits 1 when there is any. `cargo xtask fuzz minimize`
+shrinks any module and cfg on which a check fails. It needs `java`, `tla2tools.jar`
+(`--tla2tools` or `TLA2TOOLS_JAR`) and a release `warpspec` (`--warpspec` or
+`WARPSPEC_BIN`). `xtask/tests/fuzz_diff.rs` holds the TLC-backed tests, which PR CI leaves
+out and `.github/workflows/fuzztla-nightly.yml` runs each night before a 300-spec campaign.
+See [docs/fuzzing.md](../docs/fuzzing.md#generated-campaigns-fuzz-diff).
+
 ## Stress, sanitizers and the GPU sanitizer gates
 
 `cargo xtask verify stress [--reps N] [--threads 1,4,24]` runs the chaos-sizing suite

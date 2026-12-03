@@ -1,0 +1,138 @@
+# Nightly differential fuzzing against TLC, kept out of pull requests and pushes so PR CI
+# (ci.yml) never waits on it. One Linux job:
+#
+#   1. TLC built from a fixed tlaplus commit with a pinned Apache Ant, run with the runner's
+#      preinstalled Temurin 21
+#   2. a release build of warpspec and tla-gpu-gen
+#   3. xtask's TLC-backed fuzz_diff tests
+#   4. cargo xtask fuzz diff: generated specs (records, variant records, sequences, functions
+#      and EXCEPT, CHOOSE, LOCAL definitions, quantifiers, div and % on negative values,
+#      CONSTRAINT and ACTION_CONSTRAINT), each checked by TLC and by warpspec's breadth-first
+#      search, --threads 4, --compact, --continue and --dfid, and by its Cranelift JIT and C
+#      CPU backends against its rustc runner. Every
+#      mismatch is minimized into a reproducer (module, cfg and repro.json)
+#
+# The summary, the per-spec table and every reproducer are uploaded as an artifact, and the
+# job fails when any mismatch was found. See docs/fuzzing.md.
+
+name: FuzzTLA nightly
+
+permissions:
+  contents: read
+
+on:
+  schedule:
+    # 2:17 AM CT (CST)
+    - cron: "17 8 * * *"
+  workflow_dispatch:
+    inputs:
+      count:
+        description: Specs to generate
+        default: "300"
+        required: true
+      seed:
+        description: Campaign seed (empty for one derived from the run)
+        default: ""
+        required: false
+      jobs:
+        description: Specs checked at once
+        default: "4"
+        required: true
+      minimize_budget:
+        description: Predicate evaluations the minimizer may spend on each mismatch
+        default: "150"
+        required: true
+
+concurrency:
+  group: fuzztla-nightly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  # tlaplus publishes v1.8.0's jar as a rolling pre-release whose bytes change under the same
+  # URL, so TLC is built from source instead: the commit of the jar the campaign in
+  # results/fuzz/diff-2026-12-03 ran (rev faafd17). Git checks a fetch by full SHA against
+  # the commit's content, and the jar embeds its build time, so the commit is the pin
+  TLAPLUS_REV: faafd1753ce53f89ea378419a697cfd2c905f3b7
+  ANT_URL: https://archive.apache.org/dist/ant/binaries/apache-ant-1.10.15-bin.tar.gz
+  ANT_SHA512: d78427aff207592c024ff1552dc04f7b57065a195c42d398fcffe7a0145e8d00cd46786f5aa52e77ab0fdf81334f065eb8011eecd2b48f7228e97ff4cb20d16c
+
+jobs:
+  diff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            xtask -> target
+          shared-key: fuzztla-nightly
+
+      - name: Build TLC
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ant.tar.gz" "$ANT_URL"
+          echo "$ANT_SHA512  $RUNNER_TEMP/ant.tar.gz" | sha512sum -c -
+          tar -xzf "$RUNNER_TEMP/ant.tar.gz" -C "$RUNNER_TEMP"
+          src="$RUNNER_TEMP/tlaplus"
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/tlaplus/tlaplus.git "$TLAPLUS_REV"
+          git -C "$src" checkout -q FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$TLAPLUS_REV"
+          tools="$src/tlatools/org.lamport.tlatools"
+          # dist packages classes compile-test writes
+          "$RUNNER_TEMP/apache-ant-1.10.15/bin/ant" -q -f "$tools/customBuild.xml" \
+            compile compile-test dist
+          echo "TLA2TOOLS_JAR=$tools/dist/tla2tools.jar" >> "$GITHUB_ENV"
+          echo "JAVA=$JAVA_HOME_21_X64/bin/java" >> "$GITHUB_ENV"
+          "$JAVA_HOME_21_X64/bin/java" -cp "$tools/dist/tla2tools.jar" tlc2.TLC -h | head -n 2
+
+      - name: Build warpspec
+        run: |
+          cargo build --locked --release -p warpspec -p tla-gpu-gen
+          echo "WARPSPEC_BIN=$PWD/target/release/warpspec" >> "$GITHUB_ENV"
+
+      # the java on PATH is the runner's default; point the tests at Temurin 21 too
+      - name: TLC-backed fuzz tests
+        run: |
+          export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          cargo test --locked --manifest-path xtask/Cargo.toml --test fuzz_diff
+
+      - name: Differential campaign
+        env:
+          COUNT: ${{ inputs.count || '300' }}
+          SEED: ${{ inputs.seed }}
+          JOBS: ${{ inputs.jobs || '4' }}
+          BUDGET: ${{ inputs.minimize_budget || '150' }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          seed="${SEED:-$RUN_ID}"
+          echo "campaign seed $seed"
+          cargo run --locked --release --manifest-path xtask/Cargo.toml -- \
+            fuzz diff --count "$COUNT" --seed "$seed" --jobs "$JOBS" \
+            --minimize-budget "$BUDGET" --out fuzz-diff
+
+      - name: Upload the summary and reproducers
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-diff-${{ github.run_id }}
+          path: |
+            fuzz-diff/summary.json
+            fuzz-diff/specs.tsv
+            fuzz-diff/mismatches/
+            fuzz-diff/unreproduced/
+          if-no-files-found: ignore
+          retention-days: 30

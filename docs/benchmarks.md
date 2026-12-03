@@ -89,7 +89,7 @@ The 5 not compared:
 - `c1cs`, `CarTalkPuzzle/Model_3` and diskpaxos's `MC_HDiskSynod` have no TLC result to compare with.
 - `SpanTreeRandom` draws its graph with `RandomElement`, and warpspec's seeded draw is not TLC's. With the graph warpspec draws substituted into `SpanTree.tla`, TLC gives the same 66,078 distinct and 1,065,839 generated states at depth 6.
 
-No generated model gives a count or verdict that differs from TLC's; `EWD998Chan`, whose channels mix two record shapes, packs them as variant records and matches TLC's counts. Of the 332 regression fixtures in `specs/regress/`, 328 agree with TLC, 3 are `SOUND` rows where TLC's verdict under SYMMETRY is wrong, and `SymSingleton` is refused, as it is meant to be. They cover safety, liveness (`Live*.cfg`), bundled-module/front-end, and counterexample-trace fixtures.
+No generated model gives a count or verdict that differs from TLC's; `EWD998Chan`, whose channels mix two record shapes, packs them as variant records and matches TLC's counts. Of the 338 regression fixtures in `specs/regress/`, 334 agree with TLC, 3 are `SOUND` rows where TLC's verdict under SYMMETRY is wrong, and `SymSingleton` is refused, as it is meant to be. They cover safety, liveness (`Live*.cfg`), bundled-module/front-end, and counterexample-trace fixtures.
 
 ### What the refused models need
 

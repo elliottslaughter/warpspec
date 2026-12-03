@@ -1,0 +1,227 @@
+{
+  "campaign_seed": 20261203,
+  "dfid_depth": 4,
+  "features": [
+    "action_param",
+    "check_deadlock",
+    "choose",
+    "except",
+    "exists",
+    "function",
+    "function_literal",
+    "local_def",
+    "negative_literal",
+    "negative_range",
+    "variant_record"
+  ],
+  "index": 591,
+  "minimized": {
+    "budget_exhausted": false,
+    "check": {
+      "result": {
+        "mismatches": [
+          {
+            "check": "continue",
+            "field": "violations",
+            "reference": "Some({\"Inv1\": 1, \"Inv2\": 1})",
+            "reference_kind": "invariant",
+            "warpspec": "Some({\"Inv1\": 1})",
+            "warpspec_kind": "invariant"
+          }
+        ],
+        "status": "mismatch"
+      },
+      "runs": {
+        "tlc/continue": {
+          "detail": "Error: Invariant Inv1 is violated by the initial state:",
+          "outcome": {
+            "kind": "invariant",
+            "name": "Inv1"
+          },
+          "stats": {
+            "depth": 1,
+            "distinct": 1,
+            "generated": 2
+          },
+          "trace": 1,
+          "violations": {
+            "Inv1": 1,
+            "Inv2": 1
+          }
+        },
+        "warpspec/bfs": {
+          "detail": "",
+          "outcome": {
+            "kind": "invariant",
+            "name": "Inv1"
+          },
+          "stats": null,
+          "trace": 1,
+          "violations": null
+        },
+        "warpspec/continue": {
+          "detail": "",
+          "outcome": {
+            "kind": "invariant",
+            "name": "Inv1"
+          },
+          "stats": {
+            "depth": 1,
+            "distinct": 1,
+            "generated": 2
+          },
+          "trace": 1,
+          "violations": {
+            "Inv1": 1
+          }
+        }
+      }
+    },
+    "size": 37,
+    "steps": 18,
+    "tests": 112
+  },
+  "mismatch": {
+    "check": "continue",
+    "field": "violations",
+    "reference": "Some({\"Inv1\": 1, \"Inv2\": 1})",
+    "reference_kind": "invariant",
+    "warpspec": "Some({\"Inv1\": 1})",
+    "warpspec_kind": "invariant"
+  },
+  "original": {
+    "runs": {
+      "tlc-folded/continue": {
+        "detail": "Error: Invariant Inv1 is violated by the initial state:",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": {
+          "depth": 1,
+          "distinct": 1,
+          "generated": 1
+        },
+        "trace": 1,
+        "violations": {
+          "Inv1": 1,
+          "Inv2": 1
+        }
+      },
+      "tlc/bfs": {
+        "detail": "Error: Invariant Inv1 is violated by the initial state:",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": null,
+        "trace": 1,
+        "violations": null
+      },
+      "tlc/continue": {
+        "detail": "Error: Invariant Inv1 is violated by the initial state:",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": {
+          "depth": 1,
+          "distinct": 1,
+          "generated": 1
+        },
+        "trace": 1,
+        "violations": {
+          "Inv1": 1,
+          "Inv2": 1
+        }
+      },
+      "tlc/dfid-4": {
+        "detail": "Error: Invariant Inv1 is violated by the initial state:",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": null,
+        "trace": 1,
+        "violations": null
+      },
+      "warpspec/bfs": {
+        "detail": "",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": null,
+        "trace": 1,
+        "violations": null
+      },
+      "warpspec/compact": {
+        "detail": "",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": null,
+        "trace": 1,
+        "violations": null
+      },
+      "warpspec/continue": {
+        "detail": "",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": {
+          "depth": 1,
+          "distinct": 1,
+          "generated": 1
+        },
+        "trace": 1,
+        "violations": {
+          "Inv1": 1
+        }
+      },
+      "warpspec/dfid-4": {
+        "detail": "",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": null,
+        "trace": 1,
+        "violations": null
+      },
+      "warpspec/threads-4": {
+        "detail": "",
+        "outcome": {
+          "kind": "invariant",
+          "name": "Inv1"
+        },
+        "stats": null,
+        "trace": 1,
+        "violations": null
+      }
+    },
+    "size": 149
+  },
+  "reproduce": "cargo xtask fuzz diff --seed 20261203 --only 591 --checks continue --out <dir>",
+  "signature": {
+    "check": "continue",
+    "field": "violations",
+    "kinds": null
+  },
+  "spec_seed": 17269844706843217270,
+  "warpspec": [
+    "check",
+    "Fuzz.tla",
+    "Fuzz.cfg",
+    "--cpu",
+    "--json",
+    "--threads",
+    "1",
+    "--cache-dir",
+    "~/.cache/tla-gpu/fuzz-diff/diff-2026-12-03/warpspec-cache",
+    "--continue",
+    "--no-deadlock"
+  ]
+}
