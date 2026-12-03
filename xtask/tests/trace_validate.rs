@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use xtask::verify::trace_validate::oracle::Oracle;
+use xtask::verify::trace_validate::report::Witness;
 use xtask::verify::trace_validate::{
     Expect, Row, RowVerdict, ValidateOpts, report_case, tools_dir, validate_report, validate_traces,
 };
@@ -573,28 +574,38 @@ fn rejects_malformed_and_missing_counterexamples() {
         "warpspec printed none",
     );
     // a fixture whose trace cannot be printed by design waives it, but not a wrong one
-    let waived = c.check_expecting(&missing, Expect::Untraced);
+    let low = || Expect::Untraced(Witness::Invariant("Low".into()));
+    let waived = c.check_expecting(&missing, low());
     assert_eq!(waived.verdict, RowVerdict::Skip, "{waived:?}");
     assert_fail(
         &c.check_expecting(
             &lasso("ReachesFive", &[], &counts(&[0, 1, 2, 3, 4, 5]), "Reset"),
-            Expect::Untraced,
+            low(),
         ),
         "the other kind of counterexample",
     );
-    // the waiver covers the trace, not the verdict: a pass, or a failure of another kind, is
-    // still refuted
+    // the waiver covers the trace, not the verdict: a pass, or a failure of another kind or
+    // of another invariant, is still refuted
     assert_fail(
-        &c.check_expecting(&json!({"result": "ok"}), Expect::Untraced),
-        "TLC finds a safety failure, but warpspec reported result ok",
+        &c.check_expecting(&json!({"result": "ok"}), low()),
+        "TLC finds invariant Low, but warpspec reported result ok",
     );
     let error = json!({"result": "error", "error": {"kind": "encoding_overflow"}});
     assert_fail(
-        &c.check_expecting(&error, Expect::Untraced),
-        "TLC finds a safety failure, but warpspec reported",
+        &c.check_expecting(&error, low()),
+        "TLC finds invariant Low, but warpspec reported",
     );
     let deadlock = json!({"result": "deadlock"});
-    let waived = c.check_expecting(&deadlock, Expect::Untraced);
+    assert_fail(
+        &c.check_expecting(&deadlock, low()),
+        "TLC finds invariant Low, but warpspec reported deadlock without a trace",
+    );
+    let other = json!({"result": "violation", "violation": {"property": "High"}});
+    assert_fail(
+        &c.check_expecting(&other, low()),
+        "TLC finds invariant Low, but warpspec reported invariant High without a trace",
+    );
+    let waived = c.check_expecting(&deadlock, Expect::Untraced(Witness::Deadlock));
     assert_eq!(waived.verdict, RowVerdict::Skip, "{waived:?}");
     let skipped = c.check(&json!({"result": "ok"}));
     assert_eq!(skipped.verdict, RowVerdict::Skip);
