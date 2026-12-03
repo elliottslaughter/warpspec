@@ -931,26 +931,24 @@ impl<'a> Tr<'a, '_> {
 
     fn switch(&mut self, scrutinee: &'a Expr, arms: &'a [warpspec_lir::ir::Arm]) -> R<()> {
         let it = scrutinee.ty.int().ok_or("a switch on a non-integer")?;
-        if it.bits() == 128 {
-            return Err("a switch on a 128-bit integer".into());
-        }
         let v = self.eval_scalar(scrutinee)?;
         if !self.live {
             return Ok(());
         }
         let merge = self.b.create_block();
-        let mut sw = Switch::new();
         let mut seen = HashSet::new();
         let mut default = None;
         let mut blocks = Vec::new();
-        let mask = (1u128 << it.bits()) - 1;
+        // each case's bits at the scrutinee's width, the first arm to take a value keeping it
+        // as in Rust
+        let mut entries = Vec::new();
+        let mask = u128::MAX >> (128 - it.bits());
         for arm in arms {
             let blk = self.b.create_block();
             for &c in &arm.cases {
                 let key = (c as u128) & mask;
-                // a value an earlier arm takes never reaches this one, as in Rust
                 if seen.insert(key) {
-                    sw.set_entry(key, blk);
+                    entries.push((key, blk));
                 }
             }
             if arm.default && default.is_none() {
@@ -966,7 +964,15 @@ impl<'a> Tr<'a, '_> {
                 d
             }
         };
-        sw.emit(&mut self.b, v, default);
+        if it.bits() == 128 {
+            self.wide_dispatch(it, v, &entries, default);
+        } else {
+            let mut sw = Switch::new();
+            for (key, blk) in entries {
+                sw.set_entry(key, blk);
+            }
+            sw.emit(&mut self.b, v, default);
+        }
         self.terminate();
         for (arm, &blk) in arms
             .iter()
@@ -985,6 +991,26 @@ impl<'a> Tr<'a, '_> {
         }
         self.open_if_reached(merge);
         Ok(())
+    }
+
+    /// Branches on 128-bit `v` to the block of the case equal to it, else to `default`, by a
+    /// chain of compares, as cranelift-frontend's `Switch` takes no 128-bit entries
+    fn wide_dispatch(
+        &mut self,
+        it: Int,
+        v: Value,
+        entries: &[(u128, ir::Block)],
+        default: ir::Block,
+    ) {
+        for &(key, blk) in entries {
+            let c = self.int_const(it, key as i128);
+            let eq = self.b.ins().icmp(IntCC::Equal, v, c);
+            let next = self.b.create_block();
+            self.b.ins().brif(eq, blk, &[], next, &[]);
+            self.b.switch_to_block(next);
+            self.b.seal_block(next);
+        }
+        self.b.ins().jump(default, &[]);
     }
 
     // ---- places
