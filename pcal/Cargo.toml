@@ -1,0 +1,12 @@
+[package]
+name = "warpspec-pcal"
+description = "A PlusCal translator in Rust: a port of pcal.trans 1.12 that needs no Java"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+eyre = "0.6"
+
