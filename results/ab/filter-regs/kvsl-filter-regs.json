@@ -4,15 +4,15 @@
   "error": null,
   "started": "2026-11-08T11:51:37-06:00",
   "finished": "2026-11-08T11:52:40-06:00",
-  "run_dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907",
+  "run_dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907",
   "plan": {
     "version": 1,
     "created": "2026-11-08T09:07:57-06:00",
     "label": "filter-regs",
     "mode": "A/B",
-    "adapter_path": "/home/praveen/code/private-workbench/ops/tla-gpu-model-checker/hill-climb/gpu-ab.toml",
+    "adapter_path": "<work>/tla-gpu-model-checker/hill-climb/gpu-ab.toml",
     "adapter_name": "tla-gpu-model-checker",
-    "repo": "/home/praveen/code/tla-gpu-model-checker",
+    "repo": "<repo>",
     "bench_name": "kvsl",
     "bench": {
       "description": "KeyValueStore Large: 594.6M states on 2^28 buckets, wide 40-bit entries",
@@ -54,21 +54,21 @@
     "warmup": 2,
     "pairs": 6,
     "control": {
-      "source": "/home/praveen/.cache/tla-gpu/ab/tla-gpu-host.base",
-      "path": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/bin/control",
+      "source": "~/.cache/tla-gpu/ab/tla-gpu-host.base",
+      "path": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/bin/control",
       "sha256": "8af9423946dc9d0ddfbf94ff8cd3c9b72223b72c190d6545fd6825287cfc7d02",
       "git": {
-        "dir": "/home/praveen/code/tla-gpu-model-checker",
+        "dir": "<repo>",
         "commit": "33bf0416cf9a5d899ca8470378877f1da4cbc0e5",
         "dirty": true
       }
     },
     "experiment": {
-      "source": "/home/praveen/.cache/tla-gpu/ab/tla-gpu-host.exp",
-      "path": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/bin/experiment",
+      "source": "~/.cache/tla-gpu/ab/tla-gpu-host.exp",
+      "path": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/bin/experiment",
       "sha256": "ea73e7df77eedc4a210444b75728497f6d1695007e14aca1c8c8b8a7f9540ac5",
       "git": {
-        "dir": "/home/praveen/code/tla-gpu-model-checker",
+        "dir": "<repo>",
         "commit": "33bf0416cf9a5d899ca8470378877f1da4cbc0e5",
         "dirty": true
       }
@@ -83,8 +83,8 @@
       "timeout": "30m"
     },
     "runner": {
-      "source": "/home/praveen/.local/bin/gpu-ab",
-      "path": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/bin/gpu-ab",
+      "source": "~/.local/bin/gpu-ab",
+      "path": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/bin/gpu-ab",
       "sha256": "3b93afe320a9cf9c93114c64602b427ac43575fb816821ef771a50f9e867aabb",
       "git": null
     }
@@ -121,7 +121,7 @@
         "pair": null
       },
       "label": "00-w-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/00-w-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/00-w-ctl",
       "metric": 3.963295088,
       "wall_s": 4.37680856,
       "fingerprint": "594616815 13385471536 30",
@@ -176,7 +176,7 @@
         "pair": null
       },
       "label": "01-w-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/01-w-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/01-w-exp",
       "metric": 3.98674486,
       "wall_s": 4.436963229,
       "fingerprint": "594616815 13385471536 30",
@@ -231,7 +231,7 @@
         "pair": 0
       },
       "label": "02-p0-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/02-p0-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/02-p0-ctl",
       "metric": 3.974186558,
       "wall_s": 4.388047816,
       "fingerprint": "594616815 13385471536 30",
@@ -286,7 +286,7 @@
         "pair": 0
       },
       "label": "03-p0-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/03-p0-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/03-p0-exp",
       "metric": 3.959304247,
       "wall_s": 4.385192993,
       "fingerprint": "594616815 13385471536 30",
@@ -341,7 +341,7 @@
         "pair": 1
       },
       "label": "04-p1-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/04-p1-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/04-p1-exp",
       "metric": 3.969945025,
       "wall_s": 4.408863099,
       "fingerprint": "594616815 13385471536 30",
@@ -396,7 +396,7 @@
         "pair": 1
       },
       "label": "05-p1-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/05-p1-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/05-p1-ctl",
       "metric": 3.983260343,
       "wall_s": 4.384483272,
       "fingerprint": "594616815 13385471536 30",
@@ -451,7 +451,7 @@
         "pair": 2
       },
       "label": "06-p2-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/06-p2-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/06-p2-ctl",
       "metric": 3.986667745,
       "wall_s": 4.380311191,
       "fingerprint": "594616815 13385471536 30",
@@ -506,7 +506,7 @@
         "pair": 2
       },
       "label": "07-p2-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/07-p2-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/07-p2-exp",
       "metric": 3.975896622,
       "wall_s": 4.386195561,
       "fingerprint": "594616815 13385471536 30",
@@ -561,7 +561,7 @@
         "pair": 3
       },
       "label": "08-p3-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/08-p3-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/08-p3-exp",
       "metric": 3.981536013,
       "wall_s": 4.390032072,
       "fingerprint": "594616815 13385471536 30",
@@ -616,7 +616,7 @@
         "pair": 3
       },
       "label": "09-p3-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/09-p3-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/09-p3-ctl",
       "metric": 3.992280977,
       "wall_s": 4.417328785,
       "fingerprint": "594616815 13385471536 30",
@@ -671,7 +671,7 @@
         "pair": 4
       },
       "label": "10-p4-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/10-p4-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/10-p4-ctl",
       "metric": 3.988496104,
       "wall_s": 4.427552301,
       "fingerprint": "594616815 13385471536 30",
@@ -726,7 +726,7 @@
         "pair": 4
       },
       "label": "11-p4-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/11-p4-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/11-p4-exp",
       "metric": 3.97695626,
       "wall_s": 4.400389689,
       "fingerprint": "594616815 13385471536 30",
@@ -781,7 +781,7 @@
         "pair": 5
       },
       "label": "12-p5-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/12-p5-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/12-p5-exp",
       "metric": 3.978886617,
       "wall_s": 4.387602102,
       "fingerprint": "594616815 13385471536 30",
@@ -836,7 +836,7 @@
         "pair": 5
       },
       "label": "13-p5-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/13-p5-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-kvsl-filter-regs-20261108-0907/arms/13-p5-ctl",
       "metric": 3.995695319,
       "wall_s": 4.436689865,
       "fingerprint": "594616815 13385471536 30",
@@ -947,7 +947,7 @@
   },
   "noise": {
     "sd": 0.0019770220399542657,
-    "source": "kvsl aa _scratch/gpu-ab/tla-gpu-model-checker-kvsl-aa-20261108-0848/result.json",
+    "source": "kvsl aa work/gpu-ab/tla-gpu-model-checker-kvsl-aa-20261108-0848/result.json",
     "bench": [
       "tla-gpu-model-checker",
       "kvsl"

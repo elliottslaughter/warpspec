@@ -1,7 +1,7 @@
 TLC2 Version 2026.11.28.004411 (rev: 40a7882)
 Running breadth-first search Model-Checking with fp 37 and seed -7591222644426743088 with 1 worker on 24 cores with 11588MB heap and 64MB offheap memory [pid: 1267852] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /home/praveen/code/tla-gpu-model-checker/cli/tests/specs/ContinueGrid.tla
-Parsing file /tmp/tlc-8584566455910940164/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file <repo>/cli/tests/specs/ContinueGrid.tla
+Parsing file /tmp/tlc-8584566455910940164/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
 Semantic processing of module Naturals
 Semantic processing of module ContinueGrid
 Linting of module ContinueGrid

@@ -1,6 +1,6 @@
 TLC2 Version 2026.12.01.201816 (rev: faafd17)
 Running breadth-first search Model-Checking with fp 9 and seed 2685807234474973405 with 1 worker on 14 cores with 10923MB heap and 64MB offheap memory [pid: 39225] (Mac OS X 27.2.1 aarch64, JetBrains s.r.o. 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /Users/praveen/.t3/worktrees/warpspec/v03-parity-alias-9010d60332c9c7ef/cli/tests/specs/AliasCfg.tla
+Parsing file <repo>/cli/tests/specs/AliasCfg.tla
 Parsing file /private/var/folders/j0/fh3n1jkn1kl0yykn_hqh7yqh0000gp/T/tlc-15681470949303885368/Naturals.tla (jar:file:/private/tmp/warpspec-review.N2KFTD/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
 Semantic processing of module Naturals
 Semantic processing of module AliasCfg

@@ -1,6 +1,6 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 114 and seed -2758725594246169706 with 1 worker on 24 cores with 1820MB heap and 64MB offheap memory [pid: 256113] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file /home/praveen/.t3/worktrees/tla-gpu-model-checker/v02-fb-gen-quickfixes-cc5f2c1e7bc24df8/specs/regress/TraceActionNames.tla
+Parsing file <repo>/specs/regress/TraceActionNames.tla
 Parsing file /tmp/Naturals.tla
 Semantic processing of module Naturals
 Semantic processing of module TraceActionNames

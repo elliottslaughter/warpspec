@@ -1,20 +1,20 @@
-# java -XX:+UseParallelGC -Xmx6g -cp /home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar:/home/praveen/code/tla-gpu-model-checker/tools/tlapm-lib tlc2.TLC -workers 1 -config /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/FiniteMonotonic/MCDistributedReplicatedLog.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/finitemonotonic_mcdistributedreplicatedlog MCDistributedReplicatedLog.tla
+# java -XX:+UseParallelGC -Xmx6g -cp <repo>/tools/tla2tools.jar:<repo>/tools/CommunityModules-deps.jar:<repo>/tools/tlapm-lib tlc2.TLC -workers 1 -config <repo>/corpus/examples/specifications/FiniteMonotonic/MCDistributedReplicatedLog.cfg -nowarning -cleanup -metadir /var/tmp/tlc-oracle/finitemonotonic_mcdistributedreplicatedlog MCDistributedReplicatedLog.tla
 TLC2 Version 2026.11.28.004411 (rev: 40a7882)
 Running breadth-first search Model-Checking with fp 104 and seed 6388373164947156464 with 1 worker on 24 cores with 5461MB heap and 64MB offheap memory [pid: 1217162] (Linux 7.0.0-43-generic amd64, Ubuntu 25.0.5.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/FiniteMonotonic/MCDistributedReplicatedLog.tla
-Parsing file /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/FiniteMonotonic/DistributedReplicatedLog.tla
-Parsing file /tmp/tlc-15289902647615653328/FiniteSetsExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/FiniteSetsExt.tla)
-Parsing file /tmp/tlc-15289902647615653328/_TLCTrace.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /tmp/tlc-15289902647615653328/Sequences.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /tmp/tlc-15289902647615653328/SequencesExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/SequencesExt.tla)
-Parsing file /tmp/tlc-15289902647615653328/Integers.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /tmp/tlc-15289902647615653328/FiniteSets.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /tmp/tlc-15289902647615653328/Naturals.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /tmp/tlc-15289902647615653328/Folds.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/Folds.tla)
-Parsing file /tmp/tlc-15289902647615653328/Functions.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/CommunityModules-deps.jar!/Functions.tla)
-Parsing file /tmp/tlc-15289902647615653328/Bags.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/Bags.tla)
-Parsing file /tmp/tlc-15289902647615653328/TLC.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /tmp/tlc-15289902647615653328/TLCExt.tla (jar:file:/home/praveen/code/tla-gpu-model-checker/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file <repo>/corpus/examples/specifications/FiniteMonotonic/MCDistributedReplicatedLog.tla
+Parsing file <repo>/corpus/examples/specifications/FiniteMonotonic/DistributedReplicatedLog.tla
+Parsing file /tmp/tlc-15289902647615653328/FiniteSetsExt.tla (jar:file:<repo>/tools/CommunityModules-deps.jar!/FiniteSetsExt.tla)
+Parsing file /tmp/tlc-15289902647615653328/_TLCTrace.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-15289902647615653328/Sequences.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-15289902647615653328/SequencesExt.tla (jar:file:<repo>/tools/CommunityModules-deps.jar!/SequencesExt.tla)
+Parsing file /tmp/tlc-15289902647615653328/Integers.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-15289902647615653328/FiniteSets.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-15289902647615653328/Naturals.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-15289902647615653328/Folds.tla (jar:file:<repo>/tools/CommunityModules-deps.jar!/Folds.tla)
+Parsing file /tmp/tlc-15289902647615653328/Functions.tla (jar:file:<repo>/tools/CommunityModules-deps.jar!/Functions.tla)
+Parsing file /tmp/tlc-15289902647615653328/Bags.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/Bags.tla)
+Parsing file /tmp/tlc-15289902647615653328/TLC.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-15289902647615653328/TLCExt.tla (jar:file:<repo>/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
 Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets

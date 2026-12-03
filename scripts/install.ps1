@@ -217,9 +217,11 @@ if (-not $onPath) {
     $run = Join-Path $To $Bin
 }
 
-# every check compiles the spec to native code with cargo and the MSVC linker
+# the CPU JIT and NVIDIA direct PTX need no compiler, so only mention Rust
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-    Say "warning: cargo not found; warpspec compiles each spec with Rust 1.88 or newer (https://rustup.rs) and the Visual Studio C++ build tools"
+    Say "note: no Rust or C toolchain is needed for CPU (Cranelift JIT) or NVIDIA GPU checks;"
+    Say "      stable Rust from https://rustup.rs and the Visual Studio C++ build tools are optional, for --cpu-backend rustc,"
+    Say "      NVIDIA counterexample traces, or the rare spec the JIT cannot compile"
 }
 
 Say "run: $run check Spec.tla"

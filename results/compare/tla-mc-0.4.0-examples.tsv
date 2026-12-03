@@ -20,9 +20,9 @@ specifications/DiningPhilosophers/DiningPhilosophers_anim.cfg	exact
 specifications/Disruptor/MCDisruptor_MPMC.cfg	exact	
 specifications/Disruptor/MCDisruptor_MPMC_liveliness.cfg	exact	
 specifications/Disruptor/MCDisruptor_SPMC.cfg	exact	
-specifications/FiniteMonotonic/MCCRDT.cfg	error rc=2	tla-mc: /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/FiniteMonotonic/MCCRDT.tla: line 19: unsupported operator \cdot | 
+specifications/FiniteMonotonic/MCCRDT.cfg	error rc=2	tla-mc: <repo>/corpus/examples/specifications/FiniteMonotonic/MCCRDT.tla: line 19: unsupported operator \cdot | 
 specifications/FiniteMonotonic/MCDistributedReplicatedLog.cfg	error rc=2	tla-mc: PROPERTY AllExtending: unsupported shape under [] | 
-specifications/FiniteMonotonic/MCReplicatedLog.cfg	error rc=2	tla-mc: /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/FiniteMonotonic/MCReplicatedLog.tla: line 22: unsupported operator \cdot | 
+specifications/FiniteMonotonic/MCReplicatedLog.cfg	error rc=2	tla-mc: <repo>/corpus/examples/specifications/FiniteMonotonic/MCReplicatedLog.tla: line 22: unsupported operator \cdot | 
 specifications/FlashProtocol/MCFlashWithMutex.cfg	distinct-only	exp (2024, 7552, 21) got (2024, 7432, 21)
 specifications/FlashProtocol/MCFlashWithMutexLive.cfg	distinct-only	exp (8096, 30196, 21) got (8096, 29716, 21)
 specifications/GameOfLife/GameOfLife.cfg	exact	
@@ -41,8 +41,8 @@ specifications/LoopInvariance/MCBinarySearch.cfg	exact
 specifications/LoopInvariance/MCQuicksort.cfg	exact	
 specifications/Majority/MCMajority.cfg	exact	
 specifications/MisraReachability/MCParReach.cfg	error rc=2	tla-mc: PROPERTY Refines: unsupported temporal formula Temporal("WF", [Ident("R!vars"), Ident("R!Next")]) | 
-specifications/MisraReachability/MCReachabilityTestAllGraphs.cfg	error rc=2	tla-mc: /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/MisraReachability/ReachabilityTest.tla: line 46 col 12: parameterized instances (F(x) == INSTANCE M) are not supported (at Ident("INSTANCE")) | 
-specifications/MisraReachability/MCReachabilityTestRandomGraphs.cfg	error rc=2	tla-mc: /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/MisraReachability/ReachabilityTest.tla: line 46 col 12: parameterized instances (F(x) == INSTANCE M) are not supported (at Ident("INSTANCE")) | 
+specifications/MisraReachability/MCReachabilityTestAllGraphs.cfg	error rc=2	tla-mc: <repo>/corpus/examples/specifications/MisraReachability/ReachabilityTest.tla: line 46 col 12: parameterized instances (F(x) == INSTANCE M) are not supported (at Ident("INSTANCE")) | 
+specifications/MisraReachability/MCReachabilityTestRandomGraphs.cfg	error rc=2	tla-mc: <repo>/corpus/examples/specifications/MisraReachability/ReachabilityTest.tla: line 46 col 12: parameterized instances (F(x) == INSTANCE M) are not supported (at Ident("INSTANCE")) | 
 specifications/MisraReachability/MCReachable.cfg	ran-no-oracle	(8, 11, 6)
 specifications/MissionariesAndCannibals/MissionariesAndCannibals.cfg	verdict	
 specifications/Moving_Cat_Puzzle/CatEvenBoxes.cfg	exact	
@@ -56,9 +56,9 @@ specifications/MultiPaxos-SMR/MultiPaxos_MC.cfg	timeout
 specifications/MultiPaxos-SMR/MultiPaxos_MC_small.cfg	distinct-only	exp (343796, 736012, 28) got (343796, 735918, 28)
 specifications/N-Queens/Queens.toolbox/FourQueens/MC.cfg	verdict	
 specifications/N-Queens/QueensPluscal.toolbox/FourQueens/MC.cfg	verdict	
-specifications/NanoBlockchain/MCNanoLarge.cfg	error rc=2	tla-mc: /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/NanoBlockchain/Nano.tla: line 31 col 34: expected `\in` (at Op(":")) | 
-specifications/NanoBlockchain/MCNanoMedium.cfg	error rc=2	tla-mc: /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/NanoBlockchain/Nano.tla: line 31 col 34: expected `\in` (at Op(":")) | 
-specifications/NanoBlockchain/MCNanoSmall.cfg	error rc=2	tla-mc: /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/NanoBlockchain/Nano.tla: line 31 col 34: expected `\in` (at Op(":")) | 
+specifications/NanoBlockchain/MCNanoLarge.cfg	error rc=2	tla-mc: <repo>/corpus/examples/specifications/NanoBlockchain/Nano.tla: line 31 col 34: expected `\in` (at Op(":")) | 
+specifications/NanoBlockchain/MCNanoMedium.cfg	error rc=2	tla-mc: <repo>/corpus/examples/specifications/NanoBlockchain/Nano.tla: line 31 col 34: expected `\in` (at Op(":")) | 
+specifications/NanoBlockchain/MCNanoSmall.cfg	error rc=2	tla-mc: <repo>/corpus/examples/specifications/NanoBlockchain/Nano.tla: line 31 col 34: expected `\in` (at Op(":")) | 
 specifications/Paxos/MCConsensus.cfg	exact	
 specifications/Paxos/MCPaxos.cfg	exact	
 specifications/Paxos/MCVoting.cfg	distinct-only	exp (77, 451, 11) got (77, 280, 11)
@@ -72,8 +72,8 @@ specifications/Prisoners_Single_Switch/PrisonerLightUnknown.cfg	distinct-only	ex
 specifications/Prisoners_Single_Switch/PrisonerSolo.cfg	exact	
 specifications/Prisoners_Single_Switch/PrisonerSoloLightUnknown.cfg	exact	
 specifications/ReadersWriters/MC.cfg	exact	
-specifications/SDP_Verification/SDP_Attack_New_Solution_Spec/MC.cfg	error rc=2	tla-mc: /home/praveen/code/tla-gpu-model-checker/third_party/CommunityModules/modules/Bitwise.tla: line 34 col 3: expected `==` (at Op("|")) | 
-specifications/SDP_Verification/SDP_Attack_Spec/MC.cfg	error rc=2	tla-mc: /home/praveen/code/tla-gpu-model-checker/third_party/CommunityModules/modules/Bitwise.tla: line 34 col 3: expected `==` (at Op("|")) | 
+specifications/SDP_Verification/SDP_Attack_New_Solution_Spec/MC.cfg	error rc=2	tla-mc: <repo>/third_party/CommunityModules/modules/Bitwise.tla: line 34 col 3: expected `==` (at Op("|")) | 
+specifications/SDP_Verification/SDP_Attack_Spec/MC.cfg	error rc=2	tla-mc: <repo>/third_party/CommunityModules/modules/Bitwise.tla: line 34 col 3: expected `==` (at Op("|")) | 
 specifications/SimplifiedFastPaxos/FastPaxos.cfg	exact	
 specifications/SimplifiedFastPaxos/Paxos.cfg	exact	
 specifications/SingleLaneBridge/MC.cfg	exact	
@@ -84,7 +84,7 @@ specifications/SlushProtocol/SlushMedium.cfg	ran-no-oracle	(9886336, 65138523, 9
 specifications/SlushProtocol/SlushSmall.cfg	exact	
 specifications/SpanningTree/SpanTree.cfg	distinct-only	exp (1236, 10278, 6) got (1236, 10278, 5)
 specifications/SpanningTree/SpanTreeRandom.cfg	error rc=2	tla-mc: in Edges: unknown operator RandomElement | 
-specifications/SpanningTree/SpanTreeTest4Nodes.cfg	error rc=2	tla-mc: /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/SpanningTree/Randomization.tla: No such file or directory (os error 2) | 
+specifications/SpanningTree/SpanTreeTest4Nodes.cfg	error rc=2	tla-mc: <repo>/corpus/examples/specifications/SpanningTree/Randomization.tla: No such file or directory (os error 2) | 
 specifications/SpanningTree/SpanTreeTest5Nodes.cfg	no-oracle rc=2	None
 specifications/SpecificationRefinement/abstract.cfg	exact	
 specifications/SpecificationRefinement/bad.cfg	verdict	
@@ -134,7 +134,7 @@ specifications/bcastByz/bcastByz.cfg	error rc=2	ed temporal formula Bin("=>", Qu
 specifications/bcastByz/bcastByzNoBcast.cfg	error rc=2	ed temporal formula Bin("=>", Quant(true, [Bound { names: ["i"], tuple: false, set: Ident("Corr") }], Bin("=", App(Ident("pc"), [Ident("i")]), Str("V1"))), Temporal("<>", [Quant(true, [Bound { names: ["i"], tuple: false, set: Ident("Corr") }], Bin("=", App(Ident("pc"), [Ident("i")]), Str("AC")))])) | 
 specifications/bcastFolklore/bcastFolklore.cfg	error rc=2	ed temporal formula Bin("=>", Quant(true, [Bound { names: ["i"], tuple: false, set: Ident("Corr") }], Bin("=", App(Ident("pc"), [Ident("i")]), Str("V0"))), Temporal("[]", [Quant(true, [Bound { names: ["i"], tuple: false, set: Ident("Corr") }], Bin("#", App(Ident("pc"), [Ident("i")]), Str("AC")))])) | 
 specifications/bosco/bosco.cfg	timeout	
-specifications/braf/BufferedRandomAccessFile.cfg	error rc=2	tla-mc: ALIAS Alias ignored: traces are printed without it | tla-mc: /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/braf/Common.tla: No such file or directory (os error 2) | 
+specifications/braf/BufferedRandomAccessFile.cfg	error rc=2	tla-mc: ALIAS Alias ignored: traces are printed without it | tla-mc: <repo>/corpus/examples/specifications/braf/Common.tla: No such file or directory (os error 2) | 
 specifications/btree/MCbtree.cfg	exact	
 specifications/btree/kvstore.cfg	distinct-only	exp (2641, 28585, 11) got (2641, 28585, 9)
 specifications/byihive/VoucherCancel.cfg	exact	
@@ -160,7 +160,7 @@ specifications/echo/MCEcho.cfg	exact
 specifications/ewd426/TokenRing.cfg	exact	
 specifications/ewd687a/MCEWD687a.cfg	error rc=2	 @@ <<P2, P1>> :> 0 @@ <<P2, P3>> :> 0) | /\ acks = (<<Leader, P1>> :> 0 @@ <<P1, P2>> :> 0 @@ <<P2, P1>> :> 0 @@ <<P2, P3>> :> 0) |  | Error: evaluating TreeWithRoot: cannot enumerate the infinite set Seq({Leader}) | 1 states generated, 1 distinct states found. Depth 1. Checked in 0.001s (720 distinct/s). | 
 specifications/ewd840/EWD840.cfg	error rc=2	tla-mc: PROPERTY TDSpec: unsupported temporal formula Temporal("WF", [Ident("TD!vars"), Ident("TD!DetectTermination")]) | 
-specifications/ewd840/EWD840_json.cfg	error rc=2	tla-mc: /home/praveen/code/tla-gpu-model-checker/corpus/examples/specifications/ewd840/TLCExt.tla: No such file or directory (os error 2) | 
+specifications/ewd840/EWD840_json.cfg	error rc=2	tla-mc: <repo>/corpus/examples/specifications/ewd840/TLCExt.tla: No such file or directory (os error 2) | 
 specifications/ewd840/SyncTerminationDetection.cfg	error rc=2	tla-mc: PROPERTY Quiescence: unsupported shape under [] | 
 specifications/ewd998/AsyncTerminationDetection.cfg	error rc=2	tla-mc: PROPERTY Quiescence: unsupported shape under [] | 
 specifications/ewd998/EWD998.cfg	error rc=2	tla-mc: PROPERTY TDSpec: unsupported temporal formula Temporal("WF", [Ident("TD!vars"), Ident("TD!DetectTermination")]) | 

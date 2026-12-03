@@ -25,7 +25,7 @@ The generator was written without looking at PaxosCommit. On RM = 3, GPU search 
 
 ### Apple silicon (Metal)
 
-On an Apple M4 Pro Mac mini, the Metal backend searches the same generated models, lowered to MSL and compiled in-process (0.05 to 0.3 s, against 1.4 to 2.9 s of `rustc` for the CPU runner). Times are medians of 7 runs of search time, except PaxosCommit RM = 3 (median search of repeated runs with `--slots 2^31 --frontier 160000000`). The CPU column is the generated CPU checker on the same Mac with 14 threads. Every row matches TLC's distinct, generated and depth exactly.
+On an Apple M4 Pro Mac mini, the Metal backend searches the same generated models, lowered to MSL and compiled in-process (0.05 to 0.3 s, against 1.4 to 2.9 s of `rustc` for the rustc CPU runner, which `--cpu-backend rustc` selects; the default CPU backend, the Cranelift JIT, compiles in-process too). Times are medians of 7 runs of search time, except PaxosCommit RM = 3 (median search of repeated runs with `--slots 2^31 --frontier 160000000`). The CPU column is the rustc-built CPU checker on the same Mac with 14 threads. Every row matches TLC's distinct, generated and depth exactly.
 
 | Model | Distinct states | Generated | Depth | CPU (M4 Pro) | Metal (M4 Pro) |
 |---|---:|---:|---:|---:|---:|
@@ -96,14 +96,15 @@ No generated model gives a count or verdict that differs from TLC's; `EWD998Chan
 | Cause | Models |
 |---|---:|
 | Missing/unbounded type shape (a sequence's elements with no known range, types still widening after 64 rounds) | 3 |
-| Java overrides for each state or POSTCONDITION (`IOEnvExec`, `TLCGet("level")` in an invariant, `POSTCONDITION`) | 3 |
-| VIEW | 2 |
+| Java overrides for each state or POSTCONDITION (`IOEnvExec`, `POSTCONDITION`) | 2 |
 | Runtime recursion or generation over 120 s (`CoffeeCan3000Beans`, `MCQuicksort`, `MCbtree`, `TLCSailfish1/2`, and `EWD998PCal`, whose staging limit refuses it after about 4.5 minutes) | 6 |
 | Infinite sets or huge ranges (`Seq(S)`, `Int`, a runtime set of over 65,536 candidates) | 3 |
 | Sets of sets over more than 4,096 values (`SlidingPuzzles`), or `SUBSET` of one (`BPConProof`) | 3 |
 | Temporal inside action or non-SPECIFICATION fairness | 2 |
 | Definition overrides scoped to a module (`NoHash = [Nano]NoHashVal`, all three NanoBlockchain models) | 3 |
 | Other single constructs (`TestMCReachability`'s `@@` over a runtime domain, among others) | 6 |
+
+The 31 refused models also include 3 that the sweep refused for VIEW (2) and for `TLCGet("level")` in an invariant (1). warpspec supports both now, and those models have not been swept again.
 
 ### TLC references
 
@@ -123,6 +124,8 @@ The CPU results above were also checked on a GPU of a different generation: an N
 Call-by-need staging, word-parallel bitset lowering and runtime family loops cut generated Rust size 5×–10× on the larger models and eliminated compile-time blowups: `pc_r2` 1.23 MB → 229 KB (host compile 8.2 s → 1.1 s), `pc_r3` 1.87 MB → 363 KB (20.0 s → 1.5 s), `pc_a4` 3.20 MB → 344 KB (76.7 s → 1.4 s), `FastPaxos` 13.6 MB → 5.03 MB (3,158 s → 16 s), and `bcastByzNoBcast` ~139 MB refused → 140 KB. Full `sm_120` PTX build time dropped from 518 s to 285 s, and `pc_a4_expand` register spills dropped from 152 B to 16 B.
 
 ### `warpspec check --cpu` compile time
+
+These times are for the rustc CPU runner, which `--cpu-backend rustc` selects. The default CPU backend compiles the model in-process with the Cranelift JIT and builds no runner.
 
 Building the drivers once as the `tla_gpu_host` library, with incremental release builds and without the `--inline` ablation, cut the compile time of a new or edited spec's CPU runner. The table gives end-to-end `warpspec check --cpu` times, medians of four runs on a 24-core machine under other load, with a warm shared Cargo target directory, comparing the previous release build against this one. An edit is a check with `--no-cache`, so it regenerates the model and rebuilds the runner binary. A cached check starts an existing runner, and now also skips the generator. State counts matched, and search times stayed within the run-to-run variation.
 

@@ -4,15 +4,15 @@
   "error": null,
   "started": "2026-11-08T11:46:11-06:00",
   "finished": "2026-11-08T11:47:16-06:00",
-  "run_dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848",
+  "run_dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848",
   "plan": {
     "version": 1,
     "created": "2026-11-08T08:48:29-06:00",
     "label": "aa",
     "mode": "A/A",
-    "adapter_path": "/home/praveen/code/private-workbench/ops/tla-gpu-model-checker/hill-climb/gpu-ab.toml",
+    "adapter_path": "<work>/tla-gpu-model-checker/hill-climb/gpu-ab.toml",
     "adapter_name": "tla-gpu-model-checker",
-    "repo": "/home/praveen/code/tla-gpu-model-checker",
+    "repo": "<repo>",
     "bench_name": "p5",
     "bench": {
       "description": "EWD998 N=4, pending <= 5: 2.13B states on the compact set at 0.9 load, narrow 41-bit entries",
@@ -52,21 +52,21 @@
     "warmup": 2,
     "pairs": 6,
     "control": {
-      "source": "/home/praveen/.cache/tla-gpu/ab/tla-gpu-host.base",
-      "path": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/bin/control",
+      "source": "~/.cache/tla-gpu/ab/tla-gpu-host.base",
+      "path": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/bin/control",
       "sha256": "8af9423946dc9d0ddfbf94ff8cd3c9b72223b72c190d6545fd6825287cfc7d02",
       "git": {
-        "dir": "/home/praveen/code/tla-gpu-model-checker",
+        "dir": "<repo>",
         "commit": "33bf0416cf9a5d899ca8470378877f1da4cbc0e5",
         "dirty": true
       }
     },
     "experiment": {
-      "source": "/home/praveen/.cache/tla-gpu/ab/tla-gpu-host.base",
-      "path": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/bin/experiment",
+      "source": "~/.cache/tla-gpu/ab/tla-gpu-host.base",
+      "path": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/bin/experiment",
       "sha256": "8af9423946dc9d0ddfbf94ff8cd3c9b72223b72c190d6545fd6825287cfc7d02",
       "git": {
-        "dir": "/home/praveen/code/tla-gpu-model-checker",
+        "dir": "<repo>",
         "commit": "33bf0416cf9a5d899ca8470378877f1da4cbc0e5",
         "dirty": true
       }
@@ -81,8 +81,8 @@
       "timeout": "30m"
     },
     "runner": {
-      "source": "/home/praveen/.local/bin/gpu-ab",
-      "path": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/bin/gpu-ab",
+      "source": "~/.local/bin/gpu-ab",
+      "path": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/bin/gpu-ab",
       "sha256": "3b93afe320a9cf9c93114c64602b427ac43575fb816821ef771a50f9e867aabb",
       "git": null
     }
@@ -119,7 +119,7 @@
         "pair": null
       },
       "label": "00-w-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/00-w-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/00-w-ctl",
       "metric": 4.110361669,
       "wall_s": 4.584570309,
       "fingerprint": "2127805446 23823264566 136",
@@ -174,7 +174,7 @@
         "pair": null
       },
       "label": "01-w-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/01-w-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/01-w-exp",
       "metric": 4.109541367,
       "wall_s": 4.511126667,
       "fingerprint": "2127805446 23823264566 136",
@@ -229,7 +229,7 @@
         "pair": 0
       },
       "label": "02-p0-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/02-p0-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/02-p0-ctl",
       "metric": 4.107912354,
       "wall_s": 4.46332317,
       "fingerprint": "2127805446 23823264566 136",
@@ -284,7 +284,7 @@
         "pair": 0
       },
       "label": "03-p0-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/03-p0-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/03-p0-exp",
       "metric": 4.10933354,
       "wall_s": 4.463808367,
       "fingerprint": "2127805446 23823264566 136",
@@ -339,7 +339,7 @@
         "pair": 1
       },
       "label": "04-p1-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/04-p1-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/04-p1-exp",
       "metric": 4.110219766,
       "wall_s": 4.477204296,
       "fingerprint": "2127805446 23823264566 136",
@@ -394,7 +394,7 @@
         "pair": 1
       },
       "label": "05-p1-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/05-p1-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/05-p1-ctl",
       "metric": 4.107813411,
       "wall_s": 4.476780636,
       "fingerprint": "2127805446 23823264566 136",
@@ -449,7 +449,7 @@
         "pair": 2
       },
       "label": "06-p2-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/06-p2-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/06-p2-ctl",
       "metric": 4.1085426720000005,
       "wall_s": 4.478759501,
       "fingerprint": "2127805446 23823264566 136",
@@ -504,7 +504,7 @@
         "pair": 2
       },
       "label": "07-p2-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/07-p2-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/07-p2-exp",
       "metric": 4.109834272,
       "wall_s": 4.469351148,
       "fingerprint": "2127805446 23823264566 136",
@@ -559,7 +559,7 @@
         "pair": 3
       },
       "label": "08-p3-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/08-p3-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/08-p3-exp",
       "metric": 4.107935012,
       "wall_s": 4.485310993,
       "fingerprint": "2127805446 23823264566 136",
@@ -614,7 +614,7 @@
         "pair": 3
       },
       "label": "09-p3-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/09-p3-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/09-p3-ctl",
       "metric": 4.110126558,
       "wall_s": 4.457322147,
       "fingerprint": "2127805446 23823264566 136",
@@ -669,7 +669,7 @@
         "pair": 4
       },
       "label": "10-p4-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/10-p4-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/10-p4-ctl",
       "metric": 4.109712,
       "wall_s": 4.4759904,
       "fingerprint": "2127805446 23823264566 136",
@@ -724,7 +724,7 @@
         "pair": 4
       },
       "label": "11-p4-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/11-p4-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/11-p4-exp",
       "metric": 4.108229743,
       "wall_s": 4.482081809,
       "fingerprint": "2127805446 23823264566 136",
@@ -779,7 +779,7 @@
         "pair": 5
       },
       "label": "12-p5-exp",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/12-p5-exp",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/12-p5-exp",
       "metric": 4.110973064,
       "wall_s": 4.507055788,
       "fingerprint": "2127805446 23823264566 136",
@@ -834,7 +834,7 @@
         "pair": 5
       },
       "label": "13-p5-ctl",
-      "dir": "/home/praveen/code/tla-gpu-model-checker/_scratch/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/13-p5-ctl",
+      "dir": "<work>/gpu-ab/tla-gpu-model-checker-p5-aa-20261108-0848/arms/13-p5-ctl",
       "metric": 4.108255559,
       "wall_s": 4.454312151,
       "fingerprint": "2127805446 23823264566 136",

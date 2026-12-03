@@ -211,12 +211,13 @@ The results of each campaign are in `results/fuzz/<corpus>/`.
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | [diff-2026-12-03](../results/fuzz/diff-2026-12-03/README.md) | 1,000 | 754 | 89 | 29 | 80 | 45 | 3 | 4 |
 
-The 89 mismatches come from four warpspec bugs, each with a minimized reproducer:
+The 89 mismatches come from four warpspec bugs, each with a minimized reproducer. Three are fixed, with regression fixtures in `specs/regress/`:
 
-- 51 from `--continue` checking only the first failing invariant of an initial state
-- 32 from an encoding inferred from an invariant that leaves out a value Init assigns
-- 5 from `\div` by a negative divisor giving the Euclidean quotient where TLC floors (soundness)
-- 1 from `(-c) + (IF ...)` evaluated as `-(c + IF ...)` (soundness)
+- 32 from an encoding inferred from an invariant that leaves out a value Init assigns, fixed (`InitPastBound`)
+- 5 from `\div` by a negative divisor giving the Euclidean quotient where TLC floors (soundness), fixed (`FloorDiv`)
+- 1 from `(-c) + (IF ...)` evaluated as `-(c + IF ...)` (soundness), fixed (`NegLiteral`)
+
+The other 51 come from `--continue` checking only the first failing invariant of an initial state, which is still open ([Continuing past violations](architecture.md#continuing-past-violations)).
 
 `threads`, `compact` and the Cranelift JIT agreed with warpspec's `bfs` on every spec both answered.
 

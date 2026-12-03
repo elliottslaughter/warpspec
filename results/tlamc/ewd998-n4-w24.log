@@ -1,6 +1,6 @@
 date=2026-11-06 16:13:27 CST workers=24 cfg=EWD998_N4_safety.cfg rev=00c2ef655b9ec7707eae058af5eb72381e0f3782
  16:13:27 up 2 days, 10:03,  2 users,  load average: 6.61, 12.45, 11.94
-tla-mc: building a checker for EWD998 (cache: /home/praveen/.cache/tla-mc)
+tla-mc: building a checker for EWD998 (cache: ~/.cache/tla-mc)
 tla-mc: built in 13.4s
 tla-mc: EWD998 (5 variables, 0 symmetry permutations), 24 workers, generated engine; loaded in 0.002s
 progress: depth 14, 407185172 generated, 44554122 distinct (0 fingerprint spills), 9673257 on queue (0 on disk), 12.2s

@@ -1,15 +1,20 @@
 # warpspec
 
-Explicit-state model checking for TLA+ on an NVIDIA GPU or every CPU core. `warpspec check` compiles a spec and its TLC config to native code, explores every reachable state and reports TLC's distinct, generated and depth counts with TLC's exit codes.
+Explicit-state model checking for TLA+ on every CPU core, an Apple silicon GPU or an NVIDIA GPU. `warpspec check` compiles a spec and its TLC config into a native model, explores every reachable state and reports TLC's distinct, generated and depth counts with TLC's exit codes. Early alpha.
 
 ```bash
 npx warpspec check Spec.tla            # the cfg defaults to Spec.cfg beside it
 npx warpspec check Spec.tla --json     # one JSON object, for scripts and coding agents
-npm install -g warpspec                # or install the command
+npx warpspec tlc -workers auto Spec    # TLC's command line and messages
+npm i -g warpspec                      # or install the command
 ```
 
-A CPU check compiles the spec in-process and needs no other tools. A spec with liveness `PROPERTIES` is checked by a runner compiled with `cargo`, so it needs a Rust toolchain (1.88 or newer, from [rustup.rs](https://rustup.rs)) and a C compiler (the Visual Studio C++ build tools on Windows), as do a CUDA check's counterexample traces and checks through cuda-oxide. The packages cover Linux x64 and arm64 with glibc 2.28 or newer, macOS on Apple silicon and Intel, and Windows x64, where checks run on the CPU. Elsewhere, build from source with `cargo install --locked --git https://github.com/praveenperera/warpspec warpspec tla-gpu-gen`.
+The packages cover Linux x64 and arm64 (glibc 2.28 or newer), macOS on Apple silicon and Intel, and Windows x64.
 
-Exit codes: 0 no error, 12 a violated invariant or safety/action property, 13 a violated liveness property, 11 deadlock, 10 a false assumption, 76 an error evaluating an invariant, 75 one computing a successor, and 1 when the check couldn't run.
+- **CPU:** checks compile in-process with the Cranelift JIT, liveness `PROPERTIES` included, with no Rust toolchain or C compiler. Some models, such as one with a `VIEW` or a `CONSTRAINT` whose pruned states still have invariants to check, and `--cpu-backend rustc` need a stable Rust toolchain from [rustup.rs](https://rustup.rs); without one the check says why.
+- **Apple silicon:** on macOS 15 or later, checks run on the GPU through Metal, safety and liveness, with no Rust toolchain or Xcode.
+- **NVIDIA (Linux and Windows):** warpspec writes the kernels as PTX itself, so a check needs only the NVIDIA driver. `--simulate`, GPUs older than `sm_70` and models the PTX emitter refuses use NVRTC, which `warpspec install-nvrtc` downloads from NVIDIA. Counterexample traces after an NVIDIA search are rebuilt by the rustc runner and so need a stable Rust toolchain; without one the violation is reported without a trace.
 
-The [repository](https://github.com/praveenperera/warpspec) has the full documentation and an agent skill for writing and checking specs.
+Exit codes: 0 no error, 3 a `--checkpoint` run paused, 10 a false assumption, 11 deadlock, 12 an invariant or `[]P` property, 13 a temporal property, or a property that fails in an initial state or on a `[][A]_v` step, 75 an error computing a successor, 76 an error evaluating an invariant, 150 a spec SANY rejects, 151 a cfg TLC rejects, and 1 when the check couldn't run.
+
+The [repository](https://github.com/praveenperera/warpspec) has the full documentation and an [agent skill](https://github.com/praveenperera/warpspec/blob/master/skills/warpspec/SKILL.md) for writing and checking specs.
