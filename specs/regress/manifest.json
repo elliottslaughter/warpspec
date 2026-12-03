@@ -1508,6 +1508,19 @@
         {
           "path": "specs/regress/ViewEvalErrorInitInv.cfg",
           "result": "safety failure: Inv"
+        },
+        {
+          "path": "specs/regress/ViewEvalErrorNat.cfg",
+          "result": "evaluation error"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ViewOverride.tla",
+      "models": [
+        {
+          "path": "specs/regress/ViewOverride.cfg",
+          "result": "safety failure: Inv"
         }
       ]
     }

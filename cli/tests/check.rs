@@ -517,6 +517,26 @@ fn view_collapses_states_with_one_view() {
             &serde_json::json!(2)
         )
     );
+
+    // a compact run checks invariants before it drops views it has seen, so it is refused
+    let out = run(&[
+        "check",
+        "cli/tests/specs/Countdown.tla",
+        "cli/tests/specs/CountdownView.cfg",
+        "--cpu",
+        "--compact",
+        "1024",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        all.contains("--compact under the cfg's VIEW is not supported"),
+        "{all}"
+    );
 }
 
 #[test]

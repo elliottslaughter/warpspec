@@ -1567,14 +1567,24 @@ fn compile_staged(
     let view_def = match &cfg.view {
         None => None,
         Some(n) => {
+            // the cfg's `n <- m` makes m the view, as TLC evaluates it
+            let mut r = n.as_str();
+            for _ in 0..g.subst.len() {
+                match g.subst.get(r) {
+                    Some(m) if m != r => r = m,
+                    _ => break,
+                }
+            }
             // a variable is no definition, and TLC refuses it as the view too
-            let d = g.defs.get(n.as_str()).ok_or(eyre!(
+            let d = g.defs.get(r).ok_or(eyre!(
                 "VIEW {n}: the view function is not defined in the specification"
             ))?;
             if !d.params.is_empty() {
                 bail!("VIEW {n} takes arguments");
             }
-            Some((n.as_str(), &d.body))
+            // staged by name, so a cfg value or substitution for it applies as anywhere else
+            let body: &'static Ast = Box::leak(Box::new(Ast::Ident(n.clone())));
+            Some((n.as_str(), body))
         }
     };
     let view = match view_def {
@@ -1686,8 +1696,17 @@ fn compile_staged(
                 assigns: b.assigns.clone(),
                 ..Default::default()
             };
-            match g.ev(&mut cx, &None, body) {
-                Ok(V::C(v)) if cx.checks.is_empty() => {
+            // on an initial state every check is constant, so one left is one that fails,
+            // such as a false Assert
+            let ev = match g.ev(&mut cx, &None, body) {
+                _ if vc.ok == "false" => Err(cv::eval_error("it fails on every state".into())),
+                Ok(V::C(_)) if !cx.checks.is_empty() => {
+                    Err(cv::eval_error(format!("a check fails: {}", cx.checks[0].0)))
+                }
+                r => r,
+            };
+            match ev {
+                Ok(V::C(v)) => {
                     let mut vw = vec![0u64; vc.words];
                     g.pack_const(&vc.lay, &v, &mut vw)
                         .map_err(|m| eyre!("VIEW {n} of an initial state: {m}"))?;
@@ -2489,6 +2508,30 @@ fn leaf_name((var, path): &(String, Vec<Step>)) -> String {
 /// The layout name of the VIEW's value, which no TLA+ variable can take
 const VIEW_PATH: &str = "(VIEW)";
 
+/// The view of `n` when it fails on every state, which TLC reports only once it fingerprints
+/// a state the constraints keep: such a state fails `view_ok`, and the one bit is never read
+fn failing_view(n: &str, why: &str, notes: &mut Vec<String>) -> Result<(ViewCode, String)> {
+    notes.push(format!(
+        "VIEW {n}: evaluating it fails on every state ({why})"
+    ));
+    let t = Ty::Bool;
+    let line = format!("VIEW {n}: {}", describe(&t));
+    let mut layout =
+        Layout::build(&[(VIEW_PATH.to_string(), t)]).map_err(|m| eyre!("VIEW {n}: {m}"))?;
+    let (_, lay) = layout.vars.pop().expect("the view's one layout entry");
+    Ok((
+        ViewCode {
+            stmts: Vec::new(),
+            ok: "false".into(),
+            writes: Vec::new(),
+            words: 1,
+            one_word: true,
+            lay,
+        },
+        line,
+    ))
+}
+
 /// The cfg's VIEW `n`, defined as `body`, staged over `s` and packed into words of its own,
 /// with its type's line for the generated file's header. The type is the one `Gen::view_ty`
 /// derives from the staged value, so every view a state can have is encoded and none widens
@@ -2500,9 +2543,14 @@ fn view_code<'a>(
     notes: &mut Vec<String>,
 ) -> Result<(ViewCode, String)> {
     let mut cx = Cx::on("s");
-    let v = g
-        .ev(&mut cx, &None, body)
-        .map_err(|m| eyre!("VIEW {n}: {m}"))?;
+    let v = match g.ev(&mut cx, &None, body) {
+        Ok(v) if Gen::fingerprint_fails(&v) => {
+            return failing_view(n, "TLC cannot fingerprint its value", notes);
+        }
+        Ok(v) => v,
+        Err(m) if m.starts_with(cv::EVAL_ERROR) => return failing_view(n, &m, notes),
+        Err(m) => bail!("VIEW {n}: {m}"),
+    };
     let mut t = g.view_ty(&v).ok_or(eyre!(
         "VIEW {n}: its value has no packed type to fingerprint"
     ))?;
@@ -2818,6 +2866,40 @@ mod tests {
         assert!(m.init_error);
         // the set is enumerated in value order, so x = 0, 1 and 2 come before x = 3
         assert_eq!(m.init.len(), 3);
+    }
+
+    /// The view TLC evaluates is the cfg's substitute for it, and one that fails, or that TLC
+    /// cannot fingerprint, stops the run at the first state the constraints keep
+    #[test]
+    fn view_errors_and_substitutions_follow_tlc() {
+        let main = "EXTENDS Naturals, TLC\nVARIABLE x\nInit == x \\in 0..2\nNext == x < 3 /\\ x' = x + 1\nZero == 0\nPass == x\nNatPair == <<x, Nat>>\nMixed == {TRUE, x}\nPicky == Assert(x < 2, \"bad view\")\nDivZero == 1 \\div 0\nLow == x < 5\nNone == x > 5";
+        let cfg = |rest: &str| format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{rest}");
+        let run = |rest: &str| {
+            compile_model("view-err", &[("Main", main)], &cfg(rest))
+                .unwrap()
+                .0
+        };
+        // (cfg, initial states kept, init error, the view fails everywhere)
+        let cases = [
+            ("VIEW Zero\n", 1, false, false),
+            ("VIEW Zero\nCONSTANT Zero <- Pass\n", 3, false, false),
+            ("VIEW NatPair\n", 0, true, true),
+            ("VIEW Mixed\n", 0, true, true),
+            // the view is TRUE wherever it holds, so x = 0 stands for x = 1, and x = 2 fails
+            ("VIEW Picky\n", 1, true, false),
+            ("VIEW DivZero\nCONSTRAINT Low\n", 0, true, true),
+            // TLC never fingerprints a state when the constraint keeps none
+            ("VIEW DivZero\nCONSTRAINT None\n", 0, false, true),
+        ];
+        for (rest, kept, init_error, fails) in cases {
+            let m = run(rest);
+            let vc = m.view.as_ref().expect("a VIEW model has view code");
+            assert_eq!(
+                (m.init.len(), m.init_error, vc.ok == "false"),
+                (kept, init_error, fails),
+                "{rest}"
+            );
+        }
     }
 
     /// TLC checks liveness over the views' graph, and fingerprints the view of each orbit's

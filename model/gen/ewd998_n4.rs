@@ -1149,6 +1149,9 @@ pub const INIT_GENERATED: u64 = 1024;
 /// `INIT`: the run stops as an encoding overflow once `INIT` is checked
 pub const INIT_ERROR: bool = false;
 
+/// Whether the cfg's VIEW fingerprints the states, so one fingerprint can stand for several
+pub const VIEW: bool = false;
+
 /// Bit k of word k / 64 set when slot k's guards over the current state hold
 #[inline(always)]
 pub fn enabled(s: &State) -> [u64; MASK_WORDS] {

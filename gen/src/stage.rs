@@ -852,6 +852,33 @@ fn rec_parts(v: &V) -> Option<(V, Vec<(String, V)>)> {
     Some((V::C(names), fs))
 }
 
+/// The class of values TLC can order `c` among when it normalizes a set: Booleans, integers,
+/// strings, functions (records and tuples among them) and sets; none for a model value, whose
+/// order against other values the generator does not model
+fn cv_kind(c: &CV) -> Option<u8> {
+    match c {
+        CV::Bool(_) => Some(0),
+        CV::Int(_) => Some(1),
+        CV::Str(_) => Some(2),
+        CV::Tup(_) | CV::Rec(_) | CV::Fun(_) => Some(3),
+        CV::Set(_) | CV::Sym(_) => Some(4),
+        CV::Model(_) => None,
+    }
+}
+
+/// Whether two of the known classes differ
+fn mixed(ks: impl Iterator<Item = Option<u8>>) -> bool {
+    let mut seen = None;
+    for k in ks.flatten() {
+        match seen {
+            None => seen = Some(k),
+            Some(s) if s != k => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// A variant record from its field-set index into `u`; with one field set, a plain record
 fn mk_var(u: Rc<Univ>, code: String, fields: Vec<(String, V)>) -> V {
     if u.len() == 1 {
@@ -3350,6 +3377,62 @@ impl<'a> Gen<'a> {
             },
             _ => self.ty_of(v)?,
         })
+    }
+
+    /// Whether TLC fails to fingerprint every value a VIEW staged as `v` takes: it raises an
+    /// error on an infinite set such as `Nat`, and on a set whose members it cannot order, such
+    /// as `{TRUE, 1}`
+    pub(crate) fn fingerprint_fails(v: &V) -> bool {
+        match v {
+            V::C(c) => !Self::printable(c),
+            V::Rec(fs) | V::Var(_, _, fs) => fs.iter().any(|(_, x)| Self::fingerprint_fails(x)),
+            V::Fun(kv) => kv
+                .iter()
+                .any(|(k, x)| !Self::printable(k) || Self::fingerprint_fails(x)),
+            V::Tup(xs) => xs.iter().any(Self::fingerprint_fails),
+            V::Elems(xs) => {
+                xs.iter().any(Self::fingerprint_fails) || mixed(xs.iter().map(Self::v_kind))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether TLC fingerprints the constant `c` without error
+    fn printable(c: &CV) -> bool {
+        match c {
+            CV::Tup(xs) => xs.iter().all(Self::printable),
+            CV::Rec(fs) => fs.iter().all(|(_, x)| Self::printable(x)),
+            CV::Fun(kv) => kv
+                .iter()
+                .all(|(k, x)| Self::printable(k) && Self::printable(x)),
+            CV::Set(xs) => xs.iter().all(Self::printable) && !mixed(xs.iter().map(cv_kind)),
+            // a described set TLC lists to fingerprint, as it can when it is finite; one too
+            // big to list here is left to `view_ty` to refuse
+            CV::Sym(_) => match c.finite() {
+                Ok(true) => c.elems().map_or(true, |xs| Self::printable(&CV::Set(xs))),
+                _ => false,
+            },
+            CV::Bool(_) | CV::Int(_) | CV::Str(_) | CV::Model(_) => true,
+        }
+    }
+
+    /// The class of values TLC orders `v` among, as `cv_kind` gives for constants
+    fn v_kind(v: &V) -> Option<u8> {
+        match v {
+            V::C(c) => cv_kind(c),
+            V::B(_) => Some(0),
+            V::I(_) => Some(1),
+            V::E(u, _) => {
+                let ks: Vec<Option<u8>> = u.list.iter().map(cv_kind).collect();
+                if ks.windows(2).all(|w| w[0] == w[1]) {
+                    ks.first().copied().flatten()
+                } else {
+                    None
+                }
+            }
+            V::Rec(_) | V::Fun(_) | V::Tup(_) | V::Seq(..) | V::Var(..) => Some(3),
+            V::Set(..) | V::Elems(_) | V::X(_) => Some(4),
+        }
     }
 
     /// Every value of a scalar type, when there are at most `MAX_RANGE`

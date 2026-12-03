@@ -81,6 +81,8 @@ pub struct SpecMeta {
     /// Whether TLC stops with an error evaluating the VIEW of the initial state after the last
     /// of `init()`, once those are checked (`init_error`)
     pub init_error: bool,
+    /// Whether the cfg's VIEW fingerprints the states, so one fingerprint can stand for several
+    pub view: bool,
     /// The cfg's invariants, in the order `invariants_hold` checks them
     pub invariant_names: &'static [&'static str],
     /// The flags `invariants_hold` sets for an error or an overflow while evaluating one
@@ -402,6 +404,7 @@ macro_rules! models {
                         check_deadlock: $name::CHECK_DEADLOCK,
                         init_generated: $name::INIT_GENERATED,
                         init_error: $name::INIT_ERROR,
+                        view: $name::VIEW,
                         invariant_names: $name::INVARIANT_NAMES,
                         inv_eval_error: $name::INV_EVAL_ERROR,
                         inv_overflow: $name::INV_OVERFLOW,
@@ -1306,6 +1309,17 @@ pub(crate) fn summary<P: Spec>(mode: &str, t: &Totals, secs: f64, extra: Value) 
 /// The per-level table `--compact` gets without `--slots`
 pub const LEVEL_SLOTS: u64 = 1 << 27;
 
+/// Refuses `--compact` under the cfg's VIEW: a compact run checks the invariants of states
+/// before it drops those whose fingerprint its cold tier or another chunk of the level holds,
+/// which is sound only while one fingerprint means one state
+fn compact_view<P: Spec>(compact: Option<u64>) -> Result<()> {
+    if compact.is_some() && P::meta().view {
+        bail!("--compact under the cfg's VIEW is not supported: a compact run checks the invariants of states whose view it has already seen, so it can report a violation TLC does not");
+    }
+
+    Ok(())
+}
+
 /// `gen-cpu-bfs`: the CPU search of one model, with the liveness pass when it has
 /// PROPERTIES to check
 pub struct CpuBfs<'a> {
@@ -1325,6 +1339,7 @@ impl WithModel for CpuBfs<'_> {
     fn run<P: Spec>(self) -> Result<Value> {
         let Self { args, threads, slots, compact, spill, auto, ck } = self;
         let t = args.trace;
+        compact_view::<P>(compact)?;
         if !args.skip_liveness && P::meta().live.on {
             if compact.is_some() {
                 bail!("the liveness pass keeps its own state graph; --compact needs --skip-liveness");
@@ -1662,6 +1677,7 @@ pub mod gpu {
                 bail!("the GPU driver checks safety only; run gen-cpu-bfs for the model's liveness PROPERTIES, or pass --skip-liveness");
             }
 
+            super::compact_view::<P>(compact)?;
             // the trace search runs on the host, so the kernels stay as they are
             let (t, threads) = (args.trace, std::thread::available_parallelism().map_or(1, |n| n.get()));
             // the kernels flag deadlocks as the cfg says; --no-deadlock masks them out on the host

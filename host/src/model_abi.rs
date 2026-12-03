@@ -161,8 +161,8 @@ pub struct ModelAbiMeta {
     /// emitting orbit representatives. The runner refuses liveness checks with it, since a
     /// cycle through symmetric states need not be a cycle of any behavior
     pub has_symmetry: bool,
-    /// Whether the model fingerprints a VIEW through `fingerprint`; describes the model, and
-    /// the runner does not read it
+    /// Whether the model fingerprints a VIEW through `fingerprint`, so one fingerprint can
+    /// stand for several states; the runner refuses the modes that need one per state
     pub has_view: bool,
     /// Init's states as TLC counts them generated, before the CONSTRAINT
     pub init_generated: u64,
@@ -487,6 +487,7 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         init_generated: m.init_generated,
         // the generator leaves a VIEW model off the model library, so its Init never fails
         init_error: false,
+        view: m.has_view,
         invariant_names,
         inv_eval_error: INV_EVAL_ERROR,
         inv_overflow: INV_OVERFLOW,
@@ -1223,7 +1224,7 @@ mod tests {
                 name: str_ref(m.name),
                 check_deadlock: m.check_deadlock,
                 has_symmetry: false,
-                has_view: false,
+                has_view: m.view,
                 init_generated: m.init_generated,
                 var_names: strs(m.var_names),
                 n_vars: m.var_names.len(),
