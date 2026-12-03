@@ -1,0 +1,5 @@
+x' = x \o y (+) z -+-> w ;
+a := <<a>>_v /\ WF_vars(A) /\ \b101 + 1..N ;
+b := [r EXCEPT !.a = 1] \X ℕ ∈ ≔ 2 \* foo (* bar
+  ;
+c := 3 ---- d ;

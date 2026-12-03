@@ -1,0 +1,37 @@
+alg define @0,0 reader 1,0
+define delim end @5,0 reader 5,3
+  0 [str |-> "Foo", type |-> IDENT, col |-> 0, source |->[(1, 2)-(1, 5)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "(", type |-> BUILTIN, col |-> 3, source |->[(1, 5)-(1, 6)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "a", type |-> IDENT, col |-> 4, source |->[(1, 6)-(1, 7)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ",", type |-> BUILTIN, col |-> 5, source |->[(1, 7)-(1, 8)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "b", type |-> IDENT, col |-> 7, source |->[(1, 9)-(1, 10)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ")", type |-> BUILTIN, col |-> 8, source |->[(1, 10)-(1, 11)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "==", type |-> BUILTIN, col |-> 10, source |->[(1, 12)-(1, 14)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "a", type |-> IDENT, col |-> 13, source |->[(1, 15)-(1, 16)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "+", type |-> BUILTIN, col |-> 15, source |->[(1, 17)-(1, 18)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "b", type |-> IDENT, col |-> 17, source |->[(1, 19)-(1, 20)], beginSub |-> [], endSub |-> []]
+  1 [str |-> "Bar", type |-> IDENT, col |-> 0, source |->[(2, 2)-(2, 5)], beginSub |-> [], endSub |-> []]
+  1 [str |-> "==", type |-> BUILTIN, col |-> 4, source |->[(2, 6)-(2, 8)], beginSub |-> [], endSub |-> []]
+  1 [str |-> "{", type |-> BUILTIN, col |-> 7, source |->[(2, 9)-(2, 10)], beginSub |-> [], endSub |-> []]
+  1 [str |-> "x", type |-> IDENT, col |-> 8, source |->[(2, 10)-(2, 11)], beginSub |-> [], endSub |-> []]
+  1 [str |-> "\in", type |-> BUILTIN, col |-> 10, source |->[(2, 12)-(2, 15)], beginSub |-> [], endSub |-> []]
+  1 [str |-> "S", type |-> IDENT, col |-> 14, source |->[(2, 16)-(2, 17)], beginSub |-> [], endSub |-> []]
+  1 [str |-> ":", type |-> BUILTIN, col |-> 16, source |->[(2, 18)-(2, 19)], beginSub |-> [], endSub |-> []]
+  1 [str |-> "x", type |-> IDENT, col |-> 18, source |->[(2, 20)-(2, 21)], beginSub |-> [], endSub |-> []]
+  1 [str |-> ">", type |-> BUILTIN, col |-> 20, source |->[(2, 22)-(2, 23)], beginSub |-> [], endSub |-> []]
+  1 [str |-> "1", type |-> NUMBER, col |-> 22, source |->[(2, 24)-(2, 25)], beginSub |-> [], endSub |-> []]
+  1 [str |-> "}", type |-> BUILTIN, col |-> 23, source |->[(2, 25)-(2, 26)], beginSub |-> [], endSub |-> []]
+  2 [str |-> "Baz", type |-> IDENT, col |-> 0, source |->[(3, 2)-(3, 5)], beginSub |-> [], endSub |-> []]
+  2 [str |-> "==", type |-> BUILTIN, col |-> 4, source |->[(3, 6)-(3, 8)], beginSub |-> [], endSub |-> []]
+  3 [str |-> "<<", type |-> BUILTIN, col |-> 25, source |->[(4, 27)-(4, 29)], beginSub |-> [], endSub |-> []]
+  3 [str |-> "a", type |-> IDENT, col |-> 27, source |->[(4, 29)-(4, 30)], beginSub |-> [], endSub |-> []]
+  3 [str |-> ",", type |-> BUILTIN, col |-> 28, source |->[(4, 30)-(4, 31)], beginSub |-> [], endSub |-> []]
+  3 [str |-> "s", type |-> STRING, col |-> 30, source |->[(4, 32)-(4, 33)], beginSub |-> [], endSub |-> []]
+  3 [str |-> ">>", type |-> BUILTIN, col |-> 33, source |->[(4, 35)-(4, 37)], beginSub |-> [], endSub |-> []]
+  |Foo(a, b) == a + b|
+  |Bar == {x \in S : x > 1}|
+  |Baz ==|
+  |                         <<a, "s">>|
+alg define @5,4 reader 5,10
+alg ; @5,11 reader 5,11
+alg ; @5,11 reader 5,11

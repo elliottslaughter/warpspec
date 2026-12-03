@@ -1,0 +1,56 @@
+alg x @0,4 reader 0,5
+alg := @0,6 reader 0,8
+expr delim ; @2,34 reader 3,0
+  0 [str |-> "/\", type |-> BUILTIN, col |-> 0, source |->[(0, 9)-(0, 11)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "a", type |-> IDENT, col |-> 3, source |->[(0, 12)-(0, 13)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "\in", type |-> BUILTIN, col |-> 5, source |->[(0, 14)-(0, 17)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "S", type |-> IDENT, col |-> 9, source |->[(0, 18)-(0, 19)], beginSub |-> [], endSub |-> []]
+  1 [str |-> "/\", type |-> BUILTIN, col |-> 0, source |->[(1, 9)-(1, 11)], beginSub |-> [], endSub |-> []]
+  1 [str |-> "b", type |-> IDENT, col |-> 3, source |->[(1, 12)-(1, 13)], beginSub |-> [], endSub |-> []]
+  1 [str |-> "=", type |-> BUILTIN, col |-> 5, source |->[(1, 14)-(1, 15)], beginSub |-> [], endSub |-> []]
+  1 [str |-> "he said \"hi\"\n", type |-> STRING, col |-> 7, source |->[(1, 16)-(1, 32)], beginSub |-> [], endSub |-> []]
+  2 [str |-> "/\", type |-> BUILTIN, col |-> 0, source |->[(2, 9)-(2, 11)], beginSub |-> [], endSub |-> []]
+  2 [str |-> "c", type |-> IDENT, col |-> 3, source |->[(2, 12)-(2, 13)], beginSub |-> [], endSub |-> []]
+  2 [str |-> "#", type |-> BUILTIN, col |-> 18, source |->[(2, 27)-(2, 28)], beginSub |-> [], endSub |-> []]
+  2 [str |-> "<<", type |-> BUILTIN, col |-> 20, source |->[(2, 29)-(2, 31)], beginSub |-> [], endSub |-> []]
+  2 [str |-> ">>", type |-> BUILTIN, col |-> 22, source |->[(2, 31)-(2, 33)], beginSub |-> [], endSub |-> []]
+  |/\ a \in S|
+  |/\ b = "he said \"hi\"\n"|
+  |/\ c              # <<>>|
+alg y @3,4 reader 3,5
+alg := @3,6 reader 3,8
+expr delim ; @3,35 reader 4,0
+  0 [str |-> "[", type |-> BUILTIN, col |-> 0, source |->[(3, 9)-(3, 10)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "a", type |-> IDENT, col |-> 1, source |->[(3, 10)-(3, 11)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "|->", type |-> BUILTIN, col |-> 3, source |->[(3, 12)-(3, 15)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "1", type |-> NUMBER, col |-> 7, source |->[(3, 16)-(3, 17)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ",", type |-> BUILTIN, col |-> 8, source |->[(3, 17)-(3, 18)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "b", type |-> IDENT, col |-> 10, source |->[(3, 19)-(3, 20)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "|->", type |-> BUILTIN, col |-> 12, source |->[(3, 21)-(3, 24)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "<<", type |-> BUILTIN, col |-> 16, source |->[(3, 25)-(3, 27)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "1", type |-> NUMBER, col |-> 18, source |->[(3, 27)-(3, 28)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ",", type |-> BUILTIN, col |-> 19, source |->[(3, 28)-(3, 29)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "2", type |-> NUMBER, col |-> 21, source |->[(3, 30)-(3, 31)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ">>", type |-> BUILTIN, col |-> 22, source |->[(3, 31)-(3, 33)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "]", type |-> BUILTIN, col |-> 24, source |->[(3, 33)-(3, 34)], beginSub |-> [], endSub |-> []]
+  |[a |-> 1, b |-> <<1, 2>>]|
+alg z @4,4 reader 4,5
+alg := @4,6 reader 4,8
+expr delim ; @4,40 reader 4,40
+  0 [str |-> "r", type |-> IDENT, col |-> 0, source |->[(4, 9)-(4, 10)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ".", type |-> BUILTIN, col |-> 1, source |->[(4, 10)-(4, 11)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "do", type |-> IDENT, col |-> 2, source |->[(4, 11)-(4, 13)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "\cup", type |-> BUILTIN, col |-> 5, source |->[(4, 14)-(4, 18)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "{", type |-> BUILTIN, col |-> 10, source |->[(4, 19)-(4, 20)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "w", type |-> IDENT, col |-> 11, source |->[(4, 20)-(4, 21)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "\in", type |-> BUILTIN, col |-> 13, source |->[(4, 22)-(4, 25)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "T", type |-> IDENT, col |-> 17, source |->[(4, 26)-(4, 27)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ":", type |-> BUILTIN, col |-> 19, source |->[(4, 28)-(4, 29)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "w", type |-> IDENT, col |-> 21, source |->[(4, 30)-(4, 31)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ".", type |-> BUILTIN, col |-> 22, source |->[(4, 31)-(4, 32)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "or", type |-> IDENT, col |-> 23, source |->[(4, 32)-(4, 34)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ">", type |-> BUILTIN, col |-> 26, source |->[(4, 35)-(4, 36)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "0", type |-> NUMBER, col |-> 28, source |->[(4, 37)-(4, 38)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "}", type |-> BUILTIN, col |-> 29, source |->[(4, 38)-(4, 39)], beginSub |-> [], endSub |-> []]
+  |r.do \cup {w \in T : w.or > 0}|
+alg ; @4,40 reader 4,40

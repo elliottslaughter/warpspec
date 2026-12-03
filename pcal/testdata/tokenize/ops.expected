@@ -1,0 +1,54 @@
+alg x @0,0 reader 0,1
+alg ' @0,1 reader 0,2
+expr delim ; @0,25 reader 1,0
+  0 [str |-> "=", type |-> BUILTIN, col |-> 0, source |->[(0, 3)-(0, 4)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "x", type |-> IDENT, col |-> 2, source |->[(0, 5)-(0, 6)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "\o", type |-> BUILTIN, col |-> 4, source |->[(0, 7)-(0, 9)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "y", type |-> IDENT, col |-> 7, source |->[(0, 10)-(0, 11)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "(+)", type |-> BUILTIN, col |-> 9, source |->[(0, 12)-(0, 15)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "z", type |-> IDENT, col |-> 13, source |->[(0, 16)-(0, 17)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "-+->", type |-> BUILTIN, col |-> 15, source |->[(0, 18)-(0, 22)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "w", type |-> IDENT, col |-> 20, source |->[(0, 23)-(0, 24)], beginSub |-> [], endSub |-> []]
+  |= x \o y (+) z -+-> w|
+alg a @1,0 reader 1,1
+alg := @1,2 reader 1,4
+expr delim ; @1,43 reader 2,0
+  0 [str |-> "<<", type |-> BUILTIN, col |-> 0, source |->[(1, 5)-(1, 7)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "a", type |-> IDENT, col |-> 2, source |->[(1, 7)-(1, 8)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ">>_", type |-> BUILTIN, col |-> 3, source |->[(1, 8)-(1, 11)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "v", type |-> IDENT, col |-> 6, source |->[(1, 11)-(1, 12)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "/\", type |-> BUILTIN, col |-> 8, source |->[(1, 13)-(1, 15)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "WF_", type |-> BUILTIN, col |-> 11, source |->[(1, 16)-(1, 19)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "vars", type |-> IDENT, col |-> 14, source |->[(1, 19)-(1, 23)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "(", type |-> BUILTIN, col |-> 18, source |->[(1, 23)-(1, 24)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "A", type |-> IDENT, col |-> 19, source |->[(1, 24)-(1, 25)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ")", type |-> BUILTIN, col |-> 20, source |->[(1, 25)-(1, 26)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "/\", type |-> BUILTIN, col |-> 22, source |->[(1, 27)-(1, 29)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "\b101", type |-> NUMBER, col |-> 25, source |->[(1, 30)-(1, 35)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "+", type |-> BUILTIN, col |-> 31, source |->[(1, 36)-(1, 37)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "1", type |-> NUMBER, col |-> 33, source |->[(1, 38)-(1, 39)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "..", type |-> BUILTIN, col |-> 34, source |->[(1, 39)-(1, 41)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "N", type |-> IDENT, col |-> 36, source |->[(1, 41)-(1, 42)], beginSub |-> [], endSub |-> []]
+  |<<a>>_v /\ WF_vars(A) /\ \b101 + 1..N|
+alg b @2,0 reader 2,1
+alg := @2,2 reader 2,4
+expr delim ≔ @2,31 reader 2,32
+  0 [str |-> "[", type |-> BUILTIN, col |-> 0, source |->[(2, 5)-(2, 6)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "r", type |-> IDENT, col |-> 1, source |->[(2, 6)-(2, 7)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "EXCEPT", type |-> BUILTIN, col |-> 3, source |->[(2, 8)-(2, 14)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "!", type |-> BUILTIN, col |-> 10, source |->[(2, 15)-(2, 16)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ".", type |-> BUILTIN, col |-> 11, source |->[(2, 16)-(2, 17)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "a", type |-> IDENT, col |-> 12, source |->[(2, 17)-(2, 18)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "=", type |-> BUILTIN, col |-> 14, source |->[(2, 19)-(2, 20)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "1", type |-> NUMBER, col |-> 16, source |->[(2, 21)-(2, 22)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "]", type |-> BUILTIN, col |-> 17, source |->[(2, 22)-(2, 23)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "\X", type |-> BUILTIN, col |-> 19, source |->[(2, 24)-(2, 26)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "ℕ", type |-> IDENT, col |-> 22, source |->[(2, 27)-(2, 28)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "∈", type |-> BUILTIN, col |-> 24, source |->[(2, 29)-(2, 30)], beginSub |-> [], endSub |-> []]
+  |[r EXCEPT !.a = 1] \X ℕ ∈|
+alg 2 @2,33 reader 2,34
+alg ; @3,2 reader 4,0
+alg c @4,0 reader 4,1
+alg := @4,2 reader 4,4
+err TokenizerException: Illegal token in an expression `----' found at
+    line 5, column 8

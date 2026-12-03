@@ -1,0 +1,5 @@
+    x := /\ a \in S
+         /\ b = "he said \"hi\"\n"   \* trailing comment
+         /\ c (* inline *) # <<>> ;
+    y := [a |-> 1, b |-> <<1, 2>>] ;
+    z := r.do \cup {w \in T : w.or > 0} ;
