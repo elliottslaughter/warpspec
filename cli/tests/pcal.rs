@@ -198,6 +198,35 @@ fn an_old_link_is_replaced_not_written_through() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_hard_linked_old_keeps_the_old_text() {
+    // renaming a file onto a hard link to itself does nothing, so writing the module in place
+    // would overwrite `.old` through the shared inode
+    let dir = tempfile::tempdir().unwrap();
+    let text = tiny("S", "", "x = 0");
+    fs::write(dir.path().join("S.tla"), &text).unwrap();
+    fs::hard_link(dir.path().join("S.tla"), dir.path().join("S.old")).unwrap();
+    let out = pcal(dir.path(), &["S.tla"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(fs::read_to_string(dir.path().join("S.old")).unwrap(), text);
+    assert!(
+        fs::read_to_string(dir.path().join("S.tla"))
+            .unwrap()
+            .contains("\\* BEGIN TRANSLATION")
+    );
+    let names: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(names.is_empty(), "staged files left behind: {names:?}");
+}
+
 #[test]
 fn an_unreadable_cfg_is_an_error() {
     let dir = tempfile::tempdir().unwrap();

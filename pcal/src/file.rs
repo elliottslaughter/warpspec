@@ -87,21 +87,36 @@ pub fn translate_file(arg: &Path, options: &FileOptions) -> Result<FileReport> {
         return Ok(report);
     }
 
-    if !params.no_old {
-        // the module is renamed, as pcal.trans renames it, so an existing `.old` (even a link
-        // to the module) is replaced rather than written through and the module is a new file
+    if params.no_old {
+        fs::write(&tla, &new_text)
+            .wrap_err_with(|| format!("Could not write file {}", tla.display()))?;
+    } else {
+        // the new text goes to a sibling file first and is renamed over the module, so the
+        // module becomes a new file even when renaming it to `.old` does nothing because the
+        // two are already hard links to one file, and an existing `.old` symlink is replaced
+        // rather than written through
+        let staged = with_suffix(&base, &format!(".tla.pcal-{}.tmp", std::process::id()));
+        fs::write(&staged, &new_text)
+            .wrap_err_with(|| format!("Could not write file {}", staged.display()))?;
         let old = with_suffix(&base, ".old");
-        fs::rename(&tla, &old).wrap_err_with(|| {
-            format!(
-                "Could not rename input file {} to {}",
-                tla.display(),
-                old.display()
-            )
-        })?;
+        let replaced = fs::rename(&tla, &old)
+            .wrap_err_with(|| {
+                format!(
+                    "Could not rename input file {} to {}",
+                    tla.display(),
+                    old.display()
+                )
+            })
+            .and_then(|()| {
+                fs::rename(&staged, &tla)
+                    .wrap_err_with(|| format!("Could not write file {}", tla.display()))
+            });
+        if let Err(e) = replaced {
+            let _ = fs::remove_file(&staged);
+            return Err(e);
+        }
         report.old = Some(old);
     }
-    fs::write(&tla, &new_text)
-        .wrap_err_with(|| format!("Could not write file {}", tla.display()))?;
     report
         .messages
         .push(format!("New file {} written.", tla.display()));
