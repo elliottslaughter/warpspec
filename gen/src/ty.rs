@@ -14,11 +14,36 @@
 //! like any leaf
 
 use crate::cv::{CV, R, Sym, Univ};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+/// How a generation types a leaf whose values are many records and untyped model values,
+/// such as `NULL`: as a variant record, which takes fewer of the operations an enum does but
+/// does not unroll them per value, or as that enum
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nullable {
+    /// A variant record where one fits, none typed yet
+    Variant,
+    /// A variant record, at least one leaf typed so
+    Used,
+    /// An enum, as a generation with variant records failed
+    Enum,
+}
+
+thread_local! {
+    /// How this generation types leaves of many records and untyped model values
+    pub static NULLABLE_RECORDS: Cell<Nullable> = const { Cell::new(Nullable::Variant) };
+}
+
 /// The most tuples of different lengths typed as an enum rather than packed sequences
 const MAX_SEQ_ENUM: usize = 64;
+
+/// Whether a shape of a `Ty::Var` is a model value the record may be instead, rather than a
+/// set of field names
+pub fn is_atom_shape(shape: &CV) -> bool {
+    !matches!(shape, CV::Set(_))
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
@@ -53,7 +78,9 @@ pub enum Ty {
     },
     /// a record whose fields differ between values, such as one of several message kinds:
     /// packed as the index of its field set in `shapes` (each a set of field names), then
-    /// every field any shape has, sorted, a field the value lacks packed as zero bits
+    /// every field any shape has, sorted, a field the value lacks packed as zero bits. A
+    /// shape that is no set is an untyped model value the leaf may hold instead of a record,
+    /// such as `NULL`, which has no fields (see [`is_atom_shape`])
     Var {
         shapes: Rc<Univ>,
         fields: Vec<(String, Ty)>,
@@ -664,6 +691,15 @@ impl Ty {
         let Some(first) = vals.first() else {
             return Err(format!("{path}: Init gives it no value"));
         };
+        if matches!(first, CV::Fun(_) | CV::Tup(_))
+            && !promote.stay.contains(path)
+            && more(path).iter().any(|v| v.graph().is_none())
+        {
+            // Next stores a value that is no function, such as `NULL`, where Init gives
+            // functions: an enum of every value, which widens like any other
+            promote.made.insert(path.to_string());
+            return Ok(atoms(path, vals.to_vec()));
+        }
         Ok(match first {
             CV::Int(_) if vals.iter().all(|v| matches!(v, CV::Int(_))) => {
                 let stored = more(path);
@@ -772,7 +808,15 @@ impl Ty {
                 Ty::Fun(dom.into_iter().map(|k| (k, t.clone())).collect())
             }
             CV::Sym(_) => return Err(format!("{path}: Init gives it a set with no finite listing")),
-            _ if vals.iter().all(|v| !matches!(v, CV::Int(_) | CV::Bool(_) | CV::Set(_) | CV::Fun(_) | CV::Tup(_) | CV::Sym(_))) => atoms(path, vals.to_vec()),
+            _ if vals.iter().all(|v| !matches!(v, CV::Int(_) | CV::Bool(_) | CV::Set(_) | CV::Fun(_) | CV::Tup(_) | CV::Sym(_))) => {
+                let mut all: Vec<CV> = vals.iter().cloned().chain(more(path)).collect();
+                all.sort();
+                all.dedup();
+                match Ty::variant(path, &all, extra, slack, promote)? {
+                    Some(t) => t,
+                    None => atoms(path, vals.to_vec()),
+                }
+            }
             _ => return Err(format!("{path}: Init gives it values of different kinds")),
         })
     }
@@ -801,6 +845,70 @@ impl Ty {
             };
             p.strip_suffix(&format!(".{n}")).map(str::to_string)
         })
+    }
+
+    /// A variant record for a leaf whose values are records and untyped model values, such as
+    /// a PlusCal variable that starts at `NULL` and later holds records, when there are more
+    /// of them than an enum's operations, which unroll per value, should list: its shapes are
+    /// the model values and the records' field sets, and each field is typed from the values
+    /// the records give it, an integer with room past them as Init's values get. None for any
+    /// other values, which stay an enum, as do these after a generation with variant records
+    /// failed ([`NULLABLE_RECORDS`])
+    fn variant(
+        path: &str,
+        all: &[CV],
+        extra: &BTreeMap<String, BTreeSet<CV>>,
+        slack: Option<u32>,
+        promote: &mut Promotion,
+    ) -> R<Option<Ty>> {
+        let untyped = |x: &CV| matches!(x, CV::Model(m) if crate::cv::model_type(m).is_none());
+        if all.len() <= MAX_SEQ_ENUM
+            || !all.iter().any(|x| matches!(x, CV::Rec(_)))
+            || !all.iter().any(untyped)
+            || !all.iter().all(|x| matches!(x, CV::Rec(_)) || untyped(x))
+            || NULLABLE_RECORDS.get() == Nullable::Enum
+        {
+            return Ok(None);
+        }
+        let mut shapes = Vec::new();
+        let mut names: BTreeSet<&String> = BTreeSet::new();
+        for x in all {
+            match x {
+                CV::Rec(fs) => {
+                    shapes.push(CV::set(
+                        fs.iter().map(|(n, _)| CV::Str(n.clone())).collect(),
+                    ));
+                    names.extend(fs.iter().map(|(n, _)| n));
+                }
+                atom => shapes.push(atom.clone()),
+            }
+        }
+        shapes.sort();
+        shapes.dedup();
+        let bits = slack.unwrap_or(crate::DEFAULT_INT_BITS);
+        let mut fields = Vec::new();
+        for n in names {
+            let col: Vec<CV> = all
+                .iter()
+                .filter_map(|x| match x {
+                    CV::Rec(fs) => fs.iter().find(|(m, _)| m == n).map(|(_, v)| v.clone()),
+                    _ => None,
+                })
+                .collect();
+            let fpath = format!("{path}.{n}");
+            // a field whose values have no one type, such as integers and Booleans, leaves
+            // the records an enum
+            let Ok(mut t) = Ty::infer(&fpath, &col, extra, slack, promote) else {
+                return Ok(None);
+            };
+            t.fit_init(bits, &fpath, &col, &mut Vec::new());
+            fields.push((n.clone(), t));
+        }
+        NULLABLE_RECORDS.set(Nullable::Used);
+        Ok(Some(Ty::Var {
+            shapes: Rc::new(Univ::tagged(shapes, path.to_string())),
+            fields,
+        }))
     }
 
     /// Marks every integer bound of a type an invariant conjunct gives, such as TypeOK's
@@ -1070,9 +1178,52 @@ impl Ty {
             Ty::Rec(fs) => fs
                 .iter_mut()
                 .try_for_each(|(n, t)| t.close_in(slack, &format!("{path}.{n}"), notes, room)),
-            Ty::Var { fields, .. } => fields.iter_mut().try_for_each(|(n, t)| {
-                t.close_in(slack, &format!("{path}.{n}"), notes, Room::OneWord)
-            }),
+            // every field shares the one word the shape index takes its bits from, so a
+            // sequence with no length bound gets the room the other fields leave, split
+            // evenly between such sequences
+            Ty::Var { shapes, fields } => {
+                let mut open = Vec::new();
+                for (i, (n, t)) in fields.iter_mut().enumerate() {
+                    let p = format!("{path}.{n}");
+                    match t {
+                        Ty::Seq {
+                            elem, cap: None, ..
+                        } => {
+                            elem.close_in(slack, &format!("{p}[_]"), notes, Room::OneWord)?;
+                            open.push(i);
+                        }
+                        t => t.close_in(slack, &p, notes, Room::OneWord)?,
+                    }
+                }
+                if open.is_empty() {
+                    return Ok(());
+                }
+                let mut used = clog2(shapes.len() as u128);
+                for (i, (_, t)) in fields.iter().enumerate() {
+                    if !open.contains(&i) {
+                        used += t.width()?;
+                    }
+                }
+                let share = 64u32.saturating_sub(used) / open.len() as u32;
+                for i in open {
+                    let (n, t) = &mut fields[i];
+                    let Ty::Seq { elem, cap, .. } = t else {
+                        unreachable!()
+                    };
+                    let ew = elem.width()?;
+                    let fit = seq_fit(ew, share);
+                    if fit == 0 {
+                        return Err(format!(
+                            "{path}.{n}: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT; the record's other fields leave its {ew}-bit elements no room in a word"
+                        ));
+                    }
+                    *cap = Some(fit);
+                    notes.push(format!(
+                        "{path}.{n}: no length bound; encoded up to length {fit} (overflow is detected)"
+                    ));
+                }
+                Ok(())
+            }
             Ty::Fun(kv) => kv
                 .iter_mut()
                 .try_for_each(|(k, t)| t.close_in(slack, &format!("{path}[{k}]"), notes, room)),

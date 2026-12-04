@@ -1530,6 +1530,18 @@ pub(crate) fn cv_tla(c: &CV) -> String {
 }
 
 /// The `Visit` calls that rebuild constant `c`
+/// The branches of a variant record's shapes that are plain values rather than field sets,
+/// each visiting its value when the shape index `k{l}` names it, ahead of the record branch
+fn var_atoms(shapes: &[CV], l: usize, o: &mut String) {
+    for (i, sh) in shapes.iter().enumerate() {
+        if crate::ty::is_atom_shape(sh) {
+            write!(o, "if k{l} == {i} {{ ").unwrap();
+            cv_calls(sh, o);
+            o.push_str("} else ");
+        }
+    }
+}
+
 fn cv_calls(c: &CV, o: &mut String) {
     match c {
         CV::Bool(b) => write!(o, "v.boolean({b}); ").unwrap(),
@@ -1696,10 +1708,12 @@ fn ty_calls(t: &Ty, raw: &str, l: usize, us: &mut Univs, o: &mut String) -> usiz
             let sw = crate::ty::clog2(shapes.len() as u128);
             write!(
                 o,
-                "{{ let r{l}: u64 = {raw}; let k{l} = r{l} & {:#x}; v.open(Kind::Rec); ",
+                "{{ let r{l}: u64 = {raw}; let k{l} = r{l} & {:#x}; ",
                 mask(sw)
             )
             .unwrap();
+            var_atoms(&shapes.list, l, o);
+            o.push_str("{ v.open(Kind::Rec); ");
             let mut off = sw;
             let mut d = 0;
             for (n, ft) in fields {
@@ -1726,7 +1740,7 @@ fn ty_calls(t: &Ty, raw: &str, l: usize, us: &mut Univs, o: &mut String) -> usiz
                 o.push_str("} ");
                 off += fw;
             }
-            o.push_str("v.close(); } ");
+            o.push_str("v.close(); } } ");
             1 + d
         }
         Ty::Map { keys, val } => {
@@ -2020,7 +2034,9 @@ fn v_calls(v: &V, l: usize, us: &mut Univs, o: &mut String) -> usize {
         }
         // the field-set index says which fields the record has, as in a packed `Ty::Var`
         V::Var(u, code, fs) => {
-            write!(o, "{{ let k{l}: u64 = {code}; v.open(Kind::Rec); ").unwrap();
+            write!(o, "{{ let k{l}: u64 = {code}; ").unwrap();
+            var_atoms(&u.list, l, o);
+            o.push_str("{ v.open(Kind::Rec); ");
             let mut d = 0;
             for (n, x) in fs {
                 let has: Vec<String> = u
@@ -2043,7 +2059,7 @@ fn v_calls(v: &V, l: usize, us: &mut Univs, o: &mut String) -> usize {
                 d = d.max(v_calls(x, l + 1, us, o));
                 o.push_str("} ");
             }
-            o.push_str("v.close(); } ");
+            o.push_str("v.close(); } } ");
             1 + d
         }
         // the arena knows the value's shape; `dyn_visit` walks it

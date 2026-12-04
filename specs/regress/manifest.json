@@ -5575,6 +5575,538 @@
           "result": "evaluation error"
         }
       ]
+    },
+    {
+      "path": "specs/regress/SnapshotFold.tla",
+      "models": [
+        {
+          "path": "specs/regress/SnapshotFold.cfg",
+          "result": "success",
+          "distinctStates": 860,
+          "totalStates": 1763,
+          "stateDepth": 9
+        },
+        {
+          "path": "specs/regress/SnapshotFoldUnfair.cfg",
+          "result": "liveness failure: Terminates"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarNullFunEq.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarNullFunEq.cfg",
+          "result": "success",
+          "distinctStates": 132,
+          "totalStates": 8582,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/FoldRegisterOrder.tla",
+      "models": [
+        {
+          "path": "specs/regress/FoldRegisterOrder.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/FoldSkippedCall.tla",
+      "models": [
+        {
+          "path": "specs/regress/FoldSkippedCall.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 6,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/FoldBaseUnreached.tla",
+      "models": [
+        {
+          "path": "specs/regress/FoldBaseUnreached.cfg",
+          "result": "success",
+          "distinctStates": 4,
+          "totalStates": 8,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarModelJoin.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarModelJoin.cfg",
+          "result": "success",
+          "distinctStates": 268,
+          "totalStates": 17960,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarModelSelect.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarModelSelect.cfg",
+          "result": "success",
+          "distinctStates": 264,
+          "totalStates": 17164,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/EnumExceptKinds.tla",
+      "models": [
+        {
+          "path": "specs/regress/EnumExceptKinds.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 7,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarNullDomain.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarNullDomain.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarMapCoerce.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarMapCoerce.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/FoldMixedSet.tla",
+      "models": [
+        {
+          "path": "specs/regress/FoldMixedSet.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/FoldOverrideEffects.tla",
+      "models": [
+        {
+          "path": "specs/regress/FoldOverrideEffects.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/FoldOverrideLazy.tla",
+      "models": [
+        {
+          "path": "specs/regress/FoldOverrideLazy.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/EnumExceptIndexEffect.tla",
+      "models": [
+        {
+          "path": "specs/regress/EnumExceptIndexEffect.cfg",
+          "result": "safety failure: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarTupleEq.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarTupleEq.cfg",
+          "result": "success",
+          "distinctStates": 66,
+          "totalStates": 4291,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarFunctionSet.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarFunctionSet.cfg",
+          "result": "success",
+          "distinctStates": 66,
+          "totalStates": 4291,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarMixedField.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarMixedField.cfg",
+          "result": "success",
+          "distinctStates": 67,
+          "totalStates": 4423,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarSelectProduct.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarSelectProduct.cfg",
+          "result": "success",
+          "distinctStates": 132,
+          "totalStates": 8582,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarExceptDynamicKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarExceptDynamicKey.cfg",
+          "result": "success",
+          "distinctStates": 132,
+          "totalStates": 8714,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/EnumExceptDomain.tla",
+      "models": [
+        {
+          "path": "specs/regress/EnumExceptDomain.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 7,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarInternEq.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarInternEq.cfg",
+          "result": "success",
+          "distinctStates": 132,
+          "totalStates": 198,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarRecExceptKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarRecExceptKey.cfg",
+          "result": "success",
+          "distinctStates": 132,
+          "totalStates": 8582,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/FoldMixedNested.tla",
+      "models": [
+        {
+          "path": "specs/regress/FoldMixedNested.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarRecordTuple.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarRecordTuple.cfg",
+          "result": "success",
+          "distinctStates": 66,
+          "totalStates": 4291,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ExceptMixedKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/ExceptMixedKey.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ExceptGuardedReplacement.tla",
+      "models": [
+        {
+          "path": "specs/regress/ExceptGuardedReplacement.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 7,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ExceptNestedFailed.tla",
+      "models": [
+        {
+          "path": "specs/regress/ExceptNestedFailed.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 7,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarInternDomain.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarInternDomain.cfg",
+          "result": "success",
+          "distinctStates": 132,
+          "totalStates": 198,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ExceptNullableNestedKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/ExceptNullableNestedKey.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ExceptNestedKeyClash.tla",
+      "models": [
+        {
+          "path": "specs/regress/ExceptNestedKeyClash.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/FoldMixedNestedUnreached.tla",
+      "models": [
+        {
+          "path": "specs/regress/FoldMixedNestedUnreached.cfg",
+          "result": "success",
+          "distinctStates": 1,
+          "totalStates": 2,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/FoldDisjointNested.tla",
+      "models": [
+        {
+          "path": "specs/regress/FoldDisjointNested.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ExceptAbsentReplacement.tla",
+      "models": [
+        {
+          "path": "specs/regress/ExceptAbsentReplacement.cfg",
+          "result": "success",
+          "distinctStates": 3,
+          "totalStates": 7,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/ExceptOnlyBadReplacement.tla",
+      "models": [
+        {
+          "path": "specs/regress/ExceptOnlyBadReplacement.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarRuntimeTuple.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarRuntimeTuple.cfg",
+          "result": "success",
+          "distinctStates": 132,
+          "totalStates": 8582,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarRuntimeTupleRight.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarRuntimeTupleRight.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarRuntimeTupleEq.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarRuntimeTupleEq.cfg",
+          "result": "success",
+          "distinctStates": 132,
+          "totalStates": 8582,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarRuntimeTupleEqRight.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarRuntimeTupleEqRight.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarTransferShape.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarTransferShape.cfg",
+          "result": "success",
+          "distinctStates": 4289,
+          "totalStates": 8514,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RecordKeyExcept.tla",
+      "models": [
+        {
+          "path": "specs/regress/RecordKeyExcept.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 4,
+          "stateDepth": 1
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SeqAbsentReplacement.tla",
+      "models": [
+        {
+          "path": "specs/regress/SeqAbsentReplacement.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/SeqFunctionModelKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/SeqFunctionModelKey.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarPackedTuple.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarPackedTuple.cfg",
+          "result": "success",
+          "distinctStates": 66,
+          "totalStates": 4291,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarPackedTupleRight.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarPackedTupleRight.cfg",
+          "result": "success",
+          "distinctStates": 66,
+          "totalStates": 4291,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarPackedTupleStop.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarPackedTupleStop.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/VarPackedTupleLeftStop.tla",
+      "models": [
+        {
+          "path": "specs/regress/VarPackedTupleLeftStop.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RecordPackedSequenceKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/RecordPackedSequenceKey.cfg",
+          "result": "success",
+          "distinctStates": 2,
+          "totalStates": 3,
+          "stateDepth": 2
+        }
+      ]
+    },
+    {
+      "path": "specs/regress/RuntimeTupleModelKey.tla",
+      "models": [
+        {
+          "path": "specs/regress/RuntimeTupleModelKey.cfg",
+          "result": "evaluation error: Inv"
+        }
+      ]
     }
   ]
 }

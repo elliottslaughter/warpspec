@@ -143,6 +143,13 @@ fn ty(t: &Ty, us: &mut Univs) -> desc::Ty {
                     ty: ty(ft, us),
                 })
                 .collect(),
+            atoms: shapes
+                .list
+                .iter()
+                .enumerate()
+                .filter(|(_, sh)| crate::ty::is_atom_shape(sh))
+                .map(|(i, sh)| (i as u64, value(sh)))
+                .collect(),
         },
         Ty::Map { keys, val } => desc::Ty::Dom(desc::Dom {
             univ: us.ix(keys),

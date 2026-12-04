@@ -1241,7 +1241,7 @@ impl<'a> Gen<'a> {
         env: &Env<'a>,
         f: &str,
         key: &V,
-        rest: &'a [PathEl],
+        rest: &[V],
         e: &'a Ast,
     ) -> R<V> {
         let k = self.lift(cx, key)?;
@@ -1249,7 +1249,7 @@ impl<'a> Gen<'a> {
         let has = self.h_call(cx, "bool", "mem", &format!("{k}, {dom}"));
         let upd = Self::under(cx, &has, true, |cx| -> R<String> {
             let old = self.h_call(cx, "u32", "apply", &format!("{f}, {k}"));
-            let new = self.except(cx, env, V::H(old), rest, e)?;
+            let new = self.except_at(cx, env, V::H(old), rest, e)?;
             let nh = self.lift(cx, &new)?;
             Ok(self.h_call(cx, "u32", "except", &format!("{f}, {k}, {nh}")))
         })?;

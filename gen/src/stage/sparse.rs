@@ -275,7 +275,13 @@ impl Gen<'_> {
                 continue;
             }
             let mut ok = self.eq(cx, &shape, &C(sh.clone()))?;
-            for n in sh.elems()? {
+            // a model value the record may be instead has no fields to fit
+            let names = if crate::ty::is_atom_shape(&sh) {
+                vec![]
+            } else {
+                sh.elems()?
+            };
+            for n in names {
                 let CV::Str(n) = n else {
                     return Err(format!("a field set holding {n:?}"));
                 };
@@ -1501,7 +1507,7 @@ fn set_kind(x: &V) -> Option<Class> {
 /// A value of an enum of compound values, or a variant record, whose choice only the run
 /// knows: the runtime value that picks the choice, and each choice as (the constant that
 /// picks it, the value it then is). An enum's choices are its values; a variant record's are
-/// its field sets, with the record of those fields
+/// its field sets, with the record of those fields, and the model values it may be instead
 fn alternatives(x: &V) -> Option<(V, Vec<(CV, V)>)> {
     if let V::E(u, _) = x {
         // an enum of scalars clashes as one class, which `Class` reads off it
@@ -1518,6 +1524,11 @@ fn alternatives(x: &V) -> Option<(V, Vec<(CV, V)>)> {
     let shape = V::E(u.clone(), c.clone());
     let mut out = Vec::new();
     for sh in &u.list {
+        // a model value the record may be instead is itself
+        if crate::ty::is_atom_shape(sh) {
+            out.push((sh.clone(), V::C(sh.clone())));
+            continue;
+        }
         let names = sh.elems().ok()?;
         let view: Vec<(String, V)> = fs
             .iter()

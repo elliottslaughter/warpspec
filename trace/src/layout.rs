@@ -71,10 +71,13 @@ pub enum Ty {
         elem_bits: u32,
     },
     /// A record whose fields differ between values: the index of its field set in `tag_bits`
-    /// bits, then every field any field set has, a field present when its `shapes` list the index
+    /// bits, then every field any field set has, a field present when its `shapes` list the index.
+    /// An index in `atoms` is a plain value, such as a `NULL` the records stand in for
     Var {
         tag_bits: u32,
         fields: Vec<VarField>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        atoms: Vec<(u64, Val)>,
     },
     /// A record or function with a fixed domain, its members packed in order from bit 0
     Map(Map<Field>),
@@ -354,7 +357,9 @@ impl Layout {
                 }
                 self.check_ty(elem)
             }
-            Ty::Var { tag_bits, fields } => {
+            Ty::Var {
+                tag_bits, fields, ..
+            } => {
                 let total = fields.iter().try_fold(u64::from(*tag_bits), |t, f| {
                     t.checked_add(u64::from(f.bits))
                 });
@@ -473,8 +478,15 @@ impl Layout {
                         .collect(),
                 )
             }
-            Ty::Var { tag_bits, fields } => {
+            Ty::Var {
+                tag_bits,
+                fields,
+                atoms,
+            } => {
                 let k = bits(raw, 0, *tag_bits);
+                if let Some((_, v)) = atoms.iter().find(|(i, _)| u128::from(*i) == k) {
+                    return v.clone();
+                }
                 let mut off = *tag_bits;
                 let mut out = Vec::new();
                 for f in fields {
@@ -721,6 +733,7 @@ mod tests {
                                 ty: Ty::Bool,
                             },
                         ],
+                        atoms: vec![],
                     },
                 },
             },

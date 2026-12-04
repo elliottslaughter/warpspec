@@ -768,6 +768,10 @@ impl<'a> Gen<'a> {
             V::Var(u, c, fields) => {
                 for (j, shape) in u.list.iter().enumerate() {
                     let g = self.both(cx, on, &format!("{c} == {j}u64"));
+                    if crate::ty::is_atom_shape(shape) {
+                        self.put(cx, o, &g, &tlc_text(shape));
+                        continue;
+                    }
                     let kv: Vec<(CV, V)> = fields
                         .iter()
                         .filter(|(n, _)| CV::Str(n.clone()).member(shape).unwrap_or(false))

@@ -256,7 +256,15 @@ impl Emit<'_> {
             Ty::Dyn => false,
             Ty::Int { .. } | Ty::Bool => true,
             Ty::Enum(u) | Ty::Set(u) => is_id(&remap(u, self.p, path)?),
-            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => {
+            // a shape that is a model value, rather than a field set, moves with its image
+            Ty::Var { shapes, fields } => {
+                let mut all = is_id(&remap(shapes, self.p, path)?);
+                for (n, t) in fields {
+                    all &= self.fixed(t, &format!("{path}.{n}"))?;
+                }
+                all
+            }
+            Ty::Rec(fs) => {
                 let mut all = true;
                 for (n, t) in fs {
                     all &= self.fixed(t, &format!("{path}.{n}"))?;
@@ -296,7 +304,16 @@ impl Emit<'_> {
             // the image of handle 0 is some other value's handle
             Ty::Dyn => true,
             Ty::Enum(u) => remap(u, self.p, path)?.first().is_some_and(|&j| j != 0),
-            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => {
+            Ty::Var { shapes, fields } => {
+                let mut any = remap(shapes, self.p, path)?
+                    .first()
+                    .is_some_and(|&j| j != 0);
+                for (n, t) in fields {
+                    any |= self.reads_conds(t, &format!("{path}.{n}"))?;
+                }
+                any
+            }
+            Ty::Rec(fs) => {
                 let mut any = false;
                 for (n, t) in fs {
                     any |= self.reads_conds(t, &format!("{path}.{n}"))?;
@@ -424,7 +441,21 @@ impl Emit<'_> {
             }
             Ty::Var { shapes, fields } => {
                 let sw = crate::ty::clog2(shapes.len() as u128);
-                self.copy(&sub(a, 0, sw), &sub(b, 0, sw));
+                let m = remap(shapes, self.p, path)?;
+                if is_id(&m) {
+                    self.copy(&sub(a, 0, sw), &sub(b, 0, sw));
+                } else {
+                    // a shape that is a symmetric model value takes its image's index, as
+                    // an enum's code does; field sets name strings, which stay put
+                    let (tab, zero) = self.table(&m, sw);
+                    let conds = if zero { Vec::new() } else { conds.to_vec() };
+                    self.looks.push(Look {
+                        src: sub(a, 0, sw),
+                        dst: sub(b, 0, sw),
+                        tab,
+                        conds,
+                    });
+                }
                 let mut off = sw;
                 for (n, ft) in fields {
                     let fw = ft.width()?;
