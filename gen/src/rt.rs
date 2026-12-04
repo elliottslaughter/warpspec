@@ -467,12 +467,12 @@ impl<'a> Gen<'a> {
         // each read is its own call, so a write between two reads is seen; in Next a read the
         // slots of one state share reads once, as TLC evaluates a shared prefix once
         let fx = self.fx_id(cx);
-        let has = self.fresh(cx, "bool", format!("rt::reg_has({fx}u64, {i}i64)"));
+        let has = self.fresh(cx, "bool", format!("rt::reg_has({fx}, {i}i64)"));
         self.check(cx, has, Kind::Error);
         Ok(V::I(self.fresh(
             cx,
             "i64",
-            format!("rt::reg_get({fx}u64, {i}i64)"),
+            format!("rt::reg_get({fx}, {i}i64)"),
         )))
     }
 
@@ -521,7 +521,7 @@ impl<'a> Gen<'a> {
             let t = self.fresh(
                 cx,
                 "u64",
-                format!("rt::reg_set({on}, {fx}u64, {i}i64, {code})"),
+                format!("rt::reg_set({on}, {fx}, {i}i64, {code})"),
             );
             cx.effects.push_run(t);
         }
@@ -553,7 +553,7 @@ impl<'a> Gen<'a> {
             return Ok(());
         };
         let fx = self.fx_id(cx);
-        let tok = self.fresh(cx, "u64", format!("rt::pr_begin({on}, {fx}u64)"));
+        let tok = self.fresh(cx, "u64", format!("rt::pr_begin({on}, {fx})"));
         let mut o = Out {
             tok,
             text: String::new(),
@@ -589,14 +589,18 @@ impl<'a> Gen<'a> {
         Ok(fires)
     }
 
-    /// The number the runtime knows an effect in Next by, so a branch that shares it with an
-    /// earlier one does not repeat it from the same state; 0 elsewhere, where each
-    /// evaluation is its own
-    fn fx_id(&self, cx: &Cx) -> u64 {
-        if cx.when == When::Next {
-            self.rt.next_fx()
-        } else {
-            0
+    /// The code of the number the runtime knows an effect in Next by, so a branch that shares
+    /// it with an earlier one does not repeat it from the same state; 0 elsewhere, where each
+    /// evaluation is its own. Inside a runtime loop the number is mixed with the iteration's,
+    /// since each iteration evaluates the effect again
+    fn fx_id(&self, cx: &Cx) -> String {
+        if cx.when != When::Next {
+            return "0u64".into();
+        }
+        let id = self.rt.next_fx();
+        match &cx.fx_salt {
+            Some(salt) => format!("rt::fx_at({id}u64, {salt})"),
+            None => format!("{id}u64"),
         }
     }
 
@@ -757,6 +761,9 @@ impl<'a> Gen<'a> {
             }
             V::Map { .. } => {
                 return Err("printing a function whose domain varies is not supported".into());
+            }
+            V::H(_) => {
+                return Err("printing a value held in the interned arena is not supported".into());
             }
             V::Var(u, c, fields) => {
                 for (j, shape) in u.list.iter().enumerate() {

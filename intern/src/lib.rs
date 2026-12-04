@@ -20,12 +20,14 @@
 //! under the same handles
 //!
 //! The operators (`rt_*`) follow TLC's evaluation, errors included ([`RtError`]), and have
-//! C counterparts in [`ffi`] for models compiled to C or by Cranelift
+//! C counterparts in [`ffi`] for models compiled to C or by Cranelift. [`gm`] is the runtime
+//! that models `tla-gpu-gen` generates call for state variables holding interned values
 
 mod arena;
 mod error;
 pub mod ffi;
 mod fmt;
+pub mod gm;
 mod ops;
 mod order;
 mod snapshot;
@@ -33,9 +35,9 @@ mod symmetry;
 mod table;
 mod value;
 
-pub use arena::{ArenaConfig, InternArena, MAX_SUBSET_BASE};
+pub use arena::{ArenaConfig, InternArena, MAX_SUBSET_BASE, NameOrder};
 pub use error::{Rt, RtError, RtStatus};
 pub use fmt::{is_name, str_lit, write_str_lit};
-pub use snapshot::{Snapshot, SnapshotError};
+pub use snapshot::{Name, Snapshot, SnapshotError};
 pub use symmetry::{Perm, Permuter};
 pub use value::{ArenaVal, DynVal, Handle, ModelId, StrId};

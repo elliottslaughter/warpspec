@@ -31,3 +31,6 @@ warpspec-lir = { path = "../lir" }
 # the state layout descriptor written beside the MSL lowering, which the Metal backend decodes
 # counterexample states with
 warpspec-trace = { path = "../trace" }
+# the arena a variable with no packed shape holds handles into: the generator interns the
+# model's constants in its own arena to learn the ids it writes into the model
+warpspec-intern = { path = "../intern" }

@@ -125,6 +125,7 @@ fn apply_sym(s: &Sym, p: &Perm) -> Sym {
 /// a value is stored, so two leaves that differ only in it can trade bits
 fn encoding(t: &Ty) -> Ty {
     match t {
+        Ty::Dyn => Ty::Dyn,
         Ty::Int { lo, hi, .. } => Ty::Int {
             lo: *lo,
             hi: *hi,
@@ -202,6 +203,8 @@ struct Emit<'a> {
     /// (destination word, source word, distance) -> the source bits moved that far
     shifts: BTreeMap<(usize, usize, i32), u64>,
     looks: Vec<Look>,
+    /// handles into the interned arena, permuted there (`tab` unused)
+    dyns: Vec<Look>,
     /// remap tables, flat, shared across fields and elements by contents
     tables: &'a mut HashMap<Vec<u64>, u32>,
     flat: &'a mut Vec<u64>,
@@ -249,6 +252,8 @@ impl Emit<'_> {
     /// fixes can still be one whose image is missing
     fn fixed(&self, t: &Ty, path: &str) -> R<bool> {
         Ok(match t {
+            // a handle's value is only in the arena, which `canon` permutes at run time
+            Ty::Dyn => false,
             Ty::Int { .. } | Ty::Bool => true,
             Ty::Enum(u) | Ty::Set(u) => is_id(&remap(u, self.p, path)?),
             Ty::Rec(fs) | Ty::Var { fields: fs, .. } => {
@@ -288,6 +293,8 @@ impl Emit<'_> {
         }
         Ok(match t {
             Ty::Int { .. } | Ty::Bool | Ty::Set(_) => false,
+            // the image of handle 0 is some other value's handle
+            Ty::Dyn => true,
             Ty::Enum(u) => remap(u, self.p, path)?.first().is_some_and(|&j| j != 0),
             Ty::Rec(fs) | Ty::Var { fields: fs, .. } => {
                 let mut any = false;
@@ -319,6 +326,12 @@ impl Emit<'_> {
         }
         match t {
             Ty::Int { .. } | Ty::Bool => self.copy(a, b),
+            Ty::Dyn => self.dyns.push(Look {
+                src: *a,
+                dst: *b,
+                tab: 0,
+                conds: conds.to_vec(),
+            }),
             Ty::Enum(u) => {
                 let m = remap(u, self.p, path)?;
                 let (tab, zero) = self.table(&m, a.width);
@@ -623,6 +636,9 @@ struct Tables {
     look_at: Vec<usize>,
     /// (source word, source bit, width, destination bit, table, first condition, end)
     looks: Vec<(usize, u32, u32, u32, u32, usize, usize)>,
+    dyn_at: Vec<usize>,
+    /// (source word, source bit, destination bit, first condition, end)
+    dyns: Vec<(usize, u32, u32, usize, usize)>,
     conds: Vec<Cond>,
     cond_ix: HashMap<Vec<Cond>, usize>,
 }
@@ -649,6 +665,7 @@ impl Tables {
         for w in 0..words {
             self.shift_at.push(self.shifts.len());
             self.look_at.push(self.looks.len());
+            self.dyn_at.push(self.dyns.len());
             for (&(_, sw, d), &mask) in e.shifts.range((w, 0, i32::MIN)..=(w, usize::MAX, i32::MAX))
             {
                 let (l, r) = if d >= 0 {
@@ -662,6 +679,10 @@ impl Tables {
                 let (c0, c1) = self.conds(&l.conds);
                 self.looks
                     .push((l.src.w, l.src.off, l.src.width, l.dst.off, l.tab, c0, c1));
+            }
+            for l in e.dyns.iter().filter(|l| l.dst.w == w) {
+                let (c0, c1) = self.conds(&l.conds);
+                self.dyns.push((l.src.w, l.src.off, l.dst.off, c0, c1));
             }
         }
     }
@@ -702,6 +723,7 @@ pub fn canon_src(layout: &Layout, group: &[Perm]) -> R<String> {
             p,
             shifts: BTreeMap::new(),
             looks: Vec::new(),
+            dyns: Vec::new(),
             tables: &mut tables,
             flat: &mut flat,
         };
@@ -712,6 +734,8 @@ pub fn canon_src(layout: &Layout, group: &[Perm]) -> R<String> {
     }
     t.shift_at.push(t.shifts.len());
     t.look_at.push(t.looks.len());
+    t.dyn_at.push(t.dyns.len());
+    let interned = !t.dyns.is_empty();
 
     let mut o = String::new();
     let hex = |m: u64| format!("{m:#x}");
@@ -787,6 +811,9 @@ pub fn canon_src(layout: &Layout, group: &[Perm]) -> R<String> {
         flat.iter().map(|x| hex(*x)).collect(),
         "0",
     ));
+    if interned {
+        o.push_str(&dyn_src(&t, group));
+    }
     o.push_str(
         r#"
 #[inline(always)]
@@ -832,7 +859,7 @@ pub fn canon(s: &State) -> State {
                 }
                 i += 1;
             }
-            t[w] = x;
+@DYN@            t[w] = x;
             if tie {
                 if x > m[w] {
                     break;
@@ -852,7 +879,89 @@ pub fn canon(s: &State) -> State {
 
 "#,
     );
-    Ok(o)
+    let dyn_loop = if interned {
+        "            x |= sym_dyn(s, k, g);\n"
+    } else {
+        ""
+    };
+    Ok(o.replace("@DYN@", dyn_loop))
+}
+
+/// The tables and code that permute the handles a state holds into the interned arena:
+/// each group element's permutation, built in the arena once, and `sym_dyn`, the handles'
+/// images in word `g` of element `k`'s image. An image the arena cannot build stops the run
+fn dyn_src(t: &Tables, group: &[Perm]) -> String {
+    let mut o = String::new();
+    writeln!(
+        o,
+        "/// Where the permuted handles of word w of element k's image start"
+    )
+    .unwrap();
+    writeln!(
+        o,
+        "const SYM_DYN_AT: [u32; {}] = [{}];",
+        t.dyn_at.len(),
+        row(&t.dyn_at)
+    )
+    .unwrap();
+    writeln!(
+        o,
+        "/// (source word, source bit, destination bit, first condition, end)"
+    )
+    .unwrap();
+    o.push_str(&table_const(
+        "SYM_DYN",
+        "(u32, u32, u32, u32, u32)",
+        t.dyns.iter().map(|x| format!("{x:?}")).collect(),
+        "(0, 0, 0, 0, 0)",
+    ));
+    let perms: Vec<String> = group
+        .iter()
+        .map(|p| {
+            let pairs: Vec<String> = p.iter().map(|(a, b)| format!("({a:?}, {b:?})")).collect();
+            format!("&[{}]", pairs.join(", "))
+        })
+        .collect();
+    writeln!(
+        o,
+        "/// Each group element as pairs of model values\nconst SYM_PERM: [&[(&str, &str)]; {}] = [{}];",
+        perms.len(),
+        perms.join(", ")
+    )
+    .unwrap();
+    o.push_str(
+        r#"
+/// The group's elements as permutations of the arena's model values, built once
+fn sym_perms() -> &'static [::warpspec_intern::Perm] {
+    static P: std::sync::OnceLock<Vec<::warpspec_intern::Perm>> = std::sync::OnceLock::new();
+    P.get_or_init(|| SYM_PERM.iter().map(|p| gm::perm_named(arena(), p)).collect())
+}
+
+/// The permuted handles of word `g` of element `k`'s image of `s`
+#[inline(always)]
+fn sym_dyn(s: &State, k: usize, g: usize) -> u64 {
+    let mut x = 0u64;
+    let mut i = SYM_DYN_AT[g] as usize;
+    while i < SYM_DYN_AT[g + 1] as usize {
+        let (sw, so, dof, c0, c1) = SYM_DYN[i];
+        let mut on = true;
+        let mut c = c0 as usize;
+        while c < c1 as usize {
+            let (cw, co, cwidth, codes) = SYM_COND[c];
+            on &= (codes >> sym_field(s, cw, co, cwidth)) & 1 != 0;
+            c += 1;
+        }
+        if on {
+            let h = sym_field(s, sw, so, 32) as u32;
+            x |= (gm::permute(arena(), h, &sym_perms()[k]) as u64) << dof;
+        }
+        i += 1;
+    }
+    x
+}
+"#,
+    );
+    o
 }
 
 #[cfg(test)]
@@ -892,6 +1001,7 @@ mod tests {
             )],
             words: 4,
             table: Vec::new(),
+            arena_temps: None,
         };
         let group = generators(&[CV::Model("a".into()), CV::Model("b".into())]).unwrap();
         let err = canon_src(&layout(sparse(1, 10000)), &group)

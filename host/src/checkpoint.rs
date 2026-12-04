@@ -29,13 +29,16 @@ use serde_json::{Value, json};
 
 use crate::Totals;
 use crate::cset;
-use crate::generated::{CSet, FpTable, ModelCode, Spec, par_over};
+use crate::generated::{CSet, FpTable, InternHooks, ModelCode, Spec, par_over};
 use crate::spill::{as_bytes, as_bytes_mut, decode};
 
 const MANIFEST: &str = "manifest.json";
 const LOCK: &str = "lock";
 const FORMAT: &str = "warpspec-checkpoint";
 const VERSION: u64 = 1;
+/// The interned-value arena's snapshot in a data directory, for a model whose states hold
+/// handles into it
+const ARENA: &str = "arena.bin";
 /// Words one read or write of a data file moves: 8 MiB
 const BLOCK: usize = 1 << 20;
 /// Seconds between checkpoints without `--checkpoint-interval`
@@ -341,6 +344,8 @@ pub(crate) struct Loaded {
     /// The model's own words per state, which the frontier holds of each
     words: usize,
     seconds: f64,
+    /// The arena snapshot's length and FNV-1a, for a model whose states hold interned handles
+    arena: Option<(u64, u64)>,
 }
 
 impl Loaded {
@@ -438,6 +443,8 @@ pub(crate) struct Session {
     identity: Value,
     /// The model's own words per state
     words: usize,
+    /// The model's arena, saved with each checkpoint, when its states hold interned handles
+    intern: Option<InternHooks>,
     resume: Option<Loaded>,
     /// `--recover`'s directory and depth, for the report
     resumed: Option<(PathBuf, u64)>,
@@ -681,6 +688,10 @@ fn load(dir: &Path, id: &Value) -> Result<Loaded> {
             states: f.get("states")?.as_u64()?,
             words: usize::try_from(id.get("state_words")?.as_u64()?).ok().filter(|&w| w > 0)?,
             seconds: m.get("milliseconds").and_then(Value::as_u64).unwrap_or(0) as f64 / 1000.0,
+            arena: match m.get("intern") {
+                None => None,
+                Some(a) => Some((a.get("bytes")?.as_u64()?, u64::from_str_radix(a.get("fnv")?.as_str()?, 16).ok()?)),
+            },
         })
     };
     let l = parse().ok_or_else(|| bad(&format!("{MANIFEST} is corrupt: a field is missing or malformed")))?;
@@ -724,6 +735,10 @@ impl Session {
         }
 
         let resume = args.recover.as_deref().map(|d| load(d, &id)).transpose()?;
+        let intern = P::meta().intern;
+        if let Some(l) = &resume {
+            restore_arena(l, intern)?;
+        }
         if !same {
             if dir.join(MANIFEST).exists() {
                 bail!("--checkpoint {}: the directory holds a checkpoint already; resume it with --recover {}, or remove it", dir.display(), dir.display());
@@ -760,6 +775,7 @@ impl Session {
             mode,
             identity: id,
             words: P::words(),
+            intern,
             resumed: resume.as_ref().map(|l| (l.from.clone(), l.tot.depth)),
             prior_s: resume.as_ref().map_or(0.0, |l| l.seconds),
             resume,
@@ -818,6 +834,18 @@ impl Session {
         let mut st = Stage { dir: tmp.clone(), visited: Vec::new(), frontier: None, words: self.words };
         write(&mut st)?;
         let (frontier, states) = st.frontier.take().ok_or_else(|| eyre!("checker error: a checkpoint without its frontier"))?;
+        // the saved states name values by handle, so the arena goes with them; at a level
+        // boundary no thread interns
+        let arena = match self.intern {
+            Some(h) => {
+                let bytes = (h.export)();
+                let mut f = File::create(tmp.join(ARENA)).map_err(|e| eyre!("--checkpoint {}: {e}", tmp.display()))?;
+                f.write_all(&bytes)?;
+                f.sync_all()?;
+                Some(json!({"name": ARENA, "bytes": bytes.len(), "fnv": format!("{:016x}", fnv(&bytes))}))
+            }
+            None => None,
+        };
         sync_dir(&tmp)?;
         rename(&tmp, &data, &self.dir)?;
         let mut fr = frontier.to_json();
@@ -835,6 +863,9 @@ impl Session {
             // a whole number, since a float may not parse back to the bits the checksum saw
             "milliseconds": ((self.prior_s + self.started.elapsed().as_secs_f64()) * 1000.0).round() as u64,
         });
+        if let Some(a) = arena {
+            manifest["intern"] = a;
+        }
         manifest["checksum"] = json!(format!("{:016x}", fnv(canonical(&manifest).as_bytes())));
         let next = self.dir.join(format!("{MANIFEST}.tmp"));
         {
@@ -884,6 +915,26 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     match (fs::canonicalize(a), fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
+    }
+}
+
+/// Restores the arena snapshot a checkpoint of a model with interned states saved, before the
+/// model first uses its arena, so the saved states' handles mean what they meant
+fn restore_arena(l: &Loaded, intern: Option<InternHooks>) -> Result<()> {
+    let bad = |why: String| eyre!("--recover {}: {why}", l.from.display());
+    match (intern, l.arena) {
+        (None, None) => Ok(()),
+        (Some(h), Some((len, sum))) => {
+            let path = l.data.join(ARENA);
+            let bytes = fs::read(&path).map_err(|e| bad(format!("{}: {e}", path.display())))?;
+            if bytes.len() as u64 != len || fnv(&bytes) != sum {
+                return Err(bad(format!("{} is truncated or corrupt", path.display())));
+            }
+
+            (h.install)(&bytes).map_err(|e| bad(format!("restoring the interned values: {e}")))
+        }
+        (Some(_), None) => Err(bad(format!("{MANIFEST} has no interned-value arena, which this model's states need"))),
+        (None, Some(_)) => Err(bad(format!("{MANIFEST} saved an interned-value arena, which this model has none of"))),
     }
 }
 

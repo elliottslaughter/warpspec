@@ -1362,6 +1362,7 @@ dependencies = [
  "clap",
  "color-eyre",
  "serde_json",
+ "warpspec-intern",
  "warpspec-lir",
  "warpspec-modules",
  "warpspec-syntax",
@@ -1377,6 +1378,7 @@ dependencies = [
  "libc",
  "libloading",
  "serde_json",
+ "warpspec-intern",
  "windows-sys 0.61.2",
 ]
 

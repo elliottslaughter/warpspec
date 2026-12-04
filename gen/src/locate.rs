@@ -1,4 +1,4 @@
-//! Where the root module defines an operator, for diagnostics, read
+//! Where the root module declares a variable or defines an operator, for diagnostics, read
 //! from warpspec-syntax's tree of the module: only its top-level units count, so a LET's
 //! local definitions and a proof's DEFINE never stand in for the module's own
 
@@ -9,9 +9,10 @@ use warpspec_lir::gpu::Location;
 use warpspec_syntax::Range;
 use warpspec_syntax::ast::Unit;
 
-/// The root module's top-level definitions, and the file name diagnostics give
+/// The root module's top-level variables and definitions, and the file name diagnostics give
 pub struct Source {
     file: String,
+    variables: HashMap<String, Range>,
     definitions: HashMap<String, Range>,
 }
 
@@ -22,16 +23,25 @@ impl Source {
         let text = std::fs::read_to_string(path).ok()?;
         let stem = path.file_stem()?.to_string_lossy();
         let module = warpspec_syntax::parse(&stem, &text).ok()?;
-        let mut definitions = HashMap::new();
+        let (mut variables, mut definitions) = (HashMap::new(), HashMap::new());
         for unit in &module.units {
-            if let Unit::Def(d) = unit {
-                definitions
-                    .entry(d.name.name.to_string())
-                    .or_insert(d.name.range);
+            match unit {
+                Unit::Variables { names, .. } => {
+                    for n in names {
+                        variables.entry(n.name.to_string()).or_insert(n.range);
+                    }
+                }
+                Unit::Def(d) => {
+                    definitions
+                        .entry(d.name.name.to_string())
+                        .or_insert(d.name.range);
+                }
+                _ => {}
             }
         }
         Some(Self {
             file: path.display().to_string(),
+            variables,
             definitions,
         })
     }
@@ -42,6 +52,11 @@ impl Source {
             line: r.begin_line,
             column: r.begin_col,
         }
+    }
+
+    /// Where `VARIABLE` or `VARIABLES` names `name`
+    pub fn variable(&self, name: &str) -> Option<Location> {
+        self.variables.get(name).map(|r| self.at(r))
     }
 
     /// Where the module defines `name` at its top level: `name ==`, `name(p, q) ==` or
@@ -116,7 +131,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_top_level_definitions() {
+    fn finds_top_level_declarations_and_definitions() {
         let dir = std::env::temp_dir().join(format!("ws-locate-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Spec.tla");
@@ -131,6 +146,10 @@ mod tests {
         .unwrap();
         let src = Source::read(&path).expect("parses");
         let loc = |l: Option<Location>| l.map(|l| (l.line, l.column));
+        assert_eq!(loc(src.variable("x")), Some((3, 11)));
+        assert_eq!(loc(src.variable("box")), Some((4, 3)));
+        assert_eq!(loc(src.variable("Inc")), None);
+        assert_eq!(loc(src.variable("n")), None);
         assert_eq!(loc(src.definition("Inc")), Some((6, 1)));
         assert_eq!(loc(src.definition("f")), Some((7, 1)));
         assert_eq!(loc(src.definition("Live")), Some((8, 1)));

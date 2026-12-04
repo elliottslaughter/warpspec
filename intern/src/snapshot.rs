@@ -9,10 +9,17 @@
 //! The byte form ends in a checksum of everything before it, so a damaged snapshot is
 //! refused rather than misread, even when the damage leaves it well formed. Values are not
 //! re-sorted, so a snapshot must come from [`InternArena::export_arena`]
+//!
+//! Each string and model value keeps its rank in TLC's order, so names first interned
+//! while checking keep the order they were interned in after a restore
 
+use std::collections::HashSet;
 use std::fmt;
+use std::sync::atomic::AtomicU32;
 
-use crate::arena::{ArenaConfig, InternArena, STR_SHARD_BITS, hash_bytes};
+use crate::arena::{
+    ArenaConfig, InternArena, NameOrder, Named, STR_SHARD_BITS, hash_bytes, hash_str,
+};
 use crate::value::{ArenaVal, Handle, Key, ModelId, StrId};
 
 /// A consistent copy of an arena's contents
@@ -20,11 +27,34 @@ use crate::value::{ArenaVal, Handle, Key, ModelId, StrId};
 pub struct Snapshot {
     pub config: ArenaConfig,
     /// Model value names in id order
-    pub models: Vec<String>,
+    pub models: Vec<Name>,
     /// Each string shard's strings in index order
-    pub strs: Vec<Vec<String>>,
+    pub strs: Vec<Vec<Name>>,
     /// Each value shard's values in index order
     pub vals: Vec<Vec<ArenaVal>>,
+}
+
+/// A string or model value name and its rank in TLC's order
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Name {
+    pub text: String,
+    pub rank: u32,
+}
+
+impl Name {
+    fn of(n: &Named) -> Self {
+        Name {
+            text: n.text.to_string(),
+            rank: n.rank,
+        }
+    }
+
+    fn named(&self) -> Named {
+        Named {
+            text: self.text.as_str().into(),
+            rank: self.rank,
+        }
+    }
 }
 
 /// A snapshot that cannot be imported
@@ -48,7 +78,7 @@ fn bad(m: impl Into<String>) -> SnapshotError {
 type Hashes = Vec<Vec<Option<Option<(u64, bool)>>>>;
 
 const MAGIC: &[u8; 8] = b"WSARENA\0";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// Keeps the checksum's hash apart from content hashes
 const CHECKSUM_TAG: u64 = 0x534e_4150;
@@ -69,7 +99,7 @@ impl InternArena {
             models: self
                 .models
                 .shard_entries(0, ml[0])
-                .map(|e| e.value.to_string())
+                .map(|e| Name::of(&e.value))
                 .collect(),
             strs: sl
                 .iter()
@@ -77,7 +107,7 @@ impl InternArena {
                 .map(|(s, &n)| {
                     self.strs
                         .shard_entries(s, n)
-                        .map(|e| e.value.to_string())
+                        .map(|e| Name::of(&e.value))
                         .collect()
                 })
                 .collect(),
@@ -94,29 +124,52 @@ impl InternArena {
         }
     }
 
-    /// An arena holding exactly a snapshot's contents, under the same handles
-    pub fn import_arena(snap: &Snapshot) -> Result<InternArena, SnapshotError> {
+    /// An arena holding exactly a snapshot's contents, under the same handles, ordering
+    /// names as `order` does: the order of the arena the snapshot was taken from, which its
+    /// sets and records are sorted in
+    pub fn import_arena(snap: &Snapshot, order: NameOrder) -> Result<InternArena, SnapshotError> {
         if snap.config.shard_bits > 16 {
             return Err(bad("more than 2^16 shards"));
         }
         let mut a = InternArena::empty(snap.config);
+        a.order = order;
         if snap.vals.len() != a.vals.shard_count() || snap.strs.len() != a.strs.shard_count() {
             return Err(bad("shard counts differ from the configuration"));
         }
+        let mut ranks = Ranks::new(&a.order);
         for (i, name) in snap.models.iter().enumerate() {
-            let m = a.model_id(name).map_err(|e| bad(e.to_string()))?;
-            if m.0 as usize != i {
-                return Err(bad(format!("model value {name} is listed twice")));
+            ranks.check(name)?;
+            let m = a
+                .models
+                .intern(
+                    hash_str(&name.text),
+                    &*name.text,
+                    |n, t| &*n.text == t,
+                    || name.named(),
+                )
+                .map_err(|_| bad("more model values than a table holds"))?;
+            if m != (i as u32, true) {
+                return Err(bad(format!("model value {} is listed twice", name.text)));
             }
         }
         for (s, shard) in snap.strs.iter().enumerate() {
-            for (i, text) in shard.iter().enumerate() {
-                let id = a.str_id(text).map_err(|e| bad(e.to_string()))?;
-                if id.0 != ((i as u32) << STR_SHARD_BITS) | s as u32 {
-                    return Err(bad(format!("string {text:?} is out of place")));
+            for (i, name) in shard.iter().enumerate() {
+                ranks.check(name)?;
+                let id = a
+                    .strs
+                    .intern(
+                        hash_str(&name.text),
+                        &*name.text,
+                        |n, t| &*n.text == t,
+                        || name.named(),
+                    )
+                    .map_err(|_| bad("more strings than a table holds"))?;
+                if id != (((i as u32) << STR_SHARD_BITS) | s as u32, true) {
+                    return Err(bad(format!("string {:?} is out of place", name.text)));
                 }
             }
         }
+        a.next_rank = AtomicU32::new(ranks.next);
         let bits = snap.config.shard_bits;
         let at = |h: Handle| -> Option<(usize, usize)> {
             let (s, i) = a.vals.split(h.0);
@@ -178,7 +231,7 @@ impl InternArena {
         match v {
             ArenaVal::Set(xs) => self.in_stored_order(xs.iter().copied()),
             ArenaVal::Record(fs) => {
-                !fs.is_empty() && fs.windows(2).all(|w| self.str(w[0].0) < self.str(w[1].0))
+                !fs.is_empty() && fs.windows(2).all(|w| self.str_cmp(w[0].0, w[1].0).is_lt())
             }
             ArenaVal::Func(kv) => {
                 let on_1_to_n = kv.iter().enumerate().all(|(i, &(k, _))| {
@@ -195,6 +248,40 @@ impl InternArena {
             ArenaVal::Bool(_) | ArenaVal::Int(_) | ArenaVal::Str(_) | ArenaVal::Model(_) => true,
             ArenaVal::Seq(_) => true,
         }
+    }
+}
+
+/// The ranks a snapshot's names take, checked against the order it is imported under: a
+/// name the order knows has its rank there, and every other name a distinct rank after
+struct Ranks<'o> {
+    order: &'o NameOrder,
+    seen: HashSet<u32>,
+    /// One past the highest rank taken by a name the order does not know
+    next: u32,
+}
+
+impl<'o> Ranks<'o> {
+    fn new(order: &'o NameOrder) -> Self {
+        Ranks {
+            order,
+            seen: HashSet::new(),
+            next: order.first_new(),
+        }
+    }
+
+    fn check(&mut self, name: &Name) -> Result<(), SnapshotError> {
+        let ok = match self.order.rank(&name.text) {
+            Some(r) => r == name.rank,
+            None => name.rank >= self.order.first_new() && self.seen.insert(name.rank),
+        };
+        if !ok {
+            return Err(bad(format!(
+                "{:?} ranks {} in an order that does not place it there",
+                name.text, name.rank
+            )));
+        }
+        self.next = self.next.max(name.rank.saturating_add(1));
+        Ok(())
     }
 }
 
@@ -270,6 +357,11 @@ impl Out {
         self.0.extend_from_slice(s.as_bytes());
     }
 
+    fn name(&mut self, n: &Name) {
+        self.str(&n.text);
+        self.u32(n.rank);
+    }
+
     fn handles(&mut self, xs: &[Handle]) {
         self.len(xs.len());
         for x in xs {
@@ -315,6 +407,13 @@ impl<'a> In<'a> {
         String::from_utf8(self.take(n)?.to_vec()).map_err(|_| bad("a string is not UTF-8"))
     }
 
+    fn name(&mut self) -> Result<Name, SnapshotError> {
+        Ok(Name {
+            text: self.str()?,
+            rank: self.u32()?,
+        })
+    }
+
     fn handles(&mut self) -> Result<Box<[Handle]>, SnapshotError> {
         let n = self.len(4)?;
         (0..n).map(|_| Ok(Handle(self.u32()?))).collect()
@@ -332,13 +431,13 @@ impl Snapshot {
         o.u32(self.config.shard_capacity);
         o.len(self.models.len());
         for m in &self.models {
-            o.str(m);
+            o.name(m);
         }
         o.len(self.strs.len());
         for shard in &self.strs {
             o.len(shard.len());
             for s in shard {
-                o.str(s);
+                o.name(s);
             }
         }
         o.len(self.vals.len());
@@ -415,10 +514,10 @@ impl Snapshot {
             shard_bits: r.u32()?,
             shard_capacity: r.u32()?,
         };
-        let models = (0..r.len(4)?).map(|_| r.str()).collect::<Result<_, _>>()?;
+        let models = (0..r.len(8)?).map(|_| r.name()).collect::<Result<_, _>>()?;
         let mut strs = Vec::new();
         for _ in 0..r.len(4)? {
-            strs.push((0..r.len(4)?).map(|_| r.str()).collect::<Result<_, _>>()?);
+            strs.push((0..r.len(8)?).map(|_| r.name()).collect::<Result<_, _>>()?);
         }
         let mut vals = Vec::new();
         for _ in 0..r.len(4)? {

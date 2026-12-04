@@ -494,6 +494,12 @@ impl InternArena {
         }
     }
 
+    /// `Range(f)` of the CommunityModules: `{f[x] : x \in DOMAIN f}`
+    pub fn rt_range(&self, f: Handle) -> Rt<Handle> {
+        let g = self.fcn(f, "Range")?;
+        self.intern_set((0..g.len()).map(|i| g.val(i)).collect())
+    }
+
     /// `[f EXCEPT ![x] = v]`; with `x` outside `DOMAIN f` the result is `f`, as TLA+
     /// defines it
     pub fn rt_except(&self, f: Handle, x: Handle, v: Handle) -> Rt<Handle> {

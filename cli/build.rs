@@ -1,6 +1,6 @@
 //! Embeds the sources `warpspec check` builds each generated model against: the host driver
-//! crate, the shared model files it includes, the kernel crate for GPU runs and the
-//! generator's bundled modules. Walking the directories, not listing files, keeps a new
+//! crate, the interned-value arena it depends on, the shared model files it includes, the
+//! kernel crate for GPU runs and the generator's bundled modules. Walking the directories, not listing files, keeps a new
 //! file under host/src or kernels/src embedded without touching this script
 
 use std::fmt::Write as _;
@@ -24,6 +24,9 @@ fn main() {
         "kernels/Cargo.toml",
         "kernels/Cargo.lock",
         "kernels/rust-toolchain.toml",
+        "intern/Cargo.toml",
+        // intern/Cargo.toml declares this bench target, so cargo wants the file to exist
+        "intern/benches/intern.rs",
     ] {
         files.push(PathBuf::from(f));
     }
@@ -31,6 +34,7 @@ fn main() {
     // not model/gen/, which only the non-sweep host build lists
     files.extend(walk(&root, "model", false, "rs"));
     files.extend(walk(&root, "host/src", true, "rs"));
+    files.extend(walk(&root, "intern/src", true, "rs"));
     files.extend(walk(&root, "kernels/src", true, "rs"));
     files.extend(walk(&root, "gen/modules", false, "tla"));
     files.sort();
@@ -68,7 +72,13 @@ fn main() {
         &digest[..16]
     )
     .expect("write to a String");
-    for dir in ["model", "host/src", "kernels/src", "gen/modules"] {
+    for dir in [
+        "model",
+        "host/src",
+        "intern/src",
+        "kernels/src",
+        "gen/modules",
+    ] {
         println!("cargo:rerun-if-changed={}", root.join(dir).display());
     }
 

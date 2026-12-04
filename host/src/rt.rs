@@ -147,6 +147,17 @@ pub fn restore(r: &BTreeMap<i64, i64>) {
     *regs() = r.clone();
 }
 
+/// Effect `fx` at iteration `i` of a runtime loop over interned values, which evaluates the
+/// effect once per iteration: a number of its own for each iteration, which the slots that
+/// share the loop still share. The top bit keeps it apart from the generator's numbers and 0
+pub fn fx_at(fx: u64, i: u64) -> u64 {
+    // splitmix64's finalizer over the pair
+    let mut z = fx.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ i.wrapping_add(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) | (1 << 63)
+}
+
 /// Whether effect `fx` happens now: 0 always does, another only the first time while
 /// expanding one state
 fn fresh(fx: u64) -> bool {

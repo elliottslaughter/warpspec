@@ -673,6 +673,10 @@ pub fn file(m: &Model, r: &Report) -> String {
 
 "#,
     );
+    if let Some(p) = &m.intern {
+        o.push_str(&crate::stage::dynv::Seeds::emit(p));
+        o.push('\n');
+    }
     if let Some(rt) = &m.rt {
         // the runner's `models!` puts the checker's runtime beside the model
         o.push_str("use super::ws_rt as rt;\n\n");
@@ -1634,6 +1638,11 @@ pub(crate) fn keys_of(t: &Ty) -> Vec<(CV, &Ty)> {
 fn ty_calls(t: &Ty, raw: &str, l: usize, us: &mut Univs, o: &mut String) -> usize {
     let mask = |w: u32| crate::stage::mask(w);
     match t {
+        // the arena knows the value's shape; `dyn_visit` walks it
+        Ty::Dyn => {
+            write!(o, "dyn_visit(({raw}) as u32, v); ").unwrap();
+            DYN_DEPTH
+        }
         Ty::Int { lo, .. } => {
             write!(o, "v.int(({raw}) as i64 + {}); ", lo.unwrap_or(0)).unwrap();
             0
@@ -1935,6 +1944,9 @@ fn lay_calls(lay: &Lay, l: usize, us: &mut Univs, o: &mut String) -> usize {
     }
 }
 
+/// How deep a trace prints values held as interned handles, whose nesting no type bounds
+const DYN_DEPTH: usize = 256;
+
 /// Decodes `v`, a value as an action stages it rather than as the layout packs it; returns
 /// how deep its `open` calls nest. A set described by runtime parts has no members to list
 fn v_calls(v: &V, l: usize, us: &mut Univs, o: &mut String) -> usize {
@@ -2029,6 +2041,11 @@ fn v_calls(v: &V, l: usize, us: &mut Univs, o: &mut String) -> usize {
             }
             o.push_str("v.close(); } ");
             1 + d
+        }
+        // the arena knows the value's shape; `dyn_visit` walks it
+        V::H(h) => {
+            write!(o, "dyn_visit({h}, v); ").unwrap();
+            DYN_DEPTH
         }
         V::Elems(_) | V::X(_) => unreachable!("show places every runtime set in a universe"),
         V::Sparse(..) | V::RtFun(..) | V::Map { .. } => {
@@ -2148,6 +2165,7 @@ fn trace_module(m: &Model, families: bool) -> String {
         TRACE_MODULE,
         &[
             ("@DEPTH@", &depth.to_string()),
+            ("@DYN@", if m.layout.uses_arena() { DYN_VISIT } else { "" }),
             ("@ARMS@", arms.trim_end()),
             ("@UNIVS@", univs.trim_end()),
             ("@MASK@", mask),
@@ -2159,6 +2177,51 @@ fn trace_module(m: &Model, families: bool) -> String {
         ],
     )
 }
+
+/// The trace module's decoder for a value held as an interned handle, walking the arena
+const DYN_VISIT: &str = r#"
+    /// Decodes the interned value `x` names
+    fn dyn_visit<V: Visit>(x: u32, v: &mut V) {
+        use ::warpspec_intern::{gm, ArenaVal};
+        let a = super::arena();
+        match gm::get(a, x) {
+            ArenaVal::Bool(b) => v.boolean(*b),
+            ArenaVal::Int(i) => v.int(*i as i64),
+            ArenaVal::Str(s) => v.string(gm::str_of(a, *s)),
+            ArenaVal::Model(m) => v.model_value(gm::model_name(a, *m)),
+            ArenaVal::Set(xs) => {
+                v.open(Kind::Set);
+                for x in xs.iter() {
+                    dyn_visit(x.raw(), v);
+                }
+                v.close();
+            }
+            ArenaVal::Seq(xs) => {
+                v.open(Kind::Seq);
+                for x in xs.iter() {
+                    dyn_visit(x.raw(), v);
+                }
+                v.close();
+            }
+            ArenaVal::Record(fs) => {
+                v.open(Kind::Rec);
+                for (n, x) in fs.iter() {
+                    v.field(gm::str_of(a, *n));
+                    dyn_visit(x.raw(), v);
+                }
+                v.close();
+            }
+            ArenaVal::Func(kv) => {
+                v.open(Kind::Fun);
+                for (k, x) in kv.iter() {
+                    dyn_visit(k.raw(), v);
+                    dyn_visit(x.raw(), v);
+                }
+                v.close();
+            }
+        }
+    }
+"#;
 
 /// The `trace` module's fixed part; `trace_module` fills in the model's decoders
 const TRACE_MODULE: &str = r#"
@@ -2204,7 +2267,7 @@ pub mod trace {
     }
 
 @UNIVS@
-
+@DYN@
     /// Writes a decoded value as TLA+ text, the way TLC prints it
     pub struct Text<'a, W: Write> {
         w: &'a mut W,

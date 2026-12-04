@@ -66,6 +66,10 @@ pub enum Ty {
         keys: Rc<Univ>,
         val: Box<Ty>,
     },
+    /// any value, as a 32-bit handle into the model's interned arena (`warpspec_intern::gm`):
+    /// a variable whose values have no packed shape, such as a set over too many values to
+    /// list or records whose fields have no small range. The model then runs on the CPU only
+    Dyn,
 }
 
 /// Where an integer bound came from, which decides what a value past it means
@@ -188,6 +192,11 @@ pub const WIDE_BITS: u32 = 128;
 /// below that a sequence holds what one word fits
 const MIN_UNBOUNDED_SEQ: usize = 8;
 
+/// The suffix of the path under which a staged Next files that it stores a sequence of a
+/// runtime length into a variable Init gives tuples of one length, so the next round types
+/// the variable as a sequence
+pub const SEQ_TAG: &str = "[seq]";
+
 /// Where a value is stored, which bounds how wide a sequence there may grow
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Room {
@@ -262,6 +271,7 @@ impl Ty {
             } => clog2(*c as u128 + 1) + *c as u32 * elem.width()?,
             Ty::Seq { .. } => return Err("sequence without a length bound".into()),
             Ty::Map { keys, val } => keys.len() as u32 * (1 + val.width()?),
+            Ty::Dyn => 32,
         })
     }
 
@@ -675,7 +685,11 @@ impl Ty {
                 all.dedup();
                 Ty::Set(Rc::new(Univ::tagged(all, t)))
             }
-            CV::Rec(fs) if vals.iter().all(|v| matches!(v, CV::Rec(g) if g.iter().map(|x| &x.0).eq(fs.iter().map(|x| &x.0)))) => {
+            // records of one shape; a record of other fields Next stores, filed under the
+            // record's path, makes it an enum of the records stored, as one Init gives does
+            CV::Rec(fs)
+                if vals.iter().chain(&more(path)).all(|v| matches!(v, CV::Rec(g) if g.iter().map(|x| &x.0).eq(fs.iter().map(|x| &x.0)))) =>
+            {
                 let mut out = Vec::new();
                 for (i, (n, _)) in fs.iter().enumerate() {
                     let col: Vec<CV> = vals.iter().map(|v| if let CV::Rec(g) = v { g[i].1.clone() } else { unreachable!() }).collect();
@@ -683,12 +697,14 @@ impl Ty {
                 }
                 Ty::Rec(out)
             }
-            // a tuple that is empty or whose length differs between initial states is a
-            // sequence; its elements' type widens from what Next appends, and its length is
-            // bounded by an invariant or CONSTRAINT, or else by what one word holds
+            // a tuple that is empty, whose length differs between initial states, or into
+            // which Next stores a sequence of a length known only at run time is a sequence;
+            // its elements' type widens from what Next appends, and its length is bounded by
+            // an invariant or CONSTRAINT, or else by what one word holds
             CV::Tup(_)
                 if vals.iter().all(|v| matches!(v, CV::Tup(_)))
-                    && vals.iter().any(|v| !matches!(v, CV::Tup(x) if !x.is_empty() && x.len() == first_len(vals))) =>
+                    && (vals.iter().any(|v| !matches!(v, CV::Tup(x) if !x.is_empty() && x.len() == first_len(vals)))
+                        || !more(&format!("{path}{SEQ_TAG}")).is_empty()) =>
             {
                 let t = format!("{path}[_]");
                 let elems: Vec<CV> = vals.iter().flat_map(|v| if let CV::Tup(x) = v { x.clone() } else { unreachable!() }).collect();
@@ -749,6 +765,32 @@ impl Ty {
         })
     }
 
+    /// The path `Ty::infer` typed this leaf under, for a leaf inferred from Init's values
+    pub fn inferred_path(&self) -> Option<&str> {
+        match self {
+            Ty::Enum(u) => u.tag.as_deref(),
+            Ty::Set(u) => u.tag.as_deref()?.strip_suffix("{}"),
+            Ty::Int {
+                hi_e: Edge::Inferred { leaf, .. },
+                ..
+            } => Some(leaf),
+            _ => None,
+        }
+    }
+
+    /// The path `Ty::infer` typed a record of fields `fs` under, read off a field typed from
+    /// Init's values, whose path is the record's then `.field`; None for a record an
+    /// invariant typed
+    pub fn rec_path(fs: &[(String, Ty)]) -> Option<String> {
+        fs.iter().find_map(|(n, t)| {
+            let p = match t {
+                Ty::Rec(inner) => Ty::rec_path(inner)?,
+                t => t.inferred_path()?.to_string(),
+            };
+            p.strip_suffix(&format!(".{n}")).map(str::to_string)
+        })
+    }
+
     /// Marks every integer bound of a type an invariant conjunct gives, such as TypeOK's
     /// `v \in S`, as coming from that invariant, naming each leaf by its path from `path`
     pub fn claimed(&mut self, path: &str) {
@@ -770,7 +812,7 @@ impl Ty {
                 .for_each(|(k, t)| t.claimed(&format!("{path}[{k}]"))),
             Ty::Seq { elem, .. } => elem.claimed(&format!("{path}[_]")),
             Ty::Map { val, .. } => val.claimed(&format!("{path}[_]")),
-            Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } => {}
+            Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } | Ty::Dyn => {}
         }
     }
 
@@ -791,7 +833,7 @@ impl Ty {
             Ty::Fun(kv) => kv.iter_mut().for_each(|(_, t)| t.unclaim()),
             Ty::Seq { elem, .. } => elem.unclaim(),
             Ty::Map { val, .. } => val.unclaim(),
-            Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } => {}
+            Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } | Ty::Dyn => {}
         }
     }
 
@@ -877,7 +919,7 @@ impl Ty {
             // a map's values are decoded and encoded again wherever they move, so unlike a
             // sequence's elements they may widen past their bit width
             Ty::Map { val, .. } => val.widen(slack, reach, notes),
-            Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } => {}
+            Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } | Ty::Dyn => {}
         }
     }
 
@@ -975,7 +1017,7 @@ impl Ty {
                     .collect();
                 val.fit_init(slack, &format!("{path}[_]"), &sub, notes);
             }
-            Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } => {}
+            Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Sparse { .. } | Ty::Dyn => {}
         }
     }
 
@@ -1023,6 +1065,7 @@ impl Ty {
                 .iter_mut()
                 .try_for_each(|(k, t)| t.close_in(slack, &format!("{path}[{k}]"), notes, room)),
             Ty::Seq { elem, cap, .. } => {
+                let nested = matches!(&**elem, Ty::Seq { cap: None, .. });
                 elem.close_in(slack, &format!("{path}[_]"), notes, Room::OneWord)?;
                 if cap.is_none() {
                     // like an unbounded int: the longest sequence one word holds, or two
@@ -1033,7 +1076,9 @@ impl Ty {
                     if fit < MIN_UNBOUNDED_SEQ && ew <= 64 && room == Room::TwoWords {
                         fit = fit.max(seq_fit(ew, WIDE_BITS));
                     }
-                    if fit == 0 {
+                    // a sequence of unbounded sequences that holds one of them overflows
+                    // on its second Append, so it is refused like one that holds none
+                    if fit == 0 || (fit == 1 && nested) {
                         return Err(format!(
                             "{path}: a sequence needs a length bound, such as `Len(...) <= k` in an invariant or CONSTRAINT; its {ew}-bit elements leave no room for one in a word"
                         ));
@@ -1056,12 +1101,24 @@ impl Ty {
                 }
                 Ok(())
             }
-            Ty::Bool | Ty::Enum(_) | Ty::Set(_) => Ok(()),
+            Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Dyn => Ok(()),
         }
     }
 }
 
 impl Ty {
+    /// Whether a sparse set is part of this type
+    pub fn holds_sparse(&self) -> bool {
+        match self {
+            Ty::Sparse { .. } => true,
+            Ty::Rec(fs) | Ty::Var { fields: fs, .. } => fs.iter().any(|(_, t)| t.holds_sparse()),
+            Ty::Fun(kv) => kv.iter().any(|(_, t)| t.holds_sparse()),
+            Ty::Seq { elem, .. } => elem.holds_sparse(),
+            Ty::Map { val, .. } => val.holds_sparse(),
+            Ty::Int { .. } | Ty::Bool | Ty::Enum(_) | Ty::Set(_) | Ty::Dyn => false,
+        }
+    }
+
     /// Turns every bitset over a universe wider than `MAX_SET_BITS` into a sparse set of its
     /// members, typed by `elem_of`
     pub fn sparsify(&mut self, path: &str) -> R<()> {
@@ -1358,9 +1415,35 @@ pub struct Layout {
     pub words: usize,
     /// one line per leaf, for the generated file's header
     pub table: Vec<String>,
+    /// Why the model computes values in the interned arena though no variable holds one: a
+    /// runtime set whose members have no packed type, which the state never stores
+    pub arena_temps: Option<String>,
 }
 
 impl Lay {
+    /// Whether a leaf under this node holds an interned handle (`Ty::Dyn`)
+    pub fn holds_dyn(&self) -> bool {
+        match self {
+            Lay::Leaf(_, t) => matches!(t, Ty::Dyn),
+            Lay::Wide(..) | Lay::Set(..) | Lay::Sparse(..) | Lay::Map { .. } => false,
+            Lay::Rec(xs) => xs.iter().any(|(_, l)| l.holds_dyn()),
+            Lay::Fun(xs) => xs.iter().any(|(_, l)| l.holds_dyn()),
+        }
+    }
+
+    /// The set elements under this node: how many values its bitsets range over, or slots
+    /// its sparse sets hold, which is what a set operation over it unrolls per
+    pub fn set_bits(&self) -> usize {
+        match self {
+            Lay::Leaf(..) | Lay::Wide(..) => 0,
+            Lay::Set(u, _) => u.len(),
+            Lay::Sparse(_, _, ps) => ps.len(),
+            Lay::Map { keys, .. } => keys.len(),
+            Lay::Rec(xs) => xs.iter().map(|(_, l)| l.set_bits()).sum(),
+            Lay::Fun(xs) => xs.iter().map(|(_, l)| l.set_bits()).sum(),
+        }
+    }
+
     /// Raises every leaf id under this node by `by`, for a layout built apart from the state's
     /// whose ids must not repeat the state's
     pub fn shift_ids(&mut self, by: usize) {
@@ -1380,7 +1463,6 @@ impl Lay {
             Lay::Fun(xs) => xs.iter_mut().for_each(|(_, l)| l.shift_ids(by)),
         }
     }
-
     /// Every leaf position under this node
     pub fn positions(&self, out: &mut Vec<Pos>) {
         match self {
@@ -1399,6 +1481,12 @@ impl Lay {
 }
 
 impl Layout {
+    /// Whether the model's code reads or writes the interned arena, for a variable or a
+    /// temporary
+    pub fn uses_arena(&self) -> bool {
+        self.arena_temps.is_some() || self.vars.iter().any(|(_, l)| l.holds_dyn())
+    }
+
     /// The number of bits used in word `w`
     pub fn used_bits(&self, w: usize) -> u32 {
         let mut ps = Vec::new();
@@ -1628,6 +1716,7 @@ impl Layout {
                 .into_iter()
                 .map(|(w, o, s)| format!("word {w} bit {o:2}: {s}"))
                 .collect(),
+            arena_temps: None,
         })
     }
 }

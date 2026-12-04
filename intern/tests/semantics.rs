@@ -9,7 +9,8 @@ mod values;
 use std::cmp::Ordering;
 
 use values::*;
-use warpspec_intern::{ArenaVal, DynVal, Handle, InternArena, RtError};
+use warpspec_intern::gm::{self, Lazy};
+use warpspec_intern::{ArenaVal, DynVal, Handle, InternArena, NameOrder, RtError, Snapshot};
 
 fn h(a: &InternArena, v: DynVal) -> Handle {
     a.intern(&v).unwrap()
@@ -139,7 +140,9 @@ fn values_order_as_tlc_orders_them() {
         Ok(Ordering::Less)
     );
     assert_eq!(cmp(b(false), b(true)), Ok(Ordering::Less));
-    assert_eq!(cmp(s("ab"), s("b")), Ok(Ordering::Less));
+    // strings by when each was first interned, not by content
+    assert_eq!(cmp(s("zz"), s("ab")), Ok(Ordering::Less));
+    assert_eq!(cmp(s("ab"), s("zz")), Ok(Ordering::Greater));
     // an untyped model value comes before anything else
     assert_eq!(cmp(m("n1"), int(-5)), Ok(Ordering::Less));
     assert_eq!(cmp(set(vec![]), m("n1")), Ok(Ordering::Greater));
@@ -168,12 +171,149 @@ fn values_order_as_tlc_orders_them() {
         );
     }
     assert_eq!(cmp(m("a_1"), m("a_2")), Ok(Ordering::Less));
-    assert_eq!(cmp(m("a_1"), m("n1")), Ok(Ordering::Less));
+    // a typed model value and an untyped one compare by when each name was first met
+    assert_eq!(cmp(m("a_1"), m("n1")), Ok(Ordering::Greater));
+    assert_eq!(cmp(m("a_1"), m("n9")), Ok(Ordering::Less));
     // so a set of both is refused
     assert!(matches!(
         a.intern(&set(vec![int(1), s("a")])),
         Err(RtError::Incomparable { .. })
     ));
+}
+
+/// TLC orders strings, model values and record fields by when it first met each name,
+/// which an arena follows when it is given that order, sorting sets, records and a
+/// checkpoint's restore by it
+#[test]
+fn names_order_as_the_arena_is_told() {
+    let a = InternArena::new().with_order(NameOrder::new(["zz", "p2", "b", "aa", "p1"]));
+    // CHOOSE x \in {"aa", "zz"} : TRUE is "zz", which TLC met first
+    let pair = h(&a, set(vec![s("aa"), s("zz")]));
+    assert_eq!(a.rt_fmt_tlc(pair), "{\"zz\", \"aa\"}");
+    assert_eq!(a.rt_choose(pair, |_| Ok(true)), Ok(h(&a, s("zz"))));
+    assert_eq!(a.rt_fmt_tlc(h(&a, set(vec![m("p1"), m("p2")]))), "{p2, p1}");
+    // a record's fields too, and a name the order does not list comes after the rest
+    let r = h(&a, rec(vec![("aa", int(1)), ("b", int(2)), ("c", int(3))]));
+    assert_eq!(a.rt_fmt_tlc(r), "[b |-> 2, aa |-> 1, c |-> 3]");
+    assert_eq!(a.rt_field(r, a.str_id("aa").unwrap()), Ok(h(&a, int(1))));
+
+    // a snapshot restores under the order it was taken in, and fails one that ranks a
+    // name elsewhere
+    let snap = a.export_arena();
+    let order = || NameOrder::new(["zz", "p2", "b", "aa", "p1"]);
+    let back = InternArena::import_arena(&snap, order()).unwrap();
+    assert_eq!(back.rt_fmt_tlc(pair), "{\"zz\", \"aa\"}");
+    assert!(InternArena::import_arena(&snap, NameOrder::new(["aa", "zz"])).is_err());
+}
+
+/// A name the order does not list ranks by when the arena first interns it, as TLC ranks
+/// a string it builds while checking, and keeps that rank through a checkpoint
+#[test]
+fn new_names_order_as_first_interned() {
+    let order = || NameOrder::new(["b"]);
+    let a = InternArena::new().with_order(order());
+    let (zz, aa) = (h(&a, s("zz9")), h(&a, s("aa9")));
+    let pair = h(&a, set(vec![s("aa9"), s("zz9")]));
+    assert_eq!(a.rt_choose(pair, |_| Ok(true)), Ok(zz));
+    // a listed name still comes first
+    let r = h(&a, rec(vec![("aa9", int(1)), ("b", int(2))]));
+    assert_eq!(a.rt_fmt_tlc(r), "[b |-> 2, aa9 |-> 1]");
+
+    let bytes = a.export_arena().to_bytes();
+    let back = InternArena::import_arena(&Snapshot::from_bytes(&bytes).unwrap(), order()).unwrap();
+    assert_eq!(back.rt_choose(pair, |_| Ok(true)), Ok(zz));
+    assert_eq!(back.rt_cmp(zz, aa), Ok(Ordering::Less));
+    // a name new after the restore comes after every name before it
+    let late = back.intern(&s("a0")).unwrap();
+    assert_eq!(back.rt_cmp(aa, late), Ok(Ordering::Less));
+    // two names of one rank are refused
+    let mut snap = a.export_arena();
+    let rank = snap
+        .strs
+        .iter()
+        .flatten()
+        .find(|n| n.text == "zz9")
+        .unwrap()
+        .rank;
+    let other = snap
+        .strs
+        .iter_mut()
+        .flatten()
+        .find(|n| n.text == "aa9")
+        .unwrap();
+    other.rank = rank;
+    assert!(InternArena::import_arena(&snap, order()).is_err());
+}
+
+/// A function set's domain described as a product or a `SUBSET` is listed to compare it
+/// with a function's domain, and a tuple bound checks the member's length
+#[test]
+fn function_sets_over_described_domains() {
+    let a = InternArena::new();
+    let fin = |v: DynVal| Lazy::Fin(h(&a, v).raw());
+    let nat_seqs = || Box::new(Lazy::Seq(Box::new(Lazy::Nat)));
+    // [s \in {1, 2} \X {2} |-> <<0>>] \in [({1, 2} \X {2}) -> Seq(Nat)]
+    let prod = Lazy::Product(vec![fin(set(ints(&[1, 2]))), fin(set(ints(&[2])))]);
+    let f = |keys: Vec<DynVal>| {
+        h(
+            &a,
+            func(keys.into_iter().map(|k| (k, seq(ints(&[0])))).collect()),
+        )
+    };
+    let on_prod = f(vec![seq(ints(&[1, 2])), seq(ints(&[2, 2]))]);
+    let fs = Lazy::FuncSet(Box::new(prod.clone()), nat_seqs());
+    assert_eq!(gm::mem_lazy(&a, on_prod.raw(), &fs), (true, true));
+    // one key short of the product is not in it
+    let short = f(vec![seq(ints(&[1, 2]))]);
+    assert_eq!(gm::mem_lazy(&a, short.raw(), &fs), (false, true));
+    // [SUBSET {1} -> Seq(Nat)]
+    let sub = Lazy::FuncSet(
+        Box::new(Lazy::Subset(Box::new(fin(set(ints(&[1])))))),
+        nat_seqs(),
+    );
+    let on_sub = f(vec![set(vec![]), set(ints(&[1]))]);
+    assert_eq!(gm::mem_lazy(&a, on_sub.raw(), &sub), (true, true));
+    // an infinite domain is still TLC's error here
+    let on_nat = Lazy::FuncSet(Box::new(Lazy::Nat), nat_seqs());
+    assert_eq!(gm::mem_lazy(&a, on_sub.raw(), &on_nat), (false, false));
+
+    // [[{1} -> {2}] -> Nat] holds [k \in [{1} -> {2}] |-> 0], and a domain of functions
+    // into a two-member range is listed whole
+    let one_to_two = Lazy::FuncSet(
+        Box::new(fin(set(ints(&[1])))),
+        Box::new(fin(set(ints(&[2])))),
+    );
+    let over_fns = Lazy::FuncSet(Box::new(one_to_two), Box::new(Lazy::Nat));
+    let g = h(&a, func(vec![(seq(ints(&[2])), int(0))]));
+    assert_eq!(gm::mem_lazy(&a, g.raw(), &over_fns), (true, true));
+    let two_ranges = Lazy::FuncSet(
+        Box::new(Lazy::FuncSet(
+            Box::new(fin(set(ints(&[1, 2])))),
+            Box::new(fin(set(ints(&[0, 1])))),
+        )),
+        Box::new(Lazy::Nat),
+    );
+    let all_four = h(
+        &a,
+        func(
+            [[0, 0], [0, 1], [1, 0], [1, 1]]
+                .iter()
+                .map(|p| (seq(ints(p)), int(0)))
+                .collect(),
+        ),
+    );
+    assert_eq!(gm::mem_lazy(&a, all_four.raw(), &two_ranges), (true, true));
+    assert_eq!(gm::mem_lazy(&a, g.raw(), &two_ranges), (false, true));
+    // every function on {} is the one in [{} -> Nat]
+    let empty_dom = Lazy::FuncSet(Box::new(fin(set(vec![]))), Box::new(Lazy::Nat));
+    let on_empty = Lazy::FuncSet(Box::new(empty_dom), Box::new(Lazy::Nat));
+    let g0 = h(&a, func(vec![(seq(vec![]), int(3))]));
+    assert_eq!(gm::mem_lazy(&a, g0.raw(), &on_empty), (true, true));
+
+    let triple = h(&a, seq(ints(&[1, 2, 3]))).raw();
+    assert!(gm::is_tuple(&a, triple, 3));
+    assert!(!gm::is_tuple(&a, triple, 2));
+    assert!(!gm::is_tuple(&a, h(&a, set(ints(&[1, 2]))).raw(), 2));
 }
 
 #[test]
@@ -603,7 +743,7 @@ fn values_print_as_tlc_prints_them() {
     );
     assert_eq!(
         tla(&a, rec(vec![("b", s("x")), ("a", int(1))])),
-        r#"[a |-> 1, b |-> "x"]"#
+        r#"[b |-> "x", a |-> 1]"#
     );
     // a field that is not a name prints the record as a function
     assert_eq!(tla(&a, rec(vec![("node-1", int(1))])), r#"("node-1" :> 1)"#);
@@ -622,4 +762,64 @@ fn values_print_as_tlc_prints_them() {
         tla(&a, set(vec![seq(vec![m("n1")]), seq(vec![])])),
         "{<<>>, <<n1>>}"
     );
+}
+
+/// A value of a kind a described set cannot hold is TLC's error, except an untyped model
+/// value, which such a set never holds; `SUBSET S` fails for it too
+#[test]
+fn described_sets_refuse_other_kinds_as_tlc_does() {
+    let a = InternArena::new();
+    let nat = || Box::new(Lazy::Nat);
+    let one = h(&a, int(1)).raw();
+    let untyped = h(&a, m("m")).raw();
+    let typed = h(&a, m("a_1")).raw();
+    let rec1 = h(&a, rec(vec![("a", int(1))])).raw();
+    let f2 = h(&a, func(vec![(int(2), int(0))])).raw();
+    let fx = h(&a, func(vec![(set(vec![]), int(0))])).raw();
+    let empty = h(&a, seq(vec![])).raw();
+    let sets = [
+        Lazy::Int,
+        Lazy::Nat,
+        Lazy::Str,
+        Lazy::Seq(nat()),
+        Lazy::FuncSet(nat(), nat()),
+        Lazy::RecSet(vec![(a.str_id("a").unwrap().raw(), Lazy::Nat)]),
+        Lazy::Product(vec![Lazy::Nat, Lazy::Nat]),
+    ];
+    for l in &sets {
+        assert_eq!(gm::mem_lazy(&a, untyped, l), (false, true), "{l:?}");
+        assert!(!gm::mem_lazy(&a, typed, l).1, "{l:?}");
+    }
+    // 1 \in Seq(Nat), a record or a function on {2} as a sequence: all TLC's errors
+    for x in [one, rec1, f2] {
+        assert_eq!(gm::mem_lazy(&a, x, &sets[3]), (false, false));
+    }
+    assert_eq!(gm::mem_lazy(&a, rec1, &sets[0]), (false, false));
+    assert_eq!(gm::mem_lazy(&a, rec1, &sets[2]), (false, false));
+    assert_eq!(gm::mem_lazy(&a, one, &sets[4]), (false, false));
+    // records: <<>> is the record with no fields, and another function is an error
+    assert_eq!(gm::mem_lazy(&a, empty, &sets[5]), (false, true));
+    assert_eq!(gm::mem_lazy(&a, f2, &sets[5]), (false, false));
+    // tuples: a function on integers is no tuple, and one on other keys an error
+    assert_eq!(gm::mem_lazy(&a, f2, &sets[6]), (false, true));
+    assert_eq!(gm::mem_lazy(&a, fx, &sets[6]), (false, false));
+    assert_eq!(gm::mem_lazy(&a, rec1, &sets[6]), (false, false));
+    // <<1>> \in [{"bad"} -> Nat] compares the domains {1} and {"bad"}: TLC's error
+    let bad_dom = Lazy::FuncSet(Box::new(Lazy::Fin(h(&a, set(vec![s("bad")])).raw())), nat());
+    let one_seq = h(&a, seq(ints(&[1]))).raw();
+    assert_eq!(gm::mem_lazy(&a, one_seq, &bad_dom), (false, false));
+    // fields are checked in TLC's order of names: in an arena that met "z" before "a",
+    // [z |-> 1, a |-> 2] meets 1 \in STRING first, or else 1 \in {0}
+    let b = InternArena::new();
+    let za = h(&b, rec(vec![("z", int(1)), ("a", int(2))])).raw();
+    let (z, a_) = (b.str_id("z").unwrap().raw(), b.str_id("a").unwrap().raw());
+    let zero = || Lazy::Fin(h(&b, set(ints(&[0]))).raw());
+    let str_first = Lazy::RecSet(vec![(a_, zero()), (z, Lazy::Str)]);
+    assert_eq!(gm::mem_lazy(&b, za, &str_first), (false, false));
+    let zero_first = Lazy::RecSet(vec![(a_, Lazy::Str), (z, zero())]);
+    assert_eq!(gm::mem_lazy(&b, za, &zero_first), (false, true));
+
+    let sub = Lazy::Subset(nat());
+    assert_eq!(gm::mem_lazy(&a, untyped, &sub), (false, false));
+    assert_eq!(gm::mem_lazy(&a, one, &sub), (false, false));
 }

@@ -622,6 +622,8 @@ unsafe fn parse(vt: *const ModelVTable, lib: Option<libloading::Library>, code: 
         init_pruned,
         pruned_checks: pruned.is_some(),
         live,
+        // the generator refuses a library of a model whose states hold interned handles
+        intern: None,
         labels_each_copy: version >= 3,
     }));
 

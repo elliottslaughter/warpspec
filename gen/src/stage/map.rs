@@ -91,6 +91,7 @@ pub(super) fn v_class(v: &V) -> Option<Class> {
         | V::Map { .. }
         | V::RtFun(..) => Some(Class::Fun),
         V::Set(..) | V::Elems(_) | V::X(_) | V::Sparse(..) => Some(Class::Set),
+        V::H(_) => None,
     }
 }
 

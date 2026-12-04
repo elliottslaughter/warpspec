@@ -4430,6 +4430,306 @@ fn violation_after_recover_prints_the_trace_from_init() {
     assert_eq!(steps[6]["vars"]["big"], 4, "{v}");
 }
 
+/// A model with values no packed layout holds keeps them as handles into an interned arena:
+/// its counts match TLC's, its traces print the values, and a checkpoint saves the arena so a
+/// recovered search reads the same handles
+#[test]
+fn interned_values_match_tlc_and_survive_a_checkpoint() {
+    let spec = "specs/regress/InternSym.tla";
+    let cpu = |cfg: &str, extra: &[&str]| -> (Output, Value) {
+        let out = run(&[&["check", spec, cfg, "--cpu", "--json"][..], extra].concat());
+        let v = json(&out);
+        (out, v)
+    };
+
+    // a set of sets over a universe of 2^15 values, which SYMMETRY permutes inside: no
+    // sparse set holds it, so it is interned and canonicalized by permuting the arena's values
+    let (out, v) = cpu("specs/regress/InternSym.cfg", &[]);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (31, 86, 3), "{v}");
+    assert!(v["notes"].to_string().contains("held as handles"), "{v}");
+
+    // a set of sets with no SYMMETRY packs statically as a sparse set instead
+    let sets = run(&[
+        "check",
+        "specs/regress/InternSetOfSets.tla",
+        "--cpu",
+        "--json",
+    ]);
+    let v = json(&sets);
+    assert_eq!(sets.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (482, 1366, 4), "{v}");
+    assert!(!v["notes"].to_string().contains("held as handles"), "{v}");
+
+    // nested sequences filtered with a LAMBDA, and membership in Seq(Seq(Nat)) and Int
+    // tested without listing them
+    let shapes = run(&["check", "specs/regress/InternShapes.tla", "--cpu", "--json"]);
+    let v = json(&shapes);
+    assert_eq!(shapes.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (107, 152, 9), "{v}");
+
+    // an invariant's set of runtime sequences too many to list, computed in the arena
+    // though no variable holds a handle
+    let temps = run(&["check", "specs/regress/InternTemps.tla", "--cpu", "--json"]);
+    let v = json(&temps);
+    assert_eq!(temps.status.code(), Some(0), "{v}");
+    assert_eq!(counts(&v), (121, 121, 5), "{v}");
+
+    // the trace decodes each handle back into the set it names
+    let trace_cfg = "specs/regress/InternSymTrace.cfg";
+    let (out, v) = cpu(trace_cfg, &[]);
+    assert_eq!(out.status.code(), Some(12), "{v}");
+    assert_eq!(v["violation"]["property"], "Small", "{v}");
+    let steps = v["trace"].as_array().expect("trace array");
+    assert_eq!(steps.len(), 3, "{v}");
+    assert_eq!(steps[0]["tla"]["groups"], "{}", "{v}");
+    let last = steps[2]["vars"]["groups"]
+        .as_array()
+        .expect("groups as a JSON list");
+    assert_eq!(last.len(), 2, "{v}");
+    assert!(
+        last.iter()
+            .all(|t| t.as_array().is_some_and(|t| t.len() == 13)),
+        "{v}"
+    );
+
+    // a paused search saves the arena beside the frontier, and recovering it ends with
+    // TLC's counts and a trace whose handles still decode
+    // the trace's violation is three states deep, so its search pauses one level in
+    for (name, cfg, code, pause) in [
+        ("checkpoint-interned", "specs/regress/InternSym.cfg", 0, "2"),
+        ("checkpoint-interned-trace", trace_cfg, 12, "1"),
+    ] {
+        let dir = fresh_dir(name);
+        let d = dir.to_str().expect("utf-8");
+        let paused = warpspec(&[
+            "check",
+            spec,
+            cfg,
+            "--json",
+            "--checkpoint",
+            d,
+            "--checkpoint-interval",
+            "0",
+        ])
+        .env("TLAGPU_PAUSE_AT_DEPTH", pause)
+        .output()
+        .expect("run warpspec");
+        let v = json(&paused);
+        assert_eq!(paused.status.code(), Some(3), "{v}");
+        let manifest: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("manifest.json")).expect("manifest"),
+        )
+        .expect("manifest JSON");
+        let data = dir.join(manifest["data"].as_str().expect("data dir"));
+        let arena = std::fs::metadata(data.join("arena.bin")).expect("arena.bin");
+        assert_eq!(
+            manifest["intern"]["bytes"].as_u64(),
+            Some(arena.len()),
+            "{manifest}"
+        );
+
+        let (done, v) = cpu(cfg, &["--recover", d]);
+        assert_eq!(done.status.code(), Some(code), "{v}");
+        if code == 0 {
+            assert_eq!(v["checkpoint"]["recovered_depth"], 2, "{v}");
+            assert_eq!(counts(&v), (31, 86, 3), "{v}");
+            continue;
+        }
+        let steps = v["trace"].as_array().expect("trace array");
+        assert_eq!(steps.len(), 3, "{v}");
+        assert!(
+            steps[2]["tla"]["groups"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("{{")),
+            "{v}"
+        );
+
+        // the recovered states' handles mean nothing without their arena, so a damaged one
+        // stops the recovery
+        let path = data.join("arena.bin");
+        let mut bytes = std::fs::read(&path).expect("read arena.bin");
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        std::fs::write(&path, bytes).expect("write arena.bin");
+        let (bad, v) = cpu(cfg, &["--recover", d]);
+        assert_eq!(bad.status.code(), Some(1), "{v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("arena.bin is truncated or corrupt")),
+            "{v}"
+        );
+    }
+}
+
+/// Loops over interned values evaluate as TLC does: each iteration's `TLCSet` acts, strings
+/// follow TLC's order, the first of several bounds varies fastest, a tuple bound or a body
+/// that is no Boolean raises TLC's error, and a function set's described domain is listed.
+/// Each spec's counts or verdict are TLC's (`specs/regress/manifest.json`)
+#[test]
+fn interned_loops_follow_tlc() {
+    // each spec with what TLC reports for it
+    enum Tlc {
+        /// Distinct states, states generated and depth
+        Pass(u64, u64, u64),
+        /// An error evaluating invariant `Bad`
+        EvalError,
+        /// Invariant `Bad` violated
+        Violation,
+    }
+    let cases = [
+        ("InternLoopEffects", Tlc::Pass(4, 4, 4)),
+        ("InternChooseStrings", Tlc::Pass(2, 2, 2)),
+        ("InternLoopBool", Tlc::EvalError),
+        ("InternTupleBind", Tlc::EvalError),
+        ("InternLoopOrder", Tlc::Pass(3, 3, 3)),
+        ("InternLazyProduct", Tlc::Pass(2, 2, 2)),
+        ("InternLazyDomain", Tlc::Pass(2, 2, 2)),
+        ("InternNewNames", Tlc::Violation),
+        ("InternLazyKind", Tlc::EvalError),
+        ("InternModelNat", Tlc::Pass(2, 2, 2)),
+        ("InternFunDomain", Tlc::Pass(2, 2, 2)),
+        ("InternProdStop", Tlc::Pass(1, 1, 1)),
+        ("InternSkippedNames", Tlc::Violation),
+        ("InternDomainKinds", Tlc::EvalError),
+        ("InternRecFieldOrder", Tlc::EvalError),
+        ("InternRecFieldOrderRev", Tlc::Pass(2, 2, 2)),
+        ("InternSkippedMemo", Tlc::Violation),
+        ("InternSkippedMemoNest", Tlc::Violation),
+    ];
+    for (name, want) in cases {
+        let spec = format!("specs/regress/{name}.tla");
+        let out = run(&["check", &spec, "--cpu", "--json"]);
+        let v = json(&out);
+        // the bug each spec pins sits in the arena's loops, so the model must reach them
+        assert!(
+            v["notes"].to_string().contains("held as handles"),
+            "{name}: {v}"
+        );
+        match want {
+            Tlc::Pass(d, g, depth) => {
+                assert_eq!(out.status.code(), Some(0), "{name}: {v}");
+                assert_eq!(counts(&v), (d, g, depth), "{name}: {v}");
+            }
+            Tlc::EvalError => {
+                // TLC's exit for an invariant it fails to evaluate
+                assert_eq!(out.status.code(), Some(76), "{name}: {v}");
+                assert_eq!(v["error"]["kind"], "evaluation", "{name}: {v}");
+                assert_eq!(
+                    v["error"]["message"], "Error: Evaluating invariant Bad failed.",
+                    "{name}: {v}"
+                );
+            }
+            Tlc::Violation => {
+                assert_eq!(out.status.code(), Some(12), "{name}: {v}");
+                assert_eq!(v["violation"]["property"], "Bad", "{name}: {v}");
+            }
+        }
+    }
+}
+
+/// An interned model stays off the GPU: --gpu refuses it naming the variable, where the spec
+/// declares it and how to bound it, and the default backend checks it on the CPU
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+#[test]
+fn interned_values_keep_a_model_on_the_cpu() {
+    let cache = fresh_dir("interned-gpu-cache");
+    let spec = ["specs/regress/InternSym.tla"];
+    let out = nvrtc_check_of(&spec, &cache, &["--json"])
+        .output()
+        .expect("run warpspec");
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(1), "{v}");
+    assert_eq!(v["error"]["kind"], "generation", "{v}");
+    let message = v["error"]["message"].as_str().expect("message");
+    assert!(
+        message.starts_with("--gpu: variable `groups` holds handles into the interned-value arena")
+            && message.ends_with("(InternSym.tla:8:10)"),
+        "{v}"
+    );
+    let hint = v["error"]["hint"].as_str().expect("hint");
+    assert!(
+        hint.starts_with("bound `groups`'s shape") && hint.ends_with(", or rerun with --cpu"),
+        "{v}"
+    );
+    let b = &v["gpu_ineligible"]["blockers"][0];
+    assert_eq!(v["gpu_ineligible"]["outcome"], "refused", "{v}");
+    assert_eq!(b["kind"], "interned_handle", "{v}");
+    assert_eq!(
+        (&b["subject"]["kind"], &b["subject"]["name"]),
+        (&"variable".into(), &"groups".into())
+    );
+    assert_eq!(
+        (&b["location"]["line"], &b["location"]["column"]),
+        (&8.into(), &10.into())
+    );
+
+    // WARPSPEC_ARCH skips the probe and no device is visible, so the check can only pass if
+    // the blocker sends it to the CPU before anything runs on a GPU
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_warpspec"));
+    cmd.args(["check", spec[0], "--json", "--cache-dir"])
+        .arg(&cache)
+        .env("WARPSPEC_GEN", generator())
+        .env("WARPSPEC_ARCH", "sm_120")
+        .env("CUDA_VISIBLE_DEVICES", "")
+        .env_remove("WARPSPEC_CUDA_BACKEND")
+        .env_remove("WARPSPEC_NO_GPU")
+        .stdin(std::process::Stdio::null())
+        .current_dir(repo());
+    let out = cmd.output().expect("run warpspec");
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["backend"], "cpu", "{v}");
+    assert_eq!(counts(&v), (31, 86, 3), "{v}");
+    assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
+    assert_eq!(
+        v["gpu_ineligible"]["blockers"][0]["kind"], "interned_handle",
+        "{v}"
+    );
+
+    // the generator alone reports the same blocker for Metal, and writes no MSL
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (gpu, msl) = (dir.path().join("gpu.json"), dir.path().join("model.metal"));
+    let gen_out = Command::new(generator())
+        .arg(repo().join(spec[0]))
+        .arg(repo().join("specs/regress/InternSym.cfg"))
+        .arg(dir.path().join("model.rs"))
+        .arg("--gpu-eligibility")
+        .arg(&gpu)
+        .arg("--emit-msl")
+        .arg(&msl)
+        .output()
+        .expect("run tla-gpu-gen");
+    assert!(gen_out.status.success(), "{gen_out:?}");
+    let v: Value =
+        serde_json::from_str(&std::fs::read_to_string(&gpu).expect("gpu.json")).expect("JSON");
+    assert_eq!(v["blockers"][0]["kind"], "interned_handle", "{v}");
+    assert_eq!(v["blockers"][0]["subject"]["name"], "groups", "{v}");
+    assert!(!msl.exists(), "no MSL for a model Metal cannot hold");
+
+    // a model that computes in the arena with no interned variable names the invariant
+    let gen_out = Command::new(generator())
+        .arg(repo().join("specs/regress/InternTemps.tla"))
+        .arg(repo().join("specs/regress/InternTemps.cfg"))
+        .arg(dir.path().join("temps.rs"))
+        .arg("--gpu-eligibility")
+        .arg(&gpu)
+        .output()
+        .expect("run tla-gpu-gen");
+    assert!(gen_out.status.success(), "{gen_out:?}");
+    let v: Value =
+        serde_json::from_str(&std::fs::read_to_string(&gpu).expect("gpu.json")).expect("JSON");
+    let b = &v["blockers"][0];
+    assert_eq!(b["kind"], "interned_handle", "{v}");
+    assert_eq!(
+        (&b["subject"]["kind"], &b["subject"]["name"]),
+        (&"operator".into(), &"TypeOK".into()),
+        "{v}"
+    );
+    assert_eq!(b["location"]["line"], 15, "{v}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_signal_to_warpspec_pauses_the_check() {

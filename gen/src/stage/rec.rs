@@ -221,9 +221,6 @@ pub struct Loops {
     failed: RefCell<HashSet<String>>,
     /// The top-level definitions that reach themselves through another definition
     mutual: std::cell::OnceCell<HashSet<String>>,
-    /// How many loops were staged to run only where a branch's conds hold, so a staging
-    /// that emitted one is reused only where those conds hold (`Gen::memo_ev`)
-    pub(super) guarded: Cell<u64>,
 }
 
 impl Loops {
@@ -861,7 +858,7 @@ impl<'a> Gen<'a> {
             let rhs = if reach == "true" {
                 looped
             } else {
-                self.rec.guarded.set(self.rec.guarded.get() + 1);
+                self.mark_guarded();
                 format!("if {reach} {looped} else {{ [0u64; {}] }}", w + 1)
             };
             cx.stmts

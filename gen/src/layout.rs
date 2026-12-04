@@ -31,6 +31,16 @@ impl Univs {
 
 /// How `m`'s states decode
 pub fn describe(m: &Model) -> Result<desc::Layout, String> {
+    if let Some((name, _)) = m.layout.vars.iter().find(|(_, l)| l.holds_dyn()) {
+        return Err(format!(
+            "variable `{name}` holds handles into the interned arena, which only the rustc runner decodes"
+        ));
+    }
+    if let Some(why) = &m.layout.arena_temps {
+        return Err(format!(
+            "the model computes values in the interned arena, which only the rustc runner links: {why}"
+        ));
+    }
     let mut us = Univs::default();
     let vars = m
         .layout
@@ -105,6 +115,7 @@ fn width(t: &Ty) -> u32 {
 /// How a value of type `t` decodes from its bits (`emit.rs`, `ty_calls`)
 fn ty(t: &Ty, us: &mut Univs) -> desc::Ty {
     match t {
+        Ty::Dyn => unreachable!("`describe` refuses a layout with interned values"),
         Ty::Int { lo, .. } => desc::Ty::Int {
             lo: lo.unwrap_or(0),
         },

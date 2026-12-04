@@ -34,6 +34,7 @@ use clap::Parser as _;
 use color_eyre::eyre::{Result, bail, eyre};
 use cv::{CV, EVAL_ERROR};
 use stage::{Cx, Env, Gen, V};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -132,6 +133,15 @@ struct Args {
     /// typed as an enum of every value; set for leaves whose enum fails (see `generate`)
     #[arg(skip)]
     int_leaves: BTreeSet<String>,
+    /// Variables held as handles into the model's interned arena (`Ty::Dyn`), each with why
+    /// no packed type holds it; set for variables whose packed type fails (see
+    /// `generate_interned`)
+    #[arg(skip)]
+    dyn_vars: BTreeMap<String, String>,
+    /// Why the model computes temporaries in the interned arena, when a runtime set has no
+    /// packed type but no variable stores it; set by `generate_interned`
+    #[arg(skip)]
+    arena_temps: Option<String>,
     /// Instead of generating a model, print counterexample states through the cfg's ALIAS:
     /// reads `{"states": [{var: TLA+ text}], "steps": [[state, next state]]}` from this file
     /// and writes each step's aliased state to OUT as `{"alias", "steps": [...]}`
@@ -1639,6 +1649,12 @@ pub struct Model {
     pub init_error: bool,
     /// the liveness pass's atoms, fairness and tableaux (empty for a safety-only model)
     pub live: liveness::LiveCode,
+    /// For a model with a variable holding interned handles: the constants its arena is
+    /// seeded with and the tables it looks handles up in
+    pub intern: Option<stage::dynv::Prelude>,
+    /// The variables held as interned handles, each with why no packed type holds it, which
+    /// keep the model off the GPU
+    pub interned: Vec<(String, String)>,
     /// what TLC's runtime operators need, for a model that runs them as the search does
     pub rt: Option<rt::RtModel>,
 }
@@ -1952,6 +1968,7 @@ impl<'a> Gen<'a> {
 
 fn describe(t: &Ty) -> String {
     match t {
+        Ty::Dyn => "interned handle (any value)".into(),
         Ty::Int { lo, hi, lo_e, hi_e } => format!(
             "{}{}..{}{}",
             if lo_e.is_constraint() { "[c]" } else { "" },
@@ -2220,6 +2237,8 @@ fn new_gen<'a>(
         scoped: scoped_values,
         tables,
     } = values;
+    // the arena interns constants in TLC's order of names, which `order` is about to own
+    let seeds = std::cell::RefCell::new(stage::dynv::Seeds::new(&order));
     let mut defs = HashMap::new();
     let mut vars = Vec::new();
     for m in modules {
@@ -2274,10 +2293,14 @@ fn new_gen<'a>(
         tmp: Default::default(),
         reads: Default::default(),
         depth: Default::default(),
+        h_rec: Default::default(),
         rec_cache: Default::default(),
         rec: Default::default(),
         ibounds: Default::default(),
+        card_bounds: Default::default(),
+        intervals: Default::default(),
         state_reads: Default::default(),
+        guarded_code: Default::default(),
         resolving: Default::default(),
         subst_cycle: Default::default(),
         quiet_sets: Default::default(),
@@ -2288,6 +2311,7 @@ fn new_gen<'a>(
         order,
         stops: Default::default(),
         builtins,
+        seeds,
         startup: Vec::new(),
         tlc_ints: false,
     }
@@ -2453,7 +2477,19 @@ fn compile_staged(
     let mut types: Vec<(String, Ty)> = Vec::new();
     // Init's constant values, for variables TypeOK does not describe
     let mut init_vals: Option<HashMap<String, Vec<CV>>> = None;
+    if let Some(why) = &args.arena_temps {
+        notes.push(format!(
+            "the model computes values in its interned arena, so it runs on the CPU only: {why}"
+        ));
+    }
     for v in &g.vars {
+        if let Some(why) = args.dyn_vars.get(v) {
+            notes.push(format!(
+                "{v}: held as handles into the model's interned arena, so the model runs on the CPU only: {why}"
+            ));
+            types.push((v.clone(), Ty::Dyn));
+            continue;
+        }
         let mut found = None;
         for (a, env) in &inv_conj {
             // a bare `v = e` invariant is a claim to check, not a type: its violation must
@@ -2474,6 +2510,14 @@ fn compile_staged(
                         ));
                         found = Some(t);
                     }
+                    Err(_)
+                        if let Some(t) = bounded_rec_subset(&g, &inv_conj, v, &s).map_err(e)? =>
+                    {
+                        notes.push(format!(
+                            "{v}: SUBSET of a record set bounded by its members' integer fields in an invariant"
+                        ));
+                        found = Some(t);
+                    }
                     Err(m)
                         if matches!(&s, CV::Sym(x) if matches!(**x, cv::Sym::Cup(_) | cv::Sym::Diff(..)))
                             || m.contains("has no encoding of its own") =>
@@ -2490,6 +2534,11 @@ fn compile_staged(
             // the invariant claims the type, so a value outside it violates that invariant
             Some(mut t) => {
                 t.claimed(v);
+                if typed_by_key(&g, &inv_conj, v, &mut t) {
+                    notes.push(format!(
+                        "{v}: the value at a key narrowed by an invariant's `{v}[k] \\in S` or `{v}[k] \\subseteq S`"
+                    ));
+                }
                 t
             }
             None => {
@@ -2516,8 +2565,13 @@ fn compile_staged(
                     stay: args.int_leaves.clone(),
                     made: BTreeSet::new(),
                 };
-                let t = Ty::infer(v, &vals, extra, args.int_bits, &mut promote).map_err(|m| eyre!("no `{v} \\in S` or `{v} \\subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: {m}"))?;
+                let mut t = Ty::infer(v, &vals, extra, args.int_bits, &mut promote).map_err(|m| eyre!("no `{v} \\in S` or `{v} \\subseteq S` conjunct in an invariant to take its type from, and inferring from Init failed: {m}"))?;
                 promoted.extend(promote.made);
+                if typed_by_key(&g, &inv_conj, v, &mut t) {
+                    notes.push(format!(
+                        "{v}: the value at a key typed by an invariant's `{v}[k] \\in S` or `{v}[k] \\subseteq S`"
+                    ));
+                }
                 notes.push(format!(
                     "{v}: type inferred from Init and widened from Next ({})",
                     describe(&t)
@@ -2527,6 +2581,9 @@ fn compile_staged(
         };
         let mut t = t;
         t.sparsify(v).map_err(e)?;
+        if t.holds_sparse() {
+            stage::SPARSIFIED.with(|s| s.borrow_mut().insert(v.clone()));
+        }
         types.push((v.clone(), t));
     }
     let mut con_conj = Vec::new();
@@ -2613,7 +2670,9 @@ fn compile_staged(
         .iter()
         .map(|(n, t)| format!("{n}: {}", describe(t)))
         .collect();
-    g.layout = Some(Layout::build(&types).map_err(e)?);
+    let mut layout = Layout::build(&types).map_err(e)?;
+    layout.arena_temps = args.arena_temps.clone();
+    g.layout = Some(layout);
 
     // the cfg's VIEW, staged over `s` once the state's layout is known
     let view_def = match &cfg.view {
@@ -3010,6 +3069,18 @@ fn compile_staged(
         let mut ac_from = None;
         let mut missing = Vec::new();
         for (n, l) in &lay.vars {
+            // a packed variable given a value read from the arena takes values its inferred
+            // type never saw, so it is held in the arena too
+            if let Some(v) = b.assigns.get(n)
+                && !l.holds_dyn()
+                && stage::Gen::holds_h(v)
+            {
+                stage::DYN_WANT.with(|w| {
+                    w.borrow_mut().entry(n.clone()).or_insert_with(|| {
+                        "Next stores values read from the interned arena into it".into()
+                    });
+                });
+            }
             match b.assigns.get(n).cloned() {
                 Some(v) => g.write_lay(&mut b, l, &v, &mut writes).map_err(e)?,
                 None => missing.push(n.clone()),
@@ -3406,8 +3477,22 @@ fn compile_staged(
             tried.map_err(e)?;
         }
     }
+    let layout = g.layout.take().unwrap();
+    let intern = if layout.uses_arena() {
+        Some(g.seeds.take().prelude())
+    } else {
+        None
+    };
+    let interned = layout
+        .vars
+        .iter()
+        .filter(|(_, l)| l.holds_dyn())
+        .map(|(n, _)| (n.clone(), args.dyn_vars.get(n).cloned().unwrap_or_default()))
+        .collect();
     let model = Model {
-        layout: g.layout.take().unwrap(),
+        intern,
+        interned,
+        layout,
         init,
         init_pruned,
         init_generated,
@@ -3762,6 +3847,154 @@ fn generate(args: &Args) -> Result<(Model, Report)> {
         "--tlc-ints: an integer with an open side gets {bits} bits of room past its known side rather than TLC's whole range, which could not be staged ({full}), so a value past that room stops the check as an encoding overflow"
     ));
     Ok(out)
+}
+
+/// The size past which rustc takes many minutes or more; the usual cause is a set operation
+/// over a runtime set that the prototype unrolls instead of lowering to a loop
+const MAX_BYTES: usize = 16 << 20;
+
+/// Generates the model and its code, holding a variable as interned handles (`Ty::Dyn`)
+/// where no packed type holds its values: a set over a universe too wide for a bitset, a set
+/// Next stores values with no small listing into, or sets whose unrolled code passes
+/// `MAX_BYTES`. Each such variable is found by one failed or flagged generation and typed
+/// again, so a model with none generates exactly as before
+fn generate_interned(args: &Args) -> Result<(Model, Report, String)> {
+    /// The most variables typed as interned handles one after another
+    const MAX_DYN: usize = 64;
+    let mut args = args.clone();
+    // the failure that made the sparse variables interned, reported if the model still fails
+    let mut sparse_err: Option<(Vec<String>, color_eyre::eyre::Report)> = None;
+    loop {
+        stage::DYN_WANT.with(|w| w.borrow_mut().clear());
+        stage::SPARSIFIED.with(|s| s.borrow_mut().clear());
+        let res = generate(&args);
+        let wanted = stage::DYN_WANT.with(|w| w.take());
+        let sparse = stage::SPARSIFIED.with(|s| s.take());
+        let mut grew = false;
+        for (v, why) in wanted {
+            if let Entry::Vacant(e) = args.dyn_vars.entry(v) {
+                e.insert(why);
+                grew = true;
+            }
+        }
+        let err = match res {
+            Ok(out) if !grew => {
+                let src = emit::file(&out.0, &out.1);
+                if src.len() <= MAX_BYTES {
+                    return Ok((out.0, out.1, src));
+                }
+                // the code unrolls a set operation per element of a wide set: held as a
+                // handle, the set is looped over at run time instead
+                let widest = out
+                    .0
+                    .layout
+                    .vars
+                    .iter()
+                    .filter(|(n, l)| !args.dyn_vars.contains_key(n) && l.set_bits() > 64)
+                    .max_by_key(|(_, l)| l.set_bits());
+                if let Some((v, l)) = widest {
+                    let why = format!(
+                        "its sets range over {} values, and the generated code unrolled per value is {} MB, over the {} MB limit",
+                        l.set_bits(),
+                        src.len() >> 20,
+                        MAX_BYTES >> 20
+                    );
+                    args.dyn_vars.insert(v.clone(), why);
+                    continue;
+                }
+                // a sparse set's operations unroll per slot and member field instead
+                if sparse.is_empty() {
+                    return Ok((out.0, out.1, src));
+                }
+                for v in sparse {
+                    let why = format!(
+                        "its sets range over more than {} values, and the generated code unrolled per slot of the sparse set that packs them is {} MB, over the {} MB limit",
+                        ty::MAX_SET_BITS,
+                        src.len() >> 20,
+                        MAX_BYTES >> 20
+                    );
+                    args.dyn_vars.insert(v, why);
+                }
+                continue;
+            }
+            Ok(_) => None,
+            Err(e) => Some(e),
+        };
+        if let Some(e) = err {
+            if grew {
+                // a variable flagged during the failed run may be what failed it
+            } else if let Some((v, why)) = dyn_candidate(&format!("{e:#}"))
+                && !args.dyn_vars.contains_key(&v)
+            {
+                args.dyn_vars.insert(v, why);
+            } else if args.arena_temps.is_none()
+                && let Some(why) = temp_candidate(&format!("{e:#}"))
+            {
+                args.arena_temps = Some(why);
+            } else if sparse_err.is_none() && !sparse.is_empty() {
+                // a sparse set packs a wide set statically but supports fewer operations: held
+                // as handles, the variables take every operation the arena has
+                for v in &sparse {
+                    args.dyn_vars.entry(v.clone()).or_insert_with(|| {
+                        format!(
+                            "{v}: its sets range over more than {} values, and the sparse set that packs them does not support every operation the model applies to it",
+                            ty::MAX_SET_BITS
+                        )
+                    });
+                }
+                sparse_err = Some((sparse.into_iter().collect(), e));
+            } else if let Some((vars, first)) = sparse_err {
+                return Err(first.wrap_err(format!(
+                    "the model does not generate with {} held as interned handles either: {e:#}",
+                    vars.join(", ")
+                )));
+            } else {
+                return Err(e);
+            }
+        }
+        if args.dyn_vars.len() > MAX_DYN {
+            bail!("more than {MAX_DYN} variables need interned handles");
+        }
+    }
+}
+
+/// The reason a generation error gives for a runtime set no packed type holds, when the
+/// model can compute it in the interned arena instead
+fn temp_candidate(msg: &str) -> Option<String> {
+    const TEMP: [&str; 3] = [
+        "a set literal whose runtime elements have no known range",
+        "on set literals with runtime elements",
+        "SUBSET of a runtime set of up to",
+    ];
+    let line = msg.lines().find(|l| TEMP.iter().any(|w| l.contains(w)))?;
+    // the reason up to the value it quotes, which can run to pages
+    let line = line
+        .trim()
+        .trim_start_matches(|c: char| c.is_ascii_digit() || c == ':')
+        .trim();
+    Some(line.split(": Elems(").next().unwrap_or(line).to_string())
+}
+
+/// The variable a generation error says no packed type holds, with why, when it is one an
+/// interned handle holds instead
+fn dyn_candidate(msg: &str) -> Option<(String, String)> {
+    const WIDE: [&str; 5] = [
+        "is too wide to pack as a bitset",
+        "keys is too wide to pack",
+        "leave no room for one in a word",
+        "is too wide for a bitset",
+        "SYMMETRY permutes the members of a sparse set",
+    ];
+    let line = msg.lines().find(|l| WIDE.iter().any(|w| l.contains(w)))?;
+    let line = line
+        .trim()
+        .trim_start_matches(|c: char| c.is_ascii_digit() || c == ':' || c == ' ');
+    let (path, why) = line.split_once(": ")?;
+    let var: String = path
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    (!var.is_empty()).then(|| (var, format!("{path}: {why}")))
 }
 
 /// Generates the model. A leaf Init gives integers that Next also gives a model value or a
@@ -4193,7 +4426,7 @@ fn lowerings(args: &Args) -> Vec<(Target, &PathBuf)> {
 
 fn run(args: &Args) -> Result<()> {
     let lowerings = lowerings(args);
-    let (model, report) = generate(args).map_err(|e| {
+    let (model, report, src) = generate_interned(args).map_err(|e| {
         // TLC printed and wrote what the constants did before the ASSUME that failed
         if let Some(io) = const_eval::failed_io() {
             if !args.no_effects {
@@ -4223,10 +4456,6 @@ fn run(args: &Args) -> Result<()> {
     // TLC prints and writes these before its search, once, so only the final round of
     // `generate` does
     perform_effects(args, &report.io)?;
-    let src = emit::file(&model, &report);
-    // past this size rustc takes many minutes or more; the usual cause is a set operation
-    // over a runtime set that the prototype unrolls instead of lowering to a loop
-    const MAX_BYTES: usize = 16 << 20;
     if src.len() > MAX_BYTES {
         // the liveness atoms restage the actions, so a model may fit without them
         let hint = if model.live.on() {
@@ -4250,6 +4479,7 @@ fn run(args: &Args) -> Result<()> {
     // PROPERTIES whose liveness pass that backend cannot run
     let mut refused: Vec<(Target, Vec<Blocker>)> = Vec::new();
     let described = (!lowerings.is_empty()).then(|| layout::describe(&model));
+    let held = gpu::interned(&model, spec_src.as_ref());
     for (target, path) in &lowerings {
         // a caller that loads the paths must not find an earlier model's code there
         let stale = || -> Result<()> {
@@ -4258,6 +4488,13 @@ fn run(args: &Args) -> Result<()> {
             }
             Ok(())
         };
+        // a GPU kernel has no arena to read handles from, so nothing lowers there; the CPU
+        // lowering refuses through `layout::describe`
+        if !held.is_empty() && matches!(target, Target::Gpu(_)) {
+            stale()?;
+            refused.push((*target, held.clone()));
+            continue;
+        }
         // TLC's runtime operators run on the CPU only, the JIT among the lowered backends
         if let (Some(r), Target::Gpu(dialect)) = (&model.rt, target) {
             stale()?;
@@ -4291,11 +4528,12 @@ fn run(args: &Args) -> Result<()> {
             // with no lowering the backend is cuda-oxide, which has no liveness pass and, as
             // built, checks no pruned state
             if lowerings.is_empty() {
-                blockers = gpu::liveness(
+                blockers = held.clone();
+                blockers.extend(gpu::liveness(
                     &model,
                     spec_src.as_ref(),
                     gpu::NoPass::Gpu(&LiveOff::Backend),
-                );
+                ));
                 blockers.extend(gpu::oxide_pruned_checks(&model, spec_src.as_ref()));
                 if let Some(r) = &model.rt {
                     blockers.extend(rt::blockers(&r.ops, &args.spec, "CUDA"));
@@ -4585,34 +4823,9 @@ fn bounded_seq_subset<'a>(
         if set != v || stage::lookup(env, v).is_some() {
             continue;
         }
-        let Ast::Bin(op, l, r) = &**body else {
-            continue;
-        };
         let is_len = |a: &Ast| matches!(a, Ast::Apply(n, xs) if n == "Len" && matches!(xs.as_slice(), [Ast::Ident(y)] if y == x));
-        let (op, k) = match (is_len(l), is_len(r)) {
-            (true, false) => (*op, &**r),
-            (false, true) => (
-                match *op {
-                    "<" => ">",
-                    ">" => "<",
-                    "<=" | "=<" | "\\leq" => ">=",
-                    ">=" | "\\geq" => "<=",
-                    o => o,
-                },
-                &**l,
-            ),
-            _ => continue,
-        };
-        let Ok(V::C(CV::Int(k))) = g.ev(&mut Cx::default(), env, k) else {
+        let Some((l2, h2)) = int_bound(g, env, body, is_len) else {
             continue;
-        };
-        let (l2, h2) = match op {
-            "<" => (None, Some(k - 1)),
-            "<=" | "=<" | "\\leq" => (None, Some(k)),
-            ">" => (Some(k + 1), None),
-            ">=" | "\\geq" => (Some(k), None),
-            "=" => (Some(k), Some(k)),
-            _ => continue,
         };
         lo = lo.max(l2.unwrap_or(0));
         hi = match (hi, h2) {
@@ -4656,6 +4869,169 @@ fn bounded_seq_subset<'a>(
             .collect();
     }
     Ty::of_set(&CV::Sym(Box::new(cv::Sym::Subset(CV::set(all))))).map(Some)
+}
+
+/// Types the value at each key of `v`, whose type `t` Init's functions on one domain gave, by
+/// invariant conjuncts `v[k] \in S`, such as the ones `\A x \in D : v[x] \in S` unrolls to:
+/// that value is in S in every explored state, as `v \in [D -> S]` would claim, while the
+/// domain stays the one Init gave, so a step that changes it still stops the run as an
+/// overflow. Whether any key was typed
+fn typed_by_key<'a>(g: &Gen<'a>, inv_conj: &[(&'a Ast, Env<'a>)], v: &str, t: &mut Ty) -> bool {
+    let Ty::Fun(kv) = t else { return false };
+    let mut typed = false;
+    for (a, env) in inv_conj {
+        let Ast::Bin(op @ ("\\in" | "\\subseteq"), l, r) = a else {
+            continue;
+        };
+        let Ast::App(f, args) = &**l else { continue };
+        let ([k], Ast::Ident(n)) = (args.as_slice(), &**f) else {
+            continue;
+        };
+        if n != v || stage::lookup(env, v).is_some() {
+            continue;
+        }
+        let mut cx = Cx::default();
+        let (Ok(V::C(k)), Ok(V::C(s))) = (g.ev(&mut cx, env, k), g.ev(&mut cx, env, r)) else {
+            continue;
+        };
+        let s = match *op {
+            "\\subseteq" => CV::Sym(Box::new(cv::Sym::Subset(s))),
+            _ => s,
+        };
+        // a set with no encoding of its own leaves the value to Init and Next, as for `v \in S`
+        let (Some((_, kt)), Ok(mut st)) = (kv.iter_mut().find(|(d, _)| *d == k), Ty::of_set(&s))
+        else {
+            continue;
+        };
+        st.claimed(&format!("{v}[{k}]"));
+        *kt = st;
+        typed = true;
+    }
+    typed
+}
+
+/// The bounds comparison `a` gives the term `is_t` picks out, `t op k` or `k op t` with `k` a
+/// constant integer: a lower bound, an upper bound, or both
+fn int_bound<'a>(
+    g: &Gen<'a>,
+    env: &Env<'a>,
+    a: &'a Ast,
+    is_t: impl Fn(&Ast) -> bool,
+) -> Option<(Option<i64>, Option<i64>)> {
+    let Ast::Bin(op, l, r) = a else { return None };
+    let (op, k) = match (is_t(l), is_t(r)) {
+        (true, false) => (*op, &**r),
+        (false, true) => (
+            match *op {
+                "<" => ">",
+                ">" => "<",
+                "<=" | "=<" | "\\leq" => ">=",
+                ">=" | "\\geq" => "<=",
+                o => o,
+            },
+            &**l,
+        ),
+        _ => return None,
+    };
+    let Ok(V::C(CV::Int(k))) = g.ev(&mut Cx::default(), env, k) else {
+        return None;
+    };
+    Some(match op {
+        "<" => (None, Some(k - 1)),
+        "<=" | "=<" | "\\leq" => (None, Some(k)),
+        ">" => (Some(k + 1), None),
+        ">=" | "\\geq" => (Some(k), None),
+        "=" => (Some(k), Some(k)),
+        _ => return None,
+    })
+}
+
+/// The type of `v \in SUBSET [f1 : S1, ...]` with some `Si` Int or Nat, when invariant
+/// conjuncts `\A x \in v : lo <= x.fi /\ x.fi <= hi` bound each such field: a bitset over the
+/// records whose fields lie in those bounds. A member outside them cannot be encoded and stops
+/// the run, as for any bound an invariant gives
+fn bounded_rec_subset<'a>(
+    g: &Gen<'a>,
+    inv_conj: &[(&'a Ast, Env<'a>)],
+    v: &str,
+    s: &CV,
+) -> std::result::Result<Option<Ty>, String> {
+    let CV::Sym(sub) = s else { return Ok(None) };
+    let cv::Sym::Subset(CV::Sym(rs)) = &**sub else {
+        return Ok(None);
+    };
+    let cv::Sym::RecSet(fields) = &**rs else {
+        return Ok(None);
+    };
+    // each unbounded integer field with the bounds found for it so far
+    let mut bounds: BTreeMap<&str, (Option<i64>, Option<i64>)> = BTreeMap::new();
+    for (f, set) in fields {
+        match set {
+            CV::Sym(x) if matches!(**x, cv::Sym::Int) => {
+                bounds.insert(f, (None, None));
+            }
+            CV::Sym(x) if matches!(**x, cv::Sym::Nat) => {
+                bounds.insert(f, (Some(0), None));
+            }
+            _ => {}
+        }
+    }
+    if bounds.is_empty() {
+        return Ok(None);
+    }
+    for (a, env) in inv_conj {
+        let Ast::Quant(true, qb, body) = a else {
+            continue;
+        };
+        let [b] = qb.as_slice() else { continue };
+        let ([x], false, Ast::Ident(set)) = (b.names.as_slice(), b.tuple, &b.set) else {
+            continue;
+        };
+        if set != v || stage::lookup(env, v).is_some() {
+            continue;
+        }
+        let atoms: Vec<&Ast> = match &**body {
+            Ast::And(xs) => xs.iter().collect(),
+            e => vec![e],
+        };
+        for atom in atoms {
+            for (f, (lo, hi)) in bounds.iter_mut() {
+                let is_field = |a: &Ast| matches!(a, Ast::Field(r, n) if n == f && matches!(&**r, Ast::Ident(y) if y == x));
+                let Some((l2, h2)) = int_bound(g, env, atom, is_field) else {
+                    continue;
+                };
+                *lo = match (*lo, l2) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+                *hi = match (*hi, h2) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+        }
+    }
+    let mut listed = Vec::new();
+    for (f, set) in fields {
+        listed.push((
+            f.clone(),
+            match bounds.get(f.as_str()) {
+                None => set.clone(),
+                Some((Some(lo), Some(hi))) => {
+                    if hi - lo >= ty::MAX_SET_BITS as i64 {
+                        return Err(format!(
+                            "{v}: its members' field {f} spans {lo}..{hi}, past the {} values a bitset can hold",
+                            ty::MAX_SET_BITS
+                        ));
+                    }
+                    CV::set((*lo..=*hi).map(CV::Int).collect())
+                }
+                Some(_) => return Ok(None),
+            },
+        ));
+    }
+    let base = CV::Sym(Box::new(cv::Sym::RecSet(listed)));
+    Ty::of_set(&CV::Sym(Box::new(cv::Sym::Subset(base)))).map(Some)
 }
 
 /// The name `Ty::claimed` gives the leaf at `path`

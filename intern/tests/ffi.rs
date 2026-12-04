@@ -97,7 +97,8 @@ fn c_helpers_build_and_operate_on_values() {
         assert_eq!(warpspec_rt_cardinality(a, sub, &mut card), OK);
         assert_eq!(card, 4);
 
-        // a record from names, applied and compared
+        // a record from names, applied and compared; its fields follow the order the names
+        // were first interned in, as TLC's do
         let (mut na, mut nb) = (0, 0);
         assert_eq!(warpspec_str_id(a, b"b".as_ptr(), 1, &mut nb), OK);
         assert_eq!(warpspec_str_id(a, b"a".as_ptr(), 1, &mut na), OK);
@@ -106,7 +107,7 @@ fn c_helpers_build_and_operate_on_values() {
             warpspec_intern_record(a, [nb, na].as_ptr(), [ints[1], ints[0]].as_ptr(), 2, &mut r),
             OK
         );
-        assert_eq!(fmt(a, r), "[a |-> 1, b |-> 2]");
+        assert_eq!(fmt(a, r), "[b |-> 2, a |-> 1]");
         let mut key = 0;
         assert_eq!(warpspec_intern_str(a, b"b".as_ptr(), 1, &mut key), OK);
         let mut v = 0;
@@ -119,7 +120,7 @@ fn c_helpers_build_and_operate_on_values() {
         );
         let mut r2 = 0;
         assert_eq!(warpspec_rt_except(a, r, key, ints[2], &mut r2), OK);
-        assert_eq!(fmt(a, r2), "[a |-> 1, b |-> 3]");
+        assert_eq!(fmt(a, r2), "[b |-> 3, a |-> 1]");
         let mut eq = true;
         assert_eq!(warpspec_rt_eq(a, f, r, &mut eq), OK);
         assert!(!eq);

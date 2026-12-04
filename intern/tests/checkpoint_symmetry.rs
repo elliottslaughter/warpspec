@@ -10,7 +10,8 @@ use std::thread;
 
 use values::*;
 use warpspec_intern::{
-    ArenaConfig, ArenaVal, DynVal, Handle, InternArena, Perm, Permuter, RtError, Snapshot,
+    ArenaConfig, ArenaVal, DynVal, Handle, InternArena, NameOrder, Perm, Permuter, RtError,
+    Snapshot,
 };
 
 /// `v` with model values renamed by `f`
@@ -115,7 +116,7 @@ fn snapshots_keep_every_handle() {
     let bytes = snap.to_bytes();
     let read = Snapshot::from_bytes(&bytes).unwrap();
     assert_eq!(read, snap);
-    let b = InternArena::import_arena(&read).unwrap();
+    let b = InternArena::import_arena(&read, NameOrder::default()).unwrap();
     assert_eq!(b.len(), a.len());
     assert_eq!(b.str_count(), a.str_count());
     assert_eq!(b.model_count(), a.model_count());
@@ -140,7 +141,7 @@ fn snapshots_keep_every_handle() {
     assert!(Snapshot::from_bytes(&extra).is_err());
     let mut swapped = snap.clone();
     swapped.vals.swap(0, 1);
-    assert!(InternArena::import_arena(&swapped).is_err());
+    assert!(InternArena::import_arena(&swapped, NameOrder::default()).is_err());
     let mut dup = snap.clone();
     let first = dup.strs.iter().find(|s| !s.is_empty()).unwrap()[0].clone();
     dup.strs
@@ -148,7 +149,7 @@ fn snapshots_keep_every_handle() {
         .find(|s| !s.is_empty())
         .unwrap()
         .push(first);
-    assert!(InternArena::import_arena(&dup).is_err());
+    assert!(InternArena::import_arena(&dup, NameOrder::default()).is_err());
 }
 
 #[test]
@@ -170,7 +171,7 @@ fn damaged_snapshots_that_stay_well_formed_are_refused() {
     // {0, 53} read back as {0, 0} would hold 0 twice and miss 53
     let mut dup = snap.clone();
     dup.vals[0][at_pair] = ArenaVal::Set(vec![zero, zero].into());
-    let Err(err) = InternArena::import_arena(&dup) else {
+    let Err(err) = InternArena::import_arena(&dup, NameOrder::default()) else {
         panic!("a set holding one member twice was imported");
     };
     assert!(err.0.contains("canonical form"), "{err}");
@@ -180,7 +181,7 @@ fn damaged_snapshots_that_stay_well_formed_are_refused() {
         unreachable!()
     };
     unsorted.vals[0][at_pair] = ArenaVal::Set(xs.iter().rev().copied().collect());
-    assert!(InternArena::import_arena(&unsorted).is_err());
+    assert!(InternArena::import_arena(&unsorted, NameOrder::default()).is_err());
     // a function on 1..n is a sequence, and one on strings a record
     let one = a.intern_int(1).unwrap();
     let str_a = a.intern_str("a").unwrap();
@@ -189,9 +190,9 @@ fn damaged_snapshots_that_stay_well_formed_are_refused() {
     for kv in [vec![(one, t)], vec![(str_a, t)], vec![]] {
         let mut bad = snap.clone();
         bad.vals[0][at_f] = ArenaVal::Func(kv.into());
-        assert!(InternArena::import_arena(&bad).is_err());
+        assert!(InternArena::import_arena(&bad, NameOrder::default()).is_err());
     }
-    assert!(InternArena::import_arena(&snap).is_ok());
+    assert!(InternArena::import_arena(&snap, NameOrder::default()).is_ok());
 
     // a flipped bit anywhere in the bytes fails the checksum, even where it would still
     // read as a canonical snapshot
@@ -219,8 +220,11 @@ fn sets_whose_neighbours_do_not_compare_survive_a_checkpoint() {
         )
         .unwrap();
     let snap = a.export_arena();
-    let b = InternArena::import_arena(&Snapshot::from_bytes(&snap.to_bytes()).unwrap())
-        .unwrap_or_else(|e| panic!("{e}"));
+    let b = InternArena::import_arena(
+        &Snapshot::from_bytes(&snap.to_bytes()).unwrap(),
+        NameOrder::default(),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(b.rt_fmt_tlc(apart), "{a_1, 1}");
     assert_eq!(b.decode(f), a.decode(f));
     assert_eq!(b.rt_mem(b.intern_int(1).unwrap(), apart), Ok(true));
@@ -235,7 +239,7 @@ fn sets_whose_neighbours_do_not_compare_survive_a_checkpoint() {
         .unwrap();
     let at = shard.iter().position(|v| v == a.get(apart)).unwrap();
     shard[at] = ArenaVal::Set(vec![one, a_1, one].into());
-    assert!(InternArena::import_arena(&bad).is_err());
+    assert!(InternArena::import_arena(&bad, NameOrder::default()).is_err());
 }
 
 #[test]

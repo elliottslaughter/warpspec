@@ -1,16 +1,17 @@
 //! TLC's equality and total order on values
 //!
-//! As TLC's `compareTo`: Booleans FALSE before TRUE, integers by value, strings by content,
-//! model values by name, sets by size then member by member, and sequences, records and
-//! functions against one another as functions, by domain size, then the domains key by
+//! As TLC's `compareTo`: Booleans FALSE before TRUE, integers by value, strings and model
+//! values by the arena's `NameOrder`, sets by size then member by member, and sequences,
+//! records and functions against one another as functions, by domain size, then the domains key by
 //! key, then the values. An untyped model value comes before any other value; a typed one
 //! (a name like `a_1`, typed by its first letter) compares only with model values of its
 //! type or untyped ones. Any other pair of kinds, such as an integer and a string, is an
 //! error, as in TLC. Equality follows TLC's `equals`: values of one kind are compared part
 //! by part, so `{1} = {"a"}` is an error while `{1} = {"a", "b"}` is FALSE by size
 //!
-//! TLC orders strings by when it first met them; this order, like the generator's, is by
-//! content, so a set of strings lists in another order than TLC's, with the same members
+//! TLC orders strings and model values by when it first interned each name. An arena
+//! follows the order a generated model gives it (`NameOrder`), and ranks names it was not
+//! given after those, by when it first interns each
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -148,12 +149,12 @@ impl InternArena {
         }
     }
 
-    /// Orders two strings by content
+    /// Orders two strings as TLC does, by the arena's `NameOrder`
     pub(crate) fn str_cmp(&self, a: StrId, b: StrId) -> Ordering {
         if a == b {
             Ordering::Equal
         } else {
-            self.str(a).cmp(self.str(b))
+            self.str_rank(a).cmp(&self.str_rank(b))
         }
     }
 
@@ -170,7 +171,7 @@ impl InternArena {
         match (a, b) {
             (V::Model(x), V::Model(y)) => match (self.model_type(*x), self.model_type(*y)) {
                 (Some(p), Some(q)) if p != q => Err(self.incomparable("compare", a, b)),
-                _ => Ok(self.model_name(*x).cmp(self.model_name(*y))),
+                _ => Ok(self.model_rank(*x).cmp(&self.model_rank(*y))),
             },
             (V::Model(x), _) => match self.model_type(*x) {
                 Some(_) => Err(self.incomparable("compare", a, b)),
@@ -314,7 +315,7 @@ impl InternArena {
     /// keys: no two equal and none after a later one it compares with. Neighbours may not
     /// compare at all, as `a_1` and `1` in `{a_1, z, 1} \ {z}`, so the check cannot ask
     /// that each be less than the next; the order holds anyway, since where TLC's order is
-    /// defined it agrees with one total order, model values by name before all other values
+    /// defined it agrees with one total order, model values before all other values
     pub(crate) fn in_stored_order(&self, keys: impl Iterator<Item = Handle> + Clone) -> bool {
         let mut seen = HashSet::new();
         let distinct = keys.clone().all(|k| seen.insert(k));

@@ -1626,6 +1626,7 @@ impl Class {
             | V::RtFun(..)
             | V::Map { .. } => Some(Self::Fn),
             V::Set(..) | V::Elems(_) | V::X(_) | V::Sparse(..) => Some(Self::Set),
+            V::H(_) => None,
         }
     }
 
@@ -1638,6 +1639,7 @@ impl Class {
                 Some(Self::Fn)
             }
             Ty::Set(_) | Ty::Sparse { .. } => Some(Self::Set),
+            Ty::Dyn => None,
         }
     }
 }

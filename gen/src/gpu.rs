@@ -73,6 +73,47 @@ pub fn liveness(model: &Model, src: Option<&Source>, off: NoPass) -> Vec<Blocker
         .collect()
 }
 
+/// One blocker per state variable held as handles into the model's interned arena, which
+/// only the CPU keeps: where the spec declares it, why it has no packed type, and how to give
+/// it one
+pub fn interned(model: &Model, src: Option<&Source>) -> Vec<Blocker> {
+    let temps = model.layout.arena_temps.iter().map(|why| {
+        // the generator's reasons name the invariant or operator they come from first
+        let def = why
+            .split_once(':')
+            .and_then(|(head, _)| head.split_whitespace().nth(1))
+            .filter(|n| why.starts_with("invariant ") && !n.is_empty());
+        let b = Blocker::new(
+            Kind::InternedHandle,
+            format!("the model computes values in the interned-value arena, which only the CPU keeps: {why}"),
+            "bound the set's members in an invariant such as TypeOK so each has a packed type",
+        );
+        match def {
+            Some(n) => b.about(SubjectKind::Operator, n).at(src.and_then(|s| s.definition(n))),
+            None => b,
+        }
+    });
+    let vars = model
+        .interned
+        .iter()
+        .map(|(name, why)| {
+            // the generator's reasons lead with the variable's path, which the blocker names
+            let why = why.strip_prefix(&format!("{name}: ")).unwrap_or(why);
+            Blocker::new(
+                Kind::InternedHandle,
+                format!(
+                    "variable `{name}` holds handles into the interned-value arena, which only the CPU keeps: {why}"
+                ),
+                format!(
+                    "bound `{name}`'s shape in an invariant such as TypeOK (a small set of elements for a set, `Len({name}) <= k` for a sequence, narrow ranges for its integers) so it packs into the state"
+                ),
+            )
+            .about(SubjectKind::Variable, name)
+            .at(src.and_then(|s| s.variable(name)))
+        });
+    vars.chain(temps).collect()
+}
+
 /// The blocker for `target` under the cfg's VIEW: a lowered model neither stops at
 /// `INIT_ERROR` nor tells the runner to refuse the modes that need one state per fingerprint,
 /// so the Rust model checks the VIEW, on the CPU or through cuda-oxide
