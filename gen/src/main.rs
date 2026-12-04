@@ -2568,6 +2568,7 @@ fn new_gen<'a>(
         folds: Default::default(),
         ibounds: Default::default(),
         card_bounds: Default::default(),
+        sp_parts: Default::default(),
         intervals: Default::default(),
         state_reads: Default::default(),
         guarded_code: Default::default(),
@@ -7788,6 +7789,32 @@ ASSUME (SUBSET (1..13)) \in SUBSET {E \in SUBSET (1..21) : \A e \in E : e <= 13}
             out.to_str().unwrap(),
         ]);
         generate(&args).expect(name).1.types
+    }
+
+    /// A union of records the variable's type does not list, stored into the sparse set it
+    /// extends, rekeys its operands into the variable's type: the variable's slots keep their
+    /// keys and no successor builds the wider union, which only the invariant that compares it
+    /// still builds (specs/regress/SparseStoreWide.tla)
+    #[test]
+    fn sparse_stores_rekey_union_operands() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../specs/regress");
+        let out = std::env::temp_dir().join("tla-gpu-gen-sparse-store-wide.rs");
+        let args = Args::parse_from([
+            "tla-gpu-gen",
+            &format!("{dir}/SparseStoreWide.tla"),
+            &format!("{dir}/SparseStoreWide.cfg"),
+            out.to_str().unwrap(),
+        ]);
+        let (model, report) = generate(&args).expect("SparseStoreWide");
+        let src = crate::emit::file(&model, &report);
+        let build =
+            &src[src.find("fn build(").expect("build")..src.find("pub fn fault(").expect("fault")];
+        // msgs has 6 slots: Send's union holds 7 members and Fan's 7, then 8
+        for wide in ["sp_build_7_7(", "sp_build_8_8("] {
+            assert!(!build.contains(wide), "a successor builds {wide}");
+        }
+        assert!(build.contains("sp_build_6_7(") && build.contains("sp_build_6_8("));
+        assert!(src.contains("= sp_build_7_7("), "Inv builds its union");
     }
 
     /// Sparse sets lower to MSL for Metal and to CUDA C++ for NVRTC: their helpers are spelled

@@ -6227,6 +6227,18 @@
           "stateDepth": 10
         }
       ]
+    },
+    {
+      "path": "specs/regress/SparseStoreWide.tla",
+      "models": [
+        {
+          "path": "specs/regress/SparseStoreWide.cfg",
+          "result": "success",
+          "distinctStates": 598,
+          "totalStates": 1130,
+          "stateDepth": 8
+        }
+      ]
     }
   ]
 }
