@@ -113,7 +113,7 @@ pub(crate) struct Handed<P: Spec> {
     pub next: Vec<crate::packed::Block>,
     /// Successors found so far that the table had no room for, which may be new or not
     pub pending: Vec<P::St>,
-    /// What expanding the states before `at` counted, its errors as expansion errors
+    /// What expanding this level's states before `cur` counted, its errors as expansion errors
     pub acc: Counts,
     /// Whether the run reports a state with no successor as a deadlock
     pub deadlock: bool,
