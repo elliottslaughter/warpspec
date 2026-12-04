@@ -1608,6 +1608,8 @@ const CHUNK: usize = 1024;
 pub struct Auto {
     /// Slots the table starts with
     pub start: u64,
+    /// Slots the table grows to at most
+    pub max_slots: u64,
     /// Bytes the table and the frontier may take before the search spills
     pub ram: u64,
     /// Where the spill tier keeps its files once it does
@@ -1630,11 +1632,15 @@ pub struct AutoArgs {
     /// Slots the auto-sized table starts with, at least 16
     #[arg(long, value_name = "SLOTS", default_value_t = AUTO_START, hide = true, conflicts_with_all = ["slots", "compact", "continue_search"])]
     pub auto_start: u64,
+    /// Slots the auto-sized table grows to at most, a power of two from 16 to 2^32, so a test
+    /// can fill it at its most slots with memory to spare
+    #[arg(long, value_name = "SLOTS", default_value_t = MAX_AUTO_SLOTS, hide = true, conflicts_with_all = ["slots", "compact", "continue_search"])]
+    pub auto_max_slots: u64,
 }
 
 impl Default for AutoArgs {
     fn default() -> Self {
-        AutoArgs { auto_ram: None, auto_spill_dir: None, auto_start: AUTO_START }
+        AutoArgs { auto_ram: None, auto_spill_dir: None, auto_start: AUTO_START, auto_max_slots: MAX_AUTO_SLOTS }
     }
 }
 
@@ -1644,13 +1650,16 @@ impl AutoArgs {
         if self.auto_start < 16 {
             bail!("--auto-start takes at least 16 slots");
         }
+        if !(16..=MAX_AUTO_SLOTS).contains(&self.auto_max_slots) || !self.auto_max_slots.is_power_of_two() {
+            bail!("--auto-max-slots takes a power of two from 16 to 2^32");
+        }
 
         let ram = self.auto_ram.or_else(|| crate::memory::available().map(|a| a / 2)).unwrap_or(AUTO_RAM_FALLBACK);
         // the table starts at no more than a quarter of the budget, leaving room for the
         // frontier and the doubled table
         let fit = (ram / 8 / 4).max(16);
-        let start = self.auto_start.min(MAX_AUTO_SLOTS).min(1 << (63 - fit.leading_zeros()));
-        Ok(Auto { start, ram, dir: self.auto_spill_dir.clone().unwrap_or_else(std::env::temp_dir) })
+        let start = self.auto_start.min(self.auto_max_slots).min(1 << (63 - fit.leading_zeros()));
+        Ok(Auto { start, max_slots: self.auto_max_slots, ram, dir: self.auto_spill_dir.clone().unwrap_or_else(std::env::temp_dir) })
     }
 }
 
@@ -2253,7 +2262,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                 let frontier = (width + part.added + part.pending.len() as u64) * st_bytes;
                 // the old table stays until the doubled one holds its keys, and slot_of takes at
                 // most 2^32 slots
-                let can_grow = 3 * cap * 8 + frontier <= a.ram && cap * 2 <= MAX_AUTO_SLOTS;
+                let can_grow = 3 * cap * 8 + frontier <= a.ram && cap * 2 <= a.max_slots;
                 let fill = (cap as f64 * if can_grow { GROW_LOAD } else { FULL_LOAD }) as u64;
                 let held = tot.distinct + part.added;
                 let over = cap * 8 + frontier >= a.ram;
@@ -2272,7 +2281,7 @@ pub(crate) fn cpu_bfs_of<P: Spec>(inline: bool, threads: usize, sizing: &Sizing,
                     eprintln!("{why} the {} memory budget at depth {} with {held} states; moving to the compact set and spilling to {}", human_bytes(a.ram), tot.depth, a.dir.display());
                     let at = chunks.get(from).copied().unwrap_or((cur.len(), 0));
                     let acc = crate::spill::Counts { gen_all: part.gen_all, gen_in: part.gen_in, expand: crate::spill::Faults { err: part.err, inv: part.inv }, ..Default::default() };
-                    let r = crate::spill::Handed::<P> { tot, seed, cur, at, next: part.next, pending: part.pending, acc, deadlock };
+                    let r = crate::spill::Handed::<P> { tot, seed, cur, at, next: part.next, pending: part.pending, acc, deadlock, held: 0 };
                     let mut x = extra(&table, grows, grow_s);
                     x["auto"]["spilled"] = json!(true);
                     x["auto"]["spill_depth"] = json!(r.tot.depth);
