@@ -994,6 +994,36 @@ fn sparse_set_past_its_constraint_room_is_checked_then_pruned() {
     }
 }
 
+/// Sparse sets of records take the sets an action builds for them as TLC's sets do and stay
+/// sparse, rather than falling back to the interned arena: each fixture's counts are TLC's
+/// (specs/regress/manifest.json) on each CPU backend
+#[test]
+fn sparse_fixtures_stay_sparse_and_match_tlc() {
+    // `IF c THEN {[...]} ELSE {}` over records too many to list, in \cup, \, UNION and IF
+    const MODULES: &[&str] = &["SparseGuardedCup"];
+    for name in MODULES {
+        let (spec, cfg, result, want) = regress_verdict(name);
+        for backend in ["jit", "rustc"] {
+            let out = run(&[
+                "check",
+                &spec,
+                &cfg,
+                "--cpu",
+                "--cpu-backend",
+                backend,
+                "--json",
+            ]);
+            let v = json(&out);
+            let tag = format!("{name} {backend}");
+            assert!(
+                !v["notes"].to_string().contains("held as handles"),
+                "{tag}: {v}"
+            );
+            assert_tlc_verdict(&tag, &out, &v, &result, want);
+        }
+    }
+}
+
 /// A counterexample through sparse sets of records with set fields prints the same states
 /// whichever backend decodes them
 #[test]
