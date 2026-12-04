@@ -586,8 +586,10 @@ fn simulate(
     kernels: &warpspec_cuda::Kernels,
     report: &mut Draft,
 ) -> Result<Stage, Stop> {
-    if let Some(stop) = gpu_sim::liveness(opts, &model.meta) {
-        return Err(stop);
+    // the CPU runner checks the PROPERTIES on each behavior, the kernels do not
+    let props = gpu_sim::property_blockers(opts, &model.meta);
+    if !props.is_empty() {
+        return to_cpu(opts, report, props);
     }
     let sim = match Simulator::open(kernels, opts.device()) {
         Ok(s) => s,

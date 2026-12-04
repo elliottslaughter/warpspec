@@ -19,7 +19,7 @@
     "version": { "type": "string", "description": "warpspec's version" },
     "result": {
       "enum": ["ok", "violation", "deadlock", "error", "stopped", "built", "paused"],
-      "description": "ok: no error (or a simulation found none); violation: an invariant or PROPERTY failed; deadlock; error: evaluating an ASSUME, invariant or action failed; stopped: the check could not run (see `error.kind`); built: --build-only; paused: saved to a checkpoint"
+      "description": "ok: no error (or a simulation found none); violation: an invariant or PROPERTY failed, or a POSTCONDITION does not hold; deadlock; error: evaluating an ASSUME, invariant or action failed; stopped: the check could not run (see `error.kind`); built: --build-only; paused: saved to a checkpoint"
     },
     "exit_code": {
       "type": "integer",
@@ -113,6 +113,39 @@
         "warnings": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "postcondition": {
+      "type": "object",
+      "description": "The cfg's POSTCONDITIONs, evaluated once the check is done; present only when the cfg names one",
+      "required": ["checked", "printed", "error"],
+      "properties": {
+        "checked": {
+          "type": "array",
+          "description": "Each POSTCONDITION evaluated, in cfg order, up to the first that does not hold",
+          "items": {
+            "type": "object",
+            "required": ["name", "location", "outcome", "message"],
+            "properties": {
+              "name": { "type": "string" },
+              "location": { "type": "string", "description": "Where its definition is, as TLC names it" },
+              "outcome": {
+                "enum": ["true", "false", "failed", "refused"],
+                "description": "failed: evaluating it raised an error, as TLC's would; refused: warpspec cannot evaluate it"
+              },
+              "message": { "type": ["string", "null"], "description": "Why it failed or was refused" }
+            }
+          }
+        },
+        "printed": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "What Print and PrintT printed while the POSTCONDITIONs were evaluated"
+        },
+        "error": {
+          "type": ["string", "null"],
+          "description": "Why the POSTCONDITIONs could not be evaluated at all"
+        }
+      }
+    },
     "violations": {
       "type": ["array", "null"],
       "description": "With --continue, every kind of failure found, the first as `violation` names it",
@@ -200,7 +233,16 @@
           "type": "object",
           "required": ["kind", "property"],
           "properties": {
-            "kind": { "type": "string", "not": { "const": "temporal" } },
+            "kind": { "type": "string", "not": { "enum": ["temporal", "postcondition"] } },
+            "property": { "type": "string" }
+          }
+        },
+        {
+          "description": "A POSTCONDITION that is false or whose evaluation failed (exit 10)",
+          "type": "object",
+          "required": ["kind", "property"],
+          "properties": {
+            "kind": { "const": "postcondition" },
             "property": { "type": "string" }
           }
         },

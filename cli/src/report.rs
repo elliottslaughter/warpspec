@@ -10,6 +10,7 @@ use crate::outcome::{
     Diagnostics, EvalError, Failure, Found, IntError, OverflowAt, OverflowSite, SimRun, Stats,
     StoppedBfs, Verdict,
 };
+use crate::postcondition::PostconditionReport;
 use crate::runner::Simulate;
 
 /// The version of the `--json` report's contract, `docs/schema/check-v<N>.json`; it changes
@@ -127,6 +128,8 @@ pub struct Draft {
     pub alias: Option<AliasReport>,
     /// The counterexample files `--dump-trace-json` and `--dump-trace-tla` wrote
     pub trace_dumps: Vec<crate::trace_dump::Written>,
+    /// What the cfg's POSTCONDITIONs came to, when TLC evaluates them after this check
+    pub postcondition: Option<PostconditionReport>,
 }
 
 /// A finished check
@@ -165,6 +168,7 @@ impl Draft {
             diagnostics: Diagnostics::default(),
             alias: None,
             trace_dumps: Vec::new(),
+            postcondition: None,
         }
     }
 }
@@ -191,6 +195,10 @@ impl Report {
                 property, lasso, ..
             } => (
                 json!({ "kind": "temporal", "property": property, "lasso": lasso }),
+                Value::Null,
+            ),
+            Verdict::PostconditionFailed { postcondition, .. } => (
+                json!({ "kind": "postcondition", "property": postcondition }),
                 Value::Null,
             ),
             Verdict::Error(e) => {
@@ -291,6 +299,9 @@ impl Report {
         if let Some(a) = &self.draft.alias {
             out["alias"] = a.to_json();
         }
+        if let Some(p) = &self.draft.postcondition {
+            out["postcondition"] = p.to_json();
+        }
         if self.draft.continue_search {
             out["violations"] = match &self.verdict {
                 Verdict::Violations { found, .. } => found
@@ -369,10 +380,30 @@ impl Report {
             }
         }
 
+        // TLC evaluates the POSTCONDITIONs before it reports a clean finish, and after a
+        // violation's counterexample
+        let post_first = matches!(
+            self.verdict,
+            Verdict::Passed(_) | Verdict::Simulated | Verdict::PostconditionFailed { .. }
+        );
+        if post_first {
+            self.print_postcondition();
+        }
         match &self.verdict {
             Verdict::Passed(s) => {
                 print_stats(s);
             }
+            Verdict::PostconditionFailed { stats, .. } => match stats {
+                Some(s) => print_totals(s),
+                None => {
+                    if let Some(r) = self.draft.simulation.as_ref().and_then(|s| s.run.as_ref()) {
+                        println!(
+                            "{} states generated in {} behaviors.",
+                            r.states_generated, r.traces_completed
+                        );
+                    }
+                }
+            },
             Verdict::Paused { stats, checkpoint } => {
                 println!("{}", describe(&self.verdict));
                 println!(
@@ -444,6 +475,10 @@ impl Report {
             }
             v => println!("{}", describe(v)),
         }
+        // a refused POSTCONDITION is the stop's own message
+        if !post_first && !matches!(self.verdict, Verdict::Stopped(_)) {
+            self.print_postcondition();
+        }
 
         if let Some(sim) = &self.draft.simulation {
             print_seed(sim);
@@ -473,6 +508,15 @@ impl Report {
                 secs(t.run_s),
                 secs(t.total_s)
             );
+        }
+    }
+}
+
+impl Report {
+    /// What the POSTCONDITIONs printed, and the error of one that does not hold
+    fn print_postcondition(&self) {
+        for line in self.draft.postcondition.iter().flat_map(|p| p.lines()) {
+            println!("{line}");
         }
     }
 }
@@ -602,7 +646,7 @@ fn print_seed(sim: &Simulation) {
     let Some(run) = &sim.run else { return };
     match run.failing_trace {
         Some(i) => println!(
-            "The simulation with seed {seed} found this in behavior {i} (counting from 0), after {} behaviors passed and {} states were generated; rerun with --seed {seed} to reproduce it.",
+            "The simulation with seed {seed} found this in behavior {i} (counting from 0), after {} behaviors passed and {} states were generated; rerun with --seed {seed} to reproduce it, or add --replay {i} to walk that behavior alone.",
             run.traces_completed, run.states_generated
         ),
         None => println!(
@@ -695,6 +739,7 @@ pub fn describe(v: &Verdict) -> String {
             None => format!("Error: Temporal property {property} is violated."),
         },
         Verdict::Deadlock => "Error: Deadlock reached.".to_string(),
+        Verdict::PostconditionFailed { message, .. } => format!("Error: {message}"),
         Verdict::Error(EvalError::Assumption(m)) => format!("Error: {m}."),
         Verdict::Error(EvalError::Invariant(n)) => format!("Error: Evaluating invariant {n} failed."),
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Invariant(n))) => format!("Error: Encoding overflow while evaluating invariant {n}."),

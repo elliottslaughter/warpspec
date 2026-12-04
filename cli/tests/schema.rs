@@ -197,6 +197,23 @@ fn every_kind_of_report_matches_the_schema() {
     );
     assert_eq!(aliased["alias"]["name"], "Derived");
 
+    let post = "cli/tests/specs/tlc/Post.tla";
+    let held = check(
+        &v,
+        &[post, "cli/tests/specs/tlc/Post.cfg", "--cpu"],
+        0,
+        "ok",
+    );
+    assert_eq!(held["postcondition"]["checked"][0]["outcome"], "true");
+    let post_false = check(
+        &v,
+        &[post, "cli/tests/specs/tlc/PostFalse.cfg", "--cpu"],
+        10,
+        "violation",
+    );
+    assert_eq!(post_false["violation"]["kind"], "postcondition");
+    assert_eq!(post_false["violation"]["property"], "Miscounted");
+
     let eval = check(
         &v,
         &[

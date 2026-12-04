@@ -206,6 +206,9 @@ impl Lowerer {
                     out.instances.push(instance);
                 }
                 _ => {
+                    if let DefKind::Op { body, .. } = &def.kind {
+                        out.body_ranges.insert(name(&def.name.name), body.range);
+                    }
                     let defs = self.def(def)?;
                     let last = defs.last().expect("a definition lowers to at least one");
                     out.decls.push(sym(last.name.clone(), def.local, false));

@@ -364,45 +364,72 @@ fn java_io_args(cmd: &mut Command) {
     }
 }
 
-/// Prints the trace states in `input` through the cfg's ALIAS into `out`
-/// (`tla-gpu-gen --eval-alias`), or says why it could not
-pub fn eval_alias(
-    bin: &Path,
-    spec: &Path,
-    cfg: &Path,
-    flags: &GenFlags,
-    bundled: &Path,
-    input: &Path,
-    out: &Path,
-) -> Result<(), String> {
-    let mut cmd = Command::new(bin);
-    cmd.arg(spec)
-        .arg(cfg)
-        .arg(out)
-        .arg("--eval-alias")
-        .arg(input)
-        .current_dir(spec_dir(spec))
-        .env("RUST_BACKTRACE", "0")
-        .env("RUST_LIB_BACKTRACE", "0");
-    // an ALIAS reads files and the environment as the generation that checked the model did
-    java_io_args(&mut cmd);
-    for lib in lib_dirs(flags, bundled) {
-        cmd.arg("--lib").arg(lib);
+/// What the generator evaluates over a finished check, from what the check printed
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// The trace states through the cfg's ALIAS (`tla-gpu-gen --eval-alias`)
+    Alias,
+    /// The cfg's POSTCONDITIONs over the run's counts and counterexample
+    /// (`tla-gpu-gen --eval-postcondition`)
+    Postcondition,
+    /// Under `--tlc-ints`, the error TLC raises at a counterexample's last state
+    /// (`tla-gpu-gen --explain-error`, see gen/src/explain.rs)
+    Explain,
+}
+
+/// The generator and the inputs a check generated its model from, which evaluate TLC's
+/// integer errors, the cfg's ALIAS and its POSTCONDITIONs once the check is done
+#[derive(Clone, Debug)]
+pub struct AfterCheck {
+    pub gen_bin: PathBuf,
+    pub spec: PathBuf,
+    pub cfg: PathBuf,
+    pub flags: GenFlags,
+    pub bundled: PathBuf,
+    pub cache: crate::cache::Cache,
+}
+
+impl AfterCheck {
+    /// Evaluates `what` over the request in `input`, writing the result into `out`, or says
+    /// why it could not
+    pub fn eval(&self, what: After, input: &Path, out: &Path) -> Result<(), String> {
+        let mut cmd = Command::new(&self.gen_bin);
+        cmd.arg(&self.spec)
+            .arg(&self.cfg)
+            .arg(out)
+            .arg(match what {
+                After::Alias => "--eval-alias",
+                After::Postcondition => "--eval-postcondition",
+                After::Explain => "--explain-error",
+            })
+            .arg(input)
+            .current_dir(spec_dir(&self.spec))
+            .env("RUST_BACKTRACE", "0")
+            .env("RUST_LIB_BACKTRACE", "0");
+        // each evaluates as the generation that checked the model did: with its integers, and
+        // reading files and the environment
+        if self.flags.ints == Ints::Tlc {
+            cmd.arg("--tlc-ints");
+        }
+        java_io_args(&mut cmd);
+        for lib in lib_dirs(&self.flags, &self.bundled) {
+            cmd.arg("--lib").arg(lib);
+        }
+        let output = crate::proc::output(&mut cmd)
+            .map_err(|e| format!("run {}: {e}", self.gen_bin.display()))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(
+            match parse_generator_failure(
+                &String::from_utf8_lossy(&output.stderr),
+                output.status.code(),
+            ) {
+                Verdict::Stopped(s) => s.message,
+                v => format!("{v:?}"),
+            },
+        )
     }
-    let output =
-        crate::proc::output(&mut cmd).map_err(|e| format!("run {}: {e}", bin.display()))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    Err(
-        match parse_generator_failure(
-            &String::from_utf8_lossy(&output.stderr),
-            output.status.code(),
-        ) {
-            Verdict::Stopped(s) => s.message,
-            v => format!("{v:?}"),
-        },
-    )
 }
 
 /// Under `--tlc-ints`, a generation stopped by TLC's integer overflow: the generator
@@ -424,49 +451,6 @@ fn init_overflow(v: Verdict) -> Verdict {
         }),
         None => v,
     }
-}
-
-/// Runs `tla-gpu-gen --explain-error`: the error TLC raises at a counterexample's last state,
-/// as `{"error", "refused"}` (see gen/src/explain.rs)
-pub fn explain_error(
-    bin: &Path,
-    spec: &Path,
-    cfg: &Path,
-    flags: &GenFlags,
-    bundled: &Path,
-    input: &Path,
-    out: &Path,
-) -> Result<(), String> {
-    let mut cmd = Command::new(bin);
-    cmd.arg(spec)
-        .arg(cfg)
-        .arg(out)
-        .arg("--explain-error")
-        .arg(input)
-        .current_dir(spec_dir(spec))
-        .env("RUST_BACKTRACE", "0")
-        .env("RUST_LIB_BACKTRACE", "0");
-    if flags.ints == Ints::Tlc {
-        cmd.arg("--tlc-ints");
-    }
-    java_io_args(&mut cmd);
-    for lib in lib_dirs(flags, bundled) {
-        cmd.arg("--lib").arg(lib);
-    }
-    let output =
-        crate::proc::output(&mut cmd).map_err(|e| format!("run {}: {e}", bin.display()))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    Err(
-        match parse_generator_failure(
-            &String::from_utf8_lossy(&output.stderr),
-            output.status.code(),
-        ) {
-            Verdict::Stopped(s) => s.message,
-            v => format!("{v:?}"),
-        },
-    )
 }
 
 /// The spec's directory, where the generator runs and looks for modules first

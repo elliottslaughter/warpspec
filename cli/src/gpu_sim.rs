@@ -5,11 +5,10 @@
 //! summary on stdout and, when a behavior failed, `checker error: ...` on stderr
 
 use serde_json::{Value, json};
-use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
-use warpspec_lir::meta::{ModelMeta, Stop as KernelStop};
+use warpspec_lir::gpu::{Blocker, Kind, Location, SubjectKind};
+use warpspec_lir::meta::{Liveness, ModelMeta, Stop as KernelStop};
 
 use crate::check::CheckOptions;
-use crate::outcome::{Stop, StopKind};
 use crate::runner::Simulate;
 
 /// The kernels' error bits, as host/src/generated.rs numbers them
@@ -95,16 +94,70 @@ pub fn deadlock(opts: &CheckOptions, meta: &ModelMeta) -> bool {
     meta.check_deadlock && !opts.no_deadlock
 }
 
-/// The stop for a model whose PROPERTIES need the liveness pass, which a simulation does not
-/// run; the CPU runner refuses it in the same words
-pub fn liveness(opts: &CheckOptions, meta: &ModelMeta) -> Option<Stop> {
-    (meta.liveness.is_some() && !opts.generator.skip_liveness).then(|| {
-        Stop::new(
-            StopKind::Usage,
-            "--simulate checks invariants and deadlock only, and the cfg's PROPERTIES need the liveness pass: pass --skip-liveness to simulate the safety part",
-        )
-        .with_hint("pass --skip-liveness to simulate the invariants and deadlock only")
-    })
+/// How a simulation with PROPERTIES runs on the GPU anyway
+const SKIP_HINT: &str =
+    "pass --skip-liveness to simulate only the invariants and deadlock on the GPU";
+
+/// Why the GPU cannot simulate a model with PROPERTY `name` (declared at `at`): its kernels
+/// check the invariants and deadlock on each behavior, and the CPU runner alone checks the
+/// PROPERTIES, initial-state, `[][A]_v` and temporal alike
+pub fn property_blocker(name: &str, at: Option<Location>) -> Blocker {
+    Blocker::new(
+        Kind::Liveness,
+        format!(
+            "PROPERTY {name} is checked on each simulated behavior, which only the CPU runner does"
+        ),
+        SKIP_HINT,
+    )
+    .about(SubjectKind::Property, name)
+    .at(at)
+}
+
+/// The blockers of a simulation whose model has PROPERTIES the GPU cannot check, one per
+/// PROPERTY the model's liveness tables name; none under `--skip-liveness`
+pub fn property_blockers(opts: &CheckOptions, meta: &ModelMeta) -> Vec<Blocker> {
+    if opts.generator.skip_liveness {
+        return Vec::new();
+    }
+    match &meta.liveness {
+        None => Vec::new(),
+        Some(Liveness::Lowered(l)) => {
+            let mut names: Vec<&str> = Vec::new();
+            let all = l
+                .init
+                .iter()
+                .map(|(n, _)| n)
+                .chain(l.action.iter().map(|(n, _)| n));
+            for n in all.chain(l.checks.iter().map(|c| &c.property)) {
+                if !names.contains(&n.as_str()) {
+                    names.push(n);
+                }
+            }
+            names
+                .into_iter()
+                .map(|n| property_blocker(n, None))
+                .collect()
+        }
+        Some(Liveness::Unsupported(_)) => vec![Blocker::new(
+            Kind::Liveness,
+            "the cfg's PROPERTIES are checked on each simulated behavior, which only the CPU runner does",
+            SKIP_HINT,
+        )],
+    }
+}
+
+/// The blockers the generator gave a check, with each liveness one restated for a
+/// simulation, which checks the PROPERTIES on each behavior rather than in a liveness pass
+pub fn for_simulation(blockers: Vec<Blocker>) -> Vec<Blocker> {
+    blockers
+        .into_iter()
+        .map(|b| match (&b.kind, &b.subject) {
+            (Kind::Liveness, Some(s)) if s.kind == SubjectKind::Property => {
+                property_blocker(&s.name, b.location.as_deref().cloned())
+            }
+            _ => b,
+        })
+        .collect()
 }
 
 /// The blocker for a CUDA build whose kernels have no simulation: cuda-oxide's

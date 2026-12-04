@@ -11,12 +11,11 @@
 //! evaluates it: the last state of a safety trace or of a stuttering lasso steps to itself,
 //! and the last state of a lasso's cycle steps back to the state the cycle returns to
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::cache::Cache;
-use crate::generator::{self, GenFlags};
+use crate::generator::{After, AfterCheck};
 use crate::outcome::Verdict;
 use crate::report::Draft;
 
@@ -42,12 +41,7 @@ impl AliasReport {
 /// Everything rewriting the traces needs, from the check that printed them
 pub struct AliasRun {
     pub name: String,
-    pub gen_bin: PathBuf,
-    pub spec: PathBuf,
-    pub cfg: PathBuf,
-    pub flags: GenFlags,
-    pub bundled: PathBuf,
-    pub cache: Cache,
+    pub check: AfterCheck,
 }
 
 /// The ALIAS the cfg at `path` names, if any; a cfg that does not parse names none here, and
@@ -59,11 +53,12 @@ pub fn configured(path: &Path) -> Option<String> {
         .map(|n| n.as_str().to_string())
 }
 
-/// The states and steps the generator aliases: `{"states": [tla], "steps": [[i, next]]}`
+/// The states and steps the generator aliases: `{"states": [tla], "steps": [[i, next,
+/// first]]}`, `first` the first state of `i`'s trace, where TLCExt's `Trace` starts
 #[derive(Default)]
 struct Request {
     states: Vec<Value>,
-    steps: Vec<[usize; 2]>,
+    steps: Vec<[usize; 3]>,
 }
 
 impl Request {
@@ -82,7 +77,7 @@ impl Request {
             } else {
                 last_next.filter(|&j| j < n).unwrap_or(i)
             };
-            self.steps.push([base + i, base + next]);
+            self.steps.push([base + i, base + next, base]);
         }
     }
 }
@@ -206,6 +201,7 @@ pub fn apply(run: &AliasRun, draft: &mut Draft, verdict: &mut Verdict) {
 /// The generator's aliased steps, one per step of `req`
 fn evaluate(run: &AliasRun, req: &Request) -> Result<Vec<Value>, String> {
     let scratch = run
+        .check
         .cache
         .scratch("alias")
         .map_err(|e| format!("ALIAS {}: {e:#}", run.name))?;
@@ -214,15 +210,7 @@ fn evaluate(run: &AliasRun, req: &Request) -> Result<Vec<Value>, String> {
     let body = json!({ "states": req.states, "steps": req.steps });
     std::fs::write(&input, body.to_string())
         .map_err(|e| format!("ALIAS {}: write {}: {e}", run.name, input.display()))?;
-    generator::eval_alias(
-        &run.gen_bin,
-        &run.spec,
-        &run.cfg,
-        &run.flags,
-        &run.bundled,
-        &input,
-        &out,
-    )?;
+    run.check.eval(After::Alias, &input, &out)?;
     let text = std::fs::read_to_string(&out)
         .map_err(|e| format!("ALIAS {}: read {}: {e}", run.name, out.display()))?;
     let v: Value = serde_json::from_str(&text)
@@ -388,7 +376,7 @@ mod tests {
         let (steps, next) = lasso_steps(&l);
         let mut req = Request::default();
         req.behavior(&steps, next);
-        assert_eq!(req.steps, vec![[0, 1], [1, 2], [2, 1]]);
+        assert_eq!(req.steps, vec![[0, 1, 0], [1, 2, 0], [2, 1, 0]]);
 
         let stutter = json!({
             "stem": [],
@@ -398,9 +386,9 @@ mod tests {
         let (steps, next) = lasso_steps(&stutter);
         req.behavior(&steps, next);
         // the safety trace and the stuttering state step to themselves at the end
-        assert_eq!(req.steps[3], [3, 3]);
+        assert_eq!(req.steps[3], [3, 3, 3]);
         req.behavior(&trace_steps(&json!([{"tla": {}}, {"tla": {}}])), None);
-        assert_eq!(req.steps[4..], [[4, 5], [5, 5]]);
+        assert_eq!(req.steps[4..], [[4, 5, 4], [5, 5, 4]]);
     }
 
     #[test]

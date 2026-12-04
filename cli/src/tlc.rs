@@ -79,7 +79,8 @@ Options:
   -teSpecOutDir DIR, -lncheck WHEN, -aril N, -view
                       accepted and ignored with a warning: they tune TLC itself
   -generateSpecTE, -userFile, -debugger, -postcondition
-                      refused: warpspec has no counterpart yet
+                      refused: warpspec has no counterpart yet; the cfg's POSTCONDITION names
+                      what -postcondition would
 
 The backend is chosen as `warpspec check` chooses it: the GPU when there is one, else the CPU.
 `warpspec check --help` lists warpspec's own options.";
@@ -179,7 +180,10 @@ const UNSUPPORTED: &[(&str, &str)] = &[
         "warpspec writes Print output only to the standard output",
     ),
     ("-debugger", "warpspec has no TLA+ debugger"),
-    ("-postcondition", "warpspec checks no POSTCONDITION"),
+    (
+        "-postcondition",
+        "warpspec reads the POSTCONDITIONs only from the cfg",
+    ),
 ];
 
 /// A TLC command line, parsed
@@ -639,6 +643,7 @@ impl Invocation {
             ),
             cpu_backend,
             simulate: self.simulate,
+            replay: None,
             threads: self.workers,
             slots: None,
             compact: None,
@@ -1238,7 +1243,18 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
             out.push(Msg::new(CODE_GENERAL, Class::Warning, format!("{w}.")));
         }
     }
+    // TLC evaluates the POSTCONDITIONs before it reports a clean finish, and after a
+    // violation's counterexample
+    let post_first = matches!(
+        verdict,
+        Verdict::Passed(_) | Verdict::Simulated | Verdict::PostconditionFailed { .. }
+    );
+    if post_first {
+        postcondition(out, draft);
+    }
     match verdict {
+        // its error is the POSTCONDITION's, already out
+        Verdict::PostconditionFailed { .. } => {}
         Verdict::Passed(s) => out.push(match &s.dfid {
             Some(b) if !b.complete => Msg::new(
                 CODE_GENERAL,
@@ -1322,6 +1338,11 @@ fn lines(out: &mut Lines, report: &Report, inv: &Invocation, clock: &Clock, live
             )
             .into(),
         });
+    }
+    // TLC's -dumpTrace is a POSTCONDITION of its own, evaluated before the cfg's; a refused
+    // POSTCONDITION is the stop's own message
+    if !post_first && !matches!(verdict, Verdict::Stopped(_)) {
+        postcondition(out, draft);
     }
     coverage(out, draft, clock);
     if let Some(sim) = &draft.simulation
@@ -1469,6 +1490,34 @@ fn closing(verdict: &Verdict, draft: &Draft, searched: bool) -> Option<StoppedBf
         }),
         None if searched && draft.mode == Mode::Exhaustive => draft.stopped_bfs,
         None => None,
+    }
+}
+
+/// What the POSTCONDITIONs printed, then TLC's error for one that does not hold
+/// (`EC.TLC_POSTCONDITION_FALSE`, `EC.TLC_POSTCONDITION_EVALUATION_ERROR`) or warpspec's for
+/// one it could not evaluate
+fn postcondition(out: &mut Lines, draft: &crate::report::Draft) {
+    let Some(p) = &draft.postcondition else {
+        return;
+    };
+    for line in &p.printed {
+        out.push(Line::Output(line.clone()));
+    }
+    match p.failed() {
+        Some(c) => {
+            let code = match c.holds {
+                crate::postcondition::Holds::False => 2404,
+                _ => 2405,
+            };
+            if let Some(e) = c.tlc_error() {
+                out.push(Msg::new(code, Class::Error, e));
+            }
+        }
+        None => {
+            if let Some(r) = p.refusal() {
+                out.push(Msg::new(CODE_GENERAL, Class::Error, format!("{r}.")));
+            }
+        }
     }
 }
 

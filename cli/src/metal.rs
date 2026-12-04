@@ -1322,8 +1322,12 @@ fn simulate(
     layout: &TraceLayout,
     report: &mut Draft,
 ) -> Result<Stage, Stop> {
-    if let Some(stop) = gpu_sim::liveness(opts, &model.meta) {
-        return Err(stop);
+    // the CPU runner checks the PROPERTIES on each behavior, the kernels do not
+    let props = gpu_sim::property_blockers(opts, &model.meta);
+    if !props.is_empty() {
+        off_gpu(opts, report, Gpu::Metal, props)?;
+        describe(report, opts, &Backend::Cpu);
+        return Ok(Stage::Then(Backend::Cpu));
     }
     let sim = match Simulator::new(model) {
         Ok(s) => s,

@@ -6534,6 +6534,12 @@ impl<'a> Gen<'a> {
                 )
             });
         }
+        // TLC evaluates a POSTCONDITION with no state, so a variable there is its error
+        if cx.src.is_none() && self.builtins.in_post() {
+            return Err(eval_error(format!(
+                "In evaluation, the identifier {v} is either undefined or not an operator."
+            )));
+        }
         let src = cx
             .src
             .ok_or_else(|| format!("{v} read where there is no state"))?;

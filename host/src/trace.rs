@@ -248,6 +248,29 @@ pub enum Target {
     Deadlock,
     /// A state one of whose successors holds a value outside the state encoding
     Overflow,
+    /// A PROPERTY conjunct that is no temporal formula, false on a behavior a simulation
+    /// walked: a state predicate on its initial state, or a `[][A]_v` conjunct on its last
+    /// step. Only rendered, never searched for
+    Property(PropertyKind, &'static str),
+}
+
+/// A PROPERTY conjunct a behavior violates outside the temporal checks
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropertyKind {
+    /// A state predicate, false on the behavior's initial state
+    Initial,
+    /// A `[][A]_v` conjunct, false on the behavior's last step
+    Action,
+}
+
+impl PropertyKind {
+    /// The `kind` the run's JSON gives the violation, as the liveness pass names it
+    pub fn name(self) -> &'static str {
+        match self {
+            PropertyKind::Initial => "initial",
+            PropertyKind::Action => "action",
+        }
+    }
 }
 
 /// A pruned state a path ends in, which no level holds
@@ -919,7 +942,11 @@ pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Re
         (Target::Invariant(_), Some(InvFailure::EvalError(n))) => ("invariant evaluation error", Some(n), format!("Error: Evaluating invariant {n} failed")),
         (Target::Invariant(_), Some(InvFailure::Overflow(n))) => ("invariant encoding overflow", Some(n), format!("Error: Encoding overflow evaluating invariant {n}")),
         (Target::Invariant(c), None) => bail!("invariant code {c:#x} with no failure to name"),
+        (Target::Property(PropertyKind::Initial, n), _) => ("initial property", Some(n), format!("Error: Property {n} is violated")),
+        (Target::Property(PropertyKind::Action, n), _) => ("action property", Some(n), format!("Error: Action property {n} is violated")),
     };
+    // TLC words a false invariant or initial-state property on an initial state apart
+    let lone_initial = matches!(inv, Some(InvFailure::Violated(_))) || matches!(path.target, Target::Property(PropertyKind::Initial, _));
     // each state with the slot into it
     let mut shown: Vec<(Shown<P::St>, Option<u32>)> = path
         .states
@@ -950,8 +977,7 @@ pub fn render<P: Spec>(path: &Path<P::St>, inv: Option<InvFailure>) -> Result<Re
     let n = shown.len();
     for (i, (s, slot)) in shown.iter().enumerate() {
         let state = s.text::<P>()?;
-        // TLC words a false invariant on an initial state apart
-        if matches!(inv, Some(InvFailure::Violated(_))) && n == 1 {
+        if lone_initial && n == 1 {
             text.push_str(" by the initial state:\n");
         } else {
             if i == 0 {
@@ -1353,6 +1379,7 @@ pub(crate) mod tests {
                 P::successors(s, false, &mut c);
                 c.overflowed
             }
+            Target::Property(..) => unreachable!("no search looks for a property's state"),
         }
     }
 
@@ -1416,6 +1443,7 @@ pub(crate) mod tests {
             Target::Invariant(code) => assert_eq!(P::invariants_hold(last), code),
             Target::Deadlock => assert_eq!(successors_of::<P>(last).0, 0),
             Target::Overflow => assert!(fails::<P>(last, target)),
+            Target::Property(..) => unreachable!("no search looks for a property's state"),
         }
 
         // (d) it is as long as the BFS depth of the first failure

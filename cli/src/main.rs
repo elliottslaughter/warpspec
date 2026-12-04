@@ -38,6 +38,7 @@ mod nvrtc_install;
 mod outcome;
 mod pause;
 mod pcal;
+mod postcondition;
 mod proc;
 mod progress;
 mod report;
@@ -366,14 +367,16 @@ struct CheckArgs {
     /// does, to hunt for deep bugs in models too large to search; a failing behavior is its
     /// own counterexample. Checks invariants and deadlock, on the GPU (Metal, or NVIDIA through
     /// NVRTC) when the model is GPU-eligible, else on the CPU; a seed walks the same behaviors
-    /// on either
+    /// on either. The cfg's PROPERTIES (`[][A]_v`, initial-state and temporal ones, fairness
+    /// included) are checked on each behavior on the CPU, unless --skip-liveness
     #[arg(
         long,
         conflicts_with_all = ["slots", "compact", "frontier", "spill", "trace_limit", "continue_search", "dfid", "checkpoint", "recover"]
     )]
     simulate: bool,
-    /// With --simulate: behaviors to walk (a number or 2^k) [default: 10000]
-    #[arg(long, value_name = "N", value_parser = check::parse_count, requires = "simulate")]
+    /// With --simulate: behaviors to walk (a number or 2^k), TLC's `-simulate num=N`
+    /// [default: 10000]
+    #[arg(long, alias = "traces", value_name = "N", value_parser = check::parse_count, requires = "simulate")]
     num_traces: Option<u64>,
     /// With --simulate: the most steps a behavior takes after its initial state (a number or
     /// 2^k) [default: 100]
@@ -383,6 +386,10 @@ struct CheckArgs {
     /// [default: a random seed, which the report prints]
     #[arg(long, value_name = "N", requires = "simulate")]
     seed: Option<u64>,
+    /// With --simulate and --seed: walk behavior N (counting from 0) of that run alone, on the
+    /// CPU, exactly as the whole run walks it, such as the failing behavior a report names
+    #[arg(long, value_name = "N", requires_all = ["simulate", "seed"], conflicts_with = "gpu")]
+    replay: Option<u64>,
     /// Report no deadlock, whatever the cfg's CHECK_DEADLOCK says; the cached runner is
     /// reused, as this is a runtime flag
     #[arg(long)]
@@ -853,7 +860,7 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
         // the depth-first search, and the labeled search --dump-dot and --coverage need, run
         // on the CPU only
         backend: BackendChoice::from_flags(
-            args.cpu || args.dfid.is_some() || diagnostics.any(),
+            args.cpu || args.dfid.is_some() || args.replay.is_some() || diagnostics.any(),
             args.gpu,
         ),
         cpu_backend,
@@ -862,6 +869,7 @@ fn check_options(args: CheckArgs, cpu_backend: CpuBackendChoice) -> CheckOptions
             depth: args.depth.unwrap_or(runner::Simulate::DEFAULT_DEPTH),
             seed: args.seed.unwrap_or_else(check::random_seed),
         }),
+        replay: args.replay,
         threads: args.threads,
         slots: args.slots,
         compact: args.compact,

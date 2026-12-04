@@ -59,6 +59,9 @@ pub struct Base {
     /// `ALIAS`: the operator each counterexample state is printed through; it changes no
     /// generated code, only the traces `--eval-alias` rewrites
     pub alias: Option<String>,
+    /// `POSTCONDITION`s, in order: operators evaluated once the check has finished, which
+    /// change no generated code; `--eval-postcondition` evaluates them over the run's counts
+    pub postconditions: Vec<String>,
     pub check_deadlock: bool,
 }
 
@@ -145,9 +148,6 @@ fn tables(c: &syntax::Config) -> Result<Vec<Table>> {
 }
 
 fn from_config(c: syntax::Config) -> Result<Cfg, String> {
-    if let Some(n) = c.postconditions.first() {
-        return Err(format!("POSTCONDITION {n} is not supported"));
-    }
     if let Some(n) = &c.periodic {
         return Err(format!("_PERIODIC {n} is not supported"));
     }
@@ -195,6 +195,7 @@ fn from_config(c: syntax::Config) -> Result<Cfg, String> {
             symmetry: c.symmetry.as_ref().map(s),
             view: c.view.as_ref().map(s),
             alias: c.alias.as_ref().map(s),
+            postconditions: names(&c.postconditions),
             check_deadlock: c.check_deadlock(),
         },
         scoped_values: c
@@ -401,14 +402,22 @@ mod tests {
         assert!(err.downcast_ref::<crate::Rejected>().is_some());
     }
 
+    /// POSTCONDITIONs are read in order, for `--eval-postcondition` to evaluate after a run
+    #[test]
+    fn postconditions_are_kept_in_order() {
+        let c = syntax::parse(
+            "Main.cfg",
+            "INIT Init\nNEXT Next\nPOSTCONDITION Done\nPOSTCONDITIONS Checked Again\n",
+        )
+        .unwrap();
+        let cfg = from_config(c).expect("POSTCONDITION is read");
+        assert_eq!(cfg.base.postconditions, ["Done", "Checked", "Again"]);
+    }
+
     /// Entries TLC reads that the generator does not evaluate are refused, not dropped
     #[test]
     fn unsupported_entries_are_refused() {
         let cases = [
-            (
-                "INIT Init\nNEXT Next\nPOSTCONDITION Done\n",
-                "POSTCONDITION Done",
-            ),
             ("INIT Init\nNEXT Next\n_PERIODIC Tick\n", "_PERIODIC Tick"),
             ("CONSTANT F(1) = [M] 2\nINIT Init\n", "F(..) = [M] v"),
             ("CONSTANT I!D = 2\nINIT Init\n", "I!D"),

@@ -37,6 +37,17 @@
 - Add `cargo xtask verify tlc-suite`, which runs every model of TLC's own `test-model` suite (pinned to the jar's tlaplus revision; `--fetch` checks it out) through TLC (with a fixed `-seed` and `-fp`) and `warpspec check --tlc-ints`, classifies each as a match, expected unsupported (a refusal, or warpspec's encoding limit where TLC raised no evaluation error), a mismatch, a timeout or a harness error (TLC gave no verdict), writes `results/tlc-suite/tlc-suite.tsv`, and fails on a regression against `results/tlc-suite/baseline.tsv`, whose pinned revision, jar and model inventory it checks first. See [xtask/README.md](xtask/README.md#tlcs-own-test-models)
 - An ASSUME that calls an operator TLC computes in Java and the generator does not reproduce (`TLCFP`, `TLCCache`, Bitwise's `shiftR` through a named instance) now stops the check as unsupported, exit 1; it was reported as a false ASSUME, TLC's exit 10, where TLC may pass
 
+### Simulation checks PROPERTIES
+
+- `--simulate` checks the cfg's PROPERTIES on each behavior it walks, as TLC's simulator does, instead of refusing them: an action property (`[][A]_v`) on every step, and a temporal one (`<>P`, `[]<>P`, `<>[]P`, `~>`, under the SPECIFICATION's fairness) over each behavior with its states stuttering. A violation prints TLC's message and counterexample (a lasso for a temporal one) and exits 13. Initial-state properties are checked too, as TLC's breadth-first search checks them; TLC's simulator skips them.
+- The GPU simulation kernels check only invariants and deadlock, so a model with PROPERTIES simulates on the CPU under the default backend, with a note naming them. `--gpu --simulate` stops with one blocker per PROPERTY and a hint to pass `--skip-liveness` (which keeps the GPU) or `--cpu`.
+- `--replay N` (with `--simulate` and `--seed`) walks behavior `N` alone, and a failing run's last line names it. `--traces` is an alias of `--num-traces`, TLC's `-simulate num=N`.
+
+### POSTCONDITION and TLCExt
+
+- POSTCONDITION is no longer refused. Each one is evaluated once the check is done, as TLC evaluates it: after a search or simulation that found nothing, and after a violation's counterexample. `TLCGet("distinct")`, `"generated"`, `"diameter"`, `"queue"`, `"duration"`, `"stats"`, `"level"` and `"config"` read the finished run, and TLCExt's `CounterExample` and `ToTrace` read the counterexample the check found, a lasso's closing step included, even under `--no-trace`. A POSTCONDITION that is false or fails to evaluate prints TLC's error and exits 10 (after a violation, the violation's code stands). This covers trace-validation specs such as EWD998ChanTrace, whose POSTCONDITION reads `TLCGet("stats").diameter`. `--json` reports each POSTCONDITION's outcome under `postcondition`, and a failing one as `violation.kind` `postcondition`, both in [docs/schema/check-v1.json](docs/schema/check-v1.json).
+- TLCExt's `Trace` works in an ALIAS: the behavior up to each state of the counterexample.
+
 ## [0.2.1] - 2026-12-03
 
 - The five platform binary npm packages moved to the `@warpspec` scope: `@warpspec/linux-x64-gnu`, `@warpspec/linux-arm64-gnu`, `@warpspec/darwin-arm64`, `@warpspec/darwin-x64` and `@warpspec/win32-x64-msvc`. npm's spam check refused the unscoped Windows package name, so scoped names let Windows npm installs work. `npx warpspec` and `npm install -g warpspec` are unchanged.

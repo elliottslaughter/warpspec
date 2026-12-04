@@ -12,8 +12,7 @@ use crate::cache::{self, Cache};
 use crate::cpu_backend::{CpuBackend, CpuBackendChoice};
 use crate::download;
 use crate::eligibility::{self, Gpu};
-use crate::explain::ExplainRun;
-use crate::generator::{self, GenFlags, Generated, Ints, Lowering};
+use crate::generator::{self, AfterCheck, GenFlags, Generated, Ints, Lowering};
 use crate::nvrtc_install;
 use crate::outcome::{Diagnostics, Failure, Stop, StopKind, Verdict, parse_runner};
 use crate::report::{CacheInfo, Draft, Mode, Report, Simulation};
@@ -130,6 +129,8 @@ pub struct CheckOptions {
     /// `--simulate`: walk random behaviors instead of searching every state; the BFS sizing
     /// options are `None` alongside it
     pub simulate: Option<Simulate>,
+    /// `--replay N`: walk behavior N of the simulation alone, on the CPU
+    pub replay: Option<u64>,
     pub threads: Threads,
     pub slots: Option<u64>,
     pub compact: Option<u64>,
@@ -239,10 +240,17 @@ impl Inputs {
 /// Runs a whole check; every failure ends up as the report's verdict
 pub fn run(mut opts: CheckOptions) -> Report {
     let start = Instant::now();
-    // TLC's integer overflow is told from the failing state, so under `--tlc-ints` the trace
-    // is always built and `--no-trace` only leaves it out of the report; the verdict and its
-    // exit code are the same either way
-    let hide_trace = opts.no_trace && opts.generator.ints == Ints::Tlc;
+    // TLC's integer overflow is told from the failing state, and a POSTCONDITION reads the
+    // counterexample, so for either the trace is always built and `--no-trace` only leaves it
+    // out of the report; the verdict and its exit code are the same either way
+    let cfg = Inputs::resolve(&opts.spec, opts.cfg.as_deref())
+        .ok()
+        .map(|i| i.cfg);
+    let postconditions = cfg
+        .as_deref()
+        .is_some_and(|c| !crate::postcondition::configured(c).is_empty());
+    let hide_trace = opts.no_trace
+        && (opts.generator.ints == Ints::Tlc || (postconditions && !opts.continue_search));
     if hide_trace {
         opts.no_trace = false;
     }
@@ -252,20 +260,36 @@ pub fn run(mut opts: CheckOptions) -> Report {
         (None, Some(_)) => Mode::Dfid,
         (None, None) => Mode::Exhaustive,
     };
-    let mut post = Post::default();
-    let mut verdict = run_into(&opts, &mut draft, &mut post).unwrap_or_else(Verdict::Stopped);
-    // every backend's trace is in the draft by now, so one pass explains them all, over the
-    // states' own variables, before the ALIAS rewrites them
-    if let Some(x) = &post.explain {
-        crate::explain::apply(x, &mut draft, &mut verdict);
+    let mut after = None;
+    let mut verdict = run_into(&opts, &mut draft, &mut after).unwrap_or_else(Verdict::Stopped);
+    if let Some(check) = after {
+        // every backend's trace is in the draft by now, so one pass explains them all, over the
+        // states' own variables, before the ALIAS rewrites them
+        if opts.generator.ints == Ints::Tlc {
+            crate::explain::apply(&check, &mut draft, &mut verdict);
+        }
+        if let Some(name) = crate::alias::configured(&check.cfg) {
+            let run = AliasRun {
+                name,
+                check: check.clone(),
+            };
+            crate::alias::apply(&run, &mut draft, &mut verdict);
+        }
+        // TLC evaluates the POSTCONDITIONs over the counterexample as it printed it, aliased
+        if postconditions {
+            let settings = crate::postcondition::RunSettings {
+                workers: draft.threads.unwrap_or(1),
+                deadlock: !opts.no_deadlock
+                    && warpspec_syntax::cfg::parse_file(&check.cfg)
+                        .is_ok_and(|c| c.check_deadlock()),
+            };
+            crate::postcondition::apply(&check, &settings, &mut draft, &mut verdict);
+        }
     }
     if hide_trace {
         draft.trace = None;
         draft.lasso_trace = None;
         draft.trace_text = None;
-    }
-    if let Some(a) = &post.alias {
-        crate::alias::apply(a, &mut draft, &mut verdict);
     }
     // the dumps hold the states as they print, through the ALIAS
     opts.trace_output.apply(
@@ -278,19 +302,15 @@ pub fn run(mut opts: CheckOptions) -> Report {
     Report { draft, verdict }
 }
 
-/// The passes over a finished check's traces, which need what preparing the check found
-#[derive(Default)]
-pub(crate) struct Post {
-    /// The cfg's ALIAS, which every trace is printed through
-    pub alias: Option<AliasRun>,
-    /// Under `--tlc-ints`, what tells TLC's integer overflow at a failed check
-    pub explain: Option<ExplainRun>,
-}
-
-/// Runs the check into `report`, filling `post` with the passes its traces need
-fn run_into(opts: &CheckOptions, report: &mut Draft, post: &mut Post) -> Result<Verdict, Stop> {
+/// Runs the check into `report`, setting `after` once the generator and the inputs that
+/// evaluate the finished check's traces and POSTCONDITIONs are known
+fn run_into(
+    opts: &CheckOptions,
+    report: &mut Draft,
+    after: &mut Option<AfterCheck>,
+) -> Result<Verdict, Stop> {
     // `ready` keeps the scratch space the runner reads until this function returns
-    let mut ready = match prepare(opts, report, post)? {
+    let mut ready = match prepare(opts, report, after)? {
         Prep::Ready(r) => r,
         Prep::Done(v) => return Ok(v),
     };
@@ -407,11 +427,11 @@ pub(crate) enum Prep {
 }
 
 /// Resolves the inputs, generates the model and builds (or finds) what runs it, recording
-/// what it learns in `report`; `post` as for `run_into`
+/// what it learns in `report`; `after` as for `run_into`
 pub(crate) fn prepare(
     opts: &CheckOptions,
     report: &mut Draft,
-    post: &mut Post,
+    after: &mut Option<AfterCheck>,
 ) -> Result<Prep, Stop> {
     let usage = |m: String| Stop::new(StopKind::Usage, m);
     report.simulation = opts.simulate.map(|plan| Simulation { plan, run: None });
@@ -425,16 +445,7 @@ pub(crate) fn prepare(
     let cache = Cache::locate(opts.cache_dir.as_deref()).map_err(|e| usage(format!("{e:#}")))?;
     let bundled =
         runtime::bundled(&cache).map_err(|e| Stop::new(StopKind::Build, format!("{e:#}")))?;
-    post.explain = (opts.generator.ints == Ints::Tlc).then(|| ExplainRun {
-        gen_bin: gen_bin.clone(),
-        spec: inputs.spec.clone(),
-        cfg: inputs.cfg.clone(),
-        flags: opts.generator.clone(),
-        bundled: bundled.modules_dir(),
-        cache: cache.clone(),
-    });
-    post.alias = crate::alias::configured(&inputs.cfg).map(|name| AliasRun {
-        name,
+    *after = Some(AfterCheck {
         gen_bin: gen_bin.clone(),
         spec: inputs.spec.clone(),
         cfg: inputs.cfg.clone(),
@@ -616,6 +627,11 @@ pub(crate) fn prepare(
                 .gpu_blockers
                 .clone()
                 .expect("a GPU check's generation, run or recorded, holds its blockers");
+            // a simulation checks the PROPERTIES on each behavior, on the CPU
+            let blockers = match opts.simulate {
+                Some(_) => crate::gpu_sim::for_simulation(blockers),
+                None => blockers,
+            };
             if blockers.is_empty() {
                 backend
             } else {
@@ -1359,7 +1375,10 @@ pub(crate) fn describe(report: &mut Draft, opts: &CheckOptions, backend: &Backen
 /// How to run the runner for `opts`, on the GPU driver when `gpu`
 pub fn run_plan(opts: &CheckOptions, gpu: bool) -> RunPlan {
     let search = match (opts.simulate, opts.dfid) {
-        (Some(sim), _) => Search::Simulate(sim),
+        (Some(sim), _) => match opts.replay {
+            Some(behavior) => Search::Replay { sim, behavior },
+            None => Search::Simulate(sim),
+        },
         (None, Some(depth)) => Search::Dfid(depth),
         (None, None) => Search::Bfs(Box::new(runner::Bfs {
             slots: opts.slots,

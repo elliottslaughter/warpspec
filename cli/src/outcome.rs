@@ -98,6 +98,13 @@ pub enum Verdict {
     },
     /// A reachable state has no successor and the cfg checks deadlock
     Deadlock,
+    /// The check found nothing else, but a `POSTCONDITION` is FALSE or failed to evaluate
+    /// after it, which TLC exits 10 for; `message` is TLC's error, the stats the run's
+    PostconditionFailed {
+        postcondition: String,
+        message: String,
+        stats: Option<Stats>,
+    },
     /// `--continue` searched every reachable state and found these failures
     Violations { found: Violations, stats: Stats },
     /// TLC would stop with an error here too
@@ -385,7 +392,7 @@ impl Verdict {
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Passed(_) | Self::Simulated | Self::Built => 0,
-            Self::Error(EvalError::Assumption(_)) => 10,
+            Self::Error(EvalError::Assumption(_)) | Self::PostconditionFailed { .. } => 10,
             Self::Deadlock => 11,
             Self::Violated { .. } => 12,
             // TLC files a violated initial-state or action property with liveness
@@ -417,7 +424,8 @@ impl Verdict {
             Self::Passed(_) | Self::Simulated => "ok",
             Self::Violated { .. }
             | Self::PropertyViolated { .. }
-            | Self::LivenessViolated { .. } => "violation",
+            | Self::LivenessViolated { .. }
+            | Self::PostconditionFailed { .. } => "violation",
             Self::Deadlock => "deadlock",
             Self::Error(_) => "error",
             Self::Stopped(_) => "stopped",
@@ -432,9 +440,9 @@ impl Verdict {
             Self::Passed(s) | Self::Violations { stats: s, .. } | Self::Paused { stats: s, .. } => {
                 Some(s)
             }
-            Self::PropertyViolated { stats, .. } | Self::LivenessViolated { stats, .. } => {
-                stats.as_ref()
-            }
+            Self::PropertyViolated { stats, .. }
+            | Self::LivenessViolated { stats, .. }
+            | Self::PostconditionFailed { stats, .. } => stats.as_ref(),
             _ => None,
         }
     }
@@ -802,12 +810,8 @@ pub fn parse_runner(success: bool, stdout: &str, stderr: &str) -> RunnerOutcome 
                 .with_hint("rerun with --skip-liveness to checkpoint the safety check")
                 .into()
         }
-        // the simulator refuses a model whose PROPERTIES need the liveness pass
-        None if msg.starts_with("--simulate ") && msg.contains("--skip-liveness") => {
-            Stop::new(StopKind::Usage, msg)
-                .with_hint("pass --skip-liveness to simulate the invariants and deadlock only")
-                .into()
-        }
+        // a replay of a behavior past the run's last
+        None if msg.starts_with("--replay ") => Stop::new(StopKind::Usage, msg).into(),
         None if msg.contains("--skip-liveness") => Stop::new(StopKind::Runner, msg)
             .with_hint("rerun with --skip-liveness to check safety only")
             .into(),
@@ -1445,21 +1449,6 @@ mod tests {
         assert!(matches!(passed.verdict, Verdict::Simulated));
         assert_eq!(passed.verdict.exit_code(), 0);
         assert_eq!(passed.simulation.map(|s| s.failing_trace), Some(None));
-        let refused = parse_runner(
-            false,
-            "",
-            "Error: \n   0: --simulate checks invariants and deadlock only, and the cfg's PROPERTIES need the liveness pass: pass --skip-liveness to simulate the safety part\n",
-        );
-        let Verdict::Stopped(stop) = refused.verdict else {
-            panic!("a stop")
-        };
-        assert_eq!(stop.kind, StopKind::Usage);
-        assert!(
-            stop.hint
-                .as_deref()
-                .is_some_and(|h| h.contains("--skip-liveness"))
-        );
-
         let act_stdout = r#"{"init":1,"distinct":4,"generated_all":5,"depth":3,"widest_level":1,"seconds":0.01,"distinct_per_s":400.0,"generated_per_s":500.0,"status":"property_violated","kind":"action","property":"OnlyInc"}"#;
         let act = parse_runner(false, act_stdout, "");
         assert_eq!(act.verdict.exit_code(), 13);

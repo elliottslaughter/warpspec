@@ -259,11 +259,11 @@ fn run_into(opts: &ConformOptions, draft: &mut Draft) -> Result<Box<Run>, Stop> 
         .map_err(|e| usage(format!("{}: {e}", opts.log.display())))?;
 
     let check = check_options(opts);
-    // conformance prints no counterexample, so the passes over traces are unused
-    let mut post = check::Post::default();
+    // conformance prints no counterexample, so what evaluates its traces goes unused
+    let mut after = None;
     // the prepared check owns the scratch space a `--no-cache` model lives in, so it stays
     // until the runner is done
-    let ready: Box<Ready> = match check::prepare(&check, draft, &mut post)? {
+    let ready: Box<Ready> = match check::prepare(&check, draft, &mut after)? {
         Prep::Ready(r) => r,
         // a false ASSUME, or anything else the spec stops on before a runner runs
         Prep::Done(v) => {
@@ -319,6 +319,7 @@ fn check_options(opts: &ConformOptions) -> CheckOptions {
         backend: crate::backend::BackendChoice::Cpu,
         cpu_backend: opts.cpu_backend,
         simulate: None,
+        replay: None,
         threads: Threads::Fixed(std::num::NonZeroUsize::MIN),
         slots: None,
         compact: None,

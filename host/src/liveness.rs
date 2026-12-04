@@ -114,7 +114,7 @@ impl<St> Expansion<St> {
 /// when the run began, so a graph too large for this machine stops the run with an error rather
 /// than with the OOM killer, which may take other processes with it. None where the system
 /// does not report its available memory
-fn memory_budget() -> Option<usize> {
+pub(crate) fn memory_budget() -> Option<usize> {
     usize::try_from(crate::memory::available()? / 4 * 3).ok()
 }
 
@@ -392,7 +392,7 @@ fn behavior_to<St: Copy>(g: &Graph<St>, from: u32, to: St) -> Option<Vec<St>> {
     Some(states)
 }
 
-fn atom_error<P: Spec>(base: usize, code: u32) -> Result<()> {
+pub(crate) fn atom_error<P: Spec>(base: usize, code: u32) -> Result<()> {
     if code != 0 {
         let name = P::meta().live.atom_names
             .get(base + code as usize - 1)
@@ -402,6 +402,72 @@ fn atom_error<P: Spec>(base: usize, code: u32) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// A temporal check one walked behavior violates: the check's index in the model's liveness
+/// checks, and the behavior's lasso
+pub(crate) struct BehaviorViolation<St> {
+    pub check: usize,
+    pub lasso: Lasso<St>,
+}
+
+/// The temporal checks on one behavior a simulation walked, `path` from its initial state, as
+/// TLC's simulator checks a trace (`LiveCheck.checkTrace`): over the graph of the behavior's
+/// distinct states and the steps it took, every state stuttering too, so the behavior may stop
+/// wherever stopping is fair. The first check a fair accepting cycle there violates, with its
+/// product held within `budget`
+pub(crate) fn check_behavior<P: Spec>(path: &[P::St], budget: Option<usize>) -> Result<Option<BehaviorViolation<P::St>>> {
+    let live = &P::meta().live;
+    let sw = live.state_atoms.div_ceil(64).max(1);
+    let ew = live.step_atoms.div_ceil(64).max(1);
+    let mut g = Graph::<P::St> { states: Vec::new(), sbits: Vec::new(), off: vec![0], dst: Vec::new(), ebits: Vec::new(), init: vec![0], sw, ew };
+    // a behavior that comes back to a state closes a cycle through it, so states are told
+    // apart by their words, not by a hash two of them could share
+    let mut ids: HashMap<&[u64], u32> = HashMap::new();
+    let mut walk = Vec::with_capacity(path.len());
+    for s in path {
+        let id = *ids.entry(s.as_ref()).or_insert_with(|| {
+            g.states.push(*s);
+            g.states.len() as u32 - 1
+        });
+        walk.push(id);
+    }
+
+    // each state stutters, then steps to every state the behavior moves on to from it
+    let mut next: Vec<Vec<u32>> = (0..g.states.len() as u32).map(|i| vec![i]).collect();
+    for w in walk.windows(2) {
+        let out = &mut next[w[0] as usize];
+        if !out.contains(&w[1]) {
+            out.push(w[1]);
+        }
+    }
+
+    // the walk checked the initial-state conjuncts before it started
+    for s in &g.states {
+        let at = g.sbits.len();
+        g.sbits.resize(at + sw, 0);
+        atom_error::<P>(0, P::live_state(s, false, &mut g.sbits[at..]))?;
+    }
+    for (i, out) in next.iter().enumerate() {
+        for &t in out {
+            let at = g.ebits.len();
+            g.ebits.resize(at + ew, 0);
+            // the walk checked the `[][A]_v` conjuncts on each step as it generated it
+            let e = P::live_step(&g.states[i], &g.states[t as usize], false, &mut g.ebits[at..]);
+            atom_error::<P>(live.state_atoms, e)?;
+            g.dst.push(t);
+        }
+        g.off.push(g.dst.len());
+    }
+
+    for (check, c) in live.checks.iter().enumerate() {
+        if let Some((stem, cycle)) = check_one::<P>(&g, c, budget)?.lasso {
+            let at = |ids: Vec<u32>| ids.into_iter().map(|i| g.states[i as usize]).collect();
+            return Ok(Some(BehaviorViolation { check, lasso: Lasso::new(at(stem), at(cycle))? }));
+        }
+    }
+
+    Ok(None)
 }
 
 /// The liveness pass: the search with the graph recorded, then each check; one JSON object
@@ -715,7 +781,8 @@ fn explore<P: Spec>(
     let mut product_nodes = 0u64;
     let temporal = if checks == Checks::Safety { &[] } else { P::meta().live.checks };
     for (k, c) in temporal.iter().enumerate() {
-        let r = check_one::<P>(&g, c)?;
+        // the graph is already resident, so what is available now bounds the product's map
+        let r = check_one::<P>(&g, c, memory_budget())?;
         product_nodes = product_nodes.max(r.nodes as u64);
         if let Some((stem, cycle)) = r.lasso {
             let at = |ids: Vec<u32>| ids.into_iter().map(|i| g.states[i as usize]).collect();
@@ -848,14 +915,14 @@ struct Product {
     edge: Vec<usize>,
 }
 
-fn build_product<St>(g: &Graph<St>, nodes: &[(bool, &[u32], &[u32])]) -> Result<Product> {
+/// The product of `g` with the tableau `nodes`, its map held within `budget`
+fn build_product<St>(g: &Graph<St>, nodes: &[(bool, &[u32], &[u32])], budget: Option<usize>) -> Result<Product> {
     let k = nodes.len();
     let n = g.states.len();
     let Some(cells) = n.checked_mul(k).filter(|&c| c < u32::MAX as usize) else {
         bail!("checker error: liveness product of {n} states and {k} tableau nodes is too large");
     };
-    // the graph is already resident, so what is available now bounds the product's map
-    within(memory_budget(), cells * 4, n)?;
+    within(budget, cells * 4, n)?;
     let mut map = vec![u32::MAX; cells];
     let mut p = Product {
         st: Vec::new(),
@@ -992,11 +1059,11 @@ enum Need<'a> {
     Edge(&'a dyn Fn(usize) -> bool),
 }
 
-/// Searches one check's product for a fair accepting cycle; returns the lasso's stem and cycle
-/// as graph states when there is one
-fn check_one<P: Spec>(g: &Graph<P::St>, c: &crate::generated::LiveCheck) -> Result<CheckResult> {
+/// Searches one check's product, its map held within `budget`, for a fair accepting cycle;
+/// returns the lasso's stem and cycle as graph states when there is one
+fn check_one<P: Spec>(g: &Graph<P::St>, c: &crate::generated::LiveCheck, budget: Option<usize>) -> Result<CheckResult> {
     let (_, nodes, accept) = *c;
-    let p = build_product(g, nodes)?;
+    let p = build_product(g, nodes, budget)?;
     let m = p.st.len();
     if m == 0 {
         return Ok(CheckResult {

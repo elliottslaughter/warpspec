@@ -10,24 +10,11 @@
 //! TLC's message and exit code, so a trace that any backend found is reported the same way.
 //! Anything else, or a state the generator cannot decide, keeps the verdict the run gave
 
-use std::path::PathBuf;
-
 use serde_json::{Value, json};
 
-use crate::cache::Cache;
-use crate::generator::{self, GenFlags};
+use crate::generator::{After, AfterCheck};
 use crate::outcome::{EvalError, IntError, OverflowAt, OverflowSite, Verdict};
 use crate::report::{Draft, describe};
-
-/// Everything explaining a failed check needs, from the check that failed
-pub struct ExplainRun {
-    pub gen_bin: PathBuf,
-    pub spec: PathBuf,
-    pub cfg: PathBuf,
-    pub flags: GenFlags,
-    pub bundled: PathBuf,
-    pub cache: Cache,
-}
 
 /// Where the check failed, for the generator's request
 enum Site {
@@ -37,7 +24,7 @@ enum Site {
 
 /// Rewrites `verdict`, and the trace's heading in `draft`, as TLC's integer overflow when that
 /// is the error TLC raises at the trace's last state
-pub fn apply(run: &ExplainRun, draft: &mut Draft, verdict: &mut Verdict) {
+pub fn apply(run: &AfterCheck, draft: &mut Draft, verdict: &mut Verdict) {
     let site = match &*verdict {
         Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action })) => Site::Next {
             action: action.clone(),
@@ -89,21 +76,13 @@ pub fn apply(run: &ExplainRun, draft: &mut Draft, verdict: &mut Verdict) {
 }
 
 /// The generator's answer to `request`
-fn evaluate(run: &ExplainRun, request: &Value) -> Result<Value, String> {
+fn evaluate(run: &AfterCheck, request: &Value) -> Result<Value, String> {
     let scratch = run.cache.scratch("explain").map_err(|e| format!("{e:#}"))?;
     let input = scratch.path().join("state.json");
     let out = scratch.path().join("explained.json");
     std::fs::write(&input, request.to_string())
         .map_err(|e| format!("write {}: {e}", input.display()))?;
-    generator::explain_error(
-        &run.gen_bin,
-        &run.spec,
-        &run.cfg,
-        &run.flags,
-        &run.bundled,
-        &input,
-        &out,
-    )?;
+    run.eval(After::Explain, &input, &out)?;
     let text = std::fs::read_to_string(&out).map_err(|e| format!("read {}: {e}", out.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("the generator's answer: {e}"))
 }

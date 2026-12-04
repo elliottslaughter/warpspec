@@ -23,6 +23,7 @@ mod layout;
 mod liveness;
 mod locate;
 mod pinst;
+mod postcondition;
 mod rt;
 mod stage;
 mod sym;
@@ -136,6 +137,12 @@ struct Args {
     /// name}` from this file and writes `{"error", "refused"}` to OUT (see `explain.rs`)
     #[arg(long, conflicts_with_all = ["emit_msl", "emit_cuda", "emit_lir", "gpu_eligibility", "eval_alias"])]
     explain_error: Option<PathBuf>,
+    /// Instead of generating a model, evaluate the cfg's POSTCONDITIONs over a finished run:
+    /// reads `{"mode", "counters", "stats", "missing", "counterexample": {"states", "actions"}}`
+    /// from this file and writes each POSTCONDITION's outcome, in cfg order up to the first
+    /// that does not hold, to OUT as `{"results": [...], "printed": [...]}`
+    #[arg(long, conflicts_with_all = ["emit_msl", "emit_cuda", "emit_lir", "gpu_eligibility", "eval_alias", "explain_error"])]
+    eval_postcondition: Option<PathBuf>,
 }
 
 /// The `--int-bits` an integer with an unbounded side gets when the flag is not given
@@ -1226,6 +1233,7 @@ fn check_cfg_names(defs: &HashMap<String, &Def>, cfg: &cfg::Base) -> Result<()> 
         ("CONSTRAINT", &cfg.constraints[..]),
         ("ACTION_CONSTRAINT", &cfg.action_constraints[..]),
         ("SYMMETRY", cfg.symmetry.as_slice()),
+        ("POSTCONDITION", &cfg.postconditions[..]),
     ] {
         named.extend(ns.iter().map(|n| (what, n)));
     }
@@ -3373,7 +3381,15 @@ fn compile_staged(
                 .collect()
         };
         if let Some(s) = init_brs.iter().find_map(consts) {
-            a.eval(&g, &s, &s).map_err(e)?;
+            // the behavior TLCExt's Trace gives there is that one state
+            let state = CV::rec(s.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+            g.builtins.set_trace(Some(const_eval::Behavior {
+                states: std::rc::Rc::from([state]),
+                span: 0..1,
+            }));
+            let tried = a.eval(&g, &s, &s);
+            g.builtins.set_trace(None);
+            tried.map_err(e)?;
         }
     }
     let model = Model {
@@ -3927,6 +3943,8 @@ fn eval_alias(args: &Args, input: &Path) -> Result<()> {
             .cloned()
             .collect())
     };
+    // each state as Trace holds it, made once for every step that reads it
+    let records: std::rc::Rc<[CV]> = states.iter().map(|s| CV::rec(s.clone())).collect();
     let mut steps = Vec::new();
     for st in req["steps"]
         .as_array()
@@ -3936,9 +3954,18 @@ fn eval_alias(args: &Args, input: &Path) -> Result<()> {
             st.get(k)
                 .and_then(serde_json::Value::as_u64)
                 .map(|i| i as usize)
-                .ok_or(eyre!("a step is not [state, next state]"))
+                .ok_or(eyre!("a step is not [state, next state, first state]"))
         };
         let (cur, next) = (ix(0)?, ix(1)?);
+        // TLCExt's Trace is the behavior up to this state, from the first state of its trace
+        let first = ix(2).unwrap_or(cur);
+        if first > cur || cur >= records.len() {
+            bail!("a step's trace starts after its state");
+        }
+        g.builtins.set_trace(Some(const_eval::Behavior {
+            states: records.clone(),
+            span: first..cur + 1,
+        }));
         // a state the ALIAS cannot be folded on prints its variables, and the rest keep theirs
         let out = a.step(&g, &map(cur)?, &map(next)?, &states[cur]);
         steps.push(out);
@@ -4058,6 +4085,27 @@ fn dispatch() -> Result<()> {
             &[("OUT", &args.out)],
         )?;
         return explain::explain_error(&args, input);
+    }
+    if let Some(input) = &args.eval_postcondition {
+        distinct_outputs(
+            &[
+                ("SPEC", &args.spec),
+                ("CFG", &args.cfg),
+                ("--eval-postcondition", input),
+            ],
+            &[("OUT", &args.out)],
+        )?;
+        let args = args.clone();
+        let input = input.clone();
+        // staging recurses deeply, as when generating
+        let worker = std::thread::Builder::new()
+            .name("tla-gpu-gen".into())
+            .stack_size(GEN_STACK)
+            .spawn(move || postcondition::evaluate(&args, &input))?;
+        return match worker.join() {
+            Ok(r) => r,
+            Err(panic) => std::panic::resume_unwind(panic),
+        };
     }
     if let Some(input) = &args.eval_alias {
         distinct_outputs(

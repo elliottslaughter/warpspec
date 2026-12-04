@@ -10,6 +10,14 @@
 //! with counts over the behaviors before it: every behavior below a failing one runs to its
 //! end, so the reported failure and the counts do not depend on scheduling either
 //!
+//! The cfg's PROPERTIES are checked on the walks too, unless `--skip-liveness`. A `[][A]_v`
+//! conjunct is checked on each step to a successor the walk generates, kept or pruned, after
+//! the invariants, as TLC's simulator checks it; a state-predicate conjunct on every initial
+//! state, as the search checks it (TLC's simulator leaves these unchecked); and each temporal
+//! check, fairness included, on each behavior that ends, over the graph of its states and
+//! steps with every state stuttering, as TLC's simulator checks a trace. None of them draws,
+//! so the behaviors a seed walks do not depend on the PROPERTIES
+//!
 //! A step picks its successor as a reservoir of one picks from a stream, drawing a number
 //! for each successor the CONSTRAINT keeps after the first. The GPU kernels (metal/msl/sim.metal,
 //! cuda/cu/sim.cuh) pick that way as Next emits, with nowhere to keep the successors, and walk
@@ -26,7 +34,8 @@ use serde_json::{Value, json};
 use super::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT};
 use crate::check_err;
 use crate::generated::{Cause, GenArgs, GenSink, PrunedFail, SPEC_ERRORS, Spec, Stopped, first_failure};
-use crate::trace::{self, Target};
+use crate::liveness::{self, BehaviorViolation};
+use crate::trace::{self, PropertyKind, Target};
 
 /// How many behaviors to walk, how far, and from which seed
 #[derive(clap::Args, Clone, Copy, Debug)]
@@ -153,20 +162,34 @@ impl<St: Copy> GenSink<St> for Expansion<St> {
 enum End {
     /// At the last of its states
     Kept,
-    /// At a successor of its last state that CONSTRAINT or ACTION_CONSTRAINT pruned and that
-    /// fails the invariant the run stopped on
-    PrunedSuccessor,
+    /// At a successor of its last state that CONSTRAINT or ACTION_CONSTRAINT pruned, the first
+    /// that fails with this pruned-check code
+    PrunedSuccessor(u32),
     /// At the initial state at this index of `SpecMeta::init_pruned`, the behavior having no states
     PrunedInit(usize),
 }
 
-/// A behavior that stopped the run: its error bits, the code of the first invariant that
-/// failed, its states up to the failing one, which for an invariant is the successor that
-/// failed it and otherwise the state whose expansion stopped, and where its trace ends
+/// What failed a behavior
+enum Fault<St> {
+    /// The error bits of its last step and the code of the first invariant that failed
+    Safety { err: u64, code: u32 },
+    /// A PROPERTY conjunct false on its initial state or on its last step, by index into the
+    /// model's initial-state or `[][A]_v` conjuncts
+    Property(PropertyKind, usize),
+    /// A temporal check, and the lasso of the behavior that violates it
+    Temporal(BehaviorViolation<St>),
+    /// Evaluating a PROPERTY's atom raised an error, which stops the run as it stops the
+    /// liveness pass
+    Atom(Report),
+}
+
+/// A behavior that stopped the run: what failed it, its states up to the failing one, and
+/// where its trace ends. For an invariant or a `[][A]_v` conjunct the last state is the
+/// successor that failed it, for a temporal check the behavior's last, and otherwise the state
+/// whose expansion stopped
 struct Failure<St> {
     trace_id: u64,
-    err: u64,
-    code: u32,
+    fault: Fault<St>,
     states: Vec<St>,
     end: End,
 }
@@ -205,9 +228,58 @@ struct Plan {
     inline: bool,
     /// Whether a state with no successor kept fails the behavior
     deadlock: bool,
+    /// Whether the cfg's PROPERTIES are checked, as they are unless `--skip-liveness`
+    props: bool,
+    /// The memory a behavior's liveness product may take
+    budget: Option<usize>,
     seed: u64,
     traces: u64,
     depth: u64,
+}
+
+/// Whether bit `atom` of `bits` is set
+fn bit(bits: &[u64], atom: u32) -> bool {
+    bits[atom as usize / 64] >> (atom % 64) & 1 != 0
+}
+
+/// Where a step that fails a `[][A]_v` conjunct goes
+enum StepTo {
+    /// To the successor at this index of the kept ones
+    Kept(usize),
+    /// To a successor the CONSTRAINT or ACTION_CONSTRAINT prunes, which fails with this code
+    Pruned(u32),
+}
+
+/// The first step from `cur` that fails a `[][A]_v` conjunct, and how: the kept successors in
+/// the order Next emitted them, then the pruned ones, whose conjuncts the model checked as it
+/// pruned them. `bits` is scratch space
+fn action_fault<P: Spec>(cur: &P::St, ex: &Expansion<P::St>, bits: &mut Vec<u64>) -> Option<(StepTo, Fault<P::St>)> {
+    let live = &P::meta().live;
+    if live.action.is_empty() {
+        return None;
+    }
+
+    let error = |k: usize| Fault::Atom(liveness::atom_error::<P>(live.state_atoms, live.action[k].1 + 1).expect_err("a nonzero atom code is an error"));
+    for (j, t) in ex.kept.iter().enumerate() {
+        bits.clear();
+        bits.resize(live.step_atoms.div_ceil(64).max(1), 0);
+        let e = P::live_step(cur, t, true, bits);
+        // the model evaluates the conjuncts first and in order, stopping at an error, so the
+        // first that errs or fails is the one TLC reports
+        for (k, &(_, a)) in live.action.iter().enumerate() {
+            if e == a + 1 {
+                return Some((StepTo::Kept(j), error(k)));
+            }
+            if !bit(bits, a) {
+                return Some((StepTo::Kept(j), Fault::Property(PropertyKind::Action, k)));
+            }
+        }
+    }
+    ex.pruned.iter().find_map(|&p| match PrunedFail::parse::<P>(p) {
+        PrunedFail::Property { k, error: true } => Some((StepTo::Pruned(p), error(k))),
+        PrunedFail::Property { k, error: false } => Some((StepTo::Pruned(p), Fault::Property(PropertyKind::Action, k))),
+        PrunedFail::Invariant(_) | PrunedFail::Truncated => None,
+    })
 }
 
 /// Walks behavior `id` of block `block`, giving up once `stop` names a lower block; the states
@@ -215,6 +287,7 @@ struct Plan {
 fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut Tally, path: &mut Vec<P::St>, ex: &mut Expansion<P::St>) -> Walk<P::St> {
     let mut rng = Rng::for_trace(plan.seed, id);
     let init = P::init();
+    let mut bits = Vec::new();
     path.clear();
     path.push(init[rng.below(init.len() as u64) as usize]);
     for _ in 0..plan.depth {
@@ -244,11 +317,11 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
 
         // so are the pruned ones', as TLC's simulator checks them; a sequence cut short there
         // holds no value to check, which stops the run as an overflow
-        let mut pruned_bad = false;
+        let mut pruned_bad = None;
         for &p in &ex.pruned {
             match PrunedFail::parse::<P>(p) {
                 PrunedFail::Invariant(c) if first_failure(code, c) != code => {
-                    (code, bad, pruned_bad) = (c, None, true);
+                    (code, bad, pruned_bad) = (c, None, Some(p));
                 }
                 PrunedFail::Truncated => ex.overflow = true,
                 PrunedFail::Invariant(_) | PrunedFail::Property { .. } => {}
@@ -259,7 +332,7 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
         if ex.overflow {
             err |= ERR_ENCODING;
         }
-        if bad.is_some() || pruned_bad {
+        if bad.is_some() || pruned_bad.is_some() {
             err |= ERR_INVARIANT;
         }
         // TLC's simulator reports a deadlock at a state whose successors the CONSTRAINT all
@@ -267,7 +340,15 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
         // the expansion unknown, so no successor kept is no deadlock then. It checks every
         // successor before it calls the state deadlocked, so a pruned one that failed an
         // invariant is the failure instead
-        if (n == 0 || ex.kept.is_empty()) && !ex.overflow && !pruned_bad && plan.deadlock {
+        let deadlock = (n == 0 || ex.kept.is_empty()) && !ex.overflow && pruned_bad.is_none() && plan.deadlock;
+        // and checks each successor's `[][A]_v` conjuncts, pruned ones included, before that,
+        // so a pruned successor failing one is the failure, not the deadlock
+        if deadlock && err == 0 {
+            if plan.props
+                && let Some((StepTo::Pruned(p), fault)) = action_fault::<P>(&cur, ex, &mut bits)
+            {
+                return Walk::Failed(Failure { trace_id: id, fault, states: std::mem::take(path), end: End::PrunedSuccessor(p) });
+            }
             err |= ERR_DEADLOCK;
         }
         if err != 0 {
@@ -275,8 +356,22 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
                 path.push(ex.kept[j]);
             }
 
-            let end = if pruned_bad { End::PrunedSuccessor } else { End::Kept };
-            return Walk::Failed(Failure { trace_id: id, err, code, states: std::mem::take(path), end });
+            let end = pruned_bad.map_or(End::Kept, End::PrunedSuccessor);
+            return Walk::Failed(Failure { trace_id: id, fault: Fault::Safety { err, code }, states: std::mem::take(path), end });
+        }
+
+        // TLC checks a successor's `[][A]_v` conjuncts after its invariants
+        if plan.props
+            && let Some((to, fault)) = action_fault::<P>(&cur, ex, &mut bits)
+        {
+            let end = match to {
+                StepTo::Kept(j) => {
+                    path.push(ex.kept[j]);
+                    End::Kept
+                }
+                StepTo::Pruned(p) => End::PrunedSuccessor(p),
+            };
+            return Walk::Failed(Failure { trace_id: id, fault, states: std::mem::take(path), end });
         }
 
         if ex.kept.is_empty() {
@@ -286,7 +381,18 @@ fn walk<P: Spec>(plan: Plan, id: u64, block: u64, stop: &AtomicU64, tally: &mut 
         path.push(ex.kept[rng.pick(ex.kept.len())]);
     }
 
-    Walk::Done { steps: path.len() as u64 - 1 }
+    let steps = path.len() as u64 - 1;
+    // the temporal checks hold of the behavior as it ended, as TLC checks each trace
+    if plan.props && !P::meta().live.checks.is_empty() {
+        let fault = match liveness::check_behavior::<P>(path, plan.budget) {
+            Ok(None) => return Walk::Done { steps },
+            Ok(Some(v)) => Fault::Temporal(v),
+            Err(e) => Fault::Atom(e),
+        };
+        return Walk::Failed(Failure { trace_id: id, fault, states: std::mem::take(path), end: End::Kept });
+    }
+
+    Walk::Done { steps }
 }
 
 /// What one block of behaviors came to
@@ -389,11 +495,12 @@ fn replay<P: Spec>(plan: Plan, id: u64) -> Result<(Tally, Option<Failure<P::St>>
 pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Value> {
     // the runner's own --threads 0 runs on one worker, which the summary reports
     let threads = NonZeroUsize::new(threads).unwrap_or(NonZeroUsize::MIN);
-    if P::meta().live.on && !args.skip_liveness {
-        bail!("--simulate checks invariants and deadlock only, and the cfg's PROPERTIES need the liveness pass: pass --skip-liveness to simulate the safety part");
-    }
-
-    let plan = Plan { inline: args.inline, deadlock: args.deadlock::<P>(), seed: sim.seed.unwrap_or_else(random_seed), traces: sim.num_traces, depth: sim.depth };
+    let live = &P::meta().live;
+    let props = live.on && !args.skip_liveness;
+    // the bound is read once, as every behavior's product is small and checked many times
+    let budget = if props && !live.checks.is_empty() { liveness::memory_budget() } else { None };
+    let plan = Plan { inline: args.inline, deadlock: args.deadlock::<P>(), props, budget, seed: sim.seed.unwrap_or_else(random_seed), traces: sim.num_traces, depth: sim.depth };
+    let traced = !args.trace.no_trace;
     let start = Instant::now();
     // the live counts start from Init's states, as the summary's do
     crate::progress::simulated(P::meta().init_generated, 0);
@@ -431,8 +538,34 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
         }
     }
     if let Some((states, end)) = bad {
-        let f = Failure { trace_id: 0, err: ERR_INVARIANT, code, states, end };
-        return Err(stopped::<P>(f, !args.trace.no_trace, summary(&Tally::default(), None)));
+        let f = Failure { trace_id: 0, fault: Fault::Safety { err: ERR_INVARIANT, code }, states, end };
+        return finish::<P>(f, traced, summary(&Tally::default(), None));
+    }
+
+    // so are the state predicates of the PROPERTIES, as the search checks them (TLC's
+    // simulator does not), the CONSTRAINT's pruned initial states included
+    if props && !live.init.is_empty() {
+        let mut bits = vec![0; live.state_atoms.div_ceil(64).max(1)];
+        let mut bad = None;
+        for s in P::init() {
+            bits.fill(0);
+            liveness::atom_error::<P>(0, P::live_state(s, true, &mut bits))?;
+            if let Some(k) = live.init.iter().position(|&(_, a)| !bit(&bits, a)) {
+                bad = Some((k, vec![*s], End::Kept));
+                break;
+            }
+        }
+        if bad.is_none() {
+            bad = P::meta().init_pruned.iter().enumerate().find_map(|(j, &c)| match PrunedFail::parse::<P>(c) {
+                // the generator refuses a conjunct that is not a constant boolean here, so this one is false
+                PrunedFail::Property { k, .. } => Some((k, Vec::new(), End::PrunedInit(j))),
+                PrunedFail::Invariant(_) | PrunedFail::Truncated => None,
+            });
+        }
+        if let Some((k, states, end)) = bad {
+            let f = Failure { trace_id: 0, fault: Fault::Property(PropertyKind::Initial, k), states, end };
+            return finish::<P>(f, traced, summary(&Tally::default(), None));
+        }
     }
 
     // TLC stops on an Init no state satisfies, and a pass over no behavior would claim too much
@@ -448,20 +581,79 @@ pub fn run<P: Spec>(args: &GenArgs, threads: usize, sim: &SimArgs) -> Result<Val
         (tally, None) => Ok(summary(&tally, None)),
         (tally, Some(f)) => {
             let s = summary(&tally, Some(f.trace_id));
-            Err(stopped::<P>(f, !args.trace.no_trace, s))
+            finish::<P>(f, traced, s)
         }
     }
 }
 
-/// The error a failed behavior stops the run with: its counterexample when `traced`, the
-/// behavior up to the state it failed at, and the run's summary. An overflow's ends at the
-/// state whose successor overflowed
-fn stopped<P: Spec>(f: Failure<P::St>, traced: bool, summary: Value) -> Report {
+/// The path of a failed behavior through `states` to its end, failing as `target` says
+fn failure_path<P: Spec>(target: Target, states: Vec<P::St>, end: End) -> Result<trace::Path<P::St>> {
+    match end {
+        End::Kept => trace::path_through::<P>(target, states, None),
+        End::PrunedSuccessor(code) => trace::path_through::<P>(target, states, None).and_then(|p| trace::ends_pruned::<P>(p, code)),
+        End::PrunedInit(j) => Ok(trace::pruned_init(target, j)),
+    }
+}
+
+/// What a run whose behavior failed comes to: a `Stopped` error for an invariant, a deadlock
+/// or an overflow, as the search stops; for a PROPERTY, the summary with the liveness pass's
+/// `status`, `kind` and `property`, and, when `traced`, the counterexample, printed to stderr
+/// as TLC prints it and put in the summary as the liveness pass puts it
+fn finish<P: Spec>(f: Failure<P::St>, traced: bool, mut summary: Value) -> Result<Value> {
+    let live = &P::meta().live;
+    match f.fault {
+        Fault::Safety { err, code } => Err(stopped::<P>(err, code, f.states, f.end, traced, summary)),
+        Fault::Atom(e) => Err(e),
+        Fault::Property(kind, k) => {
+            let property = match kind {
+                PropertyKind::Initial => live.init[k].0,
+                PropertyKind::Action => live.action[k].0,
+            };
+            summary["status"] = json!("property_violated");
+            summary["kind"] = json!(kind.name());
+            summary["property"] = json!(property);
+            if traced {
+                match failure_path::<P>(Target::Property(kind, property), f.states, f.end).and_then(|p| trace::render::<P>(&p, None)) {
+                    Ok(r) => {
+                        eprint!("{}", r.text);
+                        summary["violation"] = r.json["violation"].clone();
+                        summary["trace"] = r.json["trace"].clone();
+                    }
+                    Err(e) => eprintln!("no counterexample trace: {e}"),
+                }
+            }
+            Ok(summary)
+        }
+        Fault::Temporal(v) => {
+            let property = live.checks[v.check].0;
+            summary["status"] = json!("liveness_violated");
+            summary["kind"] = json!("temporal");
+            summary["property"] = json!(property);
+            summary["check"] = json!(v.check);
+            summary["lasso"] = json!({"stem": v.lasso.stem_steps(), "cycle": v.lasso.cycle_steps()});
+            if traced {
+                match trace::render_lasso::<P>(property, &v.lasso) {
+                    Ok(r) => {
+                        eprint!("{}", r.text);
+                        summary["counterexample"] = r.json;
+                    }
+                    Err(e) => eprintln!("no counterexample trace: {e}"),
+                }
+            }
+            Ok(summary)
+        }
+    }
+}
+
+/// The error a behavior that failed with error bits `err` and invariant code `code` stops the
+/// run with: its counterexample when `traced`, through `states` to `end`, and the run's
+/// summary. An overflow's ends at the state whose successor overflowed
+fn stopped<P: Spec>(err: u64, code: u32, states: Vec<P::St>, end: End, traced: bool, summary: Value) -> Report {
     // a behavior fails one way at its last step: a deadlock, or an invariant before an
     // overflow, as a level ranks them
-    let cause = match Cause::of::<P>(f.err, f.code) {
+    let cause = match Cause::of::<P>(err, code) {
         Ok(Some(c)) => c,
-        Ok(None) => return check_err(f.err).expect_err("a failed behavior has an error bit"),
+        Ok(None) => return check_err(err).expect_err("a failed behavior has an error bit"),
         Err(e) => return e,
     };
     let (inv, target) = match cause {
@@ -470,13 +662,7 @@ fn stopped<P: Spec>(f: Failure<P::St>, traced: bool, summary: Value) -> Report {
         Cause::Overflow => (None, Some(Target::Overflow)),
     };
     let trace = match target.filter(|_| traced) {
-        Some(t) => match match f.end {
-            End::Kept => trace::path_through::<P>(t, f.states, None),
-            End::PrunedSuccessor => trace::path_through::<P>(t, f.states, None).and_then(|p| trace::ends_pruned::<P>(p, f.code)),
-            End::PrunedInit(j) => Ok(trace::pruned_init(t, j)),
-        }
-        .and_then(|p| trace::render::<P>(&p, inv))
-        {
+        Some(t) => match failure_path::<P>(t, states, end).and_then(|p| trace::render::<P>(&p, inv)) {
             Ok(r) => Some(r),
             Err(e) => {
                 eprintln!("no counterexample trace: {e}");
@@ -486,7 +672,7 @@ fn stopped<P: Spec>(f: Failure<P::St>, traced: bool, summary: Value) -> Report {
         None => None,
     };
 
-    Report::new(Stopped { cause, other: f.err & !SPEC_ERRORS, trace, summary: Some(summary) })
+    Report::new(Stopped { cause, other: err & !SPEC_ERRORS, trace, summary: Some(summary) })
 }
 
 // the tests run compiled-in generated models, which a sweep build leaves out

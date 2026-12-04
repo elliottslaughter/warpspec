@@ -497,3 +497,17 @@ fn an_alias_reads_files_where_the_check_runs() {
         "{v}"
     );
 }
+
+/// TLCExt's Trace in an ALIAS is the behavior up to each state, as TLC 2026.12.01 prints it
+/// for this spec
+#[test]
+fn an_alias_reads_the_behavior_up_to_each_state() {
+    let out = run(&["check", "cli/tests/specs/AliasTraceLen.tla", "--cpu"]);
+    assert_eq!(out.status.code(), Some(12), "{}", stdout(&out));
+    let lens: Vec<(String, String)> = states(&ours(&out))
+        .iter()
+        .map(|s| (s["len"].clone(), s["first"].clone()))
+        .collect();
+    let tlc = |n: &str| (n.to_string(), "0".to_string());
+    assert_eq!(lens, [tlc("1"), tlc("2"), tlc("3")], "{}", stdout(&out));
+}

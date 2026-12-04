@@ -246,6 +246,9 @@ pub struct Module {
     pub defs: Vec<Rc<Def>>,
     /// The ASSUMEs, in order
     pub assumes: Vec<Assume>,
+    /// Where the right-hand side of each operator definition written in this module is, by
+    /// name, which TLC names a POSTCONDITION and an action of a counterexample by
+    pub body_ranges: HashMap<String, Range>,
     /// The module's INSTANCEs in order, then those of LET expressions, which are brought to
     /// module level under their own names (`LET I == INSTANCE M IN I!D` reads `I!D`), once
     /// for each name

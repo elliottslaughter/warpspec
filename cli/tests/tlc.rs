@@ -278,7 +278,7 @@ const CASES: &[Case] = &[
         ],
         151,
     ),
-    // and a spec that fails to parse comes before an unsupported cfg section
+    // and a spec that fails to parse comes before a POSTCONDITION it does not define
     case(
         &[
             "-config",
@@ -289,6 +289,116 @@ const CASES: &[Case] = &[
     ),
     case(&["cli/tests/specs/tlc/SortSeqVariable"], 151),
     case(&["cli/tests/specs/tlc/AssumeNotBoolean"], 10),
+    // -simulate checks an action property on each step, and a temporal one over each
+    // behavior, its states stuttering
+    case(
+        &[
+            "-simulate",
+            "num=5",
+            "-depth",
+            "5",
+            "-seed",
+            "1",
+            "-config",
+            "CounterActionProperty.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        13,
+    ),
+    case(
+        &[
+            "-simulate",
+            "num=5",
+            "-depth",
+            "5",
+            "-seed",
+            "1",
+            "-config",
+            "CounterLiveness.cfg",
+            "cli/tests/specs/tlc/Counter",
+        ],
+        13,
+    ),
+    case(
+        &[
+            "-simulate",
+            "num=20",
+            "-depth",
+            "10",
+            "-seed",
+            "1",
+            "cli/tests/specs/tlc/LiveCounter",
+        ],
+        0,
+    ),
+    case(&["cli/tests/specs/tlc/LiveCounter"], 0),
+    // a successor the CONSTRAINT prunes fails the action property before the state is called
+    // deadlocked
+    case(
+        &[
+            "-simulate",
+            "num=3",
+            "-depth",
+            "5",
+            "-seed",
+            "1",
+            "cli/tests/specs/tlc/DeadPruned",
+        ],
+        13,
+    ),
+    case(
+        &[
+            "-simulate",
+            "num=2",
+            "-depth",
+            "6",
+            "-seed",
+            "1",
+            "cli/tests/specs/tlc/PostLasso",
+        ],
+        13,
+    ),
+    case(
+        &[
+            "-simulate",
+            "num=2",
+            "-depth",
+            "6",
+            "-seed",
+            "1",
+            "-config",
+            "PostLassoUnfair.cfg",
+            "cli/tests/specs/tlc/PostLasso",
+        ],
+        13,
+    ),
+    // POSTCONDITION: TLC's exit 10 for one FALSE or failing to evaluate, and the violation's
+    // code after a violation
+    case(&["cli/tests/specs/tlc/Post"], 0),
+    case(
+        &["-config", "PostFalse.cfg", "cli/tests/specs/tlc/Post"],
+        10,
+    ),
+    case(
+        &["-config", "PostFailed.cfg", "cli/tests/specs/tlc/Post"],
+        10,
+    ),
+    case(
+        &["-config", "PostViolated.cfg", "cli/tests/specs/tlc/Post"],
+        12,
+    ),
+    case(
+        &[
+            "-simulate",
+            "num=3",
+            "-depth",
+            "5",
+            "-seed",
+            "1",
+            "cli/tests/specs/tlc/Post",
+        ],
+        10,
+    ),
 ];
 
 /// `warpspec tlc` with TLC's command line `args`, on the CPU, sharing the tests' cache
