@@ -987,6 +987,25 @@ pub(crate) fn put_states<P: Spec>(st: &mut Stage, cur: &[Vec<P::St>]) -> Result<
     })
 }
 
+/// Saves a packed level's states, `put_states` for the plain search's frontier; every block
+/// is whole, as a checkpoint is taken before a level is expanded
+pub(crate) fn put_packed<P: Spec>(st: &mut Stage, cur: &crate::packed::Level) -> Result<()> {
+    st.frontier(P::W, |out| {
+        let mut buf = Vec::with_capacity(BLOCK);
+        let mut one = vec![0u64; P::W];
+        for m in &cur.blocks {
+            let b = m.lock().unwrap_or_else(|e| e.into_inner());
+            b.each(P::W, &mut one, |s| buf.extend_from_slice(s));
+            if buf.len() >= BLOCK {
+                out.put(&buf)?;
+                buf.clear();
+            }
+        }
+
+        out.put(&buf)
+    })
+}
+
 /// Puts every saved fingerprint into the plain table
 pub(crate) fn restore_table<P: Spec>(l: &Loaded, t: &FpTable, threads: usize) -> Result<()> {
     for seg in l.segments() {

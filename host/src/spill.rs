@@ -107,11 +107,10 @@ pub(crate) struct Handed<P: Spec> {
     pub tot: Totals,
     /// Whether this level is Init's, whose states go through the emit site unexpanded
     pub seed: bool,
-    /// This level's states and the first of them not yet expanded: (segment, index)
-    pub cur: Vec<Vec<P::St>>,
-    pub at: (usize, usize),
-    /// The next level's states found so far, all in the table
-    pub next: Vec<Vec<P::St>>,
+    /// This level's states not yet expanded, packed
+    pub cur: Vec<crate::packed::Block>,
+    /// The next level's states found so far, all in the table, packed
+    pub next: Vec<crate::packed::Block>,
     /// Successors found so far that the table had no room for, which may be new or not
     pub pending: Vec<P::St>,
     /// What expanding the states before `at` counted, its errors as expansion errors
@@ -132,25 +131,14 @@ pub(crate) fn resume<P: Spec, E: Engine>(eng: &mut E, store: Store, ram: u64, th
     }
 
     drop(r.pending);
-    let (g0, a0) = r.at;
     let cur = r.cur;
     let next = r.next;
     let h = Handover {
         tot: spill_totals(&r.tot),
         seed: r.seed,
-        // each segment is freed once it is in the frontier
-        cur: Box::new(move |out| {
-            for (g, seg) in cur.into_iter().enumerate().skip(g0) {
-                put_states::<P>(out, &seg[if g == g0 { a0 } else { 0 }..])?;
-            }
-            Ok(())
-        }),
-        next: Box::new(move |out| {
-            for seg in next {
-                put_states::<P>(out, &seg)?;
-            }
-            Ok(())
-        }),
+        // each block is freed once it is in the frontier
+        cur: Box::new(move |out| put_blocks::<P>(out, cur)),
+        next: Box::new(move |out| put_blocks::<P>(out, next)),
         pending,
         acc: r.acc,
     };
@@ -162,21 +150,25 @@ pub(crate) fn resume<P: Spec, E: Engine>(eng: &mut E, store: Store, ram: u64, th
     Ok((totals(&t), report))
 }
 
-/// Puts `states` packed 2^16 at a time
 /// Whether one fingerprint of `P` stands for several states, under the cfg's SYMMETRY or VIEW
 fn orbits<P: Spec>() -> bool {
     P::meta().symmetry || P::meta().view
 }
 
-fn put_states<P: Spec>(out: &mut dyn Put, states: &[P::St]) -> Result<()> {
+/// Puts the states of `blocks` about 2^16 at a time, each block freed once its states are put
+fn put_blocks<P: Spec>(out: &mut dyn Put, blocks: Vec<crate::packed::Block>) -> Result<()> {
     const PIECE: usize = 1 << 16;
-    let mut words = Vec::with_capacity(PIECE.min(states.len()) * P::W);
-    for part in states.chunks(PIECE) {
-        words.clear();
-        for st in part {
-            words.extend_from_slice(st.as_ref());
+    let mut words = Vec::with_capacity(PIECE * P::W);
+    let mut one = vec![0u64; P::W];
+    for b in blocks {
+        b.each(P::W, &mut one, |s| words.extend_from_slice(s));
+        if words.len() >= PIECE * P::W {
+            out.put(&words)?;
+            words.clear();
         }
+    }
 
+    if !words.is_empty() {
         out.put(&words)?;
     }
 
