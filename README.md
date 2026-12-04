@@ -27,7 +27,7 @@ curl -LSfs https://github.com/praveenperera/warpspec/releases/latest/download/in
 ```
 
 ```bash
-# npm (Node 18 or newer)
+# npm (Linux and macOS, Node 18 or newer; Windows users should use install.ps1 above for now)
 npm i -g warpspec
 npx warpspec check Spec.tla        # or run it without installing
 
