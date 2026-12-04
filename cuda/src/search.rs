@@ -474,6 +474,35 @@ pub(crate) fn inv_code(key: u64) -> u32 {
     if key == 0 { 0 } else { u32::MAX - key as u32 }
 }
 
+/// The seed level's error bits and stats[4] key for what Init's pruned states fail, which no
+/// kernel sees: TLC checks them with Init's kept states, so a failure stops the search after
+/// level 0 as a kept initial state's would
+pub(crate) fn init_pruned_stats(m: &crate::ModelMeta) -> [u64; 2] {
+    let stop = m.pruned.codes().map(|c| c.init_failure());
+    match stop {
+        Some(s) if s.err != 0 => [
+            s.err,
+            if s.inv == 0 {
+                0
+            } else {
+                u64::from(u32::MAX - s.inv)
+            },
+        ],
+        _ => [0, 0],
+    }
+}
+
+/// The models whose kernels check what TLC checks: one lowered without its checks on pruned
+/// states would pass a state TLC fails
+pub(crate) fn checks_pruned(m: &crate::ModelMeta) -> R<()> {
+    if matches!(m.pruned, warpspec_lir::meta::Pruned::Skipped) {
+        return Err(SearchError::Load(
+            "the model's kernels skip the checks TLC makes on the states its CONSTRAINT or ACTION_CONSTRAINT prunes; generate it again with this warpspec".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// A stop on `err`, unless it is zero
 fn stopped(err: u64, inv: u64) -> Option<Stop> {
     (err != 0).then(|| Stop {
@@ -508,6 +537,7 @@ pub fn run(kernels: &Kernels, opts: &Options) -> R<Searched> {
             "the search needs the search kernels, not the simulation's".into(),
         ));
     }
+    checks_pruned(&model.meta)?;
     let t_setup = Instant::now();
     let gpu = Gpu::open(kernels, opts)?;
     let device = gpu.dev.name().to_string();
@@ -644,12 +674,13 @@ fn try_alloc(gpu: &Gpu, n: u64, words: usize) -> R<Option<Buffer>> {
 
 impl<'g> Plain<'g> {
     /// A table of `slots` able to grow to `max_slots`, and frontiers of `frontier` able to
-    /// grow to `max_frontier`, the first holding `init`
+    /// grow to `max_frontier`, the first holding Init's states of `m`, with what its pruned
+    /// ones fail in the stats
     fn new(
         gpu: &'g Gpu,
         (slots, max_slots): (u64, u64),
         (frontier, max_frontier): (u64, u64),
-        init: &[u64],
+        m: &crate::ModelMeta,
     ) -> R<Self> {
         let w = gpu.w;
         let mut p = Self {
@@ -667,7 +698,8 @@ impl<'g> Plain<'g> {
         for b in [&mut p.table, &mut p.next_len, &mut p.stats, &mut p.ctl] {
             b.zero()?;
         }
-        p.front[0].upload(init)?;
+        p.front[0].upload(&m.init)?;
+        p.stats.upload_at(3, &init_pruned_stats(m))?;
         Ok(p)
     }
 
@@ -780,9 +812,9 @@ fn try_plain<'g>(
     gpu: &'g Gpu,
     slots: (u64, u64),
     frontier: (u64, u64),
-    init: &[u64],
+    m: &crate::ModelMeta,
 ) -> R<Option<Plain<'g>>> {
-    match Plain::new(gpu, slots, frontier, init) {
+    match Plain::new(gpu, slots, frontier, m) {
         Ok(p) => Ok(Some(p)),
         Err(SearchError::Capacity(_)) => Ok(None),
         Err(e) => Err(e),
@@ -812,7 +844,7 @@ fn plain(
         gpu,
         (opts.slots, opts.max_slots),
         (opts.frontier.max(n_init), opts.max_frontier),
-        &m.init,
+        m,
     )?;
     gpu.dev.synchronize()?;
     let setup_s = t_setup.elapsed().as_secs_f64();
@@ -903,7 +935,7 @@ fn plain(
                 // the old buffers go before the new ones are allocated
                 drop(p);
                 let fit = first_fit(growth_sizes(from, to), |f| {
-                    try_plain(gpu, slots, (f, max_frontier), &m.init)
+                    try_plain(gpu, slots, (f, max_frontier), m)
                 })?;
                 let Some((f, fresh)) = fit else {
                     return Ok(full);
@@ -1020,6 +1052,7 @@ fn compact(
 
     let start = Instant::now();
     cur.upload(&m.init)?;
+    stats.upload_at(3, &init_pruned_stats(m))?;
     gpu.expand(
         true, &cur, n_init, &cand, &cand_len, cands, &table, slots, &stats, None,
     )?;

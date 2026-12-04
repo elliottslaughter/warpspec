@@ -1,11 +1,12 @@
 //! The generator's MSL lowering of the checked-in models in model/gen, run on Metal against
-//! TLC's counts. The counts need only the states a search keeps, so the models lower through
-//! `warpspec_lir::lower_model_skipping_pruned_checks`
+//! TLC's counts, lowered as the CLI lowers them, with the checks on the states a constraint
+//! prunes (`warpspec_lir::lower_model`)
 #![cfg(target_os = "macos")]
 
 use std::path::Path;
 
 use warpspec_lir::Dialect;
+use warpspec_lir::gpu::Kind;
 use warpspec_metal::Model;
 use warpspec_metal::bfs::{self, Options};
 use warpspec_metal::runtime::Gpu;
@@ -15,7 +16,7 @@ use warpspec_trace::Target;
 fn lowered(name: &str) -> Model {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../model/gen/{name}.rs"));
     let src = std::fs::read_to_string(&path).expect("read the model");
-    let low = warpspec_lir::lower_model_skipping_pruned_checks(&src, name, Dialect::Msl)
+    let low = warpspec_lir::lower_model(&src, name, Dialect::Msl)
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     Model {
         meta: low.meta,
@@ -59,7 +60,15 @@ fn every_model_lowers_and_compiles() {
     let mut failed = Vec::new();
     for name in &names {
         let src = std::fs::read_to_string(dir.join(format!("{name}.rs"))).unwrap();
-        let res = warpspec_lir::lower_model_skipping_pruned_checks(&src, name, Dialect::Msl)
+        // a model the Metal liveness pass cannot check with its pruned states still compiles
+        // without those checks, which is the MSL it would otherwise run
+        let res = warpspec_lir::lower_model(&src, name, Dialect::Msl)
+            .or_else(|b| match b.kind {
+                Kind::PrunedChecks => {
+                    warpspec_lir::lower_model_skipping_pruned_checks(&src, name, Dialect::Msl)
+                }
+                _ => Err(b),
+            })
             .map_err(|b| b.to_string())
             .and_then(|low| {
                 let m = Model {

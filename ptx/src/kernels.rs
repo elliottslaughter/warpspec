@@ -3,12 +3,20 @@
 //! These are the kernels of the CUDA backend's cu/bfs.cuh, with the same names, parameters,
 //! counters, error bits and table layouts, so warpspec-cuda's search drives either the same
 //! way: `ws_seed`, `ws_expand`, `ws_step` and `ws_rehash` of the batched search,
-//! `ws_fingerprints`, and `ws_filter` and `ws_vinsert` over the compact visited set. Where bfs.cuh inlines the emit path at its one call site, here it is
-//! a device function, `ws_emit`, which the seed and the expand call: it inserts the state's
-//! fingerprint, checks the invariants of a new state and appends it to the next frontier, and
-//! returns what it did packed in a u64 ([`crate::lower::emit_result`] unpacks it). The model's
-//! `fingerprint` and `invariants_hold` are device functions too, taking the state's words as
-//! registers; `successors` is inlined into `ws_expand`
+//! `ws_fingerprints`, `ws_filter` and `ws_vinsert` over the compact visited set, and the
+//! counterexample kernels `ws_tr_eval`, `ws_tr_count` and `ws_tr_emit` ([`crate::trace`]).
+//! Where bfs.cuh inlines the emit path at its one call site, here it is a device function,
+//! `ws_emit`, which the seed and the expand call: it inserts the state's fingerprint, checks
+//! the invariants of a new state and appends it to the next frontier, and returns what it did
+//! packed in a u64 ([`BfsSink::emit_result`] unpacks it). The model's `fingerprint` and
+//! `invariants_hold` are device functions too, taking the state's words as registers;
+//! `successors` is inlined into `ws_expand`, its sink calls into [`BfsSink`]'s counters
+//!
+//! A model lowered with the checks on the states CONSTRAINT or ACTION_CONSTRAINT prunes
+//! reports each failed one to the sink, which never inserts or appends a pruned state: a
+//! sequence its slot cut short sets the encoding error, a failed invariant sets the invariant
+//! error and competes for the lowest code as a new state's does, and a PROPERTY conjunct is
+//! left to the liveness pass
 //!
 //! stats words: [generated, generated in model, added, error bits, u32::MAX - lowest failed
 //! invariant code], all only ever touched atomically
@@ -25,11 +33,14 @@ use crate::isa::{
     Atom, Body, Class, Cmp, Function, Inst, It, Kind, Module as Ptx, Mt, Op1, Op2, PLogic, Reg,
     Space, Src, Sreg,
 };
-use crate::lower::{DataSet, EMIT_FN, ModuleCx, R, SinkRegs, Val, emit_result, translate};
+use crate::lower::{DataSet, ModuleCx, PrunedCodes, R, Sink, Val, fold_first_failure, translate};
+use crate::trace::Slots;
 use crate::wide;
 
 pub(crate) const ERR_INVARIANT: u64 = 1;
 pub(crate) const ERR_FRONTIER_FULL: u64 = 2;
+/// The error bit an encoding overflow sets, as kernels/src/lib.rs numbers them
+pub(crate) const ERR_ENCODING: u64 = 4;
 pub(crate) const ERR_TABLE_FULL: u64 = 8;
 pub(crate) const ERR_DEADLOCK: u64 = 16;
 pub(crate) const ERR_SET_FULL: u64 = 32;
@@ -56,8 +67,10 @@ pub mod abi {
     pub const FLAG_DEADLOCK: u64 = 1;
 }
 
-const FINGERPRINT_FN: &str = "ws_fingerprint";
-const INVARIANTS_FN: &str = "ws_invariants";
+/// The emit function, which inserts a state and reports what it did
+pub(crate) const EMIT_FN: &str = "ws_emit";
+pub(crate) const FINGERPRINT_FN: &str = "ws_fingerprint";
+pub(crate) const INVARIANTS_FN: &str = "ws_invariants";
 const CSET_HAS_FN: &str = "ws_cset_has";
 const CSET_ADD_FN: &str = "ws_cset_add";
 
@@ -80,8 +93,13 @@ pub(crate) fn module(m: &Module, target: Target, ordered_seed: bool) -> R<Ptx> {
     if w == 0 {
         return Err("a model of no words".into());
     }
+    let slots = Slots::of(m, &cx)?;
     let mut data = DataSet::default();
-    let k = Kernels { cx: &cx, w };
+    let k = Kernels {
+        cx: &cx,
+        w,
+        pruned: PrunedCodes::of(&m.meta),
+    };
     let funcs = vec![
         k.state_fn(&mut data, FINGERPRINT_FN, "fingerprint", Class::B64)?,
         k.state_fn(&mut data, INVARIANTS_FN, "invariants_hold", Class::B32)?,
@@ -94,6 +112,9 @@ pub(crate) fn module(m: &Module, target: Target, ordered_seed: bool) -> R<Ptx> {
             k.seed()
         },
         k.expand(&mut data)?,
+        k.tr_eval(),
+        k.tr_count(&slots, &mut data)?,
+        k.tr_emit(&slots, &mut data)?,
         k.step(),
         k.rehash(),
         k.fingerprints(),
@@ -113,7 +134,7 @@ pub(crate) fn module(m: &Module, target: Target, ordered_seed: bool) -> R<Ptx> {
 }
 
 /// Checks that the functions the kernels call have the signatures they assume
-fn entry_points(m: &Module) -> R<()> {
+pub(crate) fn entry_points(m: &Module) -> R<()> {
     let state = Ty::Array(Box::new(Ty::Int(Int::U64)), m.meta.words);
     for (name, sink, ret) in [
         ("successors", true, Int::U32),
@@ -134,14 +155,15 @@ fn entry_points(m: &Module) -> R<()> {
     Ok(())
 }
 
-struct Kernels<'a, 'm> {
-    cx: &'a ModuleCx<'m>,
+pub(crate) struct Kernels<'a, 'm> {
+    pub cx: &'a ModuleCx<'m>,
     /// Words per state
-    w: u64,
+    pub w: u64,
+    pub pruned: PrunedCodes,
 }
 
 /// A kernel's u64 parameters, loaded, pointers converted to global addresses
-fn params(b: &mut Body, names: &[&str], ptrs: &[bool]) -> Vec<Reg> {
+pub(crate) fn params(b: &mut Body, names: &[&str], ptrs: &[bool]) -> Vec<Reg> {
     names
         .iter()
         .zip(ptrs)
@@ -162,7 +184,7 @@ fn params(b: &mut Body, names: &[&str], ptrs: &[bool]) -> Vec<Reg> {
         .collect()
 }
 
-fn entry(name: &str, params: &[&str], body: Body) -> Function {
+pub(crate) fn entry(name: &str, params: &[&str], body: Body) -> Function {
     Function {
         name: name.to_string(),
         kind: Kind::Entry {
@@ -173,7 +195,7 @@ fn entry(name: &str, params: &[&str], body: Body) -> Function {
 }
 
 /// `blockIdx.x * blockDim.x + threadIdx.x`, as a u64
-fn tid(b: &mut Body) -> Reg {
+pub(crate) fn tid(b: &mut Body) -> Reg {
     let (c, n, t) = (b.reg(Class::B32), b.reg(Class::B32), b.reg(Class::B32));
     b.push(Inst::Sreg {
         d: c,
@@ -301,19 +323,19 @@ fn insert(b: &mut Body, table: Reg, cap: Reg, fp: Reg, present: u32, added: u32,
 }
 
 /// The address of entry `i` of `words`-word entries at `base`
-fn entry_addr(b: &mut Body, base: Reg, i: Reg, words: u64) -> Reg {
+pub(crate) fn entry_addr(b: &mut Body, base: Reg, i: Reg, words: u64) -> Reg {
     let off = b.op2(Op2::Mul, It::U64, i, words * 8);
     b.op2(Op2::Add, It::U64, base, off)
 }
 
 /// The `w` words at `a`, from memory nothing writes while the kernel runs
-fn load_state(b: &mut Body, a: Reg, w: u64) -> Vec<Reg> {
+pub(crate) fn load_state(b: &mut Body, a: Reg, w: u64) -> Vec<Reg> {
     (0..w)
         .map(|j| b.ld(Space::GlobalNc, Mt::U64, a, 8 * j as i64))
         .collect()
 }
 
-fn store_state(b: &mut Body, a: Reg, s: &[Reg]) {
+pub(crate) fn store_state(b: &mut Body, a: Reg, s: &[Reg]) {
     for (j, &v) in s.iter().enumerate() {
         b.push(Inst::St {
             sp: Space::Global,
@@ -326,7 +348,7 @@ fn store_state(b: &mut Body, a: Reg, s: &[Reg]) {
 }
 
 /// `d = d op v`
-fn update(b: &mut Body, op: Op2, t: It, d: Reg, v: impl Into<Src>) {
+pub(crate) fn update(b: &mut Body, op: Op2, t: It, d: Reg, v: impl Into<Src>) {
     b.push(Inst::Op2 {
         op,
         t,
@@ -336,12 +358,12 @@ fn update(b: &mut Body, op: Op2, t: It, d: Reg, v: impl Into<Src>) {
     });
 }
 
-fn mov(b: &mut Body, d: Reg, v: impl Into<Src>) {
+pub(crate) fn mov(b: &mut Body, d: Reg, v: impl Into<Src>) {
     b.push(Inst::Mov { d, a: v.into() });
 }
 
 /// The u64 `a` of the lane whose id is this one's xor `lane`
-fn shfl64(b: &mut Body, a: Reg, lane: u32) -> Reg {
+pub(crate) fn shfl64(b: &mut Body, a: Reg, lane: u32) -> Reg {
     let (lo, hi) = (b.reg(Class::B32), b.reg(Class::B32));
     b.push(Inst::Split { lo, hi, a });
     let (l2, h2) = (b.reg(Class::B32), b.reg(Class::B32));
@@ -413,16 +435,80 @@ fn flush_inv(b: &mut Body, stats: Reg, inv: Reg) {
     b.place(done);
 }
 
-/// The sink of a seed or expand kernel, its counters zero
-fn sink_regs(b: &mut Body, ctx: Vec<Reg>) -> SinkRegs {
-    let zero64 = |b: &mut Body| b.imm(Class::B64, 0);
-    SinkRegs {
-        ctx,
-        gen_all: zero64(b),
-        gen_in: zero64(b),
-        added: zero64(b),
-        err: zero64(b),
-        inv: b.imm(Class::B32, 0),
+/// The sink of a seed or expand kernel, bfs.cuh's DevSink: what the emit function takes
+/// before the state (table, slots, next frontier, its length and capacity), and the counters
+/// the kernel flushes
+pub(crate) struct BfsSink {
+    pub ctx: Vec<Reg>,
+    pub gen_all: Reg,
+    pub gen_in: Reg,
+    pub added: Reg,
+    pub err: Reg,
+    /// The lowest nonzero invariant code seen, 32 bits
+    pub inv: Reg,
+    pub pruned: PrunedCodes,
+}
+
+impl BfsSink {
+    /// The sink over the emit function's `ctx`, its counters zero
+    fn new(b: &mut Body, ctx: Vec<Reg>, pruned: PrunedCodes) -> Self {
+        let zero64 = |b: &mut Body| b.imm(Class::B64, 0);
+        BfsSink {
+            ctx,
+            gen_all: zero64(b),
+            gen_in: zero64(b),
+            added: zero64(b),
+            err: zero64(b),
+            inv: b.imm(Class::B32, 0),
+            pruned,
+        }
+    }
+
+    /// Adds what one emit did, as the emit function's result packs it ([`Kernels::emit_fn`]),
+    /// to the counters: one more generated in the model, bit 0 a new state, bits 8..16 error
+    /// bits, the high word an invariant code
+    pub(crate) fn emit_result(&self, b: &mut Body, r: Reg) {
+        update(b, Op2::Add, It::U64, self.gen_in, 1);
+        let new = b.op2(Op2::And, It::U64, r, 1);
+        update(b, Op2::Add, It::U64, self.added, new);
+        let e = b.op2(Op2::Shr, It::U64, r, 8);
+        let e = b.op2(Op2::And, It::U64, e, 0xff);
+        update(b, Op2::Or, It::U64, self.err, e);
+        let c = b.op2(Op2::Shr, It::U64, r, 32);
+        let c = b.cvt(It::U32, It::U64, c);
+        fold_first_failure(b, self.inv, c);
+    }
+}
+
+impl Sink for BfsSink {
+    fn generated(&self, b: &mut Body) {
+        update(b, Op2::Add, It::U64, self.gen_all, 1);
+    }
+
+    fn overflow(&self, b: &mut Body) {
+        update(b, Op2::Or, It::U64, self.err, ERR_ENCODING);
+    }
+
+    fn emit(&self, b: &mut Body, state: Vec<Reg>) {
+        let mut args = self.ctx.clone();
+        args.extend(state);
+        let r = b
+            .call(EMIT_FN, Some(Class::B64), args)
+            .expect("a return register");
+        self.emit_result(b, r);
+    }
+
+    /// A pruned successor is never inserted or appended: a sequence cut short is an
+    /// encoding error, a failed invariant counts as a kept state's does, and a PROPERTY
+    /// conjunct is the liveness pass's
+    fn pruned(&self, b: &mut Body, code: Reg) {
+        let (truncated, inv) = self.pruned.classify(b, code);
+        let e = b.selp(It::U64, ERR_ENCODING, 0, truncated);
+        update(b, Op2::Or, It::U64, self.err, e);
+        let e = b.selp(It::U64, ERR_INVARIANT, 0, inv);
+        update(b, Op2::Or, It::U64, self.err, e);
+        let c = b.selp(It::U32, code, 0, inv);
+        fold_first_failure(b, self.inv, c);
     }
 }
 
@@ -495,30 +581,51 @@ fn cset_entry(b: &mut Body, rem: Reg, c: impl Into<Src>, d: impl Into<Src>) -> R
 }
 
 /// A device function of `params` registers of `classes`, its body empty
-fn func(name: &str, classes: &[Class], ret: Option<Class>) -> (Function, Vec<Reg>, Option<Reg>) {
+pub(crate) fn func(
+    name: &str,
+    classes: &[Class],
+    ret: Option<Class>,
+) -> (Function, Vec<Reg>, Option<Reg>) {
+    let rets: Vec<Class> = ret.into_iter().collect();
+    let (f, params, mut rets) = func_n(name, classes, &rets);
+    (f, params, rets.pop())
+}
+
+/// [`func`] returning registers of `rets`, which must be 64-bit when there are several
+pub(crate) fn func_n(
+    name: &str,
+    classes: &[Class],
+    rets: &[Class],
+) -> (Function, Vec<Reg>, Vec<Reg>) {
     let mut body = Body::default();
     let params: Vec<Reg> = classes.iter().map(|&c| body.reg(c)).collect();
-    let ret = ret.map(|c| body.reg(c));
+    let rets: Vec<Reg> = rets.iter().map(|&c| body.reg(c)).collect();
     let f = Function {
         name: name.to_string(),
         kind: Kind::Func {
             params: params.clone(),
-            rets: ret.into_iter().collect(),
+            rets: rets.clone(),
         },
         body,
     };
-    (f, params, ret)
+    (f, params, rets)
 }
 
 /// Returns `v` from a function whose return register is `ret`
-fn ret_with(b: &mut Body, ret: Reg, v: impl Into<Src>) {
+pub(crate) fn ret_with(b: &mut Body, ret: Reg, v: impl Into<Src>) {
     mov(b, ret, v);
     b.push(Inst::Ret);
 }
 
 impl Kernels<'_, '_> {
     /// A device function of the state's words computing the model's `model_fn` of it
-    fn state_fn(&self, data: &mut DataSet, name: &str, model_fn: &str, ret: Class) -> R<Function> {
+    pub(crate) fn state_fn(
+        &self,
+        data: &mut DataSet,
+        name: &str,
+        model_fn: &str,
+        ret: Class,
+    ) -> R<Function> {
         let w = self.w as usize;
         let (mut f, params, r) = func(name, &vec![Class::B64; w], Some(ret));
         let ret = r.expect("a return register");
@@ -612,7 +719,7 @@ impl Kernels<'_, '_> {
 
     /// The sink and the level kernels' parameters: (cur, states in the level, sink, stats,
     /// flags). With control words the level's size is theirs, and 0 once the search stopped
-    fn level_prologue(b: &mut Body) -> (Reg, Reg, SinkRegs, Reg, Reg) {
+    fn level_prologue(&self, b: &mut Body) -> (Reg, Reg, BfsSink, Reg, Reg) {
         let p = params(b, &Self::LEVEL, &Self::LEVEL_PTRS);
         let [
             cur,
@@ -626,7 +733,7 @@ impl Kernels<'_, '_> {
             ctl,
             flags,
         ] = [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9]];
-        let sink = sink_regs(b, vec![table, cap, next, next_len, next_cap]);
+        let sink = BfsSink::new(b, vec![table, cap, next, next_len, next_cap], self.pruned);
         let count = b.copy(n);
         let given = b.label();
         let none = b.setp(Cmp::Eq, It::U64, ctl, 0);
@@ -643,7 +750,7 @@ impl Kernels<'_, '_> {
     }
 
     /// Flushes the sink's counters, then `skip`, where an idle warp leaves
-    fn level_epilogue(b: &mut Body, sink: &SinkRegs, stats: Reg, skip: u32) {
+    fn level_epilogue(b: &mut Body, sink: &BfsSink, stats: Reg, skip: u32) {
         flush(b, stats, [sink.gen_all, sink.gen_in, sink.added, sink.err]);
         flush_inv(b, stats, sink.inv);
         b.place(skip);
@@ -651,21 +758,16 @@ impl Kernels<'_, '_> {
     }
 
     /// Emits the state at `a` into the sink
-    fn emit_at(&self, b: &mut Body, sink: &SinkRegs, a: Reg) {
+    fn emit_at(&self, b: &mut Body, sink: &BfsSink, a: Reg) {
         let s = load_state(b, a, self.w);
-        let mut args = sink.ctx.clone();
-        args.extend(s);
-        let r = b
-            .call(EMIT_FN, Some(Class::B64), args)
-            .expect("a return register");
-        emit_result(b, sink, r);
+        sink.emit(b, s);
     }
 
     /// `ws_seed`: inserts the initial states in `cur`, grid-stride, and appends the new ones
     /// to `next`
     fn seed(&self) -> Function {
         let mut b = Body::default();
-        let (cur, n, sink, stats, _) = Self::level_prologue(&mut b);
+        let (cur, n, sink, stats, _) = self.level_prologue(&mut b);
         let skip = b.label();
         skip_idle_warp(&mut b, n, skip);
         let (i, top, done) = stride_loop(&mut b, n);
@@ -681,7 +783,7 @@ impl Kernels<'_, '_> {
     /// TLC keeps the first state Init lists for an orbit
     fn ordered_seed(&self) -> Function {
         let mut b = Body::default();
-        let (cur, n, sink, stats, _) = Self::level_prologue(&mut b);
+        let (cur, n, sink, stats, _) = self.level_prologue(&mut b);
         // only thread 0 works, so only its warp, and only for a level that has states
         let skip = b.label();
         let busy = b.op2(Op2::Min, It::U64, n, 1);
@@ -709,7 +811,7 @@ impl Kernels<'_, '_> {
     /// [`abi::FLAG_DEADLOCK`]
     fn expand(&self, data: &mut DataSet) -> R<Function> {
         let mut b = Body::default();
-        let (cur, n, sink, stats, flags) = Self::level_prologue(&mut b);
+        let (cur, n, sink, stats, flags) = self.level_prologue(&mut b);
         let dl = b.op2(Op2::And, It::U64, flags, abi::FLAG_DEADLOCK);
         let check = b.setp(Cmp::Ne, It::U64, dl, 0);
         let skip = b.label();
@@ -719,7 +821,14 @@ impl Kernels<'_, '_> {
         let s = load_state(&mut b, a, self.w);
         let state = Val::Agg(s.iter().map(|&r| Val::S(r)).collect());
         let f = self.cx.func("successors")?;
-        let count = translate(self.cx, data, &mut b, f, vec![state], Some(&sink))?;
+        let count = translate(
+            self.cx,
+            data,
+            &mut b,
+            f,
+            vec![state],
+            Some(&sink as &dyn Sink),
+        )?;
         let Val::S(count) = count else {
             return Err("successors returns no count".into());
         };
@@ -1113,7 +1222,7 @@ impl Kernels<'_, '_> {
     }
 }
 
-fn set_to(b: &mut Body, d: Reg, v: u64) {
+pub(crate) fn set_to(b: &mut Body, d: Reg, v: u64) {
     mov(b, d, Src::Imm(v));
 }
 

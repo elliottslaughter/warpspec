@@ -1,0 +1,198 @@
+//! The host side of a GPU expansion in two passes, shared by the Metal and CUDA tracers: a
+//! count pass gives each state's kept successors, what `successors` returns, its first
+//! overflowing slot and its failed pruned successors; the host turns the counts into offsets;
+//! an emit pass writes each state's successors and pruned records at its offsets. The
+//! successors therefore come back grouped by parent in the run's order and in Next's order
+//! within a parent, the order the CPU runner expands a level in
+
+use crate::search::{Expansion, PrunedKid, States};
+
+/// The slot a count pass writes for a state none of whose builds overflows
+pub const NO_SLOT: u32 = u32::MAX;
+
+/// What the count pass found for each state of a run
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counted {
+    /// Kept successors, each copy counted
+    pub kids: Vec<u32>,
+    /// What `successors` returns, 0 for a deadlock
+    pub generated: Vec<u32>,
+    /// The first slot whose build overflows, or [`NO_SLOT`]
+    pub over: Vec<u32>,
+    /// Pruned successors failing an invariant, one per build
+    pub pruned: Vec<u32>,
+}
+
+/// Where the emit pass writes each state's output, for the run's first `done` states
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offsets {
+    pub done: usize,
+    /// Each state's first kept successor
+    pub kids: Vec<u64>,
+    /// Each state's first pruned record
+    pub pruned: Vec<u64>,
+    pub total_kids: usize,
+    pub total_pruned: usize,
+}
+
+/// What the emit pass wrote, `Offsets::total_kids` successors and `Offsets::total_pruned`
+/// pruned records long
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Emitted {
+    pub kids: States,
+    pub slots: Vec<u32>,
+    pub pruned_codes: Vec<u32>,
+    pub pruned_slots: Vec<u32>,
+    /// `cursor_words` words per pruned record
+    pub pruned_its: Vec<u64>,
+}
+
+impl Counted {
+    /// The offsets of the longest prefix of the run whose successors and pruned records fit
+    /// in `budget` bytes, at `kid_bytes` a successor and `pruned_bytes` a pruned record, and
+    /// at least its first state
+    pub fn offsets(&self, kid_bytes: u64, pruned_bytes: u64, budget: u64) -> Offsets {
+        let mut kids = Vec::with_capacity(self.kids.len());
+        let mut pruned = Vec::with_capacity(self.kids.len());
+        let (mut total, mut ptotal) = (0u64, 0u64);
+        for (&c, &p) in self.kids.iter().zip(&self.pruned) {
+            let (more, pmore) = (total + u64::from(c), ptotal + u64::from(p));
+            if !kids.is_empty() && more * kid_bytes + pmore * pruned_bytes > budget {
+                break;
+            }
+            kids.push(total);
+            pruned.push(ptotal);
+            total = more;
+            ptotal = pmore;
+        }
+        Offsets {
+            done: kids.len(),
+            kids,
+            pruned,
+            total_kids: usize::try_from(total).expect("successors that fit in memory"),
+            total_pruned: usize::try_from(ptotal).expect("pruned records that fit in memory"),
+        }
+    }
+
+    /// The expansion of the run's first `o.done` states from what the emit pass wrote; a state
+    /// whose `successors` returns 0 is dead only when the model checks deadlock
+    pub fn expansion(
+        &self,
+        o: &Offsets,
+        check_deadlock: bool,
+        cursor_words: usize,
+        e: Emitted,
+    ) -> Expansion {
+        let done = o.done;
+        let dead = if check_deadlock {
+            self.generated[..done].iter().position(|&g| g == 0)
+        } else {
+            None
+        };
+        let over = self.over[..done]
+            .iter()
+            .enumerate()
+            .find(|&(_, &k)| k != NO_SLOT)
+            .map(|(i, &k)| (i, k));
+        let parents = self.kids[..done]
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &c)| std::iter::repeat_n(i as u32, c as usize))
+            .collect();
+        let cw = cursor_words.max(1);
+        let pruned = self.pruned[..done]
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &c)| std::iter::repeat_n(i as u32, c as usize))
+            .enumerate()
+            .map(|(p, parent)| PrunedKid {
+                parent,
+                slot: e.pruned_slots[p],
+                code: e.pruned_codes[p],
+                it: e.pruned_its[p * cw..(p + 1) * cw].to_vec(),
+            })
+            .collect();
+        Expansion {
+            done,
+            dead,
+            over,
+            pruned,
+            kids: e.kids,
+            parents,
+            slots: e.slots,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lays_out_a_prefix_and_groups_by_parent() {
+        let c = Counted {
+            kids: vec![2, 0, 3],
+            generated: vec![2, 0, 4],
+            over: vec![NO_SLOT, NO_SLOT, 1],
+            pruned: vec![1, 0, 2],
+        };
+        // two kids fit at 8 bytes each in 20 bytes; the second state adds none, the third
+        // would pass the budget
+        let o = c.offsets(8, 0, 20);
+        assert_eq!(
+            o,
+            Offsets {
+                done: 2,
+                kids: vec![0, 2],
+                pruned: vec![0, 1],
+                total_kids: 2,
+                total_pruned: 1,
+            }
+        );
+        // the first state always goes, however many kids it has
+        assert_eq!(c.offsets(8, 0, 0).done, 1);
+        // the third state's pruned records pass a budget its successors alone fit in
+        assert_eq!(c.offsets(1, 8, 20).done, 2);
+        let all = c.offsets(8, 8, 1 << 20);
+        assert_eq!((all.done, all.total_kids, all.total_pruned), (3, 5, 3));
+        let e = Emitted {
+            kids: States {
+                words: vec![10, 11, 30, 31, 32],
+                fingerprints: vec![10, 11, 30, 31, 32],
+                codes: vec![0; 5],
+            },
+            slots: vec![0, 1, 0, 0, 1],
+            pruned_codes: vec![1, 2, 3],
+            pruned_slots: vec![1, 0, 1],
+            pruned_its: vec![5, 6, 7, 8, 9, 10],
+        };
+        let x = c.expansion(&all, true, 2, e);
+        assert_eq!(x.dead, Some(1));
+        assert_eq!(x.over, Some((2, 1)));
+        assert_eq!(x.parents, vec![0, 0, 2, 2, 2]);
+        assert_eq!(
+            x.pruned
+                .iter()
+                .map(|p| (p.parent, p.code, p.it.clone()))
+                .collect::<Vec<_>>(),
+            vec![(0, 1, vec![5, 6]), (2, 2, vec![7, 8]), (2, 3, vec![9, 10])]
+        );
+        let quiet = c.expansion(
+            &all,
+            false,
+            2,
+            Emitted {
+                kids: States {
+                    words: vec![0; 5],
+                    fingerprints: vec![0; 5],
+                    codes: vec![0; 5],
+                },
+                slots: vec![0; 5],
+                pruned_codes: vec![0; 3],
+                pruned_slots: vec![0; 3],
+                pruned_its: vec![0; 6],
+            },
+        );
+        assert_eq!(quiet.dead, None);
+    }
+}

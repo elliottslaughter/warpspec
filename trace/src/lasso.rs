@@ -101,7 +101,7 @@ pub fn render_lasso<X: Expand>(
         text.push_str(&format!("State {}: <{}>\n", i + 1, op_name(action)));
         text.push_str(&layout.fmt_state(s));
         text.push_str("\n\n");
-        let step = step_json(layout, s, i + 1, action, k);
+        let step = step_json(&layout.decode(s), i + 1, action, k);
         if i < lasso.stem.len() {
             stem.push(step);
         } else {
@@ -164,7 +164,7 @@ pub fn render_action<X: Expand>(
         text.push_str(&format!("State {}: <{action}>\n", i + 1));
         text.push_str(&layout.fmt_state(s));
         text.push_str("\n\n");
-        trace.push(step_json(layout, s, i + 1, action, k));
+        trace.push(step_json(&layout.decode(s), i + 1, action, k));
     }
     Ok(Rendered {
         text,
@@ -235,6 +235,10 @@ mod tests {
 
         fn init(&mut self) -> Result<States, String> {
             unreachable!("the lasso needs no initial states")
+        }
+
+        fn init_pruned(&self) -> &[u32] {
+            &[]
         }
 
         fn expand(&mut self, states: &[u64]) -> Result<Expansion, String> {

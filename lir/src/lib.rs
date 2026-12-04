@@ -21,9 +21,10 @@ pub mod gpu;
 pub mod interp;
 pub mod ir;
 pub mod meta;
-mod msl_trace;
 pub mod opt;
+pub mod pruned;
 pub mod rust;
+mod traced;
 pub mod wire;
 
 pub use c::{Dialect, emit};
@@ -77,21 +78,27 @@ pub fn has_liveness_pass(dialect: Dialect) -> bool {
 /// Lowers the generator's Rust model `src`, named `name` in reports, to `dialect`, or gives
 /// what keeps it off that backend. Metal runs the liveness pass, and atoms the dialect cannot
 /// write leave the safety lowering intact, saying why in [`Lowered::live_off`]. Metal's text
-/// carries the traced successors its counterexample traces are rebuilt from. A model that
-/// checks the states CONSTRAINT or ACTION_CONSTRAINT prunes is refused with a
-/// [`gpu::Kind::PrunedChecks`] blocker, since the lowered code skips those checks and a search
-/// on it would pass a violation only a pruned state shows
+/// and CUDA's carry the traced successors their counterexample traces are rebuilt from. A model that
+/// checks the states CONSTRAINT or ACTION_CONSTRAINT prunes is lowered with those checks
+/// ([`rust::lower_checking_pruned`]), each failure reported to the kernels' `sink.pruned`;
+/// only Metal's liveness pass, which does not check pruned steps, refuses such a model with a
+/// [`gpu::Kind::PrunedChecks`] blocker, as a search on it would pass a violation only a pruned
+/// state shows
 pub fn lower_model(src: &str, name: &str, dialect: Dialect) -> Result<Lowered, Blocker> {
-    let module = lower(src)?;
+    let mut module = lower(src)?;
     if module.meta.pruned_checks {
-        return Err(Blocker::pruned_checks(dialect.backend()));
+        module = rust::lower_checking_pruned(src)?;
+        // the liveness kernels record the graph of the kept states only
+        if has_liveness_pass(dialect) && matches!(module.live, ir::Liveness::Lowered(_)) {
+            return Err(Blocker::pruned_checks_in_liveness(dialect.backend()));
+        }
     }
     lower_module(module, name, dialect)
 }
 
 /// [`lower_model`] for a model that may check pruned states, leaving those checks out: for a
-/// caller that only counts the states a search keeps, such as a test against TLC's counts,
-/// and never reports a verdict on the model
+/// caller that only compares code or counts kept states and never reports a verdict on the
+/// model. Metal's and CUDA's searches refuse what it lowers (`Pruned::Skipped`)
 pub fn lower_model_skipping_pruned_checks(
     src: &str,
     name: &str,
@@ -114,10 +121,9 @@ fn lower_module(mut module: ir::Module, name: &str, dialect: Dialect) -> Result<
         }
         r => r?,
     };
-    // Metal reconstructs counterexample traces on the GPU, from the slot that built each state
-    if dialect == Dialect::Msl {
-        code += &msl_trace::traced_successors(&module)?;
-    }
+    // both GPU backends reconstruct counterexample traces on the GPU, from the slot that
+    // built each state
+    code += &traced::traced_successors(&module, dialect)?;
     let unsupported = |off: LiveOff| {
         let why = off.why(dialect);
         (Some(off), Some(meta::Liveness::Unsupported(why)))
@@ -137,7 +143,7 @@ fn lower_module(mut module: ir::Module, name: &str, dialect: Dialect) -> Result<
             Err(e) => unsupported(LiveOff::Atoms(e)),
         },
     };
-    let meta = ModelMeta::new(name, &module.meta, liveness, module.widest_int());
+    let meta = ModelMeta::new(name, &module, liveness);
     Ok(Lowered {
         code,
         module,

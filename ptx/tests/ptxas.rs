@@ -1,13 +1,15 @@
 //! Every checked-in model (model/gen and ptx/fixtures, and the directories of generated models
 //! `WARPSPEC_PTX_MODELS` lists) and a synthetic model of each width 1..=64 words emits PTX
 //! that ptxas assembles for sm_75, sm_80, sm_89 and sm_120, the architectures the CUDA backend
-//! meets most. Skipped, saying so, where there is no ptxas: `WARPSPEC_PTXAS` names it, else
-//! /usr/local/cuda/bin/ptxas or one on PATH
+//! meets most: the search's module, its counterexample kernels included, and the
+//! simulation's, a model that checks pruned states lowered with those checks. Skipped, saying
+//! so, where there is no ptxas: `WARPSPEC_PTXAS` names it, else /usr/local/cuda/bin/ptxas or
+//! one on PATH
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use warpspec_ptx::{Target, emit_skipping_pruned_checks};
+use warpspec_ptx::{Target, emit, emit_simulation, lower_model};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -31,31 +33,50 @@ fn ptxas() -> Option<PathBuf> {
 
 const ARCHS: [&str; 4] = ["sm_75", "sm_80", "sm_89", "sm_120"];
 
-/// Assembles `ptx` for every arch in [`ARCHS`], giving ptxas's errors. The kernels of a model
-/// that checks pruned states assemble too, without those checks, which `emit` refuses to
-/// run a search on
+/// The kernels each module must hold
+const SEARCH: [&str; 3] = ["ws_tr_eval", "ws_tr_count", "ws_tr_emit"];
+const SIMULATION: [&str; 4] = [
+    "ws_sim_start",
+    "ws_sim_walk",
+    "ws_sim_replay",
+    "ws_sim_init",
+];
+
+/// Assembles the search's and the simulation's modules of the model `src` for every arch in
+/// [`ARCHS`], giving ptxas's errors
 fn assemble(ptxas: &Path, dir: &Path, name: &str, src: &str) -> Result<(), String> {
-    let m = warpspec_lir::lower(src).map_err(|b| b.to_string())?;
+    let m = lower_model(src).map_err(|b| b.to_string())?;
     for arch in ARCHS {
         let target = Target::parse(arch).expect("a known arch");
-        let ptx = emit_skipping_pruned_checks(&m, target).map_err(|b| format!("{arch}: {b}"))?;
-        let path = dir.join(format!("{name}_{arch}.ptx"));
-        std::fs::write(&path, &ptx).expect("write the PTX");
-        let out = Command::new(ptxas)
-            .args(["--gpu-name", arch, "-o"])
-            .arg(dir.join(format!("{name}_{arch}.cubin")))
-            .arg(&path)
-            .output()
-            .expect("run ptxas");
-        if !out.status.success() {
-            return Err(format!(
-                "{arch}: {}",
-                String::from_utf8_lossy(&out.stderr)
-                    .lines()
-                    .take(8)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            ));
+        let search = emit(&m, target).map_err(|b| format!("{arch}: {b}"))?;
+        let simulation = emit_simulation(&m, target).map_err(|b| format!("{arch}: {b}"))?;
+        for (what, ptx, entries) in [
+            ("search", &search, &SEARCH[..]),
+            ("sim", &simulation, &SIMULATION[..]),
+        ] {
+            for k in entries {
+                if !ptx.contains(&format!(".entry {k}(")) {
+                    return Err(format!("{arch}: the {what} module has no {k}"));
+                }
+            }
+            let path = dir.join(format!("{name}_{what}_{arch}.ptx"));
+            std::fs::write(&path, ptx).expect("write the PTX");
+            let out = Command::new(ptxas)
+                .args(["--gpu-name", arch, "-o"])
+                .arg(dir.join(format!("{name}_{what}_{arch}.cubin")))
+                .arg(&path)
+                .output()
+                .expect("run ptxas");
+            if !out.status.success() {
+                return Err(format!(
+                    "{arch} {what}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                        .lines()
+                        .take(8)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ));
+            }
         }
     }
     Ok(())

@@ -980,6 +980,8 @@ pub(crate) struct Shape<'a> {
     pub init: &'a [u64],
     /// Init's states as TLC counts them generated, before the CONSTRAINT
     pub init_generated: u64,
+    /// What Init's states the CONSTRAINT prunes fail, which no kernel sees
+    pub init_faults: Faults,
 }
 
 /// How a search ended
@@ -1023,6 +1025,8 @@ struct Search<'e, E: Engine> {
     /// committing nothing, so a violation in it is reported first, as the plain search does
     full: Option<Limit>,
     levels: Option<Vec<Value>>,
+    /// Folded into the seed level's faults, so they count even when Init keeps no state
+    init_faults: Faults,
 }
 
 /// Runs the search on `eng`, spilling through `cfg` when given; without it every run and
@@ -1061,6 +1065,7 @@ pub(crate) fn search<E: Engine>(
         depth: 0,
         full: None,
         levels: levels.then(Vec::new),
+        init_faults: shape.init_faults,
         eng,
     };
 
@@ -1118,6 +1123,9 @@ impl<E: Engine> Search<'_, E> {
         let mut next = Frontier::new(self.eng.words(), self.chunk);
         let mut acc = Counts::default();
         let mut misses = Misses::default();
+        if seed {
+            acc.expand.add(self.init_faults);
+        }
         while let Some(words) = cur.pop(&mut self.store)? {
             self.expand(&words, seed, &mut misses, &mut acc, &mut next)?;
         }

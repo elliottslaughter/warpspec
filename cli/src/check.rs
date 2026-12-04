@@ -651,7 +651,7 @@ pub(crate) fn prepare(
         (!opts.no_cache).then(|| cache.model_dir(&crate::metal::cache_key(&generated.digest)));
     #[cfg(all(feature = "metal", target_os = "macos"))]
     let (backend, metal_found) =
-        match crate::metal::stage(opts, &files.msl, pipelines, report, backend)? {
+        match crate::metal::stage(opts, &files.msl, &model_src, pipelines, report, backend)? {
             crate::metal::Stage::Done(v) => return Ok(Prep::Done(v)),
             crate::metal::Stage::Then(b) => (b, None),
             crate::metal::Stage::Trace(f) => (Backend::Cpu, Some(f)),

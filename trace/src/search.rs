@@ -1,12 +1,13 @@
 //! The shortest counterexample search, independent of the backend that computes successors
 //!
-//! A search that stopped on a failed invariant or a deadlock records no parents, so the
+//! A search that stopped on a failed invariant, a deadlock or an overflow records no parents, so the
 //! trace explores the model again breadth first, only to the depth where it stopped, keeping
 //! each level's states with their parent and the slot that built them. The backend expands
 //! states in level order and reports each state's successors in the order Next emits them;
 //! the first occurrence of each fingerprint is kept, in that order, so the trace is the one
 //! the CPU runner's `host/src/trace.rs` finds, and the one TLC's single-worker search prints
-//! wherever the shortest path is unique
+//! wherever the shortest path is unique. A path may end past its last state at a successor
+//! the CONSTRAINT prunes, or at a pruned initial state, which TLC checks but never explores
 
 use std::collections::HashSet;
 use std::fmt;
@@ -18,10 +19,13 @@ pub const DEFAULT_LIMIT: u64 = 1 << 26;
 /// What stopped the run, which the trace leads to
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// A state whose invariant code (0 when every invariant holds) is this nonzero code
+    /// A state whose invariant code (0 when every invariant holds) is this nonzero code, or
+    /// a state the CONSTRAINT prunes that fails with it
     Invariant(u32),
     /// A state Next generates no successor from
     Deadlock,
+    /// A state one of whose successors holds a value outside the state encoding
+    Overflow,
 }
 
 /// States with the facts a search needs about each, as an `Expand` returns them
@@ -44,6 +48,20 @@ impl States {
     }
 }
 
+/// A successor the CONSTRAINT or ACTION_CONSTRAINT prunes that fails an invariant, which TLC
+/// checks though it never explores it
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrunedKid {
+    /// Its parent, by index into the run
+    pub parent: u32,
+    /// The slot that built it
+    pub slot: u32,
+    /// The invariant code it fails with
+    pub code: u32,
+    /// The slot's family cursor before the build, which builds it again from the parent
+    pub it: Vec<u64>,
+}
+
 /// The successors of the first `done` states of a run
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Expansion {
@@ -52,6 +70,13 @@ pub struct Expansion {
     pub done: usize,
     /// The first expanded state, by index into the run, from which Next generates nothing
     pub dead: Option<usize>,
+    /// The first expanded state, by index into the run, one of whose successors holds a value
+    /// outside the encoding (a sequence a pruned successor cuts short included), with the
+    /// slot that first builds one
+    pub over: Option<(usize, u32)>,
+    /// The pruned successors that fail an invariant, grouped by parent in the run's order
+    /// and in the order Next emits them within a parent
+    pub pruned: Vec<PrunedKid>,
     /// Every successor the CONSTRAINT keeps, grouped by parent in the run's order and in the
     /// order Next emits them within a parent
     pub kids: States,
@@ -77,16 +102,56 @@ pub trait Expand {
 
     /// The most states `expand` takes at once
     fn max_run(&self) -> usize;
+
+    /// The checks Init's states the CONSTRAINT prunes fail, each 0 or its invariant code, in
+    /// the order of the model's `init_pruned`
+    fn init_pruned(&self) -> &[u32];
+}
+
+/// A state the CONSTRAINT prunes that a path ends in, which no level of the search holds
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrunedEnd {
+    /// The successor slot `slot` builds from the path's last state with its family cursor at
+    /// `it`
+    Successor { slot: u32, it: Vec<u64> },
+    /// The initial state at this index of the model's `init_pruned`, the path having no
+    /// state before it
+    Init(usize),
+}
+
+/// How a path ends
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    /// At its last state, which fails or which the walk stopped at
+    Last,
+    /// At its last state, whose successor slot `slot` first holds a value outside the
+    /// encoding
+    Overflow(u32),
+    /// Past its states, at a state the CONSTRAINT prunes that fails an invariant
+    Pruned(PrunedEnd),
 }
 
 /// A path from an initial state to a failing state: the shortest under `reconstruct`, the
 /// random walk's own under `label`
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Path {
-    /// The states, `words` words each, from an initial state to the failing one
+    /// The states, `words` words each, from an initial state to the last one the search
+    /// keeps; empty only for a path that ends at a pruned initial state
     pub states: Vec<Vec<u64>>,
     /// The slot that takes `states[i]` to `states[i + 1]`
     pub slots: Vec<u32>,
+    pub end: End,
+}
+
+impl Path {
+    /// The states the trace shows, the pruned one it ends in included
+    pub fn len(&self) -> usize {
+        self.states.len() + usize::from(matches!(self.end, End::Pruned(_)))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// Why no trace was found
@@ -164,16 +229,17 @@ impl Level {
 }
 
 /// The path through `states` (`words` words each, from an initial state), each a successor
-/// the CONSTRAINT keeps of the one before, as a random walk reached them. Each step's slot is
-/// the first that builds the next state, as the CPU runner names it (host/src/trace.rs
-/// `path_through`). With `end` an invariant code, the path goes on to the first successor of
-/// its last state that fails with it, as the walk checked every successor of the state it
-/// failed at; with none it ends at its last state, as at a deadlock or a successor that
-/// overflowed
+/// the CONSTRAINT keeps of the one before, as a random walk reached them, to where `target`
+/// says the walk failed. Each step's slot is the first that builds the next state, as the CPU
+/// runner names it (host/src/trace.rs `path_through`). Under an invariant code the path goes on
+/// to the first successor of its last state that fails with it, as the walk checked every
+/// successor of the state it failed at, or failing none, to the first pruned successor that
+/// does; at an overflow it names the slot that overflowed from its last state; at a deadlock
+/// it ends at its last state
 pub fn label<X: Expand>(
     x: &mut X,
     mut states: Vec<Vec<u64>>,
-    end: Option<u32>,
+    target: Target,
 ) -> Result<Path, Error<X::Error>> {
     let w = x.words().max(1);
     let n = states.len();
@@ -185,10 +251,10 @@ pub fn label<X: Expand>(
     }
     let flat = states.concat();
     let mut slots = Vec::with_capacity(n);
-    let mut last: Option<(Vec<u64>, u32)> = None;
     let mut start = 0;
-    while start < n {
-        let len = x.max_run().max(1).min(n - start);
+    // the last state is expanded apart below, for how the walk ended there
+    while start + 1 < n {
+        let len = x.max_run().max(1).min(n - 1 - start);
         let out = x
             .expand(&flat[start * w..(start + len) * w])
             .map_err(Error::Expand)?;
@@ -199,37 +265,70 @@ pub fn label<X: Expand>(
         );
         for k in 0..out.kids.len() {
             let i = start + out.parents[k] as usize;
-            let kid = &out.kids.words[k * w..(k + 1) * w];
-            if i + 1 < n {
-                // the kids come grouped by parent, so the first match is the first slot's
-                if slots.len() == i && kid == states[i + 1].as_slice() {
-                    slots.push(out.slots[k]);
-                }
-            } else if let Some(code) = end
-                && last.is_none()
-                && out.kids.codes[k] == code
-            {
-                last = Some((kid.to_vec(), out.slots[k]));
+            // the kids come grouped by parent, so the first match is the first slot's
+            if slots.len() == i && out.kids.words[k * w..(k + 1) * w] == *states[i + 1] {
+                slots.push(out.slots[k]);
             }
         }
         start += out.done;
-        if slots.len() < start.min(n - 1) {
+        if slots.len() < start {
             return Err(Error::Broken(slots.len()));
         }
     }
-    if end.is_some() {
-        let (s, k) = last.ok_or(Error::Broken(n - 1))?;
-        states.push(s);
-        slots.push(k);
+    let end = match target {
+        Target::Deadlock => End::Last,
+        Target::Overflow => {
+            let out = x.expand(&flat[(n - 1) * w..]).map_err(Error::Expand)?;
+            match out.over {
+                Some((0, k)) => End::Overflow(k),
+                _ => return Err(Error::Broken(n - 1)),
+            }
+        }
+        Target::Invariant(code) => {
+            let out = x.expand(&flat[(n - 1) * w..]).map_err(Error::Expand)?;
+            // a kept successor failing with the code wins a tie, as the walk ranks them
+            if let Some(k) = (0..out.kids.len()).find(|&k| out.kids.codes[k] == code) {
+                states.push(out.kids.words[k * w..(k + 1) * w].to_vec());
+                slots.push(out.slots[k]);
+                End::Last
+            } else if let Some(p) = out.pruned.into_iter().find(|p| p.code == code) {
+                End::Pruned(PrunedEnd::Successor {
+                    slot: p.slot,
+                    it: p.it,
+                })
+            } else {
+                return Err(Error::Broken(n - 1));
+            }
+        }
+    };
+    Ok(Path { states, slots, end })
+}
+
+/// The path to the initial state at index `j` of the model's `init_pruned`, which fails an
+/// invariant before any state is explored
+pub fn pruned_init(j: usize) -> Path {
+    Path {
+        states: Vec::new(),
+        slots: Vec::new(),
+        end: End::Pruned(PrunedEnd::Init(j)),
     }
-    Ok(Path { states, slots })
+}
+
+/// Where a path ends: the state at (level, index), at it with the slot that overflowed, or
+/// past it at a pruned successor
+enum Found {
+    Kept(usize, usize),
+    Overflow(usize, usize, u32),
+    PrunedOf(usize, usize, PrunedEnd),
 }
 
 /// Finds a shortest path to a state that fails as `target` says, keeping at most `limit`
 /// states and buffering at most `limit` successors of a level, under the CPU runner's rules
 /// so both find a trace, or pass the limit, on the same models. A state failing with the
 /// reported invariant code ends the path even when another invariant fails at the same
-/// depth: the run may have stopped on it before it saw the rest of its level
+/// depth: the run may have stopped on it before it saw the rest of its level. A pruned state
+/// failing with it ends the path only where no kept state of the same depth does, as a kept
+/// one makes as short a trace
 pub fn reconstruct<X: Expand>(
     x: &mut X,
     target: Target,
@@ -237,6 +336,9 @@ pub fn reconstruct<X: Expand>(
 ) -> Result<Path, Error<X::Error>> {
     let w = x.words().max(1);
     let hit = |code: u32| matches!(target, Target::Invariant(want) if code == want);
+    // deadlock and overflow searches look on past the limit within a level, for a state
+    // with no successor or an overflowing one
+    let scan = matches!(target, Target::Deadlock | Target::Overflow);
     let mut seen = FpSet::default();
     let mut levels: Vec<Level> = Vec::new();
 
@@ -260,12 +362,18 @@ pub fn reconstruct<X: Expand>(
         return Err(Error::Limit(limit));
     }
     levels.push(first);
+    // TLC checks Init's pruned states with the rest, so a kept one failing the same way
+    // makes as short a trace
+    if bad.is_none()
+        && let Some(j) = x.init_pruned().iter().position(|&c| hit(c))
+    {
+        return Ok(pruned_init(j));
+    }
 
-    // (level, index) of the state the trace ends in
-    let end = loop {
+    let found = loop {
         let d = levels.len() - 1;
         if let Some(i) = bad {
-            break (d, i);
+            break Found::Kept(d, i);
         }
         let n = levels[d].len(w);
         if n == 0 {
@@ -273,12 +381,14 @@ pub fn reconstruct<X: Expand>(
         }
 
         // as the runner does, the level's successors not seen before it count against the
-        // limit before they are deduplicated, and past it a deadlock search only looks on
-        // for a state with no successor
+        // limit before they are deduplicated, and past it a deadlock or overflow search
+        // only looks on for the state it ends at
         let mut next = Level::default();
         let mut fresh = FpSet::default();
         let mut held = 0u64;
-        let mut dead = None;
+        let mut stop = None;
+        // the first state of the level with a pruned successor failing with the code
+        let mut pruned: Option<(usize, PrunedEnd)> = None;
         let run = x.max_run().max(1);
         let mut start = 0;
         while start < n {
@@ -292,10 +402,26 @@ pub fn reconstruct<X: Expand>(
                 out.done
             );
             // the run reports a deadlock only when the level's successors hold every
-            // invariant, so a deadlocked state in this level ends the path
-            if let (Target::Deadlock, Some(i)) = (target, out.dead) {
-                dead = Some(start + i);
+            // invariant, so a deadlocked state in this level ends the path; an overflow
+            // stops the run at the level it is found in too
+            match (target, out.dead, out.over) {
+                (Target::Deadlock, Some(i), _) => stop = Some(Found::Kept(d, start + i)),
+                (Target::Overflow, _, Some((i, k))) => {
+                    stop = Some(Found::Overflow(d, start + i, k))
+                }
+                _ => {}
+            }
+            if stop.is_some() {
                 break;
+            }
+            if pruned.is_none()
+                && let Some(p) = out.pruned.into_iter().find(|p| hit(p.code))
+            {
+                let end = PrunedEnd::Successor {
+                    slot: p.slot,
+                    it: p.it,
+                };
+                pruned = Some((start + p.parent as usize, end));
             }
             let kids = &out.kids;
             for k in 0..kids.len() {
@@ -318,16 +444,21 @@ pub fn reconstruct<X: Expand>(
                 next.parents.push(start + out.parents[k] as usize);
                 next.slots.push(out.slots[k]);
             }
-            if held > limit && target != Target::Deadlock {
+            if held > limit && !scan {
                 return Err(Error::Limit(limit));
             }
             start += out.done;
         }
-        if let Some(i) = dead {
-            break (d, i);
+        if let Some(f) = stop {
+            break f;
         }
         if held > limit {
             return Err(Error::Limit(limit));
+        }
+        if bad.is_none()
+            && let Some((i, end)) = pruned
+        {
+            break Found::PrunedOf(d, i, end);
         }
         seen.extend(fresh);
         total += next.len(w) as u64;
@@ -337,7 +468,11 @@ pub fn reconstruct<X: Expand>(
         levels.push(next);
     };
 
-    let (mut d, mut i) = end;
+    let ((mut d, mut i), end) = match found {
+        Found::Kept(d, i) => ((d, i), End::Last),
+        Found::Overflow(d, i, k) => ((d, i), End::Overflow(k)),
+        Found::PrunedOf(d, i, p) => ((d, i), End::Pruned(p)),
+    };
     let state = |lv: &Level, i: usize| lv.words[i * w..(i + 1) * w].to_vec();
     let mut states = vec![state(&levels[d], i)];
     let mut slots = Vec::new();
@@ -349,7 +484,7 @@ pub fn reconstruct<X: Expand>(
     }
     states.reverse();
     slots.reverse();
-    Ok(Path { states, slots })
+    Ok(Path { states, slots, end })
 }
 
 #[cfg(test)]
@@ -366,6 +501,11 @@ mod tests {
         calls: usize,
         /// How many times each successor is emitted, as a slot TLC counts more than once
         copies: usize,
+        /// The successor the CONSTRAINT prunes, and the one slot that prunes it when given
+        prune: Option<(u64, Option<u32>)>,
+        /// The state whose slot 1 overflows
+        over: Option<u64>,
+        init_pruned: Vec<u32>,
     }
 
     impl Expand for Counter {
@@ -403,6 +543,24 @@ mod tests {
                 }
                 for (slot, step) in [(0, 1), (1, 2)].repeat(self.copies) {
                     let t = (x + step).min(self.top);
+                    if slot == 1 && self.over == Some(x) {
+                        e.over.get_or_insert((i, slot));
+                        continue;
+                    }
+                    if let Some((p, by)) = self.prune
+                        && t == p
+                        && by.is_none_or(|k| k == slot)
+                    {
+                        if t == self.bad {
+                            e.pruned.push(PrunedKid {
+                                parent: i as u32,
+                                slot,
+                                code: 1,
+                                it: vec![x],
+                            });
+                        }
+                        continue;
+                    }
                     e.kids.words.push(t);
                     e.kids.fingerprints.push(t);
                     e.kids.codes.push(u32::from(t == self.bad));
@@ -416,6 +574,10 @@ mod tests {
         fn max_run(&self) -> usize {
             self.run
         }
+
+        fn init_pruned(&self) -> &[u32] {
+            &self.init_pruned
+        }
     }
 
     fn counter(init: &[u64], top: u64, bad: u64, run: usize) -> Counter {
@@ -426,6 +588,76 @@ mod tests {
             run,
             calls: 0,
             copies: 1,
+            prune: None,
+            over: None,
+            init_pruned: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn ends_at_a_failing_pruned_state_only_where_no_kept_one_fails() {
+        let states = |xs: &[u64]| xs.iter().map(|&x| vec![x]).collect::<Vec<_>>();
+        // 3 is pruned wherever it is built: 1 builds it first, with slot 1
+        for run in [1, 2, 64] {
+            let mut c = Counter {
+                prune: Some((3, None)),
+                ..counter(&[0], 9, 3, run)
+            };
+            let p = reconstruct(&mut c, Target::Invariant(1), 100).unwrap();
+            assert_eq!(p.states, states(&[0, 1]), "run {run}");
+            assert_eq!(p.slots, vec![0]);
+            let at = PrunedEnd::Successor {
+                slot: 1,
+                it: vec![1],
+            };
+            assert_eq!(p.end, End::Pruned(at.clone()));
+            assert_eq!(p.len(), 3);
+            // a walk through 0 and 1 ends at the same pruned successor
+            let q = label(&mut c, states(&[0, 1]), Target::Invariant(1)).unwrap();
+            assert_eq!((q.slots, q.end), (vec![0], End::Pruned(at)));
+        }
+        // pruned only when slot 1 builds it, 3 is kept from 2 at the same depth, which wins
+        let mut c = Counter {
+            prune: Some((3, Some(1))),
+            ..counter(&[0], 9, 3, 2)
+        };
+        let p = reconstruct(&mut c, Target::Invariant(1), 100).unwrap();
+        assert_eq!((p.states, p.end), (states(&[0, 2, 3]), End::Last));
+        // a pruned initial state that fails ends the path before any state, unless a kept one
+        // fails too
+        let mut c = Counter {
+            init_pruned: vec![0, 1],
+            ..counter(&[0], 9, 3, 2)
+        };
+        let p = reconstruct(&mut c, Target::Invariant(1), 100).unwrap();
+        assert_eq!(p, pruned_init(1));
+        assert_eq!(p.len(), 1);
+        let mut c = Counter {
+            init_pruned: vec![1],
+            ..counter(&[0, 3], 9, 3, 2)
+        };
+        let p = reconstruct(&mut c, Target::Invariant(1), 100).unwrap();
+        assert_eq!((p.states, p.end), (states(&[3]), End::Last));
+    }
+
+    #[test]
+    fn ends_at_the_first_state_that_overflows() {
+        let states = |xs: &[u64]| xs.iter().map(|&x| vec![x]).collect::<Vec<_>>();
+        for run in [1, 2, 64] {
+            // level 2 is [3, 4], and 4's slot 1 overflows
+            let mut c = Counter {
+                over: Some(4),
+                ..counter(&[0], 9, 100, run)
+            };
+            let p = reconstruct(&mut c, Target::Overflow, 100).unwrap();
+            assert_eq!(p.states, states(&[0, 2, 4]), "run {run}");
+            assert_eq!((p.slots, p.end), (vec![1, 1], End::Overflow(1)));
+            let q = label(&mut c, states(&[0, 2, 4]), Target::Overflow).unwrap();
+            assert_eq!(q.end, End::Overflow(1));
+            assert!(matches!(
+                label(&mut c, states(&[0, 2]), Target::Overflow),
+                Err(Error::Broken(1))
+            ));
         }
     }
 
@@ -451,24 +683,24 @@ mod tests {
             let mut c = counter(&[0], 9, 5, run);
             c.copies = 2;
             // under an invariant code the walk goes on to the successor that failed
-            let p = label(&mut c, states(&[0, 1, 3]), Some(1)).unwrap();
+            let p = label(&mut c, states(&[0, 1, 3]), Target::Invariant(1)).unwrap();
             assert_eq!(p.states, states(&[0, 1, 3, 5]), "run {run}");
             assert_eq!(p.slots, vec![0, 1, 1], "run {run}");
-            let d = label(&mut c, states(&[1, 3, 5, 7, 9]), None).unwrap();
+            let d = label(&mut c, states(&[1, 3, 5, 7, 9]), Target::Deadlock).unwrap();
             assert_eq!((d.states.len(), d.slots), (5, vec![1, 1, 1, 1]));
         }
         // 0 never steps to 4, and 3 has no successor failing code 2
         let mut c = counter(&[0], 9, 5, 4);
         assert!(matches!(
-            label(&mut c, states(&[0, 1, 4]), None),
+            label(&mut c, states(&[0, 1, 4]), Target::Deadlock),
             Err(Error::Broken(1))
         ));
         assert!(matches!(
-            label(&mut c, states(&[0, 1, 3]), Some(2)),
+            label(&mut c, states(&[0, 1, 3]), Target::Invariant(2)),
             Err(Error::Broken(2))
         ));
         assert!(matches!(
-            label(&mut c, Vec::new(), None),
+            label(&mut c, Vec::new(), Target::Deadlock),
             Err(Error::Broken(0))
         ));
     }

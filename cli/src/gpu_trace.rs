@@ -1,0 +1,423 @@
+//! Counterexample traces found and decoded on a GPU, shared by Metal (`crate::metal`) and
+//! CUDA (`crate::cuda`): the trace kernels expand states for `warpspec_trace`'s searches, the
+//! layout the generator writes beside the lowered model decodes the states the search keeps,
+//! and the interpreter decodes a pruned state a trace ends in from the generated Rust model's
+//! decoders, so a trace needs neither rustc nor a CPU rerun
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+use warpspec_lir::ir::VisitOp;
+use warpspec_lir::meta::{InvFailure, ModelMeta, Stop as KernelStop};
+use warpspec_trace::search::Error as SearchError;
+use warpspec_trace::{
+    End, Expand, Failure, InvKind, Layout, Path as TracePath, PrunedEnd, Rendered, Val,
+};
+
+use crate::outcome::{EvalError, OverflowSite, Verdict};
+
+/// How a model's states decode for its counterexample trace on the GPU
+pub enum TraceLayout {
+    /// As wide as the model's states
+    Ready(Layout),
+    /// Why the GPU cannot decode the states, which costs the trace but not the search
+    Unavailable(String),
+}
+
+/// How the model's states decode for a counterexample, from the metadata the generator writes
+/// beside the lowered model, parsed apart from the rest so a layout the decoder refuses
+/// leaves the search on the GPU
+#[derive(serde::Deserialize)]
+struct Decode {
+    layout: Option<Value>,
+    /// Why the generator could not describe the layout, in its place
+    layout_error: Option<String>,
+}
+
+/// Takes the layout out of the generator's metadata `json`, for `words`-word states; an
+/// error for metadata that holds both a layout and why there is none, or neither
+pub fn take_layout(json: &mut Value, words: usize) -> Result<TraceLayout, String> {
+    let (layout, layout_error) = match json.as_object_mut() {
+        Some(o) => (o.remove("layout"), o.remove("layout_error")),
+        None => (None, None),
+    };
+    let decode: Decode =
+        serde_json::from_value(json!({"layout": layout, "layout_error": layout_error}))
+            .map_err(|e| e.to_string())?;
+    Ok(match (decode.layout, decode.layout_error) {
+        (Some(l), None) => match serde_json::from_value::<Layout>(l) {
+            Ok(l) if l.words() == words => TraceLayout::Ready(l),
+            Ok(l) => TraceLayout::Unavailable(format!(
+                "a {}-word layout for {words}-word states",
+                l.words()
+            )),
+            Err(e) => TraceLayout::Unavailable(e.to_string()),
+        },
+        (None, Some(e)) => TraceLayout::Unavailable(e),
+        (l, _) => {
+            let has = if l.is_some() { "both" } else { "neither" };
+            return Err(format!("{has} a layout and a layout_error"));
+        }
+    })
+}
+
+/// The failure a trace leads to for the invariant code `code`, as the kernels report it
+pub fn invariant(meta: &ModelMeta, code: u32) -> Option<Failure> {
+    let (kind, name) = match meta.inv_failure(code)? {
+        InvFailure::Violated(n) => (InvKind::Violated, n),
+        InvFailure::EvalError(n) => (InvKind::EvalError, n),
+        InvFailure::Overflow(n) => (InvKind::Overflow, n),
+    };
+    Some(Failure::Invariant { code, kind, name })
+}
+
+/// The failure a trace leads to for a simulation's `cause`, which only Metal traces on the GPU
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub fn of_cause(meta: &ModelMeta, cause: crate::gpu_sim::Cause) -> Result<Failure, NoTrace> {
+    Ok(match cause {
+        crate::gpu_sim::Cause::Deadlock => Failure::Deadlock,
+        crate::gpu_sim::Cause::Invariant(code) => invariant(meta, code)
+            .ok_or_else(|| NoTrace::Gpu(format!("no invariant has code {code}")))?,
+        crate::gpu_sim::Cause::Overflow => Failure::Overflow,
+    })
+}
+
+/// The failure a trace leads to for a search's verdict that has one: a failed invariant names
+/// its code, as the kernels reported it in `stop`, a deadlock, or an overflow in Next
+pub fn failure(meta: &ModelMeta, verdict: &Verdict, stop: &KernelStop) -> Option<Failure> {
+    match verdict {
+        Verdict::Violated { .. }
+        | Verdict::Error(
+            EvalError::Invariant(_) | EvalError::EncodingOverflow(OverflowSite::Invariant(_)),
+        ) => invariant(meta, stop.inv),
+        Verdict::Deadlock => Some(Failure::Deadlock),
+        Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. })) => {
+            Some(Failure::Overflow)
+        }
+        _ => None,
+    }
+}
+
+/// `verdict` with the action of an overflow in Next named as the trace `r` names it, as the
+/// CPU runner's trace names it (outcome.rs)
+pub fn name_overflow(verdict: &mut Verdict, r: &Rendered) {
+    if let Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action })) = verdict {
+        *action = r.json["violation"]["name"].as_str().map(str::to_string);
+    }
+}
+
+/// Why the GPU gave no trace
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoTrace {
+    /// The GPU could not trace it, where the CPU runner may: the GPU cannot decode the
+    /// model's states, its trace kernels failed, or a bug of the GPU trace
+    Gpu(String),
+    /// The CPU runner would give none either, with the note that says so
+    Final(String),
+}
+
+impl NoTrace {
+    /// The note for a check that keeps the GPU's verdict without a trace, as Metal's does; a
+    /// CUDA check has the CPU runner trace it instead
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub fn note(&self) -> String {
+        match self {
+            NoTrace::Gpu(why) => format!(
+                "no counterexample trace: {why}; rerun with --cpu for the CPU runner's trace"
+            ),
+            NoTrace::Final(note) => note.clone(),
+        }
+    }
+}
+
+/// The trace search's failure `e` as the reason there is no trace; `run` names what ran,
+/// for a bug's note
+fn no_trace<E: std::fmt::Display>(e: SearchError<E>, run: &str) -> NoTrace {
+    match e {
+        SearchError::Limit(_) => NoTrace::Final(format!(
+            "no counterexample trace: {e}; rerun with a higher --trace-limit, which bounds the states the trace search keeps"
+        )),
+        SearchError::Unreached(_) | SearchError::Broken(_) => {
+            NoTrace::Gpu(format!("{e}, a bug in the {run}"))
+        }
+        SearchError::Expand(e) => kernels(e),
+    }
+}
+
+/// The trace kernels' failure `e`
+pub fn kernels(e: impl std::fmt::Display) -> NoTrace {
+    NoTrace::Gpu(format!("the GPU trace kernels failed ({e:#})"))
+}
+
+/// The layout of a model whose states the GPU decodes
+pub fn ready(layout: &TraceLayout) -> Result<&Layout, NoTrace> {
+    match layout {
+        TraceLayout::Ready(l) => Ok(l),
+        TraceLayout::Unavailable(why) => Err(NoTrace::Gpu(format!(
+            "the GPU cannot decode this model's states ({why})"
+        ))),
+    }
+}
+
+/// The shortest counterexample to `failure` a search reported, found with `x` and decoded
+/// with `layout`; a pruned state it ends in is decoded with the generated Rust model at `rs`
+pub fn search<X: Expand>(
+    x: &mut X,
+    layout: &Layout,
+    failure: &Failure,
+    limit: u64,
+    rs: &Path,
+) -> Result<Rendered, NoTrace> {
+    let path = warpspec_trace::reconstruct(x, failure.target(), limit)
+        .map_err(|e| no_trace(e, "GPU trace"))?;
+    finish(layout, &path, failure, rs)
+}
+
+/// The counterexample of a random walk through `states` that failed as `failure` says, each
+/// step's action named with `x`; only Metal traces a simulation on the GPU, as CUDA's walks
+/// run apart from the search's kernels, which hold the trace kernels
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub fn walk<X: Expand>(
+    x: &mut X,
+    layout: &Layout,
+    failure: &Failure,
+    states: Vec<Vec<u64>>,
+    rs: &Path,
+) -> Result<Rendered, NoTrace> {
+    let path = warpspec_trace::label(x, states, failure.target())
+        .map_err(|e| no_trace(e, "GPU simulation"))?;
+    finish(layout, &path, failure, rs)
+}
+
+/// `path` rendered, the pruned state it ends in decoded from the generated Rust model at `rs`
+pub fn finish(
+    layout: &Layout,
+    path: &TracePath,
+    failure: &Failure,
+    rs: &Path,
+) -> Result<Rendered, NoTrace> {
+    let vals = match &path.end {
+        End::Pruned(end) => Some(pruned_vals(layout, path, end, rs)?),
+        End::Last | End::Overflow(_) => None,
+    };
+    warpspec_trace::render(layout, path, failure, vals.as_deref())
+        .map_err(|e| NoTrace::Gpu(format!("{e}, a bug in the GPU trace")))
+}
+
+/// The stack decoding a pruned state runs on: lowering the model recurses as deeply as its
+/// expressions nest, as for the direct PTX emitter
+const DECODE_STACK: usize = 256 << 20;
+
+/// The values of the pruned state `end` past `path`'s states, one per variable of `layout`,
+/// from the generated Rust model at `rs`, whose `trace` module decodes it from its parent
+fn pruned_vals(
+    layout: &Layout,
+    path: &TracePath,
+    end: &PrunedEnd,
+    rs: &Path,
+) -> Result<Vec<Val>, NoTrace> {
+    let src = std::fs::read_to_string(rs).map_err(|e| {
+        NoTrace::Gpu(format!(
+            "the pruned state it ends in cannot be decoded: read the generated model {}: {e}",
+            rs.display()
+        ))
+    })?;
+    let names: Vec<&str> = layout.var_names().collect();
+    let decoded = std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(DECODE_STACK)
+            .spawn_scoped(s, || decode_pruned(&src, &names, path, end))
+            .map(|h| h.join())
+    });
+    match decoded {
+        Ok(Ok(r)) => r,
+        Ok(Err(_)) => Err(NoTrace::Gpu(
+            "the pruned state it ends in cannot be decoded: the decoder panicked".into(),
+        )),
+        Err(e) => Err(NoTrace::Gpu(format!(
+            "the pruned state it ends in cannot be decoded: start the decoder's thread: {e}"
+        ))),
+    }
+}
+
+fn decode_pruned(
+    src: &str,
+    names: &[&str],
+    path: &TracePath,
+    end: &PrunedEnd,
+) -> Result<Vec<Val>, NoTrace> {
+    let undecoded = |why: String| {
+        NoTrace::Gpu(format!(
+            "the pruned state it ends in cannot be decoded: {why}"
+        ))
+    };
+    let module = warpspec_lir::rust::lower_checking_pruned(src)
+        .map_err(|b| undecoded(format!("lower the model: {}", b.reason)))?;
+    let decoder = warpspec_lir::pruned::Decoder::new(&module).map_err(undecoded)?;
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let ops = match end {
+                PrunedEnd::Successor { slot, it } => {
+                    let from = path.states.last().ok_or_else(|| {
+                        undecoded("a pruned successor with no state before it".into())
+                    })?;
+                    decoder
+                        .successor_var(from, *slot, it, i)
+                        .map_err(undecoded)?
+                }
+                PrunedEnd::Init(j) => decoder.init_var(*j, i).to_vec(),
+            };
+            // the generator leaves a value it cannot print undecoded, as the CPU runner's
+            // trace reports it
+            val_of(&ops).ok_or_else(|| {
+                NoTrace::Final(format!(
+                    "no counterexample trace: the pruned state's {name} cannot be printed"
+                ))
+            })
+        })
+        .collect()
+}
+
+/// The value a decoder's visitor calls build, or None for calls that build no one value
+fn val_of(ops: &[VisitOp]) -> Option<Val> {
+    /// A compound value being built: its kind (0 to 3: set, sequence, record, function),
+    /// items and record fields
+    struct Frame {
+        kind: u32,
+        items: Vec<Val>,
+        fields: Vec<String>,
+    }
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut done = None;
+    let mut push = |stack: &mut Vec<Frame>, v: Val| match stack.last_mut() {
+        Some(f) => {
+            f.items.push(v);
+            true
+        }
+        None => done.replace(v).is_none(),
+    };
+    for op in ops {
+        let v = match op {
+            VisitOp::Int(i) => Val::Int(*i),
+            VisitOp::Bool(b) => Val::Bool(*b),
+            VisitOp::String(s) => Val::Str(s.clone()),
+            VisitOp::ModelValue(s) => Val::Model(s.clone()),
+            VisitOp::Open(kind) => {
+                stack.push(Frame {
+                    kind: *kind,
+                    items: Vec::new(),
+                    fields: Vec::new(),
+                });
+                continue;
+            }
+            VisitOp::Field(name) => {
+                stack.last_mut()?.fields.push(name.clone());
+                continue;
+            }
+            VisitOp::Close => {
+                let f = stack.pop()?;
+                match f.kind {
+                    0 => Val::Set(f.items),
+                    1 => Val::Seq(f.items),
+                    2 => Val::Rec(f.fields.into_iter().zip(f.items).collect()),
+                    3 => {
+                        let mut it = f.items.into_iter();
+                        let mut kv = Vec::new();
+                        while let (Some(k), Some(v)) = (it.next(), it.next()) {
+                            kv.push((k, v));
+                        }
+                        Val::Fun(kv)
+                    }
+                    _ => return None,
+                }
+            }
+        };
+        if !push(&mut stack, v) {
+            return None;
+        }
+    }
+    if !stack.is_empty() {
+        return None;
+    }
+    done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visitor_calls_build_one_value() {
+        use VisitOp::*;
+        let rec = [
+            Open(2),
+            Field("a".into()),
+            Int(2),
+            Field("b".into()),
+            String("lo".into()),
+            Close,
+        ];
+        assert_eq!(
+            val_of(&rec),
+            Some(Val::Rec(vec![
+                ("a".into(), Val::Int(2)),
+                ("b".into(), Val::Str("lo".into()))
+            ]))
+        );
+        let fun = [
+            Open(3),
+            Int(1),
+            Bool(true),
+            Int(2),
+            ModelValue("m".into()),
+            Close,
+        ];
+        assert_eq!(
+            val_of(&fun).map(|v| v.to_tla()),
+            Some("(1 :> TRUE @@ 2 :> m)".into())
+        );
+        assert_eq!(
+            val_of(&[Open(0), Int(0), Int(2), Close]),
+            Some(Val::Set(vec![Val::Int(0), Val::Int(2)]))
+        );
+        // nothing, two values, or a value left open builds none
+        assert_eq!(val_of(&[]), None);
+        assert_eq!(val_of(&[Int(1), Int(2)]), None);
+        assert_eq!(val_of(&[Open(1), Int(1)]), None);
+    }
+
+    #[test]
+    fn decodes_a_pruned_successor_and_initial_state() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let read =
+            |n: &str| std::fs::read_to_string(root.join(format!("model/gen/{n}.rs"))).unwrap();
+        // Up(2) from x = 0: x' = 2, pair' = {2, 0}, r' = [a |-> 2, b |-> "lo"]
+        let words = warpspec_lir::rust::lower_checking_pruned(&read("trace_pruned"))
+            .unwrap()
+            .meta
+            .words as usize;
+        let path = TracePath {
+            states: vec![vec![0; words]],
+            slots: vec![],
+            end: End::Pruned(PrunedEnd::Successor {
+                slot: 1,
+                it: vec![0],
+            }),
+        };
+        let End::Pruned(end) = &path.end else {
+            unreachable!()
+        };
+        let vals = decode_pruned(&read("trace_pruned"), &["x", "pair", "r"], &path, end).unwrap();
+        let tla: Vec<String> = vals.iter().map(Val::to_tla).collect();
+        assert_eq!(tla, ["2", "{0, 2}", "[a |-> 2, b |-> \"lo\"]"]);
+        // the pruned initial state x = 3 of TracePrunedInit
+        let init = warpspec_trace::pruned_init(0);
+        let End::Pruned(end) = &init.end else {
+            unreachable!()
+        };
+        let vals = decode_pruned(&read("trace_pruned_init"), &["x"], &init, end).unwrap();
+        assert_eq!(vals, [Val::Int(3)]);
+    }
+}

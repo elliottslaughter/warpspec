@@ -28,9 +28,9 @@ use warpspec_cranelift::{
     CompiledModel, EntryPoints, Forwarded, LiveModel, LiveStateFn, LiveStepFn, Runtime, StateBuf,
     TracedModel,
 };
-use warpspec_lir::interp::{self, Interp};
-use warpspec_lir::ir::{HostFn, Int, Module, PrunedTrace, Ty, VisitOp};
+use warpspec_lir::ir::{HostFn, Module, VisitOp};
 use warpspec_lir::meta::{LiveMeta, Liveness};
+use warpspec_lir::pruned::Decoder;
 use warpspec_trace::{Layout, Val};
 
 use super::Description;
@@ -52,9 +52,9 @@ struct JitModel {
     init: Vec<u64>,
     /// The checker's runtime, for a model that calls it
     runtime: Option<Runtime>,
-    /// The decoders of the states CONSTRAINT or ACTION_CONSTRAINT prunes, as a module the
+    /// The decoders of the states CONSTRAINT or ACTION_CONSTRAINT prunes, which the
     /// interpreter runs, or why the model has none
-    pruned_trace: Result<(Module, PrunedTrace), String>,
+    pruned_trace: Result<Decoder, String>,
 }
 
 fn model<'a>(ctx: *mut c_void) -> &'a JitModel {
@@ -302,20 +302,7 @@ pub fn install(model_rs: &Path, description: &Path) -> Result<()> {
     }));
     let pruned_checks = module.meta.pruned_checks;
     let init_codes = leak_u32s(&module.meta.init_pruned);
-    let pruned_trace = match &module.pruned_trace {
-        Some(Ok(t)) => Ok((
-            Module {
-                consts: module.consts.clone(),
-                funcs: module.funcs.iter().chain(&t.funcs).cloned().collect(),
-                meta: module.meta.clone(),
-                live: warpspec_lir::ir::Liveness::Off,
-                pruned_trace: None,
-            },
-            t.clone(),
-        )),
-        Some(Err(why)) => Err(why.clone()),
-        None => Err("the model has no decoders of pruned states".into()),
-    };
+    let pruned_trace = Decoder::new(&module);
     let jit: &'static JitModel = Box::leak(Box::new(JitModel {
         words: meta.words,
         entry: compiled.entry_points(),
@@ -607,7 +594,6 @@ unsafe extern "C" fn traced_pruned(
 struct VisitSink<'a> {
     v: &'a ValueVisitor,
     user: *mut c_void,
-    strings: &'a [String],
 }
 
 impl VisitSink<'_> {
@@ -627,57 +613,6 @@ impl VisitSink<'_> {
     }
 }
 
-impl interp::Sink for VisitSink<'_> {
-    fn generated(&mut self) {}
-    fn overflow(&mut self) {}
-    fn emit(&mut self, _: interp::Value) {}
-    fn pruned(&mut self, _: u32) {}
-
-    fn visit(&mut self, f: HostFn, args: &[interp::Value]) -> Result<(), interp::Error> {
-        let bad =
-            || interp::Error::Malformed(format!("{}: arguments of the wrong kinds", f.name()));
-        let int = |k: usize| match args.get(k) {
-            Some(interp::Value::Int(_, v)) => Ok(*v),
-            _ => Err(bad()),
-        };
-        let string = |k: usize| -> Result<String, interp::Error> {
-            let i = usize::try_from(int(k)?).map_err(|_| bad())?;
-            self.strings.get(i).cloned().ok_or_else(bad)
-        };
-        let op = match f {
-            HostFn::VisitInt => VisitOp::Int(i64::try_from(int(0)?).map_err(|_| bad())?),
-            HostFn::VisitBool => match args.first() {
-                Some(interp::Value::Bool(b)) => VisitOp::Bool(*b),
-                _ => return Err(bad()),
-            },
-            HostFn::VisitString => VisitOp::String(string(0)?),
-            HostFn::VisitModelValue => VisitOp::ModelValue(string(0)?),
-            HostFn::VisitField => VisitOp::Field(string(0)?),
-            HostFn::VisitOpen => VisitOp::Open(u32::try_from(int(0)?).map_err(|_| bad())?),
-            HostFn::VisitClose => VisitOp::Close,
-            _ => return Err(bad()),
-        };
-        self.op(&op);
-        Ok(())
-    }
-}
-
-/// An interpreter value of type `ty` from `words`, zero past their end: a state, a cursor or
-/// an integer argument
-fn value_of(ty: &Ty, words: &[u64]) -> Option<interp::Value> {
-    match ty {
-        Ty::Array(e, n) if **e == Ty::Int(Int::U64) => Some(interp::Value::Array(
-            (0..*n as usize)
-                .map(|k| {
-                    interp::Value::Int(Int::U64, i128::from(words.get(k).copied().unwrap_or(0)))
-                })
-                .collect(),
-        )),
-        Ty::Int(i) => Some(interp::Value::Int(*i, i.wrap(i128::from(*words.first()?)))),
-        _ => None,
-    }
-}
-
 unsafe extern "C" fn decode_pruned_var(
     ctx: *mut c_void,
     s: *const u64,
@@ -689,7 +624,7 @@ unsafe extern "C" fn decode_pruned_var(
     user: *mut c_void,
 ) -> u32 {
     let m = model(ctx);
-    let Ok((module, trace)) = &m.pruned_trace else {
+    let Ok(decoder) = &m.pruned_trace else {
         return 1;
     };
     // SAFETY: the ABI passes one state, `it_len` cursor words and a valid visitor
@@ -704,29 +639,12 @@ unsafe extern "C" fn decode_pruned_var(
             &*v,
         )
     };
-    let Some(f) = module.func("pruned_var") else {
-        return 1;
-    };
-    let words: [&[u64]; 4] = [st, &[u64::from(slot)], it, &[var as u64]];
-    let args: Option<Vec<interp::Value>> = f
-        .params
-        .iter()
-        .zip(words)
-        .map(|(p, w)| value_of(&f.locals.get(p.local.0 as usize)?.ty, w))
-        .collect();
-    let Some(mut args) = args.filter(|a| a.len() == 4 && f.params.len() == 4) else {
-        return 1;
-    };
-    let Ok(it) = Interp::new(module) else {
-        return 1;
-    };
-    let mut sink = VisitSink {
-        v,
-        user,
-        strings: &trace.strings,
-    };
-    match it.call("pruned_var", &mut args, Some(&mut sink)) {
-        Ok(_) => 0,
+    match decoder.successor_var(st, slot, it, var) {
+        Ok(ops) => {
+            let sink = VisitSink { v, user };
+            ops.iter().for_each(|op| sink.op(op));
+            0
+        }
         Err(_) => 1,
     }
 }
@@ -739,19 +657,16 @@ unsafe extern "C" fn decode_init_pruned_var(
     user: *mut c_void,
 ) -> u32 {
     let m = model(ctx);
-    let Ok((_, trace)) = &m.pruned_trace else {
+    let Ok(decoder) = &m.pruned_trace else {
         return 1;
     };
     // SAFETY: the ABI passes a valid visitor
     let sink = VisitSink {
         v: unsafe { &*v },
         user,
-        strings: &trace.strings,
     };
     // a variable the generator could not print visits nothing, as its Rust decoder does
-    if let Some((_, ops)) = trace.init.iter().find(|(at, _)| *at == (j, var)) {
-        ops.iter().for_each(|op| sink.op(op));
-    }
+    decoder.init_var(j, var).iter().for_each(|op| sink.op(op));
     0
 }
 

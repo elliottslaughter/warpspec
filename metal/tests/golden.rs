@@ -40,7 +40,7 @@ fn golden(n: u32) -> Model {
             inv_overflow: 1 << 29,
             liveness: None,
             runtime: None,
-            pruned_checks: false,
+            pruned: Default::default(),
             symmetry: false,
             int_bits: 64,
         },

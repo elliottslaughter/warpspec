@@ -34,6 +34,7 @@ mod explain;
 mod generator;
 mod gpu_build;
 mod gpu_sim;
+mod gpu_trace;
 mod java;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod metal;
@@ -102,7 +103,7 @@ enum Cmd {
     /// Only generate the Rust model for a spec and cfg (what `check` compiles)
     Gen(GenArgs),
     /// Download NVRTC, CUDA's runtime compiler, from NVIDIA into the cache, for the NVIDIA GPU
-    /// checks that compile with it (a model the built-in PTX emitter refuses, --simulate, or
+    /// checks that compile with it (a model the built-in PTX emitter refuses, or
     /// WARPSPEC_CUDA_BACKEND=nvrtc) without the CUDA toolkit: the pinned release this machine's
     /// driver and GPU can use, checked against its SHA-256, under NVIDIA's CUDA Toolkit EULA
     InstallNvrtc(InstallNvrtcArgs),
@@ -313,7 +314,7 @@ struct CheckArgs {
     #[arg(long)]
     gpu: bool,
     /// NVIDIA GPUs: when a check compiles with NVRTC (CUDA's runtime compiler), for a model the
-    /// built-in PTX emitter refuses, --simulate, or WARPSPEC_CUDA_BACKEND=nvrtc, and none is
+    /// built-in PTX emitter refuses or WARPSPEC_CUDA_BACKEND=nvrtc, and none is
     /// installed, download NVIDIA's into the cache without asking, as `warpspec install-nvrtc`
     /// does (also WARPSPEC_INSTALL_NVRTC set to 1, true or yes). Otherwise only an interactive
     /// terminal is asked, so --json and a non-interactive run download only with this flag or

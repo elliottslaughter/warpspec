@@ -4,9 +4,11 @@
 //!
 //! The search reports through the runner's own formats (its JSON summary, and a
 //! `checker error:` message on a stop), so `outcome::parse_runner` ranks a Metal result
-//! exactly as it ranks a CPU or CUDA one. A stop on a failed invariant or a deadlock is
-//! traced on the GPU too (`warpspec_metal::trace`), and its states are decoded with the
-//! layout the generator wrote beside the MSL, so a counterexample needs no rustc either
+//! exactly as it ranks a CPU or CUDA one. A stop on a failed invariant, a deadlock or a
+//! successor that overflowed is traced on the GPU too (`warpspec_metal::trace`), and its
+//! states are decoded with the layout the generator wrote beside the MSL, so a counterexample
+//! needs no rustc either; one that ends at a state the CONSTRAINT pruned decodes that state
+//! from its parent with the generated decoders (`warpspec_lir::pruned`)
 //!
 //! `--compact` and `--spill` run the compact search (`warpspec_metal::compact`), which keeps
 //! the visited set in a compact set and, with `--spill`, spills it and the frontier to host
@@ -32,16 +34,17 @@ use warpspec_metal::live;
 use warpspec_metal::runtime::{AllocError, ArchiveUse, CompileError, Gpu as MetalGpu};
 use warpspec_metal::sim::{CHUNK, Options as SimOptions, Simulator};
 use warpspec_metal::trace::Tracer;
-use warpspec_metal::{InvFailure, Liveness, Model, ModelMeta};
-use warpspec_trace::{DEFAULT_LIMIT, Failure, InvKind, Layout, Rendered};
+use warpspec_metal::{Liveness, Model, ModelMeta};
+use warpspec_trace::{DEFAULT_LIMIT, Failure, Rendered};
 
 use warpspec_lir::gpu::{Blocker, Kind, SubjectKind};
 
 use crate::backend::{Backend, no_gpu_env};
 use crate::check::{CheckOptions, describe, note_to};
 use crate::eligibility::{Gpu, off_gpu};
-use crate::gpu_sim::{self, Cause, Ended, Walked};
-use crate::outcome::{EvalError, OverflowSite, Stop, StopKind, Verdict, parse_runner};
+use crate::gpu_sim::{self, Cause, Ended, InitAt, Walked};
+use crate::gpu_trace::{self, NoTrace, TraceLayout, take_layout};
+use crate::outcome::{Stop, StopKind, Verdict, parse_runner};
 use crate::report::Draft;
 use crate::runner::{Simulate, Spill};
 
@@ -69,24 +72,6 @@ pub fn detect() -> Result<String, Blocker> {
     })
 }
 
-/// How a model's states decode for its counterexample trace on the GPU
-pub enum TraceLayout {
-    /// As wide as the model's states
-    Ready(Layout),
-    /// Why the GPU cannot decode the states, which costs the trace but not the search
-    Unavailable(String),
-}
-
-/// How the model's states decode for a counterexample, from the metadata the generator
-/// writes beside the MSL, parsed apart from the rest so a layout the decoder refuses leaves
-/// the search on Metal
-#[derive(serde::Deserialize)]
-struct Decode {
-    layout: Option<serde_json::Value>,
-    /// Why the generator could not describe the layout, in its place
-    layout_error: Option<String>,
-}
-
 /// The lowered model the generator wrote to `msl`, with how its states decode, from its
 /// metadata beside it as .json; the generator writes them only for a model its GPU
 /// eligibility leaves on Metal
@@ -107,13 +92,8 @@ pub fn load(msl: &Path) -> Result<(Model, TraceLayout), Stop> {
     };
     let mut json: serde_json::Value = serde_json::from_str(&read(&msl.with_extension("json"))?)
         .map_err(|e| bad_meta(e.to_string()))?;
-    let (layout, layout_error) = match json.as_object_mut() {
-        Some(o) => (o.remove("layout"), o.remove("layout_error")),
-        None => (None, None),
-    };
-    let decode: Decode =
-        serde_json::from_value(json!({"layout": layout, "layout_error": layout_error}))
-            .map_err(|e| bad_meta(e.to_string()))?;
+    let words = json["words"].as_u64().unwrap_or(0) as usize;
+    let layout = take_layout(&mut json, words).map_err(bad_meta)?;
     // through `parse`, which reads an older generator's metadata too
     let meta = ModelMeta::parse(json).map_err(|e| bad_meta(e.to_string()))?;
     let w = meta.words;
@@ -131,20 +111,6 @@ pub fn load(msl: &Path) -> Result<(Model, TraceLayout), Stop> {
     if let Some(wrong) = wrong {
         return Err(bad_meta(wrong));
     }
-    let layout = match (decode.layout, decode.layout_error) {
-        (Some(l), None) => match serde_json::from_value::<Layout>(l) {
-            Ok(l) if l.words() == w => TraceLayout::Ready(l),
-            Ok(l) => {
-                TraceLayout::Unavailable(format!("a {}-word layout for {w}-word states", l.words()))
-            }
-            Err(e) => TraceLayout::Unavailable(e.to_string()),
-        },
-        (None, Some(e)) => TraceLayout::Unavailable(e),
-        (l, _) => {
-            let has = if l.is_some() { "both" } else { "neither" };
-            return Err(bad_meta(format!("{has} a layout and a layout_error")));
-        }
-    };
     let model = Model {
         meta,
         msl: read(msl)?,
@@ -949,68 +915,21 @@ pub enum Stage {
     Trace(crate::cuda::Found),
 }
 
-/// The failure a trace leads to, for a verdict that has one: a failed invariant names its
-/// code, as the kernels reported it, or a deadlock
-fn failure(meta: &ModelMeta, verdict: &Verdict, stop: &warpspec_metal::Stop) -> Option<Failure> {
-    match verdict {
-        Verdict::Violated { .. }
-        | Verdict::Error(
-            EvalError::Invariant(_) | EvalError::EncodingOverflow(OverflowSite::Invariant(_)),
-        ) => {
-            let (kind, name) = match meta.inv_failure(stop.inv)? {
-                InvFailure::Violated(n) => (InvKind::Violated, n),
-                InvFailure::EvalError(n) => (InvKind::EvalError, n),
-                InvFailure::Overflow(n) => (InvKind::Overflow, n),
-            };
-            Some(Failure::Invariant {
-                code: stop.inv,
-                kind,
-                name,
-            })
-        }
-        Verdict::Deadlock => Some(Failure::Deadlock),
-        _ => None,
-    }
-}
-
-/// The shortest counterexample to `failure`, found and decoded on the GPU with no rustc, or
-/// the note saying why there is none and what to do about it
+/// The shortest counterexample to `failure`, found and decoded on the GPU with no rustc, a
+/// pruned state it ends in decoded from the generated Rust model at `rs`; or the note saying
+/// why there is none and what to do about it
 fn trace(
     model: &Model,
     layout: &TraceLayout,
     failure: &Failure,
     limit: u64,
+    rs: &Path,
 ) -> Result<Rendered, String> {
-    let layout = match layout {
-        TraceLayout::Ready(l) => l,
-        TraceLayout::Unavailable(why) => {
-            return Err(format!(
-                "no counterexample trace: the GPU cannot decode this model's states ({why}); rerun with --cpu for the CPU runner's trace"
-            ));
-        }
-    };
-    fn kernels(e: impl std::fmt::Display) -> String {
-        format!(
-            "no counterexample trace: the GPU trace kernels failed ({e:#}); rerun with --cpu for the CPU runner's trace"
-        )
-    }
-    let target = failure.target().ok_or_else(|| {
-        "no counterexample trace: the GPU trace search has no target for a successor that overflowed; rerun with --cpu for the CPU runner's trace".to_string()
-    })?;
-    let mut tracer = Tracer::new(model).map_err(kernels)?;
-    let path = warpspec_trace::reconstruct(&mut tracer, target, limit).map_err(|e| {
-        match e {
-            warpspec_trace::search::Error::Limit(_) => format!(
-                "no counterexample trace: {e}; rerun with a higher --trace-limit, which bounds the states the trace search keeps"
-            ),
-            warpspec_trace::search::Error::Unreached(_)
-            | warpspec_trace::search::Error::Broken(_) => format!(
-                "no counterexample trace: {e}, a bug in the GPU trace; rerun with --cpu for the CPU runner's trace"
-            ),
-            warpspec_trace::search::Error::Expand(e) => kernels(e),
-        }
-    })?;
-    Ok(warpspec_trace::render(layout, &path, failure))
+    let traced = gpu_trace::ready(layout).and_then(|layout| {
+        let mut tracer = Tracer::new(model).map_err(gpu_trace::kernels)?;
+        gpu_trace::search(&mut tracer, layout, failure, limit, rs)
+    });
+    traced.map_err(|e| e.note())
 }
 
 /// The liveness pass's counterexample to `property`, decoded on the GPU with each step's
@@ -1079,11 +998,13 @@ pub fn cache_key(digest: &str) -> String {
 
 /// Runs the Metal search of a check on `backend`, from the generator's lowering at `msl`,
 /// which the check's GPU eligibility already cleared, keeping its compiled pipelines under
-/// `pipelines` when given. Under the auto choice, MSL that Metal fails to compile and tables
-/// too large for the GPU go to the CPU; `--gpu` refuses them
+/// `pipelines` when given; a counterexample that ends at a pruned state decodes it from the
+/// generated Rust model at `rs`. Under the auto choice, MSL that Metal fails to compile and
+/// tables too large for the GPU go to the CPU; `--gpu` refuses them
 pub fn stage(
     opts: &CheckOptions,
     msl: &Path,
+    rs: &Path,
     pipelines: Option<std::path::PathBuf>,
     report: &mut Draft,
     backend: Backend,
@@ -1097,7 +1018,7 @@ pub fn stage(
     // the model the searches, the walks and the tracer all read it from
     model.meta.check_deadlock = gpu_sim::deadlock(opts, &model.meta);
     if let Some(plan) = &opts.simulate {
-        return simulate(opts, plan, &model, &layout, report);
+        return simulate(opts, plan, &model, &layout, rs, report);
     }
     let off = |report: &mut Draft, b: Blocker| -> Result<Stage, Stop> {
         off_gpu(opts, report, Gpu::Metal, vec![b])?;
@@ -1224,11 +1145,31 @@ pub fn stage(
     }
     report.runner_log = parsed.log;
     report.runner = parsed.raw;
+    let mut verdict = parsed.verdict;
     let failed = ran
         .stop
         .as_ref()
-        .and_then(|stop| failure(&model.meta, &parsed.verdict, stop));
-    if let Some(f) = failed.filter(|_| !opts.no_trace) {
+        .and_then(|stop| gpu_trace::failure(&model.meta, &verdict, stop))
+        .filter(|_| !opts.no_trace);
+    // --tlc-ints tells TLC's integer overflow from the trace's last state, which only the CPU
+    // runner's trace gives, so the check goes on there
+    if failed == Some(Failure::Overflow) && opts.generator.ints == crate::generator::Ints::Tlc {
+        note_to(
+            report,
+            opts,
+            "--tlc-ints tells TLC's integer overflow from the trace of a successor that \
+             overflowed the encoding, which only the CPU runner's trace does; checking on the CPU"
+                .to_string(),
+        );
+        describe(report, opts, &Backend::Cpu);
+        return Ok(Stage::Trace(crate::cuda::Found {
+            gpu: crate::eligibility::Gpu::Metal,
+            level: vec![verdict.clone()],
+            verdict,
+            replay: None,
+        }));
+    }
+    if let Some(f) = failed {
         let start = std::time::Instant::now();
         // the trace is extra: Metal's verdict stands without it, as the CPU runner's does
         match trace(
@@ -1236,48 +1177,18 @@ pub fn stage(
             &layout,
             &f,
             opts.trace_limit.unwrap_or(DEFAULT_LIMIT),
+            rs,
         ) {
             Ok(r) => {
+                gpu_trace::name_overflow(&mut verdict, &r);
                 report.trace = r.json.get("trace").cloned();
                 report.trace_text = Some(r.text.trim_end().to_string());
             }
             Err(note) => note_to(report, opts, note),
         }
         report.timings.run_s += start.elapsed().as_secs_f64();
-    } else if !opts.no_trace
-        && matches!(
-            parsed.verdict,
-            Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { .. }))
-        )
-    {
-        // --tlc-ints tells TLC's integer overflow from the trace's last state, which only the
-        // CPU runner's trace gives here, so the check goes on there
-        if opts.generator.ints == crate::generator::Ints::Tlc {
-            note_to(
-                report,
-                opts,
-                "the GPU trace does not cover a successor that overflowed the encoding yet, \
-                 which --tlc-ints needs to tell TLC's integer overflow; checking on the CPU"
-                    .to_string(),
-            );
-            describe(report, opts, &Backend::Cpu);
-            return Ok(Stage::Trace(crate::cuda::Found {
-                gpu: crate::eligibility::Gpu::Metal,
-                level: vec![parsed.verdict.clone()],
-                verdict: parsed.verdict,
-                replay: None,
-            }));
-        }
-        // the GPU trace search has no target for a successor that overflowed
-        note_to(
-            report,
-            opts,
-            "no counterexample trace: the GPU trace does not cover a successor that overflowed \
-             the encoding yet; rerun with --cpu for the CPU runner's trace, which names the action"
-                .to_string(),
-        );
     }
-    if let Verdict::PropertyViolated { kind, property, .. } = &parsed.verdict
+    if let Verdict::PropertyViolated { kind, property, .. } = &verdict
         && kind == "action"
         && !opts.no_trace
     {
@@ -1292,7 +1203,7 @@ pub fn stage(
         }
         report.timings.run_s += start.elapsed().as_secs_f64();
     }
-    if let (Some(lasso), Verdict::LivenessViolated { property, .. }) = (&ran.lasso, &parsed.verdict)
+    if let (Some(lasso), Verdict::LivenessViolated { property, .. }) = (&ran.lasso, &verdict)
         && !opts.no_trace
     {
         let start = std::time::Instant::now();
@@ -1306,11 +1217,8 @@ pub fn stage(
         }
         report.timings.run_s += start.elapsed().as_secs_f64();
     }
-    Ok(Stage::Done(parsed.verdict))
+    Ok(Stage::Done(verdict))
 }
-
-/// The note for a trace the GPU could not give, and where to get one
-const CPU_TRACE: &str = "rerun with --cpu for the CPU runner's trace";
 
 /// A `--simulate` check on Metal: the random walks of msl/sim.metal, and the failing
 /// behavior's counterexample, walked again alone and decoded on the GPU, so it needs no
@@ -1320,6 +1228,7 @@ fn simulate(
     plan: &Simulate,
     model: &Model,
     layout: &TraceLayout,
+    rs: &Path,
     report: &mut Draft,
 ) -> Result<Stage, Stop> {
     // the CPU runner checks the PROPERTIES on each behavior, the kernels do not
@@ -1362,11 +1271,6 @@ fn simulate(
         note_to(report, opts, note.to_string());
         return Ok(Stage::Done(Verdict::Built));
     }
-    // the runner's own words, which parse to the same stop
-    if model.init_states() == 0 {
-        let msg = "Error: no initial state satisfies Init and the CONSTRAINT, so --simulate has no behavior to walk";
-        return Ok(Stage::Done(parse_runner(false, "", msg).verdict));
-    }
 
     let start = std::time::Instant::now();
     let o = SimOptions {
@@ -1377,12 +1281,22 @@ fn simulate(
         chunk: CHUNK,
         group: GROUP,
     };
-    // TLC checks every initial state before it walks from any
-    let codes = match sim.init_codes() {
-        Ok(c) => c,
-        Err(e) => return sim_off_gpu(opts, report, e),
+    // TLC checks every initial state before it walks from any, the CONSTRAINT's pruned ones
+    // included, so one that fails stops the run even when Init keeps no state
+    let codes = match model.init_states() {
+        0 => Vec::new(),
+        _ => match sim.init_codes() {
+            Ok(c) => c,
+            Err(e) => return sim_off_gpu(opts, report, e),
+        },
     };
-    let (walked, ended, seconds, extra) = match gpu_sim::init_failure(&codes) {
+    let init_failure = gpu_sim::init_failure(&codes, &model.meta);
+    // the runner's own words, which parse to the same stop
+    if init_failure.is_none() && model.init_states() == 0 {
+        let msg = "Error: no initial state satisfies Init and the CONSTRAINT, so --simulate has no behavior to walk";
+        return Ok(Stage::Done(parse_runner(false, "", msg).verdict));
+    }
+    let (walked, ended, seconds, extra) = match init_failure {
         Some(e) => (
             Walked::default(),
             e,
@@ -1430,14 +1344,9 @@ fn simulate(
     let mut verdict = parsed.verdict;
     if let Some(cause) = ran.cause.filter(|_| !opts.no_trace) {
         // the trace is extra: the verdict stands without it, as the CPU runner's does
-        match sim_trace(&sim, model, layout, &o, ended, cause) {
+        match sim_trace(&sim, model, layout, &o, ended, cause, rs) {
             Ok(r) => {
-                // as the runner's trace names the action that overflowed (outcome.rs)
-                if let Verdict::Error(EvalError::EncodingOverflow(OverflowSite::Next { action })) =
-                    &mut verdict
-                {
-                    *action = r.json["violation"]["name"].as_str().map(str::to_string);
-                }
+                gpu_trace::name_overflow(&mut verdict, &r);
                 report.trace = r.json.get("trace").cloned();
                 report.trace_text = Some(r.text.trim_end().to_string());
             }
@@ -1483,76 +1392,50 @@ fn sim_trace(
     o: &SimOptions,
     ended: Ended,
     cause: Cause,
+    rs: &Path,
 ) -> Result<Rendered, String> {
-    let layout = match layout {
-        TraceLayout::Ready(l) => l,
-        TraceLayout::Unavailable(why) => {
-            return Err(format!(
-                "no counterexample trace: the GPU cannot decode this model's states ({why}); {CPU_TRACE}"
-            ));
-        }
-    };
-    let kernels = |e: &dyn std::fmt::Display| {
-        format!("no counterexample trace: the GPU trace kernels failed ({e:#}); {CPU_TRACE}")
-    };
-    let mut failure = match cause {
-        Cause::Deadlock => Failure::Deadlock,
-        Cause::Invariant(code) => {
-            let (kind, name) = match model.meta.inv_failure(code) {
-                Some(InvFailure::Violated(n)) => (InvKind::Violated, n),
-                Some(InvFailure::EvalError(n)) => (InvKind::EvalError, n),
-                Some(InvFailure::Overflow(n)) => (InvKind::Overflow, n),
-                None => {
-                    return Err(format!(
-                        "no counterexample trace: no invariant has code {code}; {CPU_TRACE}"
-                    ));
-                }
-            };
-            Failure::Invariant { code, kind, name }
-        }
-        // the slot that overflowed is found once the walk is replayed
-        Cause::Overflow => Failure::Overflow { slot: None },
-    };
-    let w = model.meta.words;
-    let path = match ended {
-        Ended::Passed => return Err("no counterexample trace: no behavior failed".to_string()),
-        Ended::Init { index, .. } => warpspec_trace::Path {
-            states: vec![model.meta.init[index * w..(index + 1) * w].to_vec()],
-            slots: Vec::new(),
-        },
-        Ended::Failed {
-            id,
-            steps,
-            err,
-            code,
-        } => {
-            let (states, walk) = sim.replay(o, id, steps + 1).map_err(|e| kernels(&e))?;
-            if (walk.steps, u64::from(walk.err), walk.code) != (steps, err, code) {
-                return Err(format!(
-                    "no counterexample trace: behavior {id}, walked again alone, ended otherwise than in the run, a bug in the Metal simulation; {CPU_TRACE}"
-                ));
+    let traced = gpu_trace::ready(layout).and_then(|layout| {
+        let failure = gpu_trace::of_cause(&model.meta, cause)?;
+        let w = model.meta.words;
+        match ended {
+            Ended::Passed => Err(NoTrace::Final(
+                "no counterexample trace: no behavior failed".to_string(),
+            )),
+            Ended::Init {
+                at: InitAt::Kept(i),
+                ..
+            } => {
+                let path = warpspec_trace::Path {
+                    states: vec![model.meta.init[i * w..(i + 1) * w].to_vec()],
+                    slots: Vec::new(),
+                    end: warpspec_trace::End::Last,
+                };
+                gpu_trace::finish(layout, &path, &failure, rs)
             }
-            let mut tracer = Tracer::new(model).map_err(|e| kernels(&e))?;
-            let path =
-                warpspec_trace::label(&mut tracer, states, failure.end()).map_err(|e| match e {
-                    warpspec_trace::search::Error::Expand(e) => kernels(&e),
-                    e => format!(
-                        "no counterexample trace: {e}, a bug in the Metal simulation; {CPU_TRACE}"
-                    ),
-                })?;
-            if let Failure::Overflow { slot } = &mut failure {
-                let last = path.states.last().expect("label keeps the walk's states");
-                *slot = tracer.overflow_slot(last).map_err(|e| kernels(&e))?;
-                if slot.is_none() {
-                    return Err(format!(
-                        "no counterexample trace: no action overflows from the last state of behavior {id}, a bug in the Metal simulation; {CPU_TRACE}"
-                    ));
+            Ended::Init {
+                at: InitAt::Pruned(j),
+                ..
+            } => gpu_trace::finish(layout, &warpspec_trace::pruned_init(j), &failure, rs),
+            Ended::Failed {
+                id,
+                steps,
+                err,
+                code,
+            } => {
+                let (states, walk) = sim
+                    .replay(o, id, steps + 1)
+                    .map_err(gpu_trace::kernels)?;
+                if (walk.steps, u64::from(walk.err), walk.code) != (steps, err, code) {
+                    return Err(NoTrace::Gpu(format!(
+                        "behavior {id}, walked again alone, ended otherwise than in the run, a bug in the Metal simulation"
+                    )));
                 }
+                let mut tracer = Tracer::new(model).map_err(gpu_trace::kernels)?;
+                gpu_trace::walk(&mut tracer, layout, &failure, states, rs)
             }
-            path
         }
-    };
-    Ok(warpspec_trace::render(layout, &path, &failure))
+    });
+    traced.map_err(|e| e.note())
 }
 
 #[cfg(test)]

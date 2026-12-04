@@ -1494,6 +1494,59 @@ fn direct_ptx_writes_a_128_bit_model() {
     );
 }
 
+/// `--simulate` writes its kernels as PTX too, so a GPU simulation needs no NVRTC: with none
+/// to load, unset and under `WARPSPEC_CUDA_BACKEND=ptx`, the build writes the simulation's
+/// kernels under `ptx/`, keyed apart from the search's
+#[test]
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+fn direct_ptx_writes_the_simulation_without_nvrtc() {
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let build = |backend: Option<&str>, extra: &[&str]| {
+        let mut cmd = nvrtc_check(cache.path(), extra);
+        cmd.env("WARPSPEC_ARCH", "sm_89")
+            .env("WARPSPEC_NVRTC", "/nowhere/libnvrtc.so.13")
+            .env("CUDA_HOME", "/nowhere");
+        if let Some(b) = backend {
+            cmd.env("WARPSPEC_CUDA_BACKEND", b);
+        }
+        let out = cmd.output().expect("run warpspec");
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(0), "{v}");
+        assert_eq!(v["result"], "built", "{v}");
+        assert!(v["gpu_ineligible"].is_null(), "{v}");
+        assert!(
+            v["notes"]
+                .to_string()
+                .contains("with the built-in direct PTX emitter"),
+            "{v}"
+        );
+        v
+    };
+    for backend in [None, Some("ptx")] {
+        let v = build(backend, &["--simulate", "--json"]);
+        let key = v["cache"]["key"].as_str().expect("a key");
+        let text =
+            std::fs::read_to_string(cache.path().join(format!("ptx/{key}.ptx"))).expect("the PTX");
+        for k in [
+            "ws_sim_init",
+            "ws_sim_start",
+            "ws_sim_walk",
+            "ws_sim_replay",
+        ] {
+            assert!(text.contains(&format!(".entry {k}(")), "{k} is missing");
+        }
+        assert!(
+            !text.contains(".entry ws_expand("),
+            "only the simulation's kernels"
+        );
+    }
+    let search = build(Some("ptx"), &["--json"]);
+    let simulate = build(Some("ptx"), &["--simulate", "--json"]);
+    assert_eq!(simulate["cache"]["hit"], true, "{simulate}");
+    assert_ne!(search["cache"]["key"], simulate["cache"]["key"]);
+    assert!(!cache.path().join("cuda").exists());
+}
+
 /// `WARPSPEC_CUDA_BACKEND=ptx` writes the kernels as PTX even where NVRTC is installed, and
 /// caches them under `ptx/`, apart from NVRTC's `cuda/`: an NVRTC build of the same model
 /// (where there is one) keys and stores its own, and a second PTX check reads its PTX back,
@@ -1795,28 +1848,22 @@ fn a_cuda_violation_is_traced_without_cargo() {
     );
 }
 
-/// A model that checks the states its CONSTRAINT prunes, as TLC does, stays off the NVRTC
-/// kernels, whose lowering skips those checks and would pass the violation only a pruned state
-/// shows: `--gpu` refuses it naming the constraint and the invariant, and the default backend
-/// checks it on the CPU with the Cranelift JIT and finds the violation. WARPSPEC_ARCH keeps
-/// both runs from probing the GPU
+/// A model that checks the states its CONSTRAINT prunes, as TLC does, builds for direct PTX
+/// and NVRTC, whose kernels make those checks and whose trace kernels end a counterexample at
+/// the pruned state; where a CUDA device runs the search it finds TLC's violation with the
+/// CPU runner's trace, reconstructed on the GPU
 #[test]
 #[cfg(not(all(target_os = "macos", feature = "metal")))]
-fn pruned_state_checks_keep_a_model_off_the_gpu() {
-    if let Err(e) = warpspec_cuda::nvrtc::Nvrtc::load() {
-        eprintln!("skipped: no NVRTC on this machine ({e})");
-        return;
-    }
+fn pruned_state_checks_run_on_the_gpu() {
     let cache = tempfile::tempdir().expect("a temporary directory");
-    let check = |extra: &[&str]| {
+    let check = |extra: &[&str], env: &[(&str, &str)]| {
         let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
             .args(["check", "specs/regress/TracePruned.tla", "--json"])
             .args(extra)
             .arg("--cache-dir")
             .arg(cache.path())
             .env("WARPSPEC_GEN", generator())
-            .env("WARPSPEC_ARCH", "sm_120")
-            .env_remove("WARPSPEC_CUDA_BACKEND")
+            .envs(env.iter().copied())
             .env_remove("WARPSPEC_NO_GPU")
             .env_remove("WARPSPEC_INSTALL_NVRTC")
             .stdin(std::process::Stdio::null())
@@ -1826,40 +1873,111 @@ fn pruned_state_checks_keep_a_model_off_the_gpu() {
         (out.status.code(), json(&out))
     };
 
-    let (code, v) = check(&["--gpu"]);
-    assert_eq!(code, Some(1), "{v}");
-    assert_eq!(v["error"]["kind"], "usage", "{v}");
-    assert_eq!(v["gpu_ineligible"]["outcome"], "refused", "{v}");
-    let b = &v["gpu_ineligible"]["blockers"][0];
-    assert_eq!(b["kind"], "pruned_checks", "{v}");
-    assert_eq!(b["subject"]["name"], "Small", "{v}");
-    assert_eq!(
-        b["reason"],
-        "CONSTRAINT Small prunes states TLC still checks (Inv), which the CUDA lowering skips",
-        "{v}"
-    );
-    assert_eq!(b["location"]["line"], 14, "{v}");
-    let message = v["error"]["message"].as_str().expect("a message");
-    assert!(message.starts_with("--gpu: CONSTRAINT Small prunes"), "{v}");
-    assert!(
-        v["error"]["hint"]
-            .as_str()
-            .expect("a hint")
-            .ends_with("or rerun with --cpu"),
-        "{v}"
-    );
+    let built = |backend: &str, arch: &str, dir: &str| {
+        let (code, v) = check(
+            &["--gpu", "--build-only"],
+            &[("WARPSPEC_ARCH", arch), ("WARPSPEC_CUDA_BACKEND", backend)],
+        );
+        assert_eq!(code, Some(0), "{v}");
+        assert_eq!(v["result"], "built", "{v}");
+        assert!(v["gpu_ineligible"].is_null(), "{v}");
+        let key = v["cache"]["key"].as_str().expect("a cache key");
+        let ptx = std::fs::read_to_string(cache.path().join(dir).join(format!("{key}.ptx")))
+            .expect("the PTX");
+        for k in ["ws_expand", "ws_tr_eval", "ws_tr_count", "ws_tr_emit"] {
+            assert!(
+                ptx.contains(&format!(".entry {k}(")),
+                "{backend}: {k} is missing"
+            );
+        }
+    };
+    built("ptx", "sm_89", "ptx");
+    match warpspec_cuda::nvrtc::Nvrtc::load() {
+        Ok(nvrtc) => {
+            let archs = nvrtc.supported_archs().expect("NVRTC lists its targets");
+            built(
+                "nvrtc",
+                &format!("sm_{}", archs.last().expect("a target")),
+                "cuda",
+            );
+        }
+        Err(e) => eprintln!("no NVRTC on this machine ({e}): the NVRTC build is skipped"),
+    }
 
     // TLC: Inv is violated at x = 4, a successor Small prunes
-    let (code, v) = check(&[]);
+    let (code, cpu) = check(&["--cpu"], &[]);
+    assert_eq!(code, Some(12), "{cpu}");
+    assert_eq!(cpu["violation"]["property"], "Inv", "{cpu}");
+    let trace = cpu["trace"].as_array().expect("a trace");
+    assert_eq!(trace.len(), 3, "{cpu}");
+    assert_eq!(trace[2]["pruned"], true, "{cpu}");
+    assert_eq!(trace[2]["tla"]["r"], "[a |-> 4, b |-> \"hi\"]", "{cpu}");
+
+    let (code, v) = check(&["--gpu"], &[]);
+    if v["error"]["kind"] == "gpu_unavailable" {
+        eprintln!("skipped: no CUDA device runs the search here: {v}");
+        return;
+    }
     assert_eq!(code, Some(12), "{v}");
-    assert_eq!(v["backend"], "cpu", "{v}");
-    assert_eq!(v["cpu_backend"], "jit", "{v}");
+    assert_eq!(v["backend"], "gpu", "{v}");
     assert_eq!(v["violation"]["property"], "Inv", "{v}");
-    assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
-    assert_eq!(
-        v["gpu_ineligible"]["blockers"][0]["kind"], "pruned_checks",
-        "{v}"
+    assert_eq!(v["trace"], cpu["trace"], "{v}");
+    assert!(
+        !v["notes"].to_string().contains("the CPU runner"),
+        "the GPU traces it: {v}"
     );
+}
+
+/// Init's only state is one the CONSTRAINT prunes, and it fails Inv: TLC reports it, so every
+/// CUDA search and the simulation must too, though the GPU has no initial state to expand.
+/// Skipped where no CUDA device runs the search
+#[test]
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
+fn an_initial_state_the_constraint_prunes_fails_on_cuda() {
+    let cache = tempfile::tempdir().expect("a temporary directory");
+    let spill = tempfile::tempdir().expect("a spill directory");
+    let spill = spill.path().to_str().expect("utf-8 path");
+    let cpu = json(&run(&[
+        "check",
+        "specs/regress/SpillAllPruned.tla",
+        "--cpu",
+        "--json",
+    ]));
+    assert_eq!(cpu["violation"]["property"], "Inv", "{cpu}");
+    for extra in [
+        &[][..],
+        &["--compact", "1024"][..],
+        &["--compact", "1024", "--spill", spill][..],
+        &["--simulate"][..],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_warpspec"))
+            .args([
+                "check",
+                "specs/regress/SpillAllPruned.tla",
+                "--gpu",
+                "--json",
+            ])
+            .args(extra)
+            .arg("--cache-dir")
+            .arg(cache.path())
+            .env("WARPSPEC_GEN", generator())
+            .env_remove("WARPSPEC_CUDA_BACKEND")
+            .env_remove("WARPSPEC_NO_GPU")
+            .env_remove("WARPSPEC_ARCH")
+            .stdin(std::process::Stdio::null())
+            .current_dir(repo())
+            .output()
+            .expect("run warpspec");
+        let v = json(&out);
+        if v["error"]["kind"] == "gpu_unavailable" {
+            eprintln!("skipped: no CUDA device runs the search here: {v}");
+            return;
+        }
+        assert_eq!(out.status.code(), Some(12), "{extra:?}: {v}");
+        assert_eq!(v["backend"], "gpu", "{extra:?}: {v}");
+        assert_eq!(v["violation"]["property"], "Inv", "{extra:?}: {v}");
+        assert_eq!(v["trace"], cpu["trace"], "{extra:?}: {v}");
+    }
 }
 
 /// The generator's `--gpu-eligibility`: what keeps a model off the GPU, named and placed in
@@ -1915,13 +2033,21 @@ fn generator_names_what_keeps_a_model_off_the_gpu() {
         "the 124-bit sequence is a ws_u128"
     );
 
-    // a model the MSL lowering refuses leaves no MSL, not even the last model's
+    // a model the MSL lowering refuses leaves no MSL, not even the last model's: Metal's
+    // liveness pass skips the checks TLC makes on the states a constraint prunes
     let v = generate(
-        "specs/regress/PrunedChecks.tla",
-        "specs/regress/PrunedChecksAction.cfg",
+        "specs/regress/PrunedStart.tla",
+        "specs/regress/PrunedStartProp.cfg",
         &["--emit-msl", msl],
     );
+    assert_eq!(v["blockers"].as_array().map(Vec::len), Some(1), "{v}");
     assert_eq!(v["blockers"][0]["kind"], "pruned_checks", "{v}");
+    assert_eq!(v["blockers"][0]["subject"]["name"], "Small", "{v}");
+    assert_eq!(
+        v["blockers"][0]["reason"],
+        "CONSTRAINT Small prunes states TLC still checks (Low), which the Metal liveness pass skips",
+        "{v}"
+    );
     assert!(
         !Path::new(msl).exists() && !meta.exists(),
         "no MSL, not even the last model's, for a model Metal cannot check"
@@ -1931,44 +2057,42 @@ fn generator_names_what_keeps_a_model_off_the_gpu() {
         "not the generator's"
     );
 
-    // the lowerings and cuda-oxide's kernels skip the checks TLC makes on states a constraint
-    // prunes, so a model that has them stays off every GPU backend, each constraint named
-    // with the checks it prunes past
+    // the lowerings check the states a constraint prunes, so a model that has them lowers
+    // for Metal and CUDA; cuda-oxide's kernels skip those checks, which keeps it off them with
+    // the constraint named and the checks it prunes past
     let cu = dir.path().join("model.cu");
     let cu = cu.to_str().expect("utf-8 path");
-    for (lower, skips) in [
-        (&["--emit-msl", msl][..], "the Metal lowering skips"),
-        (&["--emit-cuda", cu][..], "the CUDA lowering skips"),
-        (&[][..], "cuda-oxide's kernels skip"),
-    ] {
+    for lower in [&["--emit-msl", msl][..], &["--emit-cuda", cu][..]] {
         let v = generate(
             "specs/regress/PrunedChecks.tla",
             "specs/regress/PrunedChecksAction.cfg",
             lower,
         );
-        let b = &v["blockers"][0];
-        assert_eq!(v["blockers"].as_array().map(Vec::len), Some(1), "{v}");
-        assert_eq!(b["kind"], "pruned_checks", "{v}");
-        assert_eq!(b["subject"]["kind"], "operator", "{v}");
-        assert_eq!(b["subject"]["name"], "StepOk", "{v}");
-        assert_eq!(b["location"]["line"], 16, "{v}");
-        assert_eq!(
-            b["reason"],
-            format!("ACTION_CONSTRAINT StepOk prunes states TLC still checks (Inv), which {skips}"),
-            "{v}"
-        );
+        assert_eq!(v["blockers"], serde_json::json!([]), "{v}");
         assert!(
-            lower.get(1).is_none_or(|l| !Path::new(l).exists()),
-            "no lowered code where {skips}"
+            std::fs::read_to_string(lower[1])
+                .expect("the lowered code")
+                .contains(".pruned("),
+            "{} checks the pruned states",
+            lower[0]
         );
     }
     let v = generate(
-        "specs/regress/PrunedStart.tla",
-        "specs/regress/PrunedStartProp.cfg",
-        &["--emit-msl", msl],
+        "specs/regress/PrunedChecks.tla",
+        "specs/regress/PrunedChecksAction.cfg",
+        &[],
     );
-    assert_eq!(v["blockers"][0]["kind"], "pruned_checks", "{v}");
-    assert_eq!(v["blockers"][0]["subject"]["name"], "Small", "{v}");
+    let b = &v["blockers"][0];
+    assert_eq!(v["blockers"].as_array().map(Vec::len), Some(1), "{v}");
+    assert_eq!(b["kind"], "pruned_checks", "{v}");
+    assert_eq!(b["subject"]["kind"], "operator", "{v}");
+    assert_eq!(b["subject"]["name"], "StepOk", "{v}");
+    assert_eq!(b["location"]["line"], 16, "{v}");
+    assert_eq!(
+        b["reason"],
+        "ACTION_CONSTRAINT StepOk prunes states TLC still checks (Inv), which cuda-oxide's kernels skip",
+        "{v}"
+    );
 
     // the eligibility file may not take the MSL metadata's place
     let out = Command::new(generator())
@@ -2119,8 +2243,7 @@ mod metal {
     use super::*;
 
     /// PaxosCommit with RM = 2 and 3 acceptors: TLC finds 1,321,761 distinct states,
-    /// 16,959,159 generated, depth 28. It has no CONSTRAINT, whose pruned-state checks keep
-    /// a model off the GPU
+    /// 16,959,159 generated, depth 28
     const PAXOS_COMMIT: [&str; 2] = [
         "specs/paxos_commit/PaxosCommit.tla",
         "specs/paxos_commit/PaxosCommit.cfg",
@@ -2143,28 +2266,63 @@ mod metal {
     }
 
     #[test]
-    fn ewd998_pruned_checks_refuse_metal_and_check_on_the_cpu() {
-        // EWD998's CONSTRAINT prunes states TLC still checks, which the Metal lowering skips,
-        // so --gpu refuses it and the default backend checks it on the CPU
+    fn ewd998_pruned_checks_run_on_metal() {
+        // EWD998's CONSTRAINT prunes states TLC still checks, which the Metal lowering checks
+        // too, so Metal searches it with TLC's counts
         let cfg = [
             "specs/ewd998/EWD998.tla",
             "specs/ewd998/EWD998_N3_safety.cfg",
         ];
         let out = run(&["check", cfg[0], cfg[1], "--gpu", "--json"]);
         let v = json(&out);
-        assert_eq!(out.status.code(), Some(1), "{v}");
-        assert_eq!(v["gpu_ineligible"]["outcome"], "refused", "{v}");
-        assert_eq!(
-            v["gpu_ineligible"]["blockers"][0]["kind"], "pruned_checks",
-            "{v}"
-        );
-
-        let out = run(&["check", cfg[0], cfg[1], "--json"]);
-        let v = json(&out);
         assert_eq!(out.status.code(), Some(0), "{v}");
-        assert_eq!(v["backend"], "cpu", "{v}");
-        assert_eq!(v["gpu_ineligible"]["outcome"], "cpu_fallback", "{v}");
+        assert_eq!(v["backend"], "metal", "{v}");
+        assert!(v["gpu_ineligible"].is_null(), "{v}");
         assert_eq!(counts(&v), (1_520_618, 11_238_019, 59));
+    }
+
+    #[test]
+    fn an_initial_state_the_constraint_prunes_fails_on_metal() {
+        // Init's only state is one the CONSTRAINT prunes, and it fails Inv: TLC reports it, so
+        // every Metal search and the simulation must too, with no initial state to expand
+        let spec = "specs/regress/SpillAllPruned.tla";
+        let cpu = json(&run(&["check", spec, "--cpu", "--json"]));
+        assert_eq!(cpu["violation"]["property"], "Inv", "{cpu}");
+        let spill = tempfile::tempdir().expect("a spill directory");
+        let spill = spill.path().to_str().expect("utf-8 path");
+        for extra in [
+            &[][..],
+            &["--compact", "1024"][..],
+            &["--compact", "1024", "--spill", spill][..],
+            &["--simulate"][..],
+        ] {
+            let args = [&["check", spec, "--gpu", "--json"][..], extra].concat();
+            let out = run(&args);
+            let v = json(&out);
+            assert_eq!(out.status.code(), Some(12), "{extra:?}: {v}");
+            assert_eq!(v["backend"], "metal", "{extra:?}: {v}");
+            assert_eq!(v["violation"]["property"], "Inv", "{extra:?}: {v}");
+            assert_eq!(v["trace"], cpu["trace"], "{extra:?}: {v}");
+        }
+    }
+
+    #[test]
+    fn a_pruned_violation_on_metal_matches_the_cpu() {
+        // TLC: Inv is violated at x = 4, a successor Small prunes; Metal traces it to the
+        // pruned state as the CPU runner does
+        let cfg = [
+            "specs/regress/TracePruned.tla",
+            "specs/regress/TracePruned.cfg",
+        ];
+        let cpu = json(&run(&["check", cfg[0], cfg[1], "--cpu", "--json"]));
+        let out = run(&["check", cfg[0], cfg[1], "--gpu", "--json"]);
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(12), "{v}");
+        assert_eq!(v["backend"], "metal", "{v}");
+        assert_eq!(v["violation"]["property"], "Inv", "{v}");
+        assert_eq!(v["trace"], cpu["trace"], "{v}");
+        assert_eq!(v["trace"].as_array().map(Vec::len), Some(3), "{v}");
+        assert_eq!(v["trace"][2]["pruned"], true, "{v}");
     }
 
     #[test]

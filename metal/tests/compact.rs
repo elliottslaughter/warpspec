@@ -13,9 +13,8 @@ use warpspec_metal::compact::{self, Options, Outcome, SpillOptions};
 fn lowered(name: &str) -> Model {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../model/gen/{name}.rs"));
     let src = std::fs::read_to_string(&path).expect("read the model");
-    let low =
-        warpspec_lir::lower_model_skipping_pruned_checks(&src, name, warpspec_lir::Dialect::Msl)
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    let low = warpspec_lir::lower_model(&src, name, warpspec_lir::Dialect::Msl)
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
     Model {
         meta: low.meta,
         msl: low.code,

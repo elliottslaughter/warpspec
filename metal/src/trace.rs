@@ -1,15 +1,19 @@
 //! Counterexample traces on the GPU: the successor function `warpspec_trace::reconstruct`
 //! searches with, run by msl/trace.metal over a lowered model, so a trace needs no rustc
 //!
-//! A run of states expands in two dispatches: ws_tr_count counts each state's successors,
-//! the host turns the counts into offsets, and ws_tr_emit writes each state's successors at
-//! its offset with their fingerprints, invariant codes and slots. The successors therefore
-//! come back grouped by parent in the run's order and in Next's order within a parent, the
-//! order the CPU runner expands a level in, so the search keeps the same states it does
+//! A run of states expands in two dispatches (`warpspec_trace::twopass`): ws_tr_count counts
+//! each state's successors, failed pruned successors and first overflowing slot, the host
+//! turns the counts into offsets, and ws_tr_emit writes each state's successors at its offset
+//! with their fingerprints, invariant codes and slots, and its failed pruned successors with
+//! their codes, slots and cursors. The successors therefore come back grouped by parent in the
+//! run's order and in Next's order within a parent, the order the CPU runner expands a level
+//! in, so the search keeps the same states it does
 
 use std::time::Instant;
 
 use eyre::{Result, eyre};
+use warpspec_lir::meta::PrunedFail;
+use warpspec_trace::twopass::{Counted, Emitted};
 use warpspec_trace::{Expand, Expansion, States};
 
 use crate::Model;
@@ -17,8 +21,8 @@ use crate::runtime::{Arg, Buffer, Gpu, Kernel};
 
 /// The most states one expansion takes
 pub const MAX_RUN: usize = 1 << 18;
-/// The most bytes of successors one expansion holds; a run whose successors need more is
-/// expanded in parts
+/// The most bytes of successors and pruned records one expansion holds; a run that needs
+/// more is expanded in parts
 const KIDS_BYTES: u64 = 256 << 20;
 
 /// msl/trace.metal's `TrArgs`
@@ -39,9 +43,11 @@ pub struct Tracer {
     count: Kernel,
     emit: Kernel,
     eval: Kernel,
-    overflow: Kernel,
     words: usize,
     init: Vec<u64>,
+    /// Init's pruned states' invariant codes, 0 for any other check they fail
+    init_pruned: Vec<u32>,
+    cursor_words: usize,
     check_deadlock: bool,
     max_run: usize,
     /// MSL compile and pipeline creation
@@ -64,44 +70,29 @@ impl Tracer {
         let count = gpu.kernel(&lib, "ws_tr_count")?;
         let emit = gpu.kernel(&lib, "ws_tr_emit")?;
         let eval = gpu.kernel(&lib, "ws_tr_eval")?;
-        let overflow = gpu.kernel(&lib, "ws_tr_overflow")?;
+        let codes = model.meta.pruned.codes();
         Ok(Self {
             gpu,
             count,
             emit,
             eval,
-            overflow,
             words: model.meta.words,
             init: model.meta.init.clone(),
+            init_pruned: codes.map_or_else(Vec::new, |c| {
+                c.init
+                    .iter()
+                    .map(|&x| match c.parse(x) {
+                        PrunedFail::Invariant(x) => x,
+                        PrunedFail::Property | PrunedFail::Truncated => 0,
+                    })
+                    .collect()
+            }),
+            cursor_words: codes.map_or(1, |c| c.cursor_words.max(1)),
             check_deadlock: model.meta.check_deadlock,
             max_run: max_run.clamp(1, MAX_RUN),
             compile_s: t.elapsed().as_secs_f64(),
             gpu_s: 0.0,
         })
-    }
-
-    /// The first slot of Next whose build from `state` overflows the encoding, as the CPU
-    /// runner's `overflow_action` names it, or None when none does
-    pub fn overflow_slot(&mut self, state: &[u64]) -> Result<Option<u32>> {
-        if state.len() != self.words.max(1) {
-            return Err(eyre!(
-                "a state of {} words, not {}",
-                state.len(),
-                self.words
-            ));
-        }
-        let cur = self.upload(state, "overflowing state")?;
-        let slot = self.gpu.buffer(4, "overflowing slot")?;
-        let args = TrArgs { n: 1 };
-        self.gpu_s += run(
-            &self.gpu,
-            &self.overflow,
-            &[Arg::Buf(&cur), Arg::Buf(&slot), Arg::Bytes(bytes_of(&args))],
-            1,
-        )?;
-        // SAFETY: the dispatch finished
-        let k: u32 = unsafe { read(&slot, 1) }[0];
-        Ok((k != u32::MAX).then_some(k))
     }
 
     /// A buffer holding `words`
@@ -168,6 +159,10 @@ impl Expand for Tracer {
         })
     }
 
+    fn init_pruned(&self) -> &[u32] {
+        &self.init_pruned
+    }
+
     fn expand(&mut self, states: &[u64]) -> Result<Expansion> {
         let w = self.words.max(1);
         let n = states.len() / w;
@@ -177,6 +172,8 @@ impl Expand for Tracer {
         let cur = self.upload(states, "trace level")?;
         let kids = self.gpu.buffer(n * 4, "successor counts")?;
         let generated = self.gpu.buffer(n * 4, "generated counts")?;
+        let over = self.gpu.buffer(n * 4, "overflowing slots")?;
+        let npruned = self.gpu.buffer(n * 4, "pruned counts")?;
         let args = TrArgs { n: n as u64 };
         self.gpu_s += run(
             &self.gpu,
@@ -185,45 +182,39 @@ impl Expand for Tracer {
                 Arg::Buf(&cur),
                 Arg::Buf(&kids),
                 Arg::Buf(&generated),
+                Arg::Buf(&over),
+                Arg::Buf(&npruned),
                 Arg::Bytes(bytes_of(&args)),
             ],
             n,
         )?;
         // SAFETY: the dispatch finished
-        let (counts, gens): (Vec<u32>, Vec<u32>) = unsafe { (read(&kids, n), read(&generated, n)) };
-
-        // the longest prefix whose successors fit, and at least one state
-        let per_kid = (w as u64) * 8 + 16;
-        let mut first = Vec::with_capacity(n);
-        let mut total = 0u64;
-        for &c in &counts {
-            let more = total + u64::from(c);
-            if !first.is_empty() && more * per_kid > KIDS_BYTES {
-                break;
+        let counted = unsafe {
+            Counted {
+                kids: read(&kids, n),
+                generated: read(&generated, n),
+                over: read(&over, n),
+                pruned: read(&npruned, n),
             }
-            first.push(total);
-            total = more;
-        }
-        let done = first.len();
-        let dead = if self.check_deadlock {
-            gens[..done].iter().position(|&g| g == 0)
-        } else {
-            None
         };
-
-        let total_n = usize::try_from(total)?;
-        let mut out = Expansion {
-            done,
-            dead,
-            ..Expansion::default()
-        };
-        if total_n > 0 {
-            let starts = self.upload(&first, "successor offsets")?;
-            let words = self.gpu.buffer(total_n * w * 8, "successors")?;
-            let fp = self.gpu.buffer(total_n * 8, "fingerprints")?;
-            let code = self.gpu.buffer(total_n * 4, "invariant codes")?;
-            let slot = self.gpu.buffer(total_n * 4, "slots")?;
-            let args = TrArgs { n: done as u64 };
+        let cw = self.cursor_words;
+        // a successor's words, fingerprint, code and slot; a pruned record's code, slot and
+        // cursor
+        let o = counted.offsets((w as u64) * 8 + 16, (cw as u64) * 8 + 8, KIDS_BYTES);
+        let mut e = Emitted::default();
+        if o.total_kids + o.total_pruned > 0 {
+            // a buffer of at least one element each, as the kernel binds them all
+            let (k, p) = (o.total_kids.max(1), o.total_pruned.max(1));
+            let starts = self.upload(&o.kids, "successor offsets")?;
+            let pstarts = self.upload(&o.pruned, "pruned offsets")?;
+            let words = self.gpu.buffer(k * w * 8, "successors")?;
+            let fp = self.gpu.buffer(k * 8, "fingerprints")?;
+            let code = self.gpu.buffer(k * 4, "invariant codes")?;
+            let slot = self.gpu.buffer(k * 4, "slots")?;
+            let pcode = self.gpu.buffer(p * 4, "pruned codes")?;
+            let pslot = self.gpu.buffer(p * 4, "pruned slots")?;
+            let pit = self.gpu.buffer(p * cw * 8, "pruned cursors")?;
+            let args = TrArgs { n: o.done as u64 };
             self.gpu_s += run(
                 &self.gpu,
                 &self.emit,
@@ -234,25 +225,30 @@ impl Expand for Tracer {
                     Arg::Buf(&fp),
                     Arg::Buf(&code),
                     Arg::Buf(&slot),
+                    Arg::Buf(&pstarts),
+                    Arg::Buf(&pcode),
+                    Arg::Buf(&pslot),
+                    Arg::Buf(&pit),
                     Arg::Bytes(bytes_of(&args)),
                 ],
-                done,
+                o.done,
             )?;
+            let (k, p) = (o.total_kids, o.total_pruned);
             // SAFETY: the dispatch finished
             unsafe {
-                out.kids = States {
-                    words: read(&words, total_n * w),
-                    fingerprints: read(&fp, total_n),
-                    codes: read(&code, total_n),
+                e = Emitted {
+                    kids: States {
+                        words: read(&words, k * w),
+                        fingerprints: read(&fp, k),
+                        codes: read(&code, k),
+                    },
+                    slots: read(&slot, k),
+                    pruned_codes: read(&pcode, p),
+                    pruned_slots: read(&pslot, p),
+                    pruned_its: read(&pit, p * cw),
                 };
-                out.slots = read(&slot, total_n);
             }
-            out.parents = counts[..done]
-                .iter()
-                .enumerate()
-                .flat_map(|(i, &c)| std::iter::repeat_n(i as u32, c as usize))
-                .collect();
         }
-        Ok(out)
+        Ok(counted.expansion(&o, self.check_deadlock, cw, e))
     }
 }

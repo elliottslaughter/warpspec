@@ -21,7 +21,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use warpspec_lir::analysis::{in_memory, leaf_count, pure_within};
 use warpspec_lir::ir::{
     Arg, Arm, BinOp, Block as LBlock, Const, ConstVal, Expr, ExprKind, Func, Int, Intrinsic, Local,
-    Module, Pass, Place, SinkCall, Stmt, Ty, UnOp,
+    Meta, Module, Pass, Place, SinkCall, Stmt, Ty, UnOp,
 };
 
 use crate::isa::{Body, Class, Cmp, Data, Inst, It, Mt, Op1, Op2, PLogic, Reg, Space, Src, Sym};
@@ -39,12 +39,6 @@ const SAFE_BUDGET: u32 = 48;
 
 /// Scalars up to which a local may live in registers
 const VARS_LIMIT: u64 = 1 << 16;
-
-/// The kernels' emit function, which inserts a state and reports what it did
-pub(crate) const EMIT_FN: &str = "ws_emit";
-
-/// The error bit an encoding overflow sets, as kernels/src/lib.rs numbers them
-pub(crate) const ERR_ENCODING: u64 = 4;
 
 /// The integer type of an operation on values of type `i`
 pub(crate) fn it(i: Int) -> It {
@@ -199,10 +193,13 @@ impl<'m> ModuleCx<'m> {
     }
 
     pub fn func(&self, name: &str) -> R<&'m Func> {
-        self.funcs
-            .get(name)
-            .copied()
+        self.get(name)
             .ok_or_else(|| format!("the model has no {name}"))
+    }
+
+    /// The model's function `name`, when it has one
+    pub fn get(&self, name: &str) -> Option<&'m Func> {
+        self.funcs.get(name).copied()
     }
 }
 
@@ -235,17 +232,73 @@ impl DataSet {
     }
 }
 
-/// The registers of the sink a kernel's `successors` reports to: what the emit function takes
-/// before the state (table, slots, next frontier, its length and capacity), and the counters
-/// the kernel flushes
-pub(crate) struct SinkRegs {
-    pub ctx: Vec<Reg>,
-    pub gen_all: Reg,
-    pub gen_in: Reg,
-    pub added: Reg,
-    pub err: Reg,
-    /// The lowest nonzero invariant code seen, 32 bits
-    pub inv: Reg,
+/// What a kernel does with the sink calls of the `successors` inlined into it: each method
+/// writes the call's effect into the body at the call site. The search's level kernels
+/// insert and count (`kernels`), a simulation step checks and picks (`sim`)
+pub(crate) trait Sink {
+    /// One successor Next generated, before the CONSTRAINT
+    fn generated(&self, b: &mut Body);
+    /// A value left the range its encoding holds
+    fn overflow(&self, b: &mut Body);
+    /// A successor the CONSTRAINT keeps, the model's words of it
+    fn emit(&self, b: &mut Body, state: Vec<Reg>);
+    /// A successor the CONSTRAINT or ACTION_CONSTRAINT pruned failed a check TLC still makes,
+    /// with this nonzero u32 code ([`PrunedCodes`] reads it); once per generated copy
+    fn pruned(&self, b: &mut Body, code: Reg);
+}
+
+/// The codes that tell apart the failures of the checks on a pruned successor, as the
+/// lowering that kept those checks records them ([`Meta::pruned_truncated`],
+/// [`Meta::pruned_property`]): a sequence its slot cut short, a PROPERTY conjunct, else an
+/// invariant code as `invariants_hold` gives it
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PrunedCodes {
+    /// The code of a truncated successor, 0 for a model that has none
+    pub truncated: u32,
+    /// The flag of a PROPERTY conjunct's code
+    pub property: u32,
+}
+
+impl PrunedCodes {
+    pub fn of(meta: &Meta) -> Self {
+        PrunedCodes {
+            truncated: meta.pruned_truncated,
+            property: meta.pruned_property,
+        }
+    }
+
+    /// Predicates of whether the u32 `code` is a truncated successor's, and whether it is a
+    /// failed invariant's; zero is neither, and what is neither else is a PROPERTY's
+    pub fn classify(self, b: &mut Body, code: Reg) -> (Reg, Reg) {
+        let truncated = if self.truncated != 0 {
+            b.setp(Cmp::Eq, It::U32, code, u64::from(self.truncated))
+        } else {
+            b.imm(Class::Pred, 0)
+        };
+        let prop = b.op2(Op2::And, It::U32, code, u64::from(self.property));
+        let no_prop = b.setp(Cmp::Eq, It::U32, prop, 0);
+        let nonzero = b.setp(Cmp::Ne, It::U32, code, 0);
+        let not_truncated = b.pnot(truncated);
+        let inv = b.plogic(PLogic::And, no_prop, nonzero);
+        let inv = b.plogic(PLogic::And, inv, not_truncated);
+        (truncated, inv)
+    }
+}
+
+/// `acc = first_failure(acc, c)` of u32 invariant codes: the lowest nonzero one, 0 for none,
+/// so a zero `c` leaves `acc`
+pub(crate) fn fold_first_failure(b: &mut Body, acc: Reg, c: Reg) {
+    let m = b.op2(Op2::Min, It::U32, acc, c);
+    let none = b.setp(Cmp::Eq, It::U32, acc, 0);
+    let first = b.selp(It::U32, c, m, none);
+    let zero = b.setp(Cmp::Eq, It::U32, c, 0);
+    b.push(Inst::Selp {
+        t: It::U32,
+        d: acc,
+        a: Src::Reg(acc),
+        b: Src::Reg(first),
+        p: zero,
+    });
 }
 
 /// A value: a scalar in one register, a 128-bit integer, an aggregate's parts, or nothing
@@ -383,8 +436,21 @@ pub(crate) fn translate<'m>(
     b: &mut Body,
     f: &'m Func,
     args: Vec<Val>,
-    sink: Option<&SinkRegs>,
+    sink: Option<&dyn Sink>,
 ) -> R<Val> {
+    translate_out(cx, data, b, f, args, sink).map(|(v, _)| v)
+}
+
+/// [`translate`], also giving the value each `&mut` parameter holds when `f` returns, in
+/// the parameters' order: what a caller reads back from `build(s, &mut t, k, &mut it)`
+pub(crate) fn translate_out<'m>(
+    cx: &ModuleCx<'m>,
+    data: &mut DataSet,
+    b: &mut Body,
+    f: &'m Func,
+    args: Vec<Val>,
+    sink: Option<&dyn Sink>,
+) -> R<(Val, Vec<Val>)> {
     let mut t = Tr {
         cx,
         data,
@@ -400,11 +466,11 @@ struct Tr<'a, 'm> {
     data: &'a mut DataSet,
     b: &'a mut Body,
     frames: Vec<Frame<'m>>,
-    sink: Option<&'a SinkRegs>,
+    sink: Option<&'a dyn Sink>,
 }
 
 impl<'m> Tr<'_, 'm> {
-    fn entry(&mut self, f: &'m Func, args: Vec<Val>) -> R<Val> {
+    fn entry(&mut self, f: &'m Func, args: Vec<Val>) -> R<(Val, Vec<Val>)> {
         if args.len() != f.params.len() {
             return Err(format!(
                 "{} arguments for {} parameters",
@@ -418,6 +484,7 @@ impl<'m> Tr<'_, 'm> {
         let ret = self.b.label();
         let ret_vars = self.declare_ret(&f.ret)?;
         self.push_frame(f, ret, ret_vars.clone())?;
+        let mut outs = Vec::new();
         for (p, v) in f.params.iter().zip(args) {
             let i = p.local.0 as usize;
             let ty = &f.locals[i].ty;
@@ -429,16 +496,25 @@ impl<'m> Tr<'_, 'm> {
                     loc
                 }
             };
+            if p.pass == Pass::RefMut {
+                outs.push((loc.clone(), ty));
+            }
             self.frame_mut().locals[i] = Some(loc);
         }
         self.block(&f.body)?;
         self.fall_off(f);
         self.frames.pop();
         self.b.place(ret);
-        Ok(match &ret_vars {
+        let v = match &ret_vars {
             Some(v) => self.read_vars(v),
             None => Val::Unit,
-        })
+        };
+        // every return path joins here, so the places hold what the function left in them
+        let outs = outs
+            .into_iter()
+            .map(|(loc, ty)| self.read(&loc, ty))
+            .collect::<R<_>>()?;
+        Ok((v, outs))
     }
 
     fn push_frame(&mut self, f: &'m Func, ret: u32, ret_vars: Option<Vars>) -> R<()> {
@@ -1907,30 +1983,8 @@ impl<'m> Tr<'_, 'm> {
     fn sink_call(&mut self, s: &'m SinkCall) -> R<()> {
         let sink = self.sink.ok_or("a sink call from a function without one")?;
         match s {
-            // emit refuses a model that checks pruned states first
-            SinkCall::Pruned(_) => {
-                return Err(
-                    "a check on a pruned state, which the PTX lowering does not make".into(),
-                );
-            }
-            SinkCall::Generated => {
-                self.b.push(Inst::Op2 {
-                    op: Op2::Add,
-                    t: It::U64,
-                    d: sink.gen_all,
-                    a: Src::Reg(sink.gen_all),
-                    b: Src::Imm(1),
-                });
-            }
-            SinkCall::Overflow => {
-                self.b.push(Inst::Op2 {
-                    op: Op2::Or,
-                    t: It::U64,
-                    d: sink.err,
-                    a: Src::Reg(sink.err),
-                    b: Src::Imm(ERR_ENCODING),
-                });
-            }
+            SinkCall::Generated => sink.generated(self.b),
+            SinkCall::Overflow => sink.overflow(self.b),
             SinkCall::Emit(x) => {
                 let v = self.eval(x)?;
                 let mut words = Vec::new();
@@ -1946,58 +2000,18 @@ impl<'m> Tr<'_, 'm> {
                         self.cx.words
                     ));
                 }
-                let mut args = sink.ctx.clone();
-                args.extend(words);
-                let r = self
-                    .b
-                    .call(EMIT_FN, Some(Class::B64), args)
-                    .expect("a return register");
-                emit_result(self.b, sink, r);
+                sink.emit(self.b, words);
+            }
+            SinkCall::Pruned(x) => {
+                let code = self.eval_scalar(x)?;
+                if code.class != Class::B32 {
+                    return Err("a pruned state's code that is not a u32".into());
+                }
+                sink.pruned(self.b, code);
             }
         }
         Ok(())
     }
-}
-
-/// Adds what one emit did, as the emit function's result packs it (`kernels::emit_fn`), to
-/// the sink's counters: one more generated in the model, bit 0 a new state, bits 8..16 error
-/// bits, the high word an invariant code
-pub(crate) fn emit_result(b: &mut Body, sink: &SinkRegs, r: Reg) {
-    let add = |b: &mut Body, d: Reg, v: Src| {
-        b.push(Inst::Op2 {
-            op: Op2::Add,
-            t: It::U64,
-            d,
-            a: Src::Reg(d),
-            b: v,
-        })
-    };
-    add(b, sink.gen_in, Src::Imm(1));
-    let new = b.op2(Op2::And, It::U64, r, 1);
-    add(b, sink.added, Src::Reg(new));
-    let e = b.op2(Op2::Shr, It::U64, r, 8);
-    let e = b.op2(Op2::And, It::U64, e, 0xff);
-    b.push(Inst::Op2 {
-        op: Op2::Or,
-        t: It::U64,
-        d: sink.err,
-        a: Src::Reg(sink.err),
-        b: Src::Reg(e),
-    });
-    let c = b.op2(Op2::Shr, It::U64, r, 32);
-    let c = b.cvt(It::U32, It::U64, c);
-    // inv: the least nonzero code, kept when this one is zero
-    let m = b.op2(Op2::Min, It::U32, sink.inv, c);
-    let none = b.setp(Cmp::Eq, It::U32, sink.inv, 0);
-    let first = b.selp(It::U32, c, m, none);
-    let zero = b.setp(Cmp::Eq, It::U32, c, 0);
-    b.push(Inst::Selp {
-        t: It::U32,
-        d: sink.inv,
-        a: Src::Reg(sink.inv),
-        b: Src::Reg(first),
-        p: zero,
-    });
 }
 
 /// Each scalar leaf's type, in memory order

@@ -281,8 +281,15 @@ pub(crate) fn run(
         init_generated: m.init_generated,
         check: &check,
         table_full: ERR_TABLE_FULL,
-        // NVRTC kernels check no pruned state, and a model with such checks never reaches them
-        init_faults: Faults::default(),
+        // what Init's pruned states fail, which no kernel sees, folded into the seed level so
+        // they count even when the CONSTRAINT keeps no initial state
+        init_faults: {
+            let [err, key] = crate::search::init_pruned_stats(m);
+            Faults {
+                err,
+                inv: inv_code(key),
+            }
+        },
     };
     let config = Config {
         dir: cfg.dir.clone(),

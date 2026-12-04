@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use crate::layout::Layout;
-use crate::search::{Path, Target};
-use crate::value::object;
+use crate::search::{End, Path, PrunedEnd, Target};
+use crate::value::{Val, object};
 
 /// How a state failed an invariant
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,30 +27,17 @@ pub enum Failure {
         name: String,
     },
     Deadlock,
-    /// Building a successor of the last state overflowed the encoding, in the slot that first
-    /// did, when the model names one
-    Overflow {
-        slot: Option<u32>,
-    },
+    /// Building a successor of the last state overflowed the encoding
+    Overflow,
 }
 
 impl Failure {
-    /// The state the breadth-first trace search looks for, which has no target for a
-    /// successor that overflowed
-    pub fn target(&self) -> Option<Target> {
+    /// The state the trace search looks for
+    pub fn target(&self) -> Target {
         match self {
-            Failure::Invariant { code, .. } => Some(Target::Invariant(*code)),
-            Failure::Deadlock => Some(Target::Deadlock),
-            Failure::Overflow { .. } => None,
-        }
-    }
-
-    /// The invariant code of the successor past a walk's last state that the trace ends on,
-    /// for `label`
-    pub fn end(&self) -> Option<u32> {
-        match self {
-            Failure::Invariant { code, .. } => Some(*code),
-            Failure::Deadlock | Failure::Overflow { .. } => None,
+            Failure::Invariant { code, .. } => Target::Invariant(*code),
+            Failure::Deadlock => Target::Deadlock,
+            Failure::Overflow => Target::Overflow,
         }
     }
 }
@@ -63,26 +50,39 @@ pub struct Rendered {
     pub json: Value,
 }
 
-/// `path`, decoded with `layout`, as TLC prints a counterexample and as JSON
-pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
+/// A state of a trace: its variables, the slot into it, and whether the CONSTRAINT prunes it
+type Shown<'a> = (Vec<(&'a str, Val)>, Option<u32>, bool);
+
+/// `path`, decoded with `layout`, as TLC prints a counterexample and as JSON. A path that ends
+/// at a pruned state takes that state's values in `pruned`, one per variable in the layout's
+/// order, which the caller decodes apart: a state the CONSTRAINT prunes may hold values
+/// outside the encoding the layout decodes
+pub fn render(
+    layout: &Layout,
+    path: &Path,
+    failure: &Failure,
+    pruned: Option<&[Val]>,
+) -> Result<Rendered, String> {
     let n = path.states.len();
     let (kind, name, head) = match failure {
         Failure::Deadlock => ("deadlock", None, "Error: Deadlock reached.".to_string()),
-        Failure::Overflow { slot: Some(k) } => {
-            let a = layout.slot_name(*k);
-            (
+        Failure::Overflow => match path.end {
+            End::Overflow(k) => {
+                let a = op_name(layout.slot_name(k));
+                (
+                    "encoding overflow",
+                    Some(a),
+                    format!(
+                        "Error: Encoding overflow computing a successor of state {n} with action {a}"
+                    ),
+                )
+            }
+            _ => (
                 "encoding overflow",
-                Some(a),
-                format!(
-                    "Error: Encoding overflow computing a successor of state {n} with action {a}"
-                ),
-            )
-        }
-        Failure::Overflow { slot: None } => (
-            "encoding overflow",
-            None,
-            format!("Error: Encoding overflow computing a successor of state {n}"),
-        ),
+                None,
+                format!("Error: Encoding overflow computing a successor of state {n}"),
+            ),
+        },
         Failure::Invariant {
             kind: InvKind::Violated,
             name,
@@ -111,6 +111,44 @@ pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
             format!("Error: Encoding overflow evaluating invariant {name}"),
         ),
     };
+    // each state's variables with the slot into it, the pruned one it ends in last
+    let mut shown: Vec<Shown> = path
+        .states
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            (
+                layout.decode(s),
+                i.checked_sub(1).map(|j| path.slots[j]),
+                false,
+            )
+        })
+        .collect();
+    if let End::Pruned(end) = &path.end {
+        let vals = pruned.ok_or("the pruned state the trace ends in was not decoded")?;
+        let names: Vec<&str> = layout.var_names().collect();
+        if vals.len() != names.len() {
+            return Err(format!(
+                "the pruned state the trace ends in decoded {} values for {} variables",
+                vals.len(),
+                names.len()
+            ));
+        }
+        let slot = match end {
+            PrunedEnd::Successor { slot, .. } => {
+                if n == 0 {
+                    return Err("a pruned successor with no state before it".into());
+                }
+                Some(*slot)
+            }
+            PrunedEnd::Init(_) => None,
+        };
+        shown.push((
+            names.into_iter().zip(vals.iter().cloned()).collect(),
+            slot,
+            true,
+        ));
+    }
     let violated = matches!(
         failure,
         Failure::Invariant {
@@ -120,11 +158,11 @@ pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
     );
     let mut text = head;
     let mut steps = Vec::new();
-    for (i, s) in path.states.iter().enumerate() {
-        let slot = i.checked_sub(1).map(|j| path.slots[j]);
+    let total = shown.len();
+    for (i, (vars, slot, is_pruned)) in shown.iter().enumerate() {
         let action = slot.map_or("Initial predicate", |k| layout.slot_name(k));
         // TLC words a false invariant on an initial state apart
-        if violated && path.states.len() == 1 {
+        if violated && total == 1 {
             text.push_str(" by the initial state:\n");
         } else {
             if i == 0 {
@@ -137,17 +175,22 @@ pub fn render(layout: &Layout, path: &Path, failure: &Failure) -> Rendered {
             }
             text.push_str(&format!("State {}: <{}>\n", i + 1, op_name(action)));
         }
-        text.push_str(&layout.fmt_state(s));
+        text.push_str(&fmt_vars(vars));
         text.push_str("\n\n");
-        steps.push(step_json(layout, s, i + 1, action, slot));
+        let mut step = step_json(vars, i + 1, action, *slot);
+        if *is_pruned && let Value::Object(o) = &mut step {
+            // the search never keeps this state, so no further step leaves it
+            o.insert("pruned".into(), json!(true));
+        }
+        steps.push(step);
     }
-    Rendered {
+    Ok(Rendered {
         text,
         json: json!({
             "trace": steps,
             "violation": {"kind": kind, "name": name},
         }),
-    }
+    })
 }
 
 /// The operator an action names, as TLC 1.7 prints a step: `Send` for the call
@@ -166,15 +209,27 @@ pub(crate) fn action_fields(action: &str) -> Vec<(String, Value)> {
     out
 }
 
+/// A state's variables as TLC prints a state: one `/\\ name = value` line per variable, or
+/// just `name = value` for a lone variable
+pub(crate) fn fmt_vars(vars: &[(&str, Val)]) -> String {
+    let lone = vars.len() == 1;
+    let lines: Vec<String> = vars
+        .iter()
+        .map(|(n, v)| {
+            let prefix = if lone { "" } else { "/\\ " };
+            format!("{prefix}{n} = {v}")
+        })
+        .collect();
+    lines.join("\n")
+}
+
 /// One decoded state as JSON, `number` counting from 1 as TLC does, with its keys sorted
 pub(crate) fn step_json(
-    layout: &Layout,
-    s: &[u64],
+    vars: &[(&str, Val)],
     number: usize,
     action: &str,
     slot: Option<u32>,
 ) -> Value {
-    let vars = layout.decode(s);
     let mut step = action_fields(action);
     step.extend([
         ("state".to_string(), json!(number)),
@@ -235,13 +290,14 @@ mod tests {
         let path = Path {
             states: vec![vec![0], vec![5]],
             slots: vec![1],
+            end: End::Last,
         };
         let f = Failure::Invariant {
             code: 1,
             kind: InvKind::Violated,
             name: "NotSolved".into(),
         };
-        let r = render(&jugs(), &path, &f);
+        let r = render(&jugs(), &path, &f, None).unwrap();
         assert_eq!(
             r.text,
             "Error: Invariant NotSolved is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n/\\ big = 0\n/\\ small = 0\n\nState 2: <FillBigJug>\n/\\ big = 5\n/\\ small = 0\n\n"
@@ -254,12 +310,17 @@ mod tests {
         let init = Path {
             states: vec![vec![0]],
             slots: vec![],
+            end: End::Last,
         };
         assert_eq!(
-            render(&jugs(), &init, &f).text,
+            render(&jugs(), &init, &f, None).unwrap().text,
             "Error: Invariant NotSolved is violated by the initial state:\n/\\ big = 0\n/\\ small = 0\n\n"
         );
-        let over = render(&jugs(), &path, &Failure::Overflow { slot: Some(0) });
+        let over_path = Path {
+            end: End::Overflow(0),
+            ..path.clone()
+        };
+        let over = render(&jugs(), &over_path, &Failure::Overflow, None).unwrap();
         assert!(
             over.text.starts_with(
                 "Error: Encoding overflow computing a successor of state 2 with action FillSmallJug.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n"
@@ -271,7 +332,7 @@ mod tests {
             over.json["violation"].to_string(),
             r#"{"kind":"encoding overflow","name":"FillSmallJug"}"#
         );
-        let dead = render(&jugs(), &init, &Failure::Deadlock);
+        let dead = render(&jugs(), &init, &Failure::Deadlock, None).unwrap();
         assert!(
             dead.text
                 .starts_with("Error: Deadlock reached.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n")
@@ -285,7 +346,7 @@ mod tests {
             kind: InvKind::EvalError,
             name: "Inv".into(),
         };
-        assert!(render(&jugs(), &init, &eval).text.starts_with(
+        assert!(render(&jugs(), &init, &eval, None).unwrap().text.starts_with(
             "Error: Evaluating invariant Inv failed.\nError: The behavior up to this point is:\n"
         ));
     }
@@ -297,16 +358,59 @@ mod tests {
         let path = Path {
             states: vec![vec![0], vec![5]],
             slots: vec![1],
+            end: End::Last,
         };
         let f = Failure::Invariant {
             code: 1,
             kind: InvKind::Violated,
             name: "NotSolved".into(),
         };
-        let r = render(&jugs_named(&["Fill(small)", "Fill(big)"]), &path, &f);
+        let r = render(&jugs_named(&["Fill(small)", "Fill(big)"]), &path, &f, None).unwrap();
         assert!(r.text.contains("State 2: <Fill>\n"));
         assert_eq!(r.json["trace"][1]["action"], "Fill");
         assert_eq!(r.json["trace"][1]["call"], "Fill(big)");
         assert!(r.json["trace"][0].get("call").is_none());
+    }
+
+    /// A path that ends at a pruned state shows it last, from the values the caller decoded,
+    /// marked as one no step leaves; a pruned initial state alone reads as an initial state's
+    #[test]
+    fn renders_a_pruned_end() {
+        let f = Failure::Invariant {
+            code: 1,
+            kind: InvKind::Violated,
+            name: "Small".into(),
+        };
+        let path = Path {
+            states: vec![vec![0]],
+            slots: vec![],
+            end: End::Pruned(PrunedEnd::Successor {
+                slot: 1,
+                it: vec![0],
+            }),
+        };
+        // 9 does not fit the layout's 3 bits, which a pruned state may hold
+        let vals = [Val::Int(9), Val::Int(0)];
+        let r = render(&jugs(), &path, &f, Some(&vals)).unwrap();
+        assert_eq!(
+            r.text,
+            "Error: Invariant Small is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n/\\ big = 0\n/\\ small = 0\n\nState 2: <FillBigJug>\n/\\ big = 9\n/\\ small = 0\n\n"
+        );
+        assert_eq!(
+            r.json["trace"][1],
+            json!({"action": "FillBigJug", "pruned": true, "slot": 1, "state": 2,
+                   "tla": {"big": "9", "small": "0"}, "vars": {"big": 9, "small": 0}})
+        );
+        assert!(render(&jugs(), &path, &f, None).is_err());
+        assert!(render(&jugs(), &path, &f, Some(&vals[..1])).is_err());
+
+        let init = crate::search::pruned_init(0);
+        let r = render(&jugs(), &init, &f, Some(&vals)).unwrap();
+        assert_eq!(
+            r.text,
+            "Error: Invariant Small is violated by the initial state:\n/\\ big = 9\n/\\ small = 0\n\n"
+        );
+        assert_eq!(r.json["trace"][0]["pruned"], true);
+        assert!(r.json["trace"][0].get("slot").is_none());
     }
 }

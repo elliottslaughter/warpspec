@@ -11,13 +11,31 @@
 #include <unordered_set>
 #include <vector>
 
+// Init's pruned states' check codes, which a driver of a model with none may leave out
+#ifndef WS_NINIT_PRUNED
+#define WS_NINIT_PRUNED 0ull
+static const unsigned ws_init_pruned[] = {0};
+#endif
+
+// the lowest of two invariant codes, 0 being none
+static unsigned first_failure(unsigned a, unsigned b) { return a == 0 ? b : (b == 0 ? a : (a < b ? a : b)); }
+
 struct HostSink {
     std::vector<State>* out;
     unsigned long long gen = 0;
     bool ovf = false;
+    // the lowest invariant code a pruned successor failed with
+    unsigned pinv = 0;
     void generated() { gen++; }
     void emit(const State& s) { out->push_back(s); }
     void overflow() { ovf = true; }
+    void pruned(unsigned code) {
+        if (PRUNED_TRUNCATED != 0u && code == PRUNED_TRUNCATED) {
+            ovf = true;
+        } else if ((code & PRUNED_PROPERTY) == 0u) {
+            pinv = first_failure(pinv, code);
+        }
+    }
 };
 
 static void finish(unsigned long long distinct, unsigned long long gen, unsigned long long depth, const char* stop, unsigned long long code) {
@@ -43,6 +61,18 @@ int main() {
         }
         cur.push_back(s);
     }
+    // Init's pruned states are checked with the kept ones
+    for (unsigned long long j = 0; j < WS_NINIT_PRUNED; j++) {
+        unsigned c = ws_init_pruned[j];
+        if (PRUNED_TRUNCATED != 0u && c == PRUNED_TRUNCATED) {
+            finish(seen.size(), gen, 1, "encoding", 0);
+            return 0;
+        }
+        if ((c & PRUNED_PROPERTY) == 0u) {
+            finish(seen.size(), gen, 1, "invariant", c);
+            return 0;
+        }
+    }
     if (!cur.empty()) {
         depth = 1;
     }
@@ -59,6 +89,10 @@ int main() {
             }
             if (n == 0 && CHECK_DEADLOCK) {
                 finish(seen.size(), gen, depth, "deadlock", 0);
+                return 0;
+            }
+            if (k.pinv != 0) {
+                finish(seen.size(), gen, depth + 1, "invariant", k.pinv);
                 return 0;
             }
             for (auto& t : succ) {

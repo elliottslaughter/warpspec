@@ -75,8 +75,8 @@ pub struct Gpu {
     pub arch: Option<String>,
     /// The CUDA driver's API version, for an NVIDIA GPU
     pub driver: Option<String>,
-    /// NVRTC, which compiles a model the PTX emitter refuses and `--simulate`'s kernels on
-    /// an NVIDIA GPU; None where there is no NVIDIA GPU
+    /// NVRTC, which compiles a model the PTX emitter refuses on an NVIDIA GPU; None where
+    /// there is no NVIDIA GPU
     pub nvrtc: Option<Nvrtc>,
     pub error: Option<String>,
 }
@@ -418,7 +418,7 @@ fn nvrtc(root: &Path, arch: &str, hints: &mut Vec<String>) -> Nvrtc {
         }
         Err(b) => {
             hints.push(
-                "no NVRTC for this GPU: run `warpspec install-nvrtc` so models the PTX emitter refuses, and --simulate, run on the GPU".to_string(),
+                "no NVRTC for this GPU: run `warpspec install-nvrtc` so models the PTX emitter refuses run on the GPU".to_string(),
             );
             Nvrtc {
                 ok: false,

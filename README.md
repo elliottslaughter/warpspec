@@ -55,7 +55,7 @@ Leave out `args` to only install, and run `warpspec` in later steps. See [docs/g
 |---|---|
 | CPU (the default without a usable GPU) | Nothing else. The model is compiled in-process with the Cranelift JIT, liveness `PROPERTIES` included, with no Rust toolchain or C compiler |
 | Apple silicon GPU | macOS 15 or later. The model is lowered to Metal and compiled in-process, with no Rust toolchain or Xcode |
-| NVIDIA GPU | Only the NVIDIA driver. warpspec writes the kernels as PTX itself for `sm_70` and newer. `--simulate`, older GPUs and the models the PTX emitter refuses compile with NVRTC instead, which `warpspec install-nvrtc` (or `--install-nvrtc`) downloads from NVIDIA when no CUDA toolkit has it. |
+| NVIDIA GPU | Only the NVIDIA driver. warpspec writes the kernels as PTX itself for `sm_70` and newer, `--simulate`'s included. Older GPUs and the models the PTX emitter refuses compile with NVRTC instead, which `warpspec install-nvrtc` (or `--install-nvrtc`) downloads from NVIDIA when no CUDA toolkit has it. |
 | `--cpu-backend rustc`, or a model the JIT cannot run yet | A stable Rust toolchain from [rustup.rs](https://rustup.rs). These are models with a `VIEW`, a state wider than 64 words, or liveness atoms the lowering cannot translate. On Windows the rustc runner also needs the Visual Studio C++ build tools. Without `cargo` on `PATH`, such a check stops and says why it needs Rust |
 
 `warpspec doctor` (or `warpspec doctor --json`) reports what this machine has: warpspec and `tla-gpu-gen` with their versions and paths, CPU cores and whether Cranelift compiles for them, the GPU (Metal on macOS; the NVIDIA driver and NVRTC elsewhere), `cargo` and `rustc` if installed, and the cache directory. It prints a hint for each problem it finds. It exits 0 when CPU checks can run, which needs no GPU and no Rust toolchain, and exits 1 only when `tla-gpu-gen` is missing or broken or the cache directory is not writable.
@@ -186,7 +186,7 @@ Of the 191 exhaustive-search models in [tlaplus/Examples](https://github.com/tla
 - Each variable needs a finite type, from a `TypeOK`-style `x \in S` invariant or inferred from its `Init` values and widened by `Next`. A value outside its type stops the run as an encoding overflow rather than being checked wrongly.
 - Unsupported constructs stop at generation with the construct named, and full tables stop the run. The visited set and frontier must fit in GPU memory or RAM unless `--spill` (or, on the CPU, the auto-sized table) moves them to disk.
 - Liveness runs on the CPU and on Metal and holds the state graph in memory. NVIDIA GPUs check safety, and the default backend runs a model with liveness `PROPERTIES` on the CPU. Liveness under `VIEW` is refused.
-- The GPU runs the plain breadth-first search and `--simulate`. `--continue`, `--dfid`, `--checkpoint`, `--coverage`, `--dump-dot`, `--dump-states`, `VIEW`, TLC's runtime operators (`TLCGet`, `TLCSet`, `Print`) and checks on states a `CONSTRAINT` prunes run on the CPU.
+- The GPU runs the plain breadth-first search and `--simulate`. `--continue`, `--dfid`, `--checkpoint`, `--coverage`, `--dump-dot`, `--dump-states`, `VIEW` and TLC's runtime operators (`TLCGet`, `TLCSet`, `Print`) run on the CPU, as do the checks on states a `CONSTRAINT` prunes in a model whose liveness `PROPERTIES` Metal checks.
 - `POSTCONDITION` and TLC's state counters such as `TLCGet("distinct")` are refused.
 
 [docs/architecture.md](docs/architecture.md) covers the generator, the backends, the front end and the repository layout.

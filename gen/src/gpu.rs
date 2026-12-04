@@ -134,12 +134,13 @@ pub(crate) fn view(model: &Model, src: Option<&Source>, target: Target) -> Optio
     )
 }
 
-/// The blockers for `backend` behind the lowering's blocker `b`: the checks on pruned states
-/// become one per constraint, named with the checks it leaves to the CPU
+/// The blockers for `backend` behind the lowering's blocker `b`: the checks on pruned states,
+/// which the lowering keeps but the backend's liveness pass does not make, become one per
+/// constraint, named with the checks it leaves to the CPU
 pub fn lowering(backend: &str, b: Blocker, model: &Model, src: Option<&Source>) -> Vec<Blocker> {
     match b.kind {
         Kind::PrunedChecks => {
-            pruned_checks(&format!("the {backend} lowering skips"), b, model, src)
+            pruned_checks(&format!("the {backend} liveness pass skips"), b, model, src)
         }
         _ => vec![b],
     }

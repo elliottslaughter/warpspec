@@ -5,7 +5,10 @@
 //! [`warpspec_lir::ir::Module`], which the driver's own JIT compiles when it loads the module.
 //! NVRTC compiles the CUDA C++ for what this crate refuses.
 //! The kernels keep cu/bfs.cuh's names, parameters, counters and table layouts, so the host
-//! search runs them unchanged ([`kernels`] has the details)
+//! search runs them unchanged ([`kernels`] has the details), its counterexample kernels
+//! included; [`emit_simulation`] writes cu/sim.cuh's simulation kernels the same way. A model
+//! that checks the states its CONSTRAINT prunes needs the lowering that keeps those checks
+//! ([`lower_model`] picks it), whose failures the kernels report as TLC does
 //!
 //! The PTX is generated as an instruction list ([`isa`]) and printed, every model function
 //! inlined into its caller ([`lower`]). Integers keep Rust's release semantics, and what a
@@ -15,6 +18,8 @@
 mod isa;
 mod kernels;
 mod lower;
+mod sim;
+mod trace;
 mod wide;
 
 #[cfg(test)]
@@ -102,29 +107,63 @@ impl fmt::Display for Target {
     }
 }
 
-/// The PTX module of the model `m` for `target`: the kernels `ws_seed`, `ws_expand`,
-/// `ws_fingerprints`, `ws_filter` and `ws_vinsert`, or the blocker that keeps the model off
-/// this backend. The module goes through [`warpspec_lir::opt::optimize`] first, as for
-/// Cranelift, since the driver's JIT does less of that folding than NVVM. Liveness is not
-/// checked here, so `m.live` is ignored. A model that checks the states CONSTRAINT or
-/// ACTION_CONSTRAINT prunes (`Meta::pruned_checks`) is refused: its lowering dropped those
-/// checks, so a search on the kernels would pass a violation only a pruned state shows
+/// The PTX module of the model `m` for `target`: the search's kernels `ws_seed`,
+/// `ws_expand`, `ws_step`, `ws_rehash`, `ws_fingerprints`, `ws_filter` and `ws_vinsert`, and
+/// the counterexample kernels `ws_tr_eval`, `ws_tr_count` and `ws_tr_emit`, or the blocker that
+/// keeps the model off this backend. The module goes through [`warpspec_lir::opt::optimize`]
+/// first, as for Cranelift, since the driver's JIT does less of that folding than NVVM.
+/// Liveness is not checked here, so `m.live` is ignored. A model that checks the states
+/// CONSTRAINT or ACTION_CONSTRAINT prunes (`Meta::pruned_checks`) must come lowered with those
+/// checks ([`warpspec_lir::rust::lower_checking_pruned`], `Meta::pruned_lowered`), and the
+/// kernels fold their failures into the error bits as a kept state's; lowered without them it
+/// is refused, as a search on the kernels would pass a violation only a pruned state shows
 pub fn emit(m: &Module, target: Target) -> Result<String, Blocker> {
-    if m.meta.pruned_checks {
-        return Err(Blocker::pruned_checks(BACKEND));
-    }
+    refuse_dropped_checks(m)?;
     emit_skipping_pruned_checks(m, target)
 }
 
-/// [`emit`] for a model that may check pruned states, leaving those checks out: for a caller
-/// that only assembles or counts what the kernels keep, and never reports a verdict on them
+/// [`emit`] for a model that may check pruned states, whether or not its lowering kept those
+/// checks: for a caller that only assembles or counts what the kernels keep, and never
+/// reports a verdict on a model lowered without them
 pub fn emit_skipping_pruned_checks(m: &Module, target: Target) -> Result<String, Blocker> {
     let ptx = kernels::module(&warpspec_lir::opt::optimize(m), target, m.meta.symmetry)
         .map_err(|why| Blocker::construct(BACKEND, why))?;
     Ok(ptx.print())
 }
 
-/// [`emit`] for the generator's Rust model `src`, lowered first
+/// The simulation's PTX module of the model `m` for `target` (`--simulate`): cu/sim.cuh's
+/// kernels `ws_sim_start`, `ws_sim_walk`, `ws_sim_replay` and `ws_sim_init` (ptx/src/sim.rs has the
+/// details), or the blocker that keeps the model off this backend. A model that checks pruned
+/// states must come lowered with those checks, as for [`emit`]
+pub fn emit_simulation(m: &Module, target: Target) -> Result<String, Blocker> {
+    refuse_dropped_checks(m)?;
+    let ptx = sim::module(&warpspec_lir::opt::optimize(m), target)
+        .map_err(|why| Blocker::construct(BACKEND, why))?;
+    Ok(ptx.print())
+}
+
+/// [`emit`] for the generator's Rust model `src`, lowered first, with the checks on pruned
+/// states when it makes them
 pub fn emit_model(src: &str, target: Target) -> Result<String, Blocker> {
-    emit(&warpspec_lir::lower(src)?, target)
+    emit(&lower_model(src)?, target)
+}
+
+/// The generator's Rust model `src` lowered for these kernels: with the checks on the states
+/// CONSTRAINT or ACTION_CONSTRAINT prunes when it makes them, which [`emit`] and
+/// [`emit_simulation`] need, and without them otherwise, as those checks would only cost
+/// a model that has none
+pub fn lower_model(src: &str) -> Result<Module, Blocker> {
+    let m = warpspec_lir::lower(src)?;
+    if m.meta.pruned_checks {
+        return warpspec_lir::rust::lower_checking_pruned(src);
+    }
+    Ok(m)
+}
+
+/// Refuses a model whose lowering dropped the checks on pruned states it makes
+fn refuse_dropped_checks(m: &Module) -> Result<(), Blocker> {
+    if m.meta.pruned_checks && !m.meta.pruned_lowered {
+        return Err(Blocker::pruned_checks(BACKEND));
+    }
+    Ok(())
 }

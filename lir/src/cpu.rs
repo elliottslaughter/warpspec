@@ -38,7 +38,7 @@ pub fn lower_cpu(src: &str, name: &str) -> Result<CpuLowered, Blocker> {
             l.meta().map_err(|why| no_atoms(&why))?,
         )),
     };
-    let meta = ModelMeta::new(name, &module.meta, liveness, module.widest_int());
+    let meta = ModelMeta::new(name, &module, liveness);
     if meta.words > MAX_WORDS {
         return Err(Blocker::new(
             Kind::Capacity,

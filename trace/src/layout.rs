@@ -616,16 +616,7 @@ impl Layout {
     /// `state` as TLC prints a state: one `/\ name = value` line per variable, or just
     /// `name = value` for a lone variable
     pub fn fmt_state(&self, state: &[u64]) -> String {
-        let vars = self.decode(state);
-        let lone = vars.len() == 1;
-        let lines: Vec<String> = vars
-            .iter()
-            .map(|(n, v)| {
-                let prefix = if lone { "" } else { "/\\ " };
-                format!("{prefix}{n} = {v}")
-            })
-            .collect();
-        lines.join("\n")
+        crate::render::fmt_vars(&self.decode(state))
     }
 }
 

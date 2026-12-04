@@ -9,13 +9,13 @@ use warpspec_lir::Dialect;
 use warpspec_metal::Model;
 use warpspec_metal::sim::{CHUNK, ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, Options, Simulator};
 use warpspec_metal::trace::Tracer;
+use warpspec_trace::{End, Target, label};
 
 fn lowered(name: &str) -> Model {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../model/gen/{name}.rs"));
     let src = std::fs::read_to_string(&path).expect("read the model");
-    // the walks are compared with the CPU's, never judged, so a model that checks pruned states
-    // lowers too, leaving those checks out
-    let low = warpspec_lir::lower_model_skipping_pruned_checks(&src, name, Dialect::Msl)
+    // with the checks on the states a constraint prunes, as the CPU runner walks them
+    let low = warpspec_lir::lower_model(&src, name, Dialect::Msl)
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     Model {
         meta: low.meta,
@@ -67,7 +67,7 @@ fn walks_the_cpu_s_behaviors() {
     );
     assert_eq!(states.len() as u64, failed.steps + 1);
     let mut tracer = Tracer::new(&model).expect("the trace kernels compile");
-    let path = warpspec_trace::label(&mut tracer, states, Some(failed.code))
+    let path = warpspec_trace::label(&mut tracer, states, Target::Invariant(failed.code))
         .expect("every step is an action");
     assert_eq!(path.states.len(), 27);
     assert_eq!(path.slots.len(), 26);
@@ -97,7 +97,7 @@ fn deadlocks_and_overflows_stop_the_walk() {
     assert_eq!((failed.err, failed.code), (ERR_DEADLOCK, 0));
     let (states, _) = sim.replay(&o, failed.id, failed.steps + 1).unwrap();
     let mut tracer = Tracer::new(&model).unwrap();
-    let path = warpspec_trace::label(&mut tracer, states, None).unwrap();
+    let path = warpspec_trace::label(&mut tracer, states, Target::Deadlock).unwrap();
     assert_eq!(path.states.len() as u64, failed.steps + 1);
     // without the deadlock check every behavior ends at the deadlocked state
     let off = sim
@@ -118,12 +118,11 @@ fn deadlocks_and_overflows_stop_the_walk() {
     // that overflows there, as the CPU runner's trace names it
     let (states, _) = sim.replay(&o, failed.id, failed.steps + 1).unwrap();
     let mut tracer = Tracer::new(&model).unwrap();
-    let path = warpspec_trace::label(&mut tracer, states, None).unwrap();
-    let last = path.states.last().unwrap();
-    assert_eq!(last, &vec![2]);
-    let slot = tracer.overflow_slot(last).unwrap();
-    assert_eq!(slot, Some(1));
-    assert_eq!(tracer.overflow_slot(&[0]).unwrap(), None);
+    let path = warpspec_trace::label(&mut tracer, states, Target::Overflow).unwrap();
+    assert_eq!(path.states.last(), Some(&vec![2]));
+    assert_eq!(path.end, End::Overflow(1));
+    // x = 0 has no successor that overflows
+    assert!(label(&mut tracer, vec![vec![0]], Target::Overflow).is_err());
 }
 
 #[test]
@@ -174,7 +173,8 @@ fn a_replay_spans_dispatches_as_the_run_walks() {
     assert_eq!((steps, max_depth), (25097, 100));
     assert_eq!(generated + model.meta.init_generated, 156050);
     let mut tracer = Tracer::new(&model).unwrap();
-    let path = warpspec_trace::label(&mut tracer, deepest.unwrap(), None)
+    // a walk that ran to its depth ends at its last state, as a deadlocked one does
+    let path = warpspec_trace::label(&mut tracer, deepest.unwrap(), Target::Deadlock)
         .expect("every step is an action");
     assert_eq!(path.slots.len(), 100);
     // a shorter replay is the same walk's prefix

@@ -16,6 +16,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 warpspec-lir = { path = "../lir" }
 warpspec-ptx = { path = "../ptx" }
+warpspec-trace = { path = "../trace" }
 
 [dev-dependencies]
 tempfile = "3"

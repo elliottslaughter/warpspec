@@ -3,8 +3,9 @@
 //! model (model/gen, and ptx/fixtures for what model/gen lacks, such as 128-bit integers)
 //! each entry point on reachable states and on those states with random bits flipped, then
 //! whole searches through the real kernels, with the exact visited table and with the compact
-//! set. `WARPSPEC_PTX_MODELS`, directories of generated models separated as PATH is, adds
-//! models too large to check in, such as WideSeq's
+//! set; [`trace_sim`] runs the pruned checks, the counterexample kernels and the
+//! simulation's. `WARPSPEC_PTX_MODELS`, directories of generated models separated as PATH is,
+//! adds models too large to check in, such as WideSeq's
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -15,7 +16,7 @@ use warpspec_lir::ir::{Int, Module};
 
 use crate::Target;
 use crate::isa::{Body, Class, Function, Inst, It, Kind, Module as Ptx, Reg, Src};
-use crate::kernels::{ERR_DEADLOCK, ERR_INVARIANT, ERR_TABLE_FULL, abi};
+use crate::kernels::{ERR_DEADLOCK, ERR_ENCODING, ERR_INVARIANT, ERR_TABLE_FULL, abi};
 use crate::lower::{DataSet, ModuleCx, Val, reg_bits, translate};
 use crate::test_support::{Machine, Stop};
 use crate::wide;
@@ -30,8 +31,6 @@ mod curated;
 #[allow(dead_code)]
 #[path = "../../lir/tests/diff_fuzz/random.rs"]
 mod random;
-
-const ERR_ENCODING: u64 = crate::lower::ERR_ENCODING;
 
 fn models() -> Vec<(String, Module)> {
     let rs_in = |dir: &Path| -> Vec<PathBuf> {
@@ -96,12 +95,17 @@ fn scalar(v: &Value) -> u64 {
     v.bits().expect("a scalar") as u64
 }
 
+mod trace_sim;
+
 /// What `successors` reports, as the interpreter runs it
 #[derive(Default)]
 struct Rec {
     generated: u64,
     overflow: bool,
     emitted: Vec<Vec<u64>>,
+    /// The codes of the failed checks on pruned successors, which only a module lowered with
+    /// those checks reports
+    pruned: Vec<u32>,
 }
 
 impl interp::Sink for Rec {
@@ -115,8 +119,8 @@ impl interp::Sink for Rec {
         self.emitted.push(words(&s));
     }
 
-    fn pruned(&mut self, _: u32) {
-        unreachable!("a model lowered without its pruned checks reports no pruned state")
+    fn pruned(&mut self, code: u32) {
+        self.pruned.push(code);
     }
 }
 
@@ -237,7 +241,7 @@ fn ptx_outcome(p: &Ptx, w: u64, flags: u64, s: &[u64]) -> Outcome {
     let emitted = RefCell::new(Vec::new());
     let mut mc = Machine::new(p);
     mc.hook(
-        crate::lower::EMIT_FN,
+        crate::kernels::EMIT_FN,
         Box::new(|_, args| {
             let mut e = emitted.borrow_mut();
             e.push(args[5..].to_vec());
@@ -310,7 +314,8 @@ fn interp_search(m: &Module, it: &Interp, limit: u64, deadlock: bool) -> Vec<Opt
     let w = m.meta.words as usize;
     let mut table = HashSet::new();
     let mut st = [0u64; 5];
-    let mut inv = 0u64;
+    // shared by the emit closure and the pruned checks, which fold into it alike
+    let inv = std::cell::Cell::new(0u64);
     let mut levels = Vec::new();
     let mut cur: Vec<Vec<u64>> = m.meta.init.chunks(w).map(<[u64]>::to_vec).collect();
     let mut seeding = true;
@@ -332,7 +337,7 @@ fn interp_search(m: &Module, it: &Interp, limit: u64, deadlock: bool) -> Vec<Opt
             let c = scalar(&c);
             if c != 0 {
                 st[3] |= ERR_INVARIANT;
-                inv = if inv == 0 { c } else { inv.min(c) };
+                inv.set(if inv.get() == 0 { c } else { inv.get().min(c) });
             }
             next.extend(t);
             true
@@ -354,6 +359,17 @@ fn interp_search(m: &Module, it: &Interp, limit: u64, deadlock: bool) -> Vec<Opt
             if rec.overflow {
                 st[3] |= ERR_ENCODING;
             }
+            // a pruned successor's failure, as host/src/generated.rs PrunedFail folds it
+            let (trunc, prop) = (m.meta.pruned_truncated, m.meta.pruned_property);
+            for c in rec.pruned {
+                if trunc != 0 && c == trunc {
+                    st[3] |= ERR_ENCODING;
+                } else if c & prop == 0 {
+                    st[3] |= ERR_INVARIANT;
+                    let c = u64::from(c);
+                    inv.set(if inv.get() == 0 { c } else { inv.get().min(c) });
+                }
+            }
             if scalar(&n) == 0 && deadlock {
                 st[3] |= ERR_DEADLOCK;
             }
@@ -369,8 +385,8 @@ fn interp_search(m: &Module, it: &Interp, limit: u64, deadlock: bool) -> Vec<Opt
             return levels;
         }
         seeding = false;
-        if inv != 0 {
-            st[4] = 0xffff_ffff - inv;
+        if inv.get() != 0 {
+            st[4] = 0xffff_ffff - inv.get();
         }
         levels.push(Some((st, next.clone())));
         if st[3] != 0 || next.is_empty() || table.len() as u64 >= limit {
@@ -803,22 +819,6 @@ fn targets_parse_to_the_nearest_known_arch() {
     assert_eq!(t("sm_88"), Some((87, (7, 4))));
     assert_eq!(t("sm_61"), None);
     assert_eq!(t("gfx90a"), None);
-}
-
-/// The lowering drops the checks of the states CONSTRAINT prunes, so a search on the kernels
-/// would pass the violation TLC finds on pruned x = 4
-#[test]
-fn pruned_state_checks_are_a_blocker() {
-    let src = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../model/gen/trace_pruned.rs"),
-    )
-    .expect("read the model");
-    let m = warpspec_lir::lower(&src).expect("lowers");
-    assert!(m.meta.pruned_checks);
-    let target = Target::new(89).expect("sm_89");
-    let b = crate::emit(&m, target).expect_err("a blocker");
-    assert_eq!(b.kind, warpspec_lir::gpu::Kind::PrunedChecks);
-    assert!(crate::emit_skipping_pruned_checks(&m, target).is_ok());
 }
 
 /// A model that packs a variable into 128 bits emits PTX whose 128-bit arithmetic goes

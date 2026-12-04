@@ -188,6 +188,25 @@ pub(crate) fn read_stats(b: &Buffer) -> Stats {
     }
 }
 
+/// What Init's pruned states fail, which no kernel sees: TLC checks them with Init's kept
+/// states, so a failure stops the search after level 0 as a kept initial state's would
+pub(crate) fn init_pruned_stop(m: &crate::ModelMeta) -> Stop {
+    m.pruned
+        .codes()
+        .map_or(Stop { err: 0, inv: 0 }, |c| c.init_failure())
+}
+
+/// The models whose kernels check what TLC checks: one lowered without its checks on pruned
+/// states would pass a state TLC fails
+pub(crate) fn checks_pruned(m: &crate::ModelMeta) -> Result<()> {
+    if matches!(m.pruned, warpspec_lir::meta::Pruned::Skipped) {
+        bail!(
+            "the model's kernels skip the checks TLC makes on the states its CONSTRAINT or ACTION_CONSTRAINT prunes; generate it again with this warpspec"
+        );
+    }
+    Ok(())
+}
+
 /// Checked byte size of `n` states of `words` words
 pub(crate) fn state_bytes(n: u64, words: usize) -> Result<usize> {
     usize::try_from(n)
@@ -199,6 +218,7 @@ pub(crate) fn state_bytes(n: u64, words: usize) -> Result<usize> {
 
 /// Compiles `model` and searches its state space
 pub fn run(model: &Model, opts: &Options) -> Result<Outcome> {
+    checks_pruned(&model.meta)?;
     let range = MIN_SLOTS_LOG2..=MAX_SLOTS_LOG2;
     if !range.contains(&opts.slots_log2) || !range.contains(&opts.max_slots_log2) {
         bail!(
@@ -265,7 +285,16 @@ pub fn run(model: &Model, opts: &Options) -> Result<Outcome> {
             .slice_mut::<u64>(model.meta.init.len())
             .copy_from_slice(&model.meta.init);
         ctl.slice_mut::<u32>(CTL_WORDS).fill(0);
-        stats.slice_mut::<u32>(STATS_WORDS).fill(0);
+        let st = stats.slice_mut::<u32>(STATS_WORDS);
+        st.fill(0);
+        // the seed level's error bits and invariant key, as the kernels keep them
+        let init = init_pruned_stop(&model.meta);
+        st[6] = init.err as u32;
+        st[7] = if init.inv == 0 {
+            0
+        } else {
+            u32::MAX - init.inv
+        };
     }
     let setup_s = t_setup.elapsed().as_secs_f64();
 

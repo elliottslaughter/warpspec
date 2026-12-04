@@ -27,9 +27,8 @@ fn nvrtc() -> Option<Nvrtc> {
 fn lowered(name: &str) -> Model {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../model/gen/{name}.rs"));
     let src = std::fs::read_to_string(&path).expect("read the model");
-    // the walks are compared with the CPU's, never judged, so a model that checks pruned states
-    // lowers too, leaving those checks out
-    let low = warpspec_lir::lower_model_skipping_pruned_checks(&src, name, Dialect::Cuda)
+    // with the checks on the states a constraint prunes, as the CPU runner walks them
+    let low = warpspec_lir::lower_model(&src, name, Dialect::Cuda)
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     Model {
         meta: low.meta,

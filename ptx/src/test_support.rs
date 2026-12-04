@@ -535,6 +535,7 @@ impl<'m, 'h> Machine<'m, 'h> {
                         Atom::Add => old.wrapping_add(x),
                         Atom::Or => old | x,
                         Atom::Max => old.max(x),
+                        Atom::Min => old.min(x),
                         Atom::Cas => {
                             let c = c.ok_or_else(|| Stop::Undefined("cas: no value".into()))?;
                             if old == x {

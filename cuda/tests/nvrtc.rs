@@ -5,11 +5,13 @@
 use warpspec_cuda::compile::{CompileError, compile, options};
 use warpspec_cuda::driver::Image;
 use warpspec_cuda::nvrtc::{Nvrtc, NvrtcError};
-use warpspec_cuda::{Model, ModelMeta};
+use warpspec_cuda::{Model, ModelMeta, Program};
 
 /// Two counters that each step up to 3, the shape of the generator's CUDA output
 const TOY: &str = r#"
 WS_CONST bool CHECK_DEADLOCK = true;
+WS_CONST ws_u32 PRUNED_PROPERTY = 0u;
+WS_CONST ws_u32 PRUNED_TRUNCATED = 0u;
 
 template <typename S> WS_FN ws_u32 successors(const State& s, S& sink) {
     ws_u32 n = 0;
@@ -21,6 +23,20 @@ template <typename S> WS_FN ws_u32 successors(const State& s, S& sink) {
             sink.emit(t);
             n++;
         }
+    }
+    return n;
+}
+
+// what the trace kernels expand with: the same successors, each with the slot that built it
+template <typename F> WS_FN ws_u32 traced_successors(const State& s, F& f) {
+    ws_u32 n = 0;
+    for (ws_u32 i = 0; i < 2; i++) {
+        if (s[i] < 3) {
+            State t = s;
+            t[i] = ws_wadd(t[i], (ws_u64)1);
+            f.emit(i, t);
+        }
+        n++;
     }
     return n;
 }
@@ -37,7 +53,7 @@ WS_FN ws_u64 fingerprint(const State& s) {
 }
 "#;
 
-const KERNELS: [&str; 7] = [
+const KERNELS: [&str; 10] = [
     "ws_seed",
     "ws_expand",
     "ws_step",
@@ -45,6 +61,9 @@ const KERNELS: [&str; 7] = [
     "ws_fingerprints",
     "ws_filter",
     "ws_vinsert",
+    "ws_tr_eval",
+    "ws_tr_count",
+    "ws_tr_emit",
 ];
 
 fn nvrtc() -> Option<Nvrtc> {
@@ -79,7 +98,7 @@ fn toy() -> Model {
             inv_overflow: 0,
             liveness: None,
             runtime: None,
-            pruned_checks: false,
+            pruned: Default::default(),
             symmetry: false,
             int_bits: 64,
         },
@@ -189,8 +208,36 @@ fn compiles_the_wide_and_narrow_integer_helpers() {
     let (real, _) = targets(&nvrtc);
     let mut model = toy();
     model.cu = model.cu.replace(
-        "WS_FN ws_u32 invariants_hold(const State& s) { return s[0] + s[1] <= 6 ? 0u : 1u; }",
-        "WS_FN ws_u32 invariants_hold(const State& s) {
+        "// what the trace kernels expand with: the same successors, each with the slot that built it
+template <typename F> WS_FN ws_u32 traced_successors(const State& s, F& f) {
+    ws_u32 n = 0;
+    for (ws_u32 i = 0; i < 2; i++) {
+        if (s[i] < 3) {
+            State t = s;
+            t[i] = ws_wadd(t[i], (ws_u64)1);
+            f.emit(i, t);
+        }
+        n++;
+    }
+    return n;
+}
+
+WS_FN ws_u32 invariants_hold(const State& s) { return s[0] + s[1] <= 6 ? 0u : 1u; }",
+        "// what the trace kernels expand with: the same successors, each with the slot that built it
+template <typename F> WS_FN ws_u32 traced_successors(const State& s, F& f) {
+    ws_u32 n = 0;
+    for (ws_u32 i = 0; i < 2; i++) {
+        if (s[i] < 3) {
+            State t = s;
+            t[i] = ws_wadd(t[i], (ws_u64)1);
+            f.emit(i, t);
+        }
+        n++;
+    }
+    return n;
+}
+
+WS_FN ws_u32 invariants_hold(const State& s) {
     ws_u128 x = ((ws_u128)s[0] << 64) | s[1];
     ws_u32 bits = ws_count_ones(x) + ws_trailing_zeros(x) + ws_leading_zeros((ws_i128)x);
     ws_i16 p = ws_wmul((ws_i16)s[0], (ws_i16)s[1]);
@@ -229,5 +276,39 @@ fn refuses_a_target_nvrtc_does_not_support() {
         }
         Err(e) => panic!("{e}"),
         Ok(_) => panic!("NVRTC compiled for sm_10"),
+    }
+}
+
+/// A model whose CONSTRAINT prunes states TLC still checks compiles as the generator lowers
+/// it: the search's sink folds `sink.pruned`, the trace kernels record the failing pruned
+/// successors with their cursors, and the walks rank a pruned failure against the kept ones
+#[test]
+fn compiles_a_model_that_checks_its_pruned_states() {
+    let Some(nvrtc) = nvrtc() else { return };
+    let (_, virt) = targets(&nvrtc);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for name in ["trace_pruned", "trace_pruned_init", "lm_c6"] {
+        let src = std::fs::read_to_string(root.join(format!("model/gen/{name}.rs"))).unwrap();
+        let low = warpspec_lir::lower_model(&src, name, warpspec_lir::Dialect::Cuda)
+            .unwrap_or_else(|b| panic!("{name}: {b}"));
+        assert!(low.code.contains(".pruned("), "{name}");
+        let model = Model {
+            meta: low.meta,
+            cu: low.code,
+        };
+        for program in [Program::Search, Program::Simulate] {
+            let compiled = nvrtc
+                .compile(&model.program_source(program), "m.cu", &options(&virt))
+                .unwrap_or_else(|e| panic!("{name} {program:?}: {e}"));
+            let ptx = compiled.ptx.expect("PTX");
+            let entries: &[&str] = match program {
+                Program::Search => &["ws_expand", "ws_tr_count", "ws_tr_emit"],
+                Program::Simulate => &["ws_sim_walk", "ws_sim_replay"],
+            };
+            for k in entries {
+                assert!(ptx.contains(&format!(".entry {k}(")), "{name}: no {k}");
+            }
+            assert_no_calls(&ptx);
+        }
     }
 }

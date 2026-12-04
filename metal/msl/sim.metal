@@ -8,7 +8,8 @@
 // (from 0) replaces the pick with chance 1 / (j + 1), the first with no draw. A step needs no
 // room for its successors, and the CPU walks the same behaviors from the same seed
 //
-// A walk checks the invariants of every successor it keeps, an overflow computing one, and
+// A walk checks the invariants of every successor it keeps and the checks TLC still makes on
+// the ones the CONSTRAINT prunes (sink.pruned), an overflow computing one, and
 // deadlock at a state with no successor kept, before it picks; the lowest invariant code
 // wins, as across a level. A chunk's walks advance `seg` steps a dispatch, keeping their
 // state between dispatches, so a deep walk never holds one command buffer for long. A failing
@@ -85,6 +86,8 @@ struct SimSink {
     uint kept;
     uint gen;
     uint code;
+    // the lowest invariant code a pruned successor failed with, or 0
+    uint pcode;
     bool ovf;
 
     void generated() {
@@ -93,6 +96,16 @@ struct SimSink {
 
     void overflow() {
         ovf = true;
+    }
+
+    // TLC's simulator checks the successors the CONSTRAINT prunes too; a sequence cut short
+    // there holds no value to check, which stops the walk as an overflow
+    void pruned(uint c) {
+        if (PRUNED_TRUNCATED != 0u && c == PRUNED_TRUNCATED) {
+            ovf = true;
+        } else if ((c & PRUNED_PROPERTY) == 0u && (pcode == 0 || c < pcode)) {
+            pcode = c;
+        }
     }
 
     void emit(thread const State& t) {
@@ -114,25 +127,30 @@ inline uint ws_sim_step(thread State& s, thread Walk& w, bool deadlock) {
     k.kept = 0;
     k.gen = 0;
     k.code = 0;
+    k.pcode = 0;
     k.ovf = false;
     uint n = successors(s, k);
     w.rng = k.rng;
     w.generated += ulong(k.gen);
+    // the lowest code over the kept successors and the pruned ones, a kept one first on a tie
+    bool pruned_bad = k.pcode != 0 && (k.code == 0 || k.pcode < k.code);
+    uint code = pruned_bad ? k.pcode : k.code;
     uint err = 0;
     if (k.ovf) {
         err |= SIM_ERR_ENCODING;
     }
-    if (k.code != 0) {
+    if (code != 0) {
         err |= SIM_ERR_INVARIANT;
     }
     // a successor that failed to evaluate leaves the expansion unknown, so no successor kept
-    // is no deadlock then; TLC's simulator reports one where the CONSTRAINT prunes them all
-    if ((n == 0 || k.kept == 0) && !k.ovf && deadlock) {
+    // is no deadlock then; TLC's simulator reports one where the CONSTRAINT prunes them all,
+    // unless a pruned one failed a check first
+    if ((n == 0 || k.kept == 0) && !k.ovf && !pruned_bad && deadlock) {
         err |= SIM_ERR_DEADLOCK;
     }
     if (err != 0) {
         w.err = err;
-        w.code = k.code;
+        w.code = code;
         return SIM_FAILED;
     }
     if (k.kept == 0) {

@@ -38,11 +38,106 @@ pub struct ModelMeta {
     /// `Print` or `PrintT`; absent from the metadata of every other model
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Runtime>,
-    /// Whether the model checks the states CONSTRAINT or ACTION_CONSTRAINT prunes, which the
-    /// lowered code skips: a backend that runs it must make those checks itself, as the
-    /// Cranelift JIT does lowering the Rust model again, or refuse the model; absent when false
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub pruned_checks: bool,
+    /// The checks TLC makes on the states CONSTRAINT or ACTION_CONSTRAINT prunes, and whether
+    /// the lowered code makes them; [`Pruned::None`] for a model without any, and absent then
+    #[serde(default, skip_serializing_if = "Pruned::is_none")]
+    pub pruned: Pruned,
+}
+
+/// The checks a model makes on the states CONSTRAINT or ACTION_CONSTRAINT prunes, as the
+/// lowered code has them
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Pruned {
+    /// The model has no such checks
+    #[default]
+    None,
+    /// It has them, and the lowered code skips them, so a backend that searches with it would
+    /// pass a violation only a pruned state shows: a host refuses it
+    Skipped,
+    /// The lowered code makes them, reporting each failure to its sink's `pruned`
+    Checked(PrunedCodes),
+}
+
+impl Pruned {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Pruned::None)
+    }
+
+    /// The codes, for a model whose lowered code checks pruned states
+    pub fn codes(&self) -> Option<&PrunedCodes> {
+        match self {
+            Pruned::Checked(c) => Some(c),
+            Pruned::None | Pruned::Skipped => None,
+        }
+    }
+}
+
+/// How the codes of failed checks on pruned states read (host/src/generated.rs `PrunedFail`)
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrunedCodes {
+    /// Init's states the CONSTRAINT prunes that fail a check, one code each
+    pub init: Vec<u32>,
+    /// The flag set in the code of a failed PROPERTY conjunct rather than an invariant
+    pub property: u32,
+    /// The code of a successor whose sequence its slot cut short, 0 when no slot does
+    pub truncated: u32,
+    /// The words of the family cursor a pruned successor's trace record carries
+    #[serde(default = "one")]
+    pub cursor_words: usize,
+}
+
+fn one() -> usize {
+    1
+}
+
+/// A failed check on a pruned state, parsed from its nonzero code
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrunedFail {
+    /// An `invariants_hold` code
+    Invariant(u32),
+    /// A PROPERTY conjunct, which only the liveness pass checks
+    Property,
+    /// A sequence cut short at its capacity, which stops a run as an encoding overflow
+    Truncated,
+}
+
+impl PrunedCodes {
+    /// The failure the nonzero `code` names
+    pub fn parse(&self, code: u32) -> PrunedFail {
+        if self.truncated != 0 && code == self.truncated {
+            PrunedFail::Truncated
+        } else if code & self.property == 0 {
+            PrunedFail::Invariant(code)
+        } else {
+            PrunedFail::Property
+        }
+    }
+
+    /// What Init's pruned states fail, as a search folds them into its first level: error bits
+    /// (1 for an invariant, 4 for a sequence cut short) and the lowest invariant code
+    pub fn init_failure(&self) -> Stop {
+        let mut stop = Stop { err: 0, inv: 0 };
+        for &c in &self.init {
+            match self.parse(c) {
+                PrunedFail::Invariant(c) => {
+                    stop.err |= 1;
+                    stop.inv = first_failure(stop.inv, c);
+                }
+                PrunedFail::Truncated => stop.err |= 4,
+                PrunedFail::Property => {}
+            }
+        }
+        stop
+    }
+}
+
+/// The failure of two invariant codes that a run reports: the lowest, 0 being none
+pub fn first_failure(a: u32, b: u32) -> u32 {
+    match (a, b) {
+        (0, x) | (x, 0) => x,
+        (a, b) => a.min(b),
+    }
 }
 
 /// What the runner needs to know of a model that calls the checker's runtime
@@ -206,9 +301,10 @@ impl std::fmt::Display for InvFailure {
 }
 
 impl ModelMeta {
-    /// The metadata of a lowered module, named `name` in reports, whose PROPERTIES need
-    /// `liveness` and whose widest integer is `int_bits` wide
-    pub fn new(name: &str, m: &crate::ir::Meta, liveness: Option<Liveness>, int_bits: u32) -> Self {
+    /// The metadata of the lowered module `module`, named `name` in reports, whose PROPERTIES
+    /// need `liveness`
+    pub fn new(name: &str, module: &crate::ir::Module, liveness: Option<Liveness>) -> Self {
+        let m = &module.meta;
         Self {
             name: name.to_string(),
             words: m.words as usize,
@@ -220,11 +316,20 @@ impl ModelMeta {
             inv_overflow: m.inv_overflow,
             liveness,
             symmetry: m.symmetry,
-            int_bits,
+            int_bits: module.widest_int(),
             runtime: m.runtime.then_some(Runtime {
                 one_worker: m.one_worker,
             }),
-            pruned_checks: m.pruned_checks,
+            pruned: match (m.pruned_checks, m.pruned_lowered) {
+                (false, _) => Pruned::None,
+                (true, false) => Pruned::Skipped,
+                (true, true) => Pruned::Checked(PrunedCodes {
+                    init: m.init_pruned.clone(),
+                    property: m.pruned_property,
+                    truncated: m.pruned_truncated,
+                    cursor_words: crate::traced::cursor_words(module),
+                }),
+            },
         }
     }
 
@@ -243,6 +348,15 @@ impl ModelMeta {
                 }),
             };
             o.insert("liveness".into(), liveness);
+        }
+        // a generator that predates the GPU's checks of pruned states wrote whether the model
+        // has them, which its lowering skipped
+        if let Some(o) = json.as_object_mut()
+            && !o.contains_key("pruned")
+            && let Some(had) = o.remove("pruned_checks")
+            && had.as_bool() == Some(true)
+        {
+            o.insert("pruned".into(), serde_json::json!("skipped"));
         }
         serde_json::from_value(json)
     }
@@ -311,7 +425,7 @@ mod tests {
             inv_overflow: 1 << 29,
             liveness: None,
             runtime: None,
-            pruned_checks: false,
+            pruned: Pruned::None,
             symmetry: false,
             int_bits: 64,
         }

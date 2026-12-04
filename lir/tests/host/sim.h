@@ -6,13 +6,30 @@
 
 int main() {
     unsigned long long n_init = WS_NINIT;
-    // TLC checks every initial state before it walks from any
+    // TLC checks every initial state before it walks from any, the CONSTRAINT's pruned ones
+    // included, which fail only below the lowest kept one's code
+    unsigned long long at = 0;
+    unsigned code = 0;
     for (unsigned long long i = 0; i < n_init; i++) {
         unsigned c = invariants_hold(ws_load(ws_init_words + i * WS_W));
-        if (c != 0) {
-            printf("{\"init_failure\":%llu,\"code\":%u}\n", i, c);
-            return 0;
+        if (c != 0 && (code == 0 || c < code)) {
+            at = i;
+            code = c;
         }
+    }
+    bool pruned = false;
+    for (unsigned long long j = 0; j < WS_NINIT_PRUNED; j++) {
+        unsigned c = ws_init_pruned[j];
+        bool inv = c != 0 && !(PRUNED_TRUNCATED != 0u && c == PRUNED_TRUNCATED) && (c & PRUNED_PROPERTY) == 0u;
+        if (inv && (code == 0 || c < code)) {
+            at = j;
+            code = c;
+            pruned = true;
+        }
+    }
+    if (code != 0) {
+        printf("{\"%s\":%llu,\"code\":%u}\n", pruned ? "init_pruned" : "init_failure", at, code);
+        return 0;
     }
     unsigned long long seed_mix = ws_mix(WS_SIM_SEED);
     unsigned long long completed = 0, steps = 0, generated = 0, max_depth = 0;

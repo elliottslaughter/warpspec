@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use warpspec_lir::gpu::Kind;
+use warpspec_lir::meta::Pruned;
 use warpspec_lir::{Dialect, emit, lower, lower_model, lower_model_skipping_pruned_checks};
 
 fn root() -> PathBuf {
@@ -61,42 +62,51 @@ fn every_model_lowers_to_both_dialects() {
     );
 }
 
-/// A model that checks the states a CONSTRAINT prunes, as TLC does, lowers only with those
-/// checks left out, so `lower_model` refuses it for both GPU dialects rather than give code
-/// that would pass a violation only a pruned state shows
+/// A model that checks the states a CONSTRAINT prunes, as TLC does, lowers for both GPU
+/// dialects with those checks (`sink.pruned`) and the codes the host parses them with; only
+/// Metal's liveness pass, which does not check them, keeps such a model off its GPU
 #[test]
-fn pruned_state_checks_keep_a_model_off_the_gpu() {
+fn pruned_state_checks_lower_for_the_gpu() {
     // TracePruned fails Inv only on a successor the CONSTRAINT prunes, PrunedStartInv only on
     // an initial state it prunes, and MCLamportMutex's CONSTRAINT prunes states it checks
-    for name in ["trace_pruned", "trace_pruned_init", "lm_c6"] {
+    for (name, init) in [
+        ("trace_pruned", &[][..]),
+        ("trace_pruned_init", &[1][..]),
+        ("lm_c6", &[][..]),
+    ] {
         let src = model(name);
         assert!(lower(&src).expect("lowers").meta.pruned_checks, "{name}");
         for d in [Dialect::Msl, Dialect::Cuda] {
-            let b = lower_model(&src, name, d).expect_err(name);
-            assert_eq!(b.kind, Kind::PrunedChecks, "{name} {d:?}");
-            assert_eq!(b.kind_name(), "pruned_checks");
-            assert!(
-                b.reason
-                    .contains(&format!("the {} backend does not check them", d.backend())),
-                "{b}"
-            );
-            let low = lower_model_skipping_pruned_checks(&src, name, d).expect(name);
-            assert!(!low.code.to_lowercase().contains("pruned"), "{name} {d:?}");
+            let low = lower_model(&src, name, d).expect(name);
+            let Pruned::Checked(codes) = &low.meta.pruned else {
+                panic!("{name} {d:?}: {:?}", low.meta.pruned)
+            };
+            assert_eq!(codes.init, init, "{name} {d:?}");
+            assert_eq!((codes.property, codes.cursor_words), (1 << 28, 1));
+            // the model reports its pruned successors, and the trace kernels' successors too
+            assert!(low.code.contains(".pruned("), "{name} {d:?}");
+            let skipped = lower_model_skipping_pruned_checks(&src, name, d).expect(name);
+            assert!(!skipped.code.contains(".pruned("), "{name} {d:?}");
         }
     }
     // without a constraint nothing is pruned, and the model lowers as before
     let src = model("trace_diehard");
     assert!(!lower(&src).expect("lowers").meta.pruned_checks);
-    assert!(lower_model(&src, "trace_diehard", Dialect::Cuda).is_ok());
+    let low = lower_model(&src, "trace_diehard", Dialect::Cuda).expect("lowers");
+    assert_eq!(low.meta.pruned, Pruned::None);
 
-    // a failing initial state the CONSTRAINT prunes is enough on its own
-    let init_only = src.replace(
-        "pub const INIT_PRUNED: &[u32] = &[];",
-        "pub const INIT_PRUNED: &[u32] = &[1];",
-    );
-    assert_ne!(init_only, src);
-    let b = lower_model(&init_only, "init_only", Dialect::Msl).expect_err("a pruned initial state");
+    // Metal's liveness pass checks no pruned state, so a model with temporal PROPERTIES stays
+    // off Metal; CUDA has no liveness pass, so its liveness goes to the CPU apart
+    let src = model("pruned_seq_prop");
+    let b = lower_model(&src, "pruned_seq_prop", Dialect::Msl).expect_err("Metal's liveness");
     assert_eq!(b.kind, Kind::PrunedChecks);
+    assert!(
+        b.reason
+            .contains("the Metal liveness pass does not check them"),
+        "{b}"
+    );
+    assert!(b.hint.contains("--skip-liveness"), "{b}");
+    assert!(lower_model(&src, "pruned_seq_prop", Dialect::Cuda).is_ok());
 }
 
 /// Builds the model's MSL for the host with `tests/host/bfs.h` and gives the search's JSON line

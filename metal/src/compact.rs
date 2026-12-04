@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::bfs::{
     Args, CTL_N, CTL_WORDS, ERR_FRONTIER_FULL, ERR_TABLE_FULL, MAX_SLOTS_LOG2, MIN_SLOTS_LOG2,
-    STATS_WORDS, Totals, bytes_of, read_stats, state_bytes,
+    STATS_WORDS, Totals, bytes_of, checks_pruned, init_pruned_stop, read_stats, state_bytes,
 };
 use crate::runtime::{Arg, Buffer, Gpu, Kernel, Library};
 use crate::spill::{
@@ -458,6 +458,7 @@ impl Engine for Metal<'_> {
 
 /// Compiles `model` with the compact kernels and searches it
 pub fn run(model: &Model, opts: &Options) -> Result<Outcome> {
+    checks_pruned(&model.meta)?;
     if !(cset::MIN_NB..=1 << 32).contains(&opts.buckets) {
         bail!("--compact takes {}..=2^32 buckets", cset::MIN_NB);
     }
@@ -513,9 +514,14 @@ pub fn run(model: &Model, opts: &Options) -> Result<Outcome> {
     let setup_s = t_setup.elapsed().as_secs_f64();
 
     let start = Instant::now();
+    let init_pruned = init_pruned_stop(&model.meta);
     let shape = Shape {
         init: &model.meta.init,
         init_generated: model.meta.init_generated,
+        init_faults: Faults {
+            err: init_pruned.err,
+            inv: init_pruned.inv,
+        },
     };
     let searched = spill::search(&mut eng, &shape, spill.as_ref(), threads, opts.levels)?;
     let seconds = start.elapsed().as_secs_f64();
@@ -566,7 +572,7 @@ mod tests {
                 inv_overflow: 1 << 29,
                 liveness: None,
                 runtime: None,
-                pruned_checks: false,
+                pruned: Default::default(),
                 symmetry: false,
                 int_bits: 64,
             },

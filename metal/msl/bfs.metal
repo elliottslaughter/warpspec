@@ -5,7 +5,9 @@
 //   ulong fingerprint(thread const State& s);
 //
 // and `successors` calls sink.generated(), sink.emit(t) and sink.overflow(), the Sink of the
-// Rust models. One thread expands one frontier state. Whether a state with no successor is a
+// Rust models, and sink.pruned(code) for a successor CONSTRAINT or ACTION_CONSTRAINT pruned
+// that fails a check TLC still makes on it (the model's PRUNED_PROPERTY and PRUNED_TRUNCATED
+// read the code). One thread expands one frontier state. Whether a state with no successor is a
 // deadlock is the dispatch's `Args::deadlock`, not the model's CHECK_DEADLOCK, so
 // --no-deadlock needs no other kernels
 //
@@ -127,6 +129,17 @@ struct DevSink {
 
     void overflow() {
         err |= ERR_ENCODING;
+    }
+
+    // a pruned successor is never inserted, but its failed checks stop the search as a kept
+    // state's do; a PROPERTY conjunct is the liveness pass's
+    void pruned(uint code) {
+        if (PRUNED_TRUNCATED != 0u && code == PRUNED_TRUNCATED) {
+            err |= ERR_ENCODING;
+        } else if ((code & PRUNED_PROPERTY) == 0u) {
+            err |= ERR_INVARIANT;
+            inv = inv == 0 ? code : min(inv, code);
+        }
     }
 
     void emit(thread const State& s) {

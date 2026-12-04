@@ -20,6 +20,9 @@ constant int C_MIN = -16;
 constant int Q_MIN = -64;
 
 constant bool CHECK_DEADLOCK = false;
+// the model prunes no state, so the kernels' sinks are never handed a pruned code to read
+constant uint PRUNED_PROPERTY = 0u;
+constant uint PRUNED_TRUNCATED = 0u;
 
 inline bool active(ulong s, uint i) { return ((s >> (ACT + i)) & 1ul) != 0; }
 inline bool black(ulong s, uint i) { return ((s >> (COL + i)) & 1ul) != 0; }

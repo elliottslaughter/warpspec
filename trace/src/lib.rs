@@ -5,6 +5,7 @@
 //! - [`value`]: those values, printed as TLC prints them and as the runner's JSON
 //! - [`search`]: the shortest-trace search, over any backend's successor function
 //!   ([`search::Expand`]), and the actions along a path a random walk found ([`label`])
+//! - [`twopass`]: the host side of a GPU expansion in a count pass and an emit pass
 //! - [`render`]: a found path as TLC's counterexample text and the runner's trace JSON
 //! - [`lasso`]: a liveness counterexample as TLC's text and the runner's JSON, each step's
 //!   action found through the same successor function
@@ -16,10 +17,14 @@ pub mod lasso;
 pub mod layout;
 pub mod render;
 pub mod search;
+pub mod twopass;
 pub mod value;
 
 pub use lasso::{Lasso, render_action, render_lasso};
 pub use layout::Layout;
 pub use render::{Failure, InvKind, Rendered, render};
-pub use search::{DEFAULT_LIMIT, Expand, Expansion, Path, States, Target, label, reconstruct};
+pub use search::{
+    DEFAULT_LIMIT, End, Expand, Expansion, Path, PrunedEnd, PrunedKid, States, Target, label,
+    pruned_init, reconstruct,
+};
 pub use value::Val;

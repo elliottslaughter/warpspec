@@ -32,11 +32,21 @@ fn driver(meta: &ModelMeta) -> String {
     if init.is_empty() {
         init.push("0ull".into());
     }
+    // Init's pruned states' failed checks, one 0 after them as C++ has no empty array
+    let pruned: Vec<u32> = meta
+        .pruned
+        .codes()
+        .map_or_else(Vec::new, |c| c.init.clone());
+    let pruned_words: Vec<String> = pruned.iter().chain([&0]).map(|c| format!("{c}u")).collect();
     format!(
         "#define WS_NINIT {n}ull\n#define WS_INIT_GENERATED {gen}ull\n\
+         #define WS_NINIT_PRUNED {np}ull\n\
+         static const unsigned ws_init_pruned[] = {{{pruned_words}}};\n\
          static const unsigned long long ws_init_words[] = {{{init}}};\n#include \"{bfs}\"\n",
         n = meta.init.len() as u64 / words,
         gen = meta.init_generated,
+        np = pruned.len(),
+        pruned_words = pruned_words.join(", "),
         init = init.join(", "),
         bfs = host_dir().join("bfs.h").display(),
     )
@@ -55,18 +65,26 @@ fn cuda_tu(code: &str, meta: &ModelMeta) -> String {
 /// The CUDA translation unit of cuda/cu/sim.cuh's walks over model/gen/`name`, built for the
 /// host, which walks `traces` behaviors of at most `depth` steps from `seed`
 fn sim_tu(name: &str, traces: u64, depth: u64, seed: u64) -> (String, ModelMeta) {
-    // the walks are compared with the CPU's, never judged, so a model that checks pruned states
-    // lowers too, leaving those checks out
-    let low = lower_model_skipping_pruned_checks(&model(name), name, Dialect::Cuda)
-        .unwrap_or_else(|b| panic!("{name}: {b}"));
+    // the walks check the states the CONSTRAINT prunes, as the CPU's do
+    let low =
+        lower_model(&model(name), name, Dialect::Cuda).unwrap_or_else(|b| panic!("{name}: {b}"));
     let meta = low.meta;
     let words = meta.words as u64;
     let init: Vec<String> = meta.init.iter().map(|w| format!("{w}ull")).collect();
+    let pruned = meta
+        .pruned
+        .codes()
+        .map_or_else(Vec::new, |c| c.init.clone());
+    let pruned_words: Vec<String> = pruned.iter().chain(&[0]).map(|c| format!("{c}u")).collect();
     let tu = format!(
         "#define WS_HOST\n#define WS_W {words}\n#include \"{prelude}\"\n{code}\n#include \"{sim}\"\n\
          #define WS_NINIT {n}ull\n#define WS_SIM_TRACES {traces}ull\n#define WS_SIM_DEPTH {depth}ull\n\
          #define WS_SIM_SEED {seed}ull\n#define WS_SIM_DEADLOCK {deadlock}\n\
+         #define WS_NINIT_PRUNED {np}ull\n\
+         static const unsigned ws_init_pruned[] = {{{pruned_words}}};\n\
          static const unsigned long long ws_init_words[] = {{{init}}};\n#include \"{driver}\"\n",
+        np = pruned.len(),
+        pruned_words = pruned_words.join(", "),
         prelude = root().join("cuda/cu/prelude.cuh").display(),
         code = low.code,
         sim = root().join("cuda/cu/sim.cuh").display(),
@@ -129,18 +147,28 @@ fn build_run(tag: &str, tu: &str, flags: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// The CUDA host build's search of model/gen/`name`, which counts only the states it keeps, so
-/// a model's checks on pruned states may be left out
+/// The `d` lowering of model/gen/`name` the CUDA and MSL host builds compare: with the checks
+/// on pruned states where both dialects keep them, else (Metal's liveness pass refuses them)
+/// without, so both search the same way
+fn lowering(name: &str, d: Dialect) -> Result<warpspec_lir::Lowered, String> {
+    let src = model(name);
+    let low = if lower_model(&src, name, Dialect::Msl).is_ok() {
+        lower_model(&src, name, d)
+    } else {
+        lower_model_skipping_pruned_checks(&src, name, d)
+    };
+    low.map_err(|b| format!("{name}: {b}"))
+}
+
+/// The CUDA host build's search of model/gen/`name`
 fn cuda_search(name: &str) -> Result<String, String> {
-    let low = lower_model_skipping_pruned_checks(&model(name), name, Dialect::Cuda)
-        .map_err(|b| format!("{name}: {b}"))?;
+    let low = lowering(name, Dialect::Cuda)?;
     build_run(&format!("{name}.cuda"), &cuda_tu(&low.code, &low.meta), &[])
 }
 
 /// The MSL host build's search of model/gen/`name`
 fn msl_search(name: &str) -> Result<String, String> {
-    let low = lower_model_skipping_pruned_checks(&model(name), name, Dialect::Msl)
-        .map_err(|b| format!("{name}: {b}"))?;
+    let low = lowering(name, Dialect::Msl)?;
     // MSL's char is signed, which AArch64 Linux's C++ char is not
     build_run(
         &format!("{name}.msl"),
@@ -196,6 +224,40 @@ fn cuda_stops_where_tlc_does_on_the_host() {
     );
 }
 
+/// Both dialects' builds of a model that checks the states its CONSTRAINT prunes stop where
+/// TLC does: on Inv at the pruned x = 4 of TracePruned (results/tlc/regress/trace_pruned-w1.log,
+/// 7 states generated, the 5 kept of its 6 distinct), and on Low at the pruned initial state x = 3 of TracePrunedInit
+#[test]
+fn pruned_states_fail_their_checks_on_the_host() {
+    for dialect in [Dialect::Cuda, Dialect::Msl] {
+        let search = |name: &str| {
+            let low = lower_model(&model(name), name, dialect).unwrap_or_else(|b| panic!("{b}"));
+            assert!(low.meta.pruned.codes().is_some(), "{name}");
+            let (tu, flags): (String, &[&str]) = match dialect {
+                Dialect::Cuda => (cuda_tu(&low.code, &low.meta), &[]),
+                Dialect::Msl => (msl_tu(&low.code, &low.meta), &["-fsigned-char"]),
+            };
+            build_run(&format!("{name}.{dialect:?}.pruned"), &tu, flags)
+                .unwrap_or_else(|e| panic!("{e}"))
+        };
+        assert_eq!(
+            search("trace_pruned"),
+            line(5, 7, 3, "invariant", 1),
+            "{dialect:?}"
+        );
+        // Init's three kept states and the pruned x = 3, which fails Low (code 1)
+        assert_eq!(
+            search("trace_pruned_init"),
+            line(3, 4, 1, "invariant", 1),
+            "{dialect:?}"
+        );
+        // the same models with those checks left out pass
+        let low = lower_model_skipping_pruned_checks(&model("trace_pruned"), "p", dialect)
+            .expect("lowers");
+        assert!(!low.code.contains("sink.pruned"), "{dialect:?}");
+    }
+}
+
 /// cuda/cu/sim.cuh walks the behaviors the CPU walks from a seed: the counts are
 /// host/src/simulate.rs `seeded_counts_are_fixed`'s and metal/tests/sim.rs's, built with the
 /// undefined behavior and address sanitizers
@@ -244,6 +306,28 @@ fn cuda_simulates_the_cpu_s_behaviors_on_the_host() {
     assert_eq!(run("trace_overflow", 50, 100, 3).0["err"], 4);
     let (v, _) = run("trace_initinv", 10, 10, 1);
     assert!(v["init_failure"].is_u64(), "{v}");
+
+    // TLC's simulator stops on Inv at a successor x > 3 the CONSTRAINT prunes, and on Low at
+    // the initial state x = 3 it prunes, whatever the seed (host/src/simulate.rs
+    // `pruned_states_fail_as_under_tlc`)
+    let (v, meta) = run("trace_pruned", 50, 10, 7);
+    let inv = meta
+        .invariant_names
+        .iter()
+        .position(|n| n == "Inv")
+        .unwrap() as u64
+        + 1;
+    assert_eq!(
+        (v["err"].as_u64(), v["code"].as_u64()),
+        (Some(1), Some(inv)),
+        "{v}"
+    );
+    let (v, _) = run("trace_pruned_init", 5, 5, 1);
+    assert_eq!(
+        (v["init_pruned"].as_u64(), v["code"].as_u64()),
+        (Some(0), Some(1)),
+        "{v}"
+    );
 }
 
 /// Checked-in models whose search takes more than about two seconds on the host (most for
@@ -287,9 +371,7 @@ fn cuda_and_msl_host_builds_agree() {
             s.spawn(|| {
                 while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
                     // a model the CUDA dialect refuses has nothing to compare
-                    if lower_model_skipping_pruned_checks(&model(name), name, Dialect::Cuda)
-                        .is_err()
-                    {
+                    if lowering(name, Dialect::Cuda).is_err() {
                         continue;
                     }
                     let res = match (cuda_search(name), msl_search(name)) {

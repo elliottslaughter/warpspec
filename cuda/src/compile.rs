@@ -4,7 +4,8 @@
 //! target, the options and NVRTC's own version
 //!
 //! [`compile_direct`] writes the same kernels as PTX with warpspec-ptx instead, with no NVRTC,
-//! which the driver compiles when it loads them
+//! which the driver compiles when it loads them, and [`compile_direct_program`] the
+//! simulation's too
 
 use std::fmt;
 use std::path::Path;
@@ -261,16 +262,31 @@ pub fn compile_program(
     })
 }
 
-/// The kernels of `model` for `arch` written as PTX by warpspec-ptx from `rs`, the
-/// generator's Rust model, with no NVRTC; the driver compiles the PTX when the search loads
-/// it. The PTX goes into `cache`, a directory, under a hash of what decides it: the Rust, the
-/// arch, the state's width and the emitter's sources ([`warpspec_ptx::SOURCES`]), so a second
-/// check of the same model reads it back without lowering or emitting again. Lowering and
-/// emitting recurse as deeply as the model's expressions nest, so a large model needs a
-/// thread with a large stack
+/// The search kernels of `model` for `arch` written as PTX by warpspec-ptx from `rs`, the
+/// generator's Rust model, with no NVRTC: [`compile_direct_program`] for
+/// [`Program::Search`]
 pub fn compile_direct(
     model: &Model,
     rs: &str,
+    arch: &str,
+    cache: Option<&Path>,
+) -> Result<Kernels, CompileError> {
+    compile_direct_program(model, rs, Program::Search, arch, cache)
+}
+
+/// The kernels `program` names of `model` for `arch` written as PTX by warpspec-ptx from
+/// `rs`, the generator's Rust model, with no NVRTC; the driver compiles the PTX when the
+/// search or the simulator loads it. A model that checks the states its CONSTRAINT prunes is
+/// lowered with those checks ([`warpspec_ptx::lower_model`]), which both programs make. The
+/// PTX goes into `cache`, a directory, under a hash of what decides it: the program, the Rust,
+/// the arch, the state's width and the emitter's sources ([`warpspec_ptx::SOURCES`]), so a
+/// second check of the same model reads it back without lowering or emitting again. Lowering
+/// and emitting recurse as deeply as the model's expressions nest, so a large model needs a
+/// thread with a large stack
+pub fn compile_direct_program(
+    model: &Model,
+    rs: &str,
+    program: Program,
     arch: &str,
     cache: Option<&Path>,
 ) -> Result<Kernels, CompileError> {
@@ -290,9 +306,20 @@ pub fn compile_direct(
         )
     })?;
     let words = model.meta.words.to_string();
+    let which = match program {
+        Program::Search => "search",
+        Program::Simulate => "simulate",
+    };
     let key = {
         let mut h = Sha256::new();
-        for part in ["warpspec-ptx", warpspec_ptx::SOURCES, arch, &words, rs] {
+        for part in [
+            "warpspec-ptx",
+            warpspec_ptx::SOURCES,
+            which,
+            arch,
+            &words,
+            rs,
+        ] {
             h.update((part.len() as u64).to_le_bytes());
             h.update(part.as_bytes());
         }
@@ -304,8 +331,7 @@ pub fn compile_direct(
     };
     let kernels = |ptx: String, cached: bool| Kernels {
         model: model.clone(),
-        // the emitter writes only the search's kernels, bfs.cuh's
-        program: Program::Search,
+        program,
         arch: arch.to_string(),
         cubin: None,
         ptx: Some(ptx),
@@ -319,7 +345,7 @@ pub fn compile_direct(
     {
         return Ok(kernels(ptx, true));
     }
-    let lir = warpspec_lir::lower(rs).map_err(CompileError::Direct)?;
+    let lir = warpspec_ptx::lower_model(rs).map_err(CompileError::Direct)?;
     if lir.meta.words != model.meta.words as u64 {
         return Err(CompileError::Direct(Blocker::construct(
             warpspec_ptx::BACKEND,
@@ -329,7 +355,11 @@ pub fn compile_direct(
             ),
         )));
     }
-    let ptx = warpspec_ptx::emit(&lir, target).map_err(CompileError::Direct)?;
+    let ptx = match program {
+        Program::Search => warpspec_ptx::emit(&lir, target),
+        Program::Simulate => warpspec_ptx::emit_simulation(&lir, target),
+    }
+    .map_err(CompileError::Direct)?;
     if let Some(dir) = cache {
         // a cache that cannot be written costs nothing: the PTX is in hand
         let _ = write_cached(dir, &key, None, Some(&ptx));
@@ -430,6 +460,49 @@ mod tests {
         assert_eq!(
             options("sm_89").contains(&"--device-int128".to_string()),
             NVRTC_INT_BITS == 128
+        );
+    }
+
+    /// The direct PTX of each program of a model that checks pruned states: the simulation's
+    /// kernels and the search's, its counterexample kernels included, cached apart
+    #[test]
+    fn direct_ptx_writes_each_program_with_its_pruned_checks() {
+        let rs = include_str!("../../model/gen/trace_pruned.rs");
+        let low = warpspec_lir::lower_model(rs, "trace_pruned", warpspec_lir::Dialect::Cuda)
+            .expect("the CUDA lowering");
+        let model = Model {
+            meta: low.meta,
+            cu: low.code,
+        };
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let at = Some(dir.path());
+        let search = compile_direct(&model, rs, "sm_89", at).expect("the search's PTX");
+        let sim = compile_direct_program(&model, rs, Program::Simulate, "sm_89", at)
+            .expect("the simulation's PTX");
+        assert_eq!(
+            (search.program(), sim.program()),
+            (Program::Search, Program::Simulate)
+        );
+        assert_ne!(search.key(), sim.key());
+        let (sp, mp) = (search.ptx().expect("PTX"), sim.ptx().expect("PTX"));
+        for k in ["ws_expand", "ws_tr_eval", "ws_tr_count", "ws_tr_emit"] {
+            assert!(sp.contains(&format!(".entry {k}(")), "{k}");
+        }
+        for k in [
+            "ws_sim_start",
+            "ws_sim_walk",
+            "ws_sim_replay",
+            "ws_sim_init",
+        ] {
+            assert!(mp.contains(&format!(".entry {k}(")), "{k}");
+            assert!(!sp.contains(&format!(".entry {k}(")), "{k}");
+        }
+        let again = compile_direct_program(&model, rs, Program::Simulate, "sm_89", at)
+            .expect("the simulation's PTX");
+        assert!(again.cached());
+        assert_eq!(
+            (again.program(), again.ptx()),
+            (Program::Simulate, Some(mp))
         );
     }
 

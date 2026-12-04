@@ -1,12 +1,12 @@
 //! `--simulate` on a GPU backend, shared by Metal (`crate::metal`) and CUDA through NVRTC
-//! (`crate::cuda`): the kernels walk the same behaviors from a seed as the CPU runner
+//! or direct PTX (`crate::cuda`): the kernels walk the same behaviors from a seed as the CPU runner
 //! (host/src/simulate.rs), and their result goes out in the runner's own formats, so
 //! `outcome::parse_runner` reads a GPU simulation exactly as it reads the runner's: its JSON
 //! summary on stdout and, when a behavior failed, `checker error: ...` on stderr
 
 use serde_json::{Value, json};
 use warpspec_lir::gpu::{Blocker, Kind, Location, SubjectKind};
-use warpspec_lir::meta::{Liveness, ModelMeta, Stop as KernelStop};
+use warpspec_lir::meta::{Liveness, ModelMeta, PrunedFail, Stop as KernelStop, first_failure};
 
 use crate::check::CheckOptions;
 use crate::runner::Simulate;
@@ -28,6 +28,14 @@ pub struct Walked {
     pub max_depth: u64,
 }
 
+/// An initial state that fails an invariant before any walk: one Init keeps, by index into
+/// its states, or one the CONSTRAINT prunes, by index into the model's `init_pruned`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitAt {
+    Kept(usize),
+    Pruned(usize),
+}
+
 /// How a GPU run ended: every behavior walked, the first that failed, or an initial state
 /// that failed an invariant before any walk
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,9 +49,9 @@ pub enum Ended {
         err: u64,
         code: u32,
     },
-    /// Init's state `index` failed the invariant `code`
+    /// Init's state `at` failed the invariant `code`
     Init {
-        index: usize,
+        at: InitAt,
         code: u32,
     },
 }
@@ -164,32 +172,39 @@ pub fn for_simulation(blockers: Vec<Blocker>) -> Vec<Blocker> {
 pub fn oxide_blocker() -> Blocker {
     Blocker::new(
         Kind::Mode,
-        "--simulate walks behaviors with the kernels NVRTC compiles; the cuda-oxide runner has none",
-        "unset WARPSPEC_CUDA_BACKEND to simulate with NVRTC",
+        "--simulate walks behaviors with the kernels NVRTC or the direct PTX emitter writes; the cuda-oxide runner has none",
+        "unset WARPSPEC_CUDA_BACKEND to simulate with the kernels written as PTX",
     )
     .about(SubjectKind::Env, "WARPSPEC_CUDA_BACKEND")
 }
 
-/// Why `--simulate` cannot run under WARPSPEC_CUDA_BACKEND=ptx: the direct PTX emitter
-/// writes only the search's kernels
-pub fn ptx_blocker() -> Blocker {
-    Blocker::new(
-        Kind::Mode,
-        "--simulate walks behaviors with the kernels NVRTC compiles; the direct PTX emitter writes only the search's",
-        "unset WARPSPEC_CUDA_BACKEND to simulate with NVRTC (`warpspec install-nvrtc` installs it)",
-    )
-    .about(SubjectKind::Env, "WARPSPEC_CUDA_BACKEND")
-}
-
-/// Init's first state with the lowest nonzero invariant code, which fails the run before any
-/// walk, as TLC checks every initial state first
-pub fn init_failure(codes: &[u32]) -> Option<Ended> {
-    codes
+/// Init's first state with the lowest nonzero invariant code, `codes` holding each kept
+/// one's, which fails the run before any walk, as TLC checks every initial state first; a
+/// state the CONSTRAINT prunes counts too, after the kept ones on a tie, as the CPU runner
+/// ranks them (host/src/simulate.rs)
+pub fn init_failure(codes: &[u32], meta: &ModelMeta) -> Option<Ended> {
+    let kept = codes
         .iter()
         .enumerate()
         .filter(|&(_, &c)| c != 0)
         .min_by_key(|&(i, &c)| (c, i))
-        .map(|(index, &code)| Ended::Init { index, code })
+        .map(|(i, &code)| (InitAt::Kept(i), code));
+    let pruned = meta.pruned.codes().into_iter().flat_map(|p| {
+        p.init
+            .iter()
+            .enumerate()
+            .filter(|&(_, &c)| c != 0)
+            .filter_map(move |(j, &c)| match p.parse(c) {
+                PrunedFail::Invariant(c) => Some((InitAt::Pruned(j), c)),
+                PrunedFail::Property | PrunedFail::Truncated => None,
+            })
+    });
+    pruned
+        .fold(kept, |best, (at, c)| match best {
+            Some((_, b)) if first_failure(b, c) == b => best,
+            _ => Some((at, c)),
+        })
+        .map(|(at, code)| Ended::Init { at, code })
 }
 
 /// A finished GPU simulation in the runner's output formats
@@ -266,7 +281,7 @@ mod tests {
             symmetry: false,
             int_bits: 64,
             runtime: None,
-            pruned_checks: false,
+            pruned: Default::default(),
         }
     }
 
@@ -336,10 +351,47 @@ mod tests {
 
     #[test]
     fn init_failure_is_the_first_state_with_the_lowest_code() {
-        assert_eq!(init_failure(&[0, 0]), None);
+        let m = meta();
+        assert_eq!(init_failure(&[0, 0], &m), None);
         assert_eq!(
-            init_failure(&[0, 2, 1, 1]),
-            Some(Ended::Init { index: 2, code: 1 })
+            init_failure(&[0, 2, 1, 1], &m),
+            Some(Ended::Init {
+                at: InitAt::Kept(2),
+                code: 1
+            })
+        );
+        // a pruned initial state fails too, but a kept one wins a tie; a property's code and a
+        // sequence cut short are no invariant's
+        let pruned = |init: Vec<u32>| ModelMeta {
+            pruned: warpspec_lir::meta::Pruned::Checked(warpspec_lir::meta::PrunedCodes {
+                init,
+                property: 1 << 28,
+                truncated: 1 << 27,
+                cursor_words: 1,
+            }),
+            ..meta()
+        };
+        let m = pruned(vec![1 << 28 | 1, 1 << 27, 2]);
+        assert_eq!(
+            init_failure(&[0, 0], &m),
+            Some(Ended::Init {
+                at: InitAt::Pruned(2),
+                code: 2
+            })
+        );
+        assert_eq!(
+            init_failure(&[0, 2], &m),
+            Some(Ended::Init {
+                at: InitAt::Kept(1),
+                code: 2
+            })
+        );
+        assert_eq!(
+            init_failure(&[0, 2], &pruned(vec![0, 1])),
+            Some(Ended::Init {
+                at: InitAt::Pruned(1),
+                code: 1
+            })
         );
     }
 }

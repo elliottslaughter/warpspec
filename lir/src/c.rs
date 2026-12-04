@@ -232,6 +232,13 @@ fn emit_text(m: &Module, d: Cxx) -> R<String> {
     let (t, k, f) = (d.thread(), d.constant(), d.func());
     let (u32_, u64_) = (d.int(Int::U32)?, d.int(Int::U64)?);
     writeln!(out, "{k} bool CHECK_DEADLOCK = m_CHECK_DEADLOCK;").unwrap();
+    // how the kernels' sinks read a code `sink.pruned` takes, 0 for a model with no such code
+    writeln!(
+        out,
+        "{k} {u32_} PRUNED_PROPERTY = {}u;\n{k} {u32_} PRUNED_TRUNCATED = {}u;",
+        m.meta.pruned_property, m.meta.pruned_truncated
+    )
+    .unwrap();
     writeln!(
         out,
         "template <typename S> {f} {u32_} successors({t}const State& s, {t}S& sink) {{ return m_successors(s, sink); }}"
@@ -843,12 +850,7 @@ impl<'a> FnEmitter<'a> {
                     SinkCall::Generated => format!("{SINK}.generated()"),
                     SinkCall::Overflow => format!("{SINK}.overflow()"),
                     SinkCall::Emit(x) => format!("{SINK}.emit({})", self.expr(x)?),
-                    // lower_model refuses a model that checks pruned states first
-                    SinkCall::Pruned(_) => {
-                        return Err(
-                            "a check on a pruned state, which this backend does not make".into(),
-                        );
-                    }
+                    SinkCall::Pruned(x) => format!("{SINK}.pruned({})", self.expr(x)?),
                 }
             }
             ExprKind::Select(c, x, y) => {
@@ -1202,7 +1204,7 @@ impl Touch {
             }
             ExprKind::Sink(s) => {
                 self.sink = true;
-                if let SinkCall::Emit(x) = s {
+                if let SinkCall::Emit(x) | SinkCall::Pruned(x) = s {
                     self.expr(m, x);
                 }
             }

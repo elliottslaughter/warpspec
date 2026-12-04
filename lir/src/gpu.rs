@@ -12,8 +12,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// The hint of a [`Kind::PrunedChecks`] blocker: no lowered backend, GPU or C, checks pruned
-/// states yet
+/// The hint of a [`Kind::PrunedChecks`] blocker for a backend that skips the checks on pruned
+/// states
 pub const PRUNED_HINT: &str = "check it on the CPU (--cpu), where the Cranelift JIT and the rustc runner check the states a constraint prunes, as TLC does";
 
 /// One reason a model cannot run on a GPU backend
@@ -139,6 +139,20 @@ impl Blocker {
                  the invariants and properties, and the {backend} backend does not check them"
             ),
             PRUNED_HINT,
+        )
+    }
+
+    /// A model whose CONSTRAINT or ACTION_CONSTRAINT prunes states TLC still checks, and whose
+    /// PROPERTIES need `backend`'s liveness pass, which records only the kept states' graph
+    pub fn pruned_checks_in_liveness(backend: &str) -> Self {
+        Self::new(
+            Kind::PrunedChecks,
+            format!(
+                "the CONSTRAINT or ACTION_CONSTRAINT drops states that TLC still checks against \
+                 the properties, and the {backend} liveness pass does not check them"
+            ),
+            "rerun with --skip-liveness to check safety on the GPU, or check on the CPU (--cpu), \
+             where the Cranelift JIT and the rustc runner check the states a constraint prunes",
         )
     }
 

@@ -5,7 +5,9 @@
 //   ws_u64 fingerprint(const State& s);       // never 0
 //
 // and `successors` calls sink.generated(), sink.emit(t) and sink.overflow(), the Sink of the
-// Rust models. One thread expands one frontier state. These are the kernels of
+// Rust models, and sink.pruned(code) for a successor CONSTRAINT or ACTION_CONSTRAINT pruned
+// that fails a check TLC still makes on it (the model's PRUNED_PROPERTY and PRUNED_TRUNCATED
+// read the code). One thread expands one frontier state. These are the kernels of
 // kernels/src/lib.rs (`gen_kernels!`) in CUDA C++, with the same parameters, counters and
 // error bits, so the host drives either the same way
 //
@@ -129,6 +131,17 @@ struct DevSink {
     WS_FN void generated() { gen_all += 1; }
 
     WS_FN void overflow() { err |= WS_ERR_ENCODING; }
+
+    // a pruned successor is never inserted, but its failed checks stop the search as a kept
+    // state's do; a PROPERTY conjunct is the liveness pass's
+    WS_FN void pruned(ws_u32 code) {
+        if (PRUNED_TRUNCATED != 0u && code == PRUNED_TRUNCATED) {
+            err |= WS_ERR_ENCODING;
+        } else if ((code & PRUNED_PROPERTY) == 0u) {
+            err |= WS_ERR_INVARIANT;
+            inv = inv == 0 ? code : ws_min(inv, code);
+        }
+    }
 
     WS_FN void emit(const State& s) {
         gen_in += 1;
@@ -503,4 +516,140 @@ WS_KERNEL ws_vinsert(const ws_u64* cur, ws_u64 n, ws_u64* v, ws_u64 nb, ws_u64* 
         }
     }
     ws_flush(stats, lost, 0, 0, err);
+}
+
+// ---- counterexample traces: the successor function warpspec_trace::reconstruct searches
+// with, as metal/msl/trace.metal. The model provides
+//
+//   template <typename F> ws_u32 traced_successors(const State& s, F& f);
+//
+// which calls f.emit(k, t) for each successor t slot k builds that the CONSTRAINT keeps, in
+// the order `successors` emits them, f.overflow(k) for each build of slot k that left the
+// encoding, and f.pruned(k, code, from) for each build of a pruned successor that fails a
+// check with `code`, the slot's cursor at `from`. A run of states expands in two launches:
+// ws_tr_count counts each state's successors, the host turns the counts into offsets, and
+// ws_tr_emit writes them there, so they come back grouped by parent in the run's order and
+// in Next's order within a parent, whatever order threads run in
+
+#define WS_TR_NO_SLOT 0xffffffffu
+
+/// Whether a pruned successor's failed check is a sequence cut short, which the trace reads
+/// as a successor that overflowed
+WS_FN bool ws_tr_truncated(ws_u32 code) { return PRUNED_TRUNCATED != 0u && code == PRUNED_TRUNCATED; }
+
+/// Whether a pruned successor's failed check is an invariant, which a trace may end at
+WS_FN bool ws_tr_pruned_inv(ws_u32 code) { return !ws_tr_truncated(code) && (code & PRUNED_PROPERTY) == 0u; }
+
+/// Counts a state's kept successors and failed pruned ones, and finds its first overflow
+struct WsTrCount {
+    ws_u32 kids;
+    ws_u32 over;
+    // the first pruned sequence cut short, which names the overflow only where no build
+    // overflows, as the CPU runner names it
+    ws_u32 trunc;
+    ws_u32 pruned_n;
+
+    WS_FN void emit(ws_u32 k, const State& t) { kids += 1; }
+
+    WS_FN void overflow(ws_u32 k) {
+        if (over == WS_TR_NO_SLOT) {
+            over = k;
+        }
+    }
+
+    template <unsigned long long N> WS_FN void pruned(ws_u32 k, ws_u32 code, const ws_array<ws_u64, N>& from) {
+        if (ws_tr_truncated(code)) {
+            if (trunc == WS_TR_NO_SLOT) {
+                trunc = k;
+            }
+        } else if (ws_tr_pruned_inv(code)) {
+            pruned_n += 1;
+        }
+    }
+};
+
+/// Writes a state's kept successors from `at` on, each with its fingerprint, invariant code
+/// and slot, and its failed pruned ones from `pat` on, each with its code, slot and cursor
+struct WsTrEmit {
+    ws_u64* out;
+    ws_u64* fp;
+    ws_u32* code;
+    ws_u32* slot;
+    ws_u64 at;
+    ws_u32* pcode;
+    ws_u32* pslot;
+    ws_u64* pit;
+    ws_u64 pat;
+
+    WS_FN void emit(ws_u32 k, const State& t) {
+        ws_store(out + at * WS_W, t);
+        fp[at] = fingerprint(t);
+        code[at] = invariants_hold(t);
+        slot[at] = k;
+        at += 1;
+    }
+
+    WS_FN void overflow(ws_u32 k) {}
+
+    // the cursor's N words per record: FAM for a model with families, else 1
+    template <unsigned long long N> WS_FN void pruned(ws_u32 k, ws_u32 c, const ws_array<ws_u64, N>& from) {
+        if (ws_tr_pruned_inv(c)) {
+            pcode[pat] = c;
+            pslot[pat] = k;
+            for (unsigned long long j = 0; j < N; j++) {
+                pit[pat * N + j] = from[j];
+            }
+            pat += 1;
+        }
+    }
+};
+
+/// The fingerprint and invariant code of each state of `cur`, for Init's states
+WS_KERNEL ws_tr_eval(const ws_u64* cur, ws_u64 n, ws_u64* fp, ws_u32* code) {
+    ws_u64 tid = ws_tid();
+    if (tid < n) {
+        State s = ws_load(cur + tid * WS_W);
+        fp[tid] = fingerprint(s);
+        code[tid] = invariants_hold(s);
+    }
+}
+
+/// Per state of `cur`: its kept successors, what `successors` returns, the slot of its first
+/// build that overflows (WS_TR_NO_SLOT for none) and its failed pruned successors
+WS_KERNEL ws_tr_count(const ws_u64* cur, ws_u64 n, ws_u32* kids, ws_u32* generated, ws_u32* over,
+                      ws_u32* npruned) {
+    ws_u64 tid = ws_tid();
+    if (tid < n) {
+        State s = ws_load(cur + tid * WS_W);
+        WsTrCount c;
+        c.kids = 0;
+        c.over = WS_TR_NO_SLOT;
+        c.trunc = WS_TR_NO_SLOT;
+        c.pruned_n = 0;
+        generated[tid] = traced_successors(s, c);
+        kids[tid] = c.kids;
+        over[tid] = c.over != WS_TR_NO_SLOT ? c.over : c.trunc;
+        npruned[tid] = c.pruned_n;
+    }
+}
+
+/// Writes the successors of each state of `cur` from `first[tid]` on and its failed pruned
+/// ones from `pfirst[tid]` on, the offsets the counts of ws_tr_count give
+WS_KERNEL ws_tr_emit(const ws_u64* cur, ws_u64 n, const ws_u64* first, ws_u64* out, ws_u64* fp, ws_u32* code,
+                     ws_u32* slot, const ws_u64* pfirst, ws_u32* pcode, ws_u32* pslot, ws_u64* pit) {
+    ws_u64 tid = ws_tid();
+    if (tid < n) {
+        State s = ws_load(cur + tid * WS_W);
+        WsTrEmit e;
+        e.out = out;
+        e.fp = fp;
+        e.code = code;
+        e.slot = slot;
+        e.at = first[tid];
+        e.pcode = pcode;
+        e.pslot = pslot;
+        e.pit = pit;
+        e.pat = pfirst[tid];
+        traced_successors(s, e);
+    }
 }

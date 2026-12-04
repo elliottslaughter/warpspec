@@ -255,12 +255,10 @@ pub fn no_gpu_env() -> Option<Blocker> {
 }
 
 /// The compiler `WARPSPEC_CUDA_BACKEND` (`var`) picks, or why the CUDA backend it picks
-/// cannot run the check. A simulation is refused cuda-oxide and direct PTX, which write no
-/// simulation kernels, before any toolchain is looked for, as installing one would not help;
-/// unset, a simulation compiles with NVRTC for the same reason
+/// cannot run the check. A simulation is refused cuda-oxide, which writes no simulation
+/// kernels, before any toolchain is looked for, as installing one would not help
 fn compiler_choice(var: Option<&str>, simulate: bool) -> Result<Compiler, Blocker> {
     let compiler = match var {
-        None | Some("") if simulate => Compiler::Nvrtc,
         None | Some("") => Compiler::Default,
         Some("nvrtc") => Compiler::Nvrtc,
         Some("ptx") => Compiler::Ptx,
@@ -275,7 +273,6 @@ fn compiler_choice(var: Option<&str>, simulate: bool) -> Result<Compiler, Blocke
     };
     match compiler {
         Compiler::Oxide if simulate => return Err(crate::gpu_sim::oxide_blocker()),
-        Compiler::Ptx if simulate => return Err(crate::gpu_sim::ptx_blocker()),
         // cuda-oxide and its toolchain layout are built and tested on Linux only
         Compiler::Oxide if cfg!(windows) => {
             return Err(missing(
@@ -748,28 +745,22 @@ mod tests {
         );
     }
 
-    /// A simulation under WARPSPEC_CUDA_BACKEND=oxide or ptx is a mode blocker that points at
-    /// NVRTC, found before any cuda-oxide toolchain is looked for, so it never asks for an
-    /// install that could not run it
+    /// A simulation under WARPSPEC_CUDA_BACKEND=oxide is a mode blocker that points at the
+    /// default compiler, found before any cuda-oxide toolchain is looked for, so it never asks
+    /// for an install that could not run it; direct PTX and NVRTC simulate
     #[test]
-    fn oxide_and_ptx_refuse_a_simulation_before_any_toolchain() {
+    fn oxide_refuses_a_simulation_before_any_toolchain() {
         let b = compiler_choice(Some("oxide"), true).expect_err("cuda-oxide has no simulation");
         assert_eq!(b.kind, Kind::Mode, "{b}");
         assert_eq!(
             b.subject.as_ref().map(|s| s.name.as_str()),
             Some("WARPSPEC_CUDA_BACKEND")
         );
-        assert!(b.hint.contains("NVRTC"), "{b}");
+        assert!(b.hint.contains("unset WARPSPEC_CUDA_BACKEND"), "{b}");
         assert!(!b.hint.contains("cargo-oxide"), "{b}");
-        let b = compiler_choice(Some("ptx"), true).expect_err("direct PTX has no simulation");
-        assert_eq!(b.kind, Kind::Mode, "{b}");
-        assert_eq!(
-            b.subject.as_ref().map(|s| s.name.as_str()),
-            Some("WARPSPEC_CUDA_BACKEND")
-        );
-        assert!(b.hint.contains("NVRTC"), "{b}");
-        // unset, a simulation compiles with NVRTC rather than direct PTX
-        assert_eq!(compiler_choice(None, true), Ok(Compiler::Nvrtc));
+        // direct PTX writes the simulation's kernels too, so a simulation needs no NVRTC
+        assert_eq!(compiler_choice(None, true), Ok(Compiler::Default));
+        assert_eq!(compiler_choice(Some("ptx"), true), Ok(Compiler::Ptx));
         assert_eq!(compiler_choice(None, false), Ok(Compiler::Default));
         assert_eq!(compiler_choice(Some(""), false), Ok(Compiler::Default));
         assert_eq!(compiler_choice(Some("nvrtc"), false), Ok(Compiler::Nvrtc));

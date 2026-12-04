@@ -229,6 +229,7 @@ pub(crate) enum Atom {
     Add,
     Or,
     Max,
+    Min,
     /// Compare and swap: the operand is the expected value, the second the new one
     Cas,
 }
@@ -1035,6 +1036,7 @@ impl<'a> Printer<'a> {
                     Atom::Add => "add.u64",
                     Atom::Or => "or.b64",
                     Atom::Max => "max.u64",
+                    Atom::Min => "min.u64",
                     Atom::Cas => "cas.b64",
                 };
                 let mut s = format!(

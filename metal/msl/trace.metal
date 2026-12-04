@@ -4,34 +4,74 @@
 //   template <typename F> uint traced_successors(thread const State& s, thread F& f);
 //
 // which calls f.emit(k, t) for each successor t that slot k builds and the CONSTRAINT keeps,
-// in the order `successors` emits them, and f.overflow(k) for each build of slot k that left
-// the encoding, and returns what `successors` returns (0 is a deadlock). One thread expands one state; the host lays the successors out by parent, so
-// the order a level's states are found in is the CPU runner's, whatever order threads run in
+// in the order `successors` emits them, f.overflow(k) for each build of slot k that left
+// the encoding, and f.pruned(k, code, from) for each build of a pruned successor that fails a
+// check TLC still makes on it with `code`, the slot's cursor at `from`, and returns what
+// `successors` returns (0 is a deadlock). One thread expands one state; the host lays the
+// successors out by parent, so the order a level's states are found in is the CPU runner's,
+// whatever order threads run in
 
 /// The number of states a dispatch covers
 struct TrArgs {
     ulong n;
 };
 
-/// Counts a state's successors
+/// The slot of no build
+constant uint WS_NO_SLOT = 0xffffffffu;
+
+/// Whether a pruned successor's failed check is a sequence cut short, which the trace reads
+/// as a successor that overflowed
+inline bool ws_tr_truncated(uint code) {
+    return PRUNED_TRUNCATED != 0u && code == PRUNED_TRUNCATED;
+}
+
+/// Whether a pruned successor's failed check is an invariant, which a trace may end at
+inline bool ws_tr_pruned_inv(uint code) {
+    return !ws_tr_truncated(code) && (code & PRUNED_PROPERTY) == 0u;
+}
+
+/// Counts a state's kept successors and failed pruned ones, and finds its first overflow
 struct TrCount {
     uint kids;
+    uint over;
+    // the first pruned sequence cut short, which names the overflow only where no build
+    // overflows, as the CPU runner names it
+    uint trunc;
+    uint pruned_n;
 
     void emit(uint k, thread const State& t) {
         kids += 1;
     }
 
-    void overflow(uint k) {}
+    void overflow(uint k) {
+        if (over == WS_NO_SLOT) {
+            over = k;
+        }
+    }
+
+    template <size_t N> void pruned(uint k, uint code, thread const array<ulong, N>& from) {
+        if (ws_tr_truncated(code)) {
+            if (trunc == WS_NO_SLOT) {
+                trunc = k;
+            }
+        } else if (ws_tr_pruned_inv(code)) {
+            pruned_n += 1;
+        }
+    }
 };
 
 /// Writes a state's successors from `at` on, each with its fingerprint, invariant code and
-/// slot
+/// slot, and its failed pruned ones from `pat` on, each with its code, slot and cursor
 struct TrEmit {
     device ulong* out;
     device ulong* fp;
     device uint* code;
     device uint* slot;
     ulong at;
+    device uint* pcode;
+    device uint* pslot;
+    device ulong* pit;
+    ulong pat;
 
     void emit(uint k, thread const State& t) {
         ws_store(out + at * WS_W, t);
@@ -42,29 +82,30 @@ struct TrEmit {
     }
 
     void overflow(uint k) {}
-};
 
-/// The first slot whose build overflows, in the order `successors` builds them, as the CPU
-/// runner's `overflow_action` names it; WS_NO_SLOT when none does
-constant uint WS_NO_SLOT = 0xffffffffu;
-struct TrOverflow {
-    uint first;
-
-    void emit(uint k, thread const State& t) {}
-
-    void overflow(uint k) {
-        if (first == WS_NO_SLOT) {
-            first = k;
+    // the cursor's N words per record: FAM for a model with families, else 1
+    template <size_t N> void pruned(uint k, uint c, thread const array<ulong, N>& from) {
+        if (ws_tr_pruned_inv(c)) {
+            pcode[pat] = c;
+            pslot[pat] = k;
+            for (ulong j = 0; j < N; j++) {
+                pit[pat * N + j] = from[j];
+            }
+            pat += 1;
         }
     }
 };
 
-/// Per state of `cur`: how many successors it has, and what `successors` would return
+/// Per state of `cur`: its kept successors, what `successors` returns, the slot of its first
+/// build that overflows (WS_NO_SLOT for none), as the CPU runner's `overflow_action` names it,
+/// a sequence a pruned successor cuts short included, and its failed pruned successors
 kernel void ws_tr_count(
     device const ulong* cur [[buffer(0)]],
     device uint* kids [[buffer(1)]],
     device uint* generated [[buffer(2)]],
-    constant TrArgs& a [[buffer(3)]],
+    device uint* over [[buffer(3)]],
+    device uint* npruned [[buffer(4)]],
+    constant TrArgs& a [[buffer(5)]],
     uint tid [[thread_position_in_grid]])
 {
     if (ulong(tid) >= a.n) {
@@ -73,12 +114,17 @@ kernel void ws_tr_count(
     State s = ws_load(cur + ulong(tid) * WS_W);
     TrCount c;
     c.kids = 0;
+    c.over = WS_NO_SLOT;
+    c.trunc = WS_NO_SLOT;
+    c.pruned_n = 0;
     generated[tid] = traced_successors(s, c);
     kids[tid] = c.kids;
+    over[tid] = c.over != WS_NO_SLOT ? c.over : c.trunc;
+    npruned[tid] = c.pruned_n;
 }
 
-/// Writes the successors of each state of `cur` from `first[tid]` on, the offsets the counts
-/// of ws_tr_count give
+/// Writes the successors of each state of `cur` from `first[tid]` on and its failed pruned
+/// ones from `pfirst[tid]` on, the offsets the counts of ws_tr_count give
 kernel void ws_tr_emit(
     device const ulong* cur [[buffer(0)]],
     device const ulong* first [[buffer(1)]],
@@ -86,7 +132,11 @@ kernel void ws_tr_emit(
     device ulong* fp [[buffer(3)]],
     device uint* code [[buffer(4)]],
     device uint* slot [[buffer(5)]],
-    constant TrArgs& a [[buffer(6)]],
+    device const ulong* pfirst [[buffer(6)]],
+    device uint* pcode [[buffer(7)]],
+    device uint* pslot [[buffer(8)]],
+    device ulong* pit [[buffer(9)]],
+    constant TrArgs& a [[buffer(10)]],
     uint tid [[thread_position_in_grid]])
 {
     if (ulong(tid) >= a.n) {
@@ -99,6 +149,10 @@ kernel void ws_tr_emit(
     e.code = code;
     e.slot = slot;
     e.at = first[tid];
+    e.pcode = pcode;
+    e.pslot = pslot;
+    e.pit = pit;
+    e.pat = pfirst[tid];
     traced_successors(s, e);
 }
 
@@ -116,22 +170,4 @@ kernel void ws_tr_eval(
     State s = ws_load(cur + ulong(tid) * WS_W);
     fp[tid] = fingerprint(s);
     code[tid] = invariants_hold(s);
-}
-
-/// Per state of `cur`: the first slot whose build of a successor overflows the encoding, or
-/// WS_NO_SLOT
-kernel void ws_tr_overflow(
-    device const ulong* cur [[buffer(0)]],
-    device uint* slot [[buffer(1)]],
-    constant TrArgs& a [[buffer(2)]],
-    uint tid [[thread_position_in_grid]])
-{
-    if (ulong(tid) >= a.n) {
-        return;
-    }
-    State s = ws_load(cur + ulong(tid) * WS_W);
-    TrOverflow o;
-    o.first = WS_NO_SLOT;
-    traced_successors(s, o);
-    slot[tid] = o.first;
 }
