@@ -219,7 +219,7 @@ pub fn consent(flag: bool, env: Option<&str>, interactive: bool) -> Consent {
 /// cache shared by two platforms, such as Windows and WSL, keeps both copies
 pub fn install_dir(cache_root: &Path, release: &NvrtcRelease) -> PathBuf {
     cache_root
-        .join("nvrtc")
+        .join(crate::cache::NVRTC)
         .join(format!("{}-{}", release.version, release.platform))
 }
 
@@ -249,7 +249,7 @@ pub fn managed_dirs(cache_root: &Path, preferred: Option<&NvrtcRelease>) -> Vec<
     let Some(preferred) = preferred else {
         return Vec::new();
     };
-    let root = cache_root.join("nvrtc");
+    let root = cache_root.join(crate::cache::NVRTC);
     let suffix = format!("-{}", preferred.platform);
     let first = Some(install_dir(cache_root, preferred));
     let mut others: Vec<(Vec<u32>, PathBuf)> = std::fs::read_dir(&root)
@@ -477,7 +477,7 @@ impl Setup<'_> {
 
 /// Holds the lock on `<cache>/nvrtc` until dropped, waiting for another holder
 pub fn lock(cache_root: &Path) -> Result<std::fs::File, String> {
-    let dir = cache_root.join("nvrtc");
+    let dir = cache_root.join(crate::cache::NVRTC);
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let path = dir.join("install.lock");
     let file = std::fs::OpenOptions::new()

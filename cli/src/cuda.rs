@@ -362,7 +362,7 @@ fn compile_ptx(
     model: &Model,
     cache: &Cache,
 ) -> Result<Result<Compiled, Blocker>, Stop> {
-    let cache_dir = (!opts.no_cache).then(|| cache.root.join("ptx"));
+    let cache_dir = (!opts.no_cache).then(|| cache.ptx_dir());
     if opts.progress {
         eprintln!(
             "warpspec: writing the model's kernels for {} as PTX",
@@ -413,7 +413,7 @@ fn compile_nvrtc(
     model: &Model,
     cache: &Cache,
 ) -> Result<Result<Compiled, Blocker>, Stop> {
-    let cache_dir = (!opts.no_cache).then(|| cache.root.join("cuda"));
+    let cache_dir = (!opts.no_cache).then(|| cache.cuda_dir());
     if opts.progress {
         eprintln!("warpspec: compiling the model for {} with NVRTC", tc.arch);
     }

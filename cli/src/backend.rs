@@ -427,7 +427,7 @@ pub fn gpu_arch() -> Option<String> {
 }
 
 /// The GPU's name and PTX target, from nvidia-smi
-fn probe_gpu() -> Result<(String, String), NoGpu> {
+pub fn probe_gpu() -> Result<(String, String), NoGpu> {
     let no_driver = || {
         NoGpu::Absent(missing(
             "no NVIDIA GPU found (nvidia-smi cannot reach a driver)",

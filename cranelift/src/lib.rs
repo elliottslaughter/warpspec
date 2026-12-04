@@ -802,6 +802,12 @@ fn codegen_error(e: &cranelift_module::ModuleError, ctx: &Context) -> String {
     }
 }
 
+/// The host target Cranelift compiles models for, such as `aarch64-apple-darwin`, or why it
+/// cannot compile for this host
+pub fn host_target() -> Result<String, Error> {
+    host_isa().map(|isa| isa.triple().to_string())
+}
+
 /// The host's ISA, optimizing for speed
 fn host_isa() -> Result<OwnedTargetIsa, Error> {
     let err = |e: String| Error::new("module", format!("set up Cranelift for the host: {e}"));

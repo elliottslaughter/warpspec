@@ -4,10 +4,14 @@
 //! for one set of inputs, `digests/` the SHA-256 of the generator executable the input keys
 //! cover, and `targets/<hash>/` the cargo build directory every runner built from runtime
 //! `<hash>` shares, where the host library compiles once and a new model recompiles only the
-//! runner binary
+//! runner binary. `ptx/` and `cuda/` hold compiled GPU kernels, `target-oxide/` cuda-oxide's
+//! build directory, `nvrtc/` the NVRTC `warpspec install-nvrtc` downloads, `spill/` a search's
+//! spilled states and `tmp/` scratch space. [`Area`] and [`child_area`] sort these for
+//! `warpspec cache`, which deletes only entries named as warpspec names them
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
@@ -19,12 +23,36 @@ use crate::generator::Generated;
 #[derive(Clone, Debug)]
 pub struct Cache {
     pub root: PathBuf,
+    /// The shared in-use lock (`IN_USE_LOCK`), held while any clone lives, so `warpspec
+    /// cache clean` and `prune` wait for this process to finish with the cache
+    pub _in_use: Option<Arc<File>>,
 }
 
 impl Cache {
     /// `--cache-dir`, else `$WARPSPEC_CACHE_DIR`, `$XDG_CACHE_HOME/warpspec` or the platform's
-    /// default (`default_root`)
+    /// default (`default_root`), created when missing
     pub fn locate(flag: Option<&Path>) -> Result<Self> {
+        let root = Self::resolve(flag)?;
+        std::fs::create_dir_all(&root)
+            .wrap_err_with(|| format!("create cache directory {}", root.display()))?;
+        let path = root.join(IN_USE_LOCK);
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .wrap_err_with(|| format!("open {}", path.display()))?;
+        lock.lock_shared()
+            .wrap_err_with(|| format!("lock {}", path.display()))?;
+        Ok(Self {
+            root,
+            _in_use: Some(Arc::new(lock)),
+        })
+    }
+
+    /// The absolute cache root `locate` uses, without creating it, for the commands that only
+    /// inspect or empty the cache
+    pub fn resolve(flag: Option<&Path>) -> Result<PathBuf> {
         let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
         let root = match flag {
             Some(dir) => dir.to_path_buf(),
@@ -36,22 +64,40 @@ impl Cache {
                 },
             },
         };
-        std::fs::create_dir_all(&root)
-            .wrap_err_with(|| format!("create cache directory {}", root.display()))?;
-        let root = std::path::absolute(&root)?;
-        Ok(Self { root })
+        std::path::absolute(&root)
+            .wrap_err_with(|| format!("resolve cache directory {}", root.display()))
     }
 
     pub fn runtime_dir(&self, hash: &str) -> PathBuf {
-        self.root.join("runtime").join(hash)
+        self.root.join(RUNTIME).join(hash)
     }
 
     pub fn bundled_dir(&self, hash: &str) -> PathBuf {
-        self.root.join("bundled").join(hash)
+        self.root.join(BUNDLED).join(hash)
     }
 
     pub fn model_dir(&self, key: &str) -> PathBuf {
-        self.root.join("models").join(key)
+        self.root.join(MODELS).join(key)
+    }
+
+    /// Kernels warpspec-ptx wrote, by model
+    pub fn ptx_dir(&self) -> PathBuf {
+        self.root.join(PTX)
+    }
+
+    /// Kernels NVRTC compiled, by model
+    pub fn cuda_dir(&self) -> PathBuf {
+        self.root.join(CUDA)
+    }
+
+    /// Where a search spills states it cannot hold in memory
+    pub fn spill_dir(&self) -> PathBuf {
+        self.root.join(SPILL)
+    }
+
+    /// cuda-oxide's cargo target directory for `arch`
+    pub fn oxide_target_dir(&self, arch: &str) -> PathBuf {
+        self.root.join(OXIDE_TARGETS).join(arch)
     }
 
     /// The generation recorded for the generator inputs `key` (`generator::input_key`)
@@ -73,7 +119,7 @@ impl Cache {
     }
 
     fn inputs_file(&self, key: &str) -> PathBuf {
-        self.root.join("inputs").join(format!("{key}.json"))
+        self.root.join(INPUTS).join(format!("{key}.json"))
     }
 
     /// Lowercase hex SHA-256 of the executable at `path` before the program runs: remembered
@@ -124,13 +170,13 @@ impl Cache {
     }
 
     fn digest_memo(&self, id: &str) -> PathBuf {
-        self.root.join("digests").join(&id[..32])
+        self.root.join(DIGESTS).join(&id[..32])
     }
 
     /// The cargo target directory the runners built from runtime `hash` share. Another
     /// warpspec's runtime gets its own, so it never builds over this one's host library
     pub fn target_dir(&self, hash: &str) -> PathBuf {
-        self.root.join("targets").join(hash)
+        self.root.join(TARGETS).join(hash)
     }
 
     /// A fresh directory under `tmp/` for one invocation's scratch files, removed when the
@@ -141,7 +187,7 @@ impl Cache {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = self.root.join("tmp").join(format!(
+        let dir = self.root.join(TMP).join(format!(
             "{tag}-{}-{nanos}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
@@ -155,7 +201,9 @@ impl Cache {
     pub fn runtime_lock(&self, hash: &str) -> Result<File> {
         std::fs::create_dir_all(&self.root)
             .wrap_err_with(|| format!("create {}", self.root.display()))?;
-        let path = self.root.join(format!("runtime-{hash}.lock"));
+        let path = self
+            .root
+            .join(format!("{RUNTIME_LOCK_PREFIX}{hash}{LOCK_SUFFIX}"));
         let file = File::options()
             .create(true)
             .truncate(false)
@@ -170,7 +218,7 @@ impl Cache {
     /// Holds the build lock until dropped. Runner builds share `targets/<hash>/`, and each copies
     /// the binary cargo writes at one fixed path out of it, so they take turns
     pub fn build_lock(&self, on_wait: impl FnOnce()) -> Result<File> {
-        let path = self.root.join("build.lock");
+        let path = self.root.join(BUILD_LOCK);
         let file = File::options()
             .create(true)
             .truncate(false)
@@ -188,6 +236,246 @@ impl Cache {
             }
         }
         Ok(file)
+    }
+}
+
+pub const MODELS: &str = "models";
+pub const INPUTS: &str = "inputs";
+pub const TARGETS: &str = "targets";
+pub const OXIDE_TARGETS: &str = "target-oxide";
+/// The cargo target directory every runner shared before `targets/<hash>/`
+pub const LEGACY_TARGET: &str = "target";
+pub const RUNTIME: &str = "runtime";
+pub const BUNDLED: &str = "bundled";
+pub const PTX: &str = "ptx";
+pub const CUDA: &str = "cuda";
+pub const NVRTC: &str = "nvrtc";
+pub const TMP: &str = "tmp";
+pub const SPILL: &str = "spill";
+pub const DIGESTS: &str = "digests";
+pub const BUILD_LOCK: &str = "build.lock";
+/// Every process that locates the cache holds this shared, and `warpspec cache clean` and
+/// `prune` hold it exclusively, so they never delete what a running check is using
+pub const IN_USE_LOCK: &str = "cache.lock";
+/// The lock `nvrtc_install::lock` takes, inside `nvrtc/`
+pub const NVRTC_INSTALL_LOCK: &str = "install.lock";
+const RUNTIME_LOCK_PREFIX: &str = "runtime-";
+/// The runtime locks, `runtime-<hash>.lock`, as reports name them together
+pub const RUNTIME_LOCKS: &str = "runtime-*.lock";
+const LOCK_SUFFIX: &str = ".lock";
+
+/// Every top-level directory the cache writes, by the area it belongs to
+const LAYOUT: &[(&str, Area)] = &[
+    (MODELS, Area::Models),
+    (INPUTS, Area::Models),
+    (TARGETS, Area::Build),
+    (OXIDE_TARGETS, Area::Build),
+    (LEGACY_TARGET, Area::Build),
+    (RUNTIME, Area::Runtime),
+    (BUNDLED, Area::Runtime),
+    (PTX, Area::Kernels),
+    (CUDA, Area::Kernels),
+    (NVRTC, Area::Nvrtc),
+    (TMP, Area::Scratch),
+    (SPILL, Area::Scratch),
+    (DIGESTS, Area::Scratch),
+];
+
+/// What an entry of the cache holds
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Area {
+    /// Generated models with their compiled runners and lowerings, and the generator
+    /// records that point at them
+    Models,
+    /// Cargo build directories for rustc-built runners and cuda-oxide kernels
+    Build,
+    /// The embedded host sources and the generator's bundled modules
+    Runtime,
+    /// GPU kernels compiled as PTX or with NVRTC
+    Kernels,
+    /// NVRTC downloaded from NVIDIA
+    Nvrtc,
+    /// Scratch space, spilled states and remembered executable digests
+    Scratch,
+    /// The lock files concurrent processes coordinate through, which nothing deletes
+    Locks,
+    /// Anything warpspec does not write, which nothing deletes
+    Other,
+}
+
+impl Area {
+    pub const ALL: [Self; 8] = [
+        Self::Models,
+        Self::Build,
+        Self::Runtime,
+        Self::Kernels,
+        Self::Nvrtc,
+        Self::Scratch,
+        Self::Locks,
+        Self::Other,
+    ];
+
+    /// The area whose top-level directory is `name`, if any
+    pub fn of_dir(name: &str) -> Option<Self> {
+        LAYOUT.iter().find(|(n, _)| *n == name).map(|(_, a)| *a)
+    }
+
+    /// The area of `name`, a top-level file: a lock, or something warpspec does not write
+    pub fn of_file(name: &str) -> Self {
+        let runtime_lock = name
+            .strip_prefix(RUNTIME_LOCK_PREFIX)
+            .and_then(|n| n.strip_suffix(LOCK_SUFFIX))
+            .is_some_and(|h| is_hex(h, 16));
+        if name == BUILD_LOCK || name == IN_USE_LOCK || runtime_lock {
+            Self::Locks
+        } else {
+            Self::Other
+        }
+    }
+
+    /// The top-level directories this area owns
+    pub fn dirs(self) -> impl Iterator<Item = &'static str> {
+        LAYOUT
+            .iter()
+            .filter(move |(_, a)| *a == self)
+            .map(|(n, _)| *n)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Models => "models",
+            Self::Build => "build",
+            Self::Runtime => "runtime",
+            Self::Kernels => "kernels",
+            Self::Nvrtc => "nvrtc",
+            Self::Scratch => "scratch",
+            Self::Locks => "locks",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// The area of `name`, a child of the top-level directory `top` (at `dir`): `top`'s own when
+/// its name is one warpspec writes there, `Locks` for a lock, and `Other` for anything else,
+/// such as a file a user left there or a directory `--cache-dir` named by mistake, so
+/// `warpspec cache clean` and `prune` delete only what warpspec wrote
+pub fn child_area(top: &str, dir: &Path, name: &str, is_dir: bool) -> Area {
+    let Some(area) = Area::of_dir(top) else {
+        return Area::Other;
+    };
+    // a partial file write_atomic or record left behind: `<name>.partial-<pid>`
+    let settled = |n: &str| match n.split_once(".partial-") {
+        Some((base, pid)) if is_digits(pid) => base.to_string(),
+        _ => n.to_string(),
+    };
+    let ours = match top {
+        MODELS => is_dir && is_hex(name, 20),
+        INPUTS => {
+            let n = settled(name);
+            !is_dir && (is_hex(&n, 64) || n.strip_suffix(".json").is_some_and(|k| is_hex(k, 64)))
+        }
+        DIGESTS => !is_dir && is_hex(&settled(name), 32),
+        TARGETS | RUNTIME | BUNDLED => is_dir && is_hex(name, 16),
+        OXIDE_TARGETS => is_dir && name.strip_prefix("sm_").is_some_and(is_digits),
+        // a cargo target directory, which cargo tags; an untagged `target/` is not ours
+        LEGACY_TARGET => dir.join("CACHEDIR.TAG").is_file(),
+        PTX | CUDA => !is_dir && is_kernel_file(name),
+        NVRTC if name == NVRTC_INSTALL_LOCK => return Area::Locks,
+        NVRTC => is_dir && is_nvrtc_dir(name),
+        TMP => is_dir && is_scratch_dir(name),
+        SPILL => {
+            is_dir
+                && name
+                    .strip_prefix("warpspec-spill-")
+                    .and_then(|r| r.split_once('-'))
+                    .is_some_and(|(pid, nanos)| is_digits(pid) && is_digits(nanos))
+        }
+        _ => false,
+    };
+    if ours { area } else { Area::Other }
+}
+
+fn is_hex(s: &str, len: usize) -> bool {
+    s.len() == len
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn is_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `<key>.ptx` or `<key>.cubin`, or one being written, `<key>.<ext>.<pid>.tmp`
+fn is_kernel_file(name: &str) -> bool {
+    let Some((key, rest)) = name.split_once('.') else {
+        return false;
+    };
+    let ext_ok = |e: &str| e == "ptx" || e == "cubin";
+    is_hex(key, 20)
+        && match rest.split_once('.') {
+            None => ext_ok(rest),
+            Some((ext, tail)) => ext_ok(ext) && tail.strip_suffix(".tmp").is_some_and(is_digits),
+        }
+}
+
+/// An install `<version>-<platform>`, its staging `.<version>-<pid>-<nanos>` or the copy an
+/// install set aside, `.<version>-<platform>.replaced`
+fn is_nvrtc_dir(name: &str) -> bool {
+    let (hidden, n) = match name.strip_prefix('.') {
+        Some(n) => (true, n),
+        None => (false, name),
+    };
+    let n = match n.strip_suffix(".replaced") {
+        Some(n) if hidden => n,
+        Some(_) => return false,
+        None => n,
+    };
+    let Some((version, rest)) = n.split_once('-') else {
+        return false;
+    };
+    version.contains('.')
+        && version.split('.').all(is_digits)
+        && !rest.is_empty()
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// A `Cache::scratch` directory, `<tag>-<pid>-<nanos>-<seq>`, as are the C-compiler probe
+/// directories releases before the C backend was removed left
+fn is_scratch_dir(name: &str) -> bool {
+    let mut parts = name.rsplitn(4, '-');
+    let numbers = (&mut parts).take(3).all(is_digits);
+    numbers
+        && parts.next().is_some_and(|tag| {
+            !tag.is_empty()
+                && tag
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+/// Who may delete from the cache now
+pub enum Maintenance {
+    /// No process is using the cache, and none can start until this is dropped
+    Held(File),
+    /// A process holds the cache's in-use lock, so nothing may be deleted
+    Busy,
+}
+
+/// Takes the cache's in-use lock exclusively without waiting, for deleting from the cache at
+/// `root`, which exists
+pub fn maintenance(root: &Path) -> std::io::Result<Maintenance> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join(IN_USE_LOCK))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Maintenance::Held(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(Maintenance::Busy),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
     }
 }
 
@@ -316,6 +604,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache {
             root: dir.path().join("cache"),
+            _in_use: None,
         };
         let exe = dir.path().join("tla-gpu-gen");
         std::fs::write(&exe, b"generator one").unwrap();
@@ -344,6 +633,7 @@ mod tests {
         // still hits, and nothing is remembered
         let bare = Cache {
             root: dir.path().join("bare"),
+            _in_use: None,
         };
         assert_eq!(bare.known_digest(&exe, false).as_deref(), Some(two));
         assert_eq!(bare.digest(&exe, false).as_deref(), Some(two));
@@ -358,6 +648,7 @@ mod tests {
     fn each_runtime_builds_in_its_own_target_dir() {
         let cache = Cache {
             root: PathBuf::from("/cache"),
+            _in_use: None,
         };
         assert_eq!(cache.target_dir("0a1b"), Path::new("/cache/targets/0a1b"));
         assert_ne!(cache.target_dir("0a1b"), cache.target_dir("2c3d"));

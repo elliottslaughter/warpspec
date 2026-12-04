@@ -35,7 +35,7 @@ pub fn tree(plan: &BuildPlan, tc: &GpuToolchain, model: &Path) -> Result<Tree, B
     let ptx_tmp = plan.model_dir.join("ptx-out");
     let _ = std::fs::remove_dir_all(&ptx_tmp);
     std::fs::create_dir_all(&ptx_tmp).map_err(|e| io("create the PTX directory", e.into()))?;
-    let target = plan.cache.root.join("target-oxide").join(&tc.arch);
+    let target = plan.cache.oxide_target_dir(&tc.arch);
     let oxide = tc.oxide().ok_or_else(|| {
         Stop::new(
             StopKind::Build,

@@ -20,10 +20,12 @@
 mod alias;
 mod backend;
 mod cache;
+mod cache_cmd;
 mod check;
 mod conform;
 mod cpu_backend;
 mod cuda;
+mod doctor;
 mod download;
 mod eligibility;
 mod generator;
@@ -91,6 +93,15 @@ enum Cmd {
     /// keeps the old file as File.old and writes File.cfg. pcal.trans's single-dash options
     /// (-wf, -termination, -nocfg, ...) work too
     Pcal(Box<pcal::PcalArgs>),
+    /// Report or empty the cache `check` fills: generated models, compiled runners, build
+    /// directories, GPU kernels and downloaded NVRTC
+    #[command(subcommand)]
+    Cache(CacheCmd),
+    /// Report whether this machine can check specs: warpspec and tla-gpu-gen, the CPU and
+    /// Cranelift, the GPU (Metal, or the CUDA driver and NVRTC), Rust and the cache. Exits 0
+    /// when a CPU check can run, which needs no GPU and no Rust toolchain, and 1 when
+    /// tla-gpu-gen is missing or broken or the cache is not writable
+    Doctor(DoctorArgs),
     /// Runs the CPU drivers in this process over a model compiled without rustc; `check`
     /// starts it, with the command line a rustc-built runner takes
     #[command(name = "__runner", hide = true)]
@@ -116,6 +127,86 @@ struct InstallNvrtcArgs {
     /// toolkit's, already compiles for the GPU
     #[arg(long)]
     force: bool,
+}
+
+#[derive(Subcommand)]
+enum CacheCmd {
+    /// Show the cache's path, size by area, entry count and oldest and newest entries
+    Status(CacheStatusArgs),
+    /// Remove cached entries. With no area flag, everything warpspec writes except the
+    /// downloaded NVRTC: models/ and inputs/ (generated models and runners), targets/,
+    /// target-oxide/ and target/ (build directories), runtime/ and bundled/, ptx/ and cuda/
+    /// (GPU kernels), and tmp/, spill/ and digests/. Area flags pick only those areas, and
+    /// --all adds nvrtc/. Only entries named as warpspec names them are removed: lock files
+    /// and anything else in those directories are kept, and a missing cache directory is not
+    /// an error. Refuses, exiting 1, while any warpspec process is using the cache
+    Clean(CacheCleanArgs),
+    /// Remove generated models (models/<key>/), least recently used first, until the rest are
+    /// within --max-age or --max-bytes. A model's last use is the newest modification time
+    /// under its directory, which every check that uses it updates. Refuses, exiting 1, while
+    /// any warpspec process is using the cache
+    #[command(group(ArgGroup::new("limit").required(true).args(["max_age", "max_bytes"])))]
+    Prune(CachePruneArgs),
+}
+
+#[derive(Args)]
+struct CacheDirArgs {
+    /// The cache to work on [default: as for check]
+    #[arg(long, value_name = "DIR")]
+    cache_dir: Option<PathBuf>,
+    /// Print one JSON object on stdout instead of lines of text
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct CacheStatusArgs {
+    #[command(flatten)]
+    common: CacheDirArgs,
+}
+
+#[derive(Args)]
+struct CacheCleanArgs {
+    #[command(flatten)]
+    common: CacheDirArgs,
+    /// Remove generated models and runners (models/, inputs/)
+    #[arg(long)]
+    models: bool,
+    /// Remove the build directories (targets/, target-oxide/, target/)
+    #[arg(long)]
+    target: bool,
+    /// Remove the NVRTC `warpspec install-nvrtc` or `check --install-nvrtc` downloaded (nvrtc/)
+    #[arg(long)]
+    nvrtc: bool,
+    /// Remove every area, NVRTC included
+    #[arg(long, conflicts_with_all = ["models", "target", "nvrtc"])]
+    all: bool,
+}
+
+#[derive(Args)]
+struct CachePruneArgs {
+    #[command(flatten)]
+    common: CacheDirArgs,
+    /// Remove models last used more than DAYS days ago
+    #[arg(long, value_name = "DAYS", value_parser = cache_cmd::parse_days)]
+    max_age: Option<cache_cmd::MaxAge>,
+    /// Remove the least recently used models until the rest take at most BYTES (a number, or
+    /// one with K, M, G or T for powers of 1024, such as 2G)
+    #[arg(long, value_name = "BYTES", value_parser = cache_cmd::parse_bytes)]
+    max_bytes: Option<u64>,
+    /// Only list what would be removed
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Args)]
+struct DoctorArgs {
+    /// Print one JSON object on stdout instead of lines of text
+    #[arg(long)]
+    json: bool,
+    /// The cache to look at [default: as for check]
+    #[arg(long, value_name = "DIR")]
+    cache_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -475,6 +566,109 @@ fn main() -> ExitCode {
         }
         Cmd::InstallNvrtc(args) => install_nvrtc(&args),
         Cmd::Pcal(args) => pcal::run(&args),
+        Cmd::Cache(cmd) => cache_command(cmd),
+        Cmd::Doctor(args) => {
+            let report = doctor::run(args.cache_dir.as_deref());
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&report).expect("a doctor report")
+                );
+            } else {
+                doctor::print(&report);
+            }
+            if report.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+    }
+}
+
+/// `warpspec cache status|clean|prune`: exits 1 when the cache cannot be read, is in use, or
+/// an entry cannot be removed
+fn cache_command(cmd: CacheCmd) -> ExitCode {
+    let common = match &cmd {
+        CacheCmd::Status(a) => &a.common,
+        CacheCmd::Clean(a) => &a.common,
+        CacheCmd::Prune(a) => &a.common,
+    };
+    let json = common.json;
+    let fail = |msg: String| {
+        if json {
+            println!("{}", serde_json::json!({ "error": msg }));
+        } else {
+            eprintln!("warpspec: {msg}");
+        }
+        ExitCode::from(1)
+    };
+    let root = match cache::Cache::resolve(common.cache_dir.as_deref())
+        .map_err(|e| format!("{e:#}"))
+        .and_then(cache_cmd::Root::open)
+    {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
+    let unreadable = |e: std::io::Error| fail(format!("read {}: {e}", root.path().display()));
+    let emit = |value: serde_json::Value, failed: bool| {
+        if json {
+            println!("{value}");
+        }
+        if failed {
+            ExitCode::from(1)
+        } else {
+            ExitCode::SUCCESS
+        }
+    };
+    match cmd {
+        CacheCmd::Status(_) => match cache_cmd::status(&root) {
+            Ok(s) => {
+                if !json {
+                    cache_cmd::print_status(&s);
+                }
+                emit(serde_json::to_value(&s).expect("a cache status"), false)
+            }
+            Err(e) => unreadable(e),
+        },
+        CacheCmd::Clean(a) => {
+            let selection = cache_cmd::CleanSelection {
+                models: a.models,
+                target: a.target,
+                nvrtc: a.nvrtc,
+                all: a.all,
+            };
+            let c = match cache_cmd::clean(&root, &selection.areas()) {
+                Ok(c) => c,
+                Err(e) => return unreadable(e),
+            };
+            if !json {
+                cache_cmd::print_clean(&c);
+            }
+            emit(
+                serde_json::to_value(&c).expect("a cache clean"),
+                !c.complete(),
+            )
+        }
+        CacheCmd::Prune(a) => {
+            let limit = match (a.max_age, a.max_bytes) {
+                (Some(age), _) => cache_cmd::Limit::MaxAge(age),
+                (None, Some(bytes)) => cache_cmd::Limit::MaxBytes(bytes),
+                (None, None) => unreachable!("clap requires --max-age or --max-bytes"),
+            };
+            match cache_cmd::prune(&root, limit, a.dry_run, std::time::SystemTime::now()) {
+                Ok(p) => {
+                    if !json {
+                        cache_cmd::print_prune(&p);
+                    }
+                    emit(
+                        serde_json::to_value(&p).expect("a cache prune"),
+                        !p.complete(),
+                    )
+                }
+                Err(e) => unreadable(e),
+            }
+        }
     }
 }
 

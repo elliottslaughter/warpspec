@@ -127,6 +127,8 @@ warpspec check Spec.tla [Spec.cfg] [--cpu|--gpu] [--cpu-backend auto|jit|rustc] 
 warpspec tlc [-option] Spec[.tla]          # TLC's command line, messages and exit codes
 warpspec install-nvrtc                     # download NVRTC for NVIDIA checks that need it
 warpspec gen Spec.tla Spec.cfg Out.rs      # only the generated Rust, to see how a spec was lowered
+warpspec doctor [--json]                   # what this machine can check on, and what to fix
+warpspec cache status|clean|prune [--json] # the cache's size; empty it or drop old models
 ```
 
-Compiled models are cached in `~/.cache/warpspec`, or `%LOCALAPPDATA%\warpspec` on Windows (override with `--cache-dir` or `WARPSPEC_CACHE_DIR`). Delete that directory to reclaim space.
+Compiled models are cached in `~/.cache/warpspec`, or `%LOCALAPPDATA%\warpspec` on Windows (override with `--cache-dir` or `WARPSPEC_CACHE_DIR`). `warpspec cache clean` empties it but keeps downloaded NVRTC, and `warpspec cache prune --max-bytes 2G` drops the least recently used models.

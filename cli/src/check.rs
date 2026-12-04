@@ -287,7 +287,7 @@ fn run_into(
     }
     // the cache is on a disk the user chose for builds, where /tmp may be memory
     if let Search::Bfs(b) = &mut plan.search {
-        b.auto_spill_dir = Some(cache.root.join("spill"));
+        b.auto_spill_dir = Some(cache.spill_dir());
     }
     // a GPU simulation's failing behavior, walked again alone for its trace
     if let (Search::Simulate(sim), Some(behavior)) =

@@ -46,6 +46,8 @@ cargo install --locked --git https://github.com/praveenperera/warpspec warpspec 
 | NVIDIA GPU | Only the NVIDIA driver. warpspec writes the kernels as PTX itself for `sm_70` and newer. `--simulate`, older GPUs and the models the PTX emitter refuses compile with NVRTC instead, which `warpspec install-nvrtc` (or `--install-nvrtc`) downloads from NVIDIA when no CUDA toolkit has it. |
 | `--cpu-backend rustc`, or a model the JIT cannot run yet | A stable Rust toolchain from [rustup.rs](https://rustup.rs). These are models with a `VIEW`, a state wider than 64 words, or liveness atoms the lowering cannot translate. On Windows the rustc runner also needs the Visual Studio C++ build tools. Without `cargo` on `PATH`, such a check stops and says why it needs Rust |
 
+`warpspec doctor` (or `warpspec doctor --json`) reports what this machine has: warpspec and `tla-gpu-gen` with their versions and paths, CPU cores and whether Cranelift compiles for them, the GPU (Metal on macOS; the NVIDIA driver and NVRTC elsewhere), `cargo` and `rustc` if installed, and the cache directory. It prints a hint for each problem it finds. It exits 0 when CPU checks can run, which needs no GPU and no Rust toolchain, and exits 1 only when `tla-gpu-gen` is missing or broken or the cache directory is not writable.
+
 ## Quickstart
 
 From a checkout of this repository, check the agent skill's example lock across three processes:
@@ -100,6 +102,16 @@ warpspec tlc -help
 | `--cache-dir DIR`, `--no-cache`, `--build-only` | Override the cache (`WARPSPEC_CACHE_DIR`; default `~/.cache/warpspec`, or `%LOCALAPPDATA%\warpspec` on Windows), skip it, or build without searching |
 
 `warpspec gen Spec.tla Spec.cfg Out.rs` writes only the generated Rust model, to see how a spec was lowered.
+
+### The cache
+
+`warpspec cache` works on the same cache directory as `check` and also takes `--cache-dir DIR` and `--json`:
+
+- `warpspec cache status` prints the path, the total size, the size of each area (models, build directories, runtime sources, GPU kernels, NVRTC, scratch, locks), the number of entries, and the oldest and newest entry times.
+- `warpspec cache clean` deletes everything warpspec wrote except the NVRTC it downloaded. `--models`, `--target` and `--nvrtc` delete only those areas, and `--all` deletes NVRTC too. It deletes only entries whose names match what warpspec writes, so lock files and anything else in the cache directory stay, even if `--cache-dir` points somewhere else by mistake. A cache directory that does not exist is not an error, and a path that is not a directory is.
+- `warpspec cache prune --max-age DAYS` or `--max-bytes BYTES` (such as `2G`) deletes generated models, least recently used first, until the rest fit the limit. `--dry-run` lists them without deleting anything.
+
+Every `warpspec` process that uses the cache, such as a running check or `install-nvrtc`, holds a shared lock on `cache.lock` in it. `clean` and `prune` need that lock to themselves, so while anything else holds it they delete nothing and exit 1 with a message saying the cache is in use. `clean` also skips `nvrtc/` while an NVRTC install holds `nvrtc/install.lock`, and exits 1 after cleaning the other areas.
 
 ### Exit codes
 

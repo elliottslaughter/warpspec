@@ -43,6 +43,7 @@ use warpspec_syntax::resolved::Level;
 use warpspec_syntax::{Library, check_file};
 
 #[derive(Clone, clap::Parser)]
+#[command(version)]
 struct Args {
     spec: PathBuf,
     cfg: PathBuf,

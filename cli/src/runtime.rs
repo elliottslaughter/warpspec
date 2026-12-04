@@ -221,6 +221,7 @@ mod tests {
     fn cache(dir: &Path) -> Cache {
         Cache {
             root: dir.to_path_buf(),
+            _in_use: None,
         }
     }
 
@@ -386,6 +387,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache {
             root: dir.path().to_path_buf(),
+            _in_use: None,
         };
         let b = bundled(&cache).unwrap();
         assert!(b.modules_dir().join("Bags.tla").is_file());
