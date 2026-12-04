@@ -1,0 +1,4 @@
+alg x @0,0 reader 0,1
+alg := @0,2 reader 0,4
+err TokenizerException: Illegal lexeme ``' found at
+    line 1, column 8

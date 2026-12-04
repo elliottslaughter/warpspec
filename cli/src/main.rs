@@ -34,6 +34,7 @@ mod metal;
 mod nvrtc_install;
 mod outcome;
 mod pause;
+mod pcal;
 mod proc;
 mod report;
 mod runner;
@@ -84,6 +85,11 @@ enum Cmd {
     /// WARPSPEC_CUDA_BACKEND=nvrtc) without the CUDA toolkit: the pinned release this machine's
     /// driver and GPU can use, checked against its SHA-256, under NVIDIA's CUDA Toolkit EULA
     InstallNvrtc(InstallNvrtcArgs),
+    /// Translate the PlusCal algorithm in a .tla file to TLA+, as pcal.trans 1.12 does, with no
+    /// Java: rewrites the translation between `\* BEGIN TRANSLATION` and `\* END TRANSLATION`,
+    /// keeps the old file as File.old and writes File.cfg. pcal.trans's single-dash options
+    /// (-wf, -termination, -nocfg, ...) work too
+    Pcal(Box<pcal::PcalArgs>),
     /// Runs the CPU drivers in this process over a model compiled without rustc; `check`
     /// starts it, with the command line a rustc-built runner takes
     #[command(name = "__runner", hide = true)]
@@ -358,7 +364,9 @@ struct GenArgs {
 }
 
 fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
+    let args = pcal::rewrite_java_options(std::env::args_os().collect());
+    let is_pcal = pcal::is_pcal_command(&args);
+    let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(e) => {
             // clap's own exit code for a usage error is 2, which TLC reserves for nothing; the
@@ -368,7 +376,11 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             // a script that asked for JSON gets its one object even when the flags are wrong
-            if flag_given("--json") && std::env::args_os().nth(1).is_some_and(|a| a == "conform") {
+            if flag_given("--json") && is_pcal {
+                println!("{}", pcal::usage_error_json(&usage_message(&e)));
+            } else if flag_given("--json")
+                && std::env::args_os().nth(1).is_some_and(|a| a == "conform")
+            {
                 let report = conform::Report {
                     draft: report::Draft::new(None),
                     log: PathBuf::new(),
@@ -441,6 +453,7 @@ fn main() -> ExitCode {
             }
         }
         Cmd::InstallNvrtc(args) => install_nvrtc(&args),
+        Cmd::Pcal(args) => pcal::run(&args),
     }
 }
 

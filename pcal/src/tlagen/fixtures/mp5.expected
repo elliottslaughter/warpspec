@@ -1,0 +1,59 @@
+VARIABLES pc, x
+
+vars == << pc, x >>
+
+ProcSet == ({"first_process_identifier", "second_process_identifier"}) \cup {<<1,
+                                                                               2>>}
+
+Init == (* Global variables *)
+        /\ x = 0
+        /\ pc = [self \in ProcSet |-> CASE self \in {"first_process_identifier", "second_process_identifier"} -> "first_label_name"
+                                        [] self = <<1,
+                                                    2>> -> "s1"]
+
+first_label_name(self) == /\ pc[self] = "first_label_name"
+                          /\ x' = x + 1
+                          /\ pc' = [pc EXCEPT ![self] = "second_label_name"]
+
+second_label_name(self) == /\ pc[self] = "second_label_name"
+                           /\ x' = x + 2
+                           /\ pc' = [pc EXCEPT ![self] = "third_label_name"]
+
+third_label_name(self) == /\ pc[self] = "third_label_name"
+                          /\ x' = x + 3
+                          /\ pc' = [pc EXCEPT ![self] = "fourth_label_name"]
+
+fourth_label_name(self) == /\ pc[self] = "fourth_label_name"
+                           /\ x' = x + 4
+                           /\ pc' = [pc EXCEPT ![self] = "Done"]
+
+AVeryLongProcessNameForWrapping(self) == first_label_name(self)
+                                            \/ second_label_name(self)
+                                            \/ third_label_name(self)
+                                            \/ fourth_label_name(self)
+
+s1 == /\ pc[<<1,
+              2>>] = "s1"
+      /\ x' = 0
+      /\ pc' = [pc EXCEPT ![<<1,
+                              2>>] = "Done"]
+
+Single == s1
+
+(* Allow infinite stuttering to prevent deadlock on termination. *)
+Terminating == /\ \A self \in ProcSet: pc[self] = "Done"
+               /\ UNCHANGED vars
+
+Next == Single
+           \/ (\E self \in {"first_process_identifier", "second_process_identifier"}: AVeryLongProcessNameForWrapping(self))
+           \/ Terminating
+
+Spec == /\ Init /\ [][Next]_vars
+        /\ \A self \in {"first_process_identifier", "second_process_identifier"} : /\ WF_vars((pc[self] \notin {"second_label_name", "third_label_name"}) /\ AVeryLongProcessNameForWrapping(self))
+                                                                                   /\ SF_vars(first_label_name(self)) /\ SF_vars(fourth_label_name(self))
+        /\ LET self == <<1,
+                         2>>
+           IN WF_vars(Single) /\ SF_vars(s1)
+
+Termination == <>(\A self \in ProcSet: pc[self] = "Done")
+

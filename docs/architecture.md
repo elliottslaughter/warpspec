@@ -731,6 +731,7 @@ On the GPU, every sanitizer gate of `cargo xtask verify gpu-suite` (the `check`,
 | `cranelift/` | `warpspec-cranelift`: compiles a `warpspec-lir` model to native CPU code in-process with Cranelift, the default backend of a CPU check ([Zero-rustc CPU checks](#zero-rustc-cpu-checks)) |
 | `ptx/` | `warpspec-ptx`: writes a `warpspec-lir` model's CUDA kernels as PTX in pure Rust, the CUDA backend's default compiler ([Direct PTX](#direct-ptx)) |
 | `syntax/` | `warpspec-syntax`, a Rust port of SANY's parser and semantic checks, plus the lowered tree and TLC config parser `gen/` reads specs with ([docs/syntax.md](syntax.md)) |
+| `pcal/` | `warpspec-pcal`, a Rust port of the PlusCal translator pcal.trans 1.12 that `warpspec pcal` runs ([docs/pcal.md](pcal.md)) |
 | `intern/` | `warpspec-intern`, the CPU arena of hash-consed TLA+ values with TLC's semantics, for values with no fixed shape ([Interned values](#interned-values)); not yet used by `gen/` |
 | `model/gen/` | Generated models; `cargo xtask gen models` rewrites them |
 | `model/ewd998.rs`, `model/lamport.rs` | Hand-written models the generator was measured against |

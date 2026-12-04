@@ -1,0 +1,95 @@
+VARIABLES pc, x, f, r, stack, n, tmp, y, z
+
+vars == << pc, x, f, r, stack, n, tmp, y, z >>
+
+ProcSet == (1..2) \cup {3}
+
+Init == (* Global variables *)
+        /\ x = 0
+        /\ f = [i \in 1..3 |-> 0]
+        /\ r = [a |-> 1, b |-> 2]
+        (* Procedure Inc *)
+        /\ n = [ self \in ProcSet |-> 1]
+        /\ tmp = [ self \in ProcSet |-> 0]
+        (* Process P *)
+        /\ y \in [1..2 -> {1, 2}]
+        /\ z = [self \in 1..2 |-> self]
+        /\ stack = [self \in ProcSet |-> << >>]
+        /\ pc = [self \in ProcSet |-> CASE self \in 1..2 -> "p1"
+                                        [] self = 3 -> "q1"]
+
+i1(self) == /\ pc[self] = "i1"
+            /\ tmp' = [tmp EXCEPT ![self] = x + n[self]]
+            /\ pc' = [pc EXCEPT ![self] = "i2"]
+            /\ UNCHANGED << x, f, r, stack, n, y, z >>
+
+i2(self) == /\ pc[self] = "i2"
+            /\ x' = tmp[self]
+            /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
+            /\ tmp' = [tmp EXCEPT ![self] = Head(stack[self]).tmp]
+            /\ n' = [n EXCEPT ![self] = Head(stack[self]).n]
+            /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
+            /\ UNCHANGED << f, r, y, z >>
+
+Inc(self) == i1(self) \/ i2(self)
+
+p1(self) == /\ pc[self] = "p1"
+            /\ /\ f' = [f EXCEPT ![self] = y[self]]
+               /\ r' = [r EXCEPT !.a = z[self]]
+            /\ pc' = [pc EXCEPT ![self] = "p2"]
+            /\ UNCHANGED << x, stack, n, tmp, y, z >>
+
+p2(self) == /\ pc[self] = "p2"
+            /\ x < 10
+            /\ IF x > 5
+                  THEN /\ x' = x + 1
+                  ELSE /\ PrintT(x)
+                       /\ x' = x
+            /\ pc' = [pc EXCEPT ![self] = "p3"]
+            /\ UNCHANGED << f, r, stack, n, tmp, y, z >>
+
+p3(self) == /\ pc[self] = "p3"
+            /\ /\ n' = [n EXCEPT ![self] = 2]
+               /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "Inc",
+                                                        pc        |->  "Done",
+                                                        tmp       |->  tmp[self],
+                                                        n         |->  n[self] ] >>
+                                                    \o stack[self]]
+            /\ tmp' = [tmp EXCEPT ![self] = 0]
+            /\ pc' = [pc EXCEPT ![self] = "i1"]
+            /\ UNCHANGED << x, f, r, y, z >>
+
+P(self) == p1(self) \/ p2(self) \/ p3(self)
+
+q1 == /\ pc[3] = "q1"
+      /\ \/ /\ x' = 1
+            /\ f' = f
+         \/ /\ f' = [f EXCEPT ![1] = 2,
+                              ![2] = 3]
+            /\ x' = x
+      /\ pc' = [pc EXCEPT ![3] = "q2"]
+      /\ UNCHANGED << r, stack, n, tmp, y, z >>
+
+q2 == /\ pc[3] = "q2"
+      /\ Assert(x > 0, "Failure of assertion at line 30, column 7.")
+      /\ LET v == x + 1 IN
+           /\ r' = [r EXCEPT !.b = v]
+           /\ x' = v
+      /\ pc' = [pc EXCEPT ![3] = "Done"]
+      /\ UNCHANGED << f, stack, n, tmp, y, z >>
+
+Q == q1 \/ q2
+
+(* Allow infinite stuttering to prevent deadlock on termination. *)
+Terminating == /\ \A self \in ProcSet: pc[self] = "Done"
+               /\ UNCHANGED vars
+
+Next == Q
+           \/ (\E self \in ProcSet: Inc(self))
+           \/ (\E self \in 1..2: P(self))
+           \/ Terminating
+
+Spec == Init /\ [][Next]_vars
+
+Termination == <>(\A self \in ProcSet: pc[self] = "Done")
+

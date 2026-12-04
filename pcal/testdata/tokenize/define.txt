@@ -1,0 +1,6 @@
+define
+  Foo(a, b) == a + b
+  Bar == {x \in S : x > 1}   \* comment
+  Baz == (* multi
+           line comment *) <<a, "s">>
+end define ;

@@ -21,6 +21,7 @@ use crate::tlc::{self, TlcCommand};
 use crate::util;
 use crate::verify::bundle::{self, BuildOpts, MaxBytes};
 use crate::verify::compact::{self, CompactOpts, DirectHost, ModelSpec};
+use crate::verify::pcal_parity;
 use crate::verify::sanitizers::{self, SanitizerOpts, Sanitizers};
 use crate::verify::sany_parity::{self, ParityOpts};
 use crate::verify::stress::{self, StressOpts, ThreadList};
@@ -167,6 +168,10 @@ pub enum VerifyCmd {
     /// Compare the warpspec-syntax front end with SANY on every TLA+ module in the repo;
     /// writes results/syntax/sany-parity.tsv
     SanyParity(SanyParityArgs),
+    /// Translate every PlusCal algorithm in the repo with warpspec-pcal and with pcal.trans
+    /// and compare the modules and .cfg files byte for byte (with --sany and --tlc, also what
+    /// SANY and TLC make of both); writes results/pcal/parity.tsv
+    PcalParity(PcalParityArgs),
     /// Check the compact visited set against the 8-byte table
     Compact {
         /// Run gen-gpu-bfs instead of gen-cpu-bfs
@@ -351,6 +356,46 @@ pub struct ValidateTracesArgs {
     /// The output file (default results/gen/trace-validate.tsv; none with --report)
     #[arg(long)]
     pub tsv: Option<PathBuf>,
+}
+
+/// `cargo xtask verify pcal-parity`
+#[derive(Debug, Args)]
+pub struct PcalParityArgs {
+    /// Also search this directory, such as the TLA+ tools' test-model/pcal (repeatable)
+    #[arg(long)]
+    pub extra: Vec<PathBuf>,
+    /// Keep only modules whose path contains one of these
+    #[arg(long)]
+    pub only: Vec<String>,
+    /// The directory holding tla2tools.jar (default: tools/, or the main checkout's from a
+    /// linked worktree)
+    #[arg(long, env = "PCAL_PARITY_TOOLS")]
+    pub tools: Option<PathBuf>,
+    /// Modules compared at once
+    #[arg(long, default_value_t = 4)]
+    pub jobs: usize,
+    /// Parse both translations with SANY
+    #[arg(long)]
+    pub sany: bool,
+    /// Model-check both translations with TLC, using the .cfg each translator wrote
+    #[arg(long)]
+    pub tlc: bool,
+    /// One TLC run's limit in seconds
+    #[arg(long, default_value_t = 60)]
+    pub tlc_timeout: u64,
+    /// Rerun pcal.trans even where target/pcal-oracle-cache has a result
+    #[arg(long)]
+    pub no_cache: bool,
+    /// Exit 0 even when a module has no byte parity
+    #[arg(long)]
+    pub no_fail: bool,
+    /// The output file (default results/pcal/parity.tsv)
+    #[arg(long)]
+    pub tsv: Option<PathBuf>,
+    /// Also write the SHA-256 manifest of pcal.trans's output for the corpus modules that
+    /// pcal/tests/corpus.rs checks without Java (pcal/tests/corpus-oracle.tsv)
+    #[arg(long)]
+    pub manifest: Option<PathBuf>,
 }
 
 /// `cargo xtask verify sany-parity`
@@ -572,6 +617,22 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                     auto_ram: a.auto_ram,
                 };
                 sweep::sweep_check(&root, &opts)?;
+            }
+            VerifyCmd::PcalParity(a) => {
+                let opts = pcal_parity::PcalParityOpts {
+                    extra: a.extra,
+                    only: a.only,
+                    tools: trace_validate::tools_dir(&root, a.tools)?,
+                    jobs: a.jobs,
+                    sany: a.sany,
+                    tlc: a.tlc,
+                    tlc_timeout: Duration::from_secs(a.tlc_timeout),
+                    no_cache: a.no_cache,
+                    tsv: a.tsv.unwrap_or(root.join("results/pcal/parity.tsv")),
+                    manifest: a.manifest,
+                };
+                let rows = pcal_parity::pcal_parity(&root, &opts)?;
+                return Ok(code(a.no_fail || !rows.iter().any(|r| r.is_failure())));
             }
             VerifyCmd::SanyParity(a) => {
                 let opts = ParityOpts {

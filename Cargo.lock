@@ -1086,6 +1086,7 @@ dependencies = [
  "warpspec-cuda",
  "warpspec-lir",
  "warpspec-metal",
+ "warpspec-pcal",
  "warpspec-syntax",
  "warpspec-trace",
  "windows-sys 0.61.2",
@@ -1142,6 +1143,15 @@ dependencies = [
  "serde_json",
  "warpspec-lir",
  "warpspec-trace",
+]
+
+[[package]]
+name = "warpspec-pcal"
+version = "0.2.1"
+dependencies = [
+ "eyre",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

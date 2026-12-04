@@ -1,0 +1,56 @@
+CONSTANT defaultInitValue
+VARIABLES pc, x, w
+
+vars == << pc, x, w >>
+
+ProcSet == ({"a", "b"}) \cup {"q"} \cup {"r"}
+
+Init == (* Global variables *)
+        /\ x = 0
+        (* Process Q *)
+        /\ w = defaultInitValue
+        /\ pc = [self \in ProcSet |-> CASE self \in {"a", "b"} -> "p1"
+                                        [] self = "q" -> "q1"
+                                        [] self = "r" -> "r1"]
+
+p1(self) == /\ pc[self] = "p1"
+            /\ x' = x + 1
+            /\ pc' = [pc EXCEPT ![self] = "p2"]
+            /\ w' = w
+
+p2(self) == /\ pc[self] = "p2"
+            /\ TRUE
+            /\ pc' = [pc EXCEPT ![self] = "Done"]
+            /\ UNCHANGED << x, w >>
+
+P(self) == p1(self) \/ p2(self)
+
+q1 == /\ pc["q"] = "q1"
+      /\ x' = 0
+      /\ pc' = [pc EXCEPT !["q"] = "Done"]
+      /\ w' = w
+
+Q == q1
+
+r1 == /\ pc["r"] = "r1"
+      /\ TRUE
+      /\ pc' = [pc EXCEPT !["r"] = "Done"]
+      /\ UNCHANGED << x, w >>
+
+R == r1
+
+(* Allow infinite stuttering to prevent deadlock on termination. *)
+Terminating == /\ \A self \in ProcSet: pc[self] = "Done"
+               /\ UNCHANGED vars
+
+Next == Q \/ R
+           \/ (\E self \in {"a", "b"}: P(self))
+           \/ Terminating
+
+Spec == /\ Init /\ [][Next]_vars
+        /\ \A self \in {"a", "b"} : WF_vars(P(self)) /\ SF_vars(p2(self))
+        /\ SF_vars(Q)
+        /\ WF_vars(R)
+
+Termination == <>(\A self \in ProcSet: pc[self] = "Done")
+

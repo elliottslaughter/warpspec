@@ -1,0 +1,4 @@
+alg x @0,0 reader 0,1
+alg := @0,2 reader 0,4
+err TokenizerException: Expression with \A or \E but no following `:` followed by `;' found at
+    line 1, column 11

@@ -1,0 +1,48 @@
+alg if @0,2 reader 0,4
+expr delim then @0,11 reader 0,15
+  0 [str |-> "x", type |-> IDENT, col |-> 0, source |->[(0, 5)-(0, 6)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ">", type |-> BUILTIN, col |-> 2, source |->[(0, 7)-(0, 8)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "0", type |-> NUMBER, col |-> 4, source |->[(0, 9)-(0, 10)], beginSub |-> [], endSub |-> []]
+  |x > 0|
+alg skip @0,16 reader 0,20
+alg ; @0,21 reader 0,22
+alg end @0,23 reader 0,26
+alg if @0,27 reader 0,29
+alg ; @0,30 reader 1,0
+alg while @1,2 reader 1,7
+expr delim do @1,27 reader 2,0
+  0 [str |-> "\E", type |-> BUILTIN, col |-> 0, source |->[(1, 8)-(1, 10)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "i", type |-> IDENT, col |-> 3, source |->[(1, 11)-(1, 12)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "\in", type |-> BUILTIN, col |-> 5, source |->[(1, 13)-(1, 16)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "S", type |-> IDENT, col |-> 9, source |->[(1, 17)-(1, 18)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ":", type |-> BUILTIN, col |-> 11, source |->[(1, 19)-(1, 20)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "i", type |-> IDENT, col |-> 13, source |->[(1, 21)-(1, 22)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ">", type |-> BUILTIN, col |-> 15, source |->[(1, 23)-(1, 24)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "0", type |-> NUMBER, col |-> 17, source |->[(1, 25)-(1, 26)], beginSub |-> [], endSub |-> []]
+  |\E i \in S : i > 0|
+alg with @2,4 reader 2,8
+alg v @2,9 reader 2,10
+alg \in @2,11 reader 2,14
+expr delim , @2,16 reader 2,17
+  0 [str |-> "S", type |-> IDENT, col |-> 0, source |->[(2, 15)-(2, 16)], beginSub |-> [], endSub |-> []]
+  |S|
+alg w @2,18 reader 2,19
+alg = @2,20 reader 2,21
+expr delim do @2,30 reader 3,0
+  0 [str |-> "f", type |-> IDENT, col |-> 0, source |->[(2, 22)-(2, 23)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "[", type |-> BUILTIN, col |-> 1, source |->[(2, 23)-(2, 24)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "v", type |-> IDENT, col |-> 2, source |->[(2, 24)-(2, 25)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ",", type |-> BUILTIN, col |-> 3, source |->[(2, 25)-(2, 26)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "1", type |-> NUMBER, col |-> 5, source |->[(2, 27)-(2, 28)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "]", type |-> BUILTIN, col |-> 6, source |->[(2, 28)-(2, 29)], beginSub |-> [], endSub |-> []]
+  |f[v, 1]|
+alg await @3,6 reader 3,11
+expr delim end @4,4 reader 4,7
+  0 [str |-> "v", type |-> IDENT, col |-> 0, source |->[(3, 12)-(3, 13)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "#", type |-> BUILTIN, col |-> 2, source |->[(3, 14)-(3, 15)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "w", type |-> IDENT, col |-> 4, source |->[(3, 16)-(3, 17)], beginSub |-> [], endSub |-> []]
+  |v # w|
+alg with @4,8 reader 5,0
+alg end @5,2 reader 5,5
+alg while @5,6 reader 5,10
+alg e @5,10 reader 5,10

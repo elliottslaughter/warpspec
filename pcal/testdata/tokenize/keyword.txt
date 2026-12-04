@@ -1,0 +1,6 @@
+  if x > 0 then skip ; end if ;
+  while \E i \in S : i > 0 do
+    with v \in S, w = f[v, 1] do
+      await v # w
+    end with
+  end while

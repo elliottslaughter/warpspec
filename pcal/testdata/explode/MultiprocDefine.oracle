@@ -1,0 +1,85 @@
+=== AST
+ (Multi (M 0 0 -1 0 "" (R (C 4 11) (C 14 15))) "MultiprocDefine" (decls (VD (M 6 13 -1 0 "" (R (C 5 12) (C 5 17))) "n" 1 (E (R (C 5 16) (C 5 17)) (lines (L (T "0" 0 2 (R (C 5 16) (C 5 17)) 0 (bs) (es)))) (anchors nil) (cols 0)))) (E (R (C 6 9) (C 7 29)) (lines (L (T "nplus1" 0 4 (R (C 6 9) (C 6 15)) 0 (bs) (es)) (T "==" 7 1 (R (C 6 16) (C 6 18)) 0 (bs) (es)) (T "n" 10 4 (R (C 6 19) (C 6 20)) 0 (bs) (es)) (T "+" 12 1 (R (C 6 21) (C 6 22)) 0 (bs) (es)) (T "1" 14 2 (R (C 6 23) (C 6 24)) 0 (bs) (es))) (L (T "nplus2" 0 4 (R (C 7 9) (C 7 15)) 0 (bs) (es)) (T "==" 7 1 (R (C 7 16) (C 7 18)) 0 (bs) (es)) (T "nplus1" 10 4 (R (C 7 19) (C 7 25)) 0 (bs) (es)) (T "+" 17 1 (R (C 7 26) (C 7 27)) 0 (bs) (es)) (T "1" 19 2 (R (C 7 28) (C 7 29)) 0 (bs) (es)))) (anchors nil (P 0 0)) (cols 0 0)) (prcds) (procs (Proc (M 10 3 -1 0 "" (R (C 9 2) (C 13 13))) "Proc" 0 0 (E (R (C 9 19) (C 9 28)) (lines (L (T "{" 0 1 (R (C 9 19) (C 9 20)) 0 (bs) (es)) (T "1" 1 2 (R (C 9 20) (C 9 21)) 0 (bs) (es)) (T "," 2 1 (R (C 9 21) (C 9 22)) 0 (bs) (es)) (T "2" 4 2 (R (C 9 23) (C 9 24)) 0 (bs) (es)) (T "," 5 1 (R (C 9 24) (C 9 25)) 0 (bs) (es)) (T "3" 7 2 (R (C 9 26) (C 9 27)) 0 (bs) (es)) (T "}" 8 1 (R (C 9 27) (C 9 28)) 0 (bs) (es)))) (anchors nil) (cols 0)) (minus) (plus) (called) (decls (VD (M 11 13 -1 0 "" (R (C 10 12) (C 10 13))) "i" 1 (E nil (lines (L (T "defaultInitValue" 0 0 nil 0 (bs) (es)))) (anchors nil) (cols 0)))) (body (LS (M 12 17 -1 0 "" (R (C 11 9) (C 12 28))) "main" (stmts (Assign (M 12 17 -1 0 "main" (R (C 11 16) (C 11 27))) (ass (SA (M 12 17 -1 0 "" (R (C 11 16) (C 11 27))) (Lhs (M 12 17 -1 0 "" (R (C 11 16) (C 11 17))) "i" (E nil (lines) (anchors) (cols))) (E (R (C 11 21) (C 11 27)) (lines (L (T "nplus2" 0 4 (R (C 11 21) (C 11 27)) 0 (bs) (es)))) (anchors nil) (cols 0))))) (Assert (M 13 17 -1 0 "" (R (C 12 16) (C 12 28))) (E (R (C 12 23) (C 12 28)) (lines (L (T "i" 0 4 (R (C 12 23) (C 12 24)) 0 (bs) (es)) (T "=" 2 1 (R (C 12 25) (C 12 26)) 0 (bs) (es)) (T "2" 4 2 (R (C 12 27) (C 12 28)) 0 (bs) (es)))) (anchors nil) (cols 0)))))))))
+=== FLAGS
+false true 1903
+=== DISAMBIG
+
+=== SYMTAB
+[Global variable :pc line 0 col 0 (pc), Global variable :n line 6 col 13 (n), Process :Proc line 10 col 3 (Proc), Process variable Proc:i line 11 col 13 (i), Label Proc:main line 12 col 17 (main)]
+=== FIXED
+[type    |-> "multiprocess", 
+ name  |-> "MultiprocDefine", 
+ decls |-> <<[var |-> "n", eqOrIn |-> "=", val |-> << "0" >>]>>,
+ defs  |-> << "nplus1", "==", "n", "+", "1"
+, "nplus2", "==", "nplus1", "+", "1" >>,
+ prcds |-> <<>>,
+ procs |-> <<[name   |-> "Proc",
+              fairness |-> "unfair", minusLabels |-> <<>>, plusLabels |-><<>>, proceduresCalled |-><<>>,
+              eqOrIn |-> "\\in",
+              id     |-> << "{", "1", ",", "2", ",", "3", "}" >>,
+              decls  |-> <<[var |-> "i", eqOrIn |-> "=", val |-> << "defaultInitValue" >>]>>,
+              body   |-> <<[label |-> "main",
+                            stmts |-> <<[type |-> "assignment",
+                                         ass  |-> <<[lhs |-> [var |-> "i", sub |-> <<  >>],
+                                                     rhs |-> << "nplus2" >>]>>], 
+                                        [type |-> "assert", 
+                                         exp |-> << "i", "=", "2" >>]>>]>>]>>]
+=== EXPLODED
+[type    |-> "multiprocess", 
+ name  |-> "MultiprocDefine", 
+ decls |-> <<[var |-> "n", eqOrIn |-> "=", val |-> << "0" >>]>>,
+ defs  |-> << "nplus1", "==", "n", "+", "1"
+, "nplus2", "==", "nplus1", "+", "1" >>,
+ prcds |-> <<>>,
+ procs |-> <<[name   |-> "Proc",
+              fairness |-> "unfair", minusLabels |-> <<>>, plusLabels |-><<>>, proceduresCalled |-><<>>,
+              eqOrIn |-> "\\in",
+              id     |-> << "{", "1", ",", "2", ",", "3", "}" >>,
+              decls  |-> <<[var |-> "i", eqOrIn |-> "=", val |-> << "defaultInitValue" >>]>>,
+              body   |-> <<[label |-> "main",
+                            stmts |-> <<[type |-> "when", 
+                                         exp |-> << "pc", "=", "\"", "main", "\"" >>], 
+                                        [type |-> "assignment",
+                                         ass  |-> <<[lhs |-> [var |-> "i", sub |-> <<  >>],
+                                                     rhs |-> << "nplus2" >>]>>], 
+                                        [type |-> "assert", 
+                                         exp |-> << "i", "=", "2" >>], 
+                                        [type |-> "assignment",
+                                         ass  |-> <<[lhs |-> [var |-> "pc", sub |-> <<  >>],
+                                                     rhs |-> << "\"", "Done", "\"" >>]>>]>>]>>]>>]
+=== ORIG_AFTER_EXPLODE
+[type    |-> "multiprocess", 
+ name  |-> "MultiprocDefine", 
+ decls |-> <<[var |-> "n", eqOrIn |-> "=", val |-> << "0" >>]>>,
+ defs  |-> << "nplus1", "==", "n", "+", "1"
+, "nplus2", "==", "nplus1", "+", "1" >>,
+ prcds |-> <<>>,
+ procs |-> <<[name   |-> "Proc",
+              fairness |-> "unfair", minusLabels |-> <<>>, plusLabels |-><<>>, proceduresCalled |-><<>>,
+              eqOrIn |-> "\\in",
+              id     |-> << "{", "1", ",", "2", ",", "3", "}" >>,
+              decls  |-> <<[var |-> "i", eqOrIn |-> "=", val |-> << "defaultInitValue" >>]>>,
+              body   |-> <<[label |-> "main",
+                            stmts |-> <<[type |-> "assignment",
+                                         ass  |-> <<[lhs |-> [var |-> "i", sub |-> <<  >>],
+                                                     rhs |-> << "nplus2" >>]>>], 
+                                        [type |-> "assert", 
+                                         exp |-> << "i", "=", "2" >>]>>]>>]>>]
+=== ORIG_AFTER_GEN
+[type    |-> "multiprocess", 
+ name  |-> "MultiprocDefine", 
+ decls |-> <<[var |-> "n", eqOrIn |-> "=", val |-> << "0" >>]>>,
+ defs  |-> << "nplus1", "==", "n", "+", "1"
+, "nplus2", "==", "nplus1", "+", "1" >>,
+ prcds |-> <<>>,
+ procs |-> <<[name   |-> "Proc",
+              fairness |-> "unfair", minusLabels |-> <<>>, plusLabels |-><<>>, proceduresCalled |-><<>>,
+              eqOrIn |-> "\\in",
+              id     |-> << "{", "1", ",", "2", ",", "3", "}" >>,
+              decls  |-> <<[var |-> "i", eqOrIn |-> "=", val |-> << "defaultInitValue" >>]>>,
+              body   |-> <<[label |-> "main",
+                            stmts |-> <<[type |-> "assignment",
+                                         ass  |-> <<[lhs |-> [var |-> "i", sub |-> <<  >>],
+                                                     rhs |-> << "nplus2" >>]>>], 
+                                        [type |-> "assert", 
+                                         exp |-> << "i", "=", "2" >>]>>]>>]>>]

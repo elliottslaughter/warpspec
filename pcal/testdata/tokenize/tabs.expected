@@ -1,0 +1,10 @@
+alg x @0,8 reader 0,9
+alg := @0,24 reader 0,26
+expr delim ; @0,36 reader 0,36
+  0 [str |-> "<<", type |-> BUILTIN, col |-> 0, source |->[(0, 27)-(0, 29)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "1", type |-> NUMBER, col |-> 2, source |->[(0, 29)-(0, 30)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ",", type |-> BUILTIN, col |-> 3, source |->[(0, 30)-(0, 31)], beginSub |-> [], endSub |-> []]
+  0 [str |-> "2", type |-> NUMBER, col |-> 5, source |->[(0, 32)-(0, 33)], beginSub |-> [], endSub |-> []]
+  0 [str |-> ">>", type |-> BUILTIN, col |-> 6, source |->[(0, 33)-(0, 35)], beginSub |-> [], endSub |-> []]
+  |<<1, 2>>|
+alg ; @0,36 reader 0,36

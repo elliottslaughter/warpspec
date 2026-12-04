@@ -88,6 +88,21 @@ shrinks any module and cfg on which a check fails. It needs `java`, `tla2tools.j
 out and `.github/workflows/fuzztla-nightly.yml` runs each night before a 300-spec campaign.
 See [docs/fuzzing.md](../docs/fuzzing.md#generated-campaigns-fuzz-diff).
 
+## PlusCal translation parity
+
+`cargo xtask verify pcal-parity` translates every module under `corpus/examples` and `specs`
+that holds a PlusCal algorithm with `warpspec-pcal` and with pcal.trans from
+`tools/tla2tools.jar` (`--tools` or `PCAL_PARITY_TOOLS`; from a linked worktree, the main
+checkout's `tools/`), and compares the rewritten modules and `.cfg` files byte for byte.
+`--extra DIR` adds a directory, `--only TEXT` keeps matching paths, `--sany` parses both
+translations with SANY and `--tlc` model-checks both with TLC (`--tlc-timeout` seconds
+each). It caches pcal.trans's results under `target/pcal-oracle-cache` (`--no-cache`
+reruns it), writes `results/pcal/parity.tsv` and exits 1 when a module has no byte parity, unless
+SANY accepted both translations and TLC checked both to the same result (both failing to
+parse or to check never counts), or `--no-fail` is given. `--manifest FILE`
+rewrites the SHA-256 manifest `pcal/tests/corpus.rs` checks. See
+[docs/pcal.md](../docs/pcal.md#parity-with-pcaltrans).
+
 ## Stress, sanitizers and the GPU sanitizer gates
 
 `cargo xtask verify stress [--reps N] [--threads 1,4,24]` runs the chaos-sizing suite

@@ -1,0 +1,57 @@
+=== AST
+ (Uni (M 0 0 -1 0 "" (R (C 11 11) (C 17 1))) "Increase" (decls (VD (M 13 12 -1 0 "" (R (C 12 11) (C 12 16))) "x" 1 (E (R (C 12 15) (C 12 16)) (lines (L (T "0" 0 2 (R (C 12 15) (C 12 16)) 0 (bs) (es)))) (anchors nil) (cols 0)))) (E nil (lines) (anchors) (cols)) (prcds) (body (LS (M 14 5 -1 0 "" (R (C 13 4) (C 14 16))) "Lbl_1" (stmts (While (M 14 5 -1 0 "Lbl_1" (R (C 13 4) (C 14 16))) (E (R (C 13 11) (C 13 15)) (lines (L (T "TRUE" 0 1 (R (C 13 11) (C 13 15)) 0 (bs) (es)))) (anchors nil) (cols 0)) (unlab (Assign (M 15 7 -1 0 "" (R (C 14 6) (C 14 16))) (ass (SA (M 15 7 -1 0 "" (R (C 14 6) (C 14 16))) (Lhs (M 15 7 -1 0 "" (R (C 14 6) (C 14 7))) "x" (E nil (lines) (anchors) (cols))) (E (R (C 14 11) (C 14 16)) (lines (L (T "x" 0 4 (R (C 14 11) (C 14 12)) 0 (bs) (es)) (T "+" 2 1 (R (C 14 13) (C 14 14)) 0 (bs) (es)) (T "2" 4 2 (R (C 14 15) (C 14 16)) 0 (bs) (es)))) (anchors nil) (cols 0)))))) (lab))))))
+=== FLAGS
+true false 1903
+=== DISAMBIG
+
+=== SYMTAB
+[Global variable :pc line 0 col 0 (pc), Global variable :x line 13 col 12 (x), Label :Lbl_1 line 14 col 5 (Lbl_1)]
+=== FIXED
+[type     |-> "uniprocess", 
+ name  |-> "Increase", 
+ decls  |-> <<[var |-> "x", eqOrIn |-> "=", val |-> << "0" >>]>>,
+ defs   |-> <<  >>,
+ prcds  |-> <<>>,
+ body  |-> <<[label |-> "Lbl_1",
+              stmts |-> <<[type    |-> "while", 
+                           test    |-> << "TRUE" >>,
+                           labDo   |-> <<>>,
+                           unlabDo |-> <<[type |-> "assignment",
+                                          ass  |-> <<[lhs |-> [var |-> "x", sub |-> <<  >>],
+                                                      rhs |-> << "x", "+", "2" >>]>>]>>]>>]>>]
+=== EXPLODED
+[type     |-> "uniprocess", 
+ name  |-> "Increase", 
+ decls  |-> <<[var |-> "x", eqOrIn |-> "=", val |-> << "0" >>]>>,
+ defs   |-> <<  >>,
+ prcds  |-> <<>>,
+ body  |-> <<[label |-> "Lbl_1",
+              stmts |-> <<[type |-> "assignment",
+                           ass  |-> <<[lhs |-> [var |-> "x", sub |-> <<  >>],
+                                       rhs |-> << "x", "+", "2" >>]>>]>>]>>]
+=== ORIG_AFTER_EXPLODE
+[type     |-> "uniprocess", 
+ name  |-> "Increase", 
+ decls  |-> <<[var |-> "x", eqOrIn |-> "=", val |-> << "0" >>]>>,
+ defs   |-> <<  >>,
+ prcds  |-> <<>>,
+ body  |-> <<[label |-> "Lbl_1",
+              stmts |-> <<[type    |-> "while", 
+                           test    |-> << "TRUE" >>,
+                           labDo   |-> <<>>,
+                           unlabDo |-> <<[type |-> "assignment",
+                                          ass  |-> <<[lhs |-> [var |-> "x", sub |-> <<  >>],
+                                                      rhs |-> << "x", "+", "2" >>]>>]>>]>>]>>]
+=== ORIG_AFTER_GEN
+[type     |-> "uniprocess", 
+ name  |-> "Increase", 
+ decls  |-> <<[var |-> "x", eqOrIn |-> "=", val |-> << "0" >>]>>,
+ defs   |-> <<  >>,
+ prcds  |-> <<>>,
+ body  |-> <<[label |-> "Lbl_1",
+              stmts |-> <<[type    |-> "while", 
+                           test    |-> << "TRUE" >>,
+                           labDo   |-> <<>>,
+                           unlabDo |-> <<[type |-> "assignment",
+                                          ass  |-> <<[lhs |-> [var |-> "x", sub |-> <<  >>],
+                                                      rhs |-> << "x", "+", "2" >>]>>]>>]>>]>>]

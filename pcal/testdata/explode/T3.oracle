@@ -1,0 +1,85 @@
+=== AST
+ (Uni (M 0 0 -1 0 "" (R (C 2 14) (C 6 13))) "T3" (decls (VD (M 4 11 -1 0 "" (R (C 3 10) (C 3 15))) "x" 1 (E (R (C 3 14) (C 3 15)) (lines (L (T "0" 0 2 (R (C 3 14) (C 3 15)) 0 (bs) (es)))) (anchors nil) (cols 0))) (VD (M 4 18 -1 0 "" (R (C 3 17) (C 3 22))) "y" 1 (E (R (C 3 21) (C 3 22)) (lines (L (T "0" 0 2 (R (C 3 21) (C 3 22)) 0 (bs) (es)))) (anchors nil) (cols 0)))) (E nil (lines) (anchors) (cols)) (prcds) (body (LS (M 6 3 -1 0 "" (R (C 5 2) (C 5 45))) "Lbl_1" (stmts (If (M 0 0 -1 0 "" (R (C 5 2) (C 5 45))) (E (R (C 5 5) (C 5 10)) (lines (L (T "x" 0 4 (R (C 5 5) (C 5 6)) 0 (bs) (es)) (T "=" 2 1 (R (C 5 7) (C 5 8)) 0 (bs) (es)) (T "0" 4 2 (R (C 5 9) (C 5 10)) 0 (bs) (es)))) (anchors nil) (cols 0)) (then (Assign (M 6 17 -1 0 "" (R (C 5 16) (C 5 32))) (ass (SA (M 6 17 -1 0 "" (R (C 5 16) (C 5 22))) (Lhs (M 6 17 -1 0 "" (R (C 5 16) (C 5 17))) "y" (E nil (lines) (anchors) (cols))) (E (R (C 5 21) (C 5 22)) (lines (L (T "1" 0 2 (R (C 5 21) (C 5 22)) 0 (bs) (es)))) (anchors nil) (cols 0))) (SA (M 6 24 -1 0 "" (R (C 5 26) (C 5 32))) (Lhs (M 6 24 -1 0 "" (R (C 5 26) (C 5 27))) "x" (E nil (lines) (anchors) (cols))) (E (R (C 5 31) (C 5 32)) (lines (L (T "2" 0 2 (R (C 5 31) (C 5 32)) 0 (bs) (es)))) (anchors nil) (cols 0)))))) (else (Assign (M 6 40 -1 0 "" (R (C 5 39) (C 5 45))) (ass (SA (M 6 40 -1 0 "" (R (C 5 39) (C 5 45))) (Lhs (M 6 40 -1 0 "" (R (C 5 39) (C 5 40))) "x" (E nil (lines) (anchors) (cols))) (E (R (C 5 44) (C 5 45)) (lines (L (T "1" 0 2 (R (C 5 44) (C 5 45)) 0 (bs) (es)))) (anchors nil) (cols 0)))))) 0)))))
+=== FLAGS
+false false 1903
+=== DISAMBIG
+
+=== SYMTAB
+[Global variable :pc line 0 col 0 (pc), Global variable :x line 4 col 11 (x), Global variable :y line 4 col 18 (y), Label :Lbl_1 line 6 col 3 (Lbl_1)]
+=== FIXED
+[type     |-> "uniprocess", 
+ name  |-> "T3", 
+ decls  |-> <<[var |-> "x", eqOrIn |-> "=", val |-> << "0" >>], 
+              [var |-> "y", eqOrIn |-> "=", val |-> << "0" >>]>>,
+ defs   |-> <<  >>,
+ prcds  |-> <<>>,
+ body  |-> <<[label |-> "Lbl_1",
+              stmts |-> <<[type    |-> "if", 
+                           test    |-> << "x", "=", "0" >>,
+                           then |-> <<[type |-> "assignment",
+                                       ass  |-> <<[lhs |-> [var |-> "y", sub |-> <<  >>],
+                                                   rhs |-> << "1" >>], 
+                                                  [lhs |-> [var |-> "x", sub |-> <<  >>],
+                                                   rhs |-> << "2" >>]>>]>>,
+                           else |-> <<[type |-> "assignment",
+                                       ass  |-> <<[lhs |-> [var |-> "x", sub |-> <<  >>],
+                                                   rhs |-> << "1" >>]>>]>>]>>]>>]
+=== EXPLODED
+[type     |-> "uniprocess", 
+ name  |-> "T3", 
+ decls  |-> <<[var |-> "x", eqOrIn |-> "=", val |-> << "0" >>], 
+              [var |-> "y", eqOrIn |-> "=", val |-> << "0" >>]>>,
+ defs   |-> <<  >>,
+ prcds  |-> <<>>,
+ body  |-> <<[label |-> "Lbl_1",
+              stmts |-> <<[type |-> "when", 
+                           exp |-> << "pc", "=", "\"", "Lbl_1", "\"" >>], 
+                          [type    |-> "if", 
+                           test    |-> << "x", "=", "0" >>,
+                           then |-> <<[type |-> "assignment",
+                                       ass  |-> <<[lhs |-> [var |-> "y", sub |-> <<  >>],
+                                                   rhs |-> << "1" >>], 
+                                                  [lhs |-> [var |-> "x", sub |-> <<  >>],
+                                                   rhs |-> << "2" >>]>>]>>,
+                           else |-> <<[type |-> "assignment",
+                                       ass  |-> <<[lhs |-> [var |-> "x", sub |-> <<  >>],
+                                                   rhs |-> << "1" >>]>>]>>], 
+                          [type |-> "assignment",
+                           ass  |-> <<[lhs |-> [var |-> "pc", sub |-> <<  >>],
+                                       rhs |-> << "\"", "Done", "\"" >>]>>]>>]>>]
+=== ORIG_AFTER_EXPLODE
+[type     |-> "uniprocess", 
+ name  |-> "T3", 
+ decls  |-> <<[var |-> "x", eqOrIn |-> "=", val |-> << "0" >>], 
+              [var |-> "y", eqOrIn |-> "=", val |-> << "0" >>]>>,
+ defs   |-> <<  >>,
+ prcds  |-> <<>>,
+ body  |-> <<[label |-> "Lbl_1",
+              stmts |-> <<[type    |-> "if", 
+                           test    |-> << "x", "=", "0" >>,
+                           then |-> <<[type |-> "assignment",
+                                       ass  |-> <<[lhs |-> [var |-> "y", sub |-> <<  >>],
+                                                   rhs |-> << "1" >>], 
+                                                  [lhs |-> [var |-> "x", sub |-> <<  >>],
+                                                   rhs |-> << "2" >>]>>]>>,
+                           else |-> <<[type |-> "assignment",
+                                       ass  |-> <<[lhs |-> [var |-> "x", sub |-> <<  >>],
+                                                   rhs |-> << "1" >>]>>]>>]>>]>>]
+=== ORIG_AFTER_GEN
+[type     |-> "uniprocess", 
+ name  |-> "T3", 
+ decls  |-> <<[var |-> "x", eqOrIn |-> "=", val |-> << "0" >>], 
+              [var |-> "y", eqOrIn |-> "=", val |-> << "0" >>]>>,
+ defs   |-> <<  >>,
+ prcds  |-> <<>>,
+ body  |-> <<[label |-> "Lbl_1",
+              stmts |-> <<[type    |-> "if", 
+                           test    |-> << "x", "=", "0" >>,
+                           then |-> <<[type |-> "assignment",
+                                       ass  |-> <<[lhs |-> [var |-> "x", sub |-> <<  >>],
+                                                   rhs |-> << "2" >>], 
+                                                  [lhs |-> [var |-> "y", sub |-> <<  >>],
+                                                   rhs |-> << "1" >>]>>]>>,
+                           else |-> <<[type |-> "assignment",
+                                       ass  |-> <<[lhs |-> [var |-> "x", sub |-> <<  >>],
+                                                   rhs |-> << "1" >>]>>]>>]>>]>>]
