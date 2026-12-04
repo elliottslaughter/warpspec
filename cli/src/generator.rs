@@ -18,6 +18,8 @@ pub struct GenFlags {
     pub libs: Vec<PathBuf>,
     pub int_bits: Option<u32>,
     pub skip_liveness: bool,
+    /// Keep every initial state, not one per VIEW (`--all-init`), as `warpspec conform` does
+    pub all_init: bool,
     /// Evaluate the constants without writing the files their CSV and Json operators write
     /// or printing what they print (`--no-effects`), for a second generator run over inputs
     /// a first run already did that for; not part of the input key, as the model is the same
@@ -203,6 +205,9 @@ fn run(
     }
     if flags.skip_liveness {
         cmd.arg("--skip-liveness");
+    }
+    if flags.all_init {
+        cmd.arg("--all-init");
     }
     let record = flags.io_record.as_deref().filter(|_| !flags.no_effects);
     if flags.no_effects {
@@ -460,7 +465,13 @@ pub fn input_key(
     part(spec.as_os_str().as_encoded_bytes());
     part(cfg.as_os_str().as_encoded_bytes());
     part(&read(cfg)?);
-    part(format!("{:?} {}", flags.int_bits, flags.skip_liveness).as_bytes());
+    part(
+        format!(
+            "{:?} {} {}",
+            flags.int_bits, flags.skip_liveness, flags.all_init
+        )
+        .as_bytes(),
+    );
     // a generation that lowered the model records that lowering's blockers
     part(format!("lowering {lowering:?}").as_bytes());
     let dirs = std::iter::once(spec_dir(spec).to_path_buf()).chain(lib_dirs(flags, bundled));

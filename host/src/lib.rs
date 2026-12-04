@@ -26,6 +26,7 @@ mod ewd998;
 use ewd998::{Params, Sink};
 
 mod checkpoint;
+pub mod conform;
 mod continue_check;
 mod coverage;
 mod dfid;
@@ -187,6 +188,14 @@ enum Cmd {
         #[command(flatten)]
         sim: simulate::SimArgs,
     },
+    /// Whether a log of a system's states, full or partial, one JSON object per line, is a
+    /// behavior of a generated model: `warpspec conform`
+    GenCpuConform {
+        #[command(flatten)]
+        model: generated::GenArgs,
+        #[command(flatten)]
+        conform: conform::ConformArgs,
+    },
     /// Breadth-first search of a generated model on GPU 0
     GenGpuBfs {
         #[command(flatten)]
@@ -280,6 +289,7 @@ impl Cmd {
             }
             Cmd::GenCpuDfid { model, .. } => check_model::<M>(model)?,
             Cmd::GenCpuSimulate { model, .. } => check_gen::<M>(model, None, &spill::SpillArgs::default())?,
+            Cmd::GenCpuConform { model, .. } => check_model::<M>(model)?,
             Cmd::GenGpuBfs { model, compact, candidates, spill, slots, .. } => {
                 check_gen::<M>(model, *compact, spill)?;
                 M::with(model.compiled("gen-gpu-bfs")?, generated::GpuLiveness { args: model, compact: *compact, slots: *slots, checks: trace::PrunedChecks::GPU })??;
@@ -911,6 +921,7 @@ fn run<M: Registry>(cmd: Cmd) -> Result<Value> {
         Cmd::GenCpuBfs { model, threads, slots, compact, spill, continue_search: false, checkpoint, auto, diag } => generated::with_spec::<M, _>(&model, generated::CpuBfs { args: &model, threads, slots, compact, spill: &spill, auto: &auto, ck: &checkpoint, diag: &diag })??,
         Cmd::GenCpuDfid { model, max_depth } => generated::with_spec::<M, _>(&model, generated::CpuDfid { args: &model, max_depth })??,
         Cmd::GenCpuSimulate { model, threads, sim } => generated::with_spec::<M, _>(&model, generated::Simulate { args: &model, threads, sim: &sim })??,
+        Cmd::GenCpuConform { model, conform } => generated::with_spec::<M, _>(&model, conform::Conform { args: &model, conform: &conform })??,
         #[cfg(feature = "gpu")]
         Cmd::GenGpuBfs { model, slots, frontier, candidates, levels, compact, spill } => M::with(model.compiled("the GPU driver")?, generated::gpu::Bfs { args: &model, slots, frontier, cands: candidates.unwrap_or(frontier), levels, compact, spill: &spill })??,
         #[cfg(feature = "gpu")]

@@ -60,6 +60,10 @@ struct Args {
     /// lowered for the liveness pass; the model's header and the generator's output name them
     #[arg(long)]
     skip_liveness: bool,
+    /// Keep every initial state, not only the first with each VIEW, so that a conformance
+    /// check (`warpspec conform`) can match any state Init allows
+    #[arg(long)]
+    all_init: bool,
     /// Also lower the model to MSL for the Metal backend: writes this .metal file and its
     /// metadata beside it as .json, unless the lowering refuses the model, which
     /// --gpu-eligibility then says why
@@ -2527,8 +2531,9 @@ fn compile_staged(
             continue;
         }
         // TLC fingerprints an initial state the CONSTRAINT keeps, so it evaluates the view
-        // there, and keeps only the first state found with each view
-        if let (Some((n, body, _)), Some(vc)) = (view_def, &view) {
+        // there, and keeps only the first state found with each view; `--all-init` keeps
+        // them all, as a log may start in any of them
+        if let (Some((n, body, _)), Some(vc), false) = (view_def, &view, args.all_init) {
             let mut cx = Cx {
                 init: true,
                 assigns: b.assigns.clone(),

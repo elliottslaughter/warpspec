@@ -243,6 +243,128 @@ fn run_into(
     report: &mut Draft,
     alias: &mut Option<AliasRun>,
 ) -> Result<Verdict, Stop> {
+    // `ready` keeps the scratch space the runner reads until this function returns
+    let mut ready = match prepare(opts, report, alias)? {
+        Prep::Ready(r) => r,
+        Prep::Done(v) => return Ok(v),
+    };
+    let (exe, gpu, cache) = (&ready.exe, ready.gpu, &ready.cache);
+    let cuda_found = ready.cuda_found.take();
+    if opts.build_only {
+        return Ok(Verdict::Built);
+    }
+
+    let mut plan = run_plan(opts, gpu);
+    // TLC's registers are shared by every state's expansion, so a model that writes them is
+    // searched on one worker, as TLC's -workers 1 does
+    let source = std::fs::read_to_string(&ready.model_src)
+        .map_err(|e| Stop::new(StopKind::Usage, format!("read the generated model: {e}")))?;
+    // a tla-gpu-gen older than this warpspec writes no `invariant_failed`, so the zero-rustc
+    // backends would report only the first invariant an initial state fails
+    if opts.continue_search && !source.contains("pub fn invariant_failed(") {
+        return Err(Stop::new(
+            StopKind::Generation,
+            "unsupported: the generator wrote no invariant_failed, so --continue would report only the first invariant an initial state fails".to_string(),
+        )
+        .with_hint("install the tla-gpu-gen released with this warpspec, or point WARPSPEC_GEN at it"));
+    }
+    if runner::RuntimeUse::of(&source).is_some_and(|r| r.one_worker) && plan.threads > 1 {
+        plan.threads = 1;
+        report.threads = Some(1);
+        note_to(
+            report,
+            opts,
+            "the model writes TLC's registers with TLCSet, so the search runs on one worker, as TLC's does".to_string(),
+        );
+    }
+    // the cache is on a disk the user chose for builds, where /tmp may be memory
+    if let Search::Bfs(b) = &mut plan.search {
+        b.auto_spill_dir = Some(cache.root.join("spill"));
+    }
+    // a GPU simulation's failing behavior, walked again alone for its trace
+    if let (Search::Simulate(sim), Some(behavior)) =
+        (&plan.search, cuda_found.as_ref().and_then(|f| f.replay))
+    {
+        plan.search = Search::Replay {
+            sim: *sim,
+            behavior,
+        };
+        plan.threads = 1;
+    }
+    let output = match runner::run(exe, &plan) {
+        Ok(o) => o,
+        Err(e) => {
+            return without_trace(
+                opts,
+                report,
+                cuda_found.as_ref(),
+                e,
+                "the CPU runner that reconstructs it did not run: ",
+            );
+        }
+    };
+    let mut parsed = parse_runner(output.success, &output.stdout, &output.stderr);
+    if opts.continue_search {
+        continued(report, opts, &mut parsed.verdict);
+    }
+    // a CUDA check reran the CPU runner for the trace, and keeps the GPU search's log
+    let settled = cuda_found.map(|f| f.settle(&parsed)).transpose()?;
+    report.trace = parsed.trace;
+    report.lasso_trace = parsed.lasso_trace;
+    report.trace_text = parsed.trace_text;
+    if let Some((verdict, notes)) = settled {
+        for n in notes {
+            note_to(report, opts, n);
+        }
+        return Ok(verdict);
+    }
+    report.timings.run_s = output.seconds;
+    if let Some(stats) = parsed.verdict.stats() {
+        report.timings.search_s = stats.search.seconds;
+    }
+    if let (Some(sim), Some(run)) = (report.simulation.as_mut(), parsed.simulation) {
+        report.timings.search_s = run.seconds;
+        sim.run = Some(run);
+    }
+    report.prints.extend(parsed.prints);
+    report.runner_log = parsed.log;
+    report.runner = parsed.raw;
+    report.stopped_dfid = parsed.stopped_dfid;
+    report.diagnostics = Diagnostics::parse(report.runner.as_ref());
+    Ok(parsed.verdict)
+}
+
+/// A check made ready to run: the runner, built or found in the cache, and what the stages
+/// before it left for the run
+pub(crate) struct Ready {
+    pub exe: Exe,
+    /// The generated model the runner was built from
+    pub model_src: PathBuf,
+    /// The runner searches on the GPU
+    pub gpu: bool,
+    /// What a CUDA search found before the CPU runner reconstructs its trace
+    pub cuda_found: Option<crate::cuda::Found>,
+    pub cache: Cache,
+    /// The generation's scratch space, where a `--no-cache` check keeps the model the runner
+    /// reads, and an earlier generation whose record this one replayed: both live until the
+    /// runner is done
+    _files: GenFiles,
+    _earlier: Option<Generation>,
+}
+
+/// Where preparing a check ends: a runner to run, or a verdict reached before one was needed
+pub(crate) enum Prep {
+    Ready(Box<Ready>),
+    Done(Verdict),
+}
+
+/// Resolves the inputs, generates the model and builds (or finds) what runs it, recording
+/// what it learns in `report`; `alias` as for `run_into`
+pub(crate) fn prepare(
+    opts: &CheckOptions,
+    report: &mut Draft,
+    alias: &mut Option<AliasRun>,
+) -> Result<Prep, Stop> {
     let usage = |m: String| Stop::new(StopKind::Usage, m);
     report.simulation = opts.simulate.map(|plan| Simulation { plan, run: None });
     let inputs = Inputs::resolve(&opts.spec, opts.cfg.as_deref())?;
@@ -390,7 +512,7 @@ fn run_into(
         // TLC prints what came before the ASSUME it stops on
         Err(f) => {
             report.prints = earlier_prints.unwrap_or(f.prints);
-            return Ok(*f.verdict);
+            return Ok(Prep::Done(*f.verdict));
         }
     };
     report.timings.generate_s = generated.seconds;
@@ -450,12 +572,12 @@ fn run_into(
     // hand
     #[cfg(all(feature = "metal", target_os = "macos"))]
     let backend = match crate::metal::stage(opts, &files.msl, report, backend)? {
-        crate::metal::Stage::Done(v) => return Ok(v),
+        crate::metal::Stage::Done(v) => return Ok(Prep::Done(v)),
         crate::metal::Stage::Then(b) => b,
     };
     let (backend, cuda_found) =
         match crate::cuda::stage(opts, &files.cu, &model_src, report, backend, &cache)? {
-            crate::cuda::Stage::Done(v) => return Ok(v),
+            crate::cuda::Stage::Done(v) => return Ok(Prep::Done(v)),
             crate::cuda::Stage::Then(b, f) => (b, f),
         };
 
@@ -482,7 +604,7 @@ fn run_into(
         if !opts.no_cache
             && let Err(stop) = store_model(&model_dir, &model_src, &inputs)
         {
-            return without_trace(opts, report, cuda_found.as_ref(), stop, "");
+            return without_trace(opts, report, cuda_found.as_ref(), stop, "").map(Prep::Done);
         }
 
         // a CUDA violation's trace, from the search's rerun or a simulation's replay, comes
@@ -503,7 +625,8 @@ fn run_into(
             let stage = match stage {
                 Ok(s) => s,
                 Err(stop) => {
-                    return without_trace(opts, report, cuda_found.as_ref(), stop, "");
+                    return without_trace(opts, report, cuda_found.as_ref(), stop, "")
+                        .map(Prep::Done);
                 }
             };
             match stage {
@@ -534,7 +657,8 @@ fn run_into(
                 break (p, key, model_dir);
             }
             (Err(BuildError::NoCargo), found) => {
-                return without_trace(opts, report, found.as_ref(), no_cargo(&why_rustc), "");
+                return without_trace(opts, report, found.as_ref(), no_cargo(&why_rustc), "")
+                    .map(Prep::Done);
             }
             (Err(BuildError::Kernels(stop)), _) => {
                 let b = Blocker::new(
@@ -556,7 +680,8 @@ fn run_into(
                     found.as_ref(),
                     e,
                     "the CPU runner that reconstructs it did not build: ",
-                );
+                )
+                .map(Prep::Done);
             }
         }
     };
@@ -569,89 +694,15 @@ fn run_into(
         dir: (!opts.no_cache).then(|| model_dir.clone()),
     });
     report.timings.build_s = built.build_seconds;
-
-    if opts.build_only {
-        return Ok(Verdict::Built);
-    }
-
-    let mut plan = run_plan(opts, gpu);
-    // TLC's registers are shared by every state's expansion, so a model that writes them is
-    // searched on one worker, as TLC's -workers 1 does
-    let source = std::fs::read_to_string(&model_src)
-        .map_err(|e| usage(format!("read the generated model: {e}")))?;
-    // a tla-gpu-gen older than this warpspec writes no `invariant_failed`, so the zero-rustc
-    // backends would report only the first invariant an initial state fails
-    if opts.continue_search && !source.contains("pub fn invariant_failed(") {
-        return Err(Stop::new(
-            StopKind::Generation,
-            "unsupported: the generator wrote no invariant_failed, so --continue would report only the first invariant an initial state fails".to_string(),
-        )
-        .with_hint("install the tla-gpu-gen released with this warpspec, or point WARPSPEC_GEN at it"));
-    }
-    if runner::RuntimeUse::of(&source).is_some_and(|r| r.one_worker) && plan.threads > 1 {
-        plan.threads = 1;
-        report.threads = Some(1);
-        note_to(
-            report,
-            opts,
-            "the model writes TLC's registers with TLCSet, so the search runs on one worker, as TLC's does".to_string(),
-        );
-    }
-    // the cache is on a disk the user chose for builds, where /tmp may be memory
-    if let Search::Bfs(b) = &mut plan.search {
-        b.auto_spill_dir = Some(cache.root.join("spill"));
-    }
-    // a GPU simulation's failing behavior, walked again alone for its trace
-    if let (Search::Simulate(sim), Some(behavior)) =
-        (&plan.search, cuda_found.as_ref().and_then(|f| f.replay))
-    {
-        plan.search = Search::Replay {
-            sim: *sim,
-            behavior,
-        };
-        plan.threads = 1;
-    }
-    let output = match runner::run(&built.exe, &plan) {
-        Ok(o) => o,
-        Err(e) => {
-            return without_trace(
-                opts,
-                report,
-                cuda_found.as_ref(),
-                e,
-                "the CPU runner that reconstructs it did not run: ",
-            );
-        }
-    };
-    let mut parsed = parse_runner(output.success, &output.stdout, &output.stderr);
-    if opts.continue_search {
-        continued(report, opts, &mut parsed.verdict);
-    }
-    // a CUDA check reran the CPU runner for the trace, and keeps the GPU search's log
-    let settled = cuda_found.map(|f| f.settle(&parsed)).transpose()?;
-    report.trace = parsed.trace;
-    report.lasso_trace = parsed.lasso_trace;
-    report.trace_text = parsed.trace_text;
-    if let Some((verdict, notes)) = settled {
-        for n in notes {
-            note_to(report, opts, n);
-        }
-        return Ok(verdict);
-    }
-    report.timings.run_s = output.seconds;
-    if let Some(stats) = parsed.verdict.stats() {
-        report.timings.search_s = stats.search.seconds;
-    }
-    if let (Some(sim), Some(run)) = (report.simulation.as_mut(), parsed.simulation) {
-        report.timings.search_s = run.seconds;
-        sim.run = Some(run);
-    }
-    report.prints.extend(parsed.prints);
-    report.runner_log = parsed.log;
-    report.runner = parsed.raw;
-    report.stopped_dfid = parsed.stopped_dfid;
-    report.diagnostics = Diagnostics::parse(report.runner.as_ref());
-    Ok(parsed.verdict)
+    Ok(Prep::Ready(Box::new(Ready {
+        exe: built.exe,
+        model_src,
+        gpu,
+        cuda_found,
+        cache,
+        _files: files,
+        _earlier: earlier,
+    })))
 }
 
 /// What generating the model reads, owned so that the CPU's generation can run on a thread
