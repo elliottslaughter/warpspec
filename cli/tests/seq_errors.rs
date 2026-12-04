@@ -163,10 +163,24 @@ fn non_function_in_a_function_set_fails_as_in_tlc() {
         assert_eq!(v["error"]["kind"], "assumption", "{name}: {v}");
     }
 
-    // and on a runtime integer, in an invariant and in an action
+    // and on a runtime integer, in an invariant and in an action, against a domain known
+    // only at run time too, and on a later tuple element the earlier ones leave reached
     for (name, inv) in [
         ("FnSetInvNat", "x = 1 => ~(x \\in [{1} -> Nat])"),
         ("FnSetInvFinite", "x = 1 => ~(x \\in [{1} -> {7}])"),
+        ("FnSetInvRtDom", "x = 1 => ~(0 \\in [{x} -> {7}])"),
+        (
+            "FnSetInvRtDomEnum",
+            "x = 1 => (LET y == IF x = 1 THEN 3 ELSE [i \\in {1} |-> 7] IN ~(y \\in [{x} -> {7}]))",
+        ),
+        (
+            "FnSetInvLater",
+            "x = 1 => ~(<<[i \\in {1} |-> 7], x>> \\in [1..2 -> [{1} -> {7}]])",
+        ),
+        (
+            "FnSetInvProduct",
+            "x = 1 => ~(<<x, 0>> \\in [{x} -> {7}] \\X [{x} -> {7}])",
+        ),
     ] {
         let (code, v) = check(name, "", "TRUE", inv);
         assert_eq!(code, Some(76), "{name}: {v}");
@@ -199,4 +213,15 @@ fn functions_and_unreached_function_set_tests_pass_as_in_tlc() {
     assert_eq!(code, Some(0), "{v}");
     assert_eq!(v["result"], "ok", "{v}");
     assert_eq!(v["stats"]["distinct"], 3, "{v}");
+
+    // TLC tests a function's values, and a tuple's parts, in order and stops at the first
+    // outside, so a later one it cannot test is never reached
+    let (code, v) = check(
+        "FnSetShortCircuit",
+        "",
+        "TRUE",
+        "~(<<<<x>>, x>> \\in [1..2 -> [{1} -> {7}]]) /\\ ~(<<[i \\in {x} |-> 8], 0>> \\in [{x} -> {7}] \\X [{x} -> {7}])",
+    );
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["result"], "ok", "{v}");
 }

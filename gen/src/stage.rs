@@ -4453,10 +4453,13 @@ impl<'a> Gen<'a> {
     /// x \in a described runtime set
     fn mem_x(&self, cx: &mut Cx, x: &V, sx: &SetX) -> R<V> {
         use V::*;
+        // TLC tests the parts in order and stops at the first outside, so an error testing
+        // a later part is raised only where the earlier ones are inside
         let all = |g: &Self, cx: &mut Cx, pairs: Vec<(V, &V)>| -> R<V> {
             let mut acc = C(CV::Bool(true));
             for (v, s) in pairs {
-                let inside = g.mem(cx, &v, s)?;
+                let reached = acc.clone();
+                let inside = g.test_reached(cx, &reached, |cx| g.mem(cx, &v, s))?;
                 acc = g.and(cx, acc, inside)?;
                 if matches!(acc, C(CV::Bool(false))) {
                     break;
@@ -4475,7 +4478,18 @@ impl<'a> Gen<'a> {
         if let E(u, _) = x {
             let mut acc = C(CV::Bool(false));
             for m in u.list.clone() {
-                let inside = self.mem_x(cx, &C(m.clone()), sx)?;
+                let inside = match self.mem_x(cx, &C(m.clone()), sx) {
+                    Ok(v) => v,
+                    // a member TLC cannot test, such as a non-function against a function
+                    // set, is its error where x holds it
+                    Err(e) if e.starts_with(crate::cv::EVAL_ERROR) => {
+                        let hit = self.eq(cx, x, &C(m))?;
+                        let ok = self.not(cx, hit)?;
+                        self.check(cx, bv(&ok)?, Kind::Error);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 if matches!(inside, C(CV::Bool(false))) {
                     continue;
                 }
@@ -4513,6 +4527,12 @@ impl<'a> Gen<'a> {
                 let Some(g) = graph(x) else {
                     return match x {
                         Seq(..) => Err("membership of a packed sequence in a function set".into()),
+                        // TLC's error whatever the domain, as for a constant domain
+                        C(c) => c.outside_fn_set().map(|b| C(CV::Bool(b))),
+                        I(_) | B(_) | Set(..) | Sparse(..) | Elems(_) | X(_) => {
+                            self.check(cx, "false".into(), Kind::Error);
+                            Ok(C(CV::Bool(false)))
+                        }
                         _ => Ok(C(CV::Bool(false))),
                     };
                 };
@@ -4932,10 +4952,17 @@ impl<'a> Gen<'a> {
                 if !set_eq(&CV::set(g.iter().map(|(k, _)| k.clone()).collect()), d)? {
                     return Ok(C(CV::Bool(false)));
                 }
+                // TLC tests the values in domain order and stops at the first outside, so an
+                // error testing a later one is raised only where the earlier ones are inside
                 let mut acc = C(CV::Bool(true));
                 for (_, v) in g {
-                    let inside = self.mem(cx, &v, &C(c.clone()))?;
+                    let reached = acc.clone();
+                    let inside =
+                        self.test_reached(cx, &reached, |cx| self.mem(cx, &v, &C(c.clone())))?;
                     acc = self.and(cx, acc, inside)?;
+                    if matches!(acc, C(CV::Bool(false))) {
+                        break;
+                    }
                 }
                 acc
             }
