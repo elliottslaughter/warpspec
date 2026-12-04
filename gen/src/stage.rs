@@ -9490,10 +9490,9 @@ impl<'a> Gen<'a> {
     pub fn domain_vals_of(&self, cx: &mut Cx, s: &V, search: bool) -> R<Vec<(V, V)>> {
         let wide = self.wide_elems(cx, s)?;
         let s = wide.as_ref().unwrap_or(s);
+        // a liveness atom, which unrolls each domain inline, takes a sparse set's slots too:
+        // one candidate per slot, however wide the universe its members come from
         if matches!(s, V::Sparse(..)) {
-            if cx.live {
-                return Err("a liveness atom ranges over a sparse set".into());
-            }
             return self.sp_members(cx, s);
         }
         let mut dom = self.domain_of(cx, s)?;
