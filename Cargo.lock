@@ -937,7 +937,7 @@ dependencies = [
 
 [[package]]
 name = "tla-gpu-gen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "color-eyre",
@@ -1071,7 +1071,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "warpspec"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "color-eyre",
@@ -1094,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "warpspec-cranelift"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -1106,7 +1106,7 @@ dependencies = [
 
 [[package]]
 name = "warpspec-cuda"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eyre",
  "libloading",
@@ -1119,11 +1119,11 @@ dependencies = [
 
 [[package]]
 name = "warpspec-intern"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "warpspec-lir"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "quote",
  "serde",
@@ -1135,7 +1135,7 @@ dependencies = [
 
 [[package]]
 name = "warpspec-metal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eyre",
  "objc2",
@@ -1148,18 +1148,18 @@ dependencies = [
 
 [[package]]
 name = "warpspec-ptx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "warpspec-lir",
 ]
 
 [[package]]
 name = "warpspec-syntax"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "warpspec-trace"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
