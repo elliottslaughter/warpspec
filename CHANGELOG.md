@@ -34,6 +34,7 @@
 
 ### Language and TLC parity
 
+- Fairness and `PROPERTIES` that quantify over a set variable held as a sparse set, such as `WF_vars(\E m \in msgs : Recv(m))`, are checked over its slots, where generation stopped and fell back to interned handles, which message-passing specs often cannot use.
 - `POSTCONDITION` is evaluated once the check is done, as in TLC, and TLCExt's `CounterExample`, `ToTrace` and `Trace` work.
 - Recursive operators and functions that recurse on a state's values run as loops instead of being unrolled, so `MCbtree` and `TLCSailfish1` now generate.
 - Subexpression selectors (`Q!(2)`, `Q!@`, labels, `!<<`, `!:`) evaluate as in TLC. Operator symbols a spec defines, binds or substitutes with `WITH` are the ones called, and named instances of standard modules (`Q == INSTANCE Sequences`) work.
